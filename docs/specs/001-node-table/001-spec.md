@@ -1,0 +1,85 @@
+# 001 — Node table
+Status: draft
+Created: 2026-12-09
+
+## Problem
+
+Lawh draws Midad and later apps. Without a single retained structure for what is on screen, every frame re-derives
+style, layout and paint for the whole window, idle costs CPU, accessibility ids drift between frames, and the
+damage-only redraw Loom designed but never built has nothing to hang on. The owner picked the hybrid core
+(decision 001): a static node table built from markup, with only dirty regions re-evaluated each frame. This spec
+is that table, headless, before anything can open a window.
+
+## Goals
+
+- One table holds every node of a window: identity, tree links, role, accessible name, state, and which work is
+  pending for it.
+- A frame with no input and no changed state does no style, layout or paint work (zero idle work).
+- A change to one node marks only that node and the path to the root; clean subtrees are skipped in O(1) each.
+- Node ids stay the same across frames for as long as the node exists, so accessibility and hit-testing can refer
+  to them.
+
+## Non-goals
+
+- Markup syntax and its lowering into the table (phase 3; the table is built by calls until then).
+- Style resolution, layout and painting themselves (specs 005, 004, 003). This spec only records that they are owed.
+- The platform accessibility bridge (UIA, AX, AT-SPI); this spec only keeps the fields it will read.
+- Threads: the table is owned by one thread.
+
+## User stories
+
+- As the renderer, I want to visit only nodes whose paint is out of date, so that redraw cost follows the change, not
+  the window size.
+- As an accessibility bridge, I want every node with a role to keep its id, role and name across frames, so that a
+  screen reader's focus does not jump.
+- As a control author, I want state changes (hover, pressed, focused, disabled, selected, checked, loading) to be flags
+  styles can match, so that a state change restyles through the same path as any other change.
+- As Midad, I want to replace a dynamic region (the text view) without rebuilding the static chrome around it.
+
+## Requirements
+
+- R1 Every node has an id unique within its window and stable for the node's lifetime. An id freed by removal is not
+  handed out again while any reference to it can still be presented (a stale id is detectable, not silently reused).
+- R2 Nodes form a tree: one root per window, ordered children, a parent link. Insert, remove, move and replace of a
+  subtree are the only structural edits.
+- R3 Every node carries a role (from a fixed list: generic, text, button, checkbox, list, list item, text input,
+  scroll view, window, and the rest the controls need) and an optional accessible name.
+- R4 Every node carries a state word of named flags (at least hover, pressed, focused, focus-visible, disabled,
+  selected, checked, expanded, loading). Styles can match on these flags as pseudo-classes.
+- R5 Every node carries pending-work marks: style, layout, paint, and "a descendant has pending work". Changing a
+  node's state, style inputs, content or children sets the right marks on it and the descendant mark on every
+  ancestor up to the root.
+- R6 A walk that services pending work visits a clean subtree's root once and does not descend into it.
+- R7 After the walk, no node carries a pending mark.
+- R8 A frame with no edits since the last serviced walk visits no node past the root.
+- R9 A region of the tree can be marked dynamic: its contents are replaced each time it is re-evaluated, and nodes
+  outside it keep their ids and marks.
+- R10 The table can be dumped as text (id, role, name, state, marks, depth) for golden tests, with a stable order.
+
+## Acceptance criteria
+
+- R1: Given a node removed and a new node inserted, when ids are compared, then the new id differs from every id
+  still referenced, and looking up the old id reports it as gone.
+- R5/R6: Given a 10,000-node tree and a state change on one leaf at depth d, when the walk runs, then it visits at
+  most d + (siblings along the path) nodes, counted by the walk itself.
+- R8: Given a serviced table, when an empty frame runs, then the visit count is 1.
+- R9: Given a dynamic region re-evaluated with different contents, then every node outside it has the same id and no
+  pending mark.
+- R10: Golden dumps for build, state change, subtree replace and remove cases match byte for byte.
+
+## Law candidates
+
+- L-a (invariant): after any sequence of edits followed by a serviced walk, no node has a pending mark.
+- L-b (invariant): after any sequence of edits, a node has a pending mark only if every ancestor has the
+  descendant mark.
+- L-c (property): for every sequence of edits, no two live nodes share an id, and no id of a removed node resolves to
+  a live node.
+- L-d (property): a frame with no edits since the last serviced walk visits exactly one node.
+
+## Open questions
+
+- Id reuse: generation counter per slot, or never reuse within a window's life? (plan)
+- How many roles in v1: the list the ~20 controls need, or a mapping of the full ARIA role set? (plan, then owner if
+  it widens scope)
+- Bayān has no generic methods on types yet (spec §11 per the editor evaluation): does the table need them, or can it
+  be a concrete struct-of-arrays? (plan)

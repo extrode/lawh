@@ -15,7 +15,9 @@ in `docs/design/2026-12-09-loom-what-to-borrow.md`.
 - No code. Bayān 0.5.0 is being cut; Bayān cannot call C yet (spec 023 phase 4), so nothing can open a window.
 - What can start now, without C: everything headless. Node table, layout, style compiler, renderer into a
   pixel buffer with golden images, event routing. That is phase 0 below.
-- Midad (`~/Developer/ikhbat.org/midad`) runs its own phase 0 (text layer, buffer, cursor model) in parallel.
+- Midad (`~/Developer/ikhbat.org/midad`) runs its own phase 0 (buffer, display map, cursor model) in parallel, on top of
+  this repo's text layer.
+- Draft specs: `docs/specs/001-node-table/001-spec.md`, `docs/specs/002-text-layer/002-spec.md` (owner review next).
 
 ## Phases
 
