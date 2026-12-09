@@ -33,6 +33,11 @@ Small, clear, and could be picked up without a design decision.
 - LOW (review 2026-12-09): `BidiParagraph.line` panics when `from > until` (`src/kit/ui/text/bidi.byn:144`), with no test:
   Bayān 0.4.4 has no way to assert a panic (Bayān gap). Add one when it does.
 - Call `scripts/check-unicode-tables.sh` from CI once the tables are in (spec 002 R7 fresh-run, R8 imports)
+- LOW (review 2026-12-09, merge of 002 fixes): `scripts/check-unicode-tables.sh:27-37` never runs
+  `tools/unicode/gen-bidi.byn` nor checks `testdata/unicode/18.0.0/SHA256SUMS-bidi`; a hand edit to `bidi-tables.byn`
+  or `tests/bidi-conformance-cases.test.byn` passes it.
+- LOW (same review): `tools/unicode/gen-bidi.byn:273-274` says the package declares no `fs` capability, but
+  `package.byn` still has `.fs` (node goldens), and the comment explaining why `.fs` is there was deleted.
 
 ## Later
 
