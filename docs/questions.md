@@ -1,0 +1,24 @@
+# Questions decided without the owner
+
+Choices taken conservatively so work could continue. Each says what was chosen and what changes if the owner
+picks otherwise. Newest last.
+
+- 2026-12-10 Demo window: a Swift/AppKit host owns the window, keys and glyph drawing; Lawh runs as a child
+  process per key and decides run order, levels, grapheme caret stops and caret movement. Reason: Bayān has no
+  FFI (0.4.4, 0.5.0 and `dev` stop at `extern c {`); Bayān's `feat/023-ffi` started its parse half today, emission
+  later. Otherwise: wait for 023 T4.5 and open the window from Bayān (Lawh milestone 1).
+- 2026-12-10 Demo glyphs: CoreText shapes each run Lawh hands it, under a direction override from the run's level,
+  so CoreText reorders nothing. Otherwise: Lawh-drawn glyphs need spec 003 (renderer) and shaping, not built.
+- 2026-12-10 Arrow keys move the caret visually (macOS default), one grapheme per press. Otherwise: logical
+  movement is a second mode in `kit.ui.text` caret stops.
+- 2026-12-10 Caret at a direction change: slot `k` takes the edge of its higher-level neighbour (the inner run), so
+  every logical boundary has one slot. In the demo the caret right after "Hello " inserts at byte 31 (end of the
+  Arabic), the caret left of " world" at byte 6 (start of the Arabic). The first rule (always the left neighbour)
+  gave byte 6 twice and made byte 31 unreachable (review 2026-12-10). No split caret is drawn. Otherwise: an
+  affinity flag and a split or ticked caret.
+- 2026-12-10 Process per key, state in argv, instead of a long-lived child: Bayān 0.4.4 has no streaming
+  `Io.stdin.readLine(max:)` (0.5.0 only, and it breaks `read(to:)`), and the Bayān pin stays at v0.4.4.
+- 2026-12-10 The demo imports the library through a `kit` symlink beside the entry file (0.4.4 has no path
+  deps). Otherwise: a package dep once Bayān has one (asked on the coordination board).
+- 2026-12-10 Coordination rule: written into Bayān on branch `docs/coordination-rule` but not merged (its `dev` is
+  held by `.worktrees/dev-land`); Midad left to the active Midad session. Both asked on the board.
