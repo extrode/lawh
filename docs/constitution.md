@@ -29,6 +29,8 @@ Status: draft (from the owner's kit.ui decisions, the 2026-12-09 sizing and Loom
 - The platform layer owns the window; no host app runs a second window procedure.
 - Logical properties (start/end) resolve to physical ones per node, before layout.
 - Lists, tables and trees are virtualized from the first version.
+- `kit.ui.text` imports only Bayān `core` and `std`, never another Lawh module, so it can move to Bayān
+  `std.text` without a rewrite (decision 001).
 - BiDi (UAX #9) and grapheme clusters (UAX #29) are part of the text core; one shaper on every OS, the OS
   only rasterizes; glyph caches key on font, glyph id and size, never on code point.
 - Every node has a stable id, a role and an accessible name from the first node-table design, so the OS
