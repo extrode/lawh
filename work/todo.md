@@ -24,6 +24,14 @@ Small, clear, and could be picked up without a design decision.
 - LOW (review 2026-12-09): `BidiParagraph.line` panics when `from > until` (`src/kit/ui/text/bidi.byn:144`), with no test:
   Bayān 0.4.4 has no way to assert a panic (Bayān gap). Add one when it does.
 - Call `scripts/check-unicode-tables.sh` from CI once the tables are in (spec 002 R7 fresh-run, R8 imports)
+- MEDIUM (review 2026-12-10, 43e3f68..3aa24a2; fix in the thin-host rewrite, not the old host): in
+  `demo/bidi-caret/macos/main.swift` (1) `--snapshot --keys` keeps only the last key's error, so a bad key passes;
+  (2) stdout then stderr read on the main thread with no timeout: deadlock past ~64 KB stderr, frozen window on a
+  hung program; (4) `parseFrame` does not bound run/cluster offsets or the slot, so one bad line traps, and it
+  rejects an empty text; (5) a ligature spanning two clusters gives the second a zero-width edge on the wrong side.
+- LOW (review 2026-12-10): no test for a grapheme cluster that crosses a run boundary (`caret.byn` decision:
+  it belongs to the run holding its first byte); NSMs take the preceding type (W1), so a case needs a hand-built
+  `BidiLine`.
 - LOW (review 2026-12-10): `CaretStops.offset(0)` on an empty line returns 0, not the line's start
   (`src/kit/ui/text/caret.byn:31`); an empty line at byte x > 0 would insert at the paragraph start. Store the
   line start in `CaretStops`; test `line(from: x, until: x)`.
