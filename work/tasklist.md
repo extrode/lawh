@@ -68,7 +68,7 @@ Dependencies:
 
 | On | What | Blocks the demo? | Today |
 |---|---|---|---|
-| Bayān | FFI: `extern c` (spec §18) — not parsed by 0.4.4 or 0.5.0 (BYN1001 at `extern c {`) | Yes, for a window opened from Bayān | Swift host shim owns the window; Lawh runs as a child process per key |
+| Bayān | FFI: `extern c` (spec §18) — not parsed by 0.4.4, 0.5.0 or `dev` (BYN1001 at `extern c {`). Bayān owns it: spec 023 #17, `feat/023-ffi`, local worker `ffi-023` started 2026-12-10 07:28 on gap list + T4.1–T4.2 (parse); emission T4.5 later. Lawh's needs are on the coordination board | Yes, for a window opened from Bayān | Swift host shim owns the window; Lawh runs as a child process per key. Lawh builds no FFI |
 | Bayān | Path or local package deps (0.4.4 has none) | Yes, a demo package cannot import `local/lawh` | `kit` symlink beside the entry file (BYN2004 help says modules resolve next to the entry) |
 | Bayān | Streaming `Io.stdin.readLine(max:)` (0.5.0 only, breaking `read(to:)`) | No | Process per key, state in argv |
 | Bayān | Shaping, fonts, rasterizer (spec 003 not built) | Yes, for Lawh-drawn glyphs | CoreText shapes and draws each run |
