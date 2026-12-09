@@ -10,7 +10,10 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 [[ "$(uname)" == Darwin ]] || { echo "demo-macos.sh: macOS only" >&2; exit 2; }
-bayan="${BAYAN:-$(command -v bayan || true)}"
+bayan=${BAYAN:-}
+if [[ -z "$bayan" ]]; then
+  bayan=$(bash scripts/install-bayan.sh 2>/dev/null) || bayan=$(command -v bayan || true)
+fi
 [[ -n "$bayan" ]] || { echo "demo-macos.sh: no bayan; run scripts/install-bayan.sh and set BAYAN" >&2; exit 2; }
 
 mkdir -p out/demo

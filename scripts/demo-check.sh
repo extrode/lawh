@@ -1,6 +1,6 @@
 #!/bin/bash
 # what: build the BiDi caret demo (demo/bidi-caret/main.byn) to tmp/demo/bidi-caret and walk its caret from slot 0:
-#       end, home, right 20 times (across both direction changes), left 20 times back to 0, each run starting from
+#       end, right (held at the last slot), home, left (held at 0), right 20 times (across both direction changes), left 20 times back to 0, each run starting from
 #       the slot the last one printed. The outputs, each after a `> --slot <k> --key <key>` line, are diffed with
 #       testdata/demo/caret-walk.txt. Writes only under tmp/. Exit 0 on a match, 1 otherwise.
 # use:  bash scripts/demo-check.sh
@@ -16,7 +16,7 @@ mkdir -p tmp/demo
 bin=tmp/demo/bidi-caret
 "$bayan" build demo/bidi-caret/main.byn -o "$bin" >tmp/demo/build.log 2>&1 || { cat tmp/demo/build.log >&2; exit 1; }
 
-keys=(end home)
+keys=(end right home left)
 for _ in $(seq 20); do keys+=(right); done
 for _ in $(seq 20); do keys+=(left); done
 
