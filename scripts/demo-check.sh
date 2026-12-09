@@ -28,6 +28,7 @@ for key in "${keys[@]}"; do
   "$bin" --slot "$slot" --key "$key" > tmp/demo/step.txt
   cat tmp/demo/step.txt >> "$out"
   slot=$(awk '$1 == "caret" { print $2 }' tmp/demo/step.txt)
+  [ -n "$slot" ] || { echo "demo-check: no caret line after --key $key (output in tmp/demo/step.txt)" >&2; exit 1; }
 done
 
 if diff -u testdata/demo/caret-walk.txt "$out"; then
