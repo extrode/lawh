@@ -10,6 +10,6 @@ worth seeing here rather than hiding, but it is the exception.
 
 Log (one line every 2 hours, newest last):
 
-- 2026-12-10 08:00 merged to dev: D1–D5 demo (caret stops, demo program, macOS host, `scripts/demo-macos.sh`); 106
+- 2026-12-10 07:39 merged to dev: D1–D5 demo (caret stops, demo program, macOS host, `scripts/demo-macos.sh`); 106
   tests, demo-check 42/42; screenshot sent. Blocking the demo: nothing. Open: `docs/stale-facts` (ccc) to collect.
   FFI is Bayān's (`feat/023-ffi`); Lawh waits for its emission run.

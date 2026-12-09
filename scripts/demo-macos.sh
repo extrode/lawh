@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lawh BiDi caret demo on macOS: builds the Lawh program and the Swift host, then opens the window.
+# what: Lawh BiDi caret demo on macOS: builds the Lawh program and the Swift host, then opens the window.
 #
 #   scripts/demo-macos.sh                                   # open the window; arrows move the caret
 #   scripts/demo-macos.sh --snapshot <png> --keys right,... # render off-screen to a PNG and exit
