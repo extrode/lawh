@@ -1,239 +1,237 @@
-// Lawh BiDi caret demo, macOS host.
+// Lawh macOS host: a TEMPORARY STAND-IN until Bayān FFI can emit calls (work/todo.md; coordination board line
+// lawh → bayan FFI). Thin by rule (docs/architecture/001-platform-boundary.md): a window, a surface, input events,
+// and CoreText shaping and glyph drawing. No layout, text or widget logic: the Lawh program decides where every
+// glyph and rectangle goes and this host executes it.
 //
-// Bayān 0.4.4 has no FFI, so this host owns the window, the keys and glyph drawing. Every decision about the text
-// is Lawh's: for each key it runs the Lawh demo program (demo/bidi-caret/main.byn, built), which prints the runs in
-// visual order with their levels, the grapheme clusters in visual order and the caret slot. This host draws each run
-// with a direction override, so CoreText shapes the glyphs but does not reorder anything.
+// The Lawh program (demo/bidi-caret/main.byn, built) runs as a child. Its stdout carries kit.platform calls
+// (shape, fill, draw, present, next), its stdin the replies and events; its stderr goes to this host's stderr.
+// The first error is fatal: a line this host cannot parse, an unknown font handle, or the child exiting without
+// being sent `quit` exits 1; a child exiting with a status other than 0 exits with that status.
 //
-// usage: lawh-bidi-caret --program <path> [--snapshot <png> --keys right,right,...]
+// usage: lawh-bidi-caret --program <path> [--snapshot <png> --keys k1,k2,...]   keys: left, right, home, end
 
 import AppKit
 import CoreText
 
-struct Frame {
-    var text = ""
-    var base = 0
-    var runs: [(start: Int, until: Int, level: Int)] = []
-    var clusters: [(start: Int, until: Int)] = []
-    var slot = 0
-    var byte = 0
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write("lawh-host: \(message)\n".data(using: .utf8)!)
+    host?.child.terminate()
+    exit(1)
 }
 
-enum HostError: Error, CustomStringConvertible {
-    case program(String)
-    case parse(String)
-    var description: String {
-        switch self {
-        case .program(let s): return "lawh program: \(s)"
-        case .parse(let s): return "frame: \(s)"
+enum Command {
+    case fill(CGRect, CGColor)
+    case glyphs(CTFont, [CGGlyph], [CGPoint], CGColor)
+}
+
+func color(_ hex: String) -> CGColor {
+    guard hex.count == 8, let v = UInt32(hex, radix: 16) else { fail("bad color `\(hex)`") }
+    func c(_ shift: UInt32) -> CGFloat { CGFloat((v >> shift) & 0xff) / 255 }
+    return CGColor(srgbRed: c(24), green: c(16), blue: c(8), alpha: c(0))
+}
+
+func number(_ s: Substring) -> CGFloat {
+    guard let d = Double(s), d.isFinite else { fail("bad number `\(s)`") }
+    return CGFloat(d)
+}
+
+/// Shapes `text` as one run at `size`, forced to one direction. Glyphs left to right: font handle, glyph, advance,
+/// UTF-8 byte offset of the glyph's first character.
+final class Shaper {
+    var fonts: [CTFont] = []
+
+    func handle(_ font: CTFont) -> Int {
+        if let i = fonts.firstIndex(where: { CFEqual($0, font) }) { return i }
+        fonts.append(font)
+        return fonts.count - 1
+    }
+
+    func shape(_ text: String, size: CGFloat, rtl: Bool) -> [(Int, CGGlyph, CGFloat, Int)] {
+        let base = CTFontCreateUIFontForLanguage(.system, size, nil)!
+        let attributed = NSAttributedString(string: text, attributes: [.font: base])
+        let options = [kCTTypesetterOptionForcedEmbeddingLevel: NSNumber(value: rtl ? 1 : 0)] as CFDictionary
+        let typesetter = CTTypesetterCreateWithAttributedStringAndOptions(attributed, options)!
+        let line = CTTypesetterCreateLine(typesetter, CFRange(location: 0, length: 0))
+        // UTF-16 index -> UTF-8 byte offset.
+        var byteAt: [Int] = []
+        var bytes = 0
+        for scalar in text.unicodeScalars {
+            for _ in 0..<scalar.utf16.count { byteAt.append(bytes) }
+            bytes += scalar.utf8.count
+        }
+        byteAt.append(bytes)
+        var out: [(CGFloat, Int, CGGlyph, CGFloat, Int)] = []
+        for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+            let n = CTRunGetGlyphCount(run)
+            let attrs = CTRunGetAttributes(run) as NSDictionary
+            let font = attrs[kCTFontAttributeName] as! CTFont
+            let h = handle(font)
+            var glyphs = [CGGlyph](repeating: 0, count: n)
+            var positions = [CGPoint](repeating: .zero, count: n)
+            var advances = [CGSize](repeating: .zero, count: n)
+            var indices = [CFIndex](repeating: 0, count: n)
+            let all = CFRange(location: 0, length: 0)
+            CTRunGetGlyphs(run, all, &glyphs)
+            CTRunGetPositions(run, all, &positions)
+            CTRunGetAdvances(run, all, &advances)
+            CTRunGetStringIndices(run, all, &indices)
+            for i in 0..<n {
+                let u = min(max(indices[i], 0), byteAt.count - 1)
+                out.append((positions[i].x, h, glyphs[i], advances[i].width, byteAt[u]))
+            }
+        }
+        // Left to right whatever order CoreText keeps runs and glyphs in.
+        return out.enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }
+            .map { ($0.element.1, $0.element.2, $0.element.3, $0.element.4) }
+    }
+}
+
+/// The child process and the pipe protocol. Calls are read on a background thread; drawing and events are on the
+/// main thread. Every exchange is started by the child, so events wait in `queue` until it asks with `next`.
+final class Host {
+    let child = Process()
+    let toChild = Pipe()
+    let fromChild = Pipe()
+    let shaper = Shaper()
+    let lock = NSLock()
+    var queue: [String] = []
+    var waiting = false
+    var quitSent = false
+    var pending: [Command] = []
+    var onPresent: ([Command]) -> Void = { _ in }
+
+    init(program: String) {
+        child.executableURL = URL(fileURLWithPath: program)
+        child.standardInput = toChild
+        child.standardOutput = fromChild
+    }
+
+    func start() {
+        do { try child.run() } catch { fail("cannot start \(child.executableURL!.path): \(error)") }
+        Thread { self.readLoop() }.start()
+    }
+
+    func write(_ line: String) {
+        toChild.fileHandleForWriting.write((line + "\n").data(using: .utf8)!)
+    }
+
+    /// Queues `event` for the child's next `next`; a resize replaces a resize still waiting.
+    func send(_ event: String) {
+        lock.lock(); defer { lock.unlock() }
+        if quitSent { return }
+        if event == "quit" { quitSent = true }
+        if waiting {
+            waiting = false
+            write(event)
+        } else if event.hasPrefix("resize "), let last = queue.last, last.hasPrefix("resize ") {
+            queue[queue.count - 1] = event
+        } else {
+            queue.append(event)
         }
     }
-}
 
-func parseFrame(_ out: String) throws -> Frame {
-    var f = Frame()
-    var sawCaret = false
-    for line in out.split(separator: "\n", omittingEmptySubsequences: true) {
-        let s = String(line)
-        if s.hasPrefix("text ") { f.text = String(s.dropFirst(5)); continue }
-        let p = s.split(separator: " ").map(String.init)
-        func num(_ i: Int) throws -> Int {
-            guard i < p.count, let v = Int(p[i]) else { throw HostError.parse("bad line: \(s)") }
-            return v
+    func readLoop() {
+        let input = fromChild.fileHandleForReading
+        var buffer = Data()
+        func nextLine() -> String? {
+            while true {
+                if let nl = buffer.firstIndex(of: 10) {
+                    let line = buffer[buffer.startIndex..<nl]
+                    buffer.removeSubrange(buffer.startIndex...nl)
+                    guard let s = String(data: line, encoding: .utf8) else { fail("child wrote invalid UTF-8") }
+                    return s
+                }
+                let more = input.availableData
+                if more.isEmpty { return nil }
+                buffer.append(more)
+            }
         }
-        switch p.first {
-        case "base": f.base = try num(1)
-        case "run": f.runs.append((try num(1), try num(2), try num(3)))
-        case "cluster": f.clusters.append((try num(1), try num(2)))
-        case "caret": f.slot = try num(1); f.byte = try num(2); sawCaret = true
-        default: throw HostError.parse("unknown line: \(s)")
+        while let line = nextLine() {
+            let f = line.split(separator: " ", omittingEmptySubsequences: false)
+            switch f.first {
+            case "shape":
+                guard f.count >= 4, f[2] == "0" || f[2] == "1" else { fail("bad call `\(line)`") }
+                let text = f[3...].joined(separator: " ")
+                let glyphs = shaper.shape(text, size: number(f[1]), rtl: f[2] == "1")
+                var reply = "shaped \(glyphs.count)\n"
+                for g in glyphs { reply += "\(g.0) \(g.1) \(String(format: "%.4f", Double(g.2))) \(g.3)\n" }
+                toChild.fileHandleForWriting.write(reply.data(using: .utf8)!)
+            case "fill":
+                guard f.count == 6 else { fail("bad call `\(line)`") }
+                pending.append(.fill(CGRect(x: number(f[1]), y: number(f[2]), width: number(f[3]), height: number(f[4])), color(String(f[5]))))
+            case "draw":
+                guard f.count == 4, let h = Int(f[1]), h >= 0, h < shaper.fonts.count, let n = Int(f[3]), n >= 0
+                else { fail("bad call `\(line)`") }
+                var glyphs: [CGGlyph] = []
+                var points: [CGPoint] = []
+                for _ in 0..<n {
+                    guard let g = nextLine() else { fail("child closed during draw") }
+                    let p = g.split(separator: " ")
+                    guard p.count == 3, let id = CGGlyph(p[0]) else { fail("bad glyph `\(g)`") }
+                    glyphs.append(id)
+                    points.append(CGPoint(x: number(p[1]), y: number(p[2])))
+                }
+                pending.append(.glyphs(shaper.fonts[h], glyphs, points, color(String(f[2]))))
+            case "present":
+                let commands = pending
+                pending = []
+                DispatchQueue.main.async { self.onPresent(commands) }
+            case "next":
+                lock.lock()
+                if queue.isEmpty { waiting = true } else { write(queue.removeFirst()) }
+                lock.unlock()
+            default:
+                fail("unknown call `\(line)`")
+            }
         }
+        child.waitUntilExit()
+        let status = child.terminationStatus
+        if status != 0 { exit(status) }
+        lock.lock(); let quit = quitSent; lock.unlock()
+        if !quit { fail("the program exited without being sent quit") }
+        exit(0)
     }
-    guard sawCaret, !f.runs.isEmpty else { throw HostError.parse("no caret or no runs in:\n\(out)") }
-    return f
 }
 
-func runLawh(_ program: String, slot: Int, key: String) throws -> Frame {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: program)
-    p.arguments = ["--slot", String(slot), "--key", key]
-    let out = Pipe(), err = Pipe()
-    p.standardOutput = out
-    p.standardError = err
-    try p.run()
-    let data = out.fileHandleForReading.readDataToEndOfFile()
-    let errData = err.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
-    guard p.terminationStatus == 0 else {
-        throw HostError.program("exit \(p.terminationStatus): \(String(decoding: errData, as: UTF8.self))")
-    }
-    return try parseFrame(String(decoding: data, as: UTF8.self))
-}
-
-/// One laid-out run: its CTLine, its x origin and each of its clusters' [left, right) in view coordinates.
-struct PlacedRun {
-    var line: CTLine
-    var x: CGFloat
-    var width: CGFloat
-    var level: Int
-}
-
-final class LineView: NSView {
-    let program: String
-    var frameData: Frame
-    var error: String?
-    let font = NSFont.systemFont(ofSize: 44)
-    let small = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-
-    init(program: String, frame: Frame) {
-        self.program = program
-        self.frameData = frame
-        super.init(frame: NSRect(x: 0, y: 0, width: 900, height: 300))
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var acceptsFirstResponder: Bool { true }
+/// The surface: replays the last presented commands. Top-left origin, y down.
+final class Surface: NSView {
+    var commands: [Command] = []
     override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
 
-    func press(_ key: String) {
-        do {
-            frameData = try runLawh(program, slot: frameData.slot, key: key)
-            error = nil
-        } catch {
-            self.error = "\(error)"
+    override func draw(_ dirty: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        for c in commands {
+            switch c {
+            case let .fill(rect, color):
+                ctx.setFillColor(color)
+                ctx.fill(rect)
+            case let .glyphs(font, glyphs, points, color):
+                ctx.saveGState()
+                ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+                ctx.setFillColor(color)
+                // Positions are in text space, which the flipped text matrix maps y to -y.
+                let textPoints = points.map { CGPoint(x: $0.x, y: -$0.y) }
+                CTFontDrawGlyphs(font, glyphs, textPoints, glyphs.count, ctx)
+                ctx.restoreGState()
+            }
         }
-        needsDisplay = true
+    }
+
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        host?.send("resize \(Int(size.width)) \(Int(size.height))")
     }
 
     override func keyDown(with event: NSEvent) {
-        let cmd = event.modifierFlags.contains(.command)
+        let command = event.modifierFlags.contains(.command)
         switch event.keyCode {
-        case 123: press(cmd ? "home" : "left")
-        case 124: press(cmd ? "end" : "right")
-        case 115: press("home")
-        case 119: press("end")
+        case 123: host?.send(command ? "key home" : "key left")
+        case 124: host?.send(command ? "key end" : "key right")
+        case 115: host?.send("key home")
+        case 119: host?.send("key end")
         default: super.keyDown(with: event)
         }
-    }
-
-    /// The UTF-8 bytes [a, b) of the frame's text as a String.
-    func slice(_ a: Int, _ b: Int) -> String {
-        let bytes = Array(frameData.text.utf8)
-        return String(decoding: bytes[a..<b], as: UTF8.self)
-    }
-
-    /// Lays out each run in Lawh's visual order, with a direction override from its level.
-    func placeRuns() -> [PlacedRun] {
-        var x: CGFloat = 40
-        var placed: [PlacedRun] = []
-        for r in frameData.runs {
-            let dir: NSWritingDirection = r.level % 2 == 1 ? .rightToLeft : .leftToRight
-            let para = NSMutableParagraphStyle()
-            para.baseWritingDirection = dir
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: NSColor.labelColor,
-                .paragraphStyle: para,
-                .writingDirection: [dir.rawValue | NSWritingDirectionFormatType.override.rawValue],
-            ]
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: slice(r.start, r.until), attributes: attrs))
-            let w = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-            placed.append(PlacedRun(line: line, x: x, width: w, level: r.level))
-            x += w
-        }
-        return placed
-    }
-
-    /// [left, right) of each cluster in visual order, from the glyphs of the run holding it.
-    func clusterEdges(_ placed: [PlacedRun]) -> [(CGFloat, CGFloat)] {
-        var edges: [(CGFloat, CGFloat)] = []
-        for (ri, r) in frameData.runs.enumerated() {
-            let pr = placed[ri]
-            let text = slice(r.start, r.until)
-            // UTF-16 offset within the run of each byte offset within it.
-            var u16At: [Int: Int] = [0: 0]
-            var b = 0, u = 0
-            for ch in text.unicodeScalars {
-                b += String(ch).utf8.count
-                u += String(ch).utf16.count
-                u16At[b] = u
-            }
-            // Each glyph's x range, keyed by its string index.
-            var glyphs: [(idx: Int, l: CGFloat, r: CGFloat)] = []
-            for run in CTLineGetGlyphRuns(pr.line) as! [CTRun] {
-                let n = CTRunGetGlyphCount(run)
-                var idx = [CFIndex](repeating: 0, count: n)
-                var pos = [CGPoint](repeating: .zero, count: n)
-                var adv = [CGSize](repeating: .zero, count: n)
-                CTRunGetStringIndices(run, CFRange(location: 0, length: n), &idx)
-                CTRunGetPositions(run, CFRange(location: 0, length: n), &pos)
-                CTRunGetAdvances(run, CFRange(location: 0, length: n), &adv)
-                for i in 0..<n { glyphs.append((idx[i], pr.x + pos[i].x, pr.x + pos[i].x + adv[i].width)) }
-            }
-            for c in frameData.clusters where c.start >= r.start && c.start < r.until {
-                let lo = u16At[c.start - r.start] ?? 0
-                let hi = u16At[min(c.until, r.until) - r.start] ?? lo
-                let mine = glyphs.filter { $0.idx >= lo && $0.idx < hi }
-                if let l = mine.map({ $0.l }).min(), let rr = mine.map({ $0.r }).max() {
-                    edges.append((l, rr))
-                } else {
-                    let at = edges.last?.1 ?? pr.x
-                    edges.append((at, at))
-                }
-            }
-        }
-        return edges
-    }
-
-    override func draw(_ dirty: NSRect) {
-        NSColor.textBackgroundColor.setFill()
-        bounds.fill()
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let placed = placeRuns()
-        let edges = clusterEdges(placed)
-        let baseline: CGFloat = 130
-
-        // Run bands: even levels blue, odd levels orange, so the visual order Lawh chose is visible.
-        for p in placed {
-            (p.level % 2 == 1 ? NSColor.systemOrange : NSColor.systemBlue).withAlphaComponent(0.13).setFill()
-            NSRect(x: p.x, y: baseline - 60, width: p.width, height: 84).fill()
-            let tag = NSAttributedString(string: "L\(p.level) \(p.level % 2 == 1 ? "←" : "→")",
-                                         attributes: [.font: small, .foregroundColor: NSColor.secondaryLabelColor])
-            tag.draw(at: NSPoint(x: p.x + 2, y: baseline + 28))
-        }
-
-        // Glyphs: flip back for CoreText.
-        ctx.saveGState()
-        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        for p in placed {
-            ctx.textPosition = CGPoint(x: p.x, y: baseline)
-            CTLineDraw(p.line, ctx)
-        }
-        ctx.restoreGState()
-
-        // Caret: slot k sits on the right edge of visual cluster k-1, or the left edge of cluster 0.
-        let k = frameData.slot
-        let cx: CGFloat = edges.isEmpty ? 40 : (k == 0 ? edges[0].0 : edges[min(k, edges.count) - 1].1)
-        NSColor.systemRed.setFill()
-        NSRect(x: cx - 1, y: baseline - 52, width: 2.5, height: 66).fill()
-
-        let info = "caret slot \(k) of \(edges.count)   logical byte \(frameData.byte)   base level \(frameData.base)"
-        NSAttributedString(string: info, attributes: [.font: small, .foregroundColor: NSColor.labelColor])
-            .draw(at: NSPoint(x: 40, y: 200))
-        let help = "← → move by grapheme (visual)   Home/End or ⌘←/⌘→   order, levels and caret: Lawh kit.ui.text"
-        NSAttributedString(string: help, attributes: [.font: small, .foregroundColor: NSColor.secondaryLabelColor])
-            .draw(at: NSPoint(x: 40, y: 224))
-        if let e = error {
-            NSAttributedString(string: e, attributes: [.font: small, .foregroundColor: NSColor.systemRed])
-                .draw(at: NSPoint(x: 40, y: 250))
-        }
-    }
-
-    func snapshot(to path: String) throws {
-        let rep = bitmapImageRepForCachingDisplay(in: bounds)!
-        cacheDisplay(in: bounds, to: rep)
-        guard let png = rep.representation(using: .png, properties: [:]) else { throw HostError.program("png") }
-        try png.write(to: URL(fileURLWithPath: path))
     }
 }
 
@@ -248,39 +246,55 @@ guard let program = arg("--program") else {
     exit(2)
 }
 
-let first: Frame
-do {
-    first = try runLawh(program, slot: 0, key: "none")
-} catch {
-    FileHandle.standardError.write("\(error)\n".data(using: .utf8)!)
-    exit(1)
-}
-
+var host: Host? = Host(program: program)
 let app = NSApplication.shared
-let view = LineView(program: program, frame: first)
+let surface = Surface(frame: NSRect(x: 0, y: 0, width: 900, height: 240))
 
 if let png = arg("--snapshot") {
-    view.appearance = NSAppearance(named: .aqua)
-    for k in (arg("--keys") ?? "").split(separator: ",") { view.press(String(k)) }
-    if let e = view.error { FileHandle.standardError.write("\(e)\n".data(using: .utf8)!); exit(1) }
-    do { try view.snapshot(to: png) } catch { FileHandle.standardError.write("\(error)\n".data(using: .utf8)!); exit(1) }
-    print("caret slot \(view.frameData.slot) byte \(view.frameData.byte) -> \(png)")
-    exit(0)
+    let keys = (arg("--keys") ?? "").split(separator: ",").map(String.init)
+    for k in keys where !["left", "right", "home", "end"].contains(k) {
+        FileHandle.standardError.write("lawh-host: unknown key `\(k)`; expected left, right, home or end\n".data(using: .utf8)!)
+        exit(2)
+    }
+    surface.appearance = NSAppearance(named: .aqua)
+    var frames = 0
+    host!.onPresent = { commands in
+        surface.commands = commands
+        frames += 1
+        guard frames == keys.count + 1 else { return }
+        let rep = surface.bitmapImageRepForCachingDisplay(in: surface.bounds)!
+        surface.cacheDisplay(in: surface.bounds, to: rep)
+        guard let data = rep.representation(using: .png, properties: [:]) else { fail("cannot encode the PNG") }
+        do { try data.write(to: URL(fileURLWithPath: png)) } catch { fail("cannot write \(png): \(error)") }
+        print("\(frames) frames -> \(png)")
+        host!.send("quit")
+    }
+    host!.send("resize 900 240")
+    for k in keys { host!.send("key \(k)") }
+    host!.start()
+    app.run()
 }
 
 app.setActivationPolicy(.regular)
-let window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable, .miniaturizable],
+host!.onPresent = { commands in
+    surface.commands = commands
+    surface.needsDisplay = true
+}
+let window = NSWindow(contentRect: surface.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                       backing: .buffered, defer: false)
 window.title = "Lawh — BiDi caret demo"
-window.contentView = view
+window.contentView = surface
 window.center()
-window.makeKeyAndOrderFront(nil)
-window.makeFirstResponder(view)
 
-final class Delegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) { host?.send("quit") }
 }
 let delegate = Delegate()
 app.delegate = delegate
+window.delegate = delegate
+host!.send("resize \(Int(surface.frame.width)) \(Int(surface.frame.height))")
+host!.start()
+window.makeKeyAndOrderFront(nil)
+window.makeFirstResponder(surface)
 app.activate(ignoringOtherApps: true)
 app.run()

@@ -4,7 +4,8 @@
 #   scripts/demo-macos.sh                                   # open the window; arrows move the caret
 #   scripts/demo-macos.sh --snapshot <png> --keys right,... # render off-screen to a PNG and exit
 #
-# Needs bayan (scripts/install-bayan.sh, pinned v0.4.4) and Xcode's swiftc. Builds into out/demo/.
+# Needs bayan (scripts/install-bayan.sh, pinned v0.4.4) and Xcode's swiftc. Builds into out/demo/. The Swift host
+# is a temporary stand-in until Bayān FFI (docs/architecture/001-platform-boundary.md).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
