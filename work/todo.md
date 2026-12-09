@@ -15,6 +15,21 @@ Small, clear, and could be picked up without a design decision.
   (`tests/node.test.byn`) read files (Bayān 0.4.4 gap: capabilities bound tests and library alike).
 - Replace kit.ui.node's `u32` state word with `Set<StateFlag>` when Bayān ships `Set<T>` (not in 0.4.4).
 - Rename `StateFlag.ticked` to `checked` if Bayān ever makes `checked` contextual; it is a reserved keyword in 0.4.4.
+- LOW (review 2026-12-09): `dump` (`src/kit/ui/node/node.byn:374`) calls `depthAt` per node, O(n·depth); carry the
+  depth in the pre-order walk (10k-deep chain: ~50M parent steps per dump).
+- LOW (review 2026-12-09): `insert(…, at: childCount)` (`node.byn:235-239`, `childAt` 413-423) walks the sibling list
+  though `lastChildren[p]` is known; N appends via `insert` cost O(N²). Short-cut the end position.
+- LOW (review 2026-12-09): `service` (`node.byn:344-345`) builds a `List<i32>` on an idle frame; return early when
+  `marks[0] == 0` (constitution: zero work when idle).
+- LOW (review 2026-12-09): remove, relocate and clearRegion (`node.byn:246-249`, 263-271, 330-335) leave `descendant`
+  marks on the old ancestor chain with nothing pending below; the next walk visits that stale path, so the R6 bound
+  holds only right after a serviced walk. Clear stale marks on the way up, plus a test.
+- LOW (review 2026-12-09): `tests/node.test.byn:384-385` asserts `1 + d + siblings`; spec R6 acceptance still says
+  `d + siblings`. Settle with the open-question proposal in `001-spec.md`.
+- LOW (review 2026-12-09): the slot-retire branch (`node.byn:544-547`, generation at `u32` max) has no test; needs a
+  test-only way to set a slot's generation.
+- LOW (review 2026-12-09): a `NodeId` from another window's table resolves silently (`node.byn:148-151`; every table
+  starts root `{0,1}`); add a per-table tag before the accessibility bridge holds ids across windows.
 
 ## Later
 
