@@ -12,3 +12,5 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 - `package.byn` `capabilities: []` makes any test that reads `testdata/` fail with BYN6004; it needs `.fs`.
 - Two `.byn` files in one directory are one module; a generator under `tools/unicode/` must start with `#!` to run as its own program.
 - Bayān 0.4.4: every parameter after the first needs a particle (`from`, `to`, `until`, `through`, `at`, `by`, `for`, `as`); `let (a, b) = f()` does not parse; `x.removeLast()` must be `let _ = x.removeLast()`.
+- Before a break-check, commit the fix you are testing: `git checkout -- <file>` restores the last commit and silently drops uncommitted fixes.
+- UAX #9 X10: sos/eos come from the X1–X8 embedding levels; keep them in a separate list, because I1–I2 of an earlier sequence rewrite the shared levels.
