@@ -5,7 +5,8 @@ redraw), File Pilot-class size (2–3 MB apps), low memory, CSS-like styling com
 Arabic and Hebrew text. Bayān code imports it as `kit.ui`. Its first app is Midad, the editor
 (`~/Developer/ikhbat.org/midad`).
 
-No code yet. Plan: `docs/handoffs/2026-12-09-lawh-start.md`. Background: `docs/design/2026-12-09-kit-ui-decisions-so-far.md`
+Code so far: `kit.ui.node` (`src/kit/ui/node/`, spec 001) and `kit.ui.text` (`src/kit/ui/text/`, spec 002).
+Plan: `docs/handoffs/2026-12-09-lawh-start.md`. Background: `docs/design/2026-12-09-kit-ui-decisions-so-far.md`
 (decisions), `docs/design/2026-12-09-kit-ui-what-it-takes.md` (sizing, memory, order),
 `docs/design/2026-12-09-loom-what-to-borrow.md` (the earlier Rust attempt).
 
@@ -15,14 +16,20 @@ Not runnable yet.
 
 ## Build and test
 
-Not set up yet; spec 001 defines them (`bayan test` golden suite, golden images for the renderer).
+```
+bayan=$(bash scripts/install-bayan.sh)   # pinned Bayān 0.4.4 into tmp/bayan/, prints its path
+"$bayan" test                            # runs the test suite (98 tests, all pass, at 8fcdd1e)
+bash scripts/check-unicode-tables.sh     # generated tables and test data match a fresh run
+```
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `src/` | The library (not created yet) |
-| `tests/` | Golden cases and golden images (not created yet) |
+| `src/` | The library: `src/kit/ui/<name>/`, imported as `kit.ui.<name>` |
+| `tests/` | `<name>.test.byn` tests and golden cases (golden images not created yet) |
+| `testdata/` | Vendored Unicode files, node and width golden data the generated tests come from |
+| `tools/` | Bayān generators for the Unicode tables and node goldens |
 | `work/` | Current work: tasklist, status window, backlog, milestones |
 | `docs/` | Specs, plans, architecture, decisions, conventions, lessons |
 | `scripts/` | Operational scripts. `scripts/cleanup/` is written but never run |
