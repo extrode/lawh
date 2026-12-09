@@ -32,16 +32,20 @@ in `docs/design/2026-12-09-loom-what-to-borrow.md`.
 
 1. Spec 001 (node table): ids, roles, names, state flags as pseudo-classes, dirty bits with descendant
    propagation. Borrow Loom's `02-deep-design.md:99-139`.
-2. Spec 002 (renderer): display list chunked per node, damage rectangles in the back-end contract, software
+2. Spec 002 (text layer `kit.ui.text`): UAX #9, UAX #29, width; imports only core and std so it can move to
+   Bayān `std.text` later (decision 001). Midad's buffer and cursor depend on it.
+3. Spec 003 (renderer): display list chunked per node, damage rectangles in the back-end contract, software
    rasterizer for rects, rounded rects, borders and coverage-mask glyph blits; golden-image format and harness.
-3. Spec 003 (layout): flex subset, measure/arrange, logical→physical resolution per node.
-4. Spec 004 (style compiler): CSS subset, selectors, cascade at build time into typed style groups; rejects
+4. Spec 004 (layout): flex subset, measure/arrange, logical→physical resolution per node.
+5. Spec 005 (style compiler): CSS subset, selectors, cascade at build time into typed style groups; rejects
    unknown properties and dead selectors.
+
+## Decided
+
+- 2026-12-09: hybrid core; text layer in Lawh, promotable to Bayān `std.text`
+  (`docs/decisions/2026-12-09-001-hybrid-core-and-text-home.md`).
 
 ## Open owner calls
 
-1. Retained or immediate core (recommended: hybrid, static node table plus re-evaluated dirty regions).
-2. Where the text layer lives: Midad's spec 001 builds it today. Recommended: it lives in Lawh (`kit.ui.text`) and
-   Midad uses it, so the second app gets it for free.
-3. Priority of Bayān spec 023 phase 4 (FFI); Lawh phase 1 and Midad's window both wait on it.
-4. Software-only v1, or software plus a GPU back end before the memory goal counts as met.
+1. Priority of Bayān spec 023 phase 4 (FFI); Lawh phase 1 and Midad's window both wait on it.
+2. Software-only v1, or software plus a GPU back end before the memory goal counts as met.
