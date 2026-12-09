@@ -8,4 +8,7 @@ When you (an agent) learn something that would have saved you a mistake — a bu
 non-obvious dependency, a trap in the codebase — APPEND it here (one terse imperative line) so the
 next agent doesn't hit it. Keep entries true; delete stale ones.
 
-- (nothing yet)
+- unicode.org is blocked by the cloud egress proxy (403 "no rule or network setting allows this host"); vendor Unicode files from a machine that can reach it.
+- `package.byn` `capabilities: []` makes any test that reads `testdata/` fail with BYN6004; it needs `.fs`.
+- Two `.byn` files in one directory are one module; a generator under `tools/unicode/` must start with `#!` to run as its own program.
+- Bayān 0.4.4: every parameter after the first needs a particle (`from`, `to`, `until`, `through`, `at`, `by`, `for`, `as`); `let (a, b) = f()` does not parse; `x.removeLast()` must be `let _ = x.removeLast()`.
