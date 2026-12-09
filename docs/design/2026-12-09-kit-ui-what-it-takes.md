@@ -14,7 +14,7 @@ and its rhun report, `docs/STATUS.md`. Line counts are estimates from other proj
   plus `@cLayout` structs are missing too. This is the same gate as Midad's window, spec 023 phase 4, and no tasks are
   written for it yet.
 - **Build it under a real app, not ahead of one.** Loom stalled as a framework without an app. Midad (the editor,
-  `~/Developer/ikhbat.org/midad`) needs the bottom half of kit.ui anyway: platform layer, renderer, glyph cache, shaping,
+  `~/Developer/extrode.com/midad`) needs the bottom half of kit.ui anyway: platform layer, renderer, glyph cache, shaping,
   BiDi, a text cursor. Build those for Midad, inside kit.ui, and grow controls, markup and CSS once a second screen needs
   them. `docs/bayan-views.md` already says "build one `kit.ui` screen before freezing details".
 - **Move text input from last to first.** The decided build order puts it at step 6; that is where Loom died. Midad's
