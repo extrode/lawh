@@ -42,6 +42,7 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 - Map kit.ui.node roles to ARIA, or widen the closed list of 30 (needs the owner, spec 001 open question).
 - Bayān 0.4.4 enforces a particle on every labelled required parameter (BYN5006), though spec §10 (Q1312) lets a
   parameter use its own name; APIs are shaped around particles until the compiler follows the spec (Bayān gap).
+- Bayān gap: no tuple destructuring in `let` (`let (a, b) = f()`); `kit.ui.text` `decodeAt` packs two values into an i64 instead. Revisit when Bayān has it.
 
 ## Dropped
 
