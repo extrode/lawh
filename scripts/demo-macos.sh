@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Lawh BiDi caret demo on macOS: builds the Lawh program and the Swift host, then opens the window.
+#
+#   scripts/demo-macos.sh                                   # open the window; arrows move the caret
+#   scripts/demo-macos.sh --snapshot <png> --keys right,... # render off-screen to a PNG and exit
+#
+# Needs bayan (scripts/install-bayan.sh, pinned v0.4.4) and Xcode's swiftc. Builds into out/demo/.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+[[ "$(uname)" == Darwin ]] || { echo "demo-macos.sh: macOS only" >&2; exit 2; }
+bayan="${BAYAN:-$(command -v bayan || true)}"
+[[ -n "$bayan" ]] || { echo "demo-macos.sh: no bayan; run scripts/install-bayan.sh and set BAYAN" >&2; exit 2; }
+
+mkdir -p out/demo
+log=out/demo/build.log
+"$bayan" build demo/bidi-caret/main.byn -o out/demo/lawh-bidi-caret-core >"$log" 2>&1 \
+  || { tail -30 "$log" >&2; echo "demo-macos.sh: bayan build failed (full log: $log)" >&2; exit 1; }
+xcrun swiftc -O -o out/demo/lawh-bidi-caret demo/bidi-caret/macos/main.swift >>"$log" 2>&1 \
+  || { tail -30 "$log" >&2; echo "demo-macos.sh: swiftc failed (full log: $log)" >&2; exit 1; }
+
+exec out/demo/lawh-bidi-caret --program "$root/out/demo/lawh-bidi-caret-core" "$@"
