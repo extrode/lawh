@@ -11,7 +11,6 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 Small, clear, and could be picked up without a design decision.
 
-- Vendor Unicode 18.0.0 for kit.ui.text: run `bash scripts/fetch-unicode.sh` where www.unicode.org is reachable, then `bayan run tools/unicode/gen-graphemes.byn`, commit, `bayan test` (spec 002; blocked in the ccc session, see docs/handoffs/2026-12-09-graphemes-width-result.md)
 - Call `scripts/check-unicode-tables.sh` from CI once the tables are in (spec 002 R7 fresh-run, R8 imports)
 
 ## Later

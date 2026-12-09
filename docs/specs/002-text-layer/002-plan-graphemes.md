@@ -117,6 +117,9 @@ files; exit 1 on any difference. CI can call it; the report says so.
 - **Unicode 18.0.0 rule changes.** UAX #29 changes between versions (GB9c in 15.1, InCB values since). The rules are
   coded from the 18.0.0 UAX #29 text, and the conformance file is the judge; any rule this plan lists that the file
   contradicts follows the file.
+  As found: 18.0.0 relaxed GB9c (the test file calls it rule 9.3) to `Linker [Extend|Linker]* × Consonant`, with no
+  consonant needed before the linker, and made some letters Linkers (U+1CF5..1CF6, U+11A3A). The 15.1 form failed 10
+  conformance lines until the code followed the file.
 - **Large const arrays in 0.4.4.** Range tables keep N in the low thousands; if the compiler limits array literal
   size, the tables split into several consts. Bayān gap logged.
 - **Previous-boundary back-walk.** The safe-break-point argument is the subtle part; L-b over every offset of every

@@ -2,113 +2,100 @@
 
 Brief: `2026-12-09-1832-ccc-graphemes-width.md`. Branch `feat/002-graphemes-width`, not merged.
 
-## Status: blocked on the Unicode data download
+## Status: done; all tests pass on Unicode 18.0.0
 
-The code, generator, tests and scripts are done and tested against a hand-made fixture. The Unicode 18.0.0 files are
-**not vendored**, so the real tables and conformance data are not generated or committed. This branch's
-`bayan test` does not compile until they are.
+- `bayan test`: **21 passed, 0 failed** (the 20 original tests plus one for the rule fixed below).
+- **Conformance (R1): 853 / 853 lines of `GraphemeBreakTest.txt` (18.0.0) pass.**
+- Width golden (R5): 38 / 38.
+- `scripts/check-unicode-tables.sh`: `SHA256SUMS` verify, a fresh generator run is byte-identical to the checked-in
+  tables and test data (R7), and the module imports only core/std (R8).
 
-**The exact download error.** This session's network policy refuses `www.unicode.org`. Each of the five files:
+The owner vendored the data (`3f33261`) and generated the tables (`76542d8`) on a machine that could reach
+unicode.org. The ccc session could not: `www.unicode.org` → `curl: (56) CONNECT tunnel failed, response 403`.
 
-```
-$ curl -fsS -o EastAsianWidth.txt https://www.unicode.org/Public/18.0.0/ucd/EastAsianWidth.txt
-curl: (56) CONNECT tunnel failed, response 403
-[agent-proxy] www.unicode.org:443 — connect_rejected, HTTP 403 (the egress proxy refused the connection)
-```
-
-I tried twice, an hour apart. No mirror was used, because the files' origin could not be checked against
-anything.
-
-**`bayan test` on the branch as committed** (no generated files):
+## The 10 lines that failed with real data (843 / 853), and why
 
 ```
-error BYN2001: `propStarts` is not defined          (and propValues, widthStarts, widthValues, tablesVersion)
-error BYN2001: `graphemeBreakCases` is not defined  (tests)
-error BYN2001: `widthGolden` is not defined         (tests)
+÷ 094D × 0915 ÷                 VIRAMA (Linker) × KA                    no consonant before the linker
+÷ 094D × 0308 × 0915 ÷          VIRAMA, DIAERESIS (Extend) × KA          same, with an Extend between
+÷ 1CF5 × 0915 ÷                 VEDIC JIHVAMULIYA (Linker, a letter) × KA
+÷ 1CF5 × 0308 × 0915 ÷          same, with an Extend between
+÷ 0061 × 094D × 0924 ÷          a, VIRAMA × TA                           base is not a consonant
+÷ 003F × 094D × 0924 ÷          ?, VIRAMA × TA                           same
+÷ 1B05 × 1B44 × 1B33 × 1B03 ÷   BALINESE AKARA (a vowel), ADEG ADEG (Linker) × HA
+÷ 1CF5 × 0995 ÷                 VEDIC JIHVAMULIYA × BENGALI KA
+÷ 1CF6 × 09AA ÷                 VEDIC UPADHMANIYA × BENGALI PA
+÷ 11A3A × 11A0B ÷               ZANABAZAR CLUSTER-INITIAL RA (Linker, a letter) × ZANABAZAR KA
 ```
 
-**To finish, on a machine that can reach unicode.org:**
+**Cause.** In every one of these lines the test file names rule `[9.3]` for the `×` before the consonant. In Unicode
+18.0.0 that rule is `InCB=Linker [InCB=Extend | InCB=Linker]* × InCB=Consonant`. The segmenter still used the
+15.1–17.0 form of GB9c, `Consonant [Extend Linker]* Linker [Extend Linker]* × Consonant`, so it broke before the
+consonant whenever no consonant came before the linker. 18.0.0 also gives InCB=Linker to three letters that have
+Grapheme_Cluster_Break Other: U+1CF5, U+1CF6 and U+11A3A. A cluster can therefore *start* with a linker, which
+accounts for four of the lines.
 
-```
-bash scripts/fetch-unicode.sh                         # testdata/unicode/18.0.0/** + SHA256SUMS
-bayan=$(bash scripts/install-bayan.sh)
-"$bayan" run tools/unicode/gen-graphemes.byn          # writes the 2 tables + 2 test-data files
-"$bayan" test                                         # expect 20 passed; R1 prints "n / n lines pass"
-bash scripts/check-unicode-tables.sh                  # R7 fresh run identical, R8 imports
-git add testdata/unicode src/kit/ui/text/*-tables.byn tests/grapheme-break-cases.test.byn tests/width-golden.test.byn
-```
+**Fix** (`src/kit/ui/text/graphemes.byn`, `advanced`). The conjunct state becomes 2 on any Linker. It stays 2
+through Extend, and through Linker, which sets it again. Anything else resets it. `breaks` is unchanged: a
+Consonant joins when the state is 2. The restart-at-any-boundary argument behind R2 still holds. A boundary can
+come right before a linker only when that linker is a letter (GCB Other), and a scan that starts there sets the
+state from the linker itself. `isSureBoundary` already counted a Linker/Extend → Consonant pair as unsure.
+New test: `R1: a linker joins the next consonant with no consonant before it (UAX #29 18.0 rule 9.3)`.
 
-If R1 fails on some lines, the most likely cause is a UAX #29 rule change in 18.0 that this code does not have. The
-test prints the first 10 failing lines. The golden width table uses real 18.0 property values as far as known; any
-line that fails there is a golden or rule question, not a typo to paper over.
-
-## Changes by file
+## Changes by file (whole branch)
 
 | File | Change |
 |---|---|
-| `src/kit/ui/text/graphemes.byn` | UTF-8 decoding with one-cluster-per-invalid-byte; UAX #29 rules GB3–GB13, GB9c, GB999; `graphemeEnd`, `graphemeCount`, `nextBoundary`, `previousBoundary`, `isBoundary`. Next/previous walk back to a pair the rules alone break, then scan forward (R2) |
+| `src/kit/ui/text/graphemes.byn` | UTF-8 decoding, one cluster per invalid byte; UAX #29 18.0.0 rules; `graphemeEnd`, `graphemeCount`, `nextBoundary`, `previousBoundary`, `isBoundary`. Next/previous walk back to a pair the rules alone break, then scan forward (R2) |
 | `src/kit/ui/text/width.byn` | `width(cluster)` 0/1/2 by nine numbered rules in its header; `columns(text)` |
-| `src/kit/ui/text/text.byn` | `unicodeVersion()` returns the generated `tablesVersion` (will be `"18.0.0"`) |
-| `tools/unicode/gen-graphemes.byn` | Bayān generator: UCD files → packed range tables + test-data consts; version read from the data |
-| `scripts/fetch-unicode.sh` | vendors the five files, writes `SHA256SUMS` |
-| `scripts/check-unicode-tables.sh` | checksums, fresh-run `cmp` (R7), import check (R8) |
+| `src/kit/ui/text/text.byn` | `unicodeVersion()` returns the generated `tablesVersion`, `"18.0.0"` |
+| `src/kit/ui/text/{grapheme,width}-tables.byn` | generated (owner commit `76542d8`); match a fresh run |
+| `tools/unicode/gen-graphemes.byn` | the generator: UCD files → packed range tables + test-data consts |
+| `scripts/fetch-unicode.sh`, `scripts/check-unicode-tables.sh` | vendoring; R7 fresh-run and R8 import check |
+| `testdata/unicode/18.0.0/**`, `SHA256SUMS` | vendored (owner commit `3f33261`) |
 | `testdata/width/width-golden.txt` | 38 golden widths, each citing its rule |
 | `tests/graphemes.test.byn`, `tests/width.test.byn` | conformance, L-a, L-b, fuzz, golden, rule cases |
+| `tests/grapheme-break-cases.test.byn`, `tests/width-golden.test.byn` | generated test data |
 | `tests/text.test.byn` | expects `"18.0.0"` (the shared smoke test; it had to change with `unicodeVersion`) |
-| `docs/specs/002-text-layer/002-plan-graphemes.md` | the plan, updated with what was built |
-| `docs/specs/002-text-layer/002-spec.md` | ccc proposals under *Open questions* |
-| `work/todo.md`, `docs/lessons/for-ai.md` | vendoring step, Bayān gaps, lessons |
+| `docs/specs/002-text-layer/002-plan-graphemes.md`, `002-spec.md` | the plan as built; ccc proposals under *Open questions* |
+| `work/todo.md`, `docs/lessons/for-ai.md` | Bayān gaps, CI hook; lessons (incl. the 18.0 GB9c change) |
 
 Not touched: `bidi*`, `package.byn`, `.github/`, `dev`, `main`.
 
-## Tests
-
-20 tests. Against the **fixture** tables (a hand-made subset of real property values for about 60 scalars, with 21
-hand-checked conformance lines; kept in `tmp/`, never committed): **19 passed, 1 failed**. The one failure is
-`R7: tables record Unicode 18.0.0`, which is correct, because the fixture's version is `fixture`.
-
-- Fixture conformance: 21 / 21 lines. **Real conformance count: not run** (no data).
-- L-b: next/previous/isBoundary agree with a scan at every offset −1…length+1 of every conformance line and of 2,000
-  seeded random inputs.
-- L-a: 2,000 seeded random inputs (random bytes mixed with rule-exercising scalars): no panic, boundaries strictly
-  increasing from 0 to the length, none inside a valid scalar (checked by a decoder written apart from the module's).
-- The generator's output is byte-identical between runs on the same fixture.
-
-## Break-checks (fixture tables; source restored with `git checkout -- <file>`)
+## Break-checks (real 18.0.0 tables; restored with `git checkout -- <file>`)
 
 | R# | Broke | Failed |
 |---|---|---|
-| R1 | GB9 no longer joins Extend | R1 conformance, R1 mark, R1 GB9c, R9 long runs, R5 golden |
-| R2 | `previousBoundary` returns one cluster too far back | both R2 L-b tests, R1 regional indicators, R2 inside-scalar, R6 invalid bytes, R9 |
-| R5 | East_Asian_Width W counted 1 | R5 golden, R5 sum over clusters |
+| R1 | put back the pre-18.0 GB9c (consonant required) | R1 conformance at 843 / 853 (the 10 lines above), R1 rule 9.3 |
+| R1 | GB9 no longer joins Extend | R1 conformance at 444 / 853, R1 mark, R1 GB9c, R1 rule 9.3, R9, R5 golden at 32 / 38 |
+| R2 | `previousBoundary` returns one cluster too far back | both R2 L-b tests, R2 inside-scalar, R1 regional indicators, R1 rule 9.3, R6 invalid bytes, R9 |
+| R5 | East_Asian_Width W counted 1 | R5 golden at 32 / 38, R5 sum over clusters |
 | R6 | an invalid lead byte swallows the next byte | R6 invalid bytes, R6 overlong/surrogate, R6 L-a fuzz, R2 L-b fuzz, R6 width |
-| R7 | one value edited in `grapheme-tables.byn` | the fresh-run `cmp` in `check-unicode-tables.sh` reports it differs |
-| R8 | `import kit.ui.foo` | the import check in `check-unicode-tables.sh` prints it |
+| R7 | one value edited in `grapheme-tables.byn` | `check-unicode-tables.sh`: "differs from a fresh run", exit 1 |
+| R8 | a file with `import kit.ui.foo` in the module | `check-unicode-tables.sh`: "imports more than core and std", exit 1 |
 | R9 | a `List` allocated in `graphemeCount` | does not compile: BYN6002 "`graphemeCount` uses `alloc` but does not declare it" |
 
 ## Decisions taken
 
 - Ambiguous East Asian width = 1; invalid UTF-8 = one cluster per byte, width 1, `Control` for breaking (brief).
 - Unicode files vendored, not fetched at build time.
-- No `fs` capability added to `package.byn`: the generator writes conformance lines and golden widths as `const`
-  arrays into `tests/*.test.byn`, so the library and its tests stay pure. R7's fresh-run check and R8's import check
-  need file and process access, so they live in `scripts/check-unicode-tables.sh`, not `bayan test`.
-- Out-of-range offsets: `nextBoundary(< 0)` = 0, `previousBoundary(> length)` = length (smallest greater / largest
-  smaller boundary). Added to the spec's open questions.
+- No `fs` capability in `package.byn`: the generator writes conformance lines and golden widths as `const` arrays
+  into `tests/*.test.byn`. R7's fresh-run check and R8's import check live in `scripts/check-unicode-tables.sh`.
+- Out-of-range offsets: `nextBoundary(< 0)` = 0, `previousBoundary(> length)` = length.
 - Width rule order (`width.byn` header): Default_Ignorable before East_Asian_Width (U+3164 is 0), emoji presentation
   by VS16/VS15 and Emoji_Presentation, and a ZWJ sequence takes its first emoji's width.
 
 ## Bayān gaps (0.4.4), in `work/todo.md`
 
-- A struct cannot hold a `ReadOnlySpan<u8>` (BYN3001). So there is no allocation-free `graphemes(text)` view. The
+- A struct cannot hold a `ReadOnlySpan<u8>` (BYN3001). So there is no allocation-free `graphemes(text)` view; the
   iteration step is `graphemeEnd(text, from:)`.
 - A required parameter label must be a particle (BYN5008/BYN5006), though spec §10 allows the parameter's own name.
-  Worked around with particles and small structs.
-- A test reading `testdata/` needs `.fs` in package `capabilities` (BYN6004). Worked around with generated consts.
+- A test reading `testdata/` needs `.fs` in package `capabilities` (BYN6004).
 
 ## Left open
 
-- Vendoring and generating (above). Until then the branch does not compile, so do not merge it.
-- The real R1 conformance count.
-- CI hook for `scripts/check-unicode-tables.sh`.
-- Task T2 is not ticked and the status window is not rolled: the task is not done.
+- CI hook for `scripts/check-unicode-tables.sh` (`work/todo.md`).
+- The structure audit and laws check from `AGENTS.md` were not run: `~/.claude/tools/` and `deno` are not in the ccc
+  image.
+- T2 is not ticked and the status window is not rolled. T2 covers the whole text spec, and BiDi (R3, R4) is still in
+  flight on `feat/002-bidi`.
