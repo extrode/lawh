@@ -24,6 +24,9 @@ Small, clear, and could be picked up without a design decision.
 - LOW (review 2026-12-09): `BidiParagraph.line` panics when `from > until` (`src/kit/ui/text/bidi.byn:144`), with no test:
   Bayān 0.4.4 has no way to assert a panic (Bayān gap). Add one when it does.
 - Call `scripts/check-unicode-tables.sh` from CI once the tables are in (spec 002 R7 fresh-run, R8 imports)
+- LOW (review 2026-12-10): `CaretStops.offset(0)` on an empty line returns 0, not the line's start
+  (`src/kit/ui/text/caret.byn:31`); an empty line at byte x > 0 would insert at the paragraph start. Store the
+  line start in `CaretStops`; test `line(from: x, until: x)`.
 
 ## Later
 
