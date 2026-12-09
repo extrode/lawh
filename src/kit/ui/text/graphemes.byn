@@ -1,0 +1,280 @@
+// kit.ui.text graphemes: extended grapheme cluster boundaries per UAX #29 (spec 002, R1, R2, R6, R9).
+//
+// Text is UTF-8 bytes (`ReadOnlySpan<u8>`), not `string`, because a `string` is always valid and R6 needs invalid
+// input: every byte that does not start a valid shortest-form sequence of a scalar is one unit on its own, has
+// Grapheme_Cluster_Break Control, and so forms a cluster of one byte (GB4, GB5). Offsets are byte offsets. Nothing
+// here allocates (no `uses alloc`) and every call is linear in the bytes it looks at.
+//
+// Boundaries are found by scanning forward from a known boundary. At a boundary the rules need no state from before
+// it (an emoji ZWJ sequence, an Indic conjunct and an Extend run never span one, and a boundary inside a Regional
+// Indicator run always has an even count before it), so a scan can restart at any boundary. `previousBoundary` and
+// `nextBoundary` walk back from the offset to a pair of code points the pair rules alone break (a "sure" boundary),
+// then scan forward: the walk is as long as the clusters around the offset, not the text (R2).
+
+/// Grapheme_Cluster_Break values (low four bits of a property value; the generator numbers them the same).
+const gcbOther: i32 = 0
+const gcbCr: i32 = 1
+const gcbLf: i32 = 2
+const gcbControl: i32 = 3
+const gcbExtend: i32 = 4
+const gcbZwj: i32 = 5
+const gcbRi: i32 = 6
+const gcbPrepend: i32 = 7
+const gcbSpacingMark: i32 = 8
+const gcbL: i32 = 9
+const gcbV: i32 = 10
+const gcbT: i32 = 11
+const gcbLv: i32 = 12
+const gcbLvt: i32 = 13
+
+/// Indic_Conjunct_Break values (bits 5-6 of a property value).
+const incbLinker: i32 = 1
+const incbConsonant: i32 = 2
+const incbExtend: i32 = 3
+
+/// One unit of the text: a scalar and its byte length, or an invalid byte (`scalar` -1, `length` 1).
+struct Unit {
+    i32 scalar
+    i64 length
+}
+
+/// The unit that starts at `at`, which is below the length.
+Unit unitAt(ReadOnlySpan<u8> text, at i64 i) {
+    let b0 = i32(text[i])
+    return Unit { scalar: b0, length: 1 } if b0 < 0x80
+    let n = text.length
+    var need: i64 = 0
+    var lo = 0x80
+    var hi = 0xBF
+    var cp = 0
+    if b0 >= 0xC2 && b0 <= 0xDF {
+        need = 1
+        cp = b0 & 0x1F
+    } else if b0 >= 0xE0 && b0 <= 0xEF {
+        need = 2
+        cp = b0 & 0x0F
+        if b0 == 0xE0 {
+            lo = 0xA0
+        } else if b0 == 0xED {
+            hi = 0x9F
+        }
+    } else if b0 >= 0xF0 && b0 <= 0xF4 {
+        need = 3
+        cp = b0 & 0x07
+        if b0 == 0xF0 {
+            lo = 0x90
+        } else if b0 == 0xF4 {
+            hi = 0x8F
+        }
+    } else {
+        return Unit { scalar: -1, length: 1 }
+    }
+    return Unit { scalar: -1, length: 1 } if i + need >= n
+    let b1 = i32(text[i + 1])
+    return Unit { scalar: -1, length: 1 } if b1 < lo || b1 > hi
+    cp = (cp << 6) | (b1 & 0x3F)
+    for k in 2..=need {
+        let b = i32(text[i + k])
+        return Unit { scalar: -1, length: 1 } if b < 0x80 || b > 0xBF
+        cp = (cp << 6) | (b & 0x3F)
+    }
+    return Unit { scalar: cp, length: need + 1 }
+}
+
+bool isContinuation(u8 b) {
+    return b >= 0x80 && b <= 0xBF
+}
+
+/// The start of the unit that holds the byte at `at` (below the length).
+i64 unitStart(ReadOnlySpan<u8> text, at i64 i) {
+    return i unless isContinuation(text[i])
+    var s = i - 1
+    while s >= 0 && s >= i - 3 && isContinuation(text[s]) {
+        s -= 1
+    }
+    return i if s < 0 || s < i - 3
+    let u = unitAt(text, at: s)
+    return u.scalar >= 0 && s + u.length > i ? s : i
+}
+
+/// The start of the unit that ends at `at` (above 0).
+i64 unitBefore(ReadOnlySpan<u8> text, at i64 i) {
+    return unitStart(text, at: i - 1)
+}
+
+/// The packed grapheme property of a scalar (-1, an invalid byte, is Control).
+i32 propOf(i32 cp) {
+    return gcbControl if cp < 0
+    var lo = 0
+    var hi = propStarts.length
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if propStarts[mid] <= cp {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    return i32(propValues[lo])
+}
+
+i32 gcbOf(i32 prop) {
+    return prop & 0x0F
+}
+
+bool isPictographic(i32 prop) {
+    return (prop & 0x10) != 0
+}
+
+i32 incbOf(i32 prop) {
+    return (prop >> 5) & 0x03
+}
+
+/// Whether the pair rules break between `a` and `b` (GB3 to GB9b, GB999), state left aside.
+bool pairBreaks(i32 a, to i32 b) {
+    return false if a == gcbCr && b == gcbLf
+    return true if a == gcbControl || a == gcbCr || a == gcbLf
+    return true if b == gcbControl || b == gcbCr || b == gcbLf
+    return false if a == gcbL && (b == gcbL || b == gcbV || b == gcbLv || b == gcbLvt)
+    return false if (a == gcbLv || a == gcbV) && (b == gcbV || b == gcbT)
+    return false if (a == gcbLvt || a == gcbT) && b == gcbT
+    return false if b == gcbExtend || b == gcbZwj || b == gcbSpacingMark
+    return false if a == gcbPrepend
+    return true
+}
+
+/// What a forward scan carries from one scalar to the next: the GB11 emoji state (1 after
+/// Extended_Pictographic Extend*, 2 after that and a ZWJ), the length of the Regional Indicator run (GB12, GB13) and
+/// the GB9c conjunct state (1 after a consonant, 2 after a consonant and a linker, Extend and Linker in between),
+/// and the property of the scalar last taken (`prev`).
+struct ScanState {
+    i32 prev = 0
+    i32 emoji = 0
+    i64 regional = 0
+    i32 conjunct = 0
+}
+
+/// The state after a scan has taken a scalar with property `p`.
+ScanState advanced(ScanState s, by i32 p) {
+    let g = gcbOf(p)
+    let c = incbOf(p)
+    var next = ScanState { prev: p }
+    if isPictographic(p) {
+        next.emoji = 1
+    } else if s.emoji == 1 && g == gcbExtend {
+        next.emoji = 1
+    } else if s.emoji == 1 && g == gcbZwj {
+        next.emoji = 2
+    }
+    next.regional = g == gcbRi ? s.regional + 1 : 0
+    if c == incbConsonant {
+        next.conjunct = 1
+    } else if s.conjunct >= 1 && c == incbLinker {
+        next.conjunct = 2
+    } else if s.conjunct >= 1 && c == incbExtend {
+        next.conjunct = s.conjunct
+    }
+    return next
+}
+
+/// Whether there is a break between the scalar last taken in `s` and one with property `b`.
+bool breaks(ScanState s, to i32 b) {
+    let ga = gcbOf(s.prev)
+    let gb = gcbOf(b)
+    return false if s.conjunct == 2 && incbOf(b) == incbConsonant
+    return false if s.emoji == 2 && ga == gcbZwj && isPictographic(b)
+    return false if ga == gcbRi && gb == gcbRi && s.regional % 2 == 1
+    return pairBreaks(ga, to: gb)
+}
+
+/// Whether `at` (strictly inside the text, on a unit start) is a boundary the pair rules decide alone: they break,
+/// and no stateful rule (GB9c, GB11, GB12, GB13) could join the pair.
+bool isSureBoundary(ReadOnlySpan<u8> text, at i64 i) {
+    let a = propOf(unitAt(text, at: unitBefore(text, at: i)).scalar)
+    let b = propOf(unitAt(text, at: i).scalar)
+    let ga = gcbOf(a)
+    let gb = gcbOf(b)
+    return false unless pairBreaks(ga, to: gb)
+    return true if ga == gcbControl || ga == gcbCr || ga == gcbLf || gb == gcbControl || gb == gcbCr || gb == gcbLf
+    return false if ga == gcbZwj && isPictographic(b)
+    return false if ga == gcbRi && gb == gcbRi
+    return false if incbOf(b) == incbConsonant && (incbOf(a) == incbLinker || incbOf(a) == incbExtend)
+    return true
+}
+
+/// The end of the grapheme cluster that starts at `from`, which must be a boundary below the length (0, or an end
+/// this returned): the iteration step, `var i = 0; while i < n { let e = graphemeEnd(text, from: i); …; i = e }`.
+/// It scans forward only, so walking a whole text this way is linear. From an offset that is not a boundary the
+/// result is unspecified; use `nextBoundary` there.
+public i64 graphemeEnd(ReadOnlySpan<u8> text, from i64 start) {
+    let n = text.length
+    let first = unitAt(text, at: start)
+    var state = advanced(ScanState {}, by: propOf(first.scalar))
+    var i = start + first.length
+    while i < n {
+        let u = unitAt(text, at: i)
+        let p = propOf(u.scalar)
+        return i if breaks(state, to: p)
+        state = advanced(state, by: p)
+        i += u.length
+    }
+    return n
+}
+
+/// A sure boundary at or before `at` (0 to the length): the start of the text, the offset's own unit start, or the
+/// nearest sure boundary before it.
+i64 sureBoundary(ReadOnlySpan<u8> text, at i64 offset) {
+    return 0 if text.length == 0
+    var p = offset >= text.length ? unitBefore(text, at: text.length) : unitStart(text, at: offset)
+    while p > 0 && !isSureBoundary(text, at: p) {
+        p = unitBefore(text, at: p)
+    }
+    return p
+}
+
+/// The smallest grapheme boundary greater than `at`: the end of the cluster holding byte `at`, 0 for a negative
+/// offset, and the length from the last cluster on.
+public i64 nextBoundary(ReadOnlySpan<u8> text, at i64 offset) {
+    let n = text.length
+    return n if offset >= n
+    return 0 if offset < 0
+    let target = offset
+    var b = sureBoundary(text, at: target)
+    while b <= target {
+        b = graphemeEnd(text, from: b)
+    }
+    return b
+}
+
+/// The largest grapheme boundary less than `at`: the start of the cluster holding byte `at - 1`, 0 up to the first
+/// cluster's end, and the length for an offset past it.
+public i64 previousBoundary(ReadOnlySpan<u8> text, at i64 offset) {
+    let n = text.length
+    return 0 if offset <= 0 || n == 0
+    return n if offset > n
+    let target = offset
+    var b = sureBoundary(text, at: target - 1)
+    while true {
+        let e = graphemeEnd(text, from: b)
+        return b if e >= target
+        b = e
+    }
+}
+
+/// Whether `at` is a grapheme boundary: 0, the length, and every offset between two clusters.
+public bool isBoundary(ReadOnlySpan<u8> text, at i64 offset) {
+    return false if offset < 0 || offset > text.length
+    return true if offset == 0 || offset == text.length
+    return previousBoundary(text, at: offset + 1) == offset
+}
+
+/// The number of grapheme clusters in `text`.
+public i64 graphemeCount(ReadOnlySpan<u8> text) {
+    var n: i64 = 0
+    var i: i64 = 0
+    while i < text.length {
+        i = graphemeEnd(text, from: i)
+        n += 1
+    }
+    return n
+}
