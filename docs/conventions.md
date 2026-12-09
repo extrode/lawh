@@ -108,6 +108,6 @@ Verified empirically with a canary in each file, both directions. Every other ag
 `AGENTS.md` directly. So there is one source of truth and a one-line shim nobody edits.
 
 ## Specs freshness
-- When code diverges from a shipped spec, update `docs/specs/NNN-*/spec.md` (bump its `Status:`
+- When code diverges from a shipped spec, update `docs/specs/NNN-*/NNN-spec.md` (bump its `Status:`
   and add a `last-verified: 2026-12-09` line). `/spec-status` flags any spec older than its own
   plan/tasks as ⚠ stale.
