@@ -30,6 +30,8 @@ Small, clear, and could be picked up without a design decision.
   test-only way to set a slot's generation.
 - LOW (review 2026-12-09): a `NodeId` from another window's table resolves silently (`node.byn:148-151`; every table
   starts root `{0,1}`); add a per-table tag before the accessibility bridge holds ids across windows.
+- LOW (review 2026-12-09): `BidiParagraph.line` panics when `from > until` (`src/kit/ui/text/bidi.byn:144`), with no test:
+  Bayān 0.4.4 has no way to assert a panic (Bayān gap). Add one when it does.
 
 ## Later
 
