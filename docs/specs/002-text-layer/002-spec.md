@@ -89,3 +89,11 @@ so it can move into Bayān `std.text` later without a rewrite.
   smallest boundary greater / largest boundary less than the offset (ccc proposal).
 - `graphemes` as a borrowing view needs Bayān to store borrows in structs; until then the step is
   `graphemeEnd(text, from:)` (ccc proposal; does the API shape for `std.text` accept this interim name?).
+- R5 exception: U+115F HANGUL CHOSEONG FILLER is width 2, although it is Default_Ignorable_Code_Point (the
+  zero-width rule). It is a leading jamo (Grapheme_Cluster_Break L) that starts a syllable block, its East Asian Width
+  is W, and wcwidth gives 2. In the golden table as `115F` and `115F 1161`.
+- R1 vs R9, Regional Indicators: exact GB12/GB13 pairing depends on the whole run of indicators before an offset, so
+  no bounded search can give it from an arbitrary offset. `kit.ui.text` looks back at most 128 indicators: pairs
+  hold for the first 128 of a run (64 flags), and each indicator after that is a cluster of its own. This is a
+  tailoring of UAX #29 for runs that real text does not have; the conformance file passes in full (853 / 853).
+  (ccc proposal; owner: accept the limit, raise it, or trade R9 for exactness in RI runs?)

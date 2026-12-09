@@ -4,14 +4,65 @@ Brief: `2026-12-09-1832-ccc-graphemes-width.md`. Branch `feat/002-graphemes-widt
 
 ## Status: done; all tests pass on Unicode 18.0.0
 
-- `bayan test`: **21 passed, 0 failed** (the 20 original tests plus one for the rule fixed below).
+- `bayan test` from the package root: **25 passed, 0 failed** (1.5 s).
 - **Conformance (R1): 853 / 853 lines of `GraphemeBreakTest.txt` (18.0.0) pass.**
-- Width golden (R5): 38 / 38.
+- Width golden (R5): 40 / 40.
 - `scripts/check-unicode-tables.sh`: `SHA256SUMS` verify, a fresh generator run is byte-identical to the checked-in
   tables and test data (R7), and the module imports only core/std (R8).
 
 The owner vendored the data (`3f33261`) and generated the tables (`76542d8`) on a machine that could reach
 unicode.org. The ccc session could not: `www.unicode.org` → `curl: (56) CONNECT tunnel failed, response 403`.
+
+## Review fix (MEDIUM): boundary search was O(run) per call, O(n²) per walk
+
+**Finding.** `previousBoundary`, `nextBoundary` and `isBoundary` walked back to a "sure" boundary. That was a pair
+the pair rules alone break and no stateful rule could join, and the walk then scanned forward. `isSureBoundary`
+counted every Extend→Consonant, ZWJ→pictograph and RI→RI pair as unsure. So repeated KA + U+0300, or one long
+Regional Indicator run, had no sure boundary at all, and each call walked to the start of the run. Measured in
+review: 2,000 reps 585 ms, 8,000 reps 8,007 ms, and 16,000 × U+1F1E6 timed out at 60 s.
+
+**Fix** (`51a53d4`, `src/kit/ui/text/graphemes.byn`). `boundaryAt` replaces `isSureBoundary` and decides every
+offset exactly, with bounded look-backs:
+- GB9c: when b is a Consonant and a is InCB Extend or Linker, look back over the InCB Extend/Linker run. Join if it
+  holds a Linker, otherwise break. The run is inside the cluster before, so a lone Extend→Consonant pair (KA + U+0300
+  repeated) is decided after one step back.
+- GB11: when a is ZWJ and b is a pictograph, look back over the Extend run for a pictograph (also within the cluster
+  before).
+- GB12/GB13: count Regional Indicators back, at most `regionalLimit` = 128.
+
+Because every answer is exact, `previousBoundary` returns the first boundary at or before `offset - 1`, and
+`nextBoundary` scans forward once from the first boundary at or before `offset`. Each call costs the clusters on
+either side plus a constant. The forward scan (`scanEnd`) counts indicators back the same way when it starts on one,
+and saturates its count at the limit, so forward and backward agree (L-b holds at every offset).
+
+**The one trade-off: Regional Indicators.** The parity of an RI run at an arbitrary offset depends on the whole run
+before it, so no bounded search can be exact. Within 128 indicators (64 flags) pairing is exact. In a longer run,
+each indicator after the first 128 is a cluster of its own. That is a tailoring of UAX #29 for text that does not
+occur in practice. Conformance still passes 853 / 853. It is recorded in the spec's open questions for the owner:
+accept the limit, raise it, or give up R9 in RI runs for exact pairing.
+
+**Measure.** `public i64 boundaryCost(text, at:)` returns the units `nextBoundary` plus `previousBoundary` examine
+at an offset. It exists for tests and profiling and is not part of the `std.text` shape. A test cannot read a clock
+without a `clock` capability, and a time bound would be flaky, so R9 is tested by operation count.
+
+**New R9 tests** (replacing the old "long runs" test). Both walk a hostile text of at least 64 KB from 0 to the end
+by `nextBoundary` and back by `previousBoundary`, adding `boundaryCost` at every boundary. Both assert the total stays
+within 600 units per boundary visited (2 × 600 × clusters), and both check the cluster counts each way.
+- KA + U+0300 × 13,108 (65,540 B): 13 units per boundary.
+- U+1F1E6 × 16,384 (65,536 B): 389 units per boundary.
+
+The walk stops adding once it passes the budget, so quadratic code fails in seconds rather than minutes.
+
+**Small fixes in the same commit:**
+- `graphemeEnd` clamps `from` (negative → 0, at or past the end → length) instead of panicking at the old line 43.
+- U+115F HANGUL CHOSEONG FILLER has width 2. It is Default_Ignorable, but it is a leading jamo (L, East Asian Width
+  W) that starts a syllable, and wcwidth gives 2. It is in the golden table (`115F`, `115F 1161`) and the spec.
+- `scripts/check-unicode-tables.sh` uses `$BAYAN`, or the `bayan` on `PATH`, when `install-bayan.sh` has no build
+  for the host (anything but Linux x64). It checks the version against the pin, and falls back to `shasum -a 256`
+  where `sha256sum` is missing.
+
+New tests besides R9: the RI limit (`R1: Regional Indicators pair up to 64 flags in a run, then stand alone`),
+`R2: graphemeEnd clamps an offset outside the text`, and a 20,000-mark cluster found from either end.
 
 ## The 10 lines that failed with real data (843 / 853), and why
 
@@ -46,7 +97,7 @@ New test: `R1: a linker joins the next consonant with no consonant before it (UA
 
 | File | Change |
 |---|---|
-| `src/kit/ui/text/graphemes.byn` | UTF-8 decoding, one cluster per invalid byte; UAX #29 18.0.0 rules; `graphemeEnd`, `graphemeCount`, `nextBoundary`, `previousBoundary`, `isBoundary`. Next/previous walk back to a pair the rules alone break, then scan forward (R2) |
+| `src/kit/ui/text/graphemes.byn` | UTF-8 decoding, one cluster per invalid byte; UAX #29 18.0.0 rules; `graphemeEnd`, `graphemeCount`, `nextBoundary`, `previousBoundary`, `isBoundary`, `boundaryCost`. Exact bounded `boundaryAt`; next/previous cost the clusters around the offset (R2, R9) |
 | `src/kit/ui/text/width.byn` | `width(cluster)` 0/1/2 by nine numbered rules in its header; `columns(text)` |
 | `src/kit/ui/text/text.byn` | `unicodeVersion()` returns the generated `tablesVersion`, `"18.0.0"` |
 | `src/kit/ui/text/{grapheme,width}-tables.byn` | generated (owner commit `76542d8`); match a fresh run |
@@ -62,14 +113,17 @@ New test: `R1: a linker joins the next consonant with no consonant before it (UA
 
 Not touched: `bidi*`, `package.byn`, `.github/`, `dev`, `main`.
 
-## Break-checks (real 18.0.0 tables; restored with `git checkout -- <file>`)
+## Break-checks (this round, real 18.0.0 tables; restored with `git checkout -- <file>`)
 
 | R# | Broke | Failed |
 |---|---|---|
-| R1 | put back the pre-18.0 GB9c (consonant required) | R1 conformance at 843 / 853 (the 10 lines above), R1 rule 9.3 |
-| R1 | GB9 no longer joins Extend | R1 conformance at 444 / 853, R1 mark, R1 GB9c, R1 rule 9.3, R9, R5 golden at 32 / 38 |
-| R2 | `previousBoundary` returns one cluster too far back | both R2 L-b tests, R2 inside-scalar, R1 regional indicators, R1 rule 9.3, R6 invalid bytes, R9 |
-| R5 | East_Asian_Width W counted 1 | R5 golden at 32 / 38, R5 sum over clusters |
+| R9 | **the old search**: Extend→Consonant, ZWJ→pictograph and RI→RI unsure again, plus the old scan-forward loops in `nextBoundary`, `previousBoundary` and `isBoundary` | exactly the two new R9 walks, on cost: KA 15,741,057 > budget 15,729,600; RI 19,620,802 > 19,584,000. Conformance and L-b still pass, so the old search was correct but quadratic |
+| R1 | pre-18.0 GB9c in the forward scan | R1 conformance at 843 / 853, R1 rule 9.3, both R2 L-b tests |
+| R2 | GB9c look-back answers the wrong way | both R2 L-b tests, R1 rule 9.3 |
+| R2 | RI parity look-back inverted | both R2 L-b tests, R1 regional indicators, R1 RI limit, R9 RI walk |
+| R2 | `graphemeEnd` no longer clamps past the end | R2 clamping |
+| R5 | U+115F exception removed | R5 golden at 38 / 40 |
+| R5 | East_Asian_Width W counted 1 | R5 golden at 32 / 40, R5 sum over clusters |
 | R6 | an invalid lead byte swallows the next byte | R6 invalid bytes, R6 overlong/surrogate, R6 L-a fuzz, R2 L-b fuzz, R6 width |
 | R7 | one value edited in `grapheme-tables.byn` | `check-unicode-tables.sh`: "differs from a fresh run", exit 1 |
 | R8 | a file with `import kit.ui.foo` in the module | `check-unicode-tables.sh`: "imports more than core and std", exit 1 |
@@ -84,6 +138,9 @@ Not touched: `bidi*`, `package.byn`, `.github/`, `dev`, `main`.
 - Out-of-range offsets: `nextBoundary(< 0)` = 0, `previousBoundary(> length)` = length.
 - Width rule order (`width.byn` header): Default_Ignorable before East_Asian_Width (U+3164 is 0), emoji presentation
   by VS16/VS15 and Emoji_Presentation, and a ZWJ sequence takes its first emoji's width.
+- U+115F is width 2 despite Default_Ignorable (above; in the spec).
+- Regional Indicator look-back capped at 128 (above; in the spec, for the owner).
+- R9 measured by operation count through `boundaryCost`, not by time.
 
 ## Bayān gaps (0.4.4), in `work/todo.md`
 
@@ -94,6 +151,7 @@ Not touched: `bidi*`, `package.byn`, `.github/`, `dev`, `main`.
 
 ## Left open
 
+- Owner decision: the Regional Indicator look-back limit (128) and its tailoring, in the spec's open questions.
 - CI hook for `scripts/check-unicode-tables.sh` (`work/todo.md`).
 - The structure audit and laws check from `AGENTS.md` were not run: `~/.claude/tools/` and `deno` are not in the ccc
   image.

@@ -23,6 +23,12 @@ Spec: `002-spec.md`. Covers R1, R2, R5, R6, R7, R8, R9 for graphemes and width. 
     Control/CR/LF, or a pair GB999 breaks that GB9c/GB11/GB12 cannot override); from there scan forward to the
     target. The stateful rules only look back over a bounded kind of run (Extend/ZWJ/RI/InCB runs), so the walk back
     stops at the run's start; the cost is the length of the clusters around the offset, not the text.
+    **As built after review:** the "sure boundary" walk above was O(run) per call, and O(n²) for a cluster-by-cluster
+    walk, wherever no pair was sure: Extend→Consonant was always unsure, and so were RI→RI and ZWJ→pictograph. Now
+    `boundaryAt` decides every offset exactly. GB9c looks back over the Extend/Linker run for a Linker, GB11 over
+    the Extend run for a pictograph (both within the cluster before), and GB12/13 count indicators back, at most
+    `regionalLimit` = 128. Past that limit each indicator is its own cluster (a tailoring; see the spec's open
+    questions). `boundaryCost` exposes the work, and R9's tests bound it on 64 KB hostile walks.
   - `next(at:)` / `previous(at:)` from an offset that is not a boundary give the next boundary after it and the last
     boundary before it.
 - **Invalid UTF-8 (R6):** decoding is done here over bytes, not with `string`, because a `string` is always valid.
@@ -74,7 +80,8 @@ Not touched: `bidi*.byn`, `tests/bidi*.test.byn`, `package.byn`, `.github/`.
 public i64 nextBoundary(ReadOnlySpan<u8> text, at i64 offset)      // smallest boundary > offset; 0 below 0, length at the end
 public i64 previousBoundary(ReadOnlySpan<u8> text, at i64 offset)  // largest boundary < offset; 0 at the start, length past it
 public bool isBoundary(ReadOnlySpan<u8> text, at i64 offset)
-public i64 graphemeEnd(ReadOnlySpan<u8> text, from i64 start)     // the iteration step: end of the cluster at boundary `start`
+public i64 graphemeEnd(ReadOnlySpan<u8> text, from i64 start)     // the iteration step: end of the cluster at boundary `start`; clamps out-of-range
+public i64 boundaryCost(ReadOnlySpan<u8> text, at i64 offset)    // units next+previous examine; for R9 tests, not std.text
 public i64 graphemeCount(ReadOnlySpan<u8> text)
 public i32 width(ReadOnlySpan<u8> cluster)                         // 0, 1 or 2
 public i64 columns(ReadOnlySpan<u8> text)                          // sum of width over clusters
