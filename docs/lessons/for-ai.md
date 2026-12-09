@@ -9,7 +9,8 @@ non-obvious dependency, a trap in the codebase — APPEND it here (one terse imp
 next agent doesn't hit it. Keep entries true; delete stale ones.
 
 - unicode.org is blocked by the cloud egress proxy (403 "no rule or network setting allows this host"); vendor Unicode files from a machine that can reach it.
-- `package.byn` `capabilities: []` makes any test that reads `testdata/` fail with BYN6004; it needs `.fs`.
+- `package.byn` `capabilities: []` makes any test that reads `testdata/` fail with BYN6004, and `.fs` there would also open `fs` to the library (spec R8). Generate test data into a `tests/*-cases.test.byn` file instead: 0.4.4 has no test-scoped capability and no path deps.
+- UCD files are not always in code point order (BidiMirroring.txt 18.0.0 line 505); sort any table you search by halves, and check the order in the generator.
 - Two `.byn` files in one directory are one module; a generator under `tools/unicode/` must start with `#!` to run as its own program.
 - Bayān 0.4.4: every parameter after the first needs a particle (`from`, `to`, `until`, `through`, `at`, `by`, `for`, `as`); `let (a, b) = f()` does not parse; `x.removeLast()` must be `let _ = x.removeLast()`.
 - Before a break-check, commit the fix you are testing: `git checkout -- <file>` restores the last commit and silently drops uncommitted fixes.
