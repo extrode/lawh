@@ -30,6 +30,14 @@ Small, clear, and could be picked up without a design decision.
   test-only way to set a slot's generation.
 - LOW (review 2026-12-09): a `NodeId` from another window's table resolves silently (`node.byn:148-151`; every table
   starts root `{0,1}`); add a per-table tag before the accessibility bridge holds ids across windows.
+- LOW (review 2026-12-09): `BidiParagraph.line` panics when `from > until` (`src/kit/ui/text/bidi.byn:144`), with no test:
+  Bayān 0.4.4 has no way to assert a panic (Bayān gap). Add one when it does.
+- Call `scripts/check-unicode-tables.sh` from CI once the tables are in (spec 002 R7 fresh-run, R8 imports)
+- LOW (review 2026-12-09, merge of 002 fixes): `scripts/check-unicode-tables.sh:27-37` never runs
+  `tools/unicode/gen-bidi.byn` nor checks `testdata/unicode/18.0.0/SHA256SUMS-bidi`; a hand edit to `bidi-tables.byn`
+  or `tests/bidi-conformance-cases.test.byn` passes it.
+- LOW (same review): `tools/unicode/gen-bidi.byn:273-274` says the package declares no `fs` capability, but
+  `package.byn` still has `.fs` (node goldens), and the comment explaining why `.fs` is there was deleted.
 
 ## Later
 
@@ -42,6 +50,9 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 - Map kit.ui.node roles to ARIA, or widen the closed list of 30 (needs the owner, spec 001 open question).
 - Bayān 0.4.4 enforces a particle on every labelled required parameter (BYN5006), though spec §10 (Q1312) lets a
   parameter use its own name; APIs are shaped around particles until the compiler follows the spec (Bayān gap).
+- Bayān gap: no tuple destructuring in `let` (`let (a, b) = f()`); `kit.ui.text` `decodeAt` packs two values into an i64 instead. Revisit when Bayān has it.
+- kit.ui.text `graphemes(text)` as a `for`-able, allocation-free view (spec 002). Needs Bayān: a struct cannot hold a borrowed `ReadOnlySpan<u8>` in 0.4.4 (BYN3001); `graphemeEnd(text, from:)` stands in
+- Bayān gap: 0.4.4 rejects a non-particle label on a required parameter (BYN5008/BYN5006, e.g. `missing bool missing`), though spec §10 (revised 2026-12-04) says the label is "otherwise its own name"; kit.ui.text works around it with particles and small structs
 
 ## Dropped
 

@@ -15,3 +15,20 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 - Bayān 0.4.4: `case a, b:` does not parse; write `case a or b:`.
 - Reading golden files in tests needs `.fs` in `package.byn` capabilities (BYN6004 otherwise).
 - Bayān 0.4.4 checks every word of a member name (BYN5014); add domain words to `grammar` in `package.byn`.
+- unicode.org is blocked by the cloud egress proxy (403 "no rule or network setting allows this host"); vendor Unicode files from a machine that can reach it.
+- `package.byn` `capabilities: []` makes any test that reads `testdata/` fail with BYN6004, and `.fs` there would also open `fs` to the library (spec R8). Generate test data into a `tests/*-cases.test.byn` file instead: 0.4.4 has no test-scoped capability and no path deps.
+- UCD files are not always in code point order (BidiMirroring.txt 18.0.0 line 505); sort any table you search by halves, and check the order in the generator.
+- Two `.byn` files in one directory are one module; a generator under `tools/unicode/` must start with `#!` to run as its own program.
+- Bayān 0.4.4: every parameter after the first needs a particle (`from`, `to`, `until`, `through`, `at`, `by`, `for`, `as`); `let (a, b) = f()` does not parse; `x.removeLast()` must be `let _ = x.removeLast()`.
+- Before a break-check, commit the fix you are testing: `git checkout -- <file>` restores the last commit and silently drops uncommitted fixes.
+- UAX #9 X10: sos/eos come from the X1–X8 embedding levels; keep them in a separate list, because I1–I2 of an earlier sequence rewrite the shared levels.
+- Bayān 0.4.4: a sibling `src/<module>/x.test.byn` sees the module's private items (spec §20); `tests/*.test.byn` sees only the public API. Test private tables from the sibling.
+- Merging two branches that each add `grammar` to `package.byn` leaves two blocks (BYN3100); merge them into one by hand.
+- Bayān 0.4.4: every required parameter after the first needs a particle (`from to until through at by for as`); a plain name label is BYN5008 even though spec §10 allows it. `fail` and `out` are keywords. Constants are camelCase (`gcbZwj`, not `gcbZWJ`).
+- Bayān 0.4.4: a struct cannot hold a `ReadOnlySpan<T>` (BYN3001), so no borrowing iterator structs; and a test that reads files needs `.fs` in package `capabilities` (BYN6004) — generate test data into `tests/*.test.byn` consts instead.
+- `bayan run file.byn -- --flag value` passes flags to `main(ReadOnlySpan<string> argv)`; a lib package's code must be in `src/<name>/` (scratch packages too).
+- UAX #29 18.0.0 GB9c (rule 9.3 in GraphemeBreakTest.txt) is `InCB=Linker [InCB=Extend|InCB=Linker]* × InCB=Consonant`: no consonant before the linker, and some InCB=Linker scalars are letters (GCB Other). Code written from the 15.1–17.0 rule fails 10 lines. The test file's comments (`[9.3]`, `(Extend_ConjunctLinker)`) name the rule behind each × and ÷; read them before guessing.
+- A "find a sure boundary, then scan" search is O(run) per call wherever the sure test is too cautious, and O(n²) for a walk. Decide each offset exactly with a bounded look-back instead, and test R9 with an operation count (`boundaryCost`) on hostile 64 KB inputs rather than with timing: a test needs a `clock` capability for timing, and a time bound is flaky anyway.
+- Regional Indicator parity at an arbitrary offset needs the whole run; no bounded search is exact. kit.ui.text caps the look-back at 128 indicators, a documented tailoring.
+- Perl replacements: write `${1}115F`, not `$1115F` (that is capture 1115); and never use `|` as the s/// delimiter on code containing `||`. Both corrupted files in this repo once; check `git diff` after every scripted edit.
+- All `tests/*.test.byn` files compile as one module: two test files that each declare a helper of the same name (`struct Rng`) break every test after a merge. Give test helpers file-specific names (`FuzzRng`).
