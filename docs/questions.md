@@ -15,7 +15,8 @@ picks otherwise. Newest last.
   every logical boundary has one slot. In the demo the caret right after "Hello " inserts at byte 31 (end of the
   Arabic), the caret left of " world" at byte 6 (start of the Arabic). The first rule (always the left neighbour)
   gave byte 6 twice and made byte 31 unreachable (review 2026-12-10). No split caret is drawn. Otherwise: an
-  affinity flag and a split or ticked caret.
+  affinity flag and a split or ticked caret. Consequence (review 2026-12-10): a Latin letter typed at slot 6
+  inserts at byte 31 and shows up before " world", away from the caret; only Arabic lands where the caret is.
 - 2026-12-10 Process per key, state in argv, instead of a long-lived child: Bayān 0.4.4 has no streaming
   `Io.stdin.readLine(max:)` (0.5.0 only, and it breaks `read(to:)`), and the Bayān pin stays at v0.4.4.
 - 2026-12-10 The demo imports the library through a `kit` symlink beside the entry file (0.4.4 has no path
