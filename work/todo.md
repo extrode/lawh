@@ -11,8 +11,6 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 Small, clear, and could be picked up without a design decision.
 
-- Drop `.fs` from `package.byn` capabilities once Bayān has a test-only capability; today only the node goldens
-  (`tests/node.test.byn`) read files (Bayān 0.4.4 gap: capabilities bound tests and library alike).
 - Replace kit.ui.node's `u32` state word with `Set<StateFlag>` when Bayān ships `Set<T>` (not in 0.4.4).
 - Rename `StateFlag.ticked` to `checked` if Bayān ever makes `checked` contextual; it is a reserved keyword in 0.4.4.
 - LOW (review 2026-12-09): `dump` (`src/kit/ui/node/node.byn:374`) calls `depthAt` per node, O(n·depth); carry the
@@ -33,11 +31,6 @@ Small, clear, and could be picked up without a design decision.
 - LOW (review 2026-12-09): `BidiParagraph.line` panics when `from > until` (`src/kit/ui/text/bidi.byn:144`), with no test:
   Bayān 0.4.4 has no way to assert a panic (Bayān gap). Add one when it does.
 - Call `scripts/check-unicode-tables.sh` from CI once the tables are in (spec 002 R7 fresh-run, R8 imports)
-- LOW (review 2026-12-09, merge of 002 fixes): `scripts/check-unicode-tables.sh:27-37` never runs
-  `tools/unicode/gen-bidi.byn` nor checks `testdata/unicode/18.0.0/SHA256SUMS-bidi`; a hand edit to `bidi-tables.byn`
-  or `tests/bidi-conformance-cases.test.byn` passes it.
-- LOW (same review): `tools/unicode/gen-bidi.byn:273-274` says the package declares no `fs` capability, but
-  `package.byn` still has `.fs` (node goldens), and the comment explaining why `.fs` is there was deleted.
 
 ## Later
 

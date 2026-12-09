@@ -13,7 +13,7 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
   as`); a plain name label is BYN5006. Give extra values defaults to label them by name.
 - Bayān 0.4.4: discard a result with `let _ = f()`; `_ = f()` is BYN2001. Postfix `if` cannot guard a `let`.
 - Bayān 0.4.4: `case a, b:` does not parse; write `case a or b:`.
-- Reading golden files in tests needs `.fs` in `package.byn` capabilities (BYN6004 otherwise).
+- Tests read no files: `capabilities: []`, so `Io.readText` in a test is BYN6004. Node goldens live in `testdata/node/*.txt` and reach the tests through `tools/node/gen-goldens.byn` -> `tests/node-goldens-cases.test.byn`; rerun it after editing a golden.
 - Bayān 0.4.4 checks every word of a member name (BYN5014); add domain words to `grammar` in `package.byn`.
 - unicode.org is blocked by the cloud egress proxy (403 "no rule or network setting allows this host"); vendor Unicode files from a machine that can reach it.
 - `package.byn` `capabilities: []` makes any test that reads `testdata/` fail with BYN6004, and `.fs` there would also open `fs` to the library (spec R8). Generate test data into a `tests/*-cases.test.byn` file instead: 0.4.4 has no test-scoped capability and no path deps.
@@ -32,3 +32,4 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 - Regional Indicator parity at an arbitrary offset needs the whole run; no bounded search is exact. kit.ui.text caps the look-back at 128 indicators, a documented tailoring.
 - Perl replacements: write `${1}115F`, not `$1115F` (that is capture 1115); and never use `|` as the s/// delimiter on code containing `||`. Both corrupted files in this repo once; check `git diff` after every scripted edit.
 - All `tests/*.test.byn` files compile as one module: two test files that each declare a helper of the same name (`struct Rng`) break every test after a merge. Give test helpers file-specific names (`FuzzRng`).
+- `scripts/install-bayan.sh` picks the asset by `uname`; take asset names and sums from the release's `SHA256SUMS` asset (`releases/download/v<ver>/SHA256SUMS`), never guess them. `gh release view` on ikhbat-org/bayan is refused from the cloud session; plain HTTPS to github.com works.
