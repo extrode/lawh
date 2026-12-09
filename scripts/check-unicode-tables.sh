@@ -6,10 +6,25 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-bayan=$(bash scripts/install-bayan.sh)
+# The pinned release when install-bayan.sh has a build for this host (Linux x64); otherwise $BAYAN or the bayan on
+# PATH (macOS, Windows, Linux arm64). Either way it must be the pinned version.
+bayan=${BAYAN:-}
+if [ -z "$bayan" ]; then
+  if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+    bayan=$(bash scripts/install-bayan.sh)
+  else
+    bayan=$(command -v bayan || true)
+  fi
+fi
+[ -n "$bayan" ] && [ -x "$bayan" ] || { echo "no bayan at \"$bayan\": install Bayān 0.4.4 or set BAYAN"; exit 1; }
+want=$(sed -n "s/^ver=//p" scripts/install-bayan.sh)
+have=$("$bayan" --version | awk "{print \$2}")
+[ "$have" = "$want" ] || { echo "bayan $have found, $want pinned (scripts/install-bayan.sh)"; exit 1; }
 status=0
 
-(cd testdata/unicode/18.0.0 && sha256sum -c --quiet SHA256SUMS) || { echo "SHA256SUMS: mismatch"; status=1; }
+sha=sha256sum
+command -v sha256sum >/dev/null || sha="shasum -a 256"
+(cd testdata/unicode/18.0.0 && $sha -c --quiet SHA256SUMS) || { echo "SHA256SUMS: mismatch"; status=1; }
 
 fresh=tmp/unicode-check
 mkdir -p "$fresh/out" "$fresh/tests"
