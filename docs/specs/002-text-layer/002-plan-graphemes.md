@@ -1,0 +1,131 @@
+# 002 — Plan: graphemes and width (`kit.ui.text`)
+
+Spec: `002-spec.md`. Covers R1, R2, R5, R6, R7, R8, R9 for graphemes and width. BiDi (R3, R4) is a separate plan on
+`feat/002-bidi`; this plan touches none of its files.
+
+## Approach
+
+- **Unicode 18.0.0, pinned and vendored.** The five input files live under `testdata/unicode/18.0.0/` with a
+  `SHA256SUMS` file: `auxiliary/GraphemeBreakProperty.txt`, `auxiliary/GraphemeBreakTest.txt`,
+  `emoji/emoji-data.txt`, `EastAsianWidth.txt`, `DerivedCoreProperties.txt`. Vendoring (not fetching) answers the
+  spec's open question: builds and tests never touch the network, and the checksums show the files are Unicode's.
+- **Generator in Bayān.** `tools/unicode/gen-graphemes.byn` (run with `bayan run`) reads those files and writes
+  `src/kit/ui/text/grapheme-tables.byn` and `src/kit/ui/text/width-tables.byn`. Output is compact range tables:
+  sorted `const u32[N]` range starts with a parallel `const u8[N]` value per range, adjacent ranges with the same
+  value merged, gaps filled with the default value so a lookup is one binary search. The output depends only on
+  the input bytes (no time, no map iteration order), so the same inputs give byte-identical tables.
+- **Grapheme breaking** is the UAX #29 extended grapheme cluster rule set (GB1–GB999) written as a pair rule over
+  two properties plus a small state: whether the current run is an emoji ZWJ sequence (GB11), how many Regional
+  Indicators precede (GB12/13), and the Indic conjunct state (GB9c, from `InCB` in `DerivedCoreProperties.txt`).
+  - Forward scan: decode one code point at a time, carry the state, stop at the first break.
+  - **Previous boundary (R2)** without scanning from the start: step back code point by code point to a position
+    where the pair rule alone decides the break (a break that needs no left context, e.g. any break around
+    Control/CR/LF, or a pair GB999 breaks that GB9c/GB11/GB12 cannot override); from there scan forward to the
+    target. The stateful rules only look back over a bounded kind of run (Extend/ZWJ/RI/InCB runs), so the walk back
+    stops at the run's start; the cost is the length of the clusters around the offset, not the text.
+  - `next(at:)` / `previous(at:)` from an offset that is not a boundary give the next boundary after it and the last
+    boundary before it.
+- **Invalid UTF-8 (R6):** decoding is done here over bytes, not with `string`, because a `string` is always valid.
+  Each byte that does not start a valid, shortest-form, in-range scalar sequence is one cluster on its own, width
+  1, and breaks on both sides (treated as `Control` for GB4/GB5). Never panics; the API takes `ReadOnlySpan<u8>`.
+- **Width (R5)**, per grapheme cluster, 0, 1 or 2. Rules, applied to the cluster's first scalar unless stated:
+  1. Empty cluster: 0.
+  2. Controls (Cc), and a lone CR, LF or CRLF: 0. Invalid byte: 1 (R6).
+  3. A cluster with U+FE0F (VS16) after an `Emoji` base: 2. With U+FE0E (VS15): 1.
+  4. `Extended_Pictographic` with `Emoji_Presentation`, or a Regional Indicator pair: 2.
+  5. East Asian Width `W` or `F`: 2. `A` (ambiguous): 1 (decision below). `N`, `Na`, `H`: 1.
+  6. A cluster whose first scalar is zero-width (Mn, Me, Cf, `Default_Ignorable_Code_Point`, or Hangul
+     medial/final jamo `V`/`T`) and that has no visible base: 0. Marks after a base add nothing: the cluster's width
+     is its base's.
+  Category data for rule 6 comes from the vendored files only: `Grapheme_Cluster_Break=Extend|Control` and
+  `Default_Ignorable_Code_Point` (DerivedCoreProperties) stand in for Mn/Me/Cf/Cc, so no `UnicodeData.txt` is
+  needed. The exact rule and each exception is written in `width.byn`'s doc comment and pinned by the golden table.
+- **Names (R8)** follow the shape planned for Bayān `std.text`: lowercase functions, ordinal and invariant, no
+  locale. `graphemes(bytes)` is the iterator; boundary queries are free functions.
+
+## Changes
+
+| File | Change |
+|---|---|
+| `src/kit/ui/text/text.byn` | `unicodeVersion()` returns `"18.0.0"` |
+| `src/kit/ui/text/graphemes.byn` | UTF-8 decoding with invalid-byte fallback, property lookup, break rules, `graphemes`, `nextBoundary`, `previousBoundary` |
+| `src/kit/ui/text/width.byn` | `width` of a cluster and of a text |
+| `src/kit/ui/text/grapheme-tables.byn` | generated: GCB, ExtPict, InCB ranges |
+| `src/kit/ui/text/width-tables.byn` | generated: EAW, Emoji_Presentation, Emoji, Default_Ignorable ranges |
+| `tools/unicode/gen-graphemes.byn` | the generator |
+| `testdata/unicode/18.0.0/**`, `SHA256SUMS` | vendored inputs |
+| `testdata/width/width-golden.txt` | golden width per test code point, with the rule that decides it |
+| `tests/graphemes.test.byn` | conformance, R2 agreement, R6 fuzz, L-a, L-b, R8 import check |
+| `tests/width.test.byn` | golden table, rule cases |
+| `tests/text.test.byn` | expected version `"18.0.0"` (the shared smoke test) |
+| `work/todo.md` | one line per Bayān gap met |
+
+Not touched: `bidi*.byn`, `tests/bidi*.test.byn`, `package.byn`, `.github/`.
+
+## Data and interfaces
+
+```
+public i64 nextBoundary(ReadOnlySpan<u8> text, at i64 offset)      // smallest boundary > offset; length at the end
+public i64 previousBoundary(ReadOnlySpan<u8> text, at i64 offset)  // largest boundary < offset; 0 at the start
+public bool isBoundary(ReadOnlySpan<u8> text, at i64 offset)
+public Graphemes graphemes(ReadOnlySpan<u8> text)                  // iterator of (start, end) byte ranges; no allocation
+public i32 width(ReadOnlySpan<u8> cluster)                         // 0, 1 or 2; cluster as returned by graphemes
+public i64 width(text)                                             // sum over clusters
+```
+
+Offsets are `i64` byte offsets like every Bayān offset. `string` callers pass `s.bytes`. The exact spelling of the
+iterator (struct with `next()` vs a `for`-able view) is what 0.4.4 supports; it is fixed during implementation and
+recorded here.
+
+**Tables** (generated, module-private):
+
+```
+const gcbStarts: u32[N]    const gcbValues: u8[N]     // GCB property: Other, CR, LF, Control, Extend, ZWJ, RI,
+                                                      // Prepend, SpacingMark, L, V, T, LV, LVT
+const pictStarts: u32[M]   const pictValues: u8[M]    // bit 0 ExtPict; bits 1–2 InCB (None, Linker, Consonant, Extend)
+const eawStarts: u32[K]    const eawValues: u8[K]     // width class: 1, 2, ambiguous, zero
+const emojiStarts: u32[J]  const emojiValues: u8[J]   // bit 0 Emoji, bit 1 Emoji_Presentation
+```
+
+**Conformance data in tests.** `bayan test` needs the `fs` capability to read `testdata/` at test time, and
+`package.byn` declares none (`capabilities: []`). The library is pure and should stay so: rather than widen the
+package's capabilities for tests, the generator also writes `tests/grapheme-break-cases.byn` (a `const string[N]` of
+the conformance lines, in the test module) and the golden width table into `tests/width-golden.byn`. The same
+determinism rule applies. If the owner prefers `.fs` in `capabilities`, the tests can read `testdata/` directly and
+these two files go.
+
+**Fresh-run check (R7).** A `bayan test` test cannot run the generator without `fs` and `process`. The check is
+`scripts/check-unicode-tables.sh`: verify `SHA256SUMS`, run the generator into `tmp/`, `cmp` against the checked-in
+files; exit 1 on any difference. CI can call it; the report says so.
+
+## Risks
+
+- **Unicode 18.0.0 rule changes.** UAX #29 changes between versions (GB9c in 15.1, InCB values since). The rules are
+  coded from the 18.0.0 UAX #29 text, and the conformance file is the judge; any rule this plan lists that the file
+  contradicts follows the file.
+- **Large const arrays in 0.4.4.** Range tables keep N in the low thousands; if the compiler limits array literal
+  size, the tables split into several consts. Bayān gap logged.
+- **Previous-boundary back-walk.** The safe-break-point argument is the subtle part; L-b over every offset of every
+  conformance string plus the fuzz corpus is the check.
+- **Width is a policy, not a standard.** Terminals disagree (emoji with VS16, ambiguous width). The rules are written
+  down and golden-tested; Midad can change ambiguous width later without a table change.
+- **Network.** Vendoring needs one download from `unicode.org`; after that nothing is fetched.
+
+## Decisions taken
+
+- Ambiguous East Asian width (`A`) = 1, no switch for now (brief). A switch can be a parameter later.
+- Invalid UTF-8: one cluster per invalid byte, width 1, breaks on both sides (brief; spec R6).
+- Vendored data, not fetched (spec open question 2).
+- Tests embed conformance data as generated source rather than adding `fs` to the package.
+
+## Coverage of requirements
+
+| R# | Covered by | Break-check |
+|---|---|---|
+| R1 | every line of `GraphemeBreakTest.txt` (count reported) | drop the GB9 Extend rule; conformance fails |
+| R2 | next/previous agree with a forward scan at every offset of every conformance string (L-b) | make `previousBoundary` skip one cluster too far |
+| R5 | golden width table; rule cases per rule 1–6 | map `W` to 1 |
+| R6 | seeded fuzz, ≥ 2,000 random byte strings: no panic, boundaries cover the input (L-a) | let an invalid lead byte swallow the next byte |
+| R7 | `scripts/check-unicode-tables.sh`; `unicodeVersion() == "18.0.0"` test | edit one table value; script fails |
+| R8 | `scripts/check-unicode-tables.sh` also lists every `import` in `src/kit/ui/text/*.byn` and fails on one that is not `std.*` (a test cannot read sources without `fs`) | add `import kit.ui.something` |
+| R9 | no `uses alloc` on any public function (compile-time proof, spec §14/§20); a linear-time test over a long cluster run | — (enforced by the compiler) |
