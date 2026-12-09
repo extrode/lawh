@@ -105,6 +105,7 @@ public struct Table {
     List<i32> parents
     List<i32> firstChildren
     List<i32> lastChildren
+    List<i32> childCounts
     List<i32> nextSiblings
     List<i32> prevSiblings
     List<Role> roles
@@ -114,6 +115,9 @@ public struct Table {
     List<bool> dynamics
     List<i32> frees
     i64 liveCount = 0
+    /// Sibling steps and walk-stack pushes taken by the internals, so a sibling test can bound
+    /// their cost by count rather than by time.
+    i64 steps = 0
 
     /// A table holding one root node with role `window`, marked for all work.
     public static Table make(string name = "") uses alloc {
@@ -123,6 +127,7 @@ public struct Table {
             parents: List<i32>(),
             firstChildren: List<i32>(),
             lastChildren: List<i32>(),
+            childCounts: List<i32>(),
             nextSiblings: List<i32>(),
             prevSiblings: List<i32>(),
             roles: List<Role>(),
@@ -246,6 +251,7 @@ public struct Table {
         let p = parents[s]
         unlink(s)
         release(s)
+        settle(p)
         touch(p, by: structureWork())
     }
 
@@ -268,6 +274,7 @@ public struct Table {
             fail .outOfRange
         }
         link(s, to: p, at: before)
+        settle(old)
         touch(old, by: structureWork())
         touch(p, by: structureWork())
         touch(s, by: allWork())
@@ -332,6 +339,7 @@ public struct Table {
             unlink(c)
             release(c)
         }
+        settle(s)
         touch(s, by: structureWork())
     }
 
@@ -341,8 +349,13 @@ public struct Table {
     /// the root is always visited, so a frame with nothing pending visits exactly one node.
     public Walk service(ref this) uses alloc {
         var w = Walk { visits: 0, styled: 0, laidOut: 0, painted: 0 }
+        if marks[0] == 0 {
+            w.visits = 1
+            return w
+        }
         var stack = List<i32>()
         stack.append(0)
+        steps += 1
         while stack.length > 0 {
             let s = stack.removeLast()
             w.visits += 1
@@ -356,6 +369,7 @@ public struct Table {
             var c = lastChildren[s]
             while c >= 0 {
                 stack.append(c)
+                steps += 1
                 c = prevSiblings[c]
             }
         }
@@ -370,8 +384,8 @@ public struct Table {
     public string dump() uses alloc {
         var sb = StrBuf(capacity: 256)
         var s: i32 = 0
+        var d: i64 = 0
         while s >= 0 {
-            let d = depthAt(s)
             sb.appendRepeated(' ', by: d * 2)
             sb.append($"#{s}.{generations[s]} {roles[s]} \"{escaped(names[s])}\"")
             sb.append(" state=")
@@ -395,7 +409,17 @@ public struct Table {
             }
             sb.append("-") unless any
             sb.append($" depth={d}\n")
-            s = nextInOrder(s)
+            // Pre-order step carrying the depth: down one, or up to the first ancestor with a next sibling.
+            if firstChildren[s] >= 0 {
+                s = firstChildren[s]
+                d += 1
+            } else {
+                while s >= 0 && nextSiblings[s] < 0 {
+                    s = parents[s]
+                    d -= 1
+                }
+                s = nextSiblings[s] if s >= 0
+            }
         }
         return sb.finish()
     }
@@ -409,14 +433,16 @@ public struct Table {
         return id.slot
     }
 
-    /// The slot that child number `index` of `p` would sit before; -1 to append.
-    i32 childAt(i32 p, at i64 index) fails NodeError {
-        fail .outOfRange if index < 0
+    /// The slot that child number `index` of `p` would sit before; -1 to append. The end position takes no
+    /// steps, so N appends through `insert` cost O(N).
+    i32 childAt(ref this, i32 p, at i64 index) fails NodeError {
+        fail .outOfRange if index < 0 || index > i64(childCounts[p])
+        return -1 if index == i64(childCounts[p])
         var c = firstChildren[p]
         var i: i64 = 0
         while i < index {
-            fail .outOfRange if c < 0
             c = nextSiblings[c]
+            steps += 1
             i += 1
         }
         return c
@@ -452,6 +478,7 @@ public struct Table {
             parents[s] = -1
             firstChildren[s] = -1
             lastChildren[s] = -1
+            childCounts[s] = 0
             nextSiblings[s] = -1
             prevSiblings[s] = -1
             roles[s] = role
@@ -466,6 +493,7 @@ public struct Table {
             parents.append(-1)
             firstChildren.append(-1)
             lastChildren.append(-1)
+            childCounts.append(0)
             nextSiblings.append(-1)
             prevSiblings.append(-1)
             roles.append(role)
@@ -489,6 +517,7 @@ public struct Table {
     /// Links a detached `s` under `p`, before sibling `before` (-1: last).
     void link(ref this, i32 s, to i32 p, at i32 before) {
         parents[s] = p
+        childCounts[p] += 1
         nextSiblings[s] = before
         if before < 0 {
             prevSiblings[s] = lastChildren[p]
@@ -511,6 +540,7 @@ public struct Table {
 
     void unlink(ref this, i32 s) {
         let p = parents[s]
+        childCounts[p] -= 1
         if prevSiblings[s] >= 0 {
             nextSiblings[prevSiblings[s]] = nextSiblings[s]
         } else {
@@ -555,6 +585,23 @@ public struct Table {
         var a = parents[s]
         while a >= 0 && (marks[a] & markBit(.descendant)) == 0 {
             marks[a] = marks[a] | markBit(.descendant)
+            a = parents[a]
+        }
+    }
+
+    /// Clears a `descendant` mark that nothing below holds up any more, from `start` upward, after a child
+    /// left. Stops at the first node that keeps a mark: its ancestors' descendant marks still hold (L-b).
+    /// Costs the siblings along the path, the R6 bound.
+    void settle(ref this, i32 start) {
+        var a = start
+        while a >= 0 && (marks[a] & markBit(.descendant)) != 0 {
+            var c = firstChildren[a]
+            while c >= 0 {
+                return if marks[c] != 0
+                c = nextSiblings[c]
+            }
+            marks[a] = marks[a] & ~markBit(.descendant)
+            return if marks[a] != 0
             a = parents[a]
         }
     }
