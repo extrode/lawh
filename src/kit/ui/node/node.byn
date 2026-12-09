@@ -1,0 +1,566 @@
+/// kit.ui.node: the headless node table of one window (spec 001).
+///
+/// A struct of arrays indexed by slot. A node id is its slot plus the slot's generation; removing a node
+/// bumps the generation, so an id held from before the removal resolves to `gone`, never to a new node.
+
+/// What a node is, for accessibility and for styles. Closed: the roles the planned v1 controls need.
+public enum Role {
+    generic
+    window
+    text
+    button
+    checkbox
+    radio
+    toggle
+    list
+    listItem
+    tree
+    treeItem
+    table
+    row
+    cell
+    textInput
+    scrollView
+    scrollBar
+    menu
+    menuItem
+    tabList
+    tab
+    tabPanel
+    dialog
+    toolbar
+    statusBar
+    progress
+    slider
+    image
+    link
+    separator
+}
+
+/// A named state flag; styles match each as a pseudo-class. `ticked` is the `:checked` pseudo-class
+/// (`checked` is a Bayān keyword).
+public enum StateFlag {
+    hover
+    pressed
+    focused
+    focusVisible
+    disabled
+    selected
+    ticked
+    expanded
+    loading
+}
+
+/// Pending work on a node. `descendant` means some node below it has pending work.
+public enum Mark {
+    style
+    layout
+    paint
+    descendant
+}
+
+/// What changed about a node, beyond its state flags and its children.
+public enum Change {
+    styleInputs
+    content
+}
+
+public union error NodeError {
+    gone
+    isRoot
+    cycle
+    outOfRange
+    notDynamic
+}
+
+/// A node's identity: stable while the node lives, never equal to a later node's id.
+public struct NodeId {
+    public i32 slot
+    public u32 generation
+}
+
+/// What one servicing walk did, counted by the walk itself.
+public struct Walk {
+    public i64 visits
+    public i64 styled
+    public i64 laidOut
+    public i64 painted
+}
+
+u8 markBit(Mark m) => u8(1 << m.ordinal)
+
+u8 allWork() => markBit(.style) | markBit(.layout) | markBit(.paint)
+
+u8 structureWork() => markBit(.layout) | markBit(.paint)
+
+u32 flagBit(StateFlag f) => u32(1) << f.ordinal
+
+/// A generation that has reached this is never handed out again: its slot retires.
+u32 lastGeneration() => 4294967295
+
+/// The node table of one window.
+public struct Table {
+    List<u32> generations
+    List<bool> lives
+    List<i32> parents
+    List<i32> firstChildren
+    List<i32> lastChildren
+    List<i32> nextSiblings
+    List<i32> prevSiblings
+    List<Role> roles
+    List<string> names
+    List<u32> states
+    List<u8> marks
+    List<bool> dynamics
+    List<i32> frees
+    i64 liveCount = 0
+
+    /// A table holding one root node with role `window`, marked for all work.
+    public static Table make(string name = "") uses alloc {
+        var t = Table {
+            generations: List<u32>(),
+            lives: List<bool>(),
+            parents: List<i32>(),
+            firstChildren: List<i32>(),
+            lastChildren: List<i32>(),
+            nextSiblings: List<i32>(),
+            prevSiblings: List<i32>(),
+            roles: List<Role>(),
+            names: List<string>(),
+            states: List<u32>(),
+            marks: List<u8>(),
+            dynamics: List<bool>(),
+            frees: List<i32>(),
+        }
+        let s = t.allocate(.window, name: name)
+        t.marks[s] = allWork()
+        return t
+    }
+
+    // ---- queries ----
+
+    public NodeId root => NodeId { slot: 0, generation: generations[0] }
+
+    /// Live nodes, the root included.
+    public i64 nodeCount => liveCount
+
+    /// Whether `id` names a live node; false for an id whose node was removed.
+    public bool contains(NodeId id) {
+        return false if id.slot < 0 || i64(id.slot) >= generations.length
+        return lives[id.slot] && generations[id.slot] == id.generation
+    }
+
+    public Role role(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return roles[s]
+    }
+
+    public string name(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return names[s]
+    }
+
+    /// The node's state word: bit `f.ordinal` is flag `f`.
+    public u32 stateWord(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return states[s]
+    }
+
+    public bool flag(StateFlag f, for NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return (states[s] & flagBit(f)) != 0
+    }
+
+    public bool mark(Mark m, for NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return (marks[s] & markBit(m)) != 0
+    }
+
+    /// Whether the node has style, layout or paint work of its own.
+    public bool pending(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return (marks[s] & allWork()) != 0
+    }
+
+    public bool dynamic(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return dynamics[s]
+    }
+
+    /// The parent, or null for the root.
+    public NodeId? parent(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        let p = parents[s]
+        return null if p < 0
+        return idAt(p)
+    }
+
+    /// Edges from the root: the root is 0.
+    public i64 depth(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return depthAt(s)
+    }
+
+    public List<NodeId> children(NodeId node) uses alloc fails NodeError {
+        let s = try slotOf(node)
+        var found = List<NodeId>()
+        var c = firstChildren[s]
+        while c >= 0 {
+            found.append(idAt(c))
+            c = nextSiblings[c]
+        }
+        return found
+    }
+
+    /// Every live node in document order (pre-order, children in order).
+    public List<NodeId> nodes() uses alloc {
+        var found = List<NodeId>()
+        var s: i32 = 0
+        while s >= 0 {
+            found.append(idAt(s))
+            s = nextInOrder(s)
+        }
+        return found
+    }
+
+    // ---- structural edits (R2) ----
+
+    /// Adds a new leaf as the last child of `parent`.
+    public NodeId append(ref this, Role role, to NodeId parent, string name = "") uses alloc fails NodeError {
+        let p = try slotOf(parent)
+        return idAt(attachNew(role, to: p, at: -1, name: name))
+    }
+
+    /// Adds a new leaf as child number `index` of `parent` (0 is first; the child count appends).
+    public NodeId insert(ref this, Role role, to NodeId parent, at i64 index, string name = "") uses alloc
+        fails NodeError {
+        let p = try slotOf(parent)
+        let before = try childAt(p, at: index)
+        return idAt(attachNew(role, to: p, at: before, name: name))
+    }
+
+    /// Removes the node and its whole subtree; every id in it resolves to `gone` afterwards.
+    public void remove(ref this, NodeId node) uses alloc fails NodeError {
+        let s = try slotOf(node)
+        fail .isRoot if s == 0
+        let p = parents[s]
+        unlink(s)
+        release(s)
+        touch(p, by: structureWork())
+    }
+
+    /// Moves the node with its subtree to child number `index` of `parent`, counted after it leaves its
+    /// old place. Ids in the subtree stay the same.
+    public void relocate(ref this, NodeId node, to NodeId parent, at i64 index) fails NodeError {
+        let s = try slotOf(node)
+        let p = try slotOf(parent)
+        fail .isRoot if s == 0
+        var a = p
+        while a >= 0 {
+            fail .cycle if a == s
+            a = parents[a]
+        }
+        let old = parents[s]
+        let oldNext = nextSiblings[s]
+        unlink(s)
+        let before = childAt(p, at: index) catch {
+            link(s, to: old, at: oldNext)
+            fail .outOfRange
+        }
+        link(s, to: p, at: before)
+        touch(old, by: structureWork())
+        touch(p, by: structureWork())
+        touch(s, by: allWork())
+    }
+
+    /// Removes the node's subtree and puts a new leaf in its place; returns the new leaf's id.
+    public NodeId replace(ref this, NodeId node, by Role role, string name = "") uses alloc fails NodeError {
+        let s = try slotOf(node)
+        fail .isRoot if s == 0
+        let p = parents[s]
+        let before = nextSiblings[s]
+        unlink(s)
+        release(s)
+        touch(p, by: structureWork())
+        return idAt(attachNew(role, to: p, at: before, name: name))
+    }
+
+    // ---- node data (R3, R4, R5) ----
+
+    /// Sets or clears a state flag. A change restyles the node; setting it to what it was marks nothing.
+    public void setFlag(ref this, StateFlag f, for NodeId node, to bool value) fails NodeError {
+        let s = try slotOf(node)
+        let before = states[s]
+        let after = value ? before | flagBit(f) : before & ~flagBit(f)
+        return if after == before
+        states[s] = after
+        touch(s, by: markBit(.style))
+    }
+
+    /// Sets the accessible name. A change is a content change: layout and paint.
+    public void setName(ref this, NodeId node, to string name) fails NodeError {
+        let s = try slotOf(node)
+        return if names[s] == name
+        names[s] = name
+        touch(s, by: structureWork())
+    }
+
+    /// Records that the node's style inputs or content changed.
+    public void invalidate(ref this, NodeId node, by Change change) fails NodeError {
+        let s = try slotOf(node)
+        switch change {
+            case .styleInputs: touch(s, by: markBit(.style))
+            case .content: touch(s, by: structureWork())
+        }
+    }
+
+    // ---- dynamic regions (R9) ----
+
+    /// Marks the node as the root of a dynamic region: its contents are replaced on re-evaluation.
+    public void makeDynamic(ref this, NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        dynamics[s] = true
+    }
+
+    /// Starts a re-evaluation: removes every node inside the region, keeps the region node, and marks it
+    /// for layout and paint. The caller then appends the new contents. Nodes outside keep ids and marks.
+    public void clearRegion(ref this, NodeId region) uses alloc fails NodeError {
+        let s = try slotOf(region)
+        fail .notDynamic unless dynamics[s]
+        while firstChildren[s] >= 0 {
+            let c = firstChildren[s]
+            unlink(c)
+            release(c)
+        }
+        touch(s, by: structureWork())
+    }
+
+    // ---- the servicing walk (R6, R7, R8) ----
+
+    /// Services every pending mark and clears it. A node without marks is visited and not descended into;
+    /// the root is always visited, so a frame with nothing pending visits exactly one node.
+    public Walk service(ref this) uses alloc {
+        var w = Walk { visits: 0, styled: 0, laidOut: 0, painted: 0 }
+        var stack = List<i32>()
+        stack.append(0)
+        while stack.length > 0 {
+            let s = stack.removeLast()
+            w.visits += 1
+            let m = marks[s]
+            continue if m == 0
+            w.styled += 1 if (m & markBit(.style)) != 0
+            w.laidOut += 1 if (m & markBit(.layout)) != 0
+            w.painted += 1 if (m & markBit(.paint)) != 0
+            marks[s] = 0
+            continue if (m & markBit(.descendant)) == 0
+            var c = lastChildren[s]
+            while c >= 0 {
+                stack.append(c)
+                c = prevSiblings[c]
+            }
+        }
+        return w
+    }
+
+    // ---- text dump (R10) ----
+
+    /// One line per live node in document order:
+    /// `<2·depth spaces>#<slot>.<generation> <role> "<name>" state=<flags> marks=<marks> depth=<depth>`.
+    /// Flags and marks are listed in declaration order, joined by `,`; none is `-`.
+    public string dump() uses alloc {
+        var sb = StrBuf(capacity: 256)
+        var s: i32 = 0
+        while s >= 0 {
+            let d = depthAt(s)
+            sb.appendRepeated(' ', by: d * 2)
+            sb.append($"#{s}.{generations[s]} {roles[s]} \"{escaped(names[s])}\"")
+            sb.append(" state=")
+            var any = false
+            for f in StateFlag.values {
+                if (states[s] & flagBit(f)) != 0 {
+                    sb.append(",") if any
+                    sb.append($"{f}")
+                    any = true
+                }
+            }
+            sb.append("-") unless any
+            sb.append(" marks=")
+            any = false
+            for m in Mark.values {
+                if (marks[s] & markBit(m)) != 0 {
+                    sb.append(",") if any
+                    sb.append($"{m}")
+                    any = true
+                }
+            }
+            sb.append("-") unless any
+            sb.append($" depth={d}\n")
+            s = nextInOrder(s)
+        }
+        return sb.finish()
+    }
+
+    // ---- internals ----
+
+    NodeId idAt(i32 s) => NodeId { slot: s, generation: generations[s] }
+
+    i32 slotOf(NodeId id) fails NodeError {
+        fail .gone unless contains(id)
+        return id.slot
+    }
+
+    /// The slot that child number `index` of `p` would sit before; -1 to append.
+    i32 childAt(i32 p, at i64 index) fails NodeError {
+        fail .outOfRange if index < 0
+        var c = firstChildren[p]
+        var i: i64 = 0
+        while i < index {
+            fail .outOfRange if c < 0
+            c = nextSiblings[c]
+            i += 1
+        }
+        return c
+    }
+
+    i64 depthAt(i32 s) {
+        var a = s
+        var d: i64 = 0
+        while parents[a] >= 0 {
+            a = parents[a]
+            d += 1
+        }
+        return d
+    }
+
+    /// The next slot in document order after `s`; -1 at the end.
+    i32 nextInOrder(i32 s) {
+        return firstChildren[s] if firstChildren[s] >= 0
+        var n = s
+        while n >= 0 {
+            return nextSiblings[n] if nextSiblings[n] >= 0
+            n = parents[n]
+        }
+        return -1
+    }
+
+    /// Takes a free slot or grows the arrays; the node is live, detached and unmarked.
+    i32 allocate(ref this, Role role, string name = "") uses alloc {
+        var s: i32 = -1
+        if frees.length > 0 {
+            s = frees.removeLast()
+            lives[s] = true
+            parents[s] = -1
+            firstChildren[s] = -1
+            lastChildren[s] = -1
+            nextSiblings[s] = -1
+            prevSiblings[s] = -1
+            roles[s] = role
+            names[s] = name
+            states[s] = 0
+            marks[s] = 0
+            dynamics[s] = false
+        } else {
+            s = i32(generations.length)
+            generations.append(1)
+            lives.append(true)
+            parents.append(-1)
+            firstChildren.append(-1)
+            lastChildren.append(-1)
+            nextSiblings.append(-1)
+            prevSiblings.append(-1)
+            roles.append(role)
+            names.append(name)
+            states.append(0)
+            marks.append(0)
+            dynamics.append(false)
+        }
+        liveCount += 1
+        return s
+    }
+
+    i32 attachNew(ref this, Role role, to i32 parent, at i32 before, string name = "") uses alloc {
+        let s = allocate(role, name: name)
+        link(s, to: parent, at: before)
+        touch(parent, by: structureWork())
+        touch(s, by: allWork())
+        return s
+    }
+
+    /// Links a detached `s` under `p`, before sibling `before` (-1: last).
+    void link(ref this, i32 s, to i32 p, at i32 before) {
+        parents[s] = p
+        nextSiblings[s] = before
+        if before < 0 {
+            prevSiblings[s] = lastChildren[p]
+            if lastChildren[p] >= 0 {
+                nextSiblings[lastChildren[p]] = s
+            } else {
+                firstChildren[p] = s
+            }
+            lastChildren[p] = s
+        } else {
+            prevSiblings[s] = prevSiblings[before]
+            if prevSiblings[before] >= 0 {
+                nextSiblings[prevSiblings[before]] = s
+            } else {
+                firstChildren[p] = s
+            }
+            prevSiblings[before] = s
+        }
+    }
+
+    void unlink(ref this, i32 s) {
+        let p = parents[s]
+        if prevSiblings[s] >= 0 {
+            nextSiblings[prevSiblings[s]] = nextSiblings[s]
+        } else {
+            firstChildren[p] = nextSiblings[s]
+        }
+        if nextSiblings[s] >= 0 {
+            prevSiblings[nextSiblings[s]] = prevSiblings[s]
+        } else {
+            lastChildren[p] = prevSiblings[s]
+        }
+        parents[s] = -1
+        nextSiblings[s] = -1
+        prevSiblings[s] = -1
+    }
+
+    /// Frees a detached subtree: every slot in it gets a new generation, so its ids go stale.
+    void release(ref this, i32 top) uses alloc {
+        var stack = List<i32>()
+        stack.append(top)
+        while stack.length > 0 {
+            let s = stack.removeLast()
+            var c = firstChildren[s]
+            while c >= 0 {
+                stack.append(c)
+                c = nextSiblings[c]
+            }
+            lives[s] = false
+            names[s] = ""
+            marks[s] = 0
+            liveCount -= 1
+            if generations[s] < lastGeneration() {
+                generations[s] += 1
+                frees.append(s)
+            }
+        }
+    }
+
+    /// Sets `work` on `s` and the descendant mark on every ancestor that lacks it. An ancestor that has
+    /// it already has it on all of its own ancestors (L-b), so the climb stops there.
+    void touch(ref this, i32 s, by u8 work) {
+        marks[s] = marks[s] | work
+        var a = parents[s]
+        while a >= 0 && (marks[a] & markBit(.descendant)) == 0 {
+            marks[a] = marks[a] | markBit(.descendant)
+            a = parents[a]
+        }
+    }
+}
+
+/// The name as it appears between quotes in a dump: `\`, `"` and line breaks escaped.
+string escaped(string name) uses alloc {
+    return name.replaced("\\", by: "\\\\").replaced("\"", by: "\\\"").replaced("\n", by: "\\n").replaced("\r", by: "\\r")
+}

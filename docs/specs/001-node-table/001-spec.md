@@ -78,8 +78,17 @@ is that table, headless, before anything can open a window.
 
 ## Open questions
 
-- Id reuse: generation counter per slot, or never reuse within a window's life? (plan)
+- Id reuse: generation counter per slot, or never reuse within a window's life? (plan) (ccc proposal: generation
+  counter per slot; a stale id resolves to `gone`; a slot whose generation reaches `u32` max retires)
 - How many roles in v1: the list the ~20 controls need, or a mapping of the full ARIA role set? (plan, then owner if
-  it widens scope)
+  it widens scope) (ccc proposal: a closed list of 30, in 001-plan.md; ARIA mapping left to the owner)
 - Bayān has no generic methods on types yet (spec §11 per the editor evaluation): does the table need them, or can it
-  be a concrete struct-of-arrays? (plan)
+  be a concrete struct-of-arrays? (plan) (ccc proposal: concrete struct of arrays; no generics needed)
+- R6 says "at most d + (siblings along the path)". With the root at depth 0 the walk visits the root plus every
+  child of every node on the path, 1 + d + siblings. Is the root counted in d? (ccc proposal: yes; the tests assert
+  1 + d + siblings with the root at depth 0)
+- R9 says nodes outside a re-evaluated region have "no pending mark", but the region's ancestors must carry the
+  descendant mark for the walk to reach it. (ccc proposal: "pending" means style, layout or paint; ancestors carry
+  only `descendant`)
+- Which marks does an accessible-name change set? (ccc proposal: layout and paint, as a content change, since a
+  text node's name is its text)
