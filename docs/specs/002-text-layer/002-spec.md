@@ -83,3 +83,9 @@ so it can move into Bayān `std.text` later without a rewrite.
 - Where the conformance files live: vendored in the repo or fetched by the generator with a pinned checksum. (plan)
 - Width of ambiguous East Asian characters: 1 by default, with a switch? (plan; owner only if it changes Midad's
   defaults)
+- Unicode version: 18.0.0, vendored under `testdata/unicode/18.0.0/` with `SHA256SUMS` (ccc proposal; graphemes plan).
+- Ambiguous East Asian width: 1, no switch yet (ccc proposal: add a parameter only when Midad needs one).
+- R2 for offsets outside the text: `nextBoundary` below 0 is 0, `previousBoundary` past the length is the length, i.e.
+  smallest boundary greater / largest boundary less than the offset (ccc proposal).
+- `graphemes` as a borrowing view needs Bayān to store borrows in structs; until then the step is
+  `graphemeEnd(text, from:)` (ccc proposal; does the API shape for `std.text` accept this interim name?).

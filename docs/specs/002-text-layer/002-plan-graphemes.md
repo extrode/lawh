@@ -40,6 +40,9 @@ Spec: `002-spec.md`. Covers R1, R2, R5, R6, R7, R8, R9 for graphemes and width. 
   Category data for rule 6 comes from the vendored files only: `Grapheme_Cluster_Break=Extend|Control` and
   `Default_Ignorable_Code_Point` (DerivedCoreProperties) stand in for Mn/Me/Cf/Cc, so no `UnicodeData.txt` is
   needed. The exact rule and each exception is written in `width.byn`'s doc comment and pinned by the golden table.
+  As built the order is: empty 0; invalid byte 1; skip leading Prepend; Control/CR/LF 0; Extend, ZWJ,
+  Default_Ignorable, V, T 0; Regional Indicator 2 for a pair, 1 alone; Emoji + VS16 2, + VS15 1; Emoji_Presentation 2;
+  East_Asian_Width W/F 2, else 1. `width.byn` numbers these rules 1-9 and the golden table cites them.
 - **Names (R8)** follow the shape planned for Bayān `std.text`: lowercase functions, ordinal and invariant, no
   locale. `graphemes(bytes)` is the iterator; boundary queries are free functions.
 
@@ -53,6 +56,9 @@ Spec: `002-spec.md`. Covers R1, R2, R5, R6, R7, R8, R9 for graphemes and width. 
 | `src/kit/ui/text/grapheme-tables.byn` | generated: GCB, ExtPict, InCB ranges |
 | `src/kit/ui/text/width-tables.byn` | generated: EAW, Emoji_Presentation, Emoji, Default_Ignorable ranges |
 | `tools/unicode/gen-graphemes.byn` | the generator |
+| `scripts/fetch-unicode.sh` | downloads the five files from unicode.org and writes `SHA256SUMS` (vendoring, once) |
+| `scripts/check-unicode-tables.sh` | R7 fresh-run check and R8 import check |
+| `tests/grapheme-break-cases.test.byn`, `tests/width-golden.test.byn` | generated test data (below) |
 | `testdata/unicode/18.0.0/**`, `SHA256SUMS` | vendored inputs |
 | `testdata/width/width-golden.txt` | golden width per test code point, with the rule that decides it |
 | `tests/graphemes.test.byn` | conformance, R2 agreement, R6 fuzz, L-a, L-b, R8 import check |
@@ -65,32 +71,40 @@ Not touched: `bidi*.byn`, `tests/bidi*.test.byn`, `package.byn`, `.github/`.
 ## Data and interfaces
 
 ```
-public i64 nextBoundary(ReadOnlySpan<u8> text, at i64 offset)      // smallest boundary > offset; length at the end
-public i64 previousBoundary(ReadOnlySpan<u8> text, at i64 offset)  // largest boundary < offset; 0 at the start
+public i64 nextBoundary(ReadOnlySpan<u8> text, at i64 offset)      // smallest boundary > offset; 0 below 0, length at the end
+public i64 previousBoundary(ReadOnlySpan<u8> text, at i64 offset)  // largest boundary < offset; 0 at the start, length past it
 public bool isBoundary(ReadOnlySpan<u8> text, at i64 offset)
-public Graphemes graphemes(ReadOnlySpan<u8> text)                  // iterator of (start, end) byte ranges; no allocation
-public i32 width(ReadOnlySpan<u8> cluster)                         // 0, 1 or 2; cluster as returned by graphemes
-public i64 width(text)                                             // sum over clusters
+public i64 graphemeEnd(ReadOnlySpan<u8> text, from i64 start)     // the iteration step: end of the cluster at boundary `start`
+public i64 graphemeCount(ReadOnlySpan<u8> text)
+public i32 width(ReadOnlySpan<u8> cluster)                         // 0, 1 or 2
+public i64 columns(ReadOnlySpan<u8> text)                          // sum of width over clusters
 ```
 
-Offsets are `i64` byte offsets like every Bayān offset. `string` callers pass `s.bytes`. The exact spelling of the
-iterator (struct with `next()` vs a `for`-able view) is what 0.4.4 supports; it is fixed during implementation and
-recorded here.
+Offsets are `i64` byte offsets like every Bayān offset. `string` callers pass `s.bytes`.
+
+**As built (0.4.4).** The planned allocation-free `graphemes(text)` iterator cannot be written: a struct cannot hold a
+borrowed `ReadOnlySpan<u8>` (BYN3001, "storing borrows in structs arrives in a later version"), so a `for`-able view
+over the text is impossible without copying it. The iteration primitive is `graphemeEnd(text, from: i)`, called from
+0 and then from each end it returns; `graphemes` waits for the Bayān version that stores borrows (`work/todo.md`).
+The width of a whole text is `columns`, not a second `width`, to keep one meaning per name.
 
 **Tables** (generated, module-private):
 
 ```
-const gcbStarts: u32[N]    const gcbValues: u8[N]     // GCB property: Other, CR, LF, Control, Extend, ZWJ, RI,
-                                                      // Prepend, SpacingMark, L, V, T, LV, LVT
-const pictStarts: u32[M]   const pictValues: u8[M]    // bit 0 ExtPict; bits 1–2 InCB (None, Linker, Consonant, Extend)
-const eawStarts: u32[K]    const eawValues: u8[K]     // width class: 1, 2, ambiguous, zero
-const emojiStarts: u32[J]  const emojiValues: u8[J]   // bit 0 Emoji, bit 1 Emoji_Presentation
+const propStarts: i32[N]   const propValues: u8[N]    // bits 0-3 GCB (Other, CR, LF, Control, Extend, ZWJ, RI,
+                                                      // Prepend, SpacingMark, L, V, T, LV, LVT), bit 4 ExtPict,
+                                                      // bits 5-6 InCB (None, Linker, Consonant, Extend)
+const widthStarts: i32[K]  const widthValues: u8[K]   // bits 0-1 EAW (N/Na/H, W/F, A), bit 2 Emoji,
+                                                      // bit 3 Emoji_Presentation, bit 4 Default_Ignorable
+const tablesVersion: string                           // read from the first line of GraphemeBreakProperty.txt
 ```
+
+As built, one packed table per concern instead of four: one binary search per scalar for breaking, one for width.
 
 **Conformance data in tests.** `bayan test` needs the `fs` capability to read `testdata/` at test time, and
 `package.byn` declares none (`capabilities: []`). The library is pure and should stay so: rather than widen the
-package's capabilities for tests, the generator also writes `tests/grapheme-break-cases.byn` (a `const string[N]` of
-the conformance lines, in the test module) and the golden width table into `tests/width-golden.byn`. The same
+package's capabilities for tests, the generator also writes `tests/grapheme-break-cases.test.byn` (a `const string[N]` of
+the conformance lines, in the test module) and the golden width table into `tests/width-golden.test.byn`. The same
 determinism rule applies. If the owner prefers `.fs` in `capabilities`, the tests can read `testdata/` directly and
 these two files go.
 
