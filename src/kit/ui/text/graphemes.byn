@@ -1,0 +1,366 @@
+// kit.ui.text graphemes: extended grapheme cluster boundaries per UAX #29 (spec 002, R1, R2, R6, R9).
+//
+// Text is UTF-8 bytes (`ReadOnlySpan<u8>`), not `string`, because a `string` is always valid and R6 needs invalid
+// input: every byte that does not start a valid shortest-form sequence of a scalar is one unit on its own, has
+// Grapheme_Cluster_Break Control, and so forms a cluster of one byte (GB4, GB5). Offsets are byte offsets. Nothing
+// here allocates (no `uses alloc`) and every call is linear in the bytes it looks at.
+//
+// Boundaries are found by scanning forward from a known boundary. At a boundary the rules need no state from before
+// it, except the length of a Regional Indicator run, which a scan that starts on an indicator counts back (an emoji
+// ZWJ sequence, an Indic conjunct and an Extend run never span a boundary). `boundaryAt` decides exactly whether an
+// offset is a boundary, looking back no further than the cluster before it (GB9c, GB11) or `regionalLimit`
+// indicators (GB12, GB13). `previousBoundary` and `nextBoundary` step back from the offset to the first boundary,
+// then scan forward once. A call therefore costs the clusters on either side of the offset plus a constant, and
+// walking a text cluster by cluster either way is linear (R2, R9; `boundaryCost` measures it). The one price is the
+// tailoring at `regionalLimit`: exact Regional Indicator pairing needs the whole run, which no bounded search sees.
+
+/// Grapheme_Cluster_Break values (low four bits of a property value; the generator numbers them the same).
+const gcbOther: i32 = 0
+const gcbCr: i32 = 1
+const gcbLf: i32 = 2
+const gcbControl: i32 = 3
+const gcbExtend: i32 = 4
+const gcbZwj: i32 = 5
+const gcbRi: i32 = 6
+const gcbPrepend: i32 = 7
+const gcbSpacingMark: i32 = 8
+const gcbL: i32 = 9
+const gcbV: i32 = 10
+const gcbT: i32 = 11
+const gcbLv: i32 = 12
+const gcbLvt: i32 = 13
+
+/// Indic_Conjunct_Break values (bits 5-6 of a property value).
+const incbLinker: i32 = 1
+const incbConsonant: i32 = 2
+const incbExtend: i32 = 3
+
+/// One unit of the text: a scalar and its byte length, or an invalid byte (`scalar` -1, `length` 1).
+struct Unit {
+    i32 scalar
+    i64 length
+}
+
+/// The unit that starts at `at`, which is below the length.
+Unit unitAt(ReadOnlySpan<u8> text, at i64 i) {
+    let b0 = i32(text[i])
+    return Unit { scalar: b0, length: 1 } if b0 < 0x80
+    let n = text.length
+    var need: i64 = 0
+    var lo = 0x80
+    var hi = 0xBF
+    var cp = 0
+    if b0 >= 0xC2 && b0 <= 0xDF {
+        need = 1
+        cp = b0 & 0x1F
+    } else if b0 >= 0xE0 && b0 <= 0xEF {
+        need = 2
+        cp = b0 & 0x0F
+        if b0 == 0xE0 {
+            lo = 0xA0
+        } else if b0 == 0xED {
+            hi = 0x9F
+        }
+    } else if b0 >= 0xF0 && b0 <= 0xF4 {
+        need = 3
+        cp = b0 & 0x07
+        if b0 == 0xF0 {
+            lo = 0x90
+        } else if b0 == 0xF4 {
+            hi = 0x8F
+        }
+    } else {
+        return Unit { scalar: -1, length: 1 }
+    }
+    return Unit { scalar: -1, length: 1 } if i + need >= n
+    let b1 = i32(text[i + 1])
+    return Unit { scalar: -1, length: 1 } if b1 < lo || b1 > hi
+    cp = (cp << 6) | (b1 & 0x3F)
+    for k in 2..=need {
+        let b = i32(text[i + k])
+        return Unit { scalar: -1, length: 1 } if b < 0x80 || b > 0xBF
+        cp = (cp << 6) | (b & 0x3F)
+    }
+    return Unit { scalar: cp, length: need + 1 }
+}
+
+bool isContinuation(u8 b) {
+    return b >= 0x80 && b <= 0xBF
+}
+
+/// The start of the unit that holds the byte at `at` (below the length).
+i64 unitStart(ReadOnlySpan<u8> text, at i64 i) {
+    return i unless isContinuation(text[i])
+    var s = i - 1
+    while s >= 0 && s >= i - 3 && isContinuation(text[s]) {
+        s -= 1
+    }
+    return i if s < 0 || s < i - 3
+    let u = unitAt(text, at: s)
+    return u.scalar >= 0 && s + u.length > i ? s : i
+}
+
+/// The start of the unit that ends at `at` (above 0).
+i64 unitBefore(ReadOnlySpan<u8> text, at i64 i) {
+    return unitStart(text, at: i - 1)
+}
+
+/// The packed grapheme property of a scalar (-1, an invalid byte, is Control).
+i32 propOf(i32 cp) {
+    return gcbControl if cp < 0
+    var lo = 0
+    var hi = propStarts.length
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if propStarts[mid] <= cp {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    return i32(propValues[lo])
+}
+
+i32 gcbOf(i32 prop) {
+    return prop & 0x0F
+}
+
+bool isPictographic(i32 prop) {
+    return (prop & 0x10) != 0
+}
+
+i32 incbOf(i32 prop) {
+    return (prop >> 5) & 0x03
+}
+
+/// Whether the pair rules break between `a` and `b` (GB3 to GB9b, GB999), state left aside.
+bool pairBreaks(i32 a, to i32 b) {
+    return false if a == gcbCr && b == gcbLf
+    return true if a == gcbControl || a == gcbCr || a == gcbLf
+    return true if b == gcbControl || b == gcbCr || b == gcbLf
+    return false if a == gcbL && (b == gcbL || b == gcbV || b == gcbLv || b == gcbLvt)
+    return false if (a == gcbLv || a == gcbV) && (b == gcbV || b == gcbT)
+    return false if (a == gcbLvt || a == gcbT) && b == gcbT
+    return false if b == gcbExtend || b == gcbZwj || b == gcbSpacingMark
+    return false if a == gcbPrepend
+    return true
+}
+
+/// Regional Indicators are paired from the start of their run (GB12, GB13), but a search looks back over at most
+/// this many of them, so every call stays bounded (R9). In a run longer than this, the pairs hold for the first
+/// `regionalLimit` indicators (64 flags) and each indicator after them is a cluster of its own: a tailoring of UAX #29,
+/// whose rule needs the whole run, which no bounded search can see. Even, so the cut falls between two pairs.
+const regionalLimit: i64 = 128
+
+/// Units a search looked at; the measure R9's test bounds (`boundaryCost`).
+struct Cost {
+    i64 units = 0
+}
+
+/// What a forward scan carries from one scalar to the next: the GB11 emoji state (1 after
+/// Extended_Pictographic Extend*, 2 after that and a ZWJ), the length of the Regional Indicator run up to
+/// `regionalLimit` (GB12, GB13), the GB9c conjunct state (2 after a linker followed by any run of Extend and Linker,
+/// UAX #29 18.0.0 rule 9.3: `Linker [Extend Linker]* × Consonant`; before 18.0 the rule also needed a consonant ahead
+/// of the linker), and the property of the scalar last taken (`prev`).
+struct ScanState {
+    i32 prev = 0
+    i32 emoji = 0
+    i64 regional = 0
+    i32 conjunct = 0
+}
+
+/// The state after a scan has taken a scalar with property `p`.
+ScanState advanced(ScanState s, by i32 p) {
+    let g = gcbOf(p)
+    let c = incbOf(p)
+    var next = ScanState { prev: p }
+    if isPictographic(p) {
+        next.emoji = 1
+    } else if s.emoji == 1 && g == gcbExtend {
+        next.emoji = 1
+    } else if s.emoji == 1 && g == gcbZwj {
+        next.emoji = 2
+    }
+    if g == gcbRi {
+        next.regional = s.regional + 1 < regionalLimit ? s.regional + 1 : regionalLimit
+    }
+    if c == incbLinker {
+        next.conjunct = 2
+    } else if s.conjunct == 2 && c == incbExtend {
+        next.conjunct = 2
+    }
+    return next
+}
+
+/// Whether there is a break between the scalar last taken in `s` and one with property `b`.
+bool breaks(ScanState s, to i32 b) {
+    let ga = gcbOf(s.prev)
+    let gb = gcbOf(b)
+    return false if s.conjunct == 2 && incbOf(b) == incbConsonant
+    return false if s.emoji == 2 && ga == gcbZwj && isPictographic(b)
+    return false if ga == gcbRi && gb == gcbRi && s.regional % 2 == 1
+    return pairBreaks(ga, to: gb)
+}
+
+/// The number of Regional Indicators that end at `at`, counted back up to `regionalLimit`.
+i64 regionalBefore(ReadOnlySpan<u8> text, at i64 i, by ref Cost cost) {
+    var k: i64 = 0
+    var q = i
+    while q > 0 && k < regionalLimit {
+        let s = unitBefore(text, at: q)
+        cost.units += 1
+        break if gcbOf(propOf(unitAt(text, at: s).scalar)) != gcbRi
+        k += 1
+        q = s
+    }
+    return k
+}
+
+/// Whether `at` (strictly inside the text, on a unit start) is a boundary. The pair rules decide most pairs alone;
+/// the three that need context look back no further than the cluster before `at`, or `regionalLimit` indicators:
+/// GB9c scans back over the Extend and Linker run for a Linker, GB11 over the Extend run for an
+/// Extended_Pictographic, GB12 and GB13 count the indicators. The answer is exact, so a search can stop at the first
+/// boundary it meets.
+bool boundaryAt(ReadOnlySpan<u8> text, at i64 i, by ref Cost cost) {
+    let before = unitBefore(text, at: i)
+    let a = propOf(unitAt(text, at: before).scalar)
+    let b = propOf(unitAt(text, at: i).scalar)
+    cost.units += 2
+    let ga = gcbOf(a)
+    let gb = gcbOf(b)
+    return false unless pairBreaks(ga, to: gb)
+    if incbOf(b) == incbConsonant && (incbOf(a) == incbLinker || incbOf(a) == incbExtend) {
+        var q = i
+        while q > 0 {
+            let s = unitBefore(text, at: q)
+            let c = incbOf(propOf(unitAt(text, at: s).scalar))
+            cost.units += 1
+            return false if c == incbLinker
+            break if c != incbExtend
+            q = s
+        }
+        return true
+    }
+    if ga == gcbZwj && isPictographic(b) {
+        var q = before
+        while q > 0 {
+            let s = unitBefore(text, at: q)
+            let p = propOf(unitAt(text, at: s).scalar)
+            cost.units += 1
+            return false if isPictographic(p)
+            break if gcbOf(p) != gcbExtend
+            q = s
+        }
+        return true
+    }
+    if ga == gcbRi && gb == gcbRi {
+        return regionalBefore(text, at: i, by: ref cost) % 2 == 0
+    }
+    return true
+}
+
+/// `graphemeEnd` for a `start` already in range, counting what it looks at.
+i64 scanEnd(ReadOnlySpan<u8> text, from i64 start, by ref Cost cost) {
+    let n = text.length
+    let first = unitAt(text, at: start)
+    let firstProp = propOf(first.scalar)
+    var state = advanced(ScanState {}, by: firstProp)
+    if gcbOf(firstProp) == gcbRi {
+        let k = regionalBefore(text, at: start, by: ref cost) + 1
+        state.regional = k < regionalLimit ? k : regionalLimit
+    }
+    cost.units += 1
+    var i = start + first.length
+    while i < n {
+        let u = unitAt(text, at: i)
+        let p = propOf(u.scalar)
+        cost.units += 1
+        return i if breaks(state, to: p)
+        state = advanced(state, by: p)
+        i += u.length
+    }
+    return n
+}
+
+/// The end of the grapheme cluster that starts at `from`, which should be a boundary (0, or an end this returned):
+/// the iteration step, `var i = 0; while i < n { let e = graphemeEnd(text, from: i); …; i = e }`. It scans forward
+/// only, so walking a whole text this way is linear. A negative `from` counts as 0 and one at or past the end gives
+/// the length; from an offset that is not a boundary the result is unspecified, so use `nextBoundary` there.
+public i64 graphemeEnd(ReadOnlySpan<u8> text, from i64 start) {
+    return text.length if start >= text.length
+    var cost = Cost {}
+    return scanEnd(text, from: start < 0 ? 0 : start, by: ref cost)
+}
+
+/// The nearest boundary at or before `at` (0 to the length).
+i64 boundaryAtOrBefore(ReadOnlySpan<u8> text, at i64 offset, by ref Cost cost) {
+    return 0 if text.length == 0
+    return text.length if offset >= text.length
+    var p = unitStart(text, at: offset)
+    while p > 0 && !boundaryAt(text, at: p, by: ref cost) {
+        p = unitBefore(text, at: p)
+        cost.units += 1
+    }
+    return p
+}
+
+/// `nextBoundary`, counting what it looks at.
+i64 nextCounted(ReadOnlySpan<u8> text, at i64 offset, by ref Cost cost) {
+    let n = text.length
+    return n if offset >= n
+    return 0 if offset < 0
+    return scanEnd(text, from: boundaryAtOrBefore(text, at: offset, by: ref cost), by: ref cost)
+}
+
+/// `previousBoundary`, counting what it looks at.
+i64 previousCounted(ReadOnlySpan<u8> text, at i64 offset, by ref Cost cost) {
+    let n = text.length
+    return 0 if offset <= 0 || n == 0
+    return n if offset > n
+    return boundaryAtOrBefore(text, at: offset - 1, by: ref cost)
+}
+
+/// The smallest grapheme boundary greater than `at`: the end of the cluster holding byte `at`, 0 for a negative
+/// offset, and the length from the last cluster on.
+public i64 nextBoundary(ReadOnlySpan<u8> text, at i64 offset) {
+    var cost = Cost {}
+    return nextCounted(text, at: offset, by: ref cost)
+}
+
+/// The largest grapheme boundary less than `at`: the start of the cluster holding byte `at - 1`, 0 up to the first
+/// cluster's end, and the length for an offset past it.
+public i64 previousBoundary(ReadOnlySpan<u8> text, at i64 offset) {
+    var cost = Cost {}
+    return previousCounted(text, at: offset, by: ref cost)
+}
+
+/// Whether `at` is a grapheme boundary: 0, the length, and every offset between two clusters.
+public bool isBoundary(ReadOnlySpan<u8> text, at i64 offset) {
+    return false if offset < 0 || offset > text.length
+    return true if offset == 0 || offset == text.length
+    return false if unitStart(text, at: offset) != offset
+    var cost = Cost {}
+    return boundaryAt(text, at: offset, by: ref cost)
+}
+
+/// How many units `nextBoundary` and `previousBoundary` look at from `at`, together: the work R9 bounds, by the
+/// clusters on either side of `at` plus at most `regionalLimit` indicators per look-back. For tests and profiling;
+/// not part of the `std.text` shape.
+public i64 boundaryCost(ReadOnlySpan<u8> text, at i64 offset) {
+    var cost = Cost {}
+    let _ = nextCounted(text, at: offset, by: ref cost)
+    let _ = previousCounted(text, at: offset, by: ref cost)
+    return cost.units
+}
+
+/// The number of grapheme clusters in `text`.
+public i64 graphemeCount(ReadOnlySpan<u8> text) {
+    var n: i64 = 0
+    var i: i64 = 0
+    var cost = Cost {}
+    while i < text.length {
+        i = scanEnd(text, from: i, by: ref cost)
+        n += 1
+    }
+    return n
+}
