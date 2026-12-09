@@ -81,6 +81,15 @@ When the whole tasklist is done: summarise it into `CHANGELOG.md` under `## [Unr
 - **Durable** — someone reads it later: `/spec` -> plan mode -> `/plan` -> `/tasks` ->
   `/implement`. Artifact in `docs/specs/<NNN>-<slug>/`.
 
+## Coordination with Bayān and Midad
+
+- Dependency direction: bayan → lawh → midad. A repo never edits another repo's files.
+- Shared board: `~/Developer/ikhbat.org/coordination.md`. Read it at session start and after each merge. An ask to
+  another repo goes there as one line: date, from → to, what, why, blocking or not. The owning session moves the
+  line to "taken" or "done" with its branch name.
+- Lawh builds against a pinned Bayān: **tag `v0.4.4`** (`scripts/install-bayan.sh`). Moving the pin is a deliberate
+  commit, made after that version's own tests pass.
+
 ## Rules
 
 - Cleanup is never performed, only written: `scripts/cleanup/<work>.ps1` (or `.sh`) for the user

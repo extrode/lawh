@@ -33,6 +33,48 @@ tick.
   duplicating it — two copies of a task list is one stale copy.
 - `milestones.md` is where the project is going. A tasklist is how one milestone gets done.
 
+## Today (2026-12-10): macOS BiDi caret demo — ranks above everything below
+
+Goal: a macOS window shows one line mixing Arabic and English in correct BiDi order, and the
+arrow keys move the caret across the direction change. Output: a screenshot and one command.
+
+Shape (workaround, because Bayān has no FFI): a Swift/AppKit host owns the window, the keys and
+glyph drawing. For every key it runs the Lawh demo program, which uses `kit.ui.text` to decide run
+order, levels, grapheme caret stops and where the caret goes. Lawh decides the order; CoreText only
+shapes and draws each run Lawh hands it.
+
+Protocol (fixed here so D1/D2 and D3 can be built apart): `demo/bidi-caret/main.byn`, run as
+`bayan run demo/bidi-caret/main.byn -- --slot <k> --key <left|right|home|end|none>`, prints UTF-8
+lines: `text <line>`, `base <0|1>`, then `run <start> <until> <level>` per run in visual order,
+`cluster <start> <until>` per grapheme in visual order (byte offsets), and last
+`caret <slot> <byte>`: slot = clusters left of the caret (0..n), byte = logical insertion offset.
+
+- [ ] D1 `kit.ui.text` caret stops: grapheme clusters of a `BidiLine` in visual order, slot → logical
+  insertion byte, visual left/right/home/end — done when: `tests/caret.test.byn` passes for LTR-only,
+  RTL-only, mixed LTR base, mixed RTL base, and the two slots at each direction change
+- [ ] D2 Demo program `demo/bidi-caret/main.byn` speaking the protocol above, importing the library
+  through a `kit` symlink beside it — done when: `scripts/demo-check.sh` compares its output for a
+  fixed key sequence with `testdata/demo/*.txt` and passes
+- [ ] D3 macOS host `demo/bidi-caret/macos/main.swift`: NSWindow, draws runs left to right in Lawh's
+  order with CoreText, draws the caret at the slot's x, arrow keys/Home/End rerun D2 — done when: it
+  builds with `swiftc` and shows the line with a stub frame file before D2 exists
+- [ ] D4 One command `scripts/demo-macos.sh`: builds D2 and D3 and opens the window;
+  `--snapshot <png> --keys <seq>` renders off-screen to a PNG for review — done when: a fresh
+  `dev` checkout plus that one command opens the window
+- [ ] D5 Screenshot after moving the caret across the Arabic/English boundary, sent to the user —
+  done when: sent, with the command
+
+Dependencies:
+
+| On | What | Blocks the demo? | Today |
+|---|---|---|---|
+| Bayān | FFI: `extern c` (spec §18) — not parsed by 0.4.4 or 0.5.0 (BYN1001 at `extern c {`) | Yes, for a window opened from Bayān | Swift host shim owns the window; Lawh runs as a child process per key |
+| Bayān | Path or local package deps (0.4.4 has none) | Yes, a demo package cannot import `local/lawh` | `kit` symlink beside the entry file (BYN2004 help says modules resolve next to the entry) |
+| Bayān | Streaming `Io.stdin.readLine(max:)` (0.5.0 only, breaking `read(to:)`) | No | Process per key, state in argv |
+| Bayān | Shaping, fonts, rasterizer (spec 003 not built) | Yes, for Lawh-drawn glyphs | CoreText shapes and draws each run |
+| Bayān pin | v0.4.4 (`scripts/install-bayan.sh`) | No | Stay; 0.5.0 breaks `stdin.read` and is not needed |
+| Midad | Nothing; Midad is downstream of Lawh | No | — |
+
 ## Current work: phase 0 specs (headless core)
 
 - [ ] T1 Spec 001 node table: stable ids, roles, names, state flags as pseudo-classes, dirty bits with descendant propagation — done when: spec approved
