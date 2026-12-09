@@ -49,19 +49,19 @@ lines: `text <line>`, `base <0|1>`, then `run <start> <until> <level>` per run i
 `cluster <start> <until>` per grapheme in visual order (byte offsets), and last
 `caret <slot> <byte>`: slot = clusters left of the caret (0..n), byte = logical insertion offset.
 
-- [ ] D1 `kit.ui.text` caret stops: grapheme clusters of a `BidiLine` in visual order, slot → logical
+- [x] D1 `kit.ui.text` caret stops: grapheme clusters of a `BidiLine` in visual order, slot → logical
   insertion byte, visual left/right/home/end — done when: `tests/caret.test.byn` passes for LTR-only,
   RTL-only, mixed LTR base, mixed RTL base, and the two slots at each direction change
-- [ ] D2 Demo program `demo/bidi-caret/main.byn` speaking the protocol above, importing the library
+- [x] D2 Demo program `demo/bidi-caret/main.byn` speaking the protocol above, importing the library
   through a `kit` symlink beside it — done when: `scripts/demo-check.sh` compares its output for a
   fixed key sequence with `testdata/demo/*.txt` and passes
-- [ ] D3 macOS host `demo/bidi-caret/macos/main.swift`: NSWindow, draws runs left to right in Lawh's
+- [x] D3 macOS host `demo/bidi-caret/macos/main.swift`: NSWindow, draws runs left to right in Lawh's
   order with CoreText, draws the caret at the slot's x, arrow keys/Home/End rerun D2 — done when: it
   builds with `swiftc` and shows the line with a stub frame file before D2 exists
-- [ ] D4 One command `scripts/demo-macos.sh`: builds D2 and D3 and opens the window;
+- [x] D4 One command `scripts/demo-macos.sh`: builds D2 and D3 and opens the window;
   `--snapshot <png> --keys <seq>` renders off-screen to a PNG for review — done when: a fresh
   `dev` checkout plus that one command opens the window
-- [ ] D5 Screenshot after moving the caret across the Arabic/English boundary, sent to the user —
+- [x] D5 Screenshot after moving the caret across the Arabic/English boundary, sent to the user —
   done when: sent, with the command
 
 Dependencies:
