@@ -11,13 +11,22 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 Small, clear, and could be picked up without a design decision.
 
-- (nothing yet)
+- Drop `.fs` from `package.byn` capabilities once Bayān has a test-only capability; today only the node goldens
+  (`tests/node.test.byn`) read files (Bayān 0.4.4 gap: capabilities bound tests and library alike).
+- Replace kit.ui.node's `u32` state word with `Set<StateFlag>` when Bayān ships `Set<T>` (not in 0.4.4).
+- Rename `StateFlag.ticked` to `checked` if Bayān ever makes `checked` contextual; it is a reserved keyword in 0.4.4.
 
 ## Later
 
 Real, but needs a decision, a dependency, or more information first. Say which.
 
-- (nothing yet)
+- Style resolution (spec 005) must mark children when an inherited value changes; the node table's walk only
+  clears marks and does not guess (needs spec 005).
+- Node names are stored as the caller's string; confirm the ownership rule for borrowed strings before markup
+  lowering (phase 3) builds tables from parsed text (needs Bayān memory-model answer).
+- Map kit.ui.node roles to ARIA, or widen the closed list of 30 (needs the owner, spec 001 open question).
+- Bayān 0.4.4 enforces a particle on every labelled required parameter (BYN5006), though spec §10 (Q1312) lets a
+  parameter use its own name; APIs are shaped around particles until the compiler follows the spec (Bayān gap).
 
 ## Dropped
 
