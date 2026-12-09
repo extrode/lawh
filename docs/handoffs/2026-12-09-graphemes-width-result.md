@@ -48,7 +48,7 @@ without a `clock` capability, and a time bound would be flaky, so R9 is tested b
 **New R9 tests** (replacing the old "long runs" test). Both walk a hostile text of at least 64 KB from 0 to the end
 by `nextBoundary` and back by `previousBoundary`, adding `boundaryCost` at every boundary. Both assert the total stays
 within 600 units per boundary visited (2 × 600 × clusters), and both check the cluster counts each way.
-- KA + U+0300 × 13,108 (65,540 B): 13 units per boundary.
+- KA + U+0300 × 16,384 (81,920 B; raised from 13,108 in the review-fix round so both shapes are at ≥ 16,000 repetitions): 13 units per boundary.
 - U+1F1E6 × 16,384 (65,536 B): 389 units per boundary.
 
 The walk stops adding once it passes the budget, so quadratic code fails in seconds rather than minutes.
