@@ -1,9 +1,12 @@
 ---
 id: L009
 title: Hit-testing never sees a stale rectangle
-status: proposed
+status: enacted
 kind: invariant
 scope: src/kit/ui/layout/hit.byn
+enacted: 2026-12-10
+proof: tests/laws-layout.test.byn
+check: bash scripts/check-law.sh L009
 ---
 
 ## Statement

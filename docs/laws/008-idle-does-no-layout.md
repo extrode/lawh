@@ -1,9 +1,12 @@
 ---
 id: L008
 title: An idle frame does no layout
-status: proposed
+status: enacted
 kind: property
 scope: src/kit/ui/layout/layout.byn
+enacted: 2026-12-10
+proof: tests/laws-layout.test.byn
+check: bash scripts/check-law.sh L008
 ---
 
 ## Statement

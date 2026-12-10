@@ -1,9 +1,12 @@
 ---
 id: L010
 title: Incremental layout equals a full layout
-status: proposed
+status: enacted
 kind: invariant
 scope: src/kit/ui/layout/layout.byn
+enacted: 2026-12-10
+proof: tests/layout-incremental.test.byn
+check: bash scripts/check-law.sh L010
 ---
 
 ## Statement

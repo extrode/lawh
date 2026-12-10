@@ -1,9 +1,12 @@
 ---
 id: L007
 title: An RTL layout is the LTR one mirrored
-status: proposed
+status: enacted
 kind: property
 scope: src/kit/ui/layout/output.byn
+enacted: 2026-12-10
+proof: tests/laws-layout.test.byn
+check: bash scripts/check-law.sh L007
 ---
 
 ## Statement
