@@ -25,16 +25,10 @@ Small, clear, and could be picked up without a design decision.
   left/right/home/end, so `scripts/demo-check.sh` cannot replay up/down, shift-, edit keys or `text` events.
 - Replace kit.ui.node's `u32` state word with `Set<StateFlag>` when Bayān ships `Set<T>` (not in 0.4.4).
 - Rename `StateFlag.ticked` to `checked` if Bayān ever makes `checked` contextual; it is a reserved keyword in 0.4.4.
-- kit.ui.node `dump` carries its depth (O(n)), but no test fails if it goes back to `depthAt` per node: `dump` is not
-  `ref this` and Bayān 0.4.4 has no module-level mutable counter (`@threadLocal var` is BYN1069). Add a count when it can.
 - LOW (review 2026-12-09): `tests/node.test.byn:384-385` asserts `1 + d + siblings`; spec R6 acceptance still says
   `d + siblings`. Settle with the open-question proposal in `001-spec.md`.
-- LOW (review 2026-12-09): the slot-retire branch (`node.byn:544-547`, generation at `u32` max) has no test; needs a
-  test-only way to set a slot's generation.
 - kit.ui.node `Table.make(tag:)` defaults to 0, so two untagged tables still accept each other's ids; the window host
   must hand each window a distinct tag, or `make` counts them itself once Bayān allows a module `Atomic<u32>` (BYN2015 in 0.4.4).
-- LOW (review 2026-12-09): `BidiParagraph.line` panics when `from > until` (`src/kit/ui/text/bidi.byn:144`), with no test:
-  Bayān 0.4.4 has no way to assert a panic (Bayān gap). Add one when it does.
 - Call `scripts/check-unicode-tables.sh` from CI once the tables are in (spec 002 R7 fresh-run, R8 imports)
 - MEDIUM (review 2026-12-10, 43e3f68..3aa24a2; fix in the thin-host rewrite, not the old host): in
   `demo/bidi-caret/macos/main.swift` (1) `--snapshot --keys` keeps only the last key's error, so a bad key passes;
@@ -86,3 +80,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Pipeline (plan 2026-12-10-002): text colour, font and size from the text group do not reach glyph runs; the caller shapes and sets runs (src/kit/ui/style/pipeline.byn).
 - Pipeline (plan 2026-12-10-002): the renderer draws one uniform border, so per-side border widths collapse to the block-start side.
 - LOW (perf/node-class-alloc): `Table.removeClass` keeps an emptied class pool entry on the node, since giving it back appends to `classFrees` and `removeClass` has no `uses alloc`; it is returned when the node is freed or `setClasses([])` runs.
+- Move `tools/panics/` + `scripts/check-panics.sh` into `bayan test` once Bayān can assert a panic in a test; neither runs in CI yet.

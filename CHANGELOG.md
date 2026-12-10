@@ -14,6 +14,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- `scripts/check-panics.sh`: builds the programs in `tools/panics/` and checks each caller error panics with its
+  message (first: `BidiParagraph.line` with `from > until`), as Bayān 0.4.4 tests cannot assert a panic.
+- kit.ui.node tests: `dump`'s walk is held to O(n) by a link-move count (private `dumpCounting`; `depthAt` counts
+  into it too), and a slot whose generation reaches `u32` max retires.
 - Laws L011 (an idle styler does no style work), L012 (no silent CSS) and L013 (logical properties only), enacted
   and proven by `tests/laws-style.test.byn` and `tests/laws-css.test.byn`.
 - Style resolver rule index: a node is matched only against rules keyed by its id, classes or role plus universal
