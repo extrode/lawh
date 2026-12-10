@@ -1,7 +1,8 @@
 ---
 id: L005
 title: Back ends see only the display-list contract
-status: proposed
+status: enacted
+enacted: 2026-12-10
 kind: invariant
 scope: src/kit/ui/raster/
 ---

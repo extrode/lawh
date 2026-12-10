@@ -1,7 +1,8 @@
 ---
 id: L002
 title: Software.draw never writes outside the frame's damage
-status: proposed
+status: enacted
+enacted: 2026-12-10
 kind: property
 scope: src/kit/ui/raster/raster.byn
 ---

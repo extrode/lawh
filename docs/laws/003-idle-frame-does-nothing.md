@@ -1,7 +1,8 @@
 ---
 id: L003
 title: An idle frame records nothing and writes nothing
-status: proposed
+status: enacted
+enacted: 2026-12-10
 kind: property
 scope: src/kit/ui/render/recorder.byn
 ---

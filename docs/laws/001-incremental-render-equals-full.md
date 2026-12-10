@@ -1,7 +1,8 @@
 ---
 id: L001
 title: Incremental rendering equals a full render
-status: proposed
+status: enacted
+enacted: 2026-12-10
 kind: property
 scope: src/kit/ui/render/recorder.byn, src/kit/ui/raster/raster.byn, src/kit/ui/node/node.byn (service walk: paintIds, removed)
 ---
