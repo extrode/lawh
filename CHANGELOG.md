@@ -14,6 +14,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- Laws L011 (an idle styler does no style work), L012 (no silent CSS) and L013 (logical properties only), enacted
+  and proven by `tests/laws-style.test.byn` and `tests/laws-css.test.byn`.
 - Style resolver rule index: a node is matched only against rules keyed by its id, classes or role plus universal
   ones (`Styler.tested` counts them).
 - Structural selectors (`:first-child`, `:last-child`, `:nth-child`) read each node's place as recorded by the style

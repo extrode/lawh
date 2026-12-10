@@ -17,9 +17,9 @@ Plan: ./005-plan.md (compiler stages in `kit.css`, `src/kit/css/`, per the plan'
 - [x] T13 Resolver — files: src/kit/ui/style/resolver.byn, tests/style-resolver.test.byn — covers: R15, R16, R17, R18, R19 — done when: `Styler.run` matches in cascade order, inherits, marks layout/paint by group (overflow both), R17 subtree marks, condition flips by mask, idle returns at once, counters exposed
 - [x] T14 Dump and goldens — files: src/kit/ui/style/dump.byn, testdata/style/, tests/style-goldens.test.byn — covers: R20, A1, A2 — done when: hand-written goldens (written before the run) for A1's list and A2's diagnostics all match
 - [x] T15 Counters and fixture property — files: tests/style-incremental.test.byn, tests/fixtures/ — covers: A3, A4, A5, A5a, A6, A8 — done when: the counter tests on 10,000 nodes pass and a fixture property compiles, cascades and dumps with no other edit
-- [ ] T16 enact L011 idle does no style work — files: docs/laws/011-idle-does-no-style-work.md — covers: R19, A6 — done when: the user has set `status: enacted`
-- [ ] T17 prove L011 via /prove — depends on T13 — done when: `laws-check.js --run` holds
-- [ ] T18 enact L012 no silent CSS — files: docs/laws/012-no-silent-css.md — covers: R6, R8, R9, R14 — done when: the user has set `status: enacted`
-- [ ] T19 prove L012 via /prove — depends on T11 — done when: `laws-check.js --run` holds
-- [ ] T20 enact L013 logical only — files: docs/laws/013-logical-only.md — covers: R7 — done when: the user has set `status: enacted`
-- [ ] T21 prove L013 via /prove — depends on T11 — done when: `laws-check.js --run` holds
+- [x] T16 enact L011 idle does no style work — files: docs/laws/011-idle-does-no-style-work.md — covers: R19, A6 — done when: the user has set `status: enacted`
+- [x] T17 prove L011 via /prove — depends on T13 — done when: `laws-check.js --run` holds
+- [x] T18 enact L012 no silent CSS — files: docs/laws/012-no-silent-css.md — covers: R6, R8, R9, R14 — done when: the user has set `status: enacted`
+- [x] T19 prove L012 via /prove — depends on T11 — done when: `laws-check.js --run` holds
+- [x] T20 enact L013 logical only — files: docs/laws/013-logical-only.md — covers: R7 — done when: the user has set `status: enacted`
+- [x] T21 prove L013 via /prove — depends on T11 — done when: `laws-check.js --run` holds
