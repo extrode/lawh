@@ -53,7 +53,6 @@ Small, clear, and could be picked up without a design decision.
 - Spec 003/004/005 integration: `Table.service()` hands paint and removed ids to its one caller and `Renderer.render` calls it; a layout or style pass that services the table first would drop them (old bounds never damaged). Decide in the 004/005 plans who services once per frame and how the renderer gets the result.
 - Spec 003 L005/R25: `kit.ui.raster` imports only `kit.ui.render`, but that module holds the recorder, which imports `kit.ui.node`, so back ends still depend on the node table transitively. Splitting the contract types into their own module would make the import check mean what L005 says.
 - Spec 003: an idle `service()`/`render` allocates empty lists (paint ids, removed ids, pending, order); R8 counts chunks and pixels only. Return early on idle if a profile shows it.
-- Spec 003 T11: Linux x64 goldens (R14 cross-platform) need a ccc cloud run; waiting for the user's yes.
 
 ## Later
 

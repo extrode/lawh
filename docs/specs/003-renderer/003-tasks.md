@@ -44,7 +44,7 @@ Build order. Each task is one branch off `dev` with its tests; break-check each 
 - [x] T10 Incremental equals full — files: `tests/render.test.byn` — covers: R11, R24, R5a, R5b — done when: a few
   hundred seeded edit sequences, plus the move-parent, clip-change, sibling-reorder and remove cases, give
   incremental buffers byte-equal to full renders.
-- [ ] T11 Cross-platform goldens — covers: R14 — done when: the suite passes on Linux x64 (ccc offload, asked
+- [x] T11 Cross-platform goldens — covers: R14 — done when: the suite passes on Linux x64 (ccc offload, asked
   first) with goldens made on macOS arm64.
 
 Laws (drafted with `/laws new`; enactment is the owner's edit):
