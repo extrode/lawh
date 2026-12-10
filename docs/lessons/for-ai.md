@@ -38,3 +38,4 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 - Bayān 0.4.4: a new public free function in `kit.ui.text` may be BYN2001 "not defined" from `tests/` though `graphemeEnd` works; put it as a `public static` on a struct (`CaretLayout.stops`).
 - `bayan build <file.byn>` writes the binary to the current directory, named after the entry's directory (`./bidi-caret`), and prints its `◆ built` line on stdout; pass `-o tmp/...` and redirect stdout in scripts.
 - A test run chained with `;` before `git commit` commits and merges a failing test: gate commits with `&&` on the test command, or check its output first (2026-12-10, perf/style-rule-index).
+- Bayān 0.4.4: a struct field with a default (`bool rawBlock = false`) may be left out of struct literals, so a new `Key`/`Item` field does not touch every literal.

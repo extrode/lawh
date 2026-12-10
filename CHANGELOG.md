@@ -43,6 +43,8 @@ Merged into `dev`, not yet tagged.
 ### Changed
 - `Renderer.render` takes an optional paint order (`ReadOnlySpan<NodeId>`); without one it draws in tree order.
 ### Fixed
+- Flex: a column item's content-based flex base size is no longer clamped by its min/max block size (CSS Flexbox
+  §9.2), and the scaled flex shrink factor uses the inner flex base size (§9.7 step 4c).
 ### Removed
 
 ---
