@@ -72,6 +72,8 @@ Merged into `dev`, not yet tagged.
 - Renderer: the tree pre-order is cached and rebuilt only when the table's shape changes, and `Software.draw` finds the
   chunks meeting each damage rectangle through a 32 px grid in one pass; 10,000 nodes, 100 frames: render 13.9 ms -> 5.6
   ms, draw with 8 damaged leaves 57.5 ms -> 13.5 ms (spec 003 R5, R9, R16).
+- kit.ui.node: an id from another table is `gone` at every `Table` call instead of naming whichever node holds its slot
+  there; `NodeId` carries its table's `tag` (`Table.make(tag:)`), 8 to 12 bytes.
 ### Removed
 
 ---
