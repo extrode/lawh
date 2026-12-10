@@ -31,3 +31,6 @@ Log (one line every 2 hours, newest last):
   status rolled to T5. Spec 003 R1 reads as 004 R18's paint order.
 - 2026-12-10 spec 003 plan merged (`docs/specs/003-renderer/003-plan.md`); spec 005 draft written, Q1–Q7 open.
 - 2026-12-10 building spec 003 (`feat/003-renderer`, `docs/specs/003-renderer/003-tasks.md`), approved by the user.
+- 2026-12-10 spec 003 T1–T10 built on `feat/003-renderer` (167 tests, goldens ok, laws L001–L006 proposed); T11 waits
+  for the user's yes (ccc Linux run), laws for the owner's enactment. Spec 005 amendments (owner Q1–Q7, Neon's five)
+  queued next on a docs branch.

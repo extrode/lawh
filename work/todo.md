@@ -47,6 +47,8 @@ Small, clear, and could be picked up without a design decision.
 - LOW (review 2026-12-10): `CaretStops.offset(0)` on an empty line returns 0, not the line's start
   (`src/kit/ui/text/caret.byn:31`); an empty line at byte x > 0 would insert at the paragraph start. Store the
   line start in `CaretStops`; test `line(from: x, until: x)`.
+- Spec 003 renderer: `Renderer.render` rebuilds `frame.order` from `table.nodes()` on every non-idle frame, O(nodes) even when one leaf changed; cache the order and update it on reorder/insert/remove when a profile shows it matters.
+- Spec 003 T11: Linux x64 goldens (R14 cross-platform) need a ccc cloud run; waiting for the user's yes.
 
 ## Later
 

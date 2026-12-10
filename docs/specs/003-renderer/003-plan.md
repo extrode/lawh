@@ -70,7 +70,8 @@ Rejected alternatives:
   - `paint.byn`: `PaintInput` (rect, background, border width and colour, radius, clip flag, glyph runs; R4).
   - `recorder.byn`: `Renderer` with `setPaint(ref table, id, input)`. It compares with the stored input: a rect or
     clip change invalidates by `.geometry`, any other change by `.paint`, and equal input does nothing.
-    `frame(ref table, width, height) -> Frame` follows the steps in Approach. Bounds are the outer rect plus each
+    `render(ref table, at: width, by: height, for: clear) -> Frame` follows the steps in Approach (built as `render`,
+    not `frame`: Bayān's BYN5106 lint wants a type named for an act to have that member). Bounds are the outer rect plus each
     glyph's mask box (from the glyph source), intersected with the chunk's clip. A resize damages the whole window
     and marks the root `.geometry`.
   - `damage.byn`: `normalize(List<Rect>, within Rect) -> List<Rect>`, R7 verbatim: clip to the window, drop empties,
@@ -109,6 +110,8 @@ Rejected alternatives:
 - `tools/golden/gen-goldens.byn` (R21; `bayan run` has fs):
   - `render [names…]` draws scenes into `tests/golden/render/<name>.png` and prints the changed files.
   - `embed` writes `tests/render-goldens-cases.test.byn` with each PNG as a hex string constant, in name order.
+  - Run through `scripts/gen-goldens.sh`: `bayan run` resolves modules only next to the entry file, so the wrapper
+    stages the tool in `tmp/golden-tool/` beside a `kit` symlink. `scripts/check-goldens.sh` re-embeds and compares.
 - `tests/render.test.byn`, `tests/raster.test.byn`, `tests/damage.test.byn`, `tests/render-goldens.test.byn`:
   - unit tests and every acceptance line;
   - each golden test runs the R23 draw-twice check through one helper, so none can skip it.
