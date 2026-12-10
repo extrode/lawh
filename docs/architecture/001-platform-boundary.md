@@ -11,9 +11,9 @@ breaks, caret and selection mapping (from the cluster offsets `shapeRun` returns
 window, a surface, input events, and CoreText shaping and glyph drawing. No layout, text or widget logic lives in
 the host.
 
-The macOS host today is `demo/bidi-caret/macos/main.swift`, a **temporary stand-in** until Bayān FFI can emit
-these calls. With FFI, `kit.platform` calls CoreText and AppKit itself, with the same five calls below. Callers do not
-change.
+On macOS `kit.platform` makes the five calls itself through Bayān FFI (the native backend, below), with no host
+process. The Swift host `demo/bidi-caret/macos/main.swift` and its stdio transport stay as a stand-in until P4
+deletes them (`--stdio` on a demo, `scripts/demo-macos.sh --stdio-host`). Callers do not change.
 
 ## The calls
 
@@ -35,7 +35,26 @@ What that asks of Bayān FFI (board line items (1)–(5), plus this):
 6. **New:** CoreText calls by value and by out-array (`CTRunGetGlyphs(run, range, CGGlyph*)`), and arrays of
    `u16` glyphs, `CGPoint`, `CGSize` and `CFIndex` passed across the boundary in both directions.
 
-## The stand-in transport (until FFI)
+## The native transport (Bayān FFI)
+
+`src/kit/platform/appkit.byn` declares the AppKit, CoreText, CoreGraphics, CoreFoundation and ImageIO calls as
+`extern c` and holds the window in a `NativeHost`; `Platform` dispatches to it when its backend is `.native`. A
+demo picks the backend from its command line with `PlatformOptions` (`src/kit/platform/options.byn`): no arguments
+open a window (`Platform.window`), `--snapshot <png> --keys k,…` renders off-screen and writes the last frame
+(`Platform.snapshot`), `--stdio` uses the stand-in host.
+
+| Call | Native implementation |
+|---|---|
+| `shapeRun` | The system UI font in an `NSMutableDictionary` of attributes, `kCTTypesetterOptionForcedEmbeddingLevel` 0/1, `CTTypesetterCreateLine`; runs read by their left edge, the pen from the leftmost glyph (an RTL run's trailing space hangs at a negative x), UTF-16 indices mapped with `Utf16Map.byteOffsets`. Font handles index a list of retained fonts, deduplicated with `CFEqual` |
+| `fillRect`, `drawGlyphs` | Straight into a `CGBitmapContext` in sRGB at the backing scale, the CTM flipped to y down; glyphs with the text matrix (1, 0, 0, −1) |
+| `present` | `CGBitmapContextCreateImage` set as the content view's `layer.contents`; a snapshot counts the frame |
+| `nextEvent` | A polling `nextEventMatchingMask:untilDate:inMode:dequeue:` loop. Key presses go through the host's key table (`Native.keyEvent`) and are not passed to AppKit unless they are ⌘ shortcuts Lawh does not use; mouse events in the content area are passed on with y flipped. A content-size change gives `resize`, a closed window `quit` |
+
+Limits, each a line in `work/todo.md`: no IME composition (no `interpretKeyEvents:`), and no redraw during a live
+resize (AppKit runs its own loop while the edge is dragged; needs Bayān callbacks). `scripts/native-check.sh`
+checks the backend against the stand-in host: equal shaping, and snapshot pixels equal away from glyph edges.
+
+## The stand-in transport (until P4)
 
 Lawh runs as a child of the host: Lawh's stdout carries calls, its stdin carries replies and events. Every
 exchange is started by Lawh, so replies and events never interleave. One call per line, fields separated by one

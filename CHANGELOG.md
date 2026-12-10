@@ -14,6 +14,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- `kit.platform` native backend over Bayān FFI (plan `docs/plans/2026-12-11-004-ffi-platform.md`,
+  `src/kit/platform/appkit.byn`): the five boundary calls go to AppKit, CoreText and CoreGraphics directly, so both
+  demos open a window with no Swift process. `PlatformOptions` gives the demos one command line (`--size`, `--title`,
+  `--snapshot <png> --keys k,…`, `--stdio` for the stand-in host); `scripts/demo-macos.sh` runs without `swiftc`
+  (`--stdio-host` for the old path). `scripts/native-check.sh` (with `tools/native/shape.byn` and
+  `tools/native/pixel-parity.byn`) checks shaping and snapshot pixels against the Swift host.
 - `HostPresenter` skips a frame with no damage at the size it last sent (the host still shows it); `sent` and
   `skipped` count frames.
 - `scripts/check-raster-imports.sh --module <m> --allow <regex>` checks any module's imports the L005 way; `demo-check.sh`
