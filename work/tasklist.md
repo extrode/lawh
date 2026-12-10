@@ -45,11 +45,13 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 - [ ] P2 Demos import Lawh through a path dep instead of the `kit` symlinks (`demo/*/kit`) — done when: each demo
   has a `package.byn` with `Dep { name: "local/lawh", path: "../.." }`, imports `lawh.kit.*`, demo-check passes;
   waits for a Bayān release with path deps (`land/path-deps-1210`, not on Bayān dev yet) and the pin move; an entry
-  beside `package.byn` fails BYN1012, so each demo moves to `demo/<name>/src/app/main.byn` unless Bayān changes that
+  beside `package.byn` fails BYN1012: intended (Bayān spec §19.4, entry module is `src/app/`), so each demo moves to
+  `demo/<name>/{package.byn,src/app/main.byn}`; Bayān fixes the dep-grammar lint bug after path deps land
 - [ ] P3 `kit.platform` over FFI: the five boundary calls as `extern c` AppKit calls
   (`docs/architecture/002-ffi-extern-declarations.md`), replacing the stdin/stdout transport — done when: the
   window and bidi-caret demos open from `bayan run` with no Swift process and demo-check passes; waits for Bayān
-  FFI (`fix/023-ffi-b2`) in a release
+  FFI (`fix/023-ffi-b2`) in a release; Bayān lands FFI in parallel with path deps (FFI first) and posts the
+  branch sha on the board once it parses `extern c {`, for an AppKit test before dev
 - [ ] P4 Delete the Swift host (`demo/bidi-caret/macos/`, which both demos use; `scripts/host-check.sh`) — done when: P3 merged and
   `scripts/demo-macos.sh` runs without `swiftc`; deletion confirmed by the user
 - [ ] P5 First Lawh release tag for Midad's `rev` pin — done when: the user tags `main` (user's call)
