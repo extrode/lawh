@@ -52,6 +52,13 @@ Checked on boomerang `fix/023-ffi-b2` cf261f5e39 (probe 6, `tmp/ffiprobe6/`):
 - A plain `c_void*` receiving NULL panics, exit 134: ``panic: `objc_getClass` returned C NULL into `c_void*`; declare it `c_void*?` ``.
 - Not in that sha yet: `@cLayout` `T*?` fields and `T*? == null`. Use `is null` until then.
 
+On boomerang `land/ffi-1211` b0ae67a368, the tree that lands on Bayān dev (probe 7, `tmp/ffiprobe7/`):
+
+- Everything above still holds.
+- A `@cLayout` field `cstr? item` takes `null` and reads `is null`.
+- A `c_void*?` field is still BYN1067. This was reported to Bayān.
+- `p == null` is refused (BYN2027); the form is `is null`.
+
 When P3 starts on that FFI:
 
 - Replace the `u64` + `bitcast` workaround with `T*?`.
