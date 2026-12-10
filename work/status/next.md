@@ -4,4 +4,4 @@ Exactly **one** task, the next one to start, pulled from `../tasklist.md` when t
 advances. The full task list for this body of work is `../tasklist.md`; the unscheduled backlog is
 `../todo.md`; where the project is going is `../milestones.md`.
 
-- Owner enacts L001–L006 and L011–L013, then `/prove` them (spec 003 T12–T23, spec 005 T16–T21).
+- P3 `kit.platform` over FFI (`../tasklist.md`): waits for Bayān FFI (`fix/023-ffi-b2`) in a release.
