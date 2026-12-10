@@ -1,9 +1,12 @@
 ---
 id: L007
 title: An RTL layout is the LTR one mirrored
-status: proposed
+status: enacted
 kind: property
 scope: src/kit/ui/layout/output.byn
+enacted: 2026-12-10
+proof: tests/laws-layout.test.byn
+check: bash scripts/check-law.sh L007
 ---
 
 ## Statement
@@ -15,3 +18,6 @@ the original one mirrored: same `y`, `w`, `h`, and `x' = W − x − w`; its ove
 ## Counterexample looks like
 The `thirds` scene at width 301: LTR boxes at x 0+100, 100+101, 201+100, and the RTL run giving the first child
 x 200 w 101, so the snapped edges no longer mirror.
+
+## Proof notes
+Mutation: `output.byn` placed an RTL root's boxes at `wi - s2 + 1`; the proof failed at `scene block-nested, width 301, node 0`.
