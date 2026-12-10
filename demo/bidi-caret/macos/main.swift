@@ -88,7 +88,9 @@ final class Shaper {
         }
         runs.sort { $0.0 < $1.0 }
         var out: [(Int, CGGlyph, CGFloat, CGFloat, CGFloat, Int)] = []
-        var pen: CGFloat = 0
+        // The pen starts at the leftmost glyph, not at 0: CoreText hangs trailing whitespace outside the line, so an
+        // RTL run's trailing space (visually first) sits at a negative x.
+        var pen: CGFloat = runs.first?.0 ?? 0
         for (_, items) in runs {
             for (x, y, h, g, advance, byte) in items {
                 out.append((h, g, advance, x - pen, y, byte))
@@ -96,6 +98,15 @@ final class Shaper {
             }
         }
         return out
+    }
+
+    /// The protocol's reply to `shape`: `shaped <n>`, then one line per glyph.
+    func reply(_ text: String, size: CGFloat, rtl: Bool) -> String {
+        let glyphs = shape(text, size: size, rtl: rtl)
+        func num(_ v: CGFloat) -> String { String(format: "%.4f", Double(v)) }
+        var reply = "shaped \(glyphs.count)\n"
+        for g in glyphs { reply += "\(g.0) \(g.1) \(num(g.2)) \(num(g.3)) \(num(g.4)) \(g.5)\n" }
+        return reply
     }
 }
 
@@ -168,11 +179,7 @@ final class Host {
             case "shape":
                 guard f.count >= 4, f[2] == "0" || f[2] == "1" else { fail("bad call `\(line)`") }
                 let text = f[3...].joined(separator: " ")
-                let glyphs = shaper.shape(text, size: number(Substring(f[1])), rtl: f[2] == "1")
-                func num(_ v: CGFloat) -> String { String(format: "%.4f", Double(v)) }
-                var reply = "shaped \(glyphs.count)\n"
-                for g in glyphs { reply += "\(g.0) \(g.1) \(num(g.2)) \(num(g.3)) \(num(g.4)) \(g.5)\n" }
-                write(reply)
+                write(shaper.reply(text, size: number(Substring(f[1])), rtl: f[2] == "1"))
             case "fill":
                 guard f.count == 6 else { fail("bad call `\(line)`") }
                 pending.append(.fill(CGRect(x: number(Substring(f[1])), y: number(Substring(f[2])), width: number(Substring(f[3])), height: number(Substring(f[4]))), color(f[5])))
@@ -296,6 +303,12 @@ func arg(_ name: String) -> String? {
     let a = ownArgs
     guard let i = a.firstIndex(of: name), i + 1 < a.count else { return nil }
     return a[i + 1]
+}
+
+// `--shape <size> <0|1> <text>`: print the reply to that `shape` call and exit (scripts/host-check.sh).
+if let i = ownArgs.firstIndex(of: "--shape"), i + 3 < ownArgs.count {
+    print(Shaper().reply(ownArgs[i + 3], size: number(Substring(ownArgs[i + 1])), rtl: ownArgs[i + 2] == "1"), terminator: "")
+    exit(0)
 }
 
 guard let program = arg("--program") else {
