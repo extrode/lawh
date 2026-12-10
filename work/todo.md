@@ -52,7 +52,6 @@ Small, clear, and could be picked up without a design decision.
 - Spec 003 L005/R25: `kit.ui.raster` imports only `kit.ui.render`, but that module holds the recorder, which imports `kit.ui.node`, so back ends still depend on the node table transitively. Splitting the contract types into their own module would make the import check mean what L005 says.
 - Spec 003: an idle `service()`/`render` allocates empty lists (paint ids, removed ids, pending, order); R8 counts chunks and pixels only. Return early on idle if a profile shows it.
 - LOW (review 2026-12-10, ebf9491..ec5cbfc): `tests/laws-style.test.byn:51-53` falls back to `t.root` when `append` fails, then edits its classes with only `childrenChanged` sent; unreachable on a live node, but the L011 harness would then make an unannounced edit.
-- LOW perf (review 2026-12-10, fix/border-ring-rounding): `Pipeline.reborder` allocates a `List<bool>` of `table.slotCount` on every frame where layout changed anything, O(all slots) for a one-node animation (src/kit/ui/style/pipeline.byn); not verified: a node going from `display: none` to shown is in `pass.changed`, else its ring stays 0.
 
 ## Later
 
