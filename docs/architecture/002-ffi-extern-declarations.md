@@ -42,8 +42,8 @@ Found while writing the declarations; each is used below. (1)–(6) are on the c
 ## Declarations
 
 Spelling follows the parse case `tests/cases/parse/extern-c.byn`: type-first signatures, opaque `struct Name` with no
-body, `out T*` for a C `T**`, `@link` on the block. Framework links use the spelling Q5 leaves open; this file
-assumes `@link(framework: "…")`.
+body, `out T*` for a C `T**`, `@link` on the block. Framework links are spelled `@link(framework: "…")` on
+the `extern c` block (owner's answer to Bayān Q5, 2026-12-10; Bayān records it when FFI lands).
 
 ### Structs passed by value (item 3)
 
