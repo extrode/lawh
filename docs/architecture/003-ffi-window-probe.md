@@ -38,6 +38,17 @@ What works on this FFI:
 | `@exportC` parameters get naming checks | BYN5004/5006 | None yet |
 | A keyword can't be a parameter name (`defer`, `context`) | — | Rename the parameter |
 
+**Owner decision, 2026-12-10, part of the round that lands FFI:**
+
+- `T*?` and `cstr?` may appear in extern signatures and `@cLayout` fields. C NULL arrives as `null` (`??`, `is null`).
+- Same-type pointers compare with `==`.
+- A NULL arriving in a plain `T*` traps in every build mode.
+
+When P3 starts on that FFI:
+
+- Replace the `u64` + `bitcast` workaround with `T*?`.
+- Declare every C call that can return NULL with a `?` (`objc_getClass`, `nextEventMatchingMask:`, `CGBitmapContextCreate`, `CTFontCreateWithName`…). Check the declarations in `002-ffi-extern-declarations.md` against this rule, or they trap.
+
 Live resize redraws only after the drag ends, because AppKit runs its own loop while the user drags the window
 edge. A `drawRect:` IMP (`void (*)(id, SEL, NSRect)`, main thread, no per-view state) fixes that once Bayān
 callbacks land. That request is on the board.
