@@ -1,5 +1,5 @@
 # 002 — Text layer (`kit.ui.text`)
-Status: draft
+Status: approved 2026-12-10
 Created: 2026-12-09
 
 ## Problem
@@ -77,7 +77,12 @@ so it can move into Bayān `std.text` later without a rewrite.
   visual→logical map.
 - L-d (invariant): `kit.ui.text` imports only `core` and `std`.
 
-## Open questions
+## Decisions (were open questions)
+
+Approved 2026-12-10 by the owner (relayed to Lawh by the Bayān session). Every ccc proposal below is the decision:
+Unicode 18.0.0 vendored with `SHA256SUMS`; ambiguous East Asian width 1, no switch; R2 boundaries outside the text
+as proposed; `graphemeEnd(text, from:)` as the interim name; U+115F width 2; Regional Indicator look-back capped at
+128, R9 kept.
 
 - Unicode version to pin (latest at generation time, recorded in the module). (plan)
 - Where the conformance files live: vendored in the repo or fetched by the generator with a pinned checksum. (plan)

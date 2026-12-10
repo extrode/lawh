@@ -77,8 +77,8 @@ Dependencies:
 
 ## Current work: phase 0 specs (headless core)
 
-- [ ] T1 Spec 001 node table: stable ids, roles, names, state flags as pseudo-classes, dirty bits with descendant propagation — done when: spec approved
-- [ ] T2 Spec 002 text layer `kit.ui.text`: UAX #9 BiDi, UAX #29 graphemes, width; imports only core/std (decision 001) — done when: spec approved, acceptance = Unicode conformance files pass in full
+- [x] T1 Spec 001 node table: stable ids, roles, names, state flags as pseudo-classes, dirty bits with descendant propagation — done when: spec approved
+- [x] T2 Spec 002 text layer `kit.ui.text`: UAX #9 BiDi, UAX #29 graphemes, width; imports only core/std (decision 001) — done when: spec approved, acceptance = Unicode conformance files pass in full
 - [ ] T3 Spec 003 renderer: display list per node, damage in the back-end contract, software rasterizer, golden-image harness — done when: spec approved (draft written: `docs/specs/003-renderer/003-spec.md`)
 - [ ] T4 Spec 004 layout: flex subset, measure/arrange, logical→physical per node — done when: spec approved
 - [ ] T5 Spec 005 style compiler: CSS subset, selectors, build-time cascade into typed groups, rejects unknown — done when: spec approved

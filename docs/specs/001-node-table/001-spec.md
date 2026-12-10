@@ -1,5 +1,5 @@
 # 001 — Node table
-Status: draft
+Status: approved 2026-12-10
 Created: 2026-12-09
 
 ## Problem
@@ -76,7 +76,11 @@ is that table, headless, before anything can open a window.
   a live node.
 - L-d (property): a frame with no edits since the last serviced walk visits exactly one node.
 
-## Open questions
+## Decisions (were open questions)
+
+Approved 2026-12-10 by the owner (relayed to Lawh by the Bayān session). Every ccc proposal below is the decision:
+generation counter per slot; the closed list of 30 roles; concrete struct of arrays; root counted at depth 0;
+ancestors carry only `descendant`; an accessible-name change marks layout and paint.
 
 - Id reuse: generation counter per slot, or never reuse within a window's life? (plan) (ccc proposal: generation
   counter per slot; a stale id resolves to `gone`; a slot whose generation reaches `u32` max retires)
