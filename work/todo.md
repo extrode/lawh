@@ -72,26 +72,18 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 - MEDIUM (review 2026-12-10, feat/004-layout): spec 004 R6 promises one measure per distinct key per frame, but 3
   cache slots per node (R6 allows 2–4) re-measure in rows nested 3 deep (85 of 127 measures repeated); 4 slots still
   repeat. Needs a spec call: a per-frame intrinsic-size memo outside the slots, or R6 relaxed. `layout.byn` `compute`.
-- MEDIUM (review 2026-12-10, feat/004-layout): `borderBox`/`edgesOf`/`hasBox` walk the anchor chain per call, so
-  `place` and a missed `hitTest` are O(n·depth) (11,111 nodes: ~0.75 ms per missed hit). Cache window rects per pass.
-- Column flex container of auto block size (spec 004 R9): its main size sums the items' `target` before §9.7 sets it
-  (0), so it is as tall as its gaps and items shrink to their minimum; a clipping 30-tall item gives 0, CSS 30.
-  Should sum the hypothetical main sizes (§9.3). `flex.byn` `lineOuter` before `resolveFlexible`.
-- LOW (review 2026-12-10, feat/004-layout): `Renderer.render(through: order)` drops a held chunk whose node is not in
-  `order` (a node painted but not laid out since its insert). Draw the rest after, or assert.
 
 ## Dropped
 
 Not doing, with the reason. Kept so the same idea does not get re-raised every quarter.
 
+- LOW (review 2026-12-10): draw held chunks missing from `Renderer.render(through: order)` — dropped 2026-12-10: layout's order leaves out `display: none` subtrees on purpose and the renderer cannot tell those from "not laid out yet", so the fix (ccc `fix/render-unordered-chunk`, unmerged) painted hidden text; the pipeline always lays out before it renders.
 - (nothing yet)
 - LOW: the layout random-edit harness (`LayoutWorld`, tests/layout-incremental.test.byn) never takes `Layout.run`'s idle short cut after a width-only edit (the root keeps a descendant mark), so mutations there show only in the R14 resize test (found proving L009/L010, 2026-12-10)
 - LOW perf (005 review): `Table.create` allocates one class list per node even with no classes (src/kit/ui/node/node.byn); unmeasured.
 - LOW (005 review): huge lengths (`1e300px`) saturate to ~9.2e12pt in `emitFloat` with no diagnostic (src/kit/css/emit.byn); deterministic, but silent.
 - LOW (005 review): `tools/style/compile.byn` re-parses the loaded set once per newly found `@import` (O(N^2) parse in chain length); on-demand reads need an `fs` capability on `ISheetSource.read` in src/kit/css/parse.byn.
 - LOW (ccc css-min-percent-flush): a bare `0%` and `calc(50% - 50%)` still convert to `points 0` (src/kit/css/values.byn `convert`; the latter is asserted in tests/css-values.test.byn); only min/max/clamp folds keep percent. Decide whether every percent-only zero should stay percent.
-- LOW perf (005 review 2): `ancestorStructural` is sheet-wide, so one structural ancestor step makes every `childrenChanged` mark all child subtrees of any parent (src/kit/ui/style/resolver.byn); scope it to parents whose children can match the step.
-- LOW (005 review 2): two custom-property guards on nested breakpoints that are not word subsets (`min-width:600px` vs `min-width:900px`) are still rejected as overlapping in emit.byn's C1 check; treat implied ranges as nested.
 - Pipeline (plan 2026-12-10-002): text colour, font and size from the text group do not reach glyph runs; the caller shapes and sets runs (src/kit/ui/style/pipeline.byn).
 - Pipeline (plan 2026-12-10-002): the renderer draws one uniform border, so per-side border widths collapse to the block-start side.
 - LOW (pipeline review): `decorationOf` rounds border width alone while layout snaps box edges, so at fractional scales the drawn ring can be 1px off the content inset (src/kit/ui/style/pipeline.byn).
