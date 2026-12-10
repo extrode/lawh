@@ -43,6 +43,9 @@ Merged into `dev`, not yet tagged.
   (`testdata/layout/`), an RTL-mirrors-LTR check, a 40,000-node tall test, and incremental-equals-full over seeded
   edits. Laws L007–L010 proposed, awaiting enactment.
 ### Changed
+- The display-list and glyph-source types (`Rect`, `Rgba`, `Chunk`, `Frame`, `GlyphSource`, …) moved from
+  `kit.ui.render` to `kit.ui.render.contract`, which does not import `kit.ui.node`; `kit.ui.raster` imports only it,
+  and the L005 proof (`scripts/check-raster-imports.sh`) now fails on any transitive import path to `kit.ui.node`.
 - `Pipeline.frame` re-borders moved boxes with a visited list kept across frames (an epoch per slot), so a frame
   allocates only when the table grew instead of a list of every slot.
 - Layout outputs (`borderBox`, `contentBox`, `paddingBox`, `place`, `hitTest`) find each node's window origin and
