@@ -15,11 +15,11 @@ Plan: ./004-plan.md
 - [x] T12 Golden cases and embed tool — files: testdata/layout/*.txt, tools/node/gen-goldens.byn (extended with a prefix and names, not copied), tests/layout-goldens-cases.test.byn, tests/layout-goldens.test.byn, scripts/check-goldens.sh — covers: R19, A1, A2, A3 — done when: hand-written goldens for block and flex cases (both directions, odd width, thirds) pass, each RTL dump equals the mirrored LTR one, and the freshness check fails on a stale embed
 - [x] T13 Tall document — files: tests/layout-tall.test.byn — covers: R0, A9 — done when: 40,000 children of 1000 px give exact rectangles past y = 33,554,432
 - [x] T14 Renderer integration — files: src/kit/ui/render/recorder.byn, src/kit/ui/layout/output.byn (`Layout.place`, `Renderer.setRect`), tests/render-layout.test.byn — covers: R16a, R18 — done when: `render` takes an optional paint order (default pre-order, 003 tests and goldens unchanged) and a helper writes snapped rects into `PaintInput.rect` for changed nodes; a frame laid out then rendered matches a full render
-- [ ] T15 enact L007 RTL mirrors LTR — files: docs/laws/007-rtl-mirrors-ltr.md — covers: A2 — done when: the user has set `status: enacted`
-- [ ] T16 prove L007 via /prove — depends on T12 — done when: `laws-check.js --run` holds
-- [ ] T17 enact L008 idle does no layout — files: docs/laws/008-idle-does-no-layout.md — covers: R15 — done when: the user has set `status: enacted`
-- [ ] T18 prove L008 via /prove — depends on T10 — done when: `laws-check.js --run` holds
-- [ ] T19 enact L009 hit-testing never sees a stale rectangle — files: docs/laws/009-hit-test-never-stale.md — covers: R18 — done when: the user has set `status: enacted`
-- [ ] T20 prove L009 via /prove — depends on T11 — done when: `laws-check.js --run` holds
-- [ ] T21 enact L010 incremental layout equals full — files: docs/laws/010-incremental-layout-equals-full.md — covers: R13 — done when: the user has set `status: enacted`
-- [ ] T22 prove L010 via /prove — depends on T10 — done when: `laws-check.js --run` holds
+- [x] T15 enact L007 RTL mirrors LTR — files: docs/laws/007-rtl-mirrors-ltr.md — covers: A2 — done when: the user has set `status: enacted`
+- [x] T16 prove L007 via /prove — depends on T12 — done when: `laws-check.js --run` holds
+- [x] T17 enact L008 idle does no layout — files: docs/laws/008-idle-does-no-layout.md — covers: R15 — done when: the user has set `status: enacted`
+- [x] T18 prove L008 via /prove — depends on T10 — done when: `laws-check.js --run` holds
+- [x] T19 enact L009 hit-testing never sees a stale rectangle — files: docs/laws/009-hit-test-never-stale.md — covers: R18 — done when: the user has set `status: enacted`
+- [x] T20 prove L009 via /prove — depends on T11 — done when: `laws-check.js --run` holds
+- [x] T21 enact L010 incremental layout equals full — files: docs/laws/010-incremental-layout-equals-full.md — covers: R13 — done when: the user has set `status: enacted`
+- [x] T22 prove L010 via /prove — depends on T10 — done when: `laws-check.js --run` holds

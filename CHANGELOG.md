@@ -19,6 +19,8 @@ Merged into `dev`, not yet tagged.
   stored-deflate PNG codec, seven golden scenes with a draw-twice check (`scripts/gen-goldens.sh`,
   `scripts/check-goldens.sh`), and an incremental-equals-full test over 300 seeded edit sequences.
 - Laws L001–L006 proposed in `docs/laws/` (renderer properties), awaiting enactment.
+- Laws L007–L010 (layout: RTL mirrors LTR at any width, idle pass does no work, hit-testing never stale,
+  incremental equals full) enacted and proven (`tests/laws-layout.test.byn`, `tests/layout-incremental.test.byn`).
 - Spec 004 layout (`kit.ui.layout`): block flow and a CSS flex subset with logical sides resolved per node, a
   3-slot measure cache, incremental passes driven by the node table's marks, absolute and relative positioning,
   paint order and hit testing, `Layout.place` feeding the renderer's rects. Ten golden scenes in both directions
