@@ -47,6 +47,8 @@ Merged into `dev`, not yet tagged.
   (`testdata/layout/`), an RTL-mirrors-LTR check, a 40,000-node tall test, and incremental-equals-full over seeded
   edits. Laws L007–L010 proposed, awaiting enactment.
 ### Changed
+- Checked, no code change: an idle `Table.service()` / `Renderer.render` frame makes no heap call. Its empty
+  lists and the copy of an empty `removedIds` compile to `{NULL,0,0,ctx}` (Bayān 0.4.4 `--emit-c`).
 - `Pipeline.frame` re-borders moved boxes with a visited list kept across frames (an epoch per slot), so a frame
   allocates only when the table grew instead of a list of every slot.
 - Layout outputs (`borderBox`, `contentBox`, `paddingBox`, `place`, `hitTest`) find each node's window origin and
