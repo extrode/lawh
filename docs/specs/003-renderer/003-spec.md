@@ -141,8 +141,9 @@ plugs in later by consuming the same list and damage.
 
 ### Modules
 
-- R25 Two modules (Q8 (b)): `kit.ui.render` (display list, recording, damage, the back-end contract) and `kit.ui.raster`
-  (the software back end), which imports only the contract types, so L-e is an import check.
+- R25 Two modules (Q8 (b)): `kit.ui.render` (display list, recording, damage) and `kit.ui.raster` (the software back
+  end). The back-end contract types live in `kit.ui.render.contract` (split out 2026-12-10), which raster imports
+  instead of `kit.ui.render`, so L-e (law L005) is an import-graph check: raster never reaches `kit.ui.node`.
 
 ### Golden-image harness
 
