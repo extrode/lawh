@@ -8,7 +8,9 @@
 // The first error is fatal: a line this host cannot parse, an unknown font handle, or the child exiting without
 // being sent `quit` exits 1; a child exiting with a status other than 0 exits with that status.
 //
-// usage: lawh-bidi-caret --program <path> [--snapshot <png> --keys k1,k2,...]   keys: left, right, home, end
+// usage: lawh-bidi-caret --program <path> [--snapshot <png> --keys k1,k2,...] [-- program arguments]
+//   keys: left right up down home end, each also as shift-<key>, backspace delete undo redo, text:<hex UTF-8>.
+//   A snapshot is taken at the frame after the last key: the program must present once per key or text event.
 
 import AppKit
 import CoreText
@@ -111,8 +113,9 @@ final class Host {
     var pending: [Command] = []
     var onPresent: ([Command]) -> Void = { _ in }
 
-    init(program: String) {
+    init(program: String, arguments: [String]) {
         child.executableURL = URL(fileURLWithPath: program)
+        child.arguments = arguments
         child.standardInput = toChild
         child.standardOutput = fromChild
     }
@@ -237,40 +240,84 @@ final class Surface: NSView {
         host?.send("resize \(Int(size.width)) \(Int(size.height))")
     }
 
+    /// Keys become `key <name>` (names in `keyNames`); typed characters go through the input manager and become
+    /// `text <hex UTF-8>`. IME composition (marked text) is not forwarded yet.
     override func keyDown(with event: NSEvent) {
-        let command = event.modifierFlags.contains(.command)
+        let flags = event.modifierFlags
+        let command = flags.contains(.command)
+        let shift = flags.contains(.shift) ? "shift-" : ""
         switch event.keyCode {
-        case 123: host?.send(command ? "key home" : "key left")
-        case 124: host?.send(command ? "key end" : "key right")
-        case 115: host?.send("key home")
-        case 119: host?.send("key end")
-        default: super.keyDown(with: event)
+        case 123: host?.send("key \(shift)\(command ? "home" : "left")")
+        case 124: host?.send("key \(shift)\(command ? "end" : "right")")
+        case 126: host?.send("key \(shift)up")
+        case 125: host?.send("key \(shift)down")
+        case 115: host?.send("key \(shift)home")
+        case 119: host?.send("key \(shift)end")
+        case 51: host?.send("key backspace")
+        case 117: host?.send("key delete")
+        case 36, 76: host?.send("text 0a")
+        case 6 where command: host?.send(flags.contains(.shift) ? "key redo" : "key undo")
+        default:
+            if command { super.keyDown(with: event) } else { interpretKeyEvents([event]) }
         }
     }
+
+    override func insertText(_ insertString: Any) {
+        let text = (insertString as? NSAttributedString)?.string ?? (insertString as? String) ?? ""
+        if !text.isEmpty { host?.send("text \(hex(text))") }
+    }
+
+    /// Commands the input manager maps keys to (insertTab:, cancelOperation:…) are not forwarded.
+    override func doCommand(by selector: Selector) {}
 }
 
+let keyNames: Set<String> = {
+    let moves = ["left", "right", "up", "down", "home", "end"]
+    return Set(moves + moves.map { "shift-" + $0 } + ["backspace", "delete", "undo", "redo"])
+}()
+
+func hex(_ text: String) -> String { text.utf8.map { String(format: "%02x", $0) }.joined() }
+
+/// The event line for a `--keys` entry, or nil when it is not a key name or `text:<hex>`.
+func keyEvent(_ k: String) -> String? {
+    if keyNames.contains(k) { return "key \(k)" }
+    guard k.hasPrefix("text:") else { return nil }
+    let h = k.dropFirst(5)
+    guard !h.isEmpty, h.count % 2 == 0, h.allSatisfy({ $0.isHexDigit }) else { return nil }
+    return "text \(h.lowercased())"
+}
+
+/// This host's arguments: those before `--`; the ones after it go to the program.
+let split = CommandLine.arguments.firstIndex(of: "--")
+let ownArgs = Array(CommandLine.arguments[..<(split ?? CommandLine.arguments.count)])
+let programArgs = split.map { Array(CommandLine.arguments[($0 + 1)...]) } ?? []
+
 func arg(_ name: String) -> String? {
-    let a = CommandLine.arguments
+    let a = ownArgs
     guard let i = a.firstIndex(of: name), i + 1 < a.count else { return nil }
     return a[i + 1]
 }
 
 guard let program = arg("--program") else {
-    FileHandle.standardError.write("usage: lawh-bidi-caret --program <path> [--snapshot <png> --keys k1,k2,...]\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: lawh-bidi-caret --program <path> [--snapshot <png> --keys k1,k2,...] [-- args]\n".data(using: .utf8)!)
     exit(2)
 }
 
 // A write to a dead child must fail the write, not kill the host; the reader then reports the child's status.
 signal(SIGPIPE, SIG_IGN)
-var host: Host? = Host(program: program)
+var host: Host? = Host(program: program, arguments: programArgs)
 let app = NSApplication.shared
 let surface = Surface(frame: NSRect(x: 0, y: 0, width: 900, height: 240))
 
 if let png = arg("--snapshot") {
     let keys = (arg("--keys") ?? "").split(separator: ",").map(String.init)
-    for k in keys where !["left", "right", "home", "end"].contains(k) {
-        FileHandle.standardError.write("lawh-host: unknown key `\(k)`; expected left, right, home or end\n".data(using: .utf8)!)
-        exit(2)
+    let events = keys.map { k -> String in
+        guard let e = keyEvent(k) else {
+            let names = keyNames.sorted().joined(separator: " ")
+            FileHandle.standardError.write("lawh-host: unknown key `\(k)`; expected one of \(names), or text:<hex UTF-8>\n".data(using: .utf8)!)
+            exit(2)
+        }
+        return e
     }
     surface.appearance = NSAppearance(named: .aqua)
     var frames = 0
@@ -286,7 +333,7 @@ if let png = arg("--snapshot") {
         host!.send("quit")
     }
     host!.send("resize 900 240")
-    for k in keys { host!.send("key \(k)") }
+    for e in events { host!.send(e) }
     host!.start()
     app.run()
 }

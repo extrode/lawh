@@ -23,7 +23,7 @@ change.
 | `drawGlyphs(font, glyphs, positions, color)` | font handle from `shapeRun`, glyph ids, points (top-left origin, y down), RGBA | — | `CTFontDrawGlyphs`, `CGContextSetRGBFillColor`, `CGContextSetTextMatrix`; `CGGlyph` and `CGPoint` arrays across the boundary |
 | `fillRect(x, y, w, h, color)` | points, RGBA | — | `CGContextFillRect`, `CGContextSetRGBFillColor` |
 | `present()` | — | — | `NSView setNeedsDisplay:` / `CALayer` contents, or blit of a `CGBitmapContext` |
-| `nextEvent()` | — | `key <name>`, `resize w h`, `mouse down\|up\|move x y`, `quit` | `NSApplication nextEventMatchingMask:…`, `NSEvent keyCode`/`modifierFlags`/`locationInWindow`, window resize notification; `objc_msgSend` under several typed signatures |
+| `nextEvent()` | — | `key <name>`, `text <hex UTF-8>`, `resize w h`, `mouse down\|up\|move x y`, `quit` | `NSApplication nextEventMatchingMask:…`, `NSEvent keyCode`/`modifierFlags`/`characters`/`locationInWindow`, `interpretKeyEvents:` + `insertText:` for typed text, window resize notification; `objc_msgSend` under several typed signatures |
 
 What that asks of Bayān FFI (board line items (1)–(5), plus this):
 
@@ -42,13 +42,17 @@ exchange is started by Lawh, so replies and events never interleave. One call pe
 space; text is the rest of the line (a single line never holds a newline). Numbers are decimal; points may have a
 fraction. Lawh's stderr goes straight to the terminal.
 
+The host runs any program that speaks this protocol: `lawh-bidi-caret --program <path> [-- <program arguments>]`
+(Midad's editor runs in it too). `--snapshot <png> --keys k1,k2,…` (key names as below, or `text:<hex>`) writes the
+frame after the last key, so the program must `present` once for every key and text event, including ones it ignores.
+
 | Lawh writes | Host replies |
 |---|---|
 | `shape <size> <0\|1> <text>` | `shaped <n>`, then `n` lines `<font> <glyph> <advance> <dx> <dy> <cluster>` |
 | `fill <x> <y> <w> <h> <rrggbbaa>` | nothing |
 | `draw <font> <rrggbbaa> <n>`, then `n` lines `<glyph> <x> <y>` | nothing |
 | `present` | nothing; the host shows everything since the last `present` |
-| `next` | one event line: `key <left\|right\|home\|end>`, `resize <w> <h>`, `mouse <down\|up\|move> <x> <y>`, `quit` |
+| `next` | one event line: `key <name>`, `text <hex>`, `resize <w> <h>`, `mouse <down\|up\|move> <x> <y>`, `quit`. Key names: `left right up down home end`, each also `shift-<name>`, `backspace delete undo redo`. `text` is the typed characters as hex UTF-8 (Return is `0a`), so spaces and newlines stay inside one field. IME composition (marked text) is not forwarded yet |
 
 End of stdin is `quit`. The host stops with exit 1 on a line it cannot parse, an unknown font handle, or a
 child that exits without `quit`; it exits with the child's status when that is not 0.

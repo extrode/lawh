@@ -15,6 +15,14 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 Small, clear, and could be picked up without a design decision.
 
+- 2026-12-10 host input: IME composition (marked text, `setMarkedText:`) is not forwarded; the host gets only
+  committed text through `insertText:`. Needs a `compose <hex> <caret>` event in `kit.platform` and NSTextInputClient
+  on the host's view. The live keyDown mapping (arrows, ⌘Z, Return) is checked by hand only; `--snapshot --keys`
+  covers the event lines, not the keyCode table.
+- 2026-12-10 host shaping (midad FYI on the board): CoreText lists an RTL run's trailing space first but places it at
+  the run's right, so the host's "left to right within a run" order is wrong there and later glyphs' `dx` carry
+  −advance(space). Contract says glyphs come left to right: fix in the host (order by visual position without breaking
+  negative advances) or define the order in the contract. Midad works around it today.
 - Replace kit.ui.node's `u32` state word with `Set<StateFlag>` when Bayān ships `Set<T>` (not in 0.4.4).
 - Rename `StateFlag.ticked` to `checked` if Bayān ever makes `checked` contextual; it is a reserved keyword in 0.4.4.
 - kit.ui.node `dump` carries its depth (O(n)), but no test fails if it goes back to `depthAt` per node: `dump` is not
