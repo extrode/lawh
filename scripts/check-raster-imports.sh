@@ -2,9 +2,24 @@
 # what: Proof of law L005: no module under src/kit/ui/raster/ imports anything outside the display-list whitelist
 # (the contract module kit.ui.render.contract, kit.core, the standard library), directly or through the modules it
 # imports, so raster never reaches the node table (kit.ui.node). Prints each offending import path and exits 1.
+#   bash scripts/check-raster-imports.sh [--module <dotted module> --allow <regex>]
+# --module checks another module the same way (default kit.ui.raster); --allow adds module names (an extended regex
+# over the whole name) to the whitelist. demo-check.sh runs it for kit.ui.present with --allow 'kit\.platform'.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-allowed='^(kit\.ui\.render\.contract|kit\.core(\.[a-z.]+)?|std(\.[a-z.]+)?)$'
+root=kit.ui.raster
+extra=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --module) root=${2:?--module needs a module}; shift 2 ;;
+    --allow) extra=${2:?--allow needs a regex}; shift 2 ;;
+    *) echo "check-raster-imports: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+whitelist="kit\.ui\.render\.contract|kit\.core(\.[a-z.]+)?|std(\.[a-z.]+)?${extra:+|$extra}"
+allowed="^($whitelist)$"
+rootdir="src/${root//.//}"
+[ -d "$rootdir" ] || { echo "check-raster-imports: no module directory $rootdir" >&2; exit 2; }
 
 # The modules one module imports: the `import` lines of the .byn files directly in its directory.
 imports_of() {
@@ -15,18 +30,18 @@ imports_of() {
     | sed -E 's/^[[:space:]]*import[[:space:]]+([A-Za-z0-9_.]+).*/\1/' | sort -u || true
 }
 
-files=$(find src/kit/ui/raster -name '*.byn' | sort)
+files=$(find "$rootdir" -name '*.byn' | sort)
 bad=""
 # Direct imports, reported with file and line.
 direct=$(grep -HnE '^[[:space:]]*import[[:space:]]' $files \
-  | grep -vE 'import[[:space:]]+(kit\.ui\.render\.contract|kit\.core(\.[a-z.]+)?|std(\.[a-z.]+)?)[[:space:]]*$' || true)
+  | grep -vE "import[[:space:]]+($whitelist)[[:space:]]*\$" || true)
 [ -z "$direct" ] || bad="$direct"
 
 # Transitive imports: walk the import graph from kit.ui.raster; every module reached must be on the whitelist.
-seen=" kit.ui.raster "
-queue="kit.ui.raster"
+seen=" $root "
+queue="$root"
 # Import path per module, one "module=path" line each (plain strings: macOS ships bash 3.2, which has no `declare -A`).
-via="kit.ui.raster=kit.ui.raster"
+via="$root=$root"
 via_of() { printf '%s\n' "$via" | sed -n "s/^$1=//p" | head -n 1; }
 while [ -n "$queue" ]; do
   set -- $queue; m=$1; shift; queue="$*"
@@ -43,13 +58,21 @@ while [ -n "$queue" ]; do
   done
 done
 case "$seen" in *" kit.ui.node "*)
-  bad="${bad:+$bad$'\n'}raster reaches the node table: $(via_of kit.ui.node)" ;;
+  bad="${bad:+$bad$'\n'}$root reaches the node table: $(via_of kit.ui.node)" ;;
 esac
 
 if [ -n "$bad" ]; then
-  echo "L005 counterexample: raster imports outside the whitelist:" >&2
+  if [ "$root" = kit.ui.raster ]; then
+    echo "L005 counterexample: raster imports outside the whitelist:" >&2
+  else
+    echo "$root imports outside the whitelist:" >&2
+  fi
   echo "$bad" >&2
   exit 1
 fi
 n=$(grep -hcE '^[[:space:]]*import[[:space:]]' $files | paste -sd+ - | bc)
-echo "L005 holds: $n raster import(s), all in the whitelist; none reaches kit.ui.node"
+if [ "$root" = kit.ui.raster ]; then
+  echo "L005 holds: $n raster import(s), all in the whitelist; none reaches kit.ui.node"
+else
+  echo "$root: $n import(s), all in the whitelist; none reaches kit.ui.node"
+fi
