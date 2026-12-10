@@ -6,9 +6,9 @@ Exactly **one** task, the one being worked on right now. Not a list: the list is
 and this is a window onto one entry of it. If two things are genuinely in flight, that is a fact
 worth seeing here rather than hiding, but it is the exception.
 
-- T5 Spec 005 style compiler: CSS subset, selectors, build-time cascade into typed groups, rejects unknown. Draft
-  written (`docs/specs/005-style-compiler/005-spec.md`); waiting: seven open questions, to Neon and the owner
-  through the Bayān session.
+- T6 Build spec 003 renderer (`docs/specs/003-renderer/003-tasks.md`): T1–T10 merged to dev 2026-12-10 (169 tests,
+  goldens ok). Waiting: T11 Linux goldens (the user's yes for a ccc cloud run); T12–T23 (owner enacts L001–L006, then
+  `/prove`).
 
 Log (one line every 2 hours, newest last):
 
@@ -34,3 +34,6 @@ Log (one line every 2 hours, newest last):
 - 2026-12-10 spec 003 T1–T10 built on `feat/003-renderer` (167 tests, goldens ok, laws L001–L006 proposed); T11 waits
   for the user's yes (ccc Linux run), laws for the owner's enactment. Spec 005 amendments (owner Q1–Q7, Neon's five)
   queued next on a docs branch.
+- 2026-12-10 merged to dev: `feat/003-renderer` (T1–T10, full review: 2 bugs fixed — oversized glyph mask kept past
+  the cache limit, clear-colour change gave no damage; 5 findings to `work/todo.md`), `feat/host-row-keys` (midad
+  ask: ⌘←/⌘→ send `row-left`/`row-right`). Spec 005 approved and amended (owner Q1–Q7, Neon's five); T5 ticked.
