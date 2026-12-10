@@ -72,8 +72,6 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 - MEDIUM (review 2026-12-10, feat/004-layout): spec 004 R6 promises one measure per distinct key per frame, but 3
   cache slots per node (R6 allows 2–4) re-measure in rows nested 3 deep (85 of 127 measures repeated); 4 slots still
   repeat. Needs a spec call: a per-frame intrinsic-size memo outside the slots, or R6 relaxed. `layout.byn` `compute`.
-- MEDIUM (review 2026-12-10, feat/004-layout): `borderBox`/`edgesOf`/`hasBox` walk the anchor chain per call, so
-  `place` and a missed `hitTest` are O(n·depth) (11,111 nodes: ~0.75 ms per missed hit). Cache window rects per pass.
 - Column flex container of auto block size (spec 004 R9): its main size sums the items' `target` before §9.7 sets it
   (0), so it is as tall as its gaps and items shrink to their minimum; a clipping 30-tall item gives 0, CSS 30.
   Should sum the hypothetical main sizes (§9.3). `flex.byn` `lineOuter` before `resolveFlexible`.

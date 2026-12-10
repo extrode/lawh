@@ -40,3 +40,4 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 - A test run chained with `;` before `git commit` commits and merges a failing test: gate commits with `&&` on the test command, or check its output first (2026-12-10, perf/style-rule-index).
 - kit.css `ValueParser.convert` reads any `pct == 0` as points; a percentage that must survive as `0%` needs a flag on `Quant` (`folded`).
 - Bayān 0.4.4: a struct field with a default (`bool rawBlock = false`) may be left out of struct literals, so a new `Key`/`Item` field does not touch every literal.
+- A cache invalidated by several events (run, setStyle, tree edit) needs a test per event that reads between the edit and its run; otherwise an earlier bump masks a dropped one and the break-check passes (2026-12-10, perf/layout-anchor-cache).
