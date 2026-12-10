@@ -7,7 +7,8 @@ scope: src/kit/ui/render/recorder.byn
 ---
 
 ## Statement
-For every scene, a `render` call made when no node has pending paint and the window size is unchanged returns a
+For every scene, a `render` call made when no node has pending paint, no node was removed since the last frame, and the window size
+is unchanged, returns a
 frame with zero recorded chunks and empty damage, and drawing it writes zero pixels.
 
 ## Counterexample looks like
