@@ -44,7 +44,7 @@ fraction. Lawh's stderr goes straight to the terminal.
 
 The host runs any program that speaks this protocol: `lawh-bidi-caret --program <path> [-- <program arguments>]`
 (Midad's editor runs in it too). `--snapshot <png> --keys k1,k2,…` (key names as below, or `text:<hex>`) writes the
-frame after the last key, so the program must `present` once for every key and text event, including ones it ignores.
+last frame the program presented before it asked for an event and none was left.
 
 | Lawh writes | Host replies |
 |---|---|
