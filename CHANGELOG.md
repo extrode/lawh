@@ -14,6 +14,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- `HostPresenter` skips a frame with no damage at the size it last sent (the host still shows it); `sent` and
+  `skipped` count frames.
 - `scripts/check-raster-imports.sh --module <m> --allow <regex>` checks any module's imports the L005 way; `demo-check.sh`
   runs it for `kit.ui.present` (only `kit.platform` added), so the presenter cannot reach `kit.ui.node`.
 - First styled window (plan `docs/plans/2026-12-10-003-first-window.md`): `demo/window/` builds a node tree styled by
