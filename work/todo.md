@@ -74,9 +74,9 @@ Real, but needs a decision, a dependency, or more information first. Say which.
   repeat. Needs a spec call: a per-frame intrinsic-size memo outside the slots, or R6 relaxed. `layout.byn` `compute`.
 - MEDIUM (review 2026-12-10, feat/004-layout): `borderBox`/`edgesOf`/`hasBox` walk the anchor chain per call, so
   `place` and a missed `hitTest` are O(n·depth) (11,111 nodes: ~0.75 ms per missed hit). Cache window rects per pass.
-- LOW (review 2026-12-10, feat/004-layout): column flex base size from content is clamped by the item's min/max block
-  size (row is fixed via `Fit.contentMax`); and the scaled shrink factor uses the border-box base, CSS the inner base
-  (`flex.byn` shrink loop).
+- Column flex container of auto block size (spec 004 R9): its main size sums the items' `target` before §9.7 sets it
+  (0), so it is as tall as its gaps and items shrink to their minimum; a clipping 30-tall item gives 0, CSS 30.
+  Should sum the hypothetical main sizes (§9.3). `flex.byn` `lineOuter` before `resolveFlexible`.
 - LOW (review 2026-12-10, feat/004-layout): `Renderer.render(through: order)` drops a held chunk whose node is not in
   `order` (a node painted but not laid out since its insert). Draw the rest after, or assert.
 
