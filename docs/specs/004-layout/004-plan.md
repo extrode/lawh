@@ -38,6 +38,10 @@ Rejected:
   list built under the provided arena and dropped before `reset` leaves the table's own lists intact; if it does not,
   scratch falls back to lists owned by `Layout` and cleared (not freed) each frame, which meets R20's intent (no
   per-frame heap growth) and is noted as the fallback.
+  **Probe result (T1):** passed. Scratch lists built under `provide alloc: arena` are released by `reset` with the
+  test allocator's leak check on, and a `List` made outside the block and grown inside it keeps its data after
+  `reset` and after the arena's memory is reused, so 0.4.4 lists keep the allocator they were made with. `run`
+  makes one `Arena` per non-idle frame and drops it at the end (R20); no fallback.
 
 ## Changes by area
 
