@@ -44,6 +44,14 @@ What works on this FFI:
 - Same-type pointers compare with `==`.
 - A NULL arriving in a plain `T*` traps in every build mode.
 
+Checked on boomerang `fix/023-ffi-b2` cf261f5e39 (probe 6, `tmp/ffiprobe6/`):
+
+- The window loop runs with `c_void*? sendNext(…)` and `if let`.
+- `objc_getClass` of a missing class `is null`.
+- Pointer `==` gives `true` for the same class and `false` for different ones.
+- A plain `c_void*` receiving NULL panics, exit 134: ``panic: `objc_getClass` returned C NULL into `c_void*`; declare it `c_void*?` ``.
+- Not in that sha yet: `@cLayout` `T*?` fields and `T*? == null`. Use `is null` until then.
+
 When P3 starts on that FFI:
 
 - Replace the `u64` + `bitcast` workaround with `T*?`.
