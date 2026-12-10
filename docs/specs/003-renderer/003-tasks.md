@@ -49,18 +49,18 @@ Build order. Each task is one branch off `dev` with its tests; break-check each 
 
 Laws (drafted with `/laws new`; enactment is the owner's edit):
 
-- [ ] T12 enact L001 incremental equals full (L-a) — done when: owner sets `status: enacted`.
-- [ ] T13 prove L001 via /prove — after T10 — done when: `laws-check.js --run` holds.
-- [ ] T14 enact L002 no pixel outside damage (L-b) — done when: owner sets `status: enacted`.
-- [ ] T15 prove L002 via /prove — after T5 — done when: `laws-check.js --run` holds.
-- [ ] T16 enact L003 idle frame does nothing (L-c) — done when: owner sets `status: enacted`.
-- [ ] T17 prove L003 via /prove — after T6 — done when: `laws-check.js --run` holds.
-- [ ] T18 enact L004 draw twice equals once (L-d) — done when: owner sets `status: enacted`.
-- [ ] T19 prove L004 via /prove — after T9 — done when: `laws-check.js --run` holds.
-- [ ] T20 enact L005 back end sees only the contract (L-e) — done when: owner sets `status: enacted`.
-- [ ] T21 prove L005 via /prove — after T9 — done when: `laws-check.js --run` holds.
-- [ ] T22 enact L006 goldens decode within bound (L-f) — done when: owner sets `status: enacted`.
-- [ ] T23 prove L006 via /prove — after T9 — done when: `laws-check.js --run` holds.
+- [x] T12 enact L001 incremental equals full (L-a) — done when: owner sets `status: enacted`.
+- [x] T13 prove L001 via /prove — after T10 — done when: `laws-check.js --run` holds.
+- [x] T14 enact L002 no pixel outside damage (L-b) — done when: owner sets `status: enacted`.
+- [x] T15 prove L002 via /prove — after T5 — done when: `laws-check.js --run` holds.
+- [x] T16 enact L003 idle frame does nothing (L-c) — done when: owner sets `status: enacted`.
+- [x] T17 prove L003 via /prove — after T6 — done when: `laws-check.js --run` holds.
+- [~] T18 enact L004 draw twice equals once (L-d) — done when: owner sets `status: enacted`. — dropped: L004 retired by the owner 2026-12-10.
+- [~] T19 prove L004 via /prove — after T9 — done when: `laws-check.js --run` holds. — dropped: L004 retired by the owner 2026-12-10.
+- [x] T20 enact L005 back end sees only the contract (L-e) — done when: owner sets `status: enacted`.
+- [x] T21 prove L005 via /prove — after T9 — done when: `laws-check.js --run` holds.
+- [~] T22 enact L006 goldens decode within bound (L-f) — done when: owner sets `status: enacted`. — dropped: L006 retired by the owner 2026-12-10.
+- [~] T23 prove L006 via /prove — after T9 — done when: `laws-check.js --run` holds. — dropped: L006 retired by the owner 2026-12-10.
 
 ## Analyze
 
@@ -69,3 +69,4 @@ R5a T1, T6, T10; R5b T1, T6, T10; R6 T6; R7 T3; R8 T6; R9–R11 T5, T10; R12 T4;
 R15 T5, T9; R16 T5; R16a T5; R17 T4; R18 T8; R19 T7, T9; R20 T7, T9; R21 T9; R22 T7; R23 T9; R24 T8, T10; R25 T2.
 Every task traces to a "Changes by area" entry of the plan. No orphans. T11 needs the user's yes for a cloud session;
 T12–T22 (even) need the owner's enactment.
+- [ ] T24 R7 amendment: more than 64 raw damage rectangles collapse to their bounding rectangle — files: src/kit/ui/render/damage.byn, tests/damage.test.byn — covers: R7 — done when: a frame with 65 rects gives one bounding rect, 64 still merge pairwise, break-checked
