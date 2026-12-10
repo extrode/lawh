@@ -70,3 +70,7 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Pipeline (plan 2026-12-10-002): the renderer draws one uniform border, so per-side border widths collapse to the block-start side.
 - LOW (perf/node-class-alloc): `Table.removeClass` keeps an emptied class pool entry on the node, since giving it back appends to `classFrees` and `removeClass` has no `uses alloc`; it is returned when the node is freed or `setClasses([])` runs.
 - Move `tools/panics/` + `scripts/check-panics.sh` into `bayan test` once Bayān can assert a panic in a test; neither runs in CI yet.
+- First window (plan 2026-12-10-003): `kit.ui.present` draws corner radii square and sends a glyph whole when its origin is inside the clip; exact output needs a rounded-rect fill and a clip call at the platform boundary (src/kit/ui/present/present.byn).
+- First window: `kit.ui.shape` places the baseline at 80% of the line height and ignores `text-align`, `letter-spacing`, `font-weight` and `font-family`; the host reports no ascent and `shapeRun` takes no font (src/kit/ui/shape/shape.byn).
+- First window: the demo shapes each paragraph once at a provisional 15pt before its style is known, then again at the styled size; a text node's font size could be read from a style pass before the first shaping (demo/window/main.byn).
+- Bayān 0.5.1 is released; Lawh still pins v0.4.4 (scripts/install-bayan.sh). Moving the pin is its own commit after the suite passes on 0.5.1.
