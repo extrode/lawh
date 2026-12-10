@@ -14,6 +14,14 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- Spec 005 style compiler: `kit.css` compiles a strict CSS subset (logical properties only, nesting, `@import`,
+  `@media` for size, colour scheme and reduced motion, `:is`/`:not`/structural selectors, `calc`/`var()`) into
+  generated Bayān data, with file:line:column diagnostics, near-miss suggestions and errors for physical, cut and
+  not-yet-supported CSS; `kit.ui.style` resolves it at run time with variant-sensitivity marks so state, class and
+  condition changes restyle only nodes a selector can see. Tools: `scripts/style-compile.sh`,
+  `scripts/check-style.sh`, `scripts/check-style-goldens.sh`, `scripts/check-style-a8.sh`. Laws L011–L013 drafted.
+- Node classes (`Table.setClasses`/`addClass`/...), `Length` percent+offset pair and `Layout.setScale`,
+  `PaintInput.opacity` (per-node, not group opacity).
 - Spec 003 renderer (`kit.ui.render`, `kit.ui.raster`, `kit.ui.testkit`): per-node display list with damage
   (at most 8 disjoint rects), integer software rasterizer over premultiplied BGRA8 with an LRU glyph-mask cache,
   stored-deflate PNG codec, seven golden scenes with a draw-twice check (`scripts/gen-goldens.sh`,

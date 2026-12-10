@@ -5,8 +5,8 @@ The task that just finished: merged into `dev`, not necessarily released. One ta
 `../tasklist.md` into `next`. When a release is tagged, the same work is summarised in
 `../../CHANGELOG.md`.
 
-- T7 spec 004 layout built on `feat/004-layout` (T1–T14): block and flex layout, incremental passes, positioning,
-  paint order, hit testing, `Layout.place`; 243 tests, goldens ok, laws hold (4 enacted, L007–L010 proposed).
-  Branch review fixed 10 findings (stale absolute lists on a restyled structural edit, idle paint-order walk, idle
-  `place` allocation, slot-keyed scroll offsets, RTL-anchor repaint marks, unclamped flex base, single-line cross
-  clamp, `place` doc); 4 left in `work/todo.md` (R6 cache vs nesting needs a spec call).
+- T8 spec 005 style compiler built on `feat/005-style-compiler` (T1–T15): `kit.css` (tokens, parse with nesting,
+  `@import` and `@media`, selectors with `:is`/`:not`/structural, values with `calc`/`var()`/colours, diagnostics
+  with near misses, emit), `kit.ui.style` (sheet, groups, generated property code, resolver with sensitivity marks,
+  dump), `scripts/style-compile.sh`, `check-style*.sh`; 424 tests, goldens fresh, A8 fixture passes, laws hold
+  (8 enacted, L011–L013 proposed). Branch review: 3 rounds, 17 fixed, 1 refuted, 11 notes to `work/todo.md`.

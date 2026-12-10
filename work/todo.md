@@ -89,3 +89,14 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 
 - (nothing yet)
 - LOW: the layout random-edit harness (`LayoutWorld`, tests/layout-incremental.test.byn) never takes `Layout.run`'s idle short cut after a width-only edit (the root keeps a descendant mark), so mutations there show only in the R14 resize test (found proving L009/L010, 2026-12-10)
+- LOW perf (005 review): `Styler.resolveOne` matches every rule per node, O(nodes x rules); index rules by subject class/role/id when sheets grow (src/kit/ui/style/resolver.byn).
+- LOW perf (005 review): `structuralHolds` walks siblings from `firstChild` per test, O(n^2) on a 10,000-child parent with any structural selector; cache sibling index per frame (resolver.byn).
+- LOW perf (005 review): `Table.create` allocates one class list per node even with no classes (src/kit/ui/node/node.byn); unmeasured.
+- LOW (005 review): huge lengths (`1e300px`) saturate to ~9.2e12pt in `emitFloat` with no diagnostic (src/kit/css/emit.byn); deterministic, but silent.
+- LOW (005 review): `tools/style/compile.byn` re-parses the loaded set once per newly found `@import` (O(N^2) parse in chain length); on-demand reads need an `fs` capability on `ISheetSource.read` in src/kit/css/parse.byn.
+- LOW (005): emitted sheets (`Emitter.write`) declare never-reassigned locals with `var`, giving BYN2311 warnings in tests/style-*-cases and fixture sheets; emit `let`.
+- LOW (005 review): with a structural selector in an ancestor step, `childrenChanged` marks every child subtree, broader than the siblings whose match can change (src/kit/ui/style/resolver.byn).
+- LOW (005 review): `min(0%, 10%)` folds to `points 0`, not `percent 0` (src/kit/css/values.byn).
+- LOW perf (005 review 2): `ancestorStructural` is sheet-wide, so one structural ancestor step makes every `childrenChanged` mark all child subtrees of any parent (src/kit/ui/style/resolver.byn); scope it to parents whose children can match the step.
+- LOW perf (005 review 2): `emit.byn` `flush` de-duplicates diagnostics by a linear scan of an ever-growing list, O(n^2) in diagnostic count.
+- LOW (005 review 2): two custom-property guards on nested breakpoints that are not word subsets (`min-width:600px` vs `min-width:900px`) are still rejected as overlapping in emit.byn's C1 check; treat implied ranges as nested.
