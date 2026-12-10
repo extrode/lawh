@@ -13,3 +13,5 @@ Log (one line every 2 hours, newest last):
 
 - 2026-12-10 P1 path-deps smoke test passed (window demo through `local/lawh` matches its golden); grammar-lint
   finding posted to the board for Bayān. Phase 0 tasklist archived.
+- 2026-12-10 Bayān dev has neither path deps nor FFI yet (`extern c` → BYN1001 on dev 229fbe69bf); demo package
+  layout probed: entry must sit under `src/app/` (BYN1012 otherwise), on the board.
