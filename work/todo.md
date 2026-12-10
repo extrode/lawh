@@ -9,6 +9,10 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 ## Now-ish
 
+- 2026-12-10 remove Swift host when bayan FFI emits calls (coordination board: lawh → bayan FFI). When bayan posts
+  that FFI with items (1)–(6) is on its dev, this is Lawh's next task, before new features: `kit.platform` calls
+  CoreText/AppKit itself per `docs/architecture/001-platform-boundary.md`, `demo/bidi-caret/macos/` goes.
+
 Small, clear, and could be picked up without a design decision.
 
 - Replace kit.ui.node's `u32` state word with `Set<StateFlag>` when Bayān ships `Set<T>` (not in 0.4.4).

@@ -1,0 +1,56 @@
+# 001 — The platform boundary (`kit.platform`)
+
+Status: in force from 2026-12-10. This is the contract Bayān FFI must cover for Lawh to drop the Swift host
+(coordination board line lawh → bayan FFI).
+
+## Rule
+
+Lawh reaches the OS through one module, `kit.platform` (`src/kit/platform/`). Nothing else in Lawh talks to a
+host, a pipe or (later) a C function. The host executes; Lawh decides. Lawh owns BiDi runs and visual order, line
+breaks, caret and selection mapping (from the cluster offsets `shapeRun` returns) and layout. The host owns a
+window, a surface, input events, and CoreText shaping and glyph drawing. No layout, text or widget logic lives in
+the host.
+
+The macOS host today is `demo/bidi-caret/macos/main.swift`, a **temporary stand-in** until Bayān FFI can emit
+these calls. With FFI, `kit.platform` calls CoreText and AppKit itself, with the same five calls below. Callers do not
+change.
+
+## The calls
+
+| Call | In | Out | C-level surface FFI must cover |
+|---|---|---|---|
+| `shapeRun(text, size, rtl)` | UTF-8 bytes of one directional run, point size, direction | glyphs in visual (left-to-right) order: font handle, glyph id, advance, offset from the pen (`dx`, `dy` up), cluster byte offset into `text` | `CFAttributedStringCreate`, `CTTypesetterCreateWithAttributedStringAndOptions` (`kCTTypesetterOptionForcedEmbeddingLevel`), `CTTypesetterCreateLine`, `CTLineGetGlyphRuns`, `CTRunGetGlyphCount`, `CTRunGetGlyphs`, `CTRunGetAdvances`, `CTRunGetStringIndices`, `CTRunGetAttributes` (font), `CTRunGetPositions`, `CTFontCreateUIFontForLanguage` or `CTFontCreateWithName`. CoreText gives UTF-16 indices: the stand-in host maps them to UTF-8 bytes today; under FFI `kit.platform` does |
+| `drawGlyphs(font, glyphs, positions, color)` | font handle from `shapeRun`, glyph ids, points (top-left origin, y down), RGBA | — | `CTFontDrawGlyphs`, `CGContextSetRGBFillColor`, `CGContextSetTextMatrix`; `CGGlyph` and `CGPoint` arrays across the boundary |
+| `fillRect(x, y, w, h, color)` | points, RGBA | — | `CGContextFillRect`, `CGContextSetRGBFillColor` |
+| `present()` | — | — | `NSView setNeedsDisplay:` / `CALayer` contents, or blit of a `CGBitmapContext` |
+| `nextEvent()` | — | `key <name>`, `resize w h`, `mouse down\|up\|move x y`, `quit` | `NSApplication nextEventMatchingMask:…`, `NSEvent keyCode`/`modifierFlags`/`locationInWindow`, window resize notification; `objc_msgSend` under several typed signatures |
+
+What that asks of Bayān FFI (board line items (1)–(5), plus this):
+
+1. `@link` frameworks: CoreText, CoreGraphics, CoreFoundation, AppKit.
+2. `c_double` (`CGFloat`) and `c_float`.
+3. `@cLayout` structs by value: `CGPoint`, `CGSize`, `CGRect`, `CGAffineTransform`.
+4. `objc_msgSend` under several typed signatures (AppKit window, view, event).
+5. Opaque handles: `CTFontRef`, `CTLineRef`, `CTRunRef`, `CGContextRef`, `CFStringRef`, `NSWindow*`.
+6. **New:** CoreText calls by value and by out-array (`CTRunGetGlyphs(run, range, CGGlyph*)`), and arrays of
+   `u16` glyphs, `CGPoint`, `CGSize` and `CFIndex` passed across the boundary in both directions.
+
+## The stand-in transport (until FFI)
+
+Lawh runs as a child of the host: Lawh's stdout carries calls, its stdin carries replies and events. Every
+exchange is started by Lawh, so replies and events never interleave. One call per line, fields separated by one
+space; text is the rest of the line (a single line never holds a newline). Numbers are decimal; points may have a
+fraction. Lawh's stderr goes straight to the terminal.
+
+| Lawh writes | Host replies |
+|---|---|
+| `shape <size> <0\|1> <text>` | `shaped <n>`, then `n` lines `<font> <glyph> <advance> <dx> <dy> <cluster>` |
+| `fill <x> <y> <w> <h> <rrggbbaa>` | nothing |
+| `draw <font> <rrggbbaa> <n>`, then `n` lines `<glyph> <x> <y>` | nothing |
+| `present` | nothing; the host shows everything since the last `present` |
+| `next` | one event line: `key <left\|right\|home\|end>`, `resize <w> <h>`, `mouse <down\|up\|move> <x> <y>`, `quit` |
+
+End of stdin is `quit`. The host stops with exit 1 on a line it cannot parse, an unknown font handle, or a
+child that exits without `quit`; it exits with the child's status when that is not 0.
+
+Bayān 0.4.4 makes this possible: `Io.stdin.read(to:)` blocks and flushes stdout first (`byn_io_read_stdin_some`).

@@ -12,7 +12,16 @@ Plan: `docs/handoffs/2026-12-09-lawh-start.md`. Background: `docs/design/2026-12
 
 ## Run it
 
-Not runnable yet.
+The BiDi caret demo (macOS, Xcode's `swiftc`): one line mixing English and Arabic, arrows move the caret.
+
+```
+bash scripts/demo-macos.sh                     # opens the window
+bash scripts/demo-check.sh                     # the same program on a fake platform, any OS, against a golden
+```
+
+**The Swift host in `demo/bidi-caret/macos/` is a temporary stand-in** until Bayān FFI can emit calls. It only
+opens the window, shapes and draws glyphs with CoreText and sends input events; Lawh decides the layout and reaches
+it through `kit.platform` alone. The contract FFI must cover: `docs/architecture/001-platform-boundary.md`.
 
 ## Build and test
 
