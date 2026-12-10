@@ -23,6 +23,7 @@ mkdir -p "$stage"
 ln -sfn "$root/src/kit" "$stage/kit"
 cp tools/style/gen-properties.byn "$stage/gen-properties.byn"
 cp tools/style/compile.byn "$stage/compile.byn"
+cp package.byn "$stage/package.byn"
 mkdir -p tmp/style-check
 log=tmp/style-check/run.log
 generate() {
