@@ -221,3 +221,17 @@ and border never double-blend, premultiply before coverage (R2, R14); transitive
 merge (R7); cache eviction out of the contract, pixel counter as a test hook, per-glyph counting (R12, R16, R16a).
 
 The original options and recommendations are in this file's history (commit before the approval).
+
+## Addendum (spec 005 T3): opacity
+
+Approved by the owner 2026-12-10 (spec 005 R10).
+
+- `PaintInput.opacity` is an `f64`, default 1, clamped to 0..1. Existing inputs and goldens are unchanged.
+- v1 semantics: the recorder multiplies the alpha of every colour and glyph it records for a node (fill, border,
+  glyph run colours) by the product of the opacities on the node's ancestor chain, itself included. Nested opacities
+  multiply. This is not CSS group opacity: where a node's descendants overlap, each is blended separately, so the
+  overlap shows through. The back end is unchanged; it sees ordinary alpha in the display list (L-e).
+- Opacity 0 records an empty chunk for the node and its descendants: nothing is drawn.
+- A changed opacity invalidates the node by `.geometry` (paint marks on the node's whole subtree, no layout work), so
+  the old and new bounds of every descendant are damaged and L-a holds. An equal input does nothing.
+- Golden scene `nested-opacity`: three nested nodes at 0.5, 0.5 and 0.
