@@ -39,3 +39,5 @@ Log (one line every 2 hours, newest last):
 - 2026-12-10 `feat/style-frame-wiring` (plan 2026-12-10-002): `Pipeline.frame` wires style into the frame loop; 431 tests, low review: 6 findings, 5 fixed, 1 to todo.
 - 2026-12-10 `fix/emit-let`: emitter writes `let` for lists that stay empty; 116 of 118 BYN2311 warnings gone; 432 tests.
 - 2026-12-10 `perf/style-rule-index`: resolver buckets rules by subject id, first class, role; `Styler.tested` counts rules tried; 434 tests.
+- 2026-12-10 `fix/rule-index-negative-test`: negative-key test checks `opacity` (non-inherited); 435 tests.
+- 2026-12-10 `perf/style-sibling-positions`: `run` records sibling places per slot; structural tests read them, markers outside a run walk; 437 tests.

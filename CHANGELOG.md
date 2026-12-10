@@ -16,6 +16,8 @@ Merged into `dev`, not yet tagged.
 ### Added
 - Style resolver rule index: a node is matched only against rules keyed by its id, classes or role plus universal
   ones (`Styler.tested` counts them).
+- Structural selectors (`:first-child`, `:last-child`, `:nth-child`) read each node's place as recorded by the style
+  run instead of walking its siblings per test (`Styler.siblingWalks` counts the walks left).
 - `kit.ui.style.Pipeline`: one `frame` call runs style, copies the paint group into the renderer's paint input
   (`Renderer.setDecoration` keeps rect and glyph runs), lays out and records; `Styler.paintChanged`, `Layout.factor`.
 - Spec 005 style compiler: `kit.css` compiles a strict CSS subset (logical properties only, nesting, `@import`,
