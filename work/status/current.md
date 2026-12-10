@@ -6,8 +6,8 @@ Exactly **one** task, the one being worked on right now. Not a list: the list is
 and this is a window onto one entry of it. If two things are genuinely in flight, that is a fact
 worth seeing here rather than hiding, but it is the exception.
 
-- T6 Build spec 003 renderer (`docs/specs/003-renderer/003-tasks.md`): T1–T10 merged to dev 2026-12-10 (169 tests,
-  goldens ok). Waiting: T11 Linux goldens (the user's yes for a ccc cloud run); T12–T23 (owner enacts L001–L006, then
+- T6 Build spec 003 renderer (`docs/specs/003-renderer/003-tasks.md`): T1–T11 merged to dev 2026-12-10 (169 tests,
+  goldens ok on macOS arm64 and Linux x64; spec status done). Waiting: T12–T23 (owner enacts L001–L006, then
   `/prove`).
 
 Log (one line every 2 hours, newest last):

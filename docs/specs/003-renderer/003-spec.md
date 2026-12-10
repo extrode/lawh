@@ -1,5 +1,6 @@
 # 003 — Renderer: display list, damage, software back end, golden images
-Status: approved 2026-12-10 (amended the same day for Neon's review, before planning)
+Status: done 2026-12-10 (approved and amended the same day; every acceptance criterion met, R14 on Linux x64 by
+`docs/handoffs/2026-12-10-1001-ccc-linux-goldens-result.md`; law tasks T12–T23 wait for enactment)
 Created: 2026-12-09
 
 ## Problem
