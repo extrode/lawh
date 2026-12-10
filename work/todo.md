@@ -35,9 +35,6 @@ Small, clear, and could be picked up without a design decision.
   (2) stdout then stderr read on the main thread with no timeout: deadlock past ~64 KB stderr, frozen window on a
   hung program; (4) `parseFrame` does not bound run/cluster offsets or the slot, so one bad line traps, and it
   rejects an empty text; (5) a ligature spanning two clusters gives the second a zero-width edge on the wrong side.
-- LOW (review 2026-12-10): no test for a grapheme cluster that crosses a run boundary (`caret.byn` decision:
-  it belongs to the run holding its first byte); NSMs take the preceding type (W1), so a case needs a hand-built
-  `BidiLine`.
 - Spec 003 R7 cost: owner amended R7 2026-12-10 (over 64 raw rects collapse to their bounding rect); built as 003 T24.
 - Spec 005 plan (Neon, 2026-12-10): a theme change invalidates the root once, not 20,000 leaf rectangles.
 - Spec 003/004/005 integration: `Table.service()` hands paint and removed ids to its one caller and `Renderer.render` calls it; a layout or style pass that services the table first would drop them (old bounds never damaged). Decide in the 004/005 plans who services once per frame and how the renderer gets the result.
