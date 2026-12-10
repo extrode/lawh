@@ -77,3 +77,4 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 Not doing, with the reason. Kept so the same idea does not get re-raised every quarter.
 
 - (nothing yet)
+- Column flex automatic minimum (spec 004 R9): uses the item's content height including its own specified block size; CSS ignores the specified size there (row direction does, via `Fit.contentMin`). src/kit/ui/layout/flex.byn
