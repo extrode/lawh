@@ -100,3 +100,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - LOW perf (005 review 2): `ancestorStructural` is sheet-wide, so one structural ancestor step makes every `childrenChanged` mark all child subtrees of any parent (src/kit/ui/style/resolver.byn); scope it to parents whose children can match the step.
 - LOW perf (005 review 2): `emit.byn` `flush` de-duplicates diagnostics by a linear scan of an ever-growing list, O(n^2) in diagnostic count.
 - LOW (005 review 2): two custom-property guards on nested breakpoints that are not word subsets (`min-width:600px` vs `min-width:900px`) are still rejected as overlapping in emit.byn's C1 check; treat implied ranges as nested.
+- Pipeline (plan 2026-12-10-002): text colour, font and size from the text group do not reach glyph runs; the caller shapes and sets runs (src/kit/ui/style/pipeline.byn).
+- Pipeline (plan 2026-12-10-002): the renderer draws one uniform border, so per-side border widths collapse to the block-start side.
+- LOW (pipeline review): `decorationOf` rounds border width alone while layout snaps box edges, so at fractional scales the drawn ring can be 1px off the content inset (src/kit/ui/style/pipeline.byn).

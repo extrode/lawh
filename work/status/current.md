@@ -36,3 +36,4 @@ Log (one line every 2 hours, newest last):
   the cache limit, clear-colour change gave no damage; 5 findings to `work/todo.md`), `feat/host-row-keys` (midad
   ask: ⌘←/⌘→ send `row-left`/`row-right`). Spec 005 approved and amended (owner Q1–Q7, Neon's five); T5 ticked.
 - 2026-12-10 merged to dev: `feat/005-style-compiler` (T1–T15, 424 tests, 3 review rounds); L011–L013 proposed.
+- 2026-12-10 `feat/style-frame-wiring` (plan 2026-12-10-002): `Pipeline.frame` wires style into the frame loop; 431 tests, low review: 6 findings, 5 fixed, 1 to todo.
