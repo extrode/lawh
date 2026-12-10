@@ -69,6 +69,9 @@ Merged into `dev`, not yet tagged.
   §9.2), and the scaled flex shrink factor uses the inner flex base size (§9.7 step 4c).
 - `Pipeline`: the drawn border width is the gap between layout's snapped border and padding box edges, not the
   width rounded alone, so the ring meets the content inset at fractional scales and origins.
+- Renderer: the tree pre-order is cached and rebuilt only when the table's shape changes, and `Software.draw` finds the
+  chunks meeting each damage rectangle through a 32 px grid in one pass; 10,000 nodes, 100 frames: render 13.9 ms -> 5.6
+  ms, draw with 8 damaged leaves 57.5 ms -> 13.5 ms (spec 003 R5, R9, R16).
 ### Removed
 
 ---

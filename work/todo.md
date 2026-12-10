@@ -44,13 +44,10 @@ Small, clear, and could be picked up without a design decision.
 - LOW (review 2026-12-10): no test for a grapheme cluster that crosses a run boundary (`caret.byn` decision:
   it belongs to the run holding its first byte); NSMs take the preceding type (W1), so a case needs a hand-built
   `BidiLine`.
-- Spec 003 renderer: `Renderer.render` rebuilds `frame.order` from `table.nodes()` on every non-idle frame, O(nodes) even when one leaf changed; cache the order and update it on reorder/insert/remove when a profile shows it matters.
 - Spec 003 R7 cost: owner amended R7 2026-12-10 (over 64 raw rects collapse to their bounding rect); built as 003 T24.
 - Spec 005 plan (Neon, 2026-12-10): a theme change invalidates the root once, not 20,000 leaf rectangles.
-- Spec 003 (review 2026-12-10): `Software.draw` tests every chunk in `frame.order` per damage rect, O(damage × nodes) per non-idle frame; same remedy as the order cache above.
 - Spec 003/004/005 integration: `Table.service()` hands paint and removed ids to its one caller and `Renderer.render` calls it; a layout or style pass that services the table first would drop them (old bounds never damaged). Decide in the 004/005 plans who services once per frame and how the renderer gets the result.
 - Spec 003 L005/R25: `kit.ui.raster` imports only `kit.ui.render`, but that module holds the recorder, which imports `kit.ui.node`, so back ends still depend on the node table transitively. Splitting the contract types into their own module would make the import check mean what L005 says.
-- Spec 003: an idle `service()`/`render` allocates empty lists (paint ids, removed ids, pending, order); R8 counts chunks and pixels only. Return early on idle if a profile shows it.
 - LOW (review 2026-12-10, ebf9491..ec5cbfc): `tests/laws-style.test.byn:51-53` falls back to `t.root` when `append` fails, then edits its classes with only `childrenChanged` sent; unreachable on a live node, but the L011 harness would then make an unannounced edit.
 - LOW perf (review 2026-12-10, fix/border-ring-rounding): `Pipeline.reborder` allocates a `List<bool>` of `table.slotCount` on every frame where layout changed anything, O(all slots) for a one-node animation (src/kit/ui/style/pipeline.byn); not verified: a node going from `display: none` to shown is in `pass.changed`, else its ring stays 0.
 - LOW (Fable review 2026-12-10, zero percent): a `calc()` mixing a percentage that cancels with px (`calc(50% - 50% + 10px)`, `calc(0% + 0px)`) converts to points; CSS keeps any calc with a percentage term percentage-based. Needs a "has a percent term" flag on `Quant` and emitting `.calc(0, px)` (src/kit/css/values.byn `convert`).
