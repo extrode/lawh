@@ -97,3 +97,5 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - LOW (005): emitted sheets (`Emitter.write`) declare never-reassigned locals with `var`, giving BYN2311 warnings in tests/style-*-cases and fixture sheets; emit `let`.
 - LOW (005 review): with a structural selector in an ancestor step, `childrenChanged` marks every child subtree, broader than the siblings whose match can change (src/kit/ui/style/resolver.byn).
 - LOW (005 review): `min(0%, 10%)` folds to `points 0`, not `percent 0` (src/kit/css/values.byn).
+- LOW perf (005 review 2): `ancestorStructural` is sheet-wide, so one structural ancestor step makes every `childrenChanged` mark all child subtrees of any parent (src/kit/ui/style/resolver.byn); scope it to parents whose children can match the step.
+- LOW perf (005 review 2): `emit.byn` `flush` de-duplicates diagnostics by a linear scan of an ever-growing list, O(n^2) in diagnostic count.
