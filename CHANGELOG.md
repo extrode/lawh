@@ -49,6 +49,8 @@ Merged into `dev`, not yet tagged.
 - `Renderer.render` takes an optional paint order (`ReadOnlySpan<NodeId>`); without one it draws in tree order.
 - `Styler.childrenChanged` re-resolves the subtree of a child only when that child can match an ancestor step with a
   structural pseudo-class, instead of every child subtree whenever the sheet has one.
+- `kit.ui.node.Table`: a node with no classes holds no class list (an index into a shared pool, taken on the first
+  class, reused after the node is removed); creating 100,000 nodes is about 17% faster.
 ### Fixed
 - A CSS number over 1e9 in magnitude (`inline-size: 1e300px`, a breakpoint, a `flex` factor) is an error at its
   declaration, not saturated to ~9.2e12 on emission (law L012).
