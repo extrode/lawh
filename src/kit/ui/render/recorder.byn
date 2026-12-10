@@ -1,0 +1,195 @@
+import kit.ui.node
+
+/// The recorder (R1, R4–R8): keeps one chunk per node with paint input, re-records only the nodes the table's
+/// service walk reports, and turns their old and new bounds into the frame's damage. State is kept per node slot;
+/// the generation check rejects a slot that a removed node left and a new one took.
+public struct Renderer {
+    public GlyphSource source
+    /// Per slot: the chunk last recorded. `Frame.order` indexes this list.
+    public List<Chunk> chunks
+    List<bool> hasInput
+    List<u32> generations
+    List<PaintInput> inputs
+    /// Per slot: the clip a node's descendants draw inside (its own clip, cut by its rect when it clips).
+    List<Rect> childClips
+    /// Damage gathered since the last frame (resize, removals, a slot taken over by a new node).
+    List<Rect> pending
+    i32 width
+    i32 height
+    /// The clear colour of the last frame; a change repaints the window.
+    Rgba clear
+
+    public static Renderer make(GlyphSource source) uses alloc {
+        return Renderer { source: source, chunks: List<Chunk>(), hasInput: List<bool>(), generations: List<u32>(),
+                          inputs: List<PaintInput>(), childClips: List<Rect>(), pending: List<Rect>(), width: 0,
+                          height: 0, clear: Rgba { r: 0, g: 0, b: 0, a: 0 } }
+    }
+
+    /// R4: sets a node's paint input. A change of rect or clip invalidates the node by `.geometry` (its whole
+    /// subtree repaints, R5a), any other change by `.paint`, and an equal input does nothing.
+    public void setPaint(ref this, ref Table table, for NodeId id, to move PaintInput input) uses alloc fails NodeError {
+        fail .gone unless table.contains(id)
+        grow(id.slot)
+        let s = i64(id.slot)
+        if hasInput[s] && generations[s] == id.generation {
+            let geometry = !(inputs[s].rect == input.rect) || inputs[s].clips != input.clips
+            if geometry {
+                try table.invalidate(id, by: .geometry)
+            } else if !samePaint(inputs[s], to: input) {
+                try table.invalidate(id, by: .paint)
+            } else {
+                return
+            }
+        } else {
+            if hasInput[s] {
+                pending.append(chunks[s].extent)
+            }
+            try table.invalidate(id, by: .geometry)
+        }
+        hasInput[s] = true
+        generations[s] = id.generation
+        inputs[s] = move input
+    }
+
+    /// Records a frame for a `width` by `height` window (R5–R8). Services the table, drops removed nodes' chunks
+    /// and damages their old bounds, re-records the painted ids in pre-order, and normalizes the damage. With
+    /// nothing pending it returns empty damage and no order, having recorded nothing.
+    public Frame render(ref this, ref Table table, at i32 width, by i32 height, for Rgba clear) uses alloc {
+        let window = Rect { x: 0, y: 0, w: width, h: height }
+        if width != this.width || height != this.height {
+            this.width = width
+            this.height = height
+            pending.append(window)
+            table.invalidate(table.root, by: .geometry) catch {}
+        }
+        if !(clear == this.clear) {
+            this.clear = clear
+            pending.append(window)
+        }
+        let walk = table.service()
+        for id in walk.removed {
+            let s = i64(id.slot)
+            continue unless holds(id)
+            pending.append(chunks[s].extent)
+            hasInput[s] = false
+            chunks[s] = emptyChunk()
+            inputs[s] = emptyInput()
+        }
+        var recorded: i64 = 0
+        for id in walk.paintIds {
+            grow(id.slot)
+            let s = i64(id.slot)
+            var clip = window
+            let p = table.parent(id) catch null
+            if p is not null {
+                clip = childClips[i64(p.slot)]
+            }
+            if holds(id) {
+                pending.append(chunks[s].extent)
+                chunks[s] = record(s, at: clip)
+                pending.append(chunks[s].extent)
+                recorded += 1
+                childClips[s] = inputs[s].clips ? clip.intersection(inputs[s].rect) : clip
+            } else {
+                childClips[s] = clip
+            }
+        }
+        let damage = Damage.normalized(pending.span, for: window)
+        pending = List<Rect>()
+        var order = List<i32>()
+        if damage.length > 0 {
+            for id in paintOrder(table) {
+                let s = i64(id.slot)
+                if holds(id) && !chunks[s].extent.isEmpty {
+                    order.append(id.slot)
+                }
+            }
+        }
+        return Frame { width: width, height: height, clear: clear, damage: move damage, order: move order,
+                       recorded: recorded }
+    }
+
+    /// The chunk for slot `s` drawn inside `clip`: its box when it paints anything, then its runs; its extent is
+    /// the rect joined with every glyph's mask box, cut by the clip.
+    Chunk record(ref this, i64 s, at Rect clip) uses alloc {
+        let r = inputs[s].rect
+        var extent = r
+        for run in inputs[s].runs {
+            for g in run.glyphs {
+                let m = source.mask(run.font, for: g.glyph, at: run.size, by: 0) catch continue
+                let box = Rect { x: ((g.x + 32) >> 6) + m.left, y: ((g.y + 32) >> 6) + m.top, w: m.w, h: m.h }
+                extent = extent.isEmpty ? box : extent.join(box)
+            }
+        }
+        let fill = inputs[s].background
+        let ring = inputs[s].borderColor
+        let bw = inputs[s].borderWidth
+        let paints = !r.isEmpty && (fill.a > 0 || (bw > 0 && ring.a > 0))
+        var box: RectPrim? = null
+        if paints {
+            box = RectPrim { rect: r, fill: fill, radius: inputs[s].radius, borderWidth: bw, border: ring }
+        }
+        return Chunk { extent: extent.intersection(clip), clip: clip, box: box, runs: copiedRuns(inputs[s].runs) }
+    }
+
+    /// Whether the renderer holds paint input for this node (and not for an earlier node in its slot).
+    bool holds(NodeId id) {
+        let s = i64(id.slot)
+        return s < hasInput.length && hasInput[s] && generations[s] == id.generation
+    }
+
+    void grow(ref this, i32 slot) uses alloc {
+        while hasInput.length <= i64(slot) {
+            hasInput.append(false)
+            generations.append(0)
+            inputs.append(emptyInput())
+            chunks.append(emptyChunk())
+            childClips.append(Rect { x: 0, y: 0, w: 0, h: 0 })
+        }
+    }
+}
+
+/// The order chunks draw in (R1): tree pre-order today; spec 004 R18's paint order replaces this one function.
+List<NodeId> paintOrder(Table table) uses alloc => table.nodes()
+
+Chunk emptyChunk() uses alloc {
+    let none = Rect { x: 0, y: 0, w: 0, h: 0 }
+    return Chunk { extent: none, clip: none, box: null, runs: List<GlyphRun>() }
+}
+
+PaintInput emptyInput() uses alloc {
+    let none = Rect { x: 0, y: 0, w: 0, h: 0 }
+    let clear = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    return PaintInput { rect: none, background: clear, borderWidth: 0, borderColor: clear, radius: 0, clips: false,
+                        runs: List<GlyphRun>() }
+}
+
+List<GlyphRun> copiedRuns(ReadOnlySpan<GlyphRun> runs) uses alloc {
+    var copies = List<GlyphRun>()
+    for run in runs {
+        copies.append(GlyphRun { font: run.font, size: run.size, color: run.color, glyphs: run.glyphs.copy() })
+    }
+    return copies
+}
+
+bool samePaint(PaintInput a, to PaintInput b) {
+    let same = a.background == b.background && a.borderWidth == b.borderWidth && a.borderColor == b.borderColor
+    return false if !same || a.radius != b.radius || a.runs.length != b.runs.length
+    var i: i64 = 0
+    while i < a.runs.length {
+        return false unless sameRun(a.runs[i], to: b.runs[i])
+        i += 1
+    }
+    return true
+}
+
+bool sameRun(GlyphRun a, to GlyphRun b) {
+    let same = a.font == b.font && a.size == b.size && a.color == b.color && a.glyphs.length == b.glyphs.length
+    return false if !same
+    var i: i64 = 0
+    while i < a.glyphs.length {
+        return false unless a.glyphs[i] == b.glyphs[i]
+        i += 1
+    }
+    return true
+}

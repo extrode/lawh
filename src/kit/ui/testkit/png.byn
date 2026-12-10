@@ -1,0 +1,219 @@
+/// kit.ui.testkit: what only tests and the golden tool use (spec 003 R17–R24): the PNG codec, golden comparison,
+/// the stand-in shaper, scenes and a seeded edit generator.
+import kit.ui.render
+import kit.ui.raster
+
+/// What a PNG the reader refuses is missing (R20). The reader accepts one shape only: RGBA8 (colour type 6, depth
+/// 8), no interlace, filter 0 on every row, a zlib stream of stored deflate blocks, at most 256 by 256.
+public union error PngError {
+    signature
+    header
+    checksum
+    compression
+    size
+    bound
+    filter
+}
+
+/// The largest golden side (R20, Q2).
+const pngSide: i32 = 256
+
+public struct Png {
+    /// The buffer as a PNG: premultiplied BGRA becomes straight RGBA, so any viewer shows it.
+    public static List<u8> encode(PixelBuffer buffer) uses alloc {
+        var raw = List<u8>()
+        var y = 0
+        while y < buffer.height {
+            raw.append(0)
+            var x = 0
+            while x < buffer.width {
+                let p = buffer.pixel(x, at: y)
+                raw.append(u8(straight(p.r, by: p.a)))
+                raw.append(u8(straight(p.g, by: p.a)))
+                raw.append(u8(straight(p.b, by: p.a)))
+                raw.append(u8(p.a))
+                x += 1
+            }
+            y += 1
+        }
+        var png = List<u8>()
+        let sig: List<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+        for b in sig {
+            png.append(b)
+        }
+        var ihdr = List<u8>()
+        pngPutU32(ref ihdr, by: u32(buffer.width))
+        pngPutU32(ref ihdr, by: u32(buffer.height))
+        let rest: List<u8> = [8, 6, 0, 0, 0]
+        for b in rest {
+            ihdr.append(b)
+        }
+        pngPutChunk(ref png, at: 0x49484452, by: ihdr.span)
+        var z = List<u8>()
+        z.append(0x78)
+        z.append(0x01)
+        var at: i64 = 0
+        while true {
+            let n = raw.length - at < 65535 ? raw.length - at : 65535
+            let last = at + n == raw.length
+            z.append(last ? 1 : 0)
+            z.append(u8(n & 0xff))
+            z.append(u8(n >> 8))
+            z.append(u8(~n & 0xff))
+            z.append(u8((~n >> 8) & 0xff))
+            var i: i64 = 0
+            while i < n {
+                z.append(raw[at + i])
+                i += 1
+            }
+            at += n
+            break if last
+        }
+        pngPutU32(ref z, by: Png.adler32(raw.span))
+        pngPutChunk(ref png, at: 0x49444154, by: z.span)
+        pngPutChunk(ref png, at: 0x49454e44, by: List<u8>().span)
+        return png
+    }
+
+    /// The PNG as a premultiplied BGRA buffer, or the first way it breaks the one accepted shape (R20).
+    public static PixelBuffer decode(ReadOnlySpan<u8> png) uses alloc fails PngError {
+        let sig: List<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+        fail .signature if png.length < 8
+        var i: i64 = 0
+        while i < 8 {
+            fail .signature if png[i] != sig[i]
+            i += 1
+        }
+        var at: i64 = 8
+        var width: i32 = 0
+        var height: i32 = 0
+        var seenHeader = false
+        var seenEnd = false
+        var z = List<u8>()
+        while at < png.length {
+            fail .size if at + 12 > png.length
+            let len = i64(pngU32(png, at: at))
+            fail .size if at + 12 + len > png.length
+            let kind = pngU32(png, at: at + 4)
+            fail .checksum if Png.crc32(png[(at + 4)..(at + 8 + len)]) != pngU32(png, at: at + 8 + len)
+            let body = at + 8
+            if kind == 0x49484452 {
+                fail .header if seenHeader || len != 13
+                width = i32(pngU32(png, at: body))
+                height = i32(pngU32(png, at: body + 4))
+                let shape = png[body + 8] == 8 && png[body + 9] == 6 && png[body + 10] == 0 && png[body + 11] == 0
+                fail .header if !shape || png[body + 12] != 0
+                fail .bound if width < 1 || height < 1 || width > pngSide || height > pngSide
+                seenHeader = true
+            } else if kind == 0x49444154 {
+                fail .header unless seenHeader
+                var k: i64 = 0
+                while k < len {
+                    z.append(png[body + k])
+                    k += 1
+                }
+            } else if kind == 0x49454e44 {
+                fail .size if len != 0 || at + 12 != png.length
+                seenEnd = true
+            } else {
+                fail .header
+            }
+            at += 12 + len
+        }
+        fail .header unless seenHeader
+        fail .size unless seenEnd
+        let raw = try pngInflateStored(z.span)
+        fail .size if raw.length != i64(height) * (1 + 4 * i64(width))
+        var buf = PixelBuffer.make(width, by: height)
+        var y = 0
+        var p: i64 = 0
+        while y < height {
+            fail .filter if raw[p] != 0
+            p += 1
+            var x = 0
+            while x < width {
+                let a = i32(raw[p + 3])
+                buf.put(Premul { r: Blend.product(i32(raw[p]), by: a), g: Blend.product(i32(raw[p + 1]), by: a),
+                                 b: Blend.product(i32(raw[p + 2]), by: a), a: a }, at: x, by: y)
+                p += 4
+                x += 1
+            }
+            y += 1
+        }
+        return buf
+    }
+
+    public static u32 crc32(ReadOnlySpan<u8> bytes) {
+        var c: u32 = 0xffffffff
+        for b in bytes {
+            c = c ^ u32(b)
+            var k = 0
+            while k < 8 {
+                c = (c & 1) != 0 ? 0xedb88320 ^ (c >> 1) : c >> 1
+                k += 1
+            }
+        }
+        return c ^ 0xffffffff
+    }
+
+    public static u32 adler32(ReadOnlySpan<u8> bytes) {
+        var a: u32 = 1
+        var b: u32 = 0
+        for x in bytes {
+            a = (a + u32(x)) % 65521
+            b = (b + a) % 65521
+        }
+        return (b << 16) | a
+    }
+}
+
+/// Straight from premultiplied: the nearest value, 0 when transparent. Premultiplying it again gives `c` back for
+/// every `c <= a` (tested exhaustively).
+i32 straight(i32 c, by i32 a) => a == 0 ? 0 : (c * 255 + a / 2) / a
+
+u32 pngU32(ReadOnlySpan<u8> b, at i64 i) {
+    return (u32(b[i]) << 24) | (u32(b[i + 1]) << 16) | (u32(b[i + 2]) << 8) | u32(b[i + 3])
+}
+
+void pngPutU32(ref List<u8> bytes, by u32 v) uses alloc {
+    bytes.append(u8(v >> 24))
+    bytes.append(u8((v >> 16) & 0xff))
+    bytes.append(u8((v >> 8) & 0xff))
+    bytes.append(u8(v & 0xff))
+}
+
+void pngPutChunk(ref List<u8> png, at u32 kind, by ReadOnlySpan<u8> body) uses alloc {
+    pngPutU32(ref png, by: u32(body.length))
+    let start = png.length
+    pngPutU32(ref png, by: kind)
+    for b in body {
+        png.append(b)
+    }
+    let crc = Png.crc32(png[start..png.length])
+    pngPutU32(ref png, by: crc)
+}
+
+/// The data of a zlib stream made of stored deflate blocks only; any other block type is `.compression`.
+List<u8> pngInflateStored(ReadOnlySpan<u8> z) uses alloc fails PngError {
+    fail .compression if z.length < 6 || z[0] != 0x78 || (i32(z[0]) * 256 + i32(z[1])) % 31 != 0
+    fail .compression if (z[1] & 0x20) != 0
+    var raw = List<u8>()
+    var at: i64 = 2
+    while true {
+        fail .compression if at + 5 > z.length
+        let head = z[at]
+        fail .compression if (head & 0x06) != 0
+        let n = i64(z[at + 1]) | (i64(z[at + 2]) << 8)
+        let nn = i64(z[at + 3]) | (i64(z[at + 4]) << 8)
+        fail .compression if (n ^ 0xffff) != nn || at + 5 + n > z.length
+        var i: i64 = 0
+        while i < n {
+            raw.append(z[at + 5 + i])
+            i += 1
+        }
+        at += 5 + n
+        break if (head & 1) != 0
+    }
+    fail .compression if at + 4 != z.length || pngU32(z, at: at) != Png.adler32(raw.span)
+    return raw
+}

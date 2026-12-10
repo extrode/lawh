@@ -64,12 +64,14 @@ Rejected alternatives:
 - `src/kit/ui/render/` (module `kit.ui.render`; R1–R12, R25):
   - `list.byn`: `Rect` (i32 x, y, w, h), `Rgba` (u8 straight), `RectPrim`, `GlyphRun` (font id u16, size u16,
     colour, `List<PlacedGlyph>` where `PlacedGlyph { u32 glyph; i32 x26_6; i32 y26_6 }`; no string or rune field,
-    R3), `Prim` (a union of rect and glyph run), `Chunk` (node id, `List<Prim>`, bounds, clip), `Frame` (window
+    R3), `Chunk` (`extent`, `clip`, an optional `RectPrim` box drawn first, then `List<GlyphRun>`; no payload union, whose
+    switch syntax 0.4.4's docs do not show), `Frame` (window
     size, window colour, damage `List<Rect>`, `List<Chunk>` view, `recorded` count).
   - `paint.byn`: `PaintInput` (rect, background, border width and colour, radius, clip flag, glyph runs; R4).
   - `recorder.byn`: `Renderer` with `setPaint(ref table, id, input)`. It compares with the stored input: a rect or
     clip change invalidates by `.geometry`, any other change by `.paint`, and equal input does nothing.
-    `frame(ref table, width, height) -> Frame` follows the steps in Approach. Bounds are the outer rect plus each
+    `render(ref table, at: width, by: height, for: clear) -> Frame` follows the steps in Approach (built as `render`,
+    not `frame`: Bayān's BYN5106 lint wants a type named for an act to have that member). Bounds are the outer rect plus each
     glyph's mask box (from the glyph source), intersected with the chunk's clip. A resize damages the whole window
     and marks the root `.geometry`.
   - `damage.byn`: `normalize(List<Rect>, within Rect) -> List<Rect>`, R7 verbatim: clip to the window, drop empties,
@@ -108,6 +110,8 @@ Rejected alternatives:
 - `tools/golden/gen-goldens.byn` (R21; `bayan run` has fs):
   - `render [names…]` draws scenes into `tests/golden/render/<name>.png` and prints the changed files.
   - `embed` writes `tests/render-goldens-cases.test.byn` with each PNG as a hex string constant, in name order.
+  - Run through `scripts/gen-goldens.sh`: `bayan run` resolves modules only next to the entry file, so the wrapper
+    stages the tool in `tmp/golden-tool/` beside a `kit` symlink. `scripts/check-goldens.sh` re-embeds and compares.
 - `tests/render.test.byn`, `tests/raster.test.byn`, `tests/damage.test.byn`, `tests/render-goldens.test.byn`:
   - unit tests and every acceptance line;
   - each golden test runs the R23 draw-twice check through one helper, so none can skip it.
@@ -126,10 +130,9 @@ public struct Rgba { public u8 r; public u8 g; public u8 b; public u8 a }       
 public struct PlacedGlyph { public u32 glyph; public i32 x; public i32 y }          // 26.6
 public struct GlyphRun { public u16 font; public u16 size; public Rgba colour; public List<PlacedGlyph> glyphs }
 public struct RectPrim { public Rect rect; public Rgba fill; public i32 radius; public i32 borderWidth; public Rgba border }
-public union Prim { rect(RectPrim) glyphs(GlyphRun) }
-public struct Chunk { public NodeId node; public Rect bounds; public Rect clip; public List<Prim> prims }
+public struct Chunk { public Rect extent; public Rect clip; public RectPrim? box; public List<GlyphRun> runs }
 public struct Frame { public i32 width; public i32 height; public Rgba clear; public List<Rect> damage;
-                      public List<Chunk> chunks; public i64 recorded }
+                      public List<i32> order; public i64 recorded }   // order: indices into the renderer's chunks
 public struct GlyphMask { public i32 w; public i32 h; public i32 left; public i32 top; public i32 advance;
                           public List<u8> coverage }
 

@@ -1,0 +1,215 @@
+import kit.ui.render
+
+/// One cached mask and when it was last used.
+struct CachedMask {
+    i64 key
+    i64 lastUse
+    GlyphMask mask
+}
+
+/// The software back end (R9–R16a): draws a frame's chunks into a `PixelBuffer`, inside the damage only.
+public struct Software {
+    public GlyphSource source
+    /// Pixels written since construction (R16 test hook, not part of the back-end contract).
+    public i64 pixelsWritten
+    /// The most bytes of coverage the glyph cache holds (R16a).
+    public i64 cacheLimit
+    i64 cacheBytes
+    i64 clock
+    List<CachedMask> cache
+
+    public static Software make(GlyphSource source, by i64 cacheLimit) uses alloc {
+        return Software { source: source, pixelsWritten: 0, cacheLimit: cacheLimit, cacheBytes: 0, clock: 0,
+                          cache: List<CachedMask>() }
+    }
+
+    /// Masks held and their bytes, for tests of R16a.
+    public i64 cachedCount => cache.length
+    public i64 cachedBytes => cacheBytes
+
+    /// Whether the mask for (font, glyph, size) is in the cache, for tests of R16a.
+    public bool hasMask(u16 font, for u32 glyph, at u16 size) {
+        let key = (i64(font) << 48) | (i64(size) << 32) | i64(glyph)
+        for c in cache {
+            return true if c.key == key
+        }
+        return false
+    }
+
+    /// R9: for each damage rectangle, clear it to the frame's colour, then draw every chunk that meets it, clipped
+    /// to its clip and the damage. Nothing outside the damage is touched (R10).
+    public void draw(ref this, Frame frame, from ReadOnlySpan<Chunk> chunks, to ref PixelBuffer buffer) uses alloc {
+        let window = Rect { x: 0, y: 0, w: buffer.width, h: buffer.height }
+        let clear = Blend.premultiplied(frame.clear)
+        for raw in frame.damage {
+            let d = raw.intersection(window)
+            continue if d.isEmpty
+            var y = d.y
+            while y < d.bottom {
+                var x = d.x
+                while x < d.right {
+                    buffer.put(clear, at: x, by: y)
+                    x += 1
+                }
+                y += 1
+            }
+            pixelsWritten += d.area
+            for k in frame.order {
+                let area = chunks[k].clip.intersection(d)
+                continue unless chunks[k].extent.intersects(area)
+                let box = chunks[k].box
+                if box is not null {
+                    drawBox(box, at: area, to: ref buffer)
+                }
+                for run in chunks[k].runs {
+                    drawRun(run, at: area, to: ref buffer)
+                }
+            }
+        }
+    }
+
+    /// R2, R14: fill and border as one source per pixel, so no pixel blends twice. Coverage comes from an 8 by 8
+    /// grid of samples; a sample counts for the fill inside the inner edge and for the border between the edges.
+    void drawBox(ref this, RectPrim box, at Rect area, to ref PixelBuffer buffer) {
+        let r = box.rect
+        let region = r.intersection(area)
+        return if region.isEmpty
+        let half = (r.w < r.h ? r.w : r.h) / 2
+        let radius = box.radius < half ? box.radius : half
+        let bw = box.borderWidth > 0 ? box.borderWidth : 0
+        let inner = Rect { x: r.x + bw, y: r.y + bw, w: r.w - 2 * bw, h: r.h - 2 * bw }
+        let innerHalf = (inner.w < inner.h ? inner.w : inner.h) / 2
+        var innerRadius = radius - bw > 0 ? radius - bw : 0
+        innerRadius = innerRadius < innerHalf ? innerRadius : (innerHalf > 0 ? innerHalf : 0)
+        let fill = Blend.premultiplied(box.fill)
+        let ring = Blend.premultiplied(box.border)
+        var y = region.y
+        while y < region.bottom {
+            var x = region.x
+            while x < region.right {
+                let nOut = samplesInside(r, by: radius, at: x, for: y)
+                let nIn = inner.isEmpty ? 0 : samplesInside(inner, by: innerRadius, at: x, for: y)
+                let covIn = i32((nIn * 255 + 32) / 64)
+                let covRing = i32((nOut * 255 + 32) / 64) - covIn
+                if covIn + covRing > 0 {
+                    let a = Blend.scaled(fill, by: covIn)
+                    let b = Blend.scaled(ring, by: covRing)
+                    let src = Premul { r: clamped(a.r + b.r), g: clamped(a.g + b.g), b: clamped(a.b + b.b),
+                                       a: clamped(a.a + b.a) }
+                    buffer.put(Blend.over(src, to: buffer.pixel(x, at: y)), at: x, by: y)
+                    pixelsWritten += 1
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    /// R3, R12, R14: each glyph's mask at its own origin, rounded to the nearest pixel (phase 0), scaled by coverage.
+    void drawRun(ref this, GlyphRun run, at Rect area, to ref PixelBuffer buffer) uses alloc {
+        let color = Blend.premultiplied(run.color)
+        for g in run.glyphs {
+            let i = maskIndex(run.font, for: g.glyph, at: run.size)
+            continue if i < 0
+            let ox = (g.x + 32) >> 6
+            let oy = (g.y + 32) >> 6
+            let box = Rect { x: ox + cache[i].mask.left, y: oy + cache[i].mask.top, w: cache[i].mask.w,
+                             h: cache[i].mask.h }
+            let region = box.intersection(area)
+            var y = region.isEmpty ? region.bottom : region.y
+            while y < region.bottom {
+                var x = region.x
+                while x < region.right {
+                    let cov = i32(cache[i].mask.coverage[i64(y - box.y) * i64(box.w) + i64(x - box.x)])
+                    if cov > 0 {
+                        buffer.put(Blend.over(Blend.scaled(color, by: cov), to: buffer.pixel(x, at: y)), at: x, by: y)
+                        pixelsWritten += 1
+                    }
+                    x += 1
+                }
+                y += 1
+            }
+            // A mask larger than the whole cache is used for this glyph only, so the cache never ends a draw over
+            // its limit (R16a).
+            if cacheBytes > cacheLimit {
+                cacheBytes -= cache[i].mask.coverage.length
+                cache.remove(from: i, until: i + 1)
+            }
+        }
+    }
+
+    /// The cache index of the mask for (font, glyph, size, phase 0), loading it and evicting the least recently
+    /// used masks while the cache would exceed `cacheLimit` (R16a). -1 when the source refuses it.
+    i64 maskIndex(ref this, u16 font, for u32 glyph, at u16 size) uses alloc {
+        clock += 1
+        let key = (i64(font) << 48) | (i64(size) << 32) | i64(glyph)
+        var i: i64 = 0
+        while i < cache.length {
+            if cache[i].key == key {
+                cache[i].lastUse = clock
+                return i
+            }
+            i += 1
+        }
+        let m = source.mask(font, for: glyph, at: size, by: 0) catch return -1
+        let bytes = m.coverage.length
+        // An oversized mask evicts nothing: drawRun drops it after its one glyph.
+        while bytes <= cacheLimit && cache.length > 0 && cacheBytes + bytes > cacheLimit {
+            evictOldest()
+        }
+        cacheBytes += bytes
+        cache.append(CachedMask { key: key, lastUse: clock, mask: move m })
+        return cache.length - 1
+    }
+
+    /// Drops the least recently used mask.
+    void evictOldest(ref this) {
+        var oldest: i64 = 0
+        var i: i64 = 1
+        while i < cache.length {
+            oldest = i if cache[i].lastUse < cache[oldest].lastUse
+            i += 1
+        }
+        cacheBytes -= cache[oldest].mask.coverage.length
+        cache.remove(from: oldest, until: oldest + 1)
+    }
+}
+
+i32 clamped(i32 v) => v > 255 ? 255 : v
+
+/// How many of the pixel's 8 by 8 samples fall inside the rectangle `r` with corner radius `radius`. Samples sit at
+/// (2i + 1)/16 px inside the pixel; the corner test is exact integer arithmetic in 1/16 px.
+i64 samplesInside(Rect r, by i32 radius, at i32 px, for i32 py) {
+    let x0 = i64(r.x) * 16
+    let y0 = i64(r.y) * 16
+    let x1 = i64(r.right) * 16
+    let y1 = i64(r.bottom) * 16
+    let rr = i64(radius) * 16
+    // Whole pixel away from every corner: inside if the pixel is inside the rectangle.
+    let cx0 = i64(px) * 16
+    let cy0 = i64(py) * 16
+    let nearX = cx0 < x0 + rr || cx0 + 16 > x1 - rr
+    let nearY = cy0 < y0 + rr || cy0 + 16 > y1 - rr
+    if rr == 0 || !(nearX && nearY) {
+        return (cx0 >= x0 && cx0 + 16 <= x1 && cy0 >= y0 && cy0 + 16 <= y1) ? 64 : 0
+    }
+    var n: i64 = 0
+    var j: i64 = 0
+    while j < 8 {
+        let sy = cy0 + 2 * j + 1
+        var i: i64 = 0
+        while i < 8 {
+            let sx = cx0 + 2 * i + 1
+            if sx >= x0 && sx < x1 && sy >= y0 && sy < y1 {
+                let ccx = sx < x0 + rr ? x0 + rr : (sx > x1 - rr ? x1 - rr : sx)
+                let ccy = sy < y0 + rr ? y0 + rr : (sy > y1 - rr ? y1 - rr : sy)
+                let dx = sx - ccx
+                let dy = sy - ccy
+                n += 1 if dx * dx + dy * dy <= rr * rr
+            }
+            i += 1
+        }
+        j += 1
+    }
+    return n
+}
