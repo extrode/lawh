@@ -47,6 +47,8 @@ Merged into `dev`, not yet tagged.
   hidden-ancestor check once per pass, not per call, so `place` and a missed hit are O(n) (`Layout.anchorWalks`
   counts them; new `Table.shape` tells a tree edit).
 - `Renderer.render` takes an optional paint order (`ReadOnlySpan<NodeId>`); without one it draws in tree order.
+- `Styler.childrenChanged` re-resolves the subtree of a child only when that child can match an ancestor step with a
+  structural pseudo-class, instead of every child subtree whenever the sheet has one.
 ### Fixed
 - A CSS rule under `@media` conditions that can never hold together (dark inside light) is an error on each declaration, not dropped silently (law L012).
 - Flex: an auto-height column container is as tall as its items' hypothetical main sizes, not their targets (0 before
