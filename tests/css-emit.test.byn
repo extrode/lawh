@@ -189,7 +189,7 @@ test "R3 :not(type) and :not(#id) are written and one problem of an expanded rul
 
 test "R12 a value that reads custom properties set under different @media conditions is an error" {
     let both = ":root{--a:1px;--b:2px} @media (prefers-color-scheme: dark){:root{--a:10px}} @media (min-width:600px){:root{--b:20px}} .x{margin-block: var(--a) var(--b)}"
-    let want = "st/app.css:1:122: error: `margin-block` depends on custom properties set under different @media conditions; not supported yet.\n  fix: Move the declarations into one @media block.\nfailed\n"
+    let want = "st/app.css:1:122: error: `margin-block` depends on custom properties set under different @media conditions that can hold together; not supported yet.\n  fix: Set those custom properties under one @media block, or under conditions that cannot hold together, such as light and dark.\nfailed\n"
     assert cssEmitReport(both) == want
     let nested = ":root{--a:1px;--c:var(--a);--b:2px} @media (prefers-color-scheme: dark){:root{--a:10px}} @media (min-width:600px){:root{--b:20px}} .x{margin-block: var(--c) var(--b)}"
     assert cssEmitReport(nested).contains("depends on custom properties set under different @media conditions")
@@ -197,6 +197,53 @@ test "R12 a value that reads custom properties set under different @media condit
     assert cssEmitReport(one) == ""
     let apart = ":root{--a:1px;--b:2px} @media (prefers-color-scheme: dark){:root{--a:10px}} @media (min-width:600px){:root{--b:20px}} .x{margin-block: var(--a)} .y{margin-block: var(--b)}"
     assert cssEmitReport(apart) == ""
+}
+
+/// Every rule of `css` as `guards => deltas`, one per line, in cascade order.
+string cssEmitRules(string css) uses alloc {
+    var files = CssEmitFiles.make()
+    files.add("st/app.css", as: css)
+    var diags = Diagnostics.make()
+    let sheet = Compiler.compile("st/app.css", from: files, to: ref diags) ?? return diags.format()
+    var text = ""
+    for r in sheet.rules {
+        text = $"{text}[{r.guards}] => {r.deltas}\n"
+    }
+    return text
+}
+
+string cssEmitMargin(string a, to string b) {
+    return $"Delta {{ prop: PropId.marginBlockStart(), value: StyleValue.points({a}) }}, Delta {{ prop: PropId.marginBlockEnd(), value: StyleValue.points({b}) }}"
+}
+
+string cssEmitTint(string c) {
+    return $"Delta {{ prop: PropId.color(), value: StyleValue.tint(Rgba {{ r: {c}, g: {c}, b: {c}, a: 255 }}) }}"
+}
+
+test "R12 guards that cannot hold together, or that nest, or that the rule implies, compile with the right value per guard" {
+    let theme = ":root{--ink:#000} @media (prefers-color-scheme: dark){:root{--ink:#fff}} @media (prefers-color-scheme: light){:root{--ink:#111}} .x{color:var(--ink)}"
+    assert cssEmitReport(theme) == ""
+    var files = CssEmitFiles.make()
+    files.add("st/app.css", as: theme)
+    var diags = Diagnostics.make()
+    let sheet = Compiler.compile("st/app.css", from: files, to: ref diags) ?? return
+    var dark = ""
+    var light = ""
+    for r in sheet.rules {
+        dark = r.deltas if r.guards.contains(".dark")
+        light = r.deltas if r.guards.contains(".light")
+    }
+    assert dark == cssEmitTint("255") && light == cssEmitTint("17")
+    let bp = "Guard { kind: .breakpoint, index: 0 }"
+    assert cssEmitRules(theme) == $"[] => {cssEmitTint("0")}\n[Guard {{ kind: .dark, index: 0 }}] => {dark}\n[Guard {{ kind: .light, index: 0 }}] => {light}\n"
+    let nested = ":root{--a:1px} @media (min-width:600px){:root{--a:2px}} @media (min-width:600px) and (prefers-color-scheme: dark){:root{--a:3px}} .x{margin-block:var(--a)}"
+    assert cssEmitRules(nested) == $"[] => {cssEmitMargin("1.0", to: "1.0")}\n[{bp}] => {cssEmitMargin("2.0", to: "2.0")}\n[{bp}, Guard {{ kind: .dark, index: 0 }}] => {cssEmitMargin("3.0", to: "3.0")}\n"
+    let inside = ":root{--a:1px;--b:2px} @media (min-width:600px){:root{--a:10px}} @media (prefers-color-scheme: dark){:root{--b:20px}} @media (min-width:600px){.x{margin-block:var(--a) var(--b)}}"
+    assert cssEmitRules(inside) == $"[{bp}] => {cssEmitMargin("10.0", to: "2.0")}\n[{bp}, Guard {{ kind: .dark, index: 0 }}] => {cssEmitMargin("10.0", to: "20.0")}\n"
+    let apartBps = ":root{--a:1px;--b:2px} @media (max-width:500px){:root{--a:10px}} @media (min-width:600px){:root{--b:20px}} .x{margin-block:var(--a) var(--b)}"
+    assert cssEmitReport(apartBps) == ""
+    let overlap = ":root{--a:1px;--b:2px} @media (min-width:300px){:root{--a:10px}} @media (min-width:600px){:root{--b:20px}} .x{margin-block:var(--a) var(--b)}"
+    assert cssEmitReport(overlap).contains("that can hold together")
 }
 
 string cssEmitManyBreakpoints(i64 count) uses alloc {
@@ -212,4 +259,20 @@ test "R13 more distinct inline-size conditions than the run-time mask holds is a
     let report = cssEmitReport(cssEmitManyBreakpoints(64))
     assert report.contains("st/app.css:63:28: error: More than 62 distinct inline-size @media conditions; the run-time mask holds 62.\n")
     assert !report.contains("st/app.css:64:")
+}
+
+i64 cssEmitCount(string text, for string needle) {
+    var n: i64 = 0
+    for i in 0..(text.length - needle.length + 1) {
+        n += 1 if text[i..(i + needle.length)] == needle
+    }
+    return n
+}
+
+test "R13 the too-many-conditions error is told once however many later rules repeat a breakpoint" {
+    let again = ".y { inline-size: 1px; }\n@media (min-width: 1px) { .y { inline-size: 2px; } }\n@media (min-width: 2px) { .y { inline-size: 2px; } }\n"
+    let exact = cssEmitReport($"{cssEmitManyBreakpoints(63)}{again}")
+    assert cssEmitCount(exact, for: "More than 62") == 1
+    let over = cssEmitReport($"{cssEmitManyBreakpoints(66)}{again}")
+    assert cssEmitCount(over, for: "More than 62") == 1
 }
