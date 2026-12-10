@@ -6,7 +6,8 @@ Exactly **one** task, the one being worked on right now. Not a list: the list is
 and this is a window onto one entry of it. If two things are genuinely in flight, that is a fact
 worth seeing here rather than hiding, but it is the exception.
 
-- T1 Spec 001 node table. Start: docs/handoffs/2026-12-09-lawh-start.md.
+- T3 Spec 003 renderer (`docs/specs/003-renderer/003-spec.md`, draft). Waiting: the owner asked Neon for a view on
+  Q1–Q8; the Bayān session relays Neon's view and the owner's picks. Meanwhile: work that does not depend on them.
 
 Log (one line every 2 hours, newest last):
 
@@ -21,3 +22,5 @@ Log (one line every 2 hours, newest last):
   args), `fix/host-rtl-space-order` (pen starts at the leftmost glyph; `scripts/host-check.sh`),
   `docs/architecture/002-ffi-extern-declarations.md` (FFI run 2 acceptance, items 7–12 on the board),
   `feat/platform-utf16-map`; 117 tests, demo-check 44 keys. T1–T3 specs await owner approval (relayed by bayan).
+- 2026-12-10 specs 001 and 002 marked approved (owner, relayed by the Bayān session); T1, T2 ticked; status rolled
+  to T3 (waiting on Q1–Q8 answers) and T4.
