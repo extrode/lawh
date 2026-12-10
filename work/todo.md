@@ -52,8 +52,6 @@ Small, clear, and could be picked up without a design decision.
 - LOW (Fable review 2026-12-10, zero percent): a `calc()` mixing a percentage that cancels with px (`calc(50% - 50% + 10px)`, `calc(0% + 0px)`) converts to points; CSS keeps any calc with a percentage term percentage-based. Needs a "has a percent term" flag on `Quant` and emitting `.calc(0, px)` (src/kit/css/values.byn `convert`).
 - Spec 003: an idle `service()`/`render` allocates empty lists (paint ids, removed ids, pending, order); R8 counts chunks and pixels only. Return early on idle if a profile shows it. (Restored: closed by perf/render-order-cache without a code change, review 2026-12-10.)
 - LOW perf (review 2026-12-10, perf/render-order-cache): `Pipeline.frame` always passes `through: layout.paintOrder` (src/kit/ui/style/pipeline.byn), so the renderer's cached pre-order never runs on the production path; `drawn` is still rebuilt O(order) per damaged frame. Cache or diff `layout.paintOrder` if a profile shows it.
-- LOW (review 2026-12-10, batch 4): the render-order cache key is `table.shape` + `table.nodeCount` (src/kit/ui/render/recorder.byn `refreshTree`); add `table.tag` so a Renderer handed a second table with equal counters rebuilds.
-- LOW (review 2026-12-10, fix/node-table-tag): `Layout.tag` is one field overwritten by every `ensure` (src/kit/ui/layout/layout.byn); a Layout that sees ids from two tables, or outlives a table rebuild, stamps stale tags and `changed`/`paintOrder` ids come back `gone`, skipped silently. Store the tag per table or assert one table per Layout.
 
 ## Later
 
