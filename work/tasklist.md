@@ -44,9 +44,9 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   matches, `rev` at HEAD builds, a wrong sha fails BYN2864; grammar-lint finding on the board)
 - [ ] P2 Demos import Lawh through a path dep instead of the `kit` symlinks (`demo/*/kit`) — done when: each demo
   has a `package.byn` with `Dep { name: "local/lawh", path: "../.." }`, imports `lawh.kit.*`, demo-check passes;
-  waits for a Bayān release with path deps (`land/path-deps-1210`, not on Bayān dev yet) and the pin move; an entry
-  beside `package.byn` fails BYN1012: intended (Bayān spec §21.4 Layout, entry module is `src/app/`), so each demo moves to
-  `demo/<name>/{package.byn,src/app/main.byn}`; Bayān fixes the dep-grammar lint bug after path deps land
+  waits only for a Bayān tag with path deps (on Bayān local dev 4026e1f629, unpushed) and the pin move. Flat
+  `demo/<name>/{package.byn,main.byn}` works and Lawh's grammar no longer leaks into consumers: verified 2026-12-11
+  on boomerang `fix/path-deps-lawh-followups` 7abb1babd9 (BYN1012 → runs; 14 BYN5014 → 0)
 - [ ] P3 `kit.platform` over FFI: the five boundary calls as `extern c` AppKit calls
   (`docs/architecture/002-ffi-extern-declarations.md`), replacing the stdin/stdout transport — done when: the
   window and bidi-caret demos open from `bayan run` with no Swift process and demo-check passes; waits for Bayān
