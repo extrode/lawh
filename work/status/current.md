@@ -17,3 +17,7 @@ Log (one line every 2 hours, newest last):
   `feat/thin-host` (user's host conditions: `kit.platform` boundary, Lawh lays out and the Swift host only shapes,
   draws and sends events; contract `docs/architecture/001-platform-boundary.md`); 115 tests, demo-check 44 keys.
   Blocking the demo: nothing. Next when bayan posts FFI (1)–(6) on the board: replace the Swift host.
+- 2026-12-10 10:00 merged to dev: `feat/host-editing-input` (midad ask: editing keys, `text <hex>` events, program
+  args), `fix/host-rtl-space-order` (pen starts at the leftmost glyph; `scripts/host-check.sh`),
+  `docs/architecture/002-ffi-extern-declarations.md` (FFI run 2 acceptance, items 7–12 on the board),
+  `feat/platform-utf16-map`; 117 tests, demo-check 44 keys. T1–T3 specs await owner approval (relayed by bayan).
