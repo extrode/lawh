@@ -86,6 +86,12 @@ resolving inside `Table.service` (kit.ui.node would import kit.ui.style, reversi
   real table is untouched).
 - `docs/laws/` — three law candidates drafted as proposed: idle does no style work, no silent CSS, logical only.
 
+**Amended 2026-12-10 at build time.** Tests import only `src/kit/**`, and tests read no files, so compiler stages
+under `tools/style/` could not be unit-tested. The stages (property table, tokens, diagnostics, parse, selectors,
+values, emit) are the pure library module `kit.css` in `src/kit/css/`, taking `@import` contents through an
+interface; `tools/style/compile.byn` and `tools/style/gen-properties.byn` are the `#!` programs that read and write
+files, as `tools/golden/gen-goldens.byn` does. Compiler tests are `tests/css-*.test.byn`.
+
 ## Data / interfaces
 
 ```
