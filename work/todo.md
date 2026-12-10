@@ -39,7 +39,6 @@ Small, clear, and could be picked up without a design decision.
 - Spec 005 plan (Neon, 2026-12-10): a theme change invalidates the root once, not 20,000 leaf rectangles.
 - Spec 003/004/005 integration: `Table.service()` hands paint and removed ids to its one caller and `Renderer.render` calls it; a layout or style pass that services the table first would drop them (old bounds never damaged). Decide in the 004/005 plans who services once per frame and how the renderer gets the result.
 - LOW (review 2026-12-10, ebf9491..ec5cbfc): `tests/laws-style.test.byn:51-53` falls back to `t.root` when `append` fails, then edits its classes with only `childrenChanged` sent; unreachable on a live node, but the L011 harness would then make an unannounced edit.
-- LOW perf (review 2026-12-10, perf/render-order-cache): `Pipeline.frame` always passes `through: layout.paintOrder` (src/kit/ui/style/pipeline.byn), so the renderer's cached pre-order never runs on the production path; `drawn` is still rebuilt O(order) per damaged frame. Cache or diff `layout.paintOrder` if a profile shows it.
 - LOW (review 2026-12-10, test/node-bidi-gaps): the O(n) `dump` test (`src/kit/ui/node/node.test.byn` ~164) counts only moves through the passed `moves` reference; a per-node depth lookup via public `depth(idAt(s))` or an uncounted loop stays O(n·depth) and passes. Count via a table-level step counter instead.
 
 ## Later
