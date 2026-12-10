@@ -219,7 +219,7 @@ Owner decision 2026-12-10, for spec 005 (R2, R2a):
   `Length.percent(p)` are unchanged; `Length.calc(p, by: x)` is a percentage `p` plus `x` points. `resolved(base)` is
   the one resolve function: `base * p / 100 + offset`, and still `null` (auto) against an indefinite base. Every
   place a percentage resolves (sizes, min/max, flex basis, insets) goes through it.
-- Scale: `px` is a device-independent pixel. `Layout.setScale(f64)` (default 1) multiplies every points amount (sizes,
+- Scale: `px` is a device-independent pixel. `Layout.setScale(ref table, to: f64)` (default 1) multiplies every points amount (sizes,
   min/max, flex basis, margins, padding, borders, gap, insets, the offset of a calc pair) before layout; edges are
   then snapped per R16a. Percentages are not scaled. `style(id)` returns the style as set (unscaled). A new scale
-  value makes the next `run` lay everything out again, even with an unchanged window size and no marks.
+  value marks the root for layout and makes the next `run` lay everything out again, even with an unchanged window size and no marks.
