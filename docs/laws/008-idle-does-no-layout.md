@@ -16,3 +16,6 @@ tree or mark change in between, measures zero nodes, arranges zero nodes, and re
 ## Counterexample looks like
 Two `run` calls on an unchanged 10,000-node tree at 800 by 600, the second returning `measured == 1` (the root
 re-measured) or listing the root in `changed`.
+
+## Proof notes
+Mutation: removed `run`'s idle return and made `compute` never skip a clean node with its last key; the proof failed at `seed 1, edit 0: measured 14, arranged 12, changed 0`. Either alone keeps the law, by design: the cache backs the short cut.

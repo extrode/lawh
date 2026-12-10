@@ -17,3 +17,6 @@ same tree and window.
 ## Counterexample looks like
 Growing a flex item's `flexGrow` from 1 to 3, running again, and its next sibling's dumped border box keeping the
 old x while a fresh layout moves it.
+
+## Proof notes
+Mutation: `compute` skipped a node with its last key even when dirty (`!dirty[s]` dropped); the proof failed at `seed 1, edit 1`. `sameKids` always true is not reached by the random edits; `layout-positioned.test.byn` R11a tests catch it.
