@@ -5,8 +5,9 @@ The task that just finished: merged into `dev`, not necessarily released. One ta
 `../tasklist.md` into `next`. When a release is tagged, the same work is summarised in
 `../../CHANGELOG.md`.
 
-- T4 Spec 004 layout: approved 2026-12-10 by the owner after Neon's review (relayed by the Bayān session): f64 snapped
-  at output (i64 26.6 fallback), percentages of indefinite = auto, sticky to the scrolling spec, `order` kept, measure
-  cache key (inline, block, mode) with 2–4 slots, injected `Owned<dyn I>` measurer. Neon's five problems amended:
-  parent-relative offsets (R13, R14, R16), hit-testing with clips, scroll offsets and paint order (R18), paragraph
-  handles (R2), absolute descendants (R5, R11a), one snapping rule shared with 003 (R16a).
+- T5 Spec 005 style compiler: approved 2026-12-10 by the owner after Neon's review (relayed by the Bayān session):
+  classes and `#id` in the node table, generated `.byn` committed with a freshness check, custom properties at build
+  time (run-time token table later), size breakpoints as boolean media conditions, strict everywhere (reverses
+  Lawh's recommendation), `px` = DIP × scale, Q7 out of scope. Neon's five amended: custom properties only on
+  `:root` (R1a), `::placeholder`/`::selection` sub-groups (R3a), ancestor-step compound match (R17), variant
+  sensitivity mask (R15, R18), inheritance list and `overflow` marks layout (R5, R6).

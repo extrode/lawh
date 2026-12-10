@@ -81,5 +81,5 @@ Dependencies:
 - [x] T2 Spec 002 text layer `kit.ui.text`: UAX #9 BiDi, UAX #29 graphemes, width; imports only core/std (decision 001) — done when: spec approved, acceptance = Unicode conformance files pass in full
 - [x] T3 Spec 003 renderer: display list per node, damage in the back-end contract, software rasterizer, golden-image harness — done when: spec approved (draft written: `docs/specs/003-renderer/003-spec.md`)
 - [x] T4 Spec 004 layout: flex subset, measure/arrange, logical→physical per node — done when: spec approved (draft written: `docs/specs/004-layout/004-spec.md`)
-- [ ] T5 Spec 005 style compiler: CSS subset, selectors, build-time cascade into typed groups, rejects unknown — done when: spec approved (draft written: `docs/specs/005-style-compiler/005-spec.md`)
+- [x] T5 Spec 005 style compiler: CSS subset, selectors, build-time cascade into typed groups, rejects unknown — done when: spec approved (draft written: `docs/specs/005-style-compiler/005-spec.md`)
 - [ ] T6 Build spec 003 renderer (`docs/specs/003-renderer/003-tasks.md`) — done when: every task there is ticked; T1–T10 merged 2026-12-10, T11 (Linux goldens) waits for the user's yes, T12–T23 wait for law enactment
