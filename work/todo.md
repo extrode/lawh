@@ -21,8 +21,6 @@ Small, clear, and could be picked up without a design decision.
   covers the event lines, not the keyCode table.
 - LOW (review 2026-12-10, fbdb4c5..15f3f84): the host drops Option, so ⌥←/⌥⌫ arrive as plain `left`/`backspace`;
   word moves need `alt-` names in the key set (`demo/bidi-caret/macos/main.swift` keyDown, contract 001).
-- LOW (review 2026-12-10, fbdb4c5..15f3f84): `--fake-host` in `demo/bidi-caret/main.byn` accepts only
-  left/right/home/end, so `scripts/demo-check.sh` cannot replay up/down, shift-, edit keys or `text` events.
 - Replace kit.ui.node's `u32` state word with `Set<StateFlag>` when Bayān ships `Set<T>` (not in 0.4.4).
 - Rename `StateFlag.ticked` to `checked` if Bayān ever makes `checked` contextual; it is a reserved keyword in 0.4.4.
 - LOW (review 2026-12-09): `tests/node.test.byn:384-385` asserts `1 + d + siblings`; spec R6 acceptance still says

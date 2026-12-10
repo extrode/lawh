@@ -3,7 +3,9 @@
 #       fake platform (no window; one glyph per character, advance 10) with the keys end, right (held at the last
 #       slot), home, left (held at 0), right 20 times (across both direction changes) and left 20 times back to 0.
 #       The calls it makes (shape, fill, draw, present; the info line names slot and byte) are diffed with
-#       testdata/demo/caret-walk.txt. Writes only under tmp/. Exit 0 on a match, 1 otherwise.
+#       testdata/demo/caret-walk.txt. A second replay sends the other events the host sends (up/down, a
+#       shift-selection, backspace/delete, undo/redo and a `text` insert), one frame each, diffed with
+#       testdata/demo/edit-keys.txt. Writes only under tmp/. Exit 0 on a match, 1 otherwise.
 # use:  bash scripts/demo-check.sh
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -37,5 +39,19 @@ if diff -u testdata/demo/caret-walk.txt "$out"; then
   echo "demo-check: ${#keys[@]} keys, $frames frames match testdata/demo/caret-walk.txt"
 else
   echo "demo-check: output differs from testdata/demo/caret-walk.txt" >&2
+  exit 1
+fi
+
+# Every other event the host sends (contract 001 `next`): each reaches the demo and draws one frame. text:d8a7 is "ا".
+edit=(end up down shift-left shift-right shift-home shift-end backspace delete undo redo text:d8a7)
+out=tmp/demo/edit-keys.txt
+list=$(IFS=,; echo "${edit[*]}")
+"$bin" --fake-host "$list" > "$out"
+frames=$(grep -c '^present$' "$out" || true)
+[ "$frames" -eq $((${#edit[@]} + 1)) ] || { echo "demo-check: $frames frames for ${#edit[@]} events and a resize" >&2; exit 1; }
+if diff -u testdata/demo/edit-keys.txt "$out"; then
+  echo "demo-check: ${#edit[@]} edit events, $frames frames match testdata/demo/edit-keys.txt"
+else
+  echo "demo-check: output differs from testdata/demo/edit-keys.txt" >&2
   exit 1
 fi
