@@ -50,6 +50,8 @@ Merged into `dev`, not yet tagged.
 - `Styler.childrenChanged` re-resolves the subtree of a child only when that child can match an ancestor step with a
   structural pseudo-class, instead of every child subtree whenever the sheet has one.
 ### Fixed
+- A CSS number over 1e9 in magnitude (`inline-size: 1e300px`, a breakpoint, a `flex` factor) is an error at its
+  declaration, not saturated to ~9.2e12 on emission (law L012).
 - A CSS rule under `@media` conditions that can never hold together (dark inside light) is an error on each declaration, not dropped silently (law L012).
 - Flex: an auto-height column container is as tall as its items' hypothetical main sizes, not their targets (0 before
   §9.7), so its items no longer shrink to their minimum (CSS Flexbox §9.2 step 5).
