@@ -1,0 +1,324 @@
+/// kit.ui.style resolver (spec 005 R15-R19): turns the node table's style marks into computed groups and into layout
+/// and paint marks. Call `Styler.run` before the table's servicing walk; the walk clears the marks `run` reads.
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.render
+
+/// What matching one node produced: its computed style and the conditions its matching considered (R15).
+struct Resolved {
+    Computed computed
+    u64 mask
+}
+
+/// The mask bit of a condition: bit 0 colour scheme, bit 1 reduced motion, bit 2 + i breakpoint i.
+u64 guardBit(Guard g) {
+    switch g.kind {
+        case .dark: return u64(1)
+        case .light: return u64(1)
+        case .reducedMotion: return u64(2)
+        case .noMotion: return u64(2)
+        case .breakpoint: return u64(1) << (2 + g.index) if g.index < 62
+    }
+    return 0
+}
+
+bool guardHolds(Guard g, by Conditions now) {
+    switch g.kind {
+        case .dark: return now.dark
+        case .light: return !now.dark
+        case .reducedMotion: return now.reducedMotion
+        case .noMotion: return !now.reducedMotion
+        case .breakpoint: return g.index < now.breakpoints.length && now.breakpoints[g.index]
+    }
+}
+
+/// The condition bits that differ between two frames' conditions.
+u64 flippedBits(Conditions a, to Conditions b) {
+    var bits: u64 = 0
+    bits |= 1 if a.dark != b.dark
+    bits |= 2 if a.reducedMotion != b.reducedMotion
+    var i: i64 = 0
+    while i < a.breakpoints.length || i < b.breakpoints.length {
+        let x = i < a.breakpoints.length && a.breakpoints[i]
+        let y = i < b.breakpoints.length && b.breakpoints[i]
+        bits |= u64(1) << (2 + i) if x != y && i < 62
+        i += 1
+    }
+    return bits
+}
+
+/// Whether the structural test holds for the node at its place among its parent's children.
+bool structuralHolds(ref Table t, for NodeId id, at StructTest k) {
+    var index: i64 = 1
+    var last = true
+    let parent = t.parent(id) catch null
+    if parent is not null {
+        index = 0
+        var pos: i64 = 0
+        var c = t.firstChild(parent) catch null
+        while true {
+            let n = c ?? break
+            pos += 1
+            index = pos if n == id
+            c = t.nextSibling(n) catch null
+            last = false if n == id && c is not null
+        }
+    }
+    var ok = false
+    switch k.kind {
+        case .firstChild: ok = index == 1
+        case .lastChild: ok = last
+        case .nthChild:
+            if k.a == 0 {
+                ok = index == i64(k.b)
+            } else {
+                let d = index - i64(k.b)
+                ok = d % i64(k.a) == 0 && d / i64(k.a) >= 0
+            }
+    }
+    return ok != k.negated
+}
+
+/// Whether the node matches the compound. `extraFlags` and `extra` are taken as present on the node (R17); `extra`
+/// is the empty symbol for none.
+bool compoundMatches(ref Table t, for NodeId id, at Compound k, as u32 extraFlags, by Symbol extra) {
+    if k.role is not null {
+        let r = t.role(id) catch Role.generic
+        return false unless k.role == r
+    }
+    let state = (t.stateWord(id) catch 0) | extraFlags
+    return false if (state & k.flags) != k.flags || (state & k.notFlags) != 0
+    for c in k.classes {
+        return false if !(c == extra || (t.hasClass(id, for: c) catch false))
+    }
+    for c in k.notClasses {
+        return false if c == extra || (t.hasClass(id, for: c) catch false)
+    }
+    if k.hasId {
+        return false unless (t.name(id) catch "") == k.id.text
+    }
+    for s in k.structural {
+        return false unless structuralHolds(ref t, for: id, at: s)
+    }
+    return true
+}
+
+/// Whether the ancestors of `id` satisfy steps `i` onwards (nearest first), backtracking over descendant steps.
+bool stepsMatch(ref Table t, for NodeId id, at List<Step> steps, by i64 i) {
+    return true if i >= steps.length
+    var cur = t.parent(id) catch null
+    while true {
+        let a = cur ?? break
+        if compoundMatches(ref t, for: a, at: steps[i].compound, as: 0, by: "") && stepsMatch(ref t, for: a, at: steps, by: i + 1) {
+            return true
+        }
+        return false if steps[i].relation == .child
+        cur = t.parent(a) catch null
+    }
+    return false
+}
+
+bool matcherMatches(ref Table t, for NodeId id, at Matcher m) {
+    return false unless compoundMatches(ref t, for: id, at: m.subject, as: 0, by: "")
+    return stepsMatch(ref t, for: id, at: m.steps, by: 0)
+}
+
+/// Computes the style of one node: inherited values first, then every matching rule in cascade order, so a rule
+/// wins over inheritance and the later rule wins over the earlier (R5).
+Resolved resolveOne(ref Table t, for NodeId id, at Sheet sheet, by Conditions now, from Computed parent) {
+    var c = Computed.initial()
+    StyleProps.inherit(ref c, from: parent)
+    var mask: u64 = 0
+    for rule in sheet.rules {
+        continue unless matcherMatches(ref t, for: id, at: rule.matcher)
+        var holds = true
+        for g in rule.guards {
+            mask |= guardBit(g)
+            holds = false unless guardHolds(g, by: now)
+        }
+        continue unless holds
+        for d in rule.deltas {
+            StyleProps.applySub(ref c, at: d.prop, as: d.value, for: rule.target)
+        }
+    }
+    c.layout.direction = c.text.direction == .rtl ? Direction.rtl : Direction.ltr
+    c.layout.clips = c.paint.clips != .visible
+    return Resolved { computed: c, mask: mask }
+}
+
+/// The resolver of one window: the sheet, each node's computed style and variant-sensitivity mask (per slot), the
+/// conditions of the last run and the counters.
+public struct Styler {
+    Sheet sheet
+    List<Computed> computeds
+    List<u64> masks
+    List<u32> gens
+    List<bool> known
+    Conditions current
+    bool seen = false
+    /// Nodes resolved by the last `run`.
+    public i64 resolved = 0
+    /// Nodes style-marked by `flagChanged`, `classChanged`, `childrenChanged`, condition flips and changed
+    /// inherited text, since the styler was made.
+    public i64 marked = 0
+    /// Runs that resolved at least one node.
+    public i64 runs = 0
+
+    public static Styler make(move Sheet sheet) uses alloc {
+        return Styler { sheet: move sheet, computeds: List<Computed>(), masks: List<u64>(), gens: List<u32>(),
+                        known: List<bool>(),
+                        current: Conditions { dark: false, reducedMotion: false, breakpoints: List<bool>() } }
+    }
+
+    /// The node's computed style as last resolved, or the initial style.
+    public Computed computed(NodeId id) {
+        let s = i64(id.slot)
+        return Computed.initial() if !(s < known.length && known[s] && gens[s] == id.generation)
+        return computeds[s]
+    }
+
+    /// The node's variant-sensitivity mask as last resolved (R15): bit 0 colour scheme, bit 1 reduced motion,
+    /// bit 2 + i breakpoint i.
+    public u64 mask(NodeId id) {
+        let s = i64(id.slot)
+        return 0 if !(s < known.length && known[s] && gens[s] == id.generation)
+        return masks[s]
+    }
+
+    /// Resolves every style-marked node in tree order, feeds `layout` and marks the table (R15-R19). A frame with no
+    /// style mark and unchanged conditions returns at once and resolves nothing.
+    public void run(ref this, ref Table t, by Conditions now, through ref Layout layout) uses alloc {
+        resolved = 0
+        let flipped = seen ? flippedBits(current, to: now) : 0
+        current = Conditions { dark: now.dark, reducedMotion: now.reducedMotion, breakpoints: now.breakpoints.copy() }
+        seen = true
+        markMasked(ref t, by: flipped) if flipped != 0
+        let root = t.root
+        let pending = (t.mark(.style, for: root) catch false) || (t.mark(.descendant, for: root) catch false)
+        return unless pending
+        var stack = List<NodeId>()
+        stack.append(root)
+        while stack.length > 0 {
+            let id = stack.removeLast()
+            resolveNode(ref t, for: id, by: now, through: ref layout) if t.mark(.style, for: id) catch false
+            continue unless t.mark(.descendant, for: id) catch false
+            var c = t.firstChild(id) catch null
+            while true {
+                let k = c ?? break
+                stack.append(k)
+                c = t.nextSibling(k) catch null
+            }
+        }
+        runs += 1 if resolved > 0
+    }
+
+    /// Marks style on every node whose mask holds a flipped condition (R18).
+    void markMasked(ref this, ref Table t, by u64 flipped) {
+        var s: i64 = 0
+        while s < known.length {
+            if known[s] && (masks[s] & flipped) != 0 {
+                let id = NodeId { slot: i32(s), generation: gens[s] }
+                if t.contains(id) {
+                    t.invalidate(id, by: .styleInputs) catch {}
+                    marked += 1
+                }
+            }
+            s += 1
+        }
+    }
+
+    void resolveNode(ref this, ref Table t, for NodeId id, by Conditions now, through ref Layout layout) uses alloc {
+        let p = t.parent(id) catch null
+        var parent = Computed.initial()
+        if p is not null {
+            parent = computed(p)
+        }
+        let r = resolveOne(ref t, for: id, at: sheet, by: now, from: parent)
+        let c = r.computed
+        let prev = computed(id)
+        let s = i64(id.slot)
+        while computeds.length <= s {
+            computeds.append(Computed.initial())
+            masks.append(0)
+            gens.append(0)
+            known.append(false)
+        }
+        computeds[s] = c
+        masks[s] = r.mask
+        gens[s] = id.generation
+        known[s] = true
+        resolved += 1
+        t.settleStyle(id) catch {}
+        let textChanged = !(c.text == prev.text)
+        let scrollFlip = (c.paint.clips == .scroll) != (prev.paint.clips == .scroll)
+        if !(c.layout == prev.layout) {
+            layout.setStyle(ref t, for: id, to: c.layout) catch {}
+        } else if textChanged || scrollFlip {
+            t.invalidate(id, by: .content) catch {}
+        } else if !(c.paint == prev.paint) {
+            t.invalidate(id, by: .paint) catch {}
+        }
+        markChildren(ref t, for: id) if textChanged
+    }
+
+    /// Style-marks the children of `id`.
+    void markChildren(ref this, ref Table t, for NodeId id) {
+        var c = t.firstChild(id) catch null
+        while true {
+            let k = c ?? break
+            t.invalidate(k, by: .styleInputs) catch {}
+            marked += 1
+            c = t.nextSibling(k) catch null
+        }
+    }
+
+    /// Style-marks every descendant of `id`.
+    void markBelow(ref this, ref Table t, for NodeId id) uses alloc {
+        var stack = List<NodeId>()
+        stack.append(id)
+        while stack.length > 0 {
+            let n = stack.removeLast()
+            var c = t.firstChild(n) catch null
+            while true {
+                let k = c ?? break
+                t.invalidate(k, by: .styleInputs) catch {}
+                marked += 1
+                stack.append(k)
+                c = t.nextSibling(k) catch null
+            }
+        }
+    }
+
+    /// Tells the styler that a state flag of `id` changed (R17): marks the node, and its subtree only when an
+    /// ancestor step that tests the flag matches the node with the flag present.
+    public void flagChanged(ref this, ref Table t, for NodeId id, at StateFlag f) uses alloc {
+        t.invalidate(id, by: .styleInputs) catch { return }
+        for e in sheet.flagSens[f.ordinal] {
+            if compoundMatches(ref t, for: id, at: sheet.rules[e.rule].matcher.steps[e.step].compound, as: u32(1) << f.ordinal, by: "") {
+                markBelow(ref t, for: id)
+                return
+            }
+        }
+    }
+
+    /// Tells the styler that class `name` was added to or removed from `id` (R17), as `flagChanged` does for flags.
+    public void classChanged(ref this, ref Table t, for NodeId id, at Symbol name) uses alloc {
+        t.invalidate(id, by: .styleInputs) catch { return }
+        for cs in sheet.classSens {
+            continue unless cs.name == name
+            for e in cs.entries {
+                if compoundMatches(ref t, for: id, at: sheet.rules[e.rule].matcher.steps[e.step].compound, as: 0, by: name) {
+                    markBelow(ref t, for: id)
+                    return
+                }
+            }
+        }
+    }
+
+    /// Tells the styler that the children of `parent` were inserted, removed or moved (R17): when some selector uses a
+    /// structural pseudo-class, marks every child of `parent`.
+    public void childrenChanged(ref this, ref Table t, for NodeId parent) {
+        return unless sheet.usesStructural
+        markChildren(ref t, for: parent)
+    }
+}
