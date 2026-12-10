@@ -122,7 +122,12 @@ public struct Table {
     List<Role> roles
     List<string> names
     List<u32> states
-    List<List<Symbol>> classLists
+    /// Per node, its entry in `classPool`; -1 for a node with no classes, so a node that never takes one costs
+    /// no class list (005 review). An entry is taken on the first class and given back when the node is freed or
+    /// `setClasses` empties it; `removeClass` keeps an emptied entry, as it may not allocate.
+    List<i32> classSlots
+    List<List<Symbol>> classPool
+    List<i32> classFrees
     List<u8> marks
     List<bool> dynamics
     List<i32> frees
@@ -148,7 +153,9 @@ public struct Table {
             roles: List<Role>(),
             names: List<string>(),
             states: List<u32>(),
-            classLists: List<List<Symbol>>(),
+            classSlots: List<i32>(),
+            classPool: List<List<Symbol>>(),
+            classFrees: List<i32>(),
             marks: List<u8>(),
             dynamics: List<bool>(),
             frees: List<i32>(),
@@ -360,66 +367,83 @@ public struct Table {
     /// order, marks nothing. Repeated names are kept once.
     public void setClasses(ref this, NodeId node, to List<Symbol> classes) uses alloc fails NodeError {
         let s = try slotOf(node)
-        var next = List<Symbol>()
+        // The current list holds no repeats, so the sets are equal when each holds every member of the other.
+        var same = true
         for c in classes {
-            next.append(c) unless hasSymbol(next, for: c)
+            same = false unless hasClassAt(s, for: c)
         }
-        var same = next.length == classLists[s].length
-        for c in next {
-            same = false unless hasSymbol(classLists[s], for: c)
+        let k = classSlots[s]
+        if k >= 0 {
+            for c in classPool[k] {
+                same = false unless hasSymbol(classes, for: c)
+            }
         }
         return if same
-        classLists[s] = move next
+        if classes.length == 0 {
+            dropClasses(s)
+        } else {
+            let n = takeClasses(s)
+            classPool[n].clear()
+            for c in classes {
+                classPool[n].append(c) unless hasSymbol(classPool[n], for: c)
+            }
+        }
         touch(s, by: markBit(.style))
     }
 
     /// Adds a class; present already is a no-op that marks nothing.
     public void addClass(ref this, NodeId node, to Symbol c) uses alloc fails NodeError {
         let s = try slotOf(node)
-        return if hasSymbol(classLists[s], for: c)
-        classLists[s].append(c)
+        return if hasClassAt(s, for: c)
+        let k = takeClasses(s)
+        classPool[k].append(c)
         touch(s, by: markBit(.style))
     }
 
     /// Removes a class; absent is a no-op that marks nothing.
     public void removeClass(ref this, NodeId node, for Symbol c) fails NodeError {
         let s = try slotOf(node)
+        let k = classSlots[s]
+        return if k < 0
         var at: i64 = -1
         var i: i64 = 0
-        while i < classLists[s].length {
-            at = i if classLists[s][i] == c
+        while i < classPool[k].length {
+            at = i if classPool[k][i] == c
             i += 1
         }
         return if at < 0
-        classLists[s].remove(at: at)
+        classPool[k].remove(at: at)
         touch(s, by: markBit(.style))
     }
 
     public bool hasClass(NodeId node, for Symbol c) fails NodeError {
         let s = try slotOf(node)
-        return hasSymbol(classLists[s], for: c)
+        return hasClassAt(s, for: c)
     }
 
     /// How many classes the node has.
     public i64 classCount(NodeId node) fails NodeError {
         let s = try slotOf(node)
-        return classLists[s].length
+        return classLength(s)
     }
 
     /// The node's class at `index` in the order they were added; reads without copying. Fails `.outOfRange` outside
     /// `0 ..< classCount`.
     public Symbol classAt(NodeId node, at i64 index) fails NodeError {
         let s = try slotOf(node)
-        fail .outOfRange if index < 0 || index >= classLists[s].length
-        return classLists[s][index]
+        fail .outOfRange if index < 0 || index >= classLength(s)
+        return classPool[classSlots[s]][index]
     }
 
     /// A copy of the node's classes, in the order they were added.
     public List<Symbol> classes(NodeId node) uses alloc fails NodeError {
         let s = try slotOf(node)
         var copy = List<Symbol>()
-        for c in classLists[s] {
-            copy.append(c)
+        let k = classSlots[s]
+        if k >= 0 {
+            for c in classPool[k] {
+                copy.append(c)
+            }
         }
         return copy
     }
@@ -540,10 +564,10 @@ public struct Table {
             }
             sb.append("-") unless any
             sb.append($" depth={d}")
-            if classLists[s].length > 0 {
+            if classLength(s) > 0 {
                 sb.append(" classes=")
                 var first = true
-                for c in classLists[s] {
+                for c in classPool[classSlots[s]] {
                     sb.append(",") unless first
                     sb.append(c.text)
                     first = false
@@ -625,7 +649,7 @@ public struct Table {
             roles[s] = role
             names[s] = name
             states[s] = 0
-            classLists[s] = List<Symbol>()
+            classSlots[s] = -1
             marks[s] = 0
             dynamics[s] = false
         } else {
@@ -641,7 +665,7 @@ public struct Table {
             roles.append(role)
             names.append(name)
             states.append(0)
-            classLists.append(List<Symbol>())
+            classSlots.append(-1)
             marks.append(0)
             dynamics.append(false)
         }
@@ -701,6 +725,40 @@ public struct Table {
         prevSiblings[s] = -1
     }
 
+    /// How many classes `s` has.
+    i64 classLength(i32 s) {
+        let k = classSlots[s]
+        return k < 0 ? 0 : classPool[k].length
+    }
+
+    bool hasClassAt(i32 s, for Symbol c) {
+        let k = classSlots[s]
+        return k >= 0 && hasSymbol(classPool[k], for: c)
+    }
+
+    /// The pool entry of `s`, taken from the free entries (or grown) on its first class.
+    i32 takeClasses(ref this, i32 s) uses alloc {
+        return classSlots[s] if classSlots[s] >= 0
+        var k: i32 = -1
+        if classFrees.length > 0 {
+            k = classFrees.removeLast()
+        } else {
+            k = i32(classPool.length)
+            classPool.append(List<Symbol>())
+        }
+        classSlots[s] = k
+        return k
+    }
+
+    /// Gives the pool entry of `s` back, emptied but keeping its room, so `s` reads as never classed.
+    void dropClasses(ref this, i32 s) uses alloc {
+        let k = classSlots[s]
+        return if k < 0
+        classPool[k].clear()
+        classFrees.append(k)
+        classSlots[s] = -1
+    }
+
     /// Frees a detached subtree: every slot in it gets a new generation, so its ids go stale.
     void release(ref this, i32 top) uses alloc {
         var stack = List<i32>()
@@ -716,6 +774,7 @@ public struct Table {
             lives[s] = false
             names[s] = ""
             marks[s] = 0
+            dropClasses(s)
             liveCount -= 1
             if generations[s] < lastGeneration() {
                 generations[s] += 1
