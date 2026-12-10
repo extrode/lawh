@@ -41,3 +41,4 @@ Log (one line every 2 hours, newest last):
 - 2026-12-10 `perf/style-rule-index`: resolver buckets rules by subject id, first class, role; `Styler.tested` counts rules tried; 434 tests.
 - 2026-12-10 `fix/rule-index-negative-test`: negative-key test checks `opacity` (non-inherited); 435 tests.
 - 2026-12-10 `perf/style-sibling-positions`: `run` records sibling places per slot; structural tests read them, markers outside a run walk; 437 tests.
+- 2026-12-10 `perf/style-candidates-scratch`: candidate rules fill one reused list; `Table.classCount`/`classAt` read classes without a copy; 437 tests.
