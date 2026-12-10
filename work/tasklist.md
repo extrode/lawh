@@ -45,7 +45,7 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 - [ ] P2 Demos import Lawh through a path dep instead of the `kit` symlinks (`demo/*/kit`) — done when: each demo
   has a `package.byn` with `Dep { name: "local/lawh", path: "../.." }`, imports `lawh.kit.*`, demo-check passes;
   waits for a Bayān release with path deps (`land/path-deps-1210`, not on Bayān dev yet) and the pin move; an entry
-  beside `package.byn` fails BYN1012: intended (Bayān spec §19.4, entry module is `src/app/`), so each demo moves to
+  beside `package.byn` fails BYN1012: intended (Bayān spec §21.4 Layout, entry module is `src/app/`), so each demo moves to
   `demo/<name>/{package.byn,src/app/main.byn}`; Bayān fixes the dep-grammar lint bug after path deps land
 - [ ] P3 `kit.platform` over FFI: the five boundary calls as `extern c` AppKit calls
   (`docs/architecture/002-ffi-extern-declarations.md`), replacing the stdin/stdout transport — done when: the
