@@ -53,6 +53,8 @@ Merged into `dev`, not yet tagged.
 - The caret on an empty line sits at the line's start byte, not at the paragraph start (`CaretStops.lineStart`).
 - `min()`, `max()` and `clamp()` of percentages that fold to 0 give `0%`, not `0px` (`min(0%, 10%)`).
 - The style compiler de-duplicates diagnostics with a map lookup, not a scan of every earlier one (was O(n²)).
+- Custom properties set under nested breakpoints (`min-width: 600px` and `min-width: 900px`) compile, the inner one
+  winning where both hold, instead of being reported as overlapping.
 - Flex: a column item's content-based flex base size is no longer clamped by its min/max block size (CSS Flexbox
   §9.2), and the scaled flex shrink factor uses the inner flex base size (§9.7 step 4c).
 ### Removed
