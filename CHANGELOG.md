@@ -43,6 +43,9 @@ Merged into `dev`, not yet tagged.
   (`testdata/layout/`), an RTL-mirrors-LTR check, a 40,000-node tall test, and incremental-equals-full over seeded
   edits. Laws L007–L010 proposed, awaiting enactment.
 ### Changed
+- Layout outputs (`borderBox`, `contentBox`, `paddingBox`, `place`, `hitTest`) find each node's window origin and
+  hidden-ancestor check once per pass, not per call, so `place` and a missed hit are O(n) (`Layout.anchorWalks`
+  counts them; new `Table.shape` tells a tree edit).
 - `Renderer.render` takes an optional paint order (`ReadOnlySpan<NodeId>`); without one it draws in tree order.
 ### Fixed
 - A CSS rule under `@media` conditions that can never hold together (dark inside light) is an error on each declaration, not dropped silently (law L012).
