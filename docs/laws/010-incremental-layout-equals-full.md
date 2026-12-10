@@ -1,0 +1,16 @@
+---
+id: L010
+title: Incremental layout equals a full layout
+status: proposed
+kind: invariant
+scope: src/kit/ui/layout/layout.byn
+---
+
+## Statement
+After any sequence of style, text, tree (append, remove, relocate) and window-size edits, each followed by
+`Layout.run`, `Layout.dump` equals the dump of a fresh `Layout` given the same styles and texts and run once on the
+same tree and window.
+
+## Counterexample looks like
+Growing a flex item's `flexGrow` from 1 to 3, running again, and its next sibling's dumped border box keeping the
+old x while a fresh layout moves it.
