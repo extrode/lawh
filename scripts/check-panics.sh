@@ -25,9 +25,8 @@ for c in "${cases[@]}"; do
   bin=tmp/panics/$name
   "$bayan" build "tools/panics/$name.byn" -o "$bin" >"tmp/panics/$name.build.log" 2>&1 \
     || { cat "tmp/panics/$name.build.log" >&2; exit 1; }
-  status=0
-  # The subshell keeps bash's own "Aborted" line off the output.
-  ( exec "$bin" >"tmp/panics/$name.out" 2>"tmp/panics/$name.err" ) 2>/dev/null || status=$?
+  # Run in a command substitution so bash's own "Aborted" line goes to /dev/null, not the output.
+  status=$( { "$bin" >"tmp/panics/$name.out" 2>"tmp/panics/$name.err"; echo $?; } 2>/dev/null )
   if [ "$status" -eq 0 ]; then
     echo "check-panics: $name exited 0; no panic" >&2
     failed=1
