@@ -89,7 +89,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 
 - (nothing yet)
 - LOW: the layout random-edit harness (`LayoutWorld`, tests/layout-incremental.test.byn) never takes `Layout.run`'s idle short cut after a width-only edit (the root keeps a descendant mark), so mutations there show only in the R14 resize test (found proving L009/L010, 2026-12-10)
-- LOW perf (005 review): `Styler.resolveOne` matches every rule per node, O(nodes x rules); index rules by subject class/role/id when sheets grow (src/kit/ui/style/resolver.byn).
 - LOW perf (005 review): `structuralHolds` walks siblings from `firstChild` per test, O(n^2) on a 10,000-child parent with any structural selector; cache sibling index per frame (resolver.byn).
 - LOW perf (005 review): `Table.create` allocates one class list per node even with no classes (src/kit/ui/node/node.byn); unmeasured.
 - LOW (005 review): huge lengths (`1e300px`) saturate to ~9.2e12pt in `emitFloat` with no diagnostic (src/kit/css/emit.byn); deterministic, but silent.
@@ -102,3 +101,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Pipeline (plan 2026-12-10-002): text colour, font and size from the text group do not reach glyph runs; the caller shapes and sets runs (src/kit/ui/style/pipeline.byn).
 - Pipeline (plan 2026-12-10-002): the renderer draws one uniform border, so per-side border widths collapse to the block-start side.
 - LOW (pipeline review): `decorationOf` rounds border width alone while layout snaps box edges, so at fractional scales the drawn ring can be 1px off the content inset (src/kit/ui/style/pipeline.byn).
+- LOW perf (rule-index review): `RuleIndex.candidates` allocates per resolved node (copies universal, `t.classes` copy, sort); merge the already-sorted buckets and read the class list without copying (src/kit/ui/style/resolver.byn).

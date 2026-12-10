@@ -133,33 +133,129 @@ bool matcherMatches(ref Table t, for NodeId id, at Matcher m) {
     return stepsMatch(ref t, for: id, at: m.steps, by: 0)
 }
 
+/// The rules grouped by the one key of their subject a node must have to match: its id, else its first class, else
+/// its role; the rest are universal. A node is matched only against the buckets of its own id, classes and role and
+/// the universal one, so the cost follows the rules that can match rather than the sheet's size.
+struct RuleIndex {
+    Map<string, i32> byId
+    Map<Symbol, i32> byClass
+    /// Per `Role` ordinal: the bucket, or -1.
+    List<i32> byRole
+    List<List<i32>> buckets
+    List<i32> universal
+
+    static RuleIndex make(Sheet sheet) uses alloc {
+        var x = RuleIndex { byId: [], byClass: [], byRole: List<i32>(), buckets: List<List<i32>>(), universal: List<i32>() }
+        for _ in Role.values {
+            x.byRole.append(-1)
+        }
+        var i: i32 = 0
+        for rule in sheet.rules {
+            x.place(i, by: rule.matcher.subject)
+            i += 1
+        }
+        return move x
+    }
+
+    /// Puts rule `i` in the bucket of its subject `k`'s key.
+    void place(ref this, i32 i, by Compound k) uses alloc {
+        if k.hasId {
+            let b = byId.tryGet(at: k.id.text) ?? fresh()
+            byId[k.id.text] = b
+            buckets[i64(b)].append(i)
+        } else if k.classes.length > 0 {
+            let b = byClass.tryGet(at: k.classes[0]) ?? fresh()
+            byClass[k.classes[0]] = b
+            buckets[i64(b)].append(i)
+        } else if k.role is not null {
+            let o = i64((k.role ?? Role.generic).ordinal)
+            byRole[o] = fresh() if byRole[o] < 0
+            buckets[i64(byRole[o])].append(i)
+        } else {
+            universal.append(i)
+        }
+    }
+
+    i32 fresh(ref this) uses alloc {
+        buckets.append(List<i32>())
+        return i32(buckets.length - 1)
+    }
+
+    /// The rules that can match `id`, in cascade (sheet) order. Each rule sits in one bucket, so none repeats.
+    List<i32> candidates(ref this, ref Table t, for NodeId id) uses alloc {
+        var found = List<i32>()
+        for r in universal {
+            found.append(r)
+        }
+        let role = t.role(id) catch Role.generic
+        let rb = byRole[i64(role.ordinal)]
+        if rb >= 0 {
+            for r in buckets[i64(rb)] {
+                found.append(r)
+            }
+        }
+        if byId.length > 0 {
+            let name = t.name(id) catch ""
+            let ib = byId.tryGet(at: name) ?? -1
+            if ib >= 0 {
+                for r in buckets[i64(ib)] {
+                    found.append(r)
+                }
+            }
+        }
+        if byClass.length > 0 {
+            let classes = t.classes(id) catch List<Symbol>()
+            for c in classes {
+                let cb = byClass.tryGet(at: c) ?? -1
+                continue if cb < 0
+                for r in buckets[i64(cb)] {
+                    found.append(r)
+                }
+            }
+        }
+        found.sort()
+        return found
+    }
+}
+
 /// Computes the style of one node: inherited values first, then every matching rule in cascade order, so a rule
-/// wins over inheritance and the later rule wins over the earlier (R5).
-Resolved resolveOne(ref Table t, for NodeId id, at Sheet sheet, by Conditions now, from Computed parent) {
+/// wins over inheritance and the later rule wins over the earlier (R5). `candidates` are the indices of the rules
+/// that can match, ascending.
+Resolved resolveOne(ref Table t, for NodeId id, at Sheet sheet, by Conditions now, from Computed parent,
+                    through ReadOnlySpan<i32> candidates) {
     var c = Computed.initial()
     StyleProps.inherit(ref c, from: parent)
     var mask: u64 = 0
-    for rule in sheet.rules {
-        continue unless matcherMatches(ref t, for: id, at: rule.matcher)
-        var holds = true
-        for g in rule.guards {
-            mask |= guardBit(g)
-            holds = false unless guardHolds(g, by: now)
-        }
-        continue unless holds
-        for d in rule.deltas {
-            StyleProps.applySub(ref c, at: d.prop, as: d.value, for: rule.target)
-        }
+    for ri in candidates {
+        mask |= applied(ref t, for: id, at: sheet.rules[i64(ri)], by: now, to: ref c)
     }
     c.layout.direction = c.text.direction == .rtl ? Direction.rtl : Direction.ltr
     c.layout.clips = c.paint.clips != .visible
     return Resolved { computed: c, mask: mask }
 }
 
+/// Applies `rule` to `c` when it matches `id` and its guards hold; returns the condition bits its guards considered
+/// (none when the selector does not match).
+u64 applied(ref Table t, for NodeId id, at StyleRule rule, by Conditions now, to ref Computed c) {
+    return 0 unless matcherMatches(ref t, for: id, at: rule.matcher)
+    var mask: u64 = 0
+    var holds = true
+    for g in rule.guards {
+        mask |= guardBit(g)
+        holds = false unless guardHolds(g, by: now)
+    }
+    return mask unless holds
+    for d in rule.deltas {
+        StyleProps.applySub(ref c, at: d.prop, as: d.value, for: rule.target)
+    }
+    return mask
+}
+
 /// The resolver of one window: the sheet, each node's computed style and variant-sensitivity mask (per slot), the
 /// conditions of the last run and the counters.
 public struct Styler {
     Sheet sheet
+    RuleIndex index
     List<Computed> computeds
     List<u64> masks
     List<u32> gens
@@ -169,6 +265,8 @@ public struct Styler {
     bool ancestorStructural
     /// Nodes resolved by the last `run`.
     public i64 resolved = 0
+    /// Rules whose selector the last `run` tested, summed over its nodes.
+    public i64 tested = 0
     /// Nodes style-marked by `flagChanged`, `classChanged`, `childrenChanged`, condition flips and changed
     /// inherited text, since the styler was made.
     public i64 marked = 0
@@ -186,7 +284,8 @@ public struct Styler {
                 anc = true if st.compound.structural.length > 0
             }
         }
-        return Styler { ancestorStructural: anc, sheet: move sheet, computeds: List<Computed>(), masks: List<u64>(), gens: List<u32>(),
+        let index = RuleIndex.make(sheet)
+        return Styler { ancestorStructural: anc, index: move index, sheet: move sheet, computeds: List<Computed>(), masks: List<u64>(), gens: List<u32>(),
                         known: List<bool>(), paintChanged: List<NodeId>(),
                         current: Conditions { dark: false, reducedMotion: false, breakpoints: List<bool>() } }
     }
@@ -215,6 +314,7 @@ public struct Styler {
     /// style mark and unchanged conditions returns at once and resolves nothing.
     public void run(ref this, ref Table t, by Conditions now, through ref Layout layout) uses alloc {
         resolved = 0
+        tested = 0
         paintChanged.clear()
         let flipped = seen ? flippedBits(current, to: now) : 0
         current = Conditions { dark: now.dark, reducedMotion: now.reducedMotion, breakpoints: now.breakpoints.copy() }
@@ -260,7 +360,9 @@ public struct Styler {
         if p is not null {
             parent = computed(p)
         }
-        let r = resolveOne(ref t, for: id, at: sheet, by: now, from: parent)
+        let candidates = index.candidates(ref t, for: id)
+        tested += candidates.length
+        let r = resolveOne(ref t, for: id, at: sheet, by: now, from: parent, through: candidates.span)
         let c = r.computed
         let prev = computed(id)
         let s = i64(id.slot)
