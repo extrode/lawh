@@ -6,8 +6,9 @@ Exactly **one** task, the one being worked on right now. Not a list: the list is
 and this is a window onto one entry of it. If two things are genuinely in flight, that is a fact
 worth seeing here rather than hiding, but it is the exception.
 
-- T5 Spec 005 style compiler: CSS subset, selectors, build-time cascade into typed groups, rejects unknown. Order
-  of work (Bayān session): spec 003 plan first, then the 005 draft.
+- T5 Spec 005 style compiler: CSS subset, selectors, build-time cascade into typed groups, rejects unknown. Draft
+  written (`docs/specs/005-style-compiler/005-spec.md`); waiting: seven open questions, to Neon and the owner
+  through the Bayān session.
 
 Log (one line every 2 hours, newest last):
 
@@ -28,3 +29,4 @@ Log (one line every 2 hours, newest last):
   status rolled to T4 (waiting on its six questions) and T5.
 - 2026-12-10 spec 004 approved (owner after Neon, relayed by bayan) and amended for Neon's five problems; T4 ticked,
   status rolled to T5. Spec 003 R1 reads as 004 R18's paint order.
+- 2026-12-10 spec 003 plan merged (`docs/specs/003-renderer/003-plan.md`); spec 005 draft written, Q1–Q7 open.
