@@ -6,8 +6,8 @@ Exactly **one** task, the one being worked on right now. Not a list: the list is
 and this is a window onto one entry of it. If two things are genuinely in flight, that is a fact
 worth seeing here rather than hiding, but it is the exception.
 
-- T4 Spec 004 layout (`docs/specs/004-layout/004-spec.md`, draft). Waiting: six open questions, going to Neon and
-  then the owner through the Bayān session.
+- T5 Spec 005 style compiler: CSS subset, selectors, build-time cascade into typed groups, rejects unknown. Order
+  of work (Bayān session): spec 003 plan first, then the 005 draft.
 
 Log (one line every 2 hours, newest last):
 
@@ -26,3 +26,5 @@ Log (one line every 2 hours, newest last):
   to T3 (waiting on Q1–Q8 answers) and T4.
 - 2026-12-10 spec 003 approved (owner after Neon, relayed by bayan) and amended for Neon's five problems; T3 ticked,
   status rolled to T4 (waiting on its six questions) and T5.
+- 2026-12-10 spec 004 approved (owner after Neon, relayed by bayan) and amended for Neon's five problems; T4 ticked,
+  status rolled to T5. Spec 003 R1 reads as 004 R18's paint order.

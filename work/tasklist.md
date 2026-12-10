@@ -11,7 +11,7 @@ and what shipped is summarised in `CHANGELOG.md`.
 ## How it feeds the rotation
 
 ```
-tasklist.md        T1 [x]  T2 [x]  T3 [x]  T4 [ ]  T5 [ ]  T6 [ ]  T7 [ ]
+tasklist.md        T1 [x]  T2 [x]  T3 [x]  T4 [x]  T5 [ ]  T6 [ ]  T7 [ ]
                             |       |       |
                             v       v       v
 status/          previous.md  current.md  next.md      <- one task each
@@ -80,5 +80,5 @@ Dependencies:
 - [x] T1 Spec 001 node table: stable ids, roles, names, state flags as pseudo-classes, dirty bits with descendant propagation — done when: spec approved
 - [x] T2 Spec 002 text layer `kit.ui.text`: UAX #9 BiDi, UAX #29 graphemes, width; imports only core/std (decision 001) — done when: spec approved, acceptance = Unicode conformance files pass in full
 - [x] T3 Spec 003 renderer: display list per node, damage in the back-end contract, software rasterizer, golden-image harness — done when: spec approved (draft written: `docs/specs/003-renderer/003-spec.md`)
-- [ ] T4 Spec 004 layout: flex subset, measure/arrange, logical→physical per node — done when: spec approved (draft written: `docs/specs/004-layout/004-spec.md`)
+- [x] T4 Spec 004 layout: flex subset, measure/arrange, logical→physical per node — done when: spec approved (draft written: `docs/specs/004-layout/004-spec.md`)
 - [ ] T5 Spec 005 style compiler: CSS subset, selectors, build-time cascade into typed groups, rejects unknown — done when: spec approved

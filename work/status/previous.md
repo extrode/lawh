@@ -5,6 +5,8 @@ The task that just finished: merged into `dev`, not necessarily released. One ta
 `../tasklist.md` into `next`. When a release is tagged, the same work is summarised in
 `../../CHANGELOG.md`.
 
-- T3 Spec 003 renderer: approved 2026-12-10 by the owner after Neon's review (relayed by the Bayān session), Q1–Q8
-  recorded, Neon's five problems amended into R2, R3, R5a, R5b, R7, R12, R14, R16, R16a, R25. Spec 001's service
-  walk gains two outputs (cleared paint ids, removed ids). Earlier: T1, T2 approved the same day.
+- T4 Spec 004 layout: approved 2026-12-10 by the owner after Neon's review (relayed by the Bayān session): f64 snapped
+  at output (i64 26.6 fallback), percentages of indefinite = auto, sticky to the scrolling spec, `order` kept, measure
+  cache key (inline, block, mode) with 2–4 slots, injected `Owned<dyn I>` measurer. Neon's five problems amended:
+  parent-relative offsets (R13, R14, R16), hit-testing with clips, scroll offsets and paint order (R18), paragraph
+  handles (R2), absolute descendants (R5, R11a), one snapping rule shared with 003 (R16a).
