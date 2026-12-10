@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof of law L005: no module under src/kit/ui/raster/ imports anything outside the display-list whitelist
+# what: Proof of law L005: no module under src/kit/ui/raster/ imports anything outside the display-list whitelist
 # (kit.ui.render, kit.core, the standard library). Prints each offending import and exits 1.
 set -euo pipefail
 cd "$(dirname "$0")/.."
