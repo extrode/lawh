@@ -1,0 +1,580 @@
+/// kit.css parser: tokens to flat rules (spec 005, R1, R1a, R9, R12b).
+///
+/// `SheetParser.parse(entry, source, diags)` reads the entry file and every `@import` through `ISheetSource`, tokenizes
+/// each file, and returns a `ParsedSheet`: one `RawRule` per selector, in cascade order.
+///
+/// - Nesting is flattened. `.a { .b {} }` gives `.a .b`; `&` is replaced by the parent selector; a comma list expands
+///   parent-major (`.a, .b { .c, .d {} }` gives `.a .c`, `.a .d`, `.b .c`, `.b .d`). A rule's own declarations stay on
+///   its own `RawRule`; nested rules follow it. A rule with no declarations is kept (empty `decls`).
+/// - `@media` guards are `MediaFeature`s ANDed; an outer and an inner `@media` are combined. `min-width` and
+///   `max-width` are aliases: both come out with the name `inline-size`. Comparisons are `min`, `max` (value in px)
+///   and `eq` (keyword in `keyword`).
+/// - `@import` rules come at the `@import`'s position. A path is relative to the importing file, normalized, and
+///   must stay under the entry file's directory. A cycle is an error naming the chain. The parser reads no files.
+/// - `RawRule.selector` and `RawDecl.value` are token lists with whitespace runs kept as one `whitespace` token and
+///   the ends trimmed. Custom properties (`--x`) are `RawDecl`s; they are allowed only in a top-level `:root` rule,
+///   also inside `@media`.
+/// - `RawRule.file` and every diagnostic's file index come from `diags.addFile`; the parser registers each file it
+///   reads, entry first. The entry path should name a directory (`styles/app.css`), not sit at the root (`/app.css`).
+/// - Errors do not stop the parse: a bad declaration, rule or at-rule is skipped to its end and the next one is read.
+
+/// Where `@import` and the entry file come from. `read` gives the text of a normalized path, or null when it is missing.
+public interface ISheetSource {
+    string? read(ref this, string path)
+}
+
+/// One media feature of a guard. `name` is `inline-size`, `prefers-color-scheme` or `prefers-reduced-motion`.
+/// `comparison` is `min` or `max` with `value` in px, or `eq` with `keyword`.
+public struct MediaFeature {
+    public string name
+    public string comparison
+    public f64 value
+    public string keyword
+    public i32 file
+    public i64 line
+    public i64 column
+}
+
+public struct unique RawDecl {
+    public string name
+    public List<Token> values
+    public i64 line
+    public i64 column
+}
+
+public struct unique RawRule {
+    public List<Token> selector
+    public List<MediaFeature> guards
+    public i32 file
+    public i64 line
+    public i64 column
+    public List<RawDecl> decls
+}
+
+public struct unique ParsedSheet {
+    public List<RawRule> rules
+    /// Parse state: the import chain and the entry's directory.
+    public List<string> chains
+    public string entryDir
+}
+
+public struct SheetParser {
+    /// Parses `entry` and what it imports. Problems go to `diags`; the result holds what could be read.
+    public static ParsedSheet parse(string entry, from dyn ref ISheetSource source, to ref Diagnostics diags) uses alloc {
+        var sheet = ParsedSheet { rules: List<RawRule>(), chains: List<string>(), entryDir: "" }
+        let norm = normalizePath(entry) ?? entry
+        sheet.entryDir = dirOf(norm)
+        let text = source.read(norm)
+        if text is null {
+            let idx = diags.addFile(norm)
+            diags.error(idx, at: 1, by: 1, as: $"Cannot read the stylesheet `{norm}`.", for: "Check the path of the entry file.")
+            return move sheet
+        }
+        parseFile(norm, as: text, through: ref sheet, to: ref diags, from: source)
+        return move sheet
+    }
+}
+
+void parseFile(string path, as string text, through ref ParsedSheet sheet, to ref Diagnostics diags, from dyn ref ISheetSource source) uses alloc {
+    let idx = diags.addFile(path)
+    let toks = Tokenizer.split(text, as: idx, to: ref diags)
+    var p = Parser { toks: move toks, pos: 0, file: idx }
+    sheet.chains.append(path)
+    let none = List<List<Token>>()
+    let noMedia = List<MediaFeature>()
+    p.items(ref sheet, to: ref diags, from: source, through: none, by: noMedia, for: true, as: true, at: false)
+    let _ = sheet.chains.removeLast()
+}
+
+struct Parser {
+    List<Token> toks
+    i64 pos
+    i32 file
+
+    Token cur() => toks[pos]
+
+    void bump(ref this) {
+        pos += 1 if pos < toks.length - 1
+    }
+
+    void skipWs(ref this) {
+        while cur().kind == .whitespace {
+            pos += 1
+        }
+    }
+
+    /// Skips to the end of the current statement: past a `;`, past a `{...}` block, or up to a `}` or the end.
+    void skipStatement(ref this) {
+        while true {
+            let k = cur().kind
+            return if k == .end || k == .closeBrace
+            if k == .semicolon {
+                bump()
+                return
+            }
+            if k == .openBrace {
+                skipBlock()
+                return
+            }
+            bump()
+        }
+    }
+
+    /// At a `{`: skips to after its matching `}`.
+    void skipBlock(ref this) {
+        var depth = 0
+        while true {
+            let k = cur().kind
+            return if k == .end
+            depth += 1 if k == .openBrace
+            depth -= 1 if k == .closeBrace
+            bump()
+            return if depth == 0
+        }
+    }
+
+    /// True when the next `{` comes before a `;` or `}`: the statement is a rule, not a declaration.
+    bool ruleAhead() {
+        var depth = 0
+        var i = pos
+        while i < toks.length {
+            let k = toks[i].kind
+            return false if k == .end || k == .closeBrace
+            return true if k == .openBrace && depth == 0
+            return false if k == .semicolon && depth == 0
+            depth += 1 if k == .openParen || k == .function || k == .openBracket
+            depth -= 1 if k == .closeParen || k == .closeBracket
+            i += 1
+        }
+        return false
+    }
+
+    /// The items of a file (`top`) or of a `{...}` block, up to and including its `}`. `parents` are the selectors
+    /// the block belongs to (none at file level or directly in `@media`); each gets a rule slot for this block's
+    /// declarations. `scope` is true when no rule encloses the block; `custom` when `--x` is allowed here.
+    void items(ref this, ref ParsedSheet sheet, to ref Diagnostics diags, from dyn ref ISheetSource source, through List<List<Token>> parents, by List<MediaFeature> media, for bool top, as bool scope, at bool custom) uses alloc {
+        let slot0 = sheet.rules.length
+        for sel in parents {
+            var s = List<Token>()
+            for t in sel {
+                s.append(t)
+            }
+            var m = List<MediaFeature>()
+            for f in media {
+                m.append(f)
+            }
+            let first = sel[0]
+            sheet.rules.append(RawRule { selector: move s, guards: move m, file: file, line: first.line, column: first.column, decls: List<RawDecl>() })
+        }
+        while true {
+            skipWs()
+            while cur().kind == .semicolon {
+                bump()
+                skipWs()
+            }
+            let t = cur()
+            if t.kind == .end {
+                diags.error(file, at: t.line, by: t.column, as: "A block is never closed; the file ends first.", for: "Add the closing `}`.") if !top
+                return
+            }
+            if t.kind == .closeBrace {
+                bump()
+                return if !top
+                diags.error(file, at: t.line, by: t.column, as: "This `}` closes nothing.", for: "Remove it, or add the `{` it belongs to.")
+                continue
+            }
+            if t.kind == .atKeyword {
+                atRule(ref sheet, to: ref diags, from: source, through: parents, by: media, for: top, as: scope, at: custom)
+            } else if ruleAhead() {
+                rule(ref sheet, to: ref diags, from: source, through: parents, by: media, for: scope)
+            } else {
+                declaration(ref sheet, to: ref diags, at: slot0, by: parents.length, for: custom)
+            }
+        }
+    }
+
+    void atRule(ref this, ref ParsedSheet sheet, to ref Diagnostics diags, from dyn ref ISheetSource source, through List<List<Token>> parents, by List<MediaFeature> media, for bool top, as bool scope, at bool custom) uses alloc {
+        let t = cur()
+        let name = t.text.lowercased()
+        bump()
+        if name == "@media" {
+            mediaRule(ref sheet, to: ref diags, from: source, through: parents, by: media, as: scope, at: custom)
+            return
+        }
+        if name == "@import" && top {
+            importRule(ref sheet, to: ref diags, from: source, at: t)
+            return
+        }
+        if name == "@import" {
+            diags.error(file, at: t.line, by: t.column, as: "@import is allowed only at the top level of a file.", for: "Move the @import out of the block.")
+        } else {
+            let alt = Properties.alternative(name)
+            let fix = alt is not null ? ((alt ?? "")) : "Remove it; only @import and @media are supported."
+            diags.error(file, at: t.line, by: t.column, as: $"{name} is not supported.", for: fix)
+        }
+        skipStatement()
+    }
+
+    void importRule(ref this, ref ParsedSheet sheet, to ref Diagnostics diags, from dyn ref ISheetSource source, at Token mark) uses alloc {
+        skipWs()
+        let t = cur()
+        var path = ""
+        if t.kind == .quoted {
+            path = t.text[1..t.text.length - 1]
+            bump()
+        } else if t.kind == .url {
+            path = t.text
+            bump()
+        } else if t.kind == .function && t.text.lowercased() == "url" {
+            bump()
+            skipWs()
+            let q = cur()
+            if q.kind != .quoted {
+                diags.error(file, at: q.line, by: q.column, as: "Expected a quoted path in url().", for: "Write @import \"file.css\";")
+                skipStatement()
+                return
+            }
+            path = q.text[1..q.text.length - 1]
+            bump()
+            skipWs()
+            bump() if cur().kind == .closeParen
+        } else {
+            diags.error(file, at: t.line, by: t.column, as: "Expected a path after @import.", for: "Write @import \"file.css\";")
+            skipStatement()
+            return
+        }
+        skipWs()
+        let e = cur()
+        if e.kind != .semicolon {
+            diags.error(file, at: e.line, by: e.column, as: "@import takes only a path; media lists and layers are not supported.", for: "Put the @media block inside the imported file, and end the @import with `;`.")
+            skipStatement()
+            return
+        }
+        bump()
+        let here = sheet.chains[sheet.chains.length - 1]
+        let joined = path.startsWith("/") || dirOf(here) == "" ? path : $"{dirOf(here)}/{path}"
+        let full = normalizePath(joined)
+        if full is null || !isUnder(full, through: sheet.entryDir) {
+            diags.error(file, at: mark.line, by: mark.column, as: $"The import \"{path}\" leaves the directory of the entry stylesheet.", for: "Keep imported files under the entry file's directory.")
+            return
+        }
+        let target = full
+        for c in sheet.chains {
+            if c == target {
+                var buf = StrBuf(capacity: 64)
+                for d in sheet.chains {
+                    buf.append($"{d} -> ")
+                }
+                buf.append(target)
+                diags.error(file, at: mark.line, by: mark.column, as: $"Import cycle: {buf.finish()}.", for: "Remove one of the @import rules in the cycle.")
+                return
+            }
+        }
+        let text = source.read(target)
+        if text is null {
+            diags.error(file, at: mark.line, by: mark.column, as: $"Cannot read the imported stylesheet `{target}`.", for: "Check the path in the @import.")
+            return
+        }
+        parseFile(target, as: text, through: ref sheet, to: ref diags, from: source)
+    }
+
+    void mediaRule(ref this, ref ParsedSheet sheet, to ref Diagnostics diags, from dyn ref ISheetSource source, through List<List<Token>> parents, by List<MediaFeature> media, as bool scope, at bool custom) uses alloc {
+        var guard = List<MediaFeature>()
+        for f in media {
+            guard.append(f)
+        }
+        if !mediaQuery(by: ref guard, to: ref diags) {
+            skipStatement()
+            return
+        }
+        bump()
+        items(ref sheet, to: ref diags, from: source, through: parents, by: guard, for: false, as: scope, at: custom)
+    }
+
+    /// Reads `(feature: value) and (...)` up to the `{`, appending the features. False after reporting a problem.
+    bool mediaQuery(ref this, by ref List<MediaFeature> guard, to ref Diagnostics diags) uses alloc {
+        while true {
+            skipWs()
+            let open = cur()
+            if open.kind != .openParen {
+                diags.error(file, at: open.line, by: open.column, as: "Expected `(` and a media feature; media types such as `screen` and `not` are not supported.", for: "Write @media (min-inline-size: 600px) { ... }")
+                return false
+            }
+            bump()
+            skipWs()
+            let nameTok = cur()
+            if nameTok.kind != .ident {
+                diags.error(file, at: nameTok.line, by: nameTok.column, as: "Expected a media feature name.", for: "Use min-inline-size, max-inline-size, prefers-color-scheme or prefers-reduced-motion.")
+                return false
+            }
+            bump()
+            skipWs()
+            let colon = cur()
+            if colon.kind != .colon {
+                diags.error(file, at: colon.line, by: colon.column, as: "Expected `:` after the media feature name; range syntax is not supported.", for: $"Write ({nameTok.text}: value).")
+                return false
+            }
+            bump()
+            skipWs()
+            let v = cur()
+            bump()
+            skipWs()
+            let close = cur()
+            if close.kind != .closeParen {
+                diags.error(file, at: close.line, by: close.column, as: "Expected `)` after the media feature value.", for: "Each feature has one value: (min-inline-size: 600px).")
+                return false
+            }
+            bump()
+            let f = mediaFeature(nameTok, for: v, to: ref diags)
+            return false if f is null
+            guard.append(f)
+            skipWs()
+            let n = cur()
+            return true if n.kind == .openBrace
+            if n.kind == .ident && n.text.lowercased() == "and" {
+                bump()
+                continue
+            }
+            diags.error(file, at: n.line, by: n.column, as: "Media features are combined with `and` only.", for: "Join features with `and`, or use separate @media blocks.")
+            return false
+        }
+    }
+
+    MediaFeature? mediaFeature(Token nameTok, for Token v, to ref Diagnostics diags) uses alloc {
+        let name = nameTok.text.lowercased()
+        var comparison = ""
+        if name == "min-inline-size" || name == "min-width" {
+            comparison = "min"
+        } else if name == "max-inline-size" || name == "max-width" {
+            comparison = "max"
+        }
+        if comparison != "" {
+            let px = (v.kind == .dimension && v.unit.lowercased() == "px") || (v.kind == .number && v.value == 0.0)
+            if !px {
+                diags.error(file, at: v.line, by: v.column, as: $"The value of {name} must be a length in px.", for: "Write a number with px, such as 600px.")
+                return null
+            }
+            return MediaFeature { name: "inline-size", comparison: comparison, value: v.value, keyword: "", file: file, line: nameTok.line, column: nameTok.column }
+        }
+        if name == "prefers-color-scheme" || name == "prefers-reduced-motion" {
+            let word = v.text.lowercased()
+            let dark = name == "prefers-color-scheme"
+            let ok = v.kind == .ident && (dark ? (word == "light" || word == "dark") : (word == "reduce" || word == "no-preference"))
+            if !ok {
+                diags.error(file, at: v.line, by: v.column, as: $"`{v.text}` is not a value of {name}.", for: dark ? "Use light or dark." : "Use reduce or no-preference.")
+                return null
+            }
+            return MediaFeature { name: name, comparison: "eq", value: 0.0, keyword: word, file: file, line: nameTok.line, column: nameTok.column }
+        }
+        let known = ["min-inline-size", "max-inline-size", "min-width", "max-width", "prefers-color-scheme", "prefers-reduced-motion"]
+        let near = Suggest.nearest(name, from: known)
+        let hint = near is not null ? $"Did you mean `{near ?? ""}`? " : ""
+        diags.error(file, at: nameTok.line, by: nameTok.column, as: $"The media feature `{nameTok.text}` is not supported.", for: $"{hint}Use min-inline-size, max-inline-size, min-width, max-width, prefers-color-scheme or prefers-reduced-motion.")
+        return null
+    }
+
+    /// A nested or top-level rule: reads the selector list, flattens it against `parents`, then the block.
+    void rule(ref this, ref ParsedSheet sheet, to ref Diagnostics diags, from dyn ref ISheetSource source, through List<List<Token>> parents, by List<MediaFeature> media, for bool scope) uses alloc {
+        let first = cur()
+        var children = List<List<Token>>()
+        var one = List<Token>()
+        var depth = 0
+        var bad = false
+        while cur().kind != .openBrace {
+            let t = cur()
+            if t.kind == .comma && depth == 0 {
+                bad = true if !finishSelector(ref one, through: ref children, to: ref diags, at: t)
+                bump()
+                continue
+            }
+            depth += 1 if t.kind == .openParen || t.kind == .function || t.kind == .openBracket
+            depth -= 1 if t.kind == .closeParen || t.kind == .closeBracket
+            if t.kind != .whitespace || (one.length > 0 && one[one.length - 1].kind != .whitespace) {
+                one.append(t)
+            }
+            bump()
+        }
+        bad = true if !finishSelector(ref one, through: ref children, to: ref diags, at: cur())
+        if bad {
+            skipBlock()
+            return
+        }
+        var expanded = List<List<Token>>()
+        var allRoot = true
+        var amp = false
+        if parents.length == 0 {
+            for child in children {
+                for t in child {
+                    amp = true if t.kind == .delim && t.text == "&"
+                }
+                var s = List<Token>()
+                for t in child {
+                    s.append(t)
+                }
+                allRoot = false if !(s.length == 2 && s[0].kind == .colon && s[1].kind == .ident && s[1].text == "root")
+                expanded.append(move s)
+            }
+        }
+        for parent in parents {
+            for child in children {
+                var hasAmp = false
+                for t in child {
+                    hasAmp = true if t.kind == .delim && t.text == "&"
+                }
+                var s = List<Token>()
+                if hasAmp {
+                    for t in child {
+                        if t.kind == .delim && t.text == "&" {
+                            for pt in parent {
+                                s.append(pt)
+                            }
+                        } else {
+                            s.append(t)
+                        }
+                    }
+                } else {
+                    for pt in parent {
+                        s.append(pt)
+                    }
+                    s.append(Token { kind: .whitespace, text: " ", value: 0.0, unit: "", file: file, line: first.line, column: first.column, start: 0, end: 0 })
+                    for t in child {
+                        s.append(t)
+                    }
+                }
+                expanded.append(move s)
+            }
+        }
+        if amp {
+            diags.error(file, at: first.line, by: first.column, as: "`&` has no parent rule here.", for: "Use `&` only inside a nested rule.")
+            skipBlock()
+            return
+        }
+        bump()
+        items(ref sheet, to: ref diags, from: source, through: expanded, by: media, for: false, as: false, at: scope && allRoot)
+    }
+
+    /// Trims `one`, files it under `children` and clears it. False (after reporting) when it is empty.
+    bool finishSelector(ref List<Token> one, through ref List<List<Token>> children, to ref Diagnostics diags, at Token mark) uses alloc {
+        while one.length > 0 && one[one.length - 1].kind == .whitespace {
+            let _ = one.removeLast()
+        }
+        var s = List<Token>()
+        var skip = true
+        for t in one {
+            skip = false if t.kind != .whitespace
+            s.append(t) if !skip
+        }
+        one.clear()
+        if s.length == 0 {
+            diags.error(file, at: mark.line, by: mark.column, as: "This selector is empty.", for: "Remove the extra comma or write a selector.")
+            return false
+        }
+        children.append(move s)
+        return true
+    }
+
+    /// `name: value;` filed under each of the `count` rule slots from `slot0`.
+    void declaration(ref this, ref ParsedSheet sheet, to ref Diagnostics diags, at i64 slot0, by i64 count, for bool custom) uses alloc {
+        let nameTok = cur()
+        if nameTok.kind != .ident {
+            diags.error(file, at: nameTok.line, by: nameTok.column, as: "Expected a property name or a selector.", for: "Write `property: value;`.")
+            skipStatement()
+            return
+        }
+        bump()
+        skipWs()
+        let colon = cur()
+        if colon.kind != .colon {
+            diags.error(file, at: colon.line, by: colon.column, as: $"Expected `:` after `{nameTok.text}`.", for: "Write `property: value;`.")
+            skipStatement()
+            return
+        }
+        bump()
+        var vals = List<Token>()
+        var depth = 0
+        var important = false
+        var bangAt = nameTok
+        while true {
+            let t = cur()
+            break if t.kind == .end || t.kind == .closeBrace
+            break if t.kind == .semicolon && depth == 0
+            depth += 1 if t.kind == .openParen || t.kind == .function || t.kind == .openBracket
+            depth -= 1 if t.kind == .closeParen || t.kind == .closeBracket
+            if t.kind == .delim && t.text == "!" {
+                var j = pos + 1
+                while toks[j].kind == .whitespace {
+                    j += 1
+                }
+                if toks[j].kind == .ident && toks[j].text.lowercased() == "important" {
+                    important = true
+                    bangAt = t
+                }
+            }
+            if t.kind != .whitespace || (vals.length > 0 && vals[vals.length - 1].kind != .whitespace) {
+                vals.append(t)
+            }
+            bump()
+        }
+        bump() if cur().kind == .semicolon
+        if important {
+            diags.error(file, at: bangAt.line, by: bangAt.column, as: "!important is not supported.", for: "Raise the selector's specificity or move the rule later in source order.")
+            return
+        }
+        while vals.length > 0 && vals[vals.length - 1].kind == .whitespace {
+            let _ = vals.removeLast()
+        }
+        if vals.length > 0 && vals[0].kind == .whitespace {
+            vals.remove(at: 0)
+        }
+        if vals.length == 0 {
+            diags.error(file, at: nameTok.line, by: nameTok.column, as: $"`{nameTok.text}` has no value.", for: "Write a value after the colon.")
+            return
+        }
+        if count == 0 {
+            diags.error(file, at: nameTok.line, by: nameTok.column, as: $"The declaration `{nameTok.text}` is outside a rule.", for: "Put it inside a rule: `selector { property: value; }`.")
+            return
+        }
+        if nameTok.text.startsWith("--") && !custom {
+            diags.error(file, at: nameTok.line, by: nameTok.column, as: $"The custom property `{nameTok.text}` is declared outside a top-level :root rule.", for: "Move it into a `:root` rule at the top level or inside @media.")
+            return
+        }
+        for k in 0..count {
+            var copy = List<Token>()
+            for t in vals {
+                copy.append(t)
+            }
+            sheet.rules[slot0 + k].decls.append(RawDecl { name: nameTok.text, values: move copy, line: nameTok.line, column: nameTok.column })
+        }
+    }
+}
+
+/// Collapses `.`, `..` and repeated `/`; null when `..` climbs above the start.
+string? normalizePath(string p) uses alloc {
+    var segs = List<string>()
+    for seg in p.parts(by: '/') {
+        continue if seg.length == 0 || seg == "."
+        if seg == ".." {
+            return null if segs.length == 0
+            let _ = segs.removeLast()
+            continue
+        }
+        segs.append(seg)
+    }
+    let body = segs.joined(by: "/")
+    return p.startsWith("/") ? $"/{body}" : body
+}
+
+/// Everything before the last `/`, or empty.
+string dirOf(string p) {
+    var i = p.length - 1
+    while i >= 0 {
+        return p[0..i] if p.bytes[i] == 47
+        i -= 1
+    }
+    return ""
+}
+
+bool isUnder(string path, through string dir) {
+    return !path.startsWith("/") if dir == ""
+    return path.startsWith($"{dir}/")
+}

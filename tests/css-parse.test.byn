@@ -1,0 +1,221 @@
+/// Tests for the kit.css parser (spec 005, R1, R1a, R9, R12b).
+import kit.css
+
+struct unique CssParseFiles : ISheetSource {
+    List<string> names
+    List<string> texts
+
+    static CssParseFiles make() uses alloc => CssParseFiles { names: List<string>(), texts: List<string>() }
+
+    void add(ref this, string name, as string text) uses alloc {
+        names.append(name)
+        texts.append(text)
+    }
+
+    string? read(ref this, string path) {
+        for i in 0..names.length {
+            return texts[i] if names[i] == path
+        }
+        return null
+    }
+}
+
+/// One line per rule: `selector [guards] {name:value; ...}`.
+string cssParseDump(ref ParsedSheet sheet) uses alloc {
+    var buf = StrBuf(capacity: 128)
+    for r in sheet.rules {
+        var sel = StrBuf(capacity: 16)
+        for t in r.selector {
+            sel.append(t.kind == .whitespace ? " " : (t.kind == .function ? $"{t.text}(" : t.text))
+        }
+        buf.append($"{sel.finish()}")
+        for f in r.guards {
+            buf.append($" [{f.name} {f.comparison} {i64(f.value)} {f.keyword}]")
+        }
+        buf.append(" {")
+        for d in r.decls {
+            var v = StrBuf(capacity: 16)
+            for t in d.values {
+                v.append(t.kind == .whitespace ? " " : (t.kind == .function ? $"{t.text}(" : t.text))
+            }
+            buf.append($"{d.name}:{v.finish()};")
+        }
+        buf.append("}\n")
+    }
+    return buf.finish().copy()
+}
+
+/// The dump of the rules, then the diagnostics report.
+string cssParseRun(ref CssParseFiles files, from string entry) uses alloc {
+    var diags = Diagnostics.make()
+    var sheet = SheetParser.parse(entry, from: files, to: ref diags)
+    return $"{cssParseDump(ref sheet)}--\n{diags.format()}"
+}
+
+string cssParseOne(string css) uses alloc {
+    var files = CssParseFiles.make()
+    files.add("styles/main.css", as: css)
+    return cssParseRun(ref files, from: "styles/main.css")
+}
+
+test "R1 a rule keeps its declarations in order" {
+    assert cssParseOne("a { color: red; margin-inline-start: 4px 2px }") == "a {color:red;margin-inline-start:4px 2px;}\n--\n"
+}
+
+test "R1 comments and lists in values survive" {
+    assert cssParseOne(".a, .b { font-family: \"X\", serif; width: calc(1px + 2px) }") == ".a {font-family:\"X\", serif;width:calc(1px + 2px);}\n.b {font-family:\"X\", serif;width:calc(1px + 2px);}\n--\n"
+}
+
+test "R1 nesting flattens to a descendant selector" {
+    assert cssParseOne(".a { color: red; .b { color: blue } > .c { x: 1 } }") == ".a {color:red;}\n.a .b {color:blue;}\n.a > .c {x:1;}\n--\n"
+}
+
+test "R1 a declaration after a nested rule still belongs to the parent" {
+    assert cssParseOne(".a { .b { x: 1 } y: 2 }") == ".a {y:2;}\n.a .b {x:1;}\n--\n"
+}
+
+test "R1 ampersand is replaced by the parent" {
+    assert cssParseOne(".a { &:hover { x: 1 } .c & { x: 2 } }") == ".a {}\n.a:hover {x:1;}\n.c .a {x:2;}\n--\n"
+}
+
+test "R1 comma lists expand parent first" {
+    assert cssParseOne(".a, .b { .c, .d { x: 1 } }") == ".a {}\n.b {}\n.a .c {x:1;}\n.a .d {x:1;}\n.b .c {x:1;}\n.b .d {x:1;}\n--\n"
+}
+
+test "R1 a deeper nest and a & without a parent" {
+    assert cssParseOne(".a { .b { .c { x: 1 } } }") == ".a {}\n.a .b {}\n.a .b .c {x:1;}\n--\n"
+    let r = cssParseOne("& .a { x: 1 }")
+    assert r.contains("styles/main.css:1:1: error: `&` has no parent rule here.")
+}
+
+test "R1 an import comes at its position, relative to the importing file" {
+    var files = CssParseFiles.make()
+    files.add("styles/main.css", as: "a { x: 1 }\n@import \"b.css\";\nc { x: 3 }")
+    files.add("styles/b.css", as: "b1 { x: 2 }\n@import url(\"sub/d.css\");\nb2 { x: 2 }")
+    files.add("styles/sub/d.css", as: "@import '../e.css';\nd { x: 2 }")
+    files.add("styles/e.css", as: "e { x: 2 }")
+    assert cssParseRun(ref files, from: "styles/main.css") == "a {x:1;}\nb1 {x:2;}\ne {x:2;}\nd {x:2;}\nb2 {x:2;}\nc {x:3;}\n--\n"
+}
+
+test "R1 an import that leaves the entry directory is an error" {
+    var files = CssParseFiles.make()
+    files.add("styles/main.css", as: "a { x: 1 }\n  @import \"../other.css\";")
+    files.add("other.css", as: "z { x: 1 }")
+    let r = cssParseRun(ref files, from: "styles/main.css")
+    assert r.contains("a {x:1;}\n--\n")
+    assert r.contains("styles/main.css:2:3: error: The import \"../other.css\" leaves the directory of the entry stylesheet.")
+    assert !r.contains("z {")
+}
+
+test "R1 an absolute import and a climb inside the tree" {
+    var files = CssParseFiles.make()
+    files.add("styles/main.css", as: "@import \"/etc/x.css\";\n@import \"sub/../ok.css\";")
+    files.add("styles/ok.css", as: "ok { x: 1 }")
+    let r = cssParseRun(ref files, from: "styles/main.css")
+    assert r.contains("ok {x:1;}")
+    assert r.contains("styles/main.css:1:1: error: The import \"/etc/x.css\" leaves")
+}
+
+test "R1 an import cycle names the chain" {
+    var files = CssParseFiles.make()
+    files.add("styles/a.css", as: "@import \"b.css\";\na { x: 1 }")
+    files.add("styles/b.css", as: "\n@import \"a.css\";\nb { x: 1 }")
+    let r = cssParseRun(ref files, from: "styles/a.css")
+    assert r.contains("styles/b.css:2:1: error: Import cycle: styles/a.css -> styles/b.css -> styles/a.css.")
+    assert r.contains("b {x:1;}\na {x:1;}\n")
+}
+
+test "R1 a missing import and an import with a media list" {
+    var files = CssParseFiles.make()
+    files.add("styles/main.css", as: "@import \"nope.css\";\n@import \"b.css\" screen;")
+    files.add("styles/b.css", as: "b { x: 1 }")
+    let r = cssParseRun(ref files, from: "styles/main.css")
+    assert r.contains("styles/main.css:1:1: error: Cannot read the imported stylesheet `styles/nope.css`.")
+    assert r.contains("styles/main.css:2:17: error: @import takes only a path")
+}
+
+test "R12b every media feature parses into a guard" {
+    let r = cssParseOne("@media (min-inline-size: 600px) { a { x: 1 } }\n@media (max-inline-size: 900px) { a { x: 2 } }\n@media (min-width: 100px) { a { x: 3 } }\n@media (max-width: 0) { a { x: 4 } }\n@media (prefers-color-scheme: dark) { a { x: 5 } }\n@media (prefers-color-scheme: light) { a { x: 6 } }\n@media (prefers-reduced-motion: reduce) { a { x: 7 } }\n@media (prefers-reduced-motion: no-preference) { a { x: 8 } }")
+    assert r == "a [inline-size min 600 ] {x:1;}\na [inline-size max 900 ] {x:2;}\na [inline-size min 100 ] {x:3;}\na [inline-size max 0 ] {x:4;}\na [prefers-color-scheme eq 0 dark] {x:5;}\na [prefers-color-scheme eq 0 light] {x:6;}\na [prefers-reduced-motion eq 0 reduce] {x:7;}\na [prefers-reduced-motion eq 0 no-preference] {x:8;}\n--\n"
+}
+
+test "R12b features are ANDed and nested media combine" {
+    let r = cssParseOne("@media (min-width: 600px) and (prefers-color-scheme: dark) {\n  a { x: 1 }\n  @media (max-width: 900px) { b { x: 2 } }\n}\nc { @media (prefers-reduced-motion: reduce) { x: 3 } }")
+    assert r == "a [inline-size min 600 ] [prefers-color-scheme eq 0 dark] {x:1;}\nb [inline-size min 600 ] [prefers-color-scheme eq 0 dark] [inline-size max 900 ] {x:2;}\nc {}\nc [prefers-reduced-motion eq 0 reduce] {x:3;}\n--\n"
+}
+
+test "R12b a media feature that is not supported is an error with a fix" {
+    let r = cssParseOne("@media (min-widht: 600px) { a { x: 1 } }\nb { x: 2 }")
+    assert r.contains("b {x:2;}\n--\n")
+    assert r.contains("styles/main.css:1:9: error: The media feature `min-widht` is not supported.")
+    assert r.contains("Did you mean `min-width`?")
+    let o = cssParseOne("@media (orientation: portrait) { a { x: 1 } }")
+    assert o.contains("1:9: error: The media feature `orientation` is not supported.")
+    assert !o.contains("Did you mean")
+}
+
+test "R12b bad media values, joiners and media types are errors" {
+    assert cssParseOne("@media (min-width: 40em) { a { x: 1 } }").contains("1:20: error: The value of min-width must be a length in px.")
+    assert cssParseOne("@media (prefers-color-scheme: blue) { a { x: 1 } }").contains("1:31: error: `blue` is not a value of prefers-color-scheme.")
+    assert cssParseOne("@media (min-width: 1px) or (max-width: 9px) { a { x: 1 } }").contains("1:25: error: Media features are combined with `and` only.")
+    assert cssParseOne("@media screen and (min-width: 1px) { a { x: 1 } }").contains("1:8: error: Expected `(`")
+    assert cssParseOne("@media (width >= 600px) { a { x: 1 } }").contains("1:15: error: Expected `:`")
+}
+
+test "R9 !important is an error at its bang" {
+    let r = cssParseOne("a {\n  color: red !important;\n  width: 1px;\n}")
+    assert r.contains("a {width:1px;}\n--\n")
+    assert r.contains("styles/main.css:2:14: error: !important is not supported.")
+    assert r.contains("fix: Raise the selector's specificity")
+    assert cssParseOne("a { color: red ! IMPORTANT }").contains("1:16: error: !important")
+}
+
+test "R9 an at-rule other than import and media names the alternative" {
+    let r = cssParseOne("@layer base { a { x: 1 } }\n@font-face { src: x }\n@supports (x: y) { a { x: 1 } }\nb { x: 2 }")
+    assert r.contains("b {x:2;}\n--\n")
+    assert r.contains("1:1: error: @layer is not supported.")
+    assert r.contains("fix: order rules by specificity and source order")
+    assert r.contains("2:1: error: @font-face is not supported.")
+    assert r.contains("fix: Remove it; only @import and @media are supported.")
+    assert r.contains("3:1: error: @supports is not supported.")
+}
+
+test "R1a custom properties are allowed only in a top-level :root" {
+    assert cssParseOne(":root { --gap: 4px; color: red }") == ":root {--gap:4px;color:red;}\n--\n"
+    assert cssParseOne("@media (min-width: 1px) { :root { --gap: 8px } }") == ":root [inline-size min 1 ] {--gap:8px;}\n--\n"
+    assert cssParseOne(":root { @media (min-width: 1px) { --gap: 8px } }").contains("{--gap:8px;}")
+    let r = cssParseOne(".a {\n  --gap: 4px;\n}")
+    assert r.contains("styles/main.css:2:3: error: The custom property `--gap` is declared outside a top-level :root rule.")
+    assert r.contains("fix: Move it into a `:root` rule")
+    assert cssParseOne(".a { :root { --x: 1 } }").contains("1:14: error: The custom property `--x`")
+    assert cssParseOne(":root { .a { --x: 1 } }").contains("1:14: error: The custom property `--x`")
+    assert cssParseOne("html, :root { --x: 1 }").contains("1:15: error: The custom property `--x`")
+}
+
+test "R1 two errors in one file are both reported and later rules survive" {
+    let r = cssParseOne("a { color: red !important; width: 1px }\n@layer x { b { y: 1 } }\nc { --v: 1; height: 2px }\nd { y: 2 }")
+    assert r.contains("a {width:1px;}\nc {height:2px;}\nd {y:2;}\n--\n")
+    assert r.contains("1:16: error: !important")
+    assert r.contains("2:1: error: @layer")
+    assert r.contains("3:5: error: The custom property `--v`")
+}
+
+test "R1 diagnostics are sorted by position and recovery handles broken blocks" {
+    let r = cssParseOne("a { color red; width: 1px }\nb { : 1; height: 2px }\n} c { y: 1 }\nd {")
+    assert r.contains("a {width:1px;}\nb {height:2px;}\nc {y:1;}\nd {}\n--\n")
+    assert r.contains("styles/main.css:1:11: error: Expected `:` after `color`.")
+    assert r.contains("styles/main.css:2:5: error: Expected a property name or a selector.")
+    assert r.contains("styles/main.css:3:1: error: This `}` closes nothing.")
+    assert r.contains("styles/main.css:4:4: error: A block is never closed; the file ends first.")
+}
+
+test "R1 a declaration with no rule, an empty value and an empty selector" {
+    assert cssParseOne("color: red;").contains("1:1: error: The declaration `color` is outside a rule.")
+    assert cssParseOne("a { color: ; }").contains("1:5: error: `color` has no value.")
+    assert cssParseOne("a, { x: 1 }").contains("1:4: error: This selector is empty.")
+}
+
+test "R1 a missing entry file is one error" {
+    var files = CssParseFiles.make()
+    assert cssParseRun(ref files, from: "styles/none.css").contains("styles/none.css:1:1: error: Cannot read the stylesheet")
+}
