@@ -68,5 +68,5 @@ Every R1–R25 (with R5a, R5b, R16a) maps to at least one task: R1 T6; R2 T2, T5
 R5a T1, T6, T10; R5b T1, T6, T10; R6 T6; R7 T3; R8 T6; R9–R11 T5, T10; R12 T4; R13 T2, T5; R14 T2, T5, T11;
 R15 T5, T9; R16 T5; R16a T5; R17 T4; R18 T8; R19 T7, T9; R20 T7, T9; R21 T9; R22 T7; R23 T9; R24 T8, T10; R25 T2.
 Every task traces to a "Changes by area" entry of the plan. No orphans. T11 needs the user's yes for a cloud session;
-T12–T22 (even) need the owner's enactment.
+T12–T22 (even) needed the owner's enactment: given 2026-12-10 for L001, L002, L003, L005; L004, L006 retired.
 - [x] T24 R7 amendment: more than 64 raw damage rectangles collapse to their bounding rectangle — files: src/kit/ui/render/damage.byn, tests/damage.test.byn — covers: R7 — done when: a frame with 65 rects gives one bounding rect, 64 still merge pairwise, break-checked
