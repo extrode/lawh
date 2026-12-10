@@ -37,3 +37,4 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 - A break-check of a cost fix must keep the counter: remove only the short-cut line, not the whole function body, or the revert drops the count with it and the test passes.
 - Bayān 0.4.4: a new public free function in `kit.ui.text` may be BYN2001 "not defined" from `tests/` though `graphemeEnd` works; put it as a `public static` on a struct (`CaretLayout.stops`).
 - `bayan build <file.byn>` writes the binary to the current directory, named after the entry's directory (`./bidi-caret`), and prints its `◆ built` line on stdout; pass `-o tmp/...` and redirect stdout in scripts.
+- A test run chained with `;` before `git commit` commits and merges a failing test: gate commits with `&&` on the test command, or check its output first (2026-12-10, perf/style-rule-index).
