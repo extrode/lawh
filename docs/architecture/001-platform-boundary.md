@@ -43,7 +43,8 @@ space; text is the rest of the line (a single line never holds a newline). Numbe
 fraction. Lawh's stderr goes straight to the terminal.
 
 The host runs any program that speaks this protocol: `lawh-bidi-caret --program <path> [-- <program arguments>]`
-(Midad's editor runs in it too). `--snapshot <png> --keys k1,k2,…` (key names as below, or `text:<hex>`) writes the
+(Midad's editor runs in it too). `--size WxH` sets the window and snapshot size in points (900x240 when absent),
+`--title <text>` the window title. `--snapshot <png> --keys k1,k2,…` (key names as below, or `text:<hex>`) writes the
 last frame the program presented before it asked for an event and none was left.
 
 | Lawh writes | Host replies |
