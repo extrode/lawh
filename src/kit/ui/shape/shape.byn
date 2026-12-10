@@ -1,0 +1,255 @@
+// kit.ui.shape: text through the platform's shaper into layout and the display list
+// (docs/plans/2026-12-10-003-first-window.md). A paragraph is resolved for BiDi and shaped once per text change, one
+// `shapeRun` per level run; `measure` and `place` then break lines from the cached advances without calling the
+// platform. Lines break greedily after spaces; a paragraph holds no line break.
+import kit.platform
+import kit.ui.layout
+import kit.ui.render.contract
+import kit.ui.text
+
+/// The host's font handles, numbered in the order first seen: `GlyphRun.font` is an index here.
+public struct FontTable {
+    /// Host handles by index.
+    public List<i64> handles
+
+    public static FontTable make() uses alloc => FontTable { handles: List<i64>() }
+
+    /// The index of `handle`, added when new.
+    public u16 index(ref this, i64 handle) uses alloc {
+        for i in 0..handles.length {
+            return u16(i) if handles[i] == handle
+        }
+        handles.append(handle)
+        return u16(handles.length - 1)
+    }
+
+    /// The host handle behind `index`; -1 when there is none.
+    public i64 handle(u16 index) => i64(index) < handles.length ? handles[i64(index)] : -1
+
+    public i64 length => handles.length
+}
+
+/// One shaped glyph of a paragraph: `cluster` is a byte offset into the whole paragraph, lengths in device pixels.
+struct CachedGlyph {
+    u16 font
+    u32 glyph
+    f64 advance
+    f64 dx
+    f64 dy
+    i64 cluster
+}
+
+/// A paragraph: its bytes, BiDi resolution, glyphs grouped by level run (each group in visual order), and the
+/// break segments: `[segStart[i], segStart[i + 1])` is a word with the spaces after it.
+struct ShapedParagraph {
+    List<u8> text
+    BidiParagraph bidi
+    f64 size
+    f64 lineHeight
+    List<CachedGlyph> glyphs
+    List<i64> segStart
+    /// Per segment: the width of its word and of the spaces after it.
+    List<f64> wordWidth
+    List<f64> spaceWidth
+}
+
+/// One broken line: the bytes `[from, until)`, trailing spaces excluded, and its width.
+public struct TextLine {
+    public i64 from
+    public i64 until
+    public f64 width
+}
+
+/// The platform-backed measurer (spec 004 R2): layout gets sizes from glyph advances the host shaped.
+public struct PlatformMeasurer : IMeasurer {
+    public FontTable fontTable
+    /// Device pixels per point; shaping sizes are in points.
+    public f64 scale = 1.0
+    /// `shapeRun` calls made (A7: once per level run per text change).
+    public i64 shapes = 0
+    List<ShapedParagraph> paras
+
+    public static PlatformMeasurer make(f64 scale = 1.0) uses alloc {
+        return PlatformMeasurer { fontTable: FontTable.make(), scale: scale, paras: List<ShapedParagraph>() }
+    }
+
+    /// Resolves and shapes `content` at `size` points with lines `lineHeight` points apart; returns its handle.
+    public u32 paragraph(ref this, string content, through ref Platform p, at f64 size, by f64 lineHeight) uses alloc, console {
+        paras.append(shape(content, through: ref p, at: size, by: lineHeight))
+        return u32(paras.length - 1)
+    }
+
+    /// Re-shapes the paragraph behind `handle` with new text or size (a text change, A7).
+    public void reshape(ref this, u32 handle, to string content, through ref Platform p, at f64 size, by f64 lineHeight) uses alloc, console {
+        paras[i64(handle)] = shape(content, through: ref p, at: size, by: lineHeight)
+    }
+
+    ShapedParagraph shape(ref this, string content, through ref Platform p, at f64 size, by f64 lineHeight) uses alloc, console {
+        let text = content.bytes
+        let bidi = Bidi.resolve(text, as: .detect)
+        let whole = bidi.line(from: 0, until: text.length)
+        var glyphs = List<CachedGlyph>()
+        for run in whole.runs {
+            let got = p.shapeRun(text[run.start..run.until], at: size, rtl: run.level % 2 == 1)
+            shapes += 1
+            for g in got {
+                glyphs.append(CachedGlyph { font: fontTable.index(g.font), glyph: g.glyph, advance: g.advance * scale,
+                                            dx: g.dx * scale, dy: g.dy * scale, cluster: run.start + g.cluster })
+            }
+        }
+        var bytes = List<u8>()
+        for b in text {
+            bytes.append(b)
+        }
+        var para = ShapedParagraph { text: move bytes, bidi: move bidi, size: size, lineHeight: lineHeight * scale,
+                                     glyphs: move glyphs, segStart: List<i64>(), wordWidth: List<f64>(),
+                                     spaceWidth: List<f64>() }
+        segment(ref para)
+        return para
+    }
+
+    /// Splits `para` after each run of spaces and sums each segment's word and space advances.
+    static void segment(ref ShapedParagraph para) uses alloc {
+        let n = para.text.length
+        var perByte = List<f64>()
+        for _ in 0..n {
+            perByte.append(0.0)
+        }
+        for g in para.glyphs {
+            perByte[g.cluster] = perByte[g.cluster] + g.advance if g.cluster < n
+        }
+        var i: i64 = 0
+        while i < n {
+            para.segStart.append(i)
+            var word = 0.0
+            while i < n && para.text[i] != 32 {
+                word += perByte[i]
+                i += 1
+            }
+            var space = 0.0
+            while i < n && para.text[i] == 32 {
+                space += perByte[i]
+                i += 1
+            }
+            para.wordWidth.append(word)
+            para.spaceWidth.append(space)
+        }
+        para.segStart.append(n)
+    }
+
+    /// The lines of paragraph `handle` no wider than `width` (a word wider than that gets a line of its own); one
+    /// line when `width` is negative.
+    public List<TextLine> lines(u32 handle, for f64 width) uses alloc {
+        let h = i64(handle)
+        var broken = List<TextLine>()
+        let count = paras[h].wordWidth.length
+        return broken if count == 0
+        var from = paras[h].segStart[0]
+        var line = paras[h].wordWidth[0]
+        var until = paras[h].segStart[1] - spaceCount(h, at: 0)
+        for k in 1..count {
+            let gap = paras[h].spaceWidth[k - 1]
+            let word = paras[h].wordWidth[k]
+            if width < 0.0 || line == 0.0 || line + gap + word <= width {
+                line += gap + word
+            } else {
+                broken.append(TextLine { from: from, until: until, width: line })
+                from = paras[h].segStart[k]
+                line = word
+            }
+            until = paras[h].segStart[k + 1] - spaceCount(h, at: k)
+        }
+        broken.append(TextLine { from: from, until: until, width: line })
+        return broken
+    }
+
+    /// The count of space bytes that end segment `k`.
+    i64 spaceCount(i64 h, at i64 k) {
+        var end = paras[h].segStart[k + 1]
+        var n: i64 = 0
+        while end > paras[h].segStart[k] && paras[h].text[end - 1] == 32 {
+            n += 1
+            end -= 1
+        }
+        return n
+    }
+
+    public Size measure(ref this, u32 paragraph, for Probe probe) {
+        let h = i64(paragraph)
+        let lh = paras[h].lineHeight
+        var widest = 0.0
+        var words: i64 = 0
+        for w in paras[h].wordWidth {
+            widest = w if w > widest
+            words += 1 if w > 0.0
+        }
+        let count = paras[h].wordWidth.length
+        switch probe.mode {
+            case .minContent: return Size { inline: widest, block: lh * f64(words > 0 ? words : 1) }
+            default: {}
+        }
+        let limit = probe.mode == .maxContent ? -1.0 : probe.inline
+        var rows: i64 = 1
+        var line = count > 0 ? paras[h].wordWidth[0] : 0.0
+        var wide = 0.0
+        for k in 1..count {
+            let gap = paras[h].spaceWidth[k - 1]
+            let word = paras[h].wordWidth[k]
+            if limit < 0.0 || line == 0.0 || line + gap + word <= limit {
+                line += gap + word
+            } else {
+                wide = line if line > wide
+                rows += 1
+                line = word
+            }
+        }
+        wide = line if line > wide
+        let inline = probe.mode == .definite ? probe.inline : wide
+        return Size { inline: inline, block: lh * f64(rows) }
+    }
+
+    /// Glyph runs for paragraph `handle` laid out in `box` (device pixels, window coordinates) in `color`: lines
+    /// broken at the box width, each in visual order, starting at the left edge, or the right edge when the
+    /// paragraph's base direction is right to left. The baseline sits at 80% of the line height.
+    public List<GlyphRun> place(u32 handle, at Rect box, as Rgba color) uses alloc {
+        let h = i64(handle)
+        var runs = List<GlyphRun>()
+        // Layout rounds each box edge to a whole pixel, so the box can be up to a pixel narrower than the width
+        // `measure` gave; breaking at the bare width would wrap a line that was measured as fitting.
+        let found = lines(handle, for: f64(box.w) + 1.0)
+        let lh = paras[h].lineHeight
+        let rtl = paras[h].bidi.baseLevel % 2 == 1
+        let size = u16(paras[h].size * scale + 0.5)
+        var row: i64 = 0
+        for l in found {
+            let baseline = f64(box.y) + f64(row) * lh + lh * 0.8
+            var pen = rtl ? f64(box.x) + f64(box.w) - l.width : f64(box.x)
+            let visual = paras[h].bidi.line(from: l.from, until: l.until)
+            for r in visual.runs {
+                var placed = List<PlacedGlyph>()
+                var font: u16 = 0
+                for g in paras[h].glyphs {
+                    continue if g.cluster < r.start || g.cluster >= r.until
+                    if placed.length > 0 && g.font != font {
+                        runs.append(GlyphRun { font: font, size: size, color: color, glyphs: move placed })
+                        placed = List<PlacedGlyph>()
+                    }
+                    font = g.font
+                    placed.append(PlacedGlyph { glyph: g.glyph, x: fixed(pen + g.dx), y: fixed(baseline - g.dy) })
+                    pen += g.advance
+                }
+                if placed.length > 0 {
+                    runs.append(GlyphRun { font: font, size: size, color: color, glyphs: move placed })
+                }
+            }
+            row += 1
+        }
+        return runs
+    }
+}
+
+/// `v` device pixels in 26.6 fixed point, rounded half up.
+i32 fixed(f64 v) {
+    let s = v * 64.0
+    return s >= 0.0 ? i32(s + 0.5) : -i32(-s + 0.5)
+}

@@ -8,7 +8,8 @@
 // The first error is fatal: a line this host cannot parse, an unknown font handle, or the child exiting without
 // being sent `quit` exits 1; a child exiting with a status other than 0 exits with that status.
 //
-// usage: lawh-bidi-caret --program <path> [--snapshot <png> --keys k1,k2,...] [-- program arguments]
+// usage: lawh-bidi-caret --program <path> [--size WxH] [--title <text>] [--snapshot <png> --keys k1,k2,...] [-- program arguments]
+//   --size: the window (and snapshot) size in points, 900x240 when absent.
 //   keys: left right up down home end row-left row-right, each also as shift-<key>, backspace delete undo redo, text:<hex UTF-8>.
 //   The snapshot is the last frame presented before the program asks for an event and none is left.
 //   lawh-bidi-caret --shape <size> <0|1> <text> prints the reply to that `shape` call (scripts/host-check.sh).
@@ -324,7 +325,7 @@ if let i = ownArgs.firstIndex(of: "--shape"), i + 3 < ownArgs.count {
 }
 
 guard let program = arg("--program") else {
-    FileHandle.standardError.write("usage: lawh-bidi-caret --program <path> [--snapshot <png> --keys k1,k2,...] [-- args] | --shape <size> <0|1> <text>\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: lawh-bidi-caret --program <path> [--size WxH] [--title <text>] [--snapshot <png> --keys k1,k2,...] [-- args] | --shape <size> <0|1> <text>\n".data(using: .utf8)!)
     exit(2)
 }
 
@@ -332,7 +333,14 @@ guard let program = arg("--program") else {
 signal(SIGPIPE, SIG_IGN)
 var host: Host? = Host(program: program, arguments: programArgs)
 let app = NSApplication.shared
-let surface = Surface(frame: NSRect(x: 0, y: 0, width: 900, height: 240))
+/// `--size WxH` (points), 900x240 when absent.
+func startSize() -> NSSize {
+    guard let v = arg("--size") else { return NSSize(width: 900, height: 240) }
+    let parts = v.split(separator: "x").compactMap { Int($0) }
+    guard parts.count == 2, parts[0] > 0, parts[1] > 0 else { fail("--size takes WxH, got `\(v)`") }
+    return NSSize(width: parts[0], height: parts[1])
+}
+let surface = Surface(frame: NSRect(origin: .zero, size: startSize()))
 
 if let png = arg("--snapshot") {
     let keys = (arg("--keys") ?? "").split(separator: ",").map(String.init)
@@ -363,7 +371,7 @@ if let png = arg("--snapshot") {
         print("\(frames) frames -> \(png)")
         host!.send("quit")
     }
-    host!.send("resize 900 240")
+    host!.send("resize \(Int(surface.frame.width)) \(Int(surface.frame.height))")
     for e in events { host!.send(e) }
     host!.start()
     app.run()
@@ -376,7 +384,7 @@ host!.onPresent = { commands in
 }
 let window = NSWindow(contentRect: surface.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                       backing: .buffered, defer: false)
-window.title = "Lawh — BiDi caret demo"
+window.title = arg("--title") ?? "Lawh — BiDi caret demo"
 window.contentView = surface
 window.center()
 

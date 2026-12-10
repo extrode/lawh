@@ -14,6 +14,14 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- First styled window (plan `docs/plans/2026-12-10-003-first-window.md`): `demo/window/` builds a node tree styled by
+  `window.css`, runs style, layout and the renderer, and draws through the five platform calls
+  (`scripts/demo-macos.sh --demo window`). New `kit.ui.shape` (`PlatformMeasurer`: BiDi-resolved paragraphs shaped once
+  by the host, greedy line breaks, glyph runs placed in visual order) and `kit.ui.present` (`HostPresenter`: the
+  display list as `fillRect`/`drawGlyphs`/`present`; radii drawn square, glyphs clipped by origin).
+  `Pipeline.layoutPass` + `Pipeline.record` split `frame` so text is placed between them (`Pipeline.laidOut`);
+  `Renderer.setRuns` replaces only a node's glyph runs. The Swift stand-in host takes `--size WxH` and `--title`.
+  `scripts/demo-check.sh` replays the window demo against `testdata/demo/window.txt` and checks its compiled sheet.
 - `scripts/check-panics.sh`: builds the programs in `tools/panics/` and checks each caller error panics with its
   message (first: `BidiParagraph.line` with `from > until`), as Bayān 0.4.4 tests cannot assert a panic.
 - kit.ui.node tests: `dump`'s walk is held to O(n) by a link-move count (private `dumpCounting`; `depthAt` counts

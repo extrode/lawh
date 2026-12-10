@@ -5,7 +5,9 @@
 #       The calls it makes (shape, fill, draw, present; the info line names slot and byte) are diffed with
 #       testdata/demo/caret-walk.txt. A second replay sends the other events the host sends (up/down, a
 #       shift-selection, backspace/delete, undo/redo and a `text` insert), one frame each, diffed with
-#       testdata/demo/edit-keys.txt. Writes only under tmp/. Exit 0 on a match, 1 otherwise.
+#       testdata/demo/edit-keys.txt. The window demo (demo/window/) draws a wide and a narrow frame, diffed with
+#       testdata/demo/window.txt, after its compiled sheet is checked against window.css. Writes only under tmp/.
+#       Exit 0 on a match, 1 otherwise.
 # use:  bash scripts/demo-check.sh
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -53,5 +55,24 @@ if diff -u testdata/demo/edit-keys.txt "$out"; then
   echo "demo-check: ${#edit[@]} edit events, $frames frames match testdata/demo/edit-keys.txt"
 else
   echo "demo-check: output differs from testdata/demo/edit-keys.txt" >&2
+  exit 1
+fi
+
+# The styled first window (demo/window/): its compiled sheet is current with window.css, and a wide then a narrow
+# frame on the fake platform (cards in a row, then stacked) make the calls in testdata/demo/window.txt.
+bash scripts/style-compile.sh demo/window/window.css tmp/demo/window-sheet.byn window-sheet >tmp/demo/window-css.log 2>&1 \
+  || { cat tmp/demo/window-css.log >&2; exit 1; }
+cmp -s tmp/demo/window-sheet.byn demo/window/sheet-gen.byn \
+  || { echo "demo-check: demo/window/sheet-gen.byn is stale: run bash scripts/style-compile.sh demo/window/window.css demo/window/sheet-gen.byn window-sheet" >&2; exit 1; }
+win=tmp/demo/window
+"$bayan" build demo/window/main.byn -o "$win" >tmp/demo/window-build.log 2>&1 || { cat tmp/demo/window-build.log >&2; exit 1; }
+out=tmp/demo/window.txt
+"$win" --fake-host 900x600,500x600 > "$out"
+frames=$(grep -c '^present$' "$out" || true)
+[ "$frames" -eq 2 ] || { echo "demo-check: window demo drew $frames frames for 2 sizes" >&2; exit 1; }
+if diff -u testdata/demo/window.txt "$out"; then
+  echo "demo-check: window demo, 2 frames match testdata/demo/window.txt"
+else
+  echo "demo-check: window demo output differs from testdata/demo/window.txt" >&2
   exit 1
 fi
