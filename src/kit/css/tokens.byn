@@ -1,0 +1,364 @@
+/// kit.css tokenizer: CSS Syntax Level 3 tokens for the v1 subset (spec 005, R1, R11).
+///
+/// Offsets are byte offsets. Columns count code points from 1 (a byte that continues a UTF-8 sequence adds nothing),
+/// so a line with `é` or `日` before a token still points at the character the reader sees. A line ends at `\n`,
+/// `\r`, `\r\n` or `\f`. Comments are skipped. Escapes with `\` are not interpreted outside strings: a stray `\` is a
+/// delim token. `<!--` and `-->` are not recognised; they come out as delims. A string or comment left open is
+/// reported to the diagnostics and the tokenizer goes on, so a bad input never stops it.
+
+public enum TokenKind {
+    ident
+    function
+    atKeyword
+    hash
+    quoted
+    number
+    percentage
+    dimension
+    url
+    whitespace
+    colon
+    semicolon
+    comma
+    openBrace
+    closeBrace
+    openBracket
+    closeBracket
+    openParen
+    closeParen
+    delim
+    badString
+    badUrl
+    end
+}
+
+/// One token. `text` is the source slice: the whole token for most kinds, including quotes for a string, `@` for an
+/// at-keyword and `#` for a hash; the name without `(` for a function; the address without `url(` and `)`, trimmed,
+/// for a url. `value` holds a number, a percentage or a dimension; `unit` is the dimension's unit (`%` for a
+/// percentage, empty for a number).
+public struct Token {
+    public TokenKind kind
+    public string text
+    public f64 value
+    public string unit
+    public i32 file
+    public i64 line
+    public i64 column
+    public i64 start
+    public i64 end
+}
+
+public struct Tokenizer {
+    /// Splits `source` into tokens, ending with an `end` token. Problems go to `diags` under file index `file`.
+    public static List<Token> split(string source, as i32 file, to ref Diagnostics diags) uses alloc {
+        var lx = Lexer { src: source, file: file, pos: 0, line: 1, col: 1 }
+        var tokens = List<Token>()
+        while true {
+            lx.skipComments(to: ref diags)
+            let tok = lx.next(to: ref diags)
+            tokens.append(tok)
+            break if tok.kind == .end
+        }
+        return move tokens
+    }
+}
+
+struct Lexer {
+    string src
+    i32 file
+    i64 pos
+    i64 line
+    i64 col
+
+    i32 peek(i64 ahead) {
+        let at = pos + ahead
+        return -1 if at >= src.length
+        return i32(src.bytes[at])
+    }
+
+    /// Moves one byte on, keeping line and column.
+    void advance(ref this) {
+        let b = peek(0)
+        let n = peek(1)
+        pos += 1
+        if b == 13 && n == 10 {
+            return
+        }
+        if b == 10 || b == 13 || b == 12 {
+            line += 1
+            col = 1
+        } else if (b & 0xC0) != 0x80 {
+            col += 1
+        }
+    }
+
+    void skipComments(ref this, to ref Diagnostics diags) uses alloc {
+        while peek(0) == 47 && peek(1) == 42 {
+            let startLine = line
+            let startCol = col
+            advance()
+            advance()
+            var closed = false
+            while pos < src.length {
+                if peek(0) == 42 && peek(1) == 47 {
+                    advance()
+                    advance()
+                    closed = true
+                    break
+                }
+                advance()
+            }
+            if !closed {
+                diags.error(file, at: startLine, by: startCol, as: "This comment is never closed.", for: "Add `*/` where the comment should end.")
+            }
+        }
+    }
+
+    Token make(TokenKind kind, from i64 begin, at i64 beginLine, by i64 beginCol) {
+        return Token { kind: kind, text: src[begin..pos], value: 0.0, unit: "", file: file, line: beginLine, column: beginCol, start: begin, end: pos }
+    }
+
+    Token next(ref this, to ref Diagnostics diags) uses alloc {
+        let begin = pos
+        let l = line
+        let c = col
+        let b = peek(0)
+        if b < 0 {
+            return make(.end, from: begin, at: l, by: c)
+        }
+        if isSpace(b) {
+            while isSpace(peek(0)) {
+                advance()
+            }
+            return make(.whitespace, from: begin, at: l, by: c)
+        }
+        if b == 34 || b == 39 {
+            return readString(from: begin, at: l, by: c, to: ref diags)
+        }
+        if startsNumber(0) {
+            return readNumber(from: begin, at: l, by: c)
+        }
+        if startsIdent(0) {
+            return readIdent(from: begin, at: l, by: c, to: ref diags)
+        }
+        if b == 35 && isIdentChar(peek(1)) {
+            advance()
+            while isIdentChar(peek(0)) {
+                advance()
+            }
+            return make(.hash, from: begin, at: l, by: c)
+        }
+        if b == 64 && startsIdent(1) {
+            advance()
+            while isIdentChar(peek(0)) {
+                advance()
+            }
+            return make(.atKeyword, from: begin, at: l, by: c)
+        }
+        advance()
+        switch b {
+            case 58: return make(.colon, from: begin, at: l, by: c)
+            case 59: return make(.semicolon, from: begin, at: l, by: c)
+            case 44: return make(.comma, from: begin, at: l, by: c)
+            case 123: return make(.openBrace, from: begin, at: l, by: c)
+            case 125: return make(.closeBrace, from: begin, at: l, by: c)
+            case 91: return make(.openBracket, from: begin, at: l, by: c)
+            case 93: return make(.closeBracket, from: begin, at: l, by: c)
+            case 40: return make(.openParen, from: begin, at: l, by: c)
+            case 41: return make(.closeParen, from: begin, at: l, by: c)
+            default:
+                while (peek(0) & 0xC0) == 0x80 {
+                    advance()
+                }
+                return make(.delim, from: begin, at: l, by: c)
+        }
+    }
+
+    /// A string; a newline or the end of the file before the closing quote makes a bad-string token.
+    Token readString(ref this, from i64 begin, at i64 l, by i64 c, to ref Diagnostics diags) uses alloc {
+        let q = peek(0)
+        advance()
+        while true {
+            let b = peek(0)
+            if b < 0 {
+                diags.error(file, at: l, by: c, as: "This string is never closed; the file ends first.", for: "Add the closing quote.")
+                return make(.badString, from: begin, at: l, by: c)
+            }
+            if b == 10 || b == 13 || b == 12 {
+                diags.error(file, at: l, by: c, as: "This string is never closed; the line ends first.", for: "Add the closing quote before the end of the line.")
+                return make(.badString, from: begin, at: l, by: c)
+            }
+            advance()
+            if b == q {
+                return make(.quoted, from: begin, at: l, by: c)
+            }
+            if b == 92 && peek(0) >= 0 {
+                if peek(0) == 13 && peek(1) == 10 {
+                    advance()
+                }
+                advance()
+            }
+        }
+    }
+
+    Token readNumber(ref this, from i64 begin, at i64 l, by i64 c) {
+        var negative = false
+        if peek(0) == 43 || peek(0) == 45 {
+            negative = peek(0) == 45
+            advance()
+        }
+        var v: f64 = 0.0
+        while isDigit(peek(0)) {
+            v = v * 10.0 + f64(peek(0) - 48)
+            advance()
+        }
+        if peek(0) == 46 && isDigit(peek(1)) {
+            advance()
+            var scale: f64 = 0.1
+            while isDigit(peek(0)) {
+                v += f64(peek(0) - 48) * scale
+                scale = scale / 10.0
+                advance()
+            }
+        }
+        let signed = peek(1) == 43 || peek(1) == 45
+        if (peek(0) == 101 || peek(0) == 69) && (isDigit(peek(1)) || (signed && isDigit(peek(2)))) {
+            advance()
+            var down = false
+            if signed {
+                down = peek(0) == 45
+                advance()
+            }
+            var e: i64 = 0
+            while isDigit(peek(0)) {
+                e = e * 10 + i64(peek(0) - 48)
+                advance()
+            }
+            var k: i64 = 0
+            while k < e {
+                v = down ? v / 10.0 : v * 10.0
+                k += 1
+            }
+        }
+        v = -v if negative
+        if startsIdent(0) {
+            let unitStart = pos
+            while isIdentChar(peek(0)) {
+                advance()
+            }
+            var t = make(.dimension, from: begin, at: l, by: c)
+            t.value = v
+            t.unit = src[unitStart..pos]
+            return t
+        }
+        if peek(0) == 37 {
+            advance()
+            var t = make(.percentage, from: begin, at: l, by: c)
+            t.value = v
+            t.unit = "%"
+            return t
+        }
+        var t = make(.number, from: begin, at: l, by: c)
+        t.value = v
+        return t
+    }
+
+    /// An ident, a function (`name(`), an at-keyword's name is read elsewhere; `url(` with no quote is a url token.
+    Token readIdent(ref this, from i64 begin, at i64 l, by i64 c, to ref Diagnostics diags) uses alloc {
+        while isIdentChar(peek(0)) {
+            advance()
+        }
+        if peek(0) != 40 {
+            return make(.ident, from: begin, at: l, by: c)
+        }
+        let name = src[begin..pos]
+        if isUrlName(name) {
+            var k: i64 = 1
+            while isSpace(peek(k)) {
+                k += 1
+            }
+            if peek(k) != 34 && peek(k) != 39 {
+                advance()
+                return readUrl(from: begin, at: l, by: c, to: ref diags)
+            }
+        }
+        advance()
+        var t = make(.function, from: begin, at: l, by: c)
+        t.text = name
+        return t
+    }
+
+    /// The rest of an unquoted `url(`; inner spaces, quotes or `(` make a bad-url token that ends at `)`.
+    Token readUrl(ref this, from i64 begin, at i64 l, by i64 c, to ref Diagnostics diags) uses alloc {
+        while isSpace(peek(0)) {
+            advance()
+        }
+        let inner = pos
+        var innerEnd = pos
+        var bad = false
+        while true {
+            let b = peek(0)
+            if b < 0 {
+                diags.error(file, at: l, by: c, as: "This url( is never closed; the file ends first.", for: "Add the closing `)`.")
+                return make(.badUrl, from: begin, at: l, by: c)
+            }
+            if b == 41 {
+                advance()
+                break
+            }
+            if isSpace(b) {
+                while isSpace(peek(0)) {
+                    advance()
+                }
+                if peek(0) != 41 {
+                    bad = true
+                }
+                continue
+            }
+            if b == 34 || b == 39 || b == 40 {
+                bad = true
+            }
+            advance()
+            innerEnd = pos
+        }
+        if bad {
+            diags.error(file, at: l, by: c, as: "This url() address has spaces, quotes or brackets in it.", for: "Put the address in quotes: url(\"...\").")
+            return make(.badUrl, from: begin, at: l, by: c)
+        }
+        var t = make(.url, from: begin, at: l, by: c)
+        t.text = src[inner..innerEnd]
+        return t
+    }
+
+    bool startsNumber(i64 ahead) {
+        let b = peek(ahead)
+        return true if isDigit(b)
+        return isDigit(peek(ahead + 1)) if b == 46
+        if b == 43 || b == 45 {
+            return isDigit(peek(ahead + 1)) || (peek(ahead + 1) == 46 && isDigit(peek(ahead + 2)))
+        }
+        return false
+    }
+
+    bool startsIdent(i64 ahead) {
+        let b = peek(ahead)
+        return true if isIdentStart(b)
+        if b == 45 {
+            let n = peek(ahead + 1)
+            return isIdentStart(n) || n == 45
+        }
+        return false
+    }
+}
+
+bool isSpace(i32 b) => b == 32 || b == 9 || b == 10 || b == 13 || b == 12
+bool isDigit(i32 b) => b >= 48 && b <= 57
+bool isIdentStart(i32 b) => (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128
+bool isIdentChar(i32 b) => isIdentStart(b) || isDigit(b) || b == 45
+
+/// `url`, in any case.
+bool isUrlName(string name) {
+    return false if name.length != 3
+    let n = name.bytes
+    return (n[0] | 32) == 117 && (n[1] | 32) == 114 && (n[2] | 32) == 108
+}
