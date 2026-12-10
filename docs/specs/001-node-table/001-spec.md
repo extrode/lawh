@@ -82,6 +82,9 @@ Approved 2026-12-10 by the owner (relayed to Lawh by the Bayān session). Every 
 generation counter per slot; the closed list of 30 roles; concrete struct of arrays; root counted at depth 0;
 ancestors carry only `descendant`; an accessible-name change marks layout and paint.
 
+API change from spec 003 (approved 2026-12-10, Q6 (a) and R5b): the service walk returns the ids whose paint mark
+it cleared, in pre-order, and the ids removed since the last service.
+
 - Id reuse: generation counter per slot, or never reuse within a window's life? (plan) (ccc proposal: generation
   counter per slot; a stale id resolves to `gone`; a slot whose generation reaches `u32` max retires)
 - How many roles in v1: the list the ~20 controls need, or a mapping of the full ARIA role set? (plan, then owner if

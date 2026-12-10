@@ -1,5 +1,5 @@
 # 003 — Renderer: display list, damage, software back end, golden images
-Status: draft
+Status: approved 2026-12-10 (amended the same day for Neon's review, before planning)
 Created: 2026-12-09
 
 ## Problem
@@ -63,22 +63,39 @@ plugs in later by consuming the same list and damage.
   over earlier ones).
 - R2 Primitives in v1: a filled rectangle with an optional corner radius and an optional border (width and colour);
   a glyph run; and a clip that limits a node's descendants to its rectangle (push at the node, pop after its
-  subtree). Coordinates are whole device pixels; colours are 8-bit RGBA, straight alpha in the list. (Q5, Q7)
-- R3 A glyph run holds a font id, a size, a colour, and a sequence of (glyph id, origin) pairs in visual order. It
-  never holds code points or text. Turning text into glyph runs (shaping, BiDi reordering) happens before recording.
+  subtree). Rectangle coordinates are whole device pixels; colours are 8-bit RGBA, straight alpha in the list. (Q5, Q7)
+  A rectangle with a border draws as two shapes that never overlap: the border is the ring between the outer
+  (rounded) edge and the inner edge, inset by the border width, with inner radius `max(0, radius − border width)`;
+  the fill covers only the area inside the inner edge. No pixel is blended twice, so a translucent fill under a
+  translucent border shows no darker seam.
+- R3 A glyph run holds a font id, a size, a colour, and a sequence of (glyph id, origin) pairs in visual order. Origins
+  are 26.6 fixed point (`i32`, 1/64 device pixel, as HarfBuzz gives positions), so kerning and Arabic cursive joins
+  keep their fractional offsets; a back end places each glyph by its own origin, never by an accumulated rounded pen.
+  A glyph run never holds code points or text. Turning text into glyph runs (shaping, BiDi reordering) happens before recording.
 - R4 Each node's paint input (rectangle, background, border, radius, clip flag, glyph runs) is a record the caller
   supplies. Until layout and style exist, tests fill it directly; specs 004 and 005 fill it later through the same
   record.
-- R5 Recording visits only nodes whose paint is pending, learned from the node table's marks (spec 001 R5–R7). A clean
-  node's chunk is reused unchanged. A frame records a node's chunk at most once. (Q6)
+- R5 Recording visits only nodes whose paint is pending, learned from the node table's marks (spec 001 R5–R7): the
+  table's service walk returns the ids whose paint mark it cleared, in pre-order (Q6 (a)). A clean node's chunk is
+  reused unchanged. A frame records a node's chunk at most once.
+- R5a Chunks hold window coordinates and bounds already clipped by ancestors, so they go stale when anything above
+  them moves or clips differently. Therefore a change to a node's position, size or clip, and every structural edit at
+  a node (insert, remove, move, replace, reorder among siblings; spec 001 R2), marks paint on the node's whole subtree,
+  not only the node. A moved or reordered subtree is re-recorded and damages its previous and new bounds (R6).
+- R5b Removed nodes are not in the walk's list, so the node table also reports, per service, the ids removed since the
+  last service (a change to spec 001's API, like Q6 (a)). The renderer keeps each node's previous bounds and damages a
+  removed node's previous bounds (R6) before dropping its chunk.
 
 ### Damage
 
 - R6 For every node whose chunk is re-recorded, the frame's damage includes its previous bounds and its new bounds
   (bounds include every pixel its primitives can touch, clipped by its ancestors' clips and the window). A removed
   node damages its previous bounds. A new window or a resize damages the whole window.
-- R7 Damage is a list of non-overlapping rectangles inside the window with a fixed maximum count; when the exact set
-  exceeds it, rectangles are merged until it fits. Merging only grows the area, never drops a damaged pixel. (Q4)
+- R7 Damage is a list of at most 8 non-overlapping rectangles inside the window (Q4 (b)). It is built in this order:
+  (1) every pair of overlapping rectangles is replaced by their bounding rectangle, repeated until no two overlap
+  (transitively); (2) while there are more than 8, the pair whose bounding rectangle wastes the least area (bounding
+  area minus the area the pair covers) is merged, then step (1) runs again, since the merged rectangle may overlap
+  others. Ties break by lowest index pair. Merging only grows the area, never drops a damaged pixel.
 - R8 A frame with no pending paint has empty damage, records no chunk and calls no back-end drawing. (Constitution:
   zero work when idle.)
 
@@ -89,20 +106,29 @@ plugs in later by consuming the same list and damage.
   window colour inside the damage. A back end does not read the node table, layout or style.
 - R10 A back end changes no pixel outside the damage.
 - R11 Inside the damage, the pixels a back end leaves equal the pixels of a full redraw of the same display list.
-- R12 A back end gets glyph coverage from a glyph source: given font id, glyph id and size, it returns an 8-bit
-  coverage mask, the mask's offset from the glyph origin, and the advance. Glyph caches key on font id, glyph id and
-  size, never on a code point (constitution), and hold at most a stated number of bytes, evicting when full.
+- R12 A back end gets glyph coverage from a glyph source: given font id, glyph id, size and subpixel phase (the
+  origin's fraction, reserved now; v1 sources accept phase 0 only and back ends pass 0, placing the mask at the origin
+  rounded to the nearest pixel), it returns an 8-bit coverage mask, the mask's offset from the glyph origin, and the
+  advance. Anything that caches coverage keys on (font id, glyph id, size, phase), never on a code point
+  (constitution). How a back end caches and evicts is its own business, not the contract (a GPU back end uses an
+  atlas).
 
 ### Software back end
 
 - R13 The software back end rasterizes into a caller-owned pixel buffer (width, height, stride, 4 bytes per pixel,
   premultiplied alpha, one fixed channel order). (Q3)
-- R14 It uses integer and fixed-point arithmetic only: blending is source-over in premultiplied 8-bit with one written
-  rounding rule; corner and glyph coverage are 8-bit. The same display list and damage give the same buffer bytes on
+- R14 It uses integer and fixed-point arithmetic only: blending is source-over in premultiplied 8-bit, in sRGB-encoded
+  values (Q3 (a)); corner and glyph coverage are 8-bit. Order: the straight list colour is premultiplied first
+  (`c' = mul(c, a)`), then each premultiplied channel is scaled by coverage (`mul(c', cov)`), then blended
+  (`dst = src + mul(dst, 255 − src_a)`), where `mul(x, y) = (t + (t >> 8)) >> 8` with `t = x·y + 128` (exact
+  rounding of x·y/255). A GPU back end matches the software goldens by doing the same steps in the same order. The same display list and damage give the same buffer bytes on
   every platform and compiler.
 - R15 It is pure Bayān (`core`, `std`, the display-list types), with no FFI, so it builds and runs headless.
 - R16 Its cost follows the damage: pixels written in a frame are at most the damaged area times (1 + the number of
-  primitives intersecting that area), counted by the back end itself.
+  drawing elements intersecting that area), where a rectangle counts as 2 (fill and border) and a glyph run counts each
+  of its glyphs whose mask intersects the damage (overlapping Arabic marks over one base each count). The count comes
+  from a pixel counter that is a software-back-end test hook, not part of the back-end contract.
+- R16a Its glyph coverage cache holds at most a stated number of bytes and evicts least recently used masks when full.
 
 ### Glyphs before FFI
 
@@ -111,6 +137,11 @@ plugs in later by consuming the same list and damage.
 - R18 A stand-in shaper for tests turns UTF-8 text into a glyph run for the test glyph source: one glyph per grapheme
   cluster (spec 002 R1), runs in visual order (spec 002 R4), advances scaled by the cluster's column width (spec 002
   R5). It is test support, not the shaper; HarfBuzz replaces it without changing R3.
+
+### Modules
+
+- R25 Two modules (Q8 (b)): `kit.ui.render` (display list, recording, damage, the back-end contract) and `kit.ui.raster`
+  (the software back end), which imports only the contract types, so L-e is an import check.
 
 ### Golden-image harness
 
@@ -143,7 +174,14 @@ plugs in later by consuming the same list and damage.
 - R11/R24: For a seeded set of a few hundred random edit sequences on a small scene, the incremental buffer equals the
   full render byte for byte.
 - R14: Goldens produced on Linux x64 pass unchanged on macOS arm64 and Windows x64 (when CI runs there).
-- R16: A frame with a 10×10 damage rectangle in a 1920×1080 window writes at most 100 × (1 + primitives) pixels.
+- R16: A frame with a 10×10 damage rectangle in a 1920×1080 window writes at most 100 × (1 + elements) pixels,
+  including a glyph run of one base glyph with three overlapping marks inside the rectangle.
+- R5a/R5b: Moving a parent with 3 clean children, changing a clip, reordering two overlapping siblings and removing a
+  node each pass the R24 incremental-equals-full check, and the damage covers the subtree's old and new bounds.
+- R7: Given 9 rectangles where merging the least-waste pair makes it overlap a third, the result has no overlaps and at
+  most 8 rectangles.
+- R14: A translucent rounded rect with a translucent border matches a golden in which the fill and border never
+  double-blend.
 - R17/R18: Goldens exist for: a filled rect, a rounded rect with border, partial-alpha overlap, nested clips, a glyph
   run clipped at a damage edge, and a mixed Arabic/English line from the stand-in shaper with runs in visual order.
 - R20: The format test passes for every file under `tests/golden/render/`, and a file over the bound fails it.
@@ -161,59 +199,24 @@ plugs in later by consuming the same list and damage.
   display-list contract.
 - L-f (invariant): every golden under `tests/golden/render/` decodes and is within the size bound.
 
-## Open questions
+## Decisions (were open questions)
 
-Each needs the owner's choice. Recommendations are proposals, not decisions.
+Approved 2026-12-10 by the owner after Neon's review (relayed to Lawh by the Bayān session):
 
-- Q1 Glyphs before FFI: where do glyph masks come from until FreeType or the OS rasterizer can be called?
-  (a) A synthetic test glyph source in Bayān: each glyph id draws a distinct pattern (a box with a notch and a
-  partial-coverage edge), no font file. Goldens show shapes, not readable letters.
-  (b) Our own TrueType outline rasterizer in Bayān reading a vendored font (rhun's route). Readable goldens and real
-  anti-aliasing, but thousands of lines that the OS rasterizer replaces in phase 1.
-  (c) A vendored public-domain bitmap font (e.g. an 8×16 one). Readable Latin, no anti-aliasing, Arabic only as
-  isolated forms.
-  **Recommendation: (a).** It tests everything the renderer owns (coverage blending, clipping, damage, glyph cache
-  keys) with no throwaway work; readable text comes with the real shaper.
-- Q2 Golden storage format and size bound.
-  (a) PNG with uncompressed (stored) deflate blocks: opens in any viewer and in GitHub's diff view, decoder and
-  encoder are about a hundred lines of Bayān, files are about 4 bytes per pixel. Cap each golden at 128×128 pixels
-  (~64 KB) and the whole folder at 4 MB.
-  (b) PNG with real deflate written in Bayān: much smaller files, but a compressor and a full inflater to write and
-  keep right.
-  (c) A raw format (PAM `P7` RGBA, or bytes generated into a `tests/*.test.byn` constant as the Unicode cases are):
-  no codec at all, but not viewable on GitHub and (for constants) large source files.
-  **Recommendation: (a) with the 128×128 cap.** Read as files from `tests/golden/render/`; the package already holds
-  `.fs` for the node goldens, so this adds no capability.
-- Q3 Pixel format of the software buffer.
-  (a) Premultiplied BGRA8: the byte order of a Windows DIB, macOS IOSurface `BGRA` and Wayland `ARGB8888` on
-  little-endian machines, so shells copy without swizzling. Goldens are written as RGBA, converted on write.
-  (b) Premultiplied RGBA8: matches PNG and most GPU textures; shells swizzle on present.
-  (c) Linear-light blending in 16 bits per channel: more correct text anti-aliasing, twice the memory and slower.
-  **Recommendation: (a)**, blending in sRGB-encoded values as browsers do.
-- Q4 Damage rectangle cap.
-  (a) One bounding rectangle per frame: simplest; a caret blink plus a clock in the corner repaints everything between.
-  (b) Up to 8 rectangles, merging the pair whose union wastes the least area when over the cap.
-  (c) No cap: exact damage; cost of the list grows with scattered changes.
-  **Recommendation: (b), with 8.**
-- Q5 Coordinate precision and anti-aliasing of rectangles.
-  (a) Whole device pixels; anti-aliasing only on rounded corners and glyph masks. Layout rounds to pixels.
-  (b) Subpixel positions (1/64 pixel fixed point) with coverage anti-aliasing on every edge: smoother animation, blurry
-  1-pixel borders unless layout snaps anyway.
-  **Recommendation: (a)** for v1; (b) when an animation needs it.
-- Q6 How the renderer learns which nodes owe paint. Spec 001's `service` walk clears every mark and returns only
-  counts.
-  (a) `service` returns the ids whose paint mark it cleared, in pre-order; the renderer records those. Small change to
-  spec 001's API.
-  (b) The renderer runs its own walk over paint marks before `service` and clears them itself; two walks per frame.
-  (c) The node table keeps a paint queue filled when a paint mark is set.
-  **Recommendation: (a).** One walk, and the table stays the only owner of marks.
-- Q7 Primitive set for v1.
-  (a) Filled and rounded rectangles with border, glyph runs, clips (R2). Enough for Midad's text view, caret,
-  selection and gutter.
-  (b) Also images, linear gradients and box shadows, which the CSS subset keeps.
-  **Recommendation: (a)**; add primitives when an app needs one (constitution: grown under a real app).
-- Q8 Module layout.
-  (a) One module `kit.ui.render` holding the display list, damage, the contract and the software back end.
-  (b) `kit.ui.render` (display list, recording, damage, contract) and a separate `kit.ui.raster` (software back end)
-  that imports only the contract types, so L-e is checkable by an import check, as spec 002 R8 is.
-  **Recommendation: (b).**
+- Q1 (a) synthetic test glyph source, no font file.
+- Q2 (a) PNG with stored deflate blocks, each golden capped at **256×256** (raised from the proposed 128×128), the
+  folder at 4 MB.
+- Q3 (a) premultiplied BGRA8, sRGB-encoded blending; goldens written as RGBA.
+- Q4 (b) up to 8 damage rectangles, least-waste merging (R7 as amended).
+- Q5 (a) whole device pixels for rectangles; anti-aliasing on rounded corners and glyph masks. Glyph origins are 26.6
+  fixed point (R3 as amended).
+- Q6 (a) the node table's service walk returns the cleared paint ids in pre-order; it also reports removed ids (R5b).
+- Q7 (a) rectangles with radius and border, glyph runs, clips.
+- Q8 (b) `kit.ui.render` and `kit.ui.raster` (R25).
+
+Neon's review, amended into the requirements: structural edits, moves and clip changes invalidate the subtree and
+removals reach the renderer (R5a, R5b); subpixel glyph origins and a reserved phase in the cache key (R3, R12); fill
+and border never double-blend, premultiply before coverage (R2, R14); transitive overlap merge before least-waste
+merge (R7); cache eviction out of the contract, pixel counter as a test hook, per-glyph counting (R12, R16, R16a).
+
+The original options and recommendations are in this file's history (commit before the approval).
