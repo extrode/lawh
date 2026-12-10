@@ -108,3 +108,12 @@ for:)` and `classes(node)` (a copy, in insertion order) read it. A call that cha
 exactly as `setFlag` does; setting the same set, adding a present class or removing an absent one marks nothing. A
 stale id fails with `gone`. `settleStyle(node)` clears only the node's style mark, as `settleLayout` does for layout.
 `dump` appends ` classes=<a,b>` after `depth=` on a node that has classes and is otherwise unchanged.
+
+## Open questions
+
+- R1 says an id is unique within its window; held across windows (the accessibility bridge), equal ids from two tables
+  would name different nodes. Who hands out the tag that tells them apart? Bayān 0.4.4 has no process-wide mutable
+  state in a library (a module `var` is BYN2015, `static var` BYN1004), so the table cannot count them itself.
+  (ccc proposal: `NodeId` carries a `u32 tag` from `Table.make(tag:)`, default 0; a table refuses another tag as
+  `gone`, the stale-id error, since to the caller both mean "this id names no node here". The window host gives each
+  window a distinct tag; two tables both left at 0 still accept each other's ids.)

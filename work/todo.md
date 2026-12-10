@@ -31,8 +31,8 @@ Small, clear, and could be picked up without a design decision.
   `d + siblings`. Settle with the open-question proposal in `001-spec.md`.
 - LOW (review 2026-12-09): the slot-retire branch (`node.byn:544-547`, generation at `u32` max) has no test; needs a
   test-only way to set a slot's generation.
-- LOW (review 2026-12-09): a `NodeId` from another window's table resolves silently (`node.byn:148-151`; every table
-  starts root `{0,1}`); add a per-table tag before the accessibility bridge holds ids across windows.
+- kit.ui.node `Table.make(tag:)` defaults to 0, so two untagged tables still accept each other's ids; the window host
+  must hand each window a distinct tag, or `make` counts them itself once Bayān allows a module `Atomic<u32>` (BYN2015 in 0.4.4).
 - LOW (review 2026-12-09): `BidiParagraph.line` panics when `from > until` (`src/kit/ui/text/bidi.byn:144`), with no test:
   Bayān 0.4.4 has no way to assert a panic (Bayān gap). Add one when it does.
 - Call `scripts/check-unicode-tables.sh` from CI once the tables are in (spec 002 R7 fresh-run, R8 imports)
