@@ -19,7 +19,13 @@ Merged into `dev`, not yet tagged.
   stored-deflate PNG codec, seven golden scenes with a draw-twice check (`scripts/gen-goldens.sh`,
   `scripts/check-goldens.sh`), and an incremental-equals-full test over 300 seeded edit sequences.
 - Laws L001–L006 proposed in `docs/laws/` (renderer properties), awaiting enactment.
+- Spec 004 layout (`kit.ui.layout`): block flow and a CSS flex subset with logical sides resolved per node, a
+  3-slot measure cache, incremental passes driven by the node table's marks, absolute and relative positioning,
+  paint order and hit testing, `Layout.place` feeding the renderer's rects. Ten golden scenes in both directions
+  (`testdata/layout/`), an RTL-mirrors-LTR check, a 40,000-node tall test, and incremental-equals-full over seeded
+  edits. Laws L007–L010 proposed, awaiting enactment.
 ### Changed
+- `Renderer.render` takes an optional paint order (`ReadOnlySpan<NodeId>`); without one it draws in tree order.
 ### Fixed
 ### Removed
 

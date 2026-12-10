@@ -1,0 +1,17 @@
+---
+id: L007
+title: An RTL layout is the LTR one mirrored
+status: proposed
+kind: property
+scope: src/kit/ui/layout/output.byn
+---
+
+## Statement
+For every golden layout scene of spec 004, laid out at a window width W (odd widths included), and the same scene
+with every explicit direction flipped (LTR ↔ RTL), every node's border box and content box in the flipped run is
+the original one mirrored: same `y`, `w`, `h`, and `x' = W − x − w`; its overflow has `left` and `right` swapped and
+`top`, `bottom` equal.
+
+## Counterexample looks like
+The `thirds` scene at width 301: LTR boxes at x 0+100, 100+101, 201+100, and the RTL run giving the first child
+x 200 w 101, so the snapped edges no longer mirror.

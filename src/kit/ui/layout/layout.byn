@@ -1,0 +1,741 @@
+import kit.ui.node
+import kit.ui.render
+
+/// How a node's border-box inline size is found when neither the caller nor its own style fixes it (R6).
+enum Fit {
+    /// As wide as `avail`: a block-level box filling its container.
+    fill
+    /// Shrink to fit: its max-content width, no wider than `avail` and no narrower than its min-content width.
+    atMost
+    minContent
+    maxContent
+    /// The content's min-content size plus padding and border, the node's own inline size ignored: a flex item's
+    /// automatic minimum (CSS Flexbox §4.5).
+    contentMin
+    /// The content's max-content size plus padding and border, unclamped and the node's own inline size ignored: a
+    /// flex item's content-based flex base size (CSS Flexbox §9.2 C).
+    contentMax
+}
+
+/// A measure request (R6): the measure cache key and the arrange key. `forcedW` and `forcedH` are border-box sizes
+/// the caller fixed (-1: not fixed); `pctW` and `pctH` are the percentage bases (-1: indefinite, R3).
+struct Key {
+    f64 forcedW
+    f64 forcedH
+    f64 avail
+    Fit fit
+    f64 pctW
+    f64 pctH
+    bool parentRtl
+}
+
+Key unsetKey() => Key { forcedW: -1.0, forcedH: -1.0, avail: 0.0, fit: .fill, pctW: -1.0, pctH: -1.0, parentRtl: false }
+
+/// A node's layout before it was laid acc again, to tell what changed (R14, R17).
+struct Snap {
+    bool laid
+    bool shown
+    f64 u
+    f64 v
+    f64 w
+    f64 h
+    i32 anchor
+    bool rtl
+}
+
+/// The content box a container lays its children acc in, in its own logical coordinates.
+struct Box {
+    i32 slot
+    f64 innerW
+    /// -1 when the container's block size is not known yet.
+    f64 innerH
+    bool rtl
+    bool perform
+}
+
+/// What one layout pass did (R17): the ids whose size or offset changed in table order, the nodes measured (not
+/// served from cache or skipped) and the nodes arranged.
+public struct Pass {
+    public List<NodeId> changed
+    public i64 measured
+    public i64 arranged
+}
+
+const cacheSlots: i64 = 3
+
+f64 bigger(f64 a, to f64 b) => a > b ? a : b
+
+f64 smaller(f64 a, to f64 b) => a < b ? a : b
+
+/// The layout engine of one window (spec 004). Per slot, generation-checked against the table like spec 003's
+/// `Renderer`: style, resolved direction, offset from the anchor (the parent, or the containing block of an
+/// absolute node) in the anchor's logical coordinates, border-box size, the last arrange key, and a 3-slot measure
+/// cache (R6). Offsets are stored, never window coordinates (R13); output sums them (R16).
+public struct Layout {
+    List<u32> gens
+    List<bool> known
+    List<LayoutStyle> styles
+    List<i64> paras
+    List<bool> rtls
+    List<f64> us
+    List<f64> vs
+    List<f64> ws
+    List<f64> hs
+    List<i32> anchors
+    List<i32> treeParents
+    List<i32> kidCounts
+    List<i32> kidIndexes
+    List<bool> laid
+    List<bool> shown
+    List<Key> keys
+    List<bool> dirty
+    List<i64> reached
+    List<bool> touched
+    List<bool> changed
+    List<Key> cacheKeys
+    List<Size> cacheSizes
+    List<bool> cacheValid
+    List<i64> cacheNext
+    List<i32> absHeads
+    List<i32> absNexts
+    List<i32> cbs
+    bool absStale = true
+    i64 epoch = 0
+    List<NodeId> painted
+    bool orderStale = true
+    f64 width = -1.0
+    f64 height = -1.0
+    i64 measured = 0
+    i64 arranged = 0
+
+    public static Layout make() uses alloc {
+        return Layout { gens: List<u32>(), known: List<bool>(), styles: List<LayoutStyle>(), paras: List<i64>(),
+                        rtls: List<bool>(), us: List<f64>(), vs: List<f64>(), ws: List<f64>(), hs: List<f64>(),
+                        anchors: List<i32>(), treeParents: List<i32>(), kidCounts: List<i32>(), kidIndexes: List<i32>(), laid: List<bool>(), shown: List<bool>(),
+                        keys: List<Key>(), dirty: List<bool>(), reached: List<i64>(), touched: List<bool>(),
+                        changed: List<bool>(), cacheKeys: List<Key>(), cacheSizes: List<Size>(),
+                        cacheValid: List<bool>(), cacheNext: List<i64>(), absHeads: List<i32>(),
+                        absNexts: List<i32>(), cbs: List<i32>(), painted: List<NodeId>() }
+    }
+
+    // ---- inputs (R1, R2, R3) ----
+
+    /// Sets the node's computed layout style and marks it for layout.
+    public void setStyle(ref this, ref Table table, for NodeId id, to LayoutStyle style) uses alloc fails NodeError {
+        try table.invalidate(id, by: .content)
+        let s = ensure(id)
+        let old = styles[s]
+        absStale = true if old.position != style.position || old.display != style.display
+        orderStale = true if old.order != style.order
+        styles[s] = style
+        touched[s] = true
+    }
+
+    /// Makes the node a text node measured as one paragraph through the measurer's `paragraph` handle (R2).
+    public void setText(ref this, ref Table table, for NodeId id, to u32 paragraph) uses alloc fails NodeError {
+        try table.invalidate(id, by: .content)
+        let s = ensure(id)
+        paras[s] = i64(paragraph)
+        touched[s] = true
+    }
+
+    /// The node's style as last set, or the initial style.
+    public LayoutStyle style(NodeId id) {
+        let s = i64(id.slot)
+        return LayoutStyle.initial() if !(s < known.length && known[s] && gens[s] == id.generation)
+        return styles[s]
+    }
+
+    // ---- the pass (R13, R14, R15, R17, R20) ----
+
+    /// Lays acc the window at `width` by `height` device pixels. Measures and arranges only what the marks, a
+    /// changed available size or a containing block's change (R11a) reach; clears every layout mark; marks paint
+    /// for what moved or resized. Scratch comes from one arena per non-idle frame (R20).
+    public Pass run(ref this, ref Table table, at f64 width, by f64 height, through dyn ref IMeasurer m) uses alloc {
+        measured = 0
+        arranged = 0
+        var acc = List<NodeId>()
+        let root = table.root
+        let pending = (table.mark(.layout, for: root) catch false) || (table.mark(.descendant, for: root) catch false)
+        if !pending && width == this.width && height == this.height {
+            return Pass { changed: move acc, measured: 0, arranged: 0 }
+        }
+        this.width = width
+        this.height = height
+        epoch += 1
+        grow(table.slotCount)
+        var arena = Arena()
+        provide alloc: arena {
+            var marked = List<NodeId>()
+            prepass(ref table, to: ref marked)
+            if absStale {
+                rebuildAbs(ref table)
+                absStale = false
+                orderStale = true
+            }
+            let r = ensure(root)
+            let before = snapOf(r)
+            let key = Key { forcedW: width, forcedH: height, avail: width, fit: .fill, pctW: width, pctH: height,
+                            parentRtl: false }
+            let _ = compute(r, for: key, by: true, from: ref table, through: m)
+            us[r] = 0.0
+            vs[r] = 0.0
+            anchors[r] = -1
+            settle(r, from: before, through: ref table)
+            for id in marked {
+                table.settleLayout(id) catch {}
+            }
+            collectChanged(ref table, to: ref acc)
+        }
+        if orderStale {
+            painted = paintOrderOf(ref this, from: ref table)
+            orderStale = false
+        }
+        return Pass { changed: move acc, measured: measured, arranged: arranged }
+    }
+
+    // ---- per-slot state ----
+
+    void grow(ref this, i64 count) uses alloc {
+        while gens.length < count {
+            gens.append(0)
+            known.append(false)
+            styles.append(LayoutStyle.initial())
+            paras.append(-1)
+            rtls.append(false)
+            us.append(0.0)
+            vs.append(0.0)
+            ws.append(0.0)
+            hs.append(0.0)
+            anchors.append(-1)
+            treeParents.append(-1)
+            kidCounts.append(-1)
+            kidIndexes.append(-1)
+            laid.append(false)
+            shown.append(false)
+            keys.append(unsetKey())
+            dirty.append(true)
+            reached.append(0)
+            touched.append(false)
+            changed.append(false)
+            absHeads.append(-1)
+            absNexts.append(-1)
+            cbs.append(0)
+            cacheNext.append(0)
+            var i: i64 = 0
+            while i < cacheSlots {
+                cacheKeys.append(unsetKey())
+                cacheSizes.append(Size { inline: 0.0, block: 0.0 })
+                cacheValid.append(false)
+                i += 1
+            }
+        }
+    }
+
+    /// The slot of `id`, its state reset when the slot is new or now holds a later node.
+    i32 ensure(ref this, NodeId id) uses alloc {
+        let s = i64(id.slot)
+        grow(s + 1)
+        if !known[s] || gens[s] != id.generation {
+            known[s] = true
+            gens[s] = id.generation
+            styles[s] = LayoutStyle.initial()
+            paras[s] = -1
+            laid[s] = false
+            shown[s] = false
+            keys[s] = unsetKey()
+            dirty[s] = true
+            absHeads[s] = -1
+            absNexts[s] = -1
+            changed[s] = false
+            dropCache(id.slot)
+            absStale = true
+        }
+        return id.slot
+    }
+
+    NodeId idOf(i32 s) => NodeId { slot: s, generation: gens[s] }
+
+    void dropCache(ref this, i32 s) {
+        var i: i64 = 0
+        while i < cacheSlots {
+            cacheValid[i64(s) * cacheSlots + i] = false
+            i += 1
+        }
+    }
+
+    Snap snapOf(i32 s) => Snap { laid: laid[s], shown: shown[s], u: us[s], v: vs[s], w: ws[s], h: hs[s],
+                                 anchor: anchors[s], rtl: rtls[s] }
+
+    /// R14, R17: compares the node's new box with `b`. A moved node (or one whose direction flipped) is marked for
+    /// geometry, which repaints its subtree; a resized one for paint, or geometry when a resize moves its subtree in
+    /// window terms: its children start from its far edge (its direction is not the root's), or it starts from its
+    /// anchor's far edge (the anchor's direction is not the root's).
+    void settle(ref this, i32 s, from Snap b, through ref Table table) {
+        shown[s] = true
+        let fresh = !b.laid || !b.shown
+        let moved = fresh || b.u != us[s] || b.v != vs[s] || b.anchor != anchors[s] || b.rtl != rtls[s]
+        let resized = fresh || b.w != ws[s] || b.h != hs[s]
+        return if !(moved || resized)
+        changed[s] = true
+        if moved || rtls[s] != rtls[0] || (anchors[s] >= 0 && rtls[anchors[s]] != rtls[0]) {
+            table.invalidate(idOf(s), by: .geometry) catch {}
+        } else {
+            table.invalidate(idOf(s), by: .paint) catch {}
+        }
+    }
+
+    /// R10: a node given `display: none` loses its box.
+    void hide(ref this, i32 s, through ref Table table) {
+        return unless shown[s]
+        shown[s] = false
+        changed[s] = true
+        table.invalidate(idOf(s), by: .geometry) catch {}
+    }
+
+    // ---- marks (R13) ----
+
+    /// Collects every node carrying the layout mark, marks it and its ancestors dirty with their caches dropped,
+    /// and notes a structural change (a layout mark not set through `setStyle` or `setText`) for R11a.
+    void prepass(ref this, ref Table table, to ref List<NodeId> marked) uses alloc {
+        var stack = List<NodeId>()
+        stack.append(table.root)
+        while stack.length > 0 {
+            let id = stack.removeLast()
+            let s = ensure(id)
+            if table.mark(.layout, for: id) catch false {
+                marked.append(id)
+                absStale = true if !(touched[s] && sameKids(s, for: id, through: ref table))
+                dirtyUp(id, through: ref table)
+            }
+            touched[s] = false
+            continue unless table.mark(.descendant, for: id) catch false
+            var c = table.firstChild(id) catch null
+            while true {
+                let k = c ?? break
+                stack.append(k)
+                c = table.nextSibling(k) catch null
+            }
+        }
+    }
+
+    void dirtyUp(ref this, NodeId id, through ref Table table) uses alloc {
+        var cur: NodeId? = id
+        while true {
+            let k = cur ?? break
+            let s = ensure(k)
+            break if reached[s] == epoch
+            reached[s] = epoch
+            dirty[s] = true
+            dropCache(s)
+            cur = table.parent(k) catch null
+        }
+    }
+
+    /// Whether the node has the children `rebuildAbs` last saw, in the same order. A `setStyle` in the same frame as
+    /// a structural edit leaves the same layout mark, so a touched node is checked here rather than trusted (R11a).
+    bool sameKids(ref this, i32 s, for NodeId id, through ref Table table) uses alloc {
+        var n: i32 = 0
+        var c = table.firstChild(id) catch null
+        while true {
+            let k = c ?? break
+            let ks = ensure(k)
+            return false if treeParents[ks] != s || kidIndexes[ks] != n
+            n += 1
+            c = table.nextSibling(k) catch null
+        }
+        return n == kidCounts[s]
+    }
+
+    /// R11a: per containing block (the nearest positioned ancestor, or the root), the list of its absolute
+    /// descendants, and each node's tree parent. Rebuilt after a structural change or a position or display change.
+    void rebuildAbs(ref this, ref Table table) uses alloc {
+        var i: i64 = 0
+        while i < absHeads.length {
+            absHeads[i] = -1
+            i += 1
+        }
+        var stack = List<NodeId>()
+        var blocks = List<i32>()
+        stack.append(table.root)
+        blocks.append(0)
+        while stack.length > 0 {
+            let id = stack.removeLast()
+            let cb = blocks.removeLast()
+            let s = ensure(id)
+            if s != 0 && styles[s].position == .absolute {
+                cbs[s] = cb
+                absNexts[s] = absHeads[cb]
+                absHeads[cb] = s
+            }
+            let inner = s == 0 || styles[s].isPositioned ? s : cb
+            var n: i32 = 0
+            var c = table.firstChild(id) catch null
+            while true {
+                let k = c ?? break
+                let cs = ensure(k)
+                treeParents[cs] = s
+                kidIndexes[cs] = n
+                stack.append(k)
+                blocks.append(inner)
+                n += 1
+                c = table.nextSibling(k) catch null
+            }
+            kidCounts[s] = n
+        }
+    }
+
+    /// R17: the changed ids in table order, found by following the paint and descendant marks layout left.
+    void collectChanged(ref this, ref Table table, to ref List<NodeId> acc) uses alloc {
+        var stack = List<NodeId>()
+        var kids = List<NodeId>()
+        stack.append(table.root)
+        while stack.length > 0 {
+            let id = stack.removeLast()
+            let s = i64(id.slot)
+            if s < changed.length && changed[s] && gens[s] == id.generation {
+                acc.append(id)
+                changed[s] = false
+            }
+            continue unless table.mark(.descendant, for: id) catch false
+            kids.clear()
+            var c = table.firstChild(id) catch null
+            while true {
+                let k = c ?? break
+                kids.append(k)
+                c = table.nextSibling(k) catch null
+            }
+            var j = kids.length - 1
+            while j >= 0 {
+                stack.append(kids[j])
+                j -= 1
+            }
+        }
+    }
+
+    // ---- measure and arrange (R6–R12) ----
+
+    bool rtlOf(LayoutStyle st, by bool parentRtl) {
+        return parentRtl if st.direction == .inherit
+        return st.direction == .rtl
+    }
+
+    /// The node's border-box size for `k`. With `perform` it also arranges the node's children (offsets and sizes
+    /// stored) and its absolute descendants; a clean node asked with its last key is skipped (R13). Without it,
+    /// the 3-slot cache answers a repeated key (R6).
+    Size compute(ref this, i32 s, for Key k, by bool perform, from ref Table table, through dyn ref IMeasurer m)
+        uses alloc {
+        let base = i64(s) * cacheSlots
+        // The last arranged key answers both kinds of call; the cache holds only measure-only results, so
+        // arranging never evicts a probe.
+        return Size { inline: ws[s], block: hs[s] } if !dirty[s] && laid[s] && keys[s] == k
+        if !perform {
+            var i: i64 = 0
+            while i < cacheSlots {
+                return cacheSizes[base + i] if cacheValid[base + i] && cacheKeys[base + i] == k
+                i += 1
+            }
+        }
+        measured += 1
+        arranged += 1 if perform
+        let st = styles[s]
+        let rtl = rtlOf(st, by: k.parentRtl)
+        let pbI = st.padding.inlineSum + st.border.inlineSum
+        let pbB = st.padding.blockSum + st.border.blockSum
+        var w = k.forcedW
+        if w < 0.0 {
+            let own = st.inlineSize.resolved(k.pctW)
+            if own is not null && k.fit != .contentMin && k.fit != .contentMax {
+                w = clampInline(st, for: own, at: k.pctW)
+            } else {
+                switch k.fit {
+                    case .fill: w = clampInline(st, for: bigger(k.avail, to: 0.0), at: k.pctW)
+                    case .atMost: {
+                        let lo = intrinsic(s, for: .minContent, by: rtl, from: ref table, through: m) + pbI
+                        let hi = intrinsic(s, for: .maxContent, by: rtl, from: ref table, through: m) + pbI
+                        w = clampInline(st, for: smaller(hi, to: bigger(lo, to: k.avail)), at: k.pctW)
+                    }
+                    case .contentMax: w = intrinsic(s, for: .maxContent, by: rtl, from: ref table, through: m) + pbI
+                    case .maxContent:
+                        w = clampInline(st, for: intrinsic(s, for: .maxContent, by: rtl, from: ref table, through: m) + pbI,
+                                        at: k.pctW)
+                    default:
+                        // .minContent and .contentMin.
+                        w = clampInline(st, for: intrinsic(s, for: .minContent, by: rtl, from: ref table, through: m) + pbI,
+                                        at: k.pctW)
+                }
+            }
+        }
+        var h = k.forcedH
+        if h < 0.0 {
+            let own = st.blockSize.resolved(k.pctH)
+            h = clampBlock(st, for: own, at: k.pctH) if own is not null
+        }
+        let box = Box { slot: s, innerW: bigger(w - pbI, to: 0.0), innerH: h >= 0.0 ? bigger(h - pbB, to: 0.0) : -1.0,
+                        rtl: rtl, perform: perform }
+        var content = 0.0
+        if paras[s] >= 0 {
+            content = m.measure(u32(paras[s]), for: Probe { inline: box.innerW, mode: .definite }).block
+        } else if st.display == .flex {
+            content = flexContent(ref this, for: box, from: ref table, through: m)
+        } else {
+            content = blockContent(box, from: ref table, through: m)
+        }
+        h = clampBlock(st, for: content + pbB, at: k.pctH) if h < 0.0
+        if perform {
+            ws[s] = w
+            hs[s] = h
+            rtls[s] = rtl
+            keys[s] = k
+            laid[s] = true
+            dirty[s] = false
+            arrangeAbsolute(s, from: ref table, through: m) if absHeads[s] >= 0
+        }
+        let size = Size { inline: w, block: h }
+        return size if perform
+        let slot = base + cacheNext[s]
+        cacheKeys[slot] = k
+        cacheSizes[slot] = size
+        cacheValid[slot] = true
+        cacheNext[s] = (cacheNext[s] + 1) % cacheSlots
+        return size
+    }
+
+    /// R7, R12: a border-box inline size clamped by min and max (min wins), never below padding plus border.
+    f64 clampInline(ref this, LayoutStyle st, for f64 x, at f64 pct) {
+        var r = x
+        let hi = st.maxInlineSize.resolved(pct)
+        r = smaller(r, to: hi) if hi is not null
+        let lo = st.minInlineSize.resolved(pct) ?? 0.0
+        r = bigger(r, to: lo)
+        return bigger(r, to: st.padding.inlineSum + st.border.inlineSum)
+    }
+
+    f64 clampBlock(ref this, LayoutStyle st, for f64 x, at f64 pct) {
+        var r = x
+        let hi = st.maxBlockSize.resolved(pct)
+        r = smaller(r, to: hi) if hi is not null
+        let lo = st.minBlockSize.resolved(pct) ?? 0.0
+        r = bigger(r, to: lo)
+        return bigger(r, to: st.padding.blockSum + st.border.blockSum)
+    }
+
+    /// The min- or max-content inline size of the node's content box: a paragraph's from the measurer, a flex
+    /// row's from its items laid end to end, otherwise the widest child contribution.
+    f64 intrinsic(ref this, i32 s, for Fit fit, by bool rtl, from ref Table table, through dyn ref IMeasurer m)
+        uses alloc {
+        if paras[s] >= 0 {
+            let mode: ProbeMode = fit == .minContent ? .minContent : .maxContent
+            return m.measure(u32(paras[s]), for: Probe { inline: 0.0, mode: mode }).inline
+        }
+        let st = styles[s]
+        let row = st.display == .flex && (st.flexDirection == .row || st.flexDirection == .rowReverse)
+        let sums = row && (fit == .maxContent || st.flexWrap == .noWrap)
+        var total = 0.0
+        var widest = 0.0
+        var count: i64 = 0
+        let id = idOf(s)
+        var c = table.firstChild(id) catch null
+        while true {
+            let cid = c ?? break
+            c = table.nextSibling(cid) catch null
+            let cs = ensure(cid)
+            let st2 = styles[cs]
+            continue if st2.display == .none || st2.position == .absolute
+            let crtl = rtlOf(st2, by: rtl)
+            let key = Key { forcedW: -1.0, forcedH: -1.0, avail: 0.0, fit: fit, pctW: -1.0, pctH: -1.0, parentRtl: rtl }
+            let outer = compute(cs, for: key, by: false, from: ref table, through: m).inline +
+                Physical.startMargin(st2, as: crtl, to: rtl) + Physical.endMargin(st2, as: crtl, to: rtl)
+            total += outer
+            widest = bigger(widest, to: outer)
+            count += 1
+        }
+        return sums ? total + (count > 1 ? st.gap * f64(count - 1) : 0.0) : widest
+    }
+
+    /// R8: children stacked along the block axis, each filling the content box's inline size less its margins
+    /// unless its own size says otherwise; margins add (R7). Returns the content's block size.
+    f64 blockContent(ref this, Box b, from ref Table table, through dyn ref IMeasurer m) uses alloc {
+        let st = styles[b.slot]
+        let u0 = st.padding.inlineStart + st.border.inlineStart
+        let v0 = st.padding.blockStart + st.border.blockStart
+        var v = 0.0
+        var c = table.firstChild(idOf(b.slot)) catch null
+        while true {
+            let cid = c ?? break
+            c = table.nextSibling(cid) catch null
+            let cs = ensure(cid)
+            let st2 = styles[cs]
+            if st2.display == .none {
+                hide(cs, through: ref table) if b.perform
+                continue
+            }
+            continue if st2.position == .absolute
+            let crtl = rtlOf(st2, by: b.rtl)
+            let ms = Physical.startMargin(st2, as: crtl, to: b.rtl)
+            let me = Physical.endMargin(st2, as: crtl, to: b.rtl)
+            let key = Key { forcedW: -1.0, forcedH: -1.0, avail: b.innerW - ms - me, fit: .fill, pctW: b.innerW,
+                            pctH: b.innerH, parentRtl: b.rtl }
+            v += st2.margin.blockStart
+            if b.perform {
+                let before = snapOf(cs)
+                let size = compute(cs, for: key, by: true, from: ref table, through: m)
+                let shift = relativeShift(st2, at: b.innerW, by: b.innerH)
+                us[cs] = u0 + ms + shift.inline
+                vs[cs] = v0 + v + shift.block
+                anchors[cs] = b.slot
+                settle(cs, from: before, through: ref table)
+                v += size.block
+            } else {
+                v += compute(cs, for: key, by: false, from: ref table, through: m).block
+            }
+            v += st2.margin.blockEnd
+        }
+        return v
+    }
+
+    /// R11: a relative node's shift by its insets, read in its parent's logical coordinates.
+    Size relativeShift(ref this, LayoutStyle st, at f64 baseW, by f64 baseH) {
+        return Size { inline: 0.0, block: 0.0 } unless st.position == .relative
+        var du = 0.0
+        let s = st.inset.inlineStart.resolved(baseW)
+        if s is not null {
+            du = s
+        } else {
+            du = -(st.inset.inlineEnd.resolved(baseW) ?? 0.0)
+        }
+        var dv = 0.0
+        let t = st.inset.blockStart.resolved(baseH)
+        if t is not null {
+            dv = t
+        } else {
+            dv = -(st.inset.blockEnd.resolved(baseH) ?? 0.0)
+        }
+        return Size { inline: du, block: dv }
+    }
+
+    /// R11, R11a, R5: lays acc the absolute descendants of containing block `s` against its padding box, insets
+    /// read by the containing block's direction. Runs every time the block is arranged, so a change to its box
+    /// reaches them however deep they sit; one whose key did not change is skipped and only re-placed.
+    void arrangeAbsolute(ref this, i32 s, from ref Table table, through dyn ref IMeasurer m) uses alloc {
+        let st = styles[s]
+        let cbRtl = rtls[s]
+        let padW = bigger(ws[s] - st.border.inlineSum, to: 0.0)
+        let padH = bigger(hs[s] - st.border.blockSum, to: 0.0)
+        var a = absHeads[s]
+        while a >= 0 {
+            let next = absNexts[a]
+            if hiddenBelow(a, until: s) {
+                hide(a, through: ref table)
+                a = next
+                continue
+            }
+            let cs = styles[a]
+            let crtl = rtlOf(cs, by: rtls[treeParents[a]])
+            let ms = Physical.startMargin(cs, as: crtl, to: cbRtl)
+            let me = Physical.endMargin(cs, as: crtl, to: cbRtl)
+            let mt = cs.margin.blockStart
+            let mb = cs.margin.blockEnd
+            let startIn = cs.inset.inlineStart.resolved(padW)
+            let ie = cs.inset.inlineEnd.resolved(padW)
+            let it = cs.inset.blockStart.resolved(padH)
+            let ib = cs.inset.blockEnd.resolved(padH)
+            let both = startIn is not null && ie is not null
+            let avail = padW - (startIn ?? 0.0) - (ie ?? 0.0) - ms - me
+            var forcedH = -1.0
+            if it is not null && ib is not null && cs.blockSize.unit == .auto {
+                forcedH = clampBlock(cs, for: padH - it - ib - mt - mb, at: padH)
+            }
+            let key = Key { forcedW: -1.0, forcedH: forcedH, avail: avail, fit: both ? .fill : .atMost, pctW: padW,
+                            pctH: padH, parentRtl: rtls[treeParents[a]] }
+            let before = snapOf(a)
+            let size = compute(a, for: key, by: true, from: ref table, through: m)
+            var u = st.border.inlineStart + ms
+            if startIn is not null {
+                u = st.border.inlineStart + startIn + ms
+            } else if ie is not null {
+                u = ws[s] - st.border.inlineEnd - ie - me - size.inline
+            }
+            var v = st.border.blockStart + mt
+            if it is not null {
+                v = st.border.blockStart + it + mt
+            } else if ib is not null {
+                v = hs[s] - st.border.blockEnd - ib - mb - size.block
+            }
+            us[a] = u
+            vs[a] = v
+            anchors[a] = s
+            settle(a, from: before, through: ref table)
+            a = next
+        }
+    }
+
+    /// Whether `a` or a tree ancestor below the containing block `cb` has `display: none`.
+    bool hiddenBelow(i32 a, until i32 cb) {
+        var x = a
+        while x >= 0 && x != cb {
+            return true if styles[x].display == .none
+            x = treeParents[x]
+        }
+        return false
+    }
+
+    // ---- outputs (R16, R16a, R18, R19) ----
+
+    /// The node's border box in window coordinates, snapped per edge (R16a); empty for a node with no box.
+    public Rect borderBox(ref this, ref Table table, for NodeId id) {
+        return edgesOf(ref this, for: id, from: ref table, by: Sides.zero())
+    }
+
+    /// The node's content box: its border box less border and padding, each edge snapped on its own.
+    public Rect contentBox(ref this, ref Table table, for NodeId id) {
+        let s = i64(id.slot)
+        return Rect { x: 0, y: 0, w: 0, h: 0 } unless s < known.length
+        let st = styles[s]
+        let inset = Sides { inlineStart: st.padding.inlineStart + st.border.inlineStart,
+                            inlineEnd: st.padding.inlineEnd + st.border.inlineEnd,
+                            blockStart: st.padding.blockStart + st.border.blockStart,
+                            blockEnd: st.padding.blockEnd + st.border.blockEnd }
+        return edgesOf(ref this, for: id, from: ref table, by: inset)
+    }
+
+    /// The node's padding box: the clip of R18.
+    public Rect paddingBox(ref this, ref Table table, for NodeId id) {
+        let s = i64(id.slot)
+        return Rect { x: 0, y: 0, w: 0, h: 0 } unless s < known.length
+        return edgesOf(ref this, for: id, from: ref table, by: styles[s].border)
+    }
+
+    /// R16: how far the node's children extend past its padding box, per physical side.
+    public Overflow overflow(ref this, ref Table table, for NodeId id) uses alloc {
+        return overflowOf(ref this, for: id, from: ref table)
+    }
+
+    /// R16: a scroll view's content size, its padding box plus its overflow.
+    public Size scrollSize(ref this, ref Table table, for NodeId id) uses alloc {
+        let p = paddingBox(ref table, for: id)
+        let o = overflowOf(ref this, for: id, from: ref table)
+        return Size { inline: f64(p.w + o.left + o.right), block: f64(p.h + o.top + o.bottom) }
+    }
+
+    /// R19: one line per live node in table order.
+    public string dump(ref this, ref Table table) uses alloc {
+        return dumpOf(ref this, from: ref table)
+    }
+
+    /// R16a, spec 003 R4: writes each `changed` node's snapped border box, and its descendants' (which moved with it
+    /// without being listed, R17), into the renderer's paint input. Call it after `run` and after `setPaint`, with
+    /// every id given to `setPaint` this frame in `changed` as well: `setPaint` replaces the whole input, rect included.
+    public void place(ref this, ref Table table, to ref Renderer r, for ReadOnlySpan<NodeId> changed) uses alloc {
+        placeAll(ref this, from: ref table, to: ref r, for: changed)
+    }
+
+    /// R18: in-flow siblings, then positioned ones, each in visual order; a node before its descendants. Rebuilt by
+    /// a `run` after a structural edit or a `display`, `position` or `order` change, and kept otherwise.
+    public ReadOnlySpan<NodeId> paintOrder => painted.span
+
+    /// R18: the topmost node whose border box holds (`x`, `y`), from this frame's rectangles.
+    public NodeId? hitTest(ref this, ref Table table, at i32 x, by i32 y, through ScrollOffsets scroll) uses alloc {
+        return hitOf(ref this, from: ref table, at: x, by: y, through: scroll)
+    }
+}

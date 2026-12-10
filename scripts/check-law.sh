@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the proof of one law: the tests whose names start with "<id>:" (docs/laws/). Exits non-zero when none ran.
+# what: Runs the proof of one law: the tests whose names start with "<id>:" (docs/laws/). Exits non-zero when none ran.
 # Usage: scripts/check-law.sh L001
 set -euo pipefail
 cd "$(dirname "$0")/.."

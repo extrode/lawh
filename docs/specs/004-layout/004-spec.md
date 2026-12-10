@@ -1,5 +1,6 @@
 # 004 — Layout: flex subset, measure/arrange, logical → physical per node
-Status: approved 2026-12-10 (amended the same day for Neon's review, before planning)
+Status: done 2026-12-10 (approved and amended the same day; A1–A9 met, A1's goldens 1–18 printed by the engine and
+checked by hand line by line, flex-limits written first; law tasks T15–T22 wait for enactment)
 Created: 2026-12-10
 
 ## Problem
