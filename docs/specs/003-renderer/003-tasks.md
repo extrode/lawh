@@ -49,18 +49,18 @@ Build order. Each task is one branch off `dev` with its tests; break-check each 
 
 Laws (drafted with `/laws new`; enactment is the owner's edit):
 
-- [ ] T12 enact L001 incremental equals full (L-a) — done when: owner sets `status: enacted`.
-- [ ] T13 prove L001 via /prove — after T10 — done when: `laws-check.js --run` holds.
-- [ ] T14 enact L002 no pixel outside damage (L-b) — done when: owner sets `status: enacted`.
-- [ ] T15 prove L002 via /prove — after T5 — done when: `laws-check.js --run` holds.
-- [ ] T16 enact L003 idle frame does nothing (L-c) — done when: owner sets `status: enacted`.
-- [ ] T17 prove L003 via /prove — after T6 — done when: `laws-check.js --run` holds.
-- [ ] T18 enact L004 draw twice equals once (L-d) — done when: owner sets `status: enacted`.
-- [ ] T19 prove L004 via /prove — after T9 — done when: `laws-check.js --run` holds.
-- [ ] T20 enact L005 back end sees only the contract (L-e) — done when: owner sets `status: enacted`.
-- [ ] T21 prove L005 via /prove — after T9 — done when: `laws-check.js --run` holds.
-- [ ] T22 enact L006 goldens decode within bound (L-f) — done when: owner sets `status: enacted`.
-- [ ] T23 prove L006 via /prove — after T9 — done when: `laws-check.js --run` holds.
+- [x] T12 enact L001 incremental equals full (L-a) — done when: owner sets `status: enacted`.
+- [x] T13 prove L001 via /prove — after T10 — done when: `laws-check.js --run` holds.
+- [x] T14 enact L002 no pixel outside damage (L-b) — done when: owner sets `status: enacted`.
+- [x] T15 prove L002 via /prove — after T5 — done when: `laws-check.js --run` holds.
+- [x] T16 enact L003 idle frame does nothing (L-c) — done when: owner sets `status: enacted`.
+- [x] T17 prove L003 via /prove — after T6 — done when: `laws-check.js --run` holds.
+- [~] T18 enact L004 draw twice equals once (L-d) — done when: owner sets `status: enacted`. — dropped: L004 retired by the owner 2026-12-10.
+- [~] T19 prove L004 via /prove — after T9 — done when: `laws-check.js --run` holds. — dropped: L004 retired by the owner 2026-12-10.
+- [x] T20 enact L005 back end sees only the contract (L-e) — done when: owner sets `status: enacted`.
+- [x] T21 prove L005 via /prove — after T9 — done when: `laws-check.js --run` holds.
+- [~] T22 enact L006 goldens decode within bound (L-f) — done when: owner sets `status: enacted`. — dropped: L006 retired by the owner 2026-12-10.
+- [~] T23 prove L006 via /prove — after T9 — done when: `laws-check.js --run` holds. — dropped: L006 retired by the owner 2026-12-10.
 
 ## Analyze
 
