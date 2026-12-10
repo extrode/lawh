@@ -72,6 +72,16 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 - Bayān 0.4.4 gap: a public free function added to `kit.ui.text` (`caretStops`, even a one-line `caretProbe(i64 x)` in bidi.byn) is BYN2001 "not defined" from `tests/`, while `graphemeEnd` resolves; caret stops are a static `CaretLayout.stops(text, for:)` instead. Find the rule and file it upstream.
 - Demo: `bayan run`/`build demo/bidi-caret/main.byn` prints 8 BYN5014 warnings (stderr) for words in bidi.byn that the root `package.byn` grammar already lists; the root grammar does not reach a script outside the package. Harmless; a demo `package.byn` might silence it.
 - Column flex automatic minimum (spec 004 R9): uses the item's content height including its own specified block size; CSS ignores the specified size there (row direction does, via `Fit.contentMin`). src/kit/ui/layout/flex.byn
+- MEDIUM (review 2026-12-10, feat/004-layout): spec 004 R6 promises one measure per distinct key per frame, but 3
+  cache slots per node (R6 allows 2–4) re-measure in rows nested 3 deep (85 of 127 measures repeated); 4 slots still
+  repeat. Needs a spec call: a per-frame intrinsic-size memo outside the slots, or R6 relaxed. `layout.byn` `compute`.
+- MEDIUM (review 2026-12-10, feat/004-layout): `borderBox`/`edgesOf`/`hasBox` walk the anchor chain per call, so
+  `place` and a missed `hitTest` are O(n·depth) (11,111 nodes: ~0.75 ms per missed hit). Cache window rects per pass.
+- LOW (review 2026-12-10, feat/004-layout): column flex base size from content is clamped by the item's min/max block
+  size (row is fixed via `Fit.contentMax`); and the scaled shrink factor uses the border-box base, CSS the inner base
+  (`flex.byn` shrink loop).
+- LOW (review 2026-12-10, feat/004-layout): `Renderer.render(through: order)` drops a held chunk whose node is not in
+  `order` (a node painted but not laid out since its insert). Draw the rest after, or assert.
 
 ## Dropped
 
