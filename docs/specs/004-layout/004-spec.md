@@ -210,3 +210,16 @@ Knock-on to spec 003: its R1 "tree pre-order" reads as R18's paint order (identi
 is used). The 003 plan records chunks in that order.
 
 The original open questions are in this file's history (commit before the approval).
+
+## Addendum (spec 005 T2)
+
+Owner decision 2026-12-10, for spec 005 (R2, R2a):
+
+- `Length` carries a percentage and a points `offset` (CSS `calc(50% - 10px)`). `Length.points(x)` and
+  `Length.percent(p)` are unchanged; `Length.calc(p, by: x)` is a percentage `p` plus `x` points. `resolved(base)` is
+  the one resolve function: `base * p / 100 + offset`, and still `null` (auto) against an indefinite base. Every
+  place a percentage resolves (sizes, min/max, flex basis, insets) goes through it.
+- Scale: `px` is a device-independent pixel. `Layout.setScale(f64)` (default 1) multiplies every points amount (sizes,
+  min/max, flex basis, margins, padding, borders, gap, insets, the offset of a calc pair) before layout; edges are
+  then snapped per R16a. Percentages are not scaled. `style(id)` returns the style as set (unscaled). A new scale
+  value makes the next `run` lay everything out again, even with an unchanged window size and no marks.
