@@ -101,3 +101,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Pipeline (plan 2026-12-10-002): text colour, font and size from the text group do not reach glyph runs; the caller shapes and sets runs (src/kit/ui/style/pipeline.byn).
 - Pipeline (plan 2026-12-10-002): the renderer draws one uniform border, so per-side border widths collapse to the block-start side.
 - LOW (pipeline review): `decorationOf` rounds border width alone while layout snaps box edges, so at fractional scales the drawn ring can be 1px off the content inset (src/kit/ui/style/pipeline.byn).
+- LOW perf (rule-index review): `RuleIndex.candidates` allocates per resolved node (copies universal, `t.classes` copy, sort); merge the already-sorted buckets and read the class list without copying (src/kit/ui/style/resolver.byn).
