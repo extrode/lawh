@@ -9,7 +9,7 @@
 // being sent `quit` exits 1; a child exiting with a status other than 0 exits with that status.
 //
 // usage: lawh-bidi-caret --program <path> [--snapshot <png> --keys k1,k2,...] [-- program arguments]
-//   keys: left right up down home end, each also as shift-<key>, backspace delete undo redo, text:<hex UTF-8>.
+//   keys: left right up down home end row-left row-right, each also as shift-<key>, backspace delete undo redo, text:<hex UTF-8>.
 //   The snapshot is the last frame presented before the program asks for an event and none is left.
 //   lawh-bidi-caret --shape <size> <0|1> <text> prints the reply to that `shape` call (scripts/host-check.sh).
 
@@ -261,8 +261,8 @@ final class Surface: NSView {
         let command = flags.contains(.command)
         let shift = flags.contains(.shift) ? "shift-" : ""
         switch event.keyCode {
-        case 123: host?.send("key \(shift)\(command ? "home" : "left")")
-        case 124: host?.send("key \(shift)\(command ? "end" : "right")")
+        case 123: host?.send("key \(shift)\(command ? "row-left" : "left")")
+        case 124: host?.send("key \(shift)\(command ? "row-right" : "right")")
         case 126: host?.send("key \(shift)up")
         case 125: host?.send("key \(shift)down")
         case 115: host?.send("key \(shift)home")
@@ -287,7 +287,7 @@ final class Surface: NSView {
 }
 
 let keyNames: Set<String> = {
-    let moves = ["left", "right", "up", "down", "home", "end"]
+    let moves = ["left", "right", "up", "down", "home", "end", "row-left", "row-right"]
     return Set(moves + moves.map { "shift-" + $0 } + ["backspace", "delete", "undo", "redo"])
 }()
 

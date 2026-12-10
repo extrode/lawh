@@ -52,7 +52,7 @@ last frame the program presented before it asked for an event and none was left.
 | `fill <x> <y> <w> <h> <rrggbbaa>` | nothing |
 | `draw <font> <rrggbbaa> <n>`, then `n` lines `<glyph> <x> <y>` | nothing |
 | `present` | nothing; the host shows everything since the last `present` |
-| `next` | one event line: `key <name>`, `text <hex>`, `resize <w> <h>`, `mouse <down\|up\|move> <x> <y>`, `quit`. Key names: `left right up down home end`, each also `shift-<name>`, `backspace delete undo redo`. `text` is the typed characters as hex UTF-8 (Return is `0a`), so spaces and newlines stay inside one field. IME composition (marked text) is not forwarded yet |
+| `next` | one event line: `key <name>`, `text <hex>`, `resize <w> <h>`, `mouse <down\|up\|move> <x> <y>`, `quit`. Key names: `left right up down home end row-left row-right` (⌘← and ⌘→ send `row-left`/`row-right`, the row's screen edges; Home and End send `home`/`end`), each also `shift-<name>`, `backspace delete undo redo`. `text` is the typed characters as hex UTF-8 (Return is `0a`), so spaces and newlines stay inside one field. IME composition (marked text) is not forwarded yet |
 
 End of stdin is `quit`. The host stops with exit 1 on a line it cannot parse, an unknown font handle, or a
 child that exits without `quit`; it exits with the child's status when that is not 0.
