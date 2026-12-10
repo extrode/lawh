@@ -6,8 +6,8 @@ Exactly **one** task, the one being worked on right now. Not a list: the list is
 and this is a window onto one entry of it. If two things are genuinely in flight, that is a fact
 worth seeing here rather than hiding, but it is the exception.
 
-- P2 demos import Lawh through a path dep (`../tasklist.md`): waiting for a Bayān release with path deps
-  (`feat/path-deps`); P1 smoke test passed 2026-12-10.
+- P3 `kit.platform` over Bayān FFI (`docs/plans/2026-12-11-004-ffi-platform.md`), branch `feat/p3-ffi-platform`,
+  built with the land compiler; merges after the pin moves to a tag with FFI. P2 waits on the same tag.
 
 Log (one line every 2 hours, newest last):
 
@@ -18,3 +18,4 @@ Log (one line every 2 hours, newest last):
 - 2026-12-10 merged to dev while waiting: `test/present-import-guard` (demo-check holds `kit.ui.present` clear of
   `kit.ui.node`), `fix/window-colour-restyle` (colour-only restyle re-places text; `a` toggles accent; 3-frame golden),
   `perf/present-skip-idle` (idle frames at an unchanged size send nothing); 504 tests, demo-check 3/3.
+- 2026-12-11 P3 started: native backend (`appkit.byn`), demos open a window without Swift; demo-check 3/3, 504 tests.
