@@ -5,9 +5,8 @@ The task that just finished: merged into `dev`, not necessarily released. One ta
 `../tasklist.md` into `next`. When a release is tagged, the same work is summarised in
 `../../CHANGELOG.md`.
 
-- T5 Spec 005 style compiler: approved 2026-12-10 by the owner after Neon's review (relayed by the Bayān session):
-  classes and `#id` in the node table, generated `.byn` committed with a freshness check, custom properties at build
-  time (run-time token table later), size breakpoints as boolean media conditions, strict everywhere (reverses
-  Lawh's recommendation), `px` = DIP × scale, Q7 out of scope. Neon's five amended: custom properties only on
-  `:root` (R1a), `::placeholder`/`::selection` sub-groups (R3a), ancestor-step compound match (R17), variant
-  sensitivity mask (R15, R18), inheritance list and `overflow` marks layout (R5, R6).
+- T7 spec 004 layout built on `feat/004-layout` (T1–T14): block and flex layout, incremental passes, positioning,
+  paint order, hit testing, `Layout.place`; 241 tests, goldens ok, laws hold (4 enacted, L007–L010 proposed).
+  Branch review fixed 8 findings (stale absolute lists on a restyled structural edit, idle paint-order walk, idle
+  `place` allocation, slot-keyed scroll offsets, RTL-anchor repaint marks, unclamped flex base, single-line cross
+  clamp, `place` doc); 4 left in `work/todo.md` (R6 cache vs nesting needs a spec call).

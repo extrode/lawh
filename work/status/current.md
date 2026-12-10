@@ -6,8 +6,8 @@ Exactly **one** task, the one being worked on right now. Not a list: the list is
 and this is a window onto one entry of it. If two things are genuinely in flight, that is a fact
 worth seeing here rather than hiding, but it is the exception.
 
-- T7 Build spec 004 layout (`docs/specs/004-layout/004-tasks.md`, T1–T14) on `feat/004-layout`; law tasks T15–T22
-  wait for enactment. Spec 003: done; its law tasks T12–T23 still wait.
+- T8 Plan spec 005 style compiler (`docs/specs/005-style-compiler/005-spec.md`, approved with Q1–Q7). Laws
+  L001–L010: L001–L003, L005 enacted; L007–L010 wait for enactment.
 
 Log (one line every 2 hours, newest last):
 
