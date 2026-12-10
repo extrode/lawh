@@ -80,10 +80,10 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - LOW (review 2026-12-10): draw held chunks missing from `Renderer.render(through: order)` — dropped 2026-12-10: layout's order leaves out `display: none` subtrees on purpose and the renderer cannot tell those from "not laid out yet", so the fix (ccc `fix/render-unordered-chunk`, unmerged) painted hidden text; the pipeline always lays out before it renders.
 - (nothing yet)
 - LOW: the layout random-edit harness (`LayoutWorld`, tests/layout-incremental.test.byn) never takes `Layout.run`'s idle short cut after a width-only edit (the root keeps a descendant mark), so mutations there show only in the R14 resize test (found proving L009/L010, 2026-12-10)
-- LOW perf (005 review): `Table.create` allocates one class list per node even with no classes (src/kit/ui/node/node.byn); unmeasured.
 - LOW (005 review): huge lengths (`1e300px`) saturate to ~9.2e12pt in `emitFloat` with no diagnostic (src/kit/css/emit.byn); deterministic, but silent.
 - LOW (005 review): `tools/style/compile.byn` re-parses the loaded set once per newly found `@import` (O(N^2) parse in chain length); on-demand reads need an `fs` capability on `ISheetSource.read` in src/kit/css/parse.byn.
 - LOW (ccc css-min-percent-flush): a bare `0%` and `calc(50% - 50%)` still convert to `points 0` (src/kit/css/values.byn `convert`; the latter is asserted in tests/css-values.test.byn); only min/max/clamp folds keep percent. Decide whether every percent-only zero should stay percent.
 - Pipeline (plan 2026-12-10-002): text colour, font and size from the text group do not reach glyph runs; the caller shapes and sets runs (src/kit/ui/style/pipeline.byn).
 - Pipeline (plan 2026-12-10-002): the renderer draws one uniform border, so per-side border widths collapse to the block-start side.
 - LOW (pipeline review): `decorationOf` rounds border width alone while layout snaps box edges, so at fractional scales the drawn ring can be 1px off the content inset (src/kit/ui/style/pipeline.byn).
+- LOW (perf/node-class-alloc): `Table.removeClass` keeps an emptied class pool entry on the node, since giving it back appends to `classFrees` and `removeClass` has no `uses alloc`; it is returned when the node is freed or `setClasses([])` runs.

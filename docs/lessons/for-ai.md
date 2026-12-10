@@ -41,3 +41,4 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 - kit.css `ValueParser.convert` reads any `pct == 0` as points; a percentage that must survive as `0%` needs a flag on `Quant` (`folded`).
 - Bayān 0.4.4: a struct field with a default (`bool rawBlock = false`) may be left out of struct literals, so a new `Key`/`Item` field does not touch every literal.
 - A cache invalidated by several events (run, setStyle, tree edit) needs a test per event that reads between the edit and its run; otherwise an earlier bump masks a dropped one and the break-check passes (2026-12-10, perf/layout-anchor-cache).
+- Bayān 0.4.4 has no clock or `bench` (§20, spec 028 is 0.5): time a change by copying the module into `tmp/<bench>/bench/kit/ui/<name>/` beside a `main.byn`, `bayan build bench/main.byn -o ../x`, and `time ./x` against a build of the old file. `--emit-c` (stdout) shows what a construct costs: an empty `List<T>()` is `{NULL,0,0,ctx}`, no heap call.

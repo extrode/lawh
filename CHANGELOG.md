@@ -49,6 +49,8 @@ Merged into `dev`, not yet tagged.
 - `Renderer.render` takes an optional paint order (`ReadOnlySpan<NodeId>`); without one it draws in tree order.
 - `Styler.childrenChanged` re-resolves the subtree of a child only when that child can match an ancestor step with a
   structural pseudo-class, instead of every child subtree whenever the sheet has one.
+- `kit.ui.node.Table`: a node with no classes holds no class list (an index into a shared pool, taken on the first
+  class, reused after the node is removed); creating 100,000 nodes is about 17% faster.
 ### Fixed
 - A CSS rule under `@media` conditions that can never hold together (dark inside light) is an error on each declaration, not dropped silently (law L012).
 - Flex: an auto-height column container is as tall as its items' hypothetical main sizes, not their targets (0 before
