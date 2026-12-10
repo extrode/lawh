@@ -81,6 +81,8 @@ Merged into `dev`, not yet tagged.
 - `kit.ui.node.Table`: a node with no classes holds no class list (an index into a shared pool, taken on the first
   class, reused after the node is removed); creating 100,000 nodes is about 17% faster.
 ### Fixed
+- Window demo: a restyle that changes only text colour (typing `a` toggles the first card's `.accent`) re-places
+  that text in the new colour; before, glyph runs were re-placed only for nodes layout moved.
 - A `Renderer` handed a second table with the same shape and node count rebuilds its cached paint order: the cache
   key now includes `table.tag`.
 - A `Layout` handed a table of another tag (`setStyle`, `setText`, `run`) drops every slot's state and lays that table
