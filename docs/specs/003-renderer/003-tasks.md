@@ -3,12 +3,12 @@ Plan: ./003-plan.md
 
 Build order. Each task is one branch off `dev` with its tests; break-check each new test.
 
-- [ ] T1 Node table service outputs — files: `src/kit/ui/node/node.byn`, `tests/node.test.byn` (+ `testdata/node/`,
+- [x] T1 Node table service outputs — files: `src/kit/ui/node/node.byn`, `tests/node.test.byn` (+ `testdata/node/`,
   `tests/node-goldens-cases.test.byn` if a dump changes) — covers: R5, R5a, R5b — done when: `Walk.paintIds` lists
   the cleared paint ids in pre-order; `Walk.removed` lists the ids removed by `remove`/`replace`/`clearRegion` since
   the last service, then empties; `relocate` and `Change.geometry` mark the whole subtree for paint; `Change.paint`
   marks paint only; the existing node tests pass.
-- [ ] T2 Display-list types and blend math — files: `src/kit/ui/render/list.byn`, `src/kit/ui/render/paint.byn`,
+- [x] T2 Display-list types and blend math — files: `src/kit/ui/render/list.byn`, `src/kit/ui/render/paint.byn`,
   `src/kit/ui/raster/blend.byn`, `tests/raster.test.byn` — covers: R2, R3, R4, R13, R14, R25 — done when: types
   compile in the two modules; `mul` equals `round(x·y/255)` for all 65,536 (x, y); premultiply → scale → over
   matches hand-computed values.

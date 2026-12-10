@@ -30,3 +30,4 @@ Log (one line every 2 hours, newest last):
 - 2026-12-10 spec 004 approved (owner after Neon, relayed by bayan) and amended for Neon's five problems; T4 ticked,
   status rolled to T5. Spec 003 R1 reads as 004 R18's paint order.
 - 2026-12-10 spec 003 plan merged (`docs/specs/003-renderer/003-plan.md`); spec 005 draft written, Q1–Q7 open.
+- 2026-12-10 building spec 003 (`feat/003-renderer`, `docs/specs/003-renderer/003-tasks.md`), approved by the user.
