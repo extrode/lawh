@@ -120,10 +120,11 @@ Generated sheet file: one `public Sheet <name>Sheet() uses alloc` building the d
   each; goldens written by hand before the run, as spec 004's A1 required.
 - **R6 vs Bayān 0.4.** No stored function values, so the table drives the code by generation, not at run time. The
   freshness check is what makes "one place" hold.
-- **Opacity.** R10 lists `opacity` in the paint group, but spec 003's `PaintInput` has no opacity. The paint group
-  carries it; drawing it needs a spec 003 addendum. Listed under Needs decision rather than built.
-- **R2 (percent, offset) pairs.** `Length` holds one unit. Layout needs a `calc` length (percent plus points) for
-  mixed `calc()`. That is a spec 004 `Length` change; planned here as a small layout task with its own tests.
+- **Opacity.** R10 lists `opacity` in the paint group, but spec 003's `PaintInput` has no opacity. Owner decided
+  2026-12-10: a spec 003 addendum adds `opacity` to `PaintInput` and the renderer draws the node's subtree with that
+  alpha; built here as its own task with renderer tests and new goldens.
+- **R2 (percent, offset) pairs.** `Length` holds one unit. Owner decided 2026-12-10: a spec 004 addendum extends
+  `Length` to carry a percent plus a points offset, resolved by layout; built here as its own task with layout tests.
 - **R17 cost.** The sensitivity index makes the check per changed flag O(compounds that test it), not O(rules).
 - **Structural pseudo-classes.** Marking all siblings on a structural edit is O(siblings); only when the sheet uses
   them.
@@ -145,4 +146,4 @@ Generated sheet file: one `public Sheet <name>Sheet() uses alloc` building the d
 | R20 | dump.byn |
 | A1–A8 | testdata/style/, tests/style-*.test.byn |
 
-Uncovered: drawing `opacity` (needs spec 003 addendum; Needs decision).
+Uncovered: none. Drawing `opacity` is the spec 003 addendum task; the `Length` pair is the spec 004 addendum task.
