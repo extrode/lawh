@@ -1,6 +1,6 @@
 # 003 — Renderer: display list, damage, software back end, golden images
 Status: done 2026-12-10 (approved and amended the same day; every acceptance criterion met, R14 on Linux x64 by
-`docs/handoffs/2026-12-10-1001-ccc-linux-goldens-result.md`; law tasks T12–T23 wait for enactment)
+`docs/handoffs/2026-12-10-1001-ccc-linux-goldens-result.md`; laws L001, L002, L003, L005 enacted and proven, L004 and L006 retired)
 Created: 2026-12-09
 
 ## Problem
