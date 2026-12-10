@@ -1,7 +1,7 @@
 #!/bin/bash
 # what: check the render goldens (spec 003 R20, R21, R25; laws L-e, L-f): a fresh `embed` of tests/golden/render/
 #       equals the committed tests/render-goldens-cases.test.byn; the goldens folder is at most 4 MB; every golden
-#       name is kebab-case .png; src/kit/ui/raster/ imports nothing from Lawh but kit.ui.render. And the layout
+#       name is kebab-case .png; src/kit/ui/raster/ imports nothing from Lawh but kit.ui.render.contract. And the layout
 #       goldens (spec 004 R16): tools/node/gen-goldens.byn on testdata/layout/ equals the committed
 #       tests/layout-goldens-cases.test.byn. Writes only under tmp/. Exit 0 when all hold, 1 otherwise.
 # use:  bash scripts/check-goldens.sh
@@ -41,8 +41,8 @@ for f in tests/golden/render/*; do
   [[ "$(basename "$f")" =~ ^[a-z0-9]+(-[a-z0-9]+)*\.png$ ]] || { echo "$f: not a kebab-case .png"; status=1; }
 done
 
-bad=$(grep -hE '^import ' src/kit/ui/raster/*.byn | grep -vE '^import (kit\.ui\.render|core(\..*)?|std(\..*)?)$' || true)
-[ -z "$bad" ] || { echo "src/kit/ui/raster imports more than kit.ui.render: $bad"; status=1; }
+bad=$(grep -hE '^import ' src/kit/ui/raster/*.byn | grep -vE '^import (kit\.ui\.render\.contract|core(\..*)?|std(\..*)?)$' || true)
+[ -z "$bad" ] || { echo "src/kit/ui/raster imports more than kit.ui.render.contract: $bad"; status=1; }
 
 layout_cases "$fresh/layout-goldens-cases.test.byn" || { echo "layout embed failed"; status=1; }
 cmp -s "$fresh/layout-goldens-cases.test.byn" tests/layout-goldens-cases.test.byn \

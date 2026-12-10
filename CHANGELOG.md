@@ -49,6 +49,9 @@ Merged into `dev`, not yet tagged.
 ### Changed
 - Checked, no code change: an idle `Table.service()` / `Renderer.render` frame makes no heap call. Its empty
   lists and the copy of an empty `removedIds` compile to `{NULL,0,0,ctx}` (Bayān 0.4.4 `--emit-c`).
+- The display-list and glyph-source types (`Rect`, `Rgba`, `Chunk`, `Frame`, `GlyphSource`, …) moved from
+  `kit.ui.render` to `kit.ui.render.contract`, which does not import `kit.ui.node`; `kit.ui.raster` imports only it,
+  and the L005 proof (`scripts/check-raster-imports.sh`) now fails on any transitive import path to `kit.ui.node`.
 - `Pipeline.frame` re-borders moved boxes with a visited list kept across frames (an epoch per slot), so a frame
   allocates only when the table grew instead of a list of every slot.
 - Layout outputs (`borderBox`, `contentBox`, `paddingBox`, `place`, `hitTest`) find each node's window origin and
