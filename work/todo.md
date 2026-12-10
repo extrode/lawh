@@ -53,6 +53,7 @@ Small, clear, and could be picked up without a design decision.
 - Spec 003: an idle `service()`/`render` allocates empty lists (paint ids, removed ids, pending, order); R8 counts chunks and pixels only. Return early on idle if a profile shows it.
 - LOW (review 2026-12-10, ebf9491..ec5cbfc): `tests/laws-style.test.byn:51-53` falls back to `t.root` when `append` fails, then edits its classes with only `childrenChanged` sent; unreachable on a live node, but the L011 harness would then make an unannounced edit.
 - LOW perf (review 2026-12-10, fix/border-ring-rounding): `Pipeline.reborder` allocates a `List<bool>` of `table.slotCount` on every frame where layout changed anything, O(all slots) for a one-node animation (src/kit/ui/style/pipeline.byn); not verified: a node going from `display: none` to shown is in `pass.changed`, else its ring stays 0.
+- LOW (Fable review 2026-12-10, zero percent): a `calc()` mixing a percentage that cancels with px (`calc(50% - 50% + 10px)`, `calc(0% + 0px)`) converts to points; CSS keeps any calc with a percentage term percentage-based. Needs a "has a percent term" flag on `Quant` and emitting `.calc(0, px)` (src/kit/css/values.byn `convert`).
 
 ## Later
 
@@ -82,7 +83,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - (nothing yet)
 - LOW: the layout random-edit harness (`LayoutWorld`, tests/layout-incremental.test.byn) never takes `Layout.run`'s idle short cut after a width-only edit (the root keeps a descendant mark), so mutations there show only in the R14 resize test (found proving L009/L010, 2026-12-10)
 - LOW (005 review): `tools/style/compile.byn` re-parses the loaded set once per newly found `@import` (O(N^2) parse in chain length); on-demand reads need an `fs` capability on `ISheetSource.read` in src/kit/css/parse.byn.
-- LOW (ccc css-min-percent-flush): a bare `0%` and `calc(50% - 50%)` still convert to `points 0` (src/kit/css/values.byn `convert`; the latter is asserted in tests/css-values.test.byn); only min/max/clamp folds keep percent. Decide whether every percent-only zero should stay percent.
 - Pipeline (plan 2026-12-10-002): text colour, font and size from the text group do not reach glyph runs; the caller shapes and sets runs (src/kit/ui/style/pipeline.byn).
 - Pipeline (plan 2026-12-10-002): the renderer draws one uniform border, so per-side border widths collapse to the block-start side.
 - LOW (perf/node-class-alloc): `Table.removeClass` keeps an emptied class pool entry on the node, since giving it back appends to `classFrees` and `removeClass` has no `uses alloc`; it is returned when the node is freed or `setClasses([])` runs.

@@ -52,6 +52,7 @@ Merged into `dev`, not yet tagged.
 - `kit.ui.node.Table`: a node with no classes holds no class list (an index into a shared pool, taken on the first
   class, reused after the node is removed); creating 100,000 nodes is about 17% faster.
 ### Fixed
+- `0%` and other percent-only zeros (`calc(50% - 50%)`) stay percentages, so against an indefinite size they act as `auto`/`none` as in CSS, not as `0px`; px-only properties (margins, `line-height` lengths) refuse `0%` instead of reading it as `0px` (owner decision 2026-12-10, law L012).
 - A CSS number over 1e9 in magnitude (`inline-size: 1e300px`, a breakpoint, a `flex` factor) is an error at its
   declaration, not saturated to ~9.2e12 on emission (law L012).
 - A CSS rule under `@media` conditions that can never hold together (dark inside light) is an error on each declaration, not dropped silently (law L012).
