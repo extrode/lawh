@@ -12,19 +12,19 @@ Build order. Each task is one branch off `dev` with its tests; break-check each 
   `src/kit/ui/raster/blend.byn`, `tests/raster.test.byn` — covers: R2, R3, R4, R13, R14, R25 — done when: types
   compile in the two modules; `mul` equals `round(x·y/255)` for all 65,536 (x, y); premultiply → scale → over
   matches hand-computed values.
-- [ ] T3 Damage normalization — files: `src/kit/ui/render/damage.byn`, `tests/damage.test.byn` — covers: R7 —
+- [x] T3 Damage normalization — files: `src/kit/ui/render/damage.byn`, `tests/damage.test.byn` — covers: R7 —
   done when: overlap fixpoint, least-waste merge with re-run, tie by lowest pair, window clip; the 9-rect acceptance
   case passes; a seeded property test shows output is non-overlapping, ≤ 8, inside the window, and covers every input
   pixel.
-- [ ] T4 Synthetic glyph source — files: `src/kit/ui/render/glyph-source.byn`, `tests/render.test.byn` — covers:
+- [x] T4 Synthetic glyph source — files: `src/kit/ui/render/glyph-source.byn`, `tests/render.test.byn` — covers:
   R12, R17 — done when: every (glyph, size) gives a deterministic mask with 0, partial and 255 coverage; phase ≠ 0
   fails.
-- [ ] T5 Software back end — files: `src/kit/ui/raster/buffer.byn`, `src/kit/ui/raster/raster.byn`,
+- [x] T5 Software back end — files: `src/kit/ui/raster/buffer.byn`, `src/kit/ui/raster/raster.byn`,
   `tests/raster.test.byn` — covers: R9, R10, R11, R13, R14, R15, R16, R16a, R2 (ring/fill) — done when: clear and
   draw within damage only (sentinel test); rounded rect plus border is one blend per pixel; glyphs placed at
   `(o + 32) >> 6`; `pixelsWritten` meets the R16 bound with 1 base plus 3 marks in 10×10 of 1920×1080; the LRU
   cache stays under its byte cap and evicts the oldest.
-- [ ] T6 Recorder — files: `src/kit/ui/render/recorder.byn`, `tests/render.test.byn` — covers: R1, R4, R5, R5a,
+- [x] T6 Recorder — files: `src/kit/ui/render/recorder.byn`, `tests/render.test.byn` — covers: R1, R4, R5, R5a,
   R5b, R6, R8 — done when: `setPaint` invalidates by `.paint`/`.geometry`/nothing; `frame` records only
   `paintIds`, damages old and new bounds, damages removed bounds, resizes damage the window; the 10,000-node
   one-leaf test records exactly 1 chunk; the idle frame gives 0 chunks, empty damage and 0 pixels; timing of R7 and
