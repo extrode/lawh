@@ -58,4 +58,6 @@ last frame the program presented before it asked for an event and none was left.
 End of stdin is `quit`. The host stops with exit 1 on a line it cannot parse, an unknown font handle, or a
 child that exits without `quit`; it exits with the child's status when that is not 0.
 
-Bayān 0.4.4 makes this possible: `Io.stdin.read(to:)` blocks and flushes stdout first (`byn_io_read_stdin_some`).
+Bayān makes this possible: `Io.stdin.read(to:)` waits for input and flushes stdout first. Since 0.5.1 it takes an
+`Untrusted` buffer, returns the filled part (`null` at end of input) and `uses suspend`, so every `kit.platform`
+call that reads a reply carries `suspend` up to its callers.

@@ -72,7 +72,7 @@ Dependencies:
 | Bayān | Path or local package deps (0.4.4 has none) | Yes, a demo package cannot import `local/lawh` | `kit` symlink beside the entry file (BYN2004 help says modules resolve next to the entry) |
 | Bayān | Streaming `Io.stdin.readLine(max:)` (0.5.0 only, breaking `read(to:)`) | No | Process per key, state in argv |
 | Bayān | Shaping, fonts, rasterizer (spec 003 not built) | Yes, for Lawh-drawn glyphs | CoreText shapes and draws each run |
-| Bayān pin | v0.4.4 (`scripts/install-bayan.sh`) | No | Stay; 0.5.0 breaks `stdin.read` and is not needed |
+| Bayān pin | v0.5.1 (`scripts/install-bayan.sh`), moved 2026-12-10 | No | `stdin.read` migrated to the `Untrusted` form; FFI and path deps are still absent in 0.5.1 |
 | Midad | Nothing; Midad is downstream of Lawh | No | — |
 
 ## Current work: phase 0 specs (headless core)
