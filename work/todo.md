@@ -19,6 +19,10 @@ Small, clear, and could be picked up without a design decision.
   committed text through `insertText:`. Needs a `compose <hex> <caret>` event in `kit.platform` and NSTextInputClient
   on the host's view. The live keyDown mapping (arrows, ⌘Z, Return) is checked by hand only; `--snapshot --keys`
   covers the event lines, not the keyCode table.
+- LOW (review 2026-12-10, fbdb4c5..15f3f84): the host drops Option, so ⌥←/⌥⌫ arrive as plain `left`/`backspace`;
+  word moves need `alt-` names in the key set (`demo/bidi-caret/macos/main.swift` keyDown, contract 001).
+- LOW (review 2026-12-10, fbdb4c5..15f3f84): `--fake-host` in `demo/bidi-caret/main.byn` accepts only
+  left/right/home/end, so `scripts/demo-check.sh` cannot replay up/down, shift-, edit keys or `text` events.
 - Replace kit.ui.node's `u32` state word with `Set<StateFlag>` when Bayān ships `Set<T>` (not in 0.4.4).
 - Rename `StateFlag.ticked` to `checked` if Bayān ever makes `checked` contextual; it is a reserved keyword in 0.4.4.
 - kit.ui.node `dump` carries its depth (O(n)), but no test fails if it goes back to `depthAt` per node: `dump` is not
