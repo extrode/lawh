@@ -1,6 +1,6 @@
 # 003 — Renderer: display list, damage, software back end, golden images
 Status: done 2026-12-10 (approved and amended the same day; every acceptance criterion met, R14 on Linux x64 by
-`docs/handoffs/2026-12-10-1001-ccc-linux-goldens-result.md`; law tasks T12–T23 wait for enactment)
+`docs/handoffs/2026-12-10-1001-ccc-linux-goldens-result.md`; laws L001, L002, L003, L005 enacted and proven, L004 and L006 retired)
 Created: 2026-12-09
 
 ## Problem
@@ -92,11 +92,11 @@ plugs in later by consuming the same list and damage.
 - R6 For every node whose chunk is re-recorded, the frame's damage includes its previous bounds and its new bounds
   (bounds include every pixel its primitives can touch, clipped by its ancestors' clips and the window). A removed
   node damages its previous bounds. A new window or a resize damages the whole window.
-- R7 Damage is a list of at most 8 non-overlapping rectangles inside the window (Q4 (b)). It is built in this order:
-  (1) every pair of overlapping rectangles is replaced by their bounding rectangle, repeated until no two overlap
-  (transitively); (2) while there are more than 8, the pair whose bounding rectangle wastes the least area (bounding
-  area minus the area the pair covers) is merged, then step (1) runs again, since the merged rectangle may overlap
-  others. Ties break by lowest index pair. Merging only grows the area, never drops a damaged pixel.
+- R7 Damage is a list of at most 8 non-overlapping rectangles inside the window, and merging never drops a damaged
+  pixel. If a frame collects more than 64 raw rectangles, they collapse immediately to their single bounding
+  rectangle; otherwise, overlapping pairs are merged transitively into their bounding rectangle, and while more than 8
+  remain, the pair with the least wasted bounding area (ties broken by lowest index pair) is merged followed by another
+  transitive overlap pass. (Amended 2026-12-10 by the owner, Neon's text: the 64 cap bounds the O(k³) merge.)
 - R8 A frame with no pending paint has empty damage, records no chunk and calls no back-end drawing. (Constitution:
   zero work when idle.)
 

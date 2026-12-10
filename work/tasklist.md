@@ -82,4 +82,7 @@ Dependencies:
 - [x] T3 Spec 003 renderer: display list per node, damage in the back-end contract, software rasterizer, golden-image harness — done when: spec approved (draft written: `docs/specs/003-renderer/003-spec.md`)
 - [x] T4 Spec 004 layout: flex subset, measure/arrange, logical→physical per node — done when: spec approved (draft written: `docs/specs/004-layout/004-spec.md`)
 - [x] T5 Spec 005 style compiler: CSS subset, selectors, build-time cascade into typed groups, rejects unknown — done when: spec approved (draft written: `docs/specs/005-style-compiler/005-spec.md`)
-- [ ] T6 Build spec 003 renderer (`docs/specs/003-renderer/003-tasks.md`) — done when: every task there is ticked; T1–T10 merged 2026-12-10, T11 (Linux goldens) waits for the user's yes, T12–T23 wait for law enactment
+- [ ] T6 Build spec 003 renderer (`docs/specs/003-renderer/003-tasks.md`) — done when: every task there is ticked; T1–T11 merged 2026-12-10, T12–T23 wait for law enactment
+- [x] T7 Build spec 004 layout (`docs/specs/004-layout/004-tasks.md`) — done when: T1–T14 merged; T15–T22 wait for law enactment
+- [ ] T8 Build spec 005 style compiler (`docs/specs/005-style-compiler/`) — done when: plan and tasks written, every
+  task ticked

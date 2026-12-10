@@ -48,7 +48,8 @@ Small, clear, and could be picked up without a design decision.
   (`src/kit/ui/text/caret.byn:31`); an empty line at byte x > 0 would insert at the paragraph start. Store the
   line start in `CaretStops`; test `line(from: x, until: x)`.
 - Spec 003 renderer: `Renderer.render` rebuilds `frame.order` from `table.nodes()` on every non-idle frame, O(nodes) even when one leaf changed; cache the order and update it on reorder/insert/remove when a profile shows it matters.
-- Spec 003 R7 cost (review 2026-12-10): `Damage.normalized` is O(k³) in raw rects; a frame re-recording 10,000 separate nodes (a theme change) gives k = 20,000 and effectively hangs. Pre-merging old and new bounds (plan Risks) does not change the order. Needs a spec amendment (owner): e.g. above N raw rects, start from their bounding rect.
+- Spec 003 R7 cost: owner amended R7 2026-12-10 (over 64 raw rects collapse to their bounding rect); built as 003 T24.
+- Spec 005 plan (Neon, 2026-12-10): a theme change invalidates the root once, not 20,000 leaf rectangles.
 - Spec 003 (review 2026-12-10): `Software.draw` tests every chunk in `frame.order` per damage rect, O(damage × nodes) per non-idle frame; same remedy as the order cache above.
 - Spec 003/004/005 integration: `Table.service()` hands paint and removed ids to its one caller and `Renderer.render` calls it; a layout or style pass that services the table first would drop them (old bounds never damaged). Decide in the 004/005 plans who services once per frame and how the renderer gets the result.
 - Spec 003 L005/R25: `kit.ui.raster` imports only `kit.ui.render`, but that module holds the recorder, which imports `kit.ui.node`, so back ends still depend on the node table transitively. Splitting the contract types into their own module would make the import check mean what L005 says.
@@ -70,6 +71,17 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 - Bayān gap: 0.4.4 rejects a non-particle label on a required parameter (BYN5008/BYN5006, e.g. `missing bool missing`), though spec §10 (revised 2026-12-04) says the label is "otherwise its own name"; kit.ui.text works around it with particles and small structs
 - Bayān 0.4.4 gap: a public free function added to `kit.ui.text` (`caretStops`, even a one-line `caretProbe(i64 x)` in bidi.byn) is BYN2001 "not defined" from `tests/`, while `graphemeEnd` resolves; caret stops are a static `CaretLayout.stops(text, for:)` instead. Find the rule and file it upstream.
 - Demo: `bayan run`/`build demo/bidi-caret/main.byn` prints 8 BYN5014 warnings (stderr) for words in bidi.byn that the root `package.byn` grammar already lists; the root grammar does not reach a script outside the package. Harmless; a demo `package.byn` might silence it.
+- Column flex automatic minimum (spec 004 R9): uses the item's content height including its own specified block size; CSS ignores the specified size there (row direction does, via `Fit.contentMin`). src/kit/ui/layout/flex.byn
+- MEDIUM (review 2026-12-10, feat/004-layout): spec 004 R6 promises one measure per distinct key per frame, but 3
+  cache slots per node (R6 allows 2–4) re-measure in rows nested 3 deep (85 of 127 measures repeated); 4 slots still
+  repeat. Needs a spec call: a per-frame intrinsic-size memo outside the slots, or R6 relaxed. `layout.byn` `compute`.
+- MEDIUM (review 2026-12-10, feat/004-layout): `borderBox`/`edgesOf`/`hasBox` walk the anchor chain per call, so
+  `place` and a missed `hitTest` are O(n·depth) (11,111 nodes: ~0.75 ms per missed hit). Cache window rects per pass.
+- LOW (review 2026-12-10, feat/004-layout): column flex base size from content is clamped by the item's min/max block
+  size (row is fixed via `Fit.contentMax`); and the scaled shrink factor uses the border-box base, CSS the inner base
+  (`flex.byn` shrink loop).
+- LOW (review 2026-12-10, feat/004-layout): `Renderer.render(through: order)` drops a held chunk whose node is not in
+  `order` (a node painted but not laid out since its insert). Draw the rest after, or assert.
 
 ## Dropped
 

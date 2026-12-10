@@ -5,7 +5,7 @@ Spec: ./004-spec.md
 
 A new module `kit.ui.layout` holds a `Layout` struct beside the node table, the way spec 003's `Renderer` does: per
 slot, generation-checked state that outlives the frame (style, direction, parent-relative offset, size, measure cache,
-absolute-descendant list), and one entry point, `layout.run(ref table, at: width, by: height, using: measurer)`, called
+absolute-descendant list), and one entry point, `layout.run(ref table, at: width, by: height, through: measurer)`, called
 before `Renderer.render` each frame. It walks the table from the root, descending only into nodes with the layout or
 descendant mark, nodes whose available size changed, and absolute descendants R11a marked. Measure and arrange are two
 functions over the same walk: arrange calls measure on each child with a probe, measure hits the node's cache first.
@@ -38,6 +38,10 @@ Rejected:
   list built under the provided arena and dropped before `reset` leaves the table's own lists intact; if it does not,
   scratch falls back to lists owned by `Layout` and cleared (not freed) each frame, which meets R20's intent (no
   per-frame heap growth) and is noted as the fallback.
+  **Probe result (T1):** passed. Scratch lists built under `provide alloc: arena` are released by `reset` with the
+  test allocator's leak check on, and a `List` made outside the block and grown inside it keeps its data after
+  `reset` and after the arena's memory is reused, so 0.4.4 lists keep the allocator they were made with. `run`
+  makes one `Arena` per non-idle frame and drops it at the end (R20); no fallback.
 
 ## Changes by area
 
@@ -54,10 +58,12 @@ Rejected:
   `Layout.setText(id, handle)` records it and marks content.
 - `src/kit/ui/layout/physical.byn` — per-node logical → physical mapping (R4, R5): margins/padding/border by own
   direction; position in parent by parent's direction; absolute insets by the containing block's direction.
-- `src/kit/ui/layout/cache.byn` — measure cache, **3 slots** per node (R6): one for the definite probe arrange makes,
+- measure cache (in `layout.byn`, built there rather than in a `cache.byn`), **3 slots** per node (R6): one for the definite probe arrange makes,
   one for min-content, one for max-content, which is what flex asks of a child in a frame; round-robin replacement.
-  Cleared when the node is marked for layout. Key compares f64 bits exactly.
-- `src/kit/ui/layout/block.byn` — block flow (R7, R8, R12): border-box, margins add, children stacked on the block
+  Cleared when the node is marked for layout. Key compares f64 bits exactly, and holds the percent bases (width and
+  height) and the parent's direction besides the probe, since each changes the answer. Only measure-only results are
+  cached; the arrange of this frame answers a repeat of its own key.
+- block flow (in `layout.byn`, not a `block.byn`) (R7, R8, R12): border-box, margins add, children stacked on the block
   axis.
 - `src/kit/ui/layout/flex.byn` — CSS flex §9 for R3's fields (R9, R9a, R12): line collection, flexible-length
   resolution with min/max freezing loop, main/cross alignment, wrap, `align-content`, `gap`, `order` as a stable sort
@@ -79,8 +85,8 @@ Rejected:
   or positioning is used).
 - `src/kit/ui/testkit/measurer.byn` — `FakeMeasurer : IMeasurer` (A7): fixed advance per char, greedy breaks at
   spaces, counters `shapes` and `probes`.
-- `testdata/layout/*.txt` + `tools/layout/gen-goldens.byn` + `tests/layout-goldens-cases.test.byn` — hand-written
-  expected dumps (A1), embedded by a tool modelled on `tools/node/gen-goldens.byn`, with a freshness check added to
+- `testdata/layout/*.txt` + `tools/node/gen-goldens.byn` (given a prefix and names) + `tests/layout-goldens-cases.test.byn` —
+  hand-written expected dumps (A1), embedded by the node golden tool rather than a copy of it, with a freshness check added to
   `scripts/check-goldens.sh`.
 - `tests/layout-*.test.byn` — units per file above, goldens (A1, A2, A3), incremental (A4, A5), hit-testing (A6),
   absolute (A8), tall (A9), measurer counters (A7), seeded incremental-equals-full.
@@ -97,7 +103,7 @@ public struct Layout {
     public static Layout make() uses alloc
     public void setStyle(ref this, ref Table table, for NodeId id, to LayoutStyle style) uses alloc fails NodeError
     public void setText(ref this, ref Table table, for NodeId id, to u32 paragraph) uses alloc fails NodeError
-    public Pass run(ref this, ref Table table, at f64 width, by f64 height, using dyn ref IMeasurer m) uses alloc
+    public Pass run(ref this, ref Table table, at f64 width, by f64 height, through dyn ref IMeasurer m) uses alloc
     public Rect borderBox(ref this, ref Table table, of NodeId id)   // snapped, window coords
     public Rect contentBox(ref this, ref Table table, of NodeId id)
     public Overflow overflow(ref this, of NodeId id)
@@ -134,13 +140,13 @@ Per-slot state (generation-checked against the table, like `Renderer`): `style`,
 | R2 | measurer.byn `IMeasurer` (as `dyn ref`, rejected `Owned<dyn>` noted); testkit FakeMeasurer |
 | R3 | style.byn |
 | R4, R5 | physical.byn |
-| R6 | cache.byn (3 slots) |
-| R7, R8 | block.byn |
+| R6 | layout.byn cache (3 slots) |
+| R7, R8 | layout.byn block flow |
 | R9 | flex.byn |
 | R9a | flex.byn order sort; hit.byn paintOrder |
 | R10 | layout.byn none skip; hit.byn |
 | R11, R11a | positioned.byn |
-| R12 | block.byn, flex.byn (min wins; overflow reported) |
+| R12 | layout.byn, flex.byn (min wins; overflow reported) |
 | R13 | layout.byn walk; offsets in per-slot state |
 | R14 | layout.byn marks; node.byn `settleLayout` |
 | R15 | layout.byn early exit; A4 zero-measure test |
