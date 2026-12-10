@@ -1,0 +1,658 @@
+/// kit.css selectors: one complex selector, as tokens, to compiled selectors (spec 005, R3, R3a, R4).
+///
+/// A complex selector is compounds joined by descendant (space) and child (`>`) combinators. `:is()` expands the
+/// selector into several compiled selectors, each with the specificity of the most specific `:is` argument (CSS
+/// Selectors 4); `:not()` takes simple selectors and becomes forbidden items. Type selectors name a node role in
+/// kebab case (`list-item`) or as the enum case (`listItem`). A selector that can match nothing, or that uses a form
+/// on the cut list, is an error at its token. `:root` is not handled here; the parser must treat it before this.
+import kit.ui.node
+
+public enum Relation {
+    descendant
+    child
+}
+
+/// The sub-group a rule fills: none is the node itself.
+public enum SubGroup {
+    none
+    placeholder
+    selection
+}
+
+/// One structural test on the node's place among its siblings: index `i` (1-based, from the start or the end)
+/// matches when `i = a*n + b` for some `n >= 0`. `negated` turns it into the opposite.
+public struct Structural {
+    public i64 a
+    public i64 b
+    public bool fromEnd
+    public bool negated
+}
+
+/// One compound selector. `flags` and `notFlags` are masks of `1 << StateFlag.ordinal`; `notRoles` is a mask of
+/// `1 << Role.ordinal`. `id` is empty when there is none; `notIds` are forbidden ids. `specA`, `specB` and `specC`
+/// are the compound's own specificity.
+public struct Compound {
+    public bool hasRole
+    public Role role
+    public u32 notRoles
+    public List<string> classes
+    public List<string> notClasses
+    public string id
+    public List<string> notIds
+    public u32 flags
+    public u32 notFlags
+    public List<Structural> structural
+    public i32 specA
+    public i32 specB
+    public i32 specC
+
+    public static Compound make() uses alloc {
+        return Compound {
+            hasRole: false, role: .generic, notRoles: 0, classes: List<string>(), notClasses: List<string>(), id: "",
+            notIds: List<string>(), flags: 0, notFlags: 0, structural: List<Structural>(), specA: 0, specB: 0, specC: 0,
+        }
+    }
+
+    Compound copy() uses alloc {
+        var c = Compound.make()
+        c.hasRole = hasRole
+        c.role = role
+        c.notRoles = notRoles
+        for s in classes {
+            c.classes.append(s)
+        }
+        for s in notClasses {
+            c.notClasses.append(s)
+        }
+        c.id = id
+        for s in notIds {
+            c.notIds.append(s)
+        }
+        c.flags = flags
+        c.notFlags = notFlags
+        for s in structural {
+            c.structural.append(s)
+        }
+        c.specA = specA
+        c.specB = specB
+        c.specC = specC
+        return move c
+    }
+
+    /// Adds everything in `o` to this compound. Returns the contradiction when there is one, else an empty string.
+    string merge(ref this, Compound o) uses alloc {
+        if o.hasRole {
+            return $"two different types `{roleName(role)}` and `{roleName(o.role)}` on one element" if hasRole && role != o.role
+            return $"type `{roleName(o.role)}` is both required and excluded" if (notRoles & roleBit(o.role)) != 0
+            hasRole = true
+            role = o.role
+        }
+        if o.notRoles != 0 {
+            return $"type `{roleName(role)}` is both required and excluded" if hasRole && (o.notRoles & roleBit(role)) != 0
+            notRoles |= o.notRoles
+        }
+        for c in o.classes {
+            return $"class `.{c}` is both required and excluded" if listHas(notClasses, for: c)
+            classes.append(c) unless listHas(classes, for: c)
+        }
+        for c in o.notClasses {
+            return $"class `.{c}` is both required and excluded" if listHas(classes, for: c)
+            notClasses.append(c) unless listHas(notClasses, for: c)
+        }
+        if o.id.length > 0 {
+            return $"two different ids `#{id}` and `#{o.id}` on one element" if id.length > 0 && id != o.id
+            return $"id `#{o.id}` is both required and excluded" if listHas(notIds, for: o.id)
+            id = o.id
+        }
+        for n in o.notIds {
+            return $"id `#{n}` is both required and excluded" if id == n
+            notIds.append(n) unless listHas(notIds, for: n)
+        }
+        let both = (flags | o.flags) & (notFlags | o.notFlags)
+        if both != 0 {
+            for f in StateFlag.values {
+                return $"state `{f}` is both required and excluded" if (both & flagMask(f)) != 0
+            }
+        }
+        flags |= o.flags
+        notFlags |= o.notFlags
+        for s in o.structural {
+            var seen = false
+            for e in structural {
+                if e.a == s.a && e.b == s.b && e.fromEnd == s.fromEnd {
+                    return "a structural test is both required and excluded" if e.negated != s.negated
+                    seen = true
+                }
+            }
+            structural.append(s) unless seen
+        }
+        specA += o.specA
+        specB += o.specB
+        specC += o.specC
+        return ""
+    }
+}
+
+/// An ancestor step: `relation` joins `compound` to the step nearer the subject (the subject for the first step).
+public struct Step {
+    public Relation relation
+    public Compound compound
+}
+
+public struct CompiledSelector {
+    public Compound subject
+    public List<Step> ancestors
+    public SubGroup target
+    public i32 specA
+    public i32 specB
+    public i32 specC
+    public bool usesStructural
+}
+
+public struct Selectors {
+    /// Compiles one complex selector. The result is empty when an error went to `diags`.
+    public static List<CompiledSelector> compile(ReadOnlySpan<Token> tokens, as i32 file, to ref Diagnostics diags) uses alloc {
+        var p = SelParser { toks: List<Token>(), pos: 0, file: file, bad: false, sub: .none, subTok: nil(tokens) }
+        for t in tokens {
+            p.toks.append(t)
+        }
+        if p.toks.length == 0 || p.toks[p.toks.length - 1].kind != .end {
+            var e = nil(tokens)
+            if p.toks.length > 0 {
+                e = p.toks[p.toks.length - 1]
+            }
+            e.kind = .end
+            e.text = ""
+            p.toks.append(e)
+        }
+        return p.selector(to: ref diags)
+    }
+}
+
+/// A token for a place that has none.
+Token nil(ReadOnlySpan<Token> like) {
+    var line: i64 = 1
+    var column: i64 = 1
+    if like.length > 0 {
+        line = like[0].line
+        column = like[0].column
+    }
+    return Token { kind: .end, text: "", value: 0.0, unit: "", file: 0, line: line, column: column, start: 0, end: 0 }
+}
+
+bool listHas(List<string> xs, for string x) {
+    for y in xs {
+        return true if y == x
+    }
+    return false
+}
+
+u32 flagMask(StateFlag f) => u32(1) << f.ordinal
+u32 roleBit(Role r) => u32(1) << r.ordinal
+
+string roleName(Role r) => kebab($"{r}")
+
+/// `listItem` as `list-item`.
+string kebab(string name) uses alloc {
+    var buf = StrBuf(capacity: 32)
+    var from: i64 = 0
+    var i: i64 = 0
+    for b in name.bytes {
+        if b >= 65 && b <= 90 {
+            buf.append(name[from..i])
+            buf.append("-")
+            buf.append(name[i..i + 1].lowercased())
+            from = i + 1
+        }
+        i += 1
+    }
+    buf.append(name[from..name.length])
+    return buf.finish().copy()
+}
+
+/// The role a type selector names, or null.
+Role? roleNamed(string name) uses alloc {
+    for r in Role.values {
+        return r if name == $"{r}" || name == roleName(r)
+    }
+    return null
+}
+
+/// The state flag a pseudo-class maps to, or null.
+StateFlag? flagNamed(string name) {
+    switch name {
+        case "hover": return .hover
+        case "active": return .pressed
+        case "focus": return .focused
+        case "focus-visible": return .focusVisible
+        case "disabled": return .disabled
+        case "checked": return .ticked
+        case "selected": return .selected
+        case "expanded": return .expanded
+        case "loading": return .loading
+        default: return null
+    }
+}
+
+i64? digitsOf(string s) {
+    return null if s.length == 0
+    var v: i64 = 0
+    for b in s.bytes {
+        return null if b < 48 || b > 57
+        v = v * 10 + i64(b - 48)
+    }
+    return v
+}
+
+/// A signed integer such as `3`, `+3` or `-3`.
+i64? signedOf(string s) {
+    return null if s.length == 0
+    if s.bytes[0] == 45 {
+        let v = digitsOf(s[1..s.length]) ?? return null
+        return -v
+    }
+    if s.bytes[0] == 43 {
+        return digitsOf(s[1..s.length])
+    }
+    return digitsOf(s)
+}
+
+/// `odd`, `even`, `n`, `2n`, `-n+3`, `2n+1` or `5`, spaces already removed.
+Structural? nthOf(string s) {
+    return Structural { a: 2, b: 1, fromEnd: false, negated: false } if s == "odd"
+    return Structural { a: 2, b: 0, fromEnd: false, negated: false } if s == "even"
+    let at = s.position("n")
+    if at is null {
+        let b = signedOf(s) ?? return null
+        return Structural { a: 0, b: b, fromEnd: false, negated: false }
+    }
+    let k = at
+    let head = s[0..k]
+    let tail = s[k + 1..s.length]
+    var a: i64 = 1
+    if head == "-" {
+        a = -1
+    } else if head != "" && head != "+" {
+        a = signedOf(head) ?? return null
+    }
+    var b: i64 = 0
+    if tail != "" {
+        return null if tail.bytes[0] != 43 && tail.bytes[0] != 45
+        b = signedOf(tail) ?? return null
+    }
+    return Structural { a: a, b: b, fromEnd: false, negated: false }
+}
+
+/// Pseudo-class names, for the near-miss hint.
+List<string> pseudoNames() uses alloc {
+    var names = List<string>()
+    for n in ["hover", "active", "focus", "focus-visible", "disabled", "checked", "selected", "expanded", "loading", "first-child", "last-child", "nth-child", "not", "is"] {
+        names.append(n)
+    }
+    return move names
+}
+
+/// True when `a` is more specific than `b`.
+bool moreSpecific(Compound a, to Compound b) {
+    return a.specA > b.specA if a.specA != b.specA
+    return a.specB > b.specB if a.specB != b.specB
+    return a.specC > b.specC
+}
+
+struct SelParser {
+    List<Token> toks
+    i64 pos
+    i32 file
+    bool bad
+    SubGroup sub
+    Token subTok
+
+    Token current() => toks[pos < toks.length ? pos : toks.length - 1]
+
+    Token peek(i64 ahead) => toks[pos + ahead < toks.length ? pos + ahead : toks.length - 1]
+
+    void skipSpace(ref this) {
+        while current().kind == .whitespace {
+            pos += 1
+        }
+    }
+
+    void report(ref this, Token t, as string message, for string fix, to ref Diagnostics diags) uses alloc {
+        bad = true
+        diags.error(file, at: t.line, by: t.column, as: message, for: fix)
+    }
+
+    /// A form on the cut list: the message names it and the fix is its alternative.
+    void cut(ref this, Token t, as string name, to ref Diagnostics diags) uses alloc {
+        let fix = Properties.alternative(name) ?? ""
+        report(t, as: $"`{name}` is not supported in selectors.", for: fix, to: ref diags)
+    }
+
+    List<CompiledSelector> selector(ref this, to ref Diagnostics diags) uses alloc {
+        var groups = List<List<Compound>>()
+        var rels = List<Relation>()
+        skipSpace()
+        while true {
+            let alts = compound(nested: false, to: ref diags)
+            return List<CompiledSelector>() if bad
+            groups.append(move alts)
+            var sawSpace = false
+            while current().kind == .whitespace {
+                pos += 1
+                sawSpace = true
+            }
+            let t = current()
+            break if t.kind == .end
+            if t.kind == .delim && t.text == ">" {
+                pos += 1
+                skipSpace()
+                rels.append(.child)
+            } else if t.kind == .delim && (t.text == "+" || t.text == "~") {
+                cut(t, as: t.text, to: ref diags)
+                return List<CompiledSelector>()
+            } else if sawSpace {
+                rels.append(.descendant)
+            } else {
+                report(t, as: $"Unexpected `{t.text}` in a selector.", for: "", to: ref diags)
+                return List<CompiledSelector>()
+            }
+            if sub != .none {
+                report(subTok, as: "A pseudo-element can only end a selector.", for: "Put the pseudo-element on the last compound.", to: ref diags)
+                return List<CompiledSelector>()
+            }
+        }
+        return build(groups, to: rels)
+    }
+
+    /// Every combination of the compounds' alternatives, in order.
+    List<CompiledSelector> build(List<List<Compound>> groups, to List<Relation> rels) uses alloc {
+        var result = List<CompiledSelector>()
+        var total: i64 = 1
+        for g in groups {
+            total *= g.length
+        }
+        let last = groups.length - 1
+        for k in 0..total {
+            var rest = k
+            var picks = List<Compound>()
+            for g in groups {
+                picks.append(g[rest % g.length].copy())
+                rest = rest / g.length
+            }
+            var sel = CompiledSelector {
+                subject: picks[last].copy(), ancestors: List<Step>(), target: sub,
+                specA: picks[last].specA, specB: picks[last].specB, specC: picks[last].specC, usesStructural: picks[last].structural.length > 0,
+            }
+            var j = last - 1
+            while j >= 0 {
+                sel.ancestors.append(Step { relation: rels[j], compound: picks[j].copy() })
+                sel.specA += picks[j].specA
+                sel.specB += picks[j].specB
+                sel.specC += picks[j].specC
+                sel.usesStructural = true if picks[j].structural.length > 0
+                j -= 1
+            }
+            sel.specC += 1 if sub != .none
+            result.append(move sel)
+        }
+        return move result
+    }
+
+    /// One compound; the alternatives `:is()` makes. Empty with `bad` set on an error.
+    List<Compound> compound(ref this, bool nested, to ref Diagnostics diags) uses alloc {
+        var acc = List<Compound>()
+        acc.append(Compound.make())
+        var items: i64 = 0
+        sub = .none
+        while true {
+            let t = current()
+            var item = List<Compound>()
+            if t.kind == .ident {
+                if items > 0 {
+                    report(t, as: $"Unexpected `{t.text}`; a type selector must come first in a compound.", for: "", to: ref diags)
+                    return List<Compound>()
+                }
+                let r = roleNamed(t.text)
+                if r is null {
+                    var names = List<string>()
+                    for x in Role.values {
+                        names.append(roleName(x))
+                    }
+                    let near = Suggest.nearest(t.text, from: names.span)
+                    let fix = near is null ? "Use a node role such as `button` or `list-item`." : $"Did you mean `{near ?? ""}`?"
+                    report(t, as: $"Unknown type `{t.text}`: it is not a node role.", for: fix, to: ref diags)
+                    return List<Compound>()
+                }
+                var c = Compound.make()
+                c.hasRole = true
+                c.role = r
+                c.specC = 1
+                item.append(move c)
+                pos += 1
+            } else if t.kind == .delim && t.text == "*" {
+                if items > 0 {
+                    report(t, as: "Unexpected `*`; it must come first in a compound.", for: "", to: ref diags)
+                    return List<Compound>()
+                }
+                item.append(Compound.make())
+                pos += 1
+            } else if t.kind == .delim && t.text == "." {
+                let n = peek(1)
+                if n.kind != .ident {
+                    report(t, as: "A `.` must be followed by a class name.", for: "", to: ref diags)
+                    return List<Compound>()
+                }
+                var c = Compound.make()
+                c.classes.append(n.text)
+                c.specB = 1
+                item.append(move c)
+                pos += 2
+            } else if t.kind == .hash {
+                var c = Compound.make()
+                c.id = t.text[1..t.text.length]
+                c.specA = 1
+                item.append(move c)
+                pos += 1
+            } else if t.kind == .openBracket {
+                cut(t, as: "[attribute]", to: ref diags)
+                return List<Compound>()
+            } else if t.kind == .colon {
+                pos += 1
+                if current().kind == .colon {
+                    pos += 1
+                    pseudoElement(t, for: nested, to: ref diags)
+                    return List<Compound>() if bad
+                    items += 1
+                    break
+                }
+                item = pseudoClass(t, to: ref diags)
+                return List<Compound>() if bad
+            } else {
+                break
+            }
+            items += 1
+            var next = List<Compound>()
+            var conflict = ""
+            for a in acc {
+                for b in item {
+                    var m = a.copy()
+                    let why = m.merge(b)
+                    if why == "" {
+                        next.append(move m)
+                    } else {
+                        conflict = why if conflict == ""
+                    }
+                }
+            }
+            if next.length == 0 {
+                report(t, as: $"This selector can never match: {conflict}.", for: "Remove one of the two.", to: ref diags)
+                return List<Compound>()
+            }
+            acc = move next
+        }
+        if items == 0 {
+            report(current(), as: "Expected a selector here.", for: "", to: ref diags)
+            return List<Compound>()
+        }
+        return move acc
+    }
+
+    /// After `::`; sets `sub`.
+    void pseudoElement(ref this, Token start, for bool nested, to ref Diagnostics diags) uses alloc {
+        let n = current()
+        if n.kind != .ident {
+            report(start, as: "`::` must be followed by a pseudo-element name.", for: "", to: ref diags)
+            return
+        }
+        pos += 1
+        if nested {
+            report(start, as: "A pseudo-element is not allowed inside `:is()` or `:not()`.", for: "", to: ref diags)
+        } else if n.text == "placeholder" {
+            sub = .placeholder
+            subTok = start
+        } else if n.text == "selection" {
+            sub = .selection
+            subTok = start
+        } else if n.text == "before" || n.text == "after" {
+            cut(start, as: $"::{n.text}", to: ref diags)
+        } else {
+            report(start, as: $"Unknown pseudo-element `::{n.text}`.", for: "Use `::placeholder` or `::selection`.", to: ref diags)
+        }
+    }
+
+    /// After `:`; the item the pseudo-class adds, as alternatives.
+    List<Compound> pseudoClass(ref this, Token start, to ref Diagnostics diags) uses alloc {
+        var item = List<Compound>()
+        let n = current()
+        pos += 1
+        var c = Compound.make()
+        if n.kind == .ident {
+            let f = flagNamed(n.text)
+            if f is not null {
+                c.flags = flagMask(f)
+                c.specB = 1
+            } else if n.text == "first-child" {
+                c.structural.append(Structural { a: 0, b: 1, fromEnd: false, negated: false })
+                c.specB = 1
+            } else if n.text == "last-child" {
+                c.structural.append(Structural { a: 0, b: 1, fromEnd: true, negated: false })
+                c.specB = 1
+            } else if n.text == "before" || n.text == "after" {
+                cut(start, as: $"::{n.text}", to: ref diags)
+            } else {
+                let near = Suggest.nearest(n.text, from: pseudoNames().span)
+                let fix = near is null ? "Use a state such as `:hover` or `:disabled`." : $"Did you mean `:{near ?? ""}`?"
+                report(start, as: $"Unknown pseudo-class `:{n.text}`.", for: fix, to: ref diags)
+            }
+            item.append(move c)
+            return move item
+        }
+        if n.kind != .function {
+            report(start, as: "`:` must be followed by a pseudo-class name.", for: "", to: ref diags)
+            return move item
+        }
+        if n.text == "has" {
+            cut(start, as: ":has()", to: ref diags)
+        } else if n.text == "nth-child" {
+            var text = ""
+            while current().kind != .closeParen && current().kind != .end {
+                text = $"{text}{current().kind == .whitespace ? "" : current().text}"
+                pos += 1
+            }
+            let s = nthOf(text)
+            if current().kind != .closeParen || s is null {
+                report(start, as: $"`:nth-child({text})` is not an `an+b` form.", for: "Write `odd`, `even`, a number or `an+b`.", to: ref diags)
+            } else {
+                pos += 1
+                c.structural.append(s)
+                c.specB = 1
+            }
+        } else if n.text == "is" || n.text == "not" {
+            let args = arguments(start, to: ref diags)
+            if !bad {
+                var best = args[0].copy()
+                for a in args {
+                    best = a.copy() if moreSpecific(a, to: best)
+                }
+                if n.text == "is" {
+                    for a in args {
+                        var m = a.copy()
+                        m.specA = best.specA
+                        m.specB = best.specB
+                        m.specC = best.specC
+                        item.append(move m)
+                    }
+                    return move item
+                }
+                c.specA = best.specA
+                c.specB = best.specB
+                c.specC = best.specC
+                for a in args {
+                    let why = negate(a, to: ref c)
+                    if why != "" {
+                        report(start, as: why, for: "Give `:not()` single selectors such as `.a`, `#a`, `button` or `:hover`.", to: ref diags)
+                        break
+                    }
+                }
+            }
+        } else {
+            let near = Suggest.nearest(n.text, from: pseudoNames().span)
+            let fix = near is null ? "Use a state such as `:hover` or `:disabled`." : $"Did you mean `:{near ?? ""}`?"
+            report(start, as: $"Unknown pseudo-class `:{n.text}()`.", for: fix, to: ref diags)
+        }
+        item.append(move c)
+        return move item
+    }
+
+    /// The comma list of compounds inside `:is(` or `:not(`, all alternatives in one list.
+    List<Compound> arguments(ref this, Token start, to ref Diagnostics diags) uses alloc {
+        var all = List<Compound>()
+        while true {
+            skipSpace()
+            let alts = compound(nested: true, to: ref diags)
+            return List<Compound>() if bad
+            for a in alts {
+                all.append(a.copy())
+            }
+            skipSpace()
+            let t = current()
+            if t.kind == .comma {
+                pos += 1
+            } else if t.kind == .closeParen {
+                pos += 1
+                break
+            } else {
+                report(t, as: $"Unexpected `{t.text}` inside `:is()` or `:not()`; only compound selectors are supported there.", for: "", to: ref diags)
+                return List<Compound>()
+            }
+        }
+        return move all
+    }
+}
+
+/// Adds the opposite of the single simple selector `a` to `c`; returns why it cannot, else an empty string.
+string negate(Compound a, to ref Compound c) uses alloc {
+    var count: i64 = (a.hasRole ? 1 : 0) + a.classes.length + (a.id.length > 0 ? 1 : 0) + a.structural.length
+    for f in StateFlag.values {
+        count += 1 if (a.flags & flagMask(f)) != 0
+    }
+    return "`:not()` of a selector that matches everything can match nothing" if count == 0 && a.notRoles == 0 && a.notClasses.length == 0 && a.notFlags == 0 && a.notIds.length == 0
+    return "`:not()` takes one simple selector at a time; a compound or a nested `:not()` cannot be represented" if count != 1 || a.notRoles != 0 || a.notClasses.length != 0 || a.notFlags != 0 || a.notIds.length != 0
+    var one = Compound.make()
+    if a.hasRole {
+        one.notRoles = roleBit(a.role)
+    }
+    for k in a.classes {
+        one.notClasses.append(k)
+    }
+    if a.id.length > 0 {
+        one.notIds.append(a.id)
+    }
+    one.notFlags = a.flags
+    for s in a.structural {
+        one.structural.append(Structural { a: s.a, b: s.b, fromEnd: s.fromEnd, negated: true })
+    }
+    let why = c.merge(one)
+    return $"This selector can never match: {why}" if why != ""
+    return ""
+}
