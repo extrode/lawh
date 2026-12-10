@@ -85,4 +85,3 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - LOW (ccc css-min-percent-flush): a bare `0%` and `calc(50% - 50%)` still convert to `points 0` (src/kit/css/values.byn `convert`; the latter is asserted in tests/css-values.test.byn); only min/max/clamp folds keep percent. Decide whether every percent-only zero should stay percent.
 - Pipeline (plan 2026-12-10-002): text colour, font and size from the text group do not reach glyph runs; the caller shapes and sets runs (src/kit/ui/style/pipeline.byn).
 - Pipeline (plan 2026-12-10-002): the renderer draws one uniform border, so per-side border widths collapse to the block-start side.
-- LOW (pipeline review): `decorationOf` rounds border width alone while layout snaps box edges, so at fractional scales the drawn ring can be 1px off the content inset (src/kit/ui/style/pipeline.byn).
