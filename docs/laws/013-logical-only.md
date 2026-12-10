@@ -1,9 +1,10 @@
 ---
 id: L013
 title: No physical property reaches the compiled sheet
-status: proposed
+status: enacted
 kind: guard
 scope: src/kit/css/emit.byn
+enacted: 2026-12-10
 ---
 
 ## Statement

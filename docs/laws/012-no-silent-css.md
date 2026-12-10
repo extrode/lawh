@@ -1,9 +1,10 @@
 ---
 id: L012
 title: No silent CSS
-status: proposed
+status: enacted
 kind: property
 scope: src/kit/css/emit.byn
+enacted: 2026-12-10
 ---
 
 ## Statement

@@ -1,9 +1,10 @@
 ---
 id: L011
 title: An idle frame does no style work
-status: proposed
+status: enacted
 kind: invariant
 scope: src/kit/ui/style/resolver.byn
+enacted: 2026-12-10
 ---
 
 ## Statement

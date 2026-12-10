@@ -85,7 +85,8 @@ output to nodes, restyling only what changed.
   - `::selection` → the selection sub-group of the paint group: `color`, `background-color`. A field no rule sets
     takes the engine initial value.
 - R4 A selector that can match nothing is an error: an unknown type, an unknown pseudo-class, or a contradiction the
-  compiler can prove (`:checked:not(:checked)`, a role that can never have the state).
+  compiler can prove (`:checked:not(:checked)`). (Owner 2026-12-10: the example "a role that can never have the
+  state" is dropped until spec 001 has a role/state table; `Table.setFlag` accepts any flag on any role today.)
 - R5 Cascade: specificity, then source order across the import order. Inherited properties are the font family,
   size, weight and line height, `letter-spacing`, `text-align`, `white-space`, `overflow-wrap`, `color` and
   `direction`. Every other property takes the engine initial value
