@@ -29,19 +29,19 @@ Build order. Each task is one branch off `dev` with its tests; break-check each 
   `paintIds`, damages old and new bounds, damages removed bounds, resizes damage the window; the 10,000-node
   one-leaf test records exactly 1 chunk; the idle frame gives 0 chunks, empty damage and 0 pixels; timing of R7 and
   assembly on 10k noted in the PR text.
-- [ ] T7 Test kit: PNG and golden compare — files: `src/kit/ui/testkit/png.byn`, `src/kit/ui/testkit/golden.byn`,
+- [x] T7 Test kit: PNG and golden compare — files: `src/kit/ui/testkit/png.byn`, `src/kit/ui/testkit/golden.byn`,
   `tests/render-goldens.test.byn` — covers: R19, R20, R22 — done when: encode→decode round-trips; `checkFormat`
   rejects a wrong size, a non-stored block and 257×1; a one-pixel flip fails naming x, y, expected and actual.
-- [ ] T8 Test kit: stand-in shaper, scenes, edit generator — files: `src/kit/ui/testkit/shaper.byn`,
+- [x] T8 Test kit: stand-in shaper, scenes, edit generator — files: `src/kit/ui/testkit/shaper.byn`,
   `src/kit/ui/testkit/scenes.byn`, `src/kit/ui/testkit/edits.byn` — covers: R18, R24 — done when: a mixed
   Arabic/English line shapes to one glyph per cluster in visual order; scenes build; the generator is seeded and
   reproducible.
-- [ ] T9 Golden tool and goldens — files: `tools/golden/gen-goldens.byn`, `tests/golden/render/*.png`,
+- [x] T9 Golden tool and goldens — files: `tools/golden/gen-goldens.byn`, `tests/golden/render/*.png`,
   `tests/render-goldens-cases.test.byn`, `scripts/check-goldens.sh` — covers: R19, R20, R21, R23, R15 (import
   check) — done when: `render` writes the acceptance goldens (filled rect, rounded rect with border, partial-alpha
   overlap, nested clips, glyph run clipped at a damage edge, mixed Arabic/English line, translucent ring); `embed`
   output is fresh per the script; every golden test runs draw-twice; goldens land in their own `test:` commit.
-- [ ] T10 Incremental equals full — files: `tests/render.test.byn` — covers: R11, R24, R5a, R5b — done when: a few
+- [x] T10 Incremental equals full — files: `tests/render.test.byn` — covers: R11, R24, R5a, R5b — done when: a few
   hundred seeded edit sequences, plus the move-parent, clip-change, sibling-reorder and remove cases, give
   incremental buffers byte-equal to full renders.
 - [ ] T11 Cross-platform goldens — covers: R14 — done when: the suite passes on Linux x64 (ccc offload, asked
