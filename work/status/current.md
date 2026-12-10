@@ -6,9 +6,7 @@ Exactly **one** task, the one being worked on right now. Not a list: the list is
 and this is a window onto one entry of it. If two things are genuinely in flight, that is a fact
 worth seeing here rather than hiding, but it is the exception.
 
-- T8 Build spec 005 style compiler (`docs/specs/005-style-compiler/005-tasks.md`, T1–T15; laws L011–L013 drafted
-  proposed), on `feat/005-style-compiler`. Owner decisions 2026-12-10: opacity via a spec 003 addendum, `Length`
-  percent+offset pair via a spec 004 addendum.
+- Remove the Swift host once Bayān posts FFI (1)–(6) on its dev (`work/todo.md` Now-ish).
 
 Log (one line every 2 hours, newest last):
 
@@ -37,3 +35,4 @@ Log (one line every 2 hours, newest last):
 - 2026-12-10 merged to dev: `feat/003-renderer` (T1–T10, full review: 2 bugs fixed — oversized glyph mask kept past
   the cache limit, clear-colour change gave no damage; 5 findings to `work/todo.md`), `feat/host-row-keys` (midad
   ask: ⌘←/⌘→ send `row-left`/`row-right`). Spec 005 approved and amended (owner Q1–Q7, Neon's five); T5 ticked.
+- 2026-12-10 merged to dev: `feat/005-style-compiler` (T1–T15, 424 tests, 3 review rounds); L011–L013 proposed.
