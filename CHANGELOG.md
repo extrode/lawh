@@ -44,6 +44,8 @@ Merged into `dev`, not yet tagged.
   edits. Laws L007–L010 proposed, awaiting enactment.
 ### Changed
 - `Renderer.render` takes an optional paint order (`ReadOnlySpan<NodeId>`); without one it draws in tree order.
+- `Styler.childrenChanged` re-resolves the subtree of a child only when that child can match an ancestor step with a
+  structural pseudo-class, instead of every child subtree whenever the sheet has one.
 ### Fixed
 - The caret on an empty line sits at the line's start byte, not at the paragraph start (`CaretStops.lineStart`).
 - `min()`, `max()` and `clamp()` of percentages that fold to 0 give `0%`, not `0px` (`min(0%, 10%)`).
