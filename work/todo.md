@@ -53,6 +53,7 @@ Small, clear, and could be picked up without a design decision.
 - LOW perf (review 2026-12-10, perf/render-order-cache): `Pipeline.frame` always passes `through: layout.paintOrder` (src/kit/ui/style/pipeline.byn), so the renderer's cached pre-order never runs on the production path; `drawn` is still rebuilt O(order) per damaged frame. Cache or diff `layout.paintOrder` if a profile shows it.
 - LOW (review 2026-12-10, batch 4): the render-order cache key is `table.shape` + `table.nodeCount` (src/kit/ui/render/recorder.byn `refreshTree`); add `table.tag` so a Renderer handed a second table with equal counters rebuilds.
 - LOW (review 2026-12-10, fix/node-table-tag): `Layout.tag` is one field overwritten by every `ensure` (src/kit/ui/layout/layout.byn); a Layout that sees ids from two tables, or outlives a table rebuild, stamps stale tags and `changed`/`paintOrder` ids come back `gone`, skipped silently. Store the tag per table or assert one table per Layout.
+- LOW (review 2026-12-10, test/node-bidi-gaps): the O(n) `dump` test (`src/kit/ui/node/node.test.byn` ~164) counts only moves through the passed `moves` reference; a per-node depth lookup via public `depth(idAt(s))` or an uncounted loop stays O(n·depth) and passes. Count via a table-level step counter instead.
 
 ## Later
 
