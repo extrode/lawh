@@ -35,7 +35,6 @@ Small, clear, and could be picked up without a design decision.
   rejects an empty text; (5) a ligature spanning two clusters gives the second a zero-width edge on the wrong side.
 - Spec 003 R7 cost: owner amended R7 2026-12-10 (over 64 raw rects collapse to their bounding rect); built as 003 T24.
 - Spec 005 plan (Neon, 2026-12-10): a theme change invalidates the root once, not 20,000 leaf rectangles.
-- Spec 003/004/005 integration: `Table.service()` hands paint and removed ids to its one caller and `Renderer.render` calls it; a layout or style pass that services the table first would drop them (old bounds never damaged). Decide in the 004/005 plans who services once per frame and how the renderer gets the result.
 - LOW (review 2026-12-10, ebf9491..ec5cbfc): `tests/laws-style.test.byn:51-53` falls back to `t.root` when `append` fails, then edits its classes with only `childrenChanged` sent; unreachable on a live node, but the L011 harness would then make an unannounced edit.
 - LOW (review 2026-12-10, test/node-bidi-gaps): the O(n) `dump` test (`src/kit/ui/node/node.test.byn` ~164) counts only moves through the passed `moves` reference; a per-node depth lookup via public `depth(idAt(s))` or an uncounted loop stays O(n·depth) and passes. Count via a table-level step counter instead.
 

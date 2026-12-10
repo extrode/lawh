@@ -47,6 +47,7 @@ Merged into `dev`, not yet tagged.
   (`testdata/layout/`), an RTL-mirrors-LTR check, a 40,000-node tall test, and incremental-equals-full over seeded
   edits. Laws L007–L010 proposed, awaiting enactment.
 ### Changed
+- Law L005's Statement now names `kit.ui.render.contract` and forbids any import path from raster to `kit.ui.node` (owner, 2026-12-10). `scripts/check-service-callers.sh` holds `Renderer.render` as the only `Table.service()` caller (decision 2026-12-10-002).
 - `Renderer.render` reuses its draw list (`Frame.order`) while the order it is given holds: `Layout.paintOrderStamp`
   moves on each paint order rebuild and `Pipeline.frame` passes it as `orderStamp`; a node gaining or losing input,
   or a chunk turning empty or not, also rebuilds it. 10,000 nodes, one leaf's colour per frame: ~105 µs to ~57 µs.
