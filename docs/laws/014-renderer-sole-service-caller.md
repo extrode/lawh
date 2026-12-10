@@ -1,7 +1,10 @@
 ---
 id: L014
 title: Only the renderer services the node table
-status: proposed
+status: enacted
+enacted: 2026-12-10
+proof: scripts/check-service-callers.sh
+check: bash scripts/check-service-callers.sh
 kind: guard
 scope: src/kit/ui/render/recorder.byn
 ---
