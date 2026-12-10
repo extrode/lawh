@@ -45,6 +45,10 @@ Merged into `dev`, not yet tagged.
 ### Changed
 - `Renderer.render` takes an optional paint order (`ReadOnlySpan<NodeId>`); without one it draws in tree order.
 ### Fixed
+- Flex: an auto-height column container is as tall as its items' hypothetical main sizes, not their targets (0 before
+  §9.7), so its items no longer shrink to their minimum (CSS Flexbox §9.2 step 5).
+- Flex: a column item's automatic minimum is its content height capped by its own block size, not that size
+  (CSS Flexbox §4.5).
 - The caret on an empty line sits at the line's start byte, not at the paragraph start (`CaretStops.lineStart`).
 - `min()`, `max()` and `clamp()` of percentages that fold to 0 give `0%`, not `0px` (`min(0%, 10%)`).
 - The style compiler de-duplicates diagnostics with a map lookup, not a scan of every earlier one (was O(n²)).
