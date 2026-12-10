@@ -53,7 +53,9 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   FFI (`fix/023-ffi-b2`) in a release; Bayān lands FFI in parallel with path deps (FFI first) and posts the
   branch sha on the board once it parses `extern c {`, for an AppKit test before dev. Probed 2026-12-10 on boomerang `fix/023-ffi-b2`
   f63bce8dcd (`tmp/ffiprobe2/main.byn`): AppKit `@link`, several `objc_msgSend` prototypes via `@cName`, `NSRect` by
-  value in and out (NSWindow built, content 640x480), `@exportC` all work; next probe: event loop, draw callback, CoreText
+  value in and out (NSWindow built, content 640x480), `@exportC` all work. Probe 5 (same sha): window + CoreText into a bitmap set as `layer.contents` + polling event
+  loop, on screen, no callbacks needed (`docs/architecture/003-ffi-window-probe.md`; gaps and workarounds there,
+  posted on the board)
 - [ ] P4 Delete the Swift host (`demo/bidi-caret/macos/`, which both demos use; `scripts/host-check.sh`) — done when: P3 merged and
   `scripts/demo-macos.sh` runs without `swiftc`; deletion confirmed by the user
 - [ ] P5 First Lawh release tag for Midad's `rev` pin — done when: the user tags `main` (user's call)
