@@ -13,7 +13,8 @@ status=0
 
 # The layout scenes, in the order of tests/layout-goldens.test.byn; each has an LTR and an `-rtl` golden.
 layout_names=()
-for scene in block-nested flex-justify flex-align flex-wrap flex-column thirds positioned mixed-direction order-gap; do
+for scene in block-nested flex-justify flex-align flex-wrap flex-column thirds positioned mixed-direction order-gap \
+    flex-limits; do
   layout_names+=("$scene" "$scene-rtl")
 done
 bayan=${BAYAN:-}
