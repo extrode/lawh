@@ -135,7 +135,7 @@ Generated sheet file: one `public Sheet <name>Sheet() uses alloc` building the d
 | R | Section |
 |---|---|
 | R1, R1a | parse.byn, values.byn |
-| R2, R2a | values.byn; Length calc pair (risk); px × scale stays in layout's snapping (spec 004 R16a) |
+| R2, R2a | values.byn; Length calc pair and a layout scale factor (spec 004 addendum, T2; layout had no scale factor) |
 | R3, R3a, R4 | node addendum, selectors.byn, groups.byn |
 | R5 | properties.byn inherited flags, resolver.byn |
 | R6 | properties.byn + gen-properties.byn + freshness script |
