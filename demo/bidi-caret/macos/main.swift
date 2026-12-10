@@ -36,7 +36,7 @@ func number(_ s: Substring) -> CGFloat {
 }
 
 /// Shapes `text` as one run at `size`, forced to one direction. Glyphs left to right: font handle, glyph, advance,
-/// UTF-8 byte offset of the glyph's first character.
+/// offset from the pen (dx, dy up), UTF-8 byte offset of the glyph's first character.
 final class Shaper {
     var fonts: [CTFont] = []
 
@@ -46,7 +46,7 @@ final class Shaper {
         return fonts.count - 1
     }
 
-    func shape(_ text: String, size: CGFloat, rtl: Bool) -> [(Int, CGGlyph, CGFloat, Int)] {
+    func shape(_ text: String, size: CGFloat, rtl: Bool) -> [(Int, CGGlyph, CGFloat, CGFloat, CGFloat, Int)] {
         let base = CTFontCreateUIFontForLanguage(.system, size, nil)!
         let attributed = NSAttributedString(string: text, attributes: [.font: base])
         let options = [kCTTypesetterOptionForcedEmbeddingLevel: NSNumber(value: rtl ? 1 : 0)] as CFDictionary
@@ -60,7 +60,9 @@ final class Shaper {
             bytes += scalar.utf8.count
         }
         byteAt.append(bytes)
-        var out: [(CGFloat, Int, CGGlyph, CGFloat, Int)] = []
+        // Runs sorted by their left edge; inside a run CoreText stores glyphs left to right. Glyphs are not sorted
+        // by x: advances can be negative, so x can step back inside a run.
+        var runs: [(CGFloat, [(CGFloat, CGFloat, Int, CGGlyph, CGFloat, Int)])] = []
         for run in CTLineGetGlyphRuns(line) as! [CTRun] {
             let n = CTRunGetGlyphCount(run)
             let attrs = CTRunGetAttributes(run) as NSDictionary
@@ -75,14 +77,23 @@ final class Shaper {
             CTRunGetPositions(run, all, &positions)
             CTRunGetAdvances(run, all, &advances)
             CTRunGetStringIndices(run, all, &indices)
+            var items: [(CGFloat, CGFloat, Int, CGGlyph, CGFloat, Int)] = []
             for i in 0..<n {
                 let u = min(max(indices[i], 0), byteAt.count - 1)
-                out.append((positions[i].x, h, glyphs[i], advances[i].width, byteAt[u]))
+                items.append((positions[i].x, positions[i].y, h, glyphs[i], advances[i].width, byteAt[u]))
+            }
+            if n > 0 { runs.append((positions[0].x, items)) }
+        }
+        runs.sort { $0.0 < $1.0 }
+        var out: [(Int, CGGlyph, CGFloat, CGFloat, CGFloat, Int)] = []
+        var pen: CGFloat = 0
+        for (_, items) in runs {
+            for (x, y, h, g, advance, byte) in items {
+                out.append((h, g, advance, x - pen, y, byte))
+                pen += advance
             }
         }
-        // Left to right whatever order CoreText keeps runs and glyphs in.
-        return out.enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }
-            .map { ($0.element.1, $0.element.2, $0.element.3, $0.element.4) }
+        return out
     }
 }
 
@@ -111,8 +122,9 @@ final class Host {
         Thread { self.readLoop() }.start()
     }
 
-    func write(_ line: String) {
-        toChild.fileHandleForWriting.write((line + "\n").data(using: .utf8)!)
+    /// Writes to the child; a failed write (the child died) is dropped, and the reader reports the child's status.
+    func write(_ text: String) {
+        try? toChild.fileHandleForWriting.write(contentsOf: text.data(using: .utf8)!)
     }
 
     /// Queues `event` for the child's next `next`; a resize replaces a resize still waiting.
@@ -122,7 +134,7 @@ final class Host {
         if event == "quit" { quitSent = true }
         if waiting {
             waiting = false
-            write(event)
+            write(event + "\n")
         } else if event.hasPrefix("resize "), let last = queue.last, last.hasPrefix("resize ") {
             queue[queue.count - 1] = event
         } else {
@@ -147,18 +159,20 @@ final class Host {
             }
         }
         while let line = nextLine() {
-            let f = line.split(separator: " ", omittingEmptySubsequences: false)
+            // Split on space bytes: a space before a combining mark is one Swift Character with it.
+            let f = line.utf8.split(separator: 32, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
             switch f.first {
             case "shape":
                 guard f.count >= 4, f[2] == "0" || f[2] == "1" else { fail("bad call `\(line)`") }
                 let text = f[3...].joined(separator: " ")
-                let glyphs = shaper.shape(text, size: number(f[1]), rtl: f[2] == "1")
+                let glyphs = shaper.shape(text, size: number(Substring(f[1])), rtl: f[2] == "1")
+                func num(_ v: CGFloat) -> String { String(format: "%.4f", Double(v)) }
                 var reply = "shaped \(glyphs.count)\n"
-                for g in glyphs { reply += "\(g.0) \(g.1) \(String(format: "%.4f", Double(g.2))) \(g.3)\n" }
-                toChild.fileHandleForWriting.write(reply.data(using: .utf8)!)
+                for g in glyphs { reply += "\(g.0) \(g.1) \(num(g.2)) \(num(g.3)) \(num(g.4)) \(g.5)\n" }
+                write(reply)
             case "fill":
                 guard f.count == 6 else { fail("bad call `\(line)`") }
-                pending.append(.fill(CGRect(x: number(f[1]), y: number(f[2]), width: number(f[3]), height: number(f[4])), color(String(f[5]))))
+                pending.append(.fill(CGRect(x: number(Substring(f[1])), y: number(Substring(f[2])), width: number(Substring(f[3])), height: number(Substring(f[4]))), color(f[5])))
             case "draw":
                 guard f.count == 4, let h = Int(f[1]), h >= 0, h < shaper.fonts.count, let n = Int(f[3]), n >= 0
                 else { fail("bad call `\(line)`") }
@@ -171,14 +185,14 @@ final class Host {
                     glyphs.append(id)
                     points.append(CGPoint(x: number(p[1]), y: number(p[2])))
                 }
-                pending.append(.glyphs(shaper.fonts[h], glyphs, points, color(String(f[2]))))
+                pending.append(.glyphs(shaper.fonts[h], glyphs, points, color(f[2])))
             case "present":
                 let commands = pending
                 pending = []
                 DispatchQueue.main.async { self.onPresent(commands) }
             case "next":
                 lock.lock()
-                if queue.isEmpty { waiting = true } else { write(queue.removeFirst()) }
+                if queue.isEmpty { waiting = true } else { write(queue.removeFirst() + "\n") }
                 lock.unlock()
             default:
                 fail("unknown call `\(line)`")
@@ -246,6 +260,8 @@ guard let program = arg("--program") else {
     exit(2)
 }
 
+// A write to a dead child must fail the write, not kill the host; the reader then reports the child's status.
+signal(SIGPIPE, SIG_IGN)
 var host: Host? = Host(program: program)
 let app = NSApplication.shared
 let surface = Surface(frame: NSRect(x: 0, y: 0, width: 900, height: 240))

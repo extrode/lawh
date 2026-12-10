@@ -19,7 +19,7 @@ change.
 
 | Call | In | Out | C-level surface FFI must cover |
 |---|---|---|---|
-| `shapeRun(text, size, rtl)` | UTF-8 bytes of one directional run, point size, direction | glyphs in visual (left-to-right) order: font handle, glyph id, advance, cluster byte offset into `text` | `CFAttributedStringCreate`, `CTTypesetterCreateWithAttributedStringAndOptions` (`kCTTypesetterOptionForcedEmbeddingLevel`), `CTTypesetterCreateLine`, `CTLineGetGlyphRuns`, `CTRunGetGlyphCount`, `CTRunGetGlyphs`, `CTRunGetAdvances`, `CTRunGetStringIndices`, `CTRunGetAttributes` (font), `CTFontCreateUIFontForLanguage` or `CTFontCreateWithName`; UTF-16 index → UTF-8 byte mapping on Lawh's side |
+| `shapeRun(text, size, rtl)` | UTF-8 bytes of one directional run, point size, direction | glyphs in visual (left-to-right) order: font handle, glyph id, advance, offset from the pen (`dx`, `dy` up), cluster byte offset into `text` | `CFAttributedStringCreate`, `CTTypesetterCreateWithAttributedStringAndOptions` (`kCTTypesetterOptionForcedEmbeddingLevel`), `CTTypesetterCreateLine`, `CTLineGetGlyphRuns`, `CTRunGetGlyphCount`, `CTRunGetGlyphs`, `CTRunGetAdvances`, `CTRunGetStringIndices`, `CTRunGetAttributes` (font), `CTRunGetPositions`, `CTFontCreateUIFontForLanguage` or `CTFontCreateWithName`. CoreText gives UTF-16 indices: the stand-in host maps them to UTF-8 bytes today; under FFI `kit.platform` does |
 | `drawGlyphs(font, glyphs, positions, color)` | font handle from `shapeRun`, glyph ids, points (top-left origin, y down), RGBA | — | `CTFontDrawGlyphs`, `CGContextSetRGBFillColor`, `CGContextSetTextMatrix`; `CGGlyph` and `CGPoint` arrays across the boundary |
 | `fillRect(x, y, w, h, color)` | points, RGBA | — | `CGContextFillRect`, `CGContextSetRGBFillColor` |
 | `present()` | — | — | `NSView setNeedsDisplay:` / `CALayer` contents, or blit of a `CGBitmapContext` |
@@ -44,7 +44,7 @@ fraction. Lawh's stderr goes straight to the terminal.
 
 | Lawh writes | Host replies |
 |---|---|
-| `shape <size> <0\|1> <text>` | `shaped <n>`, then `n` lines `<font> <glyph> <advance> <cluster>` |
+| `shape <size> <0\|1> <text>` | `shaped <n>`, then `n` lines `<font> <glyph> <advance> <dx> <dy> <cluster>` |
 | `fill <x> <y> <w> <h> <rrggbbaa>` | nothing |
 | `draw <font> <rrggbbaa> <n>`, then `n` lines `<glyph> <x> <y>` | nothing |
 | `present` | nothing; the host shows everything since the last `present` |
