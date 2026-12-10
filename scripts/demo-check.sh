@@ -64,6 +64,9 @@ bash scripts/style-compile.sh demo/window/window.css tmp/demo/window-sheet.byn w
   || { cat tmp/demo/window-css.log >&2; exit 1; }
 cmp -s tmp/demo/window-sheet.byn demo/window/sheet-gen.byn \
   || { echo "demo-check: demo/window/sheet-gen.byn is stale: run bash scripts/style-compile.sh demo/window/window.css demo/window/sheet-gen.byn window-sheet" >&2; exit 1; }
+# The window draws through kit.ui.present, which must stay clear of the node table (plan 2026-12-10-003 step 4).
+bash scripts/check-raster-imports.sh --module kit.ui.present --allow 'kit\.platform' >tmp/demo/present-imports.log 2>&1 \
+  || { cat tmp/demo/present-imports.log >&2; exit 1; }
 win=tmp/demo/window
 "$bayan" build demo/window/main.byn -o "$win" >tmp/demo/window-build.log 2>&1 || { cat tmp/demo/window-build.log >&2; exit 1; }
 out=tmp/demo/window.txt
