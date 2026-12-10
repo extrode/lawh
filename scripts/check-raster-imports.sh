@@ -25,21 +25,25 @@ direct=$(grep -HnE '^[[:space:]]*import[[:space:]]' $files \
 # Transitive imports: walk the import graph from kit.ui.raster; every module reached must be on the whitelist.
 seen=" kit.ui.raster "
 queue="kit.ui.raster"
-declare -A via=([kit.ui.raster]="kit.ui.raster")
+# Import path per module, one "module=path" line each (plain strings: macOS ships bash 3.2, which has no `declare -A`).
+via="kit.ui.raster=kit.ui.raster"
+via_of() { printf '%s\n' "$via" | sed -n "s/^$1=//p" | head -n 1; }
 while [ -n "$queue" ]; do
   set -- $queue; m=$1; shift; queue="$*"
   for d in $(imports_of "$m"); do
     case "$seen" in *" $d "*) continue ;; esac
     seen="$seen$d "
-    via[$d]="${via[$m]} -> $d"
+    path="$(via_of "$m") -> $d"
+    via="$via"$'\n'"$d=$path"
     if ! [[ "$d" =~ $allowed ]]; then
-      bad="${bad:+$bad$'\n'}import path outside the whitelist: ${via[$d]}"
+      bad="${bad:+$bad$'\n'}import path outside the whitelist: $path"
     fi
-    case "$d" in std|std.*|kit.core|kit.core.*) ;; *) queue="$queue $d" ;; esac
+    # kit.core is walked too, so a core module that reaches kit.ui.node still fails; only std is a leaf.
+    case "$d" in std|std.*) ;; *) queue="$queue $d" ;; esac
   done
 done
 case "$seen" in *" kit.ui.node "*)
-  bad="${bad:+$bad$'\n'}raster reaches the node table: ${via[kit.ui.node]}" ;;
+  bad="${bad:+$bad$'\n'}raster reaches the node table: $(via_of kit.ui.node)" ;;
 esac
 
 if [ -n "$bad" ]; then
