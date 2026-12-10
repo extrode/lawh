@@ -42,3 +42,4 @@ Log (one line every 2 hours, newest last):
 - 2026-12-10 `fix/rule-index-negative-test`: negative-key test checks `opacity` (non-inherited); 435 tests.
 - 2026-12-10 `perf/style-sibling-positions`: `run` records sibling places per slot; structural tests read them, markers outside a run walk; 437 tests.
 - 2026-12-10 `perf/style-candidates-scratch`: candidate rules fill one reused list; `Table.classCount`/`classAt` read classes without a copy; 437 tests.
+- 2026-12-10 owner: L011–L013 enacted, 005 R4 role/state example dropped; proofs `tests/laws-style.test.byn` (L011), `tests/laws-css.test.byn` (L012, L013); all 11 laws hold. Review 89a3ce4..c356046 fixed on `fix/review-2026-12-10-3`. ccc started 15:09: `fix/caret-empty-line`, `fix/css-min-percent-flush`, `fix/column-flex-base`.

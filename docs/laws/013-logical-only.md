@@ -5,6 +5,8 @@ status: enacted
 kind: guard
 scope: src/kit/css/emit.byn
 enacted: 2026-12-10
+proof: tests/laws-css.test.byn
+check: bash scripts/check-law.sh L013
 ---
 
 ## Statement
@@ -15,3 +17,6 @@ or, for `width`, `height` and their min/max forms only, compiles with a warning 
 
 ## Counterexample looks like
 `.a { margin-left: 4px; }` compiling to a sheet whose `.a` rule has a delta, with no error reported.
+
+## Proof notes
+Mutation: deleted the physical-property error, then the width/height rewrite warning (`emit.byn` 565, 570); the proof failed each time (e.g. `margin-left: 4px` compiled with no error).

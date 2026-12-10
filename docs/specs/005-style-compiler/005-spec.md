@@ -1,5 +1,5 @@
 # 005 — Style compiler: CSS subset, selectors, build-time cascade into typed groups
-Status: approved 2026-12-10 (amended the same day for Neon's review, before planning)
+Status: done 2026-12-10 (approved and amended the same day for Neon's review, before planning; R4 role/state example dropped by the owner; laws L011–L013 enacted and proven)
 Created: 2026-12-10
 
 ## Problem
