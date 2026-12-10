@@ -15,3 +15,6 @@ Log (one line every 2 hours, newest last):
   finding posted to the board for Bayān. Phase 0 tasklist archived.
 - 2026-12-10 Bayān dev has neither path deps nor FFI yet (`extern c` → BYN1001 on dev 229fbe69bf); demo package
   layout probed: entry must sit under `src/app/` (BYN1012 otherwise), on the board.
+- 2026-12-10 merged to dev while waiting: `test/present-import-guard` (demo-check holds `kit.ui.present` clear of
+  `kit.ui.node`), `fix/window-colour-restyle` (colour-only restyle re-places text; `a` toggles accent; 3-frame golden),
+  `perf/present-skip-idle` (idle frames at an unchanged size send nothing); 504 tests, demo-check 3/3.
