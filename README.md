@@ -17,6 +17,7 @@ The BiDi caret demo (macOS, Xcode's `swiftc`): one line mixing English and Arabi
 ```
 bash scripts/demo-macos.sh                     # opens the window
 bash scripts/demo-check.sh                     # the same program on a fake platform, any OS, against a golden
+bash scripts/host-check.sh                     # the macOS host's CoreText shaping replies, no window
 ```
 
 **The Swift host in `demo/bidi-caret/macos/` is a temporary stand-in** until Bayān FFI can emit calls. It only
