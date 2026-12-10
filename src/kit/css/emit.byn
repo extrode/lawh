@@ -94,7 +94,7 @@ public struct Compiler {
         var build = EmitBuild {
             customs: List<CustomDef>(), customGuards: List<string>(), breakpoints: List<EmitCond>(),
             pending: List<EmitPending>(), sens: List<EmitSens>(), classNames: List<string>(), idNames: List<string>(),
-            structural: false, counter: 0,
+            structural: false, counter: 0, told: List<string>(),
         }
         build.collect(ref parsed, to: ref diags)
         build.rules(ref parsed, to: ref diags)
@@ -113,6 +113,19 @@ struct unique EmitBuild {
     List<string> idNames
     bool structural
     i32 counter
+    /// The diagnostics `flush` has passed on, as `file:line:column:severity:message:fix`.
+    List<string> told
+
+    /// Moves a rule's diagnostics to `diags`, each (file, line, column, severity, text) once, so a rule that expands to
+    /// several selectors, or a comma list, reports a problem once.
+    void flush(ref this, ref Diagnostics local, to ref Diagnostics diags) uses alloc {
+        for d in local.sorted() {
+            let key = $"{d.file}:{d.line}:{d.column}:{d.severity}:{d.message}:{d.fix}"
+            continue if emitHas(told, for: key)
+            told.append(key)
+            diags.add(d)
+        }
+    }
 
     /// The custom properties of every `:root` rule and the breakpoints of every guard.
     void collect(ref this, ref ParsedSheet parsed, to ref Diagnostics diags) uses alloc {
@@ -120,6 +133,10 @@ struct unique EmitBuild {
             let conds = emitConds(r.guards)
             for c in conds {
                 addBreakpoint(c) if c.kind == "breakpoint"
+                // 62 is what the run-time condition mask holds (`guardBit` in kit.ui.style)
+                if breakpoints.length == 63 && c.kind == "breakpoint" {
+                    diags.error(r.file, at: r.line, by: r.column, as: "More than 62 distinct inline-size @media conditions; the run-time mask holds 62.", for: "Use fewer distinct min-width and max-width values.")
+                }
             }
             continue if !emitIsRoot(r.selector)
             let keys = emitKeys(conds)
@@ -185,65 +202,82 @@ struct unique EmitBuild {
     /// Every non-root rule: selectors, declarations, deltas and the variants for guarded custom properties.
     void rules(ref this, ref ParsedSheet parsed, to ref Diagnostics diags) uses alloc {
         for r in parsed.rules {
-            continue if emitIsRoot(r.selector)
-            let conds = emitConds(r.guards)
-            let keys = emitKeys(conds)
-            continue if emitContradicts(keys)
-            let sels = Selectors.compile(r.selector, as: r.file, to: ref diags)
-            var sub = SubGroup.none
-            if sels.length > 0 {
-                sub = sels[0].target
+            var local = Diagnostics.make()
+            rule(r, to: ref local)
+            flush(ref local, to: ref diags)
+        }
+    }
+
+    /// One non-root rule; its diagnostics go to `diags`.
+    void rule(ref this, RawRule r, to ref Diagnostics diags) uses alloc {
+        return if emitIsRoot(r.selector)
+        let conds = emitConds(r.guards)
+        let keys = emitKeys(conds)
+        return if emitContradicts(keys)
+        let sels = Selectors.compile(r.selector, as: r.file, to: ref diags)
+        var sub = SubGroup.none
+        if sels.length > 0 {
+            sub = sels[0].target
+        }
+        var matchers = List<string>()
+        for s in sels {
+            matchers.append(emitUnsupported(s, at: r, to: ref diags) ? "" : emitMatcher(s))
+        }
+        let chosen = Values.choose(customs, by: activeFor(keys))
+        var base = List<EmitDecl>()
+        for d in r.decls {
+            let name = emitName(d, as: r.file, to: ref diags)
+            if name is null {
+                base.append(EmitDecl { name: "", ok: false, joined: "", texts: List<string>() })
+                continue
             }
-            var matchers = List<string>()
-            for s in sels {
-                matchers.append(emitUnsupported(s, at: r, to: ref diags) ? "" : emitMatcher(s))
-            }
-            let chosen = Values.choose(customs, by: activeFor(keys))
-            var base = List<EmitDecl>()
-            for d in r.decls {
-                let name = emitName(d, as: r.file, to: ref diags)
-                if name is null {
-                    base.append(EmitDecl { name: "", ok: false, joined: "", texts: List<string>() })
-                    continue
+            let mark = diags.errorCount()
+            let texts = declTexts(d, as: name, by: chosen, for: sub, at: r.file, to: ref diags)
+            var ok = diags.errorCount() == mark
+            if ok && emitReadsVar(d.values) {
+                var seen = List<string>()
+                var behind = List<string>()
+                emitGuardsBehind(d.values, through: customs, as: ref seen, to: ref behind)
+                if behind.length >= 2 {
+                    diags.error(r.file, at: d.line, by: d.column, as: $"`{d.name}` depends on custom properties set under different @media conditions; not supported yet.", for: "Move the declarations into one @media block.")
+                    ok = false
                 }
-                let mark = diags.errorCount()
-                let texts = declTexts(d, as: name, by: chosen, for: sub, at: r.file, to: ref diags)
-                base.append(EmitDecl { name: name, ok: diags.errorCount() == mark, joined: emitJoin(texts, by: ", "), texts: move texts })
             }
-            var all = List<string>()
-            for b in base {
-                for t in b.texts {
-                    all.append(t)
-                }
+            base.append(EmitDecl { name: name, ok: ok, joined: emitJoin(texts, by: ", "), texts: move texts })
+        }
+        var all = List<string>()
+        for b in base {
+            for t in b.texts {
+                all.append(t)
             }
-            emitAll(sels, through: matchers, by: keys, as: emitJoin(all, by: ", "))
-            for g in customGuards {
-                let extra = emitWords(g)
-                var more = List<string>()
-                for k in keys {
+        }
+        emitAll(sels, through: matchers, by: keys, as: emitJoin(all, by: ", "))
+        for g in customGuards {
+            let extra = emitWords(g)
+            var more = List<string>()
+            for k in keys {
+                more.append(k)
+            }
+            var added = false
+            for k in extra {
+                if !emitHas(more, for: k) {
                     more.append(k)
+                    added = true
                 }
-                var added = false
-                for k in extra {
-                    if !emitHas(more, for: k) {
-                        more.append(k)
-                        added = true
-                    }
-                }
-                continue if !added || emitContradicts(more)
-                let variant = Values.choose(customs, by: activeFor(more))
-                var changed = List<string>()
-                for i in 0..r.decls.length {
-                    continue if !base[i].ok || !emitReadsVar(r.decls[i].values)
-                    let texts = declTexts(r.decls[i], as: base[i].name, by: variant, for: sub, at: r.file, to: ref diags)
-                    if emitJoin(texts, by: ", ") != base[i].joined {
-                        for t in texts {
-                            changed.append(t)
-                        }
-                    }
-                }
-                emitAll(sels, through: matchers, by: more, as: emitJoin(changed, by: ", ")) if changed.length > 0
             }
+            continue if !added || emitContradicts(more)
+            let variant = Values.choose(customs, by: activeFor(more))
+            var changed = List<string>()
+            for i in 0..r.decls.length {
+                continue if !base[i].ok || !emitReadsVar(r.decls[i].values)
+                let texts = declTexts(r.decls[i], as: base[i].name, by: variant, for: sub, at: r.file, to: ref diags)
+                if emitJoin(texts, by: ", ") != base[i].joined {
+                    for t in texts {
+                        changed.append(t)
+                    }
+                }
+            }
+            emitAll(sels, through: matchers, by: more, as: emitJoin(changed, by: ", ")) if changed.length > 0
         }
     }
 
@@ -285,6 +319,9 @@ struct unique EmitBuild {
                 }
                 for n in c.notClasses {
                     addUnique(ref classNames, to: n)
+                }
+                for n in c.notIds {
+                    addUnique(ref idNames, to: n)
                 }
                 addUnique(ref idNames, to: c.id) if c.id.length > 0
             }
@@ -443,6 +480,20 @@ bool emitIsRoot(List<Token> selector) {
     return selector.length == 2 && selector[0].kind == .colon && selector[1].kind == .ident && selector[1].text == "root"
 }
 
+/// The distinct guards of every custom property that `tokens` reads through `var()`, directly or through the values of
+/// those properties. `seen` holds the names already followed.
+void emitGuardsBehind(List<Token> tokens, through List<CustomDef> customs, as ref List<string> seen, to ref List<string> guards) uses alloc {
+    for t in tokens {
+        continue if t.kind != .ident || !t.text.startsWith("--") || emitHas(seen, for: t.text)
+        seen.append(t.text.copy())
+        for c in customs {
+            continue if c.name != t.text
+            addUnique(ref guards, to: c.guard) if c.guard.length > 0
+            emitGuardsBehind(c.tokens, through: customs, as: ref seen, to: ref guards)
+        }
+    }
+}
+
 bool emitReadsVar(List<Token> tokens) {
     for t in tokens {
         return true if t.kind == .function && t.text.lowercased() == "var"
@@ -574,14 +625,6 @@ List<Compound> compoundsOf(CompiledSelector sel) uses alloc {
 bool emitUnsupported(CompiledSelector sel, at RawRule r, to ref Diagnostics diags) uses alloc {
     var bad = false
     for c in compoundsOf(sel) {
-        if c.notRoles != 0 {
-            diags.error(r.file, at: r.line, by: r.column, as: "`:not()` with a type selector is not supported yet.", for: "Put a class on the node and use `:not(.class)`.")
-            bad = true
-        }
-        if c.notIds.length > 0 {
-            diags.error(r.file, at: r.line, by: r.column, as: "`:not()` with an id is not supported yet.", for: "Put a class on the node and use `:not(.class)`.")
-            bad = true
-        }
         for s in c.structural {
             if s.fromEnd && !(s.a == 0 && s.b == 1) {
                 diags.error(r.file, at: r.line, by: r.column, as: "Counting from the end is supported only as `:last-child`.", for: "Use `:last-child` or `:nth-child()`.")
@@ -605,7 +648,16 @@ string emitCompound(Compound c) uses alloc {
         kind = "lastChild" if s.fromEnd && s.a == 0 && s.b == 1
         buf.append($"StructTest {{ kind: .{kind}, a: {s.a}, b: {s.b}, negated: {s.negated} }}")
     }
-    buf.append("] }")
+    buf.append("]")
+    if c.notRoles != 0 {
+        var roles = List<string>()
+        for r in Role.values {
+            roles.append($"Role.{r}") if (c.notRoles & (u32(1) << r.ordinal)) != 0
+        }
+        buf.append($", notRoles: [{emitJoin(roles, by: ", ")}]")
+    }
+    buf.append($", notIds: {emitStrings(c.notIds)}") if c.notIds.length > 0
+    buf.append(" }")
     return buf.finish().copy()
 }
 

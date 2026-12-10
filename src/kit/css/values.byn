@@ -144,13 +144,22 @@ List<Token> substituteAll(ReadOnlySpan<Token> tokens, by ReadOnlySpan<CustomDef>
     return move result
 }
 
+/// The most tokens one declaration may hold after `var()` expansion.
+i64 substituteLimit() => 10000
+
+/// Expands `var()` in `tokens` into `result`. Past `substituteLimit()` it reports once, keeps one token over the limit
+/// and stops; every caller stops when `result` is over the limit.
 void substitute(ReadOnlySpan<Token> tokens, by ReadOnlySpan<CustomDef> customs, through ref List<string> stack, as ref List<Token> result, to ref Diagnostics diags) uses alloc {
     var i: i64 = 0
     while i < tokens.length {
+        return if result.length > substituteLimit()
         let t = tokens[i]
         i += 1
         continue if t.kind == .whitespace || t.kind == .end
         if !(t.kind == .function && t.text.lowercased() == "var") {
+            if result.length == substituteLimit() {
+                cssError(t, as: $"This value grows past {substituteLimit()} tokens after `var()` expansion.", for: "Shorten the chain of custom properties that refer to each other.", to: ref diags)
+            }
             result.append(Token { kind: t.kind, text: t.text.copy(), value: t.value, unit: t.unit.copy(), file: t.file, line: t.line, column: t.column, start: t.start, end: t.end })
             continue
         }
@@ -237,14 +246,18 @@ struct Quant {
     f64 num
     bool isNumber
     bool bad
+    /// Made of percentages only, so `0%` stays a percentage and is not read as `0px`.
+    bool pctOnly
 
-    static Quant number(f64 v) => Quant { pct: 0.0, px: 0.0, num: v, isNumber: true, bad: false }
-    static Quant length(f64 percent, by f64 points) => Quant { pct: percent, px: points, num: 0.0, isNumber: false, bad: false }
-    static Quant failed() => Quant { pct: 0.0, px: 0.0, num: 0.0, isNumber: false, bad: true }
+    static Quant number(f64 v) => Quant { pct: 0.0, px: 0.0, num: v, isNumber: true, bad: false, pctOnly: false }
+    static Quant length(f64 percent, by f64 points) => Quant { pct: percent, px: points, num: 0.0, isNumber: false, bad: false, pctOnly: false }
+    static Quant percent(f64 v) => Quant { pct: v, px: 0.0, num: 0.0, isNumber: false, bad: false, pctOnly: true }
+    static Quant failed() => Quant { pct: 0.0, px: 0.0, num: 0.0, isNumber: false, bad: true, pctOnly: false }
 
     /// 0 number, 1 points, 2 percent, 3 mixed.
     i64 shape() {
         return 0 if isNumber
+        return 2 if pctOnly
         return 1 if pct == 0.0
         return 2 if px == 0.0
         return 3
@@ -256,12 +269,12 @@ struct Quant {
         return pct
     }
 
-    Quant scaled(f64 k) => Quant { pct: pct * k, px: px * k, num: num * k, isNumber: isNumber, bad: false }
+    Quant scaled(f64 k) => Quant { pct: pct * k, px: px * k, num: num * k, isNumber: isNumber, bad: false, pctOnly: pctOnly }
 
     static Quant ofShape(i64 shape, from f64 v) {
         return Quant.number(v) if shape == 0
         return Quant.length(0.0, by: v) if shape == 1
-        return Quant.length(v, by: 0.0)
+        return Quant.percent(v)
     }
 }
 
@@ -384,7 +397,7 @@ struct ValueParser {
                 return Quant.failed()
             }
             let k = isDelim(op, as: "+") ? 1.0 : -1.0
-            left = Quant { pct: left.pct + k * right.pct, px: left.px + k * right.px, num: left.num + k * right.num, isNumber: left.isNumber, bad: false }
+            left = Quant { pct: left.pct + k * right.pct, px: left.px + k * right.px, num: left.num + k * right.num, isNumber: left.isNumber, bad: false, pctOnly: left.pctOnly && right.pctOnly }
         }
         return left
     }
@@ -428,7 +441,7 @@ struct ValueParser {
                 return Quant.number(t.value)
             case .percentage:
                 next()
-                return Quant.length(t.value, by: 0.0)
+                return Quant.percent(t.value)
             case .dimension:
                 next()
                 if t.unit.lowercased() == "px" {
@@ -559,6 +572,7 @@ struct ValueParser {
                 return null
             }
             next()
+            let isHsl = name == "hsl" || name == "hsla"
             var args = List<Token>()
             while current().kind != .closeParen {
                 let a = current()
@@ -570,6 +584,11 @@ struct ValueParser {
                 continue if a.kind == .comma || isDelim(a, as: "/")
                 if a.kind != .number && a.kind != .percentage && a.kind != .dimension {
                     cssError(a, as: $"`{a.text}` is not a colour component.", for: "", to: ref diags)
+                    return null
+                }
+                let hue = hueScale(a.unit.lowercased())
+                if a.kind == .dimension && !(isHsl && args.length == 0 && hue > 0.0) {
+                    cssError(a, as: $"`{a.text}` has a unit that a colour component does not take.", for: isHsl && args.length == 0 ? "Write the hue as a number or with deg, turn, rad or grad." : "Write a plain number or a percentage.", to: ref diags)
                     return null
                 }
                 args.append(a)
@@ -594,6 +613,7 @@ struct ValueParser {
             }
             // hsl: hue in degrees, saturation and lightness in percent
             var h = args[0].value
+            h = h * hueScale(args[0].unit.lowercased()) if args[0].kind == .dimension
             h = h - 360.0 * floorOf(h / 360.0)
             let s = clamp01(args[1].value / 100.0)
             let l = clamp01(args[2].value / 100.0)
@@ -661,6 +681,15 @@ struct ValueParser {
         }
         return CssValue { tag: .family, number: 0.0, offset: 0.0, colour: 0, word: joined.copy(), index: -1 }
     }
+}
+
+/// Degrees per unit of a hue angle; 0 when `unit` is not an angle unit.
+f64 hueScale(string unit) {
+    return 1.0 if unit == "deg"
+    return 360.0 if unit == "turn"
+    return 57.29577951308232 if unit == "rad"
+    return 0.9 if unit == "grad"
+    return 0.0
 }
 
 f64 floorOf(f64 v) {
