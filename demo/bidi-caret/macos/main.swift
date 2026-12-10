@@ -10,14 +10,15 @@
 //
 // usage: lawh-bidi-caret --program <path> [--snapshot <png> --keys k1,k2,...] [-- program arguments]
 //   keys: left right up down home end, each also as shift-<key>, backspace delete undo redo, text:<hex UTF-8>.
-//   A snapshot is taken at the frame after the last key: the program must present once per key or text event.
+//   The snapshot is the last frame presented before the program asks for an event and none is left.
+//   lawh-bidi-caret --shape <size> <0|1> <text> prints the reply to that `shape` call (scripts/host-check.sh).
 
 import AppKit
 import CoreText
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write("lawh-host: \(message)\n".data(using: .utf8)!)
-    host?.child.terminate()
+    if let child = host?.child, child.isRunning { child.terminate() }
     exit(1)
 }
 
@@ -123,6 +124,8 @@ final class Host {
     var quitSent = false
     var pending: [Command] = []
     var onPresent: ([Command]) -> Void = { _ in }
+    /// Called on the main thread, after every present before it, when the child asks for an event and none is queued.
+    var onIdle: () -> Void = {}
 
     init(program: String, arguments: [String]) {
         child.executableURL = URL(fileURLWithPath: program)
@@ -132,6 +135,8 @@ final class Host {
     }
 
     func start() {
+        let path = child.executableURL!.path
+        guard FileManager.default.isExecutableFile(atPath: path) else { fail("cannot start \(path): not an executable file") }
         do { try child.run() } catch { fail("cannot start \(child.executableURL!.path): \(error)") }
         Thread { self.readLoop() }.start()
     }
@@ -202,8 +207,10 @@ final class Host {
                 DispatchQueue.main.async { self.onPresent(commands) }
             case "next":
                 lock.lock()
-                if queue.isEmpty { waiting = true } else { write(queue.removeFirst() + "\n") }
+                let idle = queue.isEmpty
+                if idle { waiting = true } else { write(queue.removeFirst() + "\n") }
                 lock.unlock()
+                if idle { DispatchQueue.main.async { self.onIdle() } }
             default:
                 fail("unknown call `\(line)`")
             }
@@ -263,7 +270,8 @@ final class Surface: NSView {
         case 51: host?.send("key backspace")
         case 117: host?.send("key delete")
         case 36, 76: host?.send("text 0a")
-        case 6 where command: host?.send(flags.contains(.shift) ? "key redo" : "key undo")
+        case _ where command && event.charactersIgnoringModifiers?.lowercased() == "z":
+            host?.send(flags.contains(.shift) ? "key redo" : "key undo")
         default:
             if command { super.keyDown(with: event) } else { interpretKeyEvents([event]) }
         }
@@ -290,7 +298,11 @@ func keyEvent(_ k: String) -> String? {
     if keyNames.contains(k) { return "key \(k)" }
     guard k.hasPrefix("text:") else { return nil }
     let h = k.dropFirst(5)
-    guard !h.isEmpty, h.count % 2 == 0, h.allSatisfy({ $0.isHexDigit }) else { return nil }
+    let digits = Array(h.utf8)
+    guard !digits.isEmpty, digits.count % 2 == 0, digits.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) || (65...70).contains($0) })
+    else { return nil }
+    let bytes = stride(from: 0, to: digits.count, by: 2).map { UInt8(String(decoding: digits[$0..<$0 + 2], as: UTF8.self), radix: 16)! }
+    guard String(bytes: bytes, encoding: .utf8) != nil else { return nil }
     return "text \(h.lowercased())"
 }
 
@@ -312,7 +324,7 @@ if let i = ownArgs.firstIndex(of: "--shape"), i + 3 < ownArgs.count {
 }
 
 guard let program = arg("--program") else {
-    FileHandle.standardError.write("usage: lawh-bidi-caret --program <path> [--snapshot <png> --keys k1,k2,...] [-- args]\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: lawh-bidi-caret --program <path> [--snapshot <png> --keys k1,k2,...] [-- args] | --shape <size> <0|1> <text>\n".data(using: .utf8)!)
     exit(2)
 }
 
@@ -327,17 +339,23 @@ if let png = arg("--snapshot") {
     let events = keys.map { k -> String in
         guard let e = keyEvent(k) else {
             let names = keyNames.sorted().joined(separator: " ")
-            FileHandle.standardError.write("lawh-host: unknown key `\(k)`; expected one of \(names), or text:<hex UTF-8>\n".data(using: .utf8)!)
+            FileHandle.standardError.write("lawh-host: unknown key `\(k)`; expected one of \(names), or text:<hex of valid UTF-8>\n".data(using: .utf8)!)
             exit(2)
         }
         return e
     }
     surface.appearance = NSAppearance(named: .aqua)
     var frames = 0
+    var taken = false
     host!.onPresent = { commands in
         surface.commands = commands
         frames += 1
-        guard frames == keys.count + 1 else { return }
+    }
+    // Every key has been handled once the program asks for an event and none is left: the last frame is the snapshot.
+    host!.onIdle = {
+        guard !taken else { return }
+        taken = true
+        guard frames > 0 else { fail("the program asked for events without presenting a frame") }
         let rep = surface.bitmapImageRepForCachingDisplay(in: surface.bounds)!
         surface.cacheDisplay(in: surface.bounds, to: rep)
         guard let data = rep.representation(using: .png, properties: [:]) else { fail("cannot encode the PNG") }
