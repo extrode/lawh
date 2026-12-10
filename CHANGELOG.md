@@ -43,6 +43,7 @@ Merged into `dev`, not yet tagged.
 ### Changed
 - `Renderer.render` takes an optional paint order (`ReadOnlySpan<NodeId>`); without one it draws in tree order.
 ### Fixed
+- The caret on an empty line sits at the line's start byte, not at the paragraph start (`CaretStops.lineStart`).
 ### Removed
 
 ---
