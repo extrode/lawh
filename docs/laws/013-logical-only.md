@@ -19,4 +19,4 @@ or, for `width`, `height` and their min/max forms only, compiles with a warning 
 `.a { margin-left: 4px; }` compiling to a sheet whose `.a` rule has a delta, with no error reported.
 
 ## Proof notes
-Mutation: deleted the physical-property error, then the width/height rewrite warning (`emit.byn` 565, 570); the proof failed each time (e.g. `margin-left: 4px` compiled with no error).
+Mutation: deleted the physical-property error, then the width/height rewrite warning (`emit.byn` 565, 570); the proof failed each time (e.g. `margin-left: 4px` compiled with no error). Scope: the cases mirror the compiler's own tables (`Properties.physical()`, `physicalValues()`, `rewrites()`, pinned at 24); a physical property missing from those tables, or added to `Properties.all()` later, is not caught.
