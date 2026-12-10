@@ -1,0 +1,20 @@
+#!/bin/bash
+# what: run tools/golden/gen-goldens.byn (spec 003 R21). Bayān 0.4.4 scripts find modules only next to the entry
+#       file and packages have no path dependencies, so this stages the script beside a link to src/kit under
+#       tmp/golden-tool/ and runs it from the repository root. Writes tests/golden/render/*.png (render) or
+#       tests/render-goldens-cases.test.byn (embed), or the paths given.
+# use:  bash scripts/gen-goldens.sh render [names…]
+#       bash scripts/gen-goldens.sh embed [<goldens dir> <cases file>]
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+bayan=${BAYAN:-}
+if [ -z "$bayan" ]; then
+  bayan=$(bash scripts/install-bayan.sh 2>/dev/null) || bayan=$(command -v bayan || true)
+fi
+[ -n "$bayan" ] && [ -x "$bayan" ] || { echo "no bayan at \"$bayan\": install Bayān 0.4.4 or set BAYAN"; exit 1; }
+stage=tmp/golden-tool
+mkdir -p "$stage"
+ln -sfn "$root/src/kit" "$stage/kit"
+cp tools/golden/gen-goldens.byn "$stage/gen-goldens.byn"
+exec "$bayan" run "$stage/gen-goldens.byn" -- "$@"

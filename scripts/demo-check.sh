@@ -27,6 +27,12 @@ list=$(IFS=,; echo "${keys[*]}")
 frames=$(grep -c '^present$' "$out" || true)
 [ "$frames" -eq $((${#keys[@]} + 1)) ] || { echo "demo-check: $frames frames for ${#keys[@]} keys and a resize" >&2; exit 1; }
 
+# ⌘← and ⌘→ (row-left, row-right) land where Home and End do on this one-line demo.
+for pair in "end,row-left|end,home" "home,row-right|home,end"; do
+  [ "$("$bin" --fake-host "${pair%%|*}" 2>&1)" = "$("$bin" --fake-host "${pair#*|}" 2>&1)" ] \
+    || { echo "demo-check: keys ${pair%%|*} differ from ${pair#*|}" >&2; exit 1; }
+done
+
 if diff -u testdata/demo/caret-walk.txt "$out"; then
   echo "demo-check: ${#keys[@]} keys, $frames frames match testdata/demo/caret-walk.txt"
 else

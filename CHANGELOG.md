@@ -14,6 +14,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- Spec 003 renderer (`kit.ui.render`, `kit.ui.raster`, `kit.ui.testkit`): per-node display list with damage
+  (at most 8 disjoint rects), integer software rasterizer over premultiplied BGRA8 with an LRU glyph-mask cache,
+  stored-deflate PNG codec, seven golden scenes with a draw-twice check (`scripts/gen-goldens.sh`,
+  `scripts/check-goldens.sh`), and an incremental-equals-full test over 300 seeded edit sequences.
+- Laws L001–L006 proposed in `docs/laws/` (renderer properties), awaiting enactment.
 ### Changed
 ### Fixed
 ### Removed
