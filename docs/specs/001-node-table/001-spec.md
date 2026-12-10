@@ -99,3 +99,12 @@ it cleared, in pre-order, and the ids removed since the last service.
   only `descendant`)
 - Which marks does an accessible-name change set? (ccc proposal: layout and paint, as a content change, since a
   text node's name is its text)
+
+## Addendum (spec 005 T1): classes
+
+Each node carries a list of classes (`Symbol`s), empty at creation and for a reused slot. `setClasses(node, to:)`
+replaces the list (repeats kept once); `addClass(node, to:)` and `removeClass(node, for:)` change one; `hasClass(node,
+for:)` and `classes(node)` (a copy, in insertion order) read it. A call that changes the set marks style on the node
+exactly as `setFlag` does; setting the same set, adding a present class or removing an absent one marks nothing. A
+stale id fails with `gone`. `settleStyle(node)` clears only the node's style mark, as `settleLayout` does for layout.
+`dump` appends ` classes=<a,b>` after `depth=` on a node that has classes and is otherwise unchanged.
