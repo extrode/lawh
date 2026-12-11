@@ -12,7 +12,9 @@ with a `UiTest`; a change to the windowed path also with a `scripts/ui-check-mac
 | 3 native | `scripts/ui-check-macos.sh`, `testdata/native/<case>.png` | a real NSWindow; the script posted as NSEvents to the app's own queue | the window's event log and last frame equal the snapshot's; the snapshot matches its golden (pixel-parity) | macOS |
 
 The script is the `--keys` list (`PlatformOptions.appendEvents`): `left right up down home end row-left row-right`,
-each also `shift-<key>`, `backspace delete undo redo`, `text:<hex UTF-8>`, `click:XxY`, `resize:WxH`, `close`.
+each also `shift-<key>`, `backspace delete undo redo`, `text:<hex UTF-8>`, `click:XxY`, `shift-click:XxY` (Shift
+held: `mouse down X Y shift`), `drag:X1xY1-X2xY2` (a down at the first point, moves to halfway and to the second, an
+up there), `resize:WxH`, `close`.
 `UiTest.fake(script, at: w, by: h)` takes the same names; `--ui-script` and `--keys --snapshot` take them on the
 command line.
 
@@ -53,7 +55,8 @@ when the committed embed is stale.
 to the front app) and has no open animation. When the program waits and AppKit's queue is empty, the next script
 line is posted: keys through `Native.keyFor` (the inverse of the key table `Native.keyEvent` reads), text as a
 CGEvent carrying the characters (`CGEventKeyboardSetUnicodeString`; a posted `keyEventWithType:` event keeps
-its characters only when they are one UTF-16 unit), clicks at the flipped point, `resize` as `setContentSize:`, `close`/the end as
+its characters only when they are one UTF-16 unit), clicks at the flipped point (a script's `mouse move` as
+mouseDragged, `shift` as the Shift modifier flag), `resize` as `setContentSize:`, `close`/the end as
 `performClose:` after writing the last frame. `--log-events` prints `event <line>` (`PlatformEvent.line`) for every
 event the program gets.
 
