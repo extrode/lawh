@@ -135,3 +135,7 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 011 T3e: OS settings change is polled (~0.1 s idle wake), not notified; switch to appearance/accessibility notifications once Bayān callbacks land (P8).
 - 011 T3e: AppKit read of dark/contrast/reduced motion/accent not yet checked on a real window.
 - 011 T3e: text size needs a px multiplier in generated `StyleProps.apply` plus a condition bit (full restyle+relayout+reshape per change); not built.
+- 011 T3l: look goldens cover LTR, English, regular density only; RTL, Arabic and compact-density sheets (`tests/golden/look/`) are left for later.
+- 011 T3l: the look's closest equivalents need kit nodes: a focus-ring part (focus shown as border colour), checkbox `box`/`mark`/`ring-area` parts (box is a 16 pt inline-start border), progress `segment` and spinner, split `grip`, a modal scrim node, a menu-item builder (menus use buttons), and a `group` role for the status bar (it styles `.status`).
+- 011 T3l: the testkit raster paints fills and glyph boxes only, so the icon and image look goldens show no path or picture; borders show only where the renderer emits them as fills.
+- 011 T3l: `look-gen.byn` is ~1000 rules (each accent-reading rule gets a variant per accent guard); `Emitter.write` now splits sheets over 64 rules into `styleSheetPart<k>` functions because one function hit the 600 s C-compiler timeout. A guard-resolved var table at run time would cut the rule count.
