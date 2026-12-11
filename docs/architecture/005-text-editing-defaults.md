@@ -68,7 +68,6 @@ Every binding of the system dict except `noop`. `implemented` rows are in `bindi
 | `cmd-right` | moveToRightEndOfLine | [D] | implemented |
 | `cmd-space` | cycleToNextInputScript | [D] | deferred |
 | `cmd-up` | moveToBeginningOfDocument | [D] | implemented |
-| `ctrl-"` | insertDoubleQuoteIgnoringSubstitution | [D] | implemented |
 | `ctrl-'` | insertSingleQuoteIgnoringSubstitution | [D] | implemented |
 | `ctrl-/` | insertRightToLeftSlash | [D] | implemented |
 | `ctrl-a` | moveToBeginningOfParagraph | [D] | implemented |
@@ -99,6 +98,7 @@ Every binding of the system dict except `noop`. `implemented` rows are in `bindi
 | `ctrl-p` | moveUp | [D] | implemented |
 | `ctrl-return` | insertLineBreak | [D] | implemented |
 | `ctrl-right` | moveToRightEndOfLine | [D] | implemented |
+| `ctrl-shift-"` | insertDoubleQuoteIgnoringSubstitution | [D] | implemented |
 | `ctrl-shift-a` | moveToBeginningOfParagraphAndModifySelection | [D] | implemented |
 | `ctrl-shift-b` | moveBackwardAndModifySelection | [D] | implemented |
 | `ctrl-shift-e` | moveToEndOfParagraphAndModifySelection | [D] | implemented |

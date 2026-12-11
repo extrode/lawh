@@ -1,6 +1,6 @@
 #!/bin/bash
-# what: check the generated files (spec 002, R7, R8; spec 001 R10): the vendored Unicode files match SHA256SUMS and
-#       SHA256SUMS-bidi; fresh runs of tools/unicode/gen-graphemes.byn, tools/unicode/gen-words.byn, tools/unicode/gen-decomposition.byn, tools/unicode/gen-bidi.byn and
+# what: check the generated files (spec 002, R7, R8; spec 001 R10): the vendored Unicode files match SHA256SUMS,
+#       SHA256SUMS-bidi, SHA256SUMS-decomposition and SHA256SUMS-words; fresh runs of tools/unicode/gen-graphemes.byn, tools/unicode/gen-words.byn, tools/unicode/gen-decomposition.byn, tools/unicode/gen-bidi.byn and
 #       tools/node/gen-goldens.byn give byte-identical tables and test data; kit.ui.text imports only std (and core,
 #       which needs no import). Writes only under tmp/. Exit 0 when all hold, 1 otherwise.
 # use:  bash scripts/check-unicode-tables.sh
@@ -21,7 +21,7 @@ status=0
 
 sha=sha256sum
 command -v sha256sum >/dev/null || sha="shasum -a 256"
-for sums in SHA256SUMS SHA256SUMS-bidi SHA256SUMS-decomposition; do
+for sums in SHA256SUMS SHA256SUMS-bidi SHA256SUMS-decomposition SHA256SUMS-words; do
   (cd testdata/unicode/18.0.0 && $sha -c --quiet "$sums") || { echo "$sums: mismatch"; status=1; }
 done
 
