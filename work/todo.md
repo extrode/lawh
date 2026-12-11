@@ -103,3 +103,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Midad board 2026-12-11: `drawGlyphs` could take spans instead of per-frame lists (perf, not correctness).
 - 2026-12-11 (007 T11): driver trace files carry no before/after PNGs: the server never calls `Trace.attach` (`src/kit/driver/client.byn`).
 - 2026-12-11 (007 T11): `tools/driver/gen-viewer.byn` only regenerates the template (`--check`); there is no CLI that renders a saved trace JSON into a page.
+- 2026-12-11 (owner report, 007 T14 scene): pointer never changes. Nothing in the kit sets the arrow by default (`NativeHost.setPointer` only called from `TextField.point`, `src/kit/ui/edit/field.byn:729`), and demos forward mouseMove to the field only while pressed, so the pointer keeps whatever shape it entered with. Needs a platform default (arrow on content unless a widget claims it) + hover forwarding in demos + a UiTest asserting `setPointer` calls (spec 006 lines 51, 69).
