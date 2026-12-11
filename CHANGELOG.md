@@ -28,6 +28,10 @@ Merged into `dev`, not yet tagged.
 - The caret demo edits its line (`CaretEditor`, `src/demos/caret/caret.byn`): typing, grapheme Backspace/Delete,
   ⇧-arrow selection drawn across direction changes, ⌘Z/⇧⌘Z undo and redo with typing joined into one step. Tests:
   `tests/demo-caret-editor.test.byn`, `tests/ui-caret.test.byn`, golden `caret-selection`, ui-check `caret-edit`
+- Composed typing in the native window (`src/kit/platform/appkit.byn`): keys that type text go to a transparent
+  NSTextView, so dead keys (⌥E then E), press-and-hold accents, the emoji picker (⌃⌘Space) and input methods
+  work with no callbacks; a `text` event can replace the bytes before the caret (`back`). ui-check drives dead keys
+  with raw key presses (`press:<code>+option`)
 - Fuzzing for the caret demo: `tests/demo-caret-fuzz.test.byn` (seeded random edits with visible and invisible
   characters, editor invariants after every step) and `scripts/ui-fuzz-macos.py` (the same against the real window)
 - `HostPresenter` skips a frame with no damage at the size it last sent (the host still shows it); `sent` and
