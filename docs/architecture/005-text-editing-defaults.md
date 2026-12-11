@@ -223,6 +223,14 @@ Conflicts are resolved as in `docs/specs/006-text-editing-defaults/006-plan.md`.
 | `shift-f10` | contextMenu | [S1] | deferred |
 | `menu` | contextMenu | [S1] | deferred |
 
+Semantics per OS: the command names are shared, but on Windows they mean what S1 and S3 say, not what AppKit says.
+
+- moveWordRight/Forward (and their AndModifySelection forms) go to the start of the next word, past the space after
+  the current one ("Move to start of next word", [S1] [S3]); mac and GTK go to the end of the word.
+- deleteWordForward deletes to that same next-word start; mac and GTK delete to the end of the word.
+- moveParagraphForward goes to the start of the next paragraph ([S1]); mac and GTK go to the end of the paragraph,
+  or of the next one.
+
 ## Windows — mouse, caret, settings
 
 | Behavior | Rule | Source | Status |
