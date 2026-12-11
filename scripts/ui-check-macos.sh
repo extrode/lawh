@@ -84,6 +84,30 @@ for c in "${cases[@]}"; do
     || { echo "ui-check: $name: the frame differs from testdata/native/$name.png" >&2; cat "$dir/$name-parity.txt" >&2; fail=1; }
 done
 
+# Composed input: raw key presses that compose in the window's input view (dead keys, ⌥ letters) against the text
+# they compose, typed as text events. Key codes are the US/ABC layout's; another layout skips this check.
+layout=$(defaults read ~/Library/Preferences/com.apple.HIToolbox AppleCurrentKeyboardLayoutInputSourceID 2>/dev/null || true)
+compose_keys="end,press:14+option,press:14,press:32+option,press:32+shift,press:14+option,left,press:14,press:14+option,press:49,press:1+option"
+compose_text="end,text:c3a9,text:c39c,left,text:65,text:c2b4,text:c39f"
+if [[ $layout == com.apple.keylayout.US || $layout == com.apple.keylayout.ABC ]]; then
+  rm -f "$dir/compose-window.png" "$dir/compose-snap.png"
+  "$dir/bidi-caret" --size 900x240 --ui-script "$compose_keys" --snapshot "$root/$dir/compose-window.png" --log-events \
+    >"$dir/compose-window.out" 2>&1 || { echo "ui-check: compose: the window run failed" >&2; tail -5 "$dir/compose-window.out" >&2; fail=1; }
+  "$dir/bidi-caret" --size 900x240 --keys "$compose_text" --snapshot "$root/$dir/compose-snap.png" --log-events \
+    >"$dir/compose-snap.out" 2>&1 || { echo "ui-check: compose: the snapshot run failed" >&2; fail=1; }
+  grep '^event ' "$dir/compose-window.out" >"$dir/compose-window.log" || true
+  grep '^event ' "$dir/compose-snap.out" >"$dir/compose-snap.log" || true
+  if ! diff -q "$dir/compose-snap.log" "$dir/compose-window.log" >/dev/null; then
+    echo "ui-check: compose: the key presses composed other text:" >&2
+    diff "$dir/compose-snap.log" "$dir/compose-window.log" | head -8 >&2
+    fail=1
+  fi
+  cmp -s "$dir/compose-snap.png" "$dir/compose-window.png" \
+    || { echo "ui-check: compose: the window's last frame differs from the composed text's" >&2; fail=1; }
+else
+  echo "ui-check: compose: skipped, keyboard layout is ${layout:-unknown}, not US or ABC" >&2
+fi
+
 # Negative control: the resize script one key short must not pass as its golden.
 "$dir/bidi-caret" --size 900x240 --keys "end,left,resize:640x320" --snapshot "$root/$dir/short.png" >/dev/null
 bmp "$dir/short.png" "$dir/short.bmp"
@@ -92,5 +116,5 @@ if "$dir/pixel-parity" "$dir/short.bmp" "$dir/caret-resize-golden.bmp" >/dev/nul
   fail=1
 fi
 
-[[ $fail == 0 ]] && echo "ui-check: ${#cases[@]} scripts: window events and frames equal the snapshot's, frames match testdata/native/"
+[[ $fail == 0 ]] && echo "ui-check: ${#cases[@]} scripts: window events and frames equal the snapshot's, frames match testdata/native/; composed key presses equal their text"
 exit $fail
