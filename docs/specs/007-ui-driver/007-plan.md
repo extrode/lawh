@@ -234,3 +234,20 @@ Law candidates L-a and L-b: L-a is proven on `checks.byn` with scripted `idle` s
 against the node table after random edits (the `laws-edit` pattern). Both need enactment by the user first.
 
 No requirement is uncovered. Acceptance 4 (VoiceOver) is conditional on the focus risk above.
+
+## Review amendments (neon-think2, 2026-12-11)
+
+An outside design review (`tmp/007/neon-plan-review.out`). Each point was checked; the outcome is below.
+
+| Point | Outcome | Change |
+|---|---|---|
+| AX focus ignores `setAccessibilityFocused:` on child elements | **Confirmed** by probe: `AXFocusedUIElement` returned the window. `NSAccessibilityElement` is not an `NSResponder` | The window's input view (a real `NSTextView` and first responder, `004-ui-testing.md`) stands in for the focused node: `setAccessibilityRole:`, label, value, frame and selected range copied from it. Probe: `AXFocusedUIElement` then returned that view, label "Text", value "typed here". The node's own element is left out of the children while focused, so it is not listed twice. Acceptance 4 no longer waits on callbacks |
+| AX hit test uses child order, not Lawh's paint order | Plausible | Children are published front to back in hit-test order, and nodes that take no pointer events are left out. `receives events` also asks the app (`hit <x> <y>` on the channel, Lawh's own `Layout.hitTest`) and requires both to name the element |
+| Element moves between the last check and the post | Plausible | Right before posting, the driver re-reads the element's AX frame. If it differs from the checked frame, the action restarts its checks on the next `idle` (L018) |
+| Idle reported before a scheduled timer runs | Partly: Lawh registers no NSTimers or run-loop sources, since it has no callbacks | `idle` also requires that Lawh has no scheduled wake of its own (caret blink, animation deadline) earlier than the next `idle` would be reported. A blink-only wake is reported as `idle` with `blink` so the driver does not wait on it |
+| AX reads may lag the `idle` line | Not adopted: AX requests are answered on the app's main thread while it waits in `nextEventMatchingMask`, which happens after the setters run, so a read after `idle` sees the published tree. The T3 tests check this by reading right after each `idle` over 1000 edits |
+| Modifier state and key repeat | Plausible | Every posted key and mouse event carries its modifier flags (already true of `drive()` since the scroll work). Repeats set `kCGKeyboardEventAutorepeat`. No action relies on `flagsChanged` state |
+| Scroll phases and momentum | Plausible | `scroll` gains optional `phase` and `momentum` fields, set through the scroll-phase CGEvent fields (names checked against the SDK in T6) |
+| Window move makes frames stale | Refuted: frames are set in parent space (`setAccessibilityFrameInParentSpace:`), and AppKit converts them to screen space at read time | none |
+| IME through a non-activated app | Partly: dead keys and ⌥ letters already compose through the input view in a never-activated window (ui-check `press:`) | T6 repeats the dead-key cases through `CGEventPostToPid`. Text that needs a candidate window goes through `set-value`, named as semantic |
+| Protocol needs a v2 too soon | Plausible | v1 gains: `hello` with `backend` and `capabilities`; `expect` takes a tagged `matcher` `{type, expected, mode}`; a locator is resolved as filter (role, name, text, testId), then `inside`, then `nth`, in that order, written in the protocol doc; `snap` and the trace can return base64 inline (`"inline": true`), so a client needs no shared disk |
