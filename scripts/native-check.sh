@@ -105,6 +105,12 @@ if [[ -z "${grown:-}" || -z "${base:-}" ]] || (( grown - base > 50 * 1024 * 1024
   echo "native-check: Platform.clipboard leaks: peak size grew ${grown:-?} bytes over 50 reads, a plain copy ${base:-?}" >&2
   fail=1
 fi
+# The tool releases its board at its end: a later read finds it empty.
+read -r _ held < <("$dir/clipboard" "$board" peek | grep '^held ') || true
+if [[ "${held:-?}" != 0 ]]; then
+  echo "native-check: the pasteboard $board still holds ${held:-?} bytes after the clipboard tool ended" >&2
+  fail=1
+fi
 
 [[ $fail == 0 ]] && echo "native-check: ${#cases[@]} shaping cases and 2 snapshots match the Swift host"
 exit $fail
