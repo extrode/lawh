@@ -87,9 +87,9 @@ is tested by tens of thousands of reftests and conformance files. Lawh should be
 
 ## Open questions
 
-1. **Features that do not exist yet.** Lawh has no line breaking (fields split only at `\n`), no hyphenation, no
-   justification and no ellipsis. Does spec 008 build them (UAX #14 line breaking first), or does it only test them
-   and record the gaps, with the building done in later specs?
+1. **Decided (2026-12-11, user): spec 008 builds the missing features.** Line breaking (UAX #14 first),
+   hyphenation, justification and ellipsis are built in this spec, each with its torture tests, not only recorded
+   as gaps.
 2. **Downloads.** The suite needs files that are not in the repo: `LineBreakTest.txt` and `LineBreak.txt` from
    unicode.org (about 3 MB), the Ahem test font from the W3C (public domain), and free fonts with wide script
    coverage (for example the Noto families, tens of MB). Which may be fetched and vendored? Fonts could instead come
@@ -98,5 +98,3 @@ is tested by tens of thousands of reftests and conformance files. Lawh should be
    WebKit reftests also run?
 4. **Public bug reports (R11).** Collecting section C means web research across browser and engine bug trackers.
    Should that happen before the build, or alongside it?
-</content>
-</invoke>
