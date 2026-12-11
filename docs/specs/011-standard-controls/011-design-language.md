@@ -128,6 +128,7 @@ Text pairs need 4.5, UI pairs 3.0. Ratios are for light / dark / hc-light / hc-d
 | `border-control` on `fill-neutral` | 3.0 | 3.95 / 3.47 / 21.0 / 21.0 |
 | `border-control-hover` on `bg-surface` | 3.0 | 6.39 / 6.37 / 21.0 / 21.0 |
 | `border-control-hover` on `fill-neutral` | 3.0 | 6.39 / 5.22 / 21.0 / 21.0 |
+| `border-control-hover` on `fill-neutral-pressed` | 3.0 | 5.04 / 3.75 / 13.08 / 9.74 |
 | `focus` on `bg-surface` | 3.0 | 6.16 / 7.58 / 10.58 / 10.99 |
 | `focus` on `bg-window` | 3.0 | 5.66 / 8.19 / 10.58 / 10.99 |
 | `focus` on `bg-raised` | 3.0 | 6.16 / 6.58 / 10.58 / 10.99 |
@@ -298,7 +299,7 @@ padding-inline `space-5` (`space-4` when icon-only: square, width = height), gap
 | State | default / destructive | primary / destructive primary | quiet |
 |---|---|---|---|
 | hover | `fill-neutral-hover` | `accent-hover` (danger: `danger-hover`) | `fill-neutral-hover` |
-| pressed | `fill-neutral-pressed` | `accent-pressed` | `fill-neutral-pressed` |
+| pressed | `fill-neutral-pressed`; destructive label `text` (`danger` on it is under 4.5) | `accent-pressed` | `fill-neutral-pressed` |
 | focused | ring in `focus` | ring in `on-accent` | ring in `focus` |
 | disabled | `bg-sunken`, `text-disabled`, `border-subtle` | same as default disabled | transparent, `text-disabled` |
 | loading | as rest, label `text-secondary`, `spinner` in place of the icon (or before the label) | `spinner` in `on-accent` | as rest |
@@ -319,7 +320,7 @@ label. Gap box to label `space-4`. Target is the whole row, box plus label.
 |---|---|
 | unchecked rest | fill `fill-neutral`, border `border-control` |
 | unchecked hover | fill `fill-neutral-hover`, border `border-control-hover` |
-| unchecked pressed | fill `fill-neutral-pressed` |
+| unchecked pressed | fill `fill-neutral-pressed`, border `border-control-hover` |
 | checked | fill `accent`, border `accent`, `mark` check in `on-accent` |
 | checked hover / pressed | `accent-hover` / `accent-pressed` |
 | mixed (partly checked) | as checked, `mark` is a dash |
