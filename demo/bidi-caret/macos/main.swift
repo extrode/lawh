@@ -10,7 +10,7 @@
 //
 // usage: lawh-bidi-caret --program <path> [--size WxH] [--title <text>] [--snapshot <png> --keys k1,k2,...] [-- program arguments]
 //   --size: the window (and snapshot) size in points, 900x240 when absent.
-//   keys: left right up down home end row-left row-right, each also as shift-<key>, backspace delete undo redo, text:<hex UTF-8>.
+//   keys: left right up down home end cmd-left cmd-right, each also as shift-<key>, backspace delete cmd-z shift-cmd-z, text:<hex UTF-8>.
 //   The snapshot is the last frame presented before the program asks for an event and none is left.
 //   lawh-bidi-caret --shape <size> <0|1> <text> prints the reply to that `shape` call (scripts/host-check.sh).
 
@@ -262,8 +262,8 @@ final class Surface: NSView {
         let command = flags.contains(.command)
         let shift = flags.contains(.shift) ? "shift-" : ""
         switch event.keyCode {
-        case 123: host?.send("key \(shift)\(command ? "row-left" : "left")")
-        case 124: host?.send("key \(shift)\(command ? "row-right" : "right")")
+        case 123: host?.send("key \(shift)\(command ? "cmd-left" : "left")")
+        case 124: host?.send("key \(shift)\(command ? "cmd-right" : "right")")
         case 126: host?.send("key \(shift)up")
         case 125: host?.send("key \(shift)down")
         case 115: host?.send("key \(shift)home")
@@ -272,7 +272,7 @@ final class Surface: NSView {
         case 117: host?.send("key delete")
         case 36, 76: host?.send("text 0a")
         case _ where command && event.charactersIgnoringModifiers?.lowercased() == "z":
-            host?.send(flags.contains(.shift) ? "key redo" : "key undo")
+            host?.send(flags.contains(.shift) ? "key shift-cmd-z" : "key cmd-z")
         default:
             if command { super.keyDown(with: event) } else { interpretKeyEvents([event]) }
         }
@@ -288,8 +288,8 @@ final class Surface: NSView {
 }
 
 let keyNames: Set<String> = {
-    let moves = ["left", "right", "up", "down", "home", "end", "row-left", "row-right"]
-    return Set(moves + moves.map { "shift-" + $0 } + ["backspace", "delete", "undo", "redo"])
+    let moves = ["left", "right", "up", "down", "home", "end", "cmd-left", "cmd-right"]
+    return Set(moves + moves.map { "shift-" + $0 } + ["backspace", "delete", "cmd-z", "shift-cmd-z"])
 }()
 
 func hex(_ text: String) -> String { text.utf8.map { String(format: "%02x", $0) }.joined() }

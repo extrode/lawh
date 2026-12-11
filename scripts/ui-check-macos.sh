@@ -26,37 +26,56 @@ dir=tmp/ui-check
 mkdir -p "$dir" testdata/native
 log=$dir/build.log
 : >"$log"
+# The user's pasteboard is never touched: `edit-copy-paste` copies and pastes through a private named pasteboard
+# (`--pasteboard`), not the general one.
+board="lawh-ui-check-$$"
+trap 'exit 130' INT TERM
 build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "ui-check: cannot build $1" >&2; exit 1; }; }
 build tools/native/pixel-parity.byn "$dir/pixel-parity"
+build tools/native/clipboard.byn "$dir/clipboard"
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 
-# name|demo|size|script. A `resize:` must change the size: the snapshot logs every resize line, a window only a
+# name|demo|size|script. The edit-* cases are spec 006's (word moves, ⌘⌫, ⌃K/⌃Y, double and triple click, a drag after a
+# double click, ⌘C/⌘V). The caret demo follows the mac convention, where End does not move the caret: ⌘→ goes to
+# the line's end. A `resize:` must change the size: the snapshot logs every resize line, a window only a
 # size that changed, so a resize to the current size (or one the screen clamps) fails the log check.
 cases=(
-  "caret-walk|bidi-caret|900x240|right,right,right,right,right,right,right,right,right,shift-left,row-right,row-left,end,home,shift-right,text:61,text:d8a7,click:100x60,backspace,delete,undo,redo,up,down,right"
-  "caret-resize|bidi-caret|900x240|end,left,resize:640x320,left"
-  "caret-unicode|bidi-caret|900x240|end,text:20d984d8a7,text:65cc81,text:f09f91a9e2808df09f92bb,text:f09f87b8f09f87a6,text:efa3bf,text:e2808be281a7efbbbf,backspace,text:e0a495e0a58de0a4b7"
+  "caret-walk|bidi-caret|900x240|right,right,right,right,right,right,right,right,right,shift-left,cmd-right,cmd-left,end,home,shift-right,text:61,text:d8a7,click:100x60,backspace,delete,cmd-z,shift-cmd-z,up,down,right"
+  "caret-resize|bidi-caret|900x240|cmd-right,left,resize:640x320,left"
+  "caret-unicode|bidi-caret|900x240|cmd-right,text:20d984d8a7,text:65cc81,text:f09f91a9e2808df09f92bb,text:f09f87b8f09f87a6,text:efa3bf,text:e2808be281a7efbbbf,backspace,text:e0a495e0a58de0a4b7"
   "caret-mouse|bidi-caret|900x240|click:150x80,text:41,drag:60x80-300x90,shift-click:520x70,click:100x10,shift-click:700x60"
-  "caret-edit|bidi-caret|900x240|right,text:41,text:42,right,right,right,right,shift-right,shift-right,text:d8b3,shift-row-left,shift-right,undo,redo,undo"
+  "caret-edit|bidi-caret|900x240|right,text:41,text:42,right,right,right,right,shift-right,shift-right,text:d8b3,shift-cmd-left,shift-right,cmd-z,shift-cmd-z,cmd-z"
+  "caret-chords|bidi-caret|900x240|click:150x80*2,right-click:300x80,middle-click:400x80,click:200x80*3,alt-left,ctrl-a,cmd-c,shift-tab,pageup,escape,ctrl-alt-shift-cmd-down,cmd-return,right"
+  "edit-word-moves|bidi-caret|900x240|cmd-left,alt-right,alt-right,alt-right,alt-right,alt-left,alt-shift-right,alt-shift-right"
+  "edit-delete-line|bidi-caret|900x240|click:300x80,cmd-backspace"
+  "edit-kill-yank|bidi-caret|900x240|click:300x80,ctrl-k,cmd-left,ctrl-y"
+  "edit-double-click|bidi-caret|900x240|click:300x80*2"
+  "edit-triple-click|bidi-caret|900x240|click:300x80*3"
+  "edit-double-drag|bidi-caret|900x240|drag:300x80-420x80*2"
+  "edit-copy-paste|bidi-caret|900x240|cmd-left,shift-right,shift-right,shift-right,cmd-c,cmd-right,cmd-v"
   "window-accent|window|900x560|text:61,left,click:200x100,resize:500x560"
   "window-close|window|900x560|text:61,close,text:61"
 )
 
 fail=0
+events() { # events <out> <how>: the `event` lines of a run's output. A driven window with ticks on reports `focus in`
+  # once on its own (never key; kit.platform wantTicks); the snapshot has no window, so that line is dropped.
+  grep '^event ' "$1" | awk -v w="$2" 'w == "window" && !d && $0 == "event focus in" { d = 1; next } { print }' || true
+}
 run() { # run <name> <demo> <size> <script>: driven and snapshot, logs and PNGs in $dir
   local name=$1 demo=$2 size=$3 script=$4 how
   rm -f "$dir/$name-window.png" "$dir/$name-snap.png"
   for how in window snap; do
     local flag=--keys
     [[ $how == window ]] && flag=--ui-script
-    if ! "$dir/$demo" --size "$size" "$flag" "$script" --snapshot "$root/$dir/$name-$how.png" --log-events \
+    if ! "$dir/$demo" --size "$size" "$flag" "$script" --snapshot "$root/$dir/$name-$how.png" --log-events --pasteboard "$board" \
       >"$dir/$name-$how.out" 2>&1; then
       echo "ui-check: $name: the $how run failed:" >&2
       tail -5 "$dir/$name-$how.out" >&2
       fail=1
     fi
-    grep '^event ' "$dir/$name-$how.out" >"$dir/$name-$how.log" || true
+    events "$dir/$name-$how.out" "$how" >"$dir/$name-$how.log"
   done
 }
 bmp() { sips -s format bmp "$1" --out "$2" >/dev/null || { echo "ui-check: cannot convert $1" >&2; exit 1; }; }
@@ -97,8 +116,8 @@ if [[ $layout == com.apple.keylayout.US || $layout == com.apple.keylayout.ABC ]]
     >"$dir/compose-window.out" 2>&1 || { echo "ui-check: compose: the window run failed" >&2; tail -5 "$dir/compose-window.out" >&2; fail=1; }
   "$dir/bidi-caret" --size 900x240 --keys "$compose_text" --snapshot "$root/$dir/compose-snap.png" --log-events \
     >"$dir/compose-snap.out" 2>&1 || { echo "ui-check: compose: the snapshot run failed" >&2; fail=1; }
-  grep '^event ' "$dir/compose-window.out" >"$dir/compose-window.log" || true
-  grep '^event ' "$dir/compose-snap.out" >"$dir/compose-snap.log" || true
+  events "$dir/compose-window.out" window >"$dir/compose-window.log"
+  events "$dir/compose-snap.out" snap >"$dir/compose-snap.log"
   if ! diff -q "$dir/compose-snap.log" "$dir/compose-window.log" >/dev/null; then
     echo "ui-check: compose: the key presses composed other text:" >&2
     diff "$dir/compose-snap.log" "$dir/compose-window.log" | head -8 >&2
@@ -110,8 +129,15 @@ else
   echo "ui-check: compose: skipped, keyboard layout is ${layout:-unknown}, not US or ABC" >&2
 fi
 
+# The private pasteboard is released when its window closes: nothing is left on it.
+read -r _ held < <("$dir/clipboard" "$board" peek | grep '^held ') || true
+if [[ "${held:-?}" != 0 ]]; then
+  echo "ui-check: the pasteboard $board still holds ${held:-?} bytes after the runs" >&2
+  fail=1
+fi
+
 # Negative control: the resize script one key short must not pass as its golden.
-"$dir/bidi-caret" --size 900x240 --keys "end,left,resize:640x320" --snapshot "$root/$dir/short.png" >/dev/null
+"$dir/bidi-caret" --size 900x240 --keys "cmd-right,left,resize:640x320" --snapshot "$root/$dir/short.png" >/dev/null
 bmp "$dir/short.png" "$dir/short.bmp"
 if "$dir/pixel-parity" "$dir/short.bmp" "$dir/caret-resize-golden.bmp" >/dev/null 2>&1; then
   echo "ui-check: a snapshot one key short passed the golden check" >&2

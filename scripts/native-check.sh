@@ -25,6 +25,7 @@ build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; ec
 build tools/native/shape.byn "$dir/shape"
 build tools/native/pixel-parity.byn "$dir/pixel-parity"
 build tools/native/frames.byn "$dir/frames"
+build tools/native/clipboard.byn "$dir/clipboard"
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 xcrun swiftc -O -o out/demo/lawh-bidi-caret demo/bidi-caret/macos/main.swift >>"$log" 2>&1 \
@@ -92,6 +93,22 @@ sys.exit(1 if any(a[struct.unpack_from("<I", a, 10)[0]:]) else 0)
 PY
 else
   echo "native-check: the frames edge cases failed" >&2
+  fail=1
+fi
+
+# 50 reads of a 4 MB private pasteboard through Platform.clipboard: the process's peak size may grow no more than the
+# same 50 plain Bayān copies make it grow, plus 50 MB (each read leaves its NSString behind without an autorelease pool).
+board="lawh-native-check-$$"
+read -r _ grown < <("$dir/clipboard" "$board" | grep '^growth ') || true
+read -r _ base < <("$dir/clipboard" "$board" baseline | grep '^growth ') || true
+if [[ -z "${grown:-}" || -z "${base:-}" ]] || (( grown - base > 50 * 1024 * 1024 )); then
+  echo "native-check: Platform.clipboard leaks: peak size grew ${grown:-?} bytes over 50 reads, a plain copy ${base:-?}" >&2
+  fail=1
+fi
+# The tool releases its board at its end: a later read finds it empty.
+read -r _ held < <("$dir/clipboard" "$board" peek | grep '^held ') || true
+if [[ "${held:-?}" != 0 ]]; then
+  echo "native-check: the pasteboard $board still holds ${held:-?} bytes after the clipboard tool ended" >&2
   fail=1
 fi
 

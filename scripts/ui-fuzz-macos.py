@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # what: ui-fuzz-macos.py [runs] (default 50): drives the caret demo's real window with seeded random scripts (keys and typed text,
-# visible and invisible, from tests/demo-caret-fuzz.test.byn's pieces plus long runs) and checks each run as
+# visible and invisible, from tests/edit-fuzz.test.byn's pieces plus long runs) and checks each run as
 # scripts/ui-check-macos.sh does: no crash, the window got the script's events, its frame equals the snapshot's.
 # Needs BAYAN set to a bayan with extern c. Builds into tmp/ui-fuzz/; a failing script is kept there as fail-<n>.txt.
 # Exit 1 when any run fails.
@@ -10,7 +10,7 @@ pieces = ["a","Z","7","é","é","́","ً","ا","لا","א","١","中","가","�
  "‍","‌","​","⁠","­","﻿","‎","‏","؜","‪","‫","‭","‮","‬","⁦","⁧","⁨","⁩",
  "️","︎","͏","᠎","ㅤ","￹","￼","￿","","","\U0010FFFF"," ","　"," ","(",")","\u0085"," "," ",
  "ฺ"*30, "́"*40, "\U0001F468‍\U0001F469‍\U0001F467‍\U0001F466"*5, "x"*300]
-keys = ["left","right","up","down","home","end","row-left","row-right","shift-left","shift-right","shift-home","shift-end","shift-row-left","shift-row-right","backspace","delete","undo","redo","backspace"]
+keys = ["left","right","up","down","home","end","cmd-left","cmd-right","shift-left","shift-right","shift-home","shift-end","shift-cmd-left","shift-cmd-right","backspace","delete","cmd-z","shift-cmd-z","backspace"]
 d = "tmp/ui-fuzz"; bad = 0
 os.makedirs(d, exist_ok=True)
 if not os.environ.get("BAYAN"): sys.exit("ui-fuzz: set BAYAN to a bayan with extern c")

@@ -1,0 +1,249 @@
+// Proofs of the enacted text-editing laws L015 and L016 (docs/laws/): seeded random texts and selections driven
+// through TextField's key chords under every convention.
+import kit.platform
+import kit.ui.edit
+import kit.ui.text
+
+/// A xorshift64 step: the next state after `x`.
+u64 editLawNext(u64 x) {
+    var y = x
+    y ^= y << 13
+    y ^= y >> 7
+    y ^= y << 17
+    return y
+}
+
+/// Words, spaces, punctuation, newlines, Arabic, combining marks, ZWJ emoji and flags.
+const editLawPieces: string[16] = [
+    "ab", "foo", "x", " ", "  ", ",", ".", "-", "\n", "\u{633}\u{644}\u{627}\u{645}", "e\u{301}", "\u{1F469}\u{200D}\u{1F4BB}",
+    "\u{1F1EF}\u{1F1F5}", "Zed", "\u{627}", "4",
+]
+
+/// What typing and pasting insert: letters, a combining mark that merges into its neighbour, an emoji, a newline.
+const editLawTyped: string[6] = ["a", "bc", "\u{301}", "\u{1F469}\u{200D}\u{1F4BB}", "\n", " "]
+
+/// `s` with every byte outside printable ASCII as \xNN.
+string editLawEscaped(string s) uses alloc {
+    let digits = "0123456789abcdef"
+    var res = ""
+    let b = s.bytes
+    for i in 0..b.length {
+        if b[i] >= 0x20 && b[i] < 0x7f {
+            res = $"{res}{s[i..i + 1]}"
+        } else {
+            let hi = i64(b[i] >> 4)
+            let lo = i64(b[i] & 15)
+            res = $"{res}\\x{digits[hi..hi + 1]}{digits[lo..lo + 1]}"
+        }
+    }
+    return res
+}
+
+string editLawName(Convention c) {
+    return "mac" if c == .mac
+    return "windows" if c == .windows
+    return "gtk"
+}
+
+/// A random text of 0..9 pieces.
+string editLawText(ref u64 seed) uses alloc {
+    seed = editLawNext(seed)
+    let count = i64(seed % 10)
+    var s = ""
+    for k in 0..count {
+        seed = editLawNext(seed)
+        s = $"{s}{editLawPieces[i64(seed % 16)]}"
+    }
+    return s
+}
+
+/// The grapheme boundaries of `s`, 0 and the length included.
+List<i64> editLawBoundaries(string s) uses alloc {
+    var found = List<i64>()
+    for o in 0..s.bytes.length + 1 {
+        found.append(o) if text.isBoundary(s.bytes, at: o)
+    }
+    return found
+}
+
+/// A field under `c` holding `s`, caret and anchor at random boundaries (equal in half the cases).
+TextField editLawField(string s, for Convention c, to ref u64 seed) uses alloc {
+    let cuts = editLawBoundaries(s)
+    var f = TextField.make(s, for: c)
+    seed = editLawNext(seed)
+    f.caret = cuts[i64(seed % u64(cuts.length))]
+    seed = editLawNext(seed)
+    f.anchor = seed % 2 == 0 ? f.caret : cuts[i64((seed >> 8) % u64(cuts.length))]
+    return f
+}
+
+/// True when some pair of boundaries `[a, a + gone)` of `before` has `before` without it equal to `after`.
+bool editLawCutAtBoundaries(string before, to string after) uses alloc {
+    let gone = before.bytes.length - after.bytes.length
+    let cuts = editLawBoundaries(before)
+    for a in cuts {
+        continue unless a + gone <= before.bytes.length
+        continue unless text.isBoundary(before.bytes, at: a + gone)
+        return true if $"{before[0..a]}{before[a + gone..]}" == after
+    }
+    return false
+}
+
+test "L015: under every convention, word moves, selections and deletions from random positions in random texts end on grapheme boundaries (300 seeds)" {
+    let conventions: Convention[3] = [.mac, .windows, .gtk]
+    var wrong = 0
+    var ran = 0
+    var seed: u64 = 1
+    while seed <= 300 {
+        var state = editLawNext(seed + 0x9E3779B97F4A7C15)
+        let s = editLawText(ref state)
+        for ci in 0..3 {
+            let c = conventions[ci]
+            for b in Bindings.all(for: c) {
+                continue unless b.commands.contains("Word")
+                var gen = editLawNext(state + u64(ci) + 1)
+                var f = editLawField(s, for: c, to: ref gen)
+                let caret = f.caret
+                let anchor = f.anchor
+                var p = Platform.fake(List<string>())
+                // A deletion that cuts through a code point panics inside the field, so name the case first.
+                print($"seed {seed}, text \"{editLawEscaped(s)}\", convention {editLawName(c)}, chord {b.chord}, caret {caret}, anchor {anchor}") if b.commands.contains("delete")
+                let _ = f.handle(PlatformEvent { kind: .key, key: b.chord }, to: ref p)
+                ran += 1
+                var ok = true
+                if f.content == s {
+                    ok = text.isBoundary(s.bytes, at: f.caret) && text.isBoundary(s.bytes, at: f.anchor)
+                } else {
+                    ok = text.isBoundary(f.content.bytes, at: f.caret) && f.caret == f.anchor && editLawCutAtBoundaries(s, to: f.content)
+                }
+                if !ok {
+                    print($"seed {seed}, text \"{editLawEscaped(s)}\", convention {editLawName(c)}, chord {b.chord}, caret {caret}, anchor {anchor}, now \"{editLawEscaped(f.content)}\" caret {f.caret} anchor {f.anchor}")
+                    wrong += 1
+                }
+            }
+        }
+        seed += 1
+    }
+    assert ran > 0
+    assert wrong == 0
+}
+
+/// True when `chord`'s commands change the text.
+bool editLawEdits(string commands) {
+    return commands.contains("delete") || commands.contains("insert") || commands.contains("cut") || commands.contains("paste") || commands.contains("transpose") || commands.contains("yank")
+}
+
+test "L016: after random text-changing commands under every convention, as many undos restore the text, caret and anchor (300 seeds)" {
+    let conventions: Convention[3] = [.mac, .windows, .gtk]
+    var wrong = 0
+    var seed: u64 = 1
+    while seed <= 300 {
+        for ci in 0..3 {
+            let c = conventions[ci]
+            var chords = List<string>()
+            for b in Bindings.all(for: c) {
+                chords.append(b.chord) if editLawEdits(b.commands)
+            }
+            var gen = editLawNext(editLawNext(seed + 0x9E3779B97F4A7C15) + u64(ci) + 1)
+            let s = editLawText(ref gen)
+            var f = editLawField(s, for: c, to: ref gen)
+            let caret = f.caret
+            let anchor = f.anchor
+            var p = Platform.fake(List<string>())
+            p.setClipboard("p\u{1F469}\u{200D}\u{1F4BB}\nq", primary: false)
+            gen = editLawNext(gen)
+            let steps = i64(gen % 12) + 1
+            var sequence = ""
+            var changes = 0
+            for k in 0..steps {
+                gen = editLawNext(gen)
+                let before = f.content
+                if gen % 3 == 0 {
+                    gen = editLawNext(gen)
+                    let typed = editLawTyped[i64(gen % 6)]
+                    sequence = $"{sequence} type:{editLawEscaped(typed)}"
+                    let _ = f.handle(PlatformEvent { kind: .text, text: typed }, to: ref p)
+                } else {
+                    gen = editLawNext(gen)
+                    let chord = chords[i64(gen % u64(chords.length))]
+                    sequence = $"{sequence} {chord}"
+                    let _ = f.handle(PlatformEvent { kind: .key, key: chord }, to: ref p)
+                }
+                changes += 1 if f.content != before
+            }
+            let undoChord = c == .mac ? "cmd-z" : "ctrl-z"
+            // Typing in a run joins into one undo step; the extra undos find nothing to undo.
+            for k in 0..changes {
+                let _ = f.handle(PlatformEvent { kind: .key, key: undoChord }, to: ref p)
+            }
+            let ok = f.content == s && f.caret == caret && f.anchor == anchor && (changes == 0 || f.undoCount == 0)
+            if !ok {
+                print($"seed {seed}, convention {editLawName(c)}, text \"{editLawEscaped(s)}\" caret {caret} anchor {anchor}, sequence{sequence}, got \"{editLawEscaped(f.content)}\" caret {f.caret} anchor {f.anchor}")
+                wrong += 1
+            }
+        }
+        seed += 1
+    }
+    assert wrong == 0
+}
+
+/// A byte range.
+struct EditLawSpan {
+    i64 start
+    i64 until
+}
+
+/// The paragraph bytes `[start, until)` of the cluster of `f`'s line `i` whose visual box [left, right) holds `x`; x
+/// is inside the line's width, so one does.
+EditLawSpan editLawUnder(TextField f, at i64 i, by f64 x) {
+    var left: f64 = 0.0
+    let n = f.layout.lines[i].stops.count
+    for k in 0..n {
+        let right = left + f.layout.lines[i].geometry.widths[k]
+        if x >= left && x < right {
+            let c = f.layout.lines[i].stops.clusters[k]
+            return EditLawSpan { start: f.layout.lineStart(i) + c.start, until: f.layout.lineStart(i) + c.until }
+        }
+        left = right
+    }
+    return EditLawSpan { start: -1, until: -1 }
+}
+
+test "L017: under every convention, a double or triple click inside the text selects a range holding the offset it lands on, and a double click on a word selects something (300 seeds)" {
+    let conventions: Convention[3] = [.mac, .windows, .gtk]
+    var wrong = 0
+    var ran = 0
+    var seed: u64 = 1
+    while seed <= 300 {
+        for ci in 0..3 {
+            let c = conventions[ci]
+            var gen = editLawNext(editLawNext(seed + 0x9E3779B97F4A7C15) + u64(ci) + 1)
+            let s = editLawText(ref gen)
+            for clicks in 2..4 {
+                var f = TextField.make(s, for: c)
+                gen = editLawNext(gen)
+                let line = i64(gen % u64(f.layout.lineCount))
+                let width = f.layout.lines[line].geometry.width
+                continue unless width > 0.0
+                gen = editLawNext(gen)
+                let x = width * f64(gen % 1000) / 1000.0
+                let y = f.layout.lineHeight * f64(line) + f.layout.lineHeight * 0.5
+                let offset = f.layout.hit(x, at: y)
+                let under = editLawUnder(f, at: line, by: x)
+                var p = Platform.fake(List<string>())
+                let _ = f.handle(PlatformEvent { kind: .mouseDown, x: x, y: y, clicks: clicks }, to: ref p)
+                let _ = f.handle(PlatformEvent { kind: .mouseUp, x: x, y: y, clicks: clicks }, to: ref p)
+                ran += 1
+                var ok = under.start >= 0 && f.selectionStart <= under.start && under.until <= f.selectionEnd
+                ok = false if clicks == 2 && Words.isWordLike(s.bytes, from: under.start, until: under.until) && !f.hasSelection
+                if !ok {
+                    print($"seed {seed}, convention {editLawName(c)}, text \"{editLawEscaped(s)}\", clicks {clicks}, point ({x}, {y}), offset {offset}, cluster {under.start}..{under.until}, selection {f.selectionStart}..{f.selectionEnd}")
+                    wrong += 1
+                }
+            }
+        }
+        seed += 1
+    }
+    assert ran > 0
+    assert wrong == 0
+}

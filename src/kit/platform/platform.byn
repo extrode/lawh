@@ -27,13 +27,21 @@ public enum EventKind {
     mouseUp
     mouseMove
     text
+    /// Time passing: `x` is the seconds since the window opened (or, from a script, the waits so far). Only after
+    /// `Platform.wantTicks(on: true)`.
+    tick
+    /// The window took (`key` "in") or lost (`key` "out") the keyboard. Only after `Platform.wantTicks(on: true)`.
+    focus
 }
 
-/// An input event. `key` names the key: `left right up down home end`, each also with a `shift-` prefix, and
-/// `backspace delete undo redo`. `text` is typed text (one or more characters, a newline for Return). `x`, `y` are the
-/// pointer for mouse events and the new width and height for `resize`. `shift` is whether Shift was held, for mouse
-/// events. A `mouseMove` does not say whether a button is down: a move between a `mouseDown` and its `mouseUp` is a
-/// drag, and the consumer tracks that from the down and up it was given.
+/// An input event. `key` names a key chord, `[ctrl-][alt-][shift-][cmd-]<key>` in that order: `<key>` is one of
+/// `left right up down home end pageup pagedown backspace delete return tab escape insert f10 menu`, or one printable
+/// character, lowercased (`cmd-z`, `shift-cmd-z`, `ctrl-a`, `alt-left`). `text` is typed text (one or more
+/// characters, a newline for Return). `x`, `y` are the pointer for mouse events, the new width and height for
+/// `resize`, and `x` the seconds for `tick`. `shift` is whether Shift was held, `clicks` the click count (2 for a
+/// double click) and `button` the button (0 primary, 1 secondary, 2 middle), for mouse events. A `mouseMove` does
+/// not say whether a button is down: a move between a `mouseDown` and its `mouseUp` is a drag, and the consumer
+/// tracks that from the down and up it was given. `focus` events carry `in` or `out` in `key`.
 public struct PlatformEvent {
     public EventKind kind
     public string    key = ""
@@ -44,11 +52,17 @@ public struct PlatformEvent {
     /// letter typed before it); 0 for plain typing.
     public i64       back = 0
     public bool      shift = false
+    public i64       clicks = 1
+    public i64       button = 0
 
     /// The event as the event line that gives it (`key left`, `text 61`, `mouse down 40 60`, `mouse down 40 60 shift`,
-    /// `resize 900 240`, `quit`); numbers in whole points when they are whole.
+    /// `mouse down 40 60 clicks 2 button 1`, `resize 900 240`, `tick 1.5`, `focus in`, `quit`); numbers in whole
+    /// points when they are whole. A mouse line's `shift`, `clicks` and `button` parts appear only when not the
+    /// default.
     public string line() uses alloc {
-        let held = shift ? " shift" : ""
+        let count = clicks != 1 ? $" clicks {clicks}" : ""
+        let which = button != 0 ? $" button {button}" : ""
+        let held = $"{shift ? " shift" : ""}{count}{which}"
         switch kind {
             case .key: return $"key {key}"
             case .text: return back > 0 ? $"text {platformHex(text)} back {back}" : $"text {platformHex(text)}"
@@ -56,8 +70,15 @@ public struct PlatformEvent {
             case .mouseDown: return $"mouse down {platformNumber(x)} {platformNumber(y)}{held}"
             case .mouseUp: return $"mouse up {platformNumber(x)} {platformNumber(y)}{held}"
             case .mouseMove: return $"mouse move {platformNumber(x)} {platformNumber(y)}{held}"
+            case .tick: return $"tick {platformNumber(x)}"
+            case .focus: return $"focus {key}"
             case .quit: return "quit"
         }
+    }
+
+    /// The event `line` gives, the inverse of `line()`, or null when it is no event line.
+    public static PlatformEvent? parse(string line) uses alloc {
+        return platformEvent(line)
     }
 }
 
@@ -65,6 +86,24 @@ public struct PlatformEvent {
 public struct PlatformPoint {
     public f64 x
     public f64 y
+}
+
+/// The pointer's shape over the window: an arrow, the text I-beam, or hidden until the pointer next moves.
+public enum PointerShape {
+    arrow
+    text
+    hidden
+}
+
+/// The user's input settings: `doubleClickInterval` (seconds two clicks may be apart to count as a double click),
+/// `doubleClickDistance` (points they may be apart), `blinkOn`/`blinkOff` (seconds the caret shows and hides, 0 = no
+/// blink) and `blinkTimeout` (seconds of no input after which it stops blinking, 0 = never). 0 is "not known".
+public struct PlatformSettings {
+    public f64 doubleClickInterval = 0.0
+    public f64 doubleClickDistance = 0.0
+    public f64 blinkOn = 0.0
+    public f64 blinkOff = 0.0
+    public f64 blinkTimeout = 0.0
 }
 
 /// A rectangle: top-left corner `(x, y)`, `w` by `h` points.
@@ -104,6 +143,11 @@ public struct Platform {
     /// compares between a driven window and a snapshot.
     public bool logEvents = false
     NativeHost host
+    /// The clipboard and the primary selection when there is no window (fake, scripted, stdio, snapshot).
+    string general = ""
+    string primarySelection = ""
+    /// What `settings` gives when there is no window (`setSettings`).
+    PlatformSettings given
 
     /// The host on stdin and stdout.
     public static Platform stdio() uses alloc {
@@ -111,7 +155,7 @@ public struct Platform {
         for _ in 0..platformChunk {
             input.append(0)
         }
-        return Platform { backend: .stdio, input: move input, feed: List<u8>(), events: List<string>(), calls: List<string>(), host: NativeHost.none() }
+        return Platform { backend: .stdio, input: move input, feed: List<u8>(), events: List<string>(), calls: List<string>(), host: NativeHost.none(), given: PlatformSettings {} }
     }
 
     /// A host whose replies and events are the bytes `feed`; calls go to `calls`. Tests the real reply parser.
@@ -307,6 +351,67 @@ public struct Platform {
         emit("present")
     }
 
+    /// Records `line` as a call on the fake and scripted backends. The calls below have no stand-in host protocol:
+    /// on stdio they act on this struct only, as on a snapshot.
+    void note(ref this, string line) uses alloc {
+        calls.append(line) if backend == .fake || backend == .scripted
+    }
+
+    /// Whether `nextEvent` gives `tick` events (each idle wake of a window, about every 0.1 s) and `focus` events
+    /// (the window took or lost the keyboard; a driven window, never key, reports `focus in` once). Off by default,
+    /// so a program that draws a frame per event draws none for time passing. Scripts give ticks (`wait:`) and
+    /// focus (`focus:`) either way. Call `ticks on`/`ticks off`.
+    public void wantTicks(ref this, bool on) uses alloc {
+        note(on ? "ticks on" : "ticks off")
+        host.ticks = on
+    }
+
+    /// The clipboard's text, or with `primary` the primary selection (X11's; macOS has none and gives ""). Call
+    /// `clipboard general` or `clipboard primary`.
+    public string clipboard(ref this, bool primary) uses alloc {
+        note(primary ? "clipboard primary" : "clipboard general")
+        return host.clipboard(primary: primary) if backend == .native && host.window != 0
+        return primary ? primarySelection : general
+    }
+
+    /// Releases the private pasteboard `--pasteboard` named, and its content, once the program is done with it.
+    public void releaseClipboard(ref this) uses alloc {
+        host.releaseBoard() if backend == .native && host.window != 0
+    }
+
+    /// Puts `s` on the clipboard, or with `primary` in the primary selection (a no-op on macOS). Call
+    /// `set-clipboard general|primary [<hex UTF-8>]`.
+    public void setClipboard(ref this, string s, bool primary) uses alloc {
+        let hex = s == "" ? "" : $" {platformHex(s)}"
+        note($"set-clipboard {primary ? "primary" : "general"}{hex}")
+        if backend == .native && host.window != 0 {
+            host.setClipboard(s, primary: primary)
+        } else if primary {
+            primarySelection = s
+        } else {
+            general = s
+        }
+    }
+
+    /// Sets the pointer's shape over the window. Call `pointer arrow|text|hidden`.
+    public void setPointer(ref this, PointerShape shape) uses alloc {
+        note($"pointer {shape == .arrow ? "arrow" : shape == .text ? "text" : "hidden"}")
+        host.setPointer(shape) if backend == .native && host.window != 0
+    }
+
+    /// The user's input settings: from the OS for a window, else what `setSettings` gave (all 0 by default).
+    /// Call `settings`.
+    public PlatformSettings settings(ref this) uses alloc {
+        note("settings")
+        return NativeHost.settings() if backend == .native && host.window != 0
+        return given
+    }
+
+    /// The settings `settings` gives with no window: what a test assumes the user chose.
+    public void setSettings(ref this, PlatformSettings s) {
+        given = s
+    }
+
     /// Waits for the next input event; `quit` at the end of input.
     public PlatformEvent nextEvent(ref this) uses alloc, console, suspend {
         let e = readEvent()
@@ -330,33 +435,53 @@ public struct Platform {
             emit("next")
             line = readLine() ?? return PlatformEvent { kind: .quit }
         }
-        let f = platformFields(line)
-        if f.length == 1 && f[0] == "quit" {
+        let e = platformEvent(line) ?? panic($"kit.platform.nextEvent: unknown event `{line}`")
+        if e.kind == .quit {
             host.writeImage() if backend == .native
-            return PlatformEvent { kind: .quit }
+        } else if e.kind == .resize {
+            host.resize(e.x, by: e.y) if backend == .native && (e.x != host.width || e.y != host.height)
         }
-        return PlatformEvent { kind: .key, key: f[1] } if f.length == 2 && f[0] == "key"
-        return PlatformEvent { kind: .text, text: platformHexText(f[1]) } if f.length == 2 && f[0] == "text"
-        if f.length == 4 && f[0] == "text" && f[2] == "back" {
-            let back = i64.tryParse(f[3]) ?? panic($"kit.platform.nextEvent: bad count in `{line}`")
-            return PlatformEvent { kind: .text, text: platformHexText(f[1]), back: back }
-        }
-        if f.length == 3 && f[0] == "resize" {
-            let w = platformFloat(f[1], for: "width")
-            let h = platformFloat(f[2], for: "height")
-            host.resize(w, by: h) if backend == .native && (w != host.width || h != host.height)
-            return PlatformEvent { kind: .resize, x: w, y: h }
-        }
-        if (f.length == 4 || (f.length == 5 && f[4] == "shift")) && f[0] == "mouse" {
-            let x = platformFloat(f[2], for: "x")
-            let y = platformFloat(f[3], for: "y")
-            let held = f.length == 5
-            return PlatformEvent { kind: .mouseDown, x: x, y: y, shift: held } if f[1] == "down"
-            return PlatformEvent { kind: .mouseUp, x: x, y: y, shift: held } if f[1] == "up"
-            return PlatformEvent { kind: .mouseMove, x: x, y: y, shift: held } if f[1] == "move"
-        }
-        panic($"kit.platform.nextEvent: unknown event `{line}`")
+        return e
     }
+}
+
+/// The event line `line` gives (`PlatformEvent.line` read back), or null when it is none.
+PlatformEvent? platformEvent(string line) uses alloc {
+    let f = platformFields(line)
+    return PlatformEvent { kind: .quit } if f.length == 1 && f[0] == "quit"
+    return PlatformEvent { kind: .key, key: f[1] } if f.length == 2 && f[0] == "key"
+    return PlatformEvent { kind: .text, text: platformHexText(f[1]) } if f.length == 2 && f[0] == "text"
+    if f.length == 4 && f[0] == "text" && f[2] == "back" {
+        let back = i64.tryParse(f[3]) ?? panic($"kit.platform.nextEvent: bad count in `{line}`")
+        return PlatformEvent { kind: .text, text: platformHexText(f[1]), back: back }
+    }
+    if f.length == 3 && f[0] == "resize" {
+        return PlatformEvent { kind: .resize, x: platformFloat(f[1], for: "width"), y: platformFloat(f[2], for: "height") }
+    }
+    return PlatformEvent { kind: .tick, x: platformFloat(f[1], for: "seconds") } if f.length == 2 && f[0] == "tick"
+    return PlatformEvent { kind: .focus, key: f[1] } if f.length == 2 && f[0] == "focus" && (f[1] == "in" || f[1] == "out")
+    if f.length >= 4 && f[0] == "mouse" && (f[1] == "down" || f[1] == "up" || f[1] == "move") {
+        let kind: EventKind = f[1] == "down" ? .mouseDown : f[1] == "up" ? .mouseUp : .mouseMove
+        var e = PlatformEvent { kind: kind, x: platformFloat(f[2], for: "x"), y: platformFloat(f[3], for: "y") }
+        // The optional parts, in the order `line` writes them.
+        var i: i64 = 4
+        if i < f.length && f[i] == "shift" {
+            e.shift = true
+            i += 1
+        }
+        if i + 1 < f.length && f[i] == "clicks" {
+            e.clicks = platformInt(f[i + 1], for: "click count")
+            panic($"kit.platform.nextEvent: click count below 1 in `{line}`") if e.clicks < 1
+            i += 2
+        }
+        if i + 1 < f.length && f[i] == "button" {
+            e.button = platformInt(f[i + 1], for: "button")
+            panic($"kit.platform.nextEvent: button below 0 in `{line}`") if e.button < 0
+            i += 2
+        }
+        return e if i == f.length
+    }
+    return null
 }
 
 /// For each UTF-16 code unit index of `text` (0..units inclusive), the UTF-8 byte offset of the character it is in.

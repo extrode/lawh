@@ -11,10 +11,16 @@ with a `UiTest`; a change to the windowed path also with a `scripts/ui-check-mac
 | 2 headless goldens | `tests/ui-goldens.test.byn`, `tests/golden/ui/*.png` | as layer 1 | the last frame rastered (`UiFrame.raster`) against a PNG | everywhere |
 | 3 native | `scripts/ui-check-macos.sh`, `testdata/native/<case>.png` | a real NSWindow; the script posted as NSEvents to the app's own queue | the window's event log and last frame equal the snapshot's; the snapshot matches its golden (pixel-parity) | macOS |
 
-The script is the `--keys` list (`PlatformOptions.appendEvents`): `left right up down home end row-left row-right`,
-each also `shift-<key>`, `backspace delete undo redo`, `text:<hex UTF-8>`, `click:XxY`, `shift-click:XxY` (Shift
-held: `mouse down X Y shift`), `drag:X1xY1-X2xY2` (a down at the first point, moves to halfway and to the second, an
-up there), `resize:WxH`, `close`.
+The script is the `--keys` list (`PlatformOptions.appendEvents`): key chords `[ctrl-][alt-][shift-][cmd-]<key>`, the
+key one of `left right up down home end pageup pagedown backspace delete return tab escape insert f10 menu` or, with
+`ctrl-` or `cmd-`, one lowercase character (`cmd-left`, `shift-cmd-z`, `ctrl-a`; `return` alone is text, so it needs
+`ctrl-`, `alt-` or `cmd-`), `text:<hex UTF-8>`, `click:XxY` (`click:XxY*2`, `*3`: `mouse down X Y clicks 2`),
+`right-click:XxY` (`button 1`), `middle-click:XxY` (`button 2`), `shift-click:XxY` (Shift held:
+`mouse down X Y shift`), `drag:X1xY1-X2xY2[*N]` (a down, with click count N, at the first point, moves to halfway and to the second, an up
+there), `resize:WxH`, `wait:<ms>` (a `tick` at the sum of the waits so far, in seconds), `focus:in`, `focus:out`,
+`close`. A chord's character cannot be a comma or a space: the list is comma-separated, and ⌘Space is no chord.
+Under `--ui-script` `wait:` makes the driven window wait that long in real time (its ticks come from its idle wakes,
+only after `wantTicks(on: true)`), and `focus:` is refused: a driven window never takes the keyboard.
 `UiTest.fake(script, at: w, by: h)` takes the same names; `--ui-script` and `--keys --snapshot` take them on the
 command line.
 
@@ -85,5 +91,21 @@ commit it.
 
 `scripts/ui-fuzz-macos.py [runs]` drives the caret demo's window with seeded random scripts (keys, and typed text
 both visible and invisible: marks alone, ZWJ sequences, flags, BiDi controls, BOM, private use, very long runs) and
-checks each like a ui-check case, minus the golden. Its in-process twin is `tests/demo-caret-fuzz.test.byn`, which
-checks the editor's invariants after every step.
+checks each like a ui-check case, minus the golden. Its in-process twin is `tests/edit-fuzz.test.byn`, which
+checks the field's invariants after every step.
+
+## Text-editing defaults (spec 006)
+
+The editing rows of `docs/architecture/005-text-editing-defaults.md` are tested at each layer:
+
+- Headless, per convention: `tests/edit-{mac,windows,gtk,mouse}.test.byn` drive `TextField.handle` with each OS's
+  binding table; `tests/edit-catalogue.test.byn` keeps the tables equal to the catalogue doc, and
+  `tests/edit-catalogue-cases.test.byn` runs one case per row. `tests/edit-view.test.byn` checks what `FieldView`
+  draws. Laws L015–L017 (`tests/laws-edit.test.byn`) hold over seeded random texts and edits on all three
+  conventions.
+- Native (macOS): the `edit-*` cases of `scripts/ui-check-macos.sh` run word moves, ⌘⌫, ⌃K/⌃Y, double and
+  triple click, a word-granular drag and ⌘C/⌘V through the real general pasteboard. The script saves the
+  pasteboard's string before the first case and restores it on exit (a `trap`, also on failure or interrupt), so
+  the user's clipboard survives a run.
+
+Windows and GTK conventions run headless only until those native backends exist.

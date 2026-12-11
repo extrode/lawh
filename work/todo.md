@@ -88,3 +88,9 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Input view (src/kit/platform/appkit.byn, src/demos/caret/caret.byn): `type` cuts `back` to a cluster start and may remove more bytes than the mirror assumes, and `text "" back N` from a mirror/view desync deletes text the user never deleted; resync the mirror from the editor instead (review of feat/text-input, 2026-12-11)
 - `NativeHost.poll` waits 0.1s per pass, so an idle window wakes 10 times a second to read the input view; wake on the view's text-did-change notification instead once Bayān has callbacks (review of feat/text-input, 2026-12-11)
 - With the window key, an input method composing takes Return/Tab: if it inserts a control character into the input view, `CaretEditor.type` drops it after the mirror already moved on; unverified with a real IME (review of feat/text-input, 2026-12-11)
+- kit.ui.text Words.isWordLike counts non-ASCII punctuation (، « …) as word-like: General_Category not vendored, so double-click can select a lone mark (spec 006 T7).
+- kit.ui.edit Conventions.running() always returns .mac: Bayān 0.4.4 has no compile-time OS test (comptime if target.os fails BYN1002) (spec 006 T5).
+- kit.ui.edit single-line paste turns \n into spaces and cmd-backspace at line start eats the \n: TextEdit behaviour unverified, check in T14 probe.
+- kit.ui.edit mac shift-click keeps the anchor; NSTextView may extend from the far end: confirm with the T14 NSTextView probe.
+- scripts/native-check.sh exits 1 at "a snapshot one key apart passed the pixel check" (caret one stop apart passes pixel-parity), already on feat/006 before review 006's fixes; the check or its tolerance needs a look.
+- kit.ui.edit paste's linear-time build (review 006 loop 2) has no test that fails on a quadratic revert; caret demo releaseDraws call site is unreachable until Conventions.running() can return gtk/windows.
