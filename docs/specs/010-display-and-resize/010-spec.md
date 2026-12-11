@@ -103,7 +103,7 @@ logical unit. Device pixel size of a window is logical size times scale, rounded
   size, separate from `resize`, never a fake resize: moving a window between displays changes the scale with no
   size change. The platform also passes the scale on automatically, on the event and into the presenter and the
   measurer, so an app that ignores the event still gets a correct frame, since the back end redraws. Tests may set
-  the scale by hand. The demo window (`window.byn`) hard-codes 1.0 today and must stop.
+  the scale by hand. No demo hard-codes a scale.
 - R9 Units and snapping. Layout is computed in logical units. The display list is in device pixels. Before
   rasterising, rect edges, border and underline strokes, caret rects and glyph origins are converted to device
   pixels by one stated rule, so that at 1x a one-unit stroke is one device pixel wide and sharp text stems are not

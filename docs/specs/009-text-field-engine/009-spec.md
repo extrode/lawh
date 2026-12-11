@@ -61,8 +61,8 @@ Buffer and history:
   bytes removed, bytes inserted), and offset lookups (byte to paragraph, paragraph to byte, byte to UTF-16 unit). The
   rest of the engine uses only this interface.
 - R4 The buffer hands out one paragraph at a time as contiguous bytes, so the Unicode algorithms in `kit.ui.text`
-  (graphemes, words, bidi, line breaking, which never cross a hard break) run unchanged. A paragraph above the guard
-  of 16 to 32 KB is not laid out as one paragraph (see Decisions).
+  (graphemes, words, bidi, line breaking, which never cross a hard break) run unchanged. A paragraph guard of 16 to
+  32 KB applies (see Decisions).
 - R5 Undo and redo store changes: position, removed text, inserted text, and the selection before and after. Typing
   still joins one step as today. No event copies the document.
 - R6 Every stored position (caret, anchor, press range, marked range, scroll anchor, selections in undo) is moved
@@ -215,7 +215,7 @@ The owner went with where Claude and Neon agree.
    features in Midad, with no flags for them in Lawh.
 3. **Line breaking.** Step 7 does not wait on spec 008 (see the migration order).
 4. **Colour runs.** The styling API is deferred until Midad starts. Neither interface is added now.
-5. **Large single paragraphs.** A guard of 16 to 32 KB per paragraph (R3). The exact value in that range and the
+5. **Large single paragraphs.** A guard of 16 to 32 KB per paragraph (R4). The exact value in that range and the
    behaviour above it are set when the guard is written.
 6. **Preedit placement.** Marked text stays outside the buffer until committed, as R16 says.
 
