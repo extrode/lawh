@@ -119,6 +119,9 @@ public struct Ui {
     /// The window's commands (R9), and the buttons and checkboxes bound to them.
     public Commands commands = Commands {}
     List<UiCommandBind> commandBinds = List<UiCommandBind>()
+    /// The overlay layer (`overlay.byn`), made by the first `overlay`, and the open overlays in layer order, bottom first.
+    NodeId? layer = null
+    List<UiOverlay> overlays = List<UiOverlay>()
 
     /// A window's controls styled by `sheet`, glyphs from `source`.
     public static Ui make(move Sheet sheet, by GlyphSource source) uses alloc {
@@ -734,6 +737,309 @@ public struct Ui {
         setFlag(.focusVisible, for: node, to: visible)
     }
 
+    /// Takes focus from the focused node, if any: nothing has it after.
+    void unfocus(ref this) uses alloc {
+        let old = focused ?? return
+        setFlag(.focused, for: old, to: false)
+        setFlag(.focusVisible, for: old, to: false)
+        focusField(old, to: false)
+        focused = null
+    }
+
+    // ---- overlays (plan "Overlay facility", `overlay.byn`) ----
+
+    /// An overlay of `kind` placed from `anchor`'s border box: an empty node of the kind's role (menu, dialog,
+    /// tooltip) on top of the window's content and of every overlay open before it, which the app fills with the
+    /// ordinary builder calls. It goes below the anchor (`beside`: right of it), flipped above (left of it) when it
+    /// would leave the window and shifted to stay inside; with the window root as anchor, in the middle of the window.
+    /// It never extends outside the window. A `modal` takes focus from the node holding it (Tab then cycles inside
+    /// it) and blocks the pointer below it. Escape closes the top overlay; a press outside a `menu` or `tip`, and the
+    /// window losing focus, close it too, and that press goes no further. Each of those closes posts one `dismiss`
+    /// control event from the overlay's root.
+    public NodeId overlay(ref this, for NodeId anchor, as OverlayKind kind, bool beside = false) uses alloc {
+        let n = add(uiOverlayRole(kind), to: overlayLayer(), as: "")
+        var o = UiOverlay { id: n, anchor: anchor, kind: kind, beside: beside }
+        if kind == .modal {
+            let f = focused
+            if f is not null {
+                let k = f ?? n
+                o.before = k
+                o.visible = table.flag(.focusVisible, for: k) catch false
+                o.beforeParent = table.parent(k) catch null
+                o.beforeIndex = childIndex(k)
+            }
+            unfocus()
+        }
+        overlays.append(o)
+        return n
+    }
+
+    /// Closes overlay `id` and every overlay opened after it, the top first, removing their nodes; a modal gives focus
+    /// back to the node focused before it opened when that is still present, else to the next focusable node after
+    /// where it was. Posts nothing (the app did it). Nothing when `id` is no open overlay.
+    public void closeOverlay(ref this, NodeId id) uses alloc {
+        let k = overlayAt(id)
+        return if k < 0
+        while overlays.length > k {
+            closeTop()
+        }
+    }
+
+    /// Whether `id` is an open overlay.
+    public bool overlayOpen(NodeId id) => overlayAt(id) >= 0
+
+    /// The slot in `overlays` of `id`; -1 when it is no open overlay.
+    i64 overlayAt(NodeId id) {
+        for i in 0..overlays.length {
+            return i if overlays[i].id == id
+        }
+        return -1
+    }
+
+    /// The overlay layer, made the root's last child the first time.
+    NodeId overlayLayer(ref this) uses alloc {
+        let l = layer
+        if l is not null {
+            let k = l ?? table.root
+            return k if table.contains(k)
+        }
+        let n = add(.generic, to: table.root, as: "")
+        layer = n
+        return n
+    }
+
+    /// Moves the overlay layer back to the end of the root's children after a node was added to the root.
+    void keepLayerLast(ref this) uses alloc {
+        let l = layer ?? return
+        var c = table.nextSibling(l) catch null
+        return if c is null
+        var count = childIndex(l) + 1
+        while true {
+            let k = c ?? break
+            count += 1
+            c = table.nextSibling(k) catch null
+        }
+        table.relocate(l, to: table.root, at: count - 1) catch {}
+        pipeline.styler.childrenChanged(ref table, for: table.root)
+    }
+
+    /// `n`'s index among its parent's children.
+    i64 childIndex(NodeId n) {
+        let up = (table.parent(n) catch null) ?? return 0
+        var i: i64 = 0
+        var c = table.firstChild(up) catch null
+        while true {
+            let k = c ?? break
+            return i if k == n
+            i += 1
+            c = table.nextSibling(k) catch null
+        }
+        return 0
+    }
+
+    /// Closes the top overlay: forgets the kit's state in it, removes its nodes and, for a modal, gives focus back.
+    void closeTop(ref this) uses alloc {
+        let o = overlays.removeLast()
+        focused = null if contains(o.id, by: focused)
+        armed = null if contains(o.id, by: armed)
+        editing = null if contains(o.id, by: editing)
+        hovered = table.parent(o.id) catch null if contains(o.id, by: hovered)
+        var k: NodeId? = o.id
+        while true {
+            let n = k ?? break
+            let s = i64(n.slot)
+            kinds[s] = .none if s < kinds.length
+            untabbed[s] = false if s < untabbed.length
+            k = uiAfter(table, for: n, until: o.id)
+        }
+        let up = table.parent(o.id) catch null
+        table.remove(o.id) catch {}
+        pipeline.styler.childrenChanged(ref table, for: up ?? table.root)
+        prune()
+        restoreFocus(o) if o.kind == .modal
+    }
+
+    /// Forgets the texts, fields, pictures, progress bars, command bindings and canvases whose nodes were removed.
+    void prune(ref this) {
+        var i: i64 = 0
+        while i < texts.length {
+            if table.contains(texts[i].id) { i += 1 } else { texts.remove(from: i, until: i + 1) }
+        }
+        i = 0
+        while i < fields.length {
+            if table.contains(fields[i].id) { i += 1 } else { fields.remove(from: i, until: i + 1) }
+        }
+        i = 0
+        while i < icons.length {
+            if table.contains(icons[i].id) { i += 1 } else { icons.remove(from: i, until: i + 1) }
+        }
+        i = 0
+        while i < pictures.length {
+            if table.contains(pictures[i].id) { i += 1 } else { pictures.remove(from: i, until: i + 1) }
+        }
+        i = 0
+        while i < progresses.length {
+            if table.contains(progresses[i].id) { i += 1 } else { progresses.remove(from: i, until: i + 1) }
+        }
+        i = 0
+        while i < commandBinds.length {
+            if table.contains(commandBinds[i].id) { i += 1 } else { commandBinds.remove(from: i, until: i + 1) }
+        }
+        pruneCanvases()
+    }
+
+    /// After modal `o` closed: focus goes back to the node focused before it opened when that is still present, else
+    /// to the first focusable node at or after where it was in the scope now on top (the node now at its index in its
+    /// old parent, or past that parent), else to the scope's first; nowhere when nothing was focused.
+    void restoreFocus(ref this, UiOverlay o) uses alloc {
+        let b = o.before ?? return
+        if table.contains(b) {
+            focus(b, by: o.visible)
+            return
+        }
+        let s = scope()
+        var start: NodeId? = null
+        let up = o.beforeParent
+        if up is not null && table.contains(up ?? s) && contains(s, by: up) {
+            let p = up ?? s
+            var c = table.firstChild(p) catch null
+            var i: i64 = 0
+            while i < o.beforeIndex {
+                let k = c ?? break
+                c = table.nextSibling(k) catch null
+                i += 1
+            }
+            start = c ?? uiSkip(table, for: p, until: s)
+        }
+        let next = uiTabFrom(table, through: kinds.span, as: untabbed.span, at: start, until: s) ?? return
+        focus(next, by: o.visible)
+    }
+
+    /// Closes the top overlay as the user dismissed it, posting one `dismiss` from its root.
+    void dismissTop(ref this, to ref Platform p) uses alloc {
+        Ui.post("dismiss", from: overlays[overlays.length - 1].id, to: ref p)
+        closeTop()
+    }
+
+    /// The slot in `overlays` of the top modal; -1 when none is open.
+    i64 topModal() {
+        var i = overlays.length - 1
+        while i >= 0 {
+            return i if overlays[i].kind == .modal
+            i -= 1
+        }
+        return -1
+    }
+
+    /// The focus scope on top: the top modal's root, or the window root.
+    NodeId scope() {
+        let m = topModal()
+        return m < 0 ? table.root : overlays[m].id
+    }
+
+    /// Whether node `n` is not below modal `m`: on the path from the root to it, in it, or in an overlay above it.
+    bool shown(NodeId n, at i64 m) {
+        return true if contains(n, by: overlays[m].id)
+        for i in m..overlays.length {
+            return true if contains(overlays[i].id, by: n)
+        }
+        return false
+    }
+
+    /// Whether a modal overlay blocks the pointer at `hit`: one is open and `hit` is in neither it nor an overlay above.
+    bool blocked(NodeId? hit) {
+        let m = topModal()
+        return false if m < 0
+        let h = hit ?? return true
+        return !shown(h, at: m)
+    }
+
+    /// The overlays' part of routing, before any control: Escape closes the top overlay; a press outside the top
+    /// `menu` or `tip` closes it, and every one under it it is outside, and goes no further; a press or scroll a modal
+    /// blocks goes no further; the window losing focus closes the `menu` and `tip` overlays above the top modal (and is
+    /// not used up). True when an overlay used `e`.
+    bool routeOverlay(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        return false if overlays.length == 0
+        if e.kind == .key && e.key == "escape" {
+            dismissTop(to: ref p)
+            return true
+        }
+        if e.kind == .focus && e.key == "out" {
+            while overlays.length > 0 && overlays[overlays.length - 1].kind != .modal {
+                dismissTop(to: ref p)
+            }
+            return false
+        }
+        return false if e.kind != .mouseDown && e.kind != .scroll
+        let hit = rawHit(e.x, by: e.y)
+        if e.kind == .mouseDown {
+            var closed = false
+            while overlays.length > 0 {
+                let top = overlays[overlays.length - 1]
+                break if top.kind == .modal || contains(top.id, by: hit)
+                dismissTop(to: ref p)
+                closed = true
+            }
+            return true if closed
+        }
+        return blocked(hit)
+    }
+
+    /// Brings the overlay layer and every overlay up to the window and their anchors (`uiOverlayPlace`); true when that
+    /// set a layout style, so the layout runs again. Allocates nothing when nothing changed.
+    bool placeOverlays(ref this) uses alloc {
+        let l = layer ?? return false
+        return false unless table.contains(l)
+        var s = pipeline.layout.style(l)
+        var restyled = false
+        let zero = Length.points(0.0)
+        let full = Length.percent(100.0)
+        if !(s.position == .absolute && s.inset.inlineStart == zero && s.inset.blockStart == zero && s.inlineSize == full
+             && s.blockSize == zero && s.direction == .ltr && s.display != .none) {
+            s.display = .block
+            s.position = .absolute
+            s.direction = .ltr
+            s.inset = Insets.auto()
+            s.inset.inlineStart = zero
+            s.inset.blockStart = zero
+            s.inlineSize = full
+            s.blockSize = zero
+            pipeline.layout.setStyle(ref table, for: l, to: s) catch {}
+            restyled = true
+        }
+        for k in 0..overlays.length {
+            restyled = placeOverlay(k, to: l) || restyled
+        }
+        return restyled
+    }
+
+    /// Places overlay `k` in layer `l`; true when that set a layout style.
+    bool placeOverlay(ref this, i64 k, to NodeId l) uses alloc {
+        let id = overlays[k].id
+        let f = pipeline.layout.factor
+        let window = Rect { x: 0, y: 0, w: i32(width * f), h: i32(height * f) }
+        let a = overlays[k].anchor
+        let at = uiOverlayPlace(box(a), for: box(id), through: window, beside: overlays[k].beside, centred: a == table.root)
+        let origin = box(l)
+        let x = Length.points(f64(at.x - origin.x) / f)
+        let y = Length.points(f64(at.y - origin.y) / f)
+        let mw = Length.points(width)
+        let mh = Length.points(height)
+        var s = pipeline.layout.style(id)
+        if s.position == .absolute && s.inset.inlineStart == x && s.inset.blockStart == y && s.maxInlineSize == mw
+           && s.maxBlockSize == mh {
+            return false
+        }
+        s.position = .absolute
+        s.inset = Insets.auto()
+        s.inset.inlineStart = x
+        s.inset.blockStart = y
+        s.maxInlineSize = mw
+        s.maxBlockSize = mh
+        pipeline.layout.setStyle(ref table, for: id, to: s) catch {}
+        return true
+    }
+
     /// Tells the field or area at `node`, if it is one, whether it has the keyboard.
     void focusField(ref this, NodeId node, to bool on) {
         let k = fieldAt(node)
@@ -785,6 +1091,7 @@ public struct Ui {
 
     /// `handle` before the command lookup: true when a control used `e`.
     bool route(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        return true if routeOverlay(e, to: ref p)
         return true if routeCanvas(e, to: ref p)
         if e.kind == .resize {
             width = e.x
@@ -813,7 +1120,8 @@ public struct Ui {
         } else if e.kind == .mouseUp && e.button == 0 {
             return pointerUp(e, to: ref p)
         } else if e.kind == .key && (e.key == "tab" || e.key == "shift-tab") {
-            let next = uiTabTarget(table, through: kinds.span, as: untabbed.span, from: focused, by: e.key == "shift-tab") ?? return false
+            let next = uiTabTarget(table, through: kinds.span, as: untabbed.span, from: focused, by: e.key == "shift-tab",
+                                   until: scope()) ?? return false
             focus(next, by: true)
             return true
         } else if e.kind == .key || e.kind == .text {
@@ -916,8 +1224,7 @@ public struct Ui {
 
     /// The nearest node at or above the one under (`x`, `y`) that has a behaviour.
     NodeId? controlAt(ref this, f64 x, by f64 y) uses alloc {
-        let k = pipeline.layout.factor
-        var n = pipeline.layout.hitTest(ref table, at: i32(x * k), by: i32(y * k), through: scroll)
+        var n = hitAt(x, by: y)
         while true {
             let c = n ?? return null
             return c if behaviour(c) != .none
@@ -1258,8 +1565,15 @@ public struct Ui {
     /// The pointer shape of split `k`'s divider.
     PointerShape splitShape(i64 k) => splits[k].horizontal ? .resizeLeftRight : .resizeUpDown
 
-    /// The nearest node at or above the one under (`x`, `y`): the deepest hit, or null.
+    /// The nearest node at or above the one under (`x`, `y`): the deepest hit, or null; null too when a modal overlay
+    /// blocks it.
     NodeId? hitAt(ref this, f64 x, by f64 y) uses alloc {
+        let hit = rawHit(x, by: y)
+        return blocked(hit) ? null : hit
+    }
+
+    /// The deepest node under (`x`, `y`), modal or not.
+    NodeId? rawHit(ref this, f64 x, by f64 y) uses alloc {
         let k = pipeline.layout.factor
         return pipeline.layout.hitTest(ref table, at: i32(x * k), by: i32(y * k), through: scroll)
     }
@@ -1371,8 +1685,7 @@ public struct Ui {
     /// Moves `.hover` to the node under (`x`, `y`) and its ancestors, and sets the pointer to the shape that node
     /// claims: the text I-beam inside a text input, the arrow elsewhere. Each changes only when it differs.
     void hover(ref this, at f64 x, by f64 y, to ref Platform p) uses alloc {
-        let k = pipeline.layout.factor
-        let hit = pipeline.layout.hitTest(ref table, at: i32(x * k), by: i32(y * k), through: scroll)
+        let hit = hitAt(x, by: y)
         if !uiSame(hit, as: hovered) {
             var old = hovered
             while true {
@@ -1451,6 +1764,11 @@ public struct Ui {
         let sized = syncCanvas()
         if split || scrolled || progressed || sized {
             lay(at: w, by: h)
+        }
+        var round = 0
+        while round < 3 && placeOverlays() {
+            lay(at: w, by: h)
+            round += 1
         }
         return true
     }
@@ -1774,13 +2092,38 @@ public struct Ui {
         return if !p.hasChannel
         var boxes = LayoutAxBoxes.make(ref pipeline.layout, from: ref table, through: scroll)
         let order = Access.keys(pipeline.layout.paintOrder)
-        p.publish(Access.nodes(table.axTree(through: boxes, for: axTexts())), by: order.span)
+        p.publish(Access.nodes(axTree(through: boxes)), by: order.span)
+    }
+
+    /// The accessibility tree (`Table.axTree`, with the text fields' values) of the nodes with a box in `boxes`. While
+    /// a modal overlay is open the content below it is hidden: left out, with every overlay under the top modal, so
+    /// the tree is the path from the root to the modal, the modal's subtree and the overlays above it.
+    public List<AxNode> axTree(ref this, through dyn ref IAxBoxes boxes) uses alloc {
+        let all = table.axTree(through: boxes, for: axTexts())
+        let m = topModal()
+        return all if m < 0
+        var kept = List<AxNode>()
+        var at = List<i32>()
+        for i in 0..all.length {
+            let p = all[i].parent
+            let up: i32 = p >= 0 ? at[i64(p)] : -1
+            if (p >= 0 && up < 0) || !shown(all[i].id, at: m) {
+                at.append(-1)
+                continue
+            }
+            var n = all[i]
+            n.parent = up
+            at.append(i32(kept.length))
+            kept.append(n)
+        }
+        return kept
     }
 
     /// A node of `role` under `parent`.
     NodeId add(ref this, Role role, to NodeId parent, as string name) uses alloc {
         let n = table.append(role, to: parent, name: name) catch panic("kit.ui.control: the parent is gone")
         pipeline.styler.childrenChanged(ref table, for: parent)
+        keepLayerLast() if parent == table.root
         return n
     }
 
