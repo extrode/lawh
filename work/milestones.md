@@ -15,11 +15,11 @@ one of them at any given moment.
 | # | Milestone | Target | Status | Notes |
 |---|-----------|--------|--------|-------|
 | 0 | Headless core: node table, renderer + golden images, layout, style compiler | after Bayān 0.5.0 | planned | runs beside Midad phase 0 |
-| 1 | Windows platform layer, shaping, glyph atlas; Midad's window on screen | after Bayān spec 023 phase 4 (FFI) | planned | |
-| 2 | Text input + IME, scroll, focus, first controls; second app (file browser) | after 1 | planned | |
-| 3 | Markup lowering, remaining controls, theming | after Bayān markup feature | planned | |
-| 4 | GPU back end, UIA accessibility, memory budget vs File Pilot | after 3 | planned | |
-| 5 | macOS, then Linux | after Bayān 027 phase 2 | planned | |
+| 1 | macOS platform layer (AppKit, CoreText), shaping, glyph atlas; Midad's window on screen | after Bayān spec 023 phase 4 (FFI) | planned | |
+| 2 | Text input + IME, scroll, focus, first controls (spec 011 M2 set); second app (file browser) | after 1 | planned | |
+| 3 | Markup lowering, remaining controls (spec 011 M3 set), theming | after Bayān markup feature | planned | |
+| 4 | GPU back end, accessibility (VoiceOver first), memory budget vs File Pilot | after 3 | planned | |
+| 5 | Windows (UIA accessibility), then Linux | after Bayān 027 phase 2 | planned | order changed 2026-12-11 (owner): macOS first, as the P3 AppKit backend already is; Windows was M1 |
 
 Status is one of `planned`, `in progress`, `shipped`, `dropped`. A dropped milestone stays in the
 table with a note saying why: the reason it was dropped is the most useful thing on the row, and

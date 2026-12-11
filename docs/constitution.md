@@ -31,14 +31,16 @@ Status: draft (from the owner's kit.ui decisions, the 2026-12-09 sizing and Loom
 - Lists, tables and trees are virtualized from the first version.
 - `kit.ui.text` imports only Bayān `core` and `std`, never another Lawh module, so it can move to Bayān
   `std.text` without a rewrite (decision 001).
-- BiDi (UAX #9) and grapheme clusters (UAX #29) are part of the text core; one shaper on every OS, the OS
-  only rasterizes; glyph caches key on font, glyph id and size, never on code point.
+- BiDi (UAX #9), grapheme clusters (UAX #29) and line breaking (UAX #14) are part of the text core; each OS
+  shapes and draws glyph runs with its own text engine behind the platform boundary (decision 003); glyph caches
+  key on font, glyph id and size, never on code point.
 - Every node has a stable id, a role and an accessible name from the first node-table design, so the OS
   accessibility bridges (UIA, NSAccessibility, AT-SPI) can be added without a rewrite.
-- Grown under a real app (Midad), not ahead of one: a control or feature lands when an app needs it.
+- Grown under a real app (Midad): a feature lands when an app needs it. Exception: the standard control set
+  of spec 011 (M2 and M3) is built ahead, so a simple app needs no custom controls (owner, 2026-12-11).
 
 ## Budgets
-- App binary: 2–3 MB for a typical app including the shaper; measured on every release.
+- App binary: 2–3 MB for a typical app; measured on every release.
 - Idle window at 1080p: under 20 MB private working set with a GPU back end (to be confirmed against
   File Pilot measured on wlt1).
 
