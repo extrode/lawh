@@ -1,0 +1,198 @@
+#!/usr/bin/env bayan
+// Spec 007 acceptance 2 to 4 (T14) through kit.driver's client, in process over MacHost, against the acceptance
+// scene (demo/driver-accept). Each check prints PASS or FAIL with its evidence; exit 0 when all pass, 1 otherwise.
+//
+//   2  click Go (disabled until the bar's animation ends) at once, with no sleep: the trace's click step went on
+//      the idle of frame F, every check held there, and the scene's own record (its status node) says Go was first
+//      drawn enabled on frame F and was pressed with frame F on screen.
+//   3  click the locator role button name "Same": it fails `ambiguous`, the message naming both elements.
+//   4  AXFocusedUIElement of the app, read from the OS, is the walked tree's element of the node that has focus,
+//      as focus moves field -> Go (click) -> field (click) -> Go (Tab).
+//
+// use: main.byn <scene app> [<trace.html>]        (scripts/driver-accept-macos.sh builds both and runs it)
+//
+// kit/ beside this file is a symlink to ../../src/kit.
+import kit.driver
+import kit.driver.viewer
+import kit.platform
+
+const utf8: u32 = 0x08000100
+const tabKey: i64 = 48
+
+@link(framework: "ApplicationServices")
+extern c {
+    @cName("AXUIElementCreateApplication") c_void* acceptApplication(c_int pid)
+    @cName("AXUIElementCopyAttributeValue") c_int acceptCopy(c_void* element, c_void* attribute, i64* value)
+}
+
+@link(framework: "CoreFoundation")
+extern c {
+    @cName("CFStringCreateWithBytes") c_void*? acceptString(c_void*? alloc, readonly u8* bytes, c_long count, c_uint encoding, bool external)
+    @cName("CFStringGetLength") c_long acceptLength(c_void* string)
+    @cName("CFStringGetMaximumSizeForEncoding") c_long acceptMaxSize(c_long length, c_uint encoding)
+    @cName("CFStringGetCString") bool acceptCString(c_void* string, u8* buffer, c_long size, c_uint encoding)
+    @cName("CFGetTypeID") c_ulong acceptType(c_void* object)
+    @cName("CFStringGetTypeID") c_ulong acceptStringType()
+    @cName("CFRelease") void acceptRelease(c_void* object)
+}
+
+/// The value of AX attribute `name` of `element`, retained, or 0.
+i64 copyAttribute(i64 element, at string name) uses alloc {
+    let b = name.bytes
+    unsafe because "the key is made and released here; the value is returned retained" {
+        let key = acceptString(null, b.pointer, c_long(b.length), c_uint(utf8), external: false) ?? return 0
+        var slot = List<i64>()
+        slot.append(0)
+        let err = acceptCopy(bitcast<c_void*>(element), key, slot.mutableSpan().pointer)
+        acceptRelease(key)
+        return i64(err) == 0 ? slot[0] : 0
+    }
+}
+
+/// String attribute `name` of `element`; "" when it has none.
+string attributeText(i64 element, at string name) uses alloc {
+    let v = copyAttribute(element, at: name)
+    return "" if v == 0
+    unsafe because "v is a retained CF value, released here; the buffer holds its longest UTF-8 and the NUL" {
+        let o = bitcast<c_void*>(v)
+        var s = ""
+        if u64(acceptType(o)) == u64(acceptStringType()) {
+            let n = i64(acceptMaxSize(acceptLength(o), c_uint(utf8))) + 1
+            var buffer = List<u8>()
+            for _ in 0..n {
+                buffer.append(0)
+            }
+            if acceptCString(o, buffer.mutableSpan().pointer, c_long(n), c_uint(utf8)) {
+                var end: i64 = 0
+                while end < n && buffer[end] != 0 {
+                    end += 1
+                }
+                s = Utf8.tryDecode(buffer[0..end]) ?? ""
+            }
+        }
+        acceptRelease(o)
+        return s
+    }
+}
+
+/// The app's AXFocusedUIElement as `role identifier`, read from the OS.
+string focusedElement(i64 pid) uses alloc {
+    unsafe because "the application element is made and released here; the focused element is released below" {
+        let app = acceptApplication(c_int(pid))
+        let focused = copyAttribute(bitcast<i64>(app), at: "AXFocusedUIElement")
+        acceptRelease(app)
+        return "none" if focused == 0
+        let line = $"{attributeText(focused, at: "AXRole")} {attributeText(focused, at: "AXIdentifier")}"
+        acceptRelease(bitcast<c_void*>(focused))
+        return line
+    }
+}
+
+/// Results of the run: each check printed as it goes.
+struct Report {
+    i64 failed = 0
+
+    void check(ref this, bool ok, for string what) uses console {
+        print($"{ok ? "PASS" : "FAIL"} {what}")
+        failed += 1 unless ok
+    }
+}
+
+/// The answer as its line, printed after `what`.
+string said(string what, as Response r) uses alloc, console {
+    let line = r.line()
+    print($"{what} -> {line}")
+    return line
+}
+
+i32 main(ReadOnlySpan<string> args) uses alloc, console, fs {
+    if args.length != 1 && args.length != 2 {
+        print("usage: main.byn <scene app> [<trace.html>]", to: .stderr)
+        return 2
+    }
+    let trace = args.length == 2 ? args[1] : ""
+    var client = Client<InProcess<MacHost>>.over(InProcess<MacHost>.over(MacHost.make(), as: "macos"))
+    var report = Report {}
+    var finished = false
+    while true {
+        let launched = client.launch(args[0], at: ["--driver"], as: trace) catch break
+        let _ = said("launch", as: launched)
+        report.check(ok: launched.ok, for: "launch")
+        break unless launched.ok
+        let pid = client.transport.host.pid
+
+        // Acceptance 2: no sleep, no wait: the click goes out as soon as Go's checks hold on one idle.
+        let go = Locator { role: "button", name: "Go" }
+        let clicked = client.act("click", at: go, as: ActOptions.make()) catch break
+        let _ = said("click Go", as: clicked)
+        report.check(ok: clicked.ok, for: "acceptance 2: click Go succeeded")
+        var posted: i64 = -1
+        var held = false
+        var sawEnabled = false
+        for step in client.transport.server.trace.steps {
+            continue if step.action != "click" || step.result != "ok"
+            posted = step.beforeFrame
+            held = step.checks.length > 0
+            for c in step.checks {
+                held = held && c.ok
+            }
+            for n in step.nodes {
+                sawEnabled = true if n.testId == "go" && n.enabled
+            }
+        }
+        let status = client.resolve(Locator { testId: "status" }) catch break
+        let _ = said("status", as: status)
+        var record = ""
+        if let e = status.element {
+            record = e.name
+        }
+        print($"trace: click posted at the idle of frame {posted}; scene: {record}")
+        report.check(ok: record.startsWith($"go enabled at frame {posted}, pressed at frame {posted}, presses 1"), for: $"acceptance 2: posted on frame {posted}, the first frame with Go enabled, and the frame on screen at the press")
+        report.check(ok: posted > 2, for: "acceptance 2: the bar animated before Go was enabled (frame > 2)")
+        report.check(ok: held && sawEnabled, for: "acceptance 2: every check of the click held on that idle, Go enabled in its tree")
+
+        // Acceptance 3: two buttons named Same.
+        let same = client.act("click", at: Locator { role: "button", name: "Same" }, as: ActOptions.make()) catch break
+        let _ = said("click Same", as: same)
+        let message = same.message
+        report.check(ok: !same.ok && same.code == .ambiguous, for: "acceptance 3: the click fails ambiguous")
+        report.check(ok: message.contains("2 matches") && message.contains("button \"Same\" at (") && message.contains("), button \"Same\" at ("), for: $"acceptance 3: the message names both: {message}")
+
+        // Acceptance 4: AXFocusedUIElement follows focus. The click on Go gave it focus.
+        let tree = client.tree() catch break
+        var walked = ""
+        for e in tree.tree {
+            walked = $"{walked} {e.testId}"
+        }
+        print($"walk:{walked}")
+        let afterGo = focusedElement(pid)
+        print($"AXFocusedUIElement after click Go: {afterGo}")
+        report.check(ok: afterGo.startsWith("AXButton go#lawh:") && walked.contains(" go"), for: "acceptance 4: AXFocusedUIElement is Go's element after the click on Go")
+        let field = Locator { role: "textInput", name: "Name" }
+        let back = client.act("click", at: field, as: ActOptions.make()) catch break
+        let _ = said("click Name", as: back)
+        let afterField = focusedElement(pid)
+        print($"AXFocusedUIElement after click Name: {afterField}")
+        report.check(ok: afterField.startsWith("AXTextField name#lawh:") && walked.contains(" name"), for: "acceptance 4: AXFocusedUIElement is the field's element after the click on it")
+        var tab = ActOptions.make()
+        tab.key = tabKey
+        let tabbed = client.act("press", at: field, as: move tab) catch break
+        let _ = said("press Tab", as: tabbed)
+        let afterTab = focusedElement(pid)
+        print($"AXFocusedUIElement after Tab: {afterTab}")
+        report.check(ok: afterTab.startsWith("AXButton go#lawh:"), for: "acceptance 4: AXFocusedUIElement is Go's element after Tab from the field")
+        let focusedGo = client.expect(go, as: Matcher { kind: .focused, expected: .flag(true) }) catch break
+        report.check(ok: focusedGo.ok, for: "acceptance 4: the app channel names Go focused after Tab")
+        finished = true
+        break
+    }
+    let closed = client.close() catch Response.reject(0, for: .appExited, as: "no answer to close")
+    let _ = said("close", as: closed)
+    if trace != "" {
+        Io.writeFile(trace, client.transport.server.trace.html(Viewer.template()).bytes) catch {
+            report.check(ok: false, for: $"write {trace}")
+        }
+    }
+    report.check(ok: finished, for: "every step answered (a transport or protocol failure ends the run early)")
+    return report.failed == 0 ? 0 : 1
+}
