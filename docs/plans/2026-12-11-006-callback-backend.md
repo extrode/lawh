@@ -1,4 +1,4 @@
-# P6: callback backend for macOS (drawRect, NSTextInputClient, AX pull, zero idle)
+# P8: callback backend for macOS (drawRect, NSTextInputClient, AX pull, zero idle)
 
 Status: plan only. Nothing under `src/`, `tests/` or `scripts/` changes with this file.
 
@@ -381,6 +381,16 @@ Retired by this plan: the 0.1 s wait (appkit.byn:989) and `NativeHost.idle`; the
 | 3 Bayān dependencies with state; dev compiler against 0.5.3 pin | Bayān dependencies, both tables |
 | 4 Tests per callback, headless UiTest coverage for the queue logic (`tests/ui-queue.test.byn`, `EventQueue`, `push:`), retirements | Tests; Event model |
 | 5 Ordered steps, risks, coverage; only this file changes | Steps, Risks, this table |
+
+## Owner decisions (2026-12-11)
+
+- Q1: live-resize redraw (step 2) waits for a Bayān context pointer; no string store on `Platform`. Steps 3-7 (zero
+  idle, IME, AX pull) go ahead. Until then a live resize shows the last frame until the drag ends.
+- Q2: "no `panic(` in callback bodies", checked by `scripts/check-panics.sh`, is accepted as an interim for internal
+  builds only. Before Midad ships to users, a Bayān catch at the `@exportC` entry is a precondition (it misses
+  hidden panics such as an index out of range).
+- Q5: this work is **P8** in `work/tasklist.md` (P6 is the release tag, P7 the Windows layer). The file name keeps 006.
+- Q3, Q4, Q6 stay open.
 
 ## Open questions for the owner
 
