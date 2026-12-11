@@ -1,0 +1,137 @@
+// kit.ui.text linefill: greedy first-fit line filling (spec 008, T5) over the break opportunities of linebreak.byn
+// and per-cluster advances the caller measured. Pure arithmetic over byte offsets: no shaping, no BiDi.
+//
+// The text is cut into pieces at its break opportunities. A piece goes on the current line when the line has no
+// visible content yet or the piece still fits; otherwise the line ends before it. So a piece wider than the line
+// gets a line of its own. A mandatory break ends the line after its piece. The spaces (U+0020) at the end of a
+// piece, and a hard break character (BK, CR, LF, NL; CR LF as one), hang: they are kept in the line's bytes
+// (`until` to `next`) but not in its width, and do not count against the width when the line is filled.
+// Spaces at the start of a line count, so leading spaces never make a line of their own. Linear in the text.
+
+/// One filled line: `[from, until)` is its visible content, `[until, next)` the spaces and hard break that hang
+/// after it, and `next` the first byte of the following line.
+public struct LineSpan {
+    public i64 from
+    public i64 until
+    public i64 next
+    /// The advances of `[from, until)`.
+    public f64 width
+    /// Whether the line ended at a mandatory break: a hard break character or the end of the text.
+    public bool hard
+    /// Whether the line ended at a hyphenation point. Hyphenation is step 6 of spec 008; always false here.
+    public bool hyphenated = false
+}
+
+/// How lines are filled: the width (0 when it is negative or NaN) and hyphenation, read from step 6 of spec 008 on.
+public struct FillOptions {
+    public f64 width
+    public bool hyphenate = false
+    public f64 hyphenAdvance = 0.0
+}
+
+/// Greedy first-fit line filling: a cursor that gives one line per `fill`, so a caller that only counts lines
+/// allocates nothing, and `lines` for the whole list.
+public struct LineFill {
+    f64 width
+    /// The next piece to place, the current line's start and visible end, the advances of `[from, until)` and of
+    /// the bytes hanging after `until` so far.
+    i64 at = 0
+    i64 from = 0
+    i64 until = 0
+    f64 line = 0.0
+    f64 gap = 0.0
+
+    public static LineFill make(for FillOptions options) {
+        return LineFill { width: options.width > 0.0 ? options.width : 0.0 }
+    }
+
+    /// The lines of `text` no wider than `options.width` where it can be helped. `breaks` holds one break kind per
+    /// byte offset 0 to the length (as `LineBreaks.find` gives); `advances[i]` is the advance of the cluster that
+    /// starts at byte `i`, 0 elsewhere. The end of the text is a mandatory break. Empty text has no line.
+    public static List<LineSpan> lines(ReadOnlySpan<u8> text, by ReadOnlySpan<BreakKind> breaks,
+                                       from ReadOnlySpan<f64> advances, for FillOptions options) uses alloc {
+        var f = LineFill.make(for: options)
+        var result = List<LineSpan>()
+        while true {
+            let l = f.fill(text, by: breaks, from: advances) ?? break
+            result.append(l)
+        }
+        return result
+    }
+
+    /// The next line of `text` (inputs as for `lines`, the same on every call), or null after the last.
+    public LineSpan? fill(ref this, ReadOnlySpan<u8> text, by ReadOnlySpan<BreakKind> breaks,
+                          from ReadOnlySpan<f64> advances) {
+        let n = text.length
+        panic($"LineFill.fill: {breaks.length} break kinds for {n} bytes, want {n + 1}") if breaks.length != n + 1
+        panic($"LineFill.fill: {advances.length} advances for {n} bytes") if advances.length != n
+        while at < n {
+            var end = at + 1
+            while end < n && breaks[end] == .none {
+                end += 1
+            }
+            let visible = LineFill.hangStart(text, from: at, until: end)
+            var piece = 0.0
+            for k in at..visible {
+                piece += advances[k]
+            }
+            if until > from && line + gap + piece > width {
+                let done = LineSpan { from: from, until: until, next: at, width: line, hard: false }
+                from = at
+                until = at
+                line = 0.0
+                gap = 0.0
+                return done
+            }
+            if visible > at {
+                line = line + gap + piece
+                until = visible
+                gap = 0.0
+            }
+            for k in visible..end {
+                gap += advances[k]
+            }
+            at = end
+            if end == n || breaks[end] == .mandatory {
+                let done = LineSpan { from: from, until: until, next: end, width: line, hard: true }
+                from = end
+                until = end
+                line = 0.0
+                gap = 0.0
+                return done
+            }
+        }
+        return null
+    }
+
+    /// The byte length of the hard break character at `at` (VT, FF, LF, CR, NEL, U+2028, U+2029), else 0. CR LF is
+    /// two characters here, 1 each.
+    public static i64 hardBreakLength(ReadOnlySpan<u8> text, at i64 at) {
+        let b = text[at]
+        return 1 if b >= 10 && b <= 13
+        return 2 if b == 0xC2 && at + 1 < text.length && text[at + 1] == 0x85
+        if b == 0xE2 && at + 2 < text.length && text[at + 1] == 0x80 {
+            return 3 if text[at + 2] == 0xA8 || text[at + 2] == 0xA9
+        }
+        return 0
+    }
+
+    /// Where the hanging tail of the piece `[from, until)` starts: before its closing hard break, if any, and the
+    /// spaces before that.
+    static i64 hangStart(ReadOnlySpan<u8> text, from i64 from, until i64 until) {
+        var k = until
+        if k - from >= 2 && text[k - 2] == 13 && text[k - 1] == 10 {
+            k -= 2
+        } else if k - from >= 1 && LineFill.hardBreakLength(text, at: k - 1) == 1 {
+            k -= 1
+        } else if k - from >= 2 && LineFill.hardBreakLength(text, at: k - 2) == 2 {
+            k -= 2
+        } else if k - from >= 3 && LineFill.hardBreakLength(text, at: k - 3) == 3 {
+            k -= 3
+        }
+        while k > from && text[k - 1] == 32 {
+            k -= 1
+        }
+        return k
+    }
+}
