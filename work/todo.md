@@ -81,3 +81,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - `scripts/demo-macos.sh --stdio-host` appends `-- --stdio` after the caller's arguments, so a caller who passes `-- <args>` gets a second `--` in the program's arguments.
 - Native backend: `sendForRect` calls plain `objc_msgSend` for an NSRect return, right on arm64 only; x86_64 needs `objc_msgSend_stret` (src/kit/platform/appkit.byn; review of feat/p3-ffi-platform).
 - Native backend: scripts/native-check.sh checks the off-screen snapshot path only; the window path (layer contents, polling, resize, close) is checked by hand (review of feat/p3-ffi-platform).
+- `src/kit/ui/testkit/ui.byn` `UiFrame.raster`: every glyph box takes the height of the frame's first shaped text (10pt when none), so headless UI goldens cannot catch a wrong font size; carry per-run sizes through `UiTest.frames` (review of feat/p5-ui-tests, 2026-12-11)
