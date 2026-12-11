@@ -29,6 +29,8 @@ public struct PlatformAxNode {
 public enum AxField {
     frame
     value
+    /// The selected text range (`selStart`, `selEnd` of the node).
+    selection
     label
     identifier
     enabled
@@ -45,8 +47,7 @@ public enum AxNote {
 }
 
 /// Where the publisher's elements go: `NativeAxSink` makes NSAccessibilityElements, a test's sink records the calls.
-/// Handle 0 is the window's content view and -1 its input view (the first responder, standing in for the focused
-/// node); `make` gives neither.
+/// Handle 0 is the window's content view; `make` never gives it.
 public interface IAxSink {
     /// A new element for `node` (its role, subrole and label) whose parent is element `parent`; its handle.
     i64 make(ref this, PlatformAxNode node, for i64 parent) uses alloc
@@ -55,8 +56,6 @@ public interface IAxSink {
     void set(ref this, AxField field, for i64 handle, from PlatformAxNode node, at PlatformRect local) uses alloc
     /// `children` as the children of element `parent`, front to back.
     void attach(ref this, List<i64> children, to i64 parent) uses alloc
-    /// The input view takes the role, label, value, frame and selection of focused `node`.
-    void mirror(ref this, PlatformAxNode node) uses alloc
     void drop(ref this, i64 handle) uses alloc
     void post(ref this, AxNote note, to i64 handle) uses alloc
 }
@@ -79,10 +78,10 @@ public struct AxPublisher {
     List<AxRecord> records
     /// The content view's children as last attached.
     string top = ""
-    /// The focused node as the input view was last told it.
-    PlatformAxNode? told = null
+    /// The key of the focused node as last announced; -1 for none.
+    i64 focusKey = -1
 
-    public static AxPublisher make() uses alloc => AxPublisher { records: List<AxRecord>() }
+    public static AxPublisher make() uses alloc => AxPublisher { records: List<AxRecord>(), focusKey: -1 }
 
     /// The handle of key `key`'s element, or 0 when it has none.
     public i64 handle(i64 key) {
@@ -130,6 +129,7 @@ public struct AxPublisher {
                 sink.set(.frame, for: h, from: n, at: local)
                 sink.set(.enabled, for: h, from: n, at: local)
                 sink.set(.value, for: h, from: n, at: local) if n.value != ""
+                sink.set(.selection, for: h, from: n, at: local) if n.selStart >= 0
                 sink.set(.identifier, for: h, from: n, at: local) if n.testId != ""
                 records.append(AxRecord { key: n.key, handle: h, parent: parent, node: n, local: local })
                 handles.append(h)
@@ -145,6 +145,10 @@ public struct AxPublisher {
             if old.value != n.value {
                 sink.set(.value, for: h, from: n, at: local)
                 sink.post(.value, to: h)
+            }
+            if old.selStart != n.selStart || old.selEnd != n.selEnd {
+                sink.set(.selection, for: h, from: n, at: local) if n.selStart >= 0
+                sink.post(.selection, to: h)
             }
             sink.set(.label, for: h, from: n, at: local) if old.name != n.name
             sink.set(.identifier, for: h, from: n, at: local) if old.testId != n.testId
@@ -163,9 +167,9 @@ public struct AxPublisher {
             }
             ranks.append(rank)
         }
-        layout = attachChildren(0, from: nodes, by: ranks, at: handles, for: focusAt, through: sink) || layout
+        layout = attachChildren(0, from: nodes, by: ranks, at: handles, through: sink) || layout
         for k in 0..records.length {
-            layout = attachChildren(records[k].handle, from: nodes, by: ranks, at: handles, for: focusAt, through: sink) || layout
+            layout = attachChildren(records[k].handle, from: nodes, by: ranks, at: handles, through: sink) || layout
         }
         var k = records.length - 1
         while k >= 0 {
@@ -176,7 +180,15 @@ public struct AxPublisher {
             }
             k -= 1
         }
-        tell(nodes, at: focusAt, through: sink)
+        if focusAt >= 0 {
+            if nodes[focusAt].key != focusKey {
+                focusKey = nodes[focusAt].key
+                sink.post(.focus, to: handles[focusAt])
+            }
+        } else if focusKey >= 0 {
+            focusKey = -1
+            sink.post(.focus, to: 0)
+        }
         sink.post(.layout, to: 0) if layout
     }
 
@@ -189,18 +201,13 @@ public struct AxPublisher {
     }
 
     /// Attaches the children of element `parent` (`handles[i]` is node i's) when they changed: front to back by
-    /// `ranks` (paint order, the last painted first), the focused node's left out, and on the content view the input
-    /// view first while a node is focused. Whether they changed.
-    bool attachChildren(ref this, i64 parent, from List<PlatformAxNode> nodes, by List<i64> ranks, at List<i64> handles, for i64 focusAt,
+    /// `ranks` (paint order, the last painted first); the focused node is a child like any other. Whether they changed.
+    bool attachChildren(ref this, i64 parent, from List<PlatformAxNode> nodes, by List<i64> ranks, at List<i64> handles,
                      through dyn ref IAxSink sink) uses alloc {
         var children = List<i64>()
         var keys = List<i64>()
-        if parent == 0 && focusAt >= 0 {
-            children.append(-1)
-            keys.append(9223372036854775807)
-        }
         for i in 0..nodes.length {
-            continue if nodes[i].parent < 0 || i == focusAt || handles[i64(nodes[i].parent)] != parent
+            continue if nodes[i].parent < 0 || handles[i64(nodes[i].parent)] != parent
             children.append(handles[i])
             keys.append(ranks[i])
             // Insertion by rank, highest first; a tie keeps tree order.
@@ -234,43 +241,14 @@ public struct AxPublisher {
         sink.attach(children, to: parent)
         return true
     }
-
-    /// Tells the input view about the focused node (at `focusAt` in `nodes`, -1 for none) when it changed, and
-    /// announces a change of focus, value or selection.
-    void tell(ref this, List<PlatformAxNode> nodes, at i64 focusAt, through dyn ref IAxSink sink) uses alloc {
-        if focusAt < 0 {
-            if told is not null {
-                told = null
-                sink.post(.focus, to: 0)
-            }
-            return
-        }
-        let n = nodes[focusAt]
-        if let t = told {
-            let moved = t.frame != n.frame || t.role != n.role || t.subrole != n.subrole || t.name != n.name
-            sink.mirror(n) if moved || t.value != n.value || t.selStart != n.selStart || t.selEnd != n.selEnd || t.key != n.key
-            if t.key != n.key {
-                sink.post(.focus, to: -1)
-            } else {
-                sink.post(.value, to: -1) if t.value != n.value
-                sink.post(.selection, to: -1) if t.selStart != n.selStart || t.selEnd != n.selEnd
-            }
-        } else {
-            sink.mirror(n)
-            sink.post(.focus, to: -1)
-        }
-        told = n
-    }
 }
 
 /// The publisher's sink in a window: elements are NSAccessibilityElements (retained, released when dropped), the
-/// content view and the input view are the window's own.
+/// content view is the window's own.
 struct NativeAxSink : IAxSink {
-    i64 window
     i64 view
-    i64 input
 
-    i64 objectOf(ref this, i64 handle) => handle == 0 ? view : handle == -1 ? input : handle
+    i64 objectOf(ref this, i64 handle) => handle == 0 ? view : handle
 
     public i64 make(ref this, PlatformAxNode node, for i64 parent) uses alloc {
         unsafe because "the element is autoreleased (drained by the caller's pool) and retained here; strings are released after the call copies them" {
@@ -296,6 +274,7 @@ struct NativeAxSink : IAxSink {
                 case .frame: callRect(e, sel_registerName(c"setAccessibilityFrameInParentSpace:"), CGRect { x: local.x, y: local.y, w: local.w, h: local.h })
                 case .enabled: callBool(e, sel_registerName(c"setAccessibilityEnabled:"), flag: node.enabled)
                 case .value: setText(objectOf(handle), for: c"setAccessibilityValue:", to: node.value)
+                case .selection: callRange(e, sel_registerName(c"setAccessibilitySelectedTextRange:"), NSRange { location: c_ulong(node.selStart), length: c_ulong(node.selEnd - node.selStart) })
                 case .label: setText(objectOf(handle), for: c"setAccessibilityLabel:", to: node.name)
                 case .identifier: setText(objectOf(handle), for: c"setAccessibilityIdentifier:", to: node.testId)
                 case .role: {
@@ -320,28 +299,6 @@ struct NativeAxSink : IAxSink {
         }
     }
 
-    /// The input view takes the focused node's role, subrole, label and frame. Not its value or selection:
-    /// `setAccessibilityValue:` and `setAccessibilitySelectedTextRange:` on an NSTextView replace its real text and
-    /// move its real selection (probe tmp/007/probe/t3/tv.swift), and the input view's text is what `collect` reads
-    /// as typing.
-    public void mirror(ref this, PlatformAxNode node) uses alloc {
-        unsafe because "input, view and window are the host's live objects; strings are released after the setter copies them" {
-            let field = bitcast<c_void*>(input)
-            setText(input, for: c"setAccessibilityRole:", to: node.role)
-            if node.subrole == "" {
-                callObj(field, sel_registerName(c"setAccessibilitySubrole:"), null)
-            } else {
-                setText(input, for: c"setAccessibilitySubrole:", to: node.subrole)
-            }
-            setText(input, for: c"setAccessibilityLabel:", to: node.name)
-            // setAccessibilityFrame: is in screen points: the node's content rect, flipped, then to the screen.
-            let content = sendForRect(bitcast<c_void*>(view), sel_registerName(c"frame"))
-            let inWindow = CGRect { x: node.frame.x, y: content.h - node.frame.y - node.frame.h, w: node.frame.w, h: node.frame.h }
-            let onScreen = sendRectForRect(bitcast<c_void*>(window), sel_registerName(c"convertRectToScreen:"), inWindow)
-            callRect(field, sel_registerName(c"setAccessibilityFrame:"), onScreen)
-        }
-    }
-
     public void drop(ref this, i64 handle) {
         unsafe because "handle was retained by make" {
             CFRelease(bitcast<c_void*>(handle))
@@ -349,7 +306,7 @@ struct NativeAxSink : IAxSink {
     }
 
     public void post(ref this, AxNote note, to i64 handle) {
-        unsafe because "handle is a live element, view or input view; the notification names are AppKit constants" {
+        unsafe because "handle is a live element or the content view; the notification names are AppKit constants" {
             let e = bitcast<c_void*>(objectOf(handle))
             switch note {
                 case .value: NSAccessibilityPostNotification(e, NSAccessibilityValueChangedNotification)
