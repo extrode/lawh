@@ -60,5 +60,7 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   `scripts/demo-macos.sh` runs without `swiftc`; deletion confirmed by the user
 - [ ] P5 UI test framework (`docs/plans/2026-12-11-005-ui-tests.md`, branch `feat/p5-ui-tests` off P3) — done when:
   `UiTest` caret and window tests, headless UI goldens and `scripts/ui-check-macos.sh` pass, and P3 is merged
+- [ ] P5a Caret demo editing (branch `feat/caret-editing` off P5) — done when: typing, Backspace/Delete, ⇧-arrow
+  selection and ⌘Z/⇧⌘Z have editor tests, UI tests and a ui-check script, and P5 is merged
 - [ ] P6 First Lawh release tag for Midad's `rev` pin — done when: the user tags `main` (user's call)
 - [ ] P7 Windows platform layer (milestone 1, Windows first) — done when: a spec is approved; needs FFI on Windows

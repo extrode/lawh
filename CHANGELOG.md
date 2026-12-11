@@ -23,6 +23,9 @@ Merged into `dev`, not yet tagged.
   (`tests/ui-caret.test.byn`, `tests/ui-window.test.byn`); headless UI goldens (`tests/golden/ui/`); and
   `scripts/ui-check-macos.sh` drives a real window with posted NSEvents (`--ui-script`, `--log-events`) against
   the snapshot and native goldens (`testdata/native/`)
+- The caret demo edits its line (`CaretEditor`, `src/demos/caret/caret.byn`): typing, grapheme Backspace/Delete,
+  ⇧-arrow selection drawn across direction changes, ⌘Z/⇧⌘Z undo and redo with typing joined into one step. Tests:
+  `tests/demo-caret-editor.test.byn`, `tests/ui-caret.test.byn`, golden `caret-selection`, ui-check `caret-edit`
   (`--stdio-host` for the old path). `scripts/native-check.sh` (with `tools/native/shape.byn` and
   `tools/native/pixel-parity.byn`) checks shaping and snapshot pixels against the Swift host.
 - `HostPresenter` skips a frame with no damage at the size it last sent (the host still shows it); `sent` and
