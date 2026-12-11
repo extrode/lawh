@@ -24,6 +24,7 @@ log=$dir/build.log
 build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "native-check: cannot build $1" >&2; exit 1; }; }
 build tools/native/shape.byn "$dir/shape"
 build tools/native/pixel-parity.byn "$dir/pixel-parity"
+build tools/native/frames.byn "$dir/frames"
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 xcrun swiftc -O -o out/demo/lawh-bidi-caret demo/bidi-caret/macos/main.swift >>"$log" 2>&1 \
@@ -78,6 +79,19 @@ open(sys.argv[3], "wb").write(a)
 PY
 if "$dir/pixel-parity" "$dir/tinted-native.bmp" "$dir/caret-swift.bmp" >/dev/null; then
   echo "native-check: glyph edges in another colour passed the pixel check" >&2
+  fail=1
+fi
+
+# A 0x0 frame must not panic; a frame presented with no draw must come out empty.
+if "$dir/frames" "$dir/empty.png" "$dir/cleared.png" >/dev/null; then
+  sips -s format bmp "$dir/cleared.png" --out "$dir/cleared.bmp" >/dev/null
+  python3 -I - "$dir/cleared.bmp" <<'PY' || { echo "native-check: a frame with no draw kept the last frame's pixels" >&2; fail=1; }
+import struct, sys
+a = open(sys.argv[1], "rb").read()
+sys.exit(1 if any(a[struct.unpack_from("<I", a, 10)[0]:]) else 0)
+PY
+else
+  echo "native-check: the frames edge cases failed" >&2
   fail=1
 fi
 
