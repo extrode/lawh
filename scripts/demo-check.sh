@@ -1,8 +1,9 @@
 #!/bin/bash
 # what: build the BiDi caret demo (demo/bidi-caret/main.byn) to tmp/demo/bidi-caret and run its event loop on the
-#       fake platform (no window; one glyph per character, advance 10) with the keys end, right, home, left (end and
-#       home leave the caret on a Mac; left is held at 0), right 20 times (across both direction changes) and left
-#       20 times back to 0.
+#       fake platform (no window; one glyph per character, advance 10) with the keys cmd-right, right (held at the
+#       last slot), cmd-left, left (held at 0), right 20 times (across both direction changes) and left 20 times back
+#       to 0. (The field follows the mac convention, where end and home leave the caret; ⌘→ and ⌘← are the old walk's
+#       end and home.)
 #       The calls it makes (shape, fill, draw, present; the info line names slot and byte) are diffed with
 #       testdata/demo/caret-walk.txt. A second replay sends the other events the host sends (up/down, a
 #       shift-selection, backspace/delete, cmd-z/shift-cmd-z and a `text` insert), one frame each, diffed with
@@ -22,7 +23,7 @@ mkdir -p tmp/demo
 bin=tmp/demo/bidi-caret
 "$bayan" build demo/bidi-caret/main.byn -o "$bin" >tmp/demo/build.log 2>&1 || { cat tmp/demo/build.log >&2; exit 1; }
 
-keys=(end right home left)
+keys=(cmd-right right cmd-left left)
 for _ in $(seq 20); do keys+=(right); done
 for _ in $(seq 20); do keys+=(left); done
 
@@ -47,7 +48,7 @@ else
 fi
 
 # Every other event the host sends (contract 001 `next`): each reaches the demo and draws one frame. text:d8a7 is "ا".
-edit=(end up down shift-left shift-right shift-home shift-end backspace delete cmd-z shift-cmd-z text:d8a7)
+edit=(cmd-right up down shift-left shift-right shift-home shift-end backspace delete cmd-z shift-cmd-z text:d8a7)
 out=tmp/demo/edit-keys.txt
 list=$(IFS=,; echo "${edit[*]}")
 "$bin" --fake-host "$list" > "$out"
