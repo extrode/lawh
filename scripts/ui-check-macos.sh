@@ -86,10 +86,11 @@ for c in "${cases[@]}"; do
 done
 
 # Composed input: raw key presses that compose in the window's input view (dead keys, ⌥ letters) against the text
-# they compose, typed as text events. Key codes are the US/ABC layout's; another layout skips this check.
+# they compose, typed as text events, and text inserted with no event (the emoji picker) followed at once by a click.
+# Key codes are the US/ABC layout's; another layout skips this check.
 layout=$(defaults read ~/Library/Preferences/com.apple.HIToolbox AppleCurrentKeyboardLayoutInputSourceID 2>/dev/null || true)
-compose_keys="end,press:14+option,press:14,press:32+option,press:32+shift,press:14+option,left,press:14,press:14+option,press:49,press:1+option"
-compose_text="end,text:c3a9,text:c39c,left,text:65,text:c2b4,text:c39f"
+compose_keys="end,press:14+option,press:14,press:32+option,press:32+shift,press:14+option,left,press:14,press:14+option,press:49,press:1+option,insert:e282ac,click:150x80,press:0"
+compose_text="end,text:c3a9,text:c39c,left,text:65,text:c2b4,text:c39f,text:e282ac,click:150x80,text:61"
 if [[ $layout == com.apple.keylayout.US || $layout == com.apple.keylayout.ABC ]]; then
   rm -f "$dir/compose-window.png" "$dir/compose-snap.png"
   "$dir/bidi-caret" --size 900x240 --ui-script "$compose_keys" --snapshot "$root/$dir/compose-window.png" --log-events \
