@@ -105,6 +105,8 @@ extern c {
 extern c {
     c_void* objc_getClass(cstr name)
     c_void* sel_registerName(cstr name)
+    c_void* objc_autoreleasePoolPush()
+    void objc_autoreleasePoolPop(c_void* pool)
     @cName("objc_msgSend") c_void* send0(c_void* receiver, c_void* selector)
     @cName("objc_msgSend") c_void*? sendMaybe(c_void* receiver, c_void* selector)
     @cName("objc_msgSend") c_void* sendInt(c_void* receiver, c_void* selector, c_int n)
@@ -272,7 +274,9 @@ struct NativeHost {
             let window = sendInit(alloc, sel_registerName(c"initWithContentRect:styleMask:backing:defer:"), rect, style: c_ulong(windowStyle), backing: c_ulong(backingBuffered), lazily: false)
             callBool(window, sel_registerName(c"setReleasedWhenClosed:"), flag: false)
             callBool(window, sel_registerName(c"setAcceptsMouseMovedEvents:"), flag: true)
-            callObj(window, sel_registerName(c"setTitle:"), bitcast<c_void*>(nativeString(title)))
+            let name = bitcast<c_void*>(nativeString(title))
+            callObj(window, sel_registerName(c"setTitle:"), name)
+            CFRelease(name)
             let view = send0(window, sel_registerName(c"contentView"))
             callBool(view, sel_registerName(c"setWantsLayer:"), flag: true)
             call0(window, sel_registerName(c"center"))
@@ -306,8 +310,10 @@ struct NativeHost {
     void resize(ref this, f64 newWidth, by f64 newHeight) {
         width = newWidth
         height = newHeight
-        let pw = c_size(u64(newWidth * scale + 0.5))
-        let ph = c_size(u64(newHeight * scale + 0.5))
+        // At least one pixel each way: a window can be dragged to no content height, and CoreGraphics has no empty
+        // bitmap.
+        let pw = c_size(u64(newWidth * scale + 0.5 < 1.0 ? 1.0 : newWidth * scale + 0.5))
+        let ph = c_size(u64(newHeight * scale + 0.5 < 1.0 ? 1.0 : newHeight * scale + 0.5))
         unsafe because "the old context is released once; the new one is owned here until the next resize" {
             CGContextRelease(bitcast<c_void*>(ctx)) if ctx != 0
             let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) ?? panic("kit.platform: no sRGB colour space")
@@ -360,8 +366,10 @@ struct NativeHost {
         }
     }
 
-    /// Shows the frame: the bitmap becomes the layer's contents (a snapshot only counts it).
+    /// Shows the frame: the bitmap becomes the layer's contents (a snapshot only counts it). A frame with no draw
+    /// shows empty, as in the stand-in.
     void show(ref this) {
+        startFrame()
         frames += 1
         fresh = true
         return if layer == 0
@@ -400,6 +408,8 @@ struct NativeHost {
         var runs = List<List<NativeGlyph>>()
         var lefts = List<f64>()
         unsafe because "CoreText objects are created and released here; buffers hold the run's glyph count" {
+            // NSNumber and the NSArray of runs are autoreleased: drained when the run is shaped.
+            let pool = objc_autoreleasePoolPush()
             let base = CTFontCreateUIFontForLanguage(c_uint(uiFontSystem), c_double(size), null) ?? panic("kit.platform.shapeRun: no system font")
             let str = CFStringCreateWithBytes(null, text.pointer, c_long(text.length), c_uint(cfUtf8), external: false) ?? panic("kit.platform.shapeRun: text is not UTF-8")
             let attrs = bitcast<c_void*>(nativeDictionary())
@@ -453,6 +463,7 @@ struct NativeHost {
             call0(options, sel_registerName(c"release"))
             CFRelease(str)
             CFRelease(base)
+            objc_autoreleasePoolPop(pool)
         }
         let order = Native.leftToRight(lefts)
         var shaped = List<ShapedGlyph>()
@@ -486,6 +497,13 @@ struct NativeHost {
     /// told (the first call included), `quit` once the window is closed, else the next key, text or mouse event.
     PlatformEvent next(ref this) uses alloc {
         while true {
+            let now = backingScale()
+            if now != scale {
+                // Moved to a display of another scale: a bitmap at the new pixel size, and a redraw.
+                scale = now
+                resize(width, by: height)
+                return PlatformEvent { kind: .resize, x: toldWidth, y: toldHeight }
+            }
             let size = contentSize()
             if size.width != toldWidth || size.height != toldHeight {
                 toldWidth = size.width
@@ -508,17 +526,32 @@ struct NativeHost {
         }
     }
 
-    /// Open: visible, or minimized to the Dock.
-    bool windowOpen(ref this) {
+    f64 backingScale(ref this) {
         unsafe because "window is this host's live NSWindow" {
+            return f64(sendForDouble(bitcast<c_void*>(window), sel_registerName(c"backingScaleFactor")))
+        }
+    }
+
+    /// Open: visible, minimized to the Dock, or hidden with the app (⌘H).
+    bool windowOpen(ref this) {
+        unsafe because "window and app are this host's live objects" {
             let w = bitcast<c_void*>(window)
-            return sendForBool(w, sel_registerName(c"isVisible")) || sendForBool(w, sel_registerName(c"isMiniaturized"))
+            return sendForBool(w, sel_registerName(c"isVisible")) || sendForBool(w, sel_registerName(c"isMiniaturized")) || sendForBool(bitcast<c_void*>(app), sel_registerName(c"isHidden"))
         }
     }
 
     /// Waits for one AppKit event and handles it: a key press becomes an event (⌘ with an unmapped key goes on to
     /// AppKit); a mouse event goes on to AppKit (title bar, resize, close) and, inside the content, becomes an event.
     PlatformEvent? poll(ref this) uses alloc {
+        unsafe because "the pool drains the event, mode string and characters autoreleased while one event is handled" {
+            let pool = objc_autoreleasePoolPush()
+            let e = pollOne()
+            objc_autoreleasePoolPop(pool)
+            return e
+        }
+    }
+
+    PlatformEvent? pollOne(ref this) uses alloc {
         unsafe because "app and window are this host's live objects; the event is used only in this call" {
             let app = bitcast<c_void*>(app)
             let mode = sendStr(objc_getClass(c"NSString"), sel_registerName(c"stringWithUTF8String:"), c"kCFRunLoopDefaultMode")
