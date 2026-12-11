@@ -24,6 +24,7 @@ Each break was applied on c261a05, the named tests run (`bayan test --only …`)
 | geometry.byn: `bestGap = pos + 100.0` | "geometry: nearestSlot gives the slot boundary closest to x" |
 | caret.byn `place`: `caret = slot` (no stop lookup) | "caret-editor: a click on an Arabic line takes the visual slot: slot 0 is the logical end" |
 | caret.byn `place`: anchor always collapses | "caret-editor: a drag keeps the press as the anchor …", "caret-editor: shift-click extends the selection from the anchor" |
+| caret.byn `place`: `anchor = caret if extend` (inverted) | 7: "caret-editor: a click puts the caret at a slot and collapses the selection", the drag and shift-click editor tests, and the four ui-caret mouse tests |
 | caret.byn `place`: `typing = false` removed | "caret-editor: a click ends the typing step" |
 | caret.byn run: press `extend: false` | "ui-caret: shift-click extends the selection from the anchor; a plain click collapses it" |
 | caret.byn run: drag move `extend: false` | "ui-caret: a drag selects from the press to each move, one frame per move" |
