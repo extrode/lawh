@@ -13,6 +13,26 @@
 // Departure from AppKit: `deleteBackwardByDecomposingPreviousCharacter` removes the last scalar of the cluster before
 // the caret; a precomposed character (é U+00E9) is deleted whole, not decomposed to "e", because no decomposition
 // data is vendored (UnicodeData.txt, to be fetched with the user's approval).
+//
+// Mouse (T10, R3): points are relative to the layout's top left. The field takes the event's `clicks` as the click
+// count; a back end without a native count (none today: fake and native pass it through) runs `ClickCounter` with
+// `settings().doubleClickInterval` in its run loop. A double-click selects the UAX #29 segment holding the cluster
+// under the point (a space or punctuation run when that is under it), a triple-click the line without its "\n" (a
+// mac paragraph, the same with no wrap). A drag keeps the pressed range selected and extends by the press's
+// granularity, except on Windows, where it extends by character (catalogue: word drag unsourced there). Shift-click
+// keeps the anchor and extends at the current granularity; on Windows at the shift-press's own count (shift-click by
+// character, shift+double-click by word). A press with clicks 1 strictly inside the selection starts a move: any
+// mouse move before the release drags, and the release outside the selection moves the text there as one undo step,
+// selected; with no drag or a drop inside the selection the caret goes to the release point. The secondary button
+// does nothing (the context menu is deferred).
+// Clipboard (T11, R7): on GTK every event that leaves a non-empty selection which differs from before (range or
+// content) puts it in PRIMARY, and a middle press moves the caret to the point and pastes PRIMARY there (one undo
+// step); on mac and Windows a middle press does nothing.
+// Caret and pointer (T12, R9): a tick at time t blinks with `settings().blinkOn`/`blinkOff`, from the first tick after
+// the last key, text, left press or focus in; steady on mac (rate unsourced), when either value is 0, and after
+// `blinkTimeout` seconds (when not 0). Focus out hides the caret and makes the selection inactive. A mouse move sets
+// the I-beam over the lines (the widest line's width, all lines' height) and the arrow elsewhere; on Windows a key or
+// typed text hides the pointer until the next move (S8). The shape is set only when it changes.
 import kit.platform
 import kit.ui.text
 
@@ -59,6 +79,21 @@ public struct TextField {
     bool typing = false
     /// The last command was `deleteToEndOfParagraph`: the next one appends to the kill buffer.
     bool killing = false
+    /// The left button is down since a press in the field.
+    bool pressed = false
+    /// The range the press selected, which a drag keeps selected.
+    i64 pressStart = 0
+    i64 pressEnd = 0
+    /// The press was inside the selection: a drag moves the selection on release.
+    bool moving = false
+    bool moved = false
+    /// The blink's on half; `blinkRestart` makes the next tick the start of a cycle.
+    bool blinkShown = true
+    bool blinkRestart = true
+    f64 blinkStart = 0.0
+    /// The pointer shape last set, when `pointerSet`.
+    PointerShape pointer = .arrow
+    bool pointerSet = false
 
     /// A field holding `content`, the caret at its start.
     public static TextField make(string content, for Convention convention, bool singleLine = false) uses alloc {
@@ -70,21 +105,62 @@ public struct TextField {
     public bool hasSelection => anchor != caret
     public i64 undoCount => undos.length
     public i64 redoCount => redos.length
+    /// Whether the caret is drawn now: focused and in the blink's on half.
+    public bool caretVisible => focused && blinkShown
+    /// Whether the selection is drawn active; inactive while the window does not have the keyboard.
+    public bool selectionActive => focused
 
     /// Uses `l`, the layout of the content as it is now, until the next edit.
     public void setLayout(ref this, move FieldLayout l) {
         layout = move l
     }
 
-    /// Applies `e`: a key chord runs its bound commands in order (stopping at one that changes nothing), and text
-    /// types. True when the content, caret or selection changed. Other events are for later tasks and give false.
+    /// Applies `e`: a key chord runs its bound commands in order (stopping at one that changes nothing), text types,
+    /// mouse events place, select, drag and paste (points relative to the layout's top left), ticks blink and focus
+    /// shows or hides the caret. On GTK a change that leaves a selection puts it in PRIMARY. True when the content,
+    /// caret, selection, focus or caret visibility changed.
     public bool handle(ref this, PlatformEvent e, to ref Platform p) uses alloc {
-        if e.kind == .text {
-            hasGoal = false
-            killing = false
-            return type(e.text, back: e.back)
+        let shown = caretVisible
+        let wasFocused = focused
+        let start = selectionStart
+        let end = selectionEnd
+        let before = FieldState { content: content, caret: caret, anchor: anchor }
+        var changed = false
+        if e.kind == .text || e.kind == .key {
+            restartBlink()
+            point(.hidden, to: ref p) if convention == .windows
+            changed = e.kind == .text ? typed(e) : keyed(e, to: ref p)
+        } else {
+            if e.kind == .mouseDown {
+                press(e, to: ref p)
+            } else if e.kind == .mouseMove {
+                point(over(e) ? .text : .arrow, to: ref p)
+                drag(e) if pressed
+            } else if e.kind == .mouseUp {
+                release(e)
+            } else if e.kind == .tick {
+                blink(e.x, to: ref p)
+            } else if e.kind == .focus {
+                focused = e.key == "in"
+                restartBlink() if focused
+            }
+            changed = content != before.content || caret != before.caret || anchor != before.anchor
         }
-        return false if e.kind != .key
+        if convention == .gtk && hasSelection && (selectionStart != start || selectionEnd != end || content != before.content) {
+            p.setClipboard(content[selectionStart..selectionEnd], primary: true)
+        }
+        return changed || caretVisible != shown || focused != wasFocused
+    }
+
+    /// Types the text of `e`.
+    bool typed(ref this, PlatformEvent e) uses alloc {
+        hasGoal = false
+        killing = false
+        return type(e.text, back: e.back)
+    }
+
+    /// Runs the commands bound to the chord of `e`.
+    bool keyed(ref this, PlatformEvent e, to ref Platform p) uses alloc {
         let commands = Bindings.lookup(e.key, for: convention, singleLine: singleLine)
         var changed = false
         for c in commands {
@@ -434,5 +510,169 @@ public struct TextField {
         caret = e.caret
         anchor = e.anchor
         layout = FieldLayout.uniform(content, by: layout.lineHeight, for: uniformAdvance)
+    }
+
+    /// A press: the middle button pastes PRIMARY at the point (GTK only); the left one places the caret or selects
+    /// the word or line under the point by its click count, extends from the anchor with shift, or inside the
+    /// selection waits to see whether a drag moves it.
+    void press(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        if e.button == 2 && convention == .gtk {
+            let s = p.clipboard(primary: true)
+            typing = false
+            place(layout.hit(e.x, at: e.y))
+            paste(s)
+            return
+        }
+        return if e.button != 0
+        typing = false
+        killing = false
+        hasGoal = false
+        restartBlink()
+        pressed = true
+        moving = false
+        let q = layout.hit(e.x, at: e.y)
+        if e.shift {
+            granularity = granularityOf(e.clicks) if convention == .windows
+            pressStart = anchor
+            pressEnd = anchor
+            extend(e)
+            return
+        }
+        if e.clicks == 1 && hasSelection && q > selectionStart && q < selectionEnd {
+            moving = true
+            moved = false
+            return
+        }
+        granularity = granularityOf(e.clicks)
+        let r = rangeAt(e.x, at: e.y, by: granularity)
+        pressStart = r.start
+        pressEnd = r.until
+        anchor = r.start
+        caret = r.until
+    }
+
+    /// A move with the left button down: extends by the press's granularity (by character on Windows, where a drag
+    /// after a multi-click extends by character), or marks a pending move of the selection.
+    void drag(ref this, PlatformEvent e) uses alloc {
+        if moving {
+            moved = true
+            return
+        }
+        extend(e)
+    }
+
+    /// Selects from the press's range to the range under `e`'s point, keeping the press's range selected.
+    void extend(ref this, PlatformEvent e) uses alloc {
+        let r = rangeAt(e.x, at: e.y, by: convention == .windows && !e.shift ? .character : granularity)
+        if r.start < pressStart {
+            anchor = pressEnd
+            caret = r.start
+        } else {
+            anchor = pressStart
+            caret = r.until > pressEnd ? r.until : pressEnd
+        }
+    }
+
+    /// The left button's release: after a press inside the selection, a drag moves the selected text to the point
+    /// (one undo step), unless the point is inside the selection; with no drag, or then, the caret goes to the point.
+    void release(ref this, PlatformEvent e) uses alloc {
+        return if !pressed
+        pressed = false
+        return if !moving
+        moving = false
+        let d = layout.hit(e.x, at: e.y)
+        let s = selectionStart
+        let t = selectionEnd
+        if !moved || (d >= s && d <= t) {
+            place(d)
+            return
+        }
+        let picked = content[s..t]
+        if d < s {
+            replace(d, until: t, as: $"{picked}{content[d..s]}")
+            anchor = d
+            caret = d + (t - s)
+        } else {
+            replace(s, until: d, as: $"{content[t..d]}{picked}")
+            anchor = d - (t - s)
+            caret = d
+        }
+    }
+
+    /// What a press of `clicks` selects: 1 a caret, 2 a word, 3 or more a line.
+    FieldGranularity granularityOf(i64 clicks) {
+        return .character if clicks <= 1
+        return clicks == 2 ? .word : .line
+    }
+
+    /// The range at (`x`, `y`) by `g`: the caret stop nearest it, the word segment under it (a space or punctuation
+    /// run when that is under it), or its line without the "\n".
+    FieldRange rangeAt(f64 x, at f64 y, by FieldGranularity g) {
+        let q = layout.hit(x, at: y)
+        return FieldRange { start: q, until: q } if g == .character
+        let i = layout.lineOf(q)
+        return FieldRange { start: layout.lineStart(i), until: layout.lineEnd(i) } if g == .line
+        let b = clusterUnder(i, at: x)
+        let t = content.bytes
+        return FieldRange { start: b, until: b } if b >= t.length || b == layout.lineEnd(i)
+        let s = Words.isBoundary(t, at: b) ? b : Words.previous(t, at: b)
+        return FieldRange { start: clusterBefore(s), until: clusterAfter(Words.next(t, at: s)) }
+    }
+
+    /// The first byte of the cluster of line `i` under `x`: the first cluster left of the line, the last right of it;
+    /// the line's start when it is empty.
+    i64 clusterUnder(i64 i, at f64 x) {
+        let n = layout.lines[i].stops.count
+        return layout.lineStart(i) if n == 0
+        var left: f64 = 0.0
+        for k in 0..n {
+            left += layout.lines[i].geometry.widths[k]
+            return layout.lineStart(i) + layout.lines[i].stops.clusters[k].start if x < left || k == n - 1
+        }
+        return layout.lineStart(i)
+    }
+
+    /// Whether `e`'s point is over the text: inside the widest line's width and the lines' height.
+    bool over(PlatformEvent e) {
+        var width: f64 = 0.0
+        for i in 0..layout.lineCount {
+            let w = layout.lines[i].geometry.width
+            width = w if w > width
+        }
+        return e.x >= 0.0 && e.y >= 0.0 && e.x <= width && e.y < layout.lineHeight * f64(layout.lineCount)
+    }
+
+    /// Sets the pointer to `shape` unless it is that already.
+    void point(ref this, PointerShape shape, to ref Platform p) uses alloc {
+        return if pointerSet && pointer == shape
+        pointer = shape
+        pointerSet = true
+        p.setPointer(shape)
+    }
+
+    /// Shows the caret and starts a blink cycle at the next tick.
+    void restartBlink(ref this) {
+        blinkShown = true
+        blinkRestart = true
+        blinkPhase = 0.0
+    }
+
+    /// A tick at `t` seconds: the caret shows for `blinkOn` and hides for `blinkOff` seconds of each cycle. It is
+    /// steady on a Mac (no rate is sourced), when either value is 0, and after `blinkTimeout` seconds with no input.
+    void blink(ref this, f64 t, to ref Platform p) uses alloc {
+        if blinkRestart {
+            blinkStart = t
+            blinkRestart = false
+        }
+        let s = p.settings()
+        let elapsed = t > blinkStart ? t - blinkStart : 0.0
+        if convention == .mac || s.blinkOn <= 0.0 || s.blinkOff <= 0.0 || (s.blinkTimeout > 0.0 && elapsed >= s.blinkTimeout) {
+            blinkShown = true
+            blinkPhase = 0.0
+            return
+        }
+        let cycle = s.blinkOn + s.blinkOff
+        blinkPhase = elapsed - f64(i64(elapsed / cycle)) * cycle
+        blinkShown = blinkPhase < s.blinkOn
     }
 }
