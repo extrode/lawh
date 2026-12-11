@@ -13,7 +13,7 @@ Plan: ./006-plan.md
 - [ ] T4 Platform calls: clipboard, pointer, settings — files: platform.byn, appkit.byn, 001-platform-boundary.md —
   covers: R4, R7, R9 — done when: the fake records them and holds the clipboard in memory; on a Mac they use
   NSPasteboard, NSCursor and `+[NSEvent doubleClickInterval]`; tests cover both
-- [ ] T5 Conventions, commands, bindings — files: src/kit/ui/edit/{convention,commands,bindings}.byn,
+- [x] T5 Conventions, commands, bindings — files: src/kit/ui/edit/{convention,commands,bindings}.byn,
   tests/edit-catalogue.test.byn — covers: R1, R2, R6, R8 — done when: `Bindings.lookup` returns each implemented
   catalogue row, and the catalogue test holds both ways
 - [x] T6 ClickCounter — files: src/kit/ui/edit/clicks.byn, tests/clicks.test.byn — covers: R4 — done when: the
