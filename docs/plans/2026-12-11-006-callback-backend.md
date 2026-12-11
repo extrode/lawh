@@ -210,6 +210,15 @@ range `{0, 0}` (a nil return needs a nullable callback return, see dependencies)
 - Driven windows (`--ui-script`): `drive` (843) keeps its peek with `distantPast`; `poll`'s wait is bounded by
   `waitUntil` (503) when a `wait:` line is pending. Script timing is unchanged.
 - `NativeHost.idle` (1111) goes away with the bounded wait.
+- The queue's logic is one pure struct in platform.byn, `EventQueue` (new): `push(line)`, `fail(message)` and
+  `take()`, which gives the failure first, then the pushed lines in push order, then null (the caller goes on to
+  `queued`, `drive`, the backend's own events). The window's `next` moves the `NSMutableArray`'s lines into it
+  each pass and calls `take()`; no ordering rule lives in appkit.byn. `Platform.readEvent` (platform.byn:438)
+  calls the same `take()` on the fake backend before it reads `events[nextIndex]`.
+- Script name `push:<name>` (new, fake and snapshot only, refused by `--ui-script` as `focus:` is): the event
+  line `<name>` gives is pushed on the `EventQueue` when the script event before it is returned, as a callback
+  running inside that event's handling would push it. `push:fail` calls `fail`. This is what lets a `UiTest`
+  drive the queue.
 
 ### Panic containment
 
@@ -304,16 +313,37 @@ Headless (`bayan test`, every OS):
 
 - `tests/platform.test.byn`: `marked` lines read back to the same line; a bad `marked` line is no event.
 - `tests/platform-native.test.byn`: the pure parts as `Native` statics, as `Native.composes` and
-  `Native.inputChange` are tested today: the queue's drain order (`failed`, queue, `queued`, AppKit), the
-  `insertText` replacement range to `back` bytes, `setMarkedText`'s UTF-16 selection to the event, the
+  `Native.inputChange` are tested today: the `insertText` replacement range to `back` bytes, `setMarkedText`'s UTF-16 selection to the event, the
   `firstRect` flip. `marked:`/`unmark` script names give event lines.
 - `tests/edit-field.test.byn`: marked text replaces the selection, is replaced by the next marked text, commits
   as one undo step, is dropped by empty marked text, and a chord while marked acts after it is dropped.
 - `tests/edit-view.test.byn`: the underline rect under the marked range, LTR and RTL.
 - `tests/ui-caret.test.byn` (`UiTest.fake`): script `marked:c2b4,text:c3a9` gives two frames, the first with the
   underline, the second with `é` and none; `setInput` call lines carry the value, selection and marked range.
+- New `tests/ui-queue.test.byn`, the queue logic as layer-1 `UiTest`s (`UiTest.fake` on `Platform.fake`, the
+  caret demo's `run`, frames from `UiTest.frames(p.calls.span)`; the order of events is read from the frames,
+  one per event, and from the demo's info line, `UiFrame.line`):
+  - Order: script `text:61,push:marked:c2b4,push:text:c3a9,left` gives the events `text 61`, `marked c2b4`,
+    `text c3a9`, `key left` in that order, one frame each: pushed lines come before the next script event and in
+    push order.
+  - Drained before quit: a script ending `text:61,push:text:62` gives `text 62` before `quit`, and the last frame
+    shows both letters.
+  - Several pushes inside one event: `text:61,push:text:62,push:text:63,push:text:64` gives three events, none
+    lost or merged.
+  - Pushed ticks (the timer IMP's path): `text:61,push:wait:600,push:wait:600` gives two `tick` events after the
+    text, and the caret rect (`UiFrame.rects`) is absent in the frame after the first and back after the second.
+  - Resize and a pushed line: `resize:640x320,push:text:61` gives `resize 640 320` then `text 61`; the frame
+    after the text is at the new width.
+  - Empty queue: a script with no `push:` gives the same calls as today (the existing `tests/ui-caret.test.byn`
+    and `tests/ui-window.test.byn` stay byte-equal).
+  - Failure first: `text:61,push:text:62,push:fail` is a `tools/panics/` program run by
+    `scripts/check-panics.sh` (a panic cannot be asserted inside `bayan test`): it exits with the failure's
+    message before `text 62` is handled.
+  `tests/platform.test.byn` adds `EventQueue` unit cases (take on empty is null, push order kept) and
+  `tests/platform-native.test.byn` that `push:` is refused by a ui script.
 - `tests/laws-edit.test.byn`: L015-L017 run with marked edits in the random stream.
-- Break checks, each must fail its test: drain AppKit before the queue; drop the `back` of a replacement range;
+- Break checks, each must fail its test: read the script event before the queue (`tests/ui-queue.test.byn`
+  order case); drain AppKit before the queue; drop the `back` of a replacement range;
   wait 0.1 s instead of `distantFuture` (idle check); return the unflipped first rect.
 
 Retired by this plan: the 0.1 s wait (appkit.byn:989) and `NativeHost.idle`; the stretched-frame todo
@@ -349,7 +379,7 @@ Retired by this plan: the 0.1 s wait (appkit.byn:989) and `NativeHost.idle`; the
 | 1 Panic containment at every `@exportC` entry | Panic containment; dependency 5 |
 | 2 Grounded in the named files and the probe, real symbols | Context table; symbols and lines cited throughout |
 | 3 Bayān dependencies with state; dev compiler against 0.5.3 pin | Bayān dependencies, both tables |
-| 4 Tests per callback, headless queue coverage, retirements | Tests |
+| 4 Tests per callback, headless UiTest coverage for the queue logic (`tests/ui-queue.test.byn`, `EventQueue`, `push:`), retirements | Tests; Event model |
 | 5 Ordered steps, risks, coverage; only this file changes | Steps, Risks, this table |
 
 ## Open questions for the owner
