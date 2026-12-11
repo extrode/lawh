@@ -26,12 +26,12 @@ Plan: ./006-plan.md
 - [x] T9 TextField keyboard — files: src/kit/ui/edit/field.byn, tests/edit-{mac,windows,gtk}.test.byn — covers:
   R6, R8, R10 — done when: every implemented key row of each OS has a passing test; the spec's Ctrl+Backspace and
   ⌃K/⌃Y criteria pass
-- [ ] T10 TextField mouse — files: field.byn, tests/edit-mouse.test.byn — covers: R3 — done when: double/triple
+- [x] T10 TextField mouse — files: field.byn, tests/edit-mouse.test.byn — covers: R3 — done when: double/triple
   click, drag by granularity, shift-click, selection drag-move and middle-click are tested per convention; the spec's
   double-click and drag criterion passes
-- [ ] T11 Clipboard and PRIMARY — files: field.byn, tests — covers: R7 — done when: cut/copy/paste/yank are tested
+- [x] T11 Clipboard and PRIMARY — files: field.byn, tests — covers: R7 — done when: cut/copy/paste/yank are tested
   on the fake; on gtk a selection sets PRIMARY and a middle click pastes it (the spec criterion)
-- [ ] T12 Blink, focus, pointer — files: field.byn, tests — covers: R9 — done when: ticks toggle the caret at the
+- [x] T12 Blink, focus, pointer — files: field.byn, tests — covers: R9 — done when: ticks toggle the caret at the
   convention's rate, keys reset the blink, focus out hides the caret, and the pointer is the I-beam over text
 - [ ] T13 FieldView and the demo on TextField — files: src/kit/ui/edit/view.byn, src/demos/caret/caret.byn, the old
   caret tests moved — covers: R11 — done when: the demo has no editing logic, demo-check and the goldens pass, and

@@ -92,3 +92,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - kit.ui.edit Conventions.running() always returns .mac: Bayān 0.4.4 has no compile-time OS test (comptime if target.os fails BYN1002) (spec 006 T5).
 - kit.ui.edit deleteBackwardByDecomposingPreviousCharacter deletes precomposed é whole: needs UnicodeData.txt decomposition (download needs user approval) (spec 006 T9).
 - kit.ui.edit single-line paste turns \n into spaces and cmd-backspace at line start eats the \n: TextEdit behaviour unverified, check in T14 probe.
+- kit.ui.edit mac shift-click keeps the anchor; NSTextView may extend from the far end: confirm with the T14 NSTextView probe.
