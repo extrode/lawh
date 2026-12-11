@@ -1,0 +1,314 @@
+// kit.ui.control: the standard controls (spec 011, plan "Approach"). A control is nodes plus a behaviour: one node with
+// a role, child nodes that are its named parts, and a behaviour kind the kit keeps per node. The app builds nodes once
+// with parent-explicit calls (`ui.label("Name", to: form)` returns the label's id), changes them with setters, and
+// reads what the user did as `control` events on the platform's one event queue (R7a). Nothing is rebuilt per frame:
+// Bayān 0.5.1 never frees a dropped list, so a setter does nothing when the value is unchanged.
+//
+// The loop:
+//     let e = p.nextEvent()
+//     if !ui.handle(e, to: ref p) { switch e.kind { case .control: … case .key: … } }
+//     ui.frame(to: ref p)
+import kit.platform
+import kit.ui.access
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.present
+import kit.ui.render
+import kit.ui.render.contract
+import kit.ui.shape
+import kit.ui.style
+
+/// What a node's behaviour is (plan "Control behaviour struct"). Each kind but `none` gets its state struct and
+/// `handle` in the step that adds its first control.
+public enum Behaviour {
+    none
+    press
+    toggle
+    field
+    range
+    scroll
+    split
+    list
+    canvas
+}
+
+/// One node whose text the kit shapes, measures and places: a label.
+struct UiText {
+    NodeId id
+    /// Its paragraph in the measurer, once shaped.
+    u32 paragraph = 0
+    bool shaped = false
+    string content
+    /// The text changed since it was last shaped.
+    bool changed = false
+    /// Shaped since its glyph runs were last placed.
+    bool unplaced = false
+    /// The font size and line height (points) it was last shaped at.
+    f64 size = 0.0
+    f64 lineHeight = 0.0
+}
+
+/// The controls of one window: its node table, the frame pipeline, the measurer, the back end, and the state the kit
+/// keeps per node (behaviour kind) and per window (hover, pointer, size).
+public struct Ui {
+    /// The window's nodes. Read it freely; change it through `Ui`, which tells the styler.
+    public Table table
+    public Pipeline pipeline
+    PlatformMeasurer measurer
+    HostPresenter presenter
+    List<UiText> texts
+    /// Per slot, the node's behaviour kind.
+    List<Behaviour> kinds
+    ScrollOffsets scroll
+    /// The node the pointer is over, from the last `mouseMove`.
+    NodeId? hovered = null
+    /// The pointer shape last set, when `pointerSet`.
+    PointerShape pointer = .arrow
+    bool pointerSet = false
+    /// The window size in points, from the last `resize`; 0 before the first.
+    f64 width = 0.0
+    f64 height = 0.0
+    /// The colour behind every node.
+    public Rgba clear = Rgba { r: 255, g: 255, b: 255, a: 255 }
+
+    /// A window's controls styled by `sheet`, glyphs from `source`.
+    public static Ui make(move Sheet sheet, by GlyphSource source) uses alloc {
+        return Ui { table: Table.make(), pipeline: Pipeline.make(move sheet, by: source), measurer: PlatformMeasurer.make(),
+                    presenter: HostPresenter.make(), texts: List<UiText>(), kinds: List<Behaviour>(),
+                    scroll: ScrollOffsets.none() }
+    }
+
+    /// The window's root node.
+    public NodeId root => table.root
+
+    // ---- builder (plan "Builder API"): each call takes the parent and returns the new node ----
+
+    /// A container laying its children out left to right: a node with class `row`, which the sheet lays out.
+    public NodeId row(ref this, to NodeId parent) uses alloc => box("row", to: parent)
+
+    /// A container laying its children out top to bottom: a node with class `column`, which the sheet lays out.
+    public NodeId column(ref this, to NodeId parent) uses alloc => box("column", to: parent)
+
+    /// A label showing `text`, its accessible name too.
+    public NodeId label(ref this, string text, to NodeId parent) uses alloc {
+        let n = add(.text, to: parent, as: text)
+        texts.append(UiText { id: n, content: text })
+        return n
+    }
+
+    /// A separator line between groups of controls; the sheet gives its size and colour.
+    public NodeId separator(ref this, to NodeId parent) uses alloc => add(.separator, to: parent, as: "")
+
+    /// Gives `node` behaviour `kind` (R1): a built-in control is its nodes plus this call.
+    public void attach(ref this, Behaviour kind, to NodeId node) uses alloc {
+        let s = i64(node.slot)
+        while kinds.length <= s {
+            kinds.append(.none)
+        }
+        kinds[s] = kind
+    }
+
+    /// The behaviour kind `node` was given; `none` when it has none.
+    public Behaviour behaviour(NodeId node) {
+        let s = i64(node.slot)
+        return .none if !table.contains(node) || s >= kinds.length
+        return kinds[s]
+    }
+
+    // ---- setters: nothing happens when the value is unchanged ----
+
+    /// Sets a label's text and accessible name.
+    public void setText(ref this, NodeId node, to string text) uses alloc {
+        for i in 0..texts.length {
+            continue unless texts[i].id == node
+            return if texts[i].content == text
+            texts[i].content = text
+            texts[i].changed = true
+            table.setName(node, to: text) catch {}
+            table.invalidate(node, by: .content) catch {}
+            return
+        }
+    }
+
+    /// Sets or clears state flag `f` of `node`, restyling what the flag reaches.
+    public void setFlag(ref this, StateFlag f, for NodeId node, to bool value) uses alloc {
+        let was = table.flag(f, for: node) catch return
+        return if was == value
+        table.setFlag(f, for: node, to: value) catch return
+        pipeline.styler.flagChanged(ref table, for: node, at: f)
+    }
+
+    /// Posts control event `key` (`press`, `change`, …) from `node` on `p`'s event queue (R7a).
+    public static void post(string key, from NodeId node, to ref Platform p) uses alloc {
+        p.post(PlatformEvent { kind: .control, key: key, source: Access.key(node) })
+    }
+
+    // ---- the loop ----
+
+    /// Gives `e` to the controls; true when a control used it, so the app does not. A `resize` sets the window size;
+    /// a `mouseMove` moves hover and sets the pointer (plan "Pointer and hover"). Neither is used up. A key chord no
+    /// control uses returns false and passes on to the app (R7a).
+    public bool handle(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        if e.kind == .resize {
+            width = e.x
+            height = e.y
+        } else if e.kind == .mouseMove {
+            hover(at: e.x, by: e.y, to: ref p)
+        }
+        return false
+    }
+
+    /// Moves `.hover` to the node under (`x`, `y`) and its ancestors, and sets the pointer to the shape that node
+    /// claims: the text I-beam inside a text input, the arrow elsewhere. Each changes only when it differs.
+    void hover(ref this, at f64 x, by f64 y, to ref Platform p) uses alloc {
+        let k = pipeline.layout.factor
+        let hit = pipeline.layout.hitTest(ref table, at: i32(x * k), by: i32(y * k), through: scroll)
+        if !uiSame(hit, as: hovered) {
+            var old = hovered
+            while true {
+                let n = old ?? break
+                setFlag(.hover, for: n, to: false) unless contains(n, by: hit)
+                old = table.parent(n) catch null
+            }
+            var now = hit
+            while true {
+                let n = now ?? break
+                setFlag(.hover, for: n, to: true)
+                now = table.parent(n) catch null
+            }
+            hovered = hit
+        }
+        let shape = pointerOver(hit)
+        return if pointerSet && pointer == shape
+        pointer = shape
+        pointerSet = true
+        p.setPointer(shape)
+    }
+
+    /// Whether `node` is `hit` or one of its ancestors.
+    bool contains(NodeId node, by NodeId? hit) {
+        var k = hit
+        while true {
+            let n = k ?? break
+            return true if n == node
+            k = table.parent(n) catch null
+        }
+        return false
+    }
+
+    /// The pointer shape over `hit`: text inside a text input, else the arrow.
+    PointerShape pointerOver(NodeId? hit) {
+        var k = hit
+        while true {
+            let n = k ?? break
+            return .text if (table.role(n) catch Role.generic) == .textInput
+            k = table.parent(n) catch null
+        }
+        return .arrow
+    }
+
+    /// Draws a frame on `p` when something changed since the last: style, shape new and changed text, layout, place
+    /// glyph runs, record and present; then publishes the accessibility tree to a `--driver` client. Does nothing
+    /// before the first `resize`.
+    public void frame(ref this, to ref Platform p) uses alloc, console, suspend {
+        return if width <= 0.0 || height <= 0.0
+        let w = i32(width)
+        let h = i32(height)
+        pipeline.layoutPass(ref table, at: w, by: h, through: measurer)
+        if shapeText(through: ref p) {
+            pipeline.layoutPass(ref table, at: w, by: h, through: measurer)
+        }
+        placeText()
+        let f = pipeline.record(ref table, at: w, by: h, for: clear)
+        presenter.present(f, from: pipeline.renderer.chunks.span, by: measurer.fontTable.handles.span, to: ref p)
+        publish(through: ref p)
+    }
+
+    /// Shapes every text not shaped yet, changed, or whose computed font size or line height moved; true when one was.
+    bool shapeText(ref this, through ref Platform p) uses alloc, console, suspend {
+        var moved = false
+        for i in 0..texts.length {
+            let t = pipeline.styler.computed(texts[i].id).text
+            let size = t.fontSize > 0.0 ? t.fontSize : 15.0
+            let lh = uiLineHeight(t.lineHeight, at: size)
+            continue if texts[i].shaped && !texts[i].changed && size == texts[i].size && lh == texts[i].lineHeight
+            if texts[i].shaped {
+                measurer.reshape(texts[i].paragraph, to: texts[i].content, through: ref p, at: size, by: lh)
+            } else {
+                texts[i].paragraph = measurer.paragraph(texts[i].content, through: ref p, at: size, by: lh)
+                texts[i].shaped = true
+            }
+            texts[i].changed = false
+            texts[i].unplaced = true
+            texts[i].size = size
+            texts[i].lineHeight = lh
+            pipeline.layout.setText(ref table, for: texts[i].id, to: texts[i].paragraph) catch {}
+            moved = true
+        }
+        return moved
+    }
+
+    /// Places the glyph runs of every text shaped since it was last placed, or in or under a node the last layout pass
+    /// changed.
+    void placeText(ref this) uses alloc {
+        for i in 0..texts.length {
+            let id = texts[i].id
+            continue if !texts[i].unplaced && !moved(id)
+            texts[i].unplaced = false
+            let at = pipeline.layout.contentBox(ref table, for: id)
+            pipeline.setRuns(ref table, for: id, to: measurer.place(texts[i].paragraph, at: at,
+                                                                    as: pipeline.styler.computed(id).text.color))
+        }
+    }
+
+    /// Whether `id` or an ancestor is in the pipeline's `laidOut`.
+    bool moved(ref this, NodeId id) {
+        var k: NodeId? = id
+        while true {
+            let n = k ?? break
+            for c in pipeline.laidOut {
+                return true if c == n
+            }
+            k = table.parent(n) catch null
+        }
+        return false
+    }
+
+    /// Publishes the accessibility tree of the frame just laid out (a `--driver` window only).
+    void publish(ref this, through ref Platform p) uses alloc {
+        return if !p.hasChannel
+        var boxes = LayoutAxBoxes.make(ref pipeline.layout, from: ref table, through: scroll)
+        let order = Access.keys(pipeline.layout.paintOrder)
+        p.publish(Access.nodes(table.axTree(through: boxes, for: List<AxText>())), by: order.span)
+    }
+
+    /// A node of `role` under `parent`.
+    NodeId add(ref this, Role role, to NodeId parent, as string name) uses alloc {
+        let n = table.append(role, to: parent, name: name) catch panic("kit.ui.control: the parent is gone")
+        pipeline.styler.childrenChanged(ref table, for: parent)
+        return n
+    }
+
+    /// A container under `parent` with class `cls`.
+    NodeId box(ref this, string cls, to NodeId parent) uses alloc {
+        let n = add(.generic, to: parent, as: "")
+        table.addClass(n, to: Symbol.intern(cls)) catch {}
+        return n
+    }
+}
+
+/// Whether `a` and `b` are the same node, or both none.
+bool uiSame(NodeId? a, as NodeId? b) {
+    let x = a ?? return b is null
+    let y = b ?? return false
+    return x == y
+}
+
+/// `line-height` in points for text of `size` points; `normal` is 1.25 times the size.
+f64 uiLineHeight(LineHeight h, at f64 size) {
+    switch h.kind {
+        case .number: return h.value * size
+        case .length: return h.value
+        case .normal: return size * 1.25
+    }
+}
