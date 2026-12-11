@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# what: UI checks on the real macOS event path (docs/architecture/004-ui-testing.md, layer 3). Each case runs a demo
+#       twice on one script: as a driven window (`--ui-script`: real NSEvents posted to the app's own queue, resize
+#       and close done to the window) and as a snapshot (`--keys`: the same event lines, no window). The two event
+#       logs must be equal (the key table, `characters` and the mouse flip give back what the script said), the two
+#       PNGs byte-equal, and the snapshot must match its golden testdata/native/<name>.png within pixel-parity's
+#       measured tolerance. A snapshot one key short must fail that check, or it proves nothing. macOS only.
+#
+#   BAYAN=<bayan with extern c> scripts/ui-check-macos.sh            # exit 0 = every case holds
+#   BAYAN=… scripts/ui-check-macos.sh --write                        # rewrite the goldens, then check
+#
+# The windows are shown but never made active: typing elsewhere goes on to the app in front. The goldens are at the
+# main display's backing scale (2x when written); on a display of another scale the sizes differ and the check
+# fails with a size message.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+[[ "$(uname)" == Darwin ]] || { echo "ui-check-macos.sh: macOS only" >&2; exit 2; }
+bayan=${BAYAN:-}
+[[ -n "$bayan" ]] || { echo "ui-check-macos.sh: set BAYAN to a bayan with extern c" >&2; exit 2; }
+write=0
+[[ "${1:-}" == "--write" ]] && write=1
+
+dir=tmp/ui-check
+mkdir -p "$dir" testdata/native
+log=$dir/build.log
+: >"$log"
+build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "ui-check: cannot build $1" >&2; exit 1; }; }
+build tools/native/pixel-parity.byn "$dir/pixel-parity"
+build demo/bidi-caret/main.byn "$dir/bidi-caret"
+build demo/window/main.byn "$dir/window"
+
+# name|demo|size|script
+cases=(
+  "caret-walk|bidi-caret|900x240|right,right,right,right,right,right,right,right,right,shift-left,row-right,row-left,end,home,shift-right,text:61,text:d8a7,click:100x60,backspace,delete,undo,redo,up,down,right"
+  "caret-resize|bidi-caret|900x240|end,left,resize:640x320,left"
+  "window-accent|window|900x560|text:61,left,click:200x100,resize:500x560"
+  "window-close|window|900x560|text:61,close,text:61"
+)
+
+fail=0
+run() { # run <name> <demo> <size> <script>: driven and snapshot, logs and PNGs in $dir
+  local name=$1 demo=$2 size=$3 script=$4
+  "$dir/$demo" --size "$size" --ui-script "$script" --snapshot "$root/$dir/$name-window.png" --log-events \
+    | grep '^event ' >"$dir/$name-window.log" || true
+  "$dir/$demo" --size "$size" --keys "$script" --snapshot "$root/$dir/$name-snap.png" --log-events \
+    | grep '^event ' >"$dir/$name-snap.log" || true
+}
+bmp() { sips -s format bmp "$1" --out "$2" >/dev/null || { echo "ui-check: cannot convert $1" >&2; exit 1; }; }
+
+for c in "${cases[@]}"; do
+  IFS='|' read -r name demo size script <<<"$c"
+  run "$name" "$demo" "$size" "$script"
+  if [[ ! -s "$dir/$name-snap.log" ]] || ! diff -q "$dir/$name-snap.log" "$dir/$name-window.log" >/dev/null; then
+    echo "ui-check: $name: the window got other events than the script's:" >&2
+    diff "$dir/$name-snap.log" "$dir/$name-window.log" | head -8 >&2
+    fail=1
+  fi
+  if ! cmp -s "$dir/$name-snap.png" "$dir/$name-window.png"; then
+    echo "ui-check: $name: the window's last frame differs from the snapshot's" >&2
+    fail=1
+  fi
+  [[ $write == 1 ]] && cp "$dir/$name-snap.png" "testdata/native/$name.png"
+  [[ -f "testdata/native/$name.png" ]] || { echo "ui-check: $name: no golden testdata/native/$name.png (run with --write)" >&2; fail=1; continue; }
+  bmp "$dir/$name-snap.png" "$dir/$name-snap.bmp"
+  bmp "testdata/native/$name.png" "$dir/$name-golden.bmp"
+  "$dir/pixel-parity" "$dir/$name-snap.bmp" "$dir/$name-golden.bmp" >"$dir/$name-parity.txt" \
+    || { echo "ui-check: $name: the frame differs from testdata/native/$name.png" >&2; cat "$dir/$name-parity.txt" >&2; fail=1; }
+done
+
+# Negative control: the resize script one key short must not pass as its golden.
+"$dir/bidi-caret" --size 900x240 --keys "end,left,resize:640x320" --snapshot "$root/$dir/short.png" >/dev/null
+bmp "$dir/short.png" "$dir/short.bmp"
+if "$dir/pixel-parity" "$dir/short.bmp" "$dir/caret-resize-golden.bmp" >/dev/null 2>&1; then
+  echo "ui-check: a snapshot one key short passed the golden check" >&2
+  fail=1
+fi
+
+[[ $fail == 0 ]] && echo "ui-check: ${#cases[@]} scripts: window events and frames equal the snapshot's, frames match testdata/native/"
+exit $fail
