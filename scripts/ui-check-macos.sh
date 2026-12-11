@@ -60,7 +60,7 @@ cases=(
   "edit-kill-yank|bidi-caret|900x240|click:300x80,ctrl-k,cmd-left,ctrl-y"
   "edit-double-click|bidi-caret|900x240|click:300x80*2"
   "edit-triple-click|bidi-caret|900x240|click:300x80*3"
-  "edit-double-drag|bidi-caret|900x240|drag:120x80-500x80*2"
+  "edit-double-drag|bidi-caret|900x240|drag:300x80-420x80*2"
   "edit-copy-paste|bidi-caret|900x240|cmd-left,shift-right,shift-right,shift-right,cmd-c,cmd-right,cmd-v"
   "window-accent|window|900x560|text:61,left,click:200x100,resize:500x560"
   "window-close|window|900x560|text:61,close,text:61"
