@@ -44,9 +44,12 @@ Consequences, each applied below:
   (1: content, fields), `raised` (2: menus, dialogs). In dark mode each level is lighter than the one below. In
   light mode `raised` and `surface` are both white, so a 1px `border-raised` carries the step. A modal adds a scrim,
   one full-window rectangle in `scrim` with alpha.
-- **Focus ring without outline.** A `ring` part (a child node, absolute, `inset: 0`, `border-width: 2px`,
-  `display: none`, `display: block` under `:focus-visible` of the owner). Text fields use the border swap instead
-  (section 5). **Choice.**
+- **Focus ring without outline.** One `focus-ring` node per layer (the window content, and each overlay), absolute,
+  `border-width: 2px`, `display: none` until a control has `:focus-visible`. The kit moves it onto that control's
+  focus area (its border box, or the part the control names as `ring-area`), copies the owner's radius, and sets
+  its colour. It sits last in its layer, so no scroll view clips it; the kit intersects its rectangle with the
+  owner's scroll ancestors so it never shows outside a viewport. Text fields and text areas use the border swap
+  instead (section 5.4). **Choice.**
 - **No truncation ellipsis.** Labels wrap or clip at the box edge. Controls are laid out so that app text is not
   truncated by default; ellipsis returns with `text-overflow`.
 - **No rotation.** An expanded chevron is a second icon (`chevron-down` against `chevron-end`), swapped by the
@@ -70,7 +73,8 @@ exist yet, section 7).
 | `text-disabled` | `#9A9DA5` | `#6B6E77` | `#6E6E6E` | `#9E9E9E` | disabled text and glyphs |
 | `border-subtle` | `#D5D7DD` | `#3B3D44` | `#595959` | `#B3B3B3` | dividers, button and card outlines |
 | `border-control` | `#7C808A` | `#7E828C` | `#000000` | `#FFFFFF` | field, checkbox and thumb boundaries |
-| `border-raised` | `#BFC2CA` | `#4F525A` | `#000000` | `#FFFFFF` | edge of menus and dialogs |
+| `border-control-hover` | `#5B5F69` | `#9EA2AC` | `#000000` | `#FFFFFF` | field and checkbox border on hover |
+| `border-raised` | `#9EA2AC` | `#4F525A` | `#000000` | `#FFFFFF` | edge of menus and dialogs |
 | `fill-neutral` | `#FFFFFF` | `#2E2F35` | `#FFFFFF` | `#000000` | default button and checkbox fill |
 | `fill-neutral-hover` | `#F0F0F4` | `#38393F` | `#E6E6E6` | `#2B2B2B` | hover on neutral fills and rows |
 | `fill-neutral-pressed` | `#E3E4EA` | `#43454C` | `#CCCCCC` | `#444444` | pressed on neutral fills |
@@ -79,7 +83,7 @@ exist yet, section 7).
 | `accent-pressed` | `#173FA3` | `#6491F2` | `#041760` | `#7FA5FF` | pressed on accent fill |
 | `on-accent` | `#FFFFFF` | `#0A1226` | `#FFFFFF` | `#000000` | text and glyphs on accent and danger fills |
 | `accent-subtle` | `#E3EBFD` | `#2A3A5E` | `#CFDBFF` | `#1F3A8A` | selected row, text selection |
-| `select-inactive` | `#E4E5EA` | `#38393F` | `#D9D9D9` | `#3A3A3A` | selected row when the window or list is not focused |
+| `select-inactive` | `#E4E5EA` | `#3A3F4A` | `#D9D9D9` | `#3A3A3A` | selected row when the window or list is not focused |
 | `focus` | `#2457D6` | `#8DB0FF` | `#0A2FA8` | `#9DBBFF` | focus ring on neutral surfaces |
 | `danger` | `#C42B2B` | `#FF8A85` | `#9A0000` | `#FF9C96` | destructive text and fill, invalid |
 | `track` | `#E6E7EC` | `#33353B` | `#D9D9D9` | `#2B2B2B` | progress and scroll bar track |
@@ -110,7 +114,7 @@ Text pairs need 4.5, UI pairs 3.0. Ratios are for light / dark / hc-light / hc-d
 | `text` on `fill-neutral-pressed` | 4.5 | 13.27 / 8.18 / 13.08 / 9.74 |
 | `text` on `accent-subtle` | 4.5 | 14.09 / 9.62 / 15.23 / 10.34 |
 | `text-secondary` on `accent-subtle` | 4.5 | 5.78 / 5.61 / 10.27 / 7.83 |
-| `text` on `select-inactive` | 4.5 | 13.39 / 9.83 / 14.88 / 11.37 |
+| `text` on `select-inactive` | 4.5 | 13.39 / 9.02 / 14.88 / 11.37 |
 | `on-accent` on `accent` | 4.5 | 6.16 / 7.56 / 10.58 / 10.99 |
 | `on-accent` on `accent-hover` | 4.5 | 7.47 / 8.97 / 13.60 / 13.07 |
 | `on-accent` on `accent-pressed` | 4.5 | 9.23 / 6.10 / 16.20 / 8.73 |
@@ -122,6 +126,8 @@ Text pairs need 4.5, UI pairs 3.0. Ratios are for light / dark / hc-light / hc-d
 | `border-control` on `bg-sunken` | 3.0 | 3.36 / 4.75 / 18.43 / 19.17 |
 | `border-control` on `bg-raised` | 3.0 | 3.95 / 3.67 / 21.0 / 21.0 |
 | `border-control` on `fill-neutral` | 3.0 | 3.95 / 3.47 / 21.0 / 21.0 |
+| `border-control-hover` on `bg-surface` | 3.0 | 6.39 / 6.37 / 21.0 / 21.0 |
+| `border-control-hover` on `fill-neutral` | 3.0 | 6.39 / 5.22 / 21.0 / 21.0 |
 | `focus` on `bg-surface` | 3.0 | 6.16 / 7.58 / 10.58 / 10.99 |
 | `focus` on `bg-window` | 3.0 | 5.66 / 8.19 / 10.58 / 10.99 |
 | `focus` on `bg-raised` | 3.0 | 6.16 / 6.58 / 10.58 / 10.99 |
@@ -135,8 +141,8 @@ Text pairs need 4.5, UI pairs 3.0. Ratios are for light / dark / hc-light / hc-d
 
 Exempt, by design:
 - `text-disabled` (2.71 / 3.19 / 5.10 / 7.84 on `bg-surface`) is disabled text, exempt under WCAG 1.4.3.
-- `border-subtle` (1.32 / 1.62 / 7.0 / 10.02 on `bg-window`) and `border-raised` in light and dark (1.64 / 2.25 on
-  `bg-window`) are separators and elevation edges. Every control they enclose is identified by its text or glyph,
+- `border-subtle` (1.32 / 1.62 / 7.0 / 10.02 on `bg-window`) and `border-raised` in light and dark (2.35 / 2.25 on
+  `bg-window`, 2.56 / 1.81 on `bg-raised`) are separators and elevation edges. Every control they enclose is identified by its text or glyph,
   and the control boundary tokens (`border-control`) pass 3:1. They reach 3:1 or better in both high-contrast sets.
 - The overlay-style scroll thumb is never the only cue to scrolling (section 5.6).
 
@@ -217,7 +223,7 @@ One rule for all controls. Values come from the colour table; a state replaces f
 | rest | role fill, role border, `text` |
 | hover | fill `fill-neutral-hover` (accent fills: `accent-hover`); border unchanged |
 | pressed (`:active`) | fill `fill-neutral-pressed` (accent: `accent-pressed`) |
-| focused (`:focus-visible`) | ring part shown in `focus` (`on-accent` on an accent fill); fields: border becomes `focus`, 2 px |
+| focused (`:focus-visible`) | focus ring shown in `focus` (`on-accent` on an accent fill); fields: border becomes `focus`, 2 px |
 | disabled | text and glyphs `text-disabled`; fill `bg-sunken`; border `border-subtle`; no hover or pressed |
 | selected | fill `accent-subtle`, text unchanged; when not focused, `select-inactive` |
 | checked (`:checked`) | fill and border `accent`, glyph `on-accent` |
@@ -230,8 +236,8 @@ Alpha overlays (`rgba`) would compile, and are not used: a state layer needs a s
 fixed solid fills make every pair checkable in section 3.2.
 
 ### 3.8 Focus ring
-- 2 px, `focus`, radius equal to the owner's radius, drawn inside the owner's box (`inset: 0`) so it never changes
-  layout and is never clipped by a scroll view.
+- 2 px, `focus`, radius equal to the owner's radius, drawn inside the owner's focus area so it never changes layout.
+  It is the one `focus-ring` node of section 2, not a node per control; it is hidden at rest and costs nothing.
 - Shown on `:focus-visible` (keyboard, or the canvas or text field being focused by keyboard). A pointer press on a
   button does not show it. Text fields and text areas always show their focus border, as every OS does.
 - Over an accent fill the ring is `on-accent`, 2 px inside the fill. Over `accent-subtle` it is `focus` (5.15 or
@@ -241,8 +247,9 @@ fixed solid fills make every pair checkable in section 3.2.
 
 ## 4. Shared structure
 ### 4.1 Parts
-Names are the plan's part names, used as `control::part(name)`. A control lists only the parts it has.
-`ring` is on every focusable control but text fields and text areas.
+Names are the plan's part names, used as `control::part(name)`. A control lists only the parts it has. There is no
+`ring` part: focus is shown by the window's `focus-ring` node (section 2), and a control that wants the ring around
+less than its whole box names that part `ring-area`. Text fields and text areas show focus by border (5.4).
 
 ### 4.2 Layer order at rest
 Window `bg-window`, then content surfaces `bg-surface`, then overlays (`bg-raised`) in the overlay layer
@@ -252,8 +259,9 @@ Window `bg-window`, then content surfaces `bg-surface`, then overlays (`bg-raise
 The kit sets the `disabled` flag; the sheet does the rest. A disabled control is not focusable and is not hovered.
 
 ### 4.4 Ring on accent
-Primary buttons and checked checkboxes keep the ring inside the fill: `on-accent`, 2 px. Their 1 px border is the
-fill colour, so the ring is the only edge.
+Primary buttons keep the ring inside the fill: the kit sets the ring's class to `on-accent` when the owner has an
+accent or danger fill, 2 px. Their 1 px border is the fill colour, so the ring is the only edge. A checkbox's ring
+sits in its margin outside the fill and stays `focus`.
 
 ## 5. Controls (M2)
 Sizes are regular density; compact is in section 3.6. "Parts" are named per the plan. Each table row is a state;
@@ -275,7 +283,7 @@ A label tied to a control (`labelled-by`) is not focusable. Selectable label tex
 (`accent-subtle`, `text`). No truncation (section 2); `white-space: normal` is the default, `nowrap` clips.
 
 ### 5.2 Button and variants
-Parts: `button` (box), `icon` (optional), `label`, `ring`, `spinner` (when loading). Height `size-control`,
+Parts: `button` (box), `icon` (optional), `label`, `spinner` (when loading). Height `size-control`,
 padding-inline `space-5` (`space-4` when icon-only: square, width = height), gap `space-4`, `radius-md`,
 `type-control`, `align-items: center`, `justify-content: center`, min inline size 64 for text buttons.
 
@@ -291,7 +299,7 @@ padding-inline `space-5` (`space-4` when icon-only: square, width = height), gap
 |---|---|---|---|
 | hover | `fill-neutral-hover` | `accent-hover` (danger: `danger-hover`) | `fill-neutral-hover` |
 | pressed | `fill-neutral-pressed` | `accent-pressed` | `fill-neutral-pressed` |
-| focused | `ring` in `focus` | `ring` in `on-accent` | `ring` in `focus` |
+| focused | ring in `focus` | ring in `on-accent` | ring in `focus` |
 | disabled | `bg-sunken`, `text-disabled`, `border-subtle` | same as default disabled | transparent, `text-disabled` |
 | loading | as rest, label `text-secondary`, `spinner` in place of the icon (or before the label) | `spinner` in `on-accent` | as rest |
 
@@ -304,19 +312,19 @@ variant and answers Enter.
 
 ### 5.3 Checkbox
 Parts: `box` (16 px, `radius-sm`, 1 px `border-control`, fill `fill-neutral`), `mark` (check or dash icon, 12 px,
-vector), `label`, `ring`. The `ring` wraps the box with a 2 px margin (a 20 px square holding the box), so the ring
-never touches the label. Gap box to label `space-4`. Target is the whole row, box plus label.
+vector), `label`, and `ring-area`, a 20 px square holding the box (a 2 px margin), so the ring never touches the
+label. Gap box to label `space-4`. Target is the whole row, box plus label.
 
 | State | Box |
 |---|---|
 | unchecked rest | fill `fill-neutral`, border `border-control` |
-| unchecked hover | fill `fill-neutral-hover` |
+| unchecked hover | fill `fill-neutral-hover`, border `border-control-hover` |
 | unchecked pressed | fill `fill-neutral-pressed` |
 | checked | fill `accent`, border `accent`, `mark` check in `on-accent` |
 | checked hover / pressed | `accent-hover` / `accent-pressed` |
 | mixed (partly checked) | as checked, `mark` is a dash |
-| focused | `ring` in `focus` around the box (checked: `focus` also, since the ring sits in the margin outside the fill) |
-| disabled | fill `bg-sunken`, border `border-subtle`, label `text-disabled`; checked: fill `text-disabled`, mark `bg-sunken` |
+| focused | ring in `focus` around the box, in the margin outside the fill, so also `focus` when checked |
+| disabled | fill `bg-sunken`, border `border-subtle`, label `text-disabled`; checked: fill `bg-sunken`, border `text-disabled`, mark `text-disabled` (recessive, never heavier than an enabled unchecked box) |
 
 RTL: the box moves to the inline-end of the row, which is the visual right; the mark is not mirrored (a check has no
 direction).
@@ -330,13 +338,17 @@ border 1 px `border-control`, `type-body`. `placeholder` uses `text-secondary` (
 | State | Look |
 |---|---|
 | rest | as above |
-| hover | border `text-secondary` (6.9:1 on `bg-surface`) |
+| hover | border `border-control-hover` |
 | focused | border `focus`, 2 px; padding reduced by 1 px on each side so the box does not move |
 | disabled | fill `bg-sunken`, border `border-subtle`, text `text-disabled` |
 | read-only | as rest with border `border-subtle`; text selectable |
 
-The caret is `text`, 1 px wide (2 px in high contrast), blinking per the OS blink value (plan Risks). Invalid is not
-one of the R2 states; when added it uses `danger` for the border and a message in `danger`.
+The caret is `text`, 1 px wide (2 px in high contrast), blinking per the OS blink value (plan Risks).
+
+Invalid is not one of the R2 states and no node flag exists for it, so M2 does not ship it. Its look is fixed now so
+adding the flag later changes no structure: border 2 px `danger` with the same 1 px padding compensation as focus;
+invalid and focused: border 2 px `danger` plus the focus ring node not shown (the border already carries both), and
+a message under the field in `danger` at `type-small`.
 
 Typed text direction follows the content (RTL text right-aligns with `text-align: start`); the caret and placeholder
 sit on the inline-start side.
@@ -344,7 +356,8 @@ sit on the inline-start side.
 ### 5.5 Text area
 A text field with these differences: `size-control` becomes `min-block-size` of three lines (3 x 18 + 2 x `space-4`
 = 70), padding-block `space-3`, vertical scrolling through its own scroll view (5.6), `white-space: pre-wrap`.
-States are the text field's. The scroll bar sits inside the border at the inline-end edge. **Choice:** no
+States are the text field's. The scroll bar is laid out in the padding box, inset 2 px from its inline-end edge, so the 1 px or 2 px focus border
+never overlaps it. **Choice:** no
 resize handle.
 
 ### 5.6 Scroll view and scroll bars
@@ -377,15 +390,15 @@ RTL: the block (vertical) bar sits at the inline-end edge, which is the left in 
 physical `left` or `right` appears.
 
 ### 5.7 Split view
-Parts: `pane` (two or more), `divider` (between panes), `line` (inside the divider), `ring`. The divider is 9 px of
+Parts: `pane` (two or more), `divider` (between panes), `line` (inside the divider), `grip`. The divider is 9 px of
 hit area, transparent, holding a 1 px `line` centred in `border-subtle`.
 
 | State | Look |
 |---|---|
 | rest | `line` 1 px `border-subtle` |
-| hover | `line` 1 px `border-control`; resize cursor is a platform matter (`cursor` is not supported) |
+| hover | `line` 1 px `border-control-hover`; resize cursor is a platform matter (`cursor` is not supported) |
 | pressed (dragging) | `line` 3 px `accent` |
-| focused (keyboard, arrows resize by 8 px) | `line` 3 px `focus`; no ring node |
+| focused (keyboard, arrows resize by 8 px) | `line` 3 px `focus`, and `grip` shown: 5 px by 24 px, `radius-full`, `focus`, centred on the line, so focus is a shape as well as a colour; no ring node |
 | disabled | `line` as rest, no hover |
 
 Minimum pane size 120 px (**Choice**). Double-click resets the pane to its initial size. RTL: the first pane is at
@@ -417,7 +430,7 @@ app (a dimmed asset) and group opacity is a per-frame cost.
 
 ### 5.11 List rows
 Parts: `list` (container, `bg-surface`, padding `space-2`), `row`, `leading` (icon or image), `title`,
-`detail` (secondary text), `trailing` (shortcut, count, disclosure), `ring`. The row is `size-row` high,
+`detail` (secondary text), `trailing` (shortcut, count, disclosure), The row is `size-row` high,
 padding-inline `space-4`, gap `space-4`, `radius-md`, `type-body`, no border, no separators between rows (rows
 are inset by `space-2` so selection reads as a rounded chip).
 
@@ -429,7 +442,7 @@ are inset by `space-2` so selection reads as a rounded chip).
 | selected, list focused | `accent-subtle`; leading icon `accent` |
 | selected, list not focused or window inactive | `select-inactive` |
 | selected + hover | `accent-subtle` unchanged (**Choice**: selected fill does not step on hover) |
-| focused row (`:focus-visible`) | `ring` 2 px `focus`, inset 0, over any fill |
+| focused row (`:focus-visible`) | ring 2 px `focus` over any fill |
 | expanded (tree rows, M3) | disclosure icon `chevron-down`; collapsed `chevron-end` |
 | disabled | text, glyphs `text-disabled`; no hover, not selectable |
 | loading | `trailing` shows a spinner |
@@ -466,17 +479,19 @@ Not focusable. The label (a `type-small` percentage) sits at the inline-end of a
 accessibility value carries the number regardless. Spinner (a small indeterminate): 16 px, a 270 degree arc
 cannot be drawn with the current primitives (no rotation), so the **Choice** is a three-dot pulse for `loading`
 inside buttons and rows (three 4 px `radius-full` dots in the owner's text colour, one raised to full colour at a
-time in a 1.2 s loop, `tick`-driven); reduced motion: three dots static at `text-secondary`.
+time, stepping every 250 ms); reduced motion: three dots static at `text-secondary`. The pulse repaints only on a
+step, 4 times a second, and the kit requests one wake-up per step rather than a tick per frame. The indeterminate
+bar above is continuous motion and does tick per frame, only while visible.
 
 ### 5.14 Canvas focus ring
 A canvas has no look; the app paints inside it. It takes part in tab order. On `:focus-visible` the kit shows a
-`ring` part above the app's paint: 2 px `focus`, `inset: 0`, `radius-sm`. Pointer focus does not show it. An app
+focus ring above the app's paint: 2 px `focus`, over the canvas border box, `radius-sm`. Pointer focus does not show it. An app
 may turn the ring off (`ring: none` on its sheet) if it draws its own focus. The ring is `focus` on whatever the
 app paints, so the app should keep its edge area clear (a 2 px margin) to hold 3:1.
 
 ### 5.15 Context menu
 Overlay root `.menu` (plan). Parts: `menu` (box), `item`, `check`, `label`, `shortcut`, `submenu-glyph`
-(M3), `separator`, `ring` is not used (the highlighted item is the focus).
+(M3), `separator`. No ring: the highlighted item is the focus.
 
 Box: fill `bg-raised`, 1 px `border-raised`, `radius-lg`, padding `space-2`, min inline size 180, `type-body`.
 Elevation is the border and surface step (section 2), no shadow.
@@ -494,8 +509,8 @@ inline-end in `text-secondary`, a 16 px leading slot for a check.
 
 Separator: 1 px `border-subtle`, margin-block `space-2`. Opens at the pointer, flipped and shifted to stay in the
 window. A menu is dismissed by Escape or an outside press, with no animation. RTL: slots mirror: check slot and
-label at the visual right, shortcut at the left, a submenu glyph is `chevron-end` mirrored and the submenu opens
-to the left.
+label at the visual right, shortcut at the left, a submenu glyph is `chevron-end` mirrored. A submenu opens toward
+inline-end (visual right in LTR, left in RTL) and flips to inline-start when it would leave the window.
 
 ### 5.16 Dialog and alert
 Overlay root `.modal`. Parts: `scrim`, `dialog` (box), `icon` (alert), `title`, `message`, `content`, `actions`.
@@ -508,7 +523,7 @@ kit orders them, the app only names them). One primary action (default), a destr
 destructive primary. A dialog's `icon` (32 px) sits at the inline-start with the text beside it.
 
 States: the buttons carry their own (5.2). The dialog itself has none; focus is trapped in it (R10) and the ring
-shows on the focused control. A window with a dialog open is not dimmed by opacity; the scrim is the one fill.
+shows on the focused control, in the dialog's layer. A window with a dialog open is not dimmed by opacity; the scrim is the one fill.
 RTL: icon at the right, actions aligned to the left (inline-end), button order mirrored.
 
 ### 5.17 Menu bar (note)
@@ -533,7 +548,7 @@ section. Together:
 | List rows | leading at right, trailing at left, indentation from the right |
 | Progress | fills from the right |
 | Status bar | order mirrors; the spacer pushes to the left edge |
-| Menu | check slot right, shortcut left, submenus open to the left |
+| Menu | check slot right, shortcut left, submenus open toward inline-end (left), flipping at the window edge |
 | Dialog | icon right, actions left, order mirrored |
 | Numbers, code, Latin runs | keep left-to-right order inside an RTL line (bidi, text layer) |
 
@@ -548,15 +563,15 @@ section. Together:
   the extra leading is absorbed by the control's fixed `size-control`, so text in controls uses `line-height`
   equal to the control's inner height, and only multi-line text (messages, text area, list detail) takes the
   taller leading.
-- **Letter-spacing: always 0** for Arabic text. Letter-spacing breaks the connection between letters; the
-  `type-heading` -0.2px is switched off for Arabic. This must not be inherited from a parent: the sheet sets
-  `letter-spacing: 0` on the Arabic rule.
+- **Letter-spacing: always 0** for Arabic text. Letter-spacing breaks the connection between letters. The type
+  scale has none anywhere (3.3); the Arabic rule sets `letter-spacing: 0` anyway so an app override cannot reach it.
 - **Weight:** 400, 500 or 600 only; heavier weights thicken the joins too far. Button labels (500) use 600 where the
   face has no 500.
-- **Selector:** the kit marks an Arabic subtree with the class `script-arabic` (set where text is known to be
-  Arabic, or inherited from `direction: rtl` on a window that declares its language). **Choice;** attribute
-  selectors are cut (`properties.byn:165`), so a class is the only hook. The class needs setting by the kit (a
-  needed edit, section 10).
+- **Selector:** the kit sets the class `script-arabic` on a text node (label, row title, field, menu item) whose
+  dominant script is Arabic, never on a window or a container, so a bilingual window keeps Latin file names and code
+  at Latin metrics. A text node of mixed script takes its dominant script; glyph shaping per run stays in the text
+  layer. **Choice;** attribute selectors are cut (`properties.byn:165`) and the compiler has no `:lang()`, so a class
+  is the only hook. The kit must set it (section 10).
 
 ## 7. Following the OS
 | Setting | Mechanism today | Behaviour |
@@ -579,6 +594,11 @@ This document uses the compile-time default accent in section 3.1 until the owne
 | (a) Runtime colour slots | the compiler emits a small table of named colour slots (`accent`, `accent-hover`, `accent-pressed`, `accent-subtle`, `on-accent`, `focus`) the styler overwrites at run time | any OS accent colour, including a custom one; one stylesheet | the kit must derive hover, pressed, subtle and `on-accent` from the chosen hue at run time, and nothing guarantees the derived pairs reach 4.5:1 or 3:1, so the derivation must clamp lightness and the goldens cannot cover every hue; a new compiler feature |
 | (b) Compiled accent guards | a fixed set of accents (macOS offers about nine, plus graphite) is compiled in as guards | every pair is a fixed hex and is in the contrast table above, goldens cover each | stylesheet size grows by accents x modes (nine x four), no custom colour; the guard combination limit (`emit.byn:332`) must be lifted for accent with dark |
 
+Recommendation (Neon, agreed, the choice stays the owner's): **(b)**, capped to the nine macOS system accents plus
+graphite, with a custom OS colour mapped to the nearest compiled accent. Run-time derivation of `on-accent` and the
+hover steps flips awkwardly on mid-luminance hues (yellow, orange) and cannot be checked by goldens; (b) keeps every
+pair in 3.2 a fixed, tested hex and a switch O(1). Lifting the guard combination limit is already needed for `hc-dark`.
+
 Text size: the root font size scales through one styler input. Sizes in this document are px and the compiler takes
 no `rem`, so scaling means multiplying every `type-*` size, line height and `size-*` height by the scale. It is
 unconfirmed that one styler input can do that for sizes written as px; if not, the tokens would need to be
@@ -590,12 +610,12 @@ declared as values the styler can scale. Open with the owner's accent choice.
   flag set plus a repaint of the one node.
 - **Moderate, used sparingly:** `opacity` (scrim only: one full-window rectangle, painted once when a modal opens
   and not again); vector icons (a vector primitive, plan Risks; rasterised once per size and colour and cached);
-  the ring part (one extra node per focusable control, hidden by `display: none`, so it costs no paint at rest).
+  the `focus-ring` node (one per layer, not per control, `display: none` at rest).
 - **Not used:** shadows, blur, gradients, backdrop effects, per-frame opacity changes. They are outside the style
   system and would add per-frame work.
 - **Rule: a control at rest requests no ticks.** A tick is requested only while something is moving, and stops
   with it: the text caret blinks only in the focused field and only if the OS blink is nonzero, and stops when the
-  field or window loses focus; indeterminate progress and the pulse tick only while visible and `loading`; the
+  field or window loses focus; the pulse wakes 4 times a second and the indeterminate bar ticks per frame, both only while visible and `loading`; the
   overlay scroll bar's hide delay is one timer, not a tick loop; a dragged thumb or divider updates on pointer
   events, not on ticks. A window with a focused button, an idle list and a stopped progress bar does no work.
   This is a testable rule: a driver test reads the platform's tick requests over one idle second and expects none
@@ -603,8 +623,9 @@ declared as values the styler can scale. Open with the owner's accent choice.
 - **List rows** reuse pooled nodes (R8), so scrolling restyles by flag, not by rebuilding.
 
 ## 9. Motion tokens
-Defined now, applied when the style system gains `transition` (a separate spec, plan Risks). Until then every state
-change is immediate, which also satisfies reduced motion (R16).
+Defined now (R13 lists motion among the tokens), applied when the style system gains `transition` (a separate
+spec, plan Risks). Non-normative for M2: they are **not declared in `:root`** until then, so the shipped sheet holds
+no unused property. Until then every state change is immediate, which also satisfies reduced motion (R16).
 
 | Token | Value | Intended use |
 |---|---|---|
@@ -622,9 +643,12 @@ Not made here (this change owns this one file); recorded so the plan picks them 
 - `prefers-contrast` media feature and combination with dark in the style compiler (7, needed for the hc sets).
 - A way to set `Pipeline.dark`, contrast and reduced motion from the platform (plan, contradiction 2).
 - Runtime accent and text size path, after the owner's choice (7.1).
-- Kit sets the `script-arabic` class on Arabic text and an `mirror` flag on directional icons (5.9, 6.1).
-- Plan, Parts and state style hooks: the `ring` part and `line`, `segment`, `mark` need adding to the part names.
-- Native present draws radii square (plan, contradiction 11), which this look depends on.
+- Kit sets the `script-arabic` class per Arabic text node and a `mirror` flag on directional icons (5.9, 6.1).
+- Native present draws radii square (plan, contradiction 11). This look needs rounded rectangles (inset list rows,
+  menus, buttons). If they land late, the goldens wait; the radius tokens are the only place to change (all
+  `radius-*` to 0 with full-bleed rows) and nothing else in the sheet depends on them.
+- The `focus-ring` node and its `ring-area` naming, and `grip`, `line`, `segment`, `mark` (plan, Parts and state
+  style hooks).
 
 ## 11. Golden coverage
 Per R14 and R17: each control in each state of its section, in `light`, `dark` and `hc-light` (and `hc-dark`
@@ -632,3 +656,30 @@ when the guard exists), at regular density; compact density for button, field, r
 checkbox, field, row, split view, scroll bar, menu and dialog; one Arabic text set (label, button, field, row).
 Every golden of a control holds all its states in one sheet inside the 256 by 256 cap
 (plan, contradiction 12).
+
+## 12. Critique log
+Neon's review of the first draft (`tmp/011/neon-design-1.out`), items not applied or applied in part. Every other
+item was applied. Contrast ratios in 3.2 were recomputed from the hex values with the WCAG formula after the edits.
+- 1, `border-control` darker: rejected. Computed, `#7C808A` is 3.95:1 on `bg-surface` and 3.36:1 on `bg-sunken`;
+  dark `#7E828C` is 3.47:1 on `fill-neutral`. All pass 3:1, and Neon's own figures in the item disagree with each other.
+- 2, `hc-dark` surface ramp: rejected. High-contrast dark is pure black with white borders by convention; edges come
+  from `border-subtle` (10.02:1), `border-control` and `border-raised` (21:1), not from fill steps, and a grey step
+  would reduce contrast.
+- 3, `bg-window` to `#F2F3F5`: rejected; it would move every light ratio for no gain. `border-raised` darkening applied.
+- 5, keep `type-heading` letter-spacing -0.2 px: rejected. The contradiction is fixed the other way, 0 everywhere, so
+  Arabic needs no exception; the tightening is too small to see and one less rule.
+- 7, per-run script selector: applied in part. The class moves from the subtree to the text node; `:lang()` and
+  `:script()` do not exist in the compiler and per-run metrics belong to the text layer, not this sheet.
+- 8 and 9, taller controls (30 px, 26 px): rejected. Text in a control takes `line-height` equal to the inner height
+  (26 px inside a 28 px control with a 1 px border), which holds Arabic's 21 px leading; 28 px matches macOS regular controls and
+  the target rule (24 px minimum) holds.
+- 10, pick (b): applied as a recommendation only; the accent choice stays an open owner choice (criteria item 4).
+- 12, `invalid` state in M2: applied in part. No node flag exists and R2 lists none, so the look is fixed (5.4) and
+  the state ships when the flag does.
+- 14, light `select-inactive` to `#E6E7EC`: rejected. Light `select-inactive` (`#E4E5EA`) never equals another fill;
+  only the dark collision was real and is fixed (`#3A3F4A`).
+- 15, set `radius-md` to 0: rejected as a default. Section 10 records the dependency and the single-place fallback.
+- 17, `font-variant-numeric: tabular-nums`: rejected. The property does not exist in the style system
+  (`properties.byn`); columns of numbers use `type-mono`.
+- 20, remove motion tokens: applied in part. R13 lists motion among the tokens, so they stay in this document but are
+  not declared in `:root` in M2.
