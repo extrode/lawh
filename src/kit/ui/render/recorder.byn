@@ -6,6 +6,8 @@ import kit.ui.node
 /// the generation check rejects a slot that a removed node left and a new one took.
 public struct Renderer {
     public GlyphSource source
+    /// The pixels of every image an `ImagePrim` names; back ends receive it beside `chunks` (spec 011 step 10).
+    public ImageStore store = ImageStore.make()
     /// Per slot: the chunk last recorded. `Frame.order` indexes this list.
     public List<Chunk> chunks
     List<bool> hasInput
@@ -85,14 +87,17 @@ public struct Renderer {
         try table.invalidate(id, by: .geometry)
     }
 
-    /// Sets a node's paint fields from `input` but keeps its rect and glyph runs, which layout and text own; a node
-    /// with no input gets an empty rect and no runs. Invalidates as `setPaint` does.
+    /// Sets a node's paint fields from `input` but keeps its rect, glyph runs, images and paths, which layout, text
+    /// and controls own; a node with no input gets an empty rect and none of the others. Invalidates as `setPaint`
+    /// does.
     public void setDecoration(ref this, ref Table table, for NodeId id, to move PaintInput input) uses alloc fails NodeError {
         fail .gone unless table.contains(id)
         if !holds(id) {
             var fresh = move input
             fresh.rect = Rect { x: 0, y: 0, w: 0, h: 0 }
             fresh.runs = List<GlyphRun>()
+            fresh.images = List<ImagePrim>()
+            fresh.paths = List<PathPrim>()
             try setPaint(ref table, for: id, to: move fresh)
             return
         }
@@ -124,6 +129,37 @@ public struct Renderer {
         let s = i64(id.slot)
         return if sameRuns(inputs[s].runs.span, to: runs.span)
         inputs[s].runs = move runs
+        try table.invalidate(id, by: .paint)
+    }
+
+    /// Replaces only a node's images (spec 011 step 10; ids from `store`), keeping the rest of its input; a node
+    /// with no input gets an otherwise empty one. Different images invalidate by `.paint`, equal ones do nothing.
+    public void setImages(ref this, ref Table table, for NodeId id, to move List<ImagePrim> list) uses alloc fails NodeError {
+        fail .gone unless table.contains(id)
+        if !holds(id) {
+            var input = emptyInput()
+            input.images = move list
+            try setPaint(ref table, for: id, to: move input)
+            return
+        }
+        let s = i64(id.slot)
+        return if sameImages(inputs[s].images.span, to: list.span)
+        inputs[s].images = move list
+        try table.invalidate(id, by: .paint)
+    }
+
+    /// Replaces only a node's filled paths (spec 011 step 10), as `setImages` does.
+    public void setPaths(ref this, ref Table table, for NodeId id, to move List<PathPrim> list) uses alloc fails NodeError {
+        fail .gone unless table.contains(id)
+        if !holds(id) {
+            var input = emptyInput()
+            input.paths = move list
+            try setPaint(ref table, for: id, to: move input)
+            return
+        }
+        let s = i64(id.slot)
+        return if samePaths(inputs[s].paths.span, to: list.span)
+        inputs[s].paths = move list
         try table.invalidate(id, by: .paint)
     }
 
@@ -222,14 +258,22 @@ public struct Renderer {
                        recorded: recorded }
     }
 
-    /// The chunk for slot `s` drawn inside `clip`: its box when it paints anything, then its runs; its extent is
-    /// the rect joined with every glyph's mask box, cut by the clip.
+    /// The chunk for slot `s` drawn inside `clip`: its box when it paints anything, its images, its paths, then its
+    /// runs; its extent is the rect joined with every image's rect, path's bounds and glyph's mask box, cut by the
+    /// clip.
     Chunk record(ref this, i64 s, at Rect clip, by f64 opacity) uses alloc {
         let r = inputs[s].rect
         if opacity <= 0.0 {
             return Chunk { extent: Rect { x: 0, y: 0, w: 0, h: 0 }, clip: clip, box: null, runs: List<GlyphRun>() }
         }
         var extent = r
+        for im in inputs[s].images {
+            extent = extent.isEmpty ? im.rect : extent.join(im.rect)
+        }
+        for path in inputs[s].paths {
+            let b = path.bounds()
+            extent = extent.isEmpty ? b : extent.join(b)
+        }
         for run in inputs[s].runs {
             for g in run.glyphs {
                 let m = source.mask(run.font, for: g.glyph, at: run.size, by: 0) catch continue
@@ -245,7 +289,8 @@ public struct Renderer {
         if paints {
             box = RectPrim { rect: r, fill: fill, radius: inputs[s].radius, borderWidth: bw, border: ring }
         }
-        return Chunk { extent: extent.intersection(clip), clip: clip, box: box, runs: copiedRuns(inputs[s].runs, by: opacity) }
+        return Chunk { extent: extent.intersection(clip), clip: clip, box: box, runs: copiedRuns(inputs[s].runs, by: opacity),
+                       images: copiedImages(inputs[s].images, by: opacity), paths: copiedPaths(inputs[s].paths, by: opacity) }
     }
 
     /// Rebuilds the cached tree order when the table (by tag), its shape or its node count moved since it was taken;
@@ -309,10 +354,54 @@ List<GlyphRun> copiedRuns(ReadOnlySpan<GlyphRun> runs, by f64 opacity) uses allo
     return copies
 }
 
+List<ImagePrim> copiedImages(ReadOnlySpan<ImagePrim> images, by f64 opacity) uses alloc {
+    var copies = List<ImagePrim>()
+    for im in images {
+        let alpha = opacity >= 1.0 ? im.alpha : u8(i32(f64(im.alpha) * opacity + 0.5))
+        copies.append(ImagePrim { rect: im.rect, image: im.image, alpha: alpha })
+    }
+    return copies
+}
+
+List<PathPrim> copiedPaths(ReadOnlySpan<PathPrim> paths, by f64 opacity) uses alloc {
+    var copies = List<PathPrim>()
+    for path in paths {
+        copies.append(PathPrim { commands: path.commands.copy(), fill: faded(path.fill, by: opacity), rule: path.rule })
+    }
+    return copies
+}
+
 bool samePaint(PaintInput a, to PaintInput b) {
     let same = a.background == b.background && a.borderWidth == b.borderWidth && a.borderColor == b.borderColor
     return false if !same || a.radius != b.radius
-    return sameRuns(a.runs.span, to: b.runs.span)
+    return sameRuns(a.runs.span, to: b.runs.span) && sameImages(a.images.span, to: b.images.span)
+        && samePaths(a.paths.span, to: b.paths.span)
+}
+
+bool sameImages(ReadOnlySpan<ImagePrim> a, to ReadOnlySpan<ImagePrim> b) {
+    return false if a.length != b.length
+    var i: i64 = 0
+    while i < a.length {
+        return false unless a[i] == b[i]
+        i += 1
+    }
+    return true
+}
+
+bool samePaths(ReadOnlySpan<PathPrim> a, to ReadOnlySpan<PathPrim> b) {
+    return false if a.length != b.length
+    var i: i64 = 0
+    while i < a.length {
+        let same = a[i].fill == b[i].fill && a[i].rule == b[i].rule && a[i].commands.length == b[i].commands.length
+        return false if !same
+        var k: i64 = 0
+        while k < a[i].commands.length {
+            return false unless a[i].commands[k] == b[i].commands[k]
+            k += 1
+        }
+        i += 1
+    }
+    return true
 }
 
 bool sameRuns(ReadOnlySpan<GlyphRun> a, to ReadOnlySpan<GlyphRun> b) {

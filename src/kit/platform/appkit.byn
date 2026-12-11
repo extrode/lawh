@@ -494,6 +494,29 @@ struct NativeGlyph {
     ShapedGlyph glyph
 }
 
+// Rounded rects, paths and images (spec 011 step 10): NSBezierPath fills through an NSGraphicsContext over the
+// host's bitmap, and CGImage draws.
+@link(framework: "CoreGraphics")
+extern c {
+    c_void*? CGDataProviderCreateWithData(c_void*? info, readonly u8* data, c_size size, c_void*? release)
+    void CGDataProviderRelease(c_void* provider)
+    c_void*? CGImageCreate(c_size width, c_size height, c_size bits, c_size pixelBits, c_size row, c_void* space, c_uint info, c_void* provider, c_void*? decode, bool interpolate, c_int intent)
+    void CGContextDrawImage(c_void* ctx, CGRect rect, c_void* image)
+    void CGContextSetAlpha(c_void* ctx, c_double alpha)
+}
+
+@link(framework: "AppKit")
+extern c {
+    @cName("objc_msgSend") c_void* sendRoundedRect(c_void* receiver, c_void* selector, CGRect rect, c_double rx, c_double ry)
+    @cName("objc_msgSend") c_void* sendObjFlipped(c_void* receiver, c_void* selector, c_void* obj, bool flipped)
+    @cName("objc_msgSend") void callPoint(c_void* receiver, c_void* selector, CGPoint point)
+    @cName("objc_msgSend") void callCurve(c_void* receiver, c_void* selector, CGPoint end, CGPoint c1, CGPoint c2)
+}
+
+/// NSBezierPath.h `NSWindingRuleNonZero` and `NSWindingRuleEvenOdd`.
+const windingNonZero: i64 = 0
+const windingEvenOdd: i64 = 1
+
 /// The macOS window (or, for a snapshot, only its bitmap) and the objects it keeps.
 struct NativeHost {
     /// 0 when there is no window: a snapshot, or a backend that is not native.
@@ -807,6 +830,94 @@ struct NativeHost {
             CGContextSetRGBFillColor(g, r: c_double(c[0]), g: c_double(c[1]), b: c_double(c[2]), a: c_double(c[3]))
             CTFontDrawGlyphs(bitcast<c_void*>(fonts[font]), glyphs: ids.span.pointer, positions: at.span.pointer, count: c_size(ids.length), ctx: g)
             CGContextRestoreGState(g)
+        }
+    }
+
+    /// `Platform.fillRoundedRect`: the ring as the outer rounded rect less the inner one (even-odd), then the inside.
+    void fillRounded(ref this, PlatformRect rect, at f64 radius, by f64 border, as u32 fill, for u32 ring) uses alloc {
+        startFrame()
+        let bw = border > 0.0 ? border : 0.0
+        let inner = CGRect { x: rect.x + bw, y: rect.y + bw, w: rect.w - 2.0 * bw, h: rect.h - 2.0 * bw }
+        let ir = radius - bw > 0.0 ? radius - bw : 0.0
+        let hasInner = inner.w > 0.0 && inner.h > 0.0
+        let f = Native.channels(fill)
+        let r = Native.channels(ring)
+        unsafe because "ctx is this host's live bitmap context; the pool drains the paths and the graphics context" {
+            let g = bitcast<c_void*>(ctx)
+            let pool = objc_autoreleasePoolPush()
+            let gc = objc_getClass(c"NSGraphicsContext")
+            call0(gc, sel_registerName(c"saveGraphicsState"))
+            callObj(gc, sel_registerName(c"setCurrentContext:"), sendObjFlipped(gc, sel_registerName(c"graphicsContextWithCGContext:flipped:"), g, flipped: true))
+            let bp = objc_getClass(c"NSBezierPath")
+            let rounded = sel_registerName(c"bezierPathWithRoundedRect:xRadius:yRadius:")
+            if bw > 0.0 && r[3] > 0.0 {
+                let outer = sendRoundedRect(bp, rounded, CGRect { x: rect.x, y: rect.y, w: rect.w, h: rect.h }, rx: c_double(radius), ry: c_double(radius))
+                callObj(outer, sel_registerName(c"appendBezierPath:"), sendRoundedRect(bp, rounded, inner, rx: c_double(ir), ry: c_double(ir))) if hasInner
+                callLong(outer, sel_registerName(c"setWindingRule:"), c_long(windingEvenOdd))
+                CGContextSetRGBFillColor(g, r: c_double(r[0]), g: c_double(r[1]), b: c_double(r[2]), a: c_double(r[3]))
+                call0(outer, sel_registerName(c"fill"))
+            }
+            if hasInner && f[3] > 0.0 {
+                let inside = sendRoundedRect(bp, rounded, inner, rx: c_double(ir), ry: c_double(ir))
+                CGContextSetRGBFillColor(g, r: c_double(f[0]), g: c_double(f[1]), b: c_double(f[2]), a: c_double(f[3]))
+                call0(inside, sel_registerName(c"fill"))
+            }
+            call0(gc, sel_registerName(c"restoreGraphicsState"))
+            objc_autoreleasePoolPop(pool)
+        }
+    }
+
+    /// `Platform.fillPath`: one NSBezierPath with the steps, filled by its winding rule.
+    void fillPath(ref this, List<PlatformPathStep> steps, as u32 color, bool evenOdd) uses alloc {
+        startFrame()
+        let c = Native.channels(color)
+        unsafe because "ctx is this host's live bitmap context; the pool drains the path and the graphics context" {
+            let g = bitcast<c_void*>(ctx)
+            let pool = objc_autoreleasePoolPush()
+            let gc = objc_getClass(c"NSGraphicsContext")
+            call0(gc, sel_registerName(c"saveGraphicsState"))
+            callObj(gc, sel_registerName(c"setCurrentContext:"), sendObjFlipped(gc, sel_registerName(c"graphicsContextWithCGContext:flipped:"), g, flipped: true))
+            let path = send0(objc_getClass(c"NSBezierPath"), sel_registerName(c"bezierPath"))
+            for st in steps {
+                let end = CGPoint { x: st.point.x, y: st.point.y }
+                if st.verb == .moveTo {
+                    callPoint(path, sel_registerName(c"moveToPoint:"), end)
+                } else if st.verb == .lineTo {
+                    callPoint(path, sel_registerName(c"lineToPoint:"), end)
+                } else if st.verb == .cubicTo {
+                    callCurve(path, sel_registerName(c"curveToPoint:controlPoint1:controlPoint2:"), end,
+                              c1: CGPoint { x: st.control1.x, y: st.control1.y }, c2: CGPoint { x: st.control2.x, y: st.control2.y })
+                } else {
+                    call0(path, sel_registerName(c"closePath"))
+                }
+            }
+            callLong(path, sel_registerName(c"setWindingRule:"), c_long(evenOdd ? windingEvenOdd : windingNonZero))
+            CGContextSetRGBFillColor(g, r: c_double(c[0]), g: c_double(c[1]), b: c_double(c[2]), a: c_double(c[3]))
+            call0(path, sel_registerName(c"fill"))
+            call0(gc, sel_registerName(c"restoreGraphicsState"))
+            objc_autoreleasePoolPop(pool)
+        }
+    }
+
+    /// `Platform.drawImage`: a CGImage over the caller's pixels, drawn into `rect` (flipped back, since user space is
+    /// y down) at `alpha`.
+    void drawImage(ref this, ReadOnlySpan<u8> pixels, at i32 width, by i32 height, to PlatformRect rect, as u8 alpha) uses alloc {
+        startFrame()
+        return if width <= 0 || height <= 0
+        unsafe because "the provider reads pixels only until the image is released, before this call returns" {
+            let g = bitcast<c_void*>(ctx)
+            let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) ?? panic("kit.platform: no sRGB colour space")
+            let provider = CGDataProviderCreateWithData(null, pixels.pointer, c_size(pixels.length), null) ?? panic("kit.platform.drawImage: no data provider")
+            let image = CGImageCreate(c_size(width), c_size(height), c_size(8), c_size(32), c_size(width * 4), space, c_uint(alphaPremultipliedLast), provider, null, interpolate: true, intent: c_int(0)) ?? panic("kit.platform.drawImage: no image")
+            CGContextSaveGState(g)
+            CGContextSetAlpha(g, c_double(f64(alpha) / 255.0))
+            CGContextTranslateCTM(g, c_double(rect.x), c_double(rect.y + rect.h))
+            CGContextScaleCTM(g, c_double(1.0), c_double(0.0 - 1.0))
+            CGContextDrawImage(g, CGRect { x: 0.0, y: 0.0, w: rect.w, h: rect.h }, image)
+            CGContextRestoreGState(g)
+            CGImageRelease(image)
+            CGDataProviderRelease(provider)
+            CGColorSpaceRelease(space)
         }
     }
 
