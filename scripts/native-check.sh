@@ -58,12 +58,12 @@ snap() {
 }
 parity() { "$dir/pixel-parity" "$dir/$1-native.bmp" "$dir/$2-swift.bmp"; }
 
-snap caret bidi-caret end,left,left
+snap caret bidi-caret cmd-right,left,left
 snap window window text:61,right --size 900x560
 for n in caret window; do
   parity "$n" "$n" || { echo "native-check: $n snapshot differs from the Swift host's" >&2; fail=1; }
 done
-snap caret-moved bidi-caret end,left
+snap caret-moved bidi-caret cmd-right,left
 if parity caret-moved caret >/dev/null; then
   echo "native-check: a snapshot one key apart passed the pixel check" >&2
   fail=1
