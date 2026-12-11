@@ -18,7 +18,7 @@ Plan: ./006-plan.md
   catalogue row, and the catalogue test holds both ways
 - [ ] T6 ClickCounter — files: src/kit/ui/edit/clicks.byn, tests/clicks.test.byn — covers: R4 — done when: the
   interval and distance cases pass, the spec's 0.3 s/0.4 s case included
-- [ ] T7 UAX #29 word boundaries — files: scripts/fetch-unicode.sh, testdata/unicode/18.0.0/auxiliary/Word*.txt,
+- [x] T7 UAX #29 word boundaries — files: scripts/fetch-unicode.sh, testdata/unicode/18.0.0/auxiliary/Word*.txt,
   tools/unicode/gen-words.byn, src/kit/ui/text/{word-tables,words}.byn, tests/words.test.byn — covers: R5, R10 —
   done when: every WordBreakTest.txt case passes. Needs the user's yes to download two files from unicode.org
 - [ ] T8 FieldLayout — files: src/kit/ui/edit/layout.byn, tests/edit-layout.test.byn — covers: R6, R10 — done
