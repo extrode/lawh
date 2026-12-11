@@ -1,7 +1,7 @@
 # 006 — Tasks
 Plan: ./006-plan.md
 
-- [ ] T1 Catalogue doc — files: docs/architecture/005-text-editing-defaults.md — covers: R1 — done when: one table
+- [x] T1 Catalogue doc — files: docs/architecture/005-text-editing-defaults.md — covers: R1 — done when: one table
   per OS (mac, windows, gtk), a row per behavior with key/gesture, command, source URL, and status
   (`implemented` / `unsourced` / `deferred`); the conflicts are resolved as in the plan
 - [ ] T2 Chord key events — files: src/kit/platform/{platform,appkit,options}.byn, demo, tests, scripts — covers:
