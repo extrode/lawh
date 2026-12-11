@@ -39,7 +39,7 @@ All lines are on branch `feat/007-ui-driver`.
   trace where the demo sets them from the platform scale.
 - `scripts/ui-check-macos.sh` (lines 12-14): the goldens are "at the main display's backing scale (2x when
   written)". On a display of another scale the sizes differ and the check fails with a size message. There is no 1x
-  run and no scripted scale change. It has a `resize:` script step (lines 45, 58, 865) that sets a size, not a drag.
+  run and no scripted scale change. It has a `resize:` script step (script lines 45 and 58; the step is parsed at `appkit.byn` line 865) that sets a size, not a drag.
 
 ## Goals
 
@@ -123,6 +123,13 @@ logical unit. Device pixel size of a window is logical size times scale, rounded
   would, through the same code path) produces exactly one scale event, a bitmap whose pixel size is logical size
   times the new scale, and a frame at that size, before the next input event is handled. A manual check on a Retina
   plus external setup is recorded for the first run and after any change to this path.
+- R2: a scripted resolution change of the display holding the window (the test changes the screen size the back end
+  reads, through the same code path) leaves the window frame inside the visible screen frame, with a frame drawn at
+  the new size.
+- R3: a scripted display removal and re-add (the test replaces the back end's screen list) rehomes the window to a
+  screen that contains at least part of its title bar, draws one frame at that screen's scale, and does not crash
+  when the last screen is removed and added again. A sleep and wake cycle is a recorded manual check on the first
+  run and after any change to this path.
 - R4: a headless test feeds scales 1.0, 1.25, 1.5, 1.75, 2.0 and 3.0 and checks the pixel size, the snapped rects,
   and that no scale is rounded to an integer.
 - R5: a scripted live resize of N steps (for example 20 from 900 x 560 to 500 x 560) yields N size events, N
@@ -131,9 +138,13 @@ logical unit. Device pixel size of a window is logical size times scale, rounded
   one. This test fails today (no frames during a drag) and is marked as expected to fail until the callback backend
   lands.
 - R6: scripted programmatic resize, maximize, and fullscreen enter and exit each give one size event and a frame at
-  the new size; fullscreen exit restores the earlier logical size.
+  the new size; fullscreen exit restores the earlier logical size. Tiling is scripted by setting the window to the
+  half-screen and quarter-screen frames the OS tiler would give (and the tiled state on Wayland), and gives one size
+  event and a frame at that size; a recorded manual check with the real tiler runs on the first run.
 - R7: while the window is minimized or covered, a counter of presented frames and of timer wakes stays at zero over
-  a 2 s idle. After restore it rises by exactly one frame.
+  a 2 s idle. After restore it rises by exactly one frame. For a partial expose, a scripted expose of one rect
+  redraws a frame whose damage equals that rect (after snapping), and a scripted expose of an empty rect presents
+  no frame.
 - R8: the event carries the new scale and the logical size; a test with a program that ignores the event still
   compares equal to a golden at the new scale.
 - R9: headless tests with no window check that at 1.0 a 1-unit rect and a 1-unit stroke are one device pixel and land
