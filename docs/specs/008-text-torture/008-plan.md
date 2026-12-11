@@ -374,3 +374,8 @@ a row per id. `out/` is build output, not committed.
 Uncovered or partly covered, stated plainly: the CSS-property surface for the new features; kashida, CJK and
 hanging-punctuation justification; dictionary line breaking; native checks on Windows and Linux (a spec
 non-goal); WebKit as a second reference (Q3, "maybe later").
+
+## Owner decisions (2026-12-11)
+
+- Soft hyphen with automatic hyphenation off: the line may still break at U+00AD and shows a hyphen there (browser
+  default). A later "never break" mode for code editors would be a third setting, not a change of this default.
