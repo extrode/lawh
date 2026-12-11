@@ -15,6 +15,8 @@ public union error ClientError {
 
 /// How long `launch` waits for the app's `ready` line.
 const readyWaitMs: i64 = 10000
+/// How long `close` waits for the app to end after its channel `quit`, before it is terminated.
+const closeWaitMs: i64 = 5000
 
 public struct unique Server {
     /// What `hello` names as the backend: `macos`, or `fake` over `FakeHost`.
@@ -74,7 +76,7 @@ public struct unique Server {
             case .hello: {
                 var a = Response.accept(r.id)
                 a.backend = backend
-                for c in ["launch", "tree", "resolve", "act", "expect", "wait", "snap", "close"] {
+                for c in ["launch", "tree", "resolve", "act", "expect", "wait", "snap", "close", "resize"] {
                     a.capabilities.append(c)
                 }
                 return a
@@ -108,12 +110,37 @@ public struct unique Server {
             case .expect: return expect(host, for: r)
             case .wait: return wait(host, for: r)
             case .snap: return snap(host, for: r)
-            case .close: {
-                host.quit()
-                running = false
-                return Response.accept(r.id)
+            case .close: return close(host, for: r)
+            case .resize: {
+                host.resize(f64(r.width), at: f64(r.height)) catch switch {
+                    HostError e => return Server.refused(r.id, from: e),
+                }
+                return wait(host, for: r)
             }
         }
+    }
+
+    /// Asks a running app to `quit` on its channel and reads its lines until its stdout closes, so the `event` lines
+    /// it holds in its print buffer come out; then ends it. The answer carries those lines.
+    Response close(ref this, dyn ref IHost host, for Request r) uses alloc {
+        if running {
+            var open = true
+            host.writeLine("quit") catch switch {
+                HostError e => {
+                    open = false
+                },
+            }
+            let deadline = MacHost.deadline(now(), for: closeWaitMs)
+            while open {
+                let line = host.readLine(MacHost.remainingMs(deadline, at: now())) catch ""
+                open = line != ""
+            }
+        }
+        host.quit()
+        running = false
+        var a = Response.accept(r.id)
+        a.events = host.takeEvents()
+        return a
     }
 
     /// Launches the program and waits for its `ready <pid> <window>` line; the window number goes on every mouse post.
@@ -148,9 +175,18 @@ public struct unique Server {
         framed = -1
         // A traced act asks the app for its frame before and after; a frame that cannot be had leaves the step without.
         let before = trace.on && shoot(host, to: framePath("before"), for: r.id, by: r.options.timeout).ok
+        var key = u16(r.options.key)
+        var flags = MacHost.flags(r.options.modifiers)
+        if r.options.chord != "" {
+            let c = Keys.chord(r.options.chord) ?? return Response.reject(r.id, for: .protocol, as: $"unknown key `{r.options.chord}`")
+            key = c.code
+            flags = flags | c.flags
+        }
         let a = Action {
             kind: kind, locator: r.locator, timeout: r.options.timeout, force: r.options.force, text: r.options.text,
-            key: u16(r.options.key), flags: MacHost.flags(r.options.modifiers), dx: f64(r.options.dx), dy: f64(r.options.dy)
+            key: key, flags: flags, dx: f64(r.options.dx), dy: f64(r.options.dy), pointed: r.options.at.length == 2,
+            px: r.options.at.length == 2 ? r.options.at[0] : 0.0, py: r.options.at.length == 2 ? r.options.at[1] : 0.0,
+            button: r.options.button == "right" ? 1 : r.options.button == "middle" ? 2 : 0, clicks: r.options.clicks
         }
         let done = actions.record(host, for: a, by: ref trace) catch switch {
             .notFound(let m) => return Response.reject(r.id, for: .notFound, as: m),
@@ -164,6 +200,7 @@ public struct unique Server {
         var answer = Response.accept(r.id)
         answer.element = done.element
         answer.settled = Settled { frame: done.frame, seq: done.seq }
+        answer.ms = done.ms
         return answer
     }
 
@@ -401,4 +438,12 @@ public struct unique Client<T> where T : ITransport {
     }
 
     public Response close(ref this) uses alloc fails ClientError => try send(Request.make(0, as: .close))
+
+    /// Sets the window's frame size, title bar included, and waits for the app's `idle`.
+    public Response resize(ref this, f64 width, at f64 height) uses alloc fails ClientError {
+        var r = Request.make(0, as: .resize)
+        r.width = i64(width)
+        r.height = i64(height)
+        return try send(move r)
+    }
 }
