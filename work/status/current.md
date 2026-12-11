@@ -8,6 +8,7 @@ worth seeing here rather than hiding, but it is the exception.
 
 - P3 `kit.platform` over Bayān FFI (`docs/plans/2026-12-11-004-ffi-platform.md`), branch `feat/p3-ffi-platform`,
   built with the land compiler; merges after the pin moves to a tag with FFI. P2 waits on the same tag.
+- UI test framework (`docs/plans/2026-12-11-005-ui-tests.md`), branch `feat/p5-ui-tests` off P3; merges after P3.
 
 Log (one line every 2 hours, newest last):
 
