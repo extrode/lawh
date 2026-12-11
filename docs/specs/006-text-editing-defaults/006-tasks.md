@@ -16,12 +16,12 @@ Plan: ./006-plan.md
 - [ ] T5 Conventions, commands, bindings — files: src/kit/ui/edit/{convention,commands,bindings}.byn,
   tests/edit-catalogue.test.byn — covers: R1, R2, R6, R8 — done when: `Bindings.lookup` returns each implemented
   catalogue row, and the catalogue test holds both ways
-- [ ] T6 ClickCounter — files: src/kit/ui/edit/clicks.byn, tests/clicks.test.byn — covers: R4 — done when: the
+- [x] T6 ClickCounter — files: src/kit/ui/edit/clicks.byn, tests/clicks.test.byn — covers: R4 — done when: the
   interval and distance cases pass, the spec's 0.3 s/0.4 s case included
 - [x] T7 UAX #29 word boundaries — files: scripts/fetch-unicode.sh, testdata/unicode/18.0.0/auxiliary/Word*.txt,
   tools/unicode/gen-words.byn, src/kit/ui/text/{word-tables,words}.byn, tests/words.test.byn — covers: R5, R10 —
   done when: every WordBreakTest.txt case passes. Needs the user's yes to download two files from unicode.org
-- [ ] T8 FieldLayout — files: src/kit/ui/edit/layout.byn, tests/edit-layout.test.byn — covers: R6, R10 — done
+- [x] T8 FieldLayout — files: src/kit/ui/edit/layout.byn, tests/edit-layout.test.byn — covers: R6, R10 — done
   when: multi-line hit-testing, caret point, up/down with a goal x, and page moves are tested
 - [ ] T9 TextField keyboard — files: src/kit/ui/edit/field.byn, tests/edit-{mac,windows,gtk}.test.byn — covers:
   R6, R8, R10 — done when: every implemented key row of each OS has a passing test; the spec's Ctrl+Backspace and
