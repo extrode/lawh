@@ -1,0 +1,195 @@
+// UI tests (docs/architecture/004-ui-testing.md): a script of events drives a demo's run loop on the fake platform,
+// and the calls it made are read back as frames, one per `present`, that a test asserts on or rasterises against a
+// golden. Scripts are the `--keys` names of kit.platform's PlatformOptions: left right … text:<hex>, click:XxY,
+// resize:WxH, close.
+import kit.platform
+import kit.ui.render.contract
+import kit.ui.raster
+
+/// A `fill` call: `rect` in `color` (0xRRGGBBAA).
+public struct UiFill {
+    public PlatformRect rect
+    public u32 color
+}
+
+/// A `draw` call: `glyphs[i]` of `font` at `points[i]` (baselines), in `color`. On the fake platform a glyph id is
+/// the first UTF-8 byte of its character and every advance is 10.
+public struct UiRun {
+    public i64 font
+    public u32 color
+    public List<u32> glyphs
+    public List<PlatformPoint> points
+
+    /// The glyphs as text, ASCII only: a glyph past 127 (the start of a wider character) is `?`.
+    public string ascii() uses alloc {
+        var b = List<u8>()
+        for g in glyphs {
+            b.append(g < 128 ? u8(g) : 63)
+        }
+        return Utf8.tryDecode(b.span) ?? ""
+    }
+}
+
+/// A `shape` call: `text` at `size` points, right to left when `rtl`.
+public struct UiShape {
+    public f64 size
+    public bool rtl
+    public string text
+}
+
+/// What one frame drew: every call from the frame before's `present` to its own.
+public struct UiFrame {
+    public List<UiFill> fills
+    public List<UiRun> runs
+    public List<UiShape> shaped
+
+    /// The fills in `color`, in call order.
+    public List<PlatformRect> rects(u32 color) uses alloc {
+        var found = List<PlatformRect>()
+        for f in fills {
+            found.append(f.rect) if f.color == color
+        }
+        return found
+    }
+
+    /// Whether some text this frame shaped contains `part`.
+    public bool shows(string part) {
+        for s in shaped {
+            return true if s.text.contains(part)
+        }
+        return false
+    }
+
+    /// The first shaped text that starts with `prefix`, or null.
+    public string? line(string prefix) {
+        for s in shaped {
+            return s.text if s.text.startsWith(prefix)
+        }
+        return null
+    }
+
+    /// The frame drawn into a `width` by `height` point buffer scaled down by `scale` (whole points per pixel), for
+    /// a golden within 256 by 256: fills source-over in call order, each glyph a box 6 points wide and 7/10 of the
+    /// size of the frame's first shaped text (10 points when the frame shaped none), standing on its baseline; every
+    /// run gets that one height, so a wrong font size does not show. Not a picture of the text; a picture of where
+    /// everything went.
+    public PixelBuffer raster(i32 width, by i32 height, for i32 scale) uses alloc {
+        var buffer = PixelBuffer.make(width / scale, by: height / scale)
+        for f in fills {
+            UiFrame.paint(f.rect, as: f.color, to: ref buffer, by: scale)
+        }
+        let size = shaped.length > 0 ? shaped[0].size : 10.0
+        for r in runs {
+            for i in 0..r.glyphs.length {
+                let h = size * 0.7
+                let box = PlatformRect { x: r.points[i].x + 2.0, y: r.points[i].y - h, w: 6.0, h: h }
+                UiFrame.paint(box, as: r.color, to: ref buffer, by: scale)
+            }
+        }
+        return buffer
+    }
+
+    static void paint(PlatformRect rect, as u32 color, to ref PixelBuffer buffer, by i32 scale) {
+        let c = Blend.premultiplied(Rgba { r: u8((color >> 24) & 255), g: u8((color >> 16) & 255),
+                                           b: u8((color >> 8) & 255), a: u8(color & 255) })
+        let s = f64(scale)
+        var y = UiFrame.clamp(rect.y / s, until: buffer.height)
+        let bottom = UiFrame.clamp((rect.y + rect.h) / s, until: buffer.height)
+        let left = UiFrame.clamp(rect.x / s, until: buffer.width)
+        let right = UiFrame.clamp((rect.x + rect.w) / s, until: buffer.width)
+        while y < bottom {
+            var x = left
+            while x < right {
+                buffer.put(Blend.over(c, to: buffer.pixel(x, at: y)), at: x, by: y)
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    static i32 clamp(f64 v, until i32 limit) {
+        return 0 if v < 0.0
+        return limit if v > f64(limit)
+        return i32(v + 0.5)
+    }
+}
+
+public struct UiTest {
+    /// A fake platform whose events are `resize <width> <height>`, then `script` (comma-separated names). Panics
+    /// on a name that is not one: a test's script is fixed text.
+    public static Platform fake(string script, at f64 width, by f64 height) uses alloc {
+        var events = List<string>()
+        events.append($"resize {i64(width)} {i64(height)}")
+        if script != "" {
+            for key in PlatformOptions.split(script, at: 44) {
+                panic($"UiTest: {PlatformOptions.badKey(key)}") if !PlatformOptions.appendEvents(key, to: ref events)
+            }
+        }
+        return Platform.fake(move events)
+    }
+
+    /// The presented frames in `calls` (a fake platform's), in order. Calls after the last `present` are dropped.
+    public static List<UiFrame> frames(ReadOnlySpan<string> calls) uses alloc {
+        var frames = List<UiFrame>()
+        var f = UiTest.empty()
+        var i: i64 = 0
+        while i < calls.length {
+            let line = calls[i]
+            i += 1
+            if line == "present" {
+                frames.append(move f)
+                f = UiTest.empty()
+            } else if line.startsWith("fill ") {
+                let p = PlatformOptions.split(line, at: 32)
+                panic($"UiTest: bad call `{line}`") if p.length != 6
+                f.fills.append(UiFill { rect: PlatformRect { x: UiTest.number(p[1]), y: UiTest.number(p[2]),
+                                                             w: UiTest.number(p[3]), h: UiTest.number(p[4]) },
+                                        color: UiTest.color(p[5]) })
+            } else if line.startsWith("shape ") {
+                let p = PlatformOptions.split(line, at: 32)
+                panic($"UiTest: bad call `{line}`") if p.length < 3
+                let skip = p[0].bytes.length + p[1].bytes.length + p[2].bytes.length + 3
+                let text = skip <= line.bytes.length ? (Utf8.tryDecode(line.bytes[skip..]) ?? "") : ""
+                f.shaped.append(UiShape { size: UiTest.number(p[1]), rtl: p[2] == "1", text: text })
+            } else if line.startsWith("draw ") {
+                let p = PlatformOptions.split(line, at: 32)
+                panic($"UiTest: bad call `{line}`") if p.length != 4
+                let n = i64.tryParse(p[3]) ?? panic($"UiTest: bad call `{line}`")
+                var run = UiRun { font: i64.tryParse(p[1]) ?? 0, color: UiTest.color(p[2]), glyphs: List<u32>(),
+                                  points: List<PlatformPoint>() }
+                for _ in 0..n {
+                    let g = PlatformOptions.split(calls[i], at: 32)
+                    panic($"UiTest: bad glyph `{calls[i]}`") if g.length != 3
+                    run.glyphs.append(u32(i64.tryParse(g[0]) ?? 0))
+                    run.points.append(PlatformPoint { x: UiTest.number(g[1]), y: UiTest.number(g[2]) })
+                    i += 1
+                }
+                f.runs.append(move run)
+            }
+        }
+        return frames
+    }
+
+    static UiFrame empty() uses alloc {
+        return UiFrame { fills: List<UiFill>(), runs: List<UiRun>(), shaped: List<UiShape>() }
+    }
+
+    static f64 number(string s) {
+        return f64.tryParse(s) ?? panic($"UiTest: `{s}` is not a number")
+    }
+
+    static u32 color(string hex) {
+        var v: u32 = 0
+        for c in hex.bytes {
+            let d = UiTest.digit(c) ?? panic($"UiTest: `{hex}` is not a colour")
+            v = v * 16 + d
+        }
+        return v
+    }
+
+    static u32? digit(u8 c) {
+        return u32(c) - 48 if c >= 48 && c <= 57
+        return u32(c) - 87 if c >= 97 && c <= 102
+        return null
+    }
+}

@@ -1,0 +1,761 @@
+// kit.ui.edit text field (spec 006 T9, R6 R8 R10): content, a caret and a selection anchor (logical bytes on grapheme
+// boundaries), edited by key chords through the convention's bindings and by typed text. Each command has the
+// meaning AppKit's NSResponder selector of the same name gives it, except where Windows differs (word forward to
+// the next word's start, paragraph forward to the next paragraph's start; docs/architecture/005-text-editing-defaults.md).
+//
+// Decisions: lines are the content split at "\n" (no wrapping), so a line and a paragraph are the same text. Left and
+// right are visual through the line's caret stops; at a line's edge they cross to the neighbouring line. Word moves
+// are logical (UAX #29 Words, skipping segments that are not word-like) and land on grapheme boundaries. Up, down
+// and the page moves keep a goal x until any other command. A page is `pageLines` lines, the whole field when 0.
+// The field keeps a uniform layout (every cluster 10 wide) and rebuilds it after each edit; an owner that shapes
+// text hands its own in with `setLayout`. In a single-line field the newline commands and `insertTab` do nothing,
+// typed text holding "\n" types nothing (the demo's control filter), and pasted "\n" become spaces.
+// `deleteBackwardByDecomposingPreviousCharacter` deletes the last scalar of the full canonical decomposition of the
+// scalar before the caret and keeps the rest (é U+00E9 gives "e", ǘ U+01D8 gives u + U+0308); only a Hangul L and V
+// left over are recomposed (한 gives 하), nothing else is recomposed.
+//
+// Mouse (T10, R3): points are relative to the layout's top left. The field takes the event's `clicks` as the click
+// count; a back end without a native count (none today: fake and native pass it through) runs `ClickCounter` with
+// `settings().doubleClickInterval` in its run loop. A double-click selects the UAX #29 segment holding the cluster
+// under the point (a space or punctuation run when that is under it), a triple-click the line without its "\n" (a
+// mac paragraph, the same with no wrap). A drag keeps the pressed range selected and extends by the press's
+// granularity, except on Windows, where it extends by character (catalogue: word drag unsourced there). Shift-click
+// keeps the anchor and extends at the current granularity; on Windows at the shift-press's own count (shift-click by
+// character, shift+double-click by word). A press with clicks 1 strictly inside the selection starts a move: any
+// mouse move before the release drags, and the release outside the selection moves the text there as one undo step,
+// selected; with no drag or a drop inside the selection the caret goes to the release point. On Windows Esc before
+// the release cancels the move, leaving the text and selection as they were (S3). The secondary button
+// does nothing (the context menu is deferred).
+// Clipboard (T11, R7): on GTK every event that leaves a non-empty selection which differs from before (range or
+// content) puts it in PRIMARY, and a middle press moves the caret to the point and pastes PRIMARY there (one undo
+// step); on mac and Windows a middle press does nothing.
+// Caret and pointer (T12, R9): a tick at time t blinks with `settings().blinkOn`/`blinkOff`, from the first tick after
+// the last key, text, left press or focus in; steady on mac (rate unsourced), when either value is 0, and after
+// `blinkTimeout` seconds (when not 0). Focus out hides the caret and makes the selection inactive. A mouse move sets
+// the I-beam over the lines (the widest line's width, all lines' height) and the arrow elsewhere; on Windows a key or
+// typed text hides the pointer until the next move (S8). The shape is set only when it changes.
+import kit.platform
+import kit.ui.text
+
+const uniformAdvance: f64 = 10.0
+
+/// A selection in UTF-16 units.
+public struct AxRange {
+    public i64 start
+    public i64 end
+}
+
+/// The UTF-16 offset of byte offset `at` in `s`: a 4-byte scalar counts 2 units, other scalars 1.
+i64 utf16At(string s, at i64 offset) {
+    var n: i64 = 0
+    var i: i64 = 0
+    while i < offset {
+        let b = s.bytes[i]
+        if b >= 240 {
+            n += 2
+        } else if b < 128 || b >= 192 {
+            n += 1
+        }
+        i += 1
+    }
+    return n
+}
+
+/// What a press selects and a drag or shift-click extends by (spec 006 R3).
+public enum FieldGranularity {
+    character
+    word
+    line
+}
+
+/// The text, caret and selection at one moment: what undo restores.
+public struct FieldState {
+    public string content
+    public i64    caret
+    public i64    anchor
+}
+
+/// An editable text field under one OS convention.
+public struct TextField {
+    public string content
+    /// The caret's logical byte.
+    public i64 caret = 0
+    /// The selection's other end; equal to `caret` when nothing is selected.
+    public i64 anchor = 0
+    public Convention convention
+    public bool singleLine = false
+    public FieldGranularity granularity = .character
+    /// The lines of `content` as laid out now.
+    public FieldLayout layout
+    /// How many lines a page move crosses; 0 when the whole field is visible.
+    public i64 pageLines = 0
+    /// The text ⌃K cut, which ⌃Y (`yank`) inserts.
+    public string killBuffer = ""
+    public bool focused = true
+    public f64 blinkPhase = 0.0
+    /// The x that up and down aim for, kept across a run of vertical moves.
+    f64 goalX = 0.0
+    bool hasGoal = false
+    List<FieldState> undos
+    List<FieldState> redos
+    /// The last edit was typing: more typing joins its undo step.
+    bool typing = false
+    /// The last command was `deleteToEndOfParagraph`: the next one appends to the kill buffer.
+    bool killing = false
+    /// The left button is down since a press in the field.
+    bool pressed = false
+    /// The range the press selected, which a drag keeps selected.
+    i64 pressStart = 0
+    i64 pressEnd = 0
+    /// The press was inside the selection: a drag moves the selection on release.
+    bool moving = false
+    bool moved = false
+    /// The blink's on half; `blinkRestart` makes the next tick the start of a cycle.
+    bool blinkShown = true
+    bool blinkRestart = true
+    f64 blinkStart = 0.0
+    /// The pointer shape last set, when `pointerSet`.
+    PointerShape pointer = .arrow
+    bool pointerSet = false
+
+    /// A field holding `content`, the caret at its start.
+    public static TextField make(string content, for Convention convention, bool singleLine = false) uses alloc {
+        return TextField { content: content, convention: convention, singleLine: singleLine, layout: FieldLayout.uniform(content, by: 20.0, for: uniformAdvance), undos: List<FieldState>(), redos: List<FieldState>() }
+    }
+
+    /// The text, for an accessibility value.
+    public string axValue() => content
+
+    /// The selection as UTF-16 offsets (start, end), the unit of an AX range (NSRange).
+    public AxRange axSelection() {
+        return AxRange { start: utf16At(content, at: selectionStart), end: utf16At(content, at: selectionEnd) }
+    }
+
+    public i64 selectionStart => anchor < caret ? anchor : caret
+    public i64 selectionEnd => anchor < caret ? caret : anchor
+    public bool hasSelection => anchor != caret
+    public i64 undoCount => undos.length
+    public i64 redoCount => redos.length
+    /// Whether the caret is drawn now: focused and in the blink's on half.
+    public bool caretVisible => focused && blinkShown
+    /// Whether the selection is drawn active; inactive while the window does not have the keyboard.
+    public bool selectionActive => focused
+
+    /// Uses `l`, the layout of the content as it is now, until the next edit.
+    public void setLayout(ref this, move FieldLayout l) {
+        layout = move l
+    }
+
+    /// Applies `e`: a key chord runs its bound commands in order (stopping at one that changes nothing), text types,
+    /// mouse events place, select, drag and paste (points relative to the layout's top left), ticks blink and focus
+    /// shows or hides the caret. On GTK a change that leaves a selection puts it in PRIMARY. True when the content,
+    /// caret, selection, focus or caret visibility changed.
+    public bool handle(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        let shown = caretVisible
+        let wasFocused = focused
+        let start = selectionStart
+        let end = selectionEnd
+        let before = FieldState { content: content, caret: caret, anchor: anchor }
+        var changed = false
+        if e.kind == .text || e.kind == .key {
+            restartBlink()
+            point(.hidden, to: ref p) if convention == .windows
+            // Windows: Esc during a drag of the selection cancels the move (S3); later moves and the release then do
+            // nothing.
+            if convention == .windows && e.kind == .key && e.key == "escape" && moving {
+                moving = false
+                pressed = false
+            }
+            changed = e.kind == .text ? typed(e) : keyed(e, to: ref p)
+        } else {
+            if e.kind == .mouseDown {
+                press(e, to: ref p)
+            } else if e.kind == .mouseMove {
+                point(over(e) ? .text : .arrow, to: ref p)
+                drag(e) if pressed
+            } else if e.kind == .mouseUp {
+                release(e)
+            } else if e.kind == .tick {
+                blink(e.x, to: ref p)
+            } else if e.kind == .focus {
+                focused = e.key == "in"
+                restartBlink() if focused
+            }
+            changed = content != before.content || caret != before.caret || anchor != before.anchor
+        }
+        if convention == .gtk && hasSelection && (selectionStart != start || selectionEnd != end || content != before.content) {
+            p.setClipboard(content[selectionStart..selectionEnd], primary: true)
+        }
+        return changed || caretVisible != shown || focused != wasFocused
+    }
+
+    /// Types the text of `e`.
+    bool typed(ref this, PlatformEvent e) uses alloc {
+        hasGoal = false
+        killing = false
+        return type(e.text, back: e.back)
+    }
+
+    /// Runs the commands bound to the chord of `e`.
+    bool keyed(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        let commands = Bindings.lookup(e.key, for: convention, singleLine: singleLine)
+        var changed = false
+        for c in commands {
+            let before = FieldState { content: content, caret: caret, anchor: anchor }
+            run(c, to: ref p)
+            let did = content != before.content || caret != before.caret || anchor != before.anchor
+            changed = changed || did
+            break if !did
+        }
+        return changed
+    }
+
+    /// Runs one command.
+    void run(ref this, EditCommand c, to ref Platform p) uses alloc {
+        let wasTyping = typing
+        let wasKilling = killing
+        typing = false
+        killing = false
+        let upDown = c == .moveUp || c == .moveUpAndModifySelection || c == .moveDown || c == .moveDownAndModifySelection || c == .pageUp || c == .pageUpAndModifySelection || c == .pageDown || c == .pageDownAndModifySelection
+        hasGoal = false if !upDown
+        let page = pageLines > 0 ? pageLines : layout.lineCount
+        switch c {
+            case .moveLeft: place(visualStep(left: true, extend: false))
+            case .moveLeftAndModifySelection: place(visualStep(left: true, extend: true), extend: true)
+            case .moveRight: place(visualStep(left: false, extend: false))
+            case .moveRightAndModifySelection: place(visualStep(left: false, extend: true), extend: true)
+            case .moveBackward: place(hasSelection ? selectionStart : text.previousBoundary(content.bytes, at: caret))
+            case .moveBackwardAndModifySelection: place(text.previousBoundary(content.bytes, at: caret), extend: true)
+            case .moveForward: place(hasSelection ? selectionEnd : text.nextBoundary(content.bytes, at: caret))
+            case .moveForwardAndModifySelection: place(text.nextBoundary(content.bytes, at: caret), extend: true)
+            case .moveUp: vertical(by: -1)
+            case .moveUpAndModifySelection: vertical(by: -1, extend: true)
+            case .moveDown: vertical(by: 1)
+            case .moveDownAndModifySelection: vertical(by: 1, extend: true)
+            case .pageUp: vertical(by: -page)
+            case .pageUpAndModifySelection: vertical(by: -page, extend: true)
+            case .pageDown: vertical(by: page)
+            case .pageDownAndModifySelection: vertical(by: page, extend: true)
+            case .moveWordBackward: place(wordBackward(origin(back: true, extend: false)))
+            case .moveWordBackwardAndModifySelection: place(wordBackward(caret), extend: true)
+            case .moveWordForward: place(wordForward(origin(back: false, extend: false)))
+            case .moveWordForwardAndModifySelection: place(wordForward(caret), extend: true)
+            case .moveWordLeft: place(wordVisual(left: true, extend: false))
+            case .moveWordLeftAndModifySelection: place(wordVisual(left: true, extend: true), extend: true)
+            case .moveWordRight: place(wordVisual(left: false, extend: false))
+            case .moveWordRightAndModifySelection: place(wordVisual(left: false, extend: true), extend: true)
+            case .moveToBeginningOfLine or .moveToBeginningOfParagraph: place(layout.lineStart(layout.lineOf(origin(back: true, extend: false))))
+            case .moveToBeginningOfLineAndModifySelection or .moveToBeginningOfParagraphAndModifySelection: place(layout.lineStart(layout.lineOf(caret)), extend: true)
+            case .moveToEndOfLine or .moveToEndOfParagraph: place(layout.lineEnd(layout.lineOf(origin(back: false, extend: false))))
+            case .moveToEndOfLineAndModifySelection or .moveToEndOfParagraphAndModifySelection: place(layout.lineEnd(layout.lineOf(caret)), extend: true)
+            case .moveToLeftEndOfLine: place(visualEdge(left: true))
+            case .moveToLeftEndOfLineAndModifySelection: place(visualEdge(left: true), extend: true)
+            case .moveToRightEndOfLine: place(visualEdge(left: false))
+            case .moveToRightEndOfLineAndModifySelection: place(visualEdge(left: false), extend: true)
+            case .moveParagraphBackward: place(paragraphBackward(origin(back: true, extend: false)))
+            case .moveParagraphBackwardAndModifySelection: place(paragraphBackward(caret), extend: true)
+            case .moveParagraphForward: place(paragraphForward(origin(back: false, extend: false)))
+            case .moveParagraphForwardAndModifySelection: place(paragraphForward(caret), extend: true)
+            case .moveToBeginningOfDocument: place(0)
+            case .moveToBeginningOfDocumentAndModifySelection: place(0, extend: true)
+            case .moveToEndOfDocument: place(content.bytes.length)
+            case .moveToEndOfDocumentAndModifySelection: place(content.bytes.length, extend: true)
+            case .selectAll:
+                anchor = 0
+                caret = content.bytes.length
+            case .unselect: anchor = caret
+            case .deleteBackward: remove(text.previousBoundary(content.bytes, at: caret), until: caret)
+            case .deleteForward: remove(caret, until: text.nextBoundary(content.bytes, at: caret))
+            case .deleteBackwardByDecomposingPreviousCharacter: deleteDecomposing()
+            case .deleteWordBackward: remove(wordBackward(caret), until: caret)
+            case .deleteWordForward: remove(caret, until: wordForward(caret))
+            case .deleteToBeginningOfLine or .deleteToBeginningOfParagraph: remove(paragraphStartOrBreak(), until: caret)
+            case .deleteToEndOfParagraph:
+                let start = hasSelection ? selectionStart : caret
+                let end = hasSelection ? selectionEnd : paragraphEndOrBreak()
+                let cut = content[start..end]
+                if cut != "" {
+                    killBuffer = wasKilling ? $"{killBuffer}{cut}" : cut
+                    killing = true
+                }
+                remove(start, until: end)
+            case .insertNewline or .insertLineBreak or .insertNewlineIgnoringFieldEditor: insert("\n", joining: wasTyping) if !singleLine
+            case .insertTab: insert("\t", joining: wasTyping) if !singleLine
+            case .insertTabIgnoringFieldEditor: insert("\t", joining: wasTyping)
+            case .insertDoubleQuoteIgnoringSubstitution: insert("\"", joining: wasTyping)
+            case .insertSingleQuoteIgnoringSubstitution: insert("'", joining: wasTyping)
+            case .insertRightToLeftSlash: insert("/", joining: wasTyping)
+            case .copy: p.setClipboard(content[selectionStart..selectionEnd], primary: false) if hasSelection
+            case .cut:
+                if hasSelection {
+                    p.setClipboard(content[selectionStart..selectionEnd], primary: false)
+                    remove(selectionStart, until: selectionEnd)
+                }
+            case .paste: paste(p.clipboard(primary: false))
+            case .yank: paste(killBuffer)
+            case .transpose: transpose()
+            case .undo: restore(back: true)
+            case .redo: restore(back: false)
+        }
+    }
+
+    /// Puts the caret at `target`, keeping the anchor when `extend`.
+    void place(ref this, i64 target, bool extend = false) {
+        caret = target
+        anchor = target if !extend
+    }
+
+    /// Where a move that does not extend starts: the selection's start (`back`) or end, else the caret.
+    i64 origin(bool back, bool extend) {
+        return caret if extend || !hasSelection
+        return back ? selectionStart : selectionEnd
+    }
+
+    /// The slot of line `i` whose byte is `pos`; 0 when none is.
+    i64 slotOf(i64 i, at i64 pos) {
+        let rel = pos - layout.lineStart(i)
+        for s in 0..layout.lines[i].stops.count + 1 {
+            return s if layout.lines[i].stops.offset(s) == rel
+        }
+        return 0
+    }
+
+    /// The byte one cluster to the visual left (or right) of the caret. Not extending, a selection on one line
+    /// collapses to its end on that side, and one across lines to its logical start (or end). At a line's edge the
+    /// caret crosses to the line before when the edge is the line's start, to the line after when it is the end.
+    i64 visualStep(bool left, bool extend) {
+        let i = layout.lineOf(caret)
+        let start = layout.lineStart(i)
+        if hasSelection && !extend {
+            return left ? selectionStart : selectionEnd if layout.lineOf(anchor) != i
+            let a = slotOf(i, at: caret)
+            let o = slotOf(i, at: anchor)
+            let low = a < o ? a : o
+            let high = a < o ? o : a
+            return start + layout.lines[i].stops.offset(left ? low : high)
+        }
+        let s = slotOf(i, at: caret)
+        let count = layout.lines[i].stops.count
+        if s == (left ? 0 : count) {
+            let atStart = caret == start && i > 0
+            let atEnd = caret == layout.lineEnd(i) && i + 1 < layout.lineCount
+            if left {
+                return layout.lineEnd(i - 1) if atStart
+                return layout.lineStart(i + 1) if atEnd
+            } else {
+                return layout.lineStart(i + 1) if atEnd
+                return layout.lineEnd(i - 1) if atStart
+            }
+            return caret
+        }
+        return start + layout.lines[i].stops.offset(left ? s - 1 : s + 1)
+    }
+
+    /// The byte at the left (or right) end of the caret's line on screen.
+    i64 visualEdge(bool left) {
+        let i = layout.lineOf(caret)
+        return layout.lineStart(i) + layout.lines[i].stops.offset(left ? 0 : layout.lines[i].stops.count)
+    }
+
+    /// Moves `by` lines up (negative) or down at the goal x, setting the goal from the caret on the first of a run;
+    /// above the first line the caret goes to 0, below the last to the end.
+    void vertical(ref this, i64 by, bool extend = false) {
+        let start = origin(back: by < 0, extend: extend)
+        if !hasGoal {
+            goalX = layout.caretX(start)
+            hasGoal = true
+        }
+        let line = layout.lineOf(start) + by
+        var target: i64 = 0
+        if line >= layout.lineCount {
+            target = content.bytes.length
+        } else if line >= 0 {
+            target = layout.byteAt(line, at: goalX)
+        }
+        place(target, extend: extend)
+    }
+
+    /// The end of the next word after `pos`, skipping spaces and punctuation; on Windows the start of the next word
+    /// after `pos` (S1, S3), past the spaces after the current one. On a grapheme boundary.
+    i64 wordForward(i64 pos) {
+        let b = content.bytes
+        var o = pos
+        while o < b.length {
+            let next = Words.next(b, at: o)
+            if convention == .windows {
+                return clusterAfter(o) if o > pos && Words.isWordLike(b, from: o, until: next)
+            } else {
+                return clusterAfter(next) if Words.isWordLike(b, from: o, until: next)
+            }
+            o = next
+        }
+        return b.length
+    }
+
+    /// The start of the word before `pos`, skipping spaces and punctuation; on a grapheme boundary.
+    i64 wordBackward(i64 pos) {
+        let b = content.bytes
+        var o = pos
+        while o > 0 {
+            let prev = Words.previous(b, at: o)
+            return clusterBefore(prev) if Words.isWordLike(b, from: prev, until: o)
+            o = prev
+        }
+        return 0
+    }
+
+    /// `pos`, or the grapheme boundary after it when it is inside a cluster.
+    i64 clusterAfter(i64 pos) => text.isBoundary(content.bytes, at: pos) ? pos : text.nextBoundary(content.bytes, at: pos)
+
+    /// `pos`, or the grapheme boundary before it when it is inside a cluster.
+    i64 clusterBefore(i64 pos) => text.isBoundary(content.bytes, at: pos) ? pos : text.previousBoundary(content.bytes, at: pos)
+
+    /// Whether line `i` is right to left.
+    bool rtlOf(i64 i) => Bidi.resolve(content.bytes[layout.lineStart(i)..layout.lineEnd(i)], as: .detect).baseLevel % 2 == 1
+
+    /// A word move to the left (or right): backward in a left-to-right line, forward in a right-to-left one. A
+    /// selection collapses by the direction of the line of its start, as NSTextView does.
+    i64 wordVisual(bool left, bool extend) {
+        let i = layout.lineOf(hasSelection && !extend ? selectionStart : caret)
+        let backward = left != rtlOf(i)
+        let start = origin(back: backward, extend: extend)
+        return backward ? wordBackward(start) : wordForward(start)
+    }
+
+    /// The start of the paragraph before `pos`, or the one before that when `pos` is at a start.
+    i64 paragraphBackward(i64 pos) {
+        let i = layout.lineOf(pos)
+        return layout.lineStart(i) if pos > layout.lineStart(i) || i == 0
+        return layout.lineStart(i - 1)
+    }
+
+    /// The end of the paragraph after `pos`, or the one after that when `pos` is at an end; on Windows the start of
+    /// the next paragraph (S1), or the end of the last.
+    i64 paragraphForward(i64 pos) {
+        let i = layout.lineOf(pos)
+        if convention == .windows {
+            return i + 1 < layout.lineCount ? layout.lineStart(i + 1) : content.bytes.length
+        }
+        return layout.lineEnd(i) if pos < layout.lineEnd(i) || i + 1 == layout.lineCount
+        return layout.lineEnd(i + 1)
+    }
+
+    /// The start of the caret's paragraph, or the "\n" before it when the caret is there.
+    i64 paragraphStartOrBreak() {
+        let start = layout.lineStart(layout.lineOf(caret))
+        return caret > start || caret == 0 ? start : caret - 1
+    }
+
+    /// The end of the caret's paragraph, or past its "\n" when the caret is there.
+    i64 paragraphEndOrBreak() {
+        let end = layout.lineEnd(layout.lineOf(caret))
+        return caret < end || caret == content.bytes.length ? end : caret + 1
+    }
+
+    /// The start of the last scalar of the cluster before the caret.
+    i64 lastScalarStart() {
+        return caret if caret == 0
+        let b = content.bytes
+        var o = caret - 1
+        while o > 0 && b[o] >= 0x80 && b[o] < 0xc0 {
+            o -= 1
+        }
+        return o
+    }
+
+    /// Deletes the selection, or with none the last scalar of the decomposition of the scalar before the caret; one
+    /// undo step.
+    void deleteDecomposing(ref this) uses alloc {
+        if hasSelection || caret == 0 {
+            remove(caret, until: caret)
+            return
+        }
+        let start = lastScalarStart()
+        var last: i64 = 0
+        for r in content[start..caret].runes {
+            last = i64(r)
+        }
+        replace(start, until: caret, as: Decomposition.withoutLast(last))
+    }
+
+    /// Deletes the selection, or with none the bytes `[start, until)`; one undo step.
+    void remove(ref this, i64 start, until i64 end) uses alloc {
+        if hasSelection {
+            replace(selectionStart, until: selectionEnd, as: "")
+        } else if start < end {
+            replace(start, until: end, as: "")
+        }
+    }
+
+    /// Inserts `s` over the selection as typing: one undo step with the typing before it when `joining`.
+    void insert(ref this, string s, bool joining = false) uses alloc {
+        replace(selectionStart, until: selectionEnd, as: s, joining: joining && !hasSelection)
+        typing = true
+    }
+
+    /// Inserts `s` over the selection as its own undo step, tabs kept, line ends made "\n" (spaces in a single-line field).
+    void paste(ref this, string s) uses alloc {
+        return if s == ""
+        let lines = s.replaced("\r\n", by: "\n").replaced("\r", by: "\n")
+        let flat = singleLine ? lines.replaced("\n", by: " ") : lines
+        let b = flat.bytes
+        var parts = List<string>()
+        var from: i64 = 0
+        var i: i64 = 0
+        while i < b.length {
+            let n = b[i] == 9 ? 0 : rejected(b, at: i)
+            if n > 0 {
+                parts.append(flat[from..i])
+                i += n
+                from = i
+            } else {
+                i += 1
+            }
+        }
+        parts.append(flat[from..b.length])
+        let kept = parts.joined(by: "")
+        return if kept == ""
+        replace(selectionStart, until: selectionEnd, as: kept)
+    }
+
+    /// The length of the character `type` refuses at byte `i` of `b`, or 0: a control character ("\n" only in a
+    /// multi-line field), or a line or paragraph separator (U+0085, U+2028, U+2029).
+    i64 rejected(ReadOnlySpan<u8> b, at i64 i) {
+        return 1 if (b[i] < 0x20 && (b[i] != 10 || singleLine)) || b[i] == 0x7f
+        return 2 if b[i] == 0xc2 && i + 1 < b.length && b[i + 1] == 0x85
+        return 3 if b[i] == 0xe2 && i + 2 < b.length && b[i + 1] == 0x80 && (b[i + 2] == 0xa8 || b[i + 2] == 0xa9)
+        return 0
+    }
+
+    /// Swaps the clusters before and after the caret, the caret after both; at a paragraph's end the two before it.
+    /// Nothing with a selection or at the start.
+    void transpose(ref this) uses alloc {
+        return if hasSelection
+        let n = content.bytes.length
+        var mid = caret
+        if mid == n || content.bytes[mid] == 10 {
+            mid = text.previousBoundary(content.bytes, at: mid)
+        }
+        return if mid <= 0 || mid >= n
+        let start = text.previousBoundary(content.bytes, at: mid)
+        let end = text.nextBoundary(content.bytes, at: mid)
+        replace(start, until: end, as: $"{content[mid..end]}{content[start..mid]}")
+    }
+
+    /// Types `s` over the selection, or with no selection over the `back` bytes before the caret (the platform's
+    /// press-and-hold accent replacing the letter it follows; cut back to a cluster start). A control character, or
+    /// a line or paragraph separator (U+0085, U+2028, U+2029), types nothing; "\n" types only in a multi-line field.
+    bool type(ref this, string s, i64 back = 0) uses alloc {
+        return false if s == "" && back <= 0
+        let b = s.bytes
+        for i in 0..b.length {
+            return false if rejected(b, at: i) > 0
+        }
+        let joins = typing && !hasSelection
+        if back > 0 && !hasSelection {
+            let from = caret - back < 0 ? 0 : caret - back
+            replace(clusterBefore(from), until: caret, as: s, joining: joins)
+        } else {
+            replace(selectionStart, until: selectionEnd, as: s, joining: joins)
+        }
+        typing = true
+        return true
+    }
+
+    /// Replaces bytes `[start, until)` with `s`, the caret after it; one undo step unless `joining` the last. When
+    /// the edit merges the clusters on either side, the caret moves out of the merged cluster: past it after typing,
+    /// to its start after a delete.
+    void replace(ref this, i64 start, until i64 end, as string s, bool joining = false) uses alloc {
+        if !joining {
+            undos.append(FieldState { content: content, caret: caret, anchor: anchor })
+        }
+        redos.clear()
+        content = $"{content[0..start]}{s}{content[end..]}"
+        caret = start + s.bytes.length
+        if !text.isBoundary(content.bytes, at: caret) {
+            caret = s == "" ? text.previousBoundary(content.bytes, at: caret) : text.nextBoundary(content.bytes, at: caret)
+        }
+        anchor = caret
+        layout = FieldLayout.uniform(content, by: layout.lineHeight, for: uniformAdvance)
+    }
+
+    /// Undo (`back`) or redo: swaps the text and selection with the last state saved on that side.
+    void restore(ref this, bool back) uses alloc {
+        return if (back ? undos.length : redos.length) == 0
+        let now = FieldState { content: content, caret: caret, anchor: anchor }
+        let e = back ? undos.removeLast() : redos.removeLast()
+        if back {
+            redos.append(now)
+        } else {
+            undos.append(now)
+        }
+        content = e.content
+        caret = e.caret
+        anchor = e.anchor
+        layout = FieldLayout.uniform(content, by: layout.lineHeight, for: uniformAdvance)
+    }
+
+    /// A press: the middle button pastes PRIMARY at the point (GTK only); the left one places the caret or selects
+    /// the word or line under the point by its click count, extends from the anchor with shift, or inside the
+    /// selection waits to see whether a drag moves it.
+    void press(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        if e.button == 2 && convention == .gtk {
+            let s = p.clipboard(primary: true)
+            typing = false
+            place(layout.hit(e.x, at: e.y))
+            paste(s)
+            return
+        }
+        return if e.button != 0
+        typing = false
+        killing = false
+        hasGoal = false
+        restartBlink()
+        pressed = true
+        moving = false
+        let q = layout.hit(e.x, at: e.y)
+        if e.shift {
+            granularity = granularityOf(e.clicks) if convention == .windows
+            pressStart = anchor
+            pressEnd = anchor
+            extend(e)
+            return
+        }
+        if e.clicks == 1 && hasSelection && q > selectionStart && q < selectionEnd {
+            moving = true
+            moved = false
+            return
+        }
+        granularity = granularityOf(e.clicks)
+        let r = rangeAt(e.x, at: e.y, by: granularity)
+        pressStart = r.start
+        pressEnd = r.until
+        anchor = r.start
+        caret = r.until
+    }
+
+    /// A move with the left button down: extends by the press's granularity (by character on Windows, where a drag
+    /// after a multi-click extends by character), or marks a pending move of the selection.
+    void drag(ref this, PlatformEvent e) uses alloc {
+        if moving {
+            moved = true
+            return
+        }
+        extend(e)
+    }
+
+    /// Selects from the press's range to the range under `e`'s point, keeping the press's range selected.
+    void extend(ref this, PlatformEvent e) uses alloc {
+        let r = rangeAt(e.x, at: e.y, by: convention == .windows && !e.shift ? .character : granularity)
+        if r.start < pressStart {
+            anchor = pressEnd
+            caret = r.start
+        } else {
+            anchor = pressStart
+            caret = r.until > pressEnd ? r.until : pressEnd
+        }
+    }
+
+    /// The left button's release: after a press inside the selection, a drag moves the selected text to the point
+    /// (one undo step), unless the point is inside the selection; with no drag, or then, the caret goes to the point.
+    void release(ref this, PlatformEvent e) uses alloc {
+        return if !pressed || e.button != 0
+        pressed = false
+        return if !moving
+        moving = false
+        let d = layout.hit(e.x, at: e.y)
+        let s = selectionStart
+        let t = selectionEnd
+        if !moved || (d >= s && d <= t) {
+            place(d)
+            return
+        }
+        let picked = content[s..t]
+        if d < s {
+            replace(d, until: t, as: $"{picked}{content[d..s]}")
+            anchor = d
+            caret = d + (t - s)
+        } else {
+            replace(s, until: d, as: $"{content[t..d]}{picked}")
+            anchor = d - (t - s)
+            caret = d
+        }
+    }
+
+    /// What a press of `clicks` selects: 1 a caret, 2 a word, 3 or more a line.
+    FieldGranularity granularityOf(i64 clicks) {
+        return .character if clicks <= 1
+        return clicks == 2 ? .word : .line
+    }
+
+    /// The range at (`x`, `y`) by `g`: the caret stop nearest it, the word segment under it (a space or punctuation
+    /// run when that is under it), or its line without the "\n".
+    FieldRange rangeAt(f64 x, at f64 y, by FieldGranularity g) {
+        let q = layout.hit(x, at: y)
+        return FieldRange { start: q, until: q } if g == .character
+        let i = layout.lineOf(q)
+        return FieldRange { start: layout.lineStart(i), until: layout.lineEnd(i) } if g == .line
+        let b = clusterUnder(i, at: x)
+        let t = content.bytes
+        return FieldRange { start: b, until: b } if b >= t.length || b == layout.lineEnd(i)
+        let s = Words.isBoundary(t, at: b) ? b : Words.previous(t, at: b)
+        return FieldRange { start: clusterBefore(s), until: clusterAfter(Words.next(t, at: s)) }
+    }
+
+    /// The first byte of the cluster of line `i` under `x`: the first cluster left of the line, the last right of it;
+    /// the line's start when it is empty.
+    i64 clusterUnder(i64 i, at f64 x) {
+        let n = layout.lines[i].stops.count
+        return layout.lineStart(i) if n == 0
+        var left: f64 = 0.0
+        for k in 0..n {
+            left += layout.lines[i].geometry.widths[k]
+            return layout.lineStart(i) + layout.lines[i].stops.clusters[k].start if x < left || k == n - 1
+        }
+        return layout.lineStart(i)
+    }
+
+    /// Whether `e`'s point is over the text: inside the widest line's width and the lines' height.
+    bool over(PlatformEvent e) {
+        var width: f64 = 0.0
+        for i in 0..layout.lineCount {
+            let w = layout.lines[i].geometry.width
+            width = w if w > width
+        }
+        return e.x >= 0.0 && e.y >= 0.0 && e.x <= width && e.y < layout.lineHeight * f64(layout.lineCount)
+    }
+
+    /// Sets the pointer to `shape` unless it is that already.
+    void point(ref this, PointerShape shape, to ref Platform p) uses alloc {
+        return if pointerSet && pointer == shape
+        pointer = shape
+        pointerSet = true
+        p.setPointer(shape)
+    }
+
+    /// Shows the caret and starts a blink cycle at the next tick.
+    void restartBlink(ref this) {
+        blinkShown = true
+        blinkRestart = true
+        blinkPhase = 0.0
+    }
+
+    /// A tick at `t` seconds: the caret shows for `blinkOn` and hides for `blinkOff` seconds of each cycle. It is
+    /// steady on a Mac (no rate is sourced), when either value is 0, and after `blinkTimeout` seconds with no input.
+    void blink(ref this, f64 t, to ref Platform p) uses alloc {
+        if blinkRestart {
+            blinkStart = t
+            blinkRestart = false
+        }
+        let s = p.settings()
+        let elapsed = t > blinkStart ? t - blinkStart : 0.0
+        if convention == .mac || s.blinkOn <= 0.0 || s.blinkOff <= 0.0 || (s.blinkTimeout > 0.0 && elapsed >= s.blinkTimeout) {
+            blinkShown = true
+            blinkPhase = 0.0
+            return
+        }
+        let cycle = s.blinkOn + s.blinkOff
+        blinkPhase = elapsed - f64(i64(elapsed / cycle)) * cycle
+        blinkShown = blinkPhase < s.blinkOn
+    }
+}

@@ -33,7 +33,7 @@ mkdir -p tmp/host-check
 shot="$root/tmp/host-check/lazy.png"
 rm -f "$shot"
 out/demo/lawh-bidi-caret --program "$root/testdata/host/lazy-program.sh" --snapshot "$shot" \
-  --keys right,shift-left,row-left,shift-row-right,text:61 >/dev/null 2>&1 &
+  --keys right,shift-left,cmd-left,shift-cmd-right,text:61 >/dev/null 2>&1 &
 pid=$!
 for _ in $(seq 1 200); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
 if kill -0 "$pid" 2>/dev/null; then kill "$pid"; echo "host-check: snapshot of a program that skips frames hung" >&2; fail=1

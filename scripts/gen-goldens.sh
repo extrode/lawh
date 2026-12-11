@@ -5,6 +5,8 @@
 #       tests/render-goldens-cases.test.byn (embed), or the paths given.
 # use:  bash scripts/gen-goldens.sh render [names…]
 #       bash scripts/gen-goldens.sh embed [<goldens dir> <cases file>]
+#       bash scripts/gen-goldens.sh ui [names…]     the headless UI goldens, tests/golden/ui/*.png
+#       bash scripts/gen-goldens.sh ui-embed [<goldens dir> <cases file>]
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -16,5 +18,6 @@ fi
 stage=tmp/golden-tool
 mkdir -p "$stage"
 ln -sfn "$root/src/kit" "$stage/kit"
+ln -sfn "$root/src/demos" "$stage/demos"
 cp tools/golden/gen-goldens.byn "$stage/gen-goldens.byn"
 exec "$bayan" run "$stage/gen-goldens.byn" -- "$@"

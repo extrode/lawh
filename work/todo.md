@@ -37,6 +37,7 @@ Small, clear, and could be picked up without a design decision.
 - Spec 005 plan (Neon, 2026-12-10): a theme change invalidates the root once, not 20,000 leaf rectangles.
 - LOW (review 2026-12-10, ebf9491..ec5cbfc): `tests/laws-style.test.byn:51-53` falls back to `t.root` when `append` fails, then edits its classes with only `childrenChanged` sent; unreachable on a live node, but the L011 harness would then make an unannounced edit.
 - LOW (review 2026-12-10, test/node-bidi-gaps): the O(n) `dump` test (`src/kit/ui/node/node.test.byn` ~164) counts only moves through the passed `moves` reference; a per-node depth lookup via public `depth(idAt(s))` or an uncounted loop stays O(n·depth) and passes. Count via a table-level step counter instead.
+- 2026-12-11 (007 T6) `MacHost.roleOf` is lossy where `MacRole.of` maps several roles to one AX role: AXGroup reads back as `generic` (also from `listItem`, `tabPanel`, `statusBar`) and AXRow as `treeItem` (also from `row`); a locator by those roles needs the subrole or the test id.
 
 ## Later
 
@@ -85,3 +86,23 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Neon arch review 2026-12-11 (tmp/neon-review/arch-review.out): TextField copies the whole content per edit and per undo step and rebuilds FieldLayout.uniform (src/kit/ui/edit/field.byn:570-595); fine for form fields, not a base for Midad's buffer.
 - Neon arch review: `Renderer.render` -> `table.service()` zeroes every mark (src/kit/ui/node/node.byn:591/739/864); calling render before Styler.run/Layout.run drops pending work silently. A WindowTree facade enforcing style -> layout -> place -> render was suggested.
 - Neon arch review: `MacRole` (AX role strings) lives in kit.ui.node/ax.byn, a macOS detail in the cross-platform node table.
+- Native backend (plan 2026-12-11-004): no IME or dead-key composition; key presses do not go through `interpretKeyEvents:`, so marked text never reaches Lawh (src/kit/platform/appkit.byn `NativeHost.poll`).
+- Native backend: a live resize shows the stretched last frame until the drag ends; redraw during the drag needs a `drawRect:` callback once Bayān has callbacks (src/kit/platform/appkit.byn).
+- Native backend: on-screen typing (Arabic and English), arrows and ⌘Z were not driven in the window this session; only snapshots replay keys, and close and resize were checked through System Events.
+- `scripts/demo-macos.sh --stdio-host` appends `-- --stdio` after the caller's arguments, so a caller who passes `-- <args>` gets a second `--` in the program's arguments.
+- Native backend: `sendForRect` calls plain `objc_msgSend` for an NSRect return, right on arm64 only; x86_64 needs `objc_msgSend_stret` (src/kit/platform/appkit.byn; review of feat/p3-ffi-platform).
+- Native backend: scripts/native-check.sh checks the off-screen snapshot path only; the window path (layer contents, polling, resize, close) is checked by hand (review of feat/p3-ffi-platform).
+- `src/kit/ui/testkit/ui.byn` `UiFrame.raster`: every glyph box takes the height of the frame's first shaped text (10pt when none), so headless UI goldens cannot catch a wrong font size; carry per-run sizes through `UiTest.frames` (review of feat/p5-ui-tests, 2026-12-11)
+- Caret demo `CaretEditor` (src/demos/caret/caret.byn): undo keeps a full copy of the line per step with no limit; cap it if the editor outlives the demo (review 2026-12-11, feat/caret-editing)
+- Composed input shows nothing while it composes: marked text (the pending ´ of ⌥E, an IME's preedit) is not drawn, and the input view sits at the window's bottom left, so an IME's candidate window opens there, not at the caret (feat/text-input, 2026-12-11)
+- Press-and-hold accents, the emoji picker and a CJK input method are checked only by reasoning: ui-check cannot post key repeats or drive the palette; try them by hand in the caret demo (feat/text-input, 2026-12-11)
+- Input view (src/kit/platform/appkit.byn, src/demos/caret/caret.byn): `type` cuts `back` to a cluster start and may remove more bytes than the mirror assumes, and `text "" back N` from a mirror/view desync deletes text the user never deleted; resync the mirror from the editor instead (review of feat/text-input, 2026-12-11)
+- `NativeHost.poll` waits 0.1s per pass, so an idle window wakes 10 times a second to read the input view; wake on the view's text-did-change notification instead once Bayān has callbacks (review of feat/text-input, 2026-12-11)
+- With the window key, an input method composing takes Return/Tab: if it inserts a control character into the input view, `CaretEditor.type` drops it after the mirror already moved on; unverified with a real IME (review of feat/text-input, 2026-12-11)
+- kit.ui.text Words.isWordLike counts non-ASCII punctuation (، « …) as word-like: General_Category not vendored, so double-click can select a lone mark (spec 006 T7).
+- kit.ui.edit Conventions.running() always returns .mac: Bayān 0.4.4 has no compile-time OS test (comptime if target.os fails BYN1002) (spec 006 T5).
+- kit.ui.edit single-line paste turns \n into spaces and cmd-backspace at line start eats the \n: TextEdit behaviour unverified, check in T14 probe.
+- kit.ui.edit mac shift-click keeps the anchor; NSTextView may extend from the far end: confirm with the T14 NSTextView probe.
+- kit.ui.edit paste's linear-time build (review 006 loop 2) has no test that fails on a quadratic revert; caret demo releaseDraws call site is unreachable until Conventions.running() can return gtk/windows.
+- 007 driver: `Response.line()` (src/kit/driver/protocol.byn ~311) writes hello `capabilities` only when `backend` is non-empty, so a hello with an empty backend drops them (gate note on T1b, 2026-12-11).
+- ui-check-macos.sh flaked once (2026-12-11, under load from 2 parallel workers): event diff `< event mouse down 200 80 clicks 3`, i.e. a triple click counted differently; passed 2 reruns. Click counting in driven runs may depend on wall-clock spacing; stamp click state on posted events.
