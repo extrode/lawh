@@ -79,3 +79,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Native backend: a live resize shows the stretched last frame until the drag ends; redraw during the drag needs a `drawRect:` callback once Bayān has callbacks (src/kit/platform/appkit.byn).
 - Native backend: on-screen typing (Arabic and English), arrows and ⌘Z were not driven in the window this session; only snapshots replay keys, and close and resize were checked through System Events.
 - `scripts/demo-macos.sh --stdio-host` appends `-- --stdio` after the caller's arguments, so a caller who passes `-- <args>` gets a second `--` in the program's arguments.
+- Native backend: during a live resize the mouse y is flipped against the last size told to the program, so a click mid-drag lands off by the height change (src/kit/platform/appkit.byn `NativeHost.pollOne`; review of feat/p3-ffi-platform).
+- Native backend: `sendForRect` calls plain `objc_msgSend` for an NSRect return, right on arm64 only; x86_64 needs `objc_msgSend_stret` (src/kit/platform/appkit.byn; review of feat/p3-ffi-platform).
+- Native backend: scripts/native-check.sh checks the off-screen snapshot path only; the window path (layer contents, polling, resize, close) is checked by hand (review of feat/p3-ffi-platform).
