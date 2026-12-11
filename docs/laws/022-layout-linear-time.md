@@ -1,7 +1,8 @@
 ---
 id: L022
 title: Text layout time is at most linear in the text length
-status: proposed
+status: enacted
+enacted: 2026-12-11
 kind: property
 scope: src/kit/ui/text/, src/kit/ui/shape/shape.byn
 ---

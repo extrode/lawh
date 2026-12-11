@@ -1,7 +1,8 @@
 ---
 id: L020
 title: Every text entry point is total and covers its input
-status: proposed
+status: enacted
+enacted: 2026-12-11
 kind: property
 scope: src/kit/ui/text/, src/kit/ui/shape/shape.byn
 ---

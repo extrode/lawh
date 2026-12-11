@@ -1,7 +1,8 @@
 ---
 id: L021
 title: Caret moves and edits keep the text valid and the caret on a grapheme boundary
-status: proposed
+status: enacted
+enacted: 2026-12-11
 kind: invariant
 scope: src/kit/ui/edit/
 ---
