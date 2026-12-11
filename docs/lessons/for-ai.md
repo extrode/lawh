@@ -66,3 +66,4 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 - Before writing a worker's claims (golden descriptions, expected values) into a commit or criteria, check them: review 006 found a wrong golden description and a wrong expected caret (12, really 14). For mac editing behaviour, measure NSTextView with a 20-line Swift probe (`tmp/006/swift/m.swift` shape) instead of reasoning about it.
 
 - `worker.js run --owns` takes one glob per flag and is repeatable; a comma list is one literal glob, so every file lands "outside --owns" at gate. Fix: resume the key with the right `--owns` flags, then gate again.
+- zsh: an unquoted `$O` holding several `--owns g` pairs is not word-split, so worker.js gets one glob; pass each `--owns` flag literally (or `${=O}`).
