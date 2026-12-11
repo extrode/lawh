@@ -405,3 +405,128 @@ test "L021: under every convention, random caret moves, inserts and deletes over
     assert ran > 0
     assert wrong == 0
 }
+
+/// Steps to segment, break and lay out `b`: the grapheme walk (`boundaryCost` at every cluster boundary, so each cluster is searched once from either side), the word walk, the
+/// UAX #14 breaks, BiDi resolution and `LineFill` at width 37 over per-cluster advances.
+i64 textLawSteps(ReadOnlySpan<u8> b) uses alloc {
+    let n = b.length
+    var steps: i64 = 0
+    var bounds = List<i64>()
+    bounds.append(0)
+    var at: i64 = 0
+    while at < n {
+        let e = text.nextBoundary(b, at: at)
+        steps += text.boundaryCost(b, at: at)
+        bounds.append(e)
+        at = e
+    }
+    steps += text.boundaryCost(b, at: n)
+    at = 0
+    var walk = WordWalk {}
+    while walk.at < n {
+        let _ = Words.step(b, by: ref walk)
+    }
+    steps += walk.units
+    let breaks = LineBreaks.find(b)
+    steps += LineBreaks.cost(b)
+    steps += Bidi.resolveCost(b, as: .ltr)
+    var advances = List<f64>()
+    for _ in 0..n {
+        advances.append(0.0)
+    }
+    for k in 0..bounds.length - 1 {
+        advances[bounds[k]] = f64(text.width(b[bounds[k]..bounds[k + 1]])) * 8.0
+    }
+    steps += LineFill.cost(b, by: breaks.span, from: advances.span,
+                           for: FillOptions { width: 37.0, hyphenate: false, hyphenAdvance: 4.0 })
+    return steps
+}
+
+/// `x` doubled costs at most twice `x` plus this many steps.
+const textLawAllowance: i64 = 64
+
+/// `steps(x + x) - 2 * steps(x)` for `x`, printed under `name`, and asserted to be at most `allowed`: the row is
+/// printed first, so a failure names its input as the last row before the assertion.
+void textLawDoubling(ReadOnlySpan<u8> x, as string name, for i64 allowed) uses alloc, console {
+    var twice = List<u8>()
+    for c in x {
+        twice.append(c)
+    }
+    for c in x {
+        twice.append(c)
+    }
+    let one = textLawSteps(x)
+    let two = textLawSteps(twice.span)
+    print($"{name}: {x.length} bytes, steps {one}, doubled {two}, excess {two - 2 * one}")
+    assert two - 2 * one <= allowed
+}
+
+test "L022: doubling a text at most doubles its segment, break and layout steps plus a fixed allowance, over mark and ZWJ runs, mixed scripts and invalid UTF-8" {
+    // The law's counterexample: "a" and a run of U+0301, at each length.
+    let runs: i64[4] = [10, 100, 2500, 10000]
+    for r in 0..4 {
+        var b = List<u8>()
+        b.append(0x61)
+        for _ in 0..runs[r] {
+            textLawAdd("\u{301}", to: ref b)
+        }
+        textLawDoubling(b.span, as: $"a + {runs[r]} x U+0301", for: textLawAllowance)
+    }
+    // ZWJ runs, alone and before a pictograph, and a run of marks after each of several scripts.
+    let heads: string[6] = ["\u{200D}", "a\u{200D}", "\u{1F469}\u{200D}", "\u{5D0}\u{301}", "\u{915}\u{94D}", "1\u{FEFF}"]
+    for h in 0..6 {
+        for m in [100, 2500] {
+            var b = List<u8>()
+            for _ in 0..m {
+                textLawAdd(heads[h], to: ref b)
+            }
+            textLawAdd("a", to: ref b)
+            textLawDoubling(b.span, as: $"{m} x {TextFuzz.hex(heads[h].bytes)} then a", for: textLawAllowance)
+        }
+    }
+    // Pieces wider than the line (width 37) that emergency-break at cluster boundaries, one long piece and then the same
+    // piece twice.
+    let wide: string[5] = ["a", "\u{E9}", "a\u{301}", "\u{1F469}\u{200D}\u{1F4BB}", "\u{915}\u{94D}\u{937}"]
+    for h in 0..5 {
+        for m in [100, 2500, 10000] {
+            var b = List<u8>()
+            for _ in 0..m {
+                textLawAdd(wide[h], to: ref b)
+            }
+            textLawDoubling(b.span, as: $"{m} x {TextFuzz.hex(wide[h].bytes)} (over-wide piece)", for: textLawAllowance)
+        }
+    }
+    // Regional Indicator runs (WB15, WB16; GB12, GB13): odd and even, plain and with a mark or ZWJ after each one.
+    let flagTails: string[3] = ["", "\u{301}", "\u{200D}"]
+    for t in 0..3 {
+        for m in [300, 301, 2500, 2501, 10000, 10001] {
+            var b = List<u8>()
+            for _ in 0..m {
+                textLawAdd("\u{1F1E6}", to: ref b)
+                textLawAdd(flagTails[t], to: ref b)
+            }
+            // A bare run pays the grapheme tailoring once: a cluster past `regionalLimit` (128) indicators looks back
+            // over 128 of them, and the first 128 of x are cheap pairs but singles in x + x. That is a constant (4 x (1 + 2
+            // + ... + 128) + 69 = 33,093 here), not growth, so a bare run's allowance is 40,000.
+            let allowed = t == 0 ? 40000 : textLawAllowance
+            // The short runs go first, so a recount that is quadratic fails on one of them by name instead of timing
+            // out on the long ones.
+            textLawDoubling(b.span, as: $"{m} x U+1F1E6 {TextFuzz.hex(flagTails[t].bytes)}", for: allowed)
+        }
+    }
+    // Seeded texts, valid and invalid, each followed by a long mark run.
+    var seed: u64 = 1
+    while seed <= 60 {
+        var g = TextFuzz.seeded(seed *% 0x9E3779B97F4A7C15)
+        var b = List<u8>()
+        textLawInput(ref g, as: seed % 2 == 0, to: ref b)
+        if seed % 3 == 0 {
+            for _ in 0..(200 + g.draw(800)) {
+                textLawAdd(textLawPieces[g.draw(30) % 2 == 0 ? 5 : 6], to: ref b)
+            }
+            textLawAdd(textLawPieces[g.draw(30)], to: ref b)
+        }
+        textLawDoubling(b.span, as: $"seed {seed}", for: textLawAllowance)
+        seed += 1
+    }
+}
