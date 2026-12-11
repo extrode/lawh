@@ -12,7 +12,7 @@
 #
 # Kinds. Line breaks, per line whose start or end differs:
 #   tab        the line holds U+0009 (CoreText's tab stops depend on position; Lawh has none, gap B177)
-#   emergency  CoreText ends the line inside a piece wider than the box, where UAX #14 has no break; Lawh breaks there too since 2026-12-11, so none are expected
+#   emergency  CoreText ends the line inside a piece wider than the box, where UAX #14 has no break; Lawh overflows
 #   dictionary CoreText ends it inside a Thai, Lao, Khmer or Myanmar word (dictionary breaking, gap B103)
 #   width      both end at a UAX #14 break, one piece apart, and Lawh's line fills at least 98% of the box
 #   break      anything else
