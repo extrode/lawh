@@ -36,7 +36,8 @@ Status: draft (from the owner's kit.ui decisions, the 2026-12-09 sizing and Loom
   key on font, glyph id and size, never on code point.
 - Every node has a stable id, a role and an accessible name from the first node-table design, so the OS
   accessibility bridges (UIA, NSAccessibility, AT-SPI) can be added without a rewrite.
-- Grown under a real app (Midad), not ahead of one: a control or feature lands when an app needs it.
+- Grown under a real app (Midad): a feature lands when an app needs it. Exception: the standard control set
+  of spec 011 (M2 and M3) is built ahead, so a simple app needs no custom controls (owner, 2026-12-11).
 
 ## Budgets
 - App binary: 2–3 MB for a typical app; measured on every release.

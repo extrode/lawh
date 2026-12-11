@@ -116,7 +116,7 @@ Paths under `src/kit/ui/control/` are new. Other paths exist and change.
 
 | Area | Path | Change | R# |
 |---|---|---|---|
-| Node table | `src/kit/ui/node/node.byn` | New per-node `part` name column and `setPart`/`part` (**new**); new roles the set needs that `Role` (`:7–38`) lacks: comboBox, tooltip, menuBar, group, canvas (owner call, `work/todo.md:50`); `axTree` (`:491`) stops special-casing `.textInput` (`:507`) and reads capabilities | R2, R6, R7, R11 |
+| Node table | `src/kit/ui/node/node.byn` | New per-node `part` name column and `setPart`/`part` (**new**); new roles the set needs that `Role` (`:7–38`) lacks: comboBox, tooltip, menuBar, group, canvas (owner approved all five, 2026-12-11); `axTree` (`:491`) stops special-casing `.textInput` (`:507`) and reads capabilities | R2, R6, R7, R11 |
 | Accessibility data | `src/kit/ui/node/ax.byn` | `AxNode` (`:26–39`) gains capability fields (see Data); `MacRole.of` (`:50–83`) maps the new roles | R11, R12 |
 | Accessibility bridge | `src/kit/platform/ax.byn`, `src/kit/ui/access/access.byn` | `PlatformAxNode` (`:8–25`) and `Access.nodes` (`:13`) carry the capabilities; `AxPublisher.publish` (`:143`) exposes them as AX attributes | R11, R12 |
 | CSS front end | `src/kit/css/selectors.byn` | `pseudoElement` (`:501`) accepts `::part(name)`; today only `::placeholder` (`:510`) and `::selection` (`:513`), all else rejected (`:519`) | R2 |
@@ -138,7 +138,7 @@ Paths under `src/kit/ui/control/` are new. Other paths exist and change.
 | Demo | `src/demos/controls/` (**new**) | The sample app | R18 |
 | Budget run | `tools/budget/`, `scripts/budget-macos.sh`, `docs/specs/011-standard-controls/budget/` (all **new**) | Measure, store with machine and commit | R15 |
 | Laws | `docs/laws/020`–`023` (**new**) | LC1–LC4 | LC1–LC4 |
-| Constitution | `docs/constitution.md` | `:38` says a control lands when an app needs it; M3 builds ahead. Owner call | R7 |
+| Constitution | `docs/constitution.md` | `:38` amended: the spec 011 standard set is built ahead (owner, 2026-12-11) | R7 |
 
 ## Data / interfaces
 All names in this section are **new** unless a line is cited. Signatures are the intended shape, not code.
