@@ -1,7 +1,8 @@
 ---
 id: L019
 title: The accessibility tree equals the node tree
-status: proposed
+status: enacted
+enacted: 2026-12-11
 kind: invariant
 scope: src/kit/ui/node/
 ---

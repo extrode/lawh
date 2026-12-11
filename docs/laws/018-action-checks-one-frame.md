@@ -1,7 +1,8 @@
 ---
 id: L018
 title: A driver action posts input only after its checks hold on one frame
-status: proposed
+status: enacted
+enacted: 2026-12-11
 kind: invariant
 scope: src/kit/driver/
 ---
