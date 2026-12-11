@@ -4,7 +4,7 @@
 #       slot), home, left (held at 0), right 20 times (across both direction changes) and left 20 times back to 0.
 #       The calls it makes (shape, fill, draw, present; the info line names slot and byte) are diffed with
 #       testdata/demo/caret-walk.txt. A second replay sends the other events the host sends (up/down, a
-#       shift-selection, backspace/delete, undo/redo and a `text` insert), one frame each, diffed with
+#       shift-selection, backspace/delete, cmd-z/shift-cmd-z and a `text` insert), one frame each, diffed with
 #       testdata/demo/edit-keys.txt. The window demo (demo/window/) draws a wide, a narrow and a recoloured frame, diffed with
 #       testdata/demo/window.txt, after its compiled sheet is checked against window.css. Writes only under tmp/.
 #       Exit 0 on a match, 1 otherwise.
@@ -31,8 +31,8 @@ list=$(IFS=,; echo "${keys[*]}")
 frames=$(grep -c '^present$' "$out" || true)
 [ "$frames" -eq $((${#keys[@]} + 1)) ] || { echo "demo-check: $frames frames for ${#keys[@]} keys and a resize" >&2; exit 1; }
 
-# ⌘← and ⌘→ (row-left, row-right) land where Home and End do on this one-line demo.
-for pair in "end,row-left|end,home" "home,row-right|home,end"; do
+# ⌘← and ⌘→ (cmd-left, cmd-right) land where Home and End do on this one-line demo.
+for pair in "end,cmd-left|end,home" "home,cmd-right|home,end"; do
   [ "$("$bin" --fake-host "${pair%%|*}" 2>&1)" = "$("$bin" --fake-host "${pair#*|}" 2>&1)" ] \
     || { echo "demo-check: keys ${pair%%|*} differ from ${pair#*|}" >&2; exit 1; }
 done
@@ -45,7 +45,7 @@ else
 fi
 
 # Every other event the host sends (contract 001 `next`): each reaches the demo and draws one frame. text:d8a7 is "ا".
-edit=(end up down shift-left shift-right shift-home shift-end backspace delete undo redo text:d8a7)
+edit=(end up down shift-left shift-right shift-home shift-end backspace delete cmd-z shift-cmd-z text:d8a7)
 out=tmp/demo/edit-keys.txt
 list=$(IFS=,; echo "${edit[*]}")
 "$bin" --fake-host "$list" > "$out"
