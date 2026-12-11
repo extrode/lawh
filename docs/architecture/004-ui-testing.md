@@ -16,7 +16,8 @@ key one of `left right up down home end pageup pagedown backspace delete return 
 `ctrl-` or `cmd-`, one lowercase character (`cmd-left`, `shift-cmd-z`, `ctrl-a`; `return` alone is text, so it needs
 `ctrl-`, `alt-` or `cmd-`), `text:<hex UTF-8>`, `click:XxY` (`click:XxY*2`, `*3`: `mouse down X Y clicks 2`),
 `right-click:XxY` (`button 1`), `middle-click:XxY` (`button 2`), `shift-click:XxY` (Shift held:
-`mouse down X Y shift`), `drag:X1xY1-X2xY2[*N]` (a down, with click count N, at the first point, moves to halfway and to the second, an up
+`mouse down X Y shift`; `ctrl-click:`, `alt-click:`, `cmd-click:` likewise, the word after `shift` in event lines),
+`scroll:DXxDY@XxY` (a pixel scroll of DX, DY points, signed as `scrollingDeltaX/Y`, the pointer at X, Y: `scroll DX DY at X Y precise`), `drag:X1xY1-X2xY2[*N]` (a down, with click count N, at the first point, moves to halfway and to the second, an up
 there), `resize:WxH`, `wait:<ms>` (a `tick` at the sum of the waits so far, in seconds), `focus:in`, `focus:out`,
 `close`. A chord's character cannot be a comma or a space: the list is comma-separated, and ⌘Space is no chord.
 Under `--ui-script` `wait:` makes the driven window wait that long in real time (its ticks come from its idle wakes,
@@ -63,7 +64,12 @@ line is posted: keys through `Native.keyFor` (the inverse of the key table `Nati
 CGEvent carrying the characters (`CGEventKeyboardSetUnicodeString`; a posted `keyEventWithType:` event keeps
 its characters only when they are one UTF-16 unit), clicks at the flipped point (a script's `mouse move` as
 mouseDragged, `shift` as the Shift modifier flag), `resize` as `setContentSize:`, `close`/the end as
-`performClose:` after writing the last frame. `--log-events` prints `event <line>` (`PlatformEvent.line`) for every
+`performClose:` after writing the last frame. A scroll is a `CGEventCreateScrollWheelEvent2` (pixel units, two wheels) with the modifier flags and a screen location,
+wrapped by `eventWithCGEvent:` (which gives it no window: the host takes its screen point into the window's) and posted
+like the rest; its line is `scroll <dx> <dy> at <x> <y>` + ` precise` + the modifier words `shift ctrl alt cmd`. A
+real wheel's line deltas are multiplied by 10 points per line before they become `dx`, `dy`, so deltas are always
+points. Mouse lines carry the same modifier words. The caret demo shows the last scroll or modified click in its
+info line (case `caret-scroll`). `--log-events` prints `event <line>` (`PlatformEvent.line`) for every
 event the program gets.
 
 A window types through an input view: a transparent NSTextView, first responder, that gets every key that types
