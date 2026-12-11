@@ -58,5 +58,7 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   posted on the board)
 - [ ] P4 Delete the Swift host (`demo/bidi-caret/macos/`, which both demos use; `scripts/host-check.sh`) — done when: P3 merged and
   `scripts/demo-macos.sh` runs without `swiftc`; deletion confirmed by the user
-- [ ] P5 First Lawh release tag for Midad's `rev` pin — done when: the user tags `main` (user's call)
-- [ ] P6 Windows platform layer (milestone 1, Windows first) — done when: a spec is approved; needs FFI on Windows
+- [ ] P5 UI test framework (`docs/plans/2026-12-11-005-ui-tests.md`, branch `feat/p5-ui-tests` off P3) — done when:
+  `UiTest` caret and window tests, headless UI goldens and `scripts/ui-check-macos.sh` pass, and P3 is merged
+- [ ] P6 First Lawh release tag for Midad's `rev` pin — done when: the user tags `main` (user's call)
+- [ ] P7 Windows platform layer (milestone 1, Windows first) — done when: a spec is approved; needs FFI on Windows

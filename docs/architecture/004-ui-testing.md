@@ -1,0 +1,65 @@
+# 004 — UI testing
+
+Plan: `docs/plans/2026-12-11-005-ui-tests.md`. Rule: `docs/constitution.md` Testing — every UI-facing change ships
+with a `UiTest`; a change to the windowed path also with a `scripts/ui-check-macos.sh` case.
+
+## Three layers, one script
+
+| Layer | Where | Drives | Checks | Runs on |
+|---|---|---|---|---|
+| 1 `UiTest` | `tests/ui-*.test.byn` | a demo's `run` on `Platform.fake` | frames read back: fills, glyph runs, shaped text; `assert`s | everywhere (`bayan test`) |
+| 2 headless goldens | `tests/ui-goldens.test.byn`, `tests/golden/ui/*.png` | as layer 1 | the last frame rastered (`UiFrame.raster`) against a PNG | everywhere |
+| 3 native | `scripts/ui-check-macos.sh`, `testdata/native/<case>.png` | a real NSWindow; the script posted as NSEvents to the app's own queue | the window's event log and last frame equal the snapshot's; the snapshot matches its golden (pixel-parity) | macOS |
+
+The script is the `--keys` list (`PlatformOptions.appendEvents`): `left right up down home end row-left row-right`,
+each also `shift-<key>`, `backspace delete undo redo`, `text:<hex UTF-8>`, `click:XxY`, `resize:WxH`, `close`.
+`UiTest.fake(script, at: w, by: h)` takes the same names; `--ui-script` and `--keys --snapshot` take them on the
+command line.
+
+## Layer 1: a test
+
+```
+import kit.platform
+import kit.ui.testkit
+import demos.caret
+
+test "caret: one right moves the caret" {
+    var p = UiTest.fake("right", at: 900.0, by: 240.0)
+    caret.run(ref p)
+    let frames = UiTest.frames(p.calls.span)
+    assert frames.length == 2
+    assert frames[1].line("slot ") is not null
+}
+```
+
+A demo's loop lives in `src/demos/<name>/` as `public void run(ref Platform p)`, so tests call it directly; the
+`demo/<name>/main.byn` keeps only argument parsing. `UiFrame` helpers: `rects(color)` (find the caret or a card),
+`shows(part)` (some run's text contains it), `line(prefix)` (the run starting with it).
+
+## Layer 2: headless goldens
+
+`UiFrame.raster(width, by: height, for: scale)` paints fills source-over and each glyph as a 6-unit box 0.7 × the
+run's size tall. It uses `Blend` and `PixelBuffer` directly, not `kit.ui.raster.Software` with the testkit
+shaper as the plan said: frames are already placed, so there is nothing for `Software` to lay out, and boxes keep
+the goldens free of font changes. A case is a name in `UiGoldens.names()` (`src/demos/goldens/`).
+
+Regenerate after an intended visual change, never to make a test pass: `scripts/gen-goldens.sh ui` then
+`scripts/gen-goldens.sh ui-embed`, look at the PNGs, commit them with the change. `scripts/check-goldens.sh` fails
+when the committed embed is stale.
+
+## Layer 3: the real window
+
+`--ui-script k,… [--snapshot <png>]` opens a window that is shown but never made active (typing elsewhere goes on
+to the front app) and has no open animation. When the program waits and AppKit's queue is empty, the next script
+line is posted: keys through `Native.keyFor` (the inverse of the key table `Native.keyEvent` reads), text as a
+key carrying the characters, clicks at the flipped point, `resize` as `setContentSize:`, `close`/the end as
+`performClose:` after writing the last frame. `--log-events` prints `event <line>` (`PlatformEvent.line`) for every
+event the program gets.
+
+`scripts/ui-check-macos.sh` runs each case driven and as a snapshot, and requires equal logs, byte-equal PNGs, and
+the snapshot within pixel-parity of `testdata/native/<case>.png`; a snapshot one key short must fail the golden.
+`--write` rewrites the goldens (at the main display's backing scale, 2x when written). Proven by breaking it: a
+wrong key code in `keyFor` and an unflipped mouse y each fail the event-log check.
+
+To add a case: one line in the script's `cases` array (`name|demo|size|script`), run with `--write`, view the PNG,
+commit it.

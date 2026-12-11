@@ -48,6 +48,9 @@ Status: draft (from the owner's kit.ui decisions, the 2026-12-09 sizing and Loom
 - A test never expects a default value as proof that wiring works.
 - No milestone is gated on a manual check alone; a manual check names the build's commit.
 - UAX #9 and UAX #29 pass Unicode's own conformance files in full.
+- Every UI-facing change ships with a `UiTest` (`src/kit/ui/testkit/ui.byn`); a change to the windowed path also
+  with a `scripts/ui-check-macos.sh` case (docs/architecture/004-ui-testing.md). Added 2026-12-11: the user
+  found gaps by hand that no test drove.
 - A rule here that a test can check is also a law: state it in `docs/laws/` and point at it
   from here. The constitution is read; laws are run.
 
