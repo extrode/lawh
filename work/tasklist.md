@@ -62,5 +62,10 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   `UiTest` caret and window tests, headless UI goldens and `scripts/ui-check-macos.sh` pass, and P3 is merged
 - [ ] P5a Caret demo editing (branch `feat/caret-editing` off P5) — done when: typing, Backspace/Delete, ⇧-arrow
   selection and ⌘Z/⇧⌘Z have editor tests, UI tests and a ui-check script, and P5 is merged
+- [x] P5b Platform text-editing defaults (spec `docs/specs/006-text-editing-defaults/`, branch
+  `feat/006-text-editing-defaults` off `feat/caret-editing`) — done when: every catalogue row tested per OS
+  headless, the macOS rows natively, laws L015–L017 proven
+- [ ] P5c Out-of-process UI driver (spec `docs/specs/007-ui-driver/`) — done when: the spec's acceptance criteria hold
+- [ ] P5d Text-rendering conformance suite (spec 008) — done when: the spec's acceptance criteria hold
 - [ ] P6 First Lawh release tag for Midad's `rev` pin — done when: the user tags `main` (user's call)
 - [ ] P7 Windows platform layer (milestone 1, Windows first) — done when: a spec is approved; needs FFI on Windows

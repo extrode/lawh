@@ -93,3 +93,19 @@ commit it.
 both visible and invisible: marks alone, ZWJ sequences, flags, BiDi controls, BOM, private use, very long runs) and
 checks each like a ui-check case, minus the golden. Its in-process twin is `tests/edit-fuzz.test.byn`, which
 checks the field's invariants after every step.
+
+## Text-editing defaults (spec 006)
+
+The editing rows of `docs/architecture/005-text-editing-defaults.md` are tested at each layer:
+
+- Headless, per convention: `tests/edit-{mac,windows,gtk,mouse}.test.byn` drive `TextField.handle` with each OS's
+  binding table; `tests/edit-catalogue.test.byn` keeps the tables equal to the catalogue doc, and
+  `tests/edit-catalogue-cases.test.byn` runs one case per row. `tests/edit-view.test.byn` checks what `FieldView`
+  draws. Laws L015–L017 (`tests/laws-edit.test.byn`) hold over seeded random texts and edits on all three
+  conventions.
+- Native (macOS): the `edit-*` cases of `scripts/ui-check-macos.sh` run word moves, ⌘⌫, ⌃K/⌃Y, double and
+  triple click, a word-granular drag and ⌘C/⌘V through the real general pasteboard. The script saves the
+  pasteboard's string before the first case and restores it on exit (a `trap`, also on failure or interrupt), so
+  the user's clipboard survives a run.
+
+Windows and GTK conventions run headless only until those native backends exist.

@@ -1,5 +1,5 @@
 # 006 — Platform text-editing defaults
-Status: draft
+Status: done
 Created: 2026-12-11
 
 ## Problem

@@ -47,5 +47,5 @@ Plan: ./006-plan.md
 - [x] T20 enact L017 a multi-click selection covers the clicked position — done when: the user sets
   `status: enacted`
 - [x] T21 prove L017 via /prove — depends on T10, T20 — done when: laws-check holds
-- [ ] T22 Docs and close — files: 004-ui-testing.md, CHANGELOG.md, work/tasklist.md, lessons; spec Status — done
+- [x] T22 Docs and close — files: 004-ui-testing.md, CHANGELOG.md, work/tasklist.md, lessons; spec Status — done
   when: the spec's acceptance criteria are re-read and met, and the full review passes
