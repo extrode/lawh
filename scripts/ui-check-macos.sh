@@ -26,12 +26,26 @@ dir=tmp/ui-check
 mkdir -p "$dir" testdata/native
 log=$dir/build.log
 : >"$log"
+# The pasteboard is the user's: `edit-copy-paste` copies and pastes through the real general pasteboard, so its string
+# is saved here and put back on any exit (a failed check, an interrupt). A string that cannot be put back fails loudly.
+pbsaved=$dir/pasteboard.saved
+pbpaste >"$pbsaved"
+restore_pasteboard() {
+  local rc=$?
+  trap - EXIT
+  pbcopy <"$pbsaved"
+  pbpaste | cmp -s - "$pbsaved" || { echo "ui-check: cannot restore the pasteboard's string (saved in $pbsaved)" >&2; rc=1; }
+  exit $rc
+}
+trap restore_pasteboard EXIT
+trap 'exit 130' INT TERM
 build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "ui-check: cannot build $1" >&2; exit 1; }; }
 build tools/native/pixel-parity.byn "$dir/pixel-parity"
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 
-# name|demo|size|script. The caret demo follows the mac convention, where End does not move the caret: ⌘→ goes to
+# name|demo|size|script. The edit-* cases are spec 006's (word moves, ⌘⌫, ⌃K/⌃Y, double and triple click, a drag after a
+# double click, ⌘C/⌘V). The caret demo follows the mac convention, where End does not move the caret: ⌘→ goes to
 # the line's end. A `resize:` must change the size: the snapshot logs every resize line, a window only a
 # size that changed, so a resize to the current size (or one the screen clamps) fails the log check.
 cases=(
@@ -41,6 +55,13 @@ cases=(
   "caret-mouse|bidi-caret|900x240|click:150x80,text:41,drag:60x80-300x90,shift-click:520x70,click:100x10,shift-click:700x60"
   "caret-edit|bidi-caret|900x240|right,text:41,text:42,right,right,right,right,shift-right,shift-right,text:d8b3,shift-cmd-left,shift-right,cmd-z,shift-cmd-z,cmd-z"
   "caret-chords|bidi-caret|900x240|click:150x80*2,right-click:300x80,middle-click:400x80,click:200x80*3,alt-left,ctrl-a,cmd-c,shift-tab,pageup,escape,ctrl-alt-shift-cmd-down,cmd-return,right"
+  "edit-word-moves|bidi-caret|900x240|cmd-left,alt-right,alt-right,alt-right,alt-right,alt-left,alt-shift-right,alt-shift-right"
+  "edit-delete-line|bidi-caret|900x240|click:300x80,cmd-backspace"
+  "edit-kill-yank|bidi-caret|900x240|click:300x80,ctrl-k,cmd-left,ctrl-y"
+  "edit-double-click|bidi-caret|900x240|click:300x80*2"
+  "edit-triple-click|bidi-caret|900x240|click:300x80*3"
+  "edit-double-drag|bidi-caret|900x240|drag:300x80-420x80*2"
+  "edit-copy-paste|bidi-caret|900x240|cmd-left,shift-right,shift-right,shift-right,cmd-c,cmd-right,cmd-v"
   "window-accent|window|900x560|text:61,left,click:200x100,resize:500x560"
   "window-close|window|900x560|text:61,close,text:61"
 )

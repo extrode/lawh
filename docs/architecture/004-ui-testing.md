@@ -16,7 +16,7 @@ key one of `left right up down home end pageup pagedown backspace delete return 
 `ctrl-` or `cmd-`, one lowercase character (`cmd-left`, `shift-cmd-z`, `ctrl-a`; `return` alone is text, so it needs
 `ctrl-`, `alt-` or `cmd-`), `text:<hex UTF-8>`, `click:XxY` (`click:XxY*2`, `*3`: `mouse down X Y clicks 2`),
 `right-click:XxY` (`button 1`), `middle-click:XxY` (`button 2`), `shift-click:XxY` (Shift held:
-`mouse down X Y shift`), `drag:X1xY1-X2xY2` (a down at the first point, moves to halfway and to the second, an up
+`mouse down X Y shift`), `drag:X1xY1-X2xY2[*N]` (a down, with click count N, at the first point, moves to halfway and to the second, an up
 there), `resize:WxH`, `wait:<ms>` (a `tick` at the sum of the waits so far, in seconds), `focus:in`, `focus:out`,
 `close`. A chord's character cannot be a comma or a space: the list is comma-separated, and ⌘Space is no chord.
 Under `--ui-script` `wait:` makes the driven window wait that long in real time (its ticks come from its idle wakes,
