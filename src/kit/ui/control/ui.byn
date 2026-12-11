@@ -73,6 +73,8 @@ public struct Ui {
     List<UiList> lists = List<UiList>()
     /// How many rows the last frame bound (`IRows.bind` calls).
     public i64 bound = 0
+    /// The rows the last `syncLists` found to bind, for `uiFrame`; kept, so a frame allocates nothing for it.
+    List<UiBind> binds = List<UiBind>()
     /// Every node a layout pass of this frame changed (`Pipeline.laidOut` of each pass), for placing glyph runs.
     List<NodeId> movedIds = List<NodeId>()
     /// The icons and the images, each with what its primitive was last made from.
@@ -256,7 +258,7 @@ public struct Ui {
 
     /// A virtualized list (spec 011 R8) of rows `rowHeight` points tall: a `list` node holding a `content` part and a
     /// block and an inline bar, scrolled as a scroll view is (the wheel, the bars). The app gives the rows through
-    /// `frame(to:, through:)`. The list keeps a pool of `listItem` rows, the visible ones and 4 more at each end, sized
+    /// `uiFrame(ref ui, to:, through:)`. The list keeps a pool of `listItem` rows, the visible ones and 4 more at each end, sized
     /// by the viewport alone; scrolling moves pool rows and binds a row only when the row index it shows changed.
     /// Focused, Up, Down, Home, End, Page Up and Page Down (the visible rows less one) move the focused row and select
     /// it, with Shift extend the selection from the anchor, and scroll it into view; a click selects the row under it
@@ -864,19 +866,20 @@ public struct Ui {
     /// window not in the pool takes a free row; a row whose index changed is bound; each row gets its place, its
     /// selection flag and its box, and the rows go in index order. True when a node changed, so the frame lays out
     /// again. Allocates nothing when nothing changed.
-    bool syncLists(ref this, through dyn ref IRows rows) uses alloc {
+    bool syncLists(ref this) uses alloc {
+        binds.clear()
         var changed = false
         for k in 0..lists.length {
-            changed = syncList(k, through: rows) || changed
+            changed = syncList(k) || changed
         }
         return changed
     }
 
     /// `syncLists` for list `k`.
-    bool syncList(ref this, i64 k, through dyn ref IRows rows) uses alloc {
+    bool syncList(ref this, i64 k) uses alloc {
         let rh = lists[k].rowHeight
         let b = views[lists[k].view].block
-        var changed = sizeList(k, through: rows)
+        var changed = sizeList(k)
         let n = lists[k].count
         let visible = uiListVisible(bars[b].viewport, by: rh)
         let want = visible > 0 ? visible + 2 * uiListOverscan : 0
@@ -918,7 +921,7 @@ public struct Ui {
             let x = lists[k].rows[i].index
             continue if x < 0 || x == lists[k].rows[i].shown
             lists[k].rows[i].shown = x
-            rows.bind(ref this, for: lists[k].rows[i].id, at: x)
+            binds.append(UiBind { row: lists[k].rows[i].id, index: x })
             bound += 1
             changed = true
         }
@@ -928,12 +931,15 @@ public struct Ui {
         return orderRows(k) || changed
     }
 
-    /// Reads list `k`'s row count from `rows`, holds its selection to it and gives its content the rows' height (a
-    /// positioned box, so the rows are placed in it); true when that set a layout style.
-    bool sizeList(ref this, i64 k, through dyn ref IRows rows) uses alloc {
-        let c = rows.count(lists[k].id)
-        let n = c < 0 ? 0 : c
-        lists[k].count = n
+    /// Sets list `k`'s row count to `n` (none below 0), as `uiFrame` read it from the app.
+    void setRows(ref this, i64 k, to i64 n) {
+        lists[k].count = n < 0 ? 0 : n
+    }
+
+    /// Holds list `k`'s selection to its row count and gives its content the rows' height (a positioned box, so the
+    /// rows are placed in it); true when that set a layout style.
+    bool sizeList(ref this, i64 k) uses alloc {
+        let n = lists[k].count
         lists[k].active = n - 1 if lists[k].active >= n
         lists[k].anchor = n - 1 if lists[k].anchor >= n
         let id = lists[k].content
@@ -1204,23 +1210,22 @@ public struct Ui {
 
     /// Draws a frame on `p` when something changed since the last: style, shape new and changed text, layout, place
     /// glyph runs, record and present; then publishes the accessibility tree to a `--driver` client. Does nothing
-    /// before the first `resize`.
+    /// before the first `resize`. Lists' rows are left as they are: an app with a list draws through `uiFrame`.
     public void frame(ref this, to ref Platform p) uses alloc, console, suspend {
-        var none = NoRows {}
-        frame(to: ref p, through: none)
+        return unless beginFrame(through: ref p)
+        endFrame(to: ref p)
     }
 
-    /// `frame`, the rows of every list from `rows` (spec 011 R8): before layout each list's content gets its rows'
-    /// height; after it the pool is brought up to the scroll offset and the rows are bound and placed, and the frame
-    /// lays out again when that changed a node.
-    public void frame(ref this, to ref Platform p, through dyn ref IRows rows) uses alloc, console, suspend {
-        return if width <= 0.0 || height <= 0.0
+    /// The first half of a frame: style, shape, lay out and bring the scroll bars, splits and progress bars up to it;
+    /// before layout each list's content gets its rows' height. False, doing nothing, before the first `resize`.
+    bool beginFrame(ref this, through ref Platform p) uses alloc, console, suspend {
+        return false if width <= 0.0 || height <= 0.0
         let w = i32(width)
         let h = i32(height)
         bound = 0
         movedIds.clear()
         for k in 0..lists.length {
-            let _ = sizeList(k, through: rows)
+            let _ = sizeList(k)
         }
         lay(at: w, by: h)
         var laid = pipeline.laidOut.length > 0
@@ -1234,13 +1239,23 @@ public struct Ui {
         if split || scrolled || progressed {
             lay(at: w, by: h)
         }
-        var round = 0
-        while round < 4 && syncLists(through: rows) {
-            lay(at: w, by: h)
-            lay(at: w, by: h) if shapeText(through: ref p)
-            lay(at: w, by: h) if syncScroll(laid: true)
-            round += 1
-        }
+        return true
+    }
+
+    /// Lays out again after `syncLists` changed nodes and the app bound rows: shapes new text and brings the bars up.
+    void relayLists(ref this, through ref Platform p) uses alloc, console, suspend {
+        let w = i32(width)
+        let h = i32(height)
+        lay(at: w, by: h)
+        lay(at: w, by: h) if shapeText(through: ref p)
+        lay(at: w, by: h) if syncScroll(laid: true)
+    }
+
+    /// The second half of a frame: place glyph runs and pictures, record and present; then publish the accessibility
+    /// tree to a `--driver` client.
+    void endFrame(ref this, to ref Platform p) uses alloc, console, suspend {
+        let w = i32(width)
+        let h = i32(height)
         wantTicks(to: ref p)
         placeText()
         placePictures()
