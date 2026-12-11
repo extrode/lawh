@@ -57,6 +57,15 @@ its characters only when they are one UTF-16 unit), clicks at the flipped point,
 `performClose:` after writing the last frame. `--log-events` prints `event <line>` (`PlatformEvent.line`) for every
 event the program gets.
 
+A window types through an input view: a transparent NSTextView, first responder, that gets every key that types
+text or nothing yet (`Native.composes`), so dead keys, press-and-hold accents, the emoji picker (⌃⌘Space) and input
+methods compose there with no callbacks. `NativeHost.collect` reads its text after each event and each 0.1 s wait
+and sends the change as a `text` event (`Native.inputChange`); a press-and-hold accent replaces the letter before
+it, so its event carries `back` (the bytes it replaces, `text c3a9 back 1`). Window-only script name
+`press:<code>[+option|+shift|+control]` posts a raw key press whose characters AppKit derives from the keyboard
+layout; ui-check runs dead keys and ⌥ letters that way (US/ABC layout, else skipped) and requires the same events
+and frame as the composed text typed as `text:` events.
+
 `scripts/ui-check-macos.sh` runs each case driven and as a snapshot, and requires equal logs, byte-equal PNGs, and
 the snapshot within pixel-parity of `testdata/native/<case>.png`; a snapshot one key short must fail the golden.
 `--write` rewrites the goldens (at the main display's backing scale, 2x when written). Proven by breaking it: a
