@@ -46,6 +46,10 @@ cases=(
 )
 
 fail=0
+events() { # events <out> <how>: the `event` lines of a run's output. A driven window with ticks on reports `focus in`
+  # once on its own (never key; kit.platform wantTicks); the snapshot has no window, so that line is dropped.
+  grep '^event ' "$1" | awk -v w="$2" 'w == "window" && !d && $0 == "event focus in" { d = 1; next } { print }' || true
+}
 run() { # run <name> <demo> <size> <script>: driven and snapshot, logs and PNGs in $dir
   local name=$1 demo=$2 size=$3 script=$4 how
   rm -f "$dir/$name-window.png" "$dir/$name-snap.png"
@@ -58,7 +62,7 @@ run() { # run <name> <demo> <size> <script>: driven and snapshot, logs and PNGs 
       tail -5 "$dir/$name-$how.out" >&2
       fail=1
     fi
-    grep '^event ' "$dir/$name-$how.out" >"$dir/$name-$how.log" || true
+    events "$dir/$name-$how.out" "$how" >"$dir/$name-$how.log"
   done
 }
 bmp() { sips -s format bmp "$1" --out "$2" >/dev/null || { echo "ui-check: cannot convert $1" >&2; exit 1; }; }
@@ -99,8 +103,8 @@ if [[ $layout == com.apple.keylayout.US || $layout == com.apple.keylayout.ABC ]]
     >"$dir/compose-window.out" 2>&1 || { echo "ui-check: compose: the window run failed" >&2; tail -5 "$dir/compose-window.out" >&2; fail=1; }
   "$dir/bidi-caret" --size 900x240 --keys "$compose_text" --snapshot "$root/$dir/compose-snap.png" --log-events \
     >"$dir/compose-snap.out" 2>&1 || { echo "ui-check: compose: the snapshot run failed" >&2; fail=1; }
-  grep '^event ' "$dir/compose-window.out" >"$dir/compose-window.log" || true
-  grep '^event ' "$dir/compose-snap.out" >"$dir/compose-snap.log" || true
+  events "$dir/compose-window.out" window >"$dir/compose-window.log"
+  events "$dir/compose-snap.out" snap >"$dir/compose-snap.log"
   if ! diff -q "$dir/compose-snap.log" "$dir/compose-window.log" >/dev/null; then
     echo "ui-check: compose: the key presses composed other text:" >&2
     diff "$dir/compose-snap.log" "$dir/compose-window.log" | head -8 >&2
