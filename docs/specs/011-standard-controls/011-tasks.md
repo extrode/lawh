@@ -17,7 +17,7 @@ plan's "law 020-023" are L023-L026 here, since L020-L022 are the 008 text laws (
 - [ ] T9 Split view — files: `split.byn`, `src/kit/platform/appkit.byn` (resize cursors) — covers: R6 — done when: drag and arrow keys move the divider within limits; resize pointer over the divider
 - [ ] T10 Display list image + vector path primitives; rounded-rect fill in present — files: `src/kit/ui/render/contract/list.byn`, raster, present — covers: R6, R13 — done when: render goldens for both; laws 001-005 pass; native check shows rounded corners
 - [x] T11 Icon and image controls — files: `icon.byn`, `image.byn` — covers: R6 — done when: tests, goldens at scale 1 and 2; decorative icon absent from the AX tree
-- [ ] T12 Progress (determinate, indeterminate) — files: `progress.byn` — covers: R6, R16 — done when: range capability; reduced motion requests no ticks; law 003 holds; a bar at rest requests no ticks
+- [x] T12 Progress (determinate, indeterminate) — files: `progress.byn` — covers: R6, R16 — done when: range capability; reduced motion requests no ticks; law 003 holds; a bar at rest requests no ticks
 - [ ] T13 Virtualized list — files: `list.byn` — covers: R5, R6, R8, LC2, LC3 — done when: node count and per-frame work equal for 1,000 and 1,000,000 rows; a focused field in a row keeps focus and caret across inserts and removes; driver scroll/select/`toHaveCount`
 - [ ] T14 Canvas — files: `canvas.byn` — covers: R3, R6 — done when: raw key/text/pointer/scroll events arrive tagged in node coordinates; canvas in tab order; unused chord passes on; multi-rect paint question settled in the change
 - [ ] T15 Status bar (composite, public calls only) — files: `status.byn` — covers: R3, R6 — done when: tests pass; register test shows only public builder imports
