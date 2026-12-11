@@ -119,3 +119,5 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-11 spec 011 gap: IME composition is not forwarded, so R5/LC2 "list updates keep the open IME composition" is untestable; needs its own spec (owner: build 011 now, gap later).
 - 2026-12-11 spec 011 gap: styled motion (`transition`, `animation`) and elevation (`box-shadow`) are `notSupportedYet` (`properties.byn:179-222`); controls change state instantly until a style-motion spec lands.
 - 2026-12-11 Bayān v0.5.1 never frees heap storage (evidence `tmp/009-rss.out`); fix on Bayān `feat/list-drop`. Keep long runs and generators bounded until the pin moves.
+- 2026-12-11 (011 T4): `Layout.hitTest` allocates per call (`paintKids` builds lists, `src/kit/ui/layout/hit.byn`), so `Ui.handle` leaks a little on every `mouseMove` under Bayān 0.5.1; needs an allocation-free hit walk.
+- 2026-12-11 (011 T4): `bayan test` run from `tests/` warns BYN5014 for words already in `package.byn` grammar (`press`, `hit`, `focus`), so the grammar seems not read for test runs.
