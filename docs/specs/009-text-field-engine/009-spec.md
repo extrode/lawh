@@ -29,7 +29,7 @@ tests. It cannot grow into the editor Midad needs, for these reasons, all found 
 
 ## Non-goals
 
-- Rich text, and font or size changes inside a paragraph. Per-paragraph colour runs are an interface only.
+- Rich text, and font or size changes inside a paragraph. No styling API in this spec: the colour-run interface for Midad is deferred until Midad starts.
 - Multi-cursor, find and replace, folding, syntax highlighting, file I/O, encodings, line endings (Midad).
 - Collaborative editing, background-thread layout, persistent anchors in the buffer, undo trees, mmap loading.
 - Reshaping at break points, hyphenation, justification (spec 008 builds the line-breaking and justification features).
@@ -51,17 +51,18 @@ Division of work:
 
 - R1 The engine lives in Lawh: buffer, edit history, paragraph index, layout cache, caret model, commands, bindings,
   conventions, mouse and blink behaviour, marked text. `TextField` and `TextArea` are widgets over it.
-- R2 Midad owns document features: file load and save, encodings and line endings, syntax highlighting (fed to the
-  engine as per-paragraph colour runs), multi-cursor, find and replace, folding, gutter, indentation and pairing, its
+- R2 Midad owns document features: file load and save, encodings and line endings, syntax highlighting (the engine has no
+  styling API yet; see Decisions), multi-cursor, find and replace, folding, gutter, indentation and pairing, its
   own keymap over `EditCommand`, long-line policy, persistent undo. Lawh offers no flags for them.
 
 Buffer and history:
 
-- R3 Text lives in a buffer behind one interface: length, read a range, replace a range returning the edit (position,
+- R3 Text lives in a buffer behind one interface (`ITextBuffer`; the piece table first, the rope able to swap in): length, read a range, replace a range returning the edit (position,
   bytes removed, bytes inserted), and offset lookups (byte to paragraph, paragraph to byte, byte to UTF-16 unit). The
   rest of the engine uses only this interface.
 - R4 The buffer hands out one paragraph at a time as contiguous bytes, so the Unicode algorithms in `kit.ui.text`
-  (graphemes, words, bidi, line breaking, which never cross a hard break) run unchanged.
+  (graphemes, words, bidi, line breaking, which never cross a hard break) run unchanged. A paragraph guard of 16 to
+  32 KB applies (see Decisions).
 - R5 Undo and redo store changes: position, removed text, inserted text, and the selection before and after. Typing
   still joins one step as today. No event copies the document.
 - R6 Every stored position (caret, anchor, press range, marked range, scroll anchor, selections in undo) is moved
@@ -115,9 +116,10 @@ Migration order (R18):
    string-backed.
 3. One paragraph-shaping function replaces the three copies; the shaper is injected.
 4. Undo becomes change records, still over strings. Tests observe only `undoCount`.
-5. The chosen buffer lands behind the interface, differential-fuzzed against a string model; `content` becomes a getter.
+5. The piece table lands behind the interface (reusing `clear()`ed scratch lists, see Decisions), differential-fuzzed against a string model; `content` becomes a getter.
 6. The paragraph index and per-paragraph cache replace `List<FieldLine>`.
-7. Caret affinity and soft wrap; line and paragraph commands split; doc 005's "with no wrap" updated.
+7. Caret affinity and soft wrap; line and paragraph commands split; doc 005's "with no wrap" updated. This step
+   does not wait on spec 008; it ships a simple break first and takes UAX #14 when spec 008 lands.
 8. The field becomes a node that measures and emits a display list; `FieldView.draw` stays as an adapter until the
    caret demo moves over, then goes.
 9. Viewport virtualization with the scroll view.
@@ -159,8 +161,7 @@ advantages serve no stated goal. Piece-table fragmentation is bounded by coalesc
 paragraph into the layout cache. The size in Bayān is the largest gap in the evidence: neither review built or probed
 either structure.
 
-Recommendation: a piece table behind the buffer interface of R3, with the paragraph index of R8 kept separate, and a
-gap buffer as the step-5 stand-in if the piece table is late. The flat piece list becomes a tree only when profiles
+Decided (owner, 2026-12-11): a piece table behind the buffer interface of R3, with the paragraph index of R8 kept separate. The flat piece list becomes a tree only when profiles
 show piece counts.
 
 What would flip it: Bayān gains cheap shared ownership and Midad needs concurrent readers or render snapshots (rope);
@@ -201,23 +202,26 @@ Midad-sized trace show the piece list's cost or fragmentation costs more than a 
 - For every caret position at a soft wrap boundary, its two affinities draw at two different places (from R13).
 - Marked text never changes the buffer or the undo count until commit (from R16).
 
+## Decisions (owner, 2026-12-11)
+
+The owner went with where Claude and Neon agree.
+
+1. **Buffer.** Piece table now, behind `ITextBuffer` so the rope can swap in. The piece table must reuse `clear()`ed
+   scratch lists, because Bayān v0.5.1 frees no heap storage: the spike measured 3.28 GB after 10k edits at 10 MB
+   without the fix, against 345 MB for the rope. Bayān confirmed a compiler bug and is building the fix (branch
+   `feat/list-drop`). Re-measure memory when it lands.
+2. **Spec shape.** R1 and R2 stay separate: `TextField` and `TextArea` over one engine in Lawh, and Midad's document
+   features in Midad, with no flags for them in Lawh.
+3. **Line breaking.** Step 7 does not wait on spec 008 (see the migration order).
+4. **Colour runs.** The styling API is deferred until Midad starts. Neither interface is added now.
+5. **Large single paragraphs.** A guard of 16 to 32 KB per paragraph (R4). The exact value in that range and the
+   behaviour above it are set when the guard is written.
+6. **Preedit placement.** Marked text stays outside the buffer until committed, as R16 says.
+
 ## Open questions
 
-1. **Buffer (owner).** Piece table (recommended), rope, or gap buffer first? The recommendation rests on reviewed
-   arguments, not on a build; the Bayān cost of either is unmeasured. Should a short spike build both behind the
-   interface and fuzz them before step 5? Note: the brief's limit "no C struct pointer deref" is not stated in
-   `work/todo.md` or `docs/lessons/for-ai.md`; I could not confirm it.
-2. **Spec shape.** Neon wants `TextField` and `TextArea` over one engine plus a Midad `EditorView`; Fable warns against
-   one widget carrying editor features behind flags. Is the split in R1 and R2 the intended one?
-3. **Line breaking.** Soft wrap (steps 7 and 9) needs UAX #14, which spec 008 builds. Does step 7 wait for spec 008, or
-   does this spec ship a simple break first?
-4. **Colour runs.** Fable adds a per-paragraph colour-run interface to Lawh for Midad's highlighter. Neon adds a
-   read-only `SpanStyler` hook. Is one interface wanted now, or only when Midad starts?
-5. **Large single paragraphs.** Fable defers chunking of a multi-megabyte single line and wants only a size guard.
-   What is the guard's limit and behaviour?
-6. **Preedit placement.** Neon keeps marked text in the buffer, bypassing undo; Fable keeps it out of the buffer. R16
-   follows Fable. Neon's condition for its choice (a read-only observer that must never see marked text) does not
-   apply today. Confirm.
+Questions 1 to 6 of the first draft are answered under Decisions. The numbers below are kept from that draft.
+
 7. **Accessibility.** The reviews' second question (focused-field accessibility until callbacks land) is out of scope
    here. They disagree on the interim fix: Neon wants a small Objective-C shim or hiding the hidden `NSTextView`;
    Fable wants the field's element kept in the tree and doc 002's no-shim rule kept. Which spec owns it? Also, the

@@ -91,7 +91,8 @@ logical unit. Device pixel size of a window is logical size times scale, rounded
 - R5 Live resize. While the user drags a window edge, the app receives a size change for each step the OS delivers,
   draws a frame at the new size, and presents it before the next step. The frame shown is never the last frame
   stretched. If the app cannot finish a frame in time, the OS may show the last complete frame at its own size,
-  clipped or padded, but never scaled.
+  clipped or padded, but never scaled. A brief clipped frame (top-left gravity, no stretch) is acceptable; the back
+  end never blocks the drag to finish a frame.
 - R6 Other size changes. Programmatic resize, zoom or maximize, fullscreen enter and exit, and tiling (macOS tiling,
   Windows snap, Wayland and X11 tiled or maximized states) each give a size change and a redraw at the new size.
   A fullscreen exit returns to the logical size before entry unless the OS decides otherwise.
@@ -99,12 +100,17 @@ logical unit. Device pixel size of a window is logical size times scale, rounded
   per-frame work (no timers that redraw, no animation steps); a window that is shown again, or exposed in part,
   redraws once, and only the exposed part if the OS reports it. Zero frames are presented while hidden.
 - R8 Scale-changed event. The platform boundary gives the app a distinct event with the new scale and the logical
-  size, separate from `resize`. An app that ignores it still gets a correct frame, since the back end redraws.
+  size, separate from `resize`, never a fake resize: moving a window between displays changes the scale with no
+  size change. The platform also passes the scale on automatically, on the event and into the presenter and the
+  measurer, so an app that ignores the event still gets a correct frame, since the back end redraws. Tests may set
+  the scale by hand. No demo hard-codes a scale.
 - R9 Units and snapping. Layout is computed in logical units. The display list is in device pixels. Before
   rasterising, rect edges, border and underline strokes, caret rects and glyph origins are converted to device
   pixels by one stated rule, so that at 1x a one-unit stroke is one device pixel wide and sharp text stems are not
-  smeared over two pixels. At whole scales the conversion is exact. At fractional scales it follows the policy
-  chosen in open question 1, the same policy for all of rects, strokes and carets.
+  smeared over two pixels. At whole scales the conversion is exact. At fractional scales edges are snapped, not
+  sizes, so adjacent items still touch, and a stroke is at least one device pixel. The same policy holds for rects,
+  strokes, carets and underlines. A glyph baseline (y) is always snapped to a device pixel; glyph x is snapped at 1x
+  only. This changes the goldens.
 - R10 macOS. Scale change is detected by `NSWindowDidChangeBackingPropertiesNotification` and by the view's
   `viewDidChangeBackingProperties`, not by polling alone. Live resize is drawn from the view's `drawRect:` callback
   (or the layer delegate equivalent) during the drag. Both need Bayān callbacks (see Dependencies). Until then the
@@ -148,12 +154,11 @@ logical unit. Device pixel size of a window is logical size times scale, rounded
 - R8: the event carries the new scale and the logical size; a test with a program that ignores the event still
   compares equal to a golden at the new scale.
 - R9: headless tests with no window check that at 1.0 a 1-unit rect and a 1-unit stroke are one device pixel and land
-  on a pixel boundary; that carets and underlines do the same; that glyph origins follow the policy of open question
-  2; and that the same layout at 1.0 and 2.0 gives rects whose device values at 2.0 are exactly twice those at 1.0
+  on a pixel boundary; that carets and underlines do the same; that glyph origins follow the policy of R9 (baseline always snapped, x snapped at 1x only); and that the same layout at 1.0 and 2.0 gives rects whose device values at 2.0 are exactly twice those at 1.0
   for whole-unit input.
-- Native runs: `scripts/ui-check-macos.sh` runs each case at 1x and 2x (goldens for both, selected by the main
-  display's scale or forced by a flag that sets the scale on the hidden host), so that a 1x display no longer fails
-  with a size message.
+- Native runs: `scripts/ui-check-macos.sh` runs each case at 1x and 2x. The goldens are made with the scale forced
+  to 1.0 (a flag that sets the scale on the hidden host), so that a 1x display no longer fails with a size message.
+  One run on a real 1x display is recorded when one is available.
 - R10, R11, R12: not run until those back ends land. For R10 after callbacks, the live resize test above passes
   without the expected-fail mark. For R11 and R12 the same scripted tests (scale change, live resize, hidden window)
   run on Windows and Linux, with the same counts.
@@ -174,25 +179,21 @@ logical unit. Device pixel size of a window is logical size times scale, rounded
 - The Windows and Linux back ends do not exist. R11 and R12 are specification only.
 - The macOS back end and its UI driver are on branch `feat/007-ui-driver`. This spec assumes that branch is merged.
 
-## Open questions
+## Decisions (owner, 2026-12-11)
 
-1. **Snapping policy at fractional scales.** At 125, 150 and 175 % a logical unit is not a whole number of device
-   pixels. Choices: (a) round each edge to the nearest device pixel, so that sizes vary by a pixel between items;
-   (b) round position and size so that adjacent items still touch (snap edges, not sizes); (c) keep geometry
-   fractional and let the rasteriser blend. Recommendation: (b) for rects, strokes, carets and underlines, as
-   browsers do, with a one-device-pixel minimum for strokes.
-2. **Glyph positions.** Do glyph origins snap to whole device pixels, or stay subpixel? Snapping is crisper at 1x and
-   keeps stems identical; subpixel positions space text more evenly at small sizes and fractional scales.
-   Recommendation: snap the baseline (y) always, and snap x at 1x only. This changes goldens and needs the owner's
-   choice.
-3. **Scale event versus `resize`.** R8 adds a distinct event. The alternative is to keep sending only `resize`
-   (as `step()` does today) and add the scale to its payload. Which one does the platform boundary
-   (docs/architecture/001-platform-boundary.md) take?
-4. **Who owns the scale in the app.** Today the demo makes `HostPresenter` at 1.0 and the measurer at 1.0. Should
-   the platform give the scale once and every layer read it, or should each layer be told by the app on the scale
-   event?
-5. **Goldens at 1x.** Are 1x goldens written on a real 1x display, or produced by forcing the hidden host to scale 1.0
-   on a Retina Mac? The second is repeatable but does not prove the real display path.
-6. **Resize while the frame is late.** R5 allows the OS to show the last complete frame clipped or padded. On macOS
-   this means setting the layer's content gravity so that it is not stretched. Is a brief clipped frame acceptable,
-   or must the app block the drag until the frame is done?
+The owner went with where Claude and Neon agree.
+
+1. **Snapping at fractional scales.** Snap edges, not sizes, so adjacent items still touch; the minimum stroke is
+   1 device pixel. The first draft's options (a) and (b) described the same thing; (c), fractional geometry blended
+   by the rasteriser, is rejected. Applies to rects, strokes, carets and underlines (R9).
+2. **Glyph positions.** The baseline (y) is always snapped to a device pixel; x is snapped at 1x only. This changes
+   the goldens (R9).
+3. **Scale event.** A separate scale-changed event, not a fake `resize`, because moving a window between displays
+   changes the scale with no size change (R8).
+4. **Who owns the scale.** The platform passes it on automatically, on the event and into the presenter and the
+   measurer, because the spec promises that an app that ignores scale still draws correctly. Tests can set it by
+   hand. The demo window hard-codes 1.0 today and must stop (R8).
+5. **Goldens at 1x.** Goldens with the scale forced to 1.0, plus one recorded run on a real 1x display when one is
+   available (native runs).
+6. **Resize while the frame is late.** A brief clipped frame during resize (top-left gravity, no stretch) is
+   acceptable; the drag is never blocked (R5).
