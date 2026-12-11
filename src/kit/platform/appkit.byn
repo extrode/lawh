@@ -95,6 +95,10 @@ extern c {
     c_void*? CGEventCreateKeyboardEvent(c_void*? source, c_ushort code, bool down)
     void CGEventKeyboardSetUnicodeString(c_void* event, c_ulong count, u16* chars)
     void CGEventSetFlags(c_void* event, u64 flags)
+    c_void*? CGEventCreateScrollWheelEvent2(c_void*? source, c_int units, c_uint wheels, c_int wheel1, c_int wheel2, c_int wheel3)
+    void CGEventSetLocation(c_void* event, CGPoint location)
+    c_uint CGMainDisplayID()
+    CGRect CGDisplayBounds(c_uint display)
 }
 
 @link(framework: "ImageIO")
@@ -123,6 +127,7 @@ extern c {
     @cName("objc_msgSend") c_double sendForDouble(c_void* receiver, c_void* selector)
     @cName("objc_msgSend") CGRect sendForRect(c_void* receiver, c_void* selector)
     @cName("objc_msgSend") CGPoint sendForPoint(c_void* receiver, c_void* selector)
+    @cName("objc_msgSend") CGPoint sendPointForPoint(c_void* receiver, c_void* selector, CGPoint point)
     @cName("objc_msgSend") c_ulong sendUlongForUlong(c_void* receiver, c_void* selector, c_ulong n)
     @cName("objc_msgSend") bool sendCString(c_void* receiver, c_void* selector, u8* buffer, c_ulong max, c_ulong encoding)
     @cName("objc_msgSend") c_void*? sendForObj(c_void* receiver, c_void* selector, c_void* obj)
@@ -168,6 +173,14 @@ const eventOtherMouseDown: i64 = 25
 const eventOtherMouseUp: i64 = 26
 const eventOtherMouseDragged: i64 = 27
 const eventKeyDown: i64 = 10
+const eventScrollWheel: i64 = 22
+
+/// Points one line of a wheel's scroll is worth (AppKit gives line deltas when `hasPreciseScrollingDeltas` is false;
+/// CoreGraphics's own scale between lines and pixels is about 10 too).
+const pointsPerLine: f64 = 10.0
+
+/// CGScrollEventUnit `kCGScrollEventUnitPixel`.
+const scrollUnitPixel: i32 = 0
 /// NSEvent.h `NSEventModifierFlagShift`, `…Control`, `…Option`, `…Command` (CGEventFlags uses the same bits).
 const flagShift: u64 = 131072
 const flagControl: u64 = 262144
@@ -222,6 +235,27 @@ public struct Native {
         return false if b.length == 0 || b[0] == 32
         let n: i64 = b[0] < 0x80 ? 1 : b[0] < 0xe0 ? 2 : b[0] < 0xf0 ? 3 : 4
         return b.length == n && Native.typed(s) is not null
+    }
+
+    /// `e` with `shift`, `ctrl`, `alt` and `cmd` set from AppKit modifier flags `flags`.
+    public static PlatformEvent held(PlatformEvent e, by u64 flags) {
+        var h = e
+        h.shift = (flags & flagShift) != 0
+        h.ctrl = (flags & flagControl) != 0
+        h.alt = (flags & flagOption) != 0
+        h.cmd = (flags & flagCommand) != 0
+        return h
+    }
+
+    /// The AppKit modifier flags of `e`'s `shift`, `ctrl`, `alt` and `cmd`: the inverse of `held`.
+    public static u64 flagsOf(PlatformEvent e) {
+        return (e.shift ? flagShift : u64(0)) | (e.ctrl ? flagControl : u64(0)) | (e.alt ? flagOption : u64(0)) | (e.cmd ? flagCommand : u64(0))
+    }
+
+    /// A scroll delta of AppKit's `scrollingDeltaX`/`scrollingDeltaY` in points: a precise (pixel) delta as it is, a
+    /// wheel's line delta times `pointsPerLine`.
+    public static f64 scrollPoints(f64 delta, for bool precise) {
+        return precise ? delta : delta * pointsPerLine
     }
 
     /// The button held by a dragged event of AppKit type `type` (left 0, right 1, other 2), or null for another type.
@@ -848,9 +882,24 @@ struct NativeHost {
                 } else if m.button == 2 {
                     type = m.kind == .mouseDown ? eventOtherMouseDown : (m.kind == .mouseUp ? eventOtherMouseUp : eventOtherMouseDragged)
                 }
-                let flags = m.shift ? flagShift : u64(0)
+                let flags = Native.flagsOf(m)
                 let e = sendMouseEvent(objc_getClass(c"NSEvent"), sel_registerName(c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), c_ulong(u64(type)), at, flags: c_ulong(flags), time: c_double(0.0), window: number, ctx: null, number: c_long(0), clicks: c_long(m.clicks), pressure: c_float(1.0)) ?? panic("kit.platform: no mouse event")
                 callObjBool(app, sel_registerName(c"postEvent:atStart:"), e, flag: false)
+                return 1
+            }
+            if f.length >= 6 && f[0] == "scroll" {
+                let m = platformEvent(script[scriptAt - 1]) ?? panic($"kit.platform: cannot drive a window with `{script[scriptAt - 1]}`")
+                let size = contentSize()
+                // A scroll is a CGEvent in global display coordinates (origin top left of the main display) over
+                // the window, wrapped as an NSEvent: the content point to the window's, to the screen's, flipped.
+                let onScreen = sendPointForPoint(w, sel_registerName(c"convertPointToScreen:"), CGPoint { x: m.x, y: size.height - m.y })
+                let main = CGDisplayBounds(CGMainDisplayID())
+                let ev = CGEventCreateScrollWheelEvent2(null, c_int(scrollUnitPixel), c_uint(2), c_int(i32(m.dy)), c_int(i32(m.dx)), c_int(0)) ?? panic("kit.platform: no CGEvent")
+                CGEventSetLocation(ev, CGPoint { x: onScreen.x, y: main.h - onScreen.y })
+                CGEventSetFlags(ev, Native.flagsOf(m))
+                let e = sendForObj(objc_getClass(c"NSEvent"), sel_registerName(c"eventWithCGEvent:"), ev) ?? panic("kit.platform: no scroll event")
+                callObjBool(app, sel_registerName(c"postEvent:atStart:"), e, flag: false)
+                CFRelease(ev)
                 return 1
             }
             if f.length == 2 && f[0] == "insert" {
@@ -1004,28 +1053,41 @@ struct NativeHost {
         let down = type == eventMouseDown || type == eventRightMouseDown || type == eventOtherMouseDown
         let up = type == eventMouseUp || type == eventRightMouseUp || type == eventOtherMouseUp
         let drag = Native.dragButton(type)
-        let mouse = down || up || type == eventMouseMoved || drag is not null
+        let scroll = type == eventScrollWheel
+        let mouse = down || up || type == eventMouseMoved || drag is not null || scroll
         return null if !mouse
         // A driven window's moves are all posted as drags: a plain move is the real pointer passing over it.
         return null if driven && type == eventMouseMoved
         unsafe because "object is a live NSEvent of this call" {
             let event = bitcast<c_void*>(object)
-            let from = sendMaybe(event, sel_registerName(c"window")) ?? return null
-            return null if bitcast<i64>(from) != window
-            let p = sendForPoint(event, sel_registerName(c"locationInWindow"))
+            var p = sendForPoint(event, sel_registerName(c"locationInWindow"))
+            if let from = sendMaybe(event, sel_registerName(c"window")) {
+                return null if bitcast<i64>(from) != window
+            } else {
+                // A driven scroll is a CGEvent wrapped by NSEvent, which gives it no window: its location is the
+                // screen's, taken into the window's.
+                return null if !(driven && scroll)
+                p = sendPointForPoint(bitcast<c_void*>(window), sel_registerName(c"convertPointFromScreen:"), p)
+            }
             let size = contentSize()
             let at = Native.mousePoint(PlatformPoint { x: p.x, y: p.y }, for: size.width, by: size.height) ?? return null
-            let held = (u64(sendForUlong(event, sel_registerName(c"modifierFlags"))) & flagShift) != 0
+            let flags = u64(sendForUlong(event, sel_registerName(c"modifierFlags")))
+            if scroll {
+                let precise = sendForBool(event, sel_registerName(c"hasPreciseScrollingDeltas"))
+                let dx = Native.scrollPoints(f64(sendForDouble(event, sel_registerName(c"scrollingDeltaX"))), for: precise)
+                let dy = Native.scrollPoints(f64(sendForDouble(event, sel_registerName(c"scrollingDeltaY"))), for: precise)
+                return Native.held(PlatformEvent { kind: .scroll, x: at.x, y: at.y, dx: dx, dy: dy, precise: precise }, by: flags)
+            }
             // clickCount is read only from a press or release: it raises on other events.
             let clicks = down || up ? i64(sendForLong(event, sel_registerName(c"clickCount"))) : 1
             // An other-button event is button 2 or above. One made by mouseEventWithType: (a driven window's
             // middle-click) has no way to set buttonNumber and reports 0: it is the middle button.
             let number = other ? i64(sendForLong(event, sel_registerName(c"buttonNumber"))) : 0
             let button: i64 = right ? 1 : other ? (number < 2 ? 2 : number) : 0
-            return PlatformEvent { kind: .mouseDown, x: at.x, y: at.y, shift: held, clicks: clicks, button: button } if down
-            return PlatformEvent { kind: .mouseUp, x: at.x, y: at.y, shift: held, clicks: clicks, button: button } if up
+            return Native.held(PlatformEvent { kind: .mouseDown, x: at.x, y: at.y, clicks: clicks, button: button }, by: flags) if down
+            return Native.held(PlatformEvent { kind: .mouseUp, x: at.x, y: at.y, clicks: clicks, button: button }, by: flags) if up
             // Moved (no button) and dragged (a button down) both: the consumer knows which from the down and up.
-            return PlatformEvent { kind: .mouseMove, x: at.x, y: at.y, shift: held, button: drag ?? 0 }
+            return Native.held(PlatformEvent { kind: .mouseMove, x: at.x, y: at.y, button: drag ?? 0 }, by: flags)
         }
     }
 
