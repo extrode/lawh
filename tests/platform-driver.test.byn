@@ -1,0 +1,215 @@
+// Tests of spec 007 T3 and T4 on the fake backend: the `--driver` channel's request parser and lines, the idle rule
+// and seq tracking, and the accessibility publisher's diff (element reuse by id, only changed attributes set).
+import kit.platform
+import kit.ui.node
+
+/// A sink that records each call as a line and gives handles 1, 2, 3, ...
+struct DriverTestSink : IAxSink {
+    List<string> log
+    i64 next = 0
+
+    public i64 make(ref this, AxNode node, for i64 parent) uses alloc {
+        next += 1
+        log.append($"make {next} {node.name} under {parent}")
+        return next
+    }
+
+    public void set(ref this, AxField field, for i64 handle, from AxNode node, at AxFrame local) uses alloc {
+        log.append($"set {field} {handle}")
+    }
+
+    public void attach(ref this, List<i64> children, to i64 parent) uses alloc {
+        var sb = StrBuf()
+        for c in children {
+            sb.append($" {c}")
+        }
+        log.append($"attach {parent}:{sb.finish()}")
+    }
+
+    public void mirror(ref this, AxNode node) uses alloc {
+        log.append($"focus {node.name}")
+    }
+
+    public void drop(ref this, i64 handle) uses alloc {
+        log.append($"drop {handle}")
+    }
+
+    public void post(ref this, AxNote note, to i64 handle) uses alloc {
+        log.append($"post {note} {handle}")
+    }
+
+    bool has(ref this, string line) {
+        for l in log {
+            return true if l == line
+        }
+        return false
+    }
+}
+
+AxNode driverTestNode(i32 slot, for i32 parent, as string name, at f64 x) {
+    return AxNode {
+        id: NodeId { slot: slot, generation: 1 }, parent: parent, role: parent < 0 ? Role.window : Role.button,
+        name: name, value: "", testId: "", frame: AxFrame { x: x, y: 0.0, w: 10.0, h: 10.0 }, enabled: true,
+        focused: false, selStart: -1, selEnd: -1
+    }
+}
+
+/// window > a, b.
+List<AxNode> driverTestTree() uses alloc {
+    var nodes = List<AxNode>()
+    nodes.append(AxNode {
+        id: NodeId { slot: 0, generation: 1 }, parent: -1, role: .window, name: "w", value: "", testId: "",
+        frame: AxFrame { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, enabled: true, focused: false, selStart: -1, selEnd: -1
+    })
+    nodes.append(driverTestNode(1, for: 0, as: "a", at: 0.0))
+    nodes.append(driverTestNode(2, for: 0, as: "b", at: 20.0))
+    return nodes
+}
+
+List<NodeId> driverTestOrder(List<AxNode> nodes) uses alloc {
+    var order = List<NodeId>()
+    for n in nodes {
+        order.append(n.id)
+    }
+    return order
+}
+
+test "007 T4: each request line parses" {
+    let s = DriverRequest.parse("snap tmp/a b.png")
+    assert s.kind == .snap && s.path == "tmp/a b.png"
+    let v = DriverRequest.parse("set-value 3 6162")
+    assert v.kind == .setValue && v.slot == 3 && v.text == "ab"
+    let e = DriverRequest.parse("set-value 4 ")
+    assert e.kind == .malformed
+    let sel = DriverRequest.parse("set-selection 5 1 2")
+    assert sel.kind == .setSelection && sel.slot == 5 && sel.start == 1 && sel.end == 2
+    let p = DriverRequest.parse("press 7")
+    assert p.kind == .press && p.slot == 7
+    let h = DriverRequest.parse("hit 1.5 20")
+    assert h.kind == .hit && h.x == 1.5 && h.y == 20.0
+    assert DriverRequest.parse("quit").kind == .quit
+}
+
+test "007 T4: malformed request lines give a reason" {
+    for line in ["", "bogus 1", "snap", "snap ", "quit now", "hit 1", "hit x 2", "press", "press 1 2", "press -1",
+                 "press x", "set-value 1", "set-value 1 6g", "set-value 1 616", "set-selection 1 2", "set-selection 1 -2 3",
+                 "set-selection 1 a 3"] {
+        let r = DriverRequest.parse(line)
+        assert r.kind == .malformed
+        assert r.error != ""
+    }
+    assert DriverRequest.parse("bogus 1").error == "unknown request `bogus 1`"
+    assert DriverRequest.parse("press 1 2").error == "press: wrong number of fields in `press 1 2`"
+}
+
+test "007 T4: ready names the pid and the window" {
+    assert DriverChannel.ready(42, at: 7) == "ready 42 7"
+}
+
+test "007 T4: idle is written only when nothing waits, once per change" {
+    var c = DriverChannel.make()
+    assert c.idle(1, busy: true, blink: false) is null
+    assert (c.idle(1, busy: false, blink: false) ?? "none") == "idle 1 0"
+    assert c.idle(1, busy: false, blink: false) is null
+    assert (c.idle(2, busy: false, blink: false) ?? "none") == "idle 2 0"
+    assert (c.idle(2, busy: false, blink: true) ?? "none") == "idle 2 0 blink"
+    assert c.idle(3, busy: true, blink: false) is null
+}
+
+test "007 T4: seq is the last stamp taken; an unstamped event leaves it" {
+    var c = DriverChannel.make()
+    c.stamp(5)
+    assert c.seq == 5
+    c.stamp(0)
+    assert c.seq == 5
+    assert (c.idle(1, busy: false, blink: false) ?? "none") == "idle 1 5"
+    c.stamp(6)
+    assert (c.idle(1, busy: false, blink: false) ?? "none") == "idle 1 6"
+}
+
+test "007 T4: stdin bytes become lines only when whole" {
+    var c = DriverChannel.make()
+    c.push("hit 1".bytes)
+    assert c.take() is null
+    c.push(" 2\nquit\npr".bytes)
+    assert (c.take() ?? "none") == "hit 1 2"
+    assert (c.take() ?? "none") == "quit"
+    assert c.take() is null
+}
+
+test "007 T4: the fake backend takes answers as calls and publishes nothing" {
+    var p = Platform.fake(List<string>())
+    assert !p.hasChannel
+    let nodes = driverTestTree()
+    let order = driverTestOrder(nodes)
+    p.publish(nodes, by: order.span)
+    assert p.calls.length == 0
+    p.answer("node 3")
+    assert p.calls.length == 1 && p.calls[0] == "node 3"
+}
+
+test "007 T3: the first publish makes, sets and attaches front to back" {
+    var sink = DriverTestSink { log: List<string>() }
+    var pub = AxPublisher.make()
+    let nodes = driverTestTree()
+    let order = driverTestOrder(nodes)
+    pub.publish(nodes, by: order.span, through: sink)
+    assert pub.count == 2
+    assert sink.has("make 1 a under 0") && sink.has("make 2 b under 0")
+    assert sink.has("set frame 1") && sink.has("set enabled 1")
+    assert !sink.has("set value 1") && !sink.has("set identifier 1")
+    // b paints over a: b first.
+    assert sink.has("attach 0: 2 1")
+    assert sink.has("post layout 0")
+}
+
+test "007 T3: the same ids keep their elements and only changes are set" {
+    var sink = DriverTestSink { log: List<string>() }
+    var pub = AxPublisher.make()
+    var nodes = driverTestTree()
+    let order = driverTestOrder(nodes)
+    pub.publish(nodes, by: order.span, through: sink)
+    let a = pub.handle(nodes[1].id)
+    sink.log.clear()
+    pub.publish(nodes, by: order.span, through: sink)
+    assert sink.log.length == 0
+    nodes[1].value = "x"
+    pub.publish(nodes, by: order.span, through: sink)
+    assert pub.handle(nodes[1].id) == a
+    assert sink.log.length == 2 && sink.log[0] == $"set value {a}" && sink.log[1] == $"post value {a}"
+    sink.log.clear()
+    nodes[2].frame.x = 30.0
+    pub.publish(nodes, by: order.span, through: sink)
+    assert sink.log.length == 2 && sink.log[0] == "set frame 2" && sink.log[1] == "post layout 0"
+}
+
+test "007 T3: a removed id drops its element" {
+    var sink = DriverTestSink { log: List<string>() }
+    var pub = AxPublisher.make()
+    var nodes = driverTestTree()
+    let order = driverTestOrder(nodes)
+    pub.publish(nodes, by: order.span, through: sink)
+    nodes.remove(from: 1, until: 2)
+    sink.log.clear()
+    pub.publish(nodes, by: order.span, through: sink)
+    assert pub.count == 1
+    assert sink.has("drop 1") && sink.has("attach 0: 2")
+    assert pub.handle(NodeId { slot: 1, generation: 1 }) == 0
+}
+
+test "007 T3: the focused node goes to the input view, out of the children" {
+    var sink = DriverTestSink { log: List<string>() }
+    var pub = AxPublisher.make()
+    var nodes = driverTestTree()
+    nodes[1].focused = true
+    let order = driverTestOrder(nodes)
+    pub.publish(nodes, by: order.span, through: sink)
+    assert sink.has("attach 0: -1 2")
+    assert sink.has("focus a") && sink.has("post focus -1")
+    sink.log.clear()
+    nodes[1].selStart = 1
+    nodes[1].selEnd = 1
+    pub.publish(nodes, by: order.span, through: sink)
+    assert sink.has("focus a") && sink.has("post selection -1")
+    assert !sink.has("post focus -1")
+}
