@@ -15,5 +15,5 @@ Plan: ./008-plan.md
 - [x] T10 Editing round trips over the corpus — files: `tests/torture-edit*.test.byn` — covers: R7 — done when: law candidate 2 holds on every corpus text
 - [ ] T11 Fuzz and performance budgets — files: `tests/torture-fuzz.test.byn`, `tools/torture/{fuzz,perf}.byn`, `budgets.txt`, `scripts/torture.sh --fuzz` — covers: R8, R9 — done when: zero findings in budget; budgets stored
 - [x] T12 CoreText reference comparison and native goldens (macOS) — files: `tools/native/`, deviations file — covers: R6, R4 (native) — done when: no unexplained difference
-- [ ] T13 Report complete (text + HTML), remaining gaps named with owners — files: `tools/torture/report.byn`, `scripts/torture.sh` — covers: R10, R1 (final) — done when: report opens from the file system; map check clean
+- [x] T13 Report complete (text + HTML), remaining gaps named with owners — files: `tools/torture/report.byn`, `scripts/torture.sh` — covers: R10, R1 (final) — done when: report opens from the file system; map check clean
 - [x] T14 Draft the three law candidates as proposed (`/laws new`) — files: `docs/laws/` — covers: Law candidates — done when: files exist with status proposed (enacting is the owner's)
