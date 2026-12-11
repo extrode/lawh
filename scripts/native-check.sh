@@ -66,6 +66,20 @@ if parity caret-moved caret >/dev/null; then
   echo "native-check: a snapshot one key apart passed the pixel check" >&2
   fail=1
 fi
+# Wrong colour on the glyph edges only: every pixel already over 3 from the Swift host's gets 60 more red.
+python3 -I - "$dir/caret-native.bmp" "$dir/caret-swift.bmp" "$dir/tinted-native.bmp" <<'PY'
+import struct, sys
+a = bytearray(open(sys.argv[1], "rb").read()); b = open(sys.argv[2], "rb").read()
+start = struct.unpack_from("<I", a, 10)[0]
+for i in range(start, len(a) - 3, 4):
+    if max(abs(a[i + k] - b[i + k]) for k in range(4)) > 3:
+        a[i + 2] = min(255, a[i + 2] + 60) if a[i + 2] < 128 else a[i + 2] - 60
+open(sys.argv[3], "wb").write(a)
+PY
+if "$dir/pixel-parity" "$dir/tinted-native.bmp" "$dir/caret-swift.bmp" >/dev/null; then
+  echo "native-check: glyph edges in another colour passed the pixel check" >&2
+  fail=1
+fi
 
 [[ $fail == 0 ]] && echo "native-check: ${#cases[@]} shaping cases and 2 snapshots match the Swift host"
 exit $fail
