@@ -192,13 +192,15 @@ ui.setText(name, to: "…")
 - The app loop:
 ```
 let e = p.nextEvent()                               // platform.byn:474
-continue if ui.handle(e, to: ref p)                 // a control used it
-switch e.kind {
-    case .control: …                                // e.source says which control, e.key what happened
-    case .key: …                                    // chords no control used (R7a)
+if !ui.handle(e, to: ref p) {                       // false: no control used it
+    switch e.kind {
+        case .control: …                            // e.source says which control, e.key what happened
+        case .key: …                                // chords no control used (R7a)
+    }
 }
-ui.frame(to: ref p, through: app)                   // style, layout, record, present, publish accessibility
+ui.frame(to: ref p, through: app)                   // after every event, used or not: style, layout, record, present, publish accessibility
 ```
+(Corrected 2026-12-12 at T4: the first draft skipped `ui.frame` when a control used the event, so a press would not redraw.)
 - A control event is a `PlatformEvent` with `kind: .control`, `source` (the node's key, as `Access.key` gives it,
   `access.byn:9`), `key` naming what happened from a closed list (`press`, `change`, `submit`, `scroll`, `select`,
   `activate`, `dismiss`, `command`, `settings`), and the number fields for values. The kit posts it with
