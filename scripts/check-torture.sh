@@ -29,7 +29,7 @@ done < "$gaps"
 
 named=$(printf '%s\n%s\n' "$tests" "$ids" | grep . | sort -u || true)
 for id in $named; do
-  echo "$rows" | grep -qx "$id" || fail "$id is named by a test or gap line but is not a taxonomy row"
+  grep -qx "$id" <<< "$rows" || fail "$id is named by a test or gap line but is not a taxonomy row"
 done
 
 for id in $rows; do
