@@ -101,3 +101,5 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Midad board 2026-12-11: copy `CTRunGetGlyphsPtr`/`CTRunGetPositionsPtr` data before releasing the CTRun (check src/kit/platform/appkit.byn shaping path).
 - Midad board 2026-12-11: fallback fonts need a retained `CTFontRef` table behind `ShapedGlyph.font`, released with the shaper.
 - Midad board 2026-12-11: `drawGlyphs` could take spans instead of per-frame lists (perf, not correctness).
+- 2026-12-11 (007 T11): driver trace files carry no before/after PNGs: the server never calls `Trace.attach` (`src/kit/driver/client.byn`).
+- 2026-12-11 (007 T11): `tools/driver/gen-viewer.byn` only regenerates the template (`--check`); there is no CLI that renders a saved trace JSON into a page.
