@@ -4,13 +4,13 @@ Plan: ./006-plan.md
 - [x] T1 Catalogue doc — files: docs/architecture/005-text-editing-defaults.md — covers: R1 — done when: one table
   per OS (mac, windows, gtk), a row per behavior with key/gesture, command, source URL, and status
   (`implemented` / `unsourced` / `deferred`); the conflicts are resolved as in the plan
-- [ ] T2 Chord key events — files: src/kit/platform/{platform,appkit,options}.byn, demo, tests, scripts — covers:
+- [x] T2 Chord key events — files: src/kit/platform/{platform,appkit,options}.byn, demo, tests, scripts — covers:
   R6 — done when: chords `[ctrl-][alt-][shift-][cmd-]key` come from `Native.keyEvent`/`keyFor` and `--keys`; the old
   names are migrated; the bayan tests, demo-check and ui-check pass
-- [ ] T3 Clicks, buttons, tick, focus events — files: platform.byn, appkit.byn, options.byn — covers: R3, R4,
+- [x] T3 Clicks, buttons, tick, focus events — files: platform.byn, appkit.byn, options.byn — covers: R3, R4,
   R9 — done when: `clicks`/`button` and the `.tick`/`.focus` kinds round-trip through event lines; the native
   backend sends `clickCount`, ticks and focus; the scripts `click:XxY*N`, `middle-click:`, `wait:`, `focus:` work
-- [ ] T4 Platform calls: clipboard, pointer, settings — files: platform.byn, appkit.byn, 001-platform-boundary.md —
+- [x] T4 Platform calls: clipboard, pointer, settings — files: platform.byn, appkit.byn, 001-platform-boundary.md —
   covers: R4, R7, R9 — done when: the fake records them and holds the clipboard in memory; on a Mac they use
   NSPasteboard, NSCursor and `+[NSEvent doubleClickInterval]`; tests cover both
 - [x] T5 Conventions, commands, bindings — files: src/kit/ui/edit/{convention,commands,bindings}.byn,
