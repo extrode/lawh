@@ -32,6 +32,7 @@ board="lawh-ui-check-$$"
 trap 'exit 130' INT TERM
 build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "ui-check: cannot build $1" >&2; exit 1; }; }
 build tools/native/pixel-parity.byn "$dir/pixel-parity"
+build tools/native/clipboard.byn "$dir/clipboard"
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 
@@ -126,6 +127,13 @@ if [[ $layout == com.apple.keylayout.US || $layout == com.apple.keylayout.ABC ]]
     || { echo "ui-check: compose: the window's last frame differs from the composed text's" >&2; fail=1; }
 else
   echo "ui-check: compose: skipped, keyboard layout is ${layout:-unknown}, not US or ABC" >&2
+fi
+
+# The private pasteboard is released when its window closes: nothing is left on it.
+read -r _ held < <("$dir/clipboard" "$board" peek | grep '^held ') || true
+if [[ "${held:-?}" != 0 ]]; then
+  echo "ui-check: the pasteboard $board still holds ${held:-?} bytes after the runs" >&2
+  fail=1
 fi
 
 # Negative control: the resize script one key short must not pass as its golden.
