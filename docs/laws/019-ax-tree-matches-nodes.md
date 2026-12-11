@@ -24,3 +24,6 @@ Seeded random operations (300 seeds x 40 steps), compared after each step with a
 Mutation: `parents.append(me + 1)` in `Table.axTree`; L019 failed with "seed 288, step 4 (append): element 1: parent 1
 want 0". The proof covers the kit-level tree in window points; the screen-point conversion is checked with the macOS
 publisher (007 T3). The root keeps its box under `display: none` (it is the window), so the proof never hides it.
+011 T6: value, selection and tick are capabilities; the proof gives a text value to any node and the toggle to random
+nodes, and its oracle reads none of them from the role. Mutation: tick `off` for slot 1 when ticked; L019 failed with
+"seed 5, step 34 (toggle): element 1: tick off want on".
