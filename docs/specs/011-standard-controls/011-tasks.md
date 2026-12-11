@@ -22,7 +22,7 @@ plan's "law 020-023" are L023-L026 here, since L020-L022 are the 008 text laws (
 - [x] T14 Canvas — files: `canvas.byn` — covers: R3, R6 — done when: raw key/text/pointer/scroll events arrive tagged in node coordinates; canvas in tab order; unused chord passes on; multi-rect paint question settled in the change
 - [x] T15 Status bar (composite, public calls only) — files: `status.byn` — covers: R3, R6 — done when: tests pass; register test shows only public builder imports
 - [x] T16 Command registry; buttons/checkboxes bound to commands; chord lookup — files: `command.byn` — covers: R9 — done when: disabling a command disables every bound control in one frame; a chord posts one `command` event
-- [ ] T17 Overlay facility — files: `overlay.byn` — covers: R6, R10 — done when: edge flip, Escape/outside-press dismissal, modal blocks hits below; overlay goldens
+- [x] T17 Overlay facility — files: `overlay.byn` — covers: R6, R10 — done when: edge flip, Escape/outside-press dismissal, modal blocks hits below; overlay goldens
 - [ ] T18 Context menu (kit surface, from command ids) — files: `menu.byn` — covers: R6, R9, R10 — done when: secondary press and menu key open it; arrows/Return work; state from registry
 - [ ] T19 Dialog and alert — files: `dialog.byn` — covers: R6, R10, LC4 — done when: Tab stays inside; closing returns focus
 - [ ] T20 Native macOS menu bar from the registry (internal hook) — files: `src/kit/platform/appkit.byn`, `menubar.byn` — covers: R6, R9 — done when: menu pick and shortcut post the same `command` event; enabled/ticked follow the registry; register entry written
