@@ -84,7 +84,7 @@ fi
 
 # A 0x0 frame must not panic; a frame presented with no draw must come out empty.
 if "$dir/frames" "$dir/empty.png" "$dir/cleared.png" >/dev/null; then
-  sips -s format bmp "$dir/cleared.png" --out "$dir/cleared.bmp" >/dev/null
+  sips -s format bmp "$dir/cleared.png" --out "$dir/cleared.bmp" >/dev/null || { echo "native-check: cannot convert cleared.png" >&2; exit 1; }
   python3 -I - "$dir/cleared.bmp" <<'PY' || { echo "native-check: a frame with no draw kept the last frame's pixels" >&2; fail=1; }
 import struct, sys
 a = open(sys.argv[1], "rb").read()
