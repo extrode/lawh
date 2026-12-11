@@ -1,7 +1,9 @@
 // kit.ui.shape: text through the platform's shaper into layout and the display list
 // (docs/plans/2026-12-10-003-first-window.md). A paragraph is resolved for BiDi and shaped once per text change, one
 // `shapeRun` per level run; `measure` and `place` then break lines from the cached advances without calling the
-// platform. Lines break greedily after spaces; a paragraph holds no line break.
+// platform. Lines are filled by `LineFill` (kit.ui.text) at the UAX #14 opportunities, only where the shaper reported
+// a cluster start. Hard break characters (BK, CR, LF, NL) end lines and are never shaped: each level run is cut at
+// them, and they advance 0. U+2029 also ends a BiDi paragraph: a handle holds one or more, each resolved on its own.
 import kit.platform
 import kit.ui.layout
 import kit.ui.render.contract
@@ -39,25 +41,39 @@ struct CachedGlyph {
     i64 cluster
 }
 
-/// A paragraph: its bytes, BiDi resolution, glyphs grouped by level run (each group in visual order), and the
-/// break segments: `[segStart[i], segStart[i + 1])` is a word with the spaces after it.
+/// One BiDi paragraph of a handle: the bytes `[start, until)`, U+2029 last when one ends it. Its offsets are
+/// relative to `start`.
+struct BidiPart {
+    i64 start
+    i64 until
+    BidiParagraph bidi
+}
+
+/// One `shapeRun` call: the bytes `[start, until)` and its glyphs, `glyphs[first..past]`.
+struct ShapedSpan {
+    i64 start
+    i64 until
+    i64 first
+    i64 past
+}
+
+/// A paragraph: its bytes, BiDi paragraphs, glyphs grouped by shaped span (each group in visual order), and per
+/// byte the advances, break kinds (LineFill's inputs), the span holding it (-1 for a hard break) and the lowest and
+/// highest index of a glyph whose cluster starts there (-1 for none).
 struct ShapedParagraph {
     List<u8> text
-    BidiParagraph bidi
+    List<BidiPart> parts
     f64 size
     f64 lineHeight
     List<CachedGlyph> glyphs
-    List<i64> segStart
-    /// Per segment: the width of its word and of the spaces after it.
-    List<f64> wordWidth
-    List<f64> spaceWidth
-}
-
-/// One broken line: the bytes `[from, until)`, trailing spaces excluded, and its width.
-public struct TextLine {
-    public i64 from
-    public i64 until
-    public f64 width
+    List<ShapedSpan> spans
+    List<i64> spanAt
+    List<i64> glyphFirst
+    List<i64> glyphLast
+    List<BreakKind> breaks
+    List<f64> advances
+    /// The sum of the advances.
+    f64 total
 }
 
 /// The platform-backed measurer (spec 004 R2): layout gets sizes from glyph advances the host shaped.
@@ -65,7 +81,7 @@ public struct PlatformMeasurer : IMeasurer {
     public FontTable fontTable
     /// Device pixels per point; shaping sizes are in points.
     public f64 scale = 1.0
-    /// `shapeRun` calls made (A7: once per level run per text change).
+    /// `shapeRun` calls made (A7: once per level run, cut at hard breaks, per text change).
     public i64 shapes = 0
     List<ShapedParagraph> paras
 
@@ -89,131 +105,125 @@ public struct PlatformMeasurer : IMeasurer {
     ShapedParagraph shape(ref this, string content, through ref Platform p, at f64 size, by f64 lineHeight)
         uses alloc, console, suspend {
         let text = content.bytes
-        let bidi = Bidi.resolve(text, as: .detect)
-        let whole = bidi.line(from: 0, until: text.length)
-        var glyphs = List<CachedGlyph>()
-        for run in whole.runs {
-            let got = p.shapeRun(text[run.start..run.until], at: size, rtl: run.level % 2 == 1)
-            shapes += 1
-            for g in got {
-                glyphs.append(CachedGlyph { font: fontTable.index(g.font), glyph: g.glyph, advance: g.advance * scale,
-                                            dx: g.dx * scale, dy: g.dy * scale, cluster: run.start + g.cluster })
+        let n = text.length
+        var parts = List<BidiPart>()
+        var a: i64 = 0
+        while a < n {
+            var z = a
+            while z < n && !(LineFill.hardBreakLength(text, at: z) == 3 && text[z + 2] == 0xA9) {
+                z += 1
             }
+            z = z < n ? z + 3 : n
+            parts.append(BidiPart { start: a, until: z, bidi: Bidi.resolve(text[a..z], as: .detect) })
+            a = z
         }
+        var glyphs = List<CachedGlyph>()
+        var spans = List<ShapedSpan>()
+        var spanAt = List<i64>()
+        var glyphFirst = List<i64>()
+        var glyphLast = List<i64>()
+        var advances = List<f64>()
         var bytes = List<u8>()
         for b in text {
             bytes.append(b)
+            spanAt.append(-1)
+            glyphFirst.append(-1)
+            glyphLast.append(-1)
+            advances.append(0.0)
         }
-        var para = ShapedParagraph { text: move bytes, bidi: move bidi, size: size, lineHeight: lineHeight * scale,
-                                     glyphs: move glyphs, segStart: List<i64>(), wordWidth: List<f64>(),
-                                     spaceWidth: List<f64>() }
-        segment(ref para)
-        return para
+        for k in 0..parts.length {
+            let base = parts[k].start
+            let stop = parts[k].until
+            var s = base
+            while s < stop {
+                let hard = LineFill.hardBreakLength(text, at: s)
+                if hard > 0 {
+                    s += hard
+                    continue
+                }
+                var e = s
+                while e < stop && LineFill.hardBreakLength(text, at: e) == 0 {
+                    e += 1
+                }
+                let visual = parts[k].bidi.line(from: s - base, until: e - base)
+                for run in visual.runs {
+                    let rs = base + run.start
+                    let ru = base + run.until
+                    let got = p.shapeRun(text[rs..ru], at: size, rtl: run.level % 2 == 1)
+                    shapes += 1
+                    let first = glyphs.length
+                    for g in got {
+                        glyphs.append(CachedGlyph { font: fontTable.index(g.font), glyph: g.glyph,
+                                                    advance: g.advance * scale, dx: g.dx * scale, dy: g.dy * scale,
+                                                    cluster: rs + g.cluster })
+                    }
+                    for b in rs..ru {
+                        spanAt[b] = spans.length
+                    }
+                    spans.append(ShapedSpan { start: rs, until: ru, first: first, past: glyphs.length })
+                }
+                s = e
+            }
+        }
+        var total = 0.0
+        for i in 0..glyphs.length {
+            let c = glyphs[i].cluster
+            continue if c >= n
+            advances[c] = advances[c] + glyphs[i].advance
+            total += glyphs[i].advance
+            glyphFirst[c] = i if glyphFirst[c] < 0
+            glyphLast[c] = i
+        }
+        // An opportunity inside a shaper cluster (a ligature across it) is dropped.
+        var breaks = LineBreaks.find(text)
+        var o: i64 = 1
+        while o < n {
+            breaks[o] = .none if breaks[o] == .allowed && glyphFirst[o] < 0
+            o += 1
+        }
+        return ShapedParagraph { text: move bytes, parts: move parts, size: size, lineHeight: lineHeight * scale,
+                                 glyphs: move glyphs, spans: move spans, spanAt: move spanAt,
+                                 glyphFirst: move glyphFirst, glyphLast: move glyphLast, breaks: move breaks,
+                                 advances: move advances, total: total }
     }
 
-    /// Splits `para` after each run of spaces and sums each segment's word and space advances.
-    static void segment(ref ShapedParagraph para) uses alloc {
-        let n = para.text.length
-        var perByte = List<f64>()
-        for _ in 0..n {
-            perByte.append(0.0)
-        }
-        for g in para.glyphs {
-            perByte[g.cluster] = perByte[g.cluster] + g.advance if g.cluster < n
-        }
-        var i: i64 = 0
-        while i < n {
-            para.segStart.append(i)
-            var word = 0.0
-            while i < n && para.text[i] != 32 {
-                word += perByte[i]
-                i += 1
-            }
-            var space = 0.0
-            while i < n && para.text[i] == 32 {
-                space += perByte[i]
-                i += 1
-            }
-            para.wordWidth.append(word)
-            para.spaceWidth.append(space)
-        }
-        para.segStart.append(n)
-    }
-
-    /// The lines of paragraph `handle` no wider than `width` (a word wider than that gets a line of its own); one
-    /// line when `width` is negative.
-    public List<TextLine> lines(u32 handle, for f64 width) uses alloc {
+    /// The lines of paragraph `handle` no wider than `width` where UAX #14 allows (`LineFill`): a piece wider than
+    /// that gets a line of its own, and a negative or NaN width is 0.
+    public List<LineSpan> lines(u32 handle, for f64 width) uses alloc {
         let h = i64(handle)
-        var broken = List<TextLine>()
-        let count = paras[h].wordWidth.length
-        return broken if count == 0
-        var from = paras[h].segStart[0]
-        var line = paras[h].wordWidth[0]
-        var until = paras[h].segStart[1] - spaceCount(h, at: 0)
-        for k in 1..count {
-            let gap = paras[h].spaceWidth[k - 1]
-            let word = paras[h].wordWidth[k]
-            if width < 0.0 || line == 0.0 || line + gap + word <= width {
-                line += gap + word
-            } else {
-                broken.append(TextLine { from: from, until: until, width: line })
-                from = paras[h].segStart[k]
-                line = word
-            }
-            until = paras[h].segStart[k + 1] - spaceCount(h, at: k)
-        }
-        broken.append(TextLine { from: from, until: until, width: line })
-        return broken
+        return LineFill.lines(paras[h].text.span, by: paras[h].breaks.span, from: paras[h].advances.span,
+                              for: FillOptions { width: width })
     }
 
-    /// The count of space bytes that end segment `k`.
-    i64 spaceCount(i64 h, at i64 k) {
-        var end = paras[h].segStart[k + 1]
-        var n: i64 = 0
-        while end > paras[h].segStart[k] && paras[h].text[end - 1] == 32 {
-            n += 1
-            end -= 1
-        }
-        return n
-    }
-
+    /// Min-content fills at width 0, so its width is the widest unbreakable piece under UAX #14 (with any leading
+    /// spaces of its line); max-content breaks only at mandatory breaks. A negative or NaN width is 0. Empty text
+    /// is one line high.
     public Size measure(ref this, u32 paragraph, for Probe probe) {
         let h = i64(paragraph)
         let lh = paras[h].lineHeight
-        var widest = 0.0
-        var words: i64 = 0
-        for w in paras[h].wordWidth {
-            widest = w if w > widest
-            words += 1 if w > 0.0
+        var width = probe.inline > 0.0 ? probe.inline : 0.0
+        if probe.mode == .minContent {
+            width = 0.0
+        } else if probe.mode == .maxContent {
+            width = paras[h].total + 1.0
         }
-        let count = paras[h].wordWidth.length
-        switch probe.mode {
-            case .minContent: return Size { inline: widest, block: lh * f64(words > 0 ? words : 1) }
-            default: {}
-        }
-        let limit = probe.mode == .maxContent ? -1.0 : probe.inline
-        var rows: i64 = 1
-        var line = count > 0 ? paras[h].wordWidth[0] : 0.0
+        var f = LineFill.make(for: FillOptions { width: width })
+        var rows: i64 = 0
         var wide = 0.0
-        for k in 1..count {
-            let gap = paras[h].spaceWidth[k - 1]
-            let word = paras[h].wordWidth[k]
-            if limit < 0.0 || line == 0.0 || line + gap + word <= limit {
-                line += gap + word
-            } else {
-                wide = line if line > wide
-                rows += 1
-                line = word
-            }
+        while true {
+            let l = f.fill(paras[h].text.span, by: paras[h].breaks.span, from: paras[h].advances.span) ?? break
+            rows += 1
+            wide = l.width if l.width > wide
         }
-        wide = line if line > wide
-        let inline = probe.mode == .definite ? probe.inline : wide
+        rows = 1 if rows == 0
+        let inline = probe.mode == .definite ? width : wide
         return Size { inline: inline, block: lh * f64(rows) }
     }
 
     /// Glyph runs for paragraph `handle` laid out in `box` (device pixels, window coordinates) in `color`: lines
-    /// broken at the box width, each in visual order, starting at the left edge, or the right edge when the
-    /// paragraph's base direction is right to left. The baseline sits at 80% of the line height.
+    /// broken at the box width, each in visual order, starting at the left edge, or the right edge when its BiDi
+    /// paragraph's base direction is right to left. The baseline sits at 80% of the line height. Each line reads
+    /// only the glyphs of its own bytes, found through the per-byte span and glyph indexes.
     public List<GlyphRun> place(u32 handle, at Rect box, as Rgba color) uses alloc {
         let h = i64(handle)
         var runs = List<GlyphRun>()
@@ -221,31 +231,66 @@ public struct PlatformMeasurer : IMeasurer {
         // `measure` gave; breaking at the bare width would wrap a line that was measured as fitting.
         let found = lines(handle, for: f64(box.w) + 1.0)
         let lh = paras[h].lineHeight
-        let rtl = paras[h].bidi.baseLevel % 2 == 1
         let size = u16(paras[h].size * scale + 0.5)
         var row: i64 = 0
+        var part: i64 = 0
         for l in found {
+            while part + 1 < paras[h].parts.length && l.from >= paras[h].parts[part].until {
+                part += 1
+            }
+            let base = paras[h].parts[part].start
+            let rtl = paras[h].parts[part].bidi.baseLevel % 2 == 1
             let baseline = f64(box.y) + f64(row) * lh + lh * 0.8
             var pen = rtl ? f64(box.x) + f64(box.w) - l.width : f64(box.x)
-            let visual = paras[h].bidi.line(from: l.from, until: l.until)
+            row += 1
+            continue if l.until == l.from
+            let visual = paras[h].parts[part].bidi.line(from: l.from - base, until: l.until - base)
             for r in visual.runs {
+                let rs = base + r.start
+                let ru = base + r.until
+                // The shaped spans under the run, in logical order.
+                var order = List<i64>()
+                var b = rs
+                while b < ru {
+                    let s = paras[h].spanAt[b]
+                    if s < 0 {
+                        b += 1
+                        continue
+                    }
+                    order.append(s)
+                    b = paras[h].spans[s].until
+                }
                 var placed = List<PlacedGlyph>()
                 var font: u16 = 0
-                for g in paras[h].glyphs {
-                    continue if g.cluster < r.start || g.cluster >= r.until
-                    if placed.length > 0 && g.font != font {
-                        runs.append(GlyphRun { font: font, size: size, color: color, glyphs: move placed })
-                        placed = List<PlacedGlyph>()
+                for k in 0..order.length {
+                    let s = order[r.level % 2 == 1 ? order.length - 1 - k : k]
+                    let a = rs > paras[h].spans[s].start ? rs : paras[h].spans[s].start
+                    let z = ru < paras[h].spans[s].until ? ru : paras[h].spans[s].until
+                    var lo = paras[h].glyphs.length
+                    var hi: i64 = -1
+                    for c in a..z {
+                        let gf = paras[h].glyphFirst[c]
+                        continue if gf < 0
+                        lo = gf if gf < lo
+                        hi = paras[h].glyphLast[c] if paras[h].glyphLast[c] > hi
                     }
-                    font = g.font
-                    placed.append(PlacedGlyph { glyph: g.glyph, x: fixed(pen + g.dx), y: fixed(baseline - g.dy) })
-                    pen += g.advance
+                    continue if hi < lo
+                    for gi in lo..(hi + 1) {
+                        let g = paras[h].glyphs[gi]
+                        continue if g.cluster < a || g.cluster >= z
+                        if placed.length > 0 && g.font != font {
+                            runs.append(GlyphRun { font: font, size: size, color: color, glyphs: move placed })
+                            placed = List<PlacedGlyph>()
+                        }
+                        font = g.font
+                        placed.append(PlacedGlyph { glyph: g.glyph, x: fixed(pen + g.dx), y: fixed(baseline - g.dy) })
+                        pen += g.advance
+                    }
                 }
                 if placed.length > 0 {
                     runs.append(GlyphRun { font: font, size: size, color: color, glyphs: move placed })
                 }
             }
-            row += 1
         }
         return runs
     }
