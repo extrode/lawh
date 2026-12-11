@@ -1,0 +1,321 @@
+// Tests of spec 007 T11: lawh-driver's server over the in-process client and a fake host. Every op answers, and every
+// error code of the plan comes back from the op that gives it.
+import kit.driver
+import kit.ui.node
+
+AxNode srvNode(i32 slot, at i32 parent, as Role role) {
+    return AxNode {
+        id: NodeId { slot: slot, generation: 1 }, parent: parent, role: role, name: "", value: "", testId: "",
+        frame: AxFrame { x: 0.0, y: 0.0, w: 200.0, h: 100.0 }, enabled: true, focused: false, selStart: -1, selEnd: -1
+    }
+}
+
+/// 0 window > 1 button "Save" (enabled or not), 2 textInput "Name" holding "abc"; `twice` adds 3, a second "Save".
+List<AxNode> srvTree(bool enabled, bool twice) uses alloc {
+    var t = List<AxNode>()
+    t.append(srvNode(0, at: -1, as: .window))
+    var b = srvNode(1, at: 0, as: .button)
+    b.name = "Save"
+    b.frame = AxFrame { x: 20.0, y: 40.0, w: 80.0, h: 30.0 }
+    b.enabled = enabled
+    t.append(b)
+    var f = srvNode(2, at: 0, as: .textInput)
+    f.name = "Name"
+    f.value = "abc"
+    f.frame = AxFrame { x: 20.0, y: 0.0, w: 100.0, h: 20.0 }
+    t.append(f)
+    if twice {
+        var c = srvNode(3, at: 0, as: .button)
+        c.name = "Save"
+        c.frame = AxFrame { x: 20.0, y: 90.0, w: 80.0, h: 30.0 }
+        t.append(c)
+    }
+    return t
+}
+
+/// A fake host whose app says `lines`, with one tree.
+FakeHost srvHost(List<string> lines, bool enabled = true, bool twice = false) uses alloc {
+    var h = FakeHost.make()
+    for l in lines {
+        h.lines.append(l)
+    }
+    h.trees.append(srvTree(enabled, twice: twice))
+    return h
+}
+
+Client<InProcess<FakeHost>> srvClient(move FakeHost h) uses alloc {
+    return Client<InProcess<FakeHost>>.over(InProcess<FakeHost>.over(move h, as: "fake"))
+}
+
+/// The answer to a failed transport, which the in-process one never gives.
+Response srvLost() uses alloc => Response.reject(-1, for: .protocol, as: "transport failed")
+
+test "007 T11: hello names the backend and every op" {
+    var c = srvClient(srvHost([]))
+    let r = c.hello() catch srvLost()
+    assert r.ok
+    assert r.id == 1
+    assert r.backend == "fake"
+    assert r.capabilities.length == 8
+    assert r.capabilities[0] == "launch"
+    assert r.capabilities[7] == "close"
+}
+
+test "007 T11: launch starts the program and reads its window from `ready`; act posts to that window" {
+    var c = srvClient(srvHost(["frame 1", "ready 4242 7", "idle 1 0", "idle 2 0", "idle 3 2"]))
+    c.transport.host.hits.append(1)
+    let l = c.launch("app", at: ["--driver"]) catch srvLost()
+    assert l.ok
+    assert c.transport.host.program == "app"
+    assert c.transport.host.args.length == 1
+    assert c.transport.host.args[0] == "--driver"
+    let r = c.act("click", at: Locator { role: "button", name: "Save" }, as: ActOptions.make()) catch srvLost()
+    assert r.ok
+    let s = r.settled ?? panic("no settled")
+    assert s.frame == 3
+    assert s.seq == 2
+    let e = r.element ?? panic("no element")
+    assert e.name == "Save"
+    assert c.transport.host.posts.length == 2
+    assert c.transport.host.posts[0].line == "mouse down button 0 clicks 1 flags 0 at 60 55 window 7"
+}
+
+test "007 T11: a second launch is a protocol error" {
+    var c = srvClient(srvHost(["ready 4242 7"]))
+    let _ = c.launch("app", at: List<string>()) catch srvLost()
+    let r = c.launch("app", at: List<string>()) catch srvLost()
+    assert !r.ok
+    assert r.code == .protocol
+}
+
+test "007 T11: launch with no `ready` is a timeout" {
+    var c = srvClient(srvHost([]))
+    let r = c.launch("app", at: List<string>()) catch srvLost()
+    assert !r.ok
+    assert r.code == .timeout
+    assert r.message.contains("ready")
+}
+
+test "007 T11: tree answers every element with its parent" {
+    var c = srvClient(srvHost([]))
+    let r = c.tree() catch srvLost()
+    assert r.ok
+    assert r.tree.length == 3
+    assert r.tree[0].role == "window"
+    assert r.tree[0].parent == -1
+    assert r.tree[1].role == "button"
+    assert r.tree[1].parent == 0
+    assert r.tree[2].value == "abc"
+    assert r.tree[2].parent == 0
+}
+
+test "007 T11: resolve gives the element, notFound and ambiguous" {
+    var c = srvClient(srvHost([], twice: true))
+    let one = c.resolve(Locator { role: "textInput" }) catch srvLost()
+    assert one.ok
+    let e = one.element ?? panic("no element")
+    assert e.name == "Name"
+    assert e.value == "abc"
+    let none = c.resolve(Locator { role: "checkbox" }) catch srvLost()
+    assert !none.ok
+    assert none.code == .notFound
+    let two = c.resolve(Locator { role: "button", name: "Save" }) catch srvLost()
+    assert !two.ok
+    assert two.code == .ambiguous
+    assert two.message.contains("(20,40)")
+    assert two.message.contains("(20,90)")
+}
+
+test "007 T11: act on a disabled button is notActionable naming the check" {
+    var c = srvClient(srvHost(["idle 1 0", "idle 2 0"], enabled: false))
+    c.transport.host.hits.append(1)
+    let r = c.act("click", at: Locator { role: "button", name: "Save" }, as: ActOptions.make()) catch srvLost()
+    assert !r.ok
+    assert r.code == .notActionable
+    assert r.message.contains("enabled")
+}
+
+test "007 T11: act with an ambiguous locator names both" {
+    var c = srvClient(srvHost(["idle 1 0"], twice: true))
+    let r = c.act("click", at: Locator { role: "button", name: "Save" }, as: ActOptions.make()) catch srvLost()
+    assert !r.ok
+    assert r.code == .ambiguous
+}
+
+test "007 T11: act whose events no idle covers is a timeout" {
+    var c = srvClient(srvHost(["idle 1 0", "idle 2 0"]))
+    c.transport.host.hits.append(2)
+    var o = ActOptions.make()
+    o.text = "xyz"
+    let r = c.act("type", at: Locator { role: "textInput" }, as: move o) catch srvLost()
+    assert !r.ok
+    assert r.code == .timeout
+    assert c.transport.host.posts.length == 1
+    assert c.transport.host.posts[0].line == "text xyz"
+}
+
+test "007 T11: press takes the key and modifiers of the options" {
+    var c = srvClient(srvHost(["idle 1 0", "idle 2 0", "idle 3 2"]))
+    c.transport.host.hits.append(2)
+    var o = ActOptions.make()
+    o.key = 124
+    o.modifiers.append("cmd")
+    let r = c.act("press", at: Locator { role: "textInput" }, as: move o) catch srvLost()
+    assert r.ok
+    assert c.transport.host.posts.length == 2
+    assert c.transport.host.posts[0].line == "key 124 down flags 1048576"
+    assert c.transport.host.posts[1].line == "key 124 up flags 1048576"
+}
+
+test "007 T11: an unknown action is a protocol error" {
+    var c = srvClient(srvHost(["idle 1 0"]))
+    let r = c.act("juggle", at: Locator { role: "button" }, as: ActOptions.make()) catch srvLost()
+    assert !r.ok
+    assert r.code == .protocol
+    assert r.message.contains("juggle")
+}
+
+test "007 T11: expect holds on the idle the value matches, and times out naming expected and actual" {
+    var c = srvClient(srvHost(["idle 1 0"]))
+    let m = Matcher { kind: .value, expected: .text("abc") }
+    let r = c.expect(Locator { role: "textInput" }, as: m) catch srvLost()
+    assert r.ok
+    let bad = c.expect(Locator { role: "textInput" }, as: Matcher { kind: .value, expected: .text("abd") }) catch srvLost()
+    assert !bad.ok
+    assert bad.code == .timeout
+    assert bad.message.contains("abd")
+}
+
+test "007 T11: expect with an unserved matcher is a protocol error" {
+    var c = srvClient(srvHost(["idle 1 0"]))
+    let r = c.expect(Locator { role: "textInput" }, as: Matcher { kind: .visible, expected: .flag(true) }) catch srvLost()
+    assert !r.ok
+    assert r.code == .protocol
+}
+
+test "007 T11: wait answers the next idle, or times out" {
+    var c = srvClient(srvHost(["frame 4", "idle 4 9"]))
+    let r = c.wait(100) catch srvLost()
+    assert r.ok
+    let s = r.settled ?? panic("no settled")
+    assert s.frame == 4
+    assert s.seq == 9
+    let late = c.wait(100) catch srvLost()
+    assert !late.ok
+    assert late.code == .timeout
+    assert late.message.contains("idle")
+}
+
+test "007 T11: a quiet app answers idle?: wait and expect read the repeated idle" {
+    var h = srvHost(["ready 4242 7", "idle 1 0"])
+    h.repeats = true
+    var c = srvClient(move h)
+    let l = c.launch("app", at: []) catch srvLost()
+    assert l.ok
+    let w = c.wait(100) catch srvLost()
+    assert w.ok
+    let again = c.wait(100) catch srvLost()
+    assert again.ok
+    let s = again.settled ?? panic("no settled")
+    assert s.frame == 1
+    let e = c.expect(Locator { role: "textInput" }, as: Matcher { kind: .value, expected: .text("abc") }) catch srvLost()
+    assert e.ok
+    assert c.transport.host.asked == 3
+    assert c.transport.host.written.length == 0
+}
+
+test "007 T11: act on a quiet app holds stable on the repeated idle and posts" {
+    var h = srvHost(["ready 4242 7", "idle 1 0"])
+    h.repeats = true
+    h.hits.append(1)
+    var c = srvClient(move h)
+    let l = c.launch("app", at: []) catch srvLost()
+    assert l.ok
+    let r = c.act("click", at: Locator { role: "button", name: "Save" }, as: ActOptions.make()) catch srvLost()
+    // The fake app does not take the clicks, so no idle covers them; the posts came after two readings of frame 1.
+    assert r.code == .timeout
+    assert r.message.contains("covering")
+    assert c.transport.host.asked == 2
+    assert c.transport.host.posts.length == 2
+}
+
+test "007 T11: an app that does not answer idle? leaves stable unmet" {
+    var c = srvClient(srvHost(["ready 4242 7", "idle 1 0"]))
+    c.transport.host.hits.append(1)
+    let l = c.launch("app", at: []) catch srvLost()
+    assert l.ok
+    let r = c.act("click", at: Locator { role: "button", name: "Save" }, as: ActOptions.make()) catch srvLost()
+    assert r.code == .notActionable
+    assert r.message.contains("stable")
+    assert c.transport.host.posts.length == 0
+}
+
+test "007 T11: snap asks the app for the frame and reads its answer" {
+    var c = srvClient(srvHost(["idle 1 0", "ok", "err cannot write /x.png"]))
+    let r = c.snap("/tmp/a.png") catch srvLost()
+    assert r.ok
+    assert c.transport.host.written.length == 1
+    assert c.transport.host.written[0] == "snap /tmp/a.png"
+    let bad = c.snap("/x.png") catch srvLost()
+    assert !bad.ok
+    assert bad.message.contains("cannot write")
+}
+
+test "007 T11: close quits the app" {
+    var c = srvClient(srvHost(["ready 4242 7"]))
+    let _ = c.launch("app", at: List<string>()) catch srvLost()
+    assert c.transport.host.pid == 4242
+    let r = c.close() catch srvLost()
+    assert r.ok
+    assert c.transport.host.pid == 0
+}
+
+test "007 T11: an app that gives no tree is appExited" {
+    var h = FakeHost.make()
+    var c = srvClient(move h)
+    let r = c.tree() catch srvLost()
+    assert !r.ok
+    assert r.code == .appExited
+}
+
+test "007 T11: untrusted at start: AX and input ops answer untrusted naming the pane; hello still answers" {
+    var h = srvHost(["ready 4242 7", "idle 1 0"])
+    h.axTrusted = false
+    var c = srvClient(move h)
+    let hi = c.hello() catch srvLost()
+    assert hi.ok
+    let l = c.launch("app", at: List<string>()) catch srvLost()
+    assert !l.ok
+    assert l.code == .untrusted
+    assert l.message.contains("System Settings > Privacy & Security > Accessibility")
+    let t = c.tree() catch srvLost()
+    assert t.code == .untrusted
+    let r = c.resolve(Locator { role: "button" }) catch srvLost()
+    assert r.code == .untrusted
+    let a = c.act("click", at: Locator { role: "button" }, as: ActOptions.make()) catch srvLost()
+    assert a.code == .untrusted
+    let e = c.expect(Locator { role: "button" }, as: Matcher { kind: .enabled, expected: .flag(true) }) catch srvLost()
+    assert e.code == .untrusted
+    assert c.transport.host.pid == 0
+    assert c.transport.host.posts.length == 0
+}
+
+test "007 T11: a post grant missing is untrusted too" {
+    var h = srvHost([])
+    h.postTrusted = false
+    var c = srvClient(move h)
+    let t = c.tree() catch srvLost()
+    assert t.code == .untrusted
+    assert t.message.contains("post events")
+}
+
+test "007 T11: a line that is not a v1 request is a protocol error with id 0" {
+    var h = srvHost([])
+    var s = Server.start(h, as: "fake")
+    for line in ["not json", "{\"v\":2,\"id\":1,\"op\":\"tree\"}", "{\"v\":1,\"id\":1,\"op\":\"dance\"}", "{\"v\":1,\"op\":\"tree\"}"] {
+        let r = Response.parse(s.handle(h, for: line)) catch srvLost()
+        assert !r.ok
+        assert r.id == 0
+        assert r.code == .protocol
+    }
+}
