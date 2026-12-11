@@ -17,6 +17,11 @@ public struct Software {
     i64 cacheBytes
     i64 clock
     List<CachedMask> cache
+    /// Reused by `drawPath` so filling allocates nothing per pixel or scanline: the flattened edges, one scanline's
+    /// crossings, and one pixel row's coverage.
+    List<PathEdge> edges = List<PathEdge>()
+    List<PathCrossing> crossings = List<PathCrossing>()
+    List<f64> row = List<f64>()
 
     public static Software make(GlyphSource source, by i64 cacheLimit) uses alloc {
         return Software { source: source, pixelsWritten: 0, cacheLimit: cacheLimit, cacheBytes: 0, clock: 0,
@@ -37,10 +42,12 @@ public struct Software {
     }
 
     /// R9: for each damage rectangle, clear it to the frame's colour, then draw every chunk that meets it, clipped
-    /// to its clip and the damage. Nothing outside the damage is touched (R10).
+    /// to its clip and the damage. Nothing outside the damage is touched (R10). Image primitives take their pixels
+    /// from `store` (spec 011 step 10); an id it does not hold draws nothing.
     /// Which chunks meet which damage rectangle is found in one pass over `frame.order` (`DamageGrid`), not one per
     /// rectangle; the drawing itself is unchanged.
-    public void draw(ref this, Frame frame, from ReadOnlySpan<Chunk> chunks, to ref PixelBuffer buffer) uses alloc {
+    public void draw(ref this, Frame frame, from ReadOnlySpan<Chunk> chunks, to ref PixelBuffer buffer,
+                     ImageStore? store = null) uses alloc {
         let window = Rect { x: 0, y: 0, w: buffer.width, h: buffer.height }
         let clear = Blend.premultiplied(frame.clear)
         let grid = DamageGrid.make(frame.damage.span, for: window)
@@ -72,6 +79,15 @@ public struct Software {
                 let box = chunks[k].box
                 if box is not null {
                     drawBox(box, at: area, to: ref buffer)
+                }
+                if store is not null {
+                    for im in chunks[k].images {
+                        continue unless store.holds(im.image)
+                        drawImage(im, from: store.images[i64(im.image)], at: area, to: ref buffer)
+                    }
+                }
+                for path in chunks[k].paths {
+                    drawPath(path, at: area, to: ref buffer)
                 }
                 for run in chunks[k].runs {
                     drawRun(run, at: area, to: ref buffer)
@@ -115,6 +131,198 @@ public struct Software {
             }
             y += 1
         }
+    }
+
+    /// Spec 011 step 10: `image` scaled into `im.rect`, cut by `area`, premultiplied source-over. Each pixel takes
+    /// the image at its centre: nearest when the rect is the image's size, else bilinear between the four nearest
+    /// image pixels, edges clamped.
+    void drawImage(ref this, ImagePrim im, from Image image, at Rect area, to ref PixelBuffer buffer) {
+        let r = im.rect
+        let region = r.intersection(area)
+        return if region.isEmpty || image.width <= 0 || image.height <= 0 || im.alpha == 0
+        let alpha = i32(im.alpha)
+        let exact = r.w == image.width && r.h == image.height
+        let sx = f64(image.width) / f64(r.w)
+        let sy = f64(image.height) / f64(r.h)
+        var y = region.y
+        while y < region.bottom {
+            var x = region.x
+            while x < region.right {
+                var p = Premul { r: 0, g: 0, b: 0, a: 0 }
+                if exact {
+                    p = imagePixel(image, at: x - r.x, by: y - r.y)
+                } else {
+                    p = sampled(image, at: (f64(x - r.x) + 0.5) * sx - 0.5, by: (f64(y - r.y) + 0.5) * sy - 0.5)
+                }
+                if alpha < 255 {
+                    p = Blend.scaled(p, by: alpha)
+                }
+                if p.a > 0 || p.r > 0 || p.g > 0 || p.b > 0 {
+                    buffer.put(Blend.over(p, to: buffer.pixel(x, at: y)), at: x, by: y)
+                    pixelsWritten += 1
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    /// Spec 011 step 10: fills `path` inside `area` by its fill rule, anti-aliased. Curves become lines within
+    /// `flatness` px; each pixel row is sampled on `pathRows` scanlines, and each scanline's spans add their exact
+    /// horizontal cover to the row, so coverage is (area inside) to 1/`pathRows` vertically.
+    void drawPath(ref this, PathPrim path, at Rect area, to ref PixelBuffer buffer) uses alloc {
+        let region = path.bounds().intersection(area)
+        return if region.isEmpty || path.fill.a == 0
+        flatten(path.commands.span)
+        return if edges.length == 0
+        while row.length < i64(region.w) {
+            row.append(0.0)
+        }
+        let color = Blend.premultiplied(path.fill)
+        let left = f64(region.x)
+        let right = f64(region.right)
+        var y = region.y
+        while y < region.bottom {
+            var sub = 0
+            while sub < pathRows {
+                let sy = f64(y) + (f64(sub) + 0.5) / f64(pathRows)
+                crossings.clear()
+                for e in edges {
+                    continue if (sy < e.y0 || sy >= e.y1) && (sy < e.y1 || sy >= e.y0)
+                    let x = e.x0 + (sy - e.y0) * (e.x1 - e.x0) / (e.y1 - e.y0)
+                    insert(PathCrossing { x: x, winding: e.y1 > e.y0 ? 1 : -1 })
+                }
+                var winding = 0
+                var i: i64 = 0
+                while i + 1 < crossings.length {
+                    winding += crossings[i].winding
+                    let inside = path.rule == .evenOdd ? (i % 2 == 0) : winding != 0
+                    if inside {
+                        let a = crossings[i].x < left ? left : crossings[i].x
+                        let b = crossings[i + 1].x > right ? right : crossings[i + 1].x
+                        addSpan(a - left, to: b - left)
+                    }
+                    i += 1
+                }
+                sub += 1
+            }
+            var x: i64 = 0
+            while x < i64(region.w) {
+                let cov = i32(row[x] * 255.0 / f64(pathRows) + 0.5)
+                row[x] = 0.0
+                if cov > 0 {
+                    let px = region.x + i32(x)
+                    let src = Blend.scaled(color, by: cov > 255 ? 255 : cov)
+                    buffer.put(Blend.over(src, to: buffer.pixel(px, at: y)), at: px, by: y)
+                    pixelsWritten += 1
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    /// Adds to `row` the part of each pixel the span from `a` to `b` (pixels from the row's left) covers.
+    void addSpan(ref this, f64 a, to f64 b) {
+        return if b <= a
+        let ia = i64(floorOf(a))
+        let ib = i64(floorOf(b))
+        if ia == ib {
+            row[ia] = row[ia] + (b - a)
+            return
+        }
+        row[ia] = row[ia] + (f64(ia + 1) - a)
+        var k = ia + 1
+        while k < ib {
+            row[k] = row[k] + 1.0
+            k += 1
+        }
+        row[ib] = row[ib] + (b - f64(ib)) if ib < row.length
+    }
+
+    /// Adds `c` to `crossings`, keeping them sorted by x (insertion: a scanline meets few edges).
+    void insert(ref this, PathCrossing c) uses alloc {
+        crossings.append(c)
+        var i = crossings.length - 1
+        while i > 0 && crossings[i - 1].x > c.x {
+            crossings[i] = crossings[i - 1]
+            i -= 1
+        }
+        crossings[i] = c
+    }
+
+    /// Turns `commands` (26.6) into `edges` (pixels): lines as they are, curves as chords close enough that no point
+    /// of the curve is more than `flatness` px from them, every subpath closed. Horizontal edges are dropped.
+    void flatten(ref this, ReadOnlySpan<PathCommand> commands) uses alloc {
+        edges.clear()
+        var sx = 0.0
+        var sy = 0.0
+        var cx = 0.0
+        var cy = 0.0
+        for c in commands {
+            let x = f64(c.x) / 64.0
+            let y = f64(c.y) / 64.0
+            if c.verb == .moveTo {
+                addEdge(cx, at: cy, to: sx, by: sy)
+                sx = x
+                sy = y
+            } else if c.verb == .lineTo {
+                addEdge(cx, at: cy, to: x, by: y)
+            } else if c.verb == .quadTo {
+                let x1 = f64(c.cx1) / 64.0
+                let y1 = f64(c.cy1) / 64.0
+                // Chord error of n equal steps is |p0 − 2p1 + p2| / (4n²).
+                let n = steps(absOf(cx - 2.0 * x1 + x) + absOf(cy - 2.0 * y1 + y), by: 4.0)
+                var px = cx
+                var py = cy
+                var k = 1
+                while k <= n {
+                    let t = f64(k) / f64(n)
+                    let u = 1.0 - t
+                    let qx = u * u * cx + 2.0 * u * t * x1 + t * t * x
+                    let qy = u * u * cy + 2.0 * u * t * y1 + t * t * y
+                    addEdge(px, at: py, to: qx, by: qy)
+                    px = qx
+                    py = qy
+                    k += 1
+                }
+            } else if c.verb == .cubicTo {
+                let x1 = f64(c.cx1) / 64.0
+                let y1 = f64(c.cy1) / 64.0
+                let x2 = f64(c.cx2) / 64.0
+                let y2 = f64(c.cy2) / 64.0
+                // The second derivative is at most 6·m, m the larger of |p0 − 2p1 + p2| and |p1 − 2p2 + p3|, so the
+                // chord error of n equal steps is at most 6m / (8n²).
+                let ma = absOf(cx - 2.0 * x1 + x2) + absOf(cy - 2.0 * y1 + y2)
+                let mb = absOf(x1 - 2.0 * x2 + x) + absOf(y1 - 2.0 * y2 + y)
+                let n = steps(ma > mb ? ma : mb, by: 8.0 / 6.0)
+                var px = cx
+                var py = cy
+                var k = 1
+                while k <= n {
+                    let t = f64(k) / f64(n)
+                    let u = 1.0 - t
+                    let qx = u * u * u * cx + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x
+                    let qy = u * u * u * cy + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y
+                    addEdge(px, at: py, to: qx, by: qy)
+                    px = qx
+                    py = qy
+                    k += 1
+                }
+            } else {
+                addEdge(cx, at: cy, to: sx, by: sy)
+                cx = sx
+                cy = sy
+                continue
+            }
+            cx = x
+            cy = y
+        }
+        addEdge(cx, at: cy, to: sx, by: sy)
+    }
+
+    void addEdge(ref this, f64 x0, at f64 y0, to f64 x1, by f64 y1) uses alloc {
+        edges.append(PathEdge { x0: x0, y0: y0, x1: x1, y1: y1 }) if y0 != y1
     }
 
     /// R3, R12, R14: each glyph's mask at its own origin, rounded to the nearest pixel (phase 0), scaled by coverage.
@@ -188,6 +396,70 @@ public struct Software {
 }
 
 i32 clamped(i32 v) => v > 255 ? 255 : v
+
+/// One line of a flattened path, in pixels.
+struct PathEdge {
+    f64 x0
+    f64 y0
+    f64 x1
+    f64 y1
+}
+
+/// Where a scanline crosses an edge, and the edge's direction (1 down, −1 up).
+struct PathCrossing {
+    f64 x
+    i32 winding
+}
+
+/// The most a flattened curve strays from the true curve, in pixels.
+const flatness: f64 = 0.25
+
+/// Scanlines sampled per pixel row when filling a path.
+const pathRows: i32 = 16
+
+/// The fewest equal steps that keep the chord error `size / (scale·n²)` within `flatness`; at most 256.
+i32 steps(f64 size, by f64 scale) {
+    var n = 1
+    while n < 256 && size > flatness * scale * f64(n) * f64(n) {
+        n += 1
+    }
+    return n
+}
+
+f64 floorOf(f64 v) {
+    let t = f64(i64(v))
+    return t > v ? t - 1.0 : t
+}
+
+f64 absOf(f64 v) => v < 0.0 ? 0.0 - v : v
+
+/// The premultiplied pixel at (`x`, `y`) of `image`, the coordinates clamped to its edges.
+Premul imagePixel(Image image, at i32 x, by i32 y) {
+    let cx = x < 0 ? 0 : (x >= image.width ? image.width - 1 : x)
+    let cy = y < 0 ? 0 : (y >= image.height ? image.height - 1 : y)
+    let i = (i64(cy) * i64(image.width) + i64(cx)) * 4
+    return Premul { r: i32(image.pixels[i]), g: i32(image.pixels[i + 1]), b: i32(image.pixels[i + 2]), a: i32(image.pixels[i + 3]) }
+}
+
+/// `image` at (`fx`, `fy`), in pixels with pixel centres on whole numbers: bilinear between the four nearest
+/// pixels, edges clamped. Weights are in 1/256, so the blend is integer and the same on every machine.
+Premul sampled(Image image, at f64 fx, by f64 fy) {
+    let x0 = floorOf(fx)
+    let y0 = floorOf(fy)
+    let wx = i32((fx - x0) * 256.0 + 0.5)
+    let wy = i32((fy - y0) * 256.0 + 0.5)
+    let a = imagePixel(image, at: i32(x0), by: i32(y0))
+    let b = imagePixel(image, at: i32(x0) + 1, by: i32(y0))
+    let c = imagePixel(image, at: i32(x0), by: i32(y0) + 1)
+    let d = imagePixel(image, at: i32(x0) + 1, by: i32(y0) + 1)
+    return Premul { r: mixed(mixed(a.r, to: b.r, by: wx), to: mixed(c.r, to: d.r, by: wx), by: wy),
+                    g: mixed(mixed(a.g, to: b.g, by: wx), to: mixed(c.g, to: d.g, by: wx), by: wy),
+                    b: mixed(mixed(a.b, to: b.b, by: wx), to: mixed(c.b, to: d.b, by: wx), by: wy),
+                    a: mixed(mixed(a.a, to: b.a, by: wx), to: mixed(c.a, to: d.a, by: wx), by: wy) }
+}
+
+/// `a` moved toward `b` by `w` (0 to 256), rounded.
+i32 mixed(i32 a, to i32 b, by i32 w) => (a * (256 - w) + b * w + 128) >> 8
 
 /// How many of the pixel's 8 by 8 samples fall inside the rectangle `r` with corner radius `radius`. Samples sit at
 /// (2i + 1)/16 px inside the pixel; the corner test is exact integer arithmetic in 1/16 px.
