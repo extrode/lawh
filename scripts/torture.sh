@@ -1,13 +1,13 @@
 #!/bin/bash
-# what: spec 008 R10 skeleton. Runs scripts/check-torture.sh, then the row tests (`bayan test --json`, tests whose
-#       name starts `B0NN `), and writes out/torture/report.txt: one line per taxonomy row (pass, fail or gap with
-#       its owner step) and the three counts. The HTML half and the reference run are T12-T13.
+# what: spec 008 R10. Runs scripts/check-torture.sh, then the row tests (`bayan test --json`, tests whose
+#       name starts `B0NN `), and has tools/torture/report.byn write out/torture/report.txt and report.html: a table
+#       per taxonomy section, one row per id (pass, fail, gap with its owner, or error for a row with neither) and the counts.
 #       --fuzz <seconds> adds the long fuzz run (spec 008 R8, tools/torture/fuzz.byn): it prints the seed and the
 #       case count; on a finding it prints the reproducer, and on a panic the case it was on (tmp/torture/fuzz-case.txt).
 #       --perf adds the layout time check (R9, tools/torture/perf.byn) against testdata/torture/budgets.txt;
 #       --perf-record measures and rewrites that file (budget = measured x 3) with this machine and commit.
 #       Both tools are staged beside a link to src/kit under tmp/torture-tool/, as scripts/gen-goldens.sh does.
-#       Writes only under out/ and tmp/ (and budgets.txt with --perf-record). Exit 1 when a row fails, the row map
+#       Writes only under out/ and tmp/ (and budgets.txt with --perf-record). Exit 1 when a row fails or errors, the row map
 #       is not clean, the fuzz run has a finding or a layout runs past its budget.
 # use:  bash scripts/torture.sh [--fuzz <seconds> [--seed <n>]] [--perf | --perf-record]
 set -euo pipefail
@@ -34,40 +34,23 @@ bash scripts/check-torture.sh
 
 mkdir -p tmp/torture out/torture
 "$bayan" test --json --only B0 --only B1 --only B2 > tmp/torture/tests.json 2> tmp/torture/tests.err || true
-# `"name": "B054 …"` is followed by `"status": "pass"` in the JSON; one `B0NN pass|fail` per row test.
+# `"name": "B054 …"` is followed by `"status": "pass"` in the JSON; one `torture B0NN pass|fail <test name>` line per row test.
 awk -F'"' '
-  /^ *"name": "B[0-9][0-9][0-9][ :]/ { id = substr($4, 1, 4) }
-  /^ *"status": / && id != "" { print id, ($4 == "pass" ? "pass" : "fail"); id = "" }
+  /^ *"name": "B[0-9][0-9][0-9][ :]/ { id = substr($4, 1, 4); name = $4 }
+  /^ *"status": / && id != "" { print "torture", id, ($4 == "pass" ? "pass" : "fail"), name; id = "" }
 ' tmp/torture/tests.json | sort > tmp/torture/results.txt
 
-rows=$(grep -o '^| B[0-9]\{3\} ' docs/architecture/006-text-failure-taxonomy.md | tr -d '| ' | sort)
-{
-  for id in $rows; do
-    r=$(grep "^$id " tmp/torture/results.txt | cut -d' ' -f2 || true)
-    if [ -n "$r" ]; then
-      echo "$id $r"
-    else
-      g=$(grep "^$id " testdata/torture/gaps.txt | head -1)
-      if [ -n "$g" ]; then
-        echo "$id gap $(echo "$g" | awk -F' [|] ' '{print $3 " " $2}')"
-      else
-        echo "$id fail no test result (the test did not run)"
-      fi
-    fi
-  done
-} > tmp/torture/rows.txt
-passed=$(grep -c '^B[0-9]* pass' tmp/torture/rows.txt || true)
-gap=$(grep -c '^B[0-9]* gap' tmp/torture/rows.txt || true)
-failed=$(grep -c '^B[0-9]* fail' tmp/torture/rows.txt || true)
-{
-  echo "Lawh text torture report (spec 008)"
-  echo "rows: $(echo "$rows" | wc -l | tr -d ' ')  passed: $passed  gap: $gap  failed: $failed"
-  echo
-  cat tmp/torture/rows.txt
-} > out/torture/report.txt
-head -2 out/torture/report.txt | tail -1
+# tools/torture/report.byn: the files' text as arguments, `report.txt`, a line `@@@` and `report.html` on stdout.
+diffs=$(ls out/torture/diff 2>/dev/null | sed -n 's/^\(B[0-9]*\)\.txt$/\1/p' | tr '\n' ' ' || true)
+report=0
+"$bayan" run tools/torture/report.byn -- "$(cat docs/architecture/006-text-failure-taxonomy.md)" \
+  "$(cat testdata/torture/gaps.txt)" "$(cat tmp/torture/results.txt)" "$(cat work/todo.md)" "$diffs" \
+  > tmp/torture/report.out 2> tmp/torture/report.err || report=$?
+[ "$report" -le 1 ] || { echo "torture: report.byn failed (exit $report):" >&2; tail -5 tmp/torture/report.err >&2; exit 1; }
+awk '/^@@@$/ { html = 1; next } { print > (html ? "out/torture/report.html" : "out/torture/report.txt") }' tmp/torture/report.out
+sed -n 2p out/torture/report.txt
 status=0
-[ "$failed" -eq 0 ] || status=1
+[ "$report" -eq 0 ] || status=1
 
 if [ -n "$fuzz$perf" ]; then
   stage=tmp/torture-tool

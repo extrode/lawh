@@ -58,6 +58,9 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 - MEDIUM (review 2026-12-10, feat/004-layout): spec 004 R6 promises one measure per distinct key per frame, but 3
   cache slots per node (R6 allows 2–4) re-measure in rows nested 3 deep (85 of 127 measures repeated); 4 slots still
   repeat. Needs a spec call: a per-frame intrinsic-size memo outside the slots, or R6 relaxed. `layout.byn` `compute`.
+- torture gap: not planned (spec 008 B103, B116, B177): dictionary line breaking for Thai, Lao and Khmer, kashida justification, tab stops. No spec or plan yet; each needs a design call first.
+- torture gap: CSS text properties not in the style compiler (spec 008 B127 hanging-punctuation, B128 line-break, B131 word-break keep-all, B134 CJK justification, B151/B152 line-height below 1, B166 mark clipping under overflow, B198 letter-spacing, B199 word-spacing); each row stays a gap until its property exists.
+- torture gap: not applicable (spec 008 B209, B210): WPT reftest viewport and HarfBuzz hb-shape input rows test other engines' harnesses; permanent, kept so the taxonomy stays whole.
 
 ## Dropped
 
