@@ -10,6 +10,8 @@ worth seeing here rather than hiding, but it is the exception.
   built with the land compiler; merges after the pin moves to a tag with FFI. P2 waits on the same tag.
 - UI test framework (`docs/plans/2026-12-11-005-ui-tests.md`), branch `feat/p5-ui-tests` off P3; merges after P3.
 
+- Spec 007 UI driver (`docs/specs/007-ui-driver/007-plan.md`), branch `feat/007-ui-driver`: /implement T1-T19.
+
 Log (one line every 2 hours, newest last):
 
 - 2026-12-10 P1 path-deps smoke test passed (window demo through `local/lawh` matches its golden); grammar-lint
