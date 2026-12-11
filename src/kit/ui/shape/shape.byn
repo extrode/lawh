@@ -6,7 +6,10 @@
 // them, and they advance 0. U+2029 also ends a BiDi paragraph: a handle holds one or more, each resolved on its own.
 // A soft hyphen (U+00AD) advances 0 and is not drawn; a line that ends at one, or at a hyphenation point when
 // `TextOptions.hyphenate` is on, ends in a hyphen glyph (U+2010, or U+002D when the font has no glyph for it), shaped
-// once per paragraph and only when one can be needed.
+// once per paragraph and only when one can be needed. `TextOptions.align = .justify` widens the spaces of every line
+// but a hard one to the width (`LineFill.justified`). `TextOptions.ellipsis` breaks lines only at mandatory breaks and
+// cuts a line wider than the width at a grapheme cluster boundary, ending it in U+2026 (`LineFill.truncated`), shaped
+// once per paragraph when the option is on.
 import kit.platform
 import kit.ui.layout
 import kit.ui.render.contract
@@ -34,15 +37,16 @@ public struct FontTable {
     public i64 length => handles.length
 }
 
-/// How a paragraph is set: alignment, hyphenation (Liang en-US points, `Hyphenation`) and ellipsis. Only `hyphenate`
-/// acts yet; `align` and `ellipsis` are steps 7 and 8 of spec 008. The defaults change nothing.
+/// How a paragraph is set: alignment, hyphenation (Liang en-US points, `Hyphenation`) and ellipsis (each line on one
+/// line, cut with U+2026 at its logical end when too wide). The defaults change nothing.
 public struct TextOptions {
     public TextAlign align = .start
     public bool hyphenate = false
     public bool ellipsis = false
 }
 
-/// Line alignment: from the start edge, or justified (spec 008 step 7, not yet acting).
+/// Line alignment: from the start edge, or justified (inter-word, not the last line nor one ended by a mandatory
+/// break).
 public enum TextAlign {
     start
     justify
@@ -95,6 +99,9 @@ struct ShapedParagraph {
     /// The hyphen's glyphs (cluster 0) and advance; empty when no line can end in a hyphen.
     List<CachedGlyph> hyphen
     f64 hyphenAdvance
+    /// The ellipsis's glyphs (cluster 0) and advance; empty unless `options.ellipsis`.
+    List<CachedGlyph> ellipsisGlyphs
+    f64 ellipsisAdvance
 }
 
 /// The platform-backed measurer (spec 004 R2): layout gets sizes from glyph advances the host shaped.
@@ -228,25 +235,52 @@ public struct PlatformMeasurer : IMeasurer {
                 hyphenAdvance += g.advance * scale
             }
         }
+        var ellipsisGlyphs = List<CachedGlyph>()
+        var ellipsisAdvance = 0.0
+        if options.ellipsis {
+            for g in p.shapeRun("\u{2026}".bytes, at: size, rtl: false) {
+                ellipsisGlyphs.append(CachedGlyph { font: fontTable.index(g.font), glyph: g.glyph,
+                                                    advance: g.advance * scale, dx: g.dx * scale, dy: g.dy * scale,
+                                                    cluster: 0 })
+                ellipsisAdvance += g.advance * scale
+            }
+            shapes += 1
+        }
         return ShapedParagraph { text: move bytes, parts: move parts, size: size, lineHeight: lineHeight * scale,
                                  glyphs: move glyphs, spans: move spans, spanAt: move spanAt,
                                  glyphFirst: move glyphFirst, glyphLast: move glyphLast, breaks: move breaks,
                                  advances: move advances, total: total, options: options, hyphen: move hyphen,
-                                 hyphenAdvance: hyphenAdvance }
+                                 hyphenAdvance: hyphenAdvance, ellipsisGlyphs: move ellipsisGlyphs,
+                                 ellipsisAdvance: ellipsisAdvance }
     }
 
-    /// How paragraph `h` is filled at `width`.
+    /// How paragraph `h` is filled at `width`; with an ellipsis, only at mandatory breaks.
     FillOptions fillOptions(i64 h, for f64 width) {
-        return FillOptions { width: width, hyphenate: paras[h].options.hyphenate,
-                             hyphenAdvance: paras[h].hyphenAdvance }
+        return FillOptions { width: paras[h].options.ellipsis ? paras[h].total + 1.0 : width,
+                             hyphenate: paras[h].options.hyphenate, hyphenAdvance: paras[h].hyphenAdvance }
+    }
+
+    /// Line `l` of paragraph `h` as its `TextOptions` set it at `width`: cut with an ellipsis, or justified.
+    LineSpan setLine(LineSpan l, for i64 h, to f64 width) {
+        if paras[h].options.ellipsis {
+            return LineFill.truncated(l, through: paras[h].text.span, from: paras[h].advances.span, to: width,
+                                      by: paras[h].ellipsisAdvance)
+        }
+        return LineFill.justified(l, through: paras[h].text.span, to: width) if paras[h].options.align == .justify
+        return l
     }
 
     /// The lines of paragraph `handle` no wider than `width` where UAX #14 allows (`LineFill`): a piece wider than
-    /// that gets a line of its own, and a negative or NaN width is 0.
+    /// that gets a line of its own, and a negative or NaN width is 0. Then justified or cut (`TextOptions`).
     public List<LineSpan> lines(u32 handle, for f64 width) uses alloc {
         let h = i64(handle)
-        return LineFill.lines(paras[h].text.span, by: paras[h].breaks.span, from: paras[h].advances.span,
-                              for: fillOptions(h, for: width))
+        var result = LineFill.lines(paras[h].text.span, by: paras[h].breaks.span, from: paras[h].advances.span,
+                                    for: fillOptions(h, for: width))
+        let w = width > 0.0 ? width : 0.0
+        for i in 0..result.length {
+            result[i] = setLine(result[i], for: h, to: w)
+        }
+        return result
     }
 
     /// Min-content fills at width 0, so its width is the widest unbreakable piece under UAX #14 (with any leading
@@ -267,7 +301,8 @@ public struct PlatformMeasurer : IMeasurer {
         while true {
             let l = f.fill(paras[h].text.span, by: paras[h].breaks.span, from: paras[h].advances.span) ?? break
             rows += 1
-            wide = l.width if l.width > wide
+            let set = setLine(l, for: h, to: width)
+            wide = set.width if set.width > wide
         }
         rows = 1 if rows == 0
         let inline = probe.mode == .definite ? width : wide
@@ -278,13 +313,19 @@ public struct PlatformMeasurer : IMeasurer {
     /// broken at the box width, each in visual order, starting at the left edge, or the right edge when its BiDi
     /// paragraph's base direction is right to left. The baseline sits at 80% of the line height. Each line reads
     /// only the glyphs of its own bytes, found through the per-byte span and glyph indexes. A hyphenated line ends in
-    /// the hyphen, a run of its own at the line's end edge (the left one for a right-to-left paragraph).
+    /// the hyphen, and a cut line the ellipsis, as a run of its own at the line's end edge (the left one for a
+    /// right-to-left paragraph). A justified line spans the box: each of its spaces advances `spacing` more.
     public List<GlyphRun> place(u32 handle, at Rect box, as Rgba color) uses alloc {
         let h = i64(handle)
         var runs = List<GlyphRun>()
         // Layout rounds each box edge to a whole pixel, so the box can be up to a pixel narrower than the width
-        // `measure` gave; breaking at the bare width would wrap a line that was measured as fitting.
-        let found = lines(handle, for: f64(box.w) + 1.0)
+        // `measure` gave; breaking or cutting at the bare width would wrap or cut a line that was measured as
+        // fitting. Justification fills the box itself.
+        var found = LineFill.lines(paras[h].text.span, by: paras[h].breaks.span, from: paras[h].advances.span,
+                                   for: fillOptions(h, for: f64(box.w) + 1.0))
+        for i in 0..found.length {
+            found[i] = setLine(found[i], for: h, to: paras[h].options.ellipsis ? f64(box.w) + 1.0 : f64(box.w))
+        }
         let lh = paras[h].lineHeight
         let size = u16(paras[h].size * scale + 0.5)
         var row: i64 = 0
@@ -299,10 +340,17 @@ public struct PlatformMeasurer : IMeasurer {
             var pen = rtl ? f64(box.x) + f64(box.w) - l.width : f64(box.x)
             row += 1
             if l.hyphenated && rtl {
-                runs.append(hyphenRun(h, at: pen, by: baseline, as: color))
+                runs.append(endRun(h, ellipsis: false, at: pen, by: baseline, as: color))
                 pen += paras[h].hyphenAdvance
             }
-            continue if l.until == l.from
+            if l.ellipsis && rtl {
+                runs.append(endRun(h, ellipsis: true, at: pen, by: baseline, as: color))
+                pen += paras[h].ellipsisAdvance
+            }
+            if l.until == l.from {
+                runs.append(endRun(h, ellipsis: true, at: pen, by: baseline, as: color)) if l.ellipsis && !rtl
+                continue
+            }
             let visual = paras[h].parts[part].bidi.line(from: l.from - base, until: l.until - base)
             for r in visual.runs {
                 let rs = base + r.start
@@ -345,23 +393,27 @@ public struct PlatformMeasurer : IMeasurer {
                         font = g.font
                         placed.append(PlacedGlyph { glyph: g.glyph, x: fixed(pen + g.dx), y: fixed(baseline - g.dy) })
                         pen += g.advance
+                        pen += l.spacing if paras[h].text[g.cluster] == 32 && gi == paras[h].glyphFirst[g.cluster]
                     }
                 }
                 if placed.length > 0 {
                     runs.append(GlyphRun { font: font, size: size, color: color, glyphs: move placed })
                 }
             }
-            runs.append(hyphenRun(h, at: pen, by: baseline, as: color)) if l.hyphenated && !rtl
+            runs.append(endRun(h, ellipsis: false, at: pen, by: baseline, as: color)) if l.hyphenated && !rtl
+            runs.append(endRun(h, ellipsis: true, at: pen, by: baseline, as: color)) if l.ellipsis && !rtl
         }
         return runs
     }
 
-    /// The hyphen of paragraph `h` as one run with its pen at `x` on `baseline`.
-    GlyphRun hyphenRun(i64 h, at f64 x, by f64 baseline, as Rgba color) uses alloc {
+    /// The hyphen of paragraph `h`, or its ellipsis, as one run with its pen at `x` on `baseline`.
+    GlyphRun endRun(i64 h, bool ellipsis, at f64 x, by f64 baseline, as Rgba color) uses alloc {
         var placed = List<PlacedGlyph>()
         var pen = x
         var font: u16 = 0
-        for g in paras[h].hyphen {
+        let n = ellipsis ? paras[h].ellipsisGlyphs.length : paras[h].hyphen.length
+        for k in 0..n {
+            let g = ellipsis ? paras[h].ellipsisGlyphs[k] : paras[h].hyphen[k]
             font = g.font
             placed.append(PlacedGlyph { glyph: g.glyph, x: fixed(pen + g.dx), y: fixed(baseline - g.dy) })
             pen += g.advance

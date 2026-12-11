@@ -24,7 +24,7 @@ All URLs below were fetched. "Verified" means HTTP 200 and the page content was 
 
 No URL required correction. Section A6 is the only anomaly: the canonical URL is valid; the fetch API failed on it.
 
-## B. Taxonomy (214 rows)
+## B. Taxonomy (223 rows)
 
 Notation: input cells are Unicode code points in hex (e.g. `0061 0301` = U+0061 U+0301). `×` = no break, `÷` = break, matching the Unicode test-file notation. Source keys map to the verified URLs in section A. `ver=yes` means the cited source was fetched and the relevant rule/text was read; `no` means the expectation is inferred or comes from a source I retrieved but did not read. Rows marked `no` are therefore not conformance evidence.
 
@@ -299,3 +299,19 @@ Added by T2b of spec 008 (2026-12-11). Searches run (read-only REST, bug summari
 | B212 | LB31 after SY | no break after a slash before a Latin letter | `0062 002F 0061` | `0062 × 002F ÷ 0061` | https://bugs.webkit.org/show_bug.cgi?id=83934 | yes |
 | B213 | LB31 ASCII fast path | the slash break depends on whether the letters are ASCII | `00E9 002F 0070` and `0070 002F 00E9` | both `× 002F ÷` | https://bugs.webkit.org/show_bug.cgi?id=262497 | yes |
 | B214 | LB19a, CJK quotes | quotation marks beside ideographs never break | `4E5D 201C 7532` and `7532 201D 4E01` | `4E5D ÷ 201C × 7532`; `7532 × 201D ÷ 4E01` | https://bugs.webkit.org/show_bug.cgi?id=37543 | yes |
+
+### B.12 Hyphenation, justification and ellipsis bugs from public trackers (B215–B223)
+
+Added by T7/T8 of spec 008 (2026-12-11) for steps 6–8. Sources: bugs.webkit.org and bugzilla.mozilla.org reports on hyphenation, justification and text overflow, each fetched and read (`tmp/008/bugreports.md`). Left out: Mozilla 1283222 (out-of-flow frames, no DOM in Lawh), WebKit 329149 (`line-clamp`, a CSS property) and one WebKit report that failed to load.
+
+| id | area | failure | minimal input | expected | src | ver |
+|---|---|---|---|---|---|---|
+| B215 | hyphenation, explicit SHY | dictionary points used in a word that has a soft hyphen | `supercalifragilistic` `00AD` `expialidocious`, hyphenation on, narrow | the only break is after `00AD` | https://bugzilla.mozilla.org/show_bug.cgi?id=1056516 (dup 1323218) | yes |
+| B216 | hyphenation, U+002D | dictionary hyphen inside a word that already has U+002D | `flow-relative`, hyphenation on, with and without leading spaces | the only break is after `002D` | https://bugzilla.mozilla.org/show_bug.cgi?id=1476437 | yes |
+| B217 | soft hyphen at a run end | U+00AD that ends a run (text node) is no break | `0061 0062 00AD` then `05D0 05D1` as a run of its own | a break after `00AD`, shown with a hyphen | https://bugs.webkit.org/show_bug.cgi?id=56269 | yes |
+| B218 | hyphen glyph | U+2010 drawn though the font has no glyph for it | a hyphenated break, the font missing `2010` | the hyphen is `002D` | https://bugzilla.mozilla.org/show_bug.cgi?id=476378 | yes |
+| B219 | breaks after U+002D | measured min-content and laid-out breaks disagree | `2020-` sixteen times | min-content equals the widest laid-out line at that width | https://bugzilla.mozilla.org/show_bug.cgi?id=1674204 | yes |
+| B220 | justification, last line | last line justified | `0061 0062 0020 0063 0064`, justified, one line | not widened, drawn from the start edge | https://bugs.webkit.org/show_bug.cgi?id=320944 | yes |
+| B221 | justification, forced break | line ended by a forced break justified | `0061 0062 0020 0063 0064 000A …`, justified | the line before `000A` not widened | https://bugs.webkit.org/show_bug.cgi?id=208761 | yes |
+| B222 | ellipsis, RTL | RTL ellipsis cuts the logical start | `05D0 05D1 05D2 05D3` overflowing, ellipsis on | keeps `05D0 05D1`, ellipsis at the left edge | https://bugs.webkit.org/show_bug.cgi?id=164999 | yes |
+| B223 | ellipsis, bidi | mixed-direction line: grapheme-aligned logical prefix or visual clipping (disputed; maintainers say visual is per spec) | an LTR line ending in RTL text, overflowing | decided against CoreText (step 12) | https://bugzilla.mozilla.org/show_bug.cgi?id=883884 | yes |
