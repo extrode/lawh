@@ -285,7 +285,7 @@ interface IRows {
     void bind(ref Ui ui, for NodeId row, at i64 index) uses alloc
 }
 let files = ui.list(to: pane, by: rowHeight)       // fixed row height in M2
-ui.frame(to: ref p, through: app)                  // app implements IRows (p20)
+uiFrame(ref ui, to: ref p, through: ref app)      // app implements IRows; generic free fn (corrected at T13)
 ui.rowsChanged(files, from: index, by: delta)      // insert (delta > 0) or remove (delta < 0)
 ```
 - The list owns a pool of row nodes: visible rows plus a fixed overscan. Pool size depends on the viewport only.
@@ -297,6 +297,9 @@ ui.rowsChanged(files, from: index, by: delta)      // insert (delta > 0) or remo
 - `bind` uses setters, which do nothing for an unchanged value, so a bind of the same data allocates nothing.
 - Selection and the focused index are kept by index in the list behaviour, not in row nodes.
 - Position capability: every row publishes index and count.
+- Corrected at T13 (2026-12-12): `ui.frame(to:, through: dyn ref IRows)` with `rows.bind(ref this, ...)` makes the
+  land compiler infer that `ui` borrows `app` for good (BYN3004 on the next frame). A generic free function
+  `uiFrame<R>(ref Ui ui, to:, through ref R rows) where R : IRows` compiles and runs (probe: 3 binds over two frames).
 - Tree and table (M3) reuse the pool: a tree is a list whose rows carry a level and `expanded`; a table is a list
   whose row has column parts.
 - Apps with no list pass the kit's empty source.
