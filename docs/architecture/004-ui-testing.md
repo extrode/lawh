@@ -52,7 +52,8 @@ when the committed embed is stale.
 `--ui-script k,… [--snapshot <png>]` opens a window that is shown but never made active (typing elsewhere goes on
 to the front app) and has no open animation. When the program waits and AppKit's queue is empty, the next script
 line is posted: keys through `Native.keyFor` (the inverse of the key table `Native.keyEvent` reads), text as a
-key carrying the characters, clicks at the flipped point, `resize` as `setContentSize:`, `close`/the end as
+CGEvent carrying the characters (`CGEventKeyboardSetUnicodeString`; a posted `keyEventWithType:` event keeps
+its characters only when they are one UTF-16 unit), clicks at the flipped point, `resize` as `setContentSize:`, `close`/the end as
 `performClose:` after writing the last frame. `--log-events` prints `event <line>` (`PlatformEvent.line`) for every
 event the program gets.
 
@@ -63,3 +64,8 @@ wrong key code in `keyFor` and an unflipped mouse y each fail the event-log chec
 
 To add a case: one line in the script's `cases` array (`name|demo|size|script`), run with `--write`, view the PNG,
 commit it.
+
+`scripts/ui-fuzz-macos.py [runs]` drives the caret demo's window with seeded random scripts (keys, and typed text
+both visible and invisible: marks alone, ZWJ sequences, flags, BiDi controls, BOM, private use, very long runs) and
+checks each like a ui-check case, minus the golden. Its in-process twin is `tests/demo-caret-fuzz.test.byn`, which
+checks the editor's invariants after every step.
