@@ -146,6 +146,8 @@ const sigIgnore: i64 = 1
 const clockUptimeRaw: i32 = 8
 /// How long `quit` waits for the app to end after `terminate`, then kills it.
 const quitWaitMs: i64 = 2000
+/// How long `readTree` waits for the app's answer to `focus`.
+const focusWaitMs: i64 = 2000
 /// The deepest AX tree and the most elements read: a cycle in a broken app's tree stops here.
 const axMaxDepth: i64 = 64
 const axMaxNodes: i64 = 10000
@@ -227,6 +229,23 @@ public struct unique MacHost : IHost {
             case .changed: return 2
             case .ended: return 3
             case .none: return 0
+        }
+    }
+
+    /// Whether the driver lists an element with accessibility identifier `id` (not the hidden `lawh.input` view).
+    public static bool listed(string id) => AxPublisher.driverSees(id)
+
+    /// The slot in the app's answer `line` to `focus` (-1 for `none`), or null when `line` is no such answer.
+    public static i64? focusAnswer(string line) {
+        return -1 if line == "none"
+        return null unless line.startsWith("focus ")
+        return i64.tryParse(line[6..])
+    }
+
+    /// Sets `focused` of the node whose id has slot `slot` and clears it on every other node.
+    public static void markFocus(ref List<AxNode> nodes, at i64 slot) {
+        for i in 0..nodes.length {
+            nodes[i].focused = slot >= 0 && i64(nodes[i].id.slot) == slot
         }
     }
 
@@ -387,12 +406,39 @@ public struct unique MacHost : IHost {
         }
     }
 
+    /// The tree, with `focused` set from the app channel's focus key. A published element names its node's key in
+    /// its AXIdentifier (`AxPublisher.identifier`), so `id` carries the node's slot and generation; chrome has slot -1.
     public List<AxNode> readTree(ref this) uses alloc fails HostError {
         var nodes = List<AxNode>()
         var refs = List<i64>()
         try walk(to: ref nodes, for: ref refs)
         release(refs)
+        MacHost.markFocus(ref nodes, at: try focusSlot())
         return nodes
+    }
+
+    /// The slot the app's channel names as focused (`focus <slot>`), or -1 for `none`. Other lines the app writes
+    /// meanwhile (`idle`, `frame`) stay queued, in order, for `readLine`.
+    public i64 focusSlot(ref this) uses alloc fails HostError {
+        try writeLine("focus")
+        var skipped = List<string>()
+        var slot: i64 = -1
+        var answered = false
+        while !answered {
+            let line = readLine(focusWaitMs) catch ""
+            if line == "" {
+                requeue(skipped)
+                fail .timeout("no answer to focus from the app")
+            }
+            if let s = MacHost.focusAnswer(line) {
+                slot = s
+                answered = true
+            } else {
+                skipped.append(line)
+            }
+        }
+        requeue(skipped)
+        return slot
     }
 
     public i64? hitTest(ref this, f64 x, at f64 y) uses alloc fails HostError {
@@ -553,6 +599,21 @@ public struct unique MacHost : IHost {
         }
     }
 
+    /// Puts `lines` back at the front of the bytes read and not yet taken.
+    void requeue(ref this, List<string> lines) uses alloc {
+        var q = List<u8>()
+        for l in lines {
+            for b in l.bytes {
+                q.append(b)
+            }
+            q.append(10)
+        }
+        for b in pending {
+            q.append(b)
+        }
+        pending = move q
+    }
+
     void release(ref this, List<i64> refs) {
         unsafe because "each ref was retained by walk" {
             for r in refs {
@@ -661,10 +722,14 @@ string macAttribute(i64 element, at string name) uses alloc {
     }
 }
 
-/// One element and its children, pre-order. The name is AXTitle, or AXDescription when the title is empty (a label
+/// One element and its children, pre-order (`focused` is set by `readTree`). The name is AXTitle, or AXDescription when the title is empty (a label
 /// set with `setAccessibilityLabel:` is the description).
 void macWalk(i64 element, at i32 parent, by i64 depth, to ref List<AxNode> nodes, for ref List<i64> refs) uses alloc {
     return if depth > axMaxDepth || nodes.length >= axMaxNodes
+    // An element the driver does not list is left out with everything under it.
+    let raw = macAttribute(element, at: "AXIdentifier")
+    return if !MacHost.listed(raw)
+    let key = AxPublisher.keyOf(raw)
     let index = i32(nodes.length)
     var frame = AxFrame { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     var selStart: i64 = -1
@@ -703,11 +768,11 @@ void macWalk(i64 element, at i32 parent, by i64 depth, to ref List<AxNode> nodes
     var name = macAttribute(element, at: "AXTitle")
     name = macAttribute(element, at: "AXDescription") if name == ""
     nodes.append(AxNode {
-        id: NodeId { slot: index, generation: 0 }, parent: parent,
+        id: NodeId { slot: key < 0 ? -1 : i32(key & 4294967295), generation: key < 0 ? 0 : u32(key >> 32) }, parent: parent,
         role: MacHost.roleOf(macAttribute(element, at: "AXRole"), at: macAttribute(element, at: "AXSubrole")),
-        name: name, value: macAttribute(element, at: "AXValue"), testId: macAttribute(element, at: "AXIdentifier"),
+        name: name, value: macAttribute(element, at: "AXValue"), testId: AxPublisher.testIdOf(raw),
         frame: frame, enabled: macAttribute(element, at: "AXEnabled") != "0",
-        focused: macAttribute(element, at: "AXFocused") == "1", selStart: selStart, selEnd: selEnd
+        focused: false, selStart: selStart, selEnd: selEnd
     })
     let children = macCopy(element, at: "AXChildren")
     return if children == 0
