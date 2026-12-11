@@ -24,7 +24,7 @@ All URLs below were fetched. "Verified" means HTTP 200 and the page content was 
 
 No URL required correction. Section A6 is the only anomaly: the canonical URL is valid; the fetch API failed on it.
 
-## B. Taxonomy (210 rows)
+## B. Taxonomy (214 rows)
 
 Notation: input cells are Unicode code points in hex (e.g. `0061 0301` = U+0061 U+0301). `×` = no break, `÷` = break, matching the Unicode test-file notation. Source keys map to the verified URLs in section A. `ver=yes` means the cited source was fetched and the relevant rule/text was read; `no` means the expectation is inferred or comes from a source I retrieved but did not read. Rows marked `no` are therefore not conformance evidence.
 
@@ -288,3 +288,14 @@ Notation: input cells are Unicode code points in hex (e.g. `0061 0301` = U+0061 
 | B209 | WPT reftest viewport | comparison viewport wrong | reftest | 800×600 including scrollbars | A7 | yes |
 | B210 | HarfBuzz shape test | hb-shape input encoding wrong | `41 42 43 627` | U+0041 U+0042 U+0043 U+0627, one line of glyph IDs/positions | A10 | yes |
 
+
+### B.11 Line-breaking bugs from public trackers (B211–B214)
+
+Added by T2b of spec 008 (2026-12-11). Searches run (read-only REST, bug summaries and first comments read): bugs.webkit.org `quicksearch` "line break UAX 14", "line-break opportunity", "soft wrap opportunity", "word-break break-all"; bugzilla.mozilla.org "line break opportunity", "UAX #14", "line breaker UAX #14", "line breaking Unicode", "soft wrap" (nothing relevant); bugs.documentfoundation.org "line break UAX14", "line break unicode" (nothing relevant); unicode-org.atlassian.net ICU Jira search needs a login (not searched); issues.chromium.org returns a script shell with no bug text (Chromium 1472702 is known only through the WebKit report that cites it). Bugs about CSS properties (`word-break`, ruby, `<wbr>`, line-clamp) are not UAX #14 failures and were left out.
+
+| id | area | failure | minimal input | expected | src | ver |
+|---|---|---|---|---|---|---|
+| B211 | LB13/LB31, EX at start | EX held to the next letter: `!ABC` is one unbreakable word | `0021 0041 0042` | `0021 ÷ 0041 × 0042`; LB13 stops breaks before EX, not after it | https://bugs.webkit.org/show_bug.cgi?id=260139 (cites Chromium 1472702) | yes |
+| B212 | LB31 after SY | no break after a slash before a Latin letter | `0062 002F 0061` | `0062 × 002F ÷ 0061` | https://bugs.webkit.org/show_bug.cgi?id=83934 | yes |
+| B213 | LB31 ASCII fast path | the slash break depends on whether the letters are ASCII | `00E9 002F 0070` and `0070 002F 00E9` | both `× 002F ÷` | https://bugs.webkit.org/show_bug.cgi?id=262497 | yes |
+| B214 | LB19a, CJK quotes | quotation marks beside ideographs never break | `4E5D 201C 7532` and `7532 201D 4E01` | `4E5D ÷ 201C × 7532`; `7532 × 201D ÷ 4E01` | https://bugs.webkit.org/show_bug.cgi?id=37543 | yes |
