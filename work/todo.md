@@ -94,3 +94,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - kit.ui.edit mac shift-click keeps the anchor; NSTextView may extend from the far end: confirm with the T14 NSTextView probe.
 - kit.ui.edit paste's linear-time build (review 006 loop 2) has no test that fails on a quadratic revert; caret demo releaseDraws call site is unreachable until Conventions.running() can return gtk/windows.
 - 007 driver: `Response.line()` (src/kit/driver/protocol.byn ~311) writes hello `capabilities` only when `backend` is non-empty, so a hello with an empty backend drops them (gate note on T1b, 2026-12-11).
+- ui-check-macos.sh flaked once (2026-12-11, under load from 2 parallel workers): event diff `< event mouse down 200 80 clicks 3`, i.e. a triple click counted differently; passed 2 reruns. Click counting in driven runs may depend on wall-clock spacing; stamp click state on posted events.
