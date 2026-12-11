@@ -33,7 +33,7 @@ Plan: ./006-plan.md
   on the fake; on gtk a selection sets PRIMARY and a middle click pastes it (the spec criterion)
 - [x] T12 Blink, focus, pointer — files: field.byn, tests — covers: R9 — done when: ticks toggle the caret at the
   convention's rate, keys reset the blink, focus out hides the caret, and the pointer is the I-beam over text
-- [ ] T13 FieldView and the demo on TextField — files: src/kit/ui/edit/view.byn, src/demos/caret/caret.byn, the old
+- [x] T13 FieldView and the demo on TextField — files: src/kit/ui/edit/view.byn, src/demos/caret/caret.byn, the old
   caret tests moved — covers: R11 — done when: the demo has no editing logic, demo-check and the goldens pass, and
   any golden change is explained in its commit
 - [ ] T14 Native macOS checks — files: scripts/ui-check-macos.sh, testdata/native/*.png — covers: R7, R12 — done
