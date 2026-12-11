@@ -8,7 +8,7 @@ Plan: ./008-plan.md
 - [x] T3 Conformance counts for grapheme, word, bidi derived from the files and asserted — files: `tests/conformance-counts.test.byn`, `scripts/check-torture.sh` — covers: R2 — done when: counts equal the file-derived numbers
 - [x] T4 Ahem advance table and `AhemMeasurer` — files: `tools/fonts/gen-ahem.byn`, `src/kit/ui/testkit/ahem.byn` — covers: R5 (basis) — done when: B167, B208 pass with exact numbers
 - [x] T5 `LineFill` in kit.ui.text; `PlatformMeasurer` and `AhemMeasurer` use it — files: `src/kit/ui/text/`, `src/kit/ui/shape/shape.byn`, `src/kit/ui/layout/measurer.byn` — covers: Q1 wrapping — done when: `tests/shape.test.byn` passes; B156–B161, B179–B188, B191 pass; `place` linear
-- [ ] T6 Hyphenation (Liang en-US + U+00AD), hyphen glyph at a break; bug-report search — files: `tools/hyphenation/`, `src/kit/ui/text/`, `shape.byn` — covers: Q1, R11 — done when: B195–B197 and the TeX exception list pass
+- [x] T6 Hyphenation (Liang en-US + U+00AD), hyphen glyph at a break; bug-report search — files: `tools/hyphenation/`, `src/kit/ui/text/`, `shape.byn` — covers: Q1, R11 — done when: B195–B197 and the TeX exception list pass
 - [ ] T7 Justification (inter-word); bug-report search — files: `shape.byn`, testkit — covers: Q1, R11 — done when: B200 passes with Ahem exact widths
 - [ ] T8 Ellipsis (single line, end, cluster-safe); bug-report search — files: `shape.byn`, testkit — covers: Q1, R11 — done when: B189, B190 pass with Ahem exact widths
 - [ ] T9 Corpus generator, size ladder, headless geometry goldens, Ahem exact checks — files: `tools/torture/gen-corpus.byn`, `testdata/torture/corpus/`, goldens — covers: R3, R4 (headless), R5 — done when: goldens identical on a fresh run
