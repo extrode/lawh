@@ -26,7 +26,8 @@ none of it is tested once for everyone. Midad and the planned file browser are b
 
 ## Non-goals
 - Pixel copies of each OS's native widgets (no Aqua or WinUI look-alikes).
-- Wrapping native OS controls, except where named: the macOS menu bar is the native one.
+- Wrapping native OS controls, except where named: the macOS menu bar and the OS open/save file panels are native
+  (owner, 2026-12-11).
 - A general data-model framework for collections (one count + item builder is enough).
 - The markup language itself (Bayān's feature; this spec only requires that markup lowers onto the one API).
 - Windows and Linux looks or behaviours beyond what the per-OS behaviour maps already cover (spec 006).
@@ -60,10 +61,16 @@ Control model
 Standard set
 - R6 M2 set: label, button, checkbox, text field, text area, scroll view (with scroll bars), split view, separator,
   icon (vector, distinct from raster image), image, virtualized list, status bar (a composite: container plus labels
-  and controls), progress (determinate and indeterminate).
-- R7 M3 set, after one shared overlay/popup facility exists: menu bar (native on macOS), menu and context menu,
-  dropdown/combo, tooltip, dialog/alert, radio, toggle, slider, link, tabs, toolbar, virtualized tree, virtualized
-  table.
+  and controls), progress (determinate and indeterminate), canvas (a region the app paints itself, receiving the raw
+  key, text, pointer and scroll events inside it and taking part in focus order), scroll bars usable on their own
+  against an app-owned scroll model (the app sets content size, visible size and offset; the bar reports the offset
+  the user asks for and accepts an app-adjusted offset back without visible jitter). Also in M2, with the shared
+  overlay/popup facility they need (owner, 2026-12-11, for Midad's single-file editor): menu bar (native on macOS),
+  context menu, dialog/alert, native open/save panels.
+- R7 M3 set: menu (non-native), dropdown/combo, tooltip, radio, toggle, slider, link, tabs, toolbar, virtualized
+  tree, virtualized table, filterable list popup.
+- R7a Every control passes a key chord it does not use on to the focused owner, and control events reach the app
+  through the platform's one event queue, tagged with the control they came from.
 - R8 Lists, trees and tables are virtualized: memory and per-frame work grow with the visible rows, not the total.
 - R9 A command registry shared by menus, toolbars, buttons and key bindings: one place holds a command's enabled
   and checked state and its shortcut label.
