@@ -1,0 +1,297 @@
+#!/usr/bin/env bayan
+// Spec 008 R6 (T12): lays a corpus text out with CoreText in Ahem (kit.platform `CoreTextLayout`) at every entry of
+// the T9 size ladder (`TortureLadder.sizes` x `scales`, a box `TortureLadder.boxWidth` points wide) and prints its
+// line ranges, caret positions and hit-test results; with --lawh, prints Lawh's layout of the same text in the same
+// format, so scripts/coretext-compare.sh can diff the two block by block. macOS only.
+//
+// use: bayan run tools/native/reference.byn -- <text file> [--lawh] [--font <ttf>]
+//
+// Lawh's side is LineFill over `LineBreaks.find`, then per line BiDi (`Bidi.resolve(.detect)` per U+2029 paragraph,
+// as PlatformMeasurer cuts them), `CaretLayout.stops` and `LineMeasure.measure`. Both sides use CoreText's advances
+// (each glyph's at the byte of its first character, the text set as one line), so a difference is one of breaking,
+// BiDi order or caret placement, never of shaping. Characters Ahem lacks are drawn from CoreText's fallback fonts.
+//
+// Per ladder entry, all in device pixels (size x scale, box width x scale):
+//   @<size> x<scale>
+//   line <from>-<next>          the line's bytes, trailing spaces and hard break included
+//     carets <o>@<x>[,<x>] …    each grapheme boundary of [from, next]: its caret x (CoreText's primary and secondary;
+//                               Lawh's cluster edges that are that byte), from the line's leftmost caret, in 1/100
+//     hits <o> …                the byte a click gives at x = (0.0613 + 0.3719 k) em - 0.5 em, k = 0.. until past the
+//                               box plus an em, in the same frame
+//     fill <w> over|fits        (--lawh only, for sorting differences, not compared) the line's width in 1/100 and
+//                               whether it is wider than the box
+// --lawh also prints `breaks <o> …` first: every UAX #14 break opportunity (allowed or mandatory) of the text.
+// Exit 1 when the text cannot be read or the font is refused, 2 on a usage error.
+import kit.platform
+import kit.ui.testkit
+import kit.ui.text
+
+i32 main(ReadOnlySpan<string> argv) uses fs, alloc, console, suspend {
+    var path = ""
+    var lawh = false
+    var font = "testdata/fonts/ahem/Ahem.ttf"
+    var i = 0
+    while i < argv.length {
+        if argv[i] == "--lawh" {
+            lawh = true
+        } else if argv[i] == "--font" && i + 1 < argv.length {
+            font = argv[i + 1]
+            i += 1
+        } else if path == "" && !argv[i].startsWith("--") {
+            path = argv[i]
+        } else {
+            path = ""
+            break
+        }
+        i += 1
+    }
+    if path == "" {
+        print("use: bayan run tools/native/reference.byn -- <text file> [--lawh] [--font <ttf>]")
+        return 2
+    }
+    let text = Io.readFile(path) catch {
+        print($"reference: cannot read {path}")
+        return 1
+    }
+    if Utf8.tryDecode(text.span) is null {
+        print($"reference: {path} is not UTF-8")
+        return 1
+    }
+    if !CoreTextLayout.registerFont(font) {
+        print($"reference: CoreText refused the font {font}")
+        return 1
+    }
+    let t = text.span
+    let bounds = boundaries(t)
+    let breaks = LineBreaks.find(t)
+    let cuts = chunks(t)
+    if lawh {
+        var sb = StrBuf()
+        sb.append("breaks")
+        for k in 1..=t.length {
+            sb.append($" {k}") if breaks[k] != .none
+        }
+        print(sb.finish())
+    }
+    for scale in TortureLadder.scales() {
+        for size in TortureLadder.sizes() {
+            let em = size * scale
+            let width = TortureLadder.boxWidth() * scale
+            print($"@{size} x{scale}")
+            var adv = List<f64>()
+            var glyphs = List<f64>()
+            for c in 0..(cuts.length - 1) {
+                let part = t[cuts[c]..cuts[c + 1]]
+                var ct = CoreTextLayout.make(part, for: "Ahem", at: em)
+                if lawh {
+                    for v in ct.advances() {
+                        adv.append(v)
+                    }
+                    for v in ct.advances(counts: true) {
+                        glyphs.append(v)
+                    }
+                } else {
+                    printCoreText(part, from: bounds.span, at: cuts[c], through: ct, for: width, as: em)
+                }
+                ct.release()
+            }
+            printLawh(t, from: bounds.span, by: breaks.span, at: adv.span, through: glyphs.span, for: width, as: em) if lawh
+        }
+    }
+    return 0
+}
+
+/// Where CoreText is given the text in pieces: `[0, length]`, or after each line feed when the text is longer than
+/// 10,240 UTF-16 units, the most a CTTypesetter took here (macOS 26: the emoji essay, 10,241 units, gave NULL). CoreText
+/// breaks lines and resolves BiDi per paragraph anyway, so the pieces lay out as the whole would.
+List<i64> chunks(ReadOnlySpan<u8> t) uses alloc {
+    var units: i64 = 0
+    for b in t {
+        units += 1 if (b & 0xC0) != 0x80
+        units += 1 if b >= 0xF0
+    }
+    var cuts = List<i64>()
+    cuts.append(0)
+    if units > 10240 {
+        for i in 0..t.length {
+            cuts.append(i + 1) if t[i] == 10 && i + 1 < t.length
+        }
+    }
+    cuts.append(t.length)
+    return cuts
+}
+
+/// Every grapheme cluster boundary of `t`, 0 and the length included.
+List<i64> boundaries(ReadOnlySpan<u8> t) uses alloc {
+    var b = List<i64>()
+    var i: i64 = 0
+    b.append(0)
+    while i < t.length {
+        i = text.graphemeEnd(t, from: i)
+        b.append(i)
+    }
+    return b
+}
+
+/// The hit-test probes of a box `width` wide at `em`: the same x for both engines and every line.
+List<f64> probes(f64 width, as f64 em) uses alloc {
+    var p = List<f64>()
+    var k: i64 = 0
+    while true {
+        let x = (0.0613 + 0.3719 * f64(k)) * em - 0.5 * em
+        break if x > width + em
+        p.append(x)
+        k += 1
+    }
+    return p
+}
+
+/// `x` in hundredths, rounded half away from zero.
+i64 hundredths(f64 x) => x < 0.0 ? -i64(-x * 100.0 + 0.5) : i64(x * 100.0 + 0.5)
+
+/// `  carets …` for the boundaries of `[from, next]`: `xs[k]` holds the positions of `bounds[k]` in hundredths.
+string caretRow(ReadOnlySpan<i64> bounds, from List<List<i64>> xs) uses alloc {
+    var sb = StrBuf()
+    sb.append("  carets")
+    for k in 0..bounds.length {
+        sb.append($" {bounds[k]}@")
+        if xs[k].length == 0 {
+            sb.append("-")
+            continue
+        }
+        // Sorted, each once.
+        var sorted = List<i64>()
+        for v in xs[k] {
+            var seen = false
+            for s in sorted {
+                seen = true if s == v
+            }
+            sorted.append(v) unless seen
+        }
+        for a in 0..sorted.length {
+            for b in (a + 1)..sorted.length {
+                if sorted[b] < sorted[a] {
+                    let v = sorted[a]
+                    sorted[a] = sorted[b]
+                    sorted[b] = v
+                }
+            }
+        }
+        for a in 0..sorted.length {
+            sb.append(",") if a > 0
+            sb.append($"{sorted[a]}")
+        }
+    }
+    return sb.finish()
+}
+
+/// The boundaries of `bounds` inside `[from, next]`.
+List<i64> within(ReadOnlySpan<i64> bounds, from i64 from, until i64 next) uses alloc {
+    var r = List<i64>()
+    for b in bounds {
+        r.append(b) if b >= from && b <= next
+    }
+    return r
+}
+
+/// The CoreText lines of `t`, the piece of the text at byte `base` (offsets printed are the text's).
+void printCoreText(ReadOnlySpan<u8> t, from ReadOnlySpan<i64> bounds, at i64 base, through CoreTextLayout ct,
+                   for f64 width, as f64 em) uses alloc, console {
+    let ps = probes(width, as: em)
+    var from: i64 = 0
+    while from < t.length {
+        var next = ct.lineEnd(from, for: width)
+        next = t.length if next <= from
+        print($"line {base + from}-{base + next}")
+        let line = ct.line(from, until: next)
+        let own = within(bounds, from: base + from, until: base + next)
+        var raw = List<List<f64>>()
+        var left = 0.0
+        var first = true
+        for o in own {
+            let c = ct.carets(line, at: o - base)
+            for x in c {
+                if first || x < left {
+                    left = x
+                    first = false
+                }
+            }
+            raw.append(move c)
+        }
+        var xs = List<List<i64>>()
+        for k in 0..raw.length {
+            var row = List<i64>()
+            for x in raw[k] {
+                row.append(hundredths(x - left))
+            }
+            xs.append(move row)
+        }
+        print(caretRow(own.span, from: xs))
+        var sb = StrBuf()
+        sb.append("  hits")
+        for x in ps {
+            let h = ct.hit(line, at: x + left)
+            sb.append($" {h < 0 ? h : base + h}")
+        }
+        print(sb.finish())
+        ct.dropLine(line)
+        from = next
+    }
+}
+
+void printLawh(ReadOnlySpan<u8> t, from ReadOnlySpan<i64> bounds, by ReadOnlySpan<BreakKind> breaks,
+               at ReadOnlySpan<f64> adv, through ReadOnlySpan<f64> counts, for f64 width, as f64 em)
+               uses alloc, console {
+    let ps = probes(width, as: em)
+    let ls = LineFill.lines(t, by: breaks, from: adv, for: FillOptions { width: width })
+    // The paragraphs PlatformMeasurer cuts: after each U+2029.
+    var starts = List<i64>()
+    var a: i64 = 0
+    while a < t.length {
+        starts.append(a)
+        var z = a
+        while z < t.length && !(LineFill.hardBreakLength(t, at: z) == 3 && t[z + 2] == 0xA9) {
+            z += 1
+        }
+        a = z < t.length ? z + 3 : t.length
+    }
+    starts.append(t.length)
+    var p: i64 = 0
+    var bidi = Bidi.resolve(t[starts[0]..starts[1]], as: .detect)
+    for l in ls {
+        while p + 2 < starts.length && l.from >= starts[p + 1] {
+            p += 1
+            bidi = Bidi.resolve(t[starts[p]..starts[p + 1]], as: .detect)
+        }
+        let base = starts[p]
+        let own = t[base..starts[p + 1]]
+        let stops = CaretLayout.stops(own, for: bidi.line(from: l.from - base, until: l.next - base))
+        var glyphs = List<GlyphSpan>()
+        for k in l.from..l.next {
+            glyphs.append(GlyphSpan { cluster: k - base, advance: adv[k] }) if counts[k] > 0.0
+        }
+        let geo = LineMeasure.measure(stops, from: glyphs)
+        print($"line {l.from}-{l.next}")
+        print($"  fill {hundredths(l.width)} {l.width > width ? "over" : "fits"}")
+        let mine = within(bounds, from: l.from, until: l.next)
+        var xs = List<List<i64>>()
+        for o in mine {
+            var row = List<i64>()
+            for c in 0..stops.count {
+                let cl = stops.clusters[c]
+                let leftByte = cl.level % 2 == 1 ? cl.until : cl.start
+                let rightByte = cl.level % 2 == 1 ? cl.start : cl.until
+                row.append(hundredths(geo.x(c))) if base + leftByte == o
+                row.append(hundredths(geo.x(c + 1))) if base + rightByte == o
+            }
+            xs.append(move row)
+        }
+        print(caretRow(mine.span, from: xs))
+        var sb = StrBuf()
+        sb.append("  hits")
+        for x in ps {
+            sb.append($" {base + stops.offset(geo.nearestSlot(x))}")
+        }
+        print(sb.finish())
+    }
+}
