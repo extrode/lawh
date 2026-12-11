@@ -14,6 +14,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- Platform text-editing defaults (spec `docs/specs/006-text-editing-defaults/`): `kit.ui.edit` gives a text field
+  every default caret, keyboard, mouse and pointer behaviour of macOS, Windows and GTK from one per-OS binding table
+  (174 rows, catalogue in `docs/architecture/005-text-editing-defaults.md`): word, line and paragraph moves by UAX #29
+  (`kit.ui.text.Words`, generated from vendored Unicode data), multi-click word/line selection, drag by granularity,
+  drag-move, kill/yank, undo, clipboard and PRIMARY, decomposing backspace. `FieldView` draws a field; the caret
+  demo now runs on it. Laws L015–L017 (word ops keep clusters, undo restores state, multi-click covers the click)
+  are enacted and proven.
 - `kit.platform` native backend over Bayān FFI (plan `docs/plans/2026-12-11-004-ffi-platform.md`,
   `src/kit/platform/appkit.byn`): the five boundary calls go to AppKit, CoreText and CoreGraphics directly, so both
   demos open a window with no Swift process. `PlatformOptions` gives the demos one command line (`--size`, `--title`,
