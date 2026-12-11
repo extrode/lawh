@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# what: spec 007 T12: every ui-check script (scripts/ui-check-macos.sh's cases and its composed-input case) replayed
+#       through lawh-driver (driver/check/main.byn) against the same script run headless (--keys --snapshot). For
+#       each script the app's event log and last frame must be the same; a difference fails the script and names
+#       it, with the first differing log line or the differing pixel region. Prints the per-action overhead (action
+#       start to settled frame, as the driver's answers time it) as median and p95 per demo app.
+#       Also checks: the user's general pasteboard is unchanged (tools/driver/pasteboard.byn reads it before and
+#       after, read only; nothing here writes it), and driver input reaches only the app under test (R9): a second
+#       demo, a sentinel on its own channel, must log no input event during the run, and no app of this run may
+#       become the frontmost app. What cannot be checked here is printed as a manual step.
+#       Needs the Accessibility grant (System Settings > Privacy & Security > Accessibility). Do not type, click or
+#       move the pointer over the demo windows while it runs. macOS only.
+#
+#   BAYAN=<bayan with extern c> scripts/driver-check-macos.sh        # exit 0 = every script agrees
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+[[ "$(uname)" == Darwin ]] || { echo "driver-check-macos.sh: macOS only" >&2; exit 2; }
+bayan=${BAYAN:-}
+[[ -n "$bayan" ]] || { echo "driver-check-macos.sh: set BAYAN to a bayan with extern c" >&2; exit 2; }
+
+dir=tmp/driver-check
+mkdir -p "$dir"
+log=$dir/build.log
+: >"$log"
+board=lawh.driver-check.$$
+build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "driver-check: cannot build $1" >&2; exit 1; }; }
+build demo/bidi-caret/main.byn "$dir/bidi-caret"
+build demo/window/main.byn "$dir/window"
+build driver/check/main.byn "$dir/check"
+build tools/driver/pasteboard.byn "$dir/pasteboard"
+driver=$(bash scripts/build-driver.sh "$dir/lawh-driver")
+
+# The cases are ui-check's, read from it, so the two never drift apart.
+cases=()
+while IFS= read -r line; do cases+=("$line"); done < <(sed -n '/^cases=(/,/^)/p' scripts/ui-check-macos.sh | sed -n 's/^  "\(.*\)"$/\1/p')
+[[ ${#cases[@]} -gt 0 ]] || { echo "driver-check: no cases found in scripts/ui-check-macos.sh" >&2; exit 1; }
+compose_keys=$(sed -n 's/^compose_keys="\(.*\)"$/\1/p' scripts/ui-check-macos.sh)
+compose_text=$(sed -n 's/^compose_text="\(.*\)"$/\1/p' scripts/ui-check-macos.sh)
+
+"$dir/pasteboard" >"$dir/pasteboard-before.txt"
+
+# R9 sentinel: a second demo on its own channel (a --driver window, never active), quit through it at the end so its
+# event lines come out. Every input it logs is a post that went to the wrong process.
+rm -f "$dir/sentinel.fifo"
+mkfifo "$dir/sentinel.fifo"
+"$dir/bidi-caret" --driver --size 300x120 --log-events --pasteboard "$board.sentinel" <"$dir/sentinel.fifo" >"$dir/sentinel.out" 2>&1 &
+sentinel=$!
+exec 3>"$dir/sentinel.fifo"
+# The frontmost app, sampled while the scripts run: a demo of this run must never be it.
+(while kill -0 $$ 2>/dev/null; do lsappinfo info -only pid "$(lsappinfo front)" 2>/dev/null; sleep 0.5; done) >"$dir/front.txt" &
+sampler=$!
+
+fail=0
+failed=()
+first_diff() { # first_diff <a> <b>: the first line where two logs differ
+  python3 -I -c '
+import sys
+a = open(sys.argv[1], encoding="utf-8").read().splitlines()
+b = open(sys.argv[2], encoding="utf-8").read().splitlines()
+for i in range(max(len(a), len(b))):
+    x = a[i] if i < len(a) else "(end)"
+    y = b[i] if i < len(b) else "(end)"
+    if x != y:
+        print(f"line {i + 1}: headless `{x}`, driver `{y}`")
+        break
+' "$1" "$2"
+}
+region() { # region <a.bmp> <b.bmp>: the first differing pixel and the box around every differing pixel
+  python3 -I -c '
+import struct, sys
+def load(p):
+    d = open(p, "rb").read()
+    off, w, h, bpp = struct.unpack_from("<I", d, 10)[0], *struct.unpack_from("<ii", d, 18), struct.unpack_from("<H", d, 28)[0]
+    row = (w * bpp // 8 + 3) & ~3
+    return w, h, bpp // 8, row, off, d
+wa, ha, na, ra, oa, da = load(sys.argv[1])
+wb, hb, nb, rb, ob, db = load(sys.argv[2])
+if (wa, abs(ha)) != (wb, abs(hb)):
+    sys.exit(print(f"sizes differ: headless {wa}x{abs(ha)}, driver {wb}x{abs(hb)}"))
+box = None
+first = None
+for y in range(abs(ha)):
+    ya = abs(ha) - 1 - y if ha > 0 else y
+    yb = abs(hb) - 1 - y if hb > 0 else y
+    for x in range(wa):
+        pa = da[oa + ya * ra + x * na: oa + ya * ra + x * na + 3]
+        pb = db[ob + yb * rb + x * nb: ob + yb * rb + x * nb + 3]
+        if pa != pb:
+            first = first or (x, y)
+            box = (min(box[0], x), min(box[1], y), max(box[2], x), max(box[3], y)) if box else (x, y, x, y)
+print(f"first differing pixel at {first[0]},{first[1]}; differing region x {box[0]}..{box[2]}, y {box[1]}..{box[3]} (pixels)" if box else "the PNGs differ but not in pixels")
+' "$1" "$2"
+}
+check_case() { # check_case <name> <demo> <size> <driver script> <headless script>
+  local name=$1 demo=$2 size=$3 script=$4 keys=$5
+  rm -f "$dir/$name-driver.png" "$dir/$name-snap.png"
+  local ok=1
+  if ! "$dir/$demo" --size "$size" --keys "$keys" --snapshot "$root/$dir/$name-snap.png" --log-events --pasteboard "$board" \
+    >"$dir/$name-snap.out" 2>&1; then
+    echo "driver-check: $name: the headless run failed:" >&2
+    tail -5 "$dir/$name-snap.out" >&2
+    ok=0
+  fi
+  if ! "$dir/check" "$root/$driver" "$root/$dir/$demo" "$size" "$script" "$root/$dir/$name-driver.png" "$board" \
+    >"$dir/$name-driver.out" 2>&1; then
+    echo "driver-check: $name: the driver run failed: $(grep '^FAIL' "$dir/$name-driver.out" | head -1)" >&2
+    ok=0
+  fi
+  grep '^event ' "$dir/$name-snap.out" >"$dir/$name-snap.log" || true
+  # The driven window blinks its caret (`tick` lines) and reports `focus in` once on its own; the headless run has
+  # neither (ui-check's events() drops the same `focus in`).
+  grep '^event ' "$dir/$name-driver.out" | grep -v '^event tick ' \
+    | awk '!d && $0 == "event focus in" { d = 1; next } { print }' >"$dir/$name-driver.log" || true
+  if [[ $ok == 1 ]] && ! cmp -s "$dir/$name-snap.log" "$dir/$name-driver.log"; then
+    echo "driver-check: $name: the event logs differ at $(first_diff "$dir/$name-snap.log" "$dir/$name-driver.log")" >&2
+    ok=0
+  fi
+  if [[ $ok == 1 ]] && ! cmp -s "$dir/$name-snap.png" "$dir/$name-driver.png"; then
+    sips -s format bmp "$dir/$name-snap.png" --out "$dir/$name-snap.bmp" >/dev/null
+    sips -s format bmp "$dir/$name-driver.png" --out "$dir/$name-driver.bmp" >/dev/null
+    echo "driver-check: $name: the last frames differ: $(region "$dir/$name-snap.bmp" "$dir/$name-driver.bmp")" >&2
+    ok=0
+  fi
+  sed -n "s/^time \(.*\) \([0-9.]*\)$/$demo \2/p" "$dir/$name-driver.out" >>"$dir/times.txt"
+  if [[ $ok == 1 ]]; then
+    echo "driver-check: $name: same events and frame"
+  else
+    failed+=("$name")
+    fail=1
+  fi
+}
+
+: >"$dir/times.txt"
+for c in "${cases[@]}"; do
+  IFS='|' read -r name demo size script <<<"$c"
+  check_case "$name" "$demo" "$size" "$script" "$script"
+done
+# Composed input: the key presses through the driver against the text they compose, typed headless. Key codes are
+# the US/ABC layout's; another layout skips this check.
+layout=$(defaults read ~/Library/Preferences/com.apple.HIToolbox AppleCurrentKeyboardLayoutInputSourceID 2>/dev/null || true)
+if [[ $layout == com.apple.keylayout.US || $layout == com.apple.keylayout.ABC ]]; then
+  check_case compose bidi-caret 900x240 "$compose_keys" "$compose_text"
+else
+  echo "driver-check: compose: skipped, keyboard layout is ${layout:-unknown}, not US or ABC" >&2
+fi
+
+kill "$sampler" 2>/dev/null || true
+wait "$sampler" 2>/dev/null || true
+echo quit >&3
+exec 3>&-
+wait "$sentinel" || true
+rm -f "$dir/sentinel.fifo"
+
+# Per-action overhead, per demo: median and p95 (nearest rank) of the act times.
+python3 -I -c '
+import math, sys
+by = {}
+for line in open(sys.argv[1]):
+    demo, ms = line.split()
+    by.setdefault(demo, []).append(float(ms))
+for demo, ms in sorted(by.items()):
+    ms.sort()
+    p95 = ms[max(0, math.ceil(0.95 * len(ms)) - 1)]
+    n = len(ms)
+    median = ms[n // 2] if n % 2 else (ms[n // 2 - 1] + ms[n // 2]) / 2
+    print(f"driver-check: overhead {demo}: {n} actions, median {median:.1f} ms, p95 {p95:.1f} ms")
+' "$dir/times.txt"
+
+# Acceptance: the user's general pasteboard is byte for byte what it was.
+"$dir/pasteboard" >"$dir/pasteboard-after.txt"
+if cmp -s "$dir/pasteboard-before.txt" "$dir/pasteboard-after.txt"; then
+  echo "driver-check: the general pasteboard is unchanged ($(head -1 "$dir/pasteboard-before.txt"), $(($(wc -l <"$dir/pasteboard-before.txt") - 1)) items)"
+else
+  echo "driver-check: the general pasteboard changed during the run:" >&2
+  diff "$dir/pasteboard-before.txt" "$dir/pasteboard-after.txt" | head -6 >&2
+  fail=1
+fi
+
+# R9: the sentinel took no input, and no demo of this run became the frontmost app.
+if ! grep -q '^event quit$' "$dir/sentinel.out"; then
+  echo "driver-check: R9: the sentinel did not quit through its channel; its log is incomplete" >&2
+  fail=1
+elif grep -E '^event (key|text|mouse down|mouse up|scroll)' "$dir/sentinel.out" >"$dir/sentinel-input.txt"; then
+  echo "driver-check: R9: the sentinel (pid $sentinel) got input meant for the app under test:" >&2
+  head -4 "$dir/sentinel-input.txt" >&2
+  fail=1
+else
+  echo "driver-check: R9: the sentinel (pid $sentinel) got no input event"
+fi
+demo_front=""
+while read -r _ pid; do
+  pid=${pid//[^0-9]/}
+  [[ -n $pid ]] || continue
+  path=$(ps -o comm= -p "$pid" 2>/dev/null || true)
+  [[ $path == "$root/$dir/"* ]] && demo_front=$path
+done < <(tr '=' ' ' <"$dir/front.txt")
+if [[ -n $demo_front ]]; then
+  echo "driver-check: R9: $demo_front became the frontmost app" >&2
+  fail=1
+else
+  echo "driver-check: R9: no demo became the frontmost app (front pids seen: $(tr -dc '0-9\n' <"$dir/front.txt" | sort -u | paste -sd, -))"
+fi
+cat <<'EOF'
+driver-check: manual step (not checked here): keep a text editor frontmost and type in it while the script runs;
+  every character must land in the editor and none in a demo window, and the demo windows must never come to the
+  front. The sentinel above only shows that posts go to no other process of this run; the user's own keys reaching
+  the frontmost app need a person to watch.
+EOF
+
+if [[ $fail == 0 ]]; then
+  echo "driver-check: PASS (${#cases[@]} ui-check scripts and compose)"
+else
+  echo "driver-check: FAIL: ${failed[*]:-}" >&2
+  exit 1
+fi

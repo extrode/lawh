@@ -4,7 +4,7 @@
 #       text field by role textInput, presses ⌘→, types "abc" and checks the field's accessible value ends in "abc".
 #       The launch asks for a trace: the driver writes it to tmp/driver-smoke/trace.html, which must be non-empty, be
 #       the viewer page tools/driver/gen-viewer.byn generates (its --check passes) with the trace JSON in its slot,
-#       and hold both actions.
+#       and hold both actions, each with its frame before and after as a PNG.
 #       Needs this process to hold the Accessibility grant (System Settings > Privacy & Security > Accessibility);
 #       without it the driver answers `untrusted` and the check fails. macOS only.
 #
@@ -34,4 +34,17 @@ fail() { echo "driver-smoke: trace: $1" >&2; exit 1; }
 grep -q "__TRACE__" "$trace" && fail "the trace JSON is not in the viewer's slot"
 grep -q '"action": *"press"' "$trace" || fail "no press step"
 grep -q '"action": *"type"' "$trace" || fail "no type step"
+# Acceptance 1: each press and type step holds its frame before and after, as PNG (base64) in the trace.
+python3 -I -c '
+import base64, json, sys
+page = open(sys.argv[1], encoding="utf-8").read()
+start = page.index("id=\"trace\">") + len("id=\"trace\">")
+steps = json.loads(page[start:page.index("</script>", start)])["steps"]
+for s in steps:
+    if s["action"] not in ("press", "type"):
+        continue
+    for side in ("beforePng", "afterPng"):
+        if base64.b64decode(s["frames"][side])[:8] != b"\x89PNG\r\n\x1a\n":
+            sys.exit(s["action"] + " step: " + side + " is not a PNG")
+' "$trace" || fail "a press or type step lacks its frames"
 echo "trace: $trace, $(wc -c <"$trace" | tr -d ' ') bytes"
