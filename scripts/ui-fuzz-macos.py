@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # what: ui-fuzz-macos.py [runs] (default 50): drives the caret demo's real window with seeded random scripts (keys and typed text,
-# visible and invisible, from tests/demo-caret-fuzz.test.byn's pieces plus long runs) and checks each run as
+# visible and invisible, from tests/edit-fuzz.test.byn's pieces plus long runs) and checks each run as
 # scripts/ui-check-macos.sh does: no crash, the window got the script's events, its frame equals the snapshot's.
 # Needs BAYAN set to a bayan with extern c. Builds into tmp/ui-fuzz/; a failing script is kept there as fail-<n>.txt.
 # Exit 1 when any run fails.

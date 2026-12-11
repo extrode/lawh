@@ -91,5 +91,5 @@ commit it.
 
 `scripts/ui-fuzz-macos.py [runs]` drives the caret demo's window with seeded random scripts (keys, and typed text
 both visible and invisible: marks alone, ZWJ sequences, flags, BiDi controls, BOM, private use, very long runs) and
-checks each like a ui-check case, minus the golden. Its in-process twin is `tests/demo-caret-fuzz.test.byn`, which
-checks the editor's invariants after every step.
+checks each like a ui-check case, minus the golden. Its in-process twin is `tests/edit-fuzz.test.byn`, which
+checks the field's invariants after every step.
