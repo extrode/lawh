@@ -2,7 +2,7 @@
 
 Spec: ./008-spec.md
 
-Read with `docs/architecture/006-text-failure-taxonomy.md` (rows B001–B210), `docs/constitution.md` as amended by
+Read with `docs/architecture/006-text-failure-taxonomy.md` (rows B001–B214; B211–B214 added by T2b), `docs/constitution.md` as amended by
 `docs/decisions/2026-12-11-003-os-shaper-and-callbacks-first.md`, and `docs/architecture/001-platform-boundary.md`.
 
 ## Approach
