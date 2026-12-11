@@ -116,12 +116,11 @@ Testing
   still present (R10).
 
 ## Open questions
-- Q1 Speed budget numbers (R15): proposed input-to-frame under 8 ms (half a 60 Hz frame), animation frames within
-  the display's refresh period, first window frame under 100 ms, memory figures measured first then fixed at measured
-  x 1.5. Owner to confirm or set.
+- Q1 Speed budget numbers (R15): **decided 2026-12-11 (owner): measure first.** A budget run is built and run, the
+  measurements go to the owner, and the owner sets the numbers before any control's budget is enforced.
 - Q2 Reactive layer timing (R5): the two Neon reads differ. One: ship M2 with retained nodes plus callbacks and add
   fine-grained reactive bindings in M3. The other: reactive bindings from the start. For /plan, after a probe of how
   Bayān expresses closures that capture state.
-- Q3 Who designs the look (R14): Claude drafts the design language and tokens with Neon critique and golden images,
-  the owner approves — or the owner supplies a reference design or designer. Owner to choose.
+- Q3 Who designs the look (R14): **decided 2026-12-11 (owner): Claude drafts** the design language and tokens,
+  Neon critiques, golden images show every state, the owner approves before a control ships.
 - Q4 The builder API's exact form depends on Bayān syntax for trailing blocks and closures (R4); for /plan.
