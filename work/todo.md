@@ -97,3 +97,7 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 007 driver: `Response.line()` (src/kit/driver/protocol.byn ~311) writes hello `capabilities` only when `backend` is non-empty, so a hello with an empty backend drops them (gate note on T1b, 2026-12-11).
 - ui-check-macos.sh flaked once (2026-12-11, under load from 2 parallel workers): event diff `< event mouse down 200 80 clicks 3`, i.e. a triple click counted differently; passed 2 reruns. Click counting in driven runs may depend on wall-clock spacing; stamp click state on posted events.
 - kit.driver mac.byn: `window()` and the post functions still `panic` when CoreGraphics returns null (event source, window list); fail with HostError instead (driver-fixes worker, 2026-12-11). EINTR retry path is unverified natively (could not provoke EINTR).
+- Midad board 2026-12-11 (callback backend): a Bayān panic must not unwind through AppKit/CoreText frames; once IMPs run Bayān code, catch at each @exportC entry and fail the frame instead (criterion for the callback backend).
+- Midad board 2026-12-11: copy `CTRunGetGlyphsPtr`/`CTRunGetPositionsPtr` data before releasing the CTRun (check src/kit/platform/appkit.byn shaping path).
+- Midad board 2026-12-11: fallback fonts need a retained `CTFontRef` table behind `ShapedGlyph.font`, released with the shaper.
+- Midad board 2026-12-11: `drawGlyphs` could take spans instead of per-frame lists (perf, not correctness).
