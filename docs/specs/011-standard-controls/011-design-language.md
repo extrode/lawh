@@ -595,8 +595,8 @@ This document uses the compile-time default accent in section 3.1 until the owne
 | (a) Runtime colour slots | the compiler emits a small table of named colour slots (`accent`, `accent-hover`, `accent-pressed`, `accent-subtle`, `on-accent`, `focus`) the styler overwrites at run time | any OS accent colour, including a custom one; one stylesheet | the kit must derive hover, pressed, subtle and `on-accent` from the chosen hue at run time, and nothing guarantees the derived pairs reach 4.5:1 or 3:1, so the derivation must clamp lightness and the goldens cannot cover every hue; a new compiler feature |
 | (b) Compiled accent guards | a fixed set of accents (macOS offers about nine, plus graphite) is compiled in as guards | every pair is a fixed hex and is in the contrast table above, goldens cover each | stylesheet size grows by accents x modes (nine x four), no custom colour; the guard combination limit (`emit.byn:332`) must be lifted for accent with dark |
 
-**Owner decision 2026-12-12: (b).** Recommendation (Neon, agreed): **(b)**, capped to the nine macOS system accents plus
-graphite, with a custom OS colour mapped to the nearest compiled accent. Run-time derivation of `on-accent` and the
+**Owner decision 2026-12-12: (b).** Recommendation (Neon, agreed): **(b)**, capped to the macOS system accents (blue, purple, pink,
+red, orange, yellow, green, graphite; multicolor shows as blue), with a custom OS colour mapped to the nearest compiled accent. Run-time derivation of `on-accent` and the
 hover steps flips awkwardly on mid-luminance hues (yellow, orange) and cannot be checked by goldens; (b) keeps every
 pair in 3.2 a fixed, tested hex and a switch O(1). Lifting the guard combination limit is already needed for `hc-dark`.
 
