@@ -154,6 +154,8 @@ const windowStyle: u64 = 15
 const backingBuffered: u64 = 2
 /// NSRunningApplication.h `NSApplicationActivationPolicyRegular`.
 const policyRegular: i64 = 0
+/// An app that never activates: none of its windows takes the keyboard.
+const policyProhibited: i64 = 2
 /// NSEvent.h `NSEventType`.
 const eventMouseDown: i64 = 1
 const eventMouseUp: i64 = 2
@@ -262,16 +264,25 @@ public struct Native {
     }
 
     /// Whether a key press goes to the input view (an NSTextView that composes text, see `NativeHost.collect`)
-    /// rather than straight to the program: every key while it holds marked text (a dead key or an input method
-    /// composing), else a key that types text other than a newline, or a key that types nothing yet (a dead key,
-    /// ⌥E). Arrows, Backspace, Return, ⌘ keys, Escape, Tab and function keys go straight to the program.
+    /// rather than straight to the program: every key but a ⌘ key while an input method composes (`marked`: its
+    /// candidates take arrows, Return, Escape), else a key that types text other than a newline, or a key that types
+    /// nothing yet (a dead key, ⌥E). Arrows, Backspace, Return, ⌘ keys, Escape, Tab and function keys go straight to
+    /// the program, a dead key pending or not.
     public static bool composes(NativeKey key, bool marked) uses alloc {
+        return false if key.command
         return true if marked
-        return false if key.command || key.control
+        return false if key.control
         if let e = Native.keyEvent(key) {
             return e.kind == .text && e.text != "\n"
         }
         return key.characters == ""
+    }
+
+    /// Whether input source `source` (`selectedKeyboardInputSource`, `com.apple.inputmethod.Kotoeri…`) is an input
+    /// method rather than a keyboard layout (`com.apple.keylayout.US`, `org.unknown.keylayout.Mine`), whose marked
+    /// text is only a dead key pending. Unknown ("") counts as an input method.
+    public static bool inputMethod(string source) uses alloc {
+        return !source.contains(".keylayout.")
     }
 
     /// The `text` event that turns the input view's text `old` into `now`: what follows their common prefix (cut
@@ -368,6 +379,9 @@ struct NativeHost {
     i64 input = 0
     /// The input view's text as the program was last told it (`collect`).
     string mirror = ""
+    /// A mouse event that arrived with text the input view took (the emoji picker inserts between events): given
+    /// after that text, on the next pass.
+    PlatformEvent? queued = null
 
     static NativeHost none() uses alloc {
         return NativeHost { fonts: List<i64>(), script: List<string>() }
@@ -393,7 +407,9 @@ struct NativeHost {
         var h = NativeHost.none()
         unsafe because "AppKit objects created once and kept for the program's life" {
             let app = send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication"))
-            callLong(app, sel_registerName(c"setActivationPolicy:"), c_long(policyRegular))
+            // A driven window never activates: the user's typing elsewhere must not reach it, and its input view
+            // composes the same whatever the user does meanwhile.
+            callLong(app, sel_registerName(c"setActivationPolicy:"), c_long(front ? policyRegular : policyProhibited))
             call0(app, sel_registerName(c"finishLaunching"))
             let rect = CGRect { x: 0.0, y: 0.0, w: width, h: height }
             let alloc = send0(objc_getClass(c"NSWindow"), sel_registerName(c"alloc"))
@@ -406,7 +422,7 @@ struct NativeHost {
             CFRelease(name)
             let view = send0(window, sel_registerName(c"contentView"))
             callBool(view, sel_registerName(c"setWantsLayer:"), flag: true)
-            let field = sendRect(send0(objc_getClass(c"NSTextView"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 })
+            let field = sendRect(send0(objc_getClass(c"NSTextView"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: -2.0, y: -2.0, w: 1.0, h: 1.0 })
             callBool(field, sel_registerName(c"setRichText:"), flag: false)
             callBool(field, sel_registerName(c"setAllowsUndo:"), flag: false)
             callBool(field, sel_registerName(c"setAutomaticQuoteSubstitutionEnabled:"), flag: false)
@@ -418,6 +434,8 @@ struct NativeHost {
             callDouble(field, sel_registerName(c"setAlphaValue:"), c_double(0.0))
             callObj(view, sel_registerName(c"addSubview:"), field)
             callObj(window, sel_registerName(c"makeFirstResponder:"), field)
+            // Outside the content, so no click lands on it; the content view keeps it alive.
+            CFRelease(field)
             h.input = bitcast<i64>(field)
             call0(window, sel_registerName(c"center"))
             if front {
@@ -672,6 +690,11 @@ struct NativeHost {
             return PlatformEvent { kind: .resize, x: size.width, y: size.height }
         }
         return PlatformEvent { kind: .quit } if !windowOpen()
+        if let q = queued {
+            queued = null
+            clearInput() if q.kind == .mouseDown
+            return q
+        }
         if driven {
             let d = drive()
             return null if d == 1
@@ -716,6 +739,14 @@ struct NativeHost {
                 let e = sendMouseEvent(objc_getClass(c"NSEvent"), sel_registerName(c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), c_ulong(u64(type)), at, flags: c_ulong(flags), time: c_double(0.0), window: number, ctx: null, number: c_long(0), clicks: c_long(1), pressure: c_float(1.0)) ?? panic("kit.platform: no mouse event")
                 callObjBool(app, sel_registerName(c"postEvent:atStart:"), e, flag: false)
                 return 1
+            }
+            if f.length == 2 && f[0] == "insert" {
+                // Text put into the input view with no event, as the emoji picker does; the next line is posted at
+                // once, so it arrives with that text untold.
+                let text = bitcast<c_void*>(nativeString(platformHexText(f[1])))
+                callObj(bitcast<c_void*>(input), sel_registerName(c"insertText:"), text)
+                CFRelease(text)
+                return drive()
             }
             if f.length >= 2 && f[0] == "press" {
                 // A raw key press: AppKit derives its characters from the keyboard layout, and a dead key composes
@@ -806,7 +837,17 @@ struct NativeHost {
                     characters: nativeText(bitcast<i64>(send0(event, sel_registerName(c"characters")))),
                     plain: nativeText(bitcast<i64>(send0(event, sel_registerName(c"charactersIgnoringModifiers"))))
                 }
-                let marked = input != 0 && sendForBool(bitcast<c_void*>(input), sel_registerName(c"hasMarkedText"))
+                var marked = input != 0 && sendForBool(bitcast<c_void*>(input), sel_registerName(c"hasMarkedText"))
+                if marked {
+                    // A keyboard layout's marked text is a dead key pending: the program's keys still go to it.
+                    var source = ""
+                    if let composer = sendMaybe(bitcast<c_void*>(input), sel_registerName(c"inputContext")) {
+                        if let id = sendMaybe(composer, sel_registerName(c"selectedKeyboardInputSource")) {
+                            source = nativeText(bitcast<i64>(id))
+                        }
+                    }
+                    marked = Native.inputMethod(source)
+                }
                 if input != 0 && Native.composes(key, marked: marked) {
                     // Straight to the view, not through the window: a driven window is not key.
                     callObj(bitcast<c_void*>(input), sel_registerName(c"keyDown:"), event)
@@ -825,17 +866,31 @@ struct NativeHost {
                     if let composer = sendMaybe(bitcast<c_void*>(input), sel_registerName(c"inputContext")) {
                         call0(composer, sel_registerName(c"discardMarkedText"))
                     }
-                    clearInput()
+                    resetInput()
                 }
                 return e
             }
             callObj(app, sel_registerName(c"sendEvent:"), event)
+            let m = mouseEvent(bitcast<i64>(event), as: type)
             if let typed = collect() {
+                queued = m
                 return typed
             }
-            let mouse = type == eventMouseDown || type == eventMouseUp || type == eventMouseMoved || type == eventMouseDragged
-            return null if !mouse
-            clearInput() if type == eventMouseDown
+            let got = m ?? return null
+            clearInput() if got.kind == .mouseDown
+            return got
+        }
+    }
+
+    /// AppKit event `object` of type `type` as the program's mouse event; null when it is no mouse event or falls
+    /// outside the content.
+    PlatformEvent? mouseEvent(ref this, i64 object, as i64 type) uses alloc {
+        let mouse = type == eventMouseDown || type == eventMouseUp || type == eventMouseMoved || type == eventMouseDragged
+        return null if !mouse
+        // A driven window's moves are all posted as drags: a plain move is the real pointer passing over it.
+        return null if driven && type == eventMouseMoved
+        unsafe because "object is a live NSEvent of this call" {
+            let event = bitcast<c_void*>(object)
             let from = sendMaybe(event, sel_registerName(c"window")) ?? return null
             return null if bitcast<i64>(from) != window
             let p = sendForPoint(event, sel_registerName(c"locationInWindow"))
@@ -863,6 +918,19 @@ struct NativeHost {
             clearInput() if now.bytes.length > 256
             return e
         }
+    }
+
+    /// Empties the input view, ending any marked text in it: the program's own key ended a pending dead key.
+    void resetInput(ref this) uses alloc {
+        return if input == 0
+        unsafe because "input is this host's live NSTextView; the empty string is released after setString: copies it" {
+            let field = bitcast<c_void*>(input)
+            call0(field, sel_registerName(c"unmarkText"))
+            let empty = bitcast<c_void*>(nativeString(""))
+            callObj(field, sel_registerName(c"setString:"), empty)
+            CFRelease(empty)
+        }
+        mirror = ""
     }
 
     /// Empties the input view after the program moved on (a key of its own, a click): a later accent must not

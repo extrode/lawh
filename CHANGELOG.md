@@ -31,7 +31,8 @@ Merged into `dev`, not yet tagged.
 - Composed typing in the native window (`src/kit/platform/appkit.byn`): keys that type text go to a transparent
   NSTextView, so dead keys (⌥E then E), press-and-hold accents, the emoji picker (⌃⌘Space) and input methods
   work with no callbacks; a `text` event can replace the bytes before the caret (`back`). ui-check drives dead keys
-  with raw key presses (`press:<code>+option`)
+  with raw key presses (`press:<code>+option`) and picker text with `insert:<hex>`; a driven window never activates,
+  so the user's typing and pointer cannot reach it
 - Fuzzing for the caret demo: `tests/demo-caret-fuzz.test.byn` (seeded random edits with visible and invisible
   characters, editor invariants after every step) and `scripts/ui-fuzz-macos.py` (the same against the real window)
 - `HostPresenter` skips a frame with no damage at the size it last sent (the host still shows it); `sent` and

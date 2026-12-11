@@ -67,7 +67,13 @@ and sends the change as a `text` event (`Native.inputChange`); a press-and-hold 
 it, so its event carries `back` (the bytes it replaces, `text c3a9 back 1`). Window-only script name
 `press:<code>[+option|+shift|+control]` posts a raw key press whose characters AppKit derives from the keyboard
 layout; ui-check runs dead keys and ⌥ letters that way (US/ABC layout, else skipped) and requires the same events
-and frame as the composed text typed as `text:` events.
+and frame as the composed text typed as `text:` events. `insert:<hex>` puts text into the input view with no event,
+as the emoji picker does, and posts the next line at once: a click right after it must still arrive, after the text.
+
+A driven window's app never activates (activation policy prohibited), so its window is never key: the user's typing
+elsewhere cannot reach it, and a dead key composes the same in every run. Real pointer moves over it are dropped
+(the script's moves are posted as drags). The key-window path, where a dead key pending is marked text, is covered
+by `Native.composes`/`Native.inputMethod` unit tests and by hand.
 
 `scripts/ui-check-macos.sh` runs each case driven and as a snapshot, and requires equal logs, byte-equal PNGs, and
 the snapshot within pixel-parity of `testdata/native/<case>.png`; a snapshot one key short must fail the golden.
