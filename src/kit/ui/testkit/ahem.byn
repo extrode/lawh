@@ -1,4 +1,5 @@
 import kit.ui.layout
+import kit.ui.shape
 import kit.ui.text
 
 /// Metrics of the Ahem test font (spec 008, T4), read from the generated `ahem-tables.byn`. A mapped code point
@@ -7,6 +8,16 @@ import kit.ui.text
 public struct Ahem {
     /// The advance of code point `cp` at `size`, in the unit of `size`.
     public static f64 advance(i64 cp, at f64 size) {
+        let k = Ahem.rangeOf(cp)
+        let units = k >= 0 ? i64(ahemAdvances[k]) : ahemNotdefAdvance
+        return f64(units) * size / f64(ahemUnitsPerEm)
+    }
+
+    /// Whether the font maps code point `cp` to a glyph.
+    public static bool maps(i64 cp) => Ahem.rangeOf(cp) >= 0
+
+    /// The index of the cmap range holding `cp`, -1 when none does.
+    static i64 rangeOf(i64 cp) {
         var lo: i64 = 0
         var hi: i64 = ahemFirsts.length - 1
         while lo <= hi {
@@ -16,10 +27,10 @@ public struct Ahem {
             } else if cp > i64(ahemLasts[mid]) {
                 lo = mid + 1
             } else {
-                return f64(ahemAdvances[mid]) * size / f64(ahemUnitsPerEm)
+                return mid
             }
         }
-        return f64(ahemNotdefAdvance) * size / f64(ahemUnitsPerEm)
+        return -1
     }
 
     /// The ascent at `size`.
@@ -80,11 +91,14 @@ struct AhemParagraph {
     /// The sum of the advances.
     f64 total
     f64 lineHeight
+    TextOptions options
+    /// The advance of the hyphen shown where a line ends at a hyphen opportunity.
+    f64 hyphenAdvance
 }
 
 /// The Ahem measurer: the same `IMeasurer` as `PlatformMeasurer`, with exact Ahem advances, one per code point.
 /// Lines are filled by `LineFill` at the UAX #14 opportunities, as `PlatformMeasurer` does; hard break characters
-/// advance 0.
+/// and soft hyphens advance 0, and the hyphen at a hyphenated line's end is U+2010 (U+002D were it unmapped).
 public struct AhemMeasurer : IMeasurer {
     /// Device pixels per point; sizes are in points.
     public f64 scale = 1.0
@@ -95,17 +109,21 @@ public struct AhemMeasurer : IMeasurer {
     }
 
     /// Shapes `content` at `size` points with lines `lineHeight` points apart and returns its handle.
-    public u32 paragraph(ref this, string content, at f64 size, by f64 lineHeight) uses alloc {
-        paras.append(AhemMeasurer.shape(content, at: size * scale, by: lineHeight * scale))
+    public u32 paragraph(ref this, string content, at f64 size, by f64 lineHeight, TextOptions? options = null)
+        uses alloc {
+        paras.append(AhemMeasurer.shape(content, at: size * scale, by: lineHeight * scale,
+                                        for: options ?? TextOptions {}))
         return u32(paras.length - 1)
     }
 
     /// Re-shapes the paragraph behind `handle` with new text or size.
-    public void reshape(ref this, u32 handle, to string content, at f64 size, by f64 lineHeight) uses alloc {
-        paras[i64(handle)] = AhemMeasurer.shape(content, at: size * scale, by: lineHeight * scale)
+    public void reshape(ref this, u32 handle, to string content, at f64 size, by f64 lineHeight,
+                        TextOptions? options = null) uses alloc {
+        paras[i64(handle)] = AhemMeasurer.shape(content, at: size * scale, by: lineHeight * scale,
+                                                for: options ?? TextOptions {})
     }
 
-    static AhemParagraph shape(string content, at f64 size, by f64 lineHeight) uses alloc {
+    static AhemParagraph shape(string content, at f64 size, by f64 lineHeight, for TextOptions options) uses alloc {
         let b = content.bytes
         var bytes = List<u8>()
         var advances = List<f64>()
@@ -116,21 +134,31 @@ public struct AhemMeasurer : IMeasurer {
         var total = 0.0
         var i: i64 = 0
         while i < b.length {
-            if LineFill.hardBreakLength(b, at: i) == 0 {
-                advances[i] = Ahem.advance(Ahem.scalarAt(b, at: i), at: size)
+            let cp = Ahem.scalarAt(b, at: i)
+            if LineFill.hardBreakLength(b, at: i) == 0 && cp != 0xAD {
+                advances[i] = Ahem.advance(cp, at: size)
                 total += advances[i]
             }
             i += Ahem.lengthAt(b, at: i)
         }
-        return AhemParagraph { text: move bytes, breaks: LineBreaks.find(b), advances: move advances, total: total,
-                               lineHeight: lineHeight }
+        var breaks = LineBreaks.find(b)
+        Hyphenation.mark(b, to: ref breaks) if options.hyphenate
+        return AhemParagraph { text: move bytes, breaks: move breaks, advances: move advances, total: total,
+                               lineHeight: lineHeight, options: options,
+                               hyphenAdvance: Ahem.advance(Ahem.maps(0x2010) ? 0x2010 : 0x2D, at: size) }
+    }
+
+    /// How paragraph `h` is filled at `width`.
+    FillOptions fillOptions(i64 h, for f64 width) {
+        return FillOptions { width: width, hyphenate: paras[h].options.hyphenate,
+                             hyphenAdvance: paras[h].hyphenAdvance }
     }
 
     /// The lines of paragraph `handle` no wider than `width` where UAX #14 allows (`LineFill`), in device pixels.
     public List<LineSpan> lines(u32 handle, for f64 width) uses alloc {
         let h = i64(handle)
         return LineFill.lines(paras[h].text.span, by: paras[h].breaks.span, from: paras[h].advances.span,
-                              for: FillOptions { width: width })
+                              for: fillOptions(h, for: width))
     }
 
     /// As `PlatformMeasurer.measure`: min-content fills at width 0, max-content breaks only at mandatory breaks, a
@@ -144,7 +172,7 @@ public struct AhemMeasurer : IMeasurer {
         } else if probe.mode == .maxContent {
             width = paras[h].total + 1.0
         }
-        var f = LineFill.make(for: FillOptions { width: width })
+        var f = LineFill.make(for: fillOptions(h, for: width))
         var rows: i64 = 0
         var wide = 0.0
         while true {
