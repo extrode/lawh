@@ -1,5 +1,6 @@
 /// Tests for kit.driver protocol v1 (spec 007, R1): round trips, malformed input, and a seeded fuzz.
 import kit.driver
+import std.encoding
 
 /// A seeded generator (64-bit LCG, high bits), so every fuzz run is repeatable.
 struct DriverFuzzRng {
@@ -258,6 +259,177 @@ test "R1 a line over 16 MiB is tooLarge" {
     let big = " ".repeated(16 * 1024 * 1024 + 1)
     assert Request.parse(big) fails ProtocolError.tooLarge
     assert Response.parse(big) fails ProtocolError.tooLarge
+}
+
+test "T1b hello round-trips, request and response" {
+    let line = requestTrip(Request.make(10, as: .hello))
+    assert line == "{\"v\": 1, \"id\": 10, \"op\": \"hello\"}"
+    let q = Request.parse("{\"v\":1,\"id\":10,\"op\":\"hello\"}") catch panic("hello")
+    assert q.op == .hello
+    var r = Response.accept(10)
+    r.backend = "macos-ax"
+    r.capabilities.append("click")
+    r.capabilities.append("snap")
+    let back = Response.parse(responseTrip(r)) catch panic("hello response")
+    assert back.backend == "macos-ax"
+    assert back.capabilities.length == 2
+    assert back.capabilities[1] == "snap"
+    let sample = Response.parse("{\"v\":1,\"id\":1,\"ok\":{\"backend\":\"b\",\"capabilities\":[]}}") catch panic("sample")
+    assert sample.backend == "b"
+    assert sample.capabilities.length == 0
+}
+
+test "T1b a malformed hello answer is badField" {
+    assert Response.parse("{\"v\":1,\"id\":1,\"ok\":{\"backend\":1,\"capabilities\":[]}}") fails ProtocolError.badField
+    assert Response.parse("{\"v\":1,\"id\":1,\"ok\":{\"backend\":\"b\",\"capabilities\":[1]}}") fails ProtocolError.badField
+    assert Response.parse("{\"v\":1,\"id\":1,\"ok\":{\"backend\":\"b\",\"capabilities\":\"click\"}}") fails ProtocolError.badField
+}
+
+Request matcherRequest(MatcherType kind, as Expected expected, by MatcherMode mode) uses alloc {
+    var r = Request.make(20, as: .expect)
+    r.locator = Locator { testId: "name" }
+    r.matcher = Matcher { kind: kind, expected: expected, mode: mode }
+    return r
+}
+
+string matcherLine(string body) => $"{{\"v\":1,\"id\":1,\"op\":\"expect\",\"locator\":{{}},\"matcher\":{body}}}"
+
+test "T1b every matcher type, mode and expected shape round-trips" {
+    var kinds = List<MatcherType>()
+    kinds.append(.value)
+    kinds.append(.text)
+    kinds.append(.name)
+    kinds.append(.visible)
+    kinds.append(.enabled)
+    kinds.append(.focused)
+    kinds.append(.count)
+    var modes = List<MatcherMode>()
+    modes.append(.equals)
+    modes.append(.contains)
+    modes.append(.matches)
+    for i in 0..kinds.length {
+        let line = requestTrip(matcherRequest(kinds[i], as: .text("x\"é"), by: modes[i % 3]))
+        let back = Request.parse(line) catch panic("matcher")
+        let m = back.matcher ?? panic("matcher")
+        assert m.kind == kinds[i]
+        assert m.mode == modes[i % 3]
+        assert m.expected == .text("x\"é")
+    }
+    let n = Request.parse(requestTrip(matcherRequest(.count, as: .number(3), by: .equals))) catch panic("number")
+    assert (n.matcher ?? panic("n")).expected == .number(3)
+    let b = Request.parse(requestTrip(matcherRequest(.visible, as: .flag(false), by: .equals))) catch panic("flag")
+    assert (b.matcher ?? panic("b")).expected == .flag(false)
+}
+
+test "T1b a matcher without mode is equals, and wins over assert" {
+    let a = Request.parse(matcherLine("{\"type\":\"value\",\"expected\":\"abc\"}")) catch panic("no mode")
+    let m = a.matcher ?? panic("matcher")
+    assert m.mode == .equals
+    assert a.check == ""
+    let both = Request.parse("{\"v\":1,\"id\":1,\"op\":\"expect\",\"locator\":{},\"assert\":\"text\",\"equals\":\"old\",\"matcher\":{\"type\":\"name\",\"expected\":\"new\",\"mode\":\"contains\"}}") catch panic("both")
+    assert both.check == "text"
+    assert both.equals == "old"
+    let w = both.matching() ?? panic("matching")
+    assert w.kind == .name
+    assert w.expected == .text("new")
+    assert w.mode == .contains
+    let older = Request.parse("{\"v\":1,\"id\":1,\"op\":\"expect\",\"locator\":{},\"assert\":\"text\",\"equals\":\"old\"}") catch panic("older")
+    assert older.matcher is null
+    let o = older.matching() ?? panic("older matching")
+    assert o.kind == .text
+    assert o.expected == .text("old")
+    let flag = Request.parse("{\"v\":1,\"id\":1,\"op\":\"expect\",\"locator\":{},\"assert\":\"visible\"}") catch panic("flag")
+    assert (flag.matching() ?? panic("flag matching")).expected == .flag(true)
+}
+
+test "T1b a malformed matcher is badField" {
+    assert Request.parse(matcherLine("{\"type\":\"colour\",\"expected\":\"a\"}")) fails ProtocolError.badField
+    assert Request.parse(matcherLine("{\"type\":\"value\",\"expected\":\"a\",\"mode\":\"like\"}")) fails ProtocolError.badField
+    assert Request.parse(matcherLine("{\"expected\":\"a\"}")) fails ProtocolError.badField
+    assert Request.parse(matcherLine("{\"type\":\"value\"}")) fails ProtocolError.badField
+    assert Request.parse(matcherLine("{\"type\":\"value\",\"expected\":[1]}")) fails ProtocolError.badField
+    assert Request.parse(matcherLine("{\"type\":\"count\",\"expected\":1.5}")) fails ProtocolError.badField
+    assert Request.parse(matcherLine("{\"type\":1,\"expected\":\"a\"}")) fails ProtocolError.badField
+    assert Request.parse(matcherLine("\"value\"")) fails ProtocolError.badField
+    assert Request.parse("{\"v\":1,\"id\":1,\"op\":\"expect\",\"locator\":{}}") fails ProtocolError.badField
+}
+
+test "T1b RFC 4648 base64 vectors, both ways" {
+    var plain = List<string>()
+    var coded = List<string>()
+    plain.append("")
+    coded.append("")
+    plain.append("f")
+    coded.append("Zg==")
+    plain.append("fo")
+    coded.append("Zm8=")
+    plain.append("foo")
+    coded.append("Zm9v")
+    plain.append("foob")
+    coded.append("Zm9vYg==")
+    plain.append("fooba")
+    coded.append("Zm9vYmE=")
+    plain.append("foobar")
+    coded.append("Zm9vYmFy")
+    for i in 0..plain.length {
+        assert Base64.encode(plain[i].bytes) == coded[i]
+        let back = Base64.decode(coded[i]) catch panic("vector")
+        assert Utf8.tryDecode(back.span) == plain[i]
+    }
+}
+
+test "T1b snap takes inline and an answer carries png" {
+    var q = Request.make(30, as: .snap)
+    q.path = "f.png"
+    q.inline = true
+    let line = requestTrip(q)
+    assert line.contains("\"inline\": true")
+    let back = Request.parse(line) catch panic("inline")
+    assert back.inline
+    assert not (Request.parse(snapRequest().line()) catch panic("plain")).inline
+    var r = Response.accept(30)
+    r.png = Base64.encode("foobar".bytes)
+    let a = Response.parse(responseTrip(r)) catch panic("png")
+    assert a.png == "Zm9vYmFy"
+    assert (Response.parse(Response.accept(1).line()) catch panic("none")).png is null
+}
+
+test "T1b a malformed inline or png is badField" {
+    assert Request.parse("{\"v\":1,\"id\":1,\"op\":\"snap\",\"path\":\"p\",\"inline\":\"yes\"}") fails ProtocolError.badField
+    assert Response.parse("{\"v\":1,\"id\":1,\"ok\":{\"png\":5}}") fails ProtocolError.badField
+    assert Response.parse("{\"v\":1,\"id\":1,\"ok\":{\"png\":\"Zm9v!\"}}") fails ProtocolError.badField
+    assert Response.parse("{\"v\":1,\"id\":1,\"ok\":{\"png\":\"Zm9\"}}") fails ProtocolError.badField
+    assert Response.parse("{\"v\":1,\"id\":1,\"ok\":{\"png\":\"Zg=a\"}}") fails ProtocolError.badField
+}
+
+string scrollLine(string options) => $"{{\"v\":1,\"id\":1,\"op\":\"act\",\"action\":\"scroll\",\"locator\":{{}},\"options\":{options}}}"
+
+test "T1b scroll phase and momentum round-trip" {
+    var phases = List<ScrollPhase>()
+    phases.append(.began)
+    phases.append(.changed)
+    phases.append(.ended)
+    phases.append(.none)
+    for i in 0..phases.length {
+        var r = Request.make(40, as: .act)
+        r.action = "scroll"
+        r.options.phase = phases[i]
+        r.options.momentum = phases[(i + 1) % 4]
+        let back = Request.parse(requestTrip(r)) catch panic("phase")
+        assert back.options.phase == phases[i]
+        assert back.options.momentum == phases[(i + 1) % 4]
+    }
+    let plain = Request.parse(requestTrip(actRequest())) catch panic("plain")
+    assert plain.options.phase is null
+    assert plain.options.momentum is null
+}
+
+test "T1b an unknown or mistyped phase or momentum is badField" {
+    assert Request.parse(scrollLine("{\"phase\":\"midway\"}")) fails ProtocolError.badField
+    assert Request.parse(scrollLine("{\"momentum\":\"coasting\"}")) fails ProtocolError.badField
+    assert Request.parse(scrollLine("{\"phase\":1}")) fails ProtocolError.badField
+    assert Request.parse(scrollLine("{\"momentum\":true}")) fails ProtocolError.badField
+    assert Request.parse(scrollLine("{\"phase\":\"Began\"}")) fails ProtocolError.badField
 }
 
 /// One byte mutation of `seed`: delete, replace, insert, truncate or duplicate a span.

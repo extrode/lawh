@@ -3,6 +3,7 @@
 /// The reader is `std.json`. A line over `maxLine` bytes or nested past `maxDepth` is refused before any field is
 /// read. A request that does not parse, or a field of the wrong shape, is a `ProtocolError`; the wire code for every
 /// one of them is `protocol`. `Request.line()` and `Response.line()` give one line with no newline inside it.
+import std.encoding
 import std.json
 
 /// The longest line a reader takes, in bytes.
@@ -22,6 +23,7 @@ public union error ProtocolError {
 }
 
 public enum Op {
+    hello
     launch
     tree
     resolve
@@ -42,7 +44,51 @@ public enum ErrorCode {
     protocol
 }
 
+/// What an `expect` matcher reads.
+public enum MatcherType {
+    value
+    text
+    name
+    visible
+    enabled
+    focused
+    count
+}
+
+/// How an `expect` matcher compares; `equals` when the wire has no `mode`.
+public enum MatcherMode {
+    equals
+    contains
+    matches
+}
+
+/// A scroll phase, for `phase` and `momentum`.
+public enum ScrollPhase {
+    began
+    changed
+    ended
+    none
+}
+
+/// The `expected` of a matcher: a string, a number (an integer) or a bool.
+public union Expected {
+    text(string value)
+    number(i64 value)
+    flag(bool value)
+}
+
+/// A tagged check of `expect`; the wire object is `{"type", "expected", "mode"}`.
+public struct Matcher {
+    public MatcherType kind
+    public Expected expected
+    public MatcherMode mode = .equals
+}
+
 /// How an element is found. An absent field does not constrain; `inside` is the test id of a container.
+///
+/// Resolution order, fixed: filter by `role`, `name`, `text`, `testId`; then `inside`, meaning tree nesting (the
+/// element is a descendant of the container); then `nth`, zero-based. So `nth` counts among the matches that are
+/// inside the container, not among all matches. Resolution needs the tree's parent links and is not done here.
 public struct Locator {
     public string? role = null
     public string? name = null
@@ -58,13 +104,18 @@ public struct unique ActOptions {
     public i64 timeout = 5000
     public bool force = false
     public List<string> modifiers
+    public ScrollPhase? phase = null
+    public ScrollPhase? momentum = null
 
-    public static ActOptions make() uses alloc => ActOptions { clicks: 1, timeout: 5000, force: false, modifiers: List<string>() }
+    public static ActOptions make() uses alloc => ActOptions {
+        clicks: 1, timeout: 5000, force: false, modifiers: List<string>(), phase: null, momentum: null
+    }
 }
 
-/// A request. Only the fields of its `op` are read and written: `launch` takes `program`, `args`, `trace`; `resolve`
-/// a `locator`; `act` an `action`, a `locator` and `options`; `expect` a `locator`, `check` (wire name `assert`),
-/// `equals` and `timeout`; `wait` a `timeout`; `snap` a `path`.
+/// A request. Only the fields of its `op` are read and written: `hello` none; `launch` takes `program`, `args`,
+/// `trace`; `resolve` a `locator`; `act` an `action`, a `locator` and `options` (scroll: `phase`, `momentum`); `expect`
+/// a `locator`, a `matcher` or the older `check` (wire name `assert`) and `equals`, and `timeout`; `wait` a `timeout`;
+/// `snap` a `path` and `inline`. When `matcher` and `check` are both present, `matcher` wins (see `matching`).
 public struct unique Request {
     public i64 id
     public Op op
@@ -76,12 +127,26 @@ public struct unique Request {
     public ActOptions options
     public string check
     public string? equals
+    public Matcher? matcher
     public i64 timeout
     public string path
+    public bool inline
 
     public static Request make(i64 id, as Op op) uses alloc => Request {
         id: id, op: op, program: "", args: List<string>(), trace: "", action: "", locator: Locator {},
-        options: ActOptions.make(), check: "", equals: null, timeout: 5000, path: ""
+        options: ActOptions.make(), check: "", equals: null, matcher: null, timeout: 5000, path: "", inline: false
+    }
+
+    /// The check an `expect` makes: `matcher`, else the older `check` and `equals` read as a matcher (a bool `true`
+    /// when there is no `equals`), else null when `check` names no matcher type.
+    public Matcher? matching() {
+        return matcher if matcher is not null
+        let kind = matcherTypeNamed(check) ?? return null
+        let want = Expected.flag(true)
+        if let e = equals {
+            return Matcher { kind: kind, expected: .text(e), mode: .equals }
+        }
+        return Matcher { kind: kind, expected: want, mode: .equals }
     }
 
     public static Request parse(string line) uses alloc fails ProtocolError {
@@ -121,17 +186,32 @@ public struct unique Request {
                     mods.append(.text(value: m))
                 }
                 put(ref o, at: "modifiers", as: .list(items: move mods))
+                if let p = options.phase {
+                    put(ref o, at: "phase", as: .text(value: phaseName(p)))
+                }
+                if let p = options.momentum {
+                    put(ref o, at: "momentum", as: .text(value: phaseName(p)))
+                }
                 put(ref ms, at: "options", as: .object(members: move o))
             case .expect:
                 put(ref ms, at: "locator", as: locatorValue(locator))
-                put(ref ms, at: "assert", as: .text(value: check))
+                if let m = matcher {
+                    put(ref ms, at: "matcher", as: matcherValue(m))
+                }
+                if matcher is null || check != "" {
+                    put(ref ms, at: "assert", as: .text(value: check))
+                }
                 if let e = equals {
                     put(ref ms, at: "equals", as: .text(value: e))
                 }
                 put(ref ms, at: "timeout", as: numberOf(timeout))
             case .wait: put(ref ms, at: "timeout", as: numberOf(timeout))
-            case .snap: put(ref ms, at: "path", as: .text(value: path))
-            case .tree or .close: let _ = 0
+            case .snap:
+                put(ref ms, at: "path", as: .text(value: path))
+                if inline {
+                    put(ref ms, at: "inline", as: .flag(value: true))
+                }
+            case .hello or .tree or .close: let _ = 0
         }
         return written(.object(members: move ms))
     }
@@ -162,7 +242,8 @@ public struct Timings {
     public f64 settle
 }
 
-/// An answer: `ok` with an optional element, settled stamp and timings, or an error of `code` and `message`.
+/// An answer: `ok` with an optional element, settled stamp and timings, or an error of `code` and `message`. A `hello`
+/// answer carries `backend` (empty when absent) and `capabilities`; a `snap` answer may carry `png`, base64 text.
 public struct unique Response {
     public i64 id
     public bool ok
@@ -171,13 +252,18 @@ public struct unique Response {
     public Timings? ms
     public ErrorCode code
     public string message
+    public string backend
+    public List<string> capabilities
+    public string? png
 
-    public static Response accept(i64 id) => Response {
-        id: id, ok: true, element: null, settled: null, ms: null, code: .protocol, message: ""
+    public static Response accept(i64 id) uses alloc => Response {
+        id: id, ok: true, element: null, settled: null, ms: null, code: .protocol, message: "",
+        backend: "", capabilities: List<string>(), png: null
     }
 
-    public static Response reject(i64 id, for ErrorCode code, as string message) => Response {
-        id: id, ok: false, element: null, settled: null, ms: null, code: code, message: message
+    public static Response reject(i64 id, for ErrorCode code, as string message) uses alloc => Response {
+        id: id, ok: false, element: null, settled: null, ms: null, code: code, message: message,
+        backend: "", capabilities: List<string>(), png: null
     }
 
     public static Response parse(string line) uses alloc fails ProtocolError {
@@ -221,6 +307,17 @@ public struct unique Response {
                 put(ref tm, at: "input", as: floatOf(t.input))
                 put(ref tm, at: "settle", as: floatOf(t.settle))
                 put(ref r, at: "ms", as: .object(members: move tm))
+            }
+            if backend != "" {
+                put(ref r, at: "backend", as: .text(value: backend))
+                var caps = List<JsonValue>()
+                for c in capabilities {
+                    caps.append(.text(value: c))
+                }
+                put(ref r, at: "capabilities", as: .list(items: move caps))
+            }
+            if let p = png {
+                put(ref r, at: "png", as: .text(value: p))
             }
             put(ref top, at: "ok", as: .object(members: move r))
         } else {
@@ -372,6 +469,8 @@ void optionsInto(ref ActOptions options, from List<JsonMember> ms) uses alloc fa
             options.timeout = (try intOf(o, at: "timeout")) ?? 5000
             options.force = (try boolOf(o, at: "force")) ?? false
             options.modifiers = try stringsOf(o, at: "modifiers")
+            options.phase = try phaseOf(o, at: "phase")
+            options.momentum = try phaseOf(o, at: "momentum")
         case .nothing: let _ = 0
         default: fail .badField("options")
     }
@@ -395,14 +494,55 @@ Request requestOf(List<JsonMember> ms) uses alloc fails ProtocolError {
             try optionsInto(ref r.options, from: ms)
         case .expect:
             r.locator = try locatorOf(ms)
-            r.check = try requiredString(ms, at: "assert")
+            r.matcher = try matcherOf(ms)
+            if r.matcher is null {
+                r.check = try requiredString(ms, at: "assert")
+            } else {
+                r.check = (try stringOf(ms, at: "assert")) ?? ""
+            }
             r.equals = try stringOf(ms, at: "equals")
             r.timeout = (try intOf(ms, at: "timeout")) ?? 5000
         case .wait: r.timeout = (try intOf(ms, at: "timeout")) ?? 5000
-        case .snap: r.path = try requiredString(ms, at: "path")
-        case .tree or .close: let _ = 0
+        case .snap:
+            r.path = try requiredString(ms, at: "path")
+            r.inline = (try boolOf(ms, at: "inline")) ?? false
+        case .hello or .tree or .close: let _ = 0
     }
     return r
+}
+
+/// The scroll phase named by a string member: null when absent, `badField` when not one of the four.
+ScrollPhase? phaseOf(List<JsonMember> ms, at string key) fails ProtocolError {
+    let name = (try stringOf(ms, at: key)) ?? return null
+    return phaseNamed(name) ?? fail .badField(key)
+}
+
+/// The `matcher` member: null when absent; an unknown `type` or `mode`, a missing `expected` or any wrong shape is
+/// `badField("matcher")`.
+Matcher? matcherOf(List<JsonMember> ms) fails ProtocolError {
+    let i = indexOf(ms, at: "matcher")
+    return null if i < 0
+    switch ms[i].value {
+        case .object(let m):
+            let tag = (try stringOf(m, at: "type")) ?? fail .badField("matcher")
+            let kind = matcherTypeNamed(tag) ?? fail .badField("matcher")
+            var mode = MatcherMode.equals
+            if let word = try stringOf(m, at: "mode") {
+                mode = matcherModeNamed(word) ?? fail .badField("matcher")
+            }
+            let at = indexOf(m, at: "expected")
+            fail .badField("matcher") if at < 0
+            switch m[at].value {
+                case .text(let s): return Matcher { kind: kind, expected: .text(s), mode: mode }
+                case .flag(let b): return Matcher { kind: kind, expected: .flag(b), mode: mode }
+                case .number(let _, let digits):
+                    let n = i64.tryParse(digits) ?? fail .badField("matcher")
+                    return Matcher { kind: kind, expected: .number(n), mode: mode }
+                default: fail .badField("matcher")
+            }
+        case .nothing: return null
+        default: fail .badField("matcher")
+    }
 }
 
 Response responseOf(List<JsonMember> ms) uses alloc fails ProtocolError {
@@ -457,6 +597,12 @@ Response resultOf(i64 id, from List<JsonMember> body) uses alloc fails ProtocolE
             default: fail .badField("ms")
         }
     }
+    r.backend = (try stringOf(body, at: "backend")) ?? ""
+    r.capabilities = try stringsOf(body, at: "capabilities")
+    r.png = try stringOf(body, at: "png")
+    if let p = r.png {
+        let _ = Base64.decode(p) catch fail .badField("png")
+    }
     return r
 }
 
@@ -493,6 +639,18 @@ JsonValue numberOf(i64 n) uses alloc => .number(value: f64(n), text: $"{n}")
 /// A float on the wire; a value that is not finite is written as 0.
 JsonValue floatOf(f64 x) => .number(value: x - x == 0.0 ? x : 0.0, text: "")
 
+JsonValue matcherValue(Matcher m) uses alloc {
+    var ms = List<JsonMember>()
+    put(ref ms, at: "type", as: .text(value: matcherTypeName(m.kind)))
+    switch m.expected {
+        case .text(let s): put(ref ms, at: "expected", as: .text(value: s))
+        case .number(let n): put(ref ms, at: "expected", as: numberOf(n))
+        case .flag(let b): put(ref ms, at: "expected", as: .flag(value: b))
+    }
+    put(ref ms, at: "mode", as: .text(value: matcherModeName(m.mode)))
+    return .object(members: move ms)
+}
+
 JsonValue locatorValue(Locator l) uses alloc {
     var ms = List<JsonMember>()
     if let s = l.role {
@@ -521,6 +679,7 @@ string written(JsonValue v) uses alloc => Json.encode(v) catch ""
 
 string opName(Op op) {
     switch op {
+        case .hello: return "hello"
         case .launch: return "launch"
         case .tree: return "tree"
         case .resolve: return "resolve"
@@ -533,6 +692,7 @@ string opName(Op op) {
 }
 
 Op? opNamed(string name) {
+    return .hello if name == "hello"
     return .launch if name == "launch"
     return .tree if name == "tree"
     return .resolve if name == "resolve"
@@ -564,5 +724,60 @@ ErrorCode? codeNamed(string name) {
     return .untrusted if name == "untrusted"
     return .appExited if name == "appExited"
     return .protocol if name == "protocol"
+    return null
+}
+
+string matcherTypeName(MatcherType t) {
+    switch t {
+        case .value: return "value"
+        case .text: return "text"
+        case .name: return "name"
+        case .visible: return "visible"
+        case .enabled: return "enabled"
+        case .focused: return "focused"
+        case .count: return "count"
+    }
+}
+
+MatcherType? matcherTypeNamed(string name) {
+    return .value if name == "value"
+    return .text if name == "text"
+    return .name if name == "name"
+    return .visible if name == "visible"
+    return .enabled if name == "enabled"
+    return .focused if name == "focused"
+    return .count if name == "count"
+    return null
+}
+
+string matcherModeName(MatcherMode m) {
+    switch m {
+        case .equals: return "equals"
+        case .contains: return "contains"
+        case .matches: return "matches"
+    }
+}
+
+MatcherMode? matcherModeNamed(string name) {
+    return .equals if name == "equals"
+    return .contains if name == "contains"
+    return .matches if name == "matches"
+    return null
+}
+
+string phaseName(ScrollPhase p) {
+    switch p {
+        case .began: return "began"
+        case .changed: return "changed"
+        case .ended: return "ended"
+        case .none: return "none"
+    }
+}
+
+ScrollPhase? phaseNamed(string name) {
+    return .began if name == "began"
+    return .changed if name == "changed"
+    return .ended if name == "ended"
+    return .none if name == "none"
     return null
 }
