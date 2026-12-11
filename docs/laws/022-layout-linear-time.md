@@ -4,6 +4,8 @@ title: Text layout time is at most linear in the text length
 status: enacted
 enacted: 2026-12-11
 kind: property
+proof: tests/laws-text.test.byn
+check: bash scripts/check-law.sh L022
 scope: src/kit/ui/text/, src/kit/ui/shape/shape.byn
 ---
 
@@ -17,4 +19,7 @@ A line of 10,000 ZWJ characters takes 4x the steps of a line of 5,000 because ea
 start of the run.
 
 ## Proof notes
-- Unproven: the code breaks the doubling bound. `Words.next` walking from 0 over "a" + m U+0301 takes 2.5m steps (`Words.nextCost`), and over that text twice 2 x 2.5m + m + 3: the boundary test at the second "a" looks back over the whole mark run (WB4). m = 2500: 12,500 steps, doubled 30,003; m = 10,000: 50,000, doubled 120,003. The excess grows with the input, so no fixed allowance holds, though the work stays under 3 steps a byte. `previousBoundary` (graphemes.byn) has the same shape: it looks back over the cluster before the offset.
+- Mutation: `Words.nextCounted` (src/kit/ui/text/words.byn) stops carrying the base before the offset and looks it up with `baseBefore` at every boundary test again. Fails on "a" + m U+0301 doubled, steps(x+x) - 2 steps(x) = 107 (m = 100), 2,507 (m = 2,500), 10,007 (m = 10,000), against an allowance of 64, and on seeds 9, 12, 18, 36, 51 and 57 (mark runs after random text). Restored: the excess is 7 at m = 10, 100, 2,500 and 10,000.
+- The fix has two parts, both found by the test: `Words.next` carries the WB4 base forward (and `wordBoundaryAt` reads the base after the offset, and the one before `a`, only when WB6 to WB12 need them); `LineFill.fill` keeps a piece that did not fit instead of measuring it again on the next line (a text doubled into two over-wide pieces cost 2P more).
+- `previousBoundary` (graphemes.byn) is unchanged: its look-back is bounded by the cluster before the offset, and the proof counts `boundaryCost` at every cluster boundary, which doubles exactly (excess 5 on a 17,500-byte cluster).
+- Not covered: a Regional Indicator run is still counted back to its start at every indicator pair (words.byn WB15, WB16), quadratic in the run.
