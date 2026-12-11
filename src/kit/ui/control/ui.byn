@@ -63,6 +63,14 @@ public struct Ui {
     /// The text fields and text areas.
     List<UiField> fields
     ScrollOffsets scroll
+    /// The scroll bars, standalone and a scroll view's, and the scroll views.
+    List<UiBar> bars
+    List<UiView> views
+    /// The bar whose thumb the primary pointer is dragging, -1 for none, and where in the thumb it took hold.
+    i64 dragging = -1
+    f64 grab = 0.0
+    /// A scroll model changed since the bars were last laid out.
+    bool scrollDirty = true
     /// The node the pointer is over, from the last `mouseMove`.
     NodeId? hovered = null
     /// The node holding keyboard focus, if any.
@@ -84,7 +92,7 @@ public struct Ui {
     public static Ui make(move Sheet sheet, by GlyphSource source) uses alloc {
         return Ui { table: Table.make(), pipeline: Pipeline.make(move sheet, by: source), measurer: PlatformMeasurer.make(),
                     presenter: HostPresenter.make(), texts: List<UiText>(), kinds: List<Behaviour>(),
-                    fields: List<UiField>(),
+                    fields: List<UiField>(), bars: List<UiBar>(), views: List<UiView>(),
                     scroll: ScrollOffsets.none() }
     }
 
@@ -150,6 +158,55 @@ public struct Ui {
         return n
     }
 
+    /// A scroll view: a `scrollView` node holding a `content` part, which the app fills (`ui.part(view, as: "content")`),
+    /// and a block and an inline scroll bar (parts `bar-block`, `bar-inline`). The wheel, the thumbs, a click in a
+    /// track and (focused) the arrows, Page Up and Down, Home and End move it, each held to 0 through content less
+    /// viewport; every move posts one `scroll` control event from it, `x` and `y` the offsets. Content is the
+    /// content part's extent. The sheet gives the view and the bars their size and place.
+    public NodeId scrollView(ref this, to NodeId parent) uses alloc {
+        let n = add(.scrollView, to: parent, as: "")
+        let content = add(.generic, to: n, as: "")
+        table.setPart(content, to: "content") catch {}
+        attach(.scroll, to: n)
+        let block = bars.length
+        let _ = bar(to: n, horizontal: false, for: n)
+        let _ = bar(to: n, horizontal: true, for: n)
+        views.append(UiView { id: n, content: content, block: block, inline: block + 1 })
+        return n
+    }
+
+    /// A scroll bar on a model the app owns: `setScrollRange` gives it the content and viewport lengths and
+    /// `setScrollOffset` the offset. It never moves itself: a wheel turn over it, a drag of the thumb, a click in the
+    /// track or (focused) a key posts one `scroll` control event from it, `x` (horizontal) or `y` the offset asked for;
+    /// the bar shows the offset the app then sets, in the next frame.
+    public NodeId scrollBar(ref this, to NodeId parent, bool horizontal = false) uses alloc {
+        let n = bar(to: parent, horizontal: horizontal, for: null)
+        attach(.range, to: n)
+        return n
+    }
+
+    /// A bar node with its thumb part, on a model of nothing yet.
+    NodeId bar(ref this, to NodeId parent, bool horizontal, for NodeId? view) uses alloc {
+        let n = add(.scrollBar, to: parent, as: "")
+        table.setPart(n, to: horizontal ? "bar-inline" : "bar-block") catch {}
+        let thumb = add(.generic, to: n, as: "")
+        table.setPart(thumb, to: "thumb") catch {}
+        table.setRange(n, to: uiRange(0.0, by: 0.0)) catch {}
+        bars.append(UiBar { id: n, thumb: thumb, horizontal: horizontal, view: view })
+        return n
+    }
+
+    /// The child of `control` named `name` (`content`, `thumb`, `bar-block`, `bar-inline`); null when it has none.
+    public NodeId? part(NodeId control, as string name) {
+        var c = table.firstChild(control) catch null
+        while true {
+            let k = c ?? break
+            return k if (table.part(k) catch "") == name
+            c = table.nextSibling(k) catch null
+        }
+        return null
+    }
+
     /// Gives `node` behaviour `kind` (R1): a built-in control is its nodes plus this call.
     public void attach(ref this, Behaviour kind, to NodeId node) uses alloc {
         let s = i64(node.slot)
@@ -212,6 +269,68 @@ public struct Ui {
         return if was == value
         table.setFlag(f, for: node, to: value) catch return
         pipeline.styler.flagChanged(ref table, for: node, at: f)
+    }
+
+    /// Sets the content and viewport lengths (points) of a standalone scroll bar; the offset stays held to the new range.
+    public void setScrollRange(ref this, NodeId bar, for f64 length, by f64 viewport) uses alloc {
+        let b = barAt(bar)
+        return if b < 0
+        return if bars[b].content == length && bars[b].viewport == viewport
+        bars[b].content = length
+        bars[b].viewport = viewport
+        bars[b].offset = uiScrollClamp(bars[b].offset, by: uiScrollMax(length, by: viewport))
+        scrollDirty = true
+    }
+
+    /// Sets the offset (points) of a standalone scroll bar, held to 0 through content less viewport; posts nothing (the
+    /// app set it).
+    public void setScrollOffset(ref this, NodeId bar, to f64 offset) uses alloc {
+        let b = barAt(bar)
+        return if b < 0
+        let o = uiScrollClamp(offset, by: uiScrollMax(bars[b].content, by: bars[b].viewport))
+        return if bars[b].offset == o
+        bars[b].offset = o
+        scrollDirty = true
+    }
+
+    /// The offset (points) of a scroll bar, or, for a scroll view, its horizontal (`horizontal`) or vertical offset.
+    public f64 scrollOffset(NodeId node, bool horizontal = false) {
+        var b = barAt(node)
+        let v = viewAt(node)
+        b = horizontal ? views[v].inline : views[v].block if v >= 0
+        return b < 0 ? 0.0 : bars[b].offset
+    }
+
+    /// Scrolls a scroll view to (`x`, `y`), each held to its range; posts nothing (the app did it).
+    public void scrollTo(ref this, NodeId view, at f64 left, by f64 y) uses alloc {
+        let v = viewAt(view)
+        return if v < 0
+        for i in 0..2 {
+            let b = i == 0 ? views[v].inline : views[v].block
+            let o = uiScrollClamp(i == 0 ? left : y, by: uiScrollMax(bars[b].content, by: bars[b].viewport))
+            continue if bars[b].offset == o
+            bars[b].offset = o
+            scrollDirty = true
+        }
+    }
+
+    /// `node`'s border box in device pixels, from the last layout.
+    public Rect box(ref this, NodeId node) => pipeline.layout.borderBox(ref table, for: node)
+
+    /// The slot in `bars` of `node`; -1 when it is not a scroll bar.
+    i64 barAt(NodeId node) {
+        for i in 0..bars.length {
+            return i if bars[i].id == node
+        }
+        return -1
+    }
+
+    /// The slot in `views` of `node`; -1 when it is not a scroll view.
+    i64 viewAt(NodeId node) {
+        for i in 0..views.length {
+            return i if views[i].id == node
+        }
+        return -1
     }
 
     /// Ticks or clears a checkbox; posts nothing (the app set it).
@@ -286,10 +405,16 @@ public struct Ui {
             height = e.y
         } else if e.kind == .mouseMove {
             hover(at: e.x, by: e.y, to: ref p)
+            if dragging >= 0 {
+                dragTo(e, to: ref p)
+                return true
+            }
             if editing is not null {
                 let _ = editPointer(editing ?? return false, from: e, to: ref p)
                 return true
             }
+        } else if e.kind == .scroll {
+            return wheel(e, to: ref p)
         } else if e.kind == .mouseDown && e.button == 0 {
             return pointerDown(e, to: ref p)
         } else if e.kind == .mouseUp && e.button == 0 {
@@ -309,6 +434,7 @@ public struct Ui {
                 }
                 return edit(n, from: e, to: ref p) || e.kind == .text
             }
+            return scrollKey(n, from: e, to: ref p) if kind == .scroll || kind == .range
             return false if !((kind == .press && uiPressKey(e)) || (kind == .toggle && uiToggleKey(e)))
             return false if table.flag(.disabled, for: n) catch true
             perform(n, to: ref p)
@@ -328,6 +454,118 @@ public struct Ui {
         }
     }
 
+    // ---- scrolling (plan "Control behaviour struct", Range and Scroll) ----
+
+    /// Asks bar `b` for `target`, held to its range. A scroll view's bar moves there; a standalone bar only posts the
+    /// offset asked, and stays. Posts one `scroll` control event; false, posting nothing, when the bar is already there.
+    bool moveBar(ref this, i64 b, to f64 target, through ref Platform p) uses alloc {
+        let asked = uiScrollClamp(target, by: uiScrollMax(bars[b].content, by: bars[b].viewport))
+        return false if asked == bars[b].offset
+        if bars[b].view is null {
+            let h = bars[b].horizontal
+            p.post(PlatformEvent { kind: .control, key: "scroll", source: Access.key(bars[b].id), x: h ? asked : 0.0, y: h ? 0.0 : asked })
+            return true
+        }
+        let v = bars[b].view ?? return false
+        bars[b].offset = asked
+        scrollDirty = true
+        let k = viewAt(v)
+        p.post(PlatformEvent { kind: .control, key: "scroll", source: Access.key(v), x: bars[views[k].inline].offset,
+                               y: bars[views[k].block].offset })
+        return true
+    }
+
+    /// A scroll wheel or trackpad scroll: moves the nearest scroll view (or standalone bar) under the pointer that can
+    /// move the way it points. Positive `dy` is content moving down, so the offset falls.
+    bool wheel(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        var n = hitAt(e.x, by: e.y)
+        while true {
+            let c = n ?? return false
+            n = table.parent(c) catch null
+            continue if table.flag(.disabled, for: c) catch true
+            let b = barAt(c)
+            if b >= 0 && bars[b].view is null {
+                let d = bars[b].horizontal ? e.dx : e.dy
+                return true if moveBar(b, to: bars[b].offset - d, through: ref p)
+            }
+            let v = viewAt(c)
+            if v >= 0 {
+                let a = moveBar(views[v].inline, to: bars[views[v].inline].offset - e.dx, through: ref p)
+                let d = moveBar(views[v].block, to: bars[views[v].block].offset - e.dy, through: ref p)
+                return true if a || d
+            }
+        }
+    }
+
+    /// A key chord for the focused scroll view or standalone bar `n`: false when it is none of its keys or it is
+    /// already at the end the key asks for, so the app gets it.
+    bool scrollKey(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+        return false if e.kind != .key
+        return false if table.flag(.disabled, for: n) catch true
+        let v = viewAt(n)
+        var used = false
+        for i in 0..2 {
+            let b = v >= 0 ? (i == 0 ? views[v].block : views[v].inline) : barAt(n)
+            break if b < 0
+            let paged = v < 0 || i == 0
+            let t = uiScrollKey(e.key, for: bars[b].horizontal, by: paged, at: bars[b].offset,
+                                from: uiScrollMax(bars[b].content, by: bars[b].viewport), through: bars[b].viewport)
+            if t is not null {
+                used = moveBar(b, to: t ?? 0.0, through: ref p) || used
+            }
+            break if v < 0
+        }
+        return used
+    }
+
+    /// The nearest node at or above the one under (`x`, `y`): the deepest hit, or null.
+    NodeId? hitAt(ref this, f64 x, by f64 y) uses alloc {
+        let k = pipeline.layout.factor
+        return pipeline.layout.hitTest(ref table, at: i32(x * k), by: i32(y * k), through: scroll)
+    }
+
+    /// A press on a scroll bar: on its thumb it starts a drag; in the track it pages one viewport towards the
+    /// pointer. True when the press landed on an enabled bar. A standalone bar takes focus, a view's bar its view.
+    bool pressBar(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        let hit = hitAt(e.x, by: e.y)
+        var n = hit
+        while true {
+            let c = n ?? return false
+            n = table.parent(c) catch null
+            let b = barAt(c)
+            continue if b < 0
+            return false if table.flag(.disabled, for: c) catch true
+            focus(bars[b].view ?? c, by: false)
+            let pos = along(b, at: e)
+            if uiSame(hit, as: bars[b].thumb) {
+                dragging = b
+                grab = pos - bars[b].shownStart
+                setFlag(.pressed, for: bars[b].thumb, to: true)
+            } else if pos < bars[b].shownStart {
+                let _ = moveBar(b, to: bars[b].offset - bars[b].viewport, through: ref p)
+            } else {
+                let _ = moveBar(b, to: bars[b].offset + bars[b].viewport, through: ref p)
+            }
+            return true
+        }
+    }
+
+    /// Where pointer event `e` is along bar `b`, in points from the start of its track.
+    f64 along(ref this, i64 b, at PlatformEvent e) {
+        let r = pipeline.layout.contentBox(ref table, for: bars[b].id)
+        let k = pipeline.layout.factor
+        return bars[b].horizontal ? e.x - f64(r.x) / k : e.y - f64(r.y) / k
+    }
+
+    /// The thumb dragged to pointer event `e`: asks for the offset its place stands for, linear along the room the
+    /// thumb has.
+    void dragTo(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        let b = dragging
+        let start = along(b, at: e) - grab
+        let _ = moveBar(b, to: uiThumbOffset(start, by: uiScrollMax(bars[b].content, by: bars[b].viewport),
+                                             through: bars[b].track - bars[b].shownLen), through: ref p)
+    }
+
     /// Does what a click or key does to control `n`: a button posts `press`; a checkbox flips its tick and posts
     /// `change`.
     void perform(ref this, NodeId n, to ref Platform p) uses alloc {
@@ -341,6 +579,7 @@ public struct Ui {
 
     /// A primary press on an enabled control focuses it (not visibly); on a button or checkbox it also arms it.
     bool pointerDown(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        return true if pressBar(e, to: ref p)
         let n = controlAt(e.x, by: e.y) ?? return false
         return false if table.flag(.disabled, for: n) catch true
         focus(n, by: false)
@@ -358,6 +597,11 @@ public struct Ui {
 
     /// Letting go over the control the press armed performs it; anywhere else cancels it.
     bool pointerUp(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        if dragging >= 0 {
+            setFlag(.pressed, for: bars[dragging].thumb, to: false)
+            dragging = -1
+            return true
+        }
         if editing is not null {
             let _ = editPointer(editing ?? return false, from: e, to: ref p)
             editing = null
@@ -427,13 +671,82 @@ public struct Ui {
         let w = i32(width)
         let h = i32(height)
         pipeline.layoutPass(ref table, at: w, by: h, through: measurer)
+        var laid = pipeline.laidOut.length > 0
         if shapeText(through: ref p) {
+            pipeline.layoutPass(ref table, at: w, by: h, through: measurer)
+            laid = true
+        }
+        if syncScroll(laid) {
             pipeline.layoutPass(ref table, at: w, by: h, through: measurer)
         }
         placeText()
         let f = pipeline.record(ref table, at: w, by: h, for: clear)
         presenter.present(f, from: pipeline.renderer.chunks.span, by: measurer.fontTable.handles.span, to: ref p)
         publish(through: ref p)
+    }
+
+    /// Brings the scroll bars and views up to the model: when layout changed (`laid`) reads each view's viewport and
+    /// content lengths and each bar's track; holds every offset to its range; then gives each thumb its length and
+    /// start, each view's content its shift and each bar its range capability. True when a layout style was set, so the
+    /// layout must run again. Does nothing, allocating nothing, when neither layout nor a model changed.
+    bool syncScroll(ref this, bool laid) uses alloc {
+        return false if bars.length == 0 || !(laid || scrollDirty)
+        scrollDirty = false
+        let k = pipeline.layout.factor
+        var restyled = false
+        if laid {
+            for v in views {
+                let pad = pipeline.layout.paddingBox(ref table, for: v.id)
+                let size = pipeline.layout.scrollSize(ref table, for: v.id)
+                bars[v.inline].viewport = f64(pad.w) / k
+                bars[v.inline].content = size.inline / k
+                bars[v.block].viewport = f64(pad.h) / k
+                bars[v.block].content = size.block / k
+            }
+            for b in 0..bars.length {
+                let r = pipeline.layout.contentBox(ref table, for: bars[b].id)
+                bars[b].track = f64(bars[b].horizontal ? r.w : r.h) / k
+            }
+        }
+        for b in 0..bars.length {
+            let max = uiScrollMax(bars[b].content, by: bars[b].viewport)
+            bars[b].offset = uiScrollClamp(bars[b].offset, by: max)
+            let len = uiThumbLength(bars[b].track, for: bars[b].content, by: bars[b].viewport)
+            let start = uiThumbStart(bars[b].offset, by: max, through: bars[b].track - len)
+            restyled = placeThumb(b, at: start, by: len) || restyled
+            table.setRange(bars[b].id, to: uiRange(max, by: bars[b].offset)) catch {}
+        }
+        for v in views {
+            var s = pipeline.layout.style(v.content)
+            let x = -bars[v.inline].offset
+            let y = -bars[v.block].offset
+            continue if s.margin.inlineStart == x && s.margin.blockStart == y
+            s.margin.inlineStart = x
+            s.margin.blockStart = y
+            pipeline.layout.setStyle(ref table, for: v.content, to: s) catch {}
+            restyled = true
+        }
+        return restyled
+    }
+
+    /// Gives bar `b`'s thumb length `len` and start `start` along the bar (its size and its start margin); true when
+    /// that set a layout style.
+    bool placeThumb(ref this, i64 b, at f64 start, by f64 len) uses alloc {
+        var s = pipeline.layout.style(bars[b].thumb)
+        let size = bars[b].horizontal ? s.inlineSize : s.blockSize
+        let at = bars[b].horizontal ? s.margin.inlineStart : s.margin.blockStart
+        bars[b].shownStart = start
+        bars[b].shownLen = len
+        return false if size.unit == .points && size.value == len && at == start
+        if bars[b].horizontal {
+            s.inlineSize = Length.points(len)
+            s.margin.inlineStart = start
+        } else {
+            s.blockSize = Length.points(len)
+            s.margin.blockStart = start
+        }
+        pipeline.layout.setStyle(ref table, for: bars[b].thumb, to: s) catch {}
+        return true
     }
 
     /// Shapes every text not shaped yet, changed, or whose computed font size or line height moved; true when one was.
