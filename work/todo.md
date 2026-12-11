@@ -130,3 +130,8 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-12 (011 T15): no public call gives an existing node the `group` role (`Table.replace` drops the node, `Ui.add` is private, `ui.pipeline.styler` and `ui.table` cannot both be passed by `ref` in one call), so the status bar is a generic `row` named "Status"; a public `Ui` call taking a role (or `Ui.group`) would fix it.
 - 011 T17: closing an overlay leaves the kit's scroll/view/split/list records for controls built inside it (prune on close).
 - 011 T17: overlay layer is always LTR, so RTL apps get LTR overlay placement (flip/shift should follow the anchor's direction).
+- 011 T3e: `package.byn` grammar lacks `nouns: ["accent"]` (BYN5014 warning).
+- 011 T3e: `scripts/check-style.sh` does not check `tests/css-guards-sheet.test.byn` is fresh against `testdata/style/guards/app.css`.
+- 011 T3e: OS settings change is polled (~0.1 s idle wake), not notified; switch to appearance/accessibility notifications once Bayān callbacks land (P8).
+- 011 T3e: AppKit read of dark/contrast/reduced motion/accent not yet checked on a real window.
+- 011 T3e: text size needs a px multiplier in generated `StyleProps.apply` plus a condition bit (full restyle+relayout+reshape per change); not built.
