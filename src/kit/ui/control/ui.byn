@@ -66,6 +66,11 @@ public struct Ui {
     /// The scroll bars, standalone and a scroll view's, and the scroll views.
     List<UiBar> bars
     List<UiView> views
+    /// The split views, the one whose divider the primary pointer is dragging (-1 for none) and where in the divider it
+    /// took hold.
+    List<UiSplit> splits
+    i64 splitDrag = -1
+    f64 splitGrab = 0.0
     /// The bar whose thumb the primary pointer is dragging, -1 for none, and where in the thumb it took hold.
     i64 dragging = -1
     f64 grab = 0.0
@@ -92,7 +97,7 @@ public struct Ui {
     public static Ui make(move Sheet sheet, by GlyphSource source) uses alloc {
         return Ui { table: Table.make(), pipeline: Pipeline.make(move sheet, by: source), measurer: PlatformMeasurer.make(),
                     presenter: HostPresenter.make(), texts: List<UiText>(), kinds: List<Behaviour>(),
-                    fields: List<UiField>(), bars: List<UiBar>(), views: List<UiView>(),
+                    fields: List<UiField>(), bars: List<UiBar>(), views: List<UiView>(), splits: List<UiSplit>(),
                     scroll: ScrollOffsets.none() }
     }
 
@@ -196,7 +201,36 @@ public struct Ui {
         return n
     }
 
-    /// The child of `control` named `name` (`content`, `thumb`, `bar-block`, `bar-inline`); null when it has none.
+    /// A split view: a node holding two panes (parts `first`, `second`, which the app fills) and between them a
+    /// `divider` (a separator node, a tab stop, with the range capability: the first pane's length) whose drawn `line`
+    /// is 1 point in an 8 point hit area. `horizontal` puts the panes side by side. Dragging the divider moves it with
+    /// the pointer; focused, the arrows along the split move it 10 points and Home and End go to the limits. Neither
+    /// pane goes below 40 points; the share of the first is kept when the window resizes. Every move posts one `split`
+    /// control event from the split view, `x` (horizontal) or `y` the divider's position. The sheet gives the split
+    /// view its size.
+    public NodeId splitView(ref this, to NodeId parent, bool horizontal = true) uses alloc {
+        let n = add(.group, to: parent, as: "")
+        let first = add(.generic, to: n, as: "")
+        table.setPart(first, to: "first") catch {}
+        let divider = add(.separator, to: n, as: "")
+        table.setPart(divider, to: "divider") catch {}
+        let line = add(.generic, to: divider, as: "")
+        table.setPart(line, to: "line") catch {}
+        let second = add(.generic, to: n, as: "")
+        table.setPart(second, to: "second") catch {}
+        attach(.split, to: divider)
+        table.setRange(divider, to: uiSplitRange(0.0, at: 0.0)) catch {}
+        splits.append(UiSplit { id: n, first: first, divider: divider, line: line, second: second, horizontal: horizontal })
+        return n
+    }
+
+    /// The first pane's length (points) of a split view, the divider's position; 0 before its first frame.
+    public f64 splitPosition(NodeId node) {
+        let k = splitOf(node)
+        return k < 0 ? 0.0 : splits[k].pos
+    }
+
+    /// The child of `control` named `name` (`content`, `thumb`, `bar-block`, `bar-inline`, `first`, `second`, `divider`, `line`); null when it has none.
     public NodeId? part(NodeId control, as string name) {
         var c = table.firstChild(control) catch null
         while true {
@@ -325,6 +359,22 @@ public struct Ui {
         return -1
     }
 
+    /// The slot in `splits` of the split view `node`; -1 when it is not one.
+    i64 splitOf(NodeId node) {
+        for i in 0..splits.length {
+            return i if splits[i].id == node
+        }
+        return -1
+    }
+
+    /// The slot in `splits` of the divider `node`; -1 when it is not one.
+    i64 splitAt(NodeId node) {
+        for i in 0..splits.length {
+            return i if splits[i].divider == node
+        }
+        return -1
+    }
+
     /// The slot in `views` of `node`; -1 when it is not a scroll view.
     i64 viewAt(NodeId node) {
         for i in 0..views.length {
@@ -409,6 +459,10 @@ public struct Ui {
                 dragTo(e, to: ref p)
                 return true
             }
+            if splitDrag >= 0 {
+                dragSplit(e, to: ref p)
+                return true
+            }
             if editing is not null {
                 let _ = editPointer(editing ?? return false, from: e, to: ref p)
                 return true
@@ -435,6 +489,7 @@ public struct Ui {
                 return edit(n, from: e, to: ref p) || e.kind == .text
             }
             return scrollKey(n, from: e, to: ref p) if kind == .scroll || kind == .range
+            return splitKey(n, from: e, to: ref p) if kind == .split
             return false if !((kind == .press && uiPressKey(e)) || (kind == .toggle && uiToggleKey(e)))
             return false if table.flag(.disabled, for: n) catch true
             perform(n, to: ref p)
@@ -518,6 +573,65 @@ public struct Ui {
         return used
     }
 
+    /// Asks split `k`'s divider for `target`, held to the limits. Posts one `split` control event; false, posting
+    /// nothing, when it is already there or has no room yet.
+    bool moveSplit(ref this, i64 k, to f64 target, through ref Platform p) uses alloc {
+        let room = uiSplitRoom(splits[k].total)
+        return false if room <= 0.0
+        let asked = uiSplitClamp(target, by: room)
+        return false if asked == splits[k].pos
+        splits[k].pos = asked
+        splits[k].ratio = asked / room
+        let h = splits[k].horizontal
+        p.post(PlatformEvent { kind: .control, key: "split", source: Access.key(splits[k].id), x: h ? asked : 0.0, y: h ? 0.0 : asked })
+        return true
+    }
+
+    /// A key chord for the focused divider `n`: false when it is none of its keys or the divider is already at the end
+    /// the key asks for, so the app gets it.
+    bool splitKey(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+        return false if e.kind != .key
+        return false if table.flag(.disabled, for: n) catch true
+        let k = splitAt(n)
+        return false if k < 0
+        let t = uiSplitKey(e.key, for: splits[k].horizontal, at: splits[k].pos, from: uiSplitRoom(splits[k].total)) ?? return false
+        return moveSplit(k, to: t, through: ref p)
+    }
+
+    /// Where pointer event `e` is along split `k`, in points from the start of its box.
+    f64 alongSplit(ref this, i64 k, at PlatformEvent e) {
+        let r = pipeline.layout.contentBox(ref table, for: splits[k].id)
+        let f = pipeline.layout.factor
+        return splits[k].horizontal ? e.x - f64(r.x) / f : e.y - f64(r.y) / f
+    }
+
+    /// A press on a divider takes hold of it and focuses it (not visibly). True when the press landed on an enabled one.
+    bool pressSplit(ref this, PlatformEvent e) uses alloc {
+        var n = hitAt(e.x, by: e.y)
+        while true {
+            let c = n ?? return false
+            n = table.parent(c) catch null
+            let k = splitAt(c)
+            continue if k < 0
+            return false if table.flag(.disabled, for: c) catch true
+            focus(c, by: false)
+            splitDrag = k
+            splits[k].dragging = true
+            splitGrab = alongSplit(k, at: e) - splits[k].pos
+            setFlag(.pressed, for: c, to: true)
+            return true
+        }
+    }
+
+    /// The divider dragged to pointer event `e`: it keeps the distance it was taken at from the pointer.
+    void dragSplit(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        let k = splitDrag
+        let _ = moveSplit(k, to: alongSplit(k, at: e) - splitGrab, through: ref p)
+    }
+
+    /// The pointer shape of split `k`'s divider.
+    PointerShape splitShape(i64 k) => splits[k].horizontal ? .resizeLeftRight : .resizeUpDown
+
     /// The nearest node at or above the one under (`x`, `y`): the deepest hit, or null.
     NodeId? hitAt(ref this, f64 x, by f64 y) uses alloc {
         let k = pipeline.layout.factor
@@ -580,6 +694,7 @@ public struct Ui {
     /// A primary press on an enabled control focuses it (not visibly); on a button or checkbox it also arms it.
     bool pointerDown(ref this, PlatformEvent e, to ref Platform p) uses alloc {
         return true if pressBar(e, to: ref p)
+        return true if pressSplit(e)
         let n = controlAt(e.x, by: e.y) ?? return false
         return false if table.flag(.disabled, for: n) catch true
         focus(n, by: false)
@@ -600,6 +715,12 @@ public struct Ui {
         if dragging >= 0 {
             setFlag(.pressed, for: bars[dragging].thumb, to: false)
             dragging = -1
+            return true
+        }
+        if splitDrag >= 0 {
+            setFlag(.pressed, for: splits[splitDrag].divider, to: false)
+            splits[splitDrag].dragging = false
+            splitDrag = -1
             return true
         }
         if editing is not null {
@@ -634,7 +755,7 @@ public struct Ui {
             }
             hovered = hit
         }
-        let shape = pointerOver(hit)
+        let shape = splitDrag >= 0 ? splitShape(splitDrag) : pointerOver(hit)
         return if pointerSet && pointer == shape
         pointer = shape
         pointerSet = true
@@ -652,12 +773,14 @@ public struct Ui {
         return false
     }
 
-    /// The pointer shape over `hit`: text inside a text input, else the arrow.
+    /// The pointer shape over `hit`: text inside a text input, a resize shape over a divider, else the arrow.
     PointerShape pointerOver(NodeId? hit) {
         var k = hit
         while true {
             let n = k ?? break
             return .text if (table.role(n) catch Role.generic) == .textInput
+            let d = splitAt(n)
+            return splitShape(d) if d >= 0
             k = table.parent(n) catch null
         }
         return .arrow
@@ -676,7 +799,8 @@ public struct Ui {
             pipeline.layoutPass(ref table, at: w, by: h, through: measurer)
             laid = true
         }
-        if syncScroll(laid) {
+        let scrolled = syncScroll(laid)
+        if syncSplit(laid) || scrolled {
             pipeline.layoutPass(ref table, at: w, by: h, through: measurer)
         }
         placeText()
@@ -727,6 +851,77 @@ public struct Ui {
             restyled = true
         }
         return restyled
+    }
+
+    /// Brings the split views up to the window: when layout changed (`laid`) reads each one's extent, and keeps the
+    /// first pane's share of the room when that moved; then gives the panes, the divider and its line their lengths,
+    /// and the divider its range capability. True when a layout style was set, so the layout must run again. Allocates
+    /// nothing when nothing changed.
+    bool syncSplit(ref this, bool laid) uses alloc {
+        return false if splits.length == 0
+        let f = pipeline.layout.factor
+        var restyled = false
+        for k in 0..splits.length {
+            let h = splits[k].horizontal
+            if laid {
+                let r = pipeline.layout.contentBox(ref table, for: splits[k].id)
+                let total = f64(h ? r.w : r.h) / f
+                if total != splits[k].total {
+                    splits[k].total = total
+                    splits[k].pos = uiSplitClamp(splits[k].ratio * uiSplitRoom(total), by: uiSplitRoom(total))
+                }
+            }
+            continue if splits[k].total <= 0.0
+            let room = uiSplitRoom(splits[k].total)
+            let pos = splits[k].pos
+            restyled = placeSplit(splits[k].id, horizontal: h, at: null, by: null, flex: true) || restyled
+            restyled = placeSplit(splits[k].first, horizontal: h, at: null, by: pos, flex: false) || restyled
+            restyled = placeSplit(splits[k].divider, horizontal: h, at: null, by: uiSplitHit, flex: true) || restyled
+            restyled = placeSplit(splits[k].line, horizontal: h, at: (uiSplitHit - uiSplitLine) / 2.0, by: uiSplitLine, flex: false) || restyled
+            restyled = placeSplit(splits[k].second, horizontal: h, at: null, by: room - pos, flex: false) || restyled
+            table.setRange(splits[k].divider, to: uiSplitRange(room, at: pos)) catch {}
+        }
+        return restyled
+    }
+
+    /// Gives `node` along a split `len` points (null: leave it), its start margin `start` (null: leave it) and, with
+    /// `flex`, a flex layout along the split; true when that set a layout style.
+    bool placeSplit(ref this, NodeId node, bool horizontal, at f64? start, by f64? len, bool flex) uses alloc {
+        var s = pipeline.layout.style(node)
+        var changed = false
+        if flex {
+            let dir = horizontal ? FlexDirection.row : FlexDirection.column
+            if s.display != .flex || s.flexDirection != dir {
+                s.display = .flex
+                s.flexDirection = dir
+                changed = true
+            }
+        }
+        if len is not null {
+            let size = horizontal ? s.inlineSize : s.blockSize
+            if !(size.unit == .points && size.value == (len ?? 0.0)) {
+                if horizontal {
+                    s.inlineSize = Length.points(len ?? 0.0)
+                } else {
+                    s.blockSize = Length.points(len ?? 0.0)
+                }
+                changed = true
+            }
+        }
+        if start is not null {
+            let at = horizontal ? s.margin.inlineStart : s.margin.blockStart
+            if at != (start ?? 0.0) {
+                if horizontal {
+                    s.margin.inlineStart = start ?? 0.0
+                } else {
+                    s.margin.blockStart = start ?? 0.0
+                }
+                changed = true
+            }
+        }
+        return false unless changed
+        pipeline.layout.setStyle(ref table, for: node, to: s) catch {}
+        return true
     }
 
     /// Gives bar `b`'s thumb length `len` and start `start` along the bar (its size and its start margin); true when
