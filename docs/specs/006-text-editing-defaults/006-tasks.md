@@ -41,9 +41,9 @@ Plan: ./006-plan.md
 - [x] T15 Draft laws L-a, L-b, L-c — files: docs/laws/015-017-*.md — done when: written as `proposed` via
   `/laws new`
 - [x] T16 enact L015 word ops on cluster boundaries — done when: the user sets `status: enacted`
-- [ ] T17 prove L015 via /prove — depends on T7, T9, T16 — done when: laws-check holds
+- [x] T17 prove L015 via /prove — depends on T7, T9, T16 — done when: laws-check holds
 - [x] T18 enact L016 edits plus undos restore the state — done when: the user sets `status: enacted`
-- [ ] T19 prove L016 via /prove — depends on T9, T18 — done when: laws-check holds
+- [x] T19 prove L016 via /prove — depends on T9, T18 — done when: laws-check holds
 - [x] T20 enact L017 a multi-click selection covers the clicked position — done when: the user sets
   `status: enacted`
 - [ ] T21 prove L017 via /prove — depends on T10, T20 — done when: laws-check holds
