@@ -19,6 +19,6 @@ Plan: ./007-plan.md
 - [ ] T14 Acceptance 2-4 — files: a test app scene in `src/demos/window/` or a new driver demo, `tests/` — covers: R4, R5, R2 — done when: a button enabled after an animation is clicked on the first frame after it ends with no sleep; two matching buttons give `ambiguous` naming both; `AXFocusedUIElement` follows focus (VoiceOver speech checked by hand once, recorded).
 - [ ] T15 Docs — files: `docs/architecture/007-ui-driver.md`, `docs/architecture/004-ui-testing.md`, `CHANGELOG.md` — covers: R12, R13 — done when: protocol, channel, role table, actionability, how to write a test, and the comparison table with measured R12 numbers are written.
 - [x] T16 enact L-a (checks hold on one frame) — files: `docs/laws/<NNN>-action-checks-one-frame.md` — done when: the user sets `status: enacted`.
-- [ ] T17 prove L-a via /prove — depends on T8 — done when: `laws-check.js --run` holds.
+- [x] T17 prove L-a via /prove — depends on T8 — done when: `laws-check.js --run` holds.
 - [x] T18 enact L-b (AX tree equals node tree) — files: `docs/laws/<NNN>-ax-tree-matches-nodes.md` — done when: the user sets `status: enacted`.
 - [x] T19 prove L-b via /prove — depends on T2 — done when: `laws-check.js --run` holds.

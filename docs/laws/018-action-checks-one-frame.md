@@ -5,6 +5,8 @@ status: enacted
 enacted: 2026-12-11
 kind: invariant
 scope: src/kit/driver/
+proof: tests/driver-laws.test.byn
+check: bash scripts/check-law.sh L018
 ---
 
 ## Statement
@@ -16,3 +18,6 @@ the driver has read when it posts.
 ## Counterexample looks like
 A button is disabled at frame 4 and moving between frames 4 and 5. The driver checks "enabled" at frame 5 and
 "stable" against frames 3 and 4, then clicks. No single frame had both checks hold.
+
+## Proof notes
+400 seeded frame sequences over a fake host. Mutation: `ready` compared `stable` against the frame two idles back while other checks read the newest; the test failed with `L018 counterexample: seed 15, press force false: stable did not hold on frame 3; frames …`. Known blind spot: removing the pointer re-read before posting is not caught, since the fake host changes frames only on an `idle` read.
