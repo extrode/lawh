@@ -92,5 +92,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - kit.ui.edit Conventions.running() always returns .mac: Bayān 0.4.4 has no compile-time OS test (comptime if target.os fails BYN1002) (spec 006 T5).
 - kit.ui.edit single-line paste turns \n into spaces and cmd-backspace at line start eats the \n: TextEdit behaviour unverified, check in T14 probe.
 - kit.ui.edit mac shift-click keeps the anchor; NSTextView may extend from the far end: confirm with the T14 NSTextView probe.
-- scripts/native-check.sh exits 1 at "a snapshot one key apart passed the pixel check" (caret one stop apart passes pixel-parity), already on feat/006 before review 006's fixes; the check or its tolerance needs a look.
 - kit.ui.edit paste's linear-time build (review 006 loop 2) has no test that fails on a quadratic revert; caret demo releaseDraws call site is unreachable until Conventions.running() can return gtk/windows.
