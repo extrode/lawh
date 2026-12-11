@@ -1,5 +1,5 @@
 # 008 — Text torture suite
-Status: draft
+Status: approved
 Created: 2026-12-11
 
 ## Problem
@@ -90,11 +90,10 @@ is tested by tens of thousands of reftests and conformance files. Lawh should be
 1. **Decided (2026-12-11, user): spec 008 builds the missing features.** Line breaking (UAX #14 first),
    hyphenation, justification and ellipsis are built in this spec, each with its torture tests, not only recorded
    as gaps.
-2. **Downloads.** The suite needs files that are not in the repo: `LineBreakTest.txt` and `LineBreak.txt` from
-   unicode.org (about 3 MB), the Ahem test font from the W3C (public domain), and free fonts with wide script
-   coverage (for example the Noto families, tens of MB). Which may be fetched and vendored? Fonts could instead come
-   from the OS on the machine running the test.
-3. **Reference engine.** Is CoreText on macOS enough as the reference for R6, or should headless Chromium or
-   WebKit reftests also run?
-4. **Public bug reports (R11).** Collecting section C means web research across browser and engine bug trackers.
-   Should that happen before the build, or alongside it?
+2. **Decided (2026-12-11, user): downloads.** Fetched and vendored: Unicode 18.0.0 `LineBreak.txt` and
+   `LineBreakTest.txt`, the Ahem font (public domain) and the TeX `hyph-en-us` patterns (permissive notice). Noto is
+   not fetched; tests use the OS fonts and per-OS goldens.
+3. **Decided (2026-12-11, user): reference engine.** CoreText on macOS. WebKit (already on every Mac) may be added
+   later as a CSS-level reference for justification, hyphenation and ellipsis where CoreText has no CSS equivalent.
+4. **Decided (2026-12-11, user): public bug reports** are collected alongside the build, per feature, as each
+   feature starts.
