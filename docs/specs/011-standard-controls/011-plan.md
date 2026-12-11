@@ -198,7 +198,7 @@ if !ui.handle(e, to: ref p) {                       // false: no control used it
         case .key: …                                // chords no control used (R7a)
     }
 }
-ui.frame(to: ref p, through: app)                   // after every event, used or not: style, layout, record, present, publish accessibility
+control.uiFrame(ref ui, to: ref p, through: ref app) // after every event, used or not: style, layout, record, present, publish accessibility
 ```
 (Corrected 2026-12-12 at T4: the first draft skipped `ui.frame` when a control used the event, so a press would not redraw.)
 - A control event is a `PlatformEvent` with `kind: .control`, `source` (the node's key, as `Access.key` gives it,
