@@ -224,6 +224,14 @@ public struct Native {
         return b.length == n && Native.typed(s) is not null
     }
 
+    /// The button held by a dragged event of AppKit type `type` (left 0, right 1, other 2), or null for another type.
+    public static i64? dragButton(i64 type) {
+        return 0 if type == eventMouseDragged
+        return 1 if type == eventRightMouseDragged
+        return 2 if type == eventOtherMouseDragged
+        return null
+    }
+
     /// The event a key press gives. Arrows, Home, End, Page Up/Down, Backspace, Delete, Escape, Insert, F10 and Menu
     /// are always key chords (`left`, `shift-cmd-left`, `alt-backspace`). Return with no ⌃⌥⌘ is the text "\n", with
     /// one a chord (`alt-return`); Tab is a chord (`tab`, `shift-tab`, `ctrl-tab`). With ⌘ or ⌃ any other key is a
@@ -282,6 +290,8 @@ public struct Native {
         return null if !Native.chordCharacter(k) || k.lowercased() != k
         key.characters = k
         key.plain = k
+        // The quote key, as the ⌃⇧' press that gives `ctrl-shift-"` has it (kVK_ANSI_Quote).
+        key.code = 39 if k == "\"" || k == "'"
         return key
     }
 
@@ -453,6 +463,8 @@ struct NativeHost {
     /// The keyboard focus the program was last told of, and whether it was told at all.
     bool focused = false
     bool focusTold = false
+    /// The name of the private pasteboard `clipboard` and `setClipboard` use ("" for the general one: the user's).
+    string pasteboard = ""
     /// A driven window's `wait` line: no script line is posted before this time (`nativeNow`).
     f64 waitUntil = 0.0
 
@@ -987,7 +999,8 @@ struct NativeHost {
         let other = type == eventOtherMouseDown || type == eventOtherMouseUp
         let down = type == eventMouseDown || type == eventRightMouseDown || type == eventOtherMouseDown
         let up = type == eventMouseUp || type == eventRightMouseUp || type == eventOtherMouseUp
-        let mouse = down || up || type == eventMouseMoved || type == eventMouseDragged
+        let drag = Native.dragButton(type)
+        let mouse = down || up || type == eventMouseMoved || drag is not null
         return null if !mouse
         // A driven window's moves are all posted as drags: a plain move is the real pointer passing over it.
         return null if driven && type == eventMouseMoved
@@ -1008,7 +1021,7 @@ struct NativeHost {
             return PlatformEvent { kind: .mouseDown, x: at.x, y: at.y, shift: held, clicks: clicks, button: button } if down
             return PlatformEvent { kind: .mouseUp, x: at.x, y: at.y, shift: held, clicks: clicks, button: button } if up
             // Moved (no button) and dragged (a button down) both: the consumer knows which from the down and up.
-            return PlatformEvent { kind: .mouseMove, x: at.x, y: at.y, shift: held }
+            return PlatformEvent { kind: .mouseMove, x: at.x, y: at.y, shift: held, button: drag ?? 0 }
         }
     }
 
@@ -1037,36 +1050,55 @@ struct NativeHost {
         return PlatformEvent { kind: .tick, x: nativeNow() - started }
     }
 
-    /// The general pasteboard's text ("" when it holds none); "" for `primary`, which macOS does not have.
-    string clipboard(ref this, bool primary) uses alloc {
-        return "" if primary
-        unsafe because "the pasteboard is AppKit's shared object; the type string is released here" {
-            let board = send0(objc_getClass(c"NSPasteboard"), sel_registerName(c"generalPasteboard"))
-            let type = bitcast<c_void*>(nativeString("public.utf8-plain-text"))
-            let found = sendForObj(board, sel_registerName(c"stringForType:"), type)
-            CFRelease(type)
-            let s = found ?? return ""
-            return nativeText(bitcast<i64>(s))
+    /// The pasteboard this host uses: the general one, or the one named `pasteboard`. Autoreleased: call it inside a pool.
+    i64 board(ref this) uses alloc {
+        unsafe because "the pasteboard is AppKit's shared object; the name string is released here" {
+            let class = objc_getClass(c"NSPasteboard")
+            return bitcast<i64>(send0(class, sel_registerName(c"generalPasteboard"))) if pasteboard == ""
+            let name = bitcast<c_void*>(nativeString(pasteboard))
+            let found = sendForObj(class, sel_registerName(c"pasteboardWithName:"), name) ?? panic("kit.platform: no pasteboard")
+            CFRelease(name)
+            return bitcast<i64>(found)
         }
     }
 
-    /// Puts `s` on the general pasteboard as its only content; nothing for `primary`.
+    /// The pasteboard's text ("" when it holds none); "" for `primary`, which macOS does not have.
+    string clipboard(ref this, bool primary) uses alloc {
+        return "" if primary
+        unsafe because "the strings AppKit hands back are autoreleased: drained here, after the copy" {
+            let pool = objc_autoreleasePoolPush()
+            let type = bitcast<c_void*>(nativeString("public.utf8-plain-text"))
+            let found = sendForObj(bitcast<c_void*>(board()), sel_registerName(c"stringForType:"), type)
+            CFRelease(type)
+            var text = ""
+            if let s = found {
+                text = nativeText(bitcast<i64>(s))
+            }
+            objc_autoreleasePoolPop(pool)
+            return text
+        }
+    }
+
+    /// Puts `s` on the pasteboard as its only content; nothing for `primary`.
     void setClipboard(ref this, string s, bool primary) uses alloc {
         return if primary
         unsafe because "the pasteboard is AppKit's shared object; it copies the strings, released here" {
-            let board = send0(objc_getClass(c"NSPasteboard"), sel_registerName(c"generalPasteboard"))
-            call0(board, sel_registerName(c"clearContents"))
+            let pool = objc_autoreleasePoolPush()
+            let target = bitcast<c_void*>(board())
+            call0(target, sel_registerName(c"clearContents"))
             let text = bitcast<c_void*>(nativeString(s))
             let type = bitcast<c_void*>(nativeString("public.utf8-plain-text"))
-            callObjObj(board, sel_registerName(c"setString:forType:"), text, type)
+            callObjObj(target, sel_registerName(c"setString:forType:"), text, type)
             CFRelease(type)
             CFRelease(text)
+            objc_autoreleasePoolPop(pool)
         }
     }
 
     /// Sets the pointer: the I-beam, the arrow, or hidden until the pointer moves.
     void setPointer(ref this, PointerShape shape) {
-        unsafe because "NSCursor's shared cursors" {
+        unsafe because "NSCursor's shared cursors, autoreleased: drained here" {
+            let pool = objc_autoreleasePoolPush()
             let cursors = objc_getClass(c"NSCursor")
             if shape == .hidden {
                 callBool(cursors, sel_registerName(c"setHiddenUntilMouseMoves:"), flag: true)
@@ -1075,6 +1107,7 @@ struct NativeHost {
             } else {
                 call0(send0(cursors, sel_registerName(c"arrowCursor")), sel_registerName(c"set"))
             }
+            objc_autoreleasePoolPop(pool)
         }
     }
 

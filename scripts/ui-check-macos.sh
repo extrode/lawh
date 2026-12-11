@@ -26,18 +26,9 @@ dir=tmp/ui-check
 mkdir -p "$dir" testdata/native
 log=$dir/build.log
 : >"$log"
-# The pasteboard is the user's: `edit-copy-paste` copies and pastes through the real general pasteboard, so its string
-# is saved here and put back on any exit (a failed check, an interrupt). A string that cannot be put back fails loudly.
-pbsaved=$dir/pasteboard.saved
-pbpaste >"$pbsaved"
-restore_pasteboard() {
-  local rc=$?
-  trap - EXIT
-  pbcopy <"$pbsaved"
-  pbpaste | cmp -s - "$pbsaved" || { echo "ui-check: cannot restore the pasteboard's string (saved in $pbsaved)" >&2; rc=1; }
-  exit $rc
-}
-trap restore_pasteboard EXIT
+# The user's pasteboard is never touched: `edit-copy-paste` copies and pastes through a private named pasteboard
+# (`--pasteboard`), not the general one.
+board="lawh-ui-check-$$"
 trap 'exit 130' INT TERM
 build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "ui-check: cannot build $1" >&2; exit 1; }; }
 build tools/native/pixel-parity.byn "$dir/pixel-parity"
@@ -77,7 +68,7 @@ run() { # run <name> <demo> <size> <script>: driven and snapshot, logs and PNGs 
   for how in window snap; do
     local flag=--keys
     [[ $how == window ]] && flag=--ui-script
-    if ! "$dir/$demo" --size "$size" "$flag" "$script" --snapshot "$root/$dir/$name-$how.png" --log-events \
+    if ! "$dir/$demo" --size "$size" "$flag" "$script" --snapshot "$root/$dir/$name-$how.png" --log-events --pasteboard "$board" \
       >"$dir/$name-$how.out" 2>&1; then
       echo "ui-check: $name: the $how run failed:" >&2
       tail -5 "$dir/$name-$how.out" >&2
