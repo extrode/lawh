@@ -210,7 +210,7 @@ The owner went with where Claude and Neon agree.
 1. **Buffer.** Piece table now, behind `ITextBuffer` so the rope can swap in. The piece table must reuse `clear()`ed
    scratch lists, because Bayān v0.5.1 frees no heap storage: the spike measured 3.28 GB after 10k edits at 10 MB
    without the fix, against 345 MB for the rope. Bayān confirmed a compiler bug and is building the fix (branch
-   `feat/list-drop`). Re-measure memory when it lands. No spike is needed before step 5.
+   `feat/list-drop`). Re-measure memory when it lands. The spike before step 5 ran on the owner's "do rope spike first" (`009-spike.md`).
 2. **Spec shape.** R1 and R2 stay separate: `TextField` and `TextArea` over one engine in Lawh, and Midad's document
    features in Midad, with no flags for them in Lawh.
 3. **Line breaking.** Step 7 does not wait on spec 008 (see the migration order).
