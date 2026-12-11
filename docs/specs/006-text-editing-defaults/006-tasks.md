@@ -38,7 +38,7 @@ Plan: ./006-plan.md
   any golden change is explained in its commit
 - [ ] T14 Native macOS checks — files: scripts/ui-check-macos.sh, testdata/native/*.png — covers: R7, R12 — done
   when: the chord, multi-click, drag and pasteboard scripts pass natively, and the pasteboard is restored after
-- [ ] T15 Draft laws L-a, L-b, L-c — files: docs/laws/015-017-*.md — done when: written as `proposed` via
+- [x] T15 Draft laws L-a, L-b, L-c — files: docs/laws/015-017-*.md — done when: written as `proposed` via
   `/laws new`
 - [ ] T16 enact L015 word ops on cluster boundaries — done when: the user sets `status: enacted`
 - [ ] T17 prove L015 via /prove — depends on T7, T9, T16 — done when: laws-check holds
