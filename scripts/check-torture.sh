@@ -2,7 +2,8 @@
 # what: spec 008 R1. Every row id of the failure taxonomy has exactly one test (a `test "B0NN ..."` in
 #       tests/torture-b*.test.byn) or exactly one line in testdata/torture/gaps.txt, never both and never neither; a
 #       test naming an id the taxonomy lacks fails; a gap line must read `B0NN | <missing feature> | T<2..13>`.
-#       Each failure names the row. Reads files only; writes nothing. Exit 0 when the map is clean.
+#       Spec 008 R2: each count constant in tests/conformance-counts.test.byn equals the data lines of its file under
+#       testdata/unicode/18.0.0/. Each failure names the row or constant. Reads files only; writes nothing. Exit 0 when clean.
 # use:  bash scripts/check-torture.sh
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,6 +41,25 @@ for id in $rows; do
   if [ "$t" -ge 1 ] && [ "$g" -ge 1 ]; then fail "$id has both a test and a gap line"; fi
   if [ "$t" -eq 0 ] && [ "$g" -eq 0 ]; then fail "$id has neither a test nor a gap line"; fi
 done
+
+# R2: each conformance count constant in tests/conformance-counts.test.byn equals the data lines of its file.
+ucd=testdata/unicode/18.0.0
+counts=tests/conformance-counts.test.byn
+datalines() { grep -v '^[[:space:]]*#' "$1" | grep -v '^[[:space:]]*$' | grep -v '^@' || true; }
+expect_count() {
+  local name=$1 want=$2 have
+  have=$(sed -n "s/^const $name: i64 = \([0-9]*\)\$/\1/p" "$counts")
+  [ "$have" = "$want" ] || fail "$counts: $name is '$have', $(echo "$want") data lines in the file"
+}
+[ -f "$counts" ] || fail "no $counts"
+if [ -f "$counts" ]; then
+  expect_count conformanceGraphemeCases "$(datalines $ucd/auxiliary/GraphemeBreakTest.txt | wc -l | tr -d ' ')"
+  expect_count conformanceWordCases "$(datalines $ucd/auxiliary/WordBreakTest.txt | wc -l | tr -d ' ')"
+  expect_count conformanceLineBreakCases "$(datalines $ucd/auxiliary/LineBreakTest.txt | wc -l | tr -d ' ')"
+  expect_count conformanceBidiCharacterCases "$(datalines $ucd/BidiCharacterTest.txt | wc -l | tr -d ' ')"
+  expect_count conformanceBidiTestLines "$(datalines $ucd/BidiTest.txt | wc -l | tr -d ' ')"
+  expect_count conformanceBidiTestCases "$(datalines $ucd/BidiTest.txt | awk -F';' '{b=$2+0; n+=(b%2)+int(b/2)%2+int(b/4)%2} END {print n+0}')"
+fi
 
 if [ "$failed" -ne 0 ]; then exit 1; fi
 echo "check-torture: $(echo "$rows" | wc -l | tr -d ' ') rows: $(echo "$tests" | grep -c . || true) tested, $(echo "$ids" | grep -c . || true) known gaps"
