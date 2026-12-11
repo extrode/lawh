@@ -161,8 +161,7 @@ advantages serve no stated goal. Piece-table fragmentation is bounded by coalesc
 paragraph into the layout cache. The size in Bayān is the largest gap in the evidence: neither review built or probed
 either structure.
 
-Decided (owner, 2026-12-11): a piece table behind the buffer interface of R3, with the paragraph index of R8 kept separate, and a
-gap buffer as the step-5 stand-in if the piece table is late (the recommendation, now adopted). The flat piece list becomes a tree only when profiles
+Decided (owner, 2026-12-11): a piece table behind the buffer interface of R3, with the paragraph index of R8 kept separate. The flat piece list becomes a tree only when profiles
 show piece counts.
 
 What would flip it: Bayān gains cheap shared ownership and Midad needs concurrent readers or render snapshots (rope);
@@ -210,7 +209,7 @@ The owner went with where Claude and Neon agree.
 1. **Buffer.** Piece table now, behind `ITextBuffer` so the rope can swap in. The piece table must reuse `clear()`ed
    scratch lists, because Bayān v0.5.1 frees no heap storage: the spike measured 3.28 GB after 10k edits at 10 MB
    without the fix, against 345 MB for the rope. Bayān confirmed a compiler bug and is building the fix (branch
-   `feat/list-drop`). Re-measure memory when it lands. The spike before step 5 ran on the owner's "do rope spike first" (`009-spike.md`).
+   `feat/list-drop`). Re-measure memory when it lands.
 2. **Spec shape.** R1 and R2 stay separate: `TextField` and `TextArea` over one engine in Lawh, and Midad's document
    features in Midad, with no flags for them in Lawh.
 3. **Line breaking.** Step 7 does not wait on spec 008 (see the migration order).
