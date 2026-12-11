@@ -52,8 +52,13 @@ modifiers are added to `modifiers`. What a character key types follows the layou
 A wrong shape is `badField` naming the field: `at` that is not two numbers, a `button` outside the three, a `key` that is
 neither a number nor a name `Keys.chord` reads.
 
-A `drag` posts the down, a dragged move to the halfway point (whole points), waits for an idle covering it, then posts
-the move to the end and the up. Without the wait AppKit merges the queued moves into one and the app sees a single move.
+A `drag` posts the down and a dragged move to the halfway point (whole points), then waits for an idle covering it.
+Without the wait AppKit merges the queued moves into one and the app sees a single move. On that newest idle the driver
+runs the drag's check set again for the resolved element (L018: the tree and the hit test are read on that frame, and
+`stable` compares it with the reading before). Only when every check holds does it post the move to the end and the up.
+If a check fails, the drag fails as an unmet check before the first post does (`notActionable`, naming the checks) and
+posts nothing more. The app has seen the down and no up, so its button stays pressed until the next press or release
+it gets. A posted event does not move the user's cursor, so only the app under test is affected.
 
 An `act` answer's `ms` holds the timings: `checks` (locate and actionability), `input` (the posts) and `settle` (to the
 idle covering the last post).
