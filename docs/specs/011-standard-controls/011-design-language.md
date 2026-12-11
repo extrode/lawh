@@ -1,5 +1,5 @@
 # 011 — Default design language
-Status: draft, for Neon critique and owner approval (spec R14, Q3)
+Status: approved by the owner 2026-12-12 as the Lawh theme, after a browser preview of these tokens (spec R14, Q3); per-OS tuning in section 7.2
 Created: 2026-12-11
 
 Covers R13 (tokens), R14 (each control's parts and states) and R16 (motion). Inputs: owner, "elegant, beautiful, yet
@@ -595,7 +595,7 @@ This document uses the compile-time default accent in section 3.1 until the owne
 | (a) Runtime colour slots | the compiler emits a small table of named colour slots (`accent`, `accent-hover`, `accent-pressed`, `accent-subtle`, `on-accent`, `focus`) the styler overwrites at run time | any OS accent colour, including a custom one; one stylesheet | the kit must derive hover, pressed, subtle and `on-accent` from the chosen hue at run time, and nothing guarantees the derived pairs reach 4.5:1 or 3:1, so the derivation must clamp lightness and the goldens cannot cover every hue; a new compiler feature |
 | (b) Compiled accent guards | a fixed set of accents (macOS offers about nine, plus graphite) is compiled in as guards | every pair is a fixed hex and is in the contrast table above, goldens cover each | stylesheet size grows by accents x modes (nine x four), no custom colour; the guard combination limit (`emit.byn:332`) must be lifted for accent with dark |
 
-Recommendation (Neon, agreed, the choice stays the owner's): **(b)**, capped to the nine macOS system accents plus
+**Owner decision 2026-12-12: (b).** Recommendation (Neon, agreed): **(b)**, capped to the nine macOS system accents plus
 graphite, with a custom OS colour mapped to the nearest compiled accent. Run-time derivation of `on-accent` and the
 hover steps flips awkwardly on mid-luminance hues (yellow, orange) and cannot be checked by goldens; (b) keeps every
 pair in 3.2 a fixed, tested hex and a switch O(1). Lifting the guard combination limit is already needed for `hc-dark`.
@@ -604,6 +604,18 @@ Text size: the root font size scales through one styler input. Sizes in this doc
 no `rem`, so scaling means multiplying every `type-*` size, line height and `size-*` height by the scale. It is
 unconfirmed that one styler input can do that for sizes written as px; if not, the tokens would need to be
 declared as values the styler can scale. Open with the owner's accent choice.
+
+### 7.2 Per-OS tuning (owner decision 2026-12-12)
+The default on every OS is this Lawh theme, tuned per OS (option A). It does not imitate native widgets.
+- **Varies per OS, as one token override set per OS:** system font resolution, the OS accent mapped to the
+  compiled accents (7.1 (b)), scroll bar style (5.6), `size-*` heights, `radius-*`, and focus ring colour.
+  Behaviour (keys, chords, menus, panels) already follows each OS.
+- **macOS values** are sections 3.1–3.6 as written, since macOS is the first milestone. Windows and Linux override
+  sets are written when each backend lands, and they get their own goldens.
+- **Native-looking themes** (option B: Aqua-like, Fluent-like, Adwaita-like stylesheets) are optional M3 themes
+  (tasks T42). They wait for `box-shadow` and gradients in the style compiler (section 2). They replace the sheet
+  only, so the API and behaviour are unchanged.
+- **Real native widgets** (option C) were considered and not chosen: they would replace spec 011's own controls.
 
 ## 8. Speed
 - **Cheap, used everywhere:** solid rectangle fills; 1 px borders in one colour; one radius; text in one colour.

@@ -50,9 +50,10 @@ plan's "law 020-023" are L023-L026 here, since L020-L022 are the 008 text laws (
 - [ ] T38 Non-native menu (submenus, menu bar) and filterable list popup — covers: R7, R9 — done when: tests
 - [ ] T39 Virtualized tree — covers: R7, R8 — done when: tests; L025 extended
 - [ ] T40 Virtualized table — covers: R7, R8 — done when: tests; L025 extended
+- [ ] T42 Optional native-looking themes per OS (Aqua-like, Fluent-like, Adwaita-like), after the style compiler gains `box-shadow` and gradients — covers: R1, R13 (owner 2026-12-12, design language 7.2) — done when: each theme passes the built-in driver checks; goldens per theme
 - [ ] T41 Revisit reactive bindings on the then-current Bayān (rerun p10, p12, p13b) — covers: R5 — done when: note with results and a decision
 
 ## Gaps (from the analyze step)
 - R5 / LC2 IME state: blocked on IME forwarding, which no spec owns.
-- R13 accent colour and text size: no runtime path; T3 brings options to the owner.
+- R13 accent colour and text size: accent decided 2026-12-12, option (b) compiled accent guards; text size still open in T3. Default look approved as the Lawh theme with per-OS tuning (design language 7.2).
 - R13 / R16 styled motion and shadow elevation: the style system cannot express them.
