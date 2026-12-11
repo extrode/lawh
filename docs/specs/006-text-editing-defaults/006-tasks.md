@@ -23,7 +23,7 @@ Plan: ./006-plan.md
   done when: every WordBreakTest.txt case passes. Needs the user's yes to download two files from unicode.org
 - [x] T8 FieldLayout — files: src/kit/ui/edit/layout.byn, tests/edit-layout.test.byn — covers: R6, R10 — done
   when: multi-line hit-testing, caret point, up/down with a goal x, and page moves are tested
-- [ ] T9 TextField keyboard — files: src/kit/ui/edit/field.byn, tests/edit-{mac,windows,gtk}.test.byn — covers:
+- [x] T9 TextField keyboard — files: src/kit/ui/edit/field.byn, tests/edit-{mac,windows,gtk}.test.byn — covers:
   R6, R8, R10 — done when: every implemented key row of each OS has a passing test; the spec's Ctrl+Backspace and
   ⌃K/⌃Y criteria pass
 - [ ] T10 TextField mouse — files: field.byn, tests/edit-mouse.test.byn — covers: R3 — done when: double/triple
