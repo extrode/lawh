@@ -79,7 +79,12 @@ if [ -n "$fuzz$perf" ]; then
 fi
 if [ -n "$fuzz" ]; then
   rm -f tmp/torture/fuzz-case.txt
+  # The load average every 5 s, for a timing finding to report (fuzz.byn reads tmp/torture/loadavg.txt).
+  ( while true; do printf '%s' "$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null)" > tmp/torture/loadavg.txt
+      sleep 5; done ) &
+  loadpid=$!
   "$bayan" run "$stage/fuzz/fuzz.byn" -- "$fuzz" "$seed" > tmp/torture/fuzz.out 2> tmp/torture/fuzz.err && r=0 || r=$?
+  kill "$loadpid" 2>/dev/null || true
   grep '^fuzz: ' tmp/torture/fuzz.out || true
   if [ "$r" -ne 0 ]; then
     status=1

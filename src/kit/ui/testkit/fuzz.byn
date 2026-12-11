@@ -34,6 +34,11 @@ public struct TextFuzzResult {
     public i64 steps
 }
 
+/// Linear step budgets of the grapheme walk and of each word walk, per byte: the generated inputs take at most about
+/// 94 (a run of Regional Indicators, bounded by graphemes.byn's regionalLimit) and 4 (measured at T11).
+const textFuzzGraphemeSteps: i64 = 256
+const textFuzzWordSteps: i64 = 32
+
 const textFuzzPieces: string[48] = [
     "a", "Z", "7", "é", "e\u{301}", "\u{301}", "\u{64B}", "\u{627}", "\u{644}\u{627}", "\u{5D0}", "\u{661}",
     "\u{4E2D}", "\u{AC00}", "\u{1100}", "\u{1161}", "\u{11A8}", "\u{E01}\u{E33}", "\u{915}\u{94D}\u{937}",
@@ -178,6 +183,9 @@ public struct TextFuzz {
 
     static TextFuzzResult found(string what, at i64 steps) => TextFuzzResult { finding: what, steps: steps }
 
+    /// The steps a linear walk over `n` bytes may take at `perByte` steps a byte.
+    static i64 budget(i64 n, by i64 perByte) => perByte * (n + 64)
+
     /// Why `lines` do not cover `n` bytes in order (each line from where the last one went on, `from <= until <=
     /// next`, the last going on at `n`, none for empty text), or null.
     static string? uncovered(ReadOnlySpan<LineSpan> lines, for i64 n) uses alloc {
@@ -202,7 +210,8 @@ public struct TextFuzz {
     public static TextFuzzResult check(ReadOnlySpan<u8> b, by u64 seed) uses alloc, console, suspend {
         var steps: i64 = 0
         let n = b.length
-        // Graphemes: the forward walk, its count and the backward walk agree; the search cost is counted.
+        // Graphemes: the forward walk, its count and the backward walk agree; the search cost is counted, and a walk
+        // past a linear budget (textFuzzStepsPerByte) stops at once, so a quadratic search fails fast.
         var bounds = List<i64>()
         bounds.append(0)
         var at: i64 = 0
@@ -210,6 +219,9 @@ public struct TextFuzz {
             let e = text.nextBoundary(b, at: at)
             return TextFuzz.found($"graphemes: nextBoundary at {at} gave {e}", at: steps) if e <= at || e > n
             steps += text.boundaryCost(b, at: e)
+            if steps > TextFuzz.budget(n, by: textFuzzGraphemeSteps) {
+                return TextFuzz.found($"graphemes: {steps} steps by offset {e} of {n}, not linear", at: steps)
+            }
             bounds.append(e)
             at = e
         }
@@ -225,33 +237,46 @@ public struct TextFuzz {
             }
             back -= 1
         }
-        // Words: both walks make progress and meet the same number of boundaries.
+        // Words: both walks make progress and meet the same number of boundaries, each within a linear budget.
         at = 0
         var words: i64 = 0
+        var wordSteps: i64 = 0
         while at < n {
             let e = Words.next(b, at: at)
+            wordSteps += Words.nextCost(b, at: at)
             return TextFuzz.found($"words: next at {at} gave {e}", at: steps) if e <= at || e > n
+            if wordSteps > TextFuzz.budget(n, by: textFuzzWordSteps) {
+                return TextFuzz.found($"words: next took {wordSteps} steps by offset {e} of {n}, not linear", at: steps)
+            }
             let _ = Words.isWordLike(b, from: at, until: e)
             words += 1
             at = e
         }
+        steps += wordSteps
+        wordSteps = 0
         var wordsBack: i64 = 0
         at = n
         while at > 0 {
             let p = Words.previous(b, at: at)
+            wordSteps += Words.previousCost(b, at: at)
             return TextFuzz.found($"words: previous at {at} gave {p}", at: steps) if p >= at || p < 0
+            if wordSteps > TextFuzz.budget(n, by: textFuzzWordSteps) {
+                return TextFuzz.found($"words: previous took {wordSteps} steps by offset {p} of {n}, not linear",
+                                      at: steps)
+            }
             wordsBack += 1
             at = p
         }
+        steps += wordSteps
         return TextFuzz.found($"words: {words} forward, {wordsBack} back", at: steps) if words != wordsBack
-        steps += words
         // Line breaks and hyphenation: one kind per offset, mandatory at the end.
         var breaks = LineBreaks.find(b)
+        steps += LineBreaks.cost(b)
         return TextFuzz.found($"line breaks: {breaks.length} kinds for {n} bytes", at: steps) if breaks.length != n + 1
         if n > 0 && breaks[n] != .mandatory {
             return TextFuzz.found("line breaks: the end is not mandatory", at: steps)
         }
-        Hyphenation.mark(b, to: ref breaks)
+        steps += Hyphenation.markCost(b, to: ref breaks)
         return TextFuzz.found($"hyphenation: {breaks.length} kinds for {n} bytes", at: steps) if breaks.length != n + 1
         for p in Hyphenation.points(b[0..(n < 40 ? n : 40)]) {
             return TextFuzz.found($"hyphenation: point {p}", at: steps) if p <= 0 || p >= n
@@ -277,7 +302,8 @@ public struct TextFuzz {
                                            for: FillOptions { width: w, hyphenate: hyphenate, hyphenAdvance: 4.0 })
                 let why = TextFuzz.uncovered(lines.span, for: n)
                 return TextFuzz.found($"LineFill at {w}: {why ?? ""}", at: steps) if why is not null
-                steps += lines.length
+                steps += LineFill.cost(b, by: breaks.span, from: advances.span,
+                                       for: FillOptions { width: w, hyphenate: hyphenate, hyphenAdvance: 4.0 })
                 for l in lines {
                     let _ = LineFill.justified(l, through: b, to: w)
                     let cut = LineFill.truncated(l, through: b, from: advances.span, to: w, by: 8.0)
@@ -293,12 +319,12 @@ public struct TextFuzz {
         for base in [BidiBase.ltr, BidiBase.rtl, BidiBase.detect] {
             let para = Bidi.resolve(b, as: base)
             let line = para.line(from: 0, until: n)
+            steps += Bidi.resolveCost(b, as: base) + para.lineCost(from: 0, until: n)
             for r in line.runs {
                 if r.start < 0 || r.until > n || r.until < r.start || r.level > 126 {
                     return TextFuzz.found($"bidi: run {r.start}-{r.until} at level {r.level}", at: steps)
                 }
             }
-            steps += line.runs.length
             var r = TextFuzz.seeded(seed)
             let a = bounds[r.draw(bounds.length)]
             let z = bounds[r.draw(bounds.length)]
@@ -364,7 +390,7 @@ public struct TextFuzz {
                 steps += run.glyphs.length
             }
         }
-        steps += pm.shapes + p.calls.length
+        steps += am.steps + pm.shapes + p.calls.length
         // Length-changing edits of a field: inserts, deletes and replaced selections at random boundaries.
         var f = TextField.make(s, for: .mac)
         var r = TextFuzz.seeded(seed)
