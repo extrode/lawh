@@ -6,6 +6,7 @@
 // (demo/bidi-caret/macos/) with calls as lines over stdout and replies and events on stdin, until that host is
 // deleted. A reply the module cannot parse panics: the host is broken, and going on would draw garbage.
 
+
 /// One shaped glyph: the host's font handle, the glyph id in that font, its advance in points, its offset from the
 /// pen (`dx` right, `dy` up; a mark over its base, a kerning shift), and the byte offset in the shaped text of the
 /// first character it shows.
@@ -35,6 +36,9 @@ public enum EventKind {
     tick
     /// The window took (`key` "in") or lost (`key` "out") the keyboard. Only after `Platform.wantTicks(on: true)`.
     focus
+    /// A `--driver` request for the program (`press`, `hit`, `set-value`, `set-selection`; `DriverRequest.parse`), its
+    /// line in `key`. The program answers it with `Platform.answer` before it asks for the next event.
+    request
 }
 
 /// An input event. `key` names a key chord, `[ctrl-][alt-][shift-][cmd-]<key>` in that order: `<key>` is one of
@@ -88,6 +92,7 @@ public struct PlatformEvent {
             case .scroll: return $"scroll {platformNumber(dx)} {platformNumber(dy)} at {platformNumber(x)} {platformNumber(y)}{precise ? " precise" : ""}{mods}"
             case .tick: return $"tick {platformNumber(x)}"
             case .focus: return $"focus {key}"
+            case .request: return $"request {key}"
             case .quit: return "quit"
         }
     }
@@ -211,6 +216,36 @@ public struct Platform {
         p.backend = .native
         p.host = NativeHost.scripted(move events, to: png, for: title, at: width, by: height)
         return p
+    }
+
+    /// A window as `driven` opens one (shown, never active) for the test channel on stdin and stdout (spec 007):
+    /// requests come in as lines (`DriverRequest`), and `ready`, `frame`, `idle`, `ok`, `err` and the program's
+    /// answers go out. Each frame the program gives `publish` is its accessibility tree.
+    public static Platform channel(string title, at f64 width, by f64 height) uses alloc {
+        var p = stdio()
+        p.backend = .native
+        p.host = NativeHost.listening(title, at: width, by: height)
+        return p
+    }
+
+    /// Whether this is a `driver` window: `publish` and `answer` act only then.
+    public bool hasChannel => backend == .native && host.channel.on
+
+    /// Answers the `request` event the program was given (`node 3`, `none`, `ok`, `err <text>`). Without a
+    /// channel it is recorded in `calls`.
+    public void answer(ref this, string line) uses alloc {
+        if !hasChannel {
+            calls.append(line)
+            return
+        }
+        host.channel.asked = false
+        host.writeLine(line)
+    }
+
+    /// Publishes the accessibility tree `nodes` (`Access.nodes`), children front to back by paint order `order`
+    /// (`Access.keys`), as NSAccessibilityElements. A no-op unless `hasChannel`.
+    public void publish(ref this, List<PlatformAxNode> nodes, by ReadOnlySpan<i64> order) uses alloc {
+        host.publish(nodes, by: order) if hasChannel
     }
 
     /// No window: a `width` by `height` point bitmap drawn as `window` draws, given `resize <width> <height>` and
@@ -362,6 +397,7 @@ public struct Platform {
     public void present(ref this) uses alloc, console {
         if backend == .native {
             host.show()
+            host.writeLine(DriverChannel.frame(host.frames)) if host.channel.on
             return
         }
         emit("present")
@@ -630,4 +666,142 @@ string platformColor(u32 color) uses alloc {
         shift -= 4
     }
     return $"{sb.finish()}"
+}
+
+/// What a `--driver` request line asks.
+public enum RequestKind {
+    /// `snap <png-path>`: write the last frame there.
+    snap
+    /// `set-value <node-slot> <hex UTF-8>`: set a text input's value.
+    setValue
+    /// `set-selection <node-slot> <a> <b>`: set a text input's selection (UTF-16 offsets).
+    setSelection
+    /// `press <node-slot>`: press a control.
+    press
+    /// `hit <x> <y>`: the node at that window point (top left, points); answered `node <slot>` or `none`.
+    hit
+    /// `focus`: the focused node, from the app channel (never the input view); answered `focus <slot>` or `none`.
+    focus
+    quit
+    /// A line that is none of these: answered `err <error>`.
+    malformed
+}
+
+/// One request line of the `--driver` test channel.
+public struct DriverRequest {
+    public RequestKind kind
+    public string path = ""
+    public i64 slot = -1
+    public string text = ""
+    public i64 start = 0
+    public i64 end = 0
+    public f64 x = 0.0
+    public f64 y = 0.0
+    /// For `malformed`, what is wrong.
+    public string error = ""
+
+    /// The request `line` asks, or `malformed` with the reason.
+    public static DriverRequest parse(string line) uses alloc {
+        let f = platformFields(line)
+        let op = f[0]
+        if op == "snap" && line.bytes.length > 5 {
+            return DriverRequest { kind: .snap, path: line[5..] }
+        }
+        return DriverRequest { kind: .quit } if op == "quit" && f.length == 1
+        return DriverRequest { kind: .focus } if op == "focus" && f.length == 1
+        if op == "hit" && f.length == 3 {
+            let x = f64.tryParse(f[1]) ?? return DriverRequest.invalid($"hit: x `{f[1]}` is not a number")
+            let y = f64.tryParse(f[2]) ?? return DriverRequest.invalid($"hit: y `{f[2]}` is not a number")
+            return DriverRequest { kind: .hit, x: x, y: y }
+        }
+        let wanted: i64 = op == "press" ? 2 : op == "set-value" ? 3 : op == "set-selection" ? 4 : 0
+        return DriverRequest.invalid($"unknown request `{line}`") if wanted == 0 && op != "snap" && op != "quit" && op != "hit" && op != "focus"
+        return DriverRequest.invalid($"{op}: wrong number of fields in `{line}`") if f.length != wanted
+        let slot = i64.tryParse(f[1]) ?? -1
+        return DriverRequest.invalid($"{op}: node slot `{f[1]}` is not a whole number from 0") if slot < 0
+        return DriverRequest { kind: .press, slot: slot } if op == "press"
+        if op == "set-value" {
+            return DriverRequest.invalid($"set-value: `{f[2]}` is not hex UTF-8") if !PlatformOptions.isHexText(f[2])
+            return DriverRequest { kind: .setValue, slot: slot, text: platformHexText(f[2]) }
+        }
+        let a = i64.tryParse(f[2]) ?? -1
+        let b = i64.tryParse(f[3]) ?? -1
+        return DriverRequest.invalid($"set-selection: `{f[2]} {f[3]}` are not two whole numbers from 0") if a < 0 || b < 0
+        return DriverRequest { kind: .setSelection, slot: slot, start: a, end: b }
+    }
+
+    static DriverRequest invalid(string why) => DriverRequest { kind: .malformed, error: why }
+}
+
+/// The `--driver` channel's state, apart from stdin and stdout: the bytes read and not yet a line, the last event
+/// stamp, and the last `idle` line written.
+public struct DriverChannel {
+    public bool on = false
+    /// The last nonzero `kCGEventSourceUserData` stamp of an event the app took: the client's sequence number.
+    public i64 seq = 0
+    /// A `request` event given to the program and not yet answered.
+    public bool asked = false
+    /// Stdin is at its end: once the lines read are taken, the program quits.
+    public bool ended = false
+    /// The last `idle` line written ("" for none).
+    string said = ""
+    List<u8> pending
+
+    public static DriverChannel make() uses alloc => DriverChannel { pending: List<u8>() }
+
+    /// `ready <pid> <window-number>`, the first line out.
+    public static string ready(i64 pid, at i64 window) uses alloc => $"ready {pid} {window}"
+
+    /// `frame <n>`, written after each frame shown.
+    public static string frame(i64 n) uses alloc => $"frame {n}"
+
+    /// `ok`, a request done.
+    public static string ok() => "ok"
+
+    /// `err <why>`, a request refused or malformed.
+    public static string err(string why) uses alloc => $"err {why}"
+
+    /// `node <slot>`, the answer to `hit` over a node.
+    public static string node(i64 slot) uses alloc => $"node {slot}"
+
+    /// `focus <slot>`, the answer to `focus` with a node focused.
+    public static string focus(i64 slot) uses alloc => $"focus {slot}"
+
+    /// `none`, the answer to `hit` over no node.
+    public static string none() => "none"
+
+    /// Takes stamp `value` of an event the app took; an unstamped event (0) leaves `seq` as it is.
+    public void stamp(ref this, i64 value) {
+        seq = value if value != 0
+    }
+
+    /// The `idle <frame> <seq>` line (with ` blink` when a caret blink is the only wake scheduled) to write where the
+    /// app is about to block: null when it is `busy` (an event waits, so the app is not idle) or when it is the line
+    /// written last, since nothing the client can see changed.
+    public string? idle(ref this, i64 frame, bool busy, bool blink) uses alloc {
+        return null if busy
+        let line = $"idle {frame} {seq}{blink ? " blink" : ""}"
+        return null if line == said
+        said = line
+        return line
+    }
+
+    /// Adds bytes read from stdin.
+    public void push(ref this, ReadOnlySpan<u8> bytes) uses alloc {
+        for b in bytes {
+            pending.append(b)
+        }
+    }
+
+    /// The next whole line read (without its newline), or null when none is complete yet.
+    public string? take(ref this) uses alloc {
+        for i in 0..pending.length {
+            if pending[i] == 10 {
+                let line = Utf8.tryDecode(pending[0..i]) ?? ""
+                pending.remove(from: 0, until: i + 1)
+                return $"{line}"
+            }
+        }
+        return null
+    }
 }

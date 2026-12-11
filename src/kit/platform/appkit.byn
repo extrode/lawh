@@ -9,10 +9,17 @@
 // `T*?` (owner decision, doc 003). Object handles are kept as `i64` (`bitcast`), since a pointer field is allowed
 // only in a `struct unique`.
 
+
 @cLayout
 struct CGPoint {
     f64 x
     f64 y
+}
+
+@cLayout
+struct NSRange {
+    c_ulong location
+    c_ulong length
 }
 
 @cLayout
@@ -99,6 +106,7 @@ extern c {
     void CGEventSetLocation(c_void* event, CGPoint location)
     c_uint CGMainDisplayID()
     CGRect CGDisplayBounds(c_uint display)
+    i64 CGEventGetIntegerValueField(c_void* event, c_uint field)
 }
 
 @link(framework: "ImageIO")
@@ -143,6 +151,31 @@ extern c {
     @cName("objc_msgSend") void callSize(c_void* receiver, c_void* selector, CGSize size)
     @cName("objc_msgSend") c_void*? sendKeyEvent(c_void* receiver, c_void* selector, c_ulong type, CGPoint at, c_ulong flags, c_double time, c_long window, c_void*? ctx, c_void* characters, c_void* plain, bool repeat, c_ushort code)
     @cName("objc_msgSend") c_void*? sendMouseEvent(c_void* receiver, c_void* selector, c_ulong type, CGPoint at, c_ulong flags, c_double time, c_long window, c_void*? ctx, c_long number, c_long clicks, c_float pressure)
+    @cName("objc_msgSend") c_void*? sendElement(c_void* receiver, c_void* selector, c_void* role, CGRect frame, c_void*? label, c_void* parent)
+    @cName("objc_msgSend") void callRange(c_void* receiver, c_void* selector, NSRange range)
+    @cName("objc_msgSend") void callRect(c_void* receiver, c_void* selector, CGRect rect)
+    @cName("objc_msgSend") CGRect sendRectForRect(c_void* receiver, c_void* selector, CGRect rect)
+    void NSAccessibilityPostNotification(c_void* element, c_void* notification)
+    c_void* NSAccessibilityValueChangedNotification
+    c_void* NSAccessibilityFocusedUIElementChangedNotification
+    c_void* NSAccessibilityLayoutChangedNotification
+    c_void* NSAccessibilitySelectedTextChangedNotification
+}
+
+/// sys/poll.h `struct pollfd`.
+@cLayout
+struct PollFd {
+    c_int fd
+    c_short events
+    c_short revents
+}
+
+// libc: the `--driver` channel on fd 0 and 1, and the pid of its `ready` line.
+extern c {
+    @cName("poll") c_int pollFds(PollFd* fds, c_uint count, c_int timeout)
+    @cName("read") c_long readFd(c_int fd, u8* buffer, c_size count)
+    @cName("write") c_long writeFd(c_int fd, readonly u8* bytes, c_size count)
+    c_int getpid()
 }
 
 /// CFString.h `kCFStringEncodingUTF8`.
@@ -186,6 +219,10 @@ const flagShift: u64 = 131072
 const flagControl: u64 = 262144
 const flagOption: u64 = 524288
 const flagCommand: u64 = 1048576
+/// CGEventTypes.h `kCGEventSourceUserData`: the stamp a `--driver` client puts on the events it posts.
+const fieldUserData: u32 = 42
+/// sys/poll.h `POLLIN`.
+const pollIn: i16 = 1
 
 /// A key press as AppKit gives it: the hardware key code, the modifiers, the typed characters, and the characters
 /// with no modifier applied.
@@ -501,9 +538,129 @@ struct NativeHost {
     string pasteboard = ""
     /// A driven window's `wait` line: no script line is posted before this time (`nativeNow`).
     f64 waitUntil = 0.0
+    /// `--driver`: the test channel on stdin and stdout, and the accessibility tree published for it.
+    DriverChannel channel
+    AxPublisher published
 
     static NativeHost none() uses alloc {
-        return NativeHost { fonts: List<i64>(), script: List<string>() }
+        return NativeHost { fonts: List<i64>(), script: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
+    }
+
+    /// A window for the `--driver` test channel: shown but never active, as a driven one, with `ready <pid>
+    /// <window-number>` written once it is up.
+    static NativeHost listening(string title, at f64 width, by f64 height) uses alloc {
+        var h = NativeHost.make(title, at: width, by: height, front: false)
+        h.channel.on = true
+        unsafe because "window is this host's live NSWindow; getpid cannot fail" {
+            let number = i64(sendForLong(bitcast<c_void*>(h.window), sel_registerName(c"windowNumber")))
+            h.writeLine(DriverChannel.ready(i64(getpid()), at: number))
+        }
+        return h
+    }
+
+    /// Writes `line` and a newline to stdout at once, past Bayān's print buffer: the channel's client waits for it.
+    void writeLine(ref this, string line) uses alloc {
+        let b = $"{line}\n".bytes
+        var at: i64 = 0
+        unsafe because "b is live for the call; write takes at most its length" {
+            while at < b.length {
+                let n = i64(writeFd(c_int(1), b[at..].pointer, c_size(u64(b.length - at))))
+                break if n <= 0
+                at += n
+            }
+        }
+    }
+
+    /// Reads what stdin has without blocking: poll(2) with no timeout says whether fd 0 has bytes (or is at its end),
+    /// and read(2) runs only then; the end of stdin sets `channel.ended`. The wait for input stays the bounded
+    /// `nextEventMatchingMask:` wait in `poll`, so a request is read within about 0.1 s.
+    void readInput(ref this) uses alloc {
+        return if channel.ended
+        var fds = List<PollFd>()
+        fds.append(PollFd { fd: c_int(0), events: c_short(pollIn), revents: c_short(0) })
+        var buffer = List<u8>()
+        for _ in 0..platformChunk {
+            buffer.append(0)
+        }
+        unsafe because "fds and buffer are live for the calls; read takes at most the buffer's length" {
+            while i64(pollFds(fds.mutableSpan().pointer, c_uint(1), c_int(0))) > 0 {
+                let n = i64(readFd(c_int(0), buffer.mutableSpan().pointer, c_size(u64(buffer.length))))
+                if n <= 0 {
+                    channel.ended = true
+                    return
+                }
+                channel.push(buffer[0..n])
+            }
+        }
+    }
+
+    /// The channel's turn, each time the program waits with AppKit's queue to be polled: a request line read is
+    /// acted on (`quit`, `snap`, a malformed line) or given to the program as a `request` event; else, with no event
+    /// waiting, `idle` is written when it changed. Null to go on polling.
+    PlatformEvent? listen(ref this) uses alloc, console {
+        readInput()
+        if let line = channel.take() {
+            let r = DriverRequest.parse(line)
+            switch r.kind {
+                case .malformed: writeLine(DriverChannel.err(r.error))
+                case .quit: {
+                    writeLine(DriverChannel.ok())
+                    close()
+                    return PlatformEvent { kind: .quit }
+                }
+                case .focus: writeLine(published.focusSlot < 0 ? DriverChannel.none() : DriverChannel.focus(published.focusSlot))
+                case .snap: writeLine(frames == 0 ? DriverChannel.err("no frame yet") : saveImage(r.path) ? DriverChannel.ok() : DriverChannel.err($"cannot write {r.path}"))
+                default: {
+                    channel.asked = true
+                    return PlatformEvent { kind: .request, key: line }
+                }
+            }
+            return null
+        }
+        if channel.ended {
+            // The client closed stdin: its lines are all done.
+            close()
+            return PlatformEvent { kind: .quit }
+        }
+        unsafe because "app is this host's live NSApplication; the peeked event is not dequeued" {
+            let mode = sendStr(objc_getClass(c"NSString"), sel_registerName(c"stringWithUTF8String:"), c"kCFRunLoopDefaultMode")
+            let past = send0(objc_getClass(c"NSDate"), sel_registerName(c"distantPast"))
+            let waiting = sendNext(bitcast<c_void*>(app), sel_registerName(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), u64(0xffffffffffffffff), date: past, mode: mode, dequeue: false)
+            // A tick-wanting program is woken every 0.1 s (the caret's blink): its idle says so.
+            if let line = channel.idle(frames, busy: waiting is not null || queued is not null, blink: ticks) {
+                writeLine(line)
+            }
+        }
+        return null
+    }
+
+    /// Takes the `kCGEventSourceUserData` stamp of AppKit event `object` into the channel's `seq`.
+    void stamp(ref this, i64 object) {
+        unsafe because "object is a live NSEvent; its CGEvent belongs to it" {
+            if let ev = sendMaybe(bitcast<c_void*>(object), sel_registerName(c"CGEvent")) {
+                channel.stamp(CGEventGetIntegerValueField(ev, c_uint(fieldUserData)))
+            }
+        }
+    }
+
+    /// Closes the window, as a closed window ends the program.
+    void close(ref this) uses alloc {
+        unsafe because "window is this host's live NSWindow" {
+            let w = bitcast<c_void*>(window)
+            callObj(w, sel_registerName(c"performClose:"), null)
+            call0(w, sel_registerName(c"close")) if windowOpen()
+        }
+        releaseBoard()
+    }
+
+    /// Publishes `nodes` under the content view, children front to back by paint order `order`.
+    void publish(ref this, List<PlatformAxNode> nodes, by ReadOnlySpan<i64> order) uses alloc {
+        unsafe because "window is this host's live object; the pool drains the arrays the sink makes" {
+            let pool = objc_autoreleasePoolPush()
+            var sink = NativeAxSink { view: bitcast<i64>(send0(bitcast<c_void*>(window), sel_registerName(c"contentView"))) }
+            published.publish(nodes, by: order, through: sink)
+            objc_autoreleasePoolPop(pool)
+        }
     }
 
     /// A window `width` by `height` points titled `title`, shown and active.
@@ -551,6 +708,8 @@ struct NativeHost {
             callBool(field, sel_registerName(c"setContinuousSpellCheckingEnabled:"), flag: false)
             callBool(field, sel_registerName(c"setDrawsBackground:"), flag: false)
             callDouble(field, sel_registerName(c"setAlphaValue:"), c_double(0.0))
+            // The driver leaves this view out of its tree by this identifier (the focused node has its own element).
+            setText(bitcast<i64>(field), for: c"setAccessibilityIdentifier:", to: AxPublisher.inputId())
             callObj(view, sel_registerName(c"addSubview:"), field)
             callObj(window, sel_registerName(c"makeFirstResponder:"), field)
             // Outside the content, so no click lands on it; the content view keeps it alive.
@@ -668,22 +827,29 @@ struct NativeHost {
     /// Writes the last frame to `png`; panics when nothing was presented or the file cannot be written.
     void writeImage(ref this) uses alloc, console {
         panic("kit.platform: the program asked for events without presenting a frame") if frames == 0
-        let path = png.bytes
+        panic($"kit.platform: cannot write {png}") if !saveImage(png)
+        print($"{frames} frames -> {png}")
+    }
+
+    /// Writes the last frame to `file` as PNG; false when it cannot.
+    bool saveImage(ref this, string file) uses alloc {
+        let path = file.bytes
         var ok = false
         unsafe because "URL, type string, destination and image are created and released here" {
-            let url = CFURLCreateFromFileSystemRepresentation(null, path.pointer, c_long(path.length), directory: false) ?? panic($"kit.platform: bad snapshot path `{png}`")
+            let url = CFURLCreateFromFileSystemRepresentation(null, path.pointer, c_long(path.length), directory: false) ?? return false
             let type = bitcast<c_void*>(nativeString("public.png"))
-            let dest = CGImageDestinationCreateWithURL(url, type, c_size(1), null) ?? panic($"kit.platform: cannot write {png}")
-            let image = CGBitmapContextCreateImage(bitcast<c_void*>(ctx)) ?? panic("kit.platform: no image from the bitmap")
-            CGImageDestinationAddImage(dest, image, null)
-            ok = CGImageDestinationFinalize(dest)
-            CGImageRelease(image)
-            CFRelease(dest)
+            let found = CGImageDestinationCreateWithURL(url, type, c_size(1), null)
             CFRelease(type)
+            if let dest = found {
+                let image = CGBitmapContextCreateImage(bitcast<c_void*>(ctx)) ?? panic("kit.platform: no image from the bitmap")
+                CGImageDestinationAddImage(dest, image, null)
+                ok = CGImageDestinationFinalize(dest)
+                CGImageRelease(image)
+                CFRelease(dest)
+            }
             CFRelease(url)
         }
-        panic($"kit.platform: cannot write {png}") if !ok
-        print($"{frames} frames -> {png}")
+        return ok
     }
 
     /// Shapes `text` as one run at `size` points, forced to one direction; glyphs left to right, as the stand-in
@@ -781,6 +947,11 @@ struct NativeHost {
     /// The next event from the window: a `resize` whenever the content size differs from what the program was last
     /// told (the first call included), `quit` once the window is closed, else the next key, text or mouse event.
     PlatformEvent next(ref this) uses alloc, console {
+        if channel.asked {
+            // The program took a `request` event and asked for the next without `Platform.answer`.
+            channel.asked = false
+            writeLine(DriverChannel.err("no answer"))
+        }
         while true {
             unsafe because "the pool drains what AppKit autoreleases in one pass: the event, its characters, getters" {
                 let pool = objc_autoreleasePoolPush()
@@ -815,7 +986,7 @@ struct NativeHost {
         }
         if ticks {
             // A driven window never becomes key (activation policy prohibited): it has the script's keys all along.
-            var key = driven
+            var key = driven || channel.on
             unsafe because "window is this host's live NSWindow" {
                 key = key || sendForBool(bitcast<c_void*>(window), sel_registerName(c"isKeyWindow"))
             }
@@ -980,14 +1151,20 @@ struct NativeHost {
 
     /// Waits for one AppKit event and handles it: a key press becomes an event (⌘ with an unmapped key goes on to
     /// AppKit); a mouse event goes on to AppKit (title bar, resize, close) and, inside the content, becomes an event.
-    PlatformEvent? poll(ref this) uses alloc {
+    PlatformEvent? poll(ref this) uses alloc, console {
         unsafe because "app and window are this host's live objects; the event is used only in this call" {
             let app = bitcast<c_void*>(app)
             let mode = sendStr(objc_getClass(c"NSString"), sel_registerName(c"stringWithUTF8String:"), c"kCFRunLoopDefaultMode")
             // A bounded wait: the emoji picker and input methods insert text without an event, so the input view
             // is read again after each wait.
+            if channel.on {
+                if let e = listen() {
+                    return e
+                }
+            }
             let until = sendDouble(objc_getClass(c"NSDate"), sel_registerName(c"dateWithTimeIntervalSinceNow:"), c_double(0.1))
             let event = sendNext(app, sel_registerName(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), u64(0xffffffffffffffff), date: until, mode: mode, dequeue: true) ?? return idle()
+            stamp(bitcast<i64>(event)) if channel.on
             let type = i64(sendForLong(event, sel_registerName(c"type")))
             if type == eventKeyDown {
                 let flags = u64(sendForUlong(event, sel_registerName(c"modifierFlags")))
@@ -1066,7 +1243,7 @@ struct NativeHost {
             } else {
                 // A driven scroll is a CGEvent wrapped by NSEvent, which gives it no window: its location is the
                 // screen's, taken into the window's.
-                return null if !(driven && scroll)
+                return null if !(driven && scroll) && !channel.on
                 p = sendPointForPoint(bitcast<c_void*>(window), sel_registerName(c"convertPointFromScreen:"), p)
             }
             let size = contentSize()
