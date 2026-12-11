@@ -8,6 +8,9 @@
 #       any difference.
 # use:  bash scripts/gen-torture.sh [--corpus <dir>] [--golden <dir>] [--tests <dir>]
 #       bash scripts/gen-torture.sh --check
+# cost: compile time of a cold `bayan test` (008 plan step 9), before and after the torture tests and cases files:
+#       build 37.19s -> 37.72s real (+0.53s); test run 3.36s -> 3.63s. Gate rerun: 8.41s -> 8.42s real,
+#       13.59s -> 15.40s user (+1.81s).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
