@@ -31,7 +31,8 @@ build tools/native/pixel-parity.byn "$dir/pixel-parity"
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 
-# name|demo|size|script
+# name|demo|size|script. A `resize:` must change the size: the snapshot logs every resize line, a window only a
+# size that changed, so a resize to the current size (or one the screen clamps) fails the log check.
 cases=(
   "caret-walk|bidi-caret|900x240|right,right,right,right,right,right,right,right,right,shift-left,row-right,row-left,end,home,shift-right,text:61,text:d8a7,click:100x60,backspace,delete,undo,redo,up,down,right"
   "caret-resize|bidi-caret|900x240|end,left,resize:640x320,left"
@@ -41,16 +42,26 @@ cases=(
 
 fail=0
 run() { # run <name> <demo> <size> <script>: driven and snapshot, logs and PNGs in $dir
-  local name=$1 demo=$2 size=$3 script=$4
-  "$dir/$demo" --size "$size" --ui-script "$script" --snapshot "$root/$dir/$name-window.png" --log-events \
-    | grep '^event ' >"$dir/$name-window.log" || true
-  "$dir/$demo" --size "$size" --keys "$script" --snapshot "$root/$dir/$name-snap.png" --log-events \
-    | grep '^event ' >"$dir/$name-snap.log" || true
+  local name=$1 demo=$2 size=$3 script=$4 how
+  rm -f "$dir/$name-window.png" "$dir/$name-snap.png"
+  for how in window snap; do
+    local flag=--keys
+    [[ $how == window ]] && flag=--ui-script
+    if ! "$dir/$demo" --size "$size" "$flag" "$script" --snapshot "$root/$dir/$name-$how.png" --log-events \
+      >"$dir/$name-$how.out" 2>&1; then
+      echo "ui-check: $name: the $how run failed:" >&2
+      tail -5 "$dir/$name-$how.out" >&2
+      fail=1
+    fi
+    grep '^event ' "$dir/$name-$how.out" >"$dir/$name-$how.log" || true
+  done
 }
 bmp() { sips -s format bmp "$1" --out "$2" >/dev/null || { echo "ui-check: cannot convert $1" >&2; exit 1; }; }
 
 for c in "${cases[@]}"; do
   IFS='|' read -r name demo size script <<<"$c"
+  before=$fail
+  fail=0
   run "$name" "$demo" "$size" "$script"
   if [[ ! -s "$dir/$name-snap.log" ]] || ! diff -q "$dir/$name-snap.log" "$dir/$name-window.log" >/dev/null; then
     echo "ui-check: $name: the window got other events than the script's:" >&2
@@ -61,7 +72,9 @@ for c in "${cases[@]}"; do
     echo "ui-check: $name: the window's last frame differs from the snapshot's" >&2
     fail=1
   fi
-  [[ $write == 1 ]] && cp "$dir/$name-snap.png" "testdata/native/$name.png"
+  # A golden is only written from a case whose window and snapshot agree.
+  [[ $write == 1 && $fail == 0 ]] && cp "$dir/$name-snap.png" "testdata/native/$name.png"
+  [[ $before == 1 ]] && fail=1
   [[ -f "testdata/native/$name.png" ]] || { echo "ui-check: $name: no golden testdata/native/$name.png (run with --write)" >&2; fail=1; continue; }
   bmp "$dir/$name-snap.png" "$dir/$name-snap.bmp"
   bmp "testdata/native/$name.png" "$dir/$name-golden.bmp"
