@@ -2,6 +2,9 @@
 # what: spec 007 acceptance 1 through lawh-driver (T11): builds the caret demo, lawh-driver (scripts/build-driver.sh)
 #       and driver/smoke/main.byn, then the smoke program launches the demo through the subprocess client, finds the
 #       text field by role textInput, presses ⌘→, types "abc" and checks the field's accessible value ends in "abc".
+#       The launch asks for a trace: the driver writes it to tmp/driver-smoke/trace.html, which must be non-empty, be
+#       the viewer page tools/driver/gen-viewer.byn generates (its --check passes) with the trace JSON in its slot,
+#       and hold both actions.
 #       Needs this process to hold the Accessibility grant (System Settings > Privacy & Security > Accessibility);
 #       without it the driver answers `untrusted` and the check fails. macOS only.
 #
@@ -22,4 +25,13 @@ build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; ec
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 driver=$(bash scripts/build-driver.sh "$dir/lawh-driver")
 build driver/smoke/main.byn "$dir/smoke"
-"$dir/smoke" "$driver" "$dir/bidi-caret"
+trace=$dir/trace.html
+rm -f "$trace"
+"$dir/smoke" "$driver" "$dir/bidi-caret" "$trace"
+fail() { echo "driver-smoke: trace: $1" >&2; exit 1; }
+[[ -s "$trace" ]] || fail "$trace is missing or empty"
+"$bayan" run tools/driver/gen-viewer.byn -- --check >>"$log" 2>&1 || fail "the viewer template is not what gen-viewer.byn renders"
+grep -q "__TRACE__" "$trace" && fail "the trace JSON is not in the viewer's slot"
+grep -q '"action": *"press"' "$trace" || fail "no press step"
+grep -q '"action": *"type"' "$trace" || fail "no type step"
+echo "trace: $trace, $(wc -c <"$trace" | tr -d ' ') bytes"
