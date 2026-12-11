@@ -16,7 +16,7 @@ Plan: ./007-plan.md
 - [ ] T13 Spec 006 rows through the driver — files: `tools/edit/gen-catalogue.byn`, `tests/driver/edit-mac-cases.json`, `scripts/driver-check-macos.sh` — covers: R11 — done when: every mac row reachable in a window runs and passes; unreachable rows listed with the reason.
 - [ ] T14 Acceptance 2-4 — files: a test app scene in `src/demos/window/` or a new driver demo, `tests/` — covers: R4, R5, R2 — done when: a button enabled after an animation is clicked on the first frame after it ends with no sleep; two matching buttons give `ambiguous` naming both; `AXFocusedUIElement` follows focus (VoiceOver speech checked by hand once, recorded).
 - [ ] T15 Docs — files: `docs/architecture/007-ui-driver.md`, `docs/architecture/004-ui-testing.md`, `CHANGELOG.md` — covers: R12, R13 — done when: protocol, channel, role table, actionability, how to write a test, and the comparison table with measured R12 numbers are written.
-- [ ] T16 enact L-a (checks hold on one frame) — files: `docs/laws/<NNN>-action-checks-one-frame.md` — done when: the user sets `status: enacted`.
+- [x] T16 enact L-a (checks hold on one frame) — files: `docs/laws/<NNN>-action-checks-one-frame.md` — done when: the user sets `status: enacted`.
 - [ ] T17 prove L-a via /prove — depends on T8 — done when: `laws-check.js --run` holds.
-- [ ] T18 enact L-b (AX tree equals node tree) — files: `docs/laws/<NNN>-ax-tree-matches-nodes.md` — done when: the user sets `status: enacted`.
+- [x] T18 enact L-b (AX tree equals node tree) — files: `docs/laws/<NNN>-ax-tree-matches-nodes.md` — done when: the user sets `status: enacted`.
 - [ ] T19 prove L-b via /prove — depends on T2 — done when: `laws-check.js --run` holds.
