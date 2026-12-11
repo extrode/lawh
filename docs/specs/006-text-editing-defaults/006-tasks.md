@@ -36,7 +36,7 @@ Plan: ./006-plan.md
 - [x] T13 FieldView and the demo on TextField — files: src/kit/ui/edit/view.byn, src/demos/caret/caret.byn, the old
   caret tests moved — covers: R11 — done when: the demo has no editing logic, demo-check and the goldens pass, and
   any golden change is explained in its commit
-- [ ] T14 Native macOS checks — files: scripts/ui-check-macos.sh, testdata/native/*.png — covers: R7, R12 — done
+- [x] T14 Native macOS checks — files: scripts/ui-check-macos.sh, testdata/native/*.png — covers: R7, R12 — done
   when: the chord, multi-click, drag and pasteboard scripts pass natively, and the pasteboard is restored after
 - [x] T15 Draft laws L-a, L-b, L-c — files: docs/laws/015-017-*.md — done when: written as `proposed` via
   `/laws new`
