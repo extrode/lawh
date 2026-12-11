@@ -36,6 +36,7 @@ build demo/window/main.byn "$dir/window"
 cases=(
   "caret-walk|bidi-caret|900x240|right,right,right,right,right,right,right,right,right,shift-left,row-right,row-left,end,home,shift-right,text:61,text:d8a7,click:100x60,backspace,delete,undo,redo,up,down,right"
   "caret-resize|bidi-caret|900x240|end,left,resize:640x320,left"
+  "caret-edit|bidi-caret|900x240|right,text:41,text:42,right,right,right,right,shift-right,shift-right,text:d8b3,shift-row-left,shift-right,undo,redo,undo"
   "window-accent|window|900x560|text:61,left,click:200x100,resize:500x560"
   "window-close|window|900x560|text:61,close,text:61"
 )

@@ -1,5 +1,6 @@
 // The BiDi caret demo's loop (2026-12-10), a module so UI tests drive it (docs/plans/2026-12-11-005-ui-tests.md):
-// one line mixing English and Arabic, a caret moved by the arrow keys across the direction changes. Lawh decides
+// one line mixing English and Arabic, edited: a caret moved by the arrow keys across the direction changes, typing,
+// shift-selection, backspace/delete and undo/redo. Lawh decides
 // everything: BiDi runs and visual order, caret slots, cluster widths, where each glyph and rectangle goes.
 // kit.platform (docs/architecture/001-platform-boundary.md) only shapes runs, draws and sends events.
 // The entry point is demo/bidi-caret/main.byn.
@@ -24,6 +25,7 @@ const caretColor: u32 = 0xd0021bff
 /// Run bands: even (left-to-right) and odd (right-to-left) levels.
 const evenBand: u32 = 0xe3edfaff
 const oddBand: u32 = 0xfbe9d7ff
+const selectionColor: u32 = 0xb4d5feff
 
 /// Draws `glyphs` (left to right) on `p` from `x` on `baseline`, one draw call per font; gives the x after them.
 f64 drawRun(List<ShapedGlyph> glyphs, to ref Platform p, from f64 x, at f64 baseline, as u32 color) uses alloc, console {
@@ -44,17 +46,157 @@ f64 drawRun(List<ShapedGlyph> glyphs, to ref Platform p, from f64 x, at f64 base
     return pen
 }
 
-/// Draws one frame on `p`: the line with its run bands, the caret at `slot`, and an info line at the bottom.
-void drawFrame(i64 slot, to ref Platform p, for f64 width, by f64 height) uses alloc, console, suspend {
-    let text = demoText.bytes
+/// The text, caret and selection at one moment: what undo restores.
+public struct CaretEdit {
+    public string content
+    public i64    caret
+    public i64    anchor
+}
+
+/// The demo's one-line editor: content, a caret and a selection anchor (logical bytes, on grapheme boundaries), and
+/// undo history. Moves are visual through the line's caret stops; edits are logical. A selection is the logical
+/// range between anchor and caret, so across a direction change it can show as two pieces.
+public struct CaretEditor {
+    public string content
+    /// The caret's logical byte.
+    public i64 caret = 0
+    /// The selection's other end; equal to `caret` when nothing is selected.
+    public i64 anchor = 0
+    List<CaretEdit> undos
+    List<CaretEdit> redos
+    /// The last edit was typing: more typing joins its undo step.
+    bool typing = false
+
+    public static CaretEditor make(string text) uses alloc {
+        return CaretEditor { content: text, undos: List<CaretEdit>(), redos: List<CaretEdit>() }
+    }
+
+    /// The caret stops of the content as it is now.
+    public CaretStops stops() uses alloc {
+        let bytes = content.bytes
+        let line = Bidi.resolve(bytes, as: .detect).line(from: 0, until: bytes.length)
+        return CaretLayout.stops(bytes, for: line)
+    }
+
+    /// The slot whose insertion byte is `offset` (every grapheme boundary has one), else 0.
+    public static i64 slotOf(i64 offset, for CaretStops stops) {
+        for s in 0..stops.count + 1 {
+            return s if stops.offset(s) == offset
+        }
+        return 0
+    }
+
+    public i64 selectionStart => anchor < caret ? anchor : caret
+    public i64 selectionEnd => anchor < caret ? caret : anchor
+    public bool hasSelection => anchor != caret
+    public i64 undoCount => undos.length
+    public i64 redoCount => redos.length
+
+    /// Applies a key name (`left`, `shift-row-right`, `backspace`, `undo`, as kit.platform's key events name them);
+    /// an unknown name does nothing.
+    public void key(ref this, string name) uses alloc {
+        let extend = name.startsWith("shift-")
+        let k = extend ? name[6..] : name
+        if k == "undo" || k == "redo" {
+            restore(back: k == "undo")
+            return
+        }
+        if k == "backspace" || k == "delete" {
+            typing = false
+            if hasSelection {
+                replace(selectionStart, until: selectionEnd, as: "")
+            } else if k == "backspace" && caret > 0 {
+                replace(text.previousBoundary(content.bytes, at: caret), until: caret, as: "")
+            } else if k == "delete" && caret < content.bytes.length {
+                replace(caret, until: text.nextBoundary(content.bytes, at: caret), as: "")
+            }
+            return
+        }
+        let stops = stops()
+        let at = CaretEditor.slotOf(caret, for: stops)
+        var target: i64 = caret
+        if k == "left" || k == "right" {
+            if hasSelection && !extend {
+                // A selection collapses to its left or right end on screen.
+                let other = CaretEditor.slotOf(anchor, for: stops)
+                let left = other < at ? other : at
+                let right = other < at ? at : other
+                target = stops.offset(k == "left" ? left : right)
+            } else {
+                target = stops.offset(k == "left" ? stops.left(at) : stops.right(at))
+            }
+        } else if k == "home" || k == "up" {
+            target = 0
+        } else if k == "end" || k == "down" {
+            target = content.bytes.length
+        } else if k == "row-left" {
+            target = stops.offset(stops.first())
+        } else if k == "row-right" {
+            target = stops.offset(stops.last())
+        } else {
+            return
+        }
+        typing = false
+        caret = target
+        anchor = target if !extend
+    }
+
+    /// Types `s` over the selection. A newline or other control character types nothing (one line).
+    public void type(ref this, string s) uses alloc {
+        return if s == ""
+        for b in s.bytes {
+            return if b < 0x20 || b == 0x7f
+        }
+        let joins = typing && !hasSelection
+        replace(selectionStart, until: selectionEnd, as: s, joining: joins)
+        typing = true
+    }
+
+    /// Replaces bytes `[start, until)` with `s`, the caret after it; one undo step unless `joining` the last.
+    void replace(ref this, i64 start, until i64 end, as string s, bool joining = false) uses alloc {
+        if !joining {
+            undos.append(CaretEdit { content: content, caret: caret, anchor: anchor })
+        }
+        redos.clear()
+        content = $"{content[0..start]}{s}{content[end..]}"
+        caret = start + s.bytes.length
+        anchor = caret
+    }
+
+    /// Undo (`back`) or redo: swaps the state with the last one saved on that side.
+    void restore(ref this, bool back) uses alloc {
+        typing = false
+        let now = CaretEdit { content: content, caret: caret, anchor: anchor }
+        if back {
+            return if undos.length == 0
+            let e = undos.removeLast()
+            redos.append(now)
+            content = e.content
+            caret = e.caret
+            anchor = e.anchor
+        } else {
+            return if redos.length == 0
+            let e = redos.removeLast()
+            undos.append(now)
+            content = e.content
+            caret = e.caret
+            anchor = e.anchor
+        }
+    }
+}
+
+/// Draws one frame of `ed` on `p`: the line with its run bands and selection, the caret, and an info line.
+void drawFrame(CaretEditor ed, to ref Platform p, for f64 width, by f64 height) uses alloc, console, suspend {
+    let text = ed.content.bytes
     let paragraph = Bidi.resolve(text, as: .detect)
     let line = paragraph.line(from: 0, until: text.length)
     let stops = CaretLayout.stops(text, for: line)
+    let slot = CaretEditor.slotOf(ed.caret, for: stops)
 
     p.fillRect(PlatformRect { x: 0.0, y: 0.0, w: width, h: height }, as: background)
     var spans = List<GlyphSpan>()
+    var shaped = List<List<ShapedGlyph>>()
     var x = margin
-    let baseline = lineTop + lineSize
     for r in 0..line.runs.length {
         let run = line.runs[r]
         let odd = run.level % 2 == 1
@@ -65,12 +207,34 @@ void drawFrame(i64 slot, to ref Platform p, for f64 width, by f64 height) uses a
             w += glyphs[g].advance
         }
         p.fillRect(PlatformRect { x: x, y: lineTop - 8.0, w: w, h: lineSize + 28.0 }, as: odd ? oddBand : evenBand)
-        x = drawRun(glyphs, to: ref p, from: x, at: baseline, as: ink)
+        x += w
+        shaped.append(move glyphs)
     }
     let geometry = LineMeasure.measure(stops, from: spans)
+    // The selection: the clusters inside the logical range, over the bands and under the glyphs; one rectangle per
+    // stretch of neighbours on screen, so no seam shows between them.
+    var c: i64 = 0
+    while ed.hasSelection && c < stops.count {
+        let first = c
+        while c < stops.count && stops.clusters[c].start >= ed.selectionStart && stops.clusters[c].until <= ed.selectionEnd {
+            c += 1
+        }
+        if c > first {
+            let left = geometry.x(first)
+            p.fillRect(PlatformRect { x: margin + left, y: lineTop - 8.0, w: geometry.x(c) - left, h: lineSize + 28.0 }, as: selectionColor)
+        } else {
+            c += 1
+        }
+    }
+    let baseline = lineTop + lineSize
+    x = margin
+    for r in 0..shaped.length {
+        x = drawRun(shaped[r], to: ref p, from: x, at: baseline, as: ink)
+    }
     p.fillRect(PlatformRect { x: margin + geometry.x(slot) - 1.0, y: lineTop - 8.0, w: 2.0, h: lineSize + 28.0 }, as: caretColor)
 
-    let info = $"slot {slot} of {stops.count}   byte {stops.offset(slot)}   base level {paragraph.baseLevel}   ←/→ move, ⌘←/⌘→ ends"
+    let selection = ed.hasSelection ? $"   selected {ed.selectionStart}..{ed.selectionEnd}" : ""
+    let info = $"slot {slot} of {stops.count}   byte {ed.caret}   base level {paragraph.baseLevel}{selection}   type, ⇧ select, ⌘Z undo"
     let infoGlyphs = p.shapeRun(info.bytes, at: infoSize, rtl: false)
     let _ = drawRun(infoGlyphs, to: ref p, from: margin, at: height - 24.0, as: ink)
     p.present()
@@ -79,10 +243,7 @@ void drawFrame(i64 slot, to ref Platform p, for f64 width, by f64 height) uses a
 
 /// Runs the event loop on `p` until it quits.
 public void run(ref Platform p) uses alloc, console, suspend {
-    let text = demoText.bytes
-    let line = Bidi.resolve(text, as: .detect).line(from: 0, until: text.length)
-    let stops = CaretLayout.stops(text, for: line)
-    var slot: i64 = 0
+    var ed = CaretEditor.make(demoText)
     var width: f64 = 900.0
     var height: f64 = 240.0
     while true {
@@ -93,23 +254,13 @@ public void run(ref Platform p) uses alloc, console, suspend {
             width = e.x
             height = e.y
         } else if e.kind == .key {
-            if e.key == "left" {
-                slot = stops.left(slot)
-            } else if e.key == "right" {
-                slot = stops.right(slot)
-            } else if e.key == "home" {
-                slot = stops.first()
-            } else if e.key == "end" {
-                slot = stops.last()
-            } else if e.key == "row-left" {
-                slot = stops.first()
-            } else if e.key == "row-right" {
-                slot = stops.last()
-            }
-        } else if e.kind != .text {
+            ed.key(e.key)
+        } else if e.kind == .text {
+            ed.type(e.text)
+        } else {
             continue
         }
-        // Every key and text event draws a frame, even one the demo ignores: `--snapshot` counts frames.
-        drawFrame(slot, to: ref p, for: width, by: height)
+        // Every key and text event draws a frame, even one that changes nothing: `--snapshot` counts frames.
+        drawFrame(ed, to: ref p, for: width, by: height)
     }
 }
