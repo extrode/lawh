@@ -19,3 +19,11 @@ posted scroll reached the demo as `event scroll 0 -30 at 200 134`, the content p
 The posted press and release did not reach the demo's log. An event posted to a pid arrives as an NSEvent with no
 window, and `kit.platform`'s `mouseEvent` (appkit.byn) drops a windowless press; only a driven scroll is converted
 from screen points. Taking posted presses into the window is a change on the app side, not in the driver.
+
+## Posted text length
+
+CGEvent.h reports a limit of 20 UTF-16 units for `CGEventKeyboardSetUnicodeString`. Measured 2026-12-11 on macOS 26
+(Darwin 25.6.0) by `tmp/007-driver-fixes/probe`: `MacHost.postText` posted 40 ASCII units (`a…zA…`, one key-down and one
+key-up event) and 20 emoji (40 units) to the window demo, which logged one `event text <hex>` carrying all 40 units
+(40 and 80 bytes of UTF-8) each time. Nothing was truncated, so `postText` posts the whole text in one event and does not
+chunk. Text longer than 40 units was not measured.

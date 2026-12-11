@@ -46,13 +46,13 @@ extern c {
     c_ulong CFGetTypeID(c_void* object)
     bool CFNumberGetValue(c_void* number, c_long type, i64* value)
     bool CFBooleanGetValue(c_void* boolean)
+    c_ulong CFArrayGetTypeID()
     c_long CFArrayGetCount(c_void* array)
     c_void* CFArrayGetValueAtIndex(c_void* array, c_long index)
     c_void*? CFDictionaryGetValue(c_void* dict, c_void* key)
     c_void* CFRetain(c_void* object)
     void CFRelease(c_void* object)
     bool CFEqual(c_void* a, c_void* b)
-    c_double CFAbsoluteTimeGetCurrent()
 }
 
 @link(framework: "ApplicationServices")
@@ -108,6 +108,12 @@ extern c {
     c_int poll(MacPollFd* fds, c_uint count, c_int timeout)
     c_long read(c_int fd, u8* buffer, c_ulong count)
     c_long write(c_int fd, u8* buffer, c_ulong count)
+    c_int kill(c_int pid, c_int sig)
+    c_int usleep(c_uint microseconds)
+    @cName("signal") c_long setSignal(c_int sig, c_long handler)
+    @cName("__error") c_void* errnoSlot()
+    @cName("memcpy") c_void* copyErrno(u8* to, c_void* from, c_ulong count)
+    @cName("clock_gettime_nsec_np") u64 clockNanos(c_int clock)
 }
 
 /// CFString.h `kCFStringEncodingUTF8`.
@@ -129,6 +135,17 @@ const fieldScrollPhase: u32 = 99
 const fieldMomentumPhase: u32 = 123
 /// sys/poll.h `POLLIN`.
 const pollIn: i16 = 1
+/// errno.h `EINTR`: a call a signal cut short, to be made again. Any other failure of a read or write is the app
+/// having gone.
+const errnoInterrupted: i64 = 4
+/// signal.h `SIGPIPE` 13, `SIGKILL` 9 and `SIG_IGN` (the handler value 1).
+const sigPipe: i32 = 13
+const sigKill: i32 = 9
+const sigIgnore: i64 = 1
+/// time.h `CLOCK_UPTIME_RAW`: a monotonic clock that stops while the machine sleeps.
+const clockUptimeRaw: i32 = 8
+/// How long `quit` waits for the app to end after `terminate`, then kills it.
+const quitWaitMs: i64 = 2000
 /// The deepest AX tree and the most elements read: a cycle in a broken app's tree stops here.
 const axMaxDepth: i64 = 64
 const axMaxNodes: i64 = 10000
@@ -158,6 +175,15 @@ public struct unique MacHost : IHost {
         return $"this process may not read other apps' accessibility trees: allow it in {pane}" if !ax
         return $"this process may not post events to other apps: allow it in {pane}" if !post
         return null
+    }
+
+    /// The deadline, in nanoseconds on the monotonic clock, `ms` after `now`; a negative `ms` is 0.
+    public static i64 deadline(i64 now, for i64 ms) => now + (ms < 0 ? 0 : ms) * 1000000
+
+    /// Whole milliseconds from `now` to `deadline`, rounded up (so a poll never wakes early); 0 once it has passed.
+    public static i64 remainingMs(i64 deadline, at i64 now) {
+        return 0 if deadline <= now
+        return (deadline - now + 999999) / 1000000
     }
 
     /// CGEventFlags for the protocol's modifier names (`shift`, `ctrl`, `alt`, `cmd`); other names add nothing.
@@ -242,6 +268,13 @@ public struct unique MacHost : IHost {
 
     public i64 launch(ref this, string program, at List<string> args) uses alloc fails HostError {
         fail .launch("an app is running already: quit it first") if task != 0
+        var made: i64 = 0
+        unsafe because "a private event source, released in quit() or below" {
+            if let s = CGEventSourceCreate(c_int(sourcePrivate)) {
+                made = bitcast<i64>(s)
+            }
+        }
+        fail .launch("no CGEventSource: cannot post events") if made == 0
         var ok = false
         unsafe because "Foundation objects made here; the task keeps its pipes, and is released in quit()" {
             let pool = taskPoolPush()
@@ -269,9 +302,12 @@ public struct unique MacHost : IHost {
                 readFd = i32(taskForInt(taskSend(output, taskSelector(c"fileHandleForReading")), taskSelector(c"fileDescriptor")))
                 writeFd = i32(taskForInt(taskSend(input, taskSelector(c"fileHandleForWriting")), taskSelector(c"fileDescriptor")))
                 app = bitcast<i64>(AXUIElementCreateApplication(c_int(i32(pid))))
-                source = bitcast<i64>(CGEventSourceCreate(c_int(sourcePrivate)) ?? panic("kit.driver: no CGEventSource"))
+                source = made
+                // A write to an app that closed its stdin is EPIPE from write(), not a SIGPIPE that ends the driver.
+                let _ = setSignal(c_int(sigPipe), c_long(sigIgnore))
             } else {
                 CFRelease(t)
+                CFRelease(bitcast<c_void*>(made))
             }
             taskPoolPop(pool)
         }
@@ -282,11 +318,7 @@ public struct unique MacHost : IHost {
 
     public string readLine(ref this, i64 ms) uses alloc fails HostError {
         fail .exited("no app launched") if readFd < 0
-        var now = 0.0
-        unsafe because "a clock read" {
-            now = f64(CFAbsoluteTimeGetCurrent())
-        }
-        let deadline = now + f64(ms) / 1000.0
+        let deadline = MacHost.deadline(now(), for: ms)
         while true {
             for i in 0..pending.length {
                 if pending[i] == 10 {
@@ -299,25 +331,29 @@ public struct unique MacHost : IHost {
                     return line
                 }
             }
-            var left: i64 = 0
-            unsafe because "a clock read" {
-                left = i64((deadline - f64(CFAbsoluteTimeGetCurrent())) * 1000.0)
-            }
+            let left = MacHost.remainingMs(deadline, at: now())
             fail .timeout($"no line from the app in {ms} ms") if left <= 0
             var fds = List<MacPollFd>()
             fds.append(MacPollFd { fd: c_int(readFd), events: c_short(pollIn), revents: c_short(0) })
             var ready: i64 = 0
             var got: i64 = 0
+            var interrupted = false
             var chunk = List<u8>()
             for _ in 0..4096 {
                 chunk.append(0)
             }
             unsafe because "fds holds one pollfd; chunk holds 4096 bytes and read() writes at most that" {
-                ready = i64(poll(fds.mutableSpan().pointer, c_uint(1), c_int(i32(left))))
-                if ready > 0 {
+                ready = i64(poll(fds.mutableSpan().pointer, c_uint(1), c_int(i32(left > 2000000000 ? 2000000000 : left))))
+                if ready < 0 {
+                    interrupted = lastErrno() == errnoInterrupted
+                } else if ready > 0 {
                     got = i64(read(c_int(readFd), chunk.mutableSpan().pointer, c_ulong(4096)))
+                    if got < 0 {
+                        interrupted = lastErrno() == errnoInterrupted
+                    }
                 }
             }
+            continue if interrupted
             fail .timeout($"no line from the app in {ms} ms") if ready == 0
             fail .exited("the app closed its stdout") if ready < 0 || got <= 0
             for k in 0..got {
@@ -338,6 +374,13 @@ public struct unique MacHost : IHost {
             var n: i64 = 0
             unsafe because "bytes is live; write() reads at most the bytes left" {
                 n = i64(write(c_int(writeFd), bytes[done..bytes.length].pointer, c_ulong(bytes.length - done)))
+            }
+            if n < 0 {
+                var interrupted = false
+                unsafe because "errno is read straight after the failed write" {
+                    interrupted = lastErrno() == errnoInterrupted
+                }
+                continue if interrupted
             }
             fail .exited("the app closed its stdin") if n <= 0
             done += n
@@ -432,6 +475,14 @@ public struct unique MacHost : IHost {
         unsafe because "task is this host's NSTask; it and the AX element and source are released once" {
             let t = bitcast<c_void*>(task)
             taskCall(t, taskSelector(c"terminate"))
+            // An app that ignores SIGTERM is killed after quitWaitMs, so quit never hangs.
+            let deadline = MacHost.deadline(now(), for: quitWaitMs)
+            while taskForBool(t, taskSelector(c"isRunning")) && MacHost.remainingMs(deadline, at: now()) > 0 {
+                let _ = usleep(c_uint(10000))
+            }
+            if taskForBool(t, taskSelector(c"isRunning")) {
+                let _ = kill(c_int(i32(pid)), c_int(sigKill))
+            }
             taskCall(t, taskSelector(c"waitUntilExit"))
             CFRelease(t)
             CFRelease(bitcast<c_void*>(app)) if app != 0
@@ -450,7 +501,8 @@ public struct unique MacHost : IHost {
         unsafe because "the window list is copied and released here; its dictionaries are read only" {
             let list = CGWindowListCopyWindowInfo(c_uint(0), c_uint(0)) ?? panic("kit.driver: no window list")
             var number: i64 = 0
-            for i in 0..i64(CFArrayGetCount(list)) {
+            let count: i64 = macIsArray(bitcast<i64>(list)) ? i64(CFArrayGetCount(list)) : 0
+            for i in 0..count {
                 let d = bitcast<i64>(CFArrayGetValueAtIndex(list, c_long(i)))
                 if macNumber(d, at: bitcast<i64>(kCGWindowOwnerPID)) == pid && macNumber(d, at: bitcast<i64>(kCGWindowLayer)) == 0 {
                     number = macNumber(d, at: bitcast<i64>(kCGWindowNumber))
@@ -490,6 +542,10 @@ public struct unique MacHost : IHost {
             let windows = macCopy(app, at: "AXWindows")
             fail .ax("no AX windows: the app does not answer, or it has none") if windows == 0
             let w = bitcast<c_void*>(windows)
+            if !macIsArray(windows) {
+                CFRelease(w)
+                fail .ax("AXWindows is not a list")
+            }
             for i in 0..i64(CFArrayGetCount(w)) {
                 macWalk(bitcast<i64>(CFArrayGetValueAtIndex(w, c_long(i))), at: -1, by: 0, to: ref nodes, for: ref refs)
             }
@@ -503,6 +559,32 @@ public struct unique MacHost : IHost {
                 CFRelease(bitcast<c_void*>(r))
             }
         }
+    }
+}
+
+/// The monotonic clock, in nanoseconds.
+i64 now() {
+    unsafe because "a clock read" {
+        return i64(clockNanos(c_int(clockUptimeRaw)))
+    }
+}
+
+/// errno of the call that just failed (`__error()` is the thread's errno slot); read it before any other call.
+i64 lastErrno() uses alloc {
+    unsafe because "errnoSlot points at the thread's int errno; four bytes are copied into a list that holds them" {
+        var slot = List<u8>()
+        for _ in 0..4 {
+            slot.append(0)
+        }
+        let _ = copyErrno(slot.mutableSpan().pointer, errnoSlot(), c_ulong(4))
+        return i64(slot[0]) + i64(slot[1]) * 256
+    }
+}
+
+/// Whether the CF value `v` is a CFArray.
+bool macIsArray(i64 v) {
+    unsafe because "v is a live CF value" {
+        return u64(CFGetTypeID(bitcast<c_void*>(v))) == u64(CFArrayGetTypeID())
     }
 }
 
@@ -631,6 +713,10 @@ void macWalk(i64 element, at i32 parent, by i64 depth, to ref List<AxNode> nodes
     return if children == 0
     unsafe because "children is a retained CFArray, released after the walk" {
         let c = bitcast<c_void*>(children)
+        if !macIsArray(children) {
+            CFRelease(c)
+            return
+        }
         for i in 0..i64(CFArrayGetCount(c)) {
             macWalk(bitcast<i64>(CFArrayGetValueAtIndex(c, c_long(i))), at: index, by: depth + 1, to: ref nodes, for: ref refs)
         }
