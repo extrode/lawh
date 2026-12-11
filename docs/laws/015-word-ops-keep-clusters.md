@@ -1,7 +1,8 @@
 ---
 id: L015
 title: Word moves, selections and deletions never split a grapheme cluster
-status: proposed
+status: enacted
+enacted: 2026-12-11
 kind: property
 scope: src/kit/ui/edit/
 ---

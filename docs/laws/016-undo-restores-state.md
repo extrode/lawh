@@ -1,7 +1,8 @@
 ---
 id: L016
 title: Edits followed by as many undos restore the text and selection
-status: proposed
+status: enacted
+enacted: 2026-12-11
 kind: invariant
 scope: src/kit/ui/edit/
 ---

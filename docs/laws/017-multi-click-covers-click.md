@@ -1,7 +1,8 @@
 ---
 id: L017
 title: A multi-click selection covers the clicked position
-status: proposed
+status: enacted
+enacted: 2026-12-11
 kind: property
 scope: src/kit/ui/edit/
 ---
