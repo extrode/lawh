@@ -149,3 +149,5 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 011 T7: driver/look did not answer the driver's `receives` check within 4.5 s, so driver-look-macos.sh forces its clicks; driver/field answers. Cause unknown.
 - 2026-12-12 (011 ui-auto B): on window focus out a focused field keeps its `textInput:focus` border and AX `focused` (only the ring and the caret hide, Ui.windowOut); macOS drops the field's focus look in an inactive window.
 - 011 ui-auto B: deleting the light `checkbox:checked::part(box)` rule line from look-gen.byn made the app panic (index out of range, src/kit/ui/style/resolver.byn:499) instead of rendering unstyled.
+- 011 ui-auto B: the checkbox check compares colours against the look golden, not pixels: goldens are testkit-rastered at half scale with the box edge off the pixel grid; a 2x golden set for the native window would allow a pixel match.
+- 011 ui-auto B: the window focus check drives `focus:out`/`focus:in` (a host flag); the real key-status path from AppKit into the focus event is not exercised by any automated check, because a driven window never becomes key.
