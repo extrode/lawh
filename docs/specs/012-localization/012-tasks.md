@@ -41,7 +41,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
   `raw.githubusercontent.com/unicode-org/cldr-json/49.0.0/cldr-json/{cldr-dates-full,cldr-numbers-full,cldr-units-full,cldr-misc-full}/main/{en,de,ar}/`:
   ca-gregorian, dateFields, numbers, currencies, units, listPatterns), vendored in `testdata/cldr/49.0.0/main/`;
   the fake's `en`, `de`, `ar` strings must trace to these files.
-- [ ] T6b Message and format wiring — files: `src/kit/locale/catalog.byn`, `tests/locale-catalog.test.byn` — covers:
+- [x] T6b Message and format wiring — files: `src/kit/locale/catalog.byn`, `tests/locale-catalog.test.byn` — covers:
   R2 — done when: with messages in `de` and format locale `de-DE`, "{ $count } files" gives "1.234 Dateien"; with
   messages in `en` and format locale `de-DE` it gives "1.234 files"; with `en`/`en-US`, "1,234 files".
 - [ ] T8 Message compiler and generated accessors — files: `tools/l10n/compile.byn`, `src/kit/l10n-gen.byn`,
