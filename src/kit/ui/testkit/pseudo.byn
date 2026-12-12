@@ -1,0 +1,262 @@
+// Pseudo-locale UI runs (spec 012 R1, R10; law L027): a test switches a `Ui` to a pseudo-locale with
+// `UiPseudoAudit.start`, then calls `after` after every frame. Each call checks the frames drawn since the last one and
+// the accessibility tree the last frame published, and keeps what it finds.
+//
+// A node's shown words (a label's) and its accessible name pass when they equal the resolution, under the window's
+// locale and catalogs, of that node's own recorded `Text` (a label's name is its shown words, so it is checked against
+// its content text when it records no name text); under a pseudo-locale a resolved message must also carry the
+// pseudo-locale's mark ("[...]" for accent, a leading RLM for right to left), a verbatim text need not. A text field's
+// or area's typed content (its value and the labels of its rows) is user data and passes; so does an empty string.
+// Every live node's shown words and name are checked each frame, published or not; every text a frame shaped must be
+// part of some node's shown words or name that passed (or is user data), so nothing is drawn past the table.
+// Overflow: a label whose widest unbreakable piece is wider than its content box, or whose lines wrapped to the box's
+// width are taller than it, by more than 0.5 points; a field's rows are not checked (a field scrolls its text).
+import kit
+import kit.locale
+import kit.platform
+import kit.ui.access
+import kit.ui.control
+import kit.ui.node
+
+/// What a finding is: a text shown or announced that is neither a transformed message nor marked verbatim, or a text
+/// overflowing its box.
+public enum UiFindingKind {
+    untransformed
+    overflow
+}
+
+/// One finding: its kind, the node (null when a frame drew text no node holds), the text and a one-line message.
+public struct UiFinding {
+    public UiFindingKind kind
+    public NodeId? node
+    public string text
+    public string message
+}
+
+/// The findings of one run, and how many texts it checked in frames (shaped texts) and in accessibility trees (names
+/// and values).
+public struct UiPseudoAudit {
+    public List<UiFinding> findings
+    public i64 frameTexts = 0
+    public i64 axTexts = 0
+    /// Frames and published trees checked.
+    public i64 frames = 0
+    public i64 trees = 0
+    /// The pseudo-locale the run started with.
+    public Pseudo mode
+    /// The calls of the platform already read, and its count of published trees then.
+    i64 seen = 0
+    i64 published = 0
+
+    /// Switches `ui` to pseudo-locale `mode` (`none`: plain `en`, where `after` checks only overflow), keeping its catalogs;
+    /// the next frame resolves every text again. Returns an audit with no findings.
+    public static UiPseudoAudit start(ref Ui ui, as Pseudo mode) uses alloc {
+        var prefs = List<string>()
+        prefs.append("en-XA") if mode == .accent
+        prefs.append("ar-XB") if mode == .rightToLeft
+        ui.setLocale(Locale.of(move prefs, to: "en", as: "en-US"))
+        return UiPseudoAudit { findings: List<UiFinding>(), mode: mode }
+    }
+
+    /// Checks the frames `p` (a fake platform) presented since the last call and, when a frame published one, the
+    /// accessibility tree in `p.published`, against `ui` as it is now. Call it after every frame.
+    public void after(ref this, ref Ui ui, through ref Platform p) uses alloc {
+        var ids = List<NodeId>()
+        UiPseudoAudit.collect(ref ui, from: ui.root, to: ref ids)
+        var words = List<string>()
+        for n in ids {
+            let shown = ui.shownWords(n)
+            let data = UiPseudoAudit.userData(ref ui, for: n)
+            let s = shown ?? ""
+            checkFit(ref ui, for: n, as: s) if shown is not null && !data
+            continue if mode == .none
+            if s != "" {
+                words.append(s) if data || checkShown(ref ui, for: n, as: s)
+            }
+            let name = ui.table.name(n) catch ""
+            if name != "" {
+                words.append(name) if data || checkName(ref ui, for: n, as: name)
+            }
+        }
+        var last = seen
+        for i in seen..p.calls.length {
+            last = i + 1 if p.calls[i] == "present"
+        }
+        if mode == .none {
+            seen = last
+            published = p.windowTrees
+            return
+        }
+        if last > seen {
+            let fresh = UiTest.frames(p.calls.span[seen..last])
+            seen = last
+            for f in fresh {
+                frames += 1
+                for s in f.shaped {
+                    continue if s.text == ""
+                    frameTexts += 1
+                    var held = false
+                    for w in words {
+                        if w.contains(s.text) {
+                            held = true
+                            break
+                        }
+                    }
+                    note(.untransformed, at: null, as: s.text, by: $"frame draws `{s.text}`, which no node shows or names") if !held
+                }
+            }
+        }
+        return if p.windowTrees == published
+        published = p.windowTrees
+        trees += 1
+        for a in p.published {
+            var node: NodeId? = null
+            for n in ids {
+                if Access.key(n) == a.key {
+                    node = n
+                    break
+                }
+            }
+            if a.name != "" {
+                axTexts += 1
+                let _ = checkName(ref ui, for: node, as: a.name)
+            }
+            if a.value != "" {
+                axTexts += 1
+                let n = node ?? UiPseudoAudit.n0()
+                if node is null || ui.behaviour(n) != .field {
+                    note(.untransformed, at: node, as: a.value, by: $"announced value `{a.value}` is not a field's text")
+                }
+            }
+        }
+    }
+
+    /// The findings of `kind`.
+    public i64 count(UiFindingKind kind) {
+        var c: i64 = 0
+        for f in findings {
+            c += 1 if f.kind == kind
+        }
+        return c
+    }
+
+    /// Whether a finding of `kind` names `text` (its text contains it).
+    public bool has(UiFindingKind kind, for string text) {
+        for f in findings {
+            return true if f.kind == kind && f.text.contains(text)
+        }
+        return false
+    }
+
+    /// Whether a finding of `kind` is about `node`.
+    public bool names(UiFindingKind kind, for NodeId node) {
+        for f in findings {
+            let n = f.node ?? continue
+            return true if f.kind == kind && n == node
+        }
+        return false
+    }
+
+    /// The label `n` shows `shown`: it must be its content text resolved. Returns whether it passed.
+    bool checkShown(ref this, ref Ui ui, for NodeId n, as string shown) uses alloc {
+        return true if shown == ""
+        let want = ui.table.contentWords(n, from: ui.catalogs, for: ui.locale) catch null
+        if want is null {
+            note(.untransformed, at: n, as: shown, by: $"shows `{shown}`, from no Text")
+            return false
+        }
+        let words = want ?? ""
+        let verbatim = ui.table.hasVerbatimContent(n) catch false
+        return judge(n, as: shown, by: words, for: verbatim, at: "shows")
+    }
+
+    /// Node `node` (null when the tree's node is not in the table) announces `name`: it must be its name text resolved,
+    /// or, for a label with none, its content text. Returns whether it passed.
+    bool checkName(ref this, ref Ui ui, for NodeId? node, as string name) uses alloc {
+        if node is null {
+            note(.untransformed, at: null, as: name, by: $"announces `{name}` from no node")
+            return false
+        }
+        let n = node ?? UiPseudoAudit.n0()
+        return true if UiPseudoAudit.userData(ref ui, for: n)
+        let has = ui.table.hasNameText(n) catch false
+        if has {
+            let want = ui.table.nameWords(n, from: ui.catalogs, for: ui.locale) catch null
+            return judge(n, as: name, by: want ?? "", for: ui.table.hasVerbatimName(n) catch false, at: "announces")
+        }
+        let label = ui.shownWords(n) is not null && (ui.table.hasContentText(n) catch false)
+        if !label {
+            note(.untransformed, at: n, as: name, by: $"announces `{name}`, from no Text")
+            return false
+        }
+        let want = ui.table.contentWords(n, from: ui.catalogs, for: ui.locale) catch null
+        return judge(n, as: name, by: want ?? "", for: ui.table.hasVerbatimContent(n) catch false, at: "announces")
+    }
+
+    /// `text`, which `n` shows or announces (`what`), against `want`, its Text resolved (`verbatim` when marked so).
+    /// Returns whether it passed.
+    bool judge(ref this, NodeId n, as string text, by string want, for bool verbatim, at string what) uses alloc {
+        if text != want {
+            note(.untransformed, at: n, as: text, by: $"{what} `{text}`, but its Text resolves to `{want}`")
+            return false
+        }
+        if !verbatim && !UiPseudoAudit.marked(text, as: mode) {
+            note(.untransformed, at: n, as: text, by: $"{what} `{text}`, a message without the pseudo-locale's mark")
+            return false
+        }
+        return true
+    }
+
+    /// Label `n` showing `shown`: an overflow finding when it does not fit its laid-out content box.
+    void checkFit(ref this, ref Ui ui, for NodeId n, as string shown) uses alloc {
+        return if shown == ""
+        let fit = ui.textFit(n) ?? return
+        return if fit.boxWidth == 0.0 && fit.boxHeight == 0.0
+        if fit.width > fit.boxWidth + 0.5 {
+            note(.overflow, at: n, as: shown, by: $"`{shown}` is {fit.width} points wide in a {fit.boxWidth} point box")
+        } else if fit.height > fit.boxHeight + 0.5 {
+            note(.overflow, at: n, as: shown, by: $"`{shown}` is {fit.height} points tall in a {fit.boxHeight} point box")
+        }
+    }
+
+    /// Adds a finding, unless the same kind, node and text is already one.
+    void note(ref this, UiFindingKind kind, at NodeId? node, as string text, by string message) uses alloc {
+        for f in findings {
+            continue if f.kind != kind || f.text != text
+            let a = f.node
+            if a is null && node is null {
+                return
+            }
+            if a is not null && node is not null {
+                return if (a ?? UiPseudoAudit.n0()) == (node ?? UiPseudoAudit.n0())
+            }
+        }
+        findings.append(UiFinding { kind: kind, node: node, text: text, message: message })
+    }
+
+    /// No node: a stand-in where an optional id is unwrapped after a null check.
+    static NodeId n0() => NodeId { slot: -1, generation: 0 }
+
+    /// Whether `text` carries the mark of pseudo-locale `mode`; always for `none`.
+    static bool marked(string text, as Pseudo mode) {
+        switch mode {
+            case .none: return true
+            case .accent: return text.startsWith("[") && text.endsWith("]")
+            case .rightToLeft: return text.startsWith("\u{200F}")
+        }
+    }
+
+    /// Whether `n` is a row of a text field or area: a label showing its typed content, user data.
+    static bool userData(ref Ui ui, for NodeId n) {
+        let up = (ui.table.parent(n) catch null) ?? return false
+        return ui.shownWords(n) is not null && ui.behaviour(up) == .field
+    }
+
+    /// `from` and every node under it, in tree order.
+    static void collect(ref Ui ui, from NodeId node, to ref List<NodeId> ids) uses alloc {
+        ids.append(node)
+        for c in ui.table.children(node) catch List<NodeId>() {
+            UiPseudoAudit.collect(ref ui, from: c, to: ref ids)
+        }
+    }
+}
