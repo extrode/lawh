@@ -37,11 +37,20 @@ public struct UiShape {
     public string text
 }
 
+/// A `path` call: `steps` (points) filled in `color` by `rule`, drawn after the frame's first `after` fills.
+public struct UiPath {
+    public i64 after
+    public u32 color
+    public FillRule rule
+    public List<PlatformPathStep> steps
+}
+
 /// What one frame drew: every call from the frame before's `present` to its own.
 public struct UiFrame {
     public List<UiFill> fills
     public List<UiRun> runs
     public List<UiShape> shaped
+    public List<UiPath> paths = List<UiPath>()
 
     /// The fills in `color`, in call order.
     public List<PlatformRect> rects(u32 color) uses alloc {
@@ -69,14 +78,24 @@ public struct UiFrame {
     }
 
     /// The frame drawn into a `width` by `height` point buffer scaled down by `scale` (whole points per pixel), for
-    /// a golden within 256 by 256: fills source-over in call order, each glyph a box 6 points wide and 7/10 of the
-    /// size of the frame's first shaped text (10 points when the frame shaped none), standing on its baseline; every
-    /// run gets that one height, so a wrong font size does not show. Not a picture of the text; a picture of where
-    /// everything went.
+    /// a golden within 256 by 256: fills and paths (anti-aliased by kit.ui.raster) source-over in call order, then
+    /// each glyph a box 6 points wide and 7/10 of the size of the frame's first shaped text (10 points when the frame
+    /// shaped none), standing on its baseline; every run gets that one height, so a wrong font size does not show. Not
+    /// a picture of the text; a picture of where everything went.
     public PixelBuffer raster(i32 width, by i32 height, for i32 scale) uses alloc {
         var buffer = PixelBuffer.make(width / scale, by: height / scale)
-        for f in fills {
-            UiFrame.paint(f.rect, as: f.color, to: ref buffer, by: scale)
+        var software = Software.make(GlyphSource.synthetic(), by: 0)
+        var next: i64 = 0
+        for i in 0..fills.length {
+            while next < paths.length && paths[next].after <= i {
+                UiFrame.fill(paths[next], to: ref buffer, by: scale, through: ref software)
+                next += 1
+            }
+            UiFrame.paint(fills[i].rect, as: fills[i].color, to: ref buffer, by: scale)
+        }
+        while next < paths.length {
+            UiFrame.fill(paths[next], to: ref buffer, by: scale, through: ref software)
+            next += 1
         }
         let size = shaped.length > 0 ? shaped[0].size : 10.0
         for r in runs {
@@ -101,6 +120,45 @@ public struct UiFrame {
             var x = left
             while x < right {
                 buffer.put(Blend.over(c, to: buffer.pixel(x, at: y)), at: x, by: y)
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    /// Fills `path` source-over into `buffer` at 1/`scale`: drawn by `software` into a clear buffer, then composited.
+    static void fill(UiPath path, to ref PixelBuffer buffer, by i32 scale, through ref Software software) uses alloc {
+        let s = f64(scale) / 64.0
+        var commands = List<PathCommand>()
+        for st in path.steps {
+            let verb: PathVerb = st.verb == .moveTo ? .moveTo : st.verb == .lineTo ? .lineTo
+                                 : st.verb == .cubicTo ? .cubicTo : .close
+            commands.append(PathCommand { verb: verb, x: i32(st.point.x / s + 0.5), y: i32(st.point.y / s + 0.5),
+                                          cx1: i32(st.control1.x / s + 0.5), cy1: i32(st.control1.y / s + 0.5),
+                                          cx2: i32(st.control2.x / s + 0.5), cy2: i32(st.control2.y / s + 0.5) })
+        }
+        let c = path.color
+        let prim = PathPrim { commands: move commands, rule: path.rule,
+                              fill: Rgba { r: u8((c >> 24) & 255), g: u8((c >> 16) & 255), b: u8((c >> 8) & 255),
+                                           a: u8(c & 255) } }
+        let b = prim.bounds().intersection(Rect { x: 0, y: 0, w: buffer.width, h: buffer.height })
+        return if b.isEmpty
+        var scratch = PixelBuffer.make(buffer.width, by: buffer.height)
+        var damage = List<Rect>()
+        damage.append(b)
+        var order = List<i32>()
+        order.append(0)
+        var prims = List<PathPrim>()
+        prims.append(move prim)
+        var chunks = List<Chunk>()
+        chunks.append(Chunk { extent: b, clip: b, box: null, runs: List<GlyphRun>(), paths: move prims })
+        software.draw(Frame { width: buffer.width, height: buffer.height, clear: Rgba { r: 0, g: 0, b: 0, a: 0 },
+                              damage: move damage, order: move order, recorded: 1 }, from: chunks.span, to: ref scratch)
+        var y = b.y
+        while y < b.bottom {
+            var x = b.x
+            while x < b.right {
+                buffer.put(Blend.over(scratch.pixel(x, at: y), to: buffer.pixel(x, at: y)), at: x, by: y)
                 x += 1
             }
             y += 1
@@ -165,6 +223,32 @@ public struct UiTest {
                     f.fills.append(UiFill { rect: PlatformRect { x: r.x + w, y: r.y + w, w: r.w - 2.0 * w, h: r.h - 2.0 * w },
                                             color: fill })
                 }
+            } else if line.startsWith("path ") {
+                let p = PlatformOptions.split(line, at: 32)
+                panic($"UiTest: bad call `{line}`") if p.length != 4
+                let n = i64.tryParse(p[3]) ?? panic($"UiTest: bad call `{line}`")
+                var path = UiPath { after: f.fills.length, color: UiTest.color(p[2]),
+                                    rule: p[1] == "evenodd" ? .evenOdd : .nonzero, steps: List<PlatformPathStep>() }
+                let zero = PlatformPoint { x: 0.0, y: 0.0 }
+                for _ in 0..n {
+                    let g = PlatformOptions.split(calls[i], at: 32)
+                    i += 1
+                    if g[0] == "M" || g[0] == "L" {
+                        panic($"UiTest: bad step `{calls[i - 1]}`") if g.length != 3
+                        path.steps.append(PlatformPathStep { verb: g[0] == "M" ? .moveTo : .lineTo,
+                                                             point: PlatformPoint { x: UiTest.number(g[1]), y: UiTest.number(g[2]) },
+                                                             control1: zero, control2: zero })
+                    } else if g[0] == "C" {
+                        panic($"UiTest: bad step `{calls[i - 1]}`") if g.length != 7
+                        path.steps.append(PlatformPathStep { verb: .cubicTo,
+                                                             point: PlatformPoint { x: UiTest.number(g[5]), y: UiTest.number(g[6]) },
+                                                             control1: PlatformPoint { x: UiTest.number(g[1]), y: UiTest.number(g[2]) },
+                                                             control2: PlatformPoint { x: UiTest.number(g[3]), y: UiTest.number(g[4]) } })
+                    } else {
+                        path.steps.append(PlatformPathStep { verb: .close, point: zero, control1: zero, control2: zero })
+                    }
+                }
+                f.paths.append(move path)
             } else if line.startsWith("shape ") {
                 let p = PlatformOptions.split(line, at: 32)
                 panic($"UiTest: bad call `{line}`") if p.length < 3

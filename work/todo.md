@@ -138,6 +138,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 011 T3l: look goldens cover LTR, English, regular density only; RTL, Arabic and compact-density sheets (`tests/golden/look/`) are left for later.
 - 011 T3l: the look's closest equivalents still need kit nodes: a menu-item builder (menus use buttons) and a `group` role for the status bar (it styles `.status`).
 - 011 T3k: the ring's focus colour is cached on the Ui (`ringFocus`) while the ring has `on-accent`, not re-read from the sheet.
-- 011 T3k: the testkit raster may not draw the checkbox tick path, so the checkbox goldens may show no mark (unverified).
-- 011 T3l: the testkit raster paints fills and glyph boxes only, so the icon and image look goldens show no path or picture; borders show only where the renderer emits them as fills.
+- 011 T3l: the testkit raster paints fills, paths and glyph boxes only, so the image look goldens show no picture; borders show only where the renderer emits them as fills.
+- 011 T3k: `scripts/check-look.sh --goldens` fails under the pinned Bayān 0.5.1 (`unsafe because` in src/kit/platform/appkit.byn is 0.5.2 syntax); the T3k goldens were drawn by its steps run with 0.5.2.
 - 011 T3l: `look-gen.byn` is ~1000 rules (each accent-reading rule gets a variant per accent guard); `Emitter.write` now splits sheets over 64 rules into `styleSheetPart<k>` functions because one function hit the 600 s C-compiler timeout. A guard-resolved var table at run time would cut the rule count.
