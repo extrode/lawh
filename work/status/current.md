@@ -12,6 +12,8 @@ worth seeing here rather than hiding, but it is the exception.
 
 - Spec 007 UI driver (`docs/specs/007-ui-driver/007-plan.md`), branch `feat/007-ui-driver`: /implement T1-T19.
 
+- Spec 012 localization (`docs/specs/012-localization/012-tasks.md`), branch `feat/012-localization`: /implement.
+
 Log (one line every 2 hours, newest last):
 
 - 2026-12-10 P1 path-deps smoke test passed (window demo through `local/lawh` matches its golden); grammar-lint
