@@ -26,7 +26,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
   `Locale` exist; lookup is id-indexed; select on plural and on any string argument works; arguments are
   FSI/PDI-isolated; spans come out as named runs; a missing message shows the marked name (dev) or source text
   (release); a no-argument message allocates nothing (measured by a test).
-- [ ] T7 Formats interface — files: `src/kit/locale/formats.byn`, `src/kit/platform/platform.byn` (fake table),
+- [x] T7 Formats interface — files: `src/kit/locale/formats.byn`, `src/kit/platform/platform.byn` (fake table),
   `tests/locale-formats.test.byn` — covers: R2, R4 — done when: number, currency, date, time, list, relative time
   through `Formats`; the fake gives exact `en`, `de-DE`, `ar` output; R2's acceptance ("1.234 files" with format
   locale de-DE) passes.
