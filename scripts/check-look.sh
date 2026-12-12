@@ -34,6 +34,10 @@ if [ "${1:-}" = "--goldens" ]; then
 fi
 
 target=src/kit/ui/control/look/look-gen.byn
+if grep -q 'closeOverlay(m)' driver/look/main.byn; then
+  echo "driver/look/main.byn closes its menu during setup, so it never shows"
+  exit 1
+fi
 mkdir -p tmp/look-check
 log=tmp/look-check/run.log
 raw=tmp/look-check/look-raw.byn
