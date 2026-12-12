@@ -170,3 +170,5 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-12 (Midad ask): a driven window's `event` lines go through Bayān's buffered `print`, so a run killed mid-way loses them; a driver watchdog that fails with a message was also asked for.
 - 2026-12-12 (Midad FYI): a no-op `resize:` (to the current size) and a `focus:in` while focused are logged by the snapshot (`--keys`) but not by a driven window, so the two event logs differ for such scripts.
 - 2026-12-12: `Native.typing`'s newline-to-Return case is no longer reached from a driven window's `text` step (fix/driven-control-text puts control text into the input view); only its test uses it.
+- Driven window, rare (1 in ~300, Midad at f4b646d): `mouse-down:695x217,text:68656c6c6f20` once logged `text` before `mouse down`. Both are posted with postEvent:atStart:NO, the mouse one as an NSEvent with timestamp 0 and the text one through a CGEvent with the current timestamp; a possible cause, unchecked.
+- Midad wish: driven drags that may leave the window (release outside); `mac.byn`/appkit drop points outside the content today.
