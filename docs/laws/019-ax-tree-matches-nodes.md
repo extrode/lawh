@@ -27,3 +27,6 @@ publisher (007 T3). The root keeps its box under `display: none` (it is the wind
 011 T6: value, selection and tick are capabilities; the proof gives a text value to any node and the toggle to random
 nodes, and its oracle reads none of them from the role. Mutation: tick `off` for slot 1 when ticked; L019 failed with
 "seed 5, step 34 (toggle): element 1: tick off want on".
+The proof also gives random nodes expand, choice, range, place and labelled-by, and flips the expanded and selected flags
+on any node; the oracle compares all of them. Mutation: `expanded` always false in `Table.axTree`; L019 failed with
+"seed 2, step 3 (capability): element 0: expanded false want true".
