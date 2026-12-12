@@ -118,6 +118,8 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Neon arch review 2026-12-11 (tmp/neon-review/arch-review.out): TextField copies the whole content per edit and per undo step and rebuilds FieldLayout.uniform (src/kit/ui/edit/field.byn:570-595); fine for form fields, not a base for Midad's buffer.
 - Neon arch review: `Renderer.render` -> `table.service()` zeroes every mark (src/kit/ui/node/node.byn:591/739/864); calling render before Styler.run/Layout.run drops pending work silently. A WindowTree facade enforcing style -> layout -> place -> render was suggested.
 - Neon arch review: `MacRole` (AX role strings) lives in kit.ui.node/ax.byn, a macOS detail in the cross-platform node table.
+- 2026-12-12 (011 T7): a right-to-left field row's line start uses the shaped line width, which ignores trailing spaces, so a caret after trailing spaces in an RTL field sits at the row's edge (`Ui.placeFields`, `src/kit/ui/control/ui.byn`).
+- 2026-12-12 (011 T7): window focus events (`focus in`/`out`) are not passed to text fields, so a field's selection stays `accent-subtle` and its caret keeps blinking while the window is in the background (`Ui.route`).
 - 2026-12-11 spec 011 gap: IME composition is not forwarded, so R5/LC2 "list updates keep the open IME composition" is untestable; needs its own spec (owner: build 011 now, gap later).
 - 2026-12-11 spec 011 gap: styled motion (`transition`, `animation`) and elevation (`box-shadow`) are `notSupportedYet` (`properties.byn:179-222`); controls change state instantly until a style-motion spec lands.
 - 2026-12-11 Bayān v0.5.1 never frees heap storage (evidence `tmp/009-rss.out`); fix on Bayān `feat/list-drop`. Keep long runs and generators bounded until the pin moves.
