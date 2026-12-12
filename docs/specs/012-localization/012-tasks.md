@@ -30,6 +30,10 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
   `tests/locale-formats.test.byn` — covers: R2, R4 — done when: number, currency, date, time, list, relative time
   through `Formats`; the fake gives exact `en`, `de-DE`, `ar` output; R2's acceptance ("1.234 files" with format
   locale de-DE) passes.
+  Record: owner OK'd a second download in chat on 2026-12-12 (18 files, 1,031,461 bytes,
+  `raw.githubusercontent.com/unicode-org/cldr-json/49.0.0/cldr-json/{cldr-dates-full,cldr-numbers-full,cldr-units-full,cldr-misc-full}/main/{en,de,ar}/`:
+  ca-gregorian, dateFields, numbers, currencies, units, listPatterns), vendored in `testdata/cldr/49.0.0/main/`;
+  the fake's `en`, `de`, `ar` strings must trace to these files.
 - [ ] T8 Message compiler and generated accessors — files: `tools/l10n/compile.byn`, `src/kit/l10n-gen.byn`,
   `tests/l10n-compile.test.byn` — covers: R1, R5, R6, R8 — done when: `Msg.<name>(args)` generated per source message
   with argument types; every R6 hard error and report has a fixture test; R6's acceptance (unknown name fails with
