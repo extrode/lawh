@@ -176,3 +176,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - `scripts/catalog-load-check.sh` counts `REPORT:` lines without checking they name the file; its `want()` message prints the wrong argument (spec 012 T20).
 - Attach `src/kit/localizations.txt` (and each app's) to `CFBundleLocalizations` when Lawh gets an app bundler (spec 012 R14, T22).
 - 012 R12: no test asserts that catalogs outside the locale chain are not loaded, and the T23 measurement does not cover it; `Catalogs.add` takes whatever the app gives it.
+- 012 T24: tools/l10n/watch.byn:7 header says watch takes the same arguments as compile.byn; it has no --space or --localizations.

@@ -99,7 +99,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [x] T23 Cost measurement — files: `tools/budget/`, `docs/architecture/<next>-localization.md` — covers: R12 —
   done when: startup, frame and binary size are measured before and after (kit catalog + CLDR tables), budgets set from
   the measurement and recorded.
-- [ ] T24 Docs and rule — files: `docs/architecture/<next>-localization.md`, `docs/constitution.md` — covers: R1,
+- [x] T24 Docs and rule — files: `docs/architecture/<next>-localization.md`, `docs/constitution.md` — covers: R1,
   R5 — done when: how to add a message, a language and a regional overlay, and how to run under pseudo-locales, are
   written; the constitution says interface text is `Text`, never `string`.
 - [x] T25 enact L027 Every shown or announced text is a catalog message or marked verbatim (L-a) — done when: owner
