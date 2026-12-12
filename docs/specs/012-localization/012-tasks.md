@@ -113,4 +113,4 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [x] T30 prove L029 via /prove (after T8) — done when: `laws-check.js --run` holds
 - [x] T31 enact L030 After any sequence of locale changes the UI equals a fresh start in the final locale (L-d) —
   done when: owner sets `status: enacted`
-- [ ] T32 prove L030 via /prove (after T13) — done when: `laws-check.js --run` holds
+- [x] T32 prove L030 via /prove (after T13) — done when: `laws-check.js --run` holds

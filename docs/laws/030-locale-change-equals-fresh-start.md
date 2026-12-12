@@ -5,6 +5,8 @@ status: enacted
 enacted: 2026-12-12
 kind: invariant
 scope: src/kit/locale/
+proof: tests/laws-locale.test.byn
+check: bash scripts/check-law.sh L030
 ---
 
 ## Statement
@@ -15,3 +17,6 @@ Focus, selection, scroll position and typed text are kept as they were before th
 ## Counterexample looks like
 Switching `en` -> `ar` -> `en` leaves one label in Arabic or the layout mirrored, while a fresh start in `en` shows
 every label in English, left to right.
+
+## Proof notes
+Seeded loop: 240 sequences of 1-6 changes over en, ar, de, he (setLocale, setCatalogs, field assignment + relocalize), each compared node by node with a fresh window (names, shown text, direction, boxes, glyphs, icon paths, accessibility tree) and focus, selection, scroll and typed text kept. Mutations: `Styler.setBase` not storing the direction, and `Table.relocalize` not marking content texts stale, each failed the property test with seed and sequence.
