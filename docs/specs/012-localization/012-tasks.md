@@ -21,7 +21,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
   `tests/locale-fluent.test.byn` — covers: R5, R6 — done when: messages, attributes, terms, comments, select
   expressions, placeables and span tags parse; every syntax error gives file, line and column; nesting depth and file
   size are bounded; bidi control characters in a translation are reported.
-- [ ] T6 Run-time catalog and resolution — files: `src/kit/locale/catalog.byn`, `src/kit/locale/text.byn`,
+- [x] T6 Run-time catalog and resolution — files: `src/kit/locale/catalog.byn`, `src/kit/locale/text.byn`,
   `tests/locale-catalog.test.byn` — covers: R1, R3, R4, R9, R11, R12 — done when: `Text` (message | verbatim) and
   `Locale` exist; lookup is id-indexed; select on plural and on any string argument works; arguments are
   FSI/PDI-isolated; spans come out as named runs; a missing message shows the marked name (dev) or source text
@@ -85,7 +85,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
   development diagnostic with file and line. Depends on 011 T3p; if T3p is not merged, this task waits.
 - [ ] T20 Corrupt and missing catalogs at run time — files: `src/kit/locale/catalog.byn` — covers: R11 — done when: a
   truncated catalog file falls back and is reported once; the app starts (R11 acceptance).
-- [ ] T21 XLIFF 2.0 exchange — files: `tools/l10n/xliff.byn`, `tests/l10n-xliff.test.byn` — covers: R13 — done
+- [x] T21 XLIFF 2.0 exchange — files: `tools/l10n/xliff.byn`, `tests/l10n-xliff.test.byn` — covers: R13 — done
   when: export and import keep notes, comments, placeholders and select branches; a six-branch plural round-trips
   losslessly; entities and DTDs rejected on import.
 - [ ] T22 Bundle localizations list — files: `tools/l10n/compile.byn` (emit `localizations.txt`), test — covers: R14 —
