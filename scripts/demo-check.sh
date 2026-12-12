@@ -88,3 +88,10 @@ else
   echo "demo-check: window demo output differs from testdata/demo/window.txt" >&2
   exit 1
 fi
+
+# A backing-scale change (`900x600r`, `resize 900 600 rescale`) sends the next frame in full: the first frame and the
+# one after the rescale are drawn, the same-size resize between them is skipped.
+"$win" --fake-host 900x600,900x600,900x600r > tmp/demo/window-rescale.txt
+frames=$(grep -c '^present$' tmp/demo/window-rescale.txt || true)
+[ "$frames" -eq 2 ] || { echo "demo-check: window demo drew $frames frames for a resize, a repeat and a rescale, expected 2" >&2; exit 1; }
+echo "demo-check: window demo, a rescale redraws in full (2 frames)"
