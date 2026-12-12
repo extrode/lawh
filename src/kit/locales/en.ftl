@@ -33,3 +33,9 @@ dialog-ok = OK
 
 # Dialog button: close the dialog and discard the change. Appears at the bottom of a dialog; up to 10 characters.
 dialog-cancel = Cancel
+
+## Announcements
+
+# Announced by a screen reader when the app's language changes while it runs; $name is the new language named in itself
+# (العربية, Deutsch). Not drawn; one short sentence.
+language-changed = Language changed to { $name }
