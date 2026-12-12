@@ -14,7 +14,16 @@
 #       when every measurement was taken, 1 naming those that could not be. Do not use the Mac while it runs (the
 #       driver check needs the Accessibility grant and posts input to the demo windows). macOS only.
 #
+#       `--compare <before-dir>` (spec 012 T23, R12) is a different run: it skips the driver check and the memory
+#       slopes, builds the window demo, the bidi-caret demo and tools/budget in <before-dir> (a checkout of the commit
+#       before the work, read-only here) and in this tree, and measures per tree the binary size of both demos, the
+#       window first frame (wall of `window --snapshot`, 10 runs, trees interleaved) and its peak resident bytes,
+#       and `budget frame 100 30` / `frame 1000 30` (median and p95, whole invocations alternated). It also times
+#       `budget lookup` (this tree only) at 10, 1,000 and 10,000 messages. Writes
+#       budget/<date>-<shortsha>-l10n.json with before, after and delta per metric.
+#
 #   BAYAN=<bayan with extern c> scripts/budget-macos.sh
+#   BAYAN=<bayan with extern c> scripts/budget-macos.sh --compare <before-dir>
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,14 +32,23 @@ cd "$root"
 bayan=${BAYAN:-}
 [[ -n "$bayan" ]] || { echo "budget-macos.sh: set BAYAN to a bayan with extern c" >&2; exit 2; }
 
+compare=""
+if [[ ${1:-} == --compare ]]; then
+  compare=${2:-}
+  [[ -d $compare ]] || { echo "budget-macos.sh: --compare needs the before checkout directory" >&2; exit 2; }
+  compare=$(cd "$compare" && pwd)
+fi
+
 dir=tmp/budget
 mkdir -p "$dir" budget
 log=$dir/build.log
 : >"$log"
 build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "budget: cannot build $1" >&2; exit 1; }; }
-build tools/budget/main.byn "$dir/budget"
-build demo/window/main.byn "$dir/window"
-build demo/bidi-caret/main.byn "$dir/bidi-caret"
+if [[ -z $compare ]]; then
+  build tools/budget/main.byn "$dir/budget"
+  build demo/window/main.byn "$dir/window"
+  build demo/bidi-caret/main.byn "$dir/bidi-caret"
+fi
 tool=$dir/budget
 "$bayan" test tools/budget/stats >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "budget: the arithmetic tests (tools/budget/stats) fail" >&2; exit 1; }
 
@@ -54,6 +72,118 @@ for _ in range(int(sys.argv[1])):
     print((time.monotonic_ns() - t) / 1e6, end=" ")
 ' "$@"
 }
+
+# finish <name suffix> <extra json line>: write budget/<date>-<sha><suffix>.json and exit.
+finish() {
+  sha=$(git rev-parse --short HEAD)
+  dirty=false
+  [[ -z $(git status --porcelain -- src tools demo driver scripts) ]] || dirty=true
+  out=budget/$(date +%F)-$sha$1.json
+  {
+    echo "{"
+    echo "  \"machine\": \"$(sysctl -n hw.model)\","
+    echo "  \"cpu\": \"$(sysctl -n machdep.cpu.brand_string)\","
+    echo "  \"macos\": \"$(sw_vers -productVersion) ($(sw_vers -buildVersion))\","
+    echo "  \"commit\": \"$sha\","
+    echo "  \"uncommitted_changes\": $dirty,"
+    echo "  \"bayan\": \"$("$bayan" --version 2>&1 | head -1)\","
+    [[ -z ${2:-} ]] || echo "  $2"
+    echo "  \"measurements_failed\": [$(for f in "${failed[@]+"${failed[@]}"}"; do printf '"%s",' "$f"; done | sed 's/,$//')],"
+    echo "  \"metrics\": {"
+    last=$((${#json[@]} - 1))
+    for i in "${!json[@]}"; do
+      if [[ $i == "$last" ]]; then echo "    ${json[$i]}"; else echo "    ${json[$i]},"; fi
+    done
+    echo "  }"
+    echo "}"
+  } >"$out"
+  cat "$out"
+  if [[ ${#failed[@]} -gt 0 ]]; then
+    echo "budget: could not measure: $(IFS=';'; echo "${failed[*]}")" >&2
+    exit 1
+  fi
+  echo "budget: wrote $out"
+  exit 0
+}
+
+# --compare: before and after trees, interleaved, for spec 012 R12.
+# metric <name> <unit> <before> <after>: one json entry with the delta.
+metric() {
+  awk -v n="$1" -v u="$2" -v b="$3" -v a="$4" 'BEGIN { printf "\"%s\": {\"unit\": \"%s\", \"before\": %s, \"after\": %s, \"delta\": %.3f, \"delta_pct\": %.1f}", n, u, b, a, a - b, (b == 0 ? 0 : (a - b) * 100 / b) }'
+}
+# median of the numbers given
+med() { field "$("$tool" stat "$@")" median; }
+if [[ -n $compare ]]; then
+  before_sha=$(cd "$compare" && git rev-parse --short HEAD) || { echo "budget: $compare is not a git checkout" >&2; exit 1; }
+  mkdir -p "$dir/before" "$dir/after"
+  buildin() { (cd "$1" && "$bayan" build "$2" -o "$root/$3") >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "budget: cannot build $2 in $1" >&2; exit 1; }; }
+  for side in before after; do
+    tree=$compare; [[ $side == after ]] && tree=$root
+    buildin "$tree" demo/window/main.byn "$dir/$side/window"
+    buildin "$tree" demo/bidi-caret/main.byn "$dir/$side/bidi-caret"
+    buildin "$tree" tools/budget/main.byn "$dir/$side/budget"
+  done
+  b=$dir/before a=$dir/after
+  tool=$a/budget
+  snap="$root/$dir/window-first.png"
+  wflags=(--size 900x560 --snapshot "$snap" --keys text:61)
+  # one untimed warm-up run of each binary
+  for side in before after; do
+    "$dir/$side/window" "${wflags[@]}" >/dev/null 2>&1
+    "$dir/$side/bidi-caret" --size 900x240 --keys text:61 --snapshot "$snap" --pasteboard "lawh.budget.$$" >/dev/null 2>&1
+    "$dir/$side/budget" frame 100 1 >/dev/null 2>&1
+  done
+  sz() { stat -f %z "$1" 2>/dev/null; }
+  for demo in window bidi-caret; do
+    sb=$(sz "$b/$demo"); sa=$(sz "$a/$demo")
+    if [[ -n $sb && -n $sa ]]; then json+=("$(metric "binary_$demo" bytes "$sb" "$sa")"); else failed+=("binary size of $demo"); fi
+  done
+  # window first frame, runs interleaved b, a, b, a, ...
+  tb="" ta=""
+  for _ in $(seq "$runs_first"); do
+    tb="$tb $(wall 1 "$b/window" "${wflags[@]}")"
+    ta="$ta $(wall 1 "$a/window" "${wflags[@]}")"
+  done
+  rb=$(rss "$b/window" "${wflags[@]}"); ra=$(rss "$a/window" "${wflags[@]}")
+  if [[ -n ${tb// /} && -n ${ta// /} ]]; then
+    lb=$("$tool" stat $tb); la=$("$tool" stat $ta)
+    json+=("$(metric window_first_frame_median ms "$(field "$lb" median)" "$(field "$la" median)")")
+    json+=("$(metric window_first_frame_p95 ms "$(field "$lb" p95)" "$(field "$la" p95)")")
+  else
+    failed+=("window demo first frame")
+  fi
+  if [[ -n $rb && -n $ra ]]; then json+=("$(metric window_peak_resident bytes "$rb" "$ra")"); else failed+=("window demo peak resident size"); fi
+  # Pipeline.frame, whole invocations alternated; the median of the invocations' medians and of their p95s
+  inv=5
+  for n in 100 1000; do
+    mb="" pb="" ma="" pa=""
+    for _ in $(seq "$inv"); do
+      lb=$("$b/budget" frame "$n" "$runs_frame"); la=$("$a/budget" frame "$n" "$runs_frame")
+      mb="$mb $(field "$lb" median_ms)"; pb="$pb $(field "$lb" p95_ms)"
+      ma="$ma $(field "$la" median_ms)"; pa="$pa $(field "$la" p95_ms)"
+    done
+    if [[ -n ${mb// /} && -n ${ma// /} ]]; then
+      json+=("$(metric "pipeline_frame_${n}_median" ms "$(med $mb)" "$(med $ma)")")
+      json+=("$(metric "pipeline_frame_${n}_p95" ms "$(med $pb)" "$(med $pa)")")
+    else
+      failed+=("Pipeline.frame $n nodes")
+    fi
+  done
+  # message lookup by catalog size (this tree only)
+  lk=""
+  declare -A pl ar sh
+  for n in 10 1000 10000; do
+    line=$("$a/budget" lookup "$n" 30)
+    pl[$n]=$(field "$line" plain_ns); ar[$n]=$(field "$line" arg_ns); sh[$n]=$(field "$line" shown_ns)
+    if [[ -z ${pl[$n]} || -z ${ar[$n]} || -z ${sh[$n]} ]]; then failed+=("lookup at $n messages"); continue; fi
+    lk="$lk\"messages_$n\": {\"messages_of_each_kind\": $n, \"samples\": 30, \"lookups_per_sample\": 10000, \"plain_ns\": ${pl[$n]}, \"arg_ns\": ${ar[$n]}, \"shown_ns\": ${sh[$n]}}, "
+  done
+  if [[ -n ${pl[10]:-} && -n ${pl[10000]:-} ]]; then
+    ratio=$(awk -v p0="${pl[10]}" -v p1="${pl[10000]}" -v a0="${ar[10]}" -v a1="${ar[10000]}" -v s0="${sh[10]}" -v s1="${sh[10000]}" 'BEGIN { printf "\"ratio_10000_over_10\": {\"plain\": %.3f, \"arg\": %.3f, \"shown\": %.3f}", p1 / p0, a1 / a0, s1 / s0 }')
+    json+=("\"message_lookup\": {\"what\": \"ns per Catalogs.resolve (plain, one-argument) and Catalogs.shown (plain) lookup, median of samples of 10000 lookups, this tree\", ${lk}${ratio}}")
+  fi
+  finish -l10n "\"before\": \"$before_sha\","
+fi
 
 # Pipeline.frame time and memory, 100 and 1,000 styled nodes.
 for n in 100 1000; do
@@ -109,30 +239,4 @@ else
   failed+=("text field input to updated frame (driver check printed no overhead line; see $dir/driver-check.out)")
 fi
 
-sha=$(git rev-parse --short HEAD)
-dirty=false
-[[ -z $(git status --porcelain -- src tools demo driver scripts) ]] || dirty=true
-out=budget/$(date +%F)-$sha.json
-{
-  echo "{"
-  echo "  \"machine\": \"$(sysctl -n hw.model)\","
-  echo "  \"cpu\": \"$(sysctl -n machdep.cpu.brand_string)\","
-  echo "  \"macos\": \"$(sw_vers -productVersion) ($(sw_vers -buildVersion))\","
-  echo "  \"commit\": \"$sha\","
-  echo "  \"uncommitted_changes\": $dirty,"
-  echo "  \"bayan\": \"$("$bayan" --version 2>&1 | head -1)\","
-  echo "  \"measurements_failed\": [$(for f in "${failed[@]+"${failed[@]}"}"; do printf '"%s",' "$f"; done | sed 's/,$//')],"
-  echo "  \"metrics\": {"
-  last=$((${#json[@]} - 1))
-  for i in "${!json[@]}"; do
-    if [[ $i == "$last" ]]; then echo "    ${json[$i]}"; else echo "    ${json[$i]},"; fi
-  done
-  echo "  }"
-  echo "}"
-} >"$out"
-cat "$out"
-if [[ ${#failed[@]} -gt 0 ]]; then
-  echo "budget: could not measure: $(IFS=';'; echo "${failed[*]}")" >&2
-  exit 1
-fi
-echo "budget: wrote $out"
+finish ""
