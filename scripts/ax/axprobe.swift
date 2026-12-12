@@ -17,8 +17,9 @@
 //                                      the window (`screencapture -l`) to <prefix>-<n>.png; then releases and puts the
 //                                      pointer back. Refuses (exit 5) when the corner is not this window's, or the drag
 //                                      would reach the Dock or the menu bar: it would go to another app.
-//   axprobe colour <in.png> <x> <y> <w> <h>   the commonest colour of those pixels in sRGB, `rrggbb`, and how many are
-//                                      light (every channel 0xe0 or more): a box's fill and its tick
+//   axprobe shrink <in.png> <x> <y> <w> <h> <f> <out.png>   pixels <x>,<y> (top left) <w>x<h> of <in.png> in sRGB,
+//                                      each <f>x<f> block averaged into one pixel (a 2x snapshot at a half-scale
+//                                      golden's size: f 4)
 //   axprobe content <in.png> <w> <h> <out.png>   the bottom <w>x<h> points of a window capture (the content view under
 //                                      the title bar) less its last 32 points, redrawn in sRGB. The window's rounded
 //                                      bottom corners (24 points measured, desktop behind them) are in those 32; a
@@ -193,20 +194,24 @@ case "drag" where args.count >= 5:
   post(.leftMouseUp, at)
   usleep(200_000)
   CGWarpMouseCursorPosition(home)
-case "colour" where args.count == 7:
+case "shrink" where args.count == 9:
   let img = readPNG(args[2])
-  let n = args[3...6].map { Int($0)! }
-  guard let c = img.cropping(to: CGRect(x: n[0], y: n[1], width: n[2], height: n[3])), c.width == n[2], c.height == n[3] else { fail("\(args[2]) is \(img.width)x\(img.height) px: no \(n[2])x\(n[3]) at \(n[0]),\(n[1])") }
-  let ctx = CGContext(data: nil, width: n[2], height: n[3], bitsPerComponent: 8, bytesPerRow: n[2] * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-  ctx.draw(c, in: CGRect(x: 0, y: 0, width: n[2], height: n[3]))
-  let px = ctx.data!.bindMemory(to: UInt8.self, capacity: n[2] * n[3] * 4)
-  var count: [Int: Int] = [:], light = 0
-  for i in 0..<(n[2] * n[3]) {
-    let r = Int(px[i * 4]), g = Int(px[i * 4 + 1]), b = Int(px[i * 4 + 2])
-    count[r << 16 | g << 8 | b, default: 0] += 1
-    if r >= 0xe0 && g >= 0xe0 && b >= 0xe0 { light += 1 }
-  }
-  print(String(format: "%06x %d", count.max { $0.value < $1.value }!.key, light))
+  let n = args[3...7].map { Int($0)! }
+  let f = n[4]
+  guard let c = img.cropping(to: CGRect(x: n[0], y: n[1], width: n[2], height: n[3])), c.width == n[2], c.height == n[3], n[2] % f == 0, n[3] % f == 0 else { fail("\(args[2]) is \(img.width)x\(img.height) px: no \(n[2])x\(n[3]) at \(n[0]),\(n[1]) in blocks of \(f)") }
+  let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+  let src = CGContext(data: nil, width: n[2], height: n[3], bitsPerComponent: 8, bytesPerRow: n[2] * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+  src.draw(c, in: CGRect(x: 0, y: 0, width: n[2], height: n[3]))
+  let ow = n[2] / f, oh = n[3] / f
+  let dst = CGContext(data: nil, width: ow, height: oh, bitsPerComponent: 8, bytesPerRow: ow * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+  let i = src.data!.bindMemory(to: UInt8.self, capacity: n[2] * n[3] * 4)
+  let o = dst.data!.bindMemory(to: UInt8.self, capacity: ow * oh * 4)
+  for y in 0..<oh { for x in 0..<ow { for k in 0..<4 {
+    var sum = 0
+    for j in 0..<f { for b in 0..<f { sum += Int(i[((y * f + j) * n[2] + x * f + b) * 4 + k]) } }
+    o[(y * ow + x) * 4 + k] = UInt8((sum + f * f / 2) / (f * f))
+  } } }
+  writePNG(dst.makeImage()!, args[8])
 case "content" where args.count == 6:
   // A window capture (`screencapture -l<id> -o`) is the title bar over the content view: the bottom <w>x<h> points.
   let img = readPNG(args[2])
@@ -217,5 +222,5 @@ case "content" where args.count == 6:
   guard ch <= img.height, ch > corner, let c = img.cropping(to: CGRect(x: 0, y: img.height - ch, width: img.width, height: ch - corner)) else { fail("\(args[2]) is \(img.width)x\(img.height) px, not a \(args[3]) points wide window with \(args[4]) of content") }
   writePNG(c, args[5])
 default:
-  fail("usage: axprobe check | tabs <pid> <n> | window <pid> | move <pid> <x>,<y> … | close <pid> | crop <in.png> <x> <y> <w> <h> <ow> <oh> <out.png> | drag <pid> <prefix> <dx>,<dy> … | colour <in.png> <x> <y> <w> <h> | content <in.png> <w> <h> <out.png>", 2)
+  fail("usage: axprobe check | tabs <pid> <n> | window <pid> | move <pid> <x>,<y> … | close <pid> | crop <in.png> <x> <y> <w> <h> <ow> <oh> <out.png> | drag <pid> <prefix> <dx>,<dy> … | shrink <in.png> <x> <y> <w> <h> <f> <out.png> | content <in.png> <w> <h> <out.png>", 2)
 }

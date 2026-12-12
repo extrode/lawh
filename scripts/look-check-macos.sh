@@ -11,7 +11,7 @@
 #       text, the title bar, the field, the area's text, the title bar); the shapes it set, its `pointer` lines under
 #       --log-events, must be arrow arrow text arrow text text arrow.
 #       Checkbox: the ticked Wrap checkbox of the unresized window's capture matches its snapshot (pixel-parity), and
-#       the snapshot's box fill, page colour and tick match the committed tests/golden/look/checkbox-light.png.
+#       the snapshot's box at half scale matches the committed tests/golden/look/checkbox-light.png (pixel-parity).
 #       Focus: driven windows lose the keyboard (`focus:out`) and get it back (`focus:in`); their own last frames
 #       (--snapshot) must show no focus ring and no caret while out, and both again once in.
 #       Then scripts/driver-look-macos.sh (spec 011 T7).
@@ -141,21 +141,30 @@ for c in "${cases[@]}"; do
     || { echo "look-check: resize $name ($size): the window on screen differs from its snapshot" >&2; tail -3 "$dir/$name-parity.txt" >&2; fail=1; }
 done
 
-# Checkbox: Wrap's box is at 14,104 points, 16 by 16; its pixels with 4 points round them, then the fill inside
-# its corners, the page above it, and the light tick pixels against the golden's ticked default box (E, at 3,10).
-pix() { "$probe" crop "$1" 48 408 80 80 80 80 "$2" && sips -s format bmp "$2" --out "${2%.png}.bmp" >/dev/null; }
+# Checkbox: Wrap's box is at 14,104 points, 16 by 16, so 28,208 px at 2x. Its pixels with 4 points round them on
+# screen against its snapshot; then the snapshot's box at the golden's half scale (4x4 px blocks averaged) against
+# the golden's ticked default box E, at 6,20 px there, 10x10 px with 1 px of page round it. Kit.ui.testkit's raster
+# draws the box's 4 pt radius square at that scale, so the 4 corner pixels (measured: 145 off) are left out: the
+# box is compared as two bands, the middle columns and the middle rows, each across the whole box and its page.
+pix() { "$probe" crop "$1" 20 200 48 48 48 48 "$2" && sips -s format bmp "$2" --out "${2%.png}.bmp" >/dev/null; }
 pix "$dir/still-capture-content.png" "$dir/box-capture.png" && pix "$dir/still-snap-content.png" "$dir/box-snap.png" \
   && "$dir/pixel-parity" "$dir/box-capture.bmp" "$dir/box-snap.bmp" >"$dir/box-parity.txt" 2>&1 \
   || { echo "look-check: checkbox: the box on screen differs from its snapshot" >&2; tail -3 "$dir/box-parity.txt" >&2; fail=1; }
 golden=tests/golden/look/checkbox-light.png
-read -r fill tick < <("$probe" colour "$dir/still-snap.png" 32 212 24 24)
-read -r gfill gtick < <("$probe" colour "$golden" 8 22 6 6)
-page=$("$probe" colour "$dir/still-snap.png" 24 204 40 2 | cut -d' ' -f1)
-gpage=$("$probe" colour "$golden" 6 20 10 1 | cut -d' ' -f1)
-if [[ $fill != "$gfill" || $page != "$gpage" || $tick == 0 || $gtick == 0 ]]; then
-  echo "look-check: checkbox: the snapshot's box is $fill on $page with $tick tick pixels, $golden's $gfill on $gpage with $gtick" >&2
-  fail=1
-fi
+bands=(
+  "cols|32 204 24 40|8 20 6 10"
+  "rows|24 212 40 24|6 22 10 6"
+)
+for b in "${bands[@]}"; do
+  IFS='|' read -r name snap gold <<<"$b"
+  read -r gx gy gw gh <<<"$gold"
+  "$probe" shrink "$dir/still-snap.png" $snap 4 "$dir/box-$name-snap.png" \
+    && "$probe" crop "$golden" "$gx" "$gy" "$gw" "$gh" "$gw" "$gh" "$dir/box-$name-golden.png" || { fail=1; continue; }
+  sips -s format bmp "$dir/box-$name-snap.png" --out "$dir/box-$name-snap.bmp" >/dev/null
+  sips -s format bmp "$dir/box-$name-golden.png" --out "$dir/box-$name-golden.bmp" >/dev/null
+  "$dir/pixel-parity" "$dir/box-$name-snap.bmp" "$dir/box-$name-golden.bmp" >"$dir/box-$name-parity.txt" 2>&1 \
+    || { echo "look-check: checkbox: the snapshot's box ($name) differs from $golden" >&2; tail -1 "$dir/box-$name-parity.txt" >&2; fail=1; }
+done
 
 # Focus. A driven window is never really key; focus:out and focus:in stand for the window losing and regaining it
 # (004-ui-testing.md). Each case's region of the app's last frame: the ring round Cancel after a Tab, the caret in

@@ -128,14 +128,16 @@ building) or the terminal lacks Accessibility or Screen Recording permission, an
   window (`mouseEvent`), and a driven window drops the plain moves that carry the window, the real pointer's, so the
   owner's pointer adds no lines. Proven by breaking it: `Native.outsideShape` returning null gives `arrow arrow text
   text text` (no title bar arrow); without `Ui.hover`'s `setPointer` it gives `arrow arrow`.
-- Checkbox: the ticked Wrap box of the still case, 40x40 points round it, must match between the capture and the
-  snapshot within pixel-parity. The snapshot is CoreGraphics at 2x; the look golden
-  (`tests/golden/look/checkbox-light.png`) is kit.ui.testkit's software raster at half scale, with the box's edge
-  half a pixel off the grid and the tick drawn from other samples, so no crop of one matches the other within
-  pixel-parity (measured: 28 pixels over 40). The golden check compares what both draw: `axprobe colour` gives the
-  commonest colour inside the box's corners, the page's above it, and the count of light (tick) pixels; fill and
-  page must be equal (2457d6 on f5f5f7) and both must have a tick. Proven by emptying the light
-  `checkbox:checked::part(box)` rule in `look-gen.byn`: the snapshot's box is ffffff, the golden's 2457d6.
+- Checkbox: the ticked Wrap box of the still case (14,104 points, 16x16) with 4 points round it, 48x48 px at 2x,
+  must match between the capture and the snapshot within pixel-parity (measured: 0 pixels over 3). Then the
+  snapshot's box against the look golden (`tests/golden/look/checkbox-light.png`, its ticked default box E with
+  1 px of page round it, 10x10 px), within pixel-parity: the golden is kit.ui.testkit's software raster at half
+  scale, so `axprobe shrink` averages each 4x4 px block of the 2x snapshot into one pixel. That raster draws the
+  box's 4 pt radius square at that scale, so the box's 4 corner pixels differ by 145 (the whole 10x10 fails on
+  exactly those 4); the check compares two bands that leave only them out, the middle 6 columns and the middle 6
+  rows, each across the box and its page. Measured: 4 pixels over 3 in each (max 28, beside the corners), 0 over
+  40. Proven by emptying the `checkbox::part(box)` rule (order 261) in `look-gen.byn`: 39 and 36 pixels over 3
+  (max 209).
 - Focus loss: a window driven by `--ui-script` is never key (activation policy prohibited; measured: `makeKey`
   leaves `isKeyWindow` false, and a regular app started from the terminal stayed non-key for 6 s, `AXFrontmost`
   failing with -25201). So the check drives the flag instead: `focus:out` makes the host count the window as not key
@@ -153,7 +155,9 @@ building) or the terminal lacks Accessibility or Screen Recording permission, an
   in a screen's visible frame (off the Dock and the menu bar), and puts the pointer back. The top-left 300x200
   points of each capture's content must equal the 720x560 snapshot's: the layout there is the same at every size,
   so a stale frame passes and a stretched one does not. Measured: 0 pixels over 3 at 800x620, 880x680 and 760x590.
-  Whether removing `setContentsGravity` fails it is not yet measured.
+  Proven by breaking it (2026-12-12, the owner's run): with `setContentsGravity` removed the captures during the
+  drag show the controls scaled up; captures 1 to 3 have 79829, 99844 and 54454 pixels over 3 (max 227), the
+  capture before the drag 0.
 
 Only the processes the script starts are stopped, by pid (a `trap` on exit), and their windows close with them. The
 Tab walk's window, and with `--live-drag` the drag's, comes to the front for a few seconds.
