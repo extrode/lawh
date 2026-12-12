@@ -32,7 +32,11 @@ cmp -s "$fresh/cldr-gen.byn" src/kit/locale/cldr-gen.byn || { echo "src/kit/loca
 
 # One compile --check per package. Today only the kit; an app package gets its own line here (its catalogs, its
 # l10n-gen.byn, --use for its sources, --library/--prefix for the overrides).
-"$bayan" run tools/l10n/compile.byn -- --source src/kit/locales/en.ftl --out src/kit/l10n-gen.byn --check >"$fresh/compile.log" 2>&1 || { cat "$fresh/compile.log"; status=1; }
+overlays=()
+for f in src/kit/locales/*.ftl; do
+  [ "$f" = src/kit/locales/en.ftl ] || overlays+=(--overlay "$f")
+done
+"$bayan" run tools/l10n/compile.byn -- --source src/kit/locales/en.ftl --out src/kit/l10n-gen.byn --check ${overlays[@]+"${overlays[@]}"} >"$fresh/compile.log" 2>&1 || { cat "$fresh/compile.log"; status=1; }
 
 [ $status -eq 0 ] && echo "generated files: fresh run identical, sums match, catalogs compile"
 exit $status
