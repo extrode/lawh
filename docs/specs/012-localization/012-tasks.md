@@ -97,15 +97,15 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [ ] T24 Docs and rule — files: `docs/architecture/<next>-localization.md`, `docs/constitution.md` — covers: R1,
   R5 — done when: how to add a message, a language and a regional overlay, and how to run under pseudo-locales, are
   written; the constitution says interface text is `Text`, never `string`.
-- [ ] T25 enact L027 Every shown or announced text is a catalog message or marked verbatim (L-a) — done when: owner
+- [x] T25 enact L027 Every shown or announced text is a catalog message or marked verbatim (L-a) — done when: owner
   sets `status: enacted`
 - [ ] T26 prove L027 via /prove (after T16) — done when: `laws-check.js --run` holds
-- [ ] T27 enact L028 Lookup never returns empty for any chain and source message (L-b) — done when: owner sets
+- [x] T27 enact L028 Lookup never returns empty for any chain and source message (L-b) — done when: owner sets
   `status: enacted`
 - [ ] T28 prove L028 via /prove (after T6) — done when: `laws-check.js --run` holds
-- [ ] T29 enact L029 Every argument a translation uses is declared by its source with a compatible type (L-c) — done
+- [x] T29 enact L029 Every argument a translation uses is declared by its source with a compatible type (L-c) — done
   when: owner sets `status: enacted`
 - [ ] T30 prove L029 via /prove (after T8) — done when: `laws-check.js --run` holds
-- [ ] T31 enact L030 After any sequence of locale changes the UI equals a fresh start in the final locale (L-d) —
+- [x] T31 enact L030 After any sequence of locale changes the UI equals a fresh start in the final locale (L-d) —
   done when: owner sets `status: enacted`
 - [ ] T32 prove L030 via /prove (after T13) — done when: `laws-check.js --run` holds
