@@ -60,8 +60,9 @@ is that table, headless, before anything can open a window.
 
 - R1: Given a node removed and a new node inserted, when ids are compared, then the new id differs from every id
   still referenced, and looking up the old id reports it as gone.
-- R5/R6: Given a 10,000-node tree and a state change on one leaf at depth d, when the walk runs, then it visits at
-  most d + (siblings along the path) nodes, counted by the walk itself.
+- R5/R6: Given a 10,000-node tree and a state change on one leaf at depth d (the root at depth 0), when the walk
+  runs, then it visits at most 1 + d + (siblings along the path) nodes, counted by the walk itself: the root once,
+  plus every child of every node on the path.
 - R8: Given a serviced table, when an empty frame runs, then the visit count is 1.
 - R9: Given a dynamic region re-evaluated with different contents, then every node outside it has the same id and no
   pending mark.
@@ -93,7 +94,7 @@ it cleared, in pre-order, and the ids removed since the last service.
   be a concrete struct-of-arrays? (plan) (ccc proposal: concrete struct of arrays; no generics needed)
 - R6 says "at most d + (siblings along the path)". With the root at depth 0 the walk visits the root plus every
   child of every node on the path, 1 + d + siblings. Is the root counted in d? (ccc proposal: yes; the tests assert
-  1 + d + siblings with the root at depth 0)
+  1 + d + siblings with the root at depth 0) Settled 2026-12-12: the R5/R6 acceptance now reads 1 + d + siblings.
 - R9 says nodes outside a re-evaluated region have "no pending mark", but the region's ancestors must carry the
   descendant mark for the walk to reach it. (ccc proposal: "pending" means style, layout or paint; ancestors carry
   only `descendant`)
