@@ -104,7 +104,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
   written; the constitution says interface text is `Text`, never `string`.
 - [x] T25 enact L027 Every shown or announced text is a catalog message or marked verbatim (L-a) — done when: owner
   sets `status: enacted`
-- [ ] T26 prove L027 via /prove (after T16) — done when: `laws-check.js --run` holds
+- [x] T26 prove L027 via /prove (after T16) — done when: `laws-check.js --run` holds
 - [x] T27 enact L028 Lookup never returns empty for any chain and source message (L-b) — done when: owner sets
   `status: enacted`
 - [x] T28 prove L028 via /prove (after T6) — done when: `laws-check.js --run` holds
