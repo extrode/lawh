@@ -167,10 +167,10 @@ for b in "${bands[@]}"; do
 done
 
 # Focus. A driven window is never really key; focus:out and focus:in stand for the window losing and regaining it
-# (004-ui-testing.md). Each case's region of the app's last frame: the ring round Cancel after a Tab, the caret in
+# (004-ui-testing.md). Each run first dismisses the menu the scene opens with, by Escape. Each case's region of the app's last frame: the ring round Cancel after a Tab, the caret in
 # the field after a click (inside its border, which keeps its focus colour). Out must equal the unfocused frame;
 # in must differ from it.
-"$dir/look" --size 720x560 --keys wait:10 --snapshot "$root/$dir/focus-base.png" >"$dir/focus-base.out" 2>&1 \
+"$dir/look" --size 720x560 --keys escape,wait:10 --snapshot "$root/$dir/focus-base.png" >"$dir/focus-base.out" 2>&1 \
   || { echo "look-check: focus: the snapshot run failed" >&2; fail=1; }
 focus=(
   "ring|tab|0 120 200 90"
@@ -179,7 +179,7 @@ focus=(
 for c in "${focus[@]}"; do
   IFS='|' read -r name first box <<<"$c"
   for k in out in; do
-    script="$first,wait:300,focus:out,wait:300"
+    script="escape,wait:300,$first,wait:300,focus:out,wait:300"
     [[ $k == in ]] && script+=",focus:in,wait:300"
     "$dir/look" --size 720x560 --log-events --ui-script "$script" --snapshot "$root/$dir/focus-$name-$k.png" >"$dir/focus-$name-$k.out" 2>&1 \
       || { echo "look-check: focus $name $k: the driven run failed" >&2; fail=1; continue; }
