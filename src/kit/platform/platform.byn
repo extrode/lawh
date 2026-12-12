@@ -1,8 +1,8 @@
 // kit.platform: Lawh's one way to the OS (docs/architecture/001-platform-boundary.md). Five calls: shapeRun,
 // drawGlyphs, fillRect, present, nextEvent. Lawh decides layout; the host only executes.
 //
-// On macOS the native backend (appkit.byn) makes the calls itself through Bayān FFI: `Platform.window` opens a
-// window, `Platform.snapshot` draws off-screen to a PNG. The stdio backend talks to the stand-in host process
+// The native backend lives in kit.platform.macos (src/kit/platform/macos/), behind `IPlatformHost`, so this module
+// imports nothing Apple and links on every target; only macOS entry points import it. The stdio backend talks to the stand-in host process
 // (demo/bidi-caret/macos/) with calls as lines over stdout and replies and events on stdin, until that host is
 // deleted. A reply the module cannot parse panics: the host is broken, and going on would draw garbage.
 
@@ -59,7 +59,8 @@ public enum EventKind {
 /// `x`, `y` the pointer position (the coordinates of mouse events) and `dx`, `dy` the scroll in points, with the sign
 /// of NSEvent's `scrollingDeltaX`/`scrollingDeltaY`: the OS has already applied the user's natural-scrolling setting,
 /// so a positive `dy` is content moving down. `precise` is whether the device gives pixel deltas (a trackpad); a
-/// wheel's line deltas arrive already converted to points.
+/// wheel's line deltas arrive already converted to points. `rescale` marks a `resize` at an unchanged size whose
+/// backing scale changed: the pixels must be drawn again.
 public struct PlatformEvent {
     public EventKind kind
     public string    key = ""
@@ -80,9 +81,10 @@ public struct PlatformEvent {
     public i64       button = 0
     /// For `control`: the control the event came from, its node's `Access.key`; -1 for none.
     public i64       source = -1
+    public bool      rescale = false
 
     /// The event as the event line that gives it (`key left`, `text 61`, `mouse down 40 60`, `mouse down 40 60 shift`,
-    /// `mouse down 40 60 clicks 2 button 1`, `scroll 0 -12.5 at 40 60 precise cmd`, `resize 900 240`, `tick 1.5`, `focus in`, `quit`,
+    /// `mouse down 40 60 clicks 2 button 1`, `scroll 0 -12.5 at 40 60 precise cmd`, `resize 900 240`, `resize 900 240 rescale`, `tick 1.5`, `focus in`, `quit`,
     /// `control press 4294967299`, `control change 12 text 61 at 0.5 0`); numbers in whole points when they are
     /// whole. A mouse line's `shift`, `ctrl`, `alt`, `cmd`, `clicks` and `button` parts, a scroll line's `precise` and
     /// modifiers, and a control line's `text` and `at` parts appear only when not the default.
@@ -94,7 +96,7 @@ public struct PlatformEvent {
         switch kind {
             case .key: return $"key {key}"
             case .text: return back > 0 ? $"text {platformHex(text)} back {back}" : $"text {platformHex(text)}"
-            case .resize: return $"resize {platformNumber(x)} {platformNumber(y)}"
+            case .resize: return $"resize {platformNumber(x)} {platformNumber(y)}{rescale ? " rescale" : ""}"
             case .mouseDown: return $"mouse down {platformNumber(x)} {platformNumber(y)}{held}"
             case .mouseUp: return $"mouse up {platformNumber(x)} {platformNumber(y)}{held}"
             case .mouseMove: return $"mouse move {platformNumber(x)} {platformNumber(y)}{held}"
@@ -200,6 +202,43 @@ public struct PlatformPathStep {
     public PlatformPoint control2
 }
 
+/// What `Platform` calls on a native host; kit.platform.macos implements it with AppKit, CoreText and CoreGraphics.
+/// `window` is 0 when the host has no window (a snapshot): events then come from the list it was given, and when they
+/// run out the last frame is written with `writeImage`. A field `Platform` read on the host is a getter here.
+public interface IPlatformHost {
+    i64 window
+    List<ShapedGlyph> shape(ref this, ReadOnlySpan<u8> text, at f64 size, bool rtl) uses alloc
+    void draw(ref this, List<u32> glyphs, from i64 font, at List<PlatformPoint> points, as u32 color) uses alloc
+    void fill(ref this, PlatformRect rect, as u32 color) uses alloc
+    void fillRounded(ref this, PlatformRect rect, at f64 radius, by f64 border, as u32 fill, for u32 ring) uses alloc
+    void fillPath(ref this, List<PlatformPathStep> steps, as u32 color, bool evenOdd) uses alloc
+    void drawImage(ref this, ReadOnlySpan<u8> pixels, at i32 width, by i32 height, to PlatformRect rect, as u8 alpha) uses alloc
+    void show(ref this)
+    PlatformEvent next(ref this) uses alloc, console
+    void writeImage(ref this) uses alloc, console
+    /// The bitmap's size in points; `resize` gives it a new one.
+    f64 surfaceWidth()
+    f64 surfaceHeight()
+    void resize(ref this, f64 newWidth, by f64 newHeight)
+    /// The `--driver` test channel: whether it is on, the frames shown so far, a line written to it, and the
+    /// program's answer to the last `request` taken.
+    bool channelOn()
+    i64 shown()
+    void writeLine(ref this, string line) uses alloc
+    void answer(ref this)
+    void publish(ref this, List<PlatformAxNode> nodes, by ReadOnlySpan<i64> order) uses alloc
+    /// `Platform.wantTicks` and `Platform.wakeIn` (`seconds` from now).
+    void wantTicks(ref this, bool on)
+    void wakeIn(ref this, f64 seconds)
+    string clipboard(ref this, bool primary) uses alloc
+    void releaseBoard(ref this) uses alloc
+    void setClipboard(ref this, string s, bool primary) uses alloc
+    void setPointer(ref this, PointerShape shape) uses alloc
+    PlatformSettings settings(ref this) uses alloc
+    /// `--pasteboard` and `--log-events` (`PlatformOptions`), set once after the host opens.
+    void configure(ref this, string pasteboard, bool logPointer)
+}
+
 enum Backend {
     stdio
     scripted
@@ -233,7 +272,8 @@ public struct Platform {
     /// Print `event <line>` on stdout for every event `nextEvent` gives (`PlatformEvent.line`): what a UI check
     /// compares between a driven window and a snapshot.
     public bool logEvents = false
-    NativeHost host
+    /// The native host; null for the other backends.
+    Owned<dyn IPlatformHost>? host
     /// The clipboard and the primary selection when there is no window (fake, scripted, stdio, snapshot).
     string general = ""
     string primarySelection = ""
@@ -249,7 +289,7 @@ public struct Platform {
         for _ in 0..platformChunk {
             input.append(0)
         }
-        return Platform { backend: .stdio, input: move input, feed: List<u8>(), events: List<string>(), calls: List<string>(), published: List<PlatformAxNode>(), host: NativeHost.none(), given: PlatformSettings {} }
+        return Platform { backend: .stdio, input: move input, feed: List<u8>(), events: List<string>(), calls: List<string>(), published: List<PlatformAxNode>(), host: null, given: PlatformSettings {} }
     }
 
     /// A host whose replies and events are the bytes `feed`; calls go to `calls`. Tests the real reply parser.
@@ -270,39 +310,41 @@ public struct Platform {
         return p
     }
 
-    /// A macOS window `width` by `height` points titled `title`, drawn through CoreText and CoreGraphics. The first
-    /// event is a `resize` to its size; closing it gives `quit`.
-    public static Platform window(string title, at f64 width, by f64 height) uses alloc {
+    /// A native host: `host` draws and, when it has a window, gives the events; otherwise each `events` line is the
+    /// next event (as `fake` takes them). kit.platform.macos opens one with `NativePlatform.window`, `.driven`,
+    /// `.channel` or `.snapshot`.
+    public static Platform native(move Owned<dyn IPlatformHost> host, from move List<string> events) uses alloc {
         var p = stdio()
         p.backend = .native
-        p.host = NativeHost.opened(title, at: width, by: height)
+        p.host = move host
+        p.events = move events
         return p
     }
 
-    /// A real window, as `window` opens one but not made active, driven by `events` (lines as `fake` takes them):
-    /// each is posted to the app's own queue as an NSEvent (keys through the inverse of the key table, mouse points
-    /// flipped to AppKit's), or done to the window (`resize` sets the content size, `quit` closes it), when the
-    /// program waits for an event and AppKit has none. After the last, the last frame is written to `png` (when not
-    /// "") and the event is `quit`. For UI checks of the real event path (docs/architecture/004-ui-testing.md).
-    public static Platform driven(move List<string> events, to string png, for string title, at f64 width, by f64 height) uses alloc {
-        var p = stdio()
-        p.backend = .native
-        p.host = NativeHost.scripted(move events, to: png, for: title, at: width, by: height)
-        return p
-    }
-
-    /// A window as `driven` opens one (shown, never active) for the test channel on stdin and stdout (spec 007):
-    /// requests come in as lines (`DriverRequest`), and `ready`, `frame`, `idle`, `ok`, `err` and the program's
-    /// answers go out. Each frame the program gives `publish` is its accessibility tree.
-    public static Platform channel(string title, at f64 width, by f64 height) uses alloc {
-        var p = stdio()
-        p.backend = .native
-        p.host = NativeHost.listening(title, at: width, by: height)
-        return p
+    /// `--pasteboard` and `--log-events` for the native host, if there is one (`NativePlatform.open`).
+    public void configure(ref this, string pasteboard, bool logPointer) {
+        if let h = host {
+            h.configure(pasteboard, logPointer: logPointer)
+        }
     }
 
     /// Whether this is a `driver` window: `answer` acts only then.
-    public bool hasChannel => backend == .native && host.channel.on
+    public bool hasChannel => hostChannel()
+
+    bool hostChannel() {
+        if let h = host {
+            return h.channelOn()
+        }
+        return false
+    }
+
+    /// Whether the native host has a window (not a snapshot).
+    bool hostWindow() {
+        if let h = host {
+            return h.window != 0
+        }
+        return false
+    }
 
     /// Answers the `request` event the program was given (`node 3`, `none`, `ok`, `err <text>`). Without a
     /// channel it is recorded in `calls`.
@@ -311,8 +353,10 @@ public struct Platform {
             calls.append(line)
             return
         }
-        host.channel.asked = false
-        host.writeLine(line)
+        if let h = host {
+            h.answer()
+            h.writeLine(line)
+        }
     }
 
     /// Whether `publish` gives the tree to the window: on the native backend when there is a window, whether or
@@ -325,7 +369,7 @@ public struct Platform {
 
     /// `publishesToWindow` for this platform; the fake backend counts as a window with no channel.
     bool windowPublishes => Platform.publishesToWindow(native: backend == .native || backend == .fake,
-                                                       window: host.window != 0 || backend == .fake, channel: hasChannel)
+                                                       window: hostWindow() || backend == .fake, channel: hasChannel)
 
     /// Publishes the accessibility tree `nodes` (`Access.nodes`), children front to back by paint order `order`
     /// (`Access.keys`), as NSAccessibilityElements of a native window, with or without a `--driver` channel, and
@@ -333,27 +377,12 @@ public struct Platform {
     public void publish(ref this, move List<PlatformAxNode> nodes, by ReadOnlySpan<i64> order) uses alloc {
         if windowPublishes {
             windowTrees += 1
-            if backend == .native {
-                host.publish(nodes, by: order)
+            if let h = host {
+                h.publish(nodes, by: order)
                 return
             }
         }
         published = move nodes
-    }
-
-    /// No window: a `width` by `height` point bitmap drawn as `window` draws, given `resize <width> <height>` and
-    /// then each `events` line (as `fake` takes them). When the program asks for an event and none is left, the last
-    /// presented frame is written to `png` and the event is `quit`; with no frame presented it panics. A `quit` line
-    /// writes it too, and a `resize` line gives the bitmap the new size.
-    public static Platform snapshot(move List<string> events, to string png, at f64 width, by f64 height) uses alloc {
-        var p = stdio()
-        p.backend = .native
-        p.host = NativeHost.hidden(png, at: width, by: height)
-        p.events.append($"resize {i64(width)} {i64(height)}")
-        for e in events {
-            p.events.append(e)
-        }
-        return p
     }
 
     void emit(ref this, string line) uses alloc, console {
@@ -416,7 +445,9 @@ public struct Platform {
         for i in 0..text.length {
             panic($"kit.platform.shapeRun: a run holds no line break (byte {i})") if text[i] == 10 || text[i] == 13
         }
-        return host.shape(text, at: size, rtl: rtl) if backend == .native
+        if let h = host {
+            return h.shape(text, at: size, rtl: rtl)
+        }
         emit($"shape {size} {rtl ? 1 : 0} {s}")
         if backend == .fake {
             return fakeShape(text, rtl: rtl)
@@ -467,8 +498,8 @@ public struct Platform {
     /// Draws `glyphs[i]` of `font` with its origin at `points[i]`, in `color` (0xRRGGBBAA).
     public void drawGlyphs(ref this, List<u32> glyphs, from i64 font, at List<PlatformPoint> points, as u32 color) uses alloc, console {
         panic("kit.platform.drawGlyphs: glyphs and points differ in length") if points.length != glyphs.length
-        if backend == .native {
-            host.draw(glyphs, from: font, at: points, as: color)
+        if let h = host {
+            h.draw(glyphs, from: font, at: points, as: color)
             return
         }
         emit($"draw {font} {platformColor(color)} {glyphs.length}")
@@ -479,8 +510,8 @@ public struct Platform {
 
     /// Fills `rect` in `color` (0xRRGGBBAA).
     public void fillRect(ref this, PlatformRect rect, as u32 color) uses alloc, console {
-        if backend == .native {
-            host.fill(rect, as: color)
+        if let h = host {
+            h.fill(rect, as: color)
             return
         }
         emit($"fill {rect.x} {rect.y} {rect.w} {rect.h} {platformColor(color)}")
@@ -491,8 +522,8 @@ public struct Platform {
     /// only the inside of that inner edge is `fill`, as kit.ui.render.contract's `RectPrim` says. The stand-in host has
     /// no such call: on stdio it is the ring as four `fill`s and the inside as one, corners square.
     public void fillRoundedRect(ref this, PlatformRect rect, at f64 radius, by f64 border, as u32 fill, for u32 ring) uses alloc, console {
-        if backend == .native {
-            host.fillRounded(rect, at: radius, by: border, as: fill, for: ring)
+        if let h = host {
+            h.fillRounded(rect, at: radius, by: border, as: fill, for: ring)
             return
         }
         if backend == .stdio {
@@ -512,8 +543,8 @@ public struct Platform {
     /// Fills the path `steps` (points) in `color` (0xRRGGBBAA), by the even-odd rule when `evenOdd`, else by
     /// nonzero winding; every subpath is closed. The stand-in host has no such call: on stdio it draws nothing.
     public void fillPath(ref this, List<PlatformPathStep> steps, as u32 color, bool evenOdd) uses alloc, console {
-        if backend == .native {
-            host.fillPath(steps, as: color, evenOdd: evenOdd)
+        if let h = host {
+            h.fillPath(steps, as: color, evenOdd: evenOdd)
             return
         }
         note($"path {evenOdd ? "evenodd" : "nonzero"} {platformColor(color)} {steps.length}")
@@ -535,8 +566,8 @@ public struct Platform {
     /// on stdio it draws nothing.
     public void drawImage(ref this, ReadOnlySpan<u8> pixels, at i32 width, by i32 height, to PlatformRect rect, as u8 alpha) uses alloc, console {
         panic("kit.platform.drawImage: pixels are not width by height by 4") if pixels.length != i64(width) * i64(height) * 4
-        if backend == .native {
-            host.drawImage(pixels, at: width, by: height, to: rect, as: alpha)
+        if let h = host {
+            h.drawImage(pixels, at: width, by: height, to: rect, as: alpha)
             return
         }
         note($"image {width} {height} {rect.x} {rect.y} {rect.w} {rect.h} {alpha}")
@@ -544,9 +575,9 @@ public struct Platform {
 
     /// Shows everything drawn since the last `present`.
     public void present(ref this) uses alloc, console {
-        if backend == .native {
-            host.show()
-            host.writeLine(DriverChannel.frame(host.frames)) if host.channel.on
+        if let h = host {
+            h.show()
+            h.writeLine(DriverChannel.frame(h.shown())) if h.channelOn()
             return
         }
         emit("present")
@@ -564,7 +595,9 @@ public struct Platform {
     /// focus (`focus:`) either way. Call `ticks on`/`ticks off`.
     public void wantTicks(ref this, bool on) uses alloc {
         note(on ? "ticks on" : "ticks off")
-        host.ticks = on
+        if let h = host {
+            h.wantTicks(on)
+        }
     }
 
     /// Asks for one `tick` about `ms` milliseconds from now, ticks wanted or not: a timed wake for a program that
@@ -573,20 +606,26 @@ public struct Platform {
     /// Call `wake <ms>`.
     public void wakeIn(ref this, i64 ms) uses alloc {
         note($"wake {ms}")
-        host.wakeAt = nativeNow() + f64(ms) / 1000.0 if backend == .native
+        if let h = host {
+            h.wakeIn(f64(ms) / 1000.0)
+        }
     }
 
     /// The clipboard's text, or with `primary` the primary selection (X11's; macOS has none and gives ""). Call
     /// `clipboard general` or `clipboard primary`.
     public string clipboard(ref this, bool primary) uses alloc {
         note(primary ? "clipboard primary" : "clipboard general")
-        return host.clipboard(primary: primary) if backend == .native && host.window != 0
+        if let h = host {
+            return h.clipboard(primary: primary) if h.window != 0
+        }
         return primary ? primarySelection : general
     }
 
     /// Releases the private pasteboard `--pasteboard` named, and its content, once the program is done with it.
     public void releaseClipboard(ref this) uses alloc {
-        host.releaseBoard() if backend == .native && host.window != 0
+        if let h = host {
+            h.releaseBoard() if h.window != 0
+        }
     }
 
     /// Puts `s` on the clipboard, or with `primary` in the primary selection (a no-op on macOS). Call
@@ -594,8 +633,10 @@ public struct Platform {
     public void setClipboard(ref this, string s, bool primary) uses alloc {
         let hex = s == "" ? "" : $" {platformHex(s)}"
         note($"set-clipboard {primary ? "primary" : "general"}{hex}")
-        if backend == .native && host.window != 0 {
-            host.setClipboard(s, primary: primary)
+        if hostWindow() {
+            if let h = host {
+                h.setClipboard(s, primary: primary)
+            }
         } else if primary {
             primarySelection = s
         } else {
@@ -606,7 +647,9 @@ public struct Platform {
     /// Sets the pointer's shape over the window. Call `pointer arrow|text|resizeLeftRight|resizeUpDown|hidden`.
     public void setPointer(ref this, PointerShape shape) uses alloc {
         note($"pointer {Native.pointerName(shape)}")
-        host.setPointer(shape) if backend == .native && host.window != 0
+        if let h = host {
+            h.setPointer(shape) if h.window != 0
+        }
     }
 
     /// The user's input and appearance settings: from the OS for a window, else what `setSettings` gave (all 0 and
@@ -614,7 +657,9 @@ public struct Platform {
     /// Call `settings`.
     public PlatformSettings settings(ref this) uses alloc {
         note("settings")
-        return NativeHost.settings() if backend == .native && host.window != 0
+        if let h = host {
+            return h.settings() if h.window != 0
+        }
         return given
     }
 
@@ -649,12 +694,14 @@ public struct Platform {
 
     PlatformEvent readEvent(ref this) uses alloc, console, suspend {
         var line = ""
-        if backend == .native && host.window != 0 {
-            return host.next()
+        if let h = host {
+            return h.next() if h.window != 0
         }
         if backend == .fake || backend == .native {
             if nextIndex >= events.length {
-                host.writeImage() if backend == .native
+                if let h = host {
+                    h.writeImage()
+                }
                 return PlatformEvent { kind: .quit }
             }
             line = events[nextIndex]
@@ -664,17 +711,19 @@ public struct Platform {
             line = readLine() ?? return PlatformEvent { kind: .quit }
         }
         let e = platformEvent(line) ?? panic($"kit.platform.nextEvent: unknown event `{line}`")
-        if e.kind == .quit {
-            host.writeImage() if backend == .native
-        } else if e.kind == .resize {
-            host.resize(e.x, by: e.y) if backend == .native && (e.x != host.width || e.y != host.height)
+        if let h = host {
+            if e.kind == .quit {
+                h.writeImage()
+            } else if e.kind == .resize {
+                h.resize(e.x, by: e.y) if e.x != h.surfaceWidth() || e.y != h.surfaceHeight()
+            }
         }
         return e
     }
 }
 
 /// The event line `line` gives (`PlatformEvent.line` read back), or null when it is none.
-PlatformEvent? platformEvent(string line) uses alloc {
+public PlatformEvent? platformEvent(string line) uses alloc {
     let f = platformFields(line)
     return PlatformEvent { kind: .quit } if f.length == 1 && f[0] == "quit"
     return PlatformEvent { kind: .settings } if f.length == 1 && f[0] == "settings"
@@ -683,6 +732,9 @@ PlatformEvent? platformEvent(string line) uses alloc {
     if f.length == 4 && f[0] == "text" && f[2] == "back" {
         let back = i64.tryParse(f[3]) ?? panic($"kit.platform.nextEvent: bad count in `{line}`")
         return PlatformEvent { kind: .text, text: platformHexText(f[1]), back: back }
+    }
+    if f.length == 4 && f[0] == "resize" && f[3] == "rescale" {
+        return PlatformEvent { kind: .resize, x: platformFloat(f[1], for: "width"), y: platformFloat(f[2], for: "height"), rescale: true }
     }
     if f.length == 3 && f[0] == "resize" {
         return PlatformEvent { kind: .resize, x: platformFloat(f[1], for: "width"), y: platformFloat(f[2], for: "height") }
@@ -777,7 +829,7 @@ public struct Utf16Map {
 }
 
 /// `line` split at single spaces.
-List<string> platformFields(string line) uses alloc {
+public List<string> platformFields(string line) uses alloc {
     let b = line.bytes
     var fields = List<string>()
     var start: i64 = 0
@@ -817,7 +869,7 @@ string platformNumber(f64 v) uses alloc {
 }
 
 /// `hex` (two lowercase or uppercase hex digits per byte) decoded as UTF-8 text.
-string platformHexText(string hex) uses alloc {
+public string platformHexText(string hex) uses alloc {
     let b = hex.bytes
     panic($"kit.platform.nextEvent: text `{hex}` is not an even, non-zero count of hex digits") if b.length == 0 || b.length % 2 != 0
     var bytes = List<u8>()
@@ -838,11 +890,11 @@ i64? platformHexDigit(u8 c) {
     return null
 }
 
-i64 platformInt(string text, for string what) {
+public i64 platformInt(string text, for string what) {
     return i64.tryParse(text) ?? panic($"kit.platform: {what} `{text}` is not a whole number")
 }
 
-f64 platformFloat(string text, for string what) {
+public f64 platformFloat(string text, for string what) {
     return f64.tryParse(text) ?? panic($"kit.platform: {what} `{text}` is not a number")
 }
 

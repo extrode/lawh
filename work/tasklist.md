@@ -47,7 +47,7 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   waits only for a Bayān tag with path deps (on Bayān local dev 4026e1f629, unpushed) and the pin move. Flat
   `demo/<name>/{package.byn,main.byn}` works and Lawh's grammar no longer leaks into consumers: verified 2026-12-11
   on boomerang `fix/path-deps-lawh-followups` 7abb1babd9 (BYN1012 → runs; 14 BYN5014 → 0)
-- [ ] P3 `kit.platform` over FFI: the five boundary calls as `extern c` AppKit calls
+- [x] P3 `kit.platform` over FFI: the five boundary calls as `extern c` AppKit calls
   (`docs/architecture/002-ffi-extern-declarations.md`), replacing the stdin/stdout transport — done when: the
   window and bidi-caret demos open from `bayan run` with no Swift process and demo-check passes; waits for Bayān
   FFI (`fix/023-ffi-b2`) in a release; Bayān lands FFI in parallel with path deps (FFI first) and posts the
