@@ -10,6 +10,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
   `src/kit/locale/cldr-gen.byn`, `scripts/l10n-check.sh` (freshness part) — covers: R2, R3, R4, R12 — done when: the
   owner OKs the download (file, source, size); vendored files match `SHA256SUMS`; generated plural rules, parents and
   likely subtags are byte-identical on a fresh run; generated size recorded. Until the OK, T1/T3/T4 use the fixture.
+  Record: owner OK'd the download in chat on 2026-12-12 (four files, about 325 KB, `raw.githubusercontent.com/unicode-org/cldr-json/49.0.0/cldr-json/cldr-core/supplemental/`: plurals, ordinals, parentLocales, likelySubtags); generated `src/kit/locale/cldr-gen.byn` is 298,614 bytes.
 - [ ] T3 Fallback chain — files: `src/kit/locale/chain.byn`, `tests/locale-chain.test.byn` — covers: R3 — done when:
   R3's acceptance (en-AU → en-001 → en; en-GB without en-001; zh-Hant-HK never uses zh-Hans) passes, plus a property
   test over every preference list drawn from the tag table.
