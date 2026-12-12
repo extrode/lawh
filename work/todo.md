@@ -148,4 +148,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 011 ui-auto: the live drag is automated (`scripts/look-check-macos.sh --live-drag`, passing); break-checked 2026-12-12: with setContentsGravity removed it fails (captures 2 and 3 not top-left, unstretched). Off by default because it moves the real pointer.
 - 011 T7: driver/look did not answer the driver's `receives` check within 4.5 s, so driver-look-macos.sh forces its clicks; driver/field answers. Cause unknown.
 - 2026-12-12 (011 ui-auto B): on window focus out a focused field keeps its `textInput:focus` border and AX `focused` (only the ring and the caret hide, Ui.windowOut); macOS drops the field's focus look in an inactive window.
-- 011 ui-auto B: deleting the light `checkbox:checked::part(box)` rule line from look-gen.byn made the app panic (index out of range, src/kit/css resolver.byn:499) instead of rendering unstyled.
+- 011 ui-auto B: deleting the light `checkbox:checked::part(box)` rule line from look-gen.byn made the app panic (index out of range, src/kit/ui/style/resolver.byn:499) instead of rendering unstyled.
