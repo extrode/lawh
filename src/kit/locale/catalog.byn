@@ -4,6 +4,12 @@
 /// costs the same in a catalog of ten messages and of ten thousand (R12). A file with errors loads what parses and
 /// keeps the diagnostics in `report`, which the caller shows once; nothing here prints or panics.
 ///
+/// Each catalog belongs to a namespace (`space`): "" for the app's own package, `kit` (or a library's name, without
+/// `-`) for a library loaded with `Catalog.loadPackage`. A text is found only in catalogs of its own namespace, so the
+/// names of two packages never collide (R8). An app catalog entry `<space>-<id>` overrides the library message `id`:
+/// at each tag of the chain the app overrides at that tag come first, then the library's catalogs at that tag, so an
+/// `en-GB` override does not hide the library's `en` for `en-US`.
+///
 /// `Catalogs` holds the loaded catalogs. `resolve(text, for: locale)` walks `locale.chain` and the first loaded
 /// catalog that has the id wins (R3). A message found nowhere shows `⟦id⟧` in development and, in release, the
 /// source-language catalog that was compiled in (`addCompiled`), or the bare id when that has no such message either.
@@ -20,29 +26,69 @@ public struct unique Catalog {
     public string report
     public Resource res
     public Map<string, i64> index
+    /// The namespace of the package this catalog belongs to; "" for the app's own.
+    public string space
+    /// Every message whose id holds a `-`, by the id after the first `-` (the library id of an override
+    /// `<space>-<id>`): the last such entry. `next[i]` is the entry before `i` with the same key, or -1.
+    public Map<string, i64> overrides
+    public List<i64> next
 
+    /// A catalog of the app's own package.
     public static Catalog load(string source, for string tag, as string file) uses alloc {
+        return Catalog.loadPackage(source, for: tag, as: file, at: "")
+    }
+
+    /// A catalog of the package `space`, a name without `-` ("" for the app's own); a `-` in it is kept in `report`.
+    public static Catalog loadPackage(string source, for string tag, as string file, at string space) uses alloc {
         let parsed = LocaleTag.parse(tag)
         let res = FluentParser.parse(source, as: file)
         var index = Map<string, i64>()
+        var overrides = Map<string, i64>()
+        var next = List<i64>()
         for i in 0..res.entries.length {
-            index[res.entries[i].isTerm ? $"-{res.entries[i].id}" : res.entries[i].id] = i
+            let id = res.entries[i].id
+            index[res.entries[i].isTerm ? $"-{id}" : id] = i
+            let dash = res.entries[i].isTerm ? -1 : (id.position("-") ?? -1)
+            next.append(dash < 0 ? -1 : (overrides.tryGet(at: id[dash + 1..id.length]) ?? -1))
+            overrides[id[dash + 1..id.length]] = i if dash >= 0
         }
-        let report = res.diagnostics.length > 0 ? res.format() : ""
-        return Catalog { tag: parsed.reason.length == 0 ? parsed.text() : tag, report: report, res: move res, index: move index }
+        var report = res.diagnostics.length > 0 ? res.format() : ""
+        report = $"{report}{file}: the namespace `{space}` holds a `-`.\n" if space.contains("-")
+        return Catalog { tag: parsed.reason.length == 0 ? parsed.text() : tag, report: report, res: move res, index: move index, space: space, overrides: move overrides, next: move next }
     }
 
     /// The pattern of `id` (`name`, `-term` or `name.attribute`), or -1.
     public i64 lookup(for string id) {
-        var dot: i64 = -1
-        let b = id.bytes
-        for i in 0..b.length {
-            if b[i] == 0x2E {
-                dot = i
-                break
-            }
+        let dot = dotAt(id)
+        return entryPattern(index.tryGet(at: dot < 0 ? id : id[0..dot]) ?? -1, for: id, by: dot)
+    }
+
+    /// The pattern of this catalog's override `<named>-<id>` of the library message `id` (`name` or
+    /// `name.attribute`) of namespace `named`, or -1. Builds no string: it walks the entries keyed by `id`.
+    public i64 lookupOverride(for string id, at string named) {
+        let dot = dotAt(id)
+        var at = overrides.tryGet(at: dot < 0 ? id : id[0..dot]) ?? -1
+        while at >= 0 {
+            let e = res.entries[at].id
+            return entryPattern(at, for: id, by: dot) if e.length > named.length && e.bytes[named.length] == 0x2D && e[0..named.length] == named
+            at = next[at]
         }
-        let at = index.tryGet(at: dot < 0 ? id : id[0..dot]) ?? -1
+        return -1
+    }
+
+    /// The pattern of `id` in namespace `named`: of an app override of it when `isOverride` (only an app catalog has
+    /// them), else of this catalog's own message when it belongs to `named`; -1 when there is none.
+    i64 find(string id, at string named, as bool isOverride) {
+        if isOverride {
+            return -1 if space.length > 0 || named.length == 0
+            return lookupOverride(for: id, at: named)
+        }
+        return -1 if space != named
+        return lookup(for: id)
+    }
+
+    /// The pattern of entry `at` for `id`: its value, or the attribute after the `.` at `dot`; -1 when `at` is.
+    i64 entryPattern(i64 at, for string id, by i64 dot) {
         return -1 if at < 0
         return res.entries[at].value if dot < 0
         let attr = id[dot + 1..id.length]
@@ -121,6 +167,15 @@ public struct unique Catalog {
     }
 }
 
+/// The byte index of the first `.` in `id`, or -1.
+i64 dotAt(string id) {
+    let b = id.bytes
+    for i in 0..b.length {
+        return i if b[i] == 0x2E
+    }
+    return -1
+}
+
 string categoryName(PluralCategory c) {
     return "zero" if c == .zero
     return "one" if c == .one
@@ -166,27 +221,33 @@ public struct unique Catalogs {
         compiled.append(move catalog)
     }
 
-    Hit locate(string id, for Locale locale) {
+    /// Where message `id` of namespace `named` is: per tag of the chain, an app override at that tag, then the
+    /// namespace's own catalogs at that tag; in release, then the compiled-in catalogs by the same rule (R8).
+    Hit locate(string id, at string named, for Locale locale) {
         for tag in locale.tags {
-            for k in 0..loaded.length {
-                continue if loaded[k].tag != tag
-                let p = loaded[k].lookup(for: id)
-                return Hit { slot: k, pattern: p } if p >= 0
+            for pass in 0..2 {
+                for k in 0..loaded.length {
+                    continue if loaded[k].tag != tag
+                    let p = loaded[k].find(id, at: named, as: pass == 0)
+                    return Hit { slot: k, pattern: p } if p >= 0
+                }
             }
         }
         if !isDevelopment {
-            for k in 0..compiled.length {
-                let p = compiled[k].lookup(for: id)
-                return Hit { slot: loaded.length + k, pattern: p } if p >= 0
+            for pass in 0..2 {
+                for k in 0..compiled.length {
+                    let p = compiled[k].find(id, at: named, as: pass == 0)
+                    return Hit { slot: loaded.length + k, pattern: p } if p >= 0
+                }
             }
         }
         return Hit { slot: -1, pattern: -1 }
     }
 
-    /// The text of a message with no placeables and no spans, borrowed from its catalog; null for anything else.
-    /// It declares no `uses alloc`, so it cannot allocate (R12).
-    public string? borrow(string id, for Locale locale) {
-        let hit = locate(id, for: locale)
+    /// The text of message `id` of namespace `named` when it has no placeables and no spans, borrowed from its
+    /// catalog; null for anything else. It declares no `uses alloc`, so it cannot allocate (R12).
+    public string? borrow(string id, at string named, for Locale locale) {
+        let hit = locate(id, at: named, for: locale)
         return null if hit.slot < 0
         return hit.slot < loaded.length ? loaded[hit.slot].plain(at: hit.pattern) : compiled[hit.slot - loaded.length].plain(at: hit.pattern)
     }
@@ -197,14 +258,14 @@ public struct unique Catalogs {
     public string? shown(Text text, for Locale locale) {
         return text.words if text.isVerbatim
         return null if locale.pseudo != .none
-        return borrow(text.id, for: locale)
+        return borrow(text.id, at: text.space, for: locale)
     }
 
     public Resolved resolve(Text text, for Locale locale) uses alloc {
         let borrowed = shown(text, for: locale)
         return Resolved { text: borrowed ?? "", spans: List<Run>() } if borrowed is not null
         return Resolved { text: text.words, spans: List<Run>() } if text.isVerbatim
-        let hit = locate(text.id, for: locale)
+        let hit = locate(text.id, at: text.space, for: locale)
         if hit.slot < 0 {
             return Resolved { text: $"{missingOpen}{text.id}{missingClose}", spans: List<Run>() } if isDevelopment
             return Resolved { text: text.id, spans: List<Run>() }
