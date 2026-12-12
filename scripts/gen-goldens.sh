@@ -14,7 +14,7 @@ bayan=${BAYAN:-}
 if [ -z "$bayan" ]; then
   bayan=$(bash scripts/install-bayan.sh 2>/dev/null) || bayan=$(command -v bayan || true)
 fi
-[ -n "$bayan" ] && [ -x "$bayan" ] || { echo "no bayan at \"$bayan\": install Bayān 0.5.2 or set BAYAN"; exit 1; }
+[ -n "$bayan" ] && [ -x "$bayan" ] || { echo "no bayan at \"$bayan\": install Bayān 0.5.3 or set BAYAN"; exit 1; }
 stage=tmp/golden-tool
 mkdir -p "$stage"
 ln -sfn "$root/src/kit" "$stage/kit"

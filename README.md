@@ -27,7 +27,7 @@ it through `kit.platform` alone. The contract FFI must cover: `docs/architecture
 ## Build and test
 
 ```
-bayan=$(bash scripts/install-bayan.sh)   # pinned Bayān 0.5.2 into tmp/bayan/, prints its path
+bayan=$(bash scripts/install-bayan.sh)   # pinned Bayān 0.5.3 into tmp/bayan/, prints its path
 "$bayan" test                            # runs the test suite (98 tests, all pass, at 8fcdd1e)
 bash scripts/check-unicode-tables.sh     # generated tables and test data match a fresh run
 bash scripts/check-panics.sh             # caller errors in tools/panics/ panic with their message
