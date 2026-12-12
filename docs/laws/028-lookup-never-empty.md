@@ -1,7 +1,8 @@
 ---
 id: L028
 title: Lookup never returns empty for any chain and source message
-status: proposed
+status: enacted
+enacted: 2026-12-12
 kind: property
 scope: src/kit/locale/catalog.byn
 ---

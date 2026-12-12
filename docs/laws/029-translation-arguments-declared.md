@@ -1,7 +1,8 @@
 ---
 id: L029
 title: Every argument a translation uses is declared by its source with a compatible type
-status: proposed
+status: enacted
+enacted: 2026-12-12
 kind: property
 scope: tools/l10n/
 ---
