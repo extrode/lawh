@@ -3,7 +3,7 @@ Plan: ./012-plan.md
 
 Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 
-- [ ] T1 Locale tags — files: `src/kit/locale/tag.byn`, `tests/locale-tag.test.byn` — covers: R2 — done when: BCP 47
+- [x] T1 Locale tags — files: `src/kit/locale/tag.byn`, `tests/locale-tag.test.byn` — covers: R2 — done when: BCP 47
   parse, case normalization and maximize/minimize pass tests against a hand-written likely-subtags fixture
   (`testdata/cldr/fixture/`); malformed tags rejected with a reason.
 - [x] T2 CLDR data: fetch and generate — files: `scripts/fetch-cldr.sh`, `tools/l10n/gen-cldr.byn`,
@@ -11,10 +11,10 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
   owner OKs the download (file, source, size); vendored files match `SHA256SUMS`; generated plural rules, parents and
   likely subtags are byte-identical on a fresh run; generated size recorded. Until the OK, T1/T3/T4 use the fixture.
   Record: owner OK'd the download in chat on 2026-12-12 (four files, about 325 KB, `raw.githubusercontent.com/unicode-org/cldr-json/49.0.0/cldr-json/cldr-core/supplemental/`: plurals, ordinals, parentLocales, likelySubtags); generated `src/kit/locale/cldr-gen.byn` is 298,614 bytes.
-- [ ] T3 Fallback chain — files: `src/kit/locale/chain.byn`, `tests/locale-chain.test.byn` — covers: R3 — done when:
+- [x] T3 Fallback chain — files: `src/kit/locale/chain.byn`, `tests/locale-chain.test.byn` — covers: R3 — done when:
   R3's acceptance (en-AU → en-001 → en; en-GB without en-001; zh-Hant-HK never uses zh-Hans) passes, plus a property
   test over every preference list drawn from the tag table.
-- [ ] T4 Plural categories — files: `src/kit/locale/plural.byn`, `tests/locale-plural.test.byn` — covers: R4 — done
+- [x] T4 Plural categories — files: `src/kit/locale/plural.byn`, `tests/locale-plural.test.byn` — covers: R4 — done
   when: cardinal and ordinal categories for en, ar, ru, pl, fr, ja match CLDR's sample numbers (Arabic 0, 1, 2, 3, 11,
   100 each pick their form).
 - [x] T5 Fluent subset parser — files: `tools/l10n/fluent.byn` (shared as `src/kit/locale/fluent.byn`),
