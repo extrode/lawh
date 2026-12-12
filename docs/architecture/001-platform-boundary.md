@@ -24,7 +24,7 @@ deletes them (`--stdio` on a demo, `scripts/demo-macos.sh --stdio-host`). Caller
 | `drawGlyphs(font, glyphs, positions, color)` | font handle from `shapeRun`, glyph ids, points (top-left origin, y down), RGBA | — | `CTFontDrawGlyphs`, `CGContextSetRGBFillColor`, `CGContextSetTextMatrix`; `CGGlyph` and `CGPoint` arrays across the boundary |
 | `fillRect(x, y, w, h, color)` | points, RGBA | — | `CGContextFillRect`, `CGContextSetRGBFillColor` |
 | `present()` | — | — | `NSView setNeedsDisplay:` / `CALayer` contents, or blit of a `CGBitmapContext` |
-| `nextEvent()` | — | `key <name>`, `text <hex UTF-8>`, `resize w h`, `mouse down\|up\|move x y`, `quit` | `NSApplication nextEventMatchingMask:…`, `NSEvent keyCode`/`modifierFlags`/`characters`/`locationInWindow`, `interpretKeyEvents:` + `insertText:` for typed text, window resize notification; `objc_msgSend` under several typed signatures |
+| `nextEvent()` | — | `key <name>`, `text <hex UTF-8>`, `resize w h [rescale]`, `mouse down\|up\|move x y`, `quit` | `NSApplication nextEventMatchingMask:…`, `NSEvent keyCode`/`modifierFlags`/`characters`/`locationInWindow`, `interpretKeyEvents:` + `insertText:` for typed text, window resize notification; `objc_msgSend` under several typed signatures |
 
 What that asks of Bayān FFI (board line items (1)–(5), plus this):
 
@@ -76,7 +76,7 @@ last frame the program presented before it asked for an event and none was left.
 | `fill <x> <y> <w> <h> <rrggbbaa>` | nothing |
 | `draw <font> <rrggbbaa> <n>`, then `n` lines `<glyph> <x> <y>` | nothing |
 | `present` | nothing; the host shows everything since the last `present` |
-| `next` | one event line: `key <name>`, `text <hex>`, `resize <w> <h>`, `mouse <down\|up\|move> <x> <y>`, `quit`. Key names: `left right up down home end row-left row-right` (⌘← and ⌘→ send `row-left`/`row-right`, the row's screen edges; Home and End send `home`/`end`), each also `shift-<name>`, `backspace delete undo redo`. `text` is the typed characters as hex UTF-8 (Return is `0a`), so spaces and newlines stay inside one field. IME composition (marked text) is not forwarded yet |
+| `next` | one event line: `key <name>`, `text <hex>`, `resize <w> <h> [rescale]` (`rescale`: same size, new backing scale, so draw everything again), `mouse <down\|up\|move> <x> <y>`, `quit`. Key names: `left right up down home end row-left row-right` (⌘← and ⌘→ send `row-left`/`row-right`, the row's screen edges; Home and End send `home`/`end`), each also `shift-<name>`, `backspace delete undo redo`. `text` is the typed characters as hex UTF-8 (Return is `0a`), so spaces and newlines stay inside one field. IME composition (marked text) is not forwarded yet |
 
 End of stdin is `quit`. The host stops with exit 1 on a line it cannot parse, an unknown font handle, or a
 child that exits without `quit`; it exits with the child's status when that is not 0.
