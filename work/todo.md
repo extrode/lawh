@@ -175,3 +175,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - `readCatalog` lives in `tools/l10n/load.byn` (kit.locale has no `fs`); move it to an fs-capable helper when an app entry point needs it (spec 012 T20).
 - `scripts/catalog-load-check.sh` counts `REPORT:` lines without checking they name the file; its `want()` message prints the wrong argument (spec 012 T20).
 - Attach `src/kit/localizations.txt` (and each app's) to `CFBundleLocalizations` when Lawh gets an app bundler (spec 012 R14, T22).
+- 012 R12: no test asserts that catalogs outside the locale chain are not loaded, and the T23 measurement does not cover it; `Catalogs.add` takes whatever the app gives it. Also: lookup at 10,000 messages took 2.0x (plain) and 2.1x (shown) the time at 10 (budget/2026-12-13-8f6c9ae-l10n.json), over the 2x budget; cause not investigated.
