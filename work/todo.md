@@ -169,3 +169,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - `Ui.resolveTexts` (spec 012 T13) finds each label slot by a linear scan, so a relocalize is O(text nodes squared); index it if large windows show it.
 - A command whose title is changed by `commands.add` after a button/checkbox is bound shows the new title only at the next `relocalize()` (spec 012 T13).
 - R7: announce a locale change to assistive technology (spec 012; not built in T13).
+- Scroll bars: `placeThumb` sets a horizontal thumb's length and start but not its thickness; under the scroll tests' sheet (`ssSheet`) it is 0 points tall and cannot be clicked (pre-existing, found in spec 012 T14).

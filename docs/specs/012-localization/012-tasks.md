@@ -68,7 +68,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [x] T13 Late resolution in the node table — files: `src/kit/ui/node/`, `src/kit/ui/control/ui.byn` — covers: R7 —
   done when: nodes store `Text`; a resolve step before layout fills strings; `Table.relocalize()` marks every text node
   and the direction root dirty; a test swaps en → fake ar and sees every text change with focus on the same node.
-- [ ] T14 Direction — files: `src/kit/ui/layout/`, `src/kit/ui/control/icon.byn`, `focus.byn`, list and scroll key
+- [x] T14 Direction — files: `src/kit/ui/layout/`, `src/kit/ui/control/icon.byn`, `focus.byn`, list and scroll key
   handlers — covers: R9 — done when: rtl locale flips the root; per-node `direction: ltr|rtl|auto`; icons declare
   `mirrors`; left/right navigation mirrors in rtl; tests for each.
 - [ ] T15 Pseudo-locales — files: `src/kit/locale/pseudo.byn`, `tests/locale-pseudo.test.byn` — covers: R10 — done
