@@ -55,6 +55,9 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [x] T10 Kit catalog — files: `src/kit/locales/en.ftl`, `src/kit/l10n-gen.byn` — covers: R1 — done when: every
   user-visible kit word (status bar name, edit-menu titles, accessibility names, dialog buttons) is a message with a
   translator note.
+- [ ] T11a Compiled source catalog — files: `src/kit/locale/compile.byn`, `src/kit/l10n-gen.byn` — covers: R1, R3 —
+  done when: the generated `Msg.sourceCatalog()` embeds the source `.ftl`; a release `Catalogs` with it resolves kit
+  messages to source text. Record: added 2026-12-12 while preparing T11 (nothing fed `addCompiled`).
 - [ ] T11 Controls take `Text`: labels, buttons, checkbox, status — files: `src/kit/ui/control/ui.byn`,
   `status.byn`, demos and tests that call them — covers: R1 — done when: `label`, `button`, `checkbox`, `setText`,
   `statusBar`, `setStatus` take `Text`; a plain string there fails to compile (negative compile test); all tests pass.
