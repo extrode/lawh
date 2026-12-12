@@ -13,7 +13,7 @@ bayan=${BAYAN:-}
 if [ -z "$bayan" ]; then
   bayan=$(bash scripts/install-bayan.sh 2>/dev/null) || bayan=$(command -v bayan || true)
 fi
-[ -n "$bayan" ] && [ -x "$bayan" ] || { echo "no bayan at \"$bayan\": install Bayān 0.5.2 or set BAYAN"; exit 1; }
+[ -n "$bayan" ] && [ -x "$bayan" ] || { echo "no bayan at \"$bayan\": install Bayān 0.5.3 or set BAYAN"; exit 1; }
 want=$(sed -n "s/^ver=//p" scripts/install-bayan.sh)
 have=$("$bayan" --version | awk "{print \$2}")
 [ "$have" = "$want" ] || { echo "bayan $have found, $want pinned (scripts/install-bayan.sh)"; exit 1; }
