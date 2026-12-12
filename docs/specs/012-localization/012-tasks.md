@@ -62,7 +62,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
   `status.byn`, demos and tests that call them — covers: R1 — done when: `label`, `button`, `checkbox`, `setText`,
   `statusBar`, `setStatus` take `Text`; a plain string there fails to compile (negative compile test); all tests pass.
   Record: `statusBar` takes `as Text text` (Bayān needs a particle label there); check: `scripts/check-text-params.sh`.
-- [ ] T12 Controls take `Text`: names and commands — files: `ui.byn` (`icon`, `image`, `canvas`, `textField`,
+- [x] T12 Controls take `Text`: names and commands — files: `ui.byn` (`icon`, `image`, `canvas`, `textField`,
   `textArea` names), `command.byn` — covers: R1 — done when: accessible names and command titles are `Text`; all
   tests pass.
 - [ ] T13 Late resolution in the node table — files: `src/kit/ui/node/`, `src/kit/ui/control/ui.byn` — covers: R7 —
