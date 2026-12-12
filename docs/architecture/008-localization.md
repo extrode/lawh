@@ -58,6 +58,10 @@ An app can change the wording of a kit message without editing the kit.
 
 At each tag of the chain the app's overrides are tried first, then the kit's catalogs at that tag. An `en-GB` override therefore does not hide the kit's `en` for `en-US`. Namespaces keep two packages' ids apart: a text is found only in catalogs of its own namespace.
 
+## Live locale change
+
+When the system languages change while the app runs, `Ui.changeLocale` plans a load under a new generation, a loader fiber owned by the run loop reads the chain's catalogs and yields between files, and `Ui.applyLocale` swaps locale and catalogs with one relocalize at the start of the next frame, dropping any load whose generation is stale. Fibers in Bayān 0.5.3 do not yield inside a file read, so until spec 013 a single slow read can still stall a frame.
+
 ## Cost (R12)
 
 Measured with `scripts/budget-macos.sh --compare <before-dir>`, where `<before-dir>` is a checkout of 06328c5 (dev before any spec 012 code). Results: `budget/2026-12-13-27d63b2-l10n.json` (`uncommitted_changes: false`), on MacBookPro18,2 (Apple M1 Max), macOS 26.6.2 (25G83), Bayān 0.5.3. Before and after runs were interleaved, with one untimed warm-up run of each binary. An earlier run, `budget/2026-12-13-8f6c9ae-l10n.json`, was taken with uncommitted changes and without the look row; it is kept as history.
