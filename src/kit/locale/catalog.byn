@@ -1,0 +1,213 @@
+/// kit.locale run-time catalogs and resolution (spec 012, R3, R4, R9, R11, R12).
+///
+/// `Catalog.load(source, tag:, as:)` parses one Fluent file once and indexes its entries by id in a `Map`, so a lookup
+/// costs the same in a catalog of ten messages and of ten thousand (R12). A file with errors loads what parses and
+/// keeps the diagnostics in `report`, which the caller shows once; nothing here prints or panics.
+///
+/// `Catalogs` holds the loaded catalogs. `resolve(text, for: locale)` walks `locale.chain` and the first loaded
+/// catalog that has the id wins (R3). A message found nowhere shows `⟦id⟧` in development and, in release, the
+/// source-language catalog that was compiled in (`addCompiled`), or the bare id when that has no such message either.
+/// A missing argument shows `⟦{$name}⟧`. Terms are looked up in the catalog of the message that uses them. Plural
+/// categories use the rules of the catalog's own language. Not supported: `NUMBER(..., type: "ordinal")` (the parser
+/// does not keep options of a call that selects), and escapes in string literals are written as found.
+
+const missingOpen: string = "\u{27E6}"
+const missingClose: string = "\u{27E7}"
+const termDepth: i64 = 8
+
+public struct unique Catalog {
+    public string tag
+    public string report
+    public Resource res
+    public Map<string, i64> index
+
+    public static Catalog load(string source, for string tag, as string file) uses alloc {
+        let parsed = LocaleTag.parse(tag)
+        let res = FluentParser.parse(source, as: file)
+        var index = Map<string, i64>()
+        for i in 0..res.entries.length {
+            index[res.entries[i].isTerm ? $"-{res.entries[i].id}" : res.entries[i].id] = i
+        }
+        let report = res.diagnostics.length > 0 ? res.format() : ""
+        return Catalog { tag: parsed.reason.length == 0 ? parsed.text() : tag, report: report, res: move res, index: move index }
+    }
+
+    /// The pattern of `id` (`name`, `-term` or `name.attribute`), or -1.
+    public i64 lookup(for string id) {
+        var dot: i64 = -1
+        let b = id.bytes
+        for i in 0..b.length {
+            if b[i] == 0x2E {
+                dot = i
+                break
+            }
+        }
+        let at = index.tryGet(at: dot < 0 ? id : id[0..dot]) ?? -1
+        return -1 if at < 0
+        return res.entries[at].value if dot < 0
+        let attr = id[dot + 1..id.length]
+        for a in res.entries[at].attributes {
+            return a.pattern if a.name == attr
+        }
+        return -1
+    }
+
+    /// The text of `pattern` when it is one run of plain text, borrowed from the catalog; else null.
+    public string? plain(at i64 pattern) {
+        return null if pattern < 0
+        return null if res.patterns[pattern].items.length != 1 || res.patterns[pattern].items[0].kind != .text
+        return res.patterns[pattern].items[0].text
+    }
+
+    /// Writes `pattern` to `acc`.
+    void write(i64 pattern, from List<Arg> args, to ref StrBuf buf, by ref Acc acc, at i64 depth) uses alloc {
+        for el in res.patterns[pattern].items {
+            if el.kind == .text {
+                buf.append(el.text)
+            } else if el.kind == .stringLiteral || el.kind == .numberLiteral {
+                buf.append(el.text)
+            } else if el.kind == .variable || el.kind == .call {
+                let at = argIndex(args, for: el.text)
+                if at < 0 {
+                    buf.append($"{missingOpen}{{${el.text}}}{missingClose}")
+                } else {
+                    args[at].writeInto(ref buf)
+                }
+            } else if el.kind == .termRef {
+                let p = lookup(for: $"-{el.text}")
+                if p < 0 || depth >= termDepth {
+                    buf.append($"{missingOpen}-{el.text}{missingClose}")
+                } else {
+                    write(p, from: List<Arg>(), to: ref buf, by: ref acc, at: depth + 1)
+                }
+            } else if el.kind == .choice {
+                let v = pick(el, from: args)
+                write(res.variants[v].pattern, from: args, to: ref buf, by: ref acc, at: depth)
+            } else if el.kind == .spanOpen {
+                acc.names.append(el.text)
+                acc.starts.append(buf.view.length)
+            } else if el.kind == .spanClose {
+                if acc.names.length > 0 {
+                    let last = acc.names.length - 1
+                    acc.spans.append(Run { name: acc.names[last], start: acc.starts[last], end: buf.view.length })
+                    let _ = acc.names.removeLast()
+                    let _ = acc.starts.removeLast()
+                }
+            }
+        }
+    }
+
+    /// The variant index a choice takes: an exact key first (a number's digits or a string), then the plural category
+    /// of a number, then the default.
+    i64 pick(Element el, from List<Arg> args) uses alloc {
+        var fallback = el.first
+        for k in el.first..el.first + el.count {
+            fallback = k if res.variants[k].isDefault
+        }
+        let at = argIndex(args, for: el.text)
+        return fallback if at < 0
+        let a = args[at]
+        let shown = a.kind == .text ? a.value : a.numberText()
+        for k in el.first..el.first + el.count {
+            return k if res.variants[k].key == shown
+        }
+        return fallback if a.kind == .text
+        let cat = a.kind == .whole ? Plural.cardinal(tag, for: a.whole) : Plural.cardinalDecimal(tag, for: a.value)
+        let name = categoryName(cat)
+        for k in el.first..el.first + el.count {
+            return k if res.variants[k].key == name
+        }
+        return fallback
+    }
+}
+
+string categoryName(PluralCategory c) {
+    return "zero" if c == .zero
+    return "one" if c == .one
+    return "two" if c == .two
+    return "few" if c == .few
+    return "many" if c == .many
+    return "other"
+}
+
+i64 argIndex(List<Arg> args, for string name) {
+    for i in 0..args.length {
+        return i if args[i].name == name
+    }
+    return -1
+}
+
+/// What resolving collects beside the text: the spans closed so far, and the spans still open.
+struct unique Acc {
+    List<Run> spans
+    List<string> names
+    List<i64> starts
+}
+
+/// Where a message was found: `slot` counts the loaded catalogs, then the compiled-in ones; -1 when nowhere.
+struct Hit {
+    i64 slot
+    i64 pattern
+}
+
+public struct unique Catalogs {
+    public List<Catalog> loaded
+    public List<Catalog> compiled
+    public bool isDevelopment
+
+    public static Catalogs create(bool development) uses alloc => Catalogs { loaded: List<Catalog>(), compiled: List<Catalog>(), isDevelopment: development }
+
+    public void add(ref this, move Catalog catalog) uses alloc {
+        loaded.append(move catalog)
+    }
+
+    /// The source-language catalog compiled into the program, used only in release builds.
+    public void addCompiled(ref this, move Catalog catalog) uses alloc {
+        compiled.append(move catalog)
+    }
+
+    Hit locate(string id, for Locale locale) {
+        for tag in locale.tags {
+            for k in 0..loaded.length {
+                continue if loaded[k].tag != tag
+                let p = loaded[k].lookup(for: id)
+                return Hit { slot: k, pattern: p } if p >= 0
+            }
+        }
+        if !isDevelopment {
+            for k in 0..compiled.length {
+                let p = compiled[k].lookup(for: id)
+                return Hit { slot: loaded.length + k, pattern: p } if p >= 0
+            }
+        }
+        return Hit { slot: -1, pattern: -1 }
+    }
+
+    /// The text of a message with no placeables and no spans, borrowed from its catalog; null for anything else.
+    /// It declares no `uses alloc`, so it cannot allocate (R12).
+    public string? borrow(string id, for Locale locale) {
+        let hit = locate(id, for: locale)
+        return null if hit.slot < 0
+        return hit.slot < loaded.length ? loaded[hit.slot].plain(at: hit.pattern) : compiled[hit.slot - loaded.length].plain(at: hit.pattern)
+    }
+
+    public Resolved resolve(Text text, for Locale locale) uses alloc {
+        return Resolved { text: text.words, spans: List<Run>() } if text.isVerbatim
+        let hit = locate(text.id, for: locale)
+        if hit.slot < 0 {
+            return Resolved { text: $"{missingOpen}{text.id}{missingClose}", spans: List<Run>() } if isDevelopment
+            return Resolved { text: text.id, spans: List<Run>() }
+        }
+        let quick = hit.slot < loaded.length ? loaded[hit.slot].plain(at: hit.pattern) : compiled[hit.slot - loaded.length].plain(at: hit.pattern)
+        let plainText = quick ?? ""
+        return Resolved { text: plainText, spans: List<Run>() } if plainText.length > 0
+        var buf = StrBuf(capacity: 64)
+        var acc = Acc { spans: List<Run>(), names: List<string>(), starts: List<i64>() }
+        if hit.slot < loaded.length {
+            loaded[hit.slot].write(hit.pattern, from: text.args, to: ref buf, by: ref acc, at: 0)
+        } else {
+            compiled[hit.slot - loaded.length].write(hit.pattern, from: text.args, to: ref buf, by: ref acc, at: 0)
+        }
+        return Resolved { text: buf.finish().copy(), spans: acc.spans.take() }
+    }
+}
