@@ -74,7 +74,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [x] T15 Pseudo-locales — files: `src/kit/locale/pseudo.byn`, `tests/locale-pseudo.test.byn` — covers: R10 — done
   when: accent pseudo lengthens per R10's bands, keeps arguments and verbatim text; rtl pseudo wraps in RLM/RLO
   markers; both selectable as locales.
-- [ ] T16 Pseudo-locale UI runs — files: `src/kit/ui/testkit/`, `tests/ui-pseudo.test.byn` — covers: R1, R10 — done
+- [x] T16 Pseudo-locale UI runs — files: `src/kit/ui/testkit/`, `tests/ui-pseudo.test.byn` — covers: R1, R10 — done
   when: `UiTest` runs a suite under a pseudo-locale and reports untransformed unmarked text (frames and accessibility
   tree) and text overflowing its box; R10's acceptance (fixed-width label overflow reported) and R1's (gallery under
   accent pseudo) pass.
