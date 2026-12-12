@@ -181,6 +181,14 @@ if [[ -n $compare ]]; then
     if [[ -z ${pl[$n]} || -z ${ar[$n]} || -z ${sh[$n]} ]]; then failed+=("lookup at $n messages"); continue; fi
     lk="$lk\"messages_$n\": {\"messages_of_each_kind\": $n, \"samples\": 30, \"lookups_per_sample\": 10000, \"plain_ns\": ${pl[$n]}, \"arg_ns\": ${ar[$n]}, \"shown_ns\": ${sh[$n]}}, "
   done
+  # the same 10 ids of each kind in the 10,000-message catalog: catalog size without the larger working set
+  line=$("$a/budget" lookup 10000 30 10)
+  hp=$(field "$line" plain_ns); ha=$(field "$line" arg_ns); hs=$(field "$line" shown_ns)
+  if [[ -n $hp && -n $ha && -n $hs ]]; then
+    lk="$lk\"messages_10000_ids_10\": {\"messages_of_each_kind\": 10000, \"distinct_ids_of_each_kind\": 10, \"samples\": 30, \"lookups_per_sample\": 10000, \"plain_ns\": $hp, \"arg_ns\": $ha, \"shown_ns\": $hs}, "
+  else
+    failed+=("lookup of 10 ids at 10000 messages")
+  fi
   if [[ -n ${pl[10]:-} && -n ${pl[10000]:-} ]]; then
     ratio=$(awk -v p0="${pl[10]}" -v p1="${pl[10000]}" -v a0="${ar[10]}" -v a1="${ar[10000]}" -v s0="${sh[10]}" -v s1="${sh[10000]}" 'BEGIN { printf "\"ratio_10000_over_10\": {\"plain\": %.3f, \"arg\": %.3f, \"shown\": %.3f}", p1 / p0, a1 / a0, s1 / s0 }')
     json+=("\"message_lookup\": {\"what\": \"ns per Catalogs.resolve (plain, one-argument) and Catalogs.shown (plain) lookup, median of samples of 10000 lookups, this tree\", ${lk}${ratio}}")
