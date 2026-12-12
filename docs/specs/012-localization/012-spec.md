@@ -71,8 +71,10 @@ control and every app, so it has to exist before the remaining controls are writ
   generated files are committed. The format is an existing standard (or a strict subset of one) rather than a new
   invention, so editors and translation tools already understand it.
 - R6 **Build-time checks.** Hard errors: an unknown message name, wrong argument names or incompatible argument types
-  at a use site, a catalog syntax error (file and line), and an app override whose arguments do not match the
-  library message. Reports (not errors): messages missing per locale, a translation that uses an argument its source
+  at a use site, a catalog syntax error (file and line), an app override whose arguments do not match the
+  library message, a translation or regional entry whose message the source catalog does not define (almost always a
+  typo: overlays refine the source, never extend it), and two catalog files whose locale names normalize to the same
+  tag (`pt-br` and `pt_BR`). Reports (not errors): messages missing per locale, a translation that uses an argument its source
   message does not declare, and app-catalog entries no code uses. A translation may use fewer arguments than its
   source (a language that does not need the count, for instance).
 - R7 **Live change.** Switching locale while the app runs loads the new catalogs without blocking the UI (spec 013),
