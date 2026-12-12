@@ -84,6 +84,12 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - `scripts/demo-macos.sh --stdio-host` appends `-- --stdio` after the caller's arguments, so a caller who passes `-- <args>` gets a second `--` in the program's arguments.
 - Native backend: `sendForRect` calls plain `objc_msgSend` for an NSRect return, right on arm64 only; x86_64 needs `objc_msgSend_stret` (src/kit/platform/appkit.byn; review of feat/p3-ffi-platform).
 - Native backend: scripts/native-check.sh checks the off-screen snapshot path only; the window path (layer contents, polling, resize, close) is checked by hand (review of feat/p3-ffi-platform).
+- Review 831ccac..912b41f (low, unrefuted): `--snapshot` ignores `resize` lines that come after the first frame (src/kit/platform/macos/native.byn).
+- Review 831ccac..912b41f (low, unrefuted): `writeImage` repeats after the scripted events run out, printing duplicate stdout lines (src/kit/platform/macos/appkit.byn).
+- Review 831ccac..912b41f (low, unrefuted): `--stdio` silently wins over `--snapshot`/`--keys` in `PlatformOptions.parse`; say so or reject the mix (src/kit/platform/options.byn).
+- Review 831ccac..912b41f (low, unrefuted): NativeHost has no teardown, so each extra window or snapshot leaks its NSWindow and views (src/kit/platform/macos/appkit.byn).
+- Review 831ccac..912b41f (low, unrefuted): no main menu, so Cmd-Q/Cmd-W do nothing and Dock Quit exits without a `quit` event (src/kit/platform/macos/appkit.byn); menus are 011 M2 work.
+- Review 831ccac..912b41f (question for Bayan): does Bayan's `suspend` keep `main` on the process main thread? AppKit needs it.
 - `src/kit/ui/testkit/ui.byn` `UiFrame.raster`: every glyph box takes the height of the frame's first shaped text (10pt when none), so headless UI goldens cannot catch a wrong font size; carry per-run sizes through `UiTest.frames` (review of feat/p5-ui-tests, 2026-12-11)
 - Caret demo `CaretEditor` (src/demos/caret/caret.byn): undo keeps a full copy of the line per step with no limit; cap it if the editor outlives the demo (review 2026-12-11, feat/caret-editing)
 - Composed input shows nothing while it composes: marked text (the pending ´ of ⌥E, an IME's preedit) is not drawn, and the input view sits at the window's bottom left, so an IME's candidate window opens there, not at the caret (feat/text-input, 2026-12-11)
