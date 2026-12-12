@@ -71,7 +71,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [x] T14 Direction — files: `src/kit/ui/layout/`, `src/kit/ui/control/icon.byn`, `focus.byn`, list and scroll key
   handlers — covers: R9 — done when: rtl locale flips the root; per-node `direction: ltr|rtl|auto`; icons declare
   `mirrors`; left/right navigation mirrors in rtl; tests for each.
-- [ ] T15 Pseudo-locales — files: `src/kit/locale/pseudo.byn`, `tests/locale-pseudo.test.byn` — covers: R10 — done
+- [x] T15 Pseudo-locales — files: `src/kit/locale/pseudo.byn`, `tests/locale-pseudo.test.byn` — covers: R10 — done
   when: accent pseudo lengthens per R10's bands, keeps arguments and verbatim text; rtl pseudo wraps in RLM/RLO
   markers; both selectable as locales.
 - [ ] T16 Pseudo-locale UI runs — files: `src/kit/ui/testkit/`, `tests/ui-pseudo.test.byn` — covers: R1, R10 — done
