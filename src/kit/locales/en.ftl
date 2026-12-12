@@ -26,11 +26,6 @@ edit-delete = Delete
 # Accessibility name of the status bar, read by a screen reader when focus is near it. Not drawn; one or two words.
 status-bar-name = Status
 
-# @arg line: number
-# @arg column: number
-# Status bar text giving the caret position in a text field, both counted from 1. Appears at the right of the status bar; up to 24 characters.
-status-line-column = Line { $line }, Column { $column }
-
 ## Dialog buttons
 
 # Dialog button: accept and close the dialog. Appears at the bottom of a dialog; up to 10 characters.
