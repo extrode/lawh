@@ -44,10 +44,11 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [x] T6b Message and format wiring — files: `src/kit/locale/catalog.byn`, `tests/locale-catalog.test.byn` — covers:
   R2 — done when: with messages in `de` and format locale `de-DE`, "{ $count } files" gives "1.234 Dateien"; with
   messages in `en` and format locale `de-DE` it gives "1.234 files"; with `en`/`en-US`, "1,234 files".
-- [ ] T8 Message compiler and generated accessors — files: `tools/l10n/compile.byn`, `src/kit/l10n-gen.byn`,
+- [x] T8 Message compiler and generated accessors — files: `tools/l10n/compile.byn`, `src/kit/l10n-gen.byn`,
   `tests/l10n-compile.test.byn` — covers: R1, R5, R6, R8 — done when: `Msg.<name>(args)` generated per source message
   with argument types; every R6 hard error and report has a fixture test; R6's acceptance (unknown name fails with
   name, file, line; Russian translation without `{count}` passes).
+  Record (2026-12-12): a translation that uses an undeclared or text-as-number argument is a compile error, per enacted L029, over R6's "report" wording. Messages with 2+ arguments take a generated `Msg<Name>Args` struct with no defaults, so a missing argument fails the build (BYN2109).
 - [ ] T9 Watch and check scripts — files: `tools/l10n/watch.byn`, `scripts/l10n-check.sh` — covers: R5, R6 — done
   when: saving a catalog regenerates within a second; `l10n-check.sh` fails a stale generated file and any R6 error;
   wired into the checks listed in `AGENTS.md`'s finishing steps via `docs/conventions.md`.
