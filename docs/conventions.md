@@ -86,6 +86,12 @@ not move them without being asked, because the paths are referenced elsewhere.
 **Check the layout after every task, not at the end of the body of work.** A file left in the
 wrong place for six tasks is a file nobody will move.
 
+## Generated-file checks
+
+Before a merge that touches localization catalogs or `src/kit/locale/`, run `bash scripts/l10n-check.sh`: it fails
+a stale generated file (`cldr-gen.byn`, `l10n-gen.byn`) and any catalog error. `tools/l10n/watch.byn` regenerates
+`l10n-gen.byn` on save.
+
 ## READMEs
 
 `README.md` at the repo root, always: what this is, how to run it, how to build it, and the
