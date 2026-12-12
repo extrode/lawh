@@ -88,7 +88,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [ ] T19 Hot reload of catalogs — files: `src/kit/locale/catalog.byn`, the T3p watch hook of spec 011 — covers: R7,
   R11 — done when: saving an `.ftl` updates the running app; a broken file keeps the last good catalog and shows a
   development diagnostic with file and line. Depends on 011 T3p; if T3p is not merged, this task waits.
-- [ ] T20 Corrupt and missing catalogs at run time — files: `src/kit/locale/catalog.byn` — covers: R11 — done when: a
+- [x] T20 Corrupt and missing catalogs at run time — files: `src/kit/locale/catalog.byn` — covers: R11 — done when: a
   truncated catalog file falls back and is reported once; the app starts (R11 acceptance).
 - [x] T21 XLIFF 2.0 exchange — files: `tools/l10n/xliff.byn`, `tests/l10n-xliff.test.byn` — covers: R13 — done
   when: export and import keep notes, comments, placeholders and select branches; a six-branch plural round-trips

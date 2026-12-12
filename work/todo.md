@@ -172,3 +172,5 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Scroll bars: `placeThumb` sets a horizontal thumb's length and start but not its thickness; under the scroll tests' sheet (`ssSheet`) it is 0 points tall and cannot be clicked (pre-existing, found in spec 012 T14).
 - `CatalogWatch` (src/kit/locale/watch.byn) takes no namespace, so a hot reload of a library catalog cannot pass `--space` (spec 012 T17).
 - `Text.packaged` does not reject a namespace with `-`; only `loadPackage` and `--space` do (spec 012 T17).
+- `readCatalog` lives in `tools/l10n/load.byn` (kit.locale has no `fs`); move it to an fs-capable helper when an app entry point needs it (spec 012 T20).
+- `scripts/catalog-load-check.sh` counts `REPORT:` lines without checking they name the file; its `want()` message prints the wrong argument (spec 012 T20).
