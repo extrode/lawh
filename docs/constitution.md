@@ -36,6 +36,9 @@ Status: draft (from the owner's kit.ui decisions, the 2026-12-09 sizing and Loom
   key on font, glyph id and size, never on code point.
 - Every node has a stable id, a role and an accessible name from the first node-table design, so the OS
   accessibility bridges (UIA, NSAccessibility, AT-SPI) can be added without a rewrite.
+- Interface text (anything shown or announced: labels, titles, tooltips, accessible names, announcements) is a
+  `Text`, never a `string`: a catalog message, or `Text.verbatim` for user data and identifiers. Law L027
+  (every shown or announced text is a catalog message or marked verbatim) enforces it.
 - Grown under a real app (Midad): a feature lands when an app needs it. Exception: the standard control set
   of spec 011 (M2 and M3) is built ahead, so a simple app needs no custom controls (owner, 2026-12-11).
 

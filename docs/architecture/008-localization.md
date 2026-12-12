@@ -2,6 +2,62 @@
 
 Lawh's built-in localization (spec 012): message catalogs per BCP 47 locale, resolved through a fallback chain, with CLDR plural, number and date data. This file records the decisions and, below, what the feature costs.
 
+## Adding a message
+
+The kit's own catalog is `src/kit/locales/en.ftl`. An app has its own `en.ftl` and its own generated file. The steps below use the kit's paths.
+
+1. Add the message to `src/kit/locales/en.ftl`, with a comment line above it that says where it appears and any length limit, as the existing entries do. Group it under a `##` heading.
+2. Write the id in lowercase words joined by `-`, for example `dialog-ok`. The generated accessor is the id in camel case, `Msg.dialogOk`. Two ids that give one accessor name are an error. An id with a `-` is also a possible override of a kit message (see "Overriding a kit message").
+3. For an argument, write `{ $name }` in the message. An argument is a number when it is the selector of a plural select or the variable of `NUMBER(...)`, and text otherwise. A `# @arg name: number` (or `text`) line in the comment sets it. One argument gives `Msg.<name>(value)`. Two or more give a generated struct `Msg<Name>Args`, which has no defaults, so a missing argument does not compile.
+4. Regenerate: `bayan run tools/l10n/compile.byn -- --source src/kit/locales/en.ftl --out src/kit/l10n-gen.byn --space kit --localizations src/kit/localizations.txt --overlay <each other .ftl in src/kit/locales>`. `tools/l10n/watch.byn` regenerates on every save, but it takes only `--source`, `--out`, `--overlay`, `--use`, `--library` and `--prefix`. It has no `--space` or `--localizations`, so it cannot write the kit's generated file or `localizations.txt`: use `compile.byn` for the kit.
+5. Check: `bash scripts/l10n-check.sh`. It fails on a catalog error and on a stale `src/kit/l10n-gen.byn` or `src/kit/localizations.txt`. Never edit `l10n-gen.byn` by hand.
+6. In code, pass the result of `Msg.dialogOk()` wherever a control takes a `Text`. Do not pass a string. For user data or an identifier, use `Text.verbatim(s)`. Law L027 fails any shown or announced text that is neither.
+
+A message that a locale lacks is reported (`report:`), not an error, and shows the next catalog in the chain. A message found in no catalog shows `⟦id⟧` in development. In release it shows the source text compiled in, or the bare id if that has no such message either.
+
+## Adding a language
+
+1. Copy `src/kit/locales/en.ftl` to `src/kit/locales/<tag>.ftl`. The file name without `.ftl` is the locale: a BCP 47 tag such as `de`, `fr` or `zh-Hant`. `_` is read as `-`. A name that is not a tag, or two names that are the same tag once normalized, is an error.
+2. Translate the messages. Keep the ids. Leave out a message to fall back to the source text, or the chain (the compiler reports it). A translation must not use an argument the source does not declare, nor declare it as text (law L029), and must not have an id the source lacks.
+3. Regenerate with the command in "Adding a message", adding `--overlay src/kit/locales/<tag>.ftl`. `src/kit/localizations.txt` is rewritten: it lists the source and every catalog tag, sorted, one per line. A bundler reads it for the app's languages.
+4. Run `bash scripts/l10n-check.sh`. `scripts/l10n-check.sh` passes every file in `src/kit/locales/` except `en.ftl` as an overlay, so a new file needs no edit to the script.
+5. An app loads the catalog files at run time with `Catalogs.addSource(file, as: text, for: tag, at: space)` and gives the window `Ui.setCatalogs`. A file that is missing, truncated or not UTF-8 falls back through the chain and is reported once (`Catalogs.takeReports`). `bash scripts/catalog-load-check.sh` tests that.
+
+Today `src/kit/locales/` holds only `en.ftl` and `src/kit/localizations.txt` holds only `en`: no other language is shipped yet.
+
+## Adding a regional overlay
+
+A regional overlay is an ordinary catalog file named for a region, for example `src/kit/locales/de-AT.ftl` over `de`. Add it as in "Adding a language", but put in it only the messages that differ. There is no other mechanism.
+
+The fallback chain (`LocaleChain.build`, `src/kit/locale/chain.byn`) lists the preferred locale first, then its CLDR parent or, when CLDR lists none, the tag with its last subtag dropped, and ends with the source language. For `de-AT` it is `de-AT`, `de`, `en`. A message is taken from the first catalog in the chain that has it, so `de-AT.ftl` wins where it has the message and `de.ftl` answers for the rest. The chain stops where the likely script changes, so `zh-Hant-HK` never reaches `zh`.
+
+## Running under pseudo-locales
+
+Two pseudo-locales exist (`src/kit/locale/pseudo.byn`):
+
+- `en-XA`, accent: each ASCII letter that has an accented look-alike is replaced, the text is put in brackets and filler is added before the closing bracket: about +100% under 10 characters, +35% up to 50, +20% above.
+- `ar-XB`, right to left: the text starts with RLM and each run is wrapped in RLO..PDF, so it shows mirrored and the layout runs right to left. No letter changes.
+
+Argument values, which sit between FSI and PDI, are not changed under either, and `Text.verbatim` text is not changed.
+
+To run a UI test under one:
+
+1. Import `kit.ui.testkit` and call `UiPseudoAudit.start(ref ui, as: .accent)` (or `.rightToLeft`). It sets the locale of the `Ui` to `en-XA` (or `ar-XB`) and keeps its catalogs. `.none` is plain `en` and checks only overflow.
+2. After each frame, call `audit.after(ref ui, through: ref platform)`.
+3. Read `audit.findings`. A finding is `untransformed` (a shown or announced text that is neither a transformed message nor verbatim, so a plain string got through) or `overflow` (a label wider or taller than its box by more than 0.5 points). `tests/ui-pseudo.test.byn` is an example.
+
+An app can also pass `Locale.of(["en-XA"], to: "en", as: "en-US")` to `Ui.setLocale` to look at it by hand. There is no command-line flag for a pseudo-locale.
+
+## Overriding a kit message
+
+An app can change the wording of a kit message without editing the kit.
+
+1. Add an entry `<space>-<id>` to the app's own `en.ftl` (or another app catalog), where `<space>` is the kit's namespace, `kit`, and `<id>` is the kit message id: `kit-dialog-ok = Okay`. Fluent ids cannot hold a dot, so it is not `kit.dialog-ok`.
+2. Pass the kit's catalog to the app's compile step with `--library src/kit/locales/en.ftl --prefix kit`. The compiler then errors on an override of an unknown message or with an incompatible argument.
+3. Run `bash scripts/l10n-check.sh`. It has one compile line, for the kit; an app package adds its own line (the script says so).
+
+At each tag of the chain the app's overrides are tried first, then the kit's catalogs at that tag. An `en-GB` override therefore does not hide the kit's `en` for `en-US`. Namespaces keep two packages' ids apart: a text is found only in catalogs of its own namespace.
+
 ## Cost (R12)
 
 Measured with `scripts/budget-macos.sh --compare <before-dir>`, where `<before-dir>` is a checkout of 06328c5 (dev before any spec 012 code). Results: `budget/2026-12-13-27d63b2-l10n.json` (`uncommitted_changes: false`), on MacBookPro18,2 (Apple M1 Max), macOS 26.6.2 (25G83), Bayān 0.5.3. Before and after runs were interleaved, with one untimed warm-up run of each binary. An earlier run, `budget/2026-12-13-8f6c9ae-l10n.json`, was taken with uncommitted changes and without the look row; it is kept as history.
