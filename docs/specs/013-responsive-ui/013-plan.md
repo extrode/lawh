@@ -19,11 +19,13 @@ only if its generation is the task's current one and its scope is alive (R6, law
 queue / concurrent are a small state machine in the task, not in each app.
 
 **Three enforcement tiers, named.**
-- (a) Build time now: kit handler types are function types that declare their effects (`uses alloc`) and omit `fs`,
-  `net`, `process`. Whether Bayān enforces a declared effect list on a function-typed value is the first task's probe;
-  the plan does not assume it. `suspend` stays allowed (parking a fiber is fine, spec "The rule").
-- (b) Build time later, board asks to Bayān: "a function type can forbid an effect" if (a)'s probe shows it does not
-  hold, a `blocks` effect for C calls, and `Mutex` waits as an effect.
+- (a) Build time now: **does not exist on Bayān 0.5.3** (probe 2026-12-12, lawh `tmp/probe-effects/a.byn`): a
+  function type cannot carry a `uses` clause (`(() uses alloc -> void h)` is BYN1003), and a handler declared
+  `uses fs, alloc` passed to a `() -> void` parameter compiles and runs. Until Bayān adds effect-restricted function
+  types, R3's acceptance case (a sync file read in a click handler) falls to R2's run-time report. When it lands, kit
+  handler types declare `uses alloc, suspend` and omit `fs`, `net`, `process`.
+- (b) Build time later, board asks to Bayān: effect clauses on function types, a `blocks` effect for C calls, and
+  `Mutex` waits as an effect.
 - (c) Run time: handler budget (R2) and hang watchdog (R10), both reading a heartbeat the UI loop writes.
 
 **Why not threads per task or a separate UI thread.** AppKit requires UI on the main thread, and Bayān fibers never
@@ -98,9 +100,8 @@ probe and adjusts names, not the semantics above.
 
 - **Bayān 0.5.3 not pinned:** nothing but the probe and the docs can land until it is. Mitigation: ask for the pin
   first; meanwhile T0 runs the probes on 0.5.3 in `tmp/` without moving the pin.
-- **Tier (a) may not exist** if declared effects on a function type are not enforced: then R3's acceptance case
-  (sync file read in a click handler) falls to R2's report; the board ask is filed and the spec's acceptance says
-  which case applies, as it asks.
+- **Tier (a) does not exist yet** (probe above): R3's acceptance case is met by R2's report; board ask filed
+  2026-12-12 for effect-restricted function types.
 - **Wake from another thread:** whether `postEvent:atStart:` may be called off the main thread is checked against
   Apple's documentation and by a stress test in T1; if not, the wake uses a pipe watched by the timed wait.
 - **Hang report "where":** a breadcrumb (handler name, frame phase), not a stack, until Bayān's watchdog work (027
