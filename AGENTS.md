@@ -70,6 +70,12 @@ Every one of these, in the same branch as the work, before the merge:
    It prints `All laws hold.` or names the law that is open or failing. An open law is not
    merged around; it is proven with `/prove` or the change that broke it is undone.
 
+7. Generated files are fresh and catalogs are valid (`docs/conventions.md`, "Generated-file checks"):
+
+   ```
+   bash scripts/l10n-check.sh
+   ```
+
 When the whole tasklist is done: summarise it into `CHANGELOG.md` under `## [Unreleased]`, move
 `work/tasklist.md` to `work/archive/YYYY-MM-DD-<slug>.md`, and start a fresh one.
 
