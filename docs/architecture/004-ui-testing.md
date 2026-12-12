@@ -103,7 +103,7 @@ checks the field's invariants after every step.
 ## Outside the window: focus and resize (spec 011)
 
 `scripts/look-check-macos.sh` checks `driver/look` from another process, as VoiceOver and the window server see it,
-so VoiceOver focus and live resize need no hand check. Its probe is `scripts/ax/axprobe.swift`, built with `swiftc`
+so VoiceOver focus, resize, the pointer shape, the checkbox look and focus loss need no hand check. Its probe is `scripts/ax/axprobe.swift`, built with `swiftc`
 into `tmp/look-check/`. It exits 2 without running when the screen is locked (`CGSSessionScreenIsLocked`, before
 building) or the terminal lacks Accessibility or Screen Recording permission, and says which.
 
@@ -120,10 +120,43 @@ building) or the terminal lacks Accessibility or Screen Recording permission, an
   pixel-parity. Measured: 0 pixels over 3/255. Removing `setContentsGravity` does not fail it. A driven
   `setContentSize:` is followed by the program's frame before the window server shows it: settled and mid-sequence
   captures both match with the gravity removed. The stretch shows only during a user's live drag, when the program
-  gets no events. That case stays a hand check.
+  gets no events: `--live-drag` below. A fifth case, still (`resize:720x560`), feeds the checkbox check.
+- Pointer: a driven window gets 7 plain mouse moves posted to its pid (`axprobe move`): over Cancel, empty space,
+  the Name field's text, the title bar, the field again, the Notes area's text, the title bar again. Under
+  `--log-events` the native host prints `pointer <shape>` at each `setPointer`; the lines must be `arrow arrow text
+  arrow text text arrow`. A move posted to a pid has no window; the host takes such a plain move as one over the
+  window (`mouseEvent`), and a driven window drops the plain moves that carry the window, the real pointer's, so the
+  owner's pointer adds no lines. Proven by breaking it: `Native.outsideShape` returning null gives `arrow arrow text
+  text text` (no title bar arrow); without `Ui.hover`'s `setPointer` it gives `arrow arrow`.
+- Checkbox: the ticked Wrap box of the still case, 40x40 points round it, must match between the capture and the
+  snapshot within pixel-parity. The snapshot is CoreGraphics at 2x; the look golden
+  (`tests/golden/look/checkbox-light.png`) is kit.ui.testkit's software raster at half scale, with the box's edge
+  half a pixel off the grid and the tick drawn from other samples, so no crop of one matches the other within
+  pixel-parity (measured: 28 pixels over 40). The golden check compares what both draw: `axprobe colour` gives the
+  commonest colour inside the box's corners, the page's above it, and the count of light (tick) pixels; fill and
+  page must be equal (2457d6 on f5f5f7) and both must have a tick. Proven by emptying the light
+  `checkbox:checked::part(box)` rule in `look-gen.byn`: the snapshot's box is ffffff, the golden's 2457d6.
+- Focus loss: a window driven by `--ui-script` is never key (activation policy prohibited; measured: `makeKey`
+  leaves `isKeyWindow` false, and a regular app started from the terminal stayed non-key for 6 s, `AXFrontmost`
+  failing with -25201). So the check drives the flag instead: `focus:out` makes the host count the window as not key
+  until `focus:in`, and the app gets `event focus out`/`in` as from a real key change. From the app's own last frame
+  (`--snapshot`): after a Tab and `focus:out` the ring round Cancel is gone (the region equals the unfocused frame),
+  after `focus:in` it is back; after a click in the Name field and `focus:out` the caret is gone, after `focus:in`
+  back. The field's border keeps its focus colour while out (work/todo.md). Each log must hold `event focus out`.
+  No input goes to another app. Proven by breaking it: without `ringOwner`'s `windowOut` return the ring still
+  shows; without the field edit in `Ui.route`'s `.focus` branch the caret still shows. Headless, the same is in
+  `tests/look-states.test.byn` and `tests/control-field.test.byn`.
+- `scripts/driver-look-macos.sh` (spec 011 T7) runs last.
+- `--live-drag`, off by default: it moves the owner's pointer and holds its button. A plain window's bottom-right
+  corner is dragged with HID events (`axprobe drag`) by 80,60, 160,120 and 40,30 points, 10 steps each, and
+  captured 0.1 s after each stop. The probe refuses (exit 5) unless the corner is this window's and every point is
+  in a screen's visible frame (off the Dock and the menu bar), and puts the pointer back. The top-left 300x200
+  points of each capture's content must equal the 720x560 snapshot's: the layout there is the same at every size,
+  so a stale frame passes and a stretched one does not. Measured: 0 pixels over 3 at 800x620, 880x680 and 760x590.
+  Whether removing `setContentsGravity` fails it is not yet measured.
 
 Only the processes the script starts are stopped, by pid (a `trap` on exit), and their windows close with them. The
-Tab walk's window comes to the front for a few seconds.
+Tab walk's window, and with `--live-drag` the drag's, comes to the front for a few seconds.
 
 ## Text-editing defaults (spec 006)
 

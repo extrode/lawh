@@ -5,15 +5,25 @@
 //                                      capture the screen (System Settings > Privacy & Security)
 //   axprobe tabs <pid> <n>             posts n Tabs to <pid> only; after each prints `<AXRole>|<AXTitle or AXDescription>`
 //   axprobe window <pid>               `<window id> <width>x<height>` (points, frame included) of its on-screen window,
-//                                      waiting up to 10 s for it
+//                                      waiting up to 10 s for it and for its bounds to settle
 //   axprobe move <pid> <x>,<y> …       posts a plain mouse move to <pid> only at each point (points from the top left
 //                                      of its window's frame, title bar included), 0.5 s apart; prints `moved <x>,<y>`
 //                                      after each. The real pointer stays where it is.
 //   axprobe close <pid>                presses its window's close button through accessibility, so it quits on its own
+//   axprobe crop <in.png> <x> <y> <w> <h> <ow> <oh> <out.png>   pixels <x>,<y> (top left) <w>x<h> of <in.png>, drawn
+//                                      at <ow>x<oh> in sRGB (scaled down to a golden's size)
+//   axprobe drag <pid> <prefix> <dx>,<dy> …   drags its window's bottom-right corner with the real pointer (HID events)
+//                                      by each offset in turn, from where it started; holds 0.1 s at each and captures
+//                                      the window (`screencapture -l`) to <prefix>-<n>.png; then releases and puts the
+//                                      pointer back. Refuses (exit 5) when the corner is not this window's, or the drag
+//                                      would reach the Dock or the menu bar: it would go to another app.
+//   axprobe colour <in.png> <x> <y> <w> <h>   the commonest colour of those pixels in sRGB, `rrggbb`, and how many are
+//                                      light (every channel 0xe0 or more): a box's fill and its tick
 //   axprobe content <in.png> <w> <h> <out.png>   the bottom <w>x<h> points of a window capture (the content view under
 //                                      the title bar) less its last 32 points, redrawn in sRGB. The window's rounded
 //                                      bottom corners (24 points measured, desktop behind them) are in those 32; a
 //                                      snapshot of <w>x<h> cut the same way is comparable.
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -33,18 +43,30 @@ func focused(_ app: AXUIElement) -> String {
   return "\(role)|\(name)"
 }
 
-/// The pid's on-screen normal window: its number and bounds in points; waits up to 10 s for it.
+/// The pid's on-screen normal window: its number and bounds in points; waits up to 10 s for it, and for its bounds to
+/// hold still for 0.2 s (a plain window zooms in as it opens).
 func window(_ pid: Int) -> (CGWindowID, CGRect) {
+  var last: (CGWindowID, CGRect)? = nil
   for _ in 0..<100 {
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-    for w in list where (w[kCGWindowOwnerPID as String] as? Int) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
-      var r = CGRect.zero
-      if let b = w[kCGWindowBounds as String] { CGRectMakeWithDictionaryRepresentation(b as! CFDictionary, &r) }
-      return (w[kCGWindowNumber as String] as! CGWindowID, r)
+    if let w = windowNow(pid) {
+      if let l = last, l.0 == w.0, l.1 == w.1 { return w }
+      last = w
     }
-    usleep(100_000)
+    usleep(200_000)
   }
+  if let l = last { return l }
   fail("no window on screen for pid \(pid)")
+}
+
+/// The pid's on-screen normal window now: its number and bounds in points; nil when it has none.
+func windowNow(_ pid: Int) -> (CGWindowID, CGRect)? {
+  let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+  for w in list where (w[kCGWindowOwnerPID as String] as? Int) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
+    var r = CGRect.zero
+    if let b = w[kCGWindowBounds as String] { CGRectMakeWithDictionaryRepresentation(b as! CFDictionary, &r) }
+    return (w[kCGWindowNumber as String] as! CGWindowID, r)
+  }
+  return nil
 }
 
 func readPNG(_ path: String) -> CGImage {
@@ -113,6 +135,78 @@ case "close" where args.count == 3:
   guard let w = attr(app, kAXMainWindowAttribute) ?? (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first,
         let b = attr(w as! AXUIElement, kAXCloseButtonAttribute) else { fail("no close button for pid \(args[2])") }
   guard AXUIElementPerformAction(b as! AXUIElement, kAXPressAction as CFString) == .success else { fail("cannot press the close button of pid \(args[2])") }
+case "crop" where args.count == 10:
+  let img = readPNG(args[2])
+  let n = args[3...8].map { Int($0)! }
+  guard let c = img.cropping(to: CGRect(x: n[0], y: n[1], width: n[2], height: n[3])), c.width == n[2], c.height == n[3] else { fail("\(args[2]) is \(img.width)x\(img.height) px: no \(n[2])x\(n[3]) at \(n[0]),\(n[1])") }
+  let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+  let ctx = CGContext(data: nil, width: n[4], height: n[5], bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+  ctx.interpolationQuality = .high
+  ctx.draw(c, in: CGRect(x: 0, y: 0, width: n[4], height: n[5]))
+  writePNG(ctx.makeImage()!, args[9])
+case "drag" where args.count >= 5:
+  let pid = Int(args[2])!
+  let (id, r) = window(pid)
+  let corner = CGPoint(x: r.maxX - 2, y: r.maxY - 2)
+  // The corner and every point the drag goes to must be off the Dock and the menu bar: in a screen's visible frame
+  // (AppKit's, origin bottom left of the main screen).
+  let top = NSScreen.screens.first!.frame.maxY
+  for p in [CGPoint(x: 0, y: 0)] + args[4...].map({ o -> CGPoint in let d = o.split(separator: ",").map { Double($0)! }; return CGPoint(x: d[0], y: d[1]) }) {
+    let at = NSPoint(x: corner.x + p.x, y: top - (corner.y + p.y))
+    if !NSScreen.screens.contains(where: { $0.visibleFrame.contains(at) }) { fail("\(Int(corner.x + p.x)),\(Int(corner.y + p.y)) is off the screens' visible frames (the Dock, the menu bar)", 5) }
+  }
+  // The front-most window under the corner must be this one (the on-screen list is front to back); the Dock's
+  // screen-wide window takes no click off the Dock, which the visible frame leaves out.
+  let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+  for w in list where (w[kCGWindowOwnerName as String] as? String) != "Dock" {
+    var b = CGRect.zero
+    if let d = w[kCGWindowBounds as String] { CGRectMakeWithDictionaryRepresentation(d as! CFDictionary, &b) }
+    guard b.contains(corner), (w[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
+    if (w[kCGWindowNumber as String] as! CGWindowID) != id { fail("window \(w[kCGWindowNumber as String]!) of \(w[kCGWindowOwnerName as String] ?? "?") is over the corner", 5) }
+    break
+  }
+  let home = CGEvent(source: nil)!.location
+  func post(_ t: CGEventType, _ p: CGPoint) {
+    CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)
+  }
+  post(.mouseMoved, corner)
+  usleep(300_000)
+  post(.leftMouseDown, corner)
+  usleep(300_000)
+  var at = corner
+  for (i, o) in args[4...].enumerated() {
+    let d = o.split(separator: ",").map { Double($0)! }
+    let to = CGPoint(x: corner.x + d[0], y: corner.y + d[1])
+    for k in 1...10 {
+      post(.leftMouseDragged, CGPoint(x: at.x + (to.x - at.x) * Double(k) / 10, y: at.y + (to.y - at.y) * Double(k) / 10))
+      usleep(20_000)
+    }
+    at = to
+    usleep(100_000)
+    let shot = Process()
+    shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    shot.arguments = ["-x", "-o", "-l\(id)", "\(args[3])-\(i + 1).png"]
+    try! shot.run()
+    shot.waitUntilExit()
+    print("captured \(i + 1) \(o)")
+  }
+  post(.leftMouseUp, at)
+  usleep(200_000)
+  CGWarpMouseCursorPosition(home)
+case "colour" where args.count == 7:
+  let img = readPNG(args[2])
+  let n = args[3...6].map { Int($0)! }
+  guard let c = img.cropping(to: CGRect(x: n[0], y: n[1], width: n[2], height: n[3])), c.width == n[2], c.height == n[3] else { fail("\(args[2]) is \(img.width)x\(img.height) px: no \(n[2])x\(n[3]) at \(n[0]),\(n[1])") }
+  let ctx = CGContext(data: nil, width: n[2], height: n[3], bitsPerComponent: 8, bytesPerRow: n[2] * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+  ctx.draw(c, in: CGRect(x: 0, y: 0, width: n[2], height: n[3]))
+  let px = ctx.data!.bindMemory(to: UInt8.self, capacity: n[2] * n[3] * 4)
+  var count: [Int: Int] = [:], light = 0
+  for i in 0..<(n[2] * n[3]) {
+    let r = Int(px[i * 4]), g = Int(px[i * 4 + 1]), b = Int(px[i * 4 + 2])
+    count[r << 16 | g << 8 | b, default: 0] += 1
+    if r >= 0xe0 && g >= 0xe0 && b >= 0xe0 { light += 1 }
+  }
+  print(String(format: "%06x %d", count.max { $0.value < $1.value }!.key, light))
 case "content" where args.count == 6:
   // A window capture (`screencapture -l<id> -o`) is the title bar over the content view: the bottom <w>x<h> points.
   let img = readPNG(args[2])
@@ -123,5 +217,5 @@ case "content" where args.count == 6:
   guard ch <= img.height, ch > corner, let c = img.cropping(to: CGRect(x: 0, y: img.height - ch, width: img.width, height: ch - corner)) else { fail("\(args[2]) is \(img.width)x\(img.height) px, not a \(args[3]) points wide window with \(args[4]) of content") }
   writePNG(c, args[5])
 default:
-  fail("usage: axprobe check | tabs <pid> <n> | window <pid> | move <pid> <x>,<y> … | close <pid> | content <in.png> <w> <h> <out.png>", 2)
+  fail("usage: axprobe check | tabs <pid> <n> | window <pid> | move <pid> <x>,<y> … | close <pid> | crop <in.png> <x> <y> <w> <h> <ow> <oh> <out.png> | drag <pid> <prefix> <dx>,<dy> … | colour <in.png> <x> <y> <w> <h> | content <in.png> <w> <h> <out.png>", 2)
 }
