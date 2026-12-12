@@ -14,6 +14,14 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- Standard controls, first part (spec `docs/specs/011-standard-controls/`, tasks T2–T9, T11, T12, T14–T17):
+  `kit.ui.control` builder with focus, buttons (outlined destructive style), checkbox, text field and area, scroll
+  view and standalone scroll bar, split view, icon, image, progress, canvas, status bar, command registry and
+  overlays, with the default look, accessibility state (expanded, selected, level, labelled-by) and real-window
+  driver checks (`scripts/driver-{button,checkbox,scroll,split}-macos.sh`). The platform split (plan
+  `docs/plans/2026-12-12-007-platform-split.md`) moves the AppKit host under `src/kit/platform/macos/`.
+- The UI driver's `press` no longer requires a text field: Space on a checkbox or Enter on a button works without
+  `force`; `type` and `fill` still do (007 plan actionability table, owner decision 2026-12-12).
 - Platform text-editing defaults (spec `docs/specs/006-text-editing-defaults/`): `kit.ui.edit` gives a text field
   every default caret, keyboard, mouse and pointer behaviour of macOS, Windows and GTK from one per-OS binding table
   (174 rows, catalogue in `docs/architecture/005-text-editing-defaults.md`): word, line and paragraph moves by UAX #29
