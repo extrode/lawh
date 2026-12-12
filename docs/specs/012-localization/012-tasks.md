@@ -96,7 +96,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [x] T22 Bundle localizations list — files: `tools/l10n/compile.byn` (emit `localizations.txt`), test — covers: R14 —
   done when: the list of catalog tags is emitted for a bundler; `work/todo.md` has a line to attach it to
   `CFBundleLocalizations` when Lawh gets an app bundler.
-- [ ] T23 Cost measurement — files: `tools/budget/`, `docs/architecture/<next>-localization.md` — covers: R12 —
+- [x] T23 Cost measurement — files: `tools/budget/`, `docs/architecture/<next>-localization.md` — covers: R12 —
   done when: startup, frame and binary size are measured before and after (kit catalog + CLDR tables), budgets set from
   the measurement and recorded.
 - [ ] T24 Docs and rule — files: `docs/architecture/<next>-localization.md`, `docs/constitution.md` — covers: R1,
