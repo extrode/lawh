@@ -1,8 +1,9 @@
 #!/bin/bash
 # what: check the generated localization data (spec 012, R2, R3, R4, R12): the vendored CLDR files match
 #       SHA256SUMS, and a fresh run of tools/l10n/gen-cldr.byn gives src/kit/locale/cldr-gen.byn byte for byte.
-#       Writes only under tmp/. Exit 0 when all hold, 1 otherwise. (Freshness part only; the catalog checks of
-#       spec 012 T9 come later.)
+#       Writes only under tmp/. Exit 0 when all hold, 1 otherwise.
+#       Then the catalogs (R5, R6): tools/l10n/compile.byn --check per package fails a stale generated l10n-gen.byn
+#       and any R6 error.
 # use:  bash scripts/l10n-check.sh
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -29,5 +30,9 @@ mkdir -p "$fresh"
 "$bayan" run tools/l10n/gen-cldr.byn -- "$cldr" "$fresh/cldr-gen.byn" >/dev/null
 cmp -s "$fresh/cldr-gen.byn" src/kit/locale/cldr-gen.byn || { echo "src/kit/locale/cldr-gen.byn differs from a fresh run"; status=1; }
 
-[ $status -eq 0 ] && echo "generated files: fresh run identical, sums match"
+# One compile --check per package. Today only the kit; an app package gets its own line here (its catalogs, its
+# l10n-gen.byn, --use for its sources, --library/--prefix for the overrides).
+"$bayan" run tools/l10n/compile.byn -- --source src/kit/locales/en.ftl --out src/kit/l10n-gen.byn --check >"$fresh/compile.log" 2>&1 || { cat "$fresh/compile.log"; status=1; }
+
+[ $status -eq 0 ] && echo "generated files: fresh run identical, sums match, catalogs compile"
 exit $status
