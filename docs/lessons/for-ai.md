@@ -67,3 +67,10 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 
 - `worker.js run --owns` takes one glob per flag and is repeatable; a comma list is one literal glob, so every file lands "outside --owns" at gate. Fix: resume the key with the right `--owns` flags, then gate again.
 - zsh: an unquoted `$O` holding several `--owns g` pairs is not word-split, so worker.js gets one glob; pass each `--owns` flag literally (or `${=O}`).
+- A worker prompt that names a `~/.claude/tools/...` path (even `structure-audit.js` as a check to run) is refused as control plane (rc=1). Run structure-audit yourself after land; leave it out of the prompt.
+- Bayān 0.5.3: a function type cannot carry `uses` (`(() uses alloc -> void h)` is BYN1003), and a `uses fs, alloc` callback passed to a `() -> void` parameter compiles and runs. Effects do not cross function values; owner said not now (board, 2026-12-12).
+- Bayān 0.5.3: `public const` does not parse, public free functions are not visible from `tests/`, there are no overloads, and a second parameter needs a particle label (`for:`, `to:`). Put a test-visible API on public statics of a struct.
+- Scripts that call Bayān need `BAYAN=$(which bayan)`; the local install is `~/.local/bin/bayan` (do not touch it).
+- `worker.js land` refuses while the worker worktree holds ignored `out/` files; move them to `tmp/landed-worker-<key>/` first. Workers report "can't commit" but worker.js auto-commits their changes; check the `chore/worker-<key>` log, not the report.
+- Two workers that each add grammar words to `package.byn` conflict on land. Merge the feature branch into the second worker branch, keep both word lists, re-gate with `--rounds 1`, then land.
+- A worker gate can return `PLAN-CHANGE` for a criterion only a human can meet (an owner OK). If the owner gave it in chat, record it in the task line with date, files, source and size, then re-gate.
