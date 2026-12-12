@@ -172,6 +172,19 @@ done
 # in must differ from it.
 "$dir/look" --size 720x560 --keys escape,wait:10 --snapshot "$root/$dir/focus-base.png" >"$dir/focus-base.out" 2>&1 \
   || { echo "look-check: focus: the snapshot run failed" >&2; fail=1; }
+# The menu is gone: its region (760,180 390x140 px of the 2x frame) differs from the same region with the menu open.
+"$dir/look" --size 720x560 --keys wait:10 --snapshot "$root/$dir/focus-open.png" >"$dir/focus-open.out" 2>&1 \
+  || { echo "look-check: focus: the menu-open snapshot run failed" >&2; fail=1; }
+gone() { # file: its menu region is not the open menu's
+  "$probe" crop "$dir/focus-open.png" 760 180 390 140 390 140 "$dir/menu-open-r.png" \
+    && "$probe" crop "$1" 760 180 390 140 390 140 "$dir/menu-r.png" || { fail=1; return; }
+  sips -s format bmp "$dir/menu-open-r.png" --out "$dir/menu-open-r.bmp" >/dev/null
+  sips -s format bmp "$dir/menu-r.png" --out "$dir/menu-r.bmp" >/dev/null
+  if "$dir/pixel-parity" "$dir/menu-r.bmp" "$dir/menu-open-r.bmp" >"$dir/menu-parity.txt" 2>&1; then
+    echo "look-check: focus: the menu is still open in $1 after the Escape" >&2; fail=1
+  fi
+}
+gone "$dir/focus-base.png"
 focus=(
   "ring|tab|0 120 200 90"
   "caret|click:40x166|40 312 160 36"
@@ -185,6 +198,7 @@ for c in "${focus[@]}"; do
       || { echo "look-check: focus $name $k: the driven run failed" >&2; fail=1; continue; }
     grep -q '^event focus out$' "$dir/focus-$name-$k.out" \
       || { echo "look-check: focus $name $k: the app got no focus out" >&2; fail=1; }
+    gone "$dir/focus-$name-$k.png"
     read -r x y w h <<<"$box"
     "$probe" crop "$dir/focus-$name-$k.png" "$x" "$y" "$w" "$h" "$w" "$h" "$dir/focus-$name-$k-r.png" \
       && "$probe" crop "$dir/focus-base.png" "$x" "$y" "$w" "$h" "$w" "$h" "$dir/focus-base-$name-r.png" || { fail=1; continue; }
