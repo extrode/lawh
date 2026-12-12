@@ -13,8 +13,11 @@
 /// - The `#` comment of an entry is a note of category `developer`. A note of any other category, or none, is a
 ///   translator note and is written back as a `# translator: ` comment line (a `##` comment is not kept by the Fluent
 ///   parser, so it cannot carry a note). Developer lines come first.
-/// - Not kept: a select inside text or inside a variant (export reports an error); a note on an attribute unit (import
-///   reports it). A selector's options are dropped by the Fluent parser.
+/// - A select inside text or inside a variant is one `<ph>` whose data is the whole select as Fluent. A selector's
+///   options are in the `l10n-select` note, as in `NUMBER($n, type: "ordinal")|other`.
+/// - The other comments before an entry (`##`, `###`, a standalone `#`) are a note of category `l10n-comment` on the
+///   entry's unit, as raw lines; those after the last entry are a `l10n-comment` note of the `<file>`.
+/// - Not kept: a note on an attribute unit (import reports it).
 /// - The XML reader takes elements, attributes, text, the five predefined entities and numeric character references.
 ///   A DOCTYPE, an ENTITY, a CDATA section, an unknown entity or malformed markup is an error with line and column. A
 ///   document over `xmlMaxBytes` is not read.
@@ -398,7 +401,46 @@ string xlIndented(string s, by i64 spaces) uses alloc {
     return b.finish().copy()
 }
 
-/// The Fluent source of one non-text element, or "" for a select.
+/// `NUMBER($n, minimumFractionDigits: 2)` for the call or select `e`; `$n` for a select on a variable.
+string xlCall(ref Resource res, for Element e, from i64 first, by i64 count) uses alloc {
+    var b = StrBuf(capacity: 32)
+    b.append($"{e.callee}(${e.text}")
+    for k in 0..count {
+        let o = res.options[first + k]
+        b.append(o.isNumber ? $", {o.name}: {o.value}" : $", {o.name}: \"{o.value}\"")
+    }
+    b.append(")")
+    return b.finish().copy()
+}
+
+/// Plain text as Fluent: a brace is written as a string literal.
+void xlAppendText(ref StrBuf b, from string s) uses alloc {
+    for r in s.runes {
+        if r == '{' {
+            b.append("{ \"{\" }")
+        } else if r == '}' {
+            b.append("{ \"}\" }")
+        } else {
+            b.append(r)
+        }
+    }
+}
+
+/// The pattern `index` as Fluent.
+string xlPattern(ref Resource res, at i64 index) uses alloc {
+    var b = StrBuf(capacity: 64)
+    for k in 0..res.patterns[index].items.length {
+        let e = res.patterns[index].items[k]
+        if e.kind == .text {
+            xlAppendText(ref b, from: e.text)
+        } else {
+            b.append(xlSource(ref res, for: e))
+        }
+    }
+    return b.finish().copy()
+}
+
+/// The Fluent source of one non-text element; a select is written over several lines.
 string xlSource(ref Resource res, for Element e) uses alloc {
     var b = StrBuf(capacity: 32)
     switch e.kind {
@@ -409,12 +451,18 @@ string xlSource(ref Resource res, for Element e) uses alloc {
         case .spanOpen: b.append($"<{e.text}>")
         case .spanClose: b.append($"</{e.text}>")
         case .call:
-            b.append($"{{ {e.callee}(${e.text}")
+            b.append($"{{ {xlCall(ref res, for: e, from: e.first, by: e.count)} }}")
+        case .choice:
+            let name = e.callee.length > 0 ? xlCall(ref res, for: e, from: e.optionFirst, by: e.optionCount) : $"${e.text}"
+            b.append($"{{ {name} ->\n")
             for k in 0..e.count {
-                let o = res.options[e.first + k]
-                b.append(o.isNumber ? $", {o.name}: {o.value}" : $", {o.name}: \"{o.value}\"")
+                let v = res.variants[e.first + k]
+                b.append(v.isDefault ? "   *" : "    ")
+                b.append($"[{v.key}] ")
+                b.append(xlIndented(xlPattern(ref res, at: v.pattern), by: 12))
+                b.append("\n")
             }
-            b.append(") }")
+            b.append("}")
         default: return ""
     }
     return b.finish().copy()
@@ -435,8 +483,7 @@ struct unique XliffWriter {
     }
 
     /// One pattern as XML content; each placeable becomes a `<ph>` and its Fluent source is appended to `data`.
-    /// False when it holds a select.
-    bool content(ref this, i64 index, to ref StrBuf b, by ref List<string> data) uses alloc {
+    void content(ref this, i64 index, to ref StrBuf b, by ref List<string> data) uses alloc {
         for k in 0..res.patterns[index].items.length {
             let e = res.patterns[index].items[k]
             if e.kind == .text {
@@ -444,22 +491,17 @@ struct unique XliffWriter {
                 continue
             }
             let source = xlSource(ref res, for: e)
-            if source.length == 0 {
-                refuse(e.line, by: e.column, as: "A select inside text or inside a variant cannot be exported to XLIFF.")
-                return false
-            }
             data.append(source)
             let n = data.length
             b.append($"<ph id=\"{n}\" dataRef=\"d{n}\" disp=\"")
             xmlAppendEscaped(ref b, from: source)
             b.append("\"/>")
         }
-        return true
     }
 
     void segment(ref this, string id, at i64 index, to ref StrBuf segs, by ref List<string> data) uses alloc {
         var inner = StrBuf(capacity: 64)
-        return if !content(index, to: ref inner, by: ref data)
+        content(index, to: ref inner, by: ref data)
         let text = inner.finish().copy()
         segs.append(id.length > 0 ? $"      <segment id=\"{id}\">\n" : "      <segment>\n")
         segs.append($"        <source>{text}</source>\n        <target>{text}</target>\n      </segment>\n")
@@ -471,8 +513,9 @@ struct unique XliffWriter {
         put("</note>\n")
     }
 
-    /// One unit: `value` indexes the pattern (-1 for none); `entryNote` is the entry's comment ("" for none).
-    void unit(ref this, string id, at i64 value, as string entryNote) uses alloc {
+    /// One unit: `value` indexes the pattern (-1 for none); `entryNote` is the entry's comment ("" for none); `before` is
+    /// the other comments above it.
+    void unit(ref this, string id, at i64 value, as string entryNote, from string before) uses alloc {
         var segs = StrBuf(capacity: 256)
         var data = List<string>()
         var selector = ""
@@ -485,7 +528,7 @@ struct unique XliffWriter {
                     defaultKey = v.key if v.isDefault
                     segment(v.key, at: v.pattern, to: ref segs, by: ref data)
                 }
-                let name = c.callee.length > 0 ? $"{c.callee}(${c.text})" : $"${c.text}"
+                let name = c.callee.length > 0 ? xlCall(ref res, for: c, from: c.optionFirst, by: c.optionCount) : $"${c.text}"
                 selector = $"{name}|{defaultKey}"
             } else {
                 segment("", at: value, to: ref segs, by: ref data)
@@ -504,8 +547,9 @@ struct unique XliffWriter {
                 }
             }
         }
-        if developer.view.length > 0 || translators.length > 0 || selector.length > 0 {
+        if developer.view.length > 0 || translators.length > 0 || selector.length > 0 || before.length > 0 {
             put("      <notes>\n")
+            note("l10n-comment", as: before) if before.length > 0
             if developer.view.length > 0 {
                 note("developer", as: developer.finish().copy())
             }
@@ -560,6 +604,7 @@ struct unique XliffReader {
     List<string> pieces
     List<FluentDiagnostic> diagnostics
     string lastMain
+    string trailing
     bool failed
 
     void put(ref this, string s) uses alloc {
@@ -618,19 +663,6 @@ struct unique XliffReader {
             i += 1
         }
         return i
-    }
-
-    /// Plain text as Fluent: a brace is written as a string literal.
-    void appendText(ref this, string s, to ref StrBuf b) uses alloc {
-        for r in s.runes {
-            if r == '{' {
-                b.append("{ \"{\" }")
-            } else if r == '}' {
-                b.append("{ \"}\" }")
-            } else {
-                b.append(r)
-            }
-        }
     }
 
     /// Reads the unit that starts at `index`; the index of its end event.
@@ -701,7 +733,7 @@ struct unique XliffReader {
                     continue
                 }
                 if !p.isPh {
-                    appendText(p.text, to: ref b)
+                    xlAppendText(ref b, from: p.text)
                     continue
                 }
                 let source = lookUp(p.text, from: ref u)
@@ -717,8 +749,11 @@ struct unique XliffReader {
         var selector = ""
         var developer = List<string>()
         var translator = List<string>()
+        var before = ""
         for k in 0..u.noteCats.length {
-            if u.noteCats[k] == "l10n-select" {
+            if u.noteCats[k] == "l10n-comment" {
+                before = u.noteTexts[k]
+            } else if u.noteCats[k] == "l10n-select" {
                 selector = u.noteTexts[k]
             } else if u.noteCats[k] == "developer" {
                 developer.append(u.noteTexts[k])
@@ -740,6 +775,9 @@ struct unique XliffReader {
             }
         } else {
             lastMain = name
+            if before.length > 0 {
+                put($"{before}\n\n")
+            }
             for text in developer {
                 for line in text.lines {
                     put(line.length > 0 ? $"# {line}\n" : "#\n")
@@ -806,9 +844,14 @@ struct unique XliffReader {
                 i = readUnit(i)
             } else if e.kind == .start && e.text == "file" {
                 lastMain = ""
+            } else if e.kind == .start && e.text == "note" && attribute(i, as: "category") == "l10n-comment" {
+                var b = StrBuf(capacity: 64)
+                i = textOf(i, to: ref b)
+                trailing = b.finish().copy()
             }
             i += 1
         }
+        put($"\n{trailing}\n") if trailing.length > 0 && !failed
     }
 }
 
@@ -848,14 +891,20 @@ public struct Xliff {
         w.put("  <file id=\"f1\" original=\"")
         w.put(xmlEscaped(file))
         w.put("\">\n")
+        if w.res.trailing.length > 0 {
+            w.put("      <notes>\n")
+            w.note("l10n-comment", as: w.res.trailing)
+            w.put("      </notes>\n")
+        }
         for k in 0..w.res.entries.length {
             let id = w.res.entries[k].isTerm ? $"-{w.res.entries[k].id}" : w.res.entries[k].id
             let value = w.res.entries[k].value
             let note = w.res.entries[k].note
-            w.unit(id, at: value, as: note)
+            let before = w.res.entries[k].before
+            w.unit(id, at: value, as: note, from: before)
             for m in 0..w.res.entries[k].attributes.length {
                 let a = w.res.entries[k].attributes[m]
-                w.unit($"{id}.{a.name}", at: a.pattern, as: "")
+                w.unit($"{id}.{a.name}", at: a.pattern, as: "", from: "")
             }
         }
         w.put("  </file>\n</xliff>\n")
@@ -872,7 +921,7 @@ public struct Xliff {
         if rd.bad {
             return XliffResult { text: "", diagnostics: rd.doc.diagnostics.take() }
         }
-        var r = XliffReader { file: file, doc: XmlDoc { events: rd.doc.events.take(), attrs: rd.doc.attrs.take(), diagnostics: rd.doc.diagnostics.take() }, pieces: List<string>(), diagnostics: List<FluentDiagnostic>(), lastMain: "", failed: false }
+        var r = XliffReader { file: file, doc: XmlDoc { events: rd.doc.events.take(), attrs: rd.doc.attrs.take(), diagnostics: rd.doc.diagnostics.take() }, pieces: List<string>(), diagnostics: List<FluentDiagnostic>(), lastMain: "", trailing: "", failed: false }
         r.readAll()
         if r.failed {
             return XliffResult { text: "", diagnostics: r.diagnostics.take() }
