@@ -2,12 +2,28 @@
 Status: draft
 Created: 2026-12-12
 
-Inputs: owner requirement 2026-12-12 ("UI should never be locked on the user … processes on UI level should always
-run async or on the fiber and pass to a non-UI thread … set the right culture so apps built on Lawh follow the same
-convention and end up being great apps"). Recorded in `work/todo.md`. Bayān's concurrency as of v0.5.3, from the
-Bayān session 2026-12-12: fibers with scopes and cancellation, channels, a compute pool whose results return to the
-parent's thread, effects (`uses suspend`, `fs`, `net`, …) checked at compile time; not built yet: blocking-call
-markers for C calls, a fiber watchdog.
+Inputs:
+- Owner requirement 2026-12-12: "UI should never be locked on the user … processes on UI level should always run
+  async or on the fiber and pass to a non-UI thread … set the right culture so apps built on Lawh follow the same
+  convention and end up being great apps." Recorded in `work/todo.md`.
+- Bayān's concurrency as of v0.5.3, from the Bayān session 2026-12-12:
+  - Built: fibers with scopes and cancellation, channels, and a compute pool whose results return to the parent's
+    thread. Effects (`uses suspend`, `fs`, `net`, …) are checked at compile time.
+  - Not built: blocking-call markers for C calls, a fiber watchdog.
+  - Fibers never move between threads, so a long CPU loop on the UI thread starves it.
+- Neon critiques `tmp/l10n/013-spec-neon-think1.out` and `-neon-think2.out` (revision 2 takes their agreed points).
+
+## The rule, stated precisely
+The UI thread never **blocks** and never runs **unbounded work**. Cheap UI work stays on it: handling an event,
+changing state, laying out and drawing. That is how AppKit, UIKit, WinUI and Flutter work, and moving it elsewhere
+would add delay and ordering bugs.
+
+What must not happen on the UI thread:
+- Waiting that holds the OS thread: synchronous file or network I/O, process waits, locks, sleeps, blocking C calls.
+- CPU work whose length grows with the data, such as sorting 100,000 items.
+
+Waiting that only parks a fiber is allowed, because the window keeps answering while that fiber waits. Heavy CPU work
+goes to the compute pool.
 
 ## Problem
 Every Lawh event handler runs on the thread that draws the window. A handler that reads a large file, waits on the
@@ -19,77 +35,127 @@ show the result. Each app built on Lawh would discover this on its own, after it
 - The window always answers: typing, scrolling, resizing, moving, closing and cancelling work while any amount of
   background work runs.
 - Doing slow work off the UI thread and showing its result is one obvious, short pattern, shorter than doing it wrong.
-- Blocking the UI is caught as early as possible: at build time where the language allows, in development and in UI
-  tests otherwise, with the culprit named.
-- A written set of Lawh app rules (responsiveness, localization, accessibility, keyboard, direction, OS settings),
-  each enforced by a test, a law or a build check, so apps built on Lawh are great by default.
+- Blocking the UI is caught as early as possible, with the culprit named:
+  - at build time, where Bayān can express it;
+  - in development builds and UI tests, otherwise.
 
 ## Non-goals
 - A general job system or a scheduler for server workloads.
 - Making the kit's own drawing multi-threaded (a later performance spec may).
-- Guaranteeing responsiveness while a C library call blocks inside an app's own code before Bayān marks blocking C
-  calls; that case is detected and reported, not prevented.
+- Preventing a blocking C call inside an app's own code before Bayān marks blocking C calls (its phase 3). That case
+  is detected and reported, not prevented.
+- App-wide quality rules (localization, accessibility, keyboard, direction, OS settings): spec 014, app rules. This
+  spec contributes its responsiveness rules to it.
 
 ## User stories
-- As an app developer, I load a folder of 100,000 files on a button press; the button shows pressed at once, a
-  progress indicator appears only if loading takes noticeably long, and I can cancel or close the window meanwhile.
-- As an app developer, I type in a search box; each keystroke cancels the previous search, and an old result never
+- As an app developer, I load a folder of 100,000 files on a button press. The button shows pressed at once. A
+  progress indicator appears only if loading takes noticeably long. I can cancel or close the window meanwhile.
+- As an app developer, I type in a search box. Each keystroke replaces the previous search, and an old result never
   overwrites a newer one.
-- As an app developer, if I put a file read straight in a click handler, the build or my first test run tells me
-  which handler and how to fix it.
-- As a user, I close a window while it is busy; it closes at once, nothing crashes and nothing is half-written.
-- As a tester, the UI suite runs background work deterministically, so a test never flakes on timing.
+- As an app developer, a submit button ignores a second press while its request runs, with no code of mine.
+- As an app developer, if I put a file read straight in a click handler, the build tells me (or my first test run
+  does), naming the handler and how to fix it.
+- As a user, I close a window while it is busy and it closes at once. Nothing crashes. A save that was under way
+  either finishes or leaves the old file intact.
+- As a tester, the UI suite runs background work and timers deterministically on a virtual clock, so a test never
+  flakes on timing and never sleeps.
 
 ## Requirements
-- R1 **Feedback budget.** Every input gets its first visual response (pressed state, caret move, focus change) within
-  one frame of the display; numbers are measured first on the reference machine, then fixed in the plan.
-- R2 **Handler budget.** A UI handler that runs longer than its budget is reported in development builds (handler
-  name, duration, where it was stuck) and fails the UI test that triggered it.
-- R3 **No blocking on the UI thread.** A UI handler cannot wait on files, network, processes, timers, channels or
-  locks. This is rejected at build time wherever the language can express it; a blocking call it cannot see (a C
-  call) is detected at run time by the hang reporter of R10.
-- R4 **Background work.** From UI code, one call starts work off the UI thread with its inputs; its result, its
-  progress updates and its error all arrive back on the UI thread, never lost. The work can be cancelled by the user,
-  by the code that started it, or automatically when the view that owns it goes away.
-- R5 **UI ownership.** The UI tree and controls are changed only from the UI thread; an attempt from elsewhere is
-  rejected at build time where possible, and at run time otherwise.
-- R6 **No stale results.** A result for a view that no longer exists, or for a request a newer one replaced, is
-  dropped, never applied.
-- R7 **Busy without blocking.** Long work shows progress only after a short delay (no flicker for fast work); while it
-  runs, everything not depending on it stays usable, and cancel is always reachable.
-- R8 **Close while busy.** Closing a window or quitting during background work cancels the work, closes without
-  waiting on it beyond a short bound, and never leaves a half-written file the work was saving.
-- R9 **The kit holds its own budgets.** Every built-in control meets R1 and R2 with large content (lists of 100,000
-  rows, long text), proven by UI tests.
-- R10 **Hang report.** If the UI thread does not return to its event loop within a threshold, development builds
-  report it with where it was stuck, and the UI test framework fails the test.
-- R11 **Deterministic tests.** Under the UI test framework, background work can run on a test scheduler that the test
-  steps explicitly, so ordering and cancellation are tested without sleeps.
-- R12 **App rules.** A Lawh app guidelines document lists the rules (this spec, localization 012, accessibility,
-  keyboard access, right-to-left, honouring OS settings such as dark mode, reduced motion and text size), each with
-  the test, law or build check that enforces it. New-app templates start with all of them in force.
+- R1 **Input-to-commit budget.**
+  - Every input's first visual response (pressed state, caret move, focus change) is laid out, drawn and handed to
+    the OS compositor within a fixed fraction of the display's frame interval.
+  - The time is measured from when the OS delivers the input.
+  - The fraction is set by measuring first on the reference machine.
+- R2 **Handler budget.**
+  - A UI handler that runs past its budget is reported in development builds, with the handler's name, its duration
+    and where it was stuck.
+  - It fails the UI test that triggered it.
+  - The budget is below R1's fraction, and R10's hang threshold is above it.
+- R3 **No blocking on the UI thread.** In the sense of "The rule" above. Enforcement comes in three tiers, each named
+  in the plan:
+  - (a) Build time, now: UI handler types declare no blocking effects. Blocking waits (sync `fs`, `net`, `process`,
+    a `Mutex` wait) are rejected where Bayān's effects can express it.
+  - (b) Build time, later: gaps waiting on Bayān features, each a board ask, for example "this callback must not
+    block" and blocking C calls.
+  - (c) Run time: R2 and R10 catch what (a) and (b) cannot see, including CPU loops.
+- R4 **Background work.** From UI code, one call starts a task.
+  - **Where it runs:** I/O work runs as a fiber; CPU work runs on the compute pool.
+  - **What comes back:** its result, error and cancellation always arrive on the UI thread and are never lost.
+    Progress is combined, newest value wins, and reaches the UI at most once per frame.
+  - **Status:** the task exposes one observable status: idle, running (shown after a delay), succeeded, failed,
+    cancelled. A control can bind its busy look to it with no extra state.
+  - **What happens on a repeat start:** each task names a policy for being started again while running:
+    - replace: cancel the previous one (search);
+    - drop: ignore the new one (submit);
+    - queue: run in order (ordered changes);
+    - concurrent: run side by side.
+- R5 **Ownership and data crossing.**
+  - The UI tree and controls change only on the UI thread. A change from elsewhere is rejected at build time where
+    possible, at run time otherwise.
+  - Data passed to or returned from off-thread work is immutable, moved or copied, never shared mutable state.
+  - A large collection moves at constant cost.
+- R6 **No stale results.**
+  - A result for a view that no longer exists, or for a request a newer one replaced, is dropped, never applied.
+  - Cancelled work checks for cancellation before committing any side effect (a cache write, a file).
+  - Requests carry increasing generation numbers per task, so "newer" is well defined.
+- R7 **Busy without blocking.**
+  - Long work shows progress only after a short delay, so fast work causes no flicker.
+  - While it runs, everything not depending on it stays usable, and cancel is always reachable.
+- R8 **Scopes and closing.** Tasks belong to a scope: view, window or app.
+  - Closing a view cancels its view tasks.
+  - Closing a window cancels its window and view tasks.
+  - A task marked critical (a save) is not cancelled. Closing its window waits for it, with a standard progress sheet.
+    Quitting the app holds until it finishes, with the OS's standard "app is busy" behaviour.
+  - Saving a document through the kit's save helper writes a temporary file beside the target, flushes it and
+    replaces the target atomically. A cancelled or failed save leaves the old file. The plan names the filesystems
+    where atomic replace is not possible and what happens there.
+- R9 **The kit holds its own budgets.**
+  - Collection controls (list, table, tree) and long-text controls build only what is visible.
+  - Each meets R1 and R2 with 100,000 rows or 1 MB of text, for these actions: first show, a burst of scrolling,
+    typing, selection and resize.
+  - Each can load its data in the background without blocking.
+- R10 **Hang report.**
+  - If the UI thread does not return to its event loop within the hang threshold, development builds report where it
+    was stuck. The UI test framework fails the test.
+  - The report is diagnostic only: it never kills or unwinds a stuck thread.
+  - It pauses while the OS runs its own modal loop (a menu tracking, a native panel) and while a debugger is attached.
+- R11 **Deterministic tests.** Under the UI test framework, background tasks run on a test scheduler and timers on a
+  virtual clock. The test advances both explicitly, so ordering, delays and cancellation are tested in zero wall-clock
+  time.
+- R12 **Frame trace.** Development and test builds can record, per frame:
+  - input received;
+  - each handler, with its duration;
+  - style, layout and paint;
+  - commit.
+  
+  "Many small costs" slowdowns are then visible, not only single slow handlers.
 
 ## Acceptance criteria
-- R2/R10: given a click handler that sleeps 500 ms, then the UI test fails naming the handler and the duration.
-- R3: given a click handler that reads a file directly, then the build fails (or, for a C call, the hang report
-  names it), and the message says how to move the read off the UI thread.
-- R4/R6: given a search box with a 200 ms search per keystroke, when "abc" is typed in 50 ms, then exactly one result
-  ("abc") is applied and two searches were cancelled.
-- R7: given work taking 50 ms, then no progress indicator appears; given 2 s, it appears after the delay and the
+- R2/R10: given a click handler that loops for 500 ms, then the UI test fails naming the handler and the duration.
+- R3: given a click handler that reads a file synchronously, the build fails if tier (a) covers it, and the message
+  says how to move the read to a task. Otherwise the R2 report names it. The plan lists which case applies.
+- R4/R6: given a search box with a replace-policy task taking 200 ms per keystroke, when "abc" is typed in 50 ms,
+  then exactly one result ("abc") is applied and two tasks were cancelled before committing anything.
+- R4: given a task reporting progress 100,000 times, then the UI receives at most one progress update per frame.
+- R7: given work taking 50 ms, then no progress indicator appears. Given 2 s, it appears after the delay, and the
   window still resizes and closes.
-- R8: given a save in progress, when the window closes, then the file is either the old content or the new content,
-  never partial.
-- R9: given a list of 100,000 rows, scrolling and typing stay within the R1 budget.
+- R8: given a critical save in progress, when the window closes, then the file is the old content or the new content,
+  never partial, and the window closes after the save ends.
+- R9: given a list of 100,000 rows, first show, a scroll burst, typing and resize each stay within the R1 budget.
+- R11: given a 2 s task under the test scheduler, the test finishes in under 100 ms of wall time.
 
 ## Law candidates
 - L-a For every UI test run, no UI handler in the kit exceeds its budget (R2).
-- L-b After any sequence of starts, cancels and view removals, no background result is applied to a view that was
-  removed or a request that was superseded (R6).
+- L-b After any sequence of starts, cancels and view removals, nothing a superseded or orphaned task produced is
+  committed: neither UI state nor side effects (R6).
 - L-c For every change to the UI tree, it happens on the UI thread (R5).
 
 ## Open questions
-- Can Bayān declare that a callback parameter must not suspend or do I/O? Today a function-typed parameter with no
-  `uses` accepts any effects (Bayān session, 2026-12-12). If not, R3's build-time half needs an ask on the board.
-- Until Bayān marks blocking C calls (its phase 3), R3 relies on R10 for C calls; the plan decides whether Lawh's own
-  FFI wrappers declare an effect for calls that can block.
-- Budgets (R1, R2, R7 delay, R8 bound, R10 threshold): measure first, per the standing decision.
+- Can Bayān declare that a callback parameter must not block or must not suspend? Today a function-typed parameter
+  with no `uses` accepts any effects (Bayān session, 2026-12-12). This decides how much of R3 tier (a) exists; the
+  gap is a board ask.
+- How does Bayān's fiber event loop run on the macOS main thread alongside AppKit's run loop, so a fiber can suspend
+  on the UI thread without stalling event delivery? Decided in the plan, possibly with Bayān.
+- Until Bayān marks blocking C calls: do Lawh's own FFI wrappers declare an effect for calls that can block?
+- Budgets (R1 fraction, R2, R7 delay, R10 threshold): measure first, per the standing decision. Only the ordering is
+  fixed here: R2 < R1 < R10.
