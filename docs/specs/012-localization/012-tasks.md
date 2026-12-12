@@ -93,7 +93,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [x] T21 XLIFF 2.0 exchange — files: `tools/l10n/xliff.byn`, `tests/l10n-xliff.test.byn` — covers: R13 — done
   when: export and import keep notes, comments, placeholders and select branches; a six-branch plural round-trips
   losslessly; entities and DTDs rejected on import.
-- [ ] T22 Bundle localizations list — files: `tools/l10n/compile.byn` (emit `localizations.txt`), test — covers: R14 —
+- [x] T22 Bundle localizations list — files: `tools/l10n/compile.byn` (emit `localizations.txt`), test — covers: R14 —
   done when: the list of catalog tags is emitted for a bundler; `work/todo.md` has a line to attach it to
   `CFBundleLocalizations` when Lawh gets an app bundler.
 - [ ] T23 Cost measurement — files: `tools/budget/`, `docs/architecture/<next>-localization.md` — covers: R12 —
