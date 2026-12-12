@@ -174,3 +174,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - `Text.packaged` does not reject a namespace with `-`; only `loadPackage` and `--space` do (spec 012 T17).
 - `readCatalog` lives in `tools/l10n/load.byn` (kit.locale has no `fs`); move it to an fs-capable helper when an app entry point needs it (spec 012 T20).
 - `scripts/catalog-load-check.sh` counts `REPORT:` lines without checking they name the file; its `want()` message prints the wrong argument (spec 012 T20).
+- Attach `src/kit/localizations.txt` (and each app's) to `CFBundleLocalizations` when Lawh gets an app bundler (spec 012 R14, T22).
