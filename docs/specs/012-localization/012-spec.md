@@ -67,8 +67,9 @@ control and every app, so it has to exist before the remaining controls are writ
   them; no raw markup language is written in catalogs.
 - R5 **Pleasant authoring.** A catalog is a plain-text file per locale per package, readable by a non-programmer, one
   entry per message: a single line for a simple message, a readable indented block when it has branches. Entries
-  carry translator notes and context. Adding a message is one entry in the source catalog and one use in code. No
-  generated files are committed. The format is an existing standard (or a strict subset of one) rather than a new
+  carry translator notes and context. Adding a message is one entry in the source catalog and one use in code. Code
+  generated from the source catalog is committed and regenerated on save, with a freshness check, until Bayān has a
+  build-time step (owner decision 2026-12-12); nobody edits it by hand. The format is an existing standard (or a strict subset of one) rather than a new
   invention, so editors and translation tools already understand it.
 - R6 **Build-time checks.** Hard errors: an unknown message name, wrong argument names or incompatible argument types
   at a use site, a catalog syntax error (file and line), an app override whose arguments do not match the

@@ -24,7 +24,7 @@ exactly like MF2's. If MF2's resource format settles, an MF2 export is an R13 ex
 **Why generated, committed accessors.** Bayān has no build-time hook (`bayan help build`: no generate step, no file
 embedding), so a compile-time check of message names needs generated Bayān code. The repo already does this for the
 style property table (`src/kit/ui/style/properties-gen.byn`), the look (`look-gen.byn`) and the Unicode tables, each
-with a freshness script. This contradicts R5's sentence "No generated files are committed": see Needs decision. The
+with a freshness script. R5 was amended for this (owner decision 2026-12-12). The
 pleasant path stays one edit: `lawh-l10n watch` regenerates on save, and the freshness check fails a stale file.
 
 **Locale data: bundled where results must be identical everywhere, OS where it is large.** Bundled and generated
@@ -137,8 +137,8 @@ source locale is also compiled in as constant data so R11's release fallback nev
 
 ## Risks & mitigations
 
-- **Generated files vs R5.** Needs decision (below). Mitigation if accepted: watch mode + freshness check; a board
-  ask to Bayān for a build-time generate step, after which the files stop being committed.
+- **Generated files (R5, approved 2026-12-12).** Watch mode + freshness check; a board ask to Bayān for a build-time
+  generate step, after which the files stop being committed.
 - **Untrusted input:** catalogs come from translators. The parser bounds nesting depth and file size, never
   evaluates code, and a placeable can only name declared arguments; XLIFF import rejects entities/DTDs.
 - **Bidi spoofing:** translations containing bidi control characters are reported by the compiler (R9).
@@ -161,7 +161,7 @@ source locale is also compiled in as constant data so R11's release fallback nev
 | R2 | `tag.byn`, `Locale` two axes, macOS preference read, `Formats` |
 | R3 | `chain.byn`, `parentLocales`/`likelySubtags` tables |
 | R4 | Fluent select + `plural.byn`, `Formats`, named spans |
-| R5 | Fluent subset, translator comments; generated accessors (Needs decision) |
+| R5 | Fluent subset, translator comments; generated accessors (approved) |
 | R6 | `compile.byn` errors and reports, `l10n-check.sh` |
 | R7 | late resolution, `relocalize`, 013 task load, T3p hot reload |
 | R8 | per-package namespace, `kit.<id>` overrides in chain |
