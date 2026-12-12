@@ -61,6 +61,8 @@ cases=(
   "caret-edge-clicks|bidi-caret|900x240|click:400x238,click:2x100,click:897x100,drag:3x100-400x238"
   "caret-tiny-window|bidi-caret|900x240|resize:40x40,click:30x33,drag:5x29-20x10"
   "caret-control-text|bidi-caret|900x240|text:61,text:09,text:62,text:0d0a,left"
+  "caret-corner-drags|bidi-caret|320x160|drag:6x145-100x80,drag:15x155-100x80,drag:2x158-100x80,drag:318x158-100x80"
+  "caret-text-then-command|bidi-caret|900x240|text:f3b08080,cmd-x,text:61,shift-cmd-left,text:f3b08080,cmd-x,text:f3b08080"
   "window-accent|window|900x560|text:61,left,click:200x100,resize:500x560"
   "window-close|window|900x560|text:61,close,text:61"
 )
