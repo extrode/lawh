@@ -177,3 +177,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Attach `src/kit/localizations.txt` (and each app's) to `CFBundleLocalizations` when Lawh gets an app bundler (spec 012 R14, T22).
 - 012 R12: no test asserts that catalogs outside the locale chain are not loaded, and the T23 measurement does not cover it; `Catalogs.add` takes whatever the app gives it.
 - 012 T24: tools/l10n/watch.byn:7 header says watch takes the same arguments as compile.byn; it has no --space or --localizations.
+- 012 T18: scripts/driver-locale-macos.sh AX checks (ar titles, rtl heading, focus kept) not yet run green: the screen was locked (CGSSessionScreenIsLocked=1) on 2026-12-13, which also fails driver-look on 06328c5. Re-run unlocked, then tick T18.
