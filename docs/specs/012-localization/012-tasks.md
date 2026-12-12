@@ -65,7 +65,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [x] T12 Controls take `Text`: names and commands — files: `ui.byn` (`icon`, `image`, `canvas`, `textField`,
   `textArea` names), `command.byn` — covers: R1 — done when: accessible names and command titles are `Text`; all
   tests pass.
-- [ ] T13 Late resolution in the node table — files: `src/kit/ui/node/`, `src/kit/ui/control/ui.byn` — covers: R7 —
+- [x] T13 Late resolution in the node table — files: `src/kit/ui/node/`, `src/kit/ui/control/ui.byn` — covers: R7 —
   done when: nodes store `Text`; a resolve step before layout fills strings; `Table.relocalize()` marks every text node
   and the direction root dirty; a test swaps en → fake ar and sees every text change with focus on the same node.
 - [ ] T14 Direction — files: `src/kit/ui/layout/`, `src/kit/ui/control/icon.byn`, `focus.byn`, list and scroll key

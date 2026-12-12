@@ -166,3 +166,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 012 T7: `numberDecimal("en", for: ".5")` gives `.5`, CLDR gives `0.5` (formatsRound drops the leading zero); `Platform.formats()` returns `FakeFormats?`, must become the interface when the macOS formats land.
 - 012 R12: add a measured no-allocation test for `Catalogs.shown` once Bayān has an allocation counter (the compiler's missing `uses alloc` is the proof until then, owner 2026-12-12).
 - 012 T6b: `Arg.writeInto` (src/kit/locale/text.byn) calls `FakeFormats.table()` directly; pass an `IFormats` handle so a real macOS formatter (T18) can replace the CLDR table. (Neon review, 2026-12-12)
+- `Ui.resolveTexts` (spec 012 T13) finds each label slot by a linear scan, so a relocalize is O(text nodes squared); index it if large windows show it.
+- A command whose title is changed by `commands.add` after a button/checkbox is bound shows the new title only at the next `relocalize()` (spec 012 T13).
+- R7: announce a locale change to assistive technology (spec 012; not built in T13).
