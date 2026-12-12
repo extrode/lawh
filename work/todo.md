@@ -178,3 +178,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 012 R12: no test asserts that catalogs outside the locale chain are not loaded, and the T23 measurement does not cover it; `Catalogs.add` takes whatever the app gives it.
 - 012 T24: tools/l10n/watch.byn:7 header says watch takes the same arguments as compile.byn; it has no --space or --localizations.
 - 012 T18: scripts/driver-locale-macos.sh AX checks (ar titles, rtl heading, focus kept) not yet run green: the screen was locked (CGSSessionScreenIsLocked=1) on 2026-12-13, which also fails driver-look on 06328c5. Re-run unlocked, then tick T18.
+- 012 review (2026-12-13): XLIFF import discards the whole file on any Fluent error (xliff.byn `read` returns text ""), and its diagnostics give Fluent-text line numbers under the `.xlf` name.
+- 012 review (2026-12-13, K3): driver/locale loader fiber parses a whole file without yielding and the main loop blocks on `receive`; one file's parse stalls the UI (R7). Needs a yield inside the parse or Bayān phase-2 threads.
+- 012 review (2026-12-13, C9): appkit.byn `region()` drops `@rg=` region overrides in AppleLocale; not seen on a real Mac yet.
