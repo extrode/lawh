@@ -167,11 +167,12 @@ public struct unique MacHost : IHost {
     i64 source = 0
     i32 readFd = -1
     i32 writeFd = -1
-    List<u8> pending
+    MacLines pending
     /// The app's `event` lines read and not yet taken by `takeEvents`.
     List<string> events
+    ChannelAnswers answers
 
-    public static MacHost make() uses alloc => MacHost { pending: List<u8>(), events: List<string>() }
+    public static MacHost make() uses alloc => MacHost { pending: MacLines.make(), events: List<string>(), answers: ChannelAnswers {} }
 
     /// CGEventTypes.h `kCGEventSourceUserData`: the field every post stamps with its seq.
     public static u32 stampField() => 42
@@ -186,8 +187,9 @@ public struct unique MacHost : IHost {
         return null
     }
 
-    /// The deadline, in nanoseconds on the monotonic clock, `ms` after `now`; a negative `ms` is 0.
-    public static i64 deadline(i64 now, for i64 ms) => now + (ms < 0 ? 0 : ms) * 1000000
+    /// The deadline, in nanoseconds on the monotonic clock, `ms` after `now`; a negative `ms` is 0, one past
+    /// `maxTimeout` is `maxTimeout`.
+    public static i64 deadline(i64 now, for i64 ms) => now + (ms < 0 ? 0 : ms > maxTimeout() ? maxTimeout() : ms) * 1000000
 
     /// Whole milliseconds from `now` to `deadline`, rounded up (so a poll never wakes early); 0 once it has passed.
     public static i64 remainingMs(i64 deadline, at i64 now) {
@@ -369,29 +371,25 @@ public struct unique MacHost : IHost {
             taskPoolPop(pool)
         }
         fail .launch($"cannot launch `{program}`") if !ok
-        pending = List<u8>()
+        pending = MacLines.make()
+        answers = ChannelAnswers {}
         return pid
     }
 
     public string readLine(ref this, i64 ms) uses alloc fails HostError {
-        fail .exited("no app launched") if readFd < 0
         let deadline = MacHost.deadline(now(), for: ms)
         while true {
-            for i in 0..pending.length {
-                if pending[i] == 10 {
-                    let line = Utf8.tryDecode(pending[0..i]) ?? ""
-                    var rest = List<u8>()
-                    for k in i + 1..pending.length {
-                        rest.append(pending[k])
-                    }
-                    pending = move rest
-                    if line.startsWith("event ") {
-                        events.append(line)
-                        return try readLine(MacHost.remainingMs(deadline, at: now()))
-                    }
-                    return line
+            // Lines already read are taken first, one by one in this loop: a run of `event` lines is no recursion.
+            if let got = pending.take() {
+                fail .ax($"the app wrote a line over {maxLine()} bytes") if got.tooLong
+                if got.text.startsWith("event ") {
+                    events.append(got.text)
+                    continue
                 }
+                continue if answers.stale(got.text)
+                return got.text
             }
+            fail .exited("no app launched") if readFd < 0
             let left = MacHost.remainingMs(deadline, at: now())
             fail .timeout($"no line from the app in {ms} ms") if left <= 0
             var fds = List<MacPollFd>()
@@ -417,10 +415,13 @@ public struct unique MacHost : IHost {
             continue if interrupted
             fail .timeout($"no line from the app in {ms} ms") if ready == 0
             fail .exited("the app closed its stdout") if ready < 0 || got <= 0
-            for k in 0..got {
-                pending.append(chunk[k])
-            }
+            pending.push(chunk[0..got])
         }
+    }
+
+    /// Adds `bytes` as if read from the app's stdout: a test's fake reader.
+    public void feed(ref this, ReadOnlySpan<u8> bytes) uses alloc {
+        pending.push(bytes)
     }
 
     public void writeLine(ref this, string line) uses alloc fails HostError {
@@ -446,6 +447,7 @@ public struct unique MacHost : IHost {
             fail .exited("the app closed its stdin") if n <= 0
             done += n
         }
+        answers.wrote(line)
     }
 
     /// The tree, with `focused` set from the app channel's focus key. A published element names its node's key in
@@ -460,17 +462,22 @@ public struct unique MacHost : IHost {
     }
 
     /// The slot the app's channel names as focused (`focus <slot>`), or -1 for `none`. Other lines the app writes
-    /// meanwhile (`idle`, `frame`) stay queued, in order, for `readLine`.
+    /// meanwhile (`idle`, `frame`) stay queued, in order, for `readLine`. An app that has gone is `exited`.
     public i64 focusSlot(ref this) uses alloc fails HostError {
         try writeLine("focus")
         var skipped = List<string>()
         var slot: i64 = -1
         var answered = false
         while !answered {
-            let line = readLine(focusWaitMs) catch ""
-            if line == "" {
-                requeue(skipped)
-                fail .timeout("no answer to focus from the app")
+            let line = readLine(focusWaitMs) catch switch {
+                .timeout(let m) => {
+                    requeue(skipped)
+                    fail .timeout("no answer to focus from the app")
+                },
+                HostError e => {
+                    requeue(skipped)
+                    fail e
+                },
             }
             if let s = MacHost.focusAnswer(line) {
                 slot = s
@@ -676,17 +683,7 @@ public struct unique MacHost : IHost {
 
     /// Puts `lines` back at the front of the bytes read and not yet taken.
     void requeue(ref this, List<string> lines) uses alloc {
-        var q = List<u8>()
-        for l in lines {
-            for b in l.bytes {
-                q.append(b)
-            }
-            q.append(10)
-        }
-        for b in pending {
-            q.append(b)
-        }
-        pending = move q
+        pending.unshift(lines)
     }
 
     void release(ref this, List<i64> refs) {
@@ -701,19 +698,16 @@ public struct unique MacHost : IHost {
 /// lawh-driver's own stdin and stdout: lines in, read with read(2), and lines out, written with write(2) at once,
 /// past Bayān's print buffer, since the client waits for each answer.
 public struct unique MacStdio {
-    List<u8> pending
+    MacLines pending
 
-    public static MacStdio make() uses alloc => MacStdio { pending: List<u8>() }
+    public static MacStdio make() uses alloc => MacStdio { pending: MacLines.make() }
 
-    /// The next stdin line without its newline, or null at the end of stdin.
-    public string? readLine(ref this) uses alloc {
+    /// The next stdin line without its newline, or null at the end of stdin. A line over `maxLine` is `tooLong` as soon
+    /// as that many bytes came, its text "".
+    public MacLine? readLine(ref this) uses alloc {
         while true {
-            for i in 0..pending.length {
-                if pending[i] == 10 {
-                    let line = Utf8.tryDecode(pending[0..i]) ?? ""
-                    pending.remove(from: 0, until: i + 1)
-                    return $"{line}"
-                }
+            if let got = pending.take() {
+                return got
             }
             var chunk = List<u8>()
             for _ in 0..4096 {
@@ -726,15 +720,8 @@ public struct unique MacStdio {
                 interrupted = got < 0 && lastErrno() == errnoInterrupted
             }
             continue if interrupted
-            if got <= 0 {
-                return null if pending.length == 0
-                let rest = Utf8.tryDecode(pending.span) ?? ""
-                pending = List<u8>()
-                return $"{rest}"
-            }
-            for k in 0..got {
-                pending.append(chunk[k])
-            }
+            return pending.rest() if got <= 0
+            pending.push(chunk[0..got])
         }
     }
 
@@ -758,6 +745,113 @@ public struct unique MacStdio {
             at += n
         }
         return true
+    }
+}
+
+/// One line taken from `MacLines`: its text without the newline, or `tooLong` (text "") for one over `maxLine`.
+public struct MacLine {
+    public string text
+    public bool tooLong = false
+}
+
+/// Bytes read from a pipe and not yet taken as lines. Each byte is looked at once for the newline, and a line is
+/// refused as soon as it is over `maxLine`, its bytes dropped up to its newline, so a long line costs linear time
+/// and at most `maxLine` bytes of memory.
+public struct MacLines {
+    List<u8> bytes
+    /// `bytes` before `start` are taken; those from `start` to `scanned` hold no newline.
+    i64 start = 0
+    i64 scanned = 0
+    /// The bytes up to the next newline belong to a line refused as too long.
+    bool dropping = false
+    /// Every byte looked at for a newline, in all.
+    public i64 examined = 0
+
+    public static MacLines make() uses alloc => MacLines { bytes: List<u8>() }
+
+    /// Adds bytes read.
+    public void push(ref this, ReadOnlySpan<u8> more) uses alloc {
+        var from: i64 = 0
+        if dropping {
+            while from < more.length && more[from] != 10 {
+                from += 1
+            }
+            examined += from
+            return if from == more.length
+            dropping = false
+            from += 1
+        }
+        for k in from..more.length {
+            bytes.append(more[k])
+        }
+    }
+
+    /// Puts `lines` back in front of the bytes not yet taken.
+    public void unshift(ref this, List<string> lines) uses alloc {
+        var q = List<u8>()
+        for l in lines {
+            for b in l.bytes {
+                q.append(b)
+            }
+            q.append(10)
+        }
+        let ahead = q.length
+        for k in start..bytes.length {
+            q.append(bytes[k])
+        }
+        scanned = ahead + scanned - start
+        bytes = move q
+        start = 0
+    }
+
+    /// The next whole line, or null when none is complete yet.
+    public MacLine? take(ref this) uses alloc {
+        while scanned < bytes.length {
+            examined += 1
+            if bytes[scanned] == 10 {
+                let line = Utf8.tryDecode(bytes[start..scanned]) ?? ""
+                let over = scanned - start > maxLine()
+                start = scanned + 1
+                scanned = start
+                compact()
+                return MacLine { text: "", tooLong: true } if over
+                return MacLine { text: $"{line}" }
+            }
+            scanned += 1
+        }
+        if bytes.length - start > maxLine() {
+            bytes = List<u8>()
+            start = 0
+            scanned = 0
+            dropping = true
+            return MacLine { text: "", tooLong: true }
+        }
+        return null
+    }
+
+    /// The bytes after the last newline as a line, at the end of the input; null when there are none.
+    public MacLine? rest(ref this) uses alloc {
+        return null if start == bytes.length
+        let over = bytes.length - start > maxLine()
+        let line = Utf8.tryDecode(bytes[start..bytes.length]) ?? ""
+        bytes = List<u8>()
+        start = 0
+        scanned = 0
+        return MacLine { text: "", tooLong: true } if over
+        return MacLine { text: $"{line}" }
+    }
+
+    /// Drops the bytes taken once they are at least half the list, so taking lines costs linear time in all.
+    void compact(ref this) uses alloc {
+        if start == bytes.length {
+            bytes = List<u8>()
+            start = 0
+            scanned = 0
+        } else if start >= bytes.length / 2 {
+            bytes.remove(from: 0, until: start)
+            scanned -= start
+            start = 0
+        }
     }
 }
 
