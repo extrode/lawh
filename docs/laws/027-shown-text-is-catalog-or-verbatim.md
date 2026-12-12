@@ -1,7 +1,8 @@
 ---
 id: L027
 title: Every shown or announced text is a catalog message or marked verbatim
-status: proposed
+status: enacted
+enacted: 2026-12-12
 kind: invariant
 scope: src/kit/locale/
 ---

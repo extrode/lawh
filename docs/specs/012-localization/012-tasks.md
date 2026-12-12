@@ -25,15 +25,25 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
   `tests/locale-catalog.test.byn` — covers: R1, R3, R4, R9, R11, R12 — done when: `Text` (message | verbatim) and
   `Locale` exist; lookup is id-indexed; select on plural and on any string argument works; arguments are
   FSI/PDI-isolated; spans come out as named runs; a missing message shows the marked name (dev) or source text
-  (release); a no-argument message allocates nothing (measured by a test).
+  (release); a no-argument message allocates nothing: shown by the compiler (the lookup is declared without
+  `uses alloc`), and a test times lookups on a small and a 10,000-message catalog and fails if the large one costs
+  more than 2x the small one per lookup.
+  Record: owner decided 2026-12-12 (chat, "use the recommendations"): Bayān 0.5.3 has no allocation counter, so the
+  compiler's effect check is the proof for "allocates nothing"; a measured test is added when Bayān gets a counter
+  (todo line).
 - [x] T7 Formats interface — files: `src/kit/locale/formats.byn`, `src/kit/platform/platform.byn` (fake table),
   `tests/locale-formats.test.byn` — covers: R2, R4 — done when: number, currency, date, time, list, relative time
   through `Formats`; the fake gives exact `en`, `de-DE`, `ar` output; R2's acceptance ("1.234 files" with format
   locale de-DE) passes.
+  Record: owner decided 2026-12-12 (chat): T7 is judged on the plain-string checks; the "1.234 files" acceptance
+  moved to T6b.
   Record: owner OK'd a second download in chat on 2026-12-12 (18 files, 1,031,461 bytes,
   `raw.githubusercontent.com/unicode-org/cldr-json/49.0.0/cldr-json/{cldr-dates-full,cldr-numbers-full,cldr-units-full,cldr-misc-full}/main/{en,de,ar}/`:
   ca-gregorian, dateFields, numbers, currencies, units, listPatterns), vendored in `testdata/cldr/49.0.0/main/`;
   the fake's `en`, `de`, `ar` strings must trace to these files.
+- [ ] T6b Message and format wiring — files: `src/kit/locale/catalog.byn`, `tests/locale-catalog.test.byn` — covers:
+  R2 — done when: with messages in `de` and format locale `de-DE`, "{ $count } files" gives "1.234 Dateien"; with
+  messages in `en` and format locale `de-DE` it gives "1.234 files"; with `en`/`en-US`, "1,234 files".
 - [ ] T8 Message compiler and generated accessors — files: `tools/l10n/compile.byn`, `src/kit/l10n-gen.byn`,
   `tests/l10n-compile.test.byn` — covers: R1, R5, R6, R8 — done when: `Msg.<name>(args)` generated per source message
   with argument types; every R6 hard error and report has a fixture test; R6's acceptance (unknown name fails with
