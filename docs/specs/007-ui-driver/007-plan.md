@@ -155,7 +155,8 @@ condition), `untrusted`, `appExited`, `protocol`.
 | Action | attached | visible | stable | enabled | receives events | editable |
 |---|---|---|---|---|---|---|
 | click, dblclick, hover, drag | x | x | x | x | x | |
-| type, press, fill | x | x | x | x | x | x |
+| type, fill | x | x | x | x | x | x |
+| press | x | x | x | x | x | |
 | scroll | x | x | | | x | |
 | axPress, setValue (semantic) | x | | | x | | (setValue) |
 | any, with `force` | x | x | | | | |
