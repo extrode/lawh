@@ -293,8 +293,8 @@ padding-inline `space-5` (`space-4` when icon-only: square, width = height), gap
 | default | `fill-neutral` | `border-subtle` | `text` | most buttons |
 | primary | `accent` | `accent` | `on-accent` | one per window or dialog |
 | quiet | transparent | transparent | `text` | toolbars, icon buttons, inline |
-| destructive | `fill-neutral` | `border-subtle` | `danger` | delete, discard |
-| destructive primary | `danger` | `danger` | `on-accent` | confirm delete in an alert |
+| destructive | `fill-neutral` | `danger` | `danger` | delete, discard |
+| destructive primary | `bg-surface` | `danger`, 2 px (`border-width-focus`) | `danger` | confirm delete in an alert |
 
 | State | default / destructive | primary / destructive primary | quiet |
 |---|---|---|---|
@@ -304,7 +304,11 @@ padding-inline `space-5` (`space-4` when icon-only: square, width = height), gap
 | disabled | `bg-sunken`, `text-disabled`, `border-subtle` | same as default disabled | transparent, `text-disabled` |
 | loading | as rest, label `text-secondary`, `spinner` in place of the icon (or before the label) | `spinner` in `on-accent` | as rest |
 
-Destructive primary uses `danger-hover` and `danger-pressed` (colour table); both clear 4.5:1 against `on-accent`.
+Destructive buttons are outlined, never filled with `danger` (owner decision 2026-12-12): with the red accent a
+filled primary and a filled destructive primary differed by 1.10:1 (light) and 1.09:1 (dark), so the shape, not the
+hue, tells them apart. Destructive primary hover and pressed follow the default column (`fill-neutral-hover`,
+`fill-neutral-pressed`, label `text` when pressed); its focus ring is `focus`. `danger-hover` and `danger-pressed`
+stay in the colour table for alert icons and any app use.
 
 Disabled primary is neutral, not a faded accent, so it does not read as a colour the app chose.
 
