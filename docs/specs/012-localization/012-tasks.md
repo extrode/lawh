@@ -102,7 +102,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [ ] T26 prove L027 via /prove (after T16) — done when: `laws-check.js --run` holds
 - [x] T27 enact L028 Lookup never returns empty for any chain and source message (L-b) — done when: owner sets
   `status: enacted`
-- [ ] T28 prove L028 via /prove (after T6) — done when: `laws-check.js --run` holds
+- [x] T28 prove L028 via /prove (after T6) — done when: `laws-check.js --run` holds
 - [x] T29 enact L029 Every argument a translation uses is declared by its source with a compatible type (L-c) — done
   when: owner sets `status: enacted`
 - [ ] T30 prove L029 via /prove (after T8) — done when: `laws-check.js --run` holds
