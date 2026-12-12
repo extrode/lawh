@@ -36,7 +36,7 @@ overlays=()
 for f in src/kit/locales/*.ftl; do
   [ "$f" = src/kit/locales/en.ftl ] || overlays+=(--overlay "$f")
 done
-"$bayan" run tools/l10n/compile.byn -- --source src/kit/locales/en.ftl --out src/kit/l10n-gen.byn --space kit --check ${overlays[@]+"${overlays[@]}"} >"$fresh/compile.log" 2>&1 || { cat "$fresh/compile.log"; status=1; }
+"$bayan" run tools/l10n/compile.byn -- --source src/kit/locales/en.ftl --out src/kit/l10n-gen.byn --space kit --localizations src/kit/localizations.txt --check ${overlays[@]+"${overlays[@]}"} >"$fresh/compile.log" 2>&1 || { cat "$fresh/compile.log"; status=1; }
 
 [ $status -eq 0 ] && echo "generated files: fresh run identical, sums match, catalogs compile"
 exit $status
