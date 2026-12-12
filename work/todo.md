@@ -147,3 +147,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 011 ui-auto A: run scripts/look-check-macos.sh with the windowed-path checks next to ui-check-macos.sh (needs an unlocked screen, Accessibility and Screen Recording permission).
 - 011 ui-auto: the live-drag stretch (setContentsGravity in src/kit/platform/appkit.byn) is still a hand check; a driven setContentSize: draws before the window server shows it. Needs a real drag of the window edge with captures during the drag.
 - 011 T7: driver/look did not answer the driver's `receives` check within 4.5 s, so driver-look-macos.sh forces its clicks; driver/field answers. Cause unknown.
+- 2026-12-12 (011 ui-auto B): on window focus out a focused field keeps its `textInput:focus` border and AX `focused` (only the ring and the caret hide, Ui.windowOut); macOS drops the field's focus look in an inactive window.

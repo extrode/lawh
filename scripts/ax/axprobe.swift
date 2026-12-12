@@ -6,6 +6,10 @@
 //   axprobe tabs <pid> <n>             posts n Tabs to <pid> only; after each prints `<AXRole>|<AXTitle or AXDescription>`
 //   axprobe window <pid>               `<window id> <width>x<height>` (points, frame included) of its on-screen window,
 //                                      waiting up to 10 s for it
+//   axprobe move <pid> <x>,<y> …       posts a plain mouse move to <pid> only at each point (points from the top left
+//                                      of its window's frame, title bar included), 0.5 s apart; prints `moved <x>,<y>`
+//                                      after each. The real pointer stays where it is.
+//   axprobe close <pid>                presses its window's close button through accessibility, so it quits on its own
 //   axprobe content <in.png> <w> <h> <out.png>   the bottom <w>x<h> points of a window capture (the content view under
 //                                      the title bar) less its last 32 points, redrawn in sRGB. The window's rounded
 //                                      bottom corners (24 points measured, desktop behind them) are in those 32; a
@@ -89,6 +93,26 @@ case "tabs" where args.count == 4:
 case "window" where args.count == 3:
   let (id, r) = window(Int(args[2])!)
   print("\(id) \(Int(r.width))x\(Int(r.height))")
+case "move" where args.count >= 4:
+  let pid = Int(args[2])!
+  let (id, r) = window(pid)
+  for p in args[3...] {
+    let xy = p.split(separator: ",").map { Double($0)! }
+    let at = CGPoint(x: r.minX + xy[0], y: r.minY + xy[1])
+    let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left)!
+    // The window under the point, as the window server stamps a real move: AppKit gives the event that window.
+    e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(id))
+    e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(id))
+    e.postToPid(pid_t(pid))
+    spin(0.5)
+    print("moved \(p)")
+    fflush(stdout)
+  }
+case "close" where args.count == 3:
+  let app = AXUIElementCreateApplication(pid_t(args[2])!)
+  guard let w = attr(app, kAXMainWindowAttribute) ?? (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first,
+        let b = attr(w as! AXUIElement, kAXCloseButtonAttribute) else { fail("no close button for pid \(args[2])") }
+  guard AXUIElementPerformAction(b as! AXUIElement, kAXPressAction as CFString) == .success else { fail("cannot press the close button of pid \(args[2])") }
 case "content" where args.count == 6:
   // A window capture (`screencapture -l<id> -o`) is the title bar over the content view: the bottom <w>x<h> points.
   let img = readPNG(args[2])
@@ -99,5 +123,5 @@ case "content" where args.count == 6:
   guard ch <= img.height, ch > corner, let c = img.cropping(to: CGRect(x: 0, y: img.height - ch, width: img.width, height: ch - corner)) else { fail("\(args[2]) is \(img.width)x\(img.height) px, not a \(args[3]) points wide window with \(args[4]) of content") }
   writePNG(c, args[5])
 default:
-  fail("usage: axprobe check | tabs <pid> <n> | window <pid> | content <in.png> <w> <h> <out.png>", 2)
+  fail("usage: axprobe check | tabs <pid> <n> | window <pid> | move <pid> <x>,<y> … | close <pid> | content <in.png> <w> <h> <out.png>", 2)
 }
