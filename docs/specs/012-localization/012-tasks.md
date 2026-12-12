@@ -78,7 +78,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
   when: `UiTest` runs a suite under a pseudo-locale and reports untransformed unmarked text (frames and accessibility
   tree) and text overflowing its box; R10's acceptance (fixed-width label overflow reported) and R1's (gallery under
   accent pseudo) pass.
-- [ ] T17 Packages and overrides — files: `src/kit/locale/catalog.byn`, `tools/l10n/compile.byn` — covers: R8 — done
+- [x] T17 Packages and overrides — files: `src/kit/locale/catalog.byn`, `tools/l10n/compile.byn` — covers: R8 — done
   when: kit and app catalogs live in separate namespaces; an app `kit.<id>` override at en-GB is used for en-GB and does
   not hide the kit's en for en-US; override with mismatched arguments fails compile.
 - [ ] T18 macOS preferences and live change — files: `src/kit/platform/macos/`, `src/kit/locale/text.byn` — covers:
