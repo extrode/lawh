@@ -90,8 +90,8 @@ public struct Ui {
     bool passing = false
     /// The progress bars, the time of the last `tick` (seconds), and whether the kit has asked the platform for ticks.
     List<UiProgress> progresses = List<UiProgress>()
-    /// The spinners (`spinner`), stepped from the same ticks, and the tick time of the step the kit last asked the
-    /// platform to wake it for (`Platform.wakeIn`), -1 when it asked for none.
+    /// The spinners (`spinner`), stepped from the same ticks, and the tick time the kit last asked the platform to
+    /// wake it at (`Platform.wakeIn`: a spinner's next step or a caret's next blink), -1 when it asked for none.
     List<NodeId> spinners = List<NodeId>()
     f64 progressTime = 0.0
     bool ticking = false
@@ -132,6 +132,10 @@ public struct Ui {
     Rgba ringFocus = Rgba { r: 0, g: 0, b: 0, a: 0 }
     /// The platform's appearance settings were copied into `pipeline` (the first frame does it).
     bool settingsRead = false
+    /// The platform's settings as last read (the caret blink rates).
+    PlatformSettings platformSettings = PlatformSettings {}
+    /// The platform convention new text fields and areas follow.
+    public Convention convention = Conventions.running()
 
     /// A window's controls styled by `sheet`, glyphs from `source`.
     public static Ui make(move Sheet sheet, by GlyphSource source) uses alloc {
@@ -364,9 +368,9 @@ public struct Ui {
     /// posts `submit`. Its value and selection are in the accessibility tree.
     public NodeId textField(ref this, string name, to NodeId parent, string text = "") uses alloc {
         let n = add(.textInput, to: parent, as: name)
-        let shown = label(uiShown(text), to: n)
         attach(.field, to: n)
-        fields.append(UiField { id: n, shown: shown, field: uiFieldMake(text) })
+        fields.append(UiField { id: n, rows: List<NodeId>(), field: uiFieldMake(text, for: convention) })
+        syncRows(fields.length - 1)
         return n
     }
 
@@ -374,10 +378,10 @@ public struct Ui {
     /// posts no `submit`.
     public NodeId textArea(ref this, string name, to NodeId parent, string text = "") uses alloc {
         let n = add(.textInput, to: parent, as: name)
-        let shown = label(uiShown(text), to: n)
         attach(.field, to: n)
         table.addClass(n, to: Symbol.intern("area")) catch {}
-        fields.append(UiField { id: n, shown: shown, field: uiAreaMake(text) })
+        fields.append(UiField { id: n, rows: List<NodeId>(), field: uiAreaMake(text, for: convention) })
+        syncRows(fields.length - 1)
         return n
     }
 
@@ -639,10 +643,11 @@ public struct Ui {
         if k >= 0 {
             return if fields[k].field.content == text
             let focused = fields[k].field.focused
-            var f = fields[k].field.singleLine ? uiFieldMake(text) : uiAreaMake(text)
+            let c = fields[k].field.convention
+            var f = fields[k].field.singleLine ? uiFieldMake(text, for: c) : uiAreaMake(text, for: c)
             f.focused = focused
             fields[k].field = move f
-            setText(fields[k].shown, to: uiShown(text))
+            syncRows(k)
             table.invalidate(node, by: .content) catch {}
             return
         }
@@ -661,6 +666,31 @@ public struct Ui {
     public string text(NodeId node) {
         let k = fieldAt(node)
         return k >= 0 ? fields[k].field.content : ""
+    }
+
+    /// Gives field `k` one label per row its text shows (`uiRows`): sets the labels it has, adds or removes the
+    /// difference; its layout is then stale until the next frame shapes the rows.
+    void syncRows(ref this, i64 k) uses alloc {
+        let rows = uiRows(fields[k].field.content, fields[k].field.singleLine)
+        let n = fields[k].id
+        for i in 0..rows.length {
+            if i < fields[k].rows.length {
+                setText(fields[k].rows[i], to: rows[i])
+            } else {
+                let r = label(rows[i], to: n)
+                fields[k].rows.append(r)
+            }
+        }
+        if fields[k].rows.length > rows.length {
+            while fields[k].rows.length > rows.length {
+                let r = fields[k].rows.removeLast()
+                hovered = null if contains(r, by: hovered)
+                table.remove(r) catch {}
+            }
+            pipeline.styler.childrenChanged(ref table, for: n)
+            prune()
+        }
+        fields[k].stale = true
     }
 
     /// The slot in `fields` of `node`; -1 when it is not a text field or area.
@@ -1307,19 +1337,28 @@ public struct Ui {
         let before = fields[k].field.content
         let used = fields[k].field.handle(e, to: ref p)
         if fields[k].field.content != before {
-            setText(fields[k].shown, to: uiShown(fields[k].field.content))
+            syncRows(k)
             Ui.post("change", from: n, to: ref p)
         }
         return used
     }
 
-    /// Gives pointer event `e` to the field at `n`, its position relative to the field's content box.
+    /// Gives pointer event `e` to the field at `n`, its position moved onto the field's layout: the row under it (the
+    /// first above the rows, the last below), x from where that row's line starts.
     bool editPointer(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
-        let r = pipeline.layout.contentBox(ref table, for: n)
+        let j = fieldAt(n)
+        return false if j < 0
         let k = pipeline.layout.factor
+        var row: i64 = 0
+        for i in 0..fields[j].rows.length {
+            let b = pipeline.layout.contentBox(ref table, for: fields[j].rows[i])
+            row = i if i == 0 || e.y >= f64(b.y) / k
+        }
+        let r = pipeline.layout.contentBox(ref table, for: fields[j].rows[row])
+        let left = row < fields[j].lefts.length ? fields[j].lefts[row] : 0.0
         var m = e
-        m.x = e.x - f64(r.x) / k
-        m.y = e.y - f64(r.y) / k
+        m.x = e.x - f64(r.x) / k - left
+        m.y = (f64(row) + 0.5) * fields[j].field.layout.lineHeight
         return edit(n, from: m, to: ref p)
     }
 
@@ -1368,6 +1407,9 @@ public struct Ui {
             return moveCanvas(e, to: ref p)
         } else if e.kind == .tick {
             progressTime = e.x
+            if let n = focused {
+                let _ = edit(n, from: e, to: ref p)
+            }
         } else if e.kind == .settings {
             readSettings(from: ref p)
         } else if e.kind == .scroll {
@@ -2051,6 +2093,7 @@ public struct Ui {
         let h = i32(height)
         wantTicks(to: ref p)
         wakeSpinners(to: ref p)
+        placeFields()
         placeText()
         placePictures()
         let f = pipeline.record(ref table, at: w, by: h, for: clear)
@@ -2065,6 +2108,7 @@ public struct Ui {
     void readSettings(ref this, from ref Platform p) uses alloc {
         settingsRead = true
         let s = p.settings()
+        platformSettings = s
         pipeline.dark = s.dark ?? pipeline.dark
         pipeline.contrast = s.contrast ?? pipeline.contrast
         pipeline.reducedMotion = s.reducedMotion ?? pipeline.reducedMotion
@@ -2283,7 +2327,8 @@ public struct Ui {
     }
 
     /// While a spinner is visible and motion is allowed, asks the platform to wake the kit at the spinner's next step
-    /// (design language 5.13: one wake per 250 ms step), once per step; asks nothing otherwise.
+    /// (design language 5.13: one wake per 250 ms step), and while the focused field's caret blinks at its next blink
+    /// (`TextField.nextBlink`), the sooner of the two, once per wake; asks nothing otherwise.
     void wakeSpinners(ref this, to ref Platform p) uses alloc {
         var shown = false
         if !pipeline.reducedMotion {
@@ -2291,11 +2336,15 @@ public struct Ui {
                 shown = true if table.contains(spinners[i]) && !box(spinners[i]).isEmpty
             }
         }
-        if !shown {
+        var next = shown ? (f64(i64(progressTime / uiSpinnerStep)) + 1.0) * uiSpinnerStep : -1.0
+        for i in 0..fields.length {
+            let b = fields[i].field.nextBlink(platformSettings)
+            next = progressTime + b if b >= 0.0 && (next < 0.0 || progressTime + b < next)
+        }
+        if next < 0.0 {
             spinnerWake = -1.0
             return
         }
-        let next = (f64(i64(progressTime / uiSpinnerStep)) + 1.0) * uiSpinnerStep
         return if next == spinnerWake
         spinnerWake = next
         p.wakeIn(ms: i64((next - progressTime) * 1000.0 + 0.5))
@@ -2383,6 +2432,67 @@ public struct Ui {
             moved = true
         }
         return moved
+    }
+
+    /// Gives each field the layout its rows show, built from their shaped glyphs, when its text changed or a row was
+    /// shaped or laid out again; then paints its selection and caret under the rows' glyphs (`UiField.rects`) when
+    /// those, their colours or the layout changed. Allocates nothing when nothing changed. Before `placeText`, which
+    /// clears what was shaped.
+    void placeFields(ref this) uses alloc {
+        let k = pipeline.layout.factor
+        for i in 0..fields.length {
+            var relaid = fields[i].stale
+            var shaped = true
+            for r in 0..fields[i].rows.length {
+                let t = textAt(fields[i].rows[r])
+                shaped = false if t < 0 || !texts[t].shaped
+                relaid = true if t >= 0 && texts[t].unplaced || moved(fields[i].rows[r])
+            }
+            continue unless shaped
+            if relaid {
+                var paras = List<u32>()
+                for r in 0..fields[i].rows.length {
+                    paras.append(texts[textAt(fields[i].rows[r])].paragraph)
+                }
+                let lh = texts[textAt(fields[i].rows[0])].lineHeight
+                fields[i].field.setLayout(uiFieldLayout(fields[i].field.content, from: ref paras, through: ref measurer,
+                                                        by: lh, at: k))
+                fields[i].lefts.clear()
+                for r in 0..fields[i].rows.length {
+                    let box = pipeline.layout.contentBox(ref table, for: fields[i].rows[r])
+                    var left = 0.0
+                    if r < fields[i].field.layout.lineCount && measurer.rtl(paras[r]) {
+                        left = f64(box.w) / k - fields[i].field.layout.lines[r].geometry.width
+                    }
+                    fields[i].lefts.append(left)
+                }
+                fields[i].stale = false
+            }
+            let c = pipeline.styler.computed(fields[i].id)
+            let width = i32((pipeline.contrast ? 2.0 : 1.0) * k + 0.5)
+            let shown = fields[i].field.caretVisible
+            continue if !relaid && fields[i].caret == fields[i].field.caret && fields[i].anchor == fields[i].field.anchor
+                        && fields[i].caretShown == shown && fields[i].selection == c.selection.background
+                        && fields[i].ink == c.text.color && fields[i].caretWidth == width
+            fields[i].caret = fields[i].field.caret
+            fields[i].anchor = fields[i].field.anchor
+            fields[i].caretShown = shown
+            fields[i].selection = c.selection.background
+            fields[i].ink = c.text.color
+            fields[i].caretWidth = width
+            for r in 0..fields[i].rows.length {
+                let box = pipeline.layout.contentBox(ref table, for: fields[i].rows[r])
+                pipeline.renderer.setRects(ref table, for: fields[i].rows[r], to: fields[i].rects(at: r, from: box, by: k)) catch {}
+            }
+        }
+    }
+
+    /// The slot in `texts` of label `id`; -1 when it is none.
+    i64 textAt(NodeId id) {
+        for i in 0..texts.length {
+            return i if texts[i].id == id
+        }
+        return -1
     }
 
     /// Places the glyph runs of every text shaped since it was last placed, or in or under a node a layout pass of this
