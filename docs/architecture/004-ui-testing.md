@@ -100,6 +100,31 @@ both visible and invisible: marks alone, ZWJ sequences, flags, BiDi controls, BO
 checks each like a ui-check case, minus the golden. Its in-process twin is `tests/edit-fuzz.test.byn`, which
 checks the field's invariants after every step.
 
+## Outside the window: focus and resize (spec 011)
+
+`scripts/look-check-macos.sh` checks `driver/look` from another process, as VoiceOver and the window server see it,
+so VoiceOver focus and live resize need no hand check. Its probe is `scripts/ax/axprobe.swift`, built with `swiftc`
+into `tmp/look-check/`. It exits 2 without running when the screen is locked (`CGSSessionScreenIsLocked`, before
+building) or the terminal lacks Accessibility or Screen Recording permission, and says which.
+
+- Tab walk: a plain window (a driven one is never key, so Tabs would not reach it) gets 14 Tabs posted to its pid
+  only (`CGEvent.postToPid`). After each one, an AXObserver waits for the focus change, then the probe reads the
+  app's focused element (`AXRole|AXTitle`, else `AXDescription`). The walk must equal `scripts/ax/look-tab-walk.txt`
+  line by line, and the disabled `Off` button never takes the focus. A mismatch names the step. Proven by breaking
+  it: with `Platform.publish` returning early, step 1 is `AXTextArea|` (the hidden input view), the bug VoiceOver
+  showed before the tree was published without `--driver`.
+- Resize: a driven window at 720x560 is resized larger (1000x720), smaller (560x420), below the controls' size
+  (200x150), and through 10 sizes in a row. Once its width is the script's last, plus 1 s, `screencapture -l<id> -o`
+  captures it. The probe takes the content view (the bottom WxH points, less the last 32, which hold the window's
+  rounded corners) in sRGB. That must match the same cut of the `--keys --snapshot` of the same script within
+  pixel-parity. Measured: 0 pixels over 3/255. Removing `setContentsGravity` does not fail it. A driven
+  `setContentSize:` is followed by the program's frame before the window server shows it: settled and mid-sequence
+  captures both match with the gravity removed. The stretch shows only during a user's live drag, when the program
+  gets no events. That case stays a hand check.
+
+Only the processes the script starts are stopped, by pid (a `trap` on exit), and their windows close with them. The
+Tab walk's window comes to the front for a few seconds.
+
 ## Text-editing defaults (spec 006)
 
 The editing rows of `docs/architecture/005-text-editing-defaults.md` are tested at each layer:
