@@ -52,7 +52,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [ ] T9 Watch and check scripts — files: `tools/l10n/watch.byn`, `scripts/l10n-check.sh` — covers: R5, R6 — done
   when: saving a catalog regenerates within a second; `l10n-check.sh` fails a stale generated file and any R6 error;
   wired into the checks listed in `AGENTS.md`'s finishing steps via `docs/conventions.md`.
-- [ ] T10 Kit catalog — files: `src/kit/locales/en.ftl`, `src/kit/l10n-gen.byn` — covers: R1 — done when: every
+- [x] T10 Kit catalog — files: `src/kit/locales/en.ftl`, `src/kit/l10n-gen.byn` — covers: R1 — done when: every
   user-visible kit word (status bar name, edit-menu titles, accessibility names, dialog buttons) is a message with a
   translator note.
 - [ ] T11 Controls take `Text`: labels, buttons, checkbox, status — files: `src/kit/ui/control/ui.byn`,
