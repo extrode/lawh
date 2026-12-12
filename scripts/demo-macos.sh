@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# what: Lawh demos on macOS: builds the Lawh program and the Swift host, then opens the window.
+# what: Lawh demos on macOS: builds the demo and opens its window. The window, text and input go through Bayān FFI
+#       (kit.platform's native backend), so no Swift process runs.
 #
 #   scripts/demo-macos.sh                                   # the BiDi caret demo; arrows move the caret
 #   scripts/demo-macos.sh --demo window                     # the styled first window (demo/window/)
 #   scripts/demo-macos.sh --snapshot <png> --keys right,... # render off-screen to a PNG and exit
+#   scripts/demo-macos.sh --stdio-host [--demo window] ...  # the old path: the Swift stand-in host over stdio
 #
-# Needs bayan (scripts/install-bayan.sh, pinned v0.5.1) and Xcode's swiftc. Builds into out/demo/. The Swift host
-# is a temporary stand-in until Bayān FFI (docs/architecture/001-platform-boundary.md).
+# Needs a bayan with `extern c` (BAYAN, or scripts/install-bayan.sh); --stdio-host also needs Xcode's swiftc. Builds
+# into out/demo/. The Swift host stays until P4 deletes it (docs/architecture/001-platform-boundary.md).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,6 +20,11 @@ if [[ -z "$bayan" ]]; then
 fi
 [[ -n "$bayan" ]] || { echo "demo-macos.sh: no bayan; run scripts/install-bayan.sh and set BAYAN" >&2; exit 2; }
 
+stdio=0
+if [[ "${1:-}" == --stdio-host ]]; then
+  stdio=1
+  shift
+fi
 demo=bidi-caret
 if [[ "${1:-}" == --demo ]]; then
   demo=${2:-}
@@ -29,9 +36,10 @@ mkdir -p out/demo
 log=out/demo/build.log
 "$bayan" build "demo/$demo/main.byn" -o out/demo/lawh-bidi-caret-core >"$log" 2>&1 \
   || { tail -30 "$log" >&2; echo "demo-macos.sh: bayan build failed (full log: $log)" >&2; exit 1; }
+[[ $stdio == 1 ]] || exec out/demo/lawh-bidi-caret-core "$@"
 xcrun swiftc -O -o out/demo/lawh-bidi-caret demo/bidi-caret/macos/main.swift >>"$log" 2>&1 \
   || { tail -30 "$log" >&2; echo "demo-macos.sh: swiftc failed (full log: $log)" >&2; exit 1; }
 
 extra=()
 [[ "$demo" == window ]] && extra=(--size 900x560 --title "Lawh — first window")
-exec out/demo/lawh-bidi-caret --program "$root/out/demo/lawh-bidi-caret-core" ${extra[@]+"${extra[@]}"} "$@"
+exec out/demo/lawh-bidi-caret --program "$root/out/demo/lawh-bidi-caret-core" ${extra[@]+"${extra[@]}"} "$@" -- --stdio

@@ -68,6 +68,20 @@ Live resize redraws only after the drag ends, because AppKit runs its own loop w
 edge. A `drawRect:` IMP (`void (*)(id, SEL, NSRect)`, main thread, no per-view state) fixes that once Bayān
 callbacks land. That request is on the board.
 
+## P3 result (2026-12-11)
+
+`kit.platform` has a native backend built on this probe (`src/kit/platform/appkit.byn`, plan
+`docs/plans/2026-12-11-004-ffi-platform.md`), built with Bayān land/ffi-1211 b0ae67a368. Both demos open a window
+with no Swift process; a window closed with its close button quits, and a resize to 1200x400 keeps running.
+Pointers stay `i64` handles in Lawh's structs, because pointer types are allowed only in extern declarations;
+calls that can return NULL are declared `T*?`. Extern constants (`kCTFontAttributeName`,
+`kCTTypesetterOptionForcedEmbeddingLevel`, `kCGColorSpaceSRGB`) are read from inside the extern block.
+
+`scripts/native-check.sh` measured against the Swift host: 9 shaping cases equal to 4 decimal places. Snapshots
+match once the Swift one is converted to sRGB: bidi-caret has 6926 pixels over 3/255 (max 27) and window 12534
+(max 16), all within 2 px of a glyph edge. The bitmap is sRGB because a DeviceRGB bitmap differed by up to 13/255
+in flat fills.
+
 ## Source
 
 Build it with the FFI compiler (`tmp/bayan-ffi-bin/bayan-stage1 build <file> -o <out>`).

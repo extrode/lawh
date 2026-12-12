@@ -1,10 +1,10 @@
 // kit.platform: Lawh's one way to the OS (docs/architecture/001-platform-boundary.md). Five calls: shapeRun,
 // drawGlyphs, fillRect, present, nextEvent. Lawh decides layout; the host only executes.
 //
-// Until Bayān FFI emits calls, the host is a separate process (the macOS stand-in, demo/bidi-caret/macos/) and the
-// calls go as lines over stdout with replies and events on stdin. With FFI this file calls CoreText and AppKit
-// itself and its callers do not change. A reply the module cannot parse panics: the host is broken, and going on
-// would draw garbage.
+// The native backend lives in kit.platform.macos (src/kit/platform/macos/), behind `IPlatformHost`, so this module
+// imports nothing Apple and links on every target; only macOS entry points import it. The stdio backend talks to the stand-in host process
+// (demo/bidi-caret/macos/) with calls as lines over stdout and replies and events on stdin, until that host is
+// deleted. A reply the module cannot parse panics: the host is broken, and going on would draw garbage.
 
 /// One shaped glyph: the host's font handle, the glyph id in that font, its advance in points, its offset from the
 /// pen (`dx` right, `dy` up; a mark over its base, a kerning shift), and the byte offset in the shaped text of the
@@ -54,10 +54,24 @@ public struct PlatformRect {
     public f64 h
 }
 
+/// What `Platform` calls on a native host; kit.platform.macos implements it with CoreText and CoreGraphics.
+/// `window` is 0 when the host has no window (a snapshot): events then come from the list it was given, and when they
+/// run out the last frame is written with `writeImage`.
+public interface IPlatformHost {
+    i64 window
+    List<ShapedGlyph> shape(ref this, ReadOnlySpan<u8> text, at f64 size, bool rtl) uses alloc
+    void draw(ref this, List<u32> glyphs, from i64 font, at List<PlatformPoint> points, as u32 color) uses alloc
+    void fill(ref this, PlatformRect rect, as u32 color) uses alloc
+    void show(ref this)
+    PlatformEvent next(ref this) uses alloc
+    void writeImage(ref this) uses alloc, console
+}
+
 enum Backend {
     stdio
     scripted
     fake
+    native
 }
 
 /// Bytes read from stdin at a time.
@@ -78,6 +92,8 @@ public struct Platform {
     i64        nextIndex = 0
     /// The calls made, one line each, for the scripted and fake backends (the stdio backend writes them instead).
     public List<string> calls
+    /// The native host; null for the other backends.
+    Owned<dyn IPlatformHost>? host
 
     /// The host on stdin and stdout.
     public static Platform stdio() uses alloc {
@@ -85,7 +101,7 @@ public struct Platform {
         for _ in 0..platformChunk {
             input.append(0)
         }
-        return Platform { backend: .stdio, input: move input, feed: List<u8>(), events: List<string>(), calls: List<string>() }
+        return Platform { backend: .stdio, input: move input, feed: List<u8>(), events: List<string>(), calls: List<string>(), host: null }
     }
 
     /// A host whose replies and events are the bytes `feed`; calls go to `calls`. Tests the real reply parser.
@@ -102,6 +118,16 @@ public struct Platform {
     public static Platform fake(move List<string> events) uses alloc {
         var p = stdio()
         p.backend = .fake
+        p.events = move events
+        return p
+    }
+
+    /// A native host: `host` draws and, when it has a window, gives the events; otherwise each `events` line is the
+    /// next event (as `fake` takes them). kit.platform.macos opens one with `NativePlatform.window` or `.snapshot`.
+    public static Platform native(move Owned<dyn IPlatformHost> host, from move List<string> events) uses alloc {
+        var p = stdio()
+        p.backend = .native
+        p.host = move host
         p.events = move events
         return p
     }
@@ -166,6 +192,9 @@ public struct Platform {
         for i in 0..text.length {
             panic($"kit.platform.shapeRun: a run holds no line break (byte {i})") if text[i] == 10 || text[i] == 13
         }
+        if let h = host {
+            return h.shape(text, at: size, rtl: rtl)
+        }
         emit($"shape {size} {rtl ? 1 : 0} {s}")
         if backend == .fake {
             return fakeShape(text, rtl: rtl)
@@ -216,6 +245,10 @@ public struct Platform {
     /// Draws `glyphs[i]` of `font` with its origin at `points[i]`, in `color` (0xRRGGBBAA).
     public void drawGlyphs(ref this, List<u32> glyphs, from i64 font, at List<PlatformPoint> points, as u32 color) uses alloc, console {
         panic("kit.platform.drawGlyphs: glyphs and points differ in length") if points.length != glyphs.length
+        if let h = host {
+            h.draw(glyphs, from: font, at: points, as: color)
+            return
+        }
         emit($"draw {font} {platformColor(color)} {glyphs.length}")
         for i in 0..glyphs.length {
             emit($"{glyphs[i]} {points[i].x} {points[i].y}")
@@ -224,19 +257,35 @@ public struct Platform {
 
     /// Fills `rect` in `color` (0xRRGGBBAA).
     public void fillRect(ref this, PlatformRect rect, as u32 color) uses alloc, console {
+        if let h = host {
+            h.fill(rect, as: color)
+            return
+        }
         emit($"fill {rect.x} {rect.y} {rect.w} {rect.h} {platformColor(color)}")
     }
 
     /// Shows everything drawn since the last `present`.
     public void present(ref this) uses alloc, console {
+        if let h = host {
+            h.show()
+            return
+        }
         emit("present")
     }
 
     /// Waits for the next input event; `quit` at the end of input.
     public PlatformEvent nextEvent(ref this) uses alloc, console, suspend {
         var line = ""
-        if backend == .fake {
-            return PlatformEvent { kind: .quit } if nextIndex >= events.length
+        if let h = host {
+            return h.next() if h.window != 0
+        }
+        if backend == .fake || backend == .native {
+            if nextIndex >= events.length {
+                if let h = host {
+                    h.writeImage()
+                }
+                return PlatformEvent { kind: .quit }
+            }
             line = events[nextIndex]
             nextIndex += 1
         } else {
