@@ -36,7 +36,8 @@ build tools/native/clipboard.byn "$dir/clipboard"
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 
-# name|demo|size|script. The edit-* cases are spec 006's (word moves, ⌘⌫, ⌃K/⌃Y, double and triple click, a drag after a
+# name|demo|size|script. caret-edge-clicks clicks within 3 pt of the left, right and bottom edges, where a window's
+# frame would start a resize. The edit-* cases are spec 006's (word moves, ⌘⌫, ⌃K/⌃Y, double and triple click, a drag after a
 # double click, ⌘C/⌘V). The caret demo follows the mac convention, where End does not move the caret: ⌘→ goes to
 # the line's end. A `resize:` must change the size: the snapshot logs every resize line, a window only a
 # size that changed, so a resize to the current size (or one the screen clamps) fails the log check.
@@ -55,6 +56,7 @@ cases=(
   "edit-double-drag|bidi-caret|900x240|drag:300x80-420x80*2"
   "edit-copy-paste|bidi-caret|900x240|cmd-left,shift-right,shift-right,shift-right,cmd-c,cmd-right,cmd-v"
   "caret-scroll|bidi-caret|900x240|cmd-click:100x80,scroll:0x-30@100x80,scroll:12x5@300x100"
+  "caret-edge-clicks|bidi-caret|900x240|click:400x238,click:2x100,click:897x100,drag:3x100-400x238"
   "window-accent|window|900x560|text:61,left,click:200x100,resize:500x560"
   "window-close|window|900x560|text:61,close,text:61"
 )
@@ -70,7 +72,8 @@ run() { # run <name> <demo> <size> <script>: driven and snapshot, logs and PNGs 
   for how in window snap; do
     local flag=--keys
     [[ $how == window ]] && flag=--ui-script
-    if ! "$dir/$demo" --size "$size" "$flag" "$script" --snapshot "$root/$dir/$name-$how.png" --log-events --pasteboard "$board" \
+    # A run gets 20 s: a window that hangs (a click in AppKit's resize band once did) fails the case, not the check.
+    if ! perl -e 'alarm shift; exec @ARGV' 20 "$dir/$demo" --size "$size" "$flag" "$script" --snapshot "$root/$dir/$name-$how.png" --log-events --pasteboard "$board" \
       >"$dir/$name-$how.out" 2>&1; then
       echo "ui-check: $name: the $how run failed:" >&2
       tail -5 "$dir/$name-$how.out" >&2
