@@ -7,8 +7,9 @@
 #       shift-selection, backspace/delete, undo/redo and a `text` insert), one frame each, diffed with
 #       testdata/demo/edit-keys.txt. The window demo (demo/window/) draws a wide, a narrow and a recoloured frame, diffed with
 #       testdata/demo/window.txt, after its compiled sheet is checked against window.css. Writes only under tmp/.
-#       Exit 0 on a match, 1 otherwise.
-# use:  bash scripts/demo-check.sh
+#       Exit 0 on a match, 1 otherwise. With --linux it only builds demo/platform-fake (kit.platform without
+#       kit.platform.macos) for linux-x64 to tmp/p3/platform-fake: exit 0 when it links.
+# use:  bash scripts/demo-check.sh [--linux]
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -17,6 +18,13 @@ if [ -z "$bayan" ]; then
   bayan=$(bash scripts/install-bayan.sh 2>/dev/null) || bayan=$(command -v bayan || true)
 fi
 [ -n "$bayan" ] || { echo "demo-check: no bayan; set BAYAN" >&2; exit 1; }
+if [ "${1:-}" = "--linux" ]; then
+  mkdir -p tmp/p3
+  "$bayan" build demo/platform-fake/main.byn --target linux-x64 -o tmp/p3/platform-fake >tmp/p3/linux-build.log 2>&1 \
+    || { cat tmp/p3/linux-build.log >&2; exit 1; }
+  echo "demo-check: demo/platform-fake links for linux-x64"
+  exit 0
+fi
 mkdir -p tmp/demo
 bin=tmp/demo/bidi-caret
 "$bayan" build demo/bidi-caret/main.byn -o "$bin" >tmp/demo/build.log 2>&1 || { cat tmp/demo/build.log >&2; exit 1; }

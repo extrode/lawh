@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# what: checks kit.platform's native backend (Bayān FFI, src/kit/platform/appkit.byn) against the Swift stand-in host:
+# what: checks kit.platform's native backend (Bayān FFI, src/kit/platform/macos/appkit.byn) against the Swift stand-in host:
 #       the same CoreText shaping, and the same snapshot pixels for each demo (plan 2026-12-11-004). macOS only.
 #
 #   BAYAN=<bayan with extern c> scripts/native-check.sh    # exit 0 = shaping and pixels match

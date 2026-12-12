@@ -5,7 +5,8 @@ Status: in force from 2026-12-10. This is the contract Bayān FFI must cover for
 
 ## Rule
 
-Lawh reaches the OS through one module, `kit.platform` (`src/kit/platform/`). Nothing else in Lawh talks to a
+Lawh reaches the OS through one module, `kit.platform` (`src/kit/platform/`), and on macOS its native backend
+`kit.platform.macos` (`src/kit/platform/macos/`), which only macOS entry points import. Nothing else in Lawh talks to a
 host, a pipe or (later) a C function. The host executes; Lawh decides. Lawh owns BiDi runs and visual order, line
 breaks, caret and selection mapping (from the cluster offsets `shapeRun` returns) and layout. The host owns a
 window, a surface, input events, and CoreText shaping and glyph drawing. No layout, text or widget logic lives in
@@ -37,11 +38,14 @@ What that asks of Bayān FFI (board line items (1)–(5), plus this):
 
 ## The native transport (Bayān FFI)
 
-`src/kit/platform/appkit.byn` declares the AppKit, CoreText, CoreGraphics, CoreFoundation and ImageIO calls as
-`extern c` and holds the window in a `NativeHost`; `Platform` dispatches to it when its backend is `.native`. A
-demo picks the backend from its command line with `PlatformOptions` (`src/kit/platform/options.byn`): no arguments
-open a window (`Platform.window`), `--snapshot <png> --keys k,…` renders off-screen and writes the last frame
-(`Platform.snapshot`), `--stdio` uses the stand-in host.
+`src/kit/platform/macos/appkit.byn` declares the AppKit, CoreText, CoreGraphics, CoreFoundation and ImageIO calls
+as `extern c` and holds the window in a `NativeHost`, which implements `kit.platform`'s `IPlatformHost`; `Platform`
+holds it as an `Owned<dyn IPlatformHost>` and dispatches to it when its backend is `.native`. It sits in its own
+module because on Bayān v0.5.2 `@link(os: .macos)` only drops the link flag, so `kit.platform` alone links on
+Linux. A demo parses its command line with `PlatformOptions` (`src/kit/platform/options.byn`) and opens the backend
+with `NativePlatform.open` (`src/kit/platform/macos/native.byn`): no arguments open a window
+(`NativePlatform.window`), `--snapshot <png> --keys k,…` renders off-screen and writes the last frame
+(`NativePlatform.snapshot`), `--stdio` uses the stand-in host.
 
 | Call | Native implementation |
 |---|---|
