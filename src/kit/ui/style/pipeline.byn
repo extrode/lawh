@@ -1,6 +1,8 @@
 /// One window's frame loop (spec 005 plan, "Frame order for a host"): style, then layout, then the paint group into
-/// the renderer's paint input, then the recorded frame. The table stays the caller's; so do glyph runs, which
-/// `Renderer.setPaint` and `setDecoration` keep apart from the styled fields.
+/// the renderer's paint input, then the recorded frame. The table stays the caller's; so does shaping glyph runs, which
+/// `Renderer.setPaint` and `setDecoration` keep apart from the styled fields. A run's colour and size follow the node's
+/// computed text colour and font size: `setRuns` stamps them and each frame restyles the runs of nodes whose text
+/// colour or size changed. Glyph positions stay as shaped, so a size change still needs the caller to reshape.
 import kit.ui.layout
 import kit.ui.node
 import kit.ui.render
@@ -10,9 +12,11 @@ public struct Pipeline {
     public Styler styler
     public Layout layout
     public Renderer renderer
-    /// The colour scheme and motion preference the host reports; read at every frame.
+    /// The colour scheme, motion, contrast and accent preferences the host reports; read at every frame.
     public bool dark = false
     public bool reducedMotion = false
+    public bool contrast = false
+    public Accent accent = Accent.blue
     /// The scale factor the renderer's styled lengths were last written at.
     f64 decoratedAt = 1.0
     bool started = false
@@ -23,6 +27,12 @@ public struct Pipeline {
     List<NodeId> walk = List<NodeId>()
     /// The nodes whose layout changed in the last `layoutPass`; their descendants moved with them.
     public List<NodeId> laidOut = List<NodeId>()
+    /// A node painted with another node's corner radius in place of its own, and that node: the focus ring takes its
+    /// owner's (spec 011 T3k, design 3.8).
+    public NodeId? borrower = null
+    public NodeId? lender = null
+    /// The radius `borrower` was last written with; `layoutPass` writes it again when `lender`'s differs.
+    f64 borrowed = 0.0
 
     public static Pipeline make(move Sheet sheet, by GlyphSource source) uses alloc {
         return Pipeline { styler: Styler.make(move sheet), layout: Layout.make(), renderer: Renderer.make(source) }
@@ -42,12 +52,18 @@ public struct Pipeline {
     /// (`Renderer.setRuns`) in window coordinates before `record`.
     public void layoutPass(ref this, ref Table table, at i32 width, by i32 height,
                            through dyn ref IMeasurer m) uses alloc {
-        let now = styler.conditions(f64(width) / layout.factor, by: dark, as: reducedMotion)
+        let now = styler.conditions(f64(width) / layout.factor, by: dark, as: reducedMotion, contrast: contrast, accent: accent)
         styler.run(ref table, by: now, through: ref layout)
         let pass = layout.run(ref table, at: f64(width), by: f64(height), through: m)
         layout.place(ref table, to: ref renderer, for: pass.changed.span)
         for id in styler.paintChanged {
             writeDecoration(ref table, for: id)
+        }
+        if let b = borrower {
+            let from = lender ?? b
+            if table.contains(b) && table.contains(from) && styler.computed(from).paint.radius != borrowed {
+                writeDecoration(ref table, for: b)
+            }
         }
         if !started {
             started = true
@@ -57,6 +73,9 @@ public struct Pipeline {
             redecorate(ref table)
         } else {
             reborder(ref table, for: pass.changed.span)
+            for id in styler.inkChanged {
+                restyleRuns(ref table, for: id)
+            }
         }
         for id in styler.paintChanged {
             renderer.setRect(ref table, for: id, to: layout.borderBox(ref table, for: id)) catch {}
@@ -73,15 +92,51 @@ public struct Pipeline {
                                orderStamp: layout.paintOrderStamp)
     }
 
-    /// Writes `id`'s styled paint fields, its border width taken from the edges layout snapped.
+    /// Sets `id`'s glyph runs (`Renderer.setRuns`), each run's colour and size taken from the node's computed text
+    /// colour and font size.
+    public void setRuns(ref this, ref Table table, for NodeId id, to move List<GlyphRun> runs) uses alloc {
+        let t = styler.computed(id).text
+        let size = runSize(t.fontSize, by: layout.factor)
+        var styled = move runs
+        for i in 0..styled.length {
+            styled[i].color = t.color
+            styled[i].size = size
+        }
+        renderer.setRuns(ref table, for: id, to: move styled) catch {}
+    }
+
+    /// Sets the colour and size of `id`'s glyph runs from its computed text style.
+    void restyleRuns(ref this, ref Table table, for NodeId id) {
+        let t = styler.computed(id).text
+        renderer.restyleRuns(ref table, for: id, to: t.color, at: runSize(t.fontSize, by: layout.factor)) catch {}
+    }
+
+    /// Writes `id`'s styled paint fields, its border width taken from the edges layout snapped. A style whose sides
+    /// differ (spec 011 T3k: the status bar's `border-block-start`) gets per-side widths instead of one ring, each
+    /// the gap between the snapped border and padding edges on that physical side, so RTL mirrors them.
     void writeDecoration(ref this, ref Table table, for NodeId id) uses alloc {
-        let ring = layout.paddingBox(ref table, for: id).y - layout.borderBox(ref table, for: id).y
-        renderer.setDecoration(ref table, for: id, to: decorationOf(styler.computed(id), by: layout.factor,
-                                                                    as: ring)) catch {}
+        let bb = layout.borderBox(ref table, for: id)
+        let pb = layout.paddingBox(ref table, for: id)
+        var c = styler.computed(id)
+        if styleSame(borrower, as: id) {
+            let from = lender ?? id
+            c.paint.radius = styler.computed(from).paint.radius
+            borrowed = c.paint.radius
+        }
+        let b = c.layout.border
+        let equal = b.blockStart == b.blockEnd && b.blockStart == b.inlineStart && b.blockStart == b.inlineEnd
+        var d = decorationOf(c, by: layout.factor, as: equal ? pb.y - bb.y : 0)
+        if !equal {
+            d.borderTop = pb.y - bb.y
+            d.borderLeft = pb.x - bb.x
+            d.borderBottom = (bb.y + bb.h) - (pb.y + pb.h)
+            d.borderRight = (bb.x + bb.w) - (pb.x + pb.w)
+        }
+        renderer.setDecoration(ref table, for: id, to: move d) catch {}
     }
 
     /// After a layout pass: rewrites the border width of each `changed` node and descendant (which moved with it)
-    /// that has a block-start border, since a moved box can snap its border edges a pixel apart.
+    /// that has a border, since a moved box can snap its border edges a pixel apart.
     void reborder(ref this, ref Table table, for ReadOnlySpan<NodeId> changed) uses alloc {
         return if changed.length == 0
         seenEpoch += 1
@@ -96,7 +151,10 @@ public struct Pipeline {
                 let s = i64(n.slot)
                 continue if seenAt[s] == seenEpoch
                 seenAt[s] = seenEpoch
-                writeDecoration(ref table, for: n) if styler.computed(n).layout.border.blockStart > 0.0
+                let b = styler.computed(n).layout.border
+                if b.blockStart > 0.0 || b.blockEnd > 0.0 || b.inlineStart > 0.0 || b.inlineEnd > 0.0 {
+                    writeDecoration(ref table, for: n)
+                }
                 var k = table.firstChild(n) catch null
                 while true {
                     let c = k ?? break
@@ -107,7 +165,8 @@ public struct Pipeline {
         }
     }
 
-    /// After a scale change: rewrites the styled lengths of every node whose paint or border is not the initial one.
+    /// After a scale change: rewrites the styled lengths of every node whose paint or border is not the initial one, and
+    /// the size of every node's glyph runs.
     void redecorate(ref this, ref Table table) uses alloc {
         decoratedAt = layout.factor
         let none = Computed.initial()
@@ -119,6 +178,7 @@ public struct Pipeline {
             if !(c.paint == none.paint) || !(c.layout.border == none.layout.border) {
                 writeDecoration(ref table, for: id)
             }
+            restyleRuns(ref table, for: id)
             var k = table.firstChild(id) catch null
             while true {
                 let n = k ?? break
@@ -129,8 +189,8 @@ public struct Pipeline {
     }
 }
 
-/// The paint input fields a computed style owns, radius times `scale` and rounded half up. The renderer draws one
-/// uniform border; its width is `ring`, the block-start gap between the snapped border and padding box edges, so
+/// The paint input fields a computed style owns, radius times `scale` and rounded half up. A uniform border's width
+/// is `ring`, the block-start gap between the snapped border and padding box edges, so
 /// the ring meets the content inset layout produced at any scale and origin.
 PaintInput decorationOf(Computed c, by f64 scale, as i32 ring) uses alloc {
     return PaintInput { rect: Rect { x: 0, y: 0, w: 0, h: 0 }, background: c.paint.background,
@@ -139,8 +199,20 @@ PaintInput decorationOf(Computed c, by f64 scale, as i32 ring) uses alloc {
                         runs: List<GlyphRun>(), opacity: c.paint.opacity }
 }
 
+/// A run's size: font size `points` times `scale`, rounded half up, in the range of a `u16`.
+u16 runSize(f64 points, by f64 scale) {
+    let v = pixels(points * scale)
+    return u16(v < 65535 ? v : 65535)
+}
+
 /// `v` rounded half up to a whole pixel; not finite or below 0 gives 0.
 i32 pixels(f64 v) {
     return 0 if !(v - v == 0.0 && v > 0.0)
     return v > 1e9 ? 1000000000 : i32(v + 0.5)
+}
+
+/// Whether `a` is `b`.
+bool styleSame(NodeId? a, as NodeId b) {
+    let x = a ?? return false
+    return x == b
 }

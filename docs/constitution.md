@@ -31,14 +31,16 @@ Status: draft (from the owner's kit.ui decisions, the 2026-12-09 sizing and Loom
 - Lists, tables and trees are virtualized from the first version.
 - `kit.ui.text` imports only Bayān `core` and `std`, never another Lawh module, so it can move to Bayān
   `std.text` without a rewrite (decision 001).
-- BiDi (UAX #9) and grapheme clusters (UAX #29) are part of the text core; one shaper on every OS, the OS
-  only rasterizes; glyph caches key on font, glyph id and size, never on code point.
+- BiDi (UAX #9), grapheme clusters (UAX #29) and line breaking (UAX #14) are part of the text core; each OS
+  shapes and draws glyph runs with its own text engine behind the platform boundary (decision 003); glyph caches
+  key on font, glyph id and size, never on code point.
 - Every node has a stable id, a role and an accessible name from the first node-table design, so the OS
   accessibility bridges (UIA, NSAccessibility, AT-SPI) can be added without a rewrite.
-- Grown under a real app (Midad), not ahead of one: a control or feature lands when an app needs it.
+- Grown under a real app (Midad): a feature lands when an app needs it. Exception: the standard control set
+  of spec 011 (M2 and M3) is built ahead, so a simple app needs no custom controls (owner, 2026-12-11).
 
 ## Budgets
-- App binary: 2–3 MB for a typical app including the shaper; measured on every release.
+- App binary: 2–3 MB for a typical app; measured on every release.
 - Idle window at 1080p: under 20 MB private working set with a GPU back end (to be confirmed against
   File Pilot measured on wlt1).
 
@@ -48,6 +50,9 @@ Status: draft (from the owner's kit.ui decisions, the 2026-12-09 sizing and Loom
 - A test never expects a default value as proof that wiring works.
 - No milestone is gated on a manual check alone; a manual check names the build's commit.
 - UAX #9 and UAX #29 pass Unicode's own conformance files in full.
+- Every UI-facing change ships with a `UiTest` (`src/kit/ui/testkit/ui.byn`); a change to the windowed path also
+  with a `scripts/ui-check-macos.sh` case (docs/architecture/004-ui-testing.md). Added 2026-12-11: the user
+  found gaps by hand that no test drove.
 - A rule here that a test can check is also a law: state it in `docs/laws/` and point at it
   from here. The constitution is read; laws are run.
 

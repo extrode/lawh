@@ -1,0 +1,357 @@
+// kit.platform's accessibility publisher (spec 007 T3): a flat tree of `PlatformAxNode`s (pre-order; kit.ui.access
+// makes them from `Table.axTree`) published as NSAccessibilityElements under the window's content view, so an
+// assistive app or the UI driver reads it from another process. `AxPublisher` is the pure diff: which element to
+// make, set, attach, drop and announce; `NativeAxSink` does it through FFI. Every native window publishes, with or
+// without `--driver`, so VoiceOver (or another assistive app) reads it.
+
+/// A node as the publisher takes it, apart from the node table (kit.platform imports no kit.ui module).
+public struct PlatformAxNode {
+    /// The node's slot and generation packed (`Access.key`): the same key keeps its element.
+    public i64 key
+    /// The parent's index in the list; -1 for the root (the window).
+    public i32 parent
+    /// The NSAccessibility role and subrole ("" for none).
+    public string role
+    public string subrole = ""
+    public string name = ""
+    public string value = ""
+    public string testId = ""
+    /// Points, origin top left of the content.
+    public PlatformRect frame
+    public bool enabled = true
+    public bool focused = false
+    /// UTF-16 offsets; -1, -1 when the node has no selection capability.
+    public i64 selStart = -1
+    public i64 selEnd = -1
+    /// The toggle capability: 0 off, 1 on, 2 mixed, published as the element's AXValue; -1 for none.
+    public i32 tick = -1
+    /// The range capability: whether the node has one, and its bounds and value (AXMinValue, AXMaxValue, AXValue).
+    public bool hasRange = false
+    public f64 rangeLow = 0.0
+    public f64 rangeHigh = 0.0
+    public f64 rangeNow = 0.0
+    /// The place capability: the node's index in its list (AXIndex) and the list's size (AXRowCount); -1 for none.
+    public i64 placeIndex = -1
+    public i64 placeCount = -1
+    /// The place capability's depth in a tree (AXDisclosureLevel); 0 when it has none.
+    public i64 placeLevel = 0
+    /// The expand capability (AXExpanded): 0 collapsed, 1 expanded; -1 for none.
+    public i32 expanded = -1
+    /// The choice capability (AXSelected): 0 not selected, 1 selected; -1 for none.
+    public i32 selected = -1
+    /// The labelled-by capability: the key of the node that labels this one (AXTitleUIElement); -1 for none. In a
+    /// `set(.labelledBy)` call it is the labelling element's handle.
+    public i64 labelledBy = -1
+}
+
+/// An attribute of a published element the publisher sets when it changes.
+public enum AxField {
+    frame
+    value
+    /// The selected text range (`selStart`, `selEnd` of the node).
+    selection
+    label
+    identifier
+    enabled
+    /// The role and the subrole.
+    role
+    /// The toggle state (`tick`) as the AXValue number.
+    tick
+    /// The range capability: AXMinValue, AXMaxValue and AXValue.
+    range
+    /// The place capability: AXIndex, AXRowCount and AXDisclosureLevel.
+    place
+    /// The expand capability as AXExpanded.
+    expanded
+    /// The choice capability as AXSelected.
+    selected
+    /// The labelled-by capability as AXTitleUIElement; `node.labelledBy` is the labelling element's handle.
+    labelledBy
+}
+
+/// A change an assistive app is told of (NSAccessibilityConstants.h `NSAccessibility…Notification`).
+public enum AxNote {
+    value
+    focus
+    layout
+    selection
+}
+
+/// Where the publisher's elements go: `NativeAxSink` makes NSAccessibilityElements, a test's sink records the calls.
+/// Handle 0 is the window's content view; `make` never gives it.
+public interface IAxSink {
+    /// A new element for `node` (its role, subrole and label) whose parent is element `parent`; its handle.
+    i64 make(ref this, PlatformAxNode node, for i64 parent) uses alloc
+    /// Sets `field` of element `handle` from `node`; `local` is its frame in its parent's space (points, origin
+    /// bottom left).
+    void set(ref this, AxField field, for i64 handle, from PlatformAxNode node, at PlatformRect local) uses alloc
+    /// `children` as the children of element `parent`, front to back.
+    void attach(ref this, List<i64> children, to i64 parent) uses alloc
+    void drop(ref this, i64 handle) uses alloc
+    void post(ref this, AxNote note, to i64 handle) uses alloc
+}
+
+/// One published element: the node it is for, as last published.
+struct AxRecord {
+    i64 key
+    i64 handle
+    i64 parent
+    PlatformAxNode node
+    PlatformRect local
+    /// Its children as last attached: their handles, each followed by a space.
+    string attached = ""
+    bool seen = true
+    /// The handle of the element that labels it as last set; -1 for none.
+    i64 labelHandle = -1
+}
+
+/// The elements published for a window, kept across publishes: the same node (slot and generation) keeps its
+/// element, a node gone drops its element, and only the attributes that changed are set.
+public struct AxPublisher {
+    List<AxRecord> records
+    /// The content view's children as last attached.
+    string top = ""
+    /// The key of the focused node as last announced; -1 for none.
+    i64 focusKey = -1
+
+    /// The slot of the focused node (the app channel's focus answer), or -1 for none.
+    public i64 focusSlot => focusKey < 0 ? -1 : focusKey & 4294967295
+
+    /// The accessibility identifier of the hidden input view (the NSTextView first responder).
+    public static string inputId() => "lawh.input"
+
+    /// Whether the driver lists an element with identifier `id`: the input view is not a node of the page, the
+    /// focused node has its own element.
+    public static bool driverSees(string id) => id != AxPublisher.inputId()
+
+    /// The accessibility identifier of the element published for `node`: its test id, then `#lawh:` and its key, so
+    /// a driver reads both back (`testIdOf`, `keyOf`) and the test id stays readable.
+    public static string identifier(PlatformAxNode node) uses alloc => $"{node.testId}#lawh:{node.key}"
+
+    /// The test id in an identifier made by `identifier`; any other identifier is its own test id.
+    public static string testIdOf(string id) uses alloc {
+        let at = markAt(id)
+        return at < 0 ? id : $"{id[0..at]}"
+    }
+
+    /// The node key in an identifier made by `identifier`, or -1 when it has none.
+    public static i64 keyOf(string id) {
+        let at = markAt(id)
+        return -1 if at < 0
+        return i64.tryParse(id[at + 6..]) ?? -1
+    }
+
+    /// The byte offset of the last `#lawh:` in `id`, or -1.
+    static i64 markAt(string id) {
+        let b = id.bytes
+        let m = "#lawh:".bytes
+        var k = b.length - m.length
+        while k >= 0 {
+            var same = true
+            for j in 0..m.length {
+                same = false if b[k + j] != m[j]
+            }
+            return k if same
+            k -= 1
+        }
+        return -1
+    }
+
+    public static AxPublisher make() uses alloc => AxPublisher { records: List<AxRecord>(), focusKey: -1 }
+
+    /// The handle of key `key`'s element, or 0 when it has none.
+    public i64 handle(i64 key) {
+        for r in records {
+            return r.handle if r.key == key
+        }
+        return 0
+    }
+
+    /// The number of published elements.
+    public i64 count => records.length
+
+    /// Publishes `nodes` (pre-order, the root first) through `sink`. The root is the window: its
+    /// children go on the content view. `order` is the paint order as keys (a node before what paints over
+    /// it); children are attached front to back, the last painted first, as a hit test meets them.
+    public void publish(ref this, List<PlatformAxNode> nodes, by ReadOnlySpan<i64> order, through dyn ref IAxSink sink) uses alloc {
+        for i in 0..records.length {
+            records[i].seen = false
+        }
+        var layout = false
+        var handles = List<i64>()
+        var focusAt: i64 = -1
+        for i in 0..nodes.length {
+            let n = nodes[i]
+            if n.parent < 0 {
+                handles.append(0)
+                continue
+            }
+            focusAt = i if n.focused
+            let parent = handles[i64(n.parent)]
+            let p = nodes[i64(n.parent)].frame
+            // Flipped to AppKit's bottom-left origin, less the parent's own origin (an element's frame is in its
+            // parent's space). The root's frame is the content, so a top-level node's is the content view's.
+            let local = PlatformRect { x: n.frame.x - p.x, y: p.y + p.h - n.frame.y - n.frame.h, w: n.frame.w, h: n.frame.h }
+            var k = find(n.key)
+            if k >= 0 && records[k].parent != parent {
+                // Moved to another parent: an element's parent is set when it is made.
+                sink.drop(records[k].handle)
+                records.remove(from: k, until: k + 1)
+                k = -1
+                layout = true
+            }
+            if k < 0 {
+                let h = sink.make(n, for: parent)
+                sink.set(.frame, for: h, from: n, at: local)
+                sink.set(.enabled, for: h, from: n, at: local)
+                sink.set(.value, for: h, from: n, at: local) if n.value != ""
+                sink.set(.selection, for: h, from: n, at: local) if n.selStart >= 0
+                sink.set(.tick, for: h, from: n, at: local) if n.tick >= 0
+                sink.set(.range, for: h, from: n, at: local) if n.hasRange
+                sink.set(.place, for: h, from: n, at: local) if n.placeIndex >= 0
+                sink.set(.expanded, for: h, from: n, at: local) if n.expanded >= 0
+                sink.set(.selected, for: h, from: n, at: local) if n.selected >= 0
+                sink.set(.identifier, for: h, from: n, at: local)
+                records.append(AxRecord { key: n.key, handle: h, parent: parent, node: n, local: local })
+                handles.append(h)
+                layout = true
+                continue
+            }
+            let h = records[k].handle
+            let old = records[k].node
+            if records[k].local != local {
+                sink.set(.frame, for: h, from: n, at: local)
+                layout = true
+            }
+            if old.value != n.value {
+                sink.set(.value, for: h, from: n, at: local)
+                sink.post(.value, to: h)
+            }
+            if old.selStart != n.selStart || old.selEnd != n.selEnd {
+                sink.set(.selection, for: h, from: n, at: local) if n.selStart >= 0
+                sink.post(.selection, to: h)
+            }
+            if old.tick != n.tick && n.tick >= 0 {
+                sink.set(.tick, for: h, from: n, at: local)
+                sink.post(.value, to: h)
+            }
+            if n.hasRange != old.hasRange || (n.hasRange && (old.rangeLow != n.rangeLow || old.rangeHigh != n.rangeHigh || old.rangeNow != n.rangeNow)) {
+                sink.set(.range, for: h, from: n, at: local)
+                sink.post(.value, to: h)
+            }
+            sink.set(.place, for: h, from: n, at: local) if old.placeIndex != n.placeIndex || old.placeCount != n.placeCount || old.placeLevel != n.placeLevel
+            if old.expanded != n.expanded && n.expanded >= 0 {
+                sink.set(.expanded, for: h, from: n, at: local)
+                sink.post(.value, to: h)
+            }
+            if old.selected != n.selected && n.selected >= 0 {
+                sink.set(.selected, for: h, from: n, at: local)
+                sink.post(.value, to: h)
+            }
+            sink.set(.label, for: h, from: n, at: local) if old.name != n.name
+            sink.set(.identifier, for: h, from: n, at: local) if old.testId != n.testId
+            sink.set(.enabled, for: h, from: n, at: local) if old.enabled != n.enabled
+            sink.set(.role, for: h, from: n, at: local) if old.role != n.role || old.subrole != n.subrole
+            records[k].node = n
+            records[k].local = local
+            records[k].seen = true
+            handles.append(h)
+        }
+        var ranks = List<i64>()
+        for n in nodes {
+            var rank: i64 = -1
+            for j in 0..order.length {
+                rank = j if order[j] == n.key
+            }
+            ranks.append(rank)
+        }
+        layout = attachChildren(0, from: nodes, by: ranks, at: handles, through: sink) || layout
+        for k in 0..records.length {
+            layout = attachChildren(records[k].handle, from: nodes, by: ranks, at: handles, through: sink) || layout
+        }
+        // The labelling element may come later in the list than the labelled one, so this runs after every element is made.
+        for i in 0..nodes.length {
+            continue if nodes[i].parent < 0
+            let r = find(nodes[i].key)
+            var want: i64 = -1
+            if nodes[i].labelledBy >= 0 {
+                let target = handle(nodes[i].labelledBy)
+                want = target if target != 0
+            }
+            continue if records[r].labelHandle == want
+            var m = nodes[i]
+            m.labelledBy = want
+            sink.set(.labelledBy, for: records[r].handle, from: m, at: records[r].local)
+            records[r].labelHandle = want
+        }
+        var k = records.length - 1
+        while k >= 0 {
+            if !records[k].seen {
+                sink.drop(records[k].handle)
+                records.remove(from: k, until: k + 1)
+                layout = true
+            }
+            k -= 1
+        }
+        if focusAt >= 0 {
+            if nodes[focusAt].key != focusKey {
+                focusKey = nodes[focusAt].key
+                sink.post(.focus, to: handles[focusAt])
+            }
+        } else if focusKey >= 0 {
+            focusKey = -1
+            sink.post(.focus, to: 0)
+        }
+        sink.post(.layout, to: 0) if layout
+    }
+
+    /// The index of key `key`'s record, or -1.
+    i64 find(ref this, i64 key) {
+        for k in 0..records.length {
+            return k if records[k].key == key
+        }
+        return -1
+    }
+
+    /// Attaches the children of element `parent` (`handles[i]` is node i's) when they changed: front to back by
+    /// `ranks` (paint order, the last painted first); the focused node is a child like any other. Whether they changed.
+    bool attachChildren(ref this, i64 parent, from List<PlatformAxNode> nodes, by List<i64> ranks, at List<i64> handles,
+                     through dyn ref IAxSink sink) uses alloc {
+        var children = List<i64>()
+        var keys = List<i64>()
+        for i in 0..nodes.length {
+            continue if nodes[i].parent < 0 || handles[i64(nodes[i].parent)] != parent
+            children.append(handles[i])
+            keys.append(ranks[i])
+            // Insertion by rank, highest first; a tie keeps tree order.
+            var j = children.length - 1
+            while j > 0 && keys[j - 1] < keys[j] {
+                let c = children[j]
+                children[j] = children[j - 1]
+                children[j - 1] = c
+                let r = keys[j]
+                keys[j] = keys[j - 1]
+                keys[j - 1] = r
+                j -= 1
+            }
+        }
+        var sb = StrBuf()
+        for c in children {
+            sb.append($"{c} ")
+        }
+        let now = $"{sb.finish()}"
+        if parent == 0 {
+            return false if now == top
+            top = now
+        } else {
+            var k: i64 = 0
+            for r in 0..records.length {
+                k = r if records[r].handle == parent
+            }
+            return false if now == records[k].attached
+            records[k].attached = now
+        }
+        sink.attach(children, to: parent)
+        return true
+    }
+}

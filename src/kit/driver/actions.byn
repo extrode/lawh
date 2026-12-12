@@ -1,0 +1,441 @@
+/// kit.driver actions (spec 007, R4, R5, R8): wait until the checks hold on one `idle` frame, act, wait for the `idle`
+/// that covers the last event posted. The OS side is `IHost`; the driver never sleeps, the channel read is the clock.
+import kit.platform
+import kit.ui.node
+
+public union error ActionError {
+    notFound(string message)
+    ambiguous(string message)
+    /// The checks did not hold in time; the message names the unmet checks and the element.
+    timeout(string message)
+    /// The host or the app failed, or the app answered `err`.
+    host(string message)
+}
+
+/// One action. `text` is for type, fill, setValue; `key` for press; `dx` and `dy` for drag and scroll. `flags` go on
+/// the press and on every mouse and scroll post. A pointer action goes to the element's centre, or with `pointed` to
+/// `px`, `py` from its frame's top left; `button` 0 left, 1 right, 2 middle; `clicks` is a click's count.
+public struct Action {
+    public Kind kind
+    public Locator locator
+    public i64 timeout = 5000
+    public bool force = false
+    /// selectText: through the app channel (`set-selection`); false is a click and cmd-a.
+    public bool channel = true
+    public string text = ""
+    public u16 key = 0
+    public u64 flags = 0
+    public f64 dx = 0.0
+    public f64 dy = 0.0
+    public bool pointed = false
+    public f64 px = 0.0
+    public f64 py = 0.0
+    public i64 button = 0
+    public i64 clicks = 1
+}
+
+public struct ActionResult {
+    /// The action's name; `axPress` and `setValue` are the semantic ones.
+    public string action
+    public bool semantic
+    public Element element
+    /// The `idle` the action settled on.
+    public i64 frame
+    public i64 seq
+    /// From the action's start: checks until they held, posting, waiting for the settled `idle`.
+    public Timings ms = Timings { checks: 0.0, input: 0.0, settle: 0.0 }
+}
+
+public struct unique Actions {
+    /// The stamp of the last event posted.
+    public i64 seq = 0
+    /// The window number the mouse events name.
+    public i64 window = 0
+    i64 frame = 0
+    i64 settledSeq = 0
+
+    public static Actions make() => Actions {}
+
+    /// The `idle` line as frame and seq, or null for any other line.
+    static List<i64>? idle(string line) uses alloc {
+        let f = PlatformOptions.split(line, at: 32)
+        return null if f.length < 3 || f[0] != "idle"
+        let a = i64.tryParse(f[1]) ?? return null
+        let b = i64.tryParse(f[2]) ?? return null
+        var r = List<i64>()
+        r.append(a)
+        r.append(b)
+        return r
+    }
+
+    static string hexOf(string s) uses alloc {
+        let digits = "0123456789abcdef"
+        let b = s.bytes
+        var hex = ""
+        for i in 0..b.length {
+            let v = i64(b[i])
+            hex = $"{hex}{digits[v / 16..v / 16 + 1]}{digits[v % 16..v % 16 + 1]}"
+        }
+        return hex
+    }
+
+    /// The next line of the app, `timeout` becoming `ActionError.timeout` with `what` said.
+    string next(ref this, dyn ref IHost host, at i64 deadline, for string what) uses alloc fails ActionError {
+        let line = host.readLine(MacHost.remainingMs(deadline, at: now())) catch switch {
+            .untrusted(let m) => fail .host(m),
+            .launch(let m) => fail .host(m),
+            .timeout(let m) => fail .timeout($"{what}: {m}"),
+            .exited(let m) => fail .host(m),
+            .ax(let m) => fail .host(m),
+        }
+        if let i = idle(line) {
+            frame = i[0]
+            settledSeq = i[1]
+        }
+        return line
+    }
+
+    /// Writes `idle?`: the app writes its `idle` line again, even unchanged, where it next blocks.
+    public static void ask(dyn ref IHost host) uses alloc fails ActionError {
+        host.writeLine("idle?") catch switch {
+            .untrusted(let m) => fail .host(m),
+            .launch(let m) => fail .host(m),
+            .timeout(let m) => fail .host(m),
+            .exited(let m) => fail .host(m),
+            .ax(let m) => fail .host(m),
+        }
+    }
+
+    /// Reads idles until the checks hold on one of them; the element, and its index in the tree of that idle. An
+    /// `idle?` is written for a reading while none is pending and the last reading was new, so a quiet app is read
+    /// twice (stable) and then waited for.
+    Found ready(ref this, dyn ref IHost host, for Action a, at i64 deadline, by ref Trace trace) uses alloc fails ActionError {
+        let needs = Checks.needs(a.kind, for: a.force)
+        var previous: AxFrame? = null
+        var last = ""
+        var asked = false
+        var before = ""
+        var latest = ""
+        while true {
+            if !asked && (latest == "" || latest != before) {
+                try ask(host)
+                asked = true
+            }
+            let line = try next(host, at: deadline, for: $"{a.kind} {Locate.describe(a.locator)} not actionable, unmet: {last}")
+            continue if idle(line) is null
+            asked = false
+            before = latest
+            latest = line
+            let nodes = try tree(host)
+            let found = try locate(for: a, through: nodes)
+            let e = found.element
+            var hit: i64? = null
+            if found.index >= 0 && Checks.has(needs, as: .receives) {
+                let p = Actions.point(a, at: e)
+                hit = try hitAt(host, at: p[0], by: p[1])
+            }
+            let bad = Checks.unmet(needs, at: nodes, for: found.index, from: previous, by: hit)
+            if trace.on {
+                trace.see(nodes, for: needs, by: bad)
+            }
+            return found if bad.length == 0
+            last = $"{Checks.names(bad)} of {Locate.describe(a.locator)}"
+            previous = found.index < 0 ? null : found.frame
+        }
+    }
+
+    /// The element `a`'s locator names in `nodes`: index -1 and an empty element when it is not there.
+    Found locate(ref this, for Action a, through List<AxNode> nodes) uses alloc fails ActionError {
+        var found = Found { index: -1, element: Element { role: "", name: "", value: "", testId: "", x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+        let e = Locate.resolve(a.locator, through: nodes) catch switch {
+            .notFound(let m) => found.element,
+            .ambiguous(let m) => fail .ambiguous(m),
+        }
+        for i in 0..nodes.length {
+            let n = nodes[i]
+            if n.frame.x == e.x && n.frame.y == e.y && n.frame.w == e.w && n.frame.h == e.h && n.name == e.name && n.testId == e.testId && n.value == e.value && e.role != "" && Locate.roleName(n.role) == e.role {
+                found = Found { index: i, element: e, slot: i64(n.id.slot), frame: n.frame }
+            }
+        }
+        return found
+    }
+
+    /// UTF-16 length of `s`, the unit of `set-selection`.
+    static i64 utf16Length(string s) {
+        let b = s.bytes
+        var n: i64 = 0
+        for i in 0..b.length {
+            let v = i64(b[i])
+            n += (v & 192) == 128 ? 0 : v >= 240 ? 2 : 1
+        }
+        return n
+    }
+
+    List<AxNode> tree(ref this, dyn ref IHost host) uses alloc fails ActionError {
+        return host.readTree() catch switch {
+            .untrusted(let m) => fail .host(m),
+            .launch(let m) => fail .host(m),
+            .timeout(let m) => fail .host(m),
+            .exited(let m) => fail .host(m),
+            .ax(let m) => fail .host(m),
+        }
+    }
+
+    i64? hitAt(ref this, dyn ref IHost host, at f64 x, by f64 y) uses alloc fails ActionError {
+        return host.hitTest(x, at: y) catch switch {
+            .untrusted(let m) => fail .host(m),
+            .launch(let m) => fail .host(m),
+            .timeout(let m) => fail .host(m),
+            .exited(let m) => fail .host(m),
+            .ax(let m) => fail .host(m),
+        }
+    }
+
+    /// Where `a`'s pointer goes on element `e`: `px`, `py` from its top left when `pointed`, else its centre.
+    public static List<f64> point(Action a, at Element e) uses alloc {
+        return [e.x + a.px, e.y + a.py] if a.pointed
+        return [e.x + e.w / 2.0, e.y + e.h / 2.0]
+    }
+
+    /// A post of `a`'s button and modifiers at screen point `x`, `y`.
+    MousePost mouse(ref this, MouseKind kind, for Action a, at f64 x, by f64 y, as i64 clicks) {
+        seq += 1
+        return MousePost { kind: kind, button: a.button, clicks: clicks, flags: a.flags, x: x, y: y, window: window, seq: seq }
+    }
+
+    /// The posts and requests below are the host's own, in the order `perform` gives; the trace only notes each after it.
+    void sendMouse(ref this, dyn ref IHost host, for MousePost m, by ref Trace trace) uses alloc fails HostError {
+        try host.postMouse(m)
+        trace.event($"mouse {m.kind} button {m.button} clicks {m.clicks} flags {m.flags} at {m.x} {m.y} window {m.window}", at: m.seq) if trace.on
+    }
+
+    void sendKey(ref this, dyn ref IHost host, for KeyPost k, by ref Trace trace) uses alloc fails HostError {
+        try host.postKey(k)
+        trace.event($"key {k.code} {k.down ? "down" : "up"} flags {k.flags}", at: k.seq) if trace.on
+    }
+
+    void sendText(ref this, dyn ref IHost host, as string text, for i64 seq, by ref Trace trace) uses alloc fails HostError {
+        try host.postText(text, for: seq)
+        trace.event($"text {text}", at: seq) if trace.on
+    }
+
+    void sendScroll(ref this, dyn ref IHost host, for ScrollPost sc, by ref Trace trace) uses alloc fails HostError {
+        try host.postScroll(sc)
+        trace.event($"scroll {sc.dx} {sc.dy} {sc.unit} phase {sc.phase} momentum {sc.momentum} flags {sc.flags} at {sc.x} {sc.y}", at: sc.seq) if trace.on
+    }
+
+    void sendLine(ref this, dyn ref IHost host, as string line, by ref Trace trace) uses alloc fails HostError {
+        try host.writeLine(line)
+        trace.event(line, at: 0) if trace.on
+    }
+
+    /// Posts the action's events, or writes its semantic request; the host's failure as `fails HostError`.
+    void perform(ref this, dyn ref IHost host, for Action a, at Found f, by ref Trace trace) uses alloc fails HostError {
+        let p = Actions.point(a, at: f.element)
+        let cx = p[0]
+        let cy = p[1]
+        let n = a.clicks < 1 ? 1 : a.clicks
+        switch a.kind {
+            // A click of count n is one down and up carrying n, as AppKit reports the last click of a double click.
+            case .click: {
+                try sendMouse(host, for: mouse(.down, for: a, at: cx, by: cy, as: n), by: ref trace)
+                try sendMouse(host, for: mouse(.up, for: a, at: cx, by: cy, as: n), by: ref trace)
+            }
+            case .dblclick: {
+                try sendMouse(host, for: mouse(.down, for: a, at: cx, by: cy, as: 1), by: ref trace)
+                try sendMouse(host, for: mouse(.up, for: a, at: cx, by: cy, as: 1), by: ref trace)
+                try sendMouse(host, for: mouse(.down, for: a, at: cx, by: cy, as: 2), by: ref trace)
+                try sendMouse(host, for: mouse(.up, for: a, at: cx, by: cy, as: 2), by: ref trace)
+            }
+            case .hover: try sendMouse(host, for: mouse(.moved, for: a, at: cx, by: cy, as: 0), by: ref trace)
+            // Down and a move halfway; `land` moves to the end and lets go once the app has taken these, as AppKit
+            // coalesces moves that queue up. The path a ui script's `drag:` takes.
+            case .drag: {
+                try sendMouse(host, for: mouse(.down, for: a, at: cx, by: cy, as: n), by: ref trace)
+                // Halfway in whole points, as a ui script's is (screen points are not negative, so this rounds down).
+                try sendMouse(host, for: mouse(.dragged, for: a, at: f64(i64((cx + cx + a.dx) / 2.0)), by: f64(i64((cy + cy + a.dy) / 2.0)), as: n), by: ref trace)
+            }
+            case .type: {
+                seq += 1
+                try sendText(host, as: a.text, for: seq, by: ref trace)
+            }
+            case .press: {
+                seq += 1
+                try sendKey(host, for: KeyPost { code: a.key, flags: a.flags, seq: seq }, by: ref trace)
+                seq += 1
+                try sendKey(host, for: KeyPost { code: a.key, down: false, flags: a.flags, seq: seq }, by: ref trace)
+            }
+            case .fill: {
+                try sendMouse(host, for: mouse(.down, for: a, at: cx, by: cy, as: 1), by: ref trace)
+                try sendMouse(host, for: mouse(.up, for: a, at: cx, by: cy, as: 1), by: ref trace)
+                seq += 1
+                try sendKey(host, for: KeyPost { code: 0, flags: MacHost.flags(["cmd"]), seq: seq }, by: ref trace)
+                seq += 1
+                try sendKey(host, for: KeyPost { code: 0, down: false, flags: MacHost.flags(["cmd"]), seq: seq }, by: ref trace)
+                seq += 1
+                try sendText(host, as: a.text, for: seq, by: ref trace)
+            }
+            case .scroll: {
+                seq += 1
+                try sendScroll(host, for: ScrollPost { dx: i64(a.dx), dy: i64(a.dy), flags: a.flags, x: cx, y: cy, seq: seq }, by: ref trace)
+            }
+            case .selectText:
+                if a.channel {
+                    try sendLine(host, as: $"set-selection {f.slot} 0 {utf16Length(f.element.value)}", by: ref trace)
+                } else {
+                    try sendMouse(host, for: mouse(.down, for: a, at: cx, by: cy, as: 1), by: ref trace)
+                    try sendMouse(host, for: mouse(.up, for: a, at: cx, by: cy, as: 1), by: ref trace)
+                    seq += 1
+                    try sendKey(host, for: KeyPost { code: 0, flags: MacHost.flags(["cmd"]), seq: seq }, by: ref trace)
+                    seq += 1
+                    try sendKey(host, for: KeyPost { code: 0, down: false, flags: MacHost.flags(["cmd"]), seq: seq }, by: ref trace)
+                }
+            case .axPress: try sendLine(host, as: $"press {f.slot}", by: ref trace)
+            case .setValue: try sendLine(host, as: $"set-value {f.slot} {hexOf(a.text)}", by: ref trace)
+        }
+    }
+
+    /// A drag's last move and its up, at the end of the drag.
+    void land(ref this, dyn ref IHost host, for Action a, at Found f, by ref Trace trace) uses alloc fails HostError {
+        let p = Actions.point(a, at: f.element)
+        let n = a.clicks < 1 ? 1 : a.clicks
+        try sendMouse(host, for: mouse(.dragged, for: a, at: p[0] + a.dx, by: p[1] + a.dy, as: n), by: ref trace)
+        try sendMouse(host, for: mouse(.up, for: a, at: p[0] + a.dx, by: p[1] + a.dy, as: n), by: ref trace)
+    }
+
+    /// Reads lines until an `idle` covers event `seq`.
+    void settle(ref this, dyn ref IHost host, for Action a, at i64 deadline) uses alloc fails ActionError {
+        while true {
+            let reply = try next(host, at: deadline, for: $"{a.kind} {Locate.describe(a.locator)} saw no idle covering event {seq}")
+            break if settledSeq >= seq
+        }
+    }
+
+    /// A drag's checks again, on the newest idle once its halfway move is covered (L018): every idle read until then has
+    /// its tree read, so `stable` compares the last two readings. The end move and the up are posted only when the whole
+    /// set holds there; otherwise the drag fails as an unmet check does before the first post, and posts nothing more,
+    /// so the app is left with its button down (the down was posted, the up is not).
+    Found recheck(ref this, dyn ref IHost host, for Action a, from Found start, at i64 deadline, by ref Trace trace) uses alloc fails ActionError {
+        let needs = Checks.needs(a.kind, for: a.force)
+        var previous: AxFrame? = start.index < 0 ? null : start.frame
+        while true {
+            let line = try next(host, at: deadline, for: $"{a.kind} {Locate.describe(a.locator)} saw no idle covering event {seq}")
+            continue if idle(line) is null
+            let nodes = try tree(host)
+            let found = try locate(for: a, through: nodes)
+            if settledSeq < seq {
+                previous = found.index < 0 ? null : found.frame
+                continue
+            }
+            var hit: i64? = null
+            if found.index >= 0 && Checks.has(needs, as: .receives) {
+                let p = Actions.point(a, at: found.element)
+                hit = try hitAt(host, at: p[0], by: p[1])
+            }
+            let bad = Checks.unmet(needs, at: nodes, for: found.index, from: previous, by: hit)
+            if trace.on {
+                trace.see(nodes, for: needs, by: bad)
+            }
+            fail .timeout($"{a.kind} {Locate.describe(a.locator)} not actionable, unmet: {Checks.names(bad)} of {Locate.describe(a.locator)} at the drag's halfway idle; its button is left down") if bad.length > 0
+            return found
+        }
+    }
+
+    /// Runs `a`: waits for its checks on one idle frame, acts, and waits for the idle covering the last event (or, for
+    /// a semantic action, for the app's `ok`). A timeout names the unmet checks and the element.
+    public ActionResult run(ref this, dyn ref IHost host, for Action a) uses alloc fails ActionError {
+        var off = Trace.make()
+        return try record(host, for: a, by: ref off)
+    }
+
+    /// `run`, recording a `TraceStep` into `trace` when `trace.on`, also for an action that fails; the posts and their
+    /// order are `run`'s.
+    public ActionResult record(ref this, dyn ref IHost host, for Action a, by ref Trace trace) uses alloc fails ActionError {
+        let t0 = now()
+        trace.begin() if trace.on
+        let r = go(host, for: a, by: ref trace) catch switch {
+            .notFound(let m) => {
+                trace.drop(a, as: $"notFound: {m}", from: t0, at: frame) if trace.on
+                fail .notFound(m)
+            },
+            .ambiguous(let m) => {
+                trace.drop(a, as: $"ambiguous: {m}", from: t0, at: frame) if trace.on
+                fail .ambiguous(m)
+            },
+            .timeout(let m) => {
+                trace.drop(a, as: $"timeout: {m}", from: t0, at: frame) if trace.on
+                fail .timeout(m)
+            },
+            .host(let m) => {
+                trace.drop(a, as: $"host: {m}", from: t0, at: frame) if trace.on
+                fail .host(m)
+            },
+        }
+        return r
+    }
+
+    ActionResult go(ref this, dyn ref IHost host, for Action a, by ref Trace trace) uses alloc fails ActionError {
+        let t0 = now()
+        let deadline = MacHost.deadline(t0, for: a.timeout)
+        let semantic = a.kind == .axPress || a.kind == .setValue || (a.kind == .selectText && a.channel)
+        let pointer = a.kind == .click || a.kind == .dblclick || a.kind == .hover || a.kind == .drag || a.kind == .fill || a.kind == .scroll || (a.kind == .selectText && !a.channel)
+        var found = try ready(host, for: a, at: deadline, by: ref trace)
+        // Right before the post the frame is read again; a moved element goes back to the checks.
+        while pointer {
+            let again = try locate(for: a, through: try tree(host))
+            break if again.index >= 0 && again.frame.x == found.frame.x && again.frame.y == found.frame.y && again.frame.w == found.frame.w && again.frame.h == found.frame.h
+            found = try ready(host, for: a, at: deadline, by: ref trace)
+        }
+        let t1 = now()
+        let before = frame
+        perform(host, for: a, at: found, by: ref trace) catch switch {
+            .untrusted(let m) => fail .host(m),
+            .launch(let m) => fail .host(m),
+            .timeout(let m) => fail .host(m),
+            .exited(let m) => fail .host(m),
+            .ax(let m) => fail .host(m),
+        }
+        if a.kind == .drag {
+            let _ = try recheck(host, for: a, from: found, at: deadline, by: ref trace)
+            land(host, for: a, at: found, by: ref trace) catch switch {
+                .untrusted(let m) => fail .host(m),
+                .launch(let m) => fail .host(m),
+                .timeout(let m) => fail .host(m),
+                .exited(let m) => fail .host(m),
+                .ax(let m) => fail .host(m),
+            }
+        }
+        let tp = now()
+        if semantic {
+            while true {
+                let line = try next(host, at: deadline, for: $"{a.kind} {Locate.describe(a.locator)} got no answer")
+                break if line == "ok"
+                fail .host(line) if line.startsWith("err")
+            }
+        } else {
+            try settle(host, for: a, at: deadline)
+        }
+        if trace.on {
+            var step = trace.step(a, as: found.element)
+            step.beforeFrame = before
+            step.afterFrame = frame
+            step.t0 = t0
+            step.t1 = t1
+            step.t2 = now()
+            trace.steps.append(move step)
+        }
+        let ms = Timings { checks: Actions.millis(t1 - t0), input: Actions.millis(tp - t1), settle: Actions.millis(now() - tp) }
+        return ActionResult { action: $"{a.kind}", semantic: semantic, element: found.element, frame: frame, seq: settledSeq, ms: ms }
+    }
+
+    /// Nanoseconds as milliseconds.
+    static f64 millis(i64 ns) => f64(ns) / 1000000.0
+}
+
+/// The element a locator named at one idle: its index in that idle's tree (-1 when absent), its node slot and frame.
+struct Found {
+    i64 index
+    Element element
+    i64 slot = 0
+    AxFrame frame = AxFrame { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}

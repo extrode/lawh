@@ -1,0 +1,164 @@
+// The BiDi caret demo's loop (2026-12-10), a module so UI tests drive it (docs/plans/2026-12-11-005-ui-tests.md):
+// one line mixing English and Arabic in a kit.ui.edit TextField (spec 006 R11), which does all the editing under the
+// running OS's conventions: keys, typing, selection, undo, clicks, drags. The demo draws the line's run bands and an
+// info line around the field's FieldView. Lawh decides everything: BiDi runs and visual order, caret slots, cluster
+// widths, where each glyph and rectangle goes.
+// kit.platform (docs/architecture/001-platform-boundary.md) only shapes runs, draws and sends events.
+// The entry point is demo/bidi-caret/main.byn.
+import kit.platform
+import kit.ui.access
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.text
+
+/// The demo line: English, Arabic, English.
+const demoText: string = "Hello مرحبا بالعالم world"
+
+/// The demo line, for tests (Bayān has no public constants).
+public string caretText() {
+    return demoText
+}
+
+const lineSize: f64 = 44.0
+const infoSize: f64 = 13.0
+const margin: f64 = 40.0
+const lineTop: f64 = 60.0
+/// The line's band: the field's box, from `bandTop` down `bandHeight`.
+const bandTop: f64 = 52.0
+const bandHeight: f64 = 72.0
+const background: u32 = 0xffffffff
+const ink: u32 = 0x111111ff
+/// Run bands: even (left-to-right) and odd (right-to-left) levels.
+const evenBand: u32 = 0xe3edfaff
+const oddBand: u32 = 0xfbe9d7ff
+
+/// Draws one frame of `field` on `p`: the line's run bands, the field (selection, glyphs, caret), and an info line, ending with `last` (the last scroll or modified click as an event line).
+/// The field keeps the layout drawn, for hit-testing clicks until the next frame.
+void drawFrame(ref TextField field, to ref Platform p, for f64 width, by f64 height, as string last) uses alloc, console, suspend {
+    let bytes = field.content.bytes
+    let paragraph = Bidi.resolve(bytes, as: .detect)
+    let line = paragraph.line(from: 0, until: bytes.length)
+
+    p.fillRect(PlatformRect { x: 0.0, y: 0.0, w: width, h: height }, as: background)
+    var x = margin
+    for r in 0..line.runs.length {
+        let run = line.runs[r]
+        let odd = run.level % 2 == 1
+        let glyphs = p.shapeRun(bytes[run.start..run.until], at: lineSize, rtl: odd)
+        var w: f64 = 0.0
+        for g in 0..glyphs.length {
+            w += glyphs[g].advance
+        }
+        p.fillRect(PlatformRect { x: x, y: bandTop, w: w, h: bandHeight }, as: odd ? oddBand : evenBand)
+        x += w
+    }
+    FieldView.draw(ref field, to: ref p, at: PlatformPoint { x: margin, y: bandTop }, as: FieldStyle { size: lineSize, lineHeight: bandHeight, baseline: lineTop + lineSize - bandTop })
+
+    let count = field.layout.lines[0].stops.count
+    var slot: i64 = 0
+    for s in 0..count + 1 {
+        slot = s if field.layout.lines[0].stops.offset(s) == field.caret
+    }
+    let selection = field.hasSelection ? $"   selected {field.selectionStart}..{field.selectionEnd}" : ""
+    let info = $"slot {slot} of {count}   byte {field.caret}   base level {paragraph.baseLevel}{selection}   type, ⇧ select, ⌘Z undo{last}"
+    let infoGlyphs = p.shapeRun(info.bytes, at: infoSize, rtl: false)
+    let _ = FieldView.drawRun(infoGlyphs, to: ref p, from: margin, at: height - 24.0, as: ink)
+    p.present()
+    // The accessibility tree of the frame just drawn: the window, then the field (a `--driver` window only).
+    let tree = axTree(ref field, for: width, by: height)
+    var order = List<i64>()
+    for n in tree {
+        order.append(Access.key(n.id))
+    }
+    p.publish(Access.nodes(tree), by: order.span)
+}
+
+/// Whether a mouse release draws: it does when it changed the field (a windows move of the selection) or settles a
+/// press whose frame was deferred.
+public bool releaseDraws(bool changed, bool deferred) {
+    return changed || deferred
+}
+
+/// Where the demo's two nodes are: the window, and the field's band.
+struct CaretBoxes : IAxBoxes {
+    NodeId window
+    f64 width
+    f64 height
+
+    public AxFrame? frame(ref this, NodeId id) {
+        return AxFrame { x: 0.0, y: 0.0, w: width, h: height } if id == window
+        return AxFrame { x: margin, y: bandTop, w: width - 2.0 * margin, h: bandHeight }
+    }
+}
+
+/// The demo's accessibility tree (spec 007 T5): a window node, then one `textInput` named "Text" whose value and
+/// selection are read from `field` each call.
+public List<AxNode> axTree(ref TextField field, for f64 width, by f64 height) uses alloc {
+    var t = Table.make()
+    let input = t.append(.textInput, to: t.root, name: "Text") catch t.root
+    t.setFlag(.focused, for: input, to: field.focused) catch {}
+    let r = field.axSelection()
+    var texts = List<AxText>()
+    texts.append(AxText { id: input, value: field.axValue(), selStart: r.start, selEnd: r.end })
+    var boxes = CaretBoxes { window: t.root, width: width, height: height }
+    return t.axTree(through: boxes, for: texts)
+}
+
+/// Runs the event loop on `p` until it quits.
+public void run(ref Platform p) uses alloc, console, suspend {
+    var field = TextField.make(demoText, for: Conventions.running(), singleLine: true)
+    // Ticks drive the blink, and with them come focus events: focus out hides the caret (R9) on every convention. A
+    // Mac's steady caret ignores ticks, and a tick that changes nothing draws nothing.
+    p.wantTicks(on: true)
+    var width: f64 = 900.0
+    var height: f64 = 240.0
+    // A press inside the band is down: moves until its release are a drag.
+    var pressed = false
+    // The press changed nothing (inside the selection it may start a move, which its release settles): its frame is
+    // drawn at its release instead.
+    var deferred = false
+    var last = ""
+    while true {
+        var e = p.nextEvent()
+        if e.kind == .quit {
+            return
+        } else if e.kind == .resize {
+            width = e.x
+            height = e.y
+        } else if e.kind == .mouseDown && (e.y < bandTop || e.y >= bandTop + bandHeight) {
+            // A press above or below the band is not on the field.
+            continue
+        }
+        if e.kind == .scroll {
+            // Shown in the info line: the scroll a real wheel or trackpad gave.
+            last = $"   {e.line()}"
+            drawFrame(ref field, to: ref p, for: width, by: height, as: last)
+            continue
+        }
+        if e.kind == .mouseDown && (e.ctrl || e.alt || e.cmd) {
+            last = $"   {e.line()}"
+        }
+        if e.kind == .mouseDown || e.kind == .mouseMove || e.kind == .mouseUp {
+            e.x -= margin
+            e.y -= bandTop
+        }
+        let changed = field.handle(e, to: ref p)
+        // The old loop's frames: a resize and every key and text event draw one, even one that changes nothing:
+        // `--snapshot` counts frames. So do a press inside the band (at its release when deferred) and each move of a
+        // drag. A release or a move with no press draws nothing; a tick or focus draws when it changes the field (it
+        // blinks, or focus hides the caret).
+        var draw = changed || e.kind == .resize || e.kind == .key || e.kind == .text || (e.kind == .mouseMove && pressed)
+        if e.kind == .mouseDown {
+            pressed = true
+            deferred = !changed
+        } else if e.kind == .mouseUp {
+            draw = releaseDraws(changed: changed, deferred: deferred)
+            pressed = false
+            deferred = false
+        } else if e.kind == .mouseMove {
+            draw = pressed
+        }
+        continue if !draw
+        drawFrame(ref field, to: ref p, for: width, by: height, as: last)
+    }
+}

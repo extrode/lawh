@@ -6,6 +6,8 @@ import kit.ui.node
 /// the generation check rejects a slot that a removed node left and a new one took.
 public struct Renderer {
     public GlyphSource source
+    /// The pixels of every image an `ImagePrim` names; back ends receive it beside `chunks` (spec 011 step 10).
+    public ImageStore store = ImageStore.make()
     /// Per slot: the chunk last recorded. `Frame.order` indexes this list.
     public List<Chunk> chunks
     List<bool> hasInput
@@ -85,14 +87,18 @@ public struct Renderer {
         try table.invalidate(id, by: .geometry)
     }
 
-    /// Sets a node's paint fields from `input` but keeps its rect and glyph runs, which layout and text own; a node
-    /// with no input gets an empty rect and no runs. Invalidates as `setPaint` does.
+    /// Sets a node's paint fields from `input` but keeps its rect, glyph runs, rects, images and paths, which layout,
+    /// text and controls own; a node with no input gets an empty rect and none of the others. Invalidates as `setPaint`
+    /// does.
     public void setDecoration(ref this, ref Table table, for NodeId id, to move PaintInput input) uses alloc fails NodeError {
         fail .gone unless table.contains(id)
         if !holds(id) {
             var fresh = move input
             fresh.rect = Rect { x: 0, y: 0, w: 0, h: 0 }
             fresh.runs = List<GlyphRun>()
+            fresh.images = List<ImagePrim>()
+            fresh.paths = List<PathPrim>()
+            fresh.rects = List<RectPrim>()
             try setPaint(ref table, for: id, to: move fresh)
             return
         }
@@ -100,9 +106,14 @@ public struct Renderer {
         let geometry = inputs[s].clips != input.clips || clampedOpacity(inputs[s].opacity) != clampedOpacity(input.opacity)
         let paint = !(inputs[s].background == input.background) || inputs[s].borderWidth != input.borderWidth
             || !(inputs[s].borderColor == input.borderColor) || inputs[s].radius != input.radius
+            || !sameSides(inputs[s], to: input)
         return if !(geometry || paint)
         inputs[s].background = input.background
         inputs[s].borderWidth = input.borderWidth
+        inputs[s].borderTop = input.borderTop
+        inputs[s].borderRight = input.borderRight
+        inputs[s].borderBottom = input.borderBottom
+        inputs[s].borderLeft = input.borderLeft
         inputs[s].borderColor = input.borderColor
         inputs[s].radius = input.radius
         inputs[s].clips = input.clips
@@ -125,6 +136,68 @@ public struct Renderer {
         return if sameRuns(inputs[s].runs.span, to: runs.span)
         inputs[s].runs = move runs
         try table.invalidate(id, by: .paint)
+    }
+
+    /// Replaces only a node's images (spec 011 step 10; ids from `store`), keeping the rest of its input; a node
+    /// with no input gets an otherwise empty one. Different images invalidate by `.paint`, equal ones do nothing.
+    public void setImages(ref this, ref Table table, for NodeId id, to move List<ImagePrim> list) uses alloc fails NodeError {
+        fail .gone unless table.contains(id)
+        if !holds(id) {
+            var input = emptyInput()
+            input.images = move list
+            try setPaint(ref table, for: id, to: move input)
+            return
+        }
+        let s = i64(id.slot)
+        return if sameImages(inputs[s].images.span, to: list.span)
+        inputs[s].images = move list
+        try table.invalidate(id, by: .paint)
+    }
+
+    /// Replaces only a node's filled paths (spec 011 step 10), as `setImages` does.
+    public void setPaths(ref this, ref Table table, for NodeId id, to move List<PathPrim> list) uses alloc fails NodeError {
+        fail .gone unless table.contains(id)
+        if !holds(id) {
+            var input = emptyInput()
+            input.paths = move list
+            try setPaint(ref table, for: id, to: move input)
+            return
+        }
+        let s = i64(id.slot)
+        return if samePaths(inputs[s].paths.span, to: list.span)
+        inputs[s].paths = move list
+        try table.invalidate(id, by: .paint)
+    }
+
+    /// Replaces only a node's rects besides its box (spec 011 step 14), as `setImages` does.
+    public void setRects(ref this, ref Table table, for NodeId id, to move List<RectPrim> list) uses alloc fails NodeError {
+        fail .gone unless table.contains(id)
+        if !holds(id) {
+            var input = emptyInput()
+            input.rects = move list
+            try setPaint(ref table, for: id, to: move input)
+            return
+        }
+        let s = i64(id.slot)
+        return if sameRects(inputs[s].rects.span, to: list.span)
+        inputs[s].rects = move list
+        try table.invalidate(id, by: .paint)
+    }
+
+    /// Sets the colour and size of every glyph run a node holds, keeping the glyphs; a node with no input or no runs
+    /// is left alone. A change invalidates by `.paint`, none does nothing.
+    public void restyleRuns(ref this, ref Table table, for NodeId id, to Rgba color, at u16 size) fails NodeError {
+        fail .gone unless table.contains(id)
+        return unless holds(id)
+        let s = i64(id.slot)
+        var changed = false
+        for i in 0..inputs[s].runs.length {
+            continue if inputs[s].runs[i].color == color && inputs[s].runs[i].size == size
+            inputs[s].runs[i].color = color
+            inputs[s].runs[i].size = size
+            changed = true
+        }
+        try table.invalidate(id, by: .paint) if changed
     }
 
     /// Records a frame for a `width` by `height` window (R5–R8). Services the table, drops removed nodes' chunks
@@ -206,14 +279,25 @@ public struct Renderer {
                        recorded: recorded }
     }
 
-    /// The chunk for slot `s` drawn inside `clip`: its box when it paints anything, then its runs; its extent is
-    /// the rect joined with every glyph's mask box, cut by the clip.
+    /// The chunk for slot `s` drawn inside `clip`: its box when it paints anything, its rects, its images, its paths,
+    /// then its runs; its extent is the rect joined with every rect's and image's rect, path's bounds and glyph's mask
+    /// box, cut by the clip.
     Chunk record(ref this, i64 s, at Rect clip, by f64 opacity) uses alloc {
         let r = inputs[s].rect
         if opacity <= 0.0 {
             return Chunk { extent: Rect { x: 0, y: 0, w: 0, h: 0 }, clip: clip, box: null, runs: List<GlyphRun>() }
         }
         var extent = r
+        for rp in inputs[s].rects {
+            extent = extent.isEmpty ? rp.rect : extent.join(rp.rect)
+        }
+        for im in inputs[s].images {
+            extent = extent.isEmpty ? im.rect : extent.join(im.rect)
+        }
+        for path in inputs[s].paths {
+            let b = path.bounds()
+            extent = extent.isEmpty ? b : extent.join(b)
+        }
         for run in inputs[s].runs {
             for g in run.glyphs {
                 let m = source.mask(run.font, for: g.glyph, at: run.size, by: 0) catch continue
@@ -229,7 +313,16 @@ public struct Renderer {
         if paints {
             box = RectPrim { rect: r, fill: fill, radius: inputs[s].radius, borderWidth: bw, border: ring }
         }
-        return Chunk { extent: extent.intersection(clip), clip: clip, box: box, runs: copiedRuns(inputs[s].runs, by: opacity) }
+        var rects = List<RectPrim>()
+        if bw == 0 && !r.isEmpty && ring.a > 0 {
+            sideStrips(ref rects, for: inputs[s], at: r, as: ring)
+        }
+        for rp in copiedRects(inputs[s].rects, by: opacity) {
+            rects.append(rp)
+        }
+        return Chunk { extent: extent.intersection(clip), clip: clip, box: box, runs: copiedRuns(inputs[s].runs, by: opacity),
+                       rects: move rects, images: copiedImages(inputs[s].images, by: opacity),
+                       paths: copiedPaths(inputs[s].paths, by: opacity) }
     }
 
     /// Rebuilds the cached tree order when the table (by tag), its shape or its node count moved since it was taken;
@@ -293,10 +386,99 @@ List<GlyphRun> copiedRuns(ReadOnlySpan<GlyphRun> runs, by f64 opacity) uses allo
     return copies
 }
 
+List<RectPrim> copiedRects(ReadOnlySpan<RectPrim> rects, by f64 opacity) uses alloc {
+    var copies = List<RectPrim>()
+    for rp in rects {
+        copies.append(RectPrim { rect: rp.rect, fill: faded(rp.fill, by: opacity), radius: rp.radius,
+                                 borderWidth: rp.borderWidth, border: faded(rp.border, by: opacity) })
+    }
+    return copies
+}
+
+List<ImagePrim> copiedImages(ReadOnlySpan<ImagePrim> images, by f64 opacity) uses alloc {
+    var copies = List<ImagePrim>()
+    for im in images {
+        let alpha = opacity >= 1.0 ? im.alpha : u8(i32(f64(im.alpha) * opacity + 0.5))
+        copies.append(ImagePrim { rect: im.rect, image: im.image, alpha: alpha })
+    }
+    return copies
+}
+
+List<PathPrim> copiedPaths(ReadOnlySpan<PathPrim> paths, by f64 opacity) uses alloc {
+    var copies = List<PathPrim>()
+    for path in paths {
+        copies.append(PathPrim { commands: path.commands.copy(), fill: faded(path.fill, by: opacity), rule: path.rule })
+    }
+    return copies
+}
+
+/// Appends `input`'s per-side borders inside `r` as `color` strips; the top and bottom strips span the full width.
+void sideStrips(ref List<RectPrim> rects, for PaintInput input, at Rect r, as Rgba color) uses alloc {
+    let none = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    if input.borderTop > 0 {
+        rects.append(RectPrim { rect: Rect { x: r.x, y: r.y, w: r.w, h: input.borderTop }, fill: color, radius: 0,
+                                borderWidth: 0, border: none })
+    }
+    if input.borderBottom > 0 {
+        rects.append(RectPrim { rect: Rect { x: r.x, y: r.y + r.h - input.borderBottom, w: r.w, h: input.borderBottom },
+                                fill: color, radius: 0, borderWidth: 0, border: none })
+    }
+    if input.borderLeft > 0 {
+        rects.append(RectPrim { rect: Rect { x: r.x, y: r.y, w: input.borderLeft, h: r.h }, fill: color, radius: 0,
+                                borderWidth: 0, border: none })
+    }
+    if input.borderRight > 0 {
+        rects.append(RectPrim { rect: Rect { x: r.x + r.w - input.borderRight, y: r.y, w: input.borderRight, h: r.h },
+                                fill: color, radius: 0, borderWidth: 0, border: none })
+    }
+}
+
+bool sameSides(PaintInput a, to PaintInput b) {
+    return a.borderTop == b.borderTop && a.borderRight == b.borderRight && a.borderBottom == b.borderBottom
+        && a.borderLeft == b.borderLeft
+}
+
 bool samePaint(PaintInput a, to PaintInput b) {
     let same = a.background == b.background && a.borderWidth == b.borderWidth && a.borderColor == b.borderColor
-    return false if !same || a.radius != b.radius
-    return sameRuns(a.runs.span, to: b.runs.span)
+    return false if !same || a.radius != b.radius || !sameSides(a, to: b)
+    return sameRuns(a.runs.span, to: b.runs.span) && sameImages(a.images.span, to: b.images.span)
+        && samePaths(a.paths.span, to: b.paths.span) && sameRects(a.rects.span, to: b.rects.span)
+}
+
+bool sameRects(ReadOnlySpan<RectPrim> a, to ReadOnlySpan<RectPrim> b) {
+    return false if a.length != b.length
+    var i: i64 = 0
+    while i < a.length {
+        return false unless a[i] == b[i]
+        i += 1
+    }
+    return true
+}
+
+bool sameImages(ReadOnlySpan<ImagePrim> a, to ReadOnlySpan<ImagePrim> b) {
+    return false if a.length != b.length
+    var i: i64 = 0
+    while i < a.length {
+        return false unless a[i] == b[i]
+        i += 1
+    }
+    return true
+}
+
+bool samePaths(ReadOnlySpan<PathPrim> a, to ReadOnlySpan<PathPrim> b) {
+    return false if a.length != b.length
+    var i: i64 = 0
+    while i < a.length {
+        let same = a[i].fill == b[i].fill && a[i].rule == b[i].rule && a[i].commands.length == b[i].commands.length
+        return false if !same
+        var k: i64 = 0
+        while k < a[i].commands.length {
+            return false unless a[i].commands[k] == b[i].commands[k]
+            k += 1
+        }
+        i += 1
+    }
+    return true
 }
 
 bool sameRuns(ReadOnlySpan<GlyphRun> a, to ReadOnlySpan<GlyphRun> b) {

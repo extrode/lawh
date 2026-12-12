@@ -1,10 +1,12 @@
 #!/bin/bash
 # what: build the BiDi caret demo (demo/bidi-caret/main.byn) to tmp/demo/bidi-caret and run its event loop on the
-#       fake platform (no window; one glyph per character, advance 10) with the keys end, right (held at the last
-#       slot), home, left (held at 0), right 20 times (across both direction changes) and left 20 times back to 0.
+#       fake platform (no window; one glyph per character, advance 10) with the keys cmd-right, right (held at the
+#       last slot), cmd-left, left (held at 0), right 20 times (across both direction changes) and left 20 times back
+#       to 0. (The field follows the mac convention, where end and home leave the caret; ⌘→ and ⌘← are the old walk's
+#       end and home.)
 #       The calls it makes (shape, fill, draw, present; the info line names slot and byte) are diffed with
 #       testdata/demo/caret-walk.txt. A second replay sends the other events the host sends (up/down, a
-#       shift-selection, backspace/delete, undo/redo and a `text` insert), one frame each, diffed with
+#       shift-selection, backspace/delete, cmd-z/shift-cmd-z and a `text` insert), one frame each, diffed with
 #       testdata/demo/edit-keys.txt. The window demo (demo/window/) draws a wide, a narrow and a recoloured frame, diffed with
 #       testdata/demo/window.txt, after its compiled sheet is checked against window.css. Writes only under tmp/.
 #       Exit 0 on a match, 1 otherwise. With --linux it only builds demo/platform-fake (kit.platform without
@@ -29,7 +31,7 @@ mkdir -p tmp/demo
 bin=tmp/demo/bidi-caret
 "$bayan" build demo/bidi-caret/main.byn -o "$bin" >tmp/demo/build.log 2>&1 || { cat tmp/demo/build.log >&2; exit 1; }
 
-keys=(end right home left)
+keys=(cmd-right right cmd-left left)
 for _ in $(seq 20); do keys+=(right); done
 for _ in $(seq 20); do keys+=(left); done
 
@@ -39,8 +41,9 @@ list=$(IFS=,; echo "${keys[*]}")
 frames=$(grep -c '^present$' "$out" || true)
 [ "$frames" -eq $((${#keys[@]} + 1)) ] || { echo "demo-check: $frames frames for ${#keys[@]} keys and a resize" >&2; exit 1; }
 
-# ⌘← and ⌘→ (row-left, row-right) land where Home and End do on this one-line demo.
-for pair in "end,row-left|end,home" "home,row-right|home,end"; do
+# The demo's field follows the mac convention: Home and End leave the caret (docs/architecture/005-text-editing-defaults.md),
+# so at either end of the line they draw what a held arrow draws there.
+for pair in "cmd-right,end|cmd-right,right" "cmd-right,home|cmd-right,right" "home,end|left,left"; do
   [ "$("$bin" --fake-host "${pair%%|*}" 2>&1)" = "$("$bin" --fake-host "${pair#*|}" 2>&1)" ] \
     || { echo "demo-check: keys ${pair%%|*} differ from ${pair#*|}" >&2; exit 1; }
 done
@@ -53,7 +56,7 @@ else
 fi
 
 # Every other event the host sends (contract 001 `next`): each reaches the demo and draws one frame. text:d8a7 is "ا".
-edit=(end up down shift-left shift-right shift-home shift-end backspace delete undo redo text:d8a7)
+edit=(cmd-right up down shift-left shift-right shift-home shift-end backspace delete cmd-z shift-cmd-z text:d8a7)
 out=tmp/demo/edit-keys.txt
 list=$(IFS=,; echo "${edit[*]}")
 "$bin" --fake-host "$list" > "$out"
@@ -69,10 +72,10 @@ fi
 # The styled first window (demo/window/): its compiled sheet is current with window.css, and a wide then a narrow
 # frame on the fake platform (cards in a row, then stacked), then typing `a` (the first card turns accent: colours
 # only, no layout change) make the calls in testdata/demo/window.txt.
-bash scripts/style-compile.sh demo/window/window.css tmp/demo/window-sheet.byn window-sheet >tmp/demo/window-css.log 2>&1 \
+bash scripts/style-compile.sh src/demos/window/window.css tmp/demo/window-sheet.byn window-sheet >tmp/demo/window-css.log 2>&1 \
   || { cat tmp/demo/window-css.log >&2; exit 1; }
-cmp -s tmp/demo/window-sheet.byn demo/window/sheet-gen.byn \
-  || { echo "demo-check: demo/window/sheet-gen.byn is stale: run bash scripts/style-compile.sh demo/window/window.css demo/window/sheet-gen.byn window-sheet" >&2; exit 1; }
+cmp -s tmp/demo/window-sheet.byn src/demos/window/sheet-gen.byn \
+  || { echo "demo-check: src/demos/window/sheet-gen.byn is stale: run bash scripts/style-compile.sh src/demos/window/window.css src/demos/window/sheet-gen.byn window-sheet" >&2; exit 1; }
 # The window draws through kit.ui.present, which must stay clear of the node table (plan 2026-12-10-003 step 4).
 bash scripts/check-raster-imports.sh --module kit.ui.present --allow 'kit\.platform' >tmp/demo/present-imports.log 2>&1 \
   || { cat tmp/demo/present-imports.log >&2; exit 1; }

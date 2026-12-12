@@ -24,7 +24,7 @@ deletes them (`--stdio` on a demo, `scripts/demo-macos.sh --stdio-host`). Caller
 | `drawGlyphs(font, glyphs, positions, color)` | font handle from `shapeRun`, glyph ids, points (top-left origin, y down), RGBA | — | `CTFontDrawGlyphs`, `CGContextSetRGBFillColor`, `CGContextSetTextMatrix`; `CGGlyph` and `CGPoint` arrays across the boundary |
 | `fillRect(x, y, w, h, color)` | points, RGBA | — | `CGContextFillRect`, `CGContextSetRGBFillColor` |
 | `present()` | — | — | `NSView setNeedsDisplay:` / `CALayer` contents, or blit of a `CGBitmapContext` |
-| `nextEvent()` | — | `key <name>`, `text <hex UTF-8>`, `resize w h [rescale]`, `mouse down\|up\|move x y`, `quit` | `NSApplication nextEventMatchingMask:…`, `NSEvent keyCode`/`modifierFlags`/`characters`/`locationInWindow`, `interpretKeyEvents:` + `insertText:` for typed text, window resize notification; `objc_msgSend` under several typed signatures |
+| `nextEvent()` | — | `key <chord>`, `text <hex UTF-8>`, `resize w h [rescale]`, `mouse down\|up\|move x y[ shift][ clicks N][ button B]`, `tick T`, `focus in\|out`, `quit` | `NSApplication nextEventMatchingMask:…`, `NSEvent keyCode`/`modifierFlags`/`characters`/`locationInWindow`, `interpretKeyEvents:` + `insertText:` for typed text, window resize notification; `objc_msgSend` under several typed signatures |
 
 What that asks of Bayān FFI (board line items (1)–(5), plus this):
 
@@ -35,6 +35,26 @@ What that asks of Bayān FFI (board line items (1)–(5), plus this):
 5. Opaque handles: `CTFontRef`, `CTLineRef`, `CTRunRef`, `CGContextRef`, `CFStringRef`, `NSWindow*`.
 6. **New:** CoreText calls by value and by out-array (`CTRunGetGlyphs(run, range, CGGlyph*)`), and arrays of
    `u16` glyphs, `CGPoint`, `CGSize` and `CFIndex` passed across the boundary in both directions.
+
+A key event is a chord `[ctrl-][alt-][shift-][cmd-]<key>`, the modifiers in that order: `<key>` is one of `left right
+up down home end pageup pagedown backspace delete return tab escape insert f10 menu`, or the key's one printable
+unmodified character, lowercased (`cmd-z`, `shift-cmd-z`, `ctrl-a`). A key with neither ⌘ nor ⌃ that types is `text`
+(⌥ letters too: ⌥S is `text ß`); Return with no ⌃⌥⌘ is `text` `0a`, Tab is `tab`. A mouse line's `clicks N` is the
+click count (absent for 1), `button B` the button (absent for 0, the primary; 1 secondary, 2 middle). `tick T` is
+the time `T` in seconds since the window opened; `focus in`/`focus out` the window took or lost the keyboard. Ticks
+and focus come only after `wantTicks(on: true)` (off by default, so a program that draws per event does not draw
+for time passing); a script's `wait:` and `focus:` give them either way.
+
+Calls with no stand-in host protocol, kept in memory with no window (fake, scripted, snapshot, stdio); the fake and
+scripted backends record each as a line in `calls`:
+
+| Call | Recorded | Native implementation |
+|---|---|---|
+| `wantTicks(on)` | `ticks on`, `ticks off` | idle wakes (every 0.1 s) give `tick`; a change of `isKeyWindow` gives `focus`. A driven window is never key: it sends `focus in` once |
+| `clipboard(primary)` → string | `clipboard general\|primary` | `NSPasteboard generalPasteboard` `stringForType:` `public.utf8-plain-text`; `primary` gives "" (macOS has no primary selection) |
+| `setClipboard(s, primary)` | `set-clipboard general\|primary[ <hex UTF-8>]` | `clearContents`, `setString:forType:` `public.utf8-plain-text`; `primary` does nothing |
+| `setPointer(shape)` | `pointer arrow\|text\|hidden` | `NSCursor arrowCursor`/`IBeamCursor` `set`; `hidden` is `setHiddenUntilMouseMoves:YES` |
+| `settings()` → `PlatformSettings` | `settings` | `doubleClickInterval` from `+[NSEvent doubleClickInterval]`; `doubleClickDistance`, `blinkOn`, `blinkOff`, `blinkTimeout` 0 (not read yet). With no window, what `setSettings` gave (all 0 by default) |
 
 ## The native transport (Bayān FFI)
 
@@ -52,7 +72,7 @@ with `NativePlatform.open` (`src/kit/platform/macos/native.byn`): no arguments o
 | `shapeRun` | The system UI font in an `NSMutableDictionary` of attributes, `kCTTypesetterOptionForcedEmbeddingLevel` 0/1, `CTTypesetterCreateLine`; runs read by their left edge, the pen from the leftmost glyph (an RTL run's trailing space hangs at a negative x), UTF-16 indices mapped with `Utf16Map.byteOffsets`. Font handles index a list of retained fonts, deduplicated with `CFEqual` |
 | `fillRect`, `drawGlyphs` | Straight into a `CGBitmapContext` in sRGB at the backing scale, the CTM flipped to y down; glyphs with the text matrix (1, 0, 0, −1) |
 | `present` | `CGBitmapContextCreateImage` set as the content view's `layer.contents`; a snapshot counts the frame |
-| `nextEvent` | A polling `nextEventMatchingMask:untilDate:inMode:dequeue:` loop. Key presses go through the host's key table (`Native.keyEvent`) and are not passed to AppKit unless they are ⌘ shortcuts Lawh does not use; mouse events in the content area are passed on with y flipped. A content-size change gives `resize`, a closed window `quit` |
+| `nextEvent` | A polling `nextEventMatchingMask:untilDate:inMode:dequeue:` loop. Key presses go through the host's key table (`Native.keyEvent`) and are not passed to AppKit unless they give no event (⌘Space, a ⌘ key with no printable character); mouse events in the content area are passed on with y flipped, `clickCount` as `clicks`, right and other buttons (`buttonNumber`) as `button`. A content-size change gives `resize`, a closed window `quit`; with `wantTicks(on: true)` an idle wake gives `tick` and a key-window change `focus`. A driven window's script posts `clickCount`, right and other mouse events, and chords with their modifier flags; `wait <ms>` holds the script that long |
 
 Limits, each a line in `work/todo.md`: no IME composition (no `interpretKeyEvents:`), and no redraw during a live
 resize (AppKit runs its own loop while the edge is dragged; needs Bayān callbacks). `scripts/native-check.sh`
@@ -76,7 +96,7 @@ last frame the program presented before it asked for an event and none was left.
 | `fill <x> <y> <w> <h> <rrggbbaa>` | nothing |
 | `draw <font> <rrggbbaa> <n>`, then `n` lines `<glyph> <x> <y>` | nothing |
 | `present` | nothing; the host shows everything since the last `present` |
-| `next` | one event line: `key <name>`, `text <hex>`, `resize <w> <h> [rescale]` (`rescale`: same size, new backing scale, so draw everything again), `mouse <down\|up\|move> <x> <y>`, `quit`. Key names: `left right up down home end row-left row-right` (⌘← and ⌘→ send `row-left`/`row-right`, the row's screen edges; Home and End send `home`/`end`), each also `shift-<name>`, `backspace delete undo redo`. `text` is the typed characters as hex UTF-8 (Return is `0a`), so spaces and newlines stay inside one field. IME composition (marked text) is not forwarded yet |
+| `next` | one event line: `key <chord>`, `text <hex>`, `resize <w> <h> [rescale]` (`rescale`: same size, new backing scale, so draw everything again), `mouse <down\|up\|move> <x> <y>`, `quit`. Chords as in `nextEvent` above; the stand-in host sends only `left right up down home end` and `cmd-left cmd-right` (⌘← and ⌘→, the row's screen edges; Home and End send `home`/`end`), each also with `shift-`, and `backspace delete cmd-z shift-cmd-z`. `text` is the typed characters as hex UTF-8 (Return is `0a`), so spaces and newlines stay inside one field. IME composition (marked text) is not forwarded yet |
 
 End of stdin is `quit`. The host stops with exit 1 on a line it cannot parse, an unknown font handle, or a
 child that exits without `quit`; it exits with the child's status when that is not 0.

@@ -14,12 +14,42 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- Standard controls, first part (spec `docs/specs/011-standard-controls/`, tasks T2–T9, T11, T12, T14–T17):
+  `kit.ui.control` builder with focus, buttons (outlined destructive style), checkbox, text field and area, scroll
+  view and standalone scroll bar, split view, icon, image, progress, canvas, status bar, command registry and
+  overlays, with the default look, accessibility state (expanded, selected, level, labelled-by) and real-window
+  driver checks (`scripts/driver-{button,checkbox,scroll,split}-macos.sh`). The platform split (plan
+  `docs/plans/2026-12-12-007-platform-split.md`) moves the AppKit host under `src/kit/platform/macos/`.
+- The UI driver's `press` no longer requires a text field: Space on a checkbox or Enter on a button works without
+  `force`; `type` and `fill` still do (007 plan actionability table, owner decision 2026-12-12).
+- Platform text-editing defaults (spec `docs/specs/006-text-editing-defaults/`): `kit.ui.edit` gives a text field
+  every default caret, keyboard, mouse and pointer behaviour of macOS, Windows and GTK from one per-OS binding table
+  (174 rows, catalogue in `docs/architecture/005-text-editing-defaults.md`): word, line and paragraph moves by UAX #29
+  (`kit.ui.text.Words`, generated from vendored Unicode data), multi-click word/line selection, drag by granularity,
+  drag-move, kill/yank, undo, clipboard and PRIMARY, decomposing backspace. `FieldView` draws a field; the caret
+  demo now runs on it. Laws L015–L017 (word ops keep clusters, undo restores state, multi-click covers the click)
+  are enacted and proven.
 - `kit.platform` native backend over Bayān FFI (plan `docs/plans/2026-12-11-004-ffi-platform.md`,
   `src/kit/platform/appkit.byn`): the five boundary calls go to AppKit, CoreText and CoreGraphics directly, so both
   demos open a window with no Swift process. `PlatformOptions` gives the demos one command line (`--size`, `--title`,
   `--snapshot <png> --keys k,…`, `--stdio` for the stand-in host); `scripts/demo-macos.sh` runs without `swiftc`
   (`--stdio-host` for the old path). `scripts/native-check.sh` (with `tools/native/shape.byn` and
   `tools/native/pixel-parity.byn`) checks shaping and snapshot pixels against the Swift host.
+- UI test framework (plan `docs/plans/2026-12-11-005-ui-tests.md`, `docs/architecture/004-ui-testing.md`): the
+  demos' loops are modules (`src/demos/`); `UiTest` runs one on the fake platform and reads the frames back
+  (`tests/ui-caret.test.byn`, `tests/ui-window.test.byn`); headless UI goldens (`tests/golden/ui/`); and
+  `scripts/ui-check-macos.sh` drives a real window with posted NSEvents (`--ui-script`, `--log-events`) against
+  the snapshot and native goldens (`testdata/native/`)
+- The caret demo edits its line (`CaretEditor`, `src/demos/caret/caret.byn`): typing, grapheme Backspace/Delete,
+  ⇧-arrow selection drawn across direction changes, ⌘Z/⇧⌘Z undo and redo with typing joined into one step. Tests:
+  `tests/demo-caret-editor.test.byn`, `tests/ui-caret.test.byn`, golden `caret-selection`, ui-check `caret-edit`
+- Composed typing in the native window (`src/kit/platform/appkit.byn`): keys that type text go to a transparent
+  NSTextView, so dead keys (⌥E then E), press-and-hold accents, the emoji picker (⌃⌘Space) and input methods
+  work with no callbacks; a `text` event can replace the bytes before the caret (`back`). ui-check drives dead keys
+  with raw key presses (`press:<code>+option`) and picker text with `insert:<hex>`; a driven window never activates,
+  so the user's typing and pointer cannot reach it
+- Fuzzing for the caret demo: `tests/demo-caret-fuzz.test.byn` (seeded random edits with visible and invisible
+  characters, editor invariants after every step) and `scripts/ui-fuzz-macos.py` (the same against the real window)
 - `HostPresenter` skips a frame with no damage at the size it last sent (the host still shows it); `sent` and
   `skipped` count frames.
 - `scripts/check-raster-imports.sh --module <m> --allow <regex>` checks any module's imports the L005 way; `demo-check.sh`
@@ -89,6 +119,10 @@ Merged into `dev`, not yet tagged.
 - `kit.ui.node.Table`: a node with no classes holds no class list (an index into a shared pool, taken on the first
   class, reused after the node is removed); creating 100,000 nodes is about 17% faster.
 ### Fixed
+- Caret demo: deleting an invisible character between two clusters that then merge (🇦 U+FEFF U+0301) left the
+  caret inside the merged cluster; it moves to the cluster's start
+- `kit.platform`: U+F750–U+F8FF are typed text again (⌥⇧K types U+F8FF); only U+F700–U+F74F, the function keys'
+  range, is dropped. A driven window typed any text longer than one UTF-16 unit as `a`; it posts text as a CGEvent
 - Window demo: a restyle that changes only text colour (typing `a` toggles the first card's `.accent`) re-places
   that text in the new colour; before, glyph runs were re-placed only for nodes layout moved.
 - A `Renderer` handed a second table with the same shape and node count rebuilds its cached paint order: the cache

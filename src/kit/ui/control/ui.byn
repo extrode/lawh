@@ -1,0 +1,2662 @@
+// kit.ui.control: the standard controls (spec 011, plan "Approach"). A control is nodes plus a behaviour: one node with
+// a role, child nodes that are its named parts, and a behaviour kind the kit keeps per node. The app builds nodes once
+// with parent-explicit calls (`ui.label("Name", to: form)` returns the label's id), changes them with setters, and
+// reads what the user did as `control` events on the platform's one event queue (R7a). Nothing is rebuilt per frame:
+// Bayān 0.5.1 never frees a dropped list, so a setter does nothing when the value is unchanged.
+//
+// The loop:
+//     let e = p.nextEvent()
+//     if !ui.handle(e, to: ref p) { switch e.kind { case .control: … case .key: … } }
+//     ui.frame(to: ref p)
+import kit.platform
+import kit.ui.access
+import kit.ui.control.look
+import kit.ui.edit
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.present
+import kit.ui.render
+import kit.ui.render.contract
+import kit.ui.shape
+import kit.ui.style
+
+/// What a node's behaviour is (plan "Control behaviour struct"). Each kind but `none` gets its state struct and
+/// `handle` in the step that adds its first control.
+public enum Behaviour {
+    none
+    press
+    toggle
+    field
+    range
+    scroll
+    split
+    list
+    canvas
+}
+
+/// One node whose text the kit shapes, measures and places: a label.
+struct UiText {
+    NodeId id
+    /// Its paragraph in the measurer, once shaped.
+    u32 paragraph = 0
+    bool shaped = false
+    string content
+    /// The text changed since it was last shaped.
+    bool changed = false
+    /// Shaped since its glyph runs were last placed.
+    bool unplaced = false
+    /// The font size and line height (points) it was last shaped at.
+    f64 size = 0.0
+    f64 lineHeight = 0.0
+}
+
+/// The controls of one window: its node table, the frame pipeline, the measurer, the back end, and the state the kit
+/// keeps per node (behaviour kind) and per window (hover, pointer, size).
+public struct Ui {
+    /// The window's nodes. Read it freely; change it through `Ui`, which tells the styler.
+    public Table table
+    public Pipeline pipeline
+    PlatformMeasurer measurer
+    HostPresenter presenter
+    List<UiText> texts
+    /// Per slot, the node's behaviour kind.
+    List<Behaviour> kinds
+    /// Per slot, whether the node is kept out of tab order (`setFocusable`); a node with a behaviour is in it unless set.
+    List<bool> untabbed = List<bool>()
+    /// The text fields and text areas.
+    List<UiField> fields
+    ScrollOffsets scroll
+    /// The scroll bars, standalone and a scroll view's, and the scroll views.
+    List<UiBar> bars
+    List<UiView> views
+    /// The split views, the one whose divider the primary pointer is dragging (-1 for none) and where in the divider it
+    /// took hold.
+    List<UiSplit> splits
+    /// The virtualized lists.
+    List<UiList> lists = List<UiList>()
+    /// How many rows the last frame bound (`IRows.bind` calls).
+    public i64 bound = 0
+    /// The rows the last `syncLists` found to bind, for `uiFrame`; kept, so a frame allocates nothing for it.
+    List<UiBind> binds = List<UiBind>()
+    /// Every node a layout pass of this frame changed (`Pipeline.laidOut` of each pass), for placing glyph runs.
+    List<NodeId> movedIds = List<NodeId>()
+    /// The icons and the images, each with what its primitive was last made from.
+    List<UiIcon> icons = List<UiIcon>()
+    List<UiPicture> pictures = List<UiPicture>()
+    /// The canvases, and the one the pointer went down on and has not come up from (it gets the drag and the up).
+    List<UiCanvas> canvases = List<UiCanvas>()
+    NodeId? canvasHeld = null
+    /// True while `passOn` gives a canvas's unused chord to the normal handling, so the canvas does not take it again.
+    bool passing = false
+    /// The progress bars, the time of the last `tick` (seconds), and whether the kit has asked the platform for ticks.
+    List<UiProgress> progresses = List<UiProgress>()
+    /// The spinners (`spinner`), stepped from the same ticks, and the tick time the kit last asked the platform to
+    /// wake it at (`Platform.wakeIn`: a spinner's next step or a caret's next blink), -1 when it asked for none.
+    List<NodeId> spinners = List<NodeId>()
+    f64 progressTime = 0.0
+    bool ticking = false
+    f64 spinnerWake = -1.0
+    i64 splitDrag = -1
+    /// How many nodes the last frame recorded (`Frame.recorded`).
+    public i64 recorded = 0
+    f64 splitGrab = 0.0
+    /// The bar whose thumb the primary pointer is dragging, -1 for none, and where in the thumb it took hold.
+    i64 dragging = -1
+    f64 grab = 0.0
+    /// A scroll model changed since the bars were last laid out.
+    bool scrollDirty = true
+    /// The node the pointer is over, from the last `mouseMove`.
+    NodeId? hovered = null
+    /// The node holding keyboard focus, if any.
+    NodeId? focused = null
+    /// The button or checkbox the primary pointer went down on and has not come up from.
+    NodeId? armed = null
+    /// The text field or area the primary pointer went down on and has not come up from.
+    NodeId? editing = null
+    /// The window size in points, from the last `resize`; 0 before the first.
+    f64 width = 0.0
+    f64 height = 0.0
+    /// The colour behind every node.
+    public Rgba clear = Rgba { r: 255, g: 255, b: 255, a: 255 }
+    /// The window's commands (R9), and the buttons and checkboxes bound to them.
+    public Commands commands = Commands {}
+    List<UiCommandBind> commandBinds = List<UiCommandBind>()
+    /// The overlay layer (`overlay.byn`), made by the first `overlay`, and the open overlays in layer order, bottom first.
+    NodeId? layer = null
+    List<UiOverlay> overlays = List<UiOverlay>()
+    /// The focus rings (design language 2 and 3.8, `placeRing`): the content's, the overlay layer's first child, and the
+    /// overlays', its last child; each made the first time it shows.
+    NodeId? ring = null
+    NodeId? overRing = null
+    /// The window lost the keyboard (a `focus out` event, until `focus in`): no ring shows and no field has its caret.
+    bool windowOut = false
+    /// The rings' `focus` colour, read while a ring has no class `on-accent` (`ringClass`).
+    Rgba ringFocus = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    /// The platform's appearance settings were copied into `pipeline` (the first frame does it).
+    bool settingsRead = false
+    /// The platform's settings as last read (the caret blink rates).
+    PlatformSettings platformSettings = PlatformSettings {}
+    /// The platform convention new text fields and areas follow.
+    public Convention convention = Conventions.running()
+
+    /// A window's controls styled by `sheet`, glyphs from `source`.
+    public static Ui make(move Sheet sheet, by GlyphSource source) uses alloc {
+        return Ui { table: Table.make(), pipeline: Pipeline.make(move sheet, by: source), measurer: PlatformMeasurer.make(),
+                    presenter: HostPresenter.make(), texts: List<UiText>(), kinds: List<Behaviour>(),
+                    fields: List<UiField>(), bars: List<UiBar>(), views: List<UiView>(), splits: List<UiSplit>(),
+                    scroll: ScrollOffsets.none() }
+    }
+
+    /// A window's controls in the default Lawh look (`look/look.css`, spec 011), glyphs from `source`.
+    public static Ui makeDefault(by GlyphSource source) uses alloc {
+        return Ui.make(look.defaultLook(), by: source)
+    }
+
+    /// The window's root node.
+    public NodeId root => table.root
+
+    // ---- builder (plan "Builder API"): each call takes the parent and returns the new node ----
+
+    /// A container laying its children out left to right: a node with class `row`, which the sheet lays out.
+    public NodeId row(ref this, to NodeId parent) uses alloc => box("row", to: parent)
+
+    /// A container laying its children out top to bottom: a node with class `column`, which the sheet lays out.
+    public NodeId column(ref this, to NodeId parent) uses alloc => box("column", to: parent)
+
+    /// A label showing `text`, its accessible name too.
+    public NodeId label(ref this, string text, to NodeId parent) uses alloc {
+        let n = add(.text, to: parent, as: text)
+        texts.append(UiText { id: n, content: text })
+        return n
+    }
+
+    /// A separator line between groups of controls; the sheet gives its size and colour.
+    public NodeId separator(ref this, to NodeId parent) uses alloc => add(.separator, to: parent, as: "")
+
+    /// An icon drawing `path` in its node's content box, scaled to fit, aspect ratio kept and centred, filled with the
+    /// node's text colour (so it follows dark mode and state). An image node named `name`; with no name, or
+    /// `decorative`, it is left out of the accessibility tree. The sheet gives it its size.
+    public NodeId icon(ref this, to NodeId parent, move IconPath path, string name = "", bool decorative = false) uses alloc {
+        let n = add(.image, to: parent, as: decorative ? "" : name)
+        icons.append(UiIcon { id: n, path: move path })
+        return n
+    }
+
+    /// Puts an image of `width` by `height` pixels (`pixels`: rows top to bottom, R, G, B, A bytes, alpha
+    /// premultiplied) in the window's store and returns its id. A new picture is a new id.
+    public u32 addImage(ref this, at i32 width, by i32 height, from move List<u8> pixels) uses alloc {
+        return pipeline.renderer.store.add(Image { width: width, height: height, pixels: move pixels })
+    }
+
+    /// An image showing picture `id` (`addImage`) in its node's content box, fitted by `fit` (`contain` when null). An image node named
+    /// `name`; with no name it is left out of the accessibility tree. The sheet gives it its size.
+    public NodeId image(ref this, to NodeId parent, u32 id, string name = "", ImageFit? fit = null) uses alloc {
+        let n = add(.image, to: parent, as: name)
+        pictures.append(UiPicture { id: n, image: id, fit: fit ?? .contain })
+        return n
+    }
+
+    /// Sets an icon's path.
+    public void setIconPath(ref this, NodeId node, to move IconPath path) {
+        for i in 0..icons.length {
+            continue unless icons[i].id == node
+            return if uiIconSame(icons[i].path, as: path)
+            icons[i].path = move path
+            icons[i].dirty = true
+            return
+        }
+    }
+
+    /// Sets the picture an image shows.
+    public void setImage(ref this, NodeId node, to u32 id) {
+        for i in 0..pictures.length {
+            continue unless pictures[i].id == node
+            return if pictures[i].image == id
+            pictures[i].image = id
+            pictures[i].dirty = true
+            return
+        }
+    }
+
+    /// Sets how an image fits its box.
+    public void setImageFit(ref this, NodeId node, to ImageFit fit) {
+        for i in 0..pictures.length {
+            continue unless pictures[i].id == node
+            return if pictures[i].fit == fit
+            pictures[i].fit = fit
+            pictures[i].dirty = true
+            return
+        }
+    }
+
+    /// A canvas named `name` (spec 011 R3b, R6): a `canvas` node with the canvas behaviour and no look of its own,
+    /// which the app sizes (`setSize`), paints (`setPaint`), describes (`setAccess`) and puts in tab order
+    /// (`setFocusable`). Raw input inside it arrives as `control` events from it, keyed by what it was: `key` (the
+    /// chord in `text`) and `text` while it has focus; `down`, `up`, `move`, `drag` (moves while the pointer is down on
+    /// it) and `scroll` (`dx`, `dy`) under the pointer, `x`, `y` in points from the top left of its border box; button,
+    /// clicks and modifiers as the raw event had them. The kit uses none of it but for focus: a chord the app does not
+    /// use goes back through `passOn`. Disabled, it gets nothing and is skipped in tab order.
+    public NodeId canvas(ref this, to NodeId parent, string name = "") uses alloc {
+        let n = add(.canvas, to: parent, as: name)
+        attach(.canvas, to: n)
+        untabbed[i64(n.slot)] = true
+        canvases.append(UiCanvas { id: n })
+        return n
+    }
+
+    /// Gives a canvas its intrinsic size, `width` by `height` points, which layout uses as its size.
+    public void setSize(ref this, NodeId node, to f64 width, by f64 height) {
+        let k = canvasAt(node)
+        return if k < 0
+        canvases[k].width = width
+        canvases[k].height = height
+    }
+
+    /// Sets what a canvas shows; kept until set again. An equal paint marks nothing.
+    public void setPaint(ref this, NodeId node, to move CanvasPaint paint) {
+        let k = canvasAt(node)
+        return if k < 0 || uiCanvasSame(canvases[k].paint, as: paint)
+        canvases[k].paint = move paint
+        canvases[k].dirty = true
+    }
+
+    /// Puts `node` in tab order (it must have a behaviour) or takes it out.
+    public void setFocusable(ref this, NodeId node, to bool on) uses alloc {
+        let s = i64(node.slot)
+        while untabbed.length <= s {
+            untabbed.append(false)
+        }
+        untabbed[s] = !on
+    }
+
+    /// Gives `node` the accessibility capabilities `caps` (`Table.setAccess`): each one set is published as given.
+    public void setAccess(ref this, NodeId node, to AxCaps caps) uses alloc {
+        table.setAccess(node, to: caps) catch {}
+    }
+
+    /// Gives a chord a canvas posted (a `key` or `text` control event) and the app did not use to the kit's normal
+    /// handling, skipping the canvas: Tab moves focus, for one. True when the kit used it; false when nothing did, so
+    /// the app treats it as any unused chord. Any other event returns false.
+    public bool passOn(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        return false if e.kind != .control || (e.key != "key" && e.key != "text")
+        var raw = e
+        raw.kind = e.key == "key" ? EventKind.key : EventKind.text
+        raw.key = e.key == "key" ? e.text : ""
+        raw.text = e.key == "key" ? "" : e.text
+        raw.source = -1
+        passing = true
+        let used = handle(raw, to: ref p)
+        passing = false
+        return used
+    }
+
+    /// The slot in `canvases` of `node`; -1 when it is not a canvas.
+    i64 canvasAt(NodeId node) {
+        for i in 0..canvases.length {
+            return i if canvases[i].id == node
+        }
+        return -1
+    }
+
+    /// A button labelled `text`: a `button` node holding a label, with the press behaviour. Space, Return and a click
+    /// each post one `press` control event from it; disabled, it posts nothing. Bound to command `command` (`for`), it
+    /// shows the command's title, is enabled as the command is, and posts one `command` control event, the id in
+    /// `text`, in place of `press`; an unknown id leaves it unbound.
+    public NodeId button(ref this, string text, to NodeId parent, for string command = "") uses alloc {
+        let c = commands.command(command)
+        let title = (c ?? Command { id: "", title: text }).title
+        let n = add(.button, to: parent, as: title)
+        let _ = label(title, to: n)
+        attach(.press, to: n)
+        bind(n, to: c)
+        return n
+    }
+
+    /// A checkbox labelled `text`: a `checkbox` node holding a `ring-area` part (the focus ring goes round it, design
+    /// language 5.3) holding a `box` part holding a `mark` part (a drawn tick, an icon the sheet shows when ticked), then
+    /// a label; the whole node is the hit target. It has the toggle behaviour and the toggle
+    /// capability. Space and a click each flip its tick and post one `change` control event from it; disabled, it does
+    /// nothing. Bound to command `command` (`for`), it shows the command's title and is enabled and ticked as the
+    /// command is; Space and a click post one `command` control event, the id in `text`, in place of `change`, and do
+    /// not flip the tick (the app sets the command's). An unknown id leaves it unbound.
+    public NodeId checkbox(ref this, string text, to NodeId parent, for string command = "") uses alloc {
+        let c = commands.command(command)
+        let title = (c ?? Command { id: "", title: text }).title
+        let n = add(.checkbox, to: parent, as: title)
+        let area = add(.generic, to: n, as: "")
+        table.setPart(area, to: "ring-area") catch {}
+        let box = add(.generic, to: area, as: "")
+        table.setPart(box, to: "box") catch {}
+        let mark = icon(to: box, path: uiTick(), decorative: true)
+        table.setPart(mark, to: "mark") catch {}
+        let _ = label(title, to: n)
+        attach(.toggle, to: n)
+        table.addCapability(.toggle, for: n) catch {}
+        bind(n, to: c)
+        return n
+    }
+
+    /// Binds control `n` to command `c` and gives it the command's state; nothing when `c` is null.
+    void bind(ref this, NodeId n, to Command? c) uses alloc {
+        let k = c ?? return
+        commandBinds.append(UiCommandBind { id: n, command: k.id })
+        setEnabled(n, to: k.enabled)
+        setTicked(n, to: k.ticked) if behaviour(n) == .toggle
+    }
+
+    /// The id of the command control `n` is bound to; empty when it is bound to none.
+    string boundTo(NodeId n) {
+        for b in commandBinds {
+            return b.command if b.id == n
+        }
+        return ""
+    }
+
+    /// Brings every bound control up to its command's enabled and ticked state, when a command changed since the last
+    /// time. Allocates nothing when none did.
+    void syncCommands(ref this) uses alloc {
+        return unless commands.changed
+        commands.changed = false
+        for i in 0..commandBinds.length {
+            let n = commandBinds[i].id
+            let c = commands.command(commandBinds[i].command) ?? continue
+            setEnabled(n, to: c.enabled)
+            setTicked(n, to: c.ticked) if behaviour(n) == .toggle
+        }
+    }
+
+    /// A single-line text field holding `text`, named `name`: a `textInput` node holding a label that shows the text, with the field behaviour. Typing, moves
+    /// and selection edit it; each edit that changes the text posts one `change` control event from it, and Return
+    /// posts `submit`. Its value and selection are in the accessibility tree.
+    public NodeId textField(ref this, string name, to NodeId parent, string text = "") uses alloc {
+        let n = add(.textInput, to: parent, as: name)
+        attach(.field, to: n)
+        fields.append(UiField { id: n, rows: List<NodeId>(), field: uiFieldMake(text, for: convention) })
+        syncRows(fields.length - 1)
+        return n
+    }
+
+    /// A text area holding `text`, named `name`: as `textField`, but several lines; Return inserts a line break and
+    /// posts no `submit`.
+    public NodeId textArea(ref this, string name, to NodeId parent, string text = "") uses alloc {
+        let n = add(.textInput, to: parent, as: name)
+        attach(.field, to: n)
+        table.addClass(n, to: Symbol.intern("area")) catch {}
+        fields.append(UiField { id: n, rows: List<NodeId>(), field: uiAreaMake(text, for: convention) })
+        syncRows(fields.length - 1)
+        return n
+    }
+
+    /// A scroll view: a `scrollView` node holding a `content` part, which the app fills (`ui.part(view, as: "content")`),
+    /// and a block and an inline scroll bar (parts `bar-block`, `bar-inline`). The wheel, the thumbs, a click in a
+    /// track and (focused) the arrows, Page Up and Down, Home and End move it, each held to 0 through content less
+    /// viewport; every move posts one `scroll` control event from it, `x` and `y` the offsets. Content is the
+    /// content part's extent. The sheet gives the view and the bars their size and place.
+    public NodeId scrollView(ref this, to NodeId parent) uses alloc => scrollable(.scrollView, as: .scroll, to: parent)
+
+    /// A node of `role` with behaviour `kind` scrolled as a scroll view: its `content` part and its two bars.
+    NodeId scrollable(ref this, Role role, as Behaviour kind, to NodeId parent) uses alloc {
+        let n = add(role, to: parent, as: "")
+        let content = add(.generic, to: n, as: "")
+        table.setPart(content, to: "content") catch {}
+        attach(kind, to: n)
+        let block = bars.length
+        let _ = bar(to: n, horizontal: false, for: n)
+        let _ = bar(to: n, horizontal: true, for: n)
+        views.append(UiView { id: n, content: content, block: block, inline: block + 1 })
+        return n
+    }
+
+    /// A virtualized list (spec 011 R8) of rows `rowHeight` points tall: a `list` node holding a `content` part and a
+    /// block and an inline bar, scrolled as a scroll view is (the wheel, the bars). The app gives the rows through
+    /// `uiFrame(ref ui, to:, through:)`. The list keeps a pool of `listItem` rows, the visible ones and 4 more at each end, sized
+    /// by the viewport alone; scrolling moves pool rows and binds a row only when the row index it shows changed.
+    /// Focused, Up, Down, Home, End, Page Up and Page Down (the visible rows less one) move the focused row and select
+    /// it, with Shift extend the selection from the anchor, and scroll it into view; a click selects the row under it
+    /// (Shift-click extends). Each change posts one `select` control event from the list, `x` the focused row and `y`
+    /// the anchor; a key that changes nothing passes on. Every row has the place capability: its index and the count.
+    public NodeId list(ref this, to NodeId parent, by f64 rowHeight) uses alloc {
+        let n = scrollable(.list, as: .list, to: parent)
+        let v = views.length - 1
+        lists.append(UiList { id: n, content: views[v].content, view: v, rowHeight: rowHeight, rows: List<UiRow>() })
+        return n
+    }
+
+    /// Tells list `list` that `delta` rows were inserted (`delta` > 0) or removed (< 0) at row `index`. The rows after
+    /// them move with their items: a row still shown keeps its node, so its focus, caret and field state stay, and is
+    /// not bound again. A removed row that held focus gives it to the list. The selection moves with its rows.
+    public void rowsChanged(ref this, NodeId list, from i64 index, by i64 delta) uses alloc {
+        let k = listAt(list)
+        return if k < 0 || delta == 0
+        for i in 0..lists[k].rows.length {
+            let was = lists[k].rows[i].index
+            lists[k].rows[i].index = uiListShift(was, from: index, by: delta)
+            lists[k].rows[i].shown = uiListShift(lists[k].rows[i].shown, from: index, by: delta)
+            continue if was < 0 || lists[k].rows[i].index >= 0
+            let row = lists[k].rows[i].id
+            editing = null if contains(row, by: editing)
+            focus(list, by: false) if contains(row, by: focused)
+        }
+        let count = lists[k].count + delta
+        lists[k].count = count < 0 ? 0 : count
+        let a = uiListShift(lists[k].active, from: index, by: delta)
+        if lists[k].active >= 0 && a < 0 {
+            lists[k].active = index < lists[k].count ? index : lists[k].count - 1
+            lists[k].anchor = lists[k].active
+            return
+        }
+        lists[k].active = a
+        let b = uiListShift(lists[k].anchor, from: index, by: delta)
+        lists[k].anchor = b < 0 ? a : b
+    }
+
+    /// The pool row list `list` shows row `index` in, or null when that row is not in the pool.
+    public NodeId? rowAt(NodeId list, at i64 index) {
+        let k = listAt(list)
+        return null if k < 0 || index < 0
+        for r in lists[k].rows {
+            return r.id if r.index == index
+        }
+        return null
+    }
+
+    /// The row index pool row `row` shows; -1 when it is free or no list's row.
+    public i64 rowIndex(NodeId row) {
+        for l in lists {
+            for r in l.rows {
+                return r.index if r.id == row
+            }
+        }
+        return -1
+    }
+
+    /// The focused row of list `list`; -1 for none.
+    public i64 activeRow(NodeId list) {
+        let k = listAt(list)
+        return k < 0 ? -1 : lists[k].active
+    }
+
+    /// Whether row `index` of list `list` is selected.
+    public bool rowSelected(NodeId list, at i64 index) {
+        let k = listAt(list)
+        return k >= 0 && inSelection(k, at: index)
+    }
+
+    /// Whether row `x` of list `k` is between the focused row and the anchor.
+    bool inSelection(i64 k, at i64 x) {
+        let a = lists[k].active
+        let b = lists[k].anchor
+        return false if a < 0 || x < 0
+        return a <= b ? (x >= a && x <= b) : (x >= b && x <= a)
+    }
+
+    /// The slot in `lists` of `node`; -1 when it is not a list.
+    i64 listAt(NodeId node) {
+        for i in 0..lists.length {
+            return i if lists[i].id == node
+        }
+        return -1
+    }
+
+    /// Whether focus, or the pointer's hold on a field, is in `row`.
+    bool holds(NodeId row) => contains(row, by: focused) || contains(row, by: editing)
+
+    /// A scroll bar on a model the app owns: `setScrollRange` gives it the content and viewport lengths and
+    /// `setScrollOffset` the offset. It never moves itself: a wheel turn over it, a drag of the thumb, a click in the
+    /// track or (focused) a key posts one `scroll` control event from it, `x` (horizontal) or `y` the offset asked for;
+    /// the bar shows the offset the app then sets, in the next frame.
+    public NodeId scrollBar(ref this, to NodeId parent, bool horizontal = false) uses alloc {
+        let n = bar(to: parent, horizontal: horizontal, for: null)
+        attach(.range, to: n)
+        return n
+    }
+
+    /// A bar node with its thumb part, on a model of nothing yet.
+    NodeId bar(ref this, to NodeId parent, bool horizontal, for NodeId? view) uses alloc {
+        let n = add(.scrollBar, to: parent, as: "")
+        table.setPart(n, to: horizontal ? "bar-inline" : "bar-block") catch {}
+        let thumb = add(.generic, to: n, as: "")
+        table.setPart(thumb, to: "thumb") catch {}
+        table.setRange(n, to: uiRange(0.0, by: 0.0)) catch {}
+        bars.append(UiBar { id: n, thumb: thumb, horizontal: horizontal, view: view })
+        return n
+    }
+
+    /// A progress bar of `value` out of `max`, or with `indeterminate` one showing no value, only motion: a `progress`
+    /// node holding a `track` part that holds a `fill` part, whose length is the value's share of the track, and a
+    /// `segment` part, 40% of the track, that an indeterminate bar shows in place of the fill (design language 5.13).
+    /// Values are held to 0 through `max`. It has the range capability (none while indeterminate), is not focusable and
+    /// posts nothing. Only an enabled indeterminate bar moves, from `tick` events: while one is visible and the window
+    /// does not reduce motion the kit asks the platform for ticks, else it asks for none and the segment stands at the
+    /// start.
+    public NodeId progress(ref this, to NodeId parent, f64 value = 0.0, f64 max = 1.0, bool indeterminate = false) uses alloc {
+        let n = add(.progress, to: parent, as: "")
+        let track = add(.generic, to: n, as: "")
+        table.setPart(track, to: "track") catch {}
+        let fill = add(.generic, to: track, as: "")
+        table.setPart(fill, to: "fill") catch {}
+        let segment = add(.generic, to: track, as: "")
+        table.setPart(segment, to: "segment") catch {}
+        progresses.append(UiProgress { id: n, track: track, fill: fill, segment: segment, value: uiProgressClamp(value, by: max),
+                                       max: max, indeterminate: indeterminate })
+        return n
+    }
+
+    /// A spinner, the small indeterminate progress of a loading button or row (design language 5.2, 5.13): a node of
+    /// class `spinner` holding three nodes of class `dot`, which the sheet sizes and colours. While it is visible and
+    /// the window does not reduce motion the kit gives one dot at a time class `lit`, stepping every 250 ms, and asks
+    /// the platform for one wake per step (`Platform.wakeIn`), no ticks in between; else no dot is lit and it asks for
+    /// none. Not focusable, posts nothing; the app removes it
+    /// when loading ends.
+    public NodeId spinner(ref this, to NodeId parent) uses alloc {
+        let n = add(.generic, to: parent, as: "")
+        table.addClass(n, to: Symbol.intern("spinner")) catch {}
+        for _ in 0..uiSpinnerDots {
+            let d = add(.generic, to: n, as: "")
+            table.addClass(d, to: Symbol.intern("dot")) catch {}
+        }
+        spinners.append(n)
+        return n
+    }
+
+    /// Sets a progress bar's value, held to 0 through its `max`.
+    public void setProgress(ref this, NodeId node, to f64 value) {
+        for i in 0..progresses.length {
+            continue unless progresses[i].id == node
+            progresses[i].value = uiProgressClamp(value, by: progresses[i].max)
+            return
+        }
+    }
+
+    /// Makes a progress bar indeterminate or determinate.
+    public void setIndeterminate(ref this, NodeId node, to bool on) {
+        for i in 0..progresses.length {
+            continue unless progresses[i].id == node
+            progresses[i].indeterminate = on
+            table.clearRange(node) catch {} if on
+            return
+        }
+    }
+
+    /// A split view: a node holding two panes (parts `first`, `second`, which the app fills) and between them a
+    /// `divider` (a separator node, a tab stop, with the range capability: the first pane's length) whose drawn `line`
+    /// is 1 point in an 8 point hit area, with a `grip` 5 by 24 points centred on the line (design language 5.7).
+    /// `horizontal` puts the panes side by side. Dragging the divider moves it with the pointer; focused, the arrows along the split move it 10 points and Home and End go to the limits. Neither
+    /// pane goes below 40 points; the share of the first is kept when the window resizes. Every move posts one `split`
+    /// control event from the split view, `x` (horizontal) or `y` the divider's position. The sheet gives the split
+    /// view its size.
+    public NodeId splitView(ref this, to NodeId parent, bool horizontal = true) uses alloc {
+        let n = add(.group, to: parent, as: "")
+        let first = add(.generic, to: n, as: "")
+        table.setPart(first, to: "first") catch {}
+        let divider = add(.separator, to: n, as: "")
+        table.setPart(divider, to: "divider") catch {}
+        let line = add(.generic, to: divider, as: "")
+        table.setPart(line, to: "line") catch {}
+        let grip = add(.generic, to: divider, as: "")
+        table.setPart(grip, to: "grip") catch {}
+        let second = add(.generic, to: n, as: "")
+        table.setPart(second, to: "second") catch {}
+        attach(.split, to: divider)
+        table.setRange(divider, to: uiSplitRange(0.0, at: 0.0)) catch {}
+        splits.append(UiSplit { id: n, first: first, divider: divider, line: line, grip: grip, second: second, horizontal: horizontal })
+        return n
+    }
+
+    /// The first pane's length (points) of a split view, the divider's position; 0 before its first frame.
+    public f64 splitPosition(NodeId node) {
+        let k = splitOf(node)
+        return k < 0 ? 0.0 : splits[k].pos
+    }
+
+    /// The child of `control` named `name` (`content`, `thumb`, `bar-block`, `bar-inline`, `first`, `second`, `divider`, `line`); null when it has none.
+    public NodeId? part(NodeId control, as string name) {
+        var c = table.firstChild(control) catch null
+        while true {
+            let k = c ?? break
+            return k if (table.part(k) catch "") == name
+            c = table.nextSibling(k) catch null
+        }
+        return null
+    }
+
+    /// Gives `node` behaviour `kind` (R1): a built-in control is its nodes plus this call.
+    public void attach(ref this, Behaviour kind, to NodeId node) uses alloc {
+        let s = i64(node.slot)
+        while kinds.length <= s {
+            kinds.append(.none)
+        }
+        kinds[s] = kind
+        setFocusable(node, to: true)
+    }
+
+    /// The behaviour kind `node` was given; `none` when it has none.
+    public Behaviour behaviour(NodeId node) {
+        let s = i64(node.slot)
+        return .none if !table.contains(node) || s >= kinds.length
+        return kinds[s]
+    }
+
+    // ---- setters: nothing happens when the value is unchanged ----
+
+    /// Sets a label's text and accessible name.
+    public void setText(ref this, NodeId node, to string text) uses alloc {
+        let k = fieldAt(node)
+        if k >= 0 {
+            return if fields[k].field.content == text
+            let focused = fields[k].field.focused
+            let c = fields[k].field.convention
+            var f = fields[k].field.singleLine ? uiFieldMake(text, for: c) : uiAreaMake(text, for: c)
+            f.focused = focused
+            fields[k].field = move f
+            syncRows(k)
+            table.invalidate(node, by: .content) catch {}
+            return
+        }
+        for i in 0..texts.length {
+            continue unless texts[i].id == node
+            return if texts[i].content == text
+            texts[i].content = text
+            texts[i].changed = true
+            table.setName(node, to: text) catch {}
+            table.invalidate(node, by: .content) catch {}
+            return
+        }
+    }
+
+    /// The text of a text field or area; empty for any other node.
+    public string text(NodeId node) {
+        let k = fieldAt(node)
+        return k >= 0 ? fields[k].field.content : ""
+    }
+
+    /// Gives field `k` one label per row its text shows (`uiRows`): sets the labels it has, adds or removes the
+    /// difference; its layout is then stale until the next frame shapes the rows.
+    void syncRows(ref this, i64 k) uses alloc {
+        let rows = uiRows(fields[k].field.content, fields[k].field.singleLine)
+        let n = fields[k].id
+        for i in 0..rows.length {
+            if i < fields[k].rows.length {
+                setText(fields[k].rows[i], to: rows[i])
+            } else {
+                let r = label(rows[i], to: n)
+                fields[k].rows.append(r)
+            }
+        }
+        if fields[k].rows.length > rows.length {
+            while fields[k].rows.length > rows.length {
+                let r = fields[k].rows.removeLast()
+                hovered = null if contains(r, by: hovered)
+                table.remove(r) catch {}
+            }
+            pipeline.styler.childrenChanged(ref table, for: n)
+            prune()
+        }
+        fields[k].stale = true
+    }
+
+    /// The slot in `fields` of `node`; -1 when it is not a text field or area.
+    i64 fieldAt(NodeId node) {
+        for i in 0..fields.length {
+            return i if fields[i].id == node
+        }
+        return -1
+    }
+
+    /// Sets or clears state flag `f` of `node`, restyling what the flag reaches.
+    public void setFlag(ref this, StateFlag f, for NodeId node, to bool value) uses alloc {
+        let was = table.flag(f, for: node) catch return
+        return if was == value
+        table.setFlag(f, for: node, to: value) catch return
+        pipeline.styler.flagChanged(ref table, for: node, at: f)
+    }
+
+    /// Sets the content and viewport lengths (points) of a standalone scroll bar; the offset stays held to the new range.
+    public void setScrollRange(ref this, NodeId bar, for f64 length, by f64 viewport) uses alloc {
+        let b = barAt(bar)
+        return if b < 0
+        return if bars[b].content == length && bars[b].viewport == viewport
+        bars[b].content = length
+        bars[b].viewport = viewport
+        bars[b].offset = uiScrollClamp(bars[b].offset, by: uiScrollMax(length, by: viewport))
+        scrollDirty = true
+    }
+
+    /// Sets the offset (points) of a standalone scroll bar, held to 0 through content less viewport; posts nothing (the
+    /// app set it).
+    public void setScrollOffset(ref this, NodeId bar, to f64 offset) uses alloc {
+        let b = barAt(bar)
+        return if b < 0
+        let o = uiScrollClamp(offset, by: uiScrollMax(bars[b].content, by: bars[b].viewport))
+        return if bars[b].offset == o
+        bars[b].offset = o
+        scrollDirty = true
+    }
+
+    /// The offset (points) of a scroll bar, or, for a scroll view, its horizontal (`horizontal`) or vertical offset.
+    public f64 scrollOffset(NodeId node, bool horizontal = false) {
+        var b = barAt(node)
+        let v = viewAt(node)
+        b = horizontal ? views[v].inline : views[v].block if v >= 0
+        return b < 0 ? 0.0 : bars[b].offset
+    }
+
+    /// Scrolls a scroll view to (`x`, `y`), each held to its range; posts nothing (the app did it).
+    public void scrollTo(ref this, NodeId view, at f64 left, by f64 y) uses alloc {
+        let v = viewAt(view)
+        return if v < 0
+        for i in 0..2 {
+            let b = i == 0 ? views[v].inline : views[v].block
+            let o = uiScrollClamp(i == 0 ? left : y, by: uiScrollMax(bars[b].content, by: bars[b].viewport))
+            continue if bars[b].offset == o
+            bars[b].offset = o
+            scrollDirty = true
+        }
+    }
+
+    /// `node`'s border box in device pixels, from the last layout.
+    public Rect box(ref this, NodeId node) => pipeline.layout.borderBox(ref table, for: node)
+
+    /// The slot in `bars` of `node`; -1 when it is not a scroll bar.
+    i64 barAt(NodeId node) {
+        for i in 0..bars.length {
+            return i if bars[i].id == node
+        }
+        return -1
+    }
+
+    /// The slot in `splits` of the split view `node`; -1 when it is not one.
+    i64 splitOf(NodeId node) {
+        for i in 0..splits.length {
+            return i if splits[i].id == node
+        }
+        return -1
+    }
+
+    /// The slot in `splits` of the divider `node`; -1 when it is not one.
+    i64 splitAt(NodeId node) {
+        for i in 0..splits.length {
+            return i if splits[i].divider == node
+        }
+        return -1
+    }
+
+    /// The slot in `views` of `node`; -1 when it is not a scroll view.
+    i64 viewAt(NodeId node) {
+        for i in 0..views.length {
+            return i if views[i].id == node
+        }
+        return -1
+    }
+
+    /// Ticks or clears a checkbox; posts nothing (the app set it).
+    public void setTicked(ref this, NodeId node, to bool ticked) uses alloc {
+        setFlag(.ticked, for: node, to: ticked)
+    }
+
+    /// Whether a checkbox is ticked.
+    public bool ticked(NodeId node) => table.flag(.ticked, for: node) catch false
+
+    /// Enables or disables `node`: a disabled control takes no focus and posts nothing.
+    public void setEnabled(ref this, NodeId node, to bool enabled) uses alloc {
+        let b = barAt(node)
+        if b >= 0 {
+            bars[b].off = !enabled
+            setFlag(.disabled, for: node, to: !enabled || bars[b].fits)
+            return
+        }
+        setFlag(.disabled, for: node, to: !enabled)
+    }
+
+    /// Moves focus to `node`; `visible` (keyboard moves) sets `focusVisible`, a pointer move clears it.
+    public void focus(ref this, NodeId node, by bool visible) uses alloc {
+        if !uiSame(focused, as: node) {
+            let old = focused ?? node
+            setFlag(.focused, for: old, to: false)
+            setFlag(.focusVisible, for: old, to: false)
+            focusField(old, to: false)
+        }
+        focusField(node, to: true)
+        focused = node
+        setFlag(.focused, for: node, to: true)
+        setFlag(.focusVisible, for: node, to: visible)
+    }
+
+    /// Takes focus from the focused node, if any: nothing has it after.
+    void unfocus(ref this) uses alloc {
+        let old = focused ?? return
+        setFlag(.focused, for: old, to: false)
+        setFlag(.focusVisible, for: old, to: false)
+        focusField(old, to: false)
+        focused = null
+    }
+
+    // ---- overlays (plan "Overlay facility", `overlay.byn`) ----
+
+    /// An overlay of `kind` placed from `anchor`'s border box: an empty node of the kind's role (menu, dialog,
+    /// tooltip) on top of the window's content and of every overlay open before it, which the app fills with the
+    /// ordinary builder calls. It goes below the anchor (`beside`: right of it), flipped above (left of it) when it
+    /// would leave the window and shifted to stay inside; with the window root as anchor, in the middle of the window.
+    /// It never extends outside the window. A `modal` takes focus from the node holding it (Tab then cycles inside
+    /// it) and blocks the pointer below it; under it, over the content and the overlays below, the kit puts its
+    /// scrim, a node of class `scrim` as large as the window, which the sheet fills (design language 4.2, 5.16) and
+    /// which goes when the modal closes. A dialog is `overlay(for: ui.root, as: .modal)` filled with its box. Escape
+    /// closes the top overlay; a press outside a `menu` or `tip`, and the window losing focus, close it too, and that press goes no further. Each of those closes posts one `dismiss`
+    /// control event from the overlay's root.
+    public NodeId overlay(ref this, for NodeId anchor, as OverlayKind kind, bool beside = false) uses alloc {
+        let n = add(uiOverlayRole(kind), to: overlayLayer(), as: "")
+        var o = UiOverlay { id: n, anchor: anchor, kind: kind, beside: beside }
+        if kind == .modal {
+            let f = focused
+            if f is not null {
+                let k = f ?? n
+                o.before = k
+                o.visible = table.flag(.focusVisible, for: k) catch false
+                o.beforeParent = table.parent(k) catch null
+                o.beforeIndex = childIndex(k)
+            }
+            unfocus()
+            let l = overlayLayer()
+            let scrim = table.insert(.generic, to: l, at: childIndex(n)) catch panic("kit.ui.control: the layer is gone")
+            table.addClass(scrim, to: Symbol.intern("scrim")) catch {}
+            pipeline.styler.childrenChanged(ref table, for: l)
+            o.scrim = scrim
+        }
+        overlays.append(o)
+        return n
+    }
+
+    /// Closes overlay `id` and every overlay opened after it, the top first, removing their nodes; a modal gives focus
+    /// back to the node focused before it opened when that is still present, else to the next focusable node after
+    /// where it was. Posts nothing (the app did it). Nothing when `id` is no open overlay.
+    public void closeOverlay(ref this, NodeId id) uses alloc {
+        let k = overlayAt(id)
+        return if k < 0
+        while overlays.length > k {
+            closeTop()
+        }
+    }
+
+    /// Whether `id` is an open overlay.
+    public bool overlayOpen(NodeId id) => overlayAt(id) >= 0
+
+    /// The slot in `overlays` of `id`; -1 when it is no open overlay.
+    i64 overlayAt(NodeId id) {
+        for i in 0..overlays.length {
+            return i if overlays[i].id == id
+        }
+        return -1
+    }
+
+    /// The overlay layer, made the root's last child the first time.
+    NodeId overlayLayer(ref this) uses alloc {
+        let l = layer
+        if l is not null {
+            let k = l ?? table.root
+            return k if table.contains(k)
+        }
+        let n = add(.generic, to: table.root, as: "")
+        layer = n
+        return n
+    }
+
+    /// Moves the overlay layer back to the end of the root's children after a node was added to the root.
+    void keepLayerLast(ref this) uses alloc {
+        let l = layer ?? return
+        var c = table.nextSibling(l) catch null
+        return if c is null
+        var count = childIndex(l) + 1
+        while true {
+            let k = c ?? break
+            count += 1
+            c = table.nextSibling(k) catch null
+        }
+        table.relocate(l, to: table.root, at: count - 1) catch {}
+        pipeline.styler.childrenChanged(ref table, for: table.root)
+    }
+
+    /// `n`'s index among its parent's children.
+    i64 childIndex(NodeId n) {
+        let up = (table.parent(n) catch null) ?? return 0
+        var i: i64 = 0
+        var c = table.firstChild(up) catch null
+        while true {
+            let k = c ?? break
+            return i if k == n
+            i += 1
+            c = table.nextSibling(k) catch null
+        }
+        return 0
+    }
+
+    /// Closes the top overlay: forgets the kit's state in it, removes its nodes and, for a modal, gives focus back.
+    void closeTop(ref this) uses alloc {
+        let o = overlays.removeLast()
+        focused = null if contains(o.id, by: focused)
+        armed = null if contains(o.id, by: armed)
+        editing = null if contains(o.id, by: editing)
+        hovered = table.parent(o.id) catch null if contains(o.id, by: hovered)
+        var k: NodeId? = o.id
+        while true {
+            let n = k ?? break
+            let s = i64(n.slot)
+            kinds[s] = .none if s < kinds.length
+            untabbed[s] = false if s < untabbed.length
+            k = uiAfter(table, for: n, until: o.id)
+        }
+        let up = table.parent(o.id) catch null
+        table.remove(o.id) catch {}
+        if let s = o.scrim {
+            hovered = null if contains(s, by: hovered)
+            table.remove(s) catch {}
+        }
+        pipeline.styler.childrenChanged(ref table, for: up ?? table.root)
+        prune()
+        restoreFocus(o) if o.kind == .modal
+    }
+
+    /// Forgets the texts, fields, pictures, progress bars, command bindings and canvases whose nodes were removed.
+    void prune(ref this) {
+        var i: i64 = 0
+        while i < texts.length {
+            if table.contains(texts[i].id) { i += 1 } else { texts.remove(from: i, until: i + 1) }
+        }
+        i = 0
+        while i < fields.length {
+            if table.contains(fields[i].id) { i += 1 } else { fields.remove(from: i, until: i + 1) }
+        }
+        i = 0
+        while i < icons.length {
+            if table.contains(icons[i].id) { i += 1 } else { icons.remove(from: i, until: i + 1) }
+        }
+        i = 0
+        while i < pictures.length {
+            if table.contains(pictures[i].id) { i += 1 } else { pictures.remove(from: i, until: i + 1) }
+        }
+        i = 0
+        while i < progresses.length {
+            if table.contains(progresses[i].id) { i += 1 } else { progresses.remove(from: i, until: i + 1) }
+        }
+        i = 0
+        while i < commandBinds.length {
+            if table.contains(commandBinds[i].id) { i += 1 } else { commandBinds.remove(from: i, until: i + 1) }
+        }
+        pruneCanvases()
+    }
+
+    /// After modal `o` closed: focus goes back to the node focused before it opened when that is still present, else
+    /// to the first focusable node at or after where it was in the scope now on top (the node now at its index in its
+    /// old parent, or past that parent), else to the scope's first; nowhere when nothing was focused.
+    void restoreFocus(ref this, UiOverlay o) uses alloc {
+        let b = o.before ?? return
+        if table.contains(b) {
+            focus(b, by: o.visible)
+            return
+        }
+        let s = scope()
+        var start: NodeId? = null
+        let up = o.beforeParent
+        if up is not null && table.contains(up ?? s) && contains(s, by: up) {
+            let p = up ?? s
+            var c = table.firstChild(p) catch null
+            var i: i64 = 0
+            while i < o.beforeIndex {
+                let k = c ?? break
+                c = table.nextSibling(k) catch null
+                i += 1
+            }
+            start = c ?? uiSkip(table, for: p, until: s)
+        }
+        let next = uiTabFrom(table, through: kinds.span, as: untabbed.span, to: pipeline.layout, at: start, until: s) ?? return
+        focus(next, by: o.visible)
+    }
+
+    /// Closes the top overlay as the user dismissed it, posting one `dismiss` from its root.
+    void dismissTop(ref this, to ref Platform p) uses alloc {
+        Ui.post("dismiss", from: overlays[overlays.length - 1].id, to: ref p)
+        closeTop()
+    }
+
+    /// The slot in `overlays` of the top modal; -1 when none is open.
+    i64 topModal() {
+        var i = overlays.length - 1
+        while i >= 0 {
+            return i if overlays[i].kind == .modal
+            i -= 1
+        }
+        return -1
+    }
+
+    /// The focus scope on top: the top modal's root, or the window root.
+    NodeId scope() {
+        let m = topModal()
+        return m < 0 ? table.root : overlays[m].id
+    }
+
+    /// Whether node `n` is not below modal `m`: on the path from the root to it, in it, or in an overlay above it.
+    bool shown(NodeId n, at i64 m) {
+        return true if contains(n, by: overlays[m].id)
+        for i in m..overlays.length {
+            return true if contains(overlays[i].id, by: n)
+        }
+        return false
+    }
+
+    /// Whether a modal overlay blocks the pointer at `hit`: one is open and `hit` is in neither it nor an overlay above.
+    bool blocked(NodeId? hit) {
+        let m = topModal()
+        return false if m < 0
+        let h = hit ?? return true
+        return !shown(h, at: m)
+    }
+
+    /// The overlays' part of routing, before any control: Escape closes the top overlay; a press outside the top
+    /// `menu` or `tip` closes it, and every one under it it is outside, and goes no further; a press or scroll a modal
+    /// blocks goes no further; the window losing focus closes the `menu` and `tip` overlays above the top modal (and is
+    /// not used up). True when an overlay used `e`.
+    bool routeOverlay(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        return false if overlays.length == 0
+        if e.kind == .key && e.key == "escape" {
+            dismissTop(to: ref p)
+            return true
+        }
+        if e.kind == .focus && e.key == "out" {
+            while overlays.length > 0 && overlays[overlays.length - 1].kind != .modal {
+                dismissTop(to: ref p)
+            }
+            return false
+        }
+        return false if e.kind != .mouseDown && e.kind != .scroll
+        let hit = rawHit(e.x, by: e.y)
+        if e.kind == .mouseDown {
+            var closed = false
+            while overlays.length > 0 {
+                let top = overlays[overlays.length - 1]
+                break if top.kind == .modal || contains(top.id, by: hit)
+                dismissTop(to: ref p)
+                closed = true
+            }
+            return true if closed
+        }
+        return blocked(hit)
+    }
+
+    /// Brings the overlay layer and every overlay up to the window and their anchors (`uiOverlayPlace`); true when that
+    /// set a layout style, so the layout runs again. Allocates nothing when nothing changed.
+    bool placeOverlays(ref this) uses alloc {
+        let l = layer ?? return false
+        return false unless table.contains(l)
+        var s = pipeline.layout.style(l)
+        var restyled = false
+        let zero = Length.points(0.0)
+        let full = Length.percent(100.0)
+        if !(s.position == .absolute && s.inset.inlineStart == zero && s.inset.blockStart == zero && s.inlineSize == full
+             && s.blockSize == zero && s.direction == .ltr && s.display != .none) {
+            s.display = .block
+            s.position = .absolute
+            s.direction = .ltr
+            s.inset = Insets.auto()
+            s.inset.inlineStart = zero
+            s.inset.blockStart = zero
+            s.inlineSize = full
+            s.blockSize = zero
+            pipeline.layout.setStyle(ref table, for: l, to: s) catch {}
+            restyled = true
+        }
+        for k in 0..overlays.length {
+            restyled = placeOverlay(k, to: l) || restyled
+            restyled = placeScrim(overlays[k].scrim) || restyled
+        }
+        return restyled
+    }
+
+    /// Gives scrim `n`, if any, the window's size at the layer's origin; true when that set a layout style.
+    bool placeScrim(ref this, NodeId? n) uses alloc {
+        let id = n ?? return false
+        let zero = Length.points(0.0)
+        let w = Length.points(width)
+        let h = Length.points(height)
+        var s = pipeline.layout.style(id)
+        if s.display == .block && s.position == .absolute && s.inset.inlineStart == zero && s.inset.blockStart == zero
+           && s.inlineSize == w && s.blockSize == h {
+            return false
+        }
+        s.display = .block
+        s.position = .absolute
+        s.inset = Insets.auto()
+        s.inset.inlineStart = zero
+        s.inset.blockStart = zero
+        s.inlineSize = w
+        s.blockSize = h
+        pipeline.layout.setStyle(ref table, for: id, to: s) catch {}
+        return true
+    }
+
+    /// Places overlay `k` in layer `l`; true when that set a layout style.
+    bool placeOverlay(ref this, i64 k, to NodeId l) uses alloc {
+        let id = overlays[k].id
+        let f = pipeline.layout.factor
+        let window = Rect { x: 0, y: 0, w: i32(width * f), h: i32(height * f) }
+        let a = overlays[k].anchor
+        let at = uiOverlayPlace(box(a), for: box(id), through: window, beside: overlays[k].beside, centred: a == table.root)
+        let origin = box(l)
+        let x = Length.points(f64(at.x - origin.x) / f)
+        let y = Length.points(f64(at.y - origin.y) / f)
+        let mw = Length.points(width)
+        let mh = Length.points(height)
+        var s = pipeline.layout.style(id)
+        if s.position == .absolute && s.inset.inlineStart == x && s.inset.blockStart == y && s.maxInlineSize == mw
+           && s.maxBlockSize == mh {
+            return false
+        }
+        s.position = .absolute
+        s.inset = Insets.auto()
+        s.inset.inlineStart = x
+        s.inset.blockStart = y
+        s.maxInlineSize = mw
+        s.maxBlockSize = mh
+        pipeline.layout.setStyle(ref table, for: id, to: s) catch {}
+        return true
+    }
+
+    // ---- focus ring (design language 2, 3.8, 4.4) ----
+
+    /// Brings the focus rings up to the focus: the node with keyboard focus shown (`focusVisible`) gets the ring of its
+    /// layer over its border box, or its `ring-area` part, cut to its scroll views' viewports, and painted with its
+    /// radius; the other ring, and both when there is no such node, are `display: none`. The content's ring is the
+    /// overlay layer's first child, so it paints over all the content and under every overlay; the overlays' ring is the
+    /// layer's last child. Both are out of flow and hit testing passes through them, so a ring changes no layout and
+    /// takes no press. A ring over a fill it would not show on (the accent fill, 4.4) has class `on-accent`. Over a
+    /// scroll view it is inset 2 px (5.6). True when that set a layout style or the tree; allocates nothing when
+    /// nothing changed. The pipeline keeps the ring on its owner's radius as the owner restyles.
+    bool placeRing(ref this) uses alloc {
+        let owner = ringOwner()
+        if owner is null {
+            let a = hideRing(ring)
+            let b = hideRing(overRing)
+            return a || b
+        }
+        let o = owner ?? table.root
+        var inOverlay = false
+        for v in overlays {
+            inOverlay = true if contains(v.id, by: o)
+        }
+        var made = false
+        if inOverlay && overRing is null {
+            overRing = makeRing(at: -1)
+            made = true
+        } else if !inOverlay && ring is null {
+            ring = makeRing(at: 0)
+            made = true
+        }
+        let r = (inOverlay ? overRing : ring) ?? o
+        made = keepRingLast() || made
+        var restyled = hideRing(inOverlay ? ring : overRing) || made
+        restyled = ringClass(r, for: o, made: made) || restyled
+        pipeline.borrower = r
+        pipeline.lender = o
+        var at = ringRect(o)
+        if (table.role(o) catch Role.generic) == .scrollView {
+            let inset = i32(uiRingInset * pipeline.layout.factor)
+            at = Rect { x: at.x + inset, y: at.y + inset, w: at.w - 2 * inset, h: at.h - 2 * inset }
+        }
+        if at.isEmpty || at.w <= 0 || at.h <= 0 {
+            return hideRing(r) || restyled
+        }
+        return showRing(r, at: at) || restyled
+    }
+
+    /// The node the focus ring goes over: the focused node when its focus is shown, its active row for a list, its
+    /// `ring-area` part when it has one; null when focus is not shown, or shown by other means: a text field or area
+    /// (its border), a split divider (its line) and a menu's item (its highlight).
+    NodeId? ringOwner(ref this) {
+        return null if windowOut
+        let f = focused ?? return null
+        return null unless table.contains(f)
+        return null unless table.flag(.focusVisible, for: f) catch false
+        let k = behaviour(f)
+        return null if k == .field || k == .split
+        for v in overlays {
+            return null if v.kind == .menu && contains(v.id, by: f)
+        }
+        if k == .list {
+            let row = rowAt(f, at: activeRow(f))
+            return row if row is not null
+        }
+        return part(f, as: "ring-area") ?? f
+    }
+
+    /// `n`'s border box in device pixels where it shows: moved by and cut to each scroll view it is in.
+    Rect ringRect(ref this, NodeId n) {
+        var r = box(n)
+        var k = table.parent(n) catch null
+        while true {
+            let a = k ?? break
+            if (table.role(a) catch Role.generic) == .scrollView {
+                r.x -= scroll.x(a)
+                r.y -= scroll.y(a)
+                r = r.intersection(box(a))
+            }
+            k = table.parent(a) catch null
+        }
+        return r
+    }
+
+    /// A focus ring at child `index` of the overlay layer (-1: last), hidden; hit testing passes through it.
+    NodeId makeRing(ref this, at i64 index) uses alloc {
+        let l = overlayLayer()
+        let n = index < 0 ? (table.append(.generic, to: l) catch panic("kit.ui.control: the layer is gone"))
+                           : (table.insert(.generic, to: l, at: index) catch panic("kit.ui.control: the layer is gone"))
+        table.addClass(n, to: Symbol.intern("focus-ring")) catch {}
+        pipeline.styler.childrenChanged(ref table, for: l)
+        pipeline.layout.passThrough.append(n)
+        return n
+    }
+
+    /// Moves the overlays' ring back to the end of the layer after an overlay opened; true when it moved.
+    bool keepRingLast(ref this) uses alloc {
+        let r = overRing ?? return false
+        let l = layer ?? return false
+        return false if (table.nextSibling(r) catch null) is null
+        var count: i64 = 0
+        var c = table.firstChild(l) catch null
+        while true {
+            let k = c ?? break
+            count += 1
+            c = table.nextSibling(k) catch null
+        }
+        table.relocate(r, to: l, at: count - 1) catch {}
+        pipeline.styler.childrenChanged(ref table, for: l)
+        return true
+    }
+
+    /// Gives ring `r` class `on-accent` when `owner`'s computed fill is opaque and the ring's `focus` colour would not
+    /// show on it (contrast under 3:1, design 3.8 and 4.4: an accent fill, rest, hover or pressed), and takes it away
+    /// when not; decided from the fill, never the owner's classes. The `focus` colour is the ring's own while it has no
+    /// `on-accent`, kept for while it has. A ring `made` this round is not styled yet and waits a round. True when it
+    /// changed.
+    bool ringClass(ref this, NodeId r, for NodeId owner, bool made) uses alloc {
+        return false if made
+        let c = Symbol.intern("on-accent")
+        let has = table.hasClass(r, for: c) catch false
+        ringFocus = pipeline.styler.computed(r).paint.borderColor if !has
+        let fill = pipeline.styler.computed(owner).paint.background
+        let focus = ringFocus
+        let want = fill.a == 255 && focus.a == 255 && uiContrast(fill, to: focus) < 3.0
+        return false if has == want
+        if want {
+            table.addClass(r, to: c) catch {}
+        } else {
+            table.removeClass(r, for: c) catch {}
+        }
+        pipeline.styler.classChanged(ref table, for: r, at: c)
+        return true
+    }
+
+    /// Hides ring `r`, if any; true when that set a layout style.
+    bool hideRing(ref this, NodeId? r) uses alloc {
+        let n = r ?? return false
+        var s = pipeline.layout.style(n)
+        return false if s.display == .none
+        s.display = .none
+        pipeline.layout.setStyle(ref table, for: n, to: s) catch {}
+        return true
+    }
+
+    /// Shows ring `r` over `at` (device pixels, window coordinates); true when that set a layout style.
+    bool showRing(ref this, NodeId r, at Rect at) uses alloc {
+        let f = pipeline.layout.factor
+        let origin = box(layer ?? r)
+        let x = Length.points(f64(at.x - origin.x) / f)
+        let y = Length.points(f64(at.y - origin.y) / f)
+        let w = Length.points(f64(at.w) / f)
+        let h = Length.points(f64(at.h) / f)
+        var s = pipeline.layout.style(r)
+        if s.display == .block && s.position == .absolute && s.inset.inlineStart == x && s.inset.blockStart == y
+           && s.inlineSize == w && s.blockSize == h {
+            return false
+        }
+        s.display = .block
+        s.position = .absolute
+        s.inset = Insets.auto()
+        s.inset.inlineStart = x
+        s.inset.blockStart = y
+        s.inlineSize = w
+        s.blockSize = h
+        pipeline.layout.setStyle(ref table, for: r, to: s) catch {}
+        return true
+    }
+
+    /// Tells the field or area at `node`, if it is one, whether it has the keyboard.
+    void focusField(ref this, NodeId node, to bool on) {
+        let k = fieldAt(node)
+        fields[k].field.focused = on && !windowOut if k >= 0
+    }
+
+    /// Gives `e` to the field or area at `n`; posts `change` once when its text changed. True when it used `e`.
+    bool edit(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+        let k = fieldAt(n)
+        return false if k < 0
+        let before = fields[k].field.content
+        let used = fields[k].field.handle(e, to: ref p)
+        if fields[k].field.content != before {
+            syncRows(k)
+            Ui.post("change", from: n, to: ref p)
+        }
+        return used
+    }
+
+    /// Gives pointer event `e` to the field at `n`, its position moved onto the field's layout: the row under it (the
+    /// first above the rows, the last below), x from where that row's line starts.
+    bool editPointer(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+        let j = fieldAt(n)
+        return false if j < 0
+        let k = pipeline.layout.factor
+        var row: i64 = 0
+        for i in 0..fields[j].rows.length {
+            let b = pipeline.layout.contentBox(ref table, for: fields[j].rows[i])
+            row = i if i == 0 || e.y >= f64(b.y) / k
+        }
+        let r = pipeline.layout.contentBox(ref table, for: fields[j].rows[row])
+        let left = row < fields[j].lefts.length ? fields[j].lefts[row] : 0.0
+        var m = e
+        m.x = e.x - f64(r.x) / k - left
+        m.y = (f64(row) + 0.5) * fields[j].field.layout.lineHeight
+        return edit(n, from: m, to: ref p)
+    }
+
+    /// Posts control event `key` (`press`, `change`, …) from `node` on `p`'s event queue (R7a).
+    public static void post(string key, from NodeId node, to ref Platform p) uses alloc {
+        p.post(PlatformEvent { kind: .control, key: key, source: Access.key(node) })
+    }
+
+    // ---- the loop ----
+
+    /// Gives `e` to the controls; true when a control used it, so the app does not. A `resize` sets the window size;
+    /// a `mouseMove` moves hover and sets the pointer (plan "Pointer and hover"); a `settings` copies the platform's
+    /// appearance settings into `pipeline` (as the first frame does); a `focus out` hides the focus ring and the focused
+    /// field's caret until `focus in`. None is used up. A key chord no
+    /// control uses is looked up in the commands (R7a): an enabled command's chord posts one `command` control event,
+    /// the id in `text`, and is used; any other chord returns false and passes on to the app.
+    public bool handle(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        return true if route(e, to: ref p)
+        return false if e.kind != .key
+        let c = commands.forChord(e.key) ?? return false
+        return false unless c.enabled
+        p.post(PlatformEvent { kind: .control, key: "command", text: c.id })
+        return true
+    }
+
+    /// `handle` before the command lookup: true when a control used `e`.
+    bool route(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        return true if routeOverlay(e, to: ref p)
+        return true if routeCanvas(e, to: ref p)
+        if e.kind == .resize {
+            width = e.x
+            height = e.y
+        } else if e.kind == .mouseMove {
+            hover(at: e.x, by: e.y, to: ref p)
+            if dragging >= 0 {
+                dragTo(e, to: ref p)
+                return true
+            }
+            if splitDrag >= 0 {
+                dragSplit(e, to: ref p)
+                return true
+            }
+            if editing is not null {
+                let _ = editPointer(editing ?? return false, from: e, to: ref p)
+                return true
+            }
+            return moveCanvas(e, to: ref p)
+        } else if e.kind == .tick {
+            progressTime = e.x
+            if let n = focused {
+                let _ = edit(n, from: e, to: ref p)
+            }
+        } else if e.kind == .focus {
+            windowOut = e.key == "out"
+            if let n = focused {
+                let _ = edit(n, from: e, to: ref p)
+            }
+        } else if e.kind == .settings {
+            readSettings(from: ref p)
+        } else if e.kind == .scroll {
+            return wheel(e, to: ref p)
+        } else if e.kind == .mouseDown && e.button == 0 {
+            return pointerDown(e, to: ref p)
+        } else if e.kind == .mouseUp && e.button == 0 {
+            return pointerUp(e, to: ref p)
+        } else if e.kind == .key && (e.key == "tab" || e.key == "shift-tab") {
+            let next = uiTabTarget(table, through: kinds.span, as: untabbed.span, to: pipeline.layout, from: focused, by: e.key == "shift-tab",
+                                   until: scope()) ?? return false
+            focus(next, by: true)
+            return true
+        } else if e.kind == .key || e.kind == .text {
+            let n = focused ?? return false
+            let kind = behaviour(n)
+            if kind == .field {
+                return false if table.flag(.disabled, for: n) catch true
+                if uiSubmitKey(e) && fields[fieldAt(n)].field.singleLine {
+                    Ui.post("submit", from: n, to: ref p)
+                    return true
+                }
+                return edit(n, from: e, to: ref p) || e.kind == .text
+            }
+            return true if keyFor(n, from: e, to: ref p)
+            var up = table.parent(n) catch null
+            while true {
+                let a = up ?? break
+                return true if keyFor(a, from: e, to: ref p, by: false)
+                up = table.parent(a) catch null
+            }
+            return false
+        }
+        return false
+    }
+
+    /// A key or text event for control `n`, the focused one or (`own` false) an ancestor of it (R7a): true when its
+    /// behaviour used it. An ancestor gives only the keys of a scroll view, bar, divider or list.
+    bool keyFor(ref this, NodeId n, from PlatformEvent e, to ref Platform p, by bool own = true) uses alloc {
+        let kind = behaviour(n)
+        return scrollKey(n, from: e, to: ref p) if kind == .scroll || kind == .range
+        return splitKey(n, from: e, to: ref p) if kind == .split
+        return listKey(n, from: e, to: ref p) if kind == .list
+        return false if !own
+        return false if !((kind == .press && uiPressKey(e)) || (kind == .toggle && uiToggleKey(e)))
+        return false if table.flag(.disabled, for: n) catch true
+        perform(n, to: ref p)
+        return true
+    }
+
+    /// Posts `e` from a canvas when it is raw input for one: a key or text event while an enabled canvas has focus
+    /// (not while `passOn` hands one back), a press or scroll over an enabled canvas, the release after a press on one.
+    /// A press focuses the canvas (not visibly) when it is in tab order. True when it posted.
+    bool routeCanvas(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        pruneCanvases()
+        if e.kind == .key || e.kind == .text {
+            let n = focused ?? return false
+            return false if passing || behaviour(n) != .canvas || (table.flag(.disabled, for: n) catch true)
+            postRaw(e, as: e.kind == .key ? "key" : "text", from: n, to: ref p)
+            return true
+        }
+        if e.kind == .mouseUp {
+            let held = canvasHeld ?? return false
+            canvasHeld = null
+            postRaw(e, as: "up", from: held, to: ref p)
+            return true
+        }
+        return false if e.kind != .mouseDown && e.kind != .scroll
+        let n = controlAt(e.x, by: e.y) ?? return false
+        return false if behaviour(n) != .canvas || (table.flag(.disabled, for: n) catch true)
+        if e.kind == .scroll {
+            postRaw(e, as: "scroll", from: n, to: ref p)
+            return true
+        }
+        focus(n, by: false) unless untabbed[i64(n.slot)]
+        canvasHeld = n
+        postRaw(e, as: "down", from: n, to: ref p)
+        return true
+    }
+
+    /// Forgets the canvases whose nodes were removed from the table, and the pointer's hold on one. Allocates nothing.
+    void pruneCanvases(ref this) {
+        var i: i64 = 0
+        while i < canvases.length {
+            if table.contains(canvases[i].id) {
+                i += 1
+            } else {
+                canvases.remove(from: i, until: i + 1)
+            }
+        }
+        let held = canvasHeld ?? return
+        canvasHeld = null unless table.contains(held)
+    }
+
+    /// A pointer move as a canvas's `drag` (the pointer is down on it) or `move` (it is over an enabled one); true
+    /// when it posted.
+    bool moveCanvas(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        let held = canvasHeld
+        if held is not null {
+            postRaw(e, as: "drag", from: held ?? return false, to: ref p)
+            return true
+        }
+        let n = controlAt(e.x, by: e.y) ?? return false
+        return false if behaviour(n) != .canvas || (table.flag(.disabled, for: n) catch true)
+        postRaw(e, as: "move", from: n, to: ref p)
+        return true
+    }
+
+    /// Posts raw event `e` as control event `key` from canvas `n`: a key's chord in `text`, a pointer in points from
+    /// the top left of the canvas's border box, the rest as `e` had it.
+    void postRaw(ref this, PlatformEvent e, as string key, from NodeId n, to ref Platform p) uses alloc {
+        var m = e
+        m.kind = .control
+        m.key = key
+        m.source = Access.key(n)
+        if e.kind == .key {
+            m.text = e.key
+        } else if e.kind != .text {
+            let r = pipeline.layout.borderBox(ref table, for: n)
+            let k = pipeline.layout.factor
+            m.x = e.x - f64(r.x) / k
+            m.y = e.y - f64(r.y) / k
+        }
+        p.post(m)
+    }
+
+    /// The nearest node at or above the one under (`x`, `y`) that has a behaviour.
+    NodeId? controlAt(ref this, f64 x, by f64 y) uses alloc {
+        var n = hitAt(x, by: y)
+        while true {
+            let c = n ?? return null
+            return c if behaviour(c) != .none
+            n = table.parent(c) catch null
+        }
+    }
+
+    // ---- scrolling (plan "Control behaviour struct", Range and Scroll) ----
+
+    /// Asks bar `b` for `target`, held to its range. A scroll view's bar moves there; a standalone bar only posts the
+    /// offset asked, and stays. Posts one `scroll` control event; false, posting nothing, when the bar is already there.
+    bool moveBar(ref this, i64 b, to f64 target, through ref Platform p) uses alloc {
+        let asked = uiScrollClamp(target, by: uiScrollMax(bars[b].content, by: bars[b].viewport))
+        return false if asked == bars[b].offset
+        if bars[b].view is null {
+            let h = bars[b].horizontal
+            p.post(PlatformEvent { kind: .control, key: "scroll", source: Access.key(bars[b].id), x: h ? asked : 0.0, y: h ? 0.0 : asked })
+            return true
+        }
+        let v = bars[b].view ?? return false
+        bars[b].offset = asked
+        scrollDirty = true
+        let k = viewAt(v)
+        p.post(PlatformEvent { kind: .control, key: "scroll", source: Access.key(v), x: bars[views[k].inline].offset,
+                               y: bars[views[k].block].offset })
+        return true
+    }
+
+    /// A scroll wheel or trackpad scroll: moves the nearest scroll view (or standalone bar) under the pointer that can
+    /// move the way it points. Positive `dy` is content moving down, so the offset falls.
+    bool wheel(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        var n = hitAt(e.x, by: e.y)
+        while true {
+            let c = n ?? return false
+            n = table.parent(c) catch null
+            continue if table.flag(.disabled, for: c) catch true
+            let b = barAt(c)
+            if b >= 0 && bars[b].view is null {
+                let d = bars[b].horizontal ? e.dx : e.dy
+                return true if moveBar(b, to: bars[b].offset - d, through: ref p)
+            }
+            let v = viewAt(c)
+            if v >= 0 {
+                let a = moveBar(views[v].inline, to: bars[views[v].inline].offset - e.dx, through: ref p)
+                let d = moveBar(views[v].block, to: bars[views[v].block].offset - e.dy, through: ref p)
+                return true if a || d
+            }
+        }
+    }
+
+    /// A key chord for the focused scroll view or standalone bar `n`: false when it is none of its keys or it is
+    /// already at the end the key asks for, so the app gets it.
+    bool scrollKey(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+        return false if e.kind != .key
+        return false if table.flag(.disabled, for: n) catch true
+        let v = viewAt(n)
+        var used = false
+        for i in 0..2 {
+            let b = v >= 0 ? (i == 0 ? views[v].block : views[v].inline) : barAt(n)
+            break if b < 0
+            let paged = v < 0 || i == 0
+            let t = uiScrollKey(e.key, for: bars[b].horizontal, by: paged, at: bars[b].offset,
+                                from: uiScrollMax(bars[b].content, by: bars[b].viewport), through: bars[b].viewport)
+            if t is not null {
+                used = moveBar(b, to: t ?? 0.0, through: ref p) || used
+            }
+            break if v < 0
+        }
+        return used
+    }
+
+    /// Asks split `k`'s divider for `target`, held to the limits. Posts one `split` control event; false, posting
+    /// nothing, when it is already there or has no room yet.
+    bool moveSplit(ref this, i64 k, to f64 target, through ref Platform p) uses alloc {
+        let room = uiSplitRoom(splits[k].total)
+        return false if room <= 0.0
+        let asked = uiSplitClamp(target, by: room)
+        return false if asked == splits[k].pos
+        splits[k].pos = asked
+        splits[k].ratio = asked / room
+        let h = splits[k].horizontal
+        p.post(PlatformEvent { kind: .control, key: "split", source: Access.key(splits[k].id), x: h ? asked : 0.0, y: h ? 0.0 : asked })
+        return true
+    }
+
+    /// A key chord for the focused divider `n`: false when it is none of its keys or the divider is already at the end
+    /// the key asks for, so the app gets it.
+    bool splitKey(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+        return false if e.kind != .key
+        return false if table.flag(.disabled, for: n) catch true
+        let k = splitAt(n)
+        return false if k < 0
+        let t = uiSplitKey(e.key, for: splits[k].horizontal, at: splits[k].pos, from: uiSplitRoom(splits[k].total)) ?? return false
+        return moveSplit(k, to: t, through: ref p)
+    }
+
+    // ---- lists (plan "Virtualized list contract") ----
+
+    /// A key chord for the focused list `n`: false when it is none of its keys or changes nothing, so the app gets it.
+    bool listKey(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+        return false if e.kind != .key
+        return false if table.flag(.disabled, for: n) catch true
+        let k = listAt(n)
+        return false if k < 0 || lists[k].count == 0
+        let b = views[lists[k].view].block
+        let page = uiListPage(bars[b].viewport, by: lists[k].rowHeight)
+        let t = uiListKey(e.key, at: lists[k].active, for: lists[k].count, by: page) ?? return false
+        return moveActive(k, to: t, by: e.key.startsWith("shift-"), through: ref p)
+    }
+
+    /// A click in list `n` selects the row under it, or, with Shift, extends the selection to it.
+    void pressList(ref this, NodeId n, at PlatformEvent e, to ref Platform p) uses alloc {
+        let k = listAt(n)
+        return if k < 0
+        var c = hitAt(e.x, by: e.y)
+        while true {
+            let h = c ?? return
+            let up = table.parent(h) catch null
+            if uiSame(up, as: lists[k].content) {
+                let x = rowIndex(h)
+                return if x < 0
+                let _ = moveActive(k, to: x, by: e.shift, through: ref p)
+                return
+            }
+            c = up
+        }
+    }
+
+    /// Makes row `x` list `k`'s focused row and, unless `extend`, its anchor; scrolls it into view and posts one
+    /// `select`. False, posting nothing, when that changes nothing.
+    bool moveActive(ref this, i64 k, to i64 x, by bool extend, through ref Platform p) uses alloc {
+        let held = lists[k].anchor >= 0 ? lists[k].anchor : (lists[k].active >= 0 ? lists[k].active : x)
+        let anchor = extend ? held : x
+        return false if x == lists[k].active && anchor == lists[k].anchor
+        lists[k].active = x
+        lists[k].anchor = anchor
+        let b = views[lists[k].view].block
+        let rh = lists[k].rowHeight
+        let top = f64(x) * rh
+        let o = bars[b].offset
+        var t = o
+        t = top if top < o
+        t = top + rh - bars[b].viewport if top + rh > o + bars[b].viewport
+        if t != o {
+            let _ = moveBar(b, to: t, through: ref p)
+        }
+        p.post(PlatformEvent { kind: .control, key: "select", source: Access.key(lists[k].id), x: f64(x), y: f64(anchor) })
+        return true
+    }
+
+    /// Reads each list's row count from `rows` and brings its pool up to it and to the viewport: the content gets the
+    /// rows' height; the pool grows to the visible rows plus the overscan (only when the viewport grew); rows outside
+    /// the window over the scroll offset are freed, unless focus or a field's pointer hold is in them; each row of the
+    /// window not in the pool takes a free row; a row whose index changed is bound; each row gets its place, its
+    /// selection flag and its box, and the rows go in index order. True when a node changed, so the frame lays out
+    /// again. Allocates nothing when nothing changed.
+    bool syncLists(ref this) uses alloc {
+        binds.clear()
+        var changed = false
+        for k in 0..lists.length {
+            changed = syncList(k) || changed
+        }
+        return changed
+    }
+
+    /// `syncLists` for list `k`.
+    bool syncList(ref this, i64 k) uses alloc {
+        let rh = lists[k].rowHeight
+        let b = views[lists[k].view].block
+        var changed = sizeList(k)
+        let n = lists[k].count
+        let visible = uiListVisible(bars[b].viewport, by: rh)
+        let want = visible > 0 ? visible + 2 * uiListOverscan : 0
+        while lists[k].rows.length < want {
+            let row = add(.listItem, to: lists[k].content, as: "")
+            table.addCapability(.choice, for: row) catch {}
+            lists[k].rows.append(UiRow { id: row })
+            changed = true
+        }
+        var held: i64 = 0
+        for i in 0..lists[k].rows.length {
+            let row = lists[k].rows[i].id
+            if lists[k].rows[i].index >= n {
+                lists[k].rows[i].index = -1
+                editing = null if contains(row, by: editing)
+                focus(lists[k].id, by: false) if contains(row, by: focused)
+            }
+            held += 1 if lists[k].rows[i].index >= 0 && holds(row)
+        }
+        let room = lists[k].rows.length - held
+        let length = room < n ? room : n
+        let start = uiListStart(bars[b].offset, by: rh, for: n, at: length)
+        let end = start + length
+        for i in 0..lists[k].rows.length {
+            let x = lists[k].rows[i].index
+            continue if x < 0 || (x >= start && x < end) || holds(lists[k].rows[i].id)
+            lists[k].rows[i].index = -1
+        }
+        for x in start..end {
+            continue if rowAt(lists[k].id, at: x) is not null
+            var free: i64 = -1
+            for i in 0..lists[k].rows.length {
+                continue if lists[k].rows[i].index >= 0
+                free = i if free < 0 || lists[k].rows[i].shown == x
+            }
+            lists[k].rows[free].index = x if free >= 0
+        }
+        for i in 0..lists[k].rows.length {
+            let x = lists[k].rows[i].index
+            continue if x < 0 || x == lists[k].rows[i].shown
+            lists[k].rows[i].shown = x
+            binds.append(UiBind { row: lists[k].rows[i].id, index: x })
+            bound += 1
+            changed = true
+        }
+        for i in 0..lists[k].rows.length {
+            changed = placeRow(k, at: i) || changed
+        }
+        return orderRows(k) || changed
+    }
+
+    /// Sets list `k`'s row count to `n` (none below 0), as `uiFrame` read it from the app.
+    void setRows(ref this, i64 k, to i64 n) {
+        lists[k].count = n < 0 ? 0 : n
+    }
+
+    /// Holds list `k`'s selection to its row count and gives its content the rows' height (a positioned box, so the
+    /// rows are placed in it); true when that set a layout style.
+    bool sizeList(ref this, i64 k) uses alloc {
+        let n = lists[k].count
+        lists[k].active = n - 1 if lists[k].active >= n
+        lists[k].anchor = n - 1 if lists[k].anchor >= n
+        let id = lists[k].content
+        var s = pipeline.layout.style(id)
+        let h = f64(n) * lists[k].rowHeight
+        return false if s.position == .relative && s.blockSize.unit == .points && s.blockSize.value == h
+        s.position = .relative
+        s.blockSize = Length.points(h)
+        pipeline.layout.setStyle(ref table, for: id, to: s) catch {}
+        return true
+    }
+
+    /// Gives pool row `i` of list `k` its place capability and selection flag, and its box: the full width at its row's
+    /// top, or, free, none. True when that set a layout style.
+    bool placeRow(ref this, i64 k, at i64 i) uses alloc {
+        let id = lists[k].rows[i].id
+        let x = lists[k].rows[i].index
+        let rh = lists[k].rowHeight
+        setFlag(.selected, for: id, to: inSelection(k, at: x))
+        var s = pipeline.layout.style(id)
+        if x < 0 {
+            return false if s.display == .none
+            s.display = .none
+            pipeline.layout.setStyle(ref table, for: id, to: s) catch {}
+            return true
+        }
+        table.setPlace(id, to: AxPlace { index: x, count: lists[k].count, level: 0 }) catch {}
+        let top = f64(x) * rh
+        let at = s.inset.blockStart
+        let w = s.inlineSize
+        let h = s.blockSize
+        if s.display != .none && s.position == .absolute && at.unit == .points && at.value == top && s.inset.inlineStart.unit == .points
+           && s.inset.inlineStart.value == 0.0 && w.unit == .percent && w.value == 100.0 && h.unit == .points && h.value == rh {
+            return false
+        }
+        if s.display == .none {
+            let d = pipeline.styler.computed(id).layout.display
+            s.display = d == .none ? Display.block : d
+        }
+        s.position = .absolute
+        s.inset.blockStart = Length.points(top)
+        s.inset.inlineStart = Length.points(0.0)
+        s.inlineSize = Length.percent(100.0)
+        s.blockSize = Length.points(rh)
+        pipeline.layout.setStyle(ref table, for: id, to: s) catch {}
+        return true
+    }
+
+    /// Puts list `k`'s pool in row order, free rows last, and its content's children in the same order; true when a row
+    /// moved. Moves only the rows out of order.
+    bool orderRows(ref this, i64 k) uses alloc {
+        let len = lists[k].rows.length
+        for i in 0..len {
+            var j = i
+            while j > 0 && uiRowKey(lists[k].rows[j - 1]) > uiRowKey(lists[k].rows[j]) {
+                let r = lists[k].rows[j]
+                lists[k].rows[j] = lists[k].rows[j - 1]
+                lists[k].rows[j - 1] = r
+                j -= 1
+            }
+        }
+        let content = lists[k].content
+        var moved = false
+        var c = table.firstChild(content) catch null
+        for i in 0..len {
+            let id = lists[k].rows[i].id
+            if !uiSame(c, as: id) {
+                table.relocate(id, to: content, at: i) catch {}
+                moved = true
+            }
+            c = table.nextSibling(id) catch null
+        }
+        pipeline.styler.childrenChanged(ref table, for: content) if moved
+        return moved
+    }
+
+    /// Where pointer event `e` is along split `k`, in points from the start of its box.
+    f64 alongSplit(ref this, i64 k, at PlatformEvent e) {
+        let r = pipeline.layout.contentBox(ref table, for: splits[k].id)
+        let f = pipeline.layout.factor
+        return splits[k].horizontal ? e.x - f64(r.x) / f : e.y - f64(r.y) / f
+    }
+
+    /// A press on a divider takes hold of it and focuses it (not visibly). True when the press landed on an enabled one.
+    bool pressSplit(ref this, PlatformEvent e) uses alloc {
+        var n = hitAt(e.x, by: e.y)
+        while true {
+            let c = n ?? return false
+            n = table.parent(c) catch null
+            let k = splitAt(c)
+            continue if k < 0
+            return false if table.flag(.disabled, for: c) catch true
+            focus(c, by: false)
+            splitDrag = k
+            splits[k].dragging = true
+            splitGrab = alongSplit(k, at: e) - splits[k].pos
+            setFlag(.pressed, for: c, to: true)
+            return true
+        }
+    }
+
+    /// The divider dragged to pointer event `e`: it keeps the distance it was taken at from the pointer.
+    void dragSplit(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        let k = splitDrag
+        let _ = moveSplit(k, to: alongSplit(k, at: e) - splitGrab, through: ref p)
+    }
+
+    /// The pointer shape of split `k`'s divider.
+    PointerShape splitShape(i64 k) => splits[k].horizontal ? .resizeLeftRight : .resizeUpDown
+
+    /// The nearest node at or above the one under (`x`, `y`): the deepest hit, or null; null too when a modal overlay
+    /// blocks it.
+    NodeId? hitAt(ref this, f64 x, by f64 y) uses alloc {
+        let hit = rawHit(x, by: y)
+        return blocked(hit) ? null : hit
+    }
+
+    /// The deepest node under (`x`, `y`), modal or not.
+    NodeId? rawHit(ref this, f64 x, by f64 y) uses alloc {
+        let k = pipeline.layout.factor
+        return pipeline.layout.hitTest(ref table, at: i32(x * k), by: i32(y * k), through: scroll)
+    }
+
+    /// A press on a scroll bar: on its thumb it starts a drag; in the track it pages one viewport towards the
+    /// pointer. True when the press landed on an enabled bar. A standalone bar takes focus, a view's bar its view.
+    bool pressBar(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        let hit = hitAt(e.x, by: e.y)
+        var n = hit
+        while true {
+            let c = n ?? return false
+            n = table.parent(c) catch null
+            let b = barAt(c)
+            continue if b < 0
+            return false if table.flag(.disabled, for: c) catch true
+            focus(bars[b].view ?? c, by: false)
+            let pos = along(b, at: e)
+            if uiSame(hit, as: bars[b].thumb) {
+                dragging = b
+                grab = pos - bars[b].shownStart
+                setFlag(.pressed, for: bars[b].id, to: true)
+            } else if pos < bars[b].shownStart {
+                let _ = moveBar(b, to: bars[b].offset - bars[b].viewport, through: ref p)
+            } else {
+                let _ = moveBar(b, to: bars[b].offset + bars[b].viewport, through: ref p)
+            }
+            return true
+        }
+    }
+
+    /// Where pointer event `e` is along bar `b`, in points from the start of its track.
+    f64 along(ref this, i64 b, at PlatformEvent e) {
+        let r = pipeline.layout.contentBox(ref table, for: bars[b].id)
+        let k = pipeline.layout.factor
+        return bars[b].horizontal ? e.x - f64(r.x) / k : e.y - f64(r.y) / k
+    }
+
+    /// The thumb dragged to pointer event `e`: asks for the offset its place stands for, linear along the room the
+    /// thumb has.
+    void dragTo(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        let b = dragging
+        let start = along(b, at: e) - grab
+        let _ = moveBar(b, to: uiThumbOffset(start, by: uiScrollMax(bars[b].content, by: bars[b].viewport),
+                                             through: bars[b].track - bars[b].shownLen), through: ref p)
+    }
+
+    /// Does what a click or key does to control `n`: a button posts `press`; a checkbox flips its tick and posts
+    /// `change`; one bound to a command posts `command`, the id in `text`, instead.
+    void perform(ref this, NodeId n, to ref Platform p) uses alloc {
+        let id = boundTo(n)
+        if id != "" {
+            p.post(PlatformEvent { kind: .control, key: "command", text: id, source: Access.key(n) })
+        } else if behaviour(n) == .toggle {
+            setTicked(n, to: !ticked(n))
+            Ui.post("change", from: n, to: ref p)
+        } else {
+            Ui.post("press", from: n, to: ref p)
+        }
+    }
+
+    /// A primary press on an enabled control focuses it (not visibly); on a button or checkbox it also arms it.
+    bool pointerDown(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        return true if pressBar(e, to: ref p)
+        return true if pressSplit(e)
+        let n = controlAt(e.x, by: e.y) ?? return false
+        return false if table.flag(.disabled, for: n) catch true
+        focus(n, by: false) unless untabbed[i64(n.slot)]
+        if behaviour(n) == .field {
+            editing = n
+            let _ = editPointer(n, from: e, to: ref p)
+            return true
+        }
+        if behaviour(n) == .list {
+            pressList(n, at: e, to: ref p)
+            return true
+        }
+        if behaviour(n) == .press || behaviour(n) == .toggle {
+            armed = n
+            setFlag(.pressed, for: n, to: true)
+        }
+        return true
+    }
+
+    /// Letting go over the control the press armed performs it; anywhere else cancels it.
+    bool pointerUp(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        if dragging >= 0 {
+            setFlag(.pressed, for: bars[dragging].id, to: false)
+            dragging = -1
+            return true
+        }
+        if splitDrag >= 0 {
+            setFlag(.pressed, for: splits[splitDrag].divider, to: false)
+            splits[splitDrag].dragging = false
+            splitDrag = -1
+            return true
+        }
+        if editing is not null {
+            let _ = editPointer(editing ?? return false, from: e, to: ref p)
+            editing = null
+            return true
+        }
+        let a = armed ?? return false
+        armed = null
+        setFlag(.pressed, for: a, to: false)
+        perform(a, to: ref p) if uiSame(controlAt(e.x, by: e.y), as: a)
+        return true
+    }
+
+    /// Moves `.hover` to the node under (`x`, `y`) and its ancestors, and sets the pointer to the shape that node
+    /// claims: the text I-beam inside a text input, the arrow elsewhere. Hover changes only when it differs; the
+    /// pointer is set on every move, so a shape AppKit set behind the program's back (the hidden input view's
+    /// I-beam) lasts no longer than one move. The Ui owns the shape: its fields set none on a move.
+    void hover(ref this, at f64 x, by f64 y, to ref Platform p) uses alloc {
+        let hit = hitAt(x, by: y)
+        if !uiSame(hit, as: hovered) {
+            var old = hovered
+            while true {
+                let n = old ?? break
+                setFlag(.hover, for: n, to: false) unless contains(n, by: hit)
+                old = table.parent(n) catch null
+            }
+            var now = hit
+            while true {
+                let n = now ?? break
+                setFlag(.hover, for: n, to: true)
+                now = table.parent(n) catch null
+            }
+            hovered = hit
+        }
+        p.setPointer(splitDrag >= 0 ? splitShape(splitDrag) : pointerOver(hit))
+    }
+
+    /// Whether `node` is `hit` or one of its ancestors.
+    bool contains(NodeId node, by NodeId? hit) {
+        var k = hit
+        while true {
+            let n = k ?? break
+            return true if n == node
+            k = table.parent(n) catch null
+        }
+        return false
+    }
+
+    /// The pointer shape over `hit`: text inside a text input, a resize shape over a divider, else the arrow.
+    PointerShape pointerOver(NodeId? hit) {
+        var k = hit
+        while true {
+            let n = k ?? break
+            return .text if (table.role(n) catch Role.generic) == .textInput
+            let d = splitAt(n)
+            return splitShape(d) if d >= 0
+            k = table.parent(n) catch null
+        }
+        return .arrow
+    }
+
+    /// Draws a frame on `p` when something changed since the last: style, shape new and changed text, layout, place
+    /// glyph runs, record and present; then publishes the accessibility tree to the window (VoiceOver and a
+    /// `--driver` client read it). Does nothing before the first `resize`. Lists' rows are left as they are: an app
+    /// with a list draws through `uiFrame`.
+    public void frame(ref this, to ref Platform p) uses alloc, console, suspend {
+        return unless beginFrame(through: ref p)
+        endFrame(to: ref p)
+    }
+
+    /// The first half of a frame: style, shape, lay out and bring the scroll bars, splits and progress bars up to it;
+    /// before layout each list's content gets its rows' height. False, doing nothing, before the first `resize`.
+    bool beginFrame(ref this, through ref Platform p) uses alloc, console, suspend {
+        readSettings(from: ref p) if !settingsRead
+        syncCommands()
+        return false if width <= 0.0 || height <= 0.0
+        let w = i32(width)
+        let h = i32(height)
+        bound = 0
+        movedIds.clear()
+        syncSpinners()
+        for k in 0..lists.length {
+            let _ = sizeList(k)
+        }
+        lay(at: w, by: h)
+        var laid = pipeline.laidOut.length > 0
+        if shapeText(through: ref p) {
+            lay(at: w, by: h)
+            laid = true
+        }
+        let scrolled = syncScroll(laid)
+        let split = syncSplit(laid)
+        let progressed = syncProgress()
+        let sized = syncCanvas()
+        if split || scrolled || progressed || sized {
+            lay(at: w, by: h)
+        }
+        var round = 0
+        while round < 3 {
+            let ringed = placeRing()
+            let placed = placeOverlays()
+            break if !ringed && !placed
+            lay(at: w, by: h)
+            round += 1
+        }
+        return true
+    }
+
+    /// Lays out again after `syncLists` changed nodes and the app bound rows: shapes new text and brings the bars up.
+    void relayLists(ref this, through ref Platform p) uses alloc, console, suspend {
+        let w = i32(width)
+        let h = i32(height)
+        lay(at: w, by: h)
+        lay(at: w, by: h) if shapeText(through: ref p)
+        lay(at: w, by: h) if syncScroll(laid: true)
+        lay(at: w, by: h) if placeRing()
+    }
+
+    /// The second half of a frame: place glyph runs and pictures, record and present; then publish the accessibility
+    /// tree to the window.
+    void endFrame(ref this, to ref Platform p) uses alloc, console, suspend {
+        let w = i32(width)
+        let h = i32(height)
+        wantTicks(to: ref p)
+        wakeSpinners(to: ref p)
+        placeFields()
+        placeText()
+        placePictures()
+        let f = pipeline.record(ref table, at: w, by: h, for: clear)
+        recorded = f.recorded
+        presenter.present(f, from: pipeline.renderer.chunks.span, by: measurer.fontTable.handles.span, to: ref p,
+                          store: pipeline.renderer.store)
+        publish(through: ref p)
+    }
+
+    /// Copies the appearance settings the platform knows (dark, contrast, reduced motion, accent) into `pipeline`; one it
+    /// does not know keeps what the app set.
+    void readSettings(ref this, from ref Platform p) uses alloc {
+        settingsRead = true
+        let s = p.settings()
+        platformSettings = s
+        pipeline.dark = s.dark ?? pipeline.dark
+        pipeline.contrast = s.contrast ?? pipeline.contrast
+        pipeline.reducedMotion = s.reducedMotion ?? pipeline.reducedMotion
+        pipeline.accent = Conditions.accentNamed(s.accent) ?? pipeline.accent
+    }
+
+    /// A layout pass of a `w` by `h` window; what it moved is added to `movedIds`.
+    void lay(ref this, at i32 w, by i32 h) uses alloc {
+        pipeline.layoutPass(ref table, at: w, by: h, through: measurer)
+        for id in pipeline.laidOut {
+            movedIds.append(id)
+        }
+    }
+
+    /// Brings the scroll bars and views up to the model: when layout changed (`laid`) reads each view's viewport and
+    /// content lengths and each bar's track; holds every offset to its range; then gives each thumb its length and
+    /// start, each view's content its shift and each bar its range capability; a bar whose content fits is disabled
+    /// (design language 5.6). True when a layout style or a flag was set, so the layout must run again. Does nothing, allocating nothing, when neither layout nor a model changed.
+    bool syncScroll(ref this, bool laid) uses alloc {
+        return false if bars.length == 0 || !(laid || scrollDirty)
+        scrollDirty = false
+        let k = pipeline.layout.factor
+        var restyled = false
+        if laid {
+            for v in views {
+                let pad = pipeline.layout.paddingBox(ref table, for: v.id)
+                let size = pipeline.layout.scrollSize(ref table, for: v.id)
+                bars[v.inline].viewport = f64(pad.w) / k
+                bars[v.inline].content = size.inline / k
+                bars[v.block].viewport = f64(pad.h) / k
+                bars[v.block].content = size.block / k
+            }
+            for b in 0..bars.length {
+                let r = pipeline.layout.contentBox(ref table, for: bars[b].id)
+                bars[b].track = f64(bars[b].horizontal ? r.w : r.h) / k
+            }
+        }
+        for b in 0..bars.length {
+            let max = uiScrollMax(bars[b].content, by: bars[b].viewport)
+            bars[b].offset = uiScrollClamp(bars[b].offset, by: max)
+            let len = uiThumbLength(bars[b].track, for: bars[b].content, by: bars[b].viewport)
+            let start = uiThumbStart(bars[b].offset, by: max, through: bars[b].track - len)
+            restyled = placeThumb(b, at: start, by: len) || restyled
+            table.setRange(bars[b].id, to: uiRange(max, by: bars[b].offset)) catch {}
+            let fits = max <= 0.0
+            if fits != bars[b].fits {
+                bars[b].fits = fits
+                setFlag(.disabled, for: bars[b].id, to: fits || bars[b].off)
+                restyled = true
+            }
+        }
+        for v in views {
+            var s = pipeline.layout.style(v.content)
+            let x = -bars[v.inline].offset
+            let y = -bars[v.block].offset
+            continue if s.margin.inlineStart == x && s.margin.blockStart == y
+            s.margin.inlineStart = x
+            s.margin.blockStart = y
+            pipeline.layout.setStyle(ref table, for: v.content, to: s) catch {}
+            restyled = true
+        }
+        return restyled
+    }
+
+    /// Brings the split views up to the window: when layout changed (`laid`) reads each one's extent, and keeps the
+    /// first pane's share of the room when that moved; then gives the panes, the divider and its line their lengths,
+    /// and the divider its range capability. True when a layout style was set, so the layout must run again. Allocates
+    /// nothing when nothing changed.
+    bool syncSplit(ref this, bool laid) uses alloc {
+        return false if splits.length == 0
+        let f = pipeline.layout.factor
+        var restyled = false
+        for k in 0..splits.length {
+            let h = splits[k].horizontal
+            if laid {
+                let r = pipeline.layout.contentBox(ref table, for: splits[k].id)
+                let total = f64(h ? r.w : r.h) / f
+                if total != splits[k].total {
+                    splits[k].total = total
+                    splits[k].pos = uiSplitClamp(splits[k].ratio * uiSplitRoom(total), by: uiSplitRoom(total))
+                }
+            }
+            continue if splits[k].total <= 0.0
+            let room = uiSplitRoom(splits[k].total)
+            let pos = splits[k].pos
+            restyled = placeSplit(splits[k].id, horizontal: h, at: null, by: null, flex: true) || restyled
+            restyled = placeSplit(splits[k].first, horizontal: h, at: null, by: pos, flex: false) || restyled
+            restyled = placeSplit(splits[k].divider, horizontal: h, at: null, by: uiSplitHit, flex: true) || restyled
+            // The divider centres its line, so a line a sheet thickens (3 px pressed) stays centred on it, and holds the
+            // grip out of flow.
+            var d = pipeline.layout.style(splits[k].divider)
+            if d.justifyContent != .center || d.position != .relative {
+                d.justifyContent = .center
+                d.position = .relative
+                pipeline.layout.setStyle(ref table, for: splits[k].divider, to: d) catch {}
+                restyled = true
+            }
+            restyled = placeSplit(splits[k].line, horizontal: h, at: null, by: uiSplitLine, flex: false) || restyled
+            restyled = placeGrip(k) || restyled
+            restyled = placeSplit(splits[k].second, horizontal: h, at: null, by: room - pos, flex: false) || restyled
+            table.setRange(splits[k].divider, to: uiSplitRange(room, at: pos)) catch {}
+        }
+        return restyled
+    }
+
+    /// Gives split `k`'s grip its size and place: absolute in the divider, centred on it (and so on its line) both ways.
+    /// The divider stretches across the split, so its cross extent is read from the split, whose box is already laid out
+    /// (the divider's own box may predate this frame's placing). True when that set a layout style.
+    bool placeGrip(ref this, i64 k) uses alloc {
+        let h = splits[k].horizontal
+        let r = pipeline.layout.contentBox(ref table, for: splits[k].id)
+        let cross = f64(h ? r.h : r.w) / pipeline.layout.factor
+        let across = Length.points((uiSplitHit - uiSplitGrip) / 2.0)
+        let along = Length.points((cross - uiSplitGripLength) / 2.0)
+        let w = Length.points(h ? uiSplitGrip : uiSplitGripLength)
+        let g = Length.points(h ? uiSplitGripLength : uiSplitGrip)
+        let x = h ? across : along
+        let y = h ? along : across
+        var s = pipeline.layout.style(splits[k].grip)
+        if s.position == .absolute && s.inset.inlineStart == x && s.inset.blockStart == y && s.inlineSize == w && s.blockSize == g {
+            return false
+        }
+        s.position = .absolute
+        s.inset = Insets.auto()
+        s.inset.inlineStart = x
+        s.inset.blockStart = y
+        s.inlineSize = w
+        s.blockSize = g
+        pipeline.layout.setStyle(ref table, for: splits[k].grip, to: s) catch {}
+        return true
+    }
+
+    /// Gives each progress bar's fill (determinate) or segment (indeterminate) its length and start from its value (or
+    /// the time of the last tick), the other part no length, and each determinate bar its range capability. True when a
+    /// layout style was set, so the layout must run again. Allocates nothing when nothing changed.
+    bool syncProgress(ref this) uses alloc {
+        var restyled = false
+        let f = pipeline.layout.factor
+        for i in 0..progresses.length {
+            let r = pipeline.layout.contentBox(ref table, for: progresses[i].track)
+            let track = f64(r.w) / f
+            let on = progresses[i].indeterminate
+            let len = uiProgressLength(track, for: progresses[i].value, by: progresses[i].max, as: on)
+            let start = uiProgressStart(progressTime, by: track - len, as: on && moves(progresses[i].id))
+            restyled = placeSplit(progresses[i].track, horizontal: true, at: null, by: null, flex: true) || restyled
+            restyled = placeSplit(progresses[i].fill, horizontal: true, at: 0.0, by: on ? 0.0 : len, flex: false) || restyled
+            restyled = placeSplit(progresses[i].segment, horizontal: true, at: on ? start : 0.0, by: on ? len : 0.0, flex: false) || restyled
+            continue if on
+            table.setRange(progresses[i].id, to: uiRange(progresses[i].max, by: progresses[i].value)) catch {}
+        }
+        return restyled
+    }
+
+    /// Gives each canvas the size the app set as its width and height; true when that set a layout style. Allocates
+    /// nothing when nothing changed.
+    bool syncCanvas(ref this) uses alloc {
+        pruneCanvases()
+        var restyled = false
+        for i in 0..canvases.length {
+            let w: f64? = canvases[i].width >= 0.0 ? canvases[i].width : null
+            let h: f64? = canvases[i].height >= 0.0 ? canvases[i].height : null
+            restyled = placeSplit(canvases[i].id, horizontal: true, at: null, by: w, flex: false) || restyled
+            restyled = placeSplit(canvases[i].id, horizontal: false, at: null, by: h, flex: false) || restyled
+        }
+        return restyled
+    }
+
+    /// Whether progress bar `n` may move: enabled, and the window does not reduce motion.
+    bool moves(NodeId n) => !pipeline.reducedMotion && !(table.flag(.disabled, for: n) catch false)
+
+    /// Gives one dot of each spinner class `lit`, by the time of the last tick, and the others none; no dot is lit with
+    /// reduced motion. Changes classes only on a step.
+    void syncSpinners(ref this) uses alloc {
+        return if spinners.length == 0
+        let lit = Symbol.intern("lit")
+        let at = uiSpinnerLit(progressTime, as: !pipeline.reducedMotion)
+        var i: i64 = 0
+        while i < spinners.length {
+            if !table.contains(spinners[i]) {
+                spinners.remove(from: i, until: i + 1)
+                continue
+            }
+            var k: i64 = 0
+            var c = table.firstChild(spinners[i]) catch null
+            while true {
+                let d = c ?? break
+                let want = k == at
+                if (table.hasClass(d, for: lit) catch false) != want {
+                    if want {
+                        table.addClass(d, to: lit) catch {}
+                    } else {
+                        table.removeClass(d, for: lit) catch {}
+                    }
+                    pipeline.styler.classChanged(ref table, for: d, at: lit)
+                }
+                k += 1
+                c = table.nextSibling(d) catch null
+            }
+            i += 1
+        }
+    }
+
+    /// Asks the platform for ticks while a visible progress bar that may move is indeterminate and motion is allowed,
+    /// and for none otherwise; calls it only when that changes.
+    void wantTicks(ref this, to ref Platform p) uses alloc {
+        var want = false
+        if !pipeline.reducedMotion {
+            for i in 0..progresses.length {
+                want = true if progresses[i].indeterminate && moves(progresses[i].id)
+                               && pipeline.layout.contentBox(ref table, for: progresses[i].track).w > 0
+            }
+        }
+        return if want == ticking
+        ticking = want
+        p.wantTicks(on: want)
+    }
+
+    /// While a spinner is visible and motion is allowed, asks the platform to wake the kit at the spinner's next step
+    /// (design language 5.13: one wake per 250 ms step), and while the focused field's caret blinks at its next blink
+    /// (`TextField.nextBlink`), the sooner of the two, once per wake; asks nothing otherwise.
+    void wakeSpinners(ref this, to ref Platform p) uses alloc {
+        var shown = false
+        if !pipeline.reducedMotion {
+            for i in 0..spinners.length {
+                shown = true if table.contains(spinners[i]) && !box(spinners[i]).isEmpty
+            }
+        }
+        var next = shown ? (f64(i64(progressTime / uiSpinnerStep)) + 1.0) * uiSpinnerStep : -1.0
+        for i in 0..fields.length {
+            let b = fields[i].field.nextBlink(platformSettings)
+            next = progressTime + b if b >= 0.0 && (next < 0.0 || progressTime + b < next)
+        }
+        if next < 0.0 {
+            spinnerWake = -1.0
+            return
+        }
+        return if next == spinnerWake
+        spinnerWake = next
+        p.wakeIn(ms: i64((next - progressTime) * 1000.0 + 0.5))
+    }
+
+    /// Gives `node` along a split `len` points (null: leave it), its start margin `start` (null: leave it) and, with
+    /// `flex`, a flex layout along the split; true when that set a layout style.
+    bool placeSplit(ref this, NodeId node, bool horizontal, at f64? start, by f64? len, bool flex) uses alloc {
+        var s = pipeline.layout.style(node)
+        var changed = false
+        if flex {
+            let dir = horizontal ? FlexDirection.row : FlexDirection.column
+            if s.display != .flex || s.flexDirection != dir {
+                s.display = .flex
+                s.flexDirection = dir
+                changed = true
+            }
+        }
+        if len is not null {
+            let size = horizontal ? s.inlineSize : s.blockSize
+            if !(size.unit == .points && size.value == (len ?? 0.0)) {
+                if horizontal {
+                    s.inlineSize = Length.points(len ?? 0.0)
+                } else {
+                    s.blockSize = Length.points(len ?? 0.0)
+                }
+                changed = true
+            }
+        }
+        if start is not null {
+            let at = horizontal ? s.margin.inlineStart : s.margin.blockStart
+            if at != (start ?? 0.0) {
+                if horizontal {
+                    s.margin.inlineStart = start ?? 0.0
+                } else {
+                    s.margin.blockStart = start ?? 0.0
+                }
+                changed = true
+            }
+        }
+        return false unless changed
+        pipeline.layout.setStyle(ref table, for: node, to: s) catch {}
+        return true
+    }
+
+    /// Gives bar `b`'s thumb length `len` and start `start` along the bar (its size and its start margin); true when
+    /// that set a layout style.
+    bool placeThumb(ref this, i64 b, at f64 start, by f64 len) uses alloc {
+        var s = pipeline.layout.style(bars[b].thumb)
+        let size = bars[b].horizontal ? s.inlineSize : s.blockSize
+        let at = bars[b].horizontal ? s.margin.inlineStart : s.margin.blockStart
+        bars[b].shownStart = start
+        bars[b].shownLen = len
+        return false if size.unit == .points && size.value == len && at == start
+        if bars[b].horizontal {
+            s.inlineSize = Length.points(len)
+            s.margin.inlineStart = start
+        } else {
+            s.blockSize = Length.points(len)
+            s.margin.blockStart = start
+        }
+        pipeline.layout.setStyle(ref table, for: bars[b].thumb, to: s) catch {}
+        return true
+    }
+
+    /// Shapes every text not shaped yet, changed, or whose computed font size or line height moved; true when one was.
+    bool shapeText(ref this, through ref Platform p) uses alloc, console, suspend {
+        var moved = false
+        for i in 0..texts.length {
+            let t = pipeline.styler.computed(texts[i].id).text
+            let size = t.fontSize > 0.0 ? t.fontSize : 15.0
+            let lh = uiLineHeight(t.lineHeight, at: size)
+            continue if texts[i].shaped && !texts[i].changed && size == texts[i].size && lh == texts[i].lineHeight
+            if texts[i].shaped {
+                measurer.reshape(texts[i].paragraph, to: texts[i].content, through: ref p, at: size, by: lh)
+            } else {
+                texts[i].paragraph = measurer.paragraph(texts[i].content, through: ref p, at: size, by: lh)
+                texts[i].shaped = true
+            }
+            texts[i].changed = false
+            texts[i].unplaced = true
+            texts[i].size = size
+            texts[i].lineHeight = lh
+            pipeline.layout.setText(ref table, for: texts[i].id, to: texts[i].paragraph) catch {}
+            moved = true
+        }
+        return moved
+    }
+
+    /// Gives each field the layout its rows show, built from their shaped glyphs, when its text changed or a row was
+    /// shaped or laid out again; then paints its selection and caret under the rows' glyphs (`UiField.rects`) when
+    /// those, their colours or the layout changed. Allocates nothing when nothing changed. Before `placeText`, which
+    /// clears what was shaped.
+    void placeFields(ref this) uses alloc {
+        let k = pipeline.layout.factor
+        for i in 0..fields.length {
+            var relaid = fields[i].stale
+            var shaped = true
+            for r in 0..fields[i].rows.length {
+                let t = textAt(fields[i].rows[r])
+                shaped = false if t < 0 || !texts[t].shaped
+                relaid = true if t >= 0 && texts[t].unplaced || moved(fields[i].rows[r])
+            }
+            continue unless shaped
+            if relaid {
+                var paras = List<u32>()
+                for r in 0..fields[i].rows.length {
+                    paras.append(texts[textAt(fields[i].rows[r])].paragraph)
+                }
+                let lh = texts[textAt(fields[i].rows[0])].lineHeight
+                fields[i].field.setLayout(uiFieldLayout(fields[i].field.content, from: ref paras, through: ref measurer,
+                                                        by: lh, at: k))
+                fields[i].lefts.clear()
+                for r in 0..fields[i].rows.length {
+                    let box = pipeline.layout.contentBox(ref table, for: fields[i].rows[r])
+                    var left = 0.0
+                    if r < fields[i].field.layout.lineCount && measurer.rtl(paras[r]) {
+                        left = f64(box.w) / k - fields[i].field.layout.lines[r].geometry.width
+                    }
+                    fields[i].lefts.append(left)
+                }
+                fields[i].stale = false
+            }
+            let c = pipeline.styler.computed(fields[i].id)
+            let width = i32((pipeline.contrast ? 2.0 : 1.0) * k + 0.5)
+            let shown = fields[i].field.caretVisible
+            continue if !relaid && fields[i].caret == fields[i].field.caret && fields[i].anchor == fields[i].field.anchor
+                        && fields[i].caretShown == shown && fields[i].selection == c.selection.background
+                        && fields[i].ink == c.text.color && fields[i].caretWidth == width
+            fields[i].caret = fields[i].field.caret
+            fields[i].anchor = fields[i].field.anchor
+            fields[i].caretShown = shown
+            fields[i].selection = c.selection.background
+            fields[i].ink = c.text.color
+            fields[i].caretWidth = width
+            for r in 0..fields[i].rows.length {
+                let box = pipeline.layout.contentBox(ref table, for: fields[i].rows[r])
+                pipeline.renderer.setRects(ref table, for: fields[i].rows[r], to: fields[i].rects(at: r, from: box, by: k)) catch {}
+            }
+        }
+    }
+
+    /// The slot in `texts` of label `id`; -1 when it is none.
+    i64 textAt(NodeId id) {
+        for i in 0..texts.length {
+            return i if texts[i].id == id
+        }
+        return -1
+    }
+
+    /// Places the glyph runs of every text shaped since it was last placed, or in or under a node a layout pass of this
+    /// frame changed.
+    void placeText(ref this) uses alloc {
+        for i in 0..texts.length {
+            let id = texts[i].id
+            continue if !texts[i].unplaced && !moved(id)
+            texts[i].unplaced = false
+            let at = pipeline.layout.contentBox(ref table, for: id)
+            pipeline.setRuns(ref table, for: id, to: measurer.place(texts[i].paragraph, at: at,
+                                                                    as: pipeline.styler.computed(id).text.color))
+        }
+    }
+
+    /// Gives each icon and image its primitive for its content box and, for an icon, its text colour, when the path,
+    /// picture, fit, box or colour changed, and each canvas its paint moved to its border box when either changed; the renderer marks paint for a node whose primitive differs. Allocates
+    /// nothing when nothing changed.
+    void placePictures(ref this) uses alloc {
+        for i in 0..icons.length {
+            let id = icons[i].id
+            let box = pipeline.layout.contentBox(ref table, for: id)
+            let color = pipeline.styler.computed(id).text.color
+            continue if !icons[i].dirty && box == icons[i].box && color == icons[i].color
+            icons[i].dirty = false
+            icons[i].box = box
+            icons[i].color = color
+            pipeline.renderer.setPaths(ref table, for: id, to: icons[i].path.prims(to: box, as: color)) catch {}
+        }
+        for i in 0..pictures.length {
+            let id = pictures[i].id
+            let box = pipeline.layout.contentBox(ref table, for: id)
+            continue if !pictures[i].dirty && box == pictures[i].box
+            pictures[i].dirty = false
+            pictures[i].box = box
+            var list = List<ImagePrim>()
+            if pipeline.renderer.store.holds(pictures[i].image) {
+                let k = i64(pictures[i].image)
+                let r = ImagePlace.of(pipeline.renderer.store.images[k].width, by: pipeline.renderer.store.images[k].height,
+                                    to: box, as: pictures[i].fit)
+                list.append(ImagePrim { rect: r, image: pictures[i].image }) if r.w > 0 && r.h > 0
+            }
+            pipeline.renderer.setImages(ref table, for: id, to: move list) catch {}
+        }
+        for i in 0..canvases.length {
+            let id = canvases[i].id
+            let box = pipeline.layout.borderBox(ref table, for: id)
+            continue if !canvases[i].dirty && box == canvases[i].box
+            canvases[i].dirty = false
+            canvases[i].box = box
+            pipeline.renderer.setRects(ref table, for: id, to: uiCanvasRects(canvases[i].paint.rects.span, by: box)) catch {}
+            pipeline.renderer.setImages(ref table, for: id, to: uiCanvasImages(canvases[i].paint.images.span, by: box)) catch {}
+            pipeline.renderer.setPaths(ref table, for: id, to: uiCanvasPaths(canvases[i].paint.paths.span, by: box)) catch {}
+            pipeline.renderer.setRuns(ref table, for: id, to: uiCanvasRuns(canvases[i].paint.runs.span, by: box)) catch {}
+        }
+    }
+
+    /// Whether `id` or an ancestor was laid out again this frame (`movedIds`).
+    bool moved(ref this, NodeId id) {
+        var k: NodeId? = id
+        while true {
+            let n = k ?? break
+            for c in movedIds {
+                return true if c == n
+            }
+            k = table.parent(n) catch null
+        }
+        return false
+    }
+
+    /// The value and selection of every text field and area, for the accessibility tree.
+    public List<AxText> axTexts(ref this) uses alloc {
+        var values = List<AxText>()
+        for f in fields {
+            values.append(uiAxText(f))
+        }
+        return values
+    }
+
+    /// Publishes the accessibility tree of the frame just laid out: to a native window, driven or not, and to a fake
+    /// platform's `published`.
+    void publish(ref this, through ref Platform p) uses alloc {
+        return unless p.canPublish
+        var boxes = LayoutAxBoxes.make(ref pipeline.layout, from: ref table, through: scroll)
+        let order = Access.keys(pipeline.layout.paintOrder)
+        p.publish(Access.nodes(axTree(through: boxes)), by: order.span)
+    }
+
+    /// The accessibility tree (`Table.axTree`, with the text fields' values) of the nodes with a box in `boxes`. While
+    /// a modal overlay is open the content below it is hidden: left out, with every overlay under the top modal, so
+    /// the tree is the path from the root to the modal, the modal's subtree and the overlays above it.
+    public List<AxNode> axTree(ref this, through dyn ref IAxBoxes boxes) uses alloc {
+        let all = table.axTree(through: boxes, for: axTexts())
+        let m = topModal()
+        return all if m < 0
+        var kept = List<AxNode>()
+        var at = List<i32>()
+        for i in 0..all.length {
+            let p = all[i].parent
+            let up: i32 = p >= 0 ? at[i64(p)] : -1
+            if (p >= 0 && up < 0) || !shown(all[i].id, at: m) {
+                at.append(-1)
+                continue
+            }
+            var n = all[i]
+            n.parent = up
+            at.append(i32(kept.length))
+            kept.append(n)
+        }
+        return kept
+    }
+
+    /// A node of `role` under `parent`.
+    NodeId add(ref this, Role role, to NodeId parent, as string name) uses alloc {
+        let n = table.append(role, to: parent, name: name) catch panic("kit.ui.control: the parent is gone")
+        pipeline.styler.childrenChanged(ref table, for: parent)
+        keepLayerLast() if parent == table.root
+        return n
+    }
+
+    /// A container under `parent` with class `cls`.
+    NodeId box(ref this, string cls, to NodeId parent) uses alloc {
+        let n = add(.generic, to: parent, as: "")
+        table.addClass(n, to: Symbol.intern(cls)) catch {}
+        return n
+    }
+}
+
+/// Whether `a` and `b` are the same node, or both none.
+bool uiSame(NodeId? a, as NodeId? b) {
+    let x = a ?? return b is null
+    let y = b ?? return false
+    return x == y
+}
+
+/// `line-height` in points for text of `size` points; `normal` is 1.25 times the size.
+f64 uiLineHeight(LineHeight h, at f64 size) {
+    switch h.kind {
+        case .number: return h.value * size
+        case .length: return h.value
+        case .normal: return size * 1.25
+    }
+}

@@ -1,0 +1,236 @@
+// Proof of the enacted law L018 (docs/laws/018-*.md): a driver action posts input only after its checks hold on one `idle`
+// frame, the latest the driver has read. The host below plays an app whose one element changes on every `idle`, and
+// stamps each post with the frame the driver last read, the one it read before, the frame of its last tree read and of
+// its last hit test. It answers `idle?` as the app does, by the current frame's `idle` again, after `lag` fresh ones.
+import kit.driver
+import kit.ui.node
+import kit.ui.testkit
+
+/// One `idle` frame of the app: whether the element is in the tree, its x (and so its stability), and its checks.
+struct LawFrame {
+    bool present
+    i64 x
+    bool sized
+    bool enabled
+    bool editable
+    /// The index `hitTest` gives: 1 the element, 0 the window, -1 nothing.
+    i64 hit
+}
+
+struct LawPost {
+    i64 frame
+    /// The frame of the reading before the last (-1 for none): stable compares the two.
+    i64 prev
+    i64 treeFrame
+    i64 hitFrame
+}
+
+struct unique LawHost : IHost {
+    List<LawFrame> frames
+    List<LawPost> posts
+    i64 cur = -1
+    i64 prev = -1
+    /// Fresh idles the app writes before it answers an `idle?`.
+    i64 lag = 0
+    /// Fresh idles left before the pending `idle?` is answered; -1 for none pending.
+    i64 due = -1
+    i64 treeFrame = -1
+    i64 hitFrame = -1
+    i64 stamp = 0
+    bool answer = false
+
+    static LawHost make() uses alloc => LawHost { frames: List<LawFrame>(), posts: List<LawPost>() }
+
+    void note(ref this) uses alloc {
+        posts.append(LawPost { frame: cur, prev: prev, treeFrame: treeFrame, hitFrame: hitFrame })
+    }
+
+    public void trust(ref this) uses alloc fails HostError {
+    }
+
+    public i64 launch(ref this, string program, at List<string> args) uses alloc fails HostError {
+        return 1
+    }
+
+    public string readLine(ref this, i64 ms) uses alloc fails HostError {
+        if answer {
+            answer = false
+            return "ok"
+        }
+        if due == 0 || (due > 0 && cur + 1 >= frames.length) {
+            due = -1
+            if cur >= 0 {
+                prev = cur
+                return $"idle {cur + 1} {stamp}"
+            }
+        }
+        due -= 1 if due > 0
+        if cur + 1 < frames.length {
+            prev = cur
+            cur += 1
+            return $"idle {cur + 1} {stamp}"
+        }
+        fail .timeout("frames used up") if posts.length == 0
+        return $"idle {frames.length + 1} {stamp}"
+    }
+
+    public void writeLine(ref this, string line) uses alloc fails HostError {
+        if line == "idle?" {
+            due = lag if due < 0
+            return
+        }
+        note()
+        answer = true
+    }
+
+    public List<AxNode> readTree(ref this) uses alloc fails HostError {
+        treeFrame = cur
+        let f = frames[cur]
+        var t = List<AxNode>()
+        t.append(AxNode {
+            id: NodeId { slot: 0, generation: 1 }, parent: -1, role: .window, name: "", testId: "",
+            frame: AxFrame { x: 0.0, y: 0.0, w: 200.0, h: 100.0 }, enabled: true, focused: false
+        })
+        if f.present {
+            t.append(AxNode {
+                id: NodeId { slot: 1, generation: 1 }, parent: 0, role: f.editable ? .textInput : .button, name: "Target", testId: "",
+                frame: AxFrame { x: f64(f.x), y: 40.0, w: f.sized ? 80.0 : 0.0, h: 30.0 }, enabled: f.enabled, focused: false
+            })
+        }
+        return t
+    }
+
+    public i64? hitTest(ref this, f64 x, at f64 y) uses alloc fails HostError {
+        hitFrame = cur
+        return null if frames[cur].hit < 0
+        return frames[cur].hit
+    }
+
+    public void postKey(ref this, KeyPost k) uses alloc fails HostError {
+        note()
+        stamp = k.seq
+    }
+
+    public void postText(ref this, string text, for i64 seq) uses alloc fails HostError {
+        note()
+        stamp = seq
+    }
+
+    public void postMouse(ref this, MousePost m) uses alloc fails HostError {
+        note()
+        stamp = m.seq
+    }
+
+    public void postScroll(ref this, ScrollPost s) uses alloc fails HostError {
+        note()
+        stamp = s.seq
+    }
+
+    public void resize(ref this, f64 width, at f64 height) uses alloc fails HostError {
+    }
+
+    public List<string> takeEvents(ref this) uses alloc => List<string>()
+
+    public void quit(ref this) uses alloc {
+    }
+}
+
+/// The checks the plan's actionability table asks of `kind` (docs/specs/007-ui-driver/007-plan.md), written out here and
+/// not read from checks.byn: visible, stable, enabled, receives, editable. Attached is every action's.
+List<bool> lawNeeds(Kind kind, for bool force) uses alloc {
+    var n = List<bool>()
+    let pointer = kind == .click || kind == .dblclick || kind == .hover || kind == .drag
+    let keys = kind == .type || kind == .press || kind == .fill
+    let semantic = kind == .axPress || kind == .setValue
+    n.append(force || !semantic)
+    n.append(!force && (pointer || keys))
+    n.append(!force && !(kind == .scroll))
+    n.append(!force && !semantic)
+    n.append(!force && (kind == .type || kind == .fill || kind == .setValue))
+    return n
+}
+
+/// The first check of `needs` that does not hold at frame `k`, read after frame `prev` (-1 for none), or "".
+string lawUnmet(List<LawFrame> frames, at i64 k, from i64 prev, as List<bool> needs) uses alloc {
+    let f = frames[k]
+    return "attached" unless f.present
+    return "visible" if needs[0] && !(f.sized && f.x < 200)
+    return "stable" if needs[1] && !(prev >= 0 && frames[prev].present && frames[prev].x == f.x)
+    return "enabled" if needs[2] && !f.enabled
+    return "receives" if needs[3] && f.hit != 1
+    return "editable" if needs[4] && !f.editable
+    return ""
+}
+
+/// The action's outcome as a word; the law is about the posts, whatever the outcome.
+string lawRun(ref Actions a, through ref LawHost h, as Action act) uses alloc {
+    let r = a.run(h, for: act) catch switch {
+        .notFound(let m) => return "notFound",
+        .ambiguous(let m) => return "ambiguous",
+        .timeout(let m) => return "timeout",
+        .host(let m) => return "host",
+    }
+    return "ok"
+}
+
+string lawShow(List<LawFrame> frames) uses alloc {
+    var s = ""
+    for i in 0..frames.length {
+        let f = frames[i]
+        s = $"{s} [{i}: present {f.present} x {f.x} sized {f.sized} enabled {f.enabled} editable {f.editable} hit {f.hit}]"
+    }
+    return s
+}
+
+test "L018: every post comes after the checks held on one idle frame, the latest the driver read, over 400 seeded frame sequences" {
+    var kinds = List<Kind>()
+    kinds.append(.click)
+    kinds.append(.dblclick)
+    kinds.append(.hover)
+    kinds.append(.drag)
+    kinds.append(.type)
+    kinds.append(.press)
+    kinds.append(.fill)
+    kinds.append(.scroll)
+    kinds.append(.axPress)
+    kinds.append(.setValue)
+    var posted = 0
+    var repeated = 0
+    var seed: u32 = 1
+    while seed <= 400 {
+        var rng = EditRng.seeded(seed)
+        let kind = kinds[rng.draw(10)]
+        let force = rng.draw(4) == 0
+        var h = LawHost.make()
+        let n = 2 + rng.draw(6)
+        var x: i64 = 20
+        for i in 0..n {
+            x = 20 + i64(rng.draw(3)) * 240 if rng.draw(10) < 4
+            h.frames.append(LawFrame {
+                present: rng.draw(10) < 9, x: x, sized: rng.draw(10) < 8, enabled: rng.draw(4) > 0,
+                editable: rng.draw(10) < 7, hit: rng.draw(5) == 0 ? i64(rng.draw(2)) - 1 : 1
+            })
+        }
+        h.lag = i64(rng.draw(2))
+        x = 0
+        let needs = lawNeeds(kind, for: force)
+        var act = Action { kind: kind, locator: Locator { name: "Target" } }
+        act.force = force
+        var a = Actions.make()
+        let _ = lawRun(ref a, through: ref h, as: act)
+        for p in h.posts {
+            posted += 1
+            repeated += 1 if p.prev == p.frame
+            var why = ""
+            why = $"the frame the driver read last was {p.frame}, but its tree was read at {p.treeFrame}" if p.treeFrame != p.frame
+            why = $"hit test read at frame {p.hitFrame}, not {p.frame}" if why == "" && needs[3] && p.hitFrame != p.frame
+            why = $"{lawUnmet(h.frames, at: p.frame, from: p.prev, as: needs)} did not hold on frame {p.frame} read after {p.prev}" if why == "" && lawUnmet(h.frames, at: p.frame, from: p.prev, as: needs) != ""
+            print($"L018 counterexample: seed {seed}, {kind} force {force}: {why}; frames{lawShow(h.frames)}") if why != ""
+            assert why == ""
+        }
+        seed += 1
+    }
+    print($"L018: {posted} posts checked, {repeated} on a repeated idle")
+    assert posted > 200
+    assert repeated > 0
+}

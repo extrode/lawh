@@ -1,0 +1,378 @@
+// Proof of the enacted law L019 (docs/laws/019-ax-tree-matches-nodes.md): after random inserts, removals, renames, flag,
+// style, text, toggle and scroll changes, each followed by a layout, Table.axTree holds one element per node with a box,
+// with the node's role, name, value, test id, enabled, focused, selection, tick, expanded, selected, range, place,
+// labelled-by, frame, parent and order. Each of those from value on is a capability (spec 011 R11): the oracle gives
+// them to the nodes the test gave them to, by role never.
+// Scope: the kit-level tree in window points. The statement's conversion to screen points belongs to the macOS
+// publisher (spec 007 T3) and is proved with it. The oracle walks the table with root/firstChild/nextSibling, takes
+// frames from Layout.borderBox (a different path from LayoutAxBoxes, which reads the same edges through edgesOf) less
+// the scroll offsets recorded here, and decides "has a box" from the display:none styles recorded here.
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.testkit
+
+/// A xorshift64 step: the next state after `x`.
+u64 axLawNext(u64 x) {
+    var y = x
+    y ^= y << 13
+    y ^= y >> 7
+    y ^= y << 17
+    return y
+}
+
+const axLawNames: string[5] = ["", "a", "Save", "\u{e9}\u{1F600}", "x y"]
+const axLawValues: string[5] = ["", "ab", "abc", "\u{e9}\u{1F600}x", "line"]
+
+/// A tick as the oracle writes it: `none`, `off`, `on` or `mixed`.
+string axLawTick(Tick? t) {
+    let k = t ?? return "none"
+    switch k {
+        case .off: return "off"
+        case .on: return "on"
+        case .mixed: return "mixed"
+    }
+}
+
+/// A flag capability as the oracle writes it: `none`, `true` or `false`.
+string axLawFlag(bool? b) uses alloc {
+    let k = b ?? return "none"
+    return $"{k}"
+}
+
+string axLawRange(AxRange? r) uses alloc {
+    let k = r ?? return "none"
+    return $"{k.low} {k.high} {k.now}"
+}
+
+string axLawPlace(AxPlace? p) uses alloc {
+    let k = p ?? return "none"
+    return $"{k.index} {k.count} {k.level}"
+}
+
+string axLawLabel(NodeId? id) uses alloc {
+    let k = id ?? return "none"
+    return $"{k.slot}.{k.generation}"
+}
+
+/// The scene under test and what the test did to it, kept as plain lists so the oracle does not read it back from the
+/// Table and Layout.
+struct AxLawScene {
+    Table t
+    Layout l
+    FakeMeasurer meas
+    u64 seed
+    List<NodeId> hidden
+    List<AxText> texts
+    /// The nodes given the toggle capability.
+    List<NodeId> toggles
+    /// The nodes given the expand and the choice capability.
+    List<NodeId> expands
+    List<NodeId> choices
+    /// The nodes given a range, place or labelled-by, and each one's latest value.
+    List<NodeId> ranged
+    List<AxRange> rangeOf
+    List<NodeId> placed
+    List<AxPlace> placeOf
+    List<NodeId> labelled
+    List<NodeId> labelOf
+    List<NodeId> viewIds
+    List<i32> viewX
+    List<i32> viewY
+    List<AxNode> got
+    i64 n
+    string err
+
+    /// Sizes the window.
+    void open(ref this) uses alloc {
+        l.setStyle(ref t, for: t.root, to: sized(200.0, by: 100.0)) catch {}
+    }
+
+    /// A random number in 0..k.
+    i64 pick(ref this, i64 k) {
+        seed = axLawNext(seed)
+        return i64((seed >> 8) % u64(k))
+    }
+
+    bool isHidden(ref this, NodeId id) {
+        for h in hidden {
+            return true if h == id
+        }
+        return false
+    }
+
+    /// Gives `id` a random size, or display none one time in six (never the root: the layout root keeps its box).
+    void restyle(ref this, NodeId id) uses alloc {
+        var keep = List<NodeId>()
+        for h in hidden {
+            keep.append(h) if h != id
+        }
+        hidden = move keep
+        if pick(6) == 0 && id != t.root {
+            var s = LayoutStyle.initial()
+            s.display = .none
+            hidden.append(id)
+            l.setStyle(ref t, for: id, to: s) catch {}
+        } else {
+            let w = f64(pick(90) + 10)
+            let h = f64(pick(30) + 5)
+            l.setStyle(ref t, for: id, to: sized(w, by: h)) catch {}
+        }
+    }
+
+    /// One random operation; returns its name.
+    string step(ref this) uses alloc {
+        let all: List<Role> = [.generic, .window, .text, .button, .checkbox, .radio, .toggle, .list, .listItem, .tree, .treeItem, .table, .row, .cell, .textInput, .scrollView, .scrollBar, .menu, .menuItem, .tabList, .tab, .tabPanel, .dialog, .toolbar, .statusBar, .progress, .slider, .image, .link, .separator]
+        let live = t.nodes()
+        let at = live[pick(live.length)]
+        let op = pick(13)
+        if op <= 2 {
+            let id = t.append(all[pick(30)], to: at, name: axLawNames[pick(5)]) catch t.root
+            restyle(id)
+            return "append"
+        }
+        if op == 3 {
+            return "remove (root kept)" if at == t.root
+            t.remove(at) catch {}
+            return "remove"
+        }
+        if op == 4 {
+            t.setName(at, to: axLawNames[pick(5)]) catch {}
+            t.setTestId(at, to: axLawNames[pick(5)]) catch {}
+            return "rename"
+        }
+        if op == 5 {
+            let flags: List<StateFlag> = [.focused, .disabled, .ticked, .expanded, .selected]
+            let flag = flags[pick(5)]
+            t.setFlag(flag, for: at, to: pick(2) == 0) catch {}
+            return "flag"
+        }
+        if op == 6 {
+            restyle(at)
+            return "style"
+        }
+        if op == 7 {
+            // Any node may hold a text value: the capability is the lookup's, not the role's.
+            let id = live[pick(live.length)]
+            var kept = List<AxText>()
+            for x in texts {
+                kept.append(x) if x.id != id
+            }
+            let a = pick(5)
+            let b = pick(5)
+            kept.append(AxText { id: id, value: axLawValues[pick(5)], selStart: a, selEnd: b })
+            texts = move kept
+            return "text"
+        }
+        if op == 10 {
+            t.addCapability(.toggle, for: at) catch {}
+            toggles.append(at)
+            t.setFlag(.ticked, for: at, to: pick(2) == 0) catch {}
+            return "toggle"
+        }
+        if op >= 11 {
+            // Any node may get any of the other capabilities: expand, choice, range, place, labelled-by.
+            let k = pick(5)
+            if k == 0 {
+                t.addCapability(.expand, for: at) catch {}
+                expands.append(at)
+                t.setFlag(.expanded, for: at, to: pick(2) == 0) catch {}
+            } else if k == 1 {
+                t.addCapability(.choice, for: at) catch {}
+                choices.append(at)
+                t.setFlag(.selected, for: at, to: pick(2) == 0) catch {}
+            } else if k == 2 {
+                let low = f64(pick(5))
+                let r = AxRange { low: low, high: low + f64(pick(5) + 1), now: low + f64(pick(2)) }
+                t.setRange(at, to: r) catch {}
+                ranged.append(at)
+                rangeOf.append(r)
+            } else if k == 3 {
+                let p = AxPlace { index: pick(9), count: pick(9) + 9, level: pick(4) }
+                t.setPlace(at, to: p) catch {}
+                placed.append(at)
+                placeOf.append(p)
+            } else {
+                let target = live[pick(live.length)]
+                t.setAccess(at, to: AxCaps { labelledBy: target }) catch {}
+                labelled.append(at)
+                labelOf.append(target)
+            }
+            return "capability"
+        }
+        var views = List<NodeId>()
+        for id in live {
+            views.append(id) if (t.role(id) catch Role.generic) == .scrollView
+        }
+        return "scroll (none)" if views.length == 0
+        let v = views[pick(views.length)]
+        var found = -1
+        for i in 0..viewIds.length {
+            found = i if viewIds[i] == v
+        }
+        let x = i32(pick(40))
+        let y = i32(pick(60))
+        if found >= 0 {
+            viewX[found] = x
+            viewY[found] = y
+        } else {
+            viewIds.append(v)
+            viewX.append(x)
+            viewY.append(y)
+        }
+        return "scroll"
+    }
+
+    /// Walks the table in pre-order and compares each node with `got[n]`; the first difference goes to `err`.
+    void walk(ref this, for NodeId id, from i32 parent, at i32 dx, by i32 dy) uses alloc {
+        return if err != ""
+        return if isHidden(id)
+        let role = t.role(id) catch Role.generic
+        if n >= got.length {
+            err = $"element {n} missing for a node with a box"
+            return
+        }
+        let e = got[n]
+        let r = l.borderBox(ref t, for: id)
+        var value = ""
+        var s0: i64 = -1
+        var s1: i64 = -1
+        for x in texts {
+            if x.id == id {
+                value = x.value
+                s0 = x.selStart
+                s1 = x.selEnd
+            }
+        }
+        var tick = "none"
+        for x in toggles {
+            tick = (t.flag(.ticked, for: id) catch false) ? "on" : "off" if x == id
+        }
+        var expanded = "none"
+        for x in expands {
+            expanded = $"{t.flag(.expanded, for: id) catch false}" if x == id
+        }
+        var selected = "none"
+        for x in choices {
+            selected = $"{t.flag(.selected, for: id) catch false}" if x == id
+        }
+        var range = "none"
+        for i in 0..ranged.length {
+            range = $"{rangeOf[i].low} {rangeOf[i].high} {rangeOf[i].now}" if ranged[i] == id
+        }
+        var place = "none"
+        for i in 0..placed.length {
+            place = $"{placeOf[i].index} {placeOf[i].count} {placeOf[i].level}" if placed[i] == id
+        }
+        var label = "none"
+        for i in 0..labelled.length {
+            label = $"{labelOf[i].slot}.{labelOf[i].generation}" if labelled[i] == id
+        }
+        let name = t.name(id) catch "?"
+        let testId = t.testId(id) catch "?"
+        let enabled = !(t.flag(.disabled, for: id) catch false)
+        let focused = t.flag(.focused, for: id) catch false
+        if e.id != id {
+            err = $"element {n}: id differs"
+        } else if e.role != role {
+            err = $"element {n}: role differs"
+        } else if e.name != name {
+            err = $"element {n}: name \"{e.name}\" want \"{name}\""
+        } else if e.value != value {
+            err = $"element {n}: value \"{e.value}\" want \"{value}\""
+        } else if e.testId != testId {
+            err = $"element {n}: testId \"{e.testId}\" want \"{testId}\""
+        } else if e.enabled != enabled {
+            err = $"element {n}: enabled {e.enabled} want {enabled}"
+        } else if e.focused != focused {
+            err = $"element {n}: focused {e.focused} want {focused}"
+        } else if e.selStart != s0 || e.selEnd != s1 {
+            err = $"element {n}: selection {e.selStart},{e.selEnd} want {s0},{s1}"
+        } else if axLawTick(e.caps.tick) != tick {
+            err = $"element {n}: tick {axLawTick(e.caps.tick)} want {tick}"
+        } else if axLawFlag(e.caps.expanded) != expanded {
+            err = $"element {n}: expanded {axLawFlag(e.caps.expanded)} want {expanded}"
+        } else if axLawFlag(e.caps.selected) != selected {
+            err = $"element {n}: selected {axLawFlag(e.caps.selected)} want {selected}"
+        } else if axLawRange(e.caps.range) != range {
+            err = $"element {n}: range {axLawRange(e.caps.range)} want {range}"
+        } else if axLawPlace(e.caps.place) != place {
+            err = $"element {n}: place {axLawPlace(e.caps.place)} want {place}"
+        } else if axLawLabel(e.caps.labelledBy) != label {
+            err = $"element {n}: labelledBy {axLawLabel(e.caps.labelledBy)} want {label}"
+        } else if e.parent != parent {
+            err = $"element {n}: parent {e.parent} want {parent}"
+        } else if e.frame.x != f64(r.x - dx) || e.frame.y != f64(r.y - dy) || e.frame.w != f64(r.w) || e.frame.h != f64(r.h) {
+            err = $"element {n}: frame {e.frame.x},{e.frame.y},{e.frame.w},{e.frame.h} want {r.x - dx},{r.y - dy},{r.w},{r.h}"
+        }
+        return if err != ""
+        let me = i32(n)
+        n += 1
+        var kx = dx
+        var ky = dy
+        if role == .scrollView {
+            for i in 0..viewIds.length {
+                if viewIds[i] == id {
+                    kx += viewX[i]
+                    ky += viewY[i]
+                }
+            }
+        }
+        var c = t.firstChild(id) catch null
+        while true {
+            let k = c ?? break
+            walk(for: k, from: me, at: kx, by: ky)
+            c = t.nextSibling(k) catch null
+        }
+    }
+
+    /// Lays out, builds the tree and compares it with the oracle; "" when equal.
+    string check(ref this) uses alloc {
+        let _ = l.run(ref t, at: 200.0, by: 100.0, through: meas)
+        var scroll = ScrollOffsets.none()
+        for i in 0..viewIds.length {
+            scroll.set(viewIds[i], at: viewX[i], by: viewY[i])
+        }
+        var boxes = LayoutAxBoxes.make(ref l, from: ref t, through: scroll)
+        got = t.axTree(through: boxes, for: texts)
+        n = 0
+        err = ""
+        walk(for: t.root, from: -1, at: 0, by: 0)
+        if err == "" && n != got.length {
+            err = $"{got.length} elements for {n} nodes with a box"
+        }
+        return err
+    }
+}
+
+test "L019: after random inserts, removals, renames, flag, style, text, toggle and scroll changes, the accessibility tree has one element per node with a box, equal to the node (300 seeds)" {
+    var wrong = 0
+    var ran: i64 = 0
+    var seed: u64 = 1
+    while seed <= 300 {
+        var s = AxLawScene {
+            t: Table.make(), l: Layout.make(), meas: FakeMeasurer.make(), seed: axLawNext(seed + 0x9E3779B97F4A7C15),
+            hidden: List<NodeId>(), texts: List<AxText>(), toggles: List<NodeId>(),
+            expands: List<NodeId>(), choices: List<NodeId>(), ranged: List<NodeId>(), rangeOf: List<AxRange>(), placed: List<NodeId>(),
+            placeOf: List<AxPlace>(), labelled: List<NodeId>(), labelOf: List<NodeId>(), viewIds: List<NodeId>(), viewX: List<i32>(), viewY: List<i32>(),
+            got: List<AxNode>(), n: 0, err: "",
+        }
+        s.open()
+        var step = 0
+        var failed = false
+        while step < 40 && !failed {
+            let what = s.step()
+            let err = s.check()
+            ran += 1
+            if err != "" {
+                print($"seed {seed}, step {step} ({what}): {err}")
+                wrong += 1
+                failed = true
+            }
+            step += 1
+        }
+        seed += 1
+    }
+    assert ran > 0
+    assert wrong == 0
+}
