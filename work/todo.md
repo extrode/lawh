@@ -168,3 +168,5 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-12 (Midad wishlist, later; split mouse steps done on `feat/split-mouse-steps`): momentum/phase scrolls, real key window and IME, 1x/2x backing-scale switching, menu bar swallowing ⌘Q/W/H/M.
 - 2026-12-12: `scripts/ui-check-macos.sh` fails window-accent and window-close on dev (eacf02a): the frame differs from testdata/native/<name>.png (488 pixels over 3, max 197, around (32,144)). Not caused by fix/driven-edge-click; find which merge moved it before rewriting the goldens.
 - 2026-12-12 (Midad ask): a driven window's `event` lines go through Bayān's buffered `print`, so a run killed mid-way loses them; a driver watchdog that fails with a message was also asked for.
+- 2026-12-12 (Midad FYI): a no-op `resize:` (to the current size) and a `focus:in` while focused are logged by the snapshot (`--keys`) but not by a driven window, so the two event logs differ for such scripts.
+- 2026-12-12: `Native.typing`'s newline-to-Return case is no longer reached from a driven window's `text` step (fix/driven-control-text puts control text into the input view); only its test uses it.
