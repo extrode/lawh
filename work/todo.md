@@ -140,6 +140,5 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 011 T3k: the spinner relies on frame ticks (`wantTicks`), since the kit has no wake-up API to step it every 250 ms.
 - 011 T3k: the ring's focus colour is cached on the Ui (`ringFocus`) while the ring has `on-accent`, not re-read from the sheet.
 - 011 T3k: the testkit raster may not draw the checkbox tick path, so the checkbox goldens may show no mark (unverified).
-- 011 T3k: the split divider has role `separator`, so `separator { block-size: 1px }` makes it 1 px tall: the line is a 1 by 1 dot and the grip centres on it; `group::part(divider)` needs `block-size: auto` (and look-gen regenerated).
 - 011 T3l: the testkit raster paints fills and glyph boxes only, so the icon and image look goldens show no path or picture; borders show only where the renderer emits them as fills.
 - 011 T3l: `look-gen.byn` is ~1000 rules (each accent-reading rule gets a variant per accent guard); `Emitter.write` now splits sheets over 64 rules into `styleSheetPart<k>` functions because one function hit the 600 s C-compiler timeout. A guard-resolved var table at run time would cut the rule count.
