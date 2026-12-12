@@ -6,7 +6,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [ ] T1 Locale tags — files: `src/kit/locale/tag.byn`, `tests/locale-tag.test.byn` — covers: R2 — done when: BCP 47
   parse, case normalization and maximize/minimize pass tests against a hand-written likely-subtags fixture
   (`testdata/cldr/fixture/`); malformed tags rejected with a reason.
-- [ ] T2 CLDR data: fetch and generate — files: `scripts/fetch-cldr.sh`, `tools/l10n/gen-cldr.byn`,
+- [x] T2 CLDR data: fetch and generate — files: `scripts/fetch-cldr.sh`, `tools/l10n/gen-cldr.byn`,
   `src/kit/locale/cldr-gen.byn`, `scripts/l10n-check.sh` (freshness part) — covers: R2, R3, R4, R12 — done when: the
   owner OKs the download (file, source, size); vendored files match `SHA256SUMS`; generated plural rules, parents and
   likely subtags are byte-identical on a fresh run; generated size recorded. Until the OK, T1/T3/T4 use the fixture.
@@ -17,7 +17,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [ ] T4 Plural categories — files: `src/kit/locale/plural.byn`, `tests/locale-plural.test.byn` — covers: R4 — done
   when: cardinal and ordinal categories for en, ar, ru, pl, fr, ja match CLDR's sample numbers (Arabic 0, 1, 2, 3, 11,
   100 each pick their form).
-- [ ] T5 Fluent subset parser — files: `tools/l10n/fluent.byn` (shared as `src/kit/locale/fluent.byn`),
+- [x] T5 Fluent subset parser — files: `tools/l10n/fluent.byn` (shared as `src/kit/locale/fluent.byn`),
   `tests/locale-fluent.test.byn` — covers: R5, R6 — done when: messages, attributes, terms, comments, select
   expressions, placeables and span tags parse; every syntax error gives file, line and column; nesting depth and file
   size are bounded; bidi control characters in a translation are reported.
