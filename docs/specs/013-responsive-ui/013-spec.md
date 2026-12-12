@@ -1,5 +1,5 @@
 # 013 — A UI that never blocks
-Status: draft
+Status: approved (owner, 2026-12-12)
 Created: 2026-12-12
 
 Inputs:
