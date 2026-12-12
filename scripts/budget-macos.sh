@@ -121,6 +121,8 @@ if [[ -n $compare ]]; then
     tree=$compare; [[ $side == after ]] && tree=$root
     buildin "$tree" demo/window/main.byn "$dir/$side/window"
     buildin "$tree" demo/bidi-caret/main.byn "$dir/$side/bidi-caret"
+    # driver/look links kit.ui.control (and, after 012, kit.locale); the demos above do not import kit.locale.
+    buildin "$tree" driver/look/main.byn "$dir/$side/look"
     buildin "$tree" tools/budget/main.byn "$dir/$side/budget"
   done
   b=$dir/before a=$dir/after
@@ -134,10 +136,11 @@ if [[ -n $compare ]]; then
     "$dir/$side/budget" frame 100 1 >/dev/null 2>&1
   done
   sz() { stat -f %z "$1" 2>/dev/null; }
-  for demo in window bidi-caret; do
+  for demo in window bidi-caret look; do
     sb=$(sz "$b/$demo"); sa=$(sz "$a/$demo")
     if [[ -n $sb && -n $sa ]]; then json+=("$(metric "binary_$demo" bytes "$sb" "$sa")"); else failed+=("binary size of $demo"); fi
   done
+  json+=('"binary_look_note": "driver/look source differs between trees: before passes strings, after passes Text"')
   # window first frame, runs interleaved b, a, b, a, ...
   tb="" ta=""
   for _ in $(seq "$runs_first"); do
