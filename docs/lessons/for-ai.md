@@ -68,3 +68,4 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 - `worker.js run --owns` takes one glob per flag and is repeatable; a comma list is one literal glob, so every file lands "outside --owns" at gate. Fix: resume the key with the right `--owns` flags, then gate again.
 - zsh: an unquoted `$O` holding several `--owns g` pairs is not word-split, so worker.js gets one glob; pass each `--owns` flag literally (or `${=O}`).
 - Neon (Gemini web) classes here are `neon-think1` / `neon-think2`; `gwb-think` does not exist in this setup. Never run two calls of the same Neon class at once (Chromium `SingletonLock`); on exit 5 (refusal) rerun in a `for i in 1 2 3; do ... && break; done` loop (2026-12-12, feat/012-localization).
+- A kit API change can break driver/ and demo/ programs that `bayan test` never builds, so run `bash scripts/build-check.sh` before merging a kit API change.
