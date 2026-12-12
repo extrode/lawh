@@ -37,7 +37,9 @@ build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 
 # name|demo|size|script. caret-edge-clicks clicks within 3 pt of the left, right and bottom edges, where a window's
-# frame would start a resize. The edit-* cases are spec 006's (word moves, ⌘⌫, ⌃K/⌃Y, double and triple click, a drag after a
+# frame would start a resize; caret-tiny-window does the same where those bands cover most of a 40x40 window.
+# caret-control-text types a tab and CR LF as text, which a window would otherwise make the commands insertTab: and
+# insertNewline:. The edit-* cases are spec 006's (word moves, ⌘⌫, ⌃K/⌃Y, double and triple click, a drag after a
 # double click, ⌘C/⌘V). The caret demo follows the mac convention, where End does not move the caret: ⌘→ goes to
 # the line's end. A `resize:` must change the size: the snapshot logs every resize line, a window only a
 # size that changed, so a resize to the current size (or one the screen clamps) fails the log check.
@@ -57,6 +59,8 @@ cases=(
   "edit-copy-paste|bidi-caret|900x240|cmd-left,shift-right,shift-right,shift-right,cmd-c,cmd-right,cmd-v"
   "caret-scroll|bidi-caret|900x240|cmd-click:100x80,scroll:0x-30@100x80,scroll:12x5@300x100"
   "caret-edge-clicks|bidi-caret|900x240|click:400x238,click:2x100,click:897x100,drag:3x100-400x238"
+  "caret-tiny-window|bidi-caret|900x240|resize:40x40,click:30x33,drag:5x29-20x10"
+  "caret-control-text|bidi-caret|900x240|text:61,text:09,text:62,text:0d0a,left"
   "window-accent|window|900x560|text:61,left,click:200x100,resize:500x560"
   "window-close|window|900x560|text:61,close,text:61"
 )
