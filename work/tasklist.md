@@ -73,3 +73,9 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 - [ ] P6 First Lawh release tag for Midad's `rev` pin — done when: the user tags `main` (user's call)
 - [ ] P7 Windows platform layer (milestone 1, Windows first) — done when: a spec is approved; needs FFI on Windows
 - [ ] P8 macOS callback backend (drawRect, NSTextInputClient, AX pull, zero idle) — plan: `docs/plans/2026-12-11-006-callback-backend.md` — done when: its steps 3-7 land; live-resize redraw waits for a Bayān context pointer
+  - Owner 2026-12-13: next after 013 merges. Live resize must reflow during the drag (browser-like); the
+    `look-check --live-drag` test gets a mid-drag screenshot asserting content fits the current size.
+- [ ] P9 BiDi input spec 014 (owner 2026-12-13; spec written after 013 merges) — per-paragraph base direction and
+  alignment in fields and areas (UAX #9 P2/P3 per paragraph, like `unicode-bidi: plaintext`), an "Insert Unicode
+  control character" context submenu (LRM RLM ZWJ ZWNJ ZWSP LRE RLE LRO RLO PDF LRI RLI FSI PDI), the macOS Edit >
+  Writing Direction menu, caret/selection at paragraph edges, torture tests — done when: the spec's criteria hold
