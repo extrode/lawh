@@ -41,7 +41,7 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
   when: a handler over budget is reported with name, duration and phase in development builds and fails the UI test;
   R2's acceptance (500 ms loop in a click handler fails, naming it); R3's acceptance met by this report (tier (a) not
   available, see plan).
-- [ ] T11 Hang watchdog — files: `src/kit/ui/run/watchdog.byn`, tests — covers: R10 — done when: past the threshold a
+- [x] T11 Hang watchdog — files: `src/kit/ui/run/watchdog.byn`, tests — covers: R10 — done when: past the threshold a
   development build reports the breadcrumb; never kills; paused during OS modal loops and with a debugger attached;
   UI tests fail on a hang report.
 - [ ] T12 Frame trace — files: `src/kit/ui/run/trace.byn`, tests — covers: R12 — done when: per frame, input time,
