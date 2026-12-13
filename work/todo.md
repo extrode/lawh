@@ -203,3 +203,8 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Bayān pin (2026-12-13): L22 in v0.5.4+ makes name-first locals BYN1043 (~1,376 lines in lawh+midad). Wait for the v0.5.5 tag on the board, then `bayan format --input-forms` with it, build/test, own commit, move the pin.
 - 013 T4 (`src/kit/ui/run/task.byn` computeWork/runComputeJob): if `done.send` can observe cancel after the compute side wins `claim`, neither side delivers and the task stays running; unverified whether a non-full channel send checks cancel (Neon review 2026-12-13)
 - 013 T4 test T4-4 (`tests/run-task.test.byn`) passes even if the UI fiber, not the compute thread, sends the wake; only `scripts/driver-wake-macos.sh` proves the compute-thread wake
+||||||| 64fe420
+- Gallery real-window pass (2026-12-13): the kit has no `src/kit/locales/ar.ftl`, so kit strings (Undo, menu items, OK/Cancel) stay English under Arabic; the gallery's status line shows raw event names (`command`, `press`, `scroll`) in every language. Add the kit Arabic catalog and catalog messages per event kind.
+- Gallery real-window pass (2026-12-13): sections have the same 8 pt gap as the controls inside them, so "First pane" runs into the next section's heading; give section columns a larger gap or a separator.
+- present.byn: a rounded box cut by a non-full chunk clip still takes the four-fills path (square corners); one rounded fill under `Platform.clip` would keep them (review of fix/gallery-pseudo-note, 2026-12-13).
+- present.byn:117: inside a clipped chunk every glyph is sent, even far outside the clip; cull by clip bounds to keep long scrolled text cheap (same review).
