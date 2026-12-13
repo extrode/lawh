@@ -58,7 +58,7 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
 - [x] T16 Virtualized list at 100k rows — files: `src/kit/ui/control/list.byn`, tests — covers: R9 — done when: only
   visible rows are built; first show, scroll burst, selection and resize within R1/R2 with 100,000 rows; rows load
   through a task.
-- [ ] T17 Long text at 1 MB — files: `src/kit/ui/control/area.byn`, `field.byn`, tests — covers: R9 — done when:
+- [x] T17 Long text at 1 MB — files: `src/kit/ui/control/area.byn`, `field.byn`, tests — covers: R9 — done when:
   only visible lines are laid out; first show, scroll, typing, selection and resize within R1/R2 with 1 MB of text.
 - [x] T18 Docs and rule — files: `docs/architecture/<next>-responsive-ui.md`, `docs/constitution.md` — covers: R3,
   R4 — done when: the rule, the task API, policies, scopes and testing with the virtual clock are written; constitution
