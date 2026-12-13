@@ -30,7 +30,7 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
 - [ ] T7 Scopes and critical tasks — files: `src/kit/ui/run/scope.byn`, `src/kit/platform/macos/appkit.byn`, tests —
   covers: R8 — done when: closing a view or window cancels its tasks; a critical task holds window close with a
   progress sheet and app quit until done (real-window driver test).
-- [ ] T8 Atomic save helper — files: `src/kit/io/save.byn`, `tests/io-save.test.byn` — covers: R6, R8 — done when:
+- [x] T8 Atomic save helper — files: `src/kit/io/save.byn`, `tests/io-save.test.byn` — covers: R6, R8 — done when:
   temp beside target (`O_EXCL`), write, `fsync`, `rename`; cancel before rename leaves the old file; failure unlinks
   the temp; `notAtomic` on file systems other than local APFS/HFS+; R8's acceptance (window closes during a save: old or
   new content, never partial); the file systems tested are recorded.
