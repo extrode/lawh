@@ -65,9 +65,9 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
   Testing says every UI test runs under budget and hang checks.
 - [x] T19 enact L031 No kit UI handler exceeds its budget in any UI test run (L-a) — done when: owner sets
   `status: enacted`
-- [ ] T20 prove L031 via /prove (after T10) — done when: `laws-check.js --run` holds
+- [x] T20 prove L031 via /prove (after T10) — done when: `laws-check.js --run` holds
 - [x] T21 enact L032 Nothing a superseded or orphaned task produced is ever committed (L-b) — done when: owner sets
   `status: enacted`
 - [ ] T22 prove L032 via /prove (after T6, T7) — done when: `laws-check.js --run` holds
 - [x] T23 enact L033 Every UI tree change happens on the UI thread (L-c) — done when: owner sets `status: enacted`
-- [ ] T24 prove L033 via /prove (after T9) — done when: `laws-check.js --run` holds
+- [x] T24 prove L033 via /prove (after T9) — done when: `laws-check.js --run` holds
