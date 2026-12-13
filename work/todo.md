@@ -221,3 +221,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Kit atomic save (`src/kit/io/save.byn`, 013 plan R6/R8): bind its task `critical: true` by default so close/quit hold without the app opting in (owner: standard behaviour by default).
 - Idle cost (013 sluggishness debug, small in the drag sample): `NativeHost.idle` reads ~12 ObjC settings per 0.1 s wake and `CFPreferencesAppSynchronize` twice a second (`appkit.byn` idle/`languages`); poll settings at 1 s or observe them once P8 has callbacks.
 - `scripts/demo-macos.sh` caret demo publishes the accessibility tree every frame (`caret.byn:69-74`) and draws every drag event uncoalesced (`caret.byn:154`): publish on change, draw once per frame.
+- 013 T13: busy indicator has a leading-edge delay only; a minimum on-screen time (to stop a flash when work ends just after the delay) is out of scope. `busyShowAfterMs` is module-private: Bayān 0.5.3 has no `public const`.
