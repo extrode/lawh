@@ -3,7 +3,7 @@ Plan: ./013-plan.md
 
 Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
 
-- [ ] T1 Concurrency probes on Bayān 0.5.3 — files: `tmp/013-probe/` (throwaway), findings into
+- [x] T1 Concurrency probes on Bayān 0.5.3 — files: `tmp/013-probe/` (throwaway), findings into
   `docs/lessons/for-ai.md` — covers: R3, R4, R5 — done when: probes show (a) a fiber parked on the UI thread while
   `nextEventMatchingMask:` waits, (b) a compute-pool result sent back on a channel, (c) whether `postEvent:atStart:`
   from a non-main thread wakes the wait (Apple docs checked; stress run of 10,000 wakes), (d) closure-capture syntax for
