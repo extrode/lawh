@@ -38,6 +38,10 @@ Small, clear, and could be picked up without a design decision.
 - LOW (review 2026-12-10, ebf9491..ec5cbfc): `tests/laws-style.test.byn:51-53` falls back to `t.root` when `append` fails, then edits its classes with only `childrenChanged` sent; unreachable on a live node, but the L011 harness would then make an unannounced edit.
 - LOW (review 2026-12-10, test/node-bidi-gaps): the O(n) `dump` test (`src/kit/ui/node/node.test.byn` ~164) counts only moves through the passed `moves` reference; a per-node depth lookup via public `depth(idAt(s))` or an uncounted loop stays O(n·depth) and passes. Count via a table-level step counter instead.
 - 2026-12-11 (007 T6) `MacHost.roleOf` is lossy where `MacRole.of` maps several roles to one AX role: AXGroup reads back as `generic` (also from `listItem`, `tabPanel`, `statusBar`) and AXRow as `treeItem` (also from `row`); a locator by those roles needs the subrole or the test id.
+- 2026-12-14 (review 013 B4) compute jobs cannot see cancellation: `ITaskWork.run` gets no cancel flag, so a cancelled `.replace` job runs to completion on the pool.
+- 2026-12-14 (review 013 B5) dropping a `Task` without `stop()` leaves `serve`/`serveCompute` waiting forever: the server holds both ends of the jobs channel.
+- 2026-12-14 (review 013 A6) `io.save` keeps the permission bits only: owner, group, xattrs and ACLs are not carried over.
+- 2026-12-14 (review 013 A7) a base name over 247 bytes always fails `create` (the temp name adds 8); temps `.name.XXXXXX` orphaned by a crash are never cleaned.
 
 ## Later
 
