@@ -226,3 +226,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 013 T7 (Neon verify): `TaskScope.close()` (`scope.byn:71-77`) keeps `jobTaken` entries; only `held()` prunes, so a long-lived scope nobody polls grows its job list. Prune in `close()` and on register.
 - 013 T7 (Neon verify): `wantCloseRequests` sets the process-wide NSApp delegate per host; a second window's host would take quit requests from the first. Revisit with multi-window (P8).
 - 013 T7 (Neon verify): `CloseGuard.check` calls `showBusy(on: false)` then `closeWindow()` back to back; check the sheet's end animation does not outlive its parent window (P8 callback backend).
+- 013 T16: R9's table/tree half waits on those controls; `src/kit/ui/control/` has only the list.

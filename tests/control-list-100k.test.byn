@@ -1,0 +1,230 @@
+// Spec 013 T16 (R9): a virtualized list of 100,000 rows. Its pool, bind count and frame budget follow the viewport and
+// the scroll distance, not the row count; rows that load through a task show a placeholder until their page arrives.
+// Rows load through run-task.test.byn's `QueryTask` (a second `Task` instantiation panics Bayān 0.5.3's emitter).
+import kit.locale
+import kit.platform
+import kit.ui.access
+import kit.ui.control
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.run
+import kit.ui.style
+import kit.ui.testkit
+
+/// Rows a page of the task-loaded list holds.
+i64 pgSize() => 100
+
+/// The overscan, rows each side of the visible ones (`uiListOverscan`).
+i64 bkOverscan() => 4
+
+/// How many pool rows a viewport of `viewport` points of 10-point rows needs: `uiListVisible` plus the overscan twice.
+i64 bkPool(f64 viewport) {
+    let whole = i64(viewport / 10.0)
+    return (f64(whole) * 10.0 < viewport ? whole + 2 : whole + 1) + 2 * bkOverscan()
+}
+
+/// The first row of the pool window at scroll offset `offset` over `count` rows of 10 points, `length` rows long
+/// (`uiListStart`).
+i64 bkStart(f64 offset, for i64 count, at i64 length) {
+    let s = i64(offset / 10.0) - bkOverscan()
+    let last = count - length
+    return s > last ? (last < 0 ? 0 : last) : (s < 0 ? 0 : s)
+}
+
+/// How many pool rows list `list` has.
+i64 bkChildCount(ref Ui ui, for NodeId list) uses alloc => ltChildren(ref ui, for: ltContent(ref ui, for: list)).length
+
+test "T16: 100,000 rows: first show, a scroll burst, selection and resize report no budget overrun" {
+    var ui = Ui.make(ltSheet(), by: GlyphSource.synthetic())
+    let list = ui.list(to: ui.root, by: 10.0)
+    var app = ltRows(100000)
+    let name = ui.textField(Text.verbatim("Name"), to: ui.root, text: "ab")
+    var p = UiTest.fake("", at: 400.0, by: 300.0)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    control.uiFrame(ref ui, to: ref p, through: ref app)
+    assert ui.bound == 39
+    assert bkChildCount(ref ui, for: list) == bkPool(300.0)
+    assert bkChildCount(ref ui, for: list) == 39
+    // A burst: 40 frames of 25 points (2.5 rows); each frame binds the rows the window moved by.
+    var expected: i64 = 0
+    var bound: i64 = 0
+    var at: i64 = 0
+    for k in 1..41 {
+        let s = bkStart(25.0 * f64(k), for: 100000, at: 39)
+        let moved = s > at ? s - at : at - s
+        expected += moved < 39 ? moved : 39
+        at = s
+        let _ = ltSend(ref ui, from: ltWheel(-25.0), to: ref p, through: ref app)
+        bound += ui.bound
+    }
+    assert ui.scrollOffset(list) == 1000.0
+    assert at == 96
+    assert expected == 96
+    assert bound == expected
+    assert bkChildCount(ref ui, for: list) == 39
+    // Offset 1000: y 25 is row 102. Another 500 points down, a Shift-click on row 152, 50 rows down.
+    let _ = ltSend(ref ui, from: PlatformEvent { kind: .mouseDown, x: 20.0, y: 25.0 }, to: ref p, through: ref app)
+    let _ = ltSend(ref ui, from: PlatformEvent { kind: .mouseUp, x: 20.0, y: 25.0 }, to: ref p, through: ref app)
+    assert ui.activeRow(list) == 102
+    let _ = ltSend(ref ui, from: ltWheel(-500.0), to: ref p, through: ref app)
+    let _ = ltSend(ref ui, from: PlatformEvent { kind: .mouseDown, x: 20.0, y: 25.0, shift: true }, to: ref p, through: ref app)
+    let _ = ltSend(ref ui, from: PlatformEvent { kind: .mouseUp, x: 20.0, y: 25.0, shift: true }, to: ref p, through: ref app)
+    assert ui.activeRow(list) == 152
+    assert ui.rowSelected(list, at: 102) && ui.rowSelected(list, at: 152) && ui.rowSelected(list, at: 130)
+    for _ in 0..10 {
+        let _ = ltSend(ref ui, from: ltKey("down"), to: ref p, through: ref app)
+    }
+    assert ui.activeRow(list) == 162
+    assert ltSend(ref ui, from: ltKey("end"), to: ref p, through: ref app)
+    assert ui.activeRow(list) == 99999
+    assert ui.scrollOffset(list) == 999700.0
+    assert ltSend(ref ui, from: ltKey("home"), to: ref p, through: ref app)
+    assert ui.activeRow(list) == 0
+    assert ui.scrollOffset(list) == 0.0
+    // Typing into a text field beside the list.
+    ui.focus(name, by: true)
+    assert ltSend(ref ui, from: PlatformEvent { kind: .text, text: "x" }, to: ref p, through: ref app)
+    // Resize: the pool grows once and keeps its size.
+    let _ = ltSend(ref ui, from: PlatformEvent { kind: .resize, x: 640.0, y: 480.0 }, to: ref p, through: ref app)
+    assert bkChildCount(ref ui, for: list) == bkPool(480.0)
+    assert bkChildCount(ref ui, for: list) == 57
+    let _ = ltSend(ref ui, from: PlatformEvent { kind: .resize, x: 400.0, y: 300.0 }, to: ref p, through: ref app)
+    assert bkChildCount(ref ui, for: list) == 57
+    assert UiTest.budgetReports(p.calls.span).length == 0
+    // 46 presents: a frame that changed nothing (a mouse-up, a key at the end of the rows) draws none.
+    assert UiTest.frames(p.calls.span).length == 46
+}
+
+/// The task-loaded rows: row `i` shows `PAGE <i / 100> row <i>` once its page has loaded and `loading` before. `bind`
+/// `pgFrame` starts the tasks of the pages the shown rows need.
+struct PgRows : IRows {
+    public i64 total = 100000
+    public List<string> loaded = List<string>()
+    public List<i64> inFlight = List<i64>()
+    public i64 started = 0
+
+    public i64 count(NodeId list) => total
+
+    public void bind(ref Ui ui, for NodeId row, at i64 index) uses alloc {
+        let page = index / pgSize()
+        var text = "loading"
+        let key = $"PAGE {page}"
+        for s in loaded {
+            text = $"{key} row {index}" if s == key
+        }
+        let c = ui.table.firstChild(row) catch null
+        if c is null {
+            let _ = ui.label(Text.verbatim(text), to: row)
+            return
+        }
+        ui.setText(c ?? row, to: Text.verbatim(text))
+    }
+}
+
+/// One UI loop turn: take every finished page, rebind the shown rows, draw, then start a task for each page the draw
+/// needed that is not loading yet.
+void pgFrame(ref Ui ui, for NodeId list, to ref Platform p, through ref PgRows app, as ref QueryTask t, by Arc<Atomic<i64>> commits) uses alloc, console, suspend {
+    let done = t.take()
+    for d in done {
+        app.loaded.append(d.value ?? "")
+    }
+    if done.length > 0 {
+        for row in ltChildren(ref ui, for: ltContent(ref ui, for: list)) {
+            let x = ui.rowIndex(row)
+            continue if x < 0
+            app.bind(ref ui, for: row, at: x)
+        }
+    }
+    control.uiFrame(ref ui, to: ref p, through: ref app)
+    for row in ltChildren(ref ui, for: ltContent(ref ui, for: list)) {
+        let x = ui.rowIndex(row)
+        continue if x < 0
+        let page = x / pgSize()
+        var busy = false
+        for q in app.inFlight {
+            busy = busy || q == page
+        }
+        continue if busy
+        app.inFlight.append(page)
+        app.started += 1
+        let _ = t.start(query($"page {page}", at: 100, by: commits))
+    }
+}
+
+test "T16: rows load through a task; a placeholder shows until the page arrives" {
+    var ui = Ui.make(ltSheet(), by: GlyphSource.synthetic())
+    let list = ui.list(to: ui.root, by: 10.0)
+    var app = PgRows {}
+    var p = UiTest.fake("", at: 400.0, by: 300.0)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    var t = QueryTask.make(.concurrent)
+    let commits = Arc(Atomic(i64(0)))
+    var started = -1
+    var first = ""
+    var last = ""
+    var placeholders = 0
+    var texts = 0
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        pgFrame(ref ui, for: list, to: ref p, through: ref app, as: ref t, by: commits)
+        for x in 0..39 {
+            placeholders += 1 if ltShown(ref ui, for: ui.rowAt(list, at: x) ?? panic("no row")) == "loading"
+        }
+        run.advance(150)
+        pgFrame(ref ui, for: list, to: ref p, through: ref app, as: ref t, by: commits)
+        first = ltShown(ref ui, for: ui.rowAt(list, at: 0) ?? panic("no row"))
+        last = ltShown(ref ui, for: ui.rowAt(list, at: 38) ?? panic("no row"))
+        for x in 0..39 {
+            texts += 1 if ltShown(ref ui, for: ui.rowAt(list, at: x) ?? panic("no row")) == $"PAGE 0 row {x}"
+        }
+        started = app.started
+        t.stop()
+    }
+    assert placeholders == 39
+    assert first == "PAGE 0 row 0"
+    assert last == "PAGE 0 row 38"
+    assert texts == 39
+    // Rows 0 through 38 all lie in page 0.
+    assert started == 1
+    assert UiTest.budgetReports(p.calls.span).length == 0
+}
+
+test "T16: scrolling past a page before it loads never shows its stale text" {
+    var ui = Ui.make(ltSheet(), by: GlyphSource.synthetic())
+    let list = ui.list(to: ui.root, by: 10.0)
+    var app = PgRows {}
+    var p = UiTest.fake("", at: 400.0, by: 300.0)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    var t = QueryTask.make(.concurrent)
+    let commits = Arc(Atomic(i64(0)))
+    var started = -1
+    var before = ""
+    var after = ""
+    var edge = ""
+    var stale = 0
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        pgFrame(ref ui, for: list, to: ref p, through: ref app, as: ref t, by: commits)
+        run.advance(50)
+        let _ = ui.handle(ltWheel(-500000.0), to: ref p)
+        pgFrame(ref ui, for: list, to: ref p, through: ref app, as: ref t, by: commits)
+        before = ltShown(ref ui, for: ui.rowAt(list, at: 50000) ?? panic("no row"))
+        run.advance(150)
+        pgFrame(ref ui, for: list, to: ref p, through: ref app, as: ref t, by: commits)
+        after = ltShown(ref ui, for: ui.rowAt(list, at: 50000) ?? panic("no row"))
+        edge = ltShown(ref ui, for: ui.rowAt(list, at: 49996) ?? panic("no row"))
+        for x in 49996..50035 {
+            stale += 1 if ltShown(ref ui, for: ui.rowAt(list, at: x) ?? panic("no row")) != $"PAGE {x / 100} row {x}"
+        }
+        started = app.started
+        t.stop()
+    }
+    assert ui.scrollOffset(list) == 500000.0
+    assert before == "loading"
+    assert after == "PAGE 500 row 50000"
+    assert edge == "PAGE 499 row 49996"
+    assert stale == 0
+    // Page 0, then the pages the window at row 50,000 touches: 499 and 500.
+    assert started == 3
+    assert UiTest.budgetReports(p.calls.span).length == 0
+}
