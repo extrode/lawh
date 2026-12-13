@@ -96,6 +96,27 @@ These values are as the code has them today. Provisional: T14 measures them on t
 | `hangThresholdMs` | 2000 | `watchdog.byn` | The UI thread out of its event loop this long is reported; stays above the handler budget. |
 | `busyShowAfterMs` | 300 | `busy.byn` | Work runs this long before progress shows. |
 
+### Measured (T14, 2026-12-13, commit f3d01de)
+
+`budget input 30` (`tools/budget/main.byn`): a `Ui` on the fake platform and fake measurer holding the gallery, a
+100,000-row list and a 1 MB area (20,000 lines), 900x640; per input kind, `handle` is `ui.handle` alone and `commit`
+is from before `ui.handle` to the end of `endFrame`. Built binaries, 30 runs each, milliseconds.
+
+| Kind | wlt1 handle max | wlt1 commit p95 / max | mb1 handle max | mb1 commit p95 / max |
+|---|---|---|---|---|
+| click | 0.009 | 2.396 / 2.397 | 0.007 | 1.146 / 1.151 |
+| key | 0.020 | 2.492 / 2.496 | 0.012 | 1.188 / 1.191 |
+| focus (Tab) | 0.018 | 3.653 / 3.661 | 0.015 | 1.955 / 1.961 |
+| scroll (3 rows) | 0.011 | 2.979 / 3.001 | 0.007 | 1.580 / 1.584 |
+| area-key (1 MB) | 0.437 | 3.221 / 3.326 | 0.227 | 1.605 / 1.705 |
+| resize | 0.001 | 3.592 / 3.610 | 0.000 | 1.886 / 1.896 |
+| first frame | | 72.252 | | 77.480 |
+
+Hosts: wlt1 (Windows x64, headless, the slowest host and the reference for headless budgets); mb1 (MacBookPro18,2).
+The fake measurer does no real shaping, so real-window commits cost more; T15 measures those. The ordering R2 < R1 <
+R10 puts the handler budget under one frame (16.7 ms at 60 Hz). On a wall clock that budget fails UI tests under
+parallel load (L027 once failed at 54 ms against 50), so the constants above stay until that is decided.
+
 A budget overrun: `HandlerBudget` times one span at a time on a monotonic wall clock (not `Uptime`, which is the
 virtual clock under test and does not move while a handler loops). `UiLoop.next` opens the span of each event, named by
 its event kind (`key`, `mouseDown`, ...; `UiLoop.name` renames it), and `frame` or `endTurn` closes it. Kit input,
