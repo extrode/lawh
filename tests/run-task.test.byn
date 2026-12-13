@@ -1,0 +1,320 @@
+// Spec 013 T4 to T6: the counting waker and the task API (R4, R6). Every test runs on Io.Simulated, a virtual clock.
+import kit.platform
+import kit.ui.run
+
+type QueryTask = run.Task<Query, string>
+
+struct Query {
+    string text
+    i64 ms
+    Arc<Atomic<i64>> commits
+}
+
+string? slowUpper(Query q, at TaskProgress progress) uses alloc, suspend {
+    Fiber.sleep(for: q.ms * 1ms)
+    Fiber.checkCanceled()
+    let _ = q.commits.value.add(1)
+    return q.text.uppercased()
+}
+
+test "T4: two wakes give one wake event, then the script goes on" {
+    var p = Platform.fake(["tick 0.1"])
+    let w = p.waker()
+    w.wake()
+    w.wake()
+    let a = p.nextEvent()
+    assert(a.kind == .wake)
+    assert(a.line() == "wake")
+    let b = p.nextEvent()
+    assert(b.line() == "tick 0.1")
+}
+
+test "T4: a posted event comes before the wake" {
+    var p = Platform.fake([])
+    p.post(PlatformEvent { kind: .resize, x: 10.0, y: 10.0 })
+    p.waker().wake()
+    let a = p.nextEvent()
+    assert(a.line() == "resize 10 10")
+    let b = p.nextEvent()
+    assert(b.line() == "wake")
+}
+
+test "T4: platformEvent reads the wake line" {
+    let e = PlatformEvent.parse("wake") ?? panic("no event")
+    assert(e.kind == .wake)
+}
+
+Query query(string text, at i64 ms, by Arc<Atomic<i64>> commits) {
+    return Query { text: text, ms: ms, commits: commits.share() }
+}
+
+string? failing(Query q, at TaskProgress progress) uses alloc, suspend {
+    Fiber.sleep(for: q.ms * 1ms)
+    Fiber.checkCanceled()
+    return null
+}
+
+struct LengthTimesTen : run.ITaskWork<Query, string> {
+    public string? run(Query q, at TaskProgress progress) uses alloc {
+        return $"{q.text.length * 10}"
+    }
+}
+
+string? counting(Query q, at TaskProgress progress) uses alloc, suspend {
+    for k in 1..100001 {
+        progress.report(k)
+        Fiber.sleep(for: 1ms) if k % 1000 == 0
+    }
+    return q.text
+}
+
+test "T5: the generation check drops a finished result that was not cancelled" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.replace)
+    let commits = Arc(Atomic(i64(0)))
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        let _ = t.start(query("a", at: 5, by: commits))
+        run.advance(10)
+        let _ = t.start(query("b", at: 10, by: commits))
+        run.advance(300)
+        let r = t.take()
+        assert(r.length == 1)
+        assert(r[0].value == "B")
+        assert(r[0].generation == 2)
+        assert(t.dropped == 1)
+        t.stop()
+    }
+}
+
+test "T5: replace keeps only the last of three keystrokes" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.replace)
+    let commits = Arc(Atomic(i64(0)))
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        let _ = t.start(query("a", at: 200, by: commits))
+        run.advance(25)
+        let _ = t.start(query("ab", at: 200, by: commits))
+        run.advance(25)
+        let _ = t.start(query("abc", at: 200, by: commits))
+        run.advance(300)
+        let r = t.take()
+        assert(r.length == 1)
+        assert(r[0].generation == 3)
+        assert(r[0].value == "ABC")
+        assert(t.dropped == 2)
+        assert(commits.value.load() == 1)
+        assert(t.status == .succeeded)
+        t.stop()
+    }
+}
+
+test "T5: status goes idle, running, succeeded, failed, cancelled" {
+    var p = Platform.fake([])
+    let commits = Arc(Atomic(i64(0)))
+    var t = QueryTask.make(.replace)
+    var f = QueryTask.make(.replace)
+    var c = QueryTask.make(.replace)
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        spawn run.serve(f.server(), by: failing, at: p.waker())
+        spawn run.serve(c.server(), by: slowUpper, at: p.waker())
+        assert(t.status == .idle)
+        let _ = t.start(query("a", at: 200, by: commits))
+        let _ = f.start(query("a", at: 200, by: commits))
+        let _ = c.start(query("a", at: 200, by: commits))
+        assert(t.status == .running)
+        run.advance(50)
+        c.cancel()
+        run.advance(200)
+        let _ = t.take()
+        assert(t.status == .succeeded)
+        let _ = f.take()
+        assert(f.status == .failed)
+        let r = c.take()
+        assert(r.length == 0)
+        assert(c.status == .cancelled)
+        t.stop()
+        f.stop()
+        c.stop()
+    }
+}
+
+test "T5: serveCompute runs the work on the compute pool" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.replace)
+    let commits = Arc(Atomic(i64(0)))
+    scope {
+        spawn run.serveCompute(t.server(), by: LengthTimesTen {}, at: p.waker())
+        let _ = t.start(query("abcd", at: 0, by: commits))
+        run.runReady()
+        let r = t.take()
+        assert(r.length == 1)
+        assert(r[0].value == "40")
+        t.stop()
+    }
+}
+
+test "T5: a finished job wakes the loop" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.replace)
+    let commits = Arc(Atomic(i64(0)))
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        let _ = t.start(query("a", at: 200, by: commits))
+        run.advance(250)
+        let e = p.nextEvent()
+        assert(e.kind == .wake)
+        t.stop()
+    }
+}
+
+test "T5: progress reads are fewer than reports and end on the last value" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.replace)
+    let commits = Arc(Atomic(i64(0)))
+    scope {
+        spawn run.serve(t.server(), by: counting, at: p.waker())
+        let _ = t.start(query("x", at: 0, by: commits))
+        var reads = 0
+        var frames = 0
+        var last: i64 = -1
+        var done = false
+        while !done && frames < 40 {
+            run.advance(16)
+            frames += 1
+            if let v = t.progress() {
+                reads += 1
+                last = v
+            }
+            done = t.take().length == 1
+        }
+        assert(done)
+        assert(reads >= 2)
+        assert(reads <= frames)
+        assert(last == 100000)
+        t.stop()
+    }
+}
+
+test "T5: a report of 0 is seen like any value" {
+    var t = QueryTask.make(.replace)
+    t.cell.report(0)
+    assert(t.progress() == 0)
+    assert(t.progress() is null)
+}
+
+test "T5: concurrent keeps every result" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.concurrent)
+    let commits = Arc(Atomic(i64(0)))
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        for k in 0..50 {
+            let _ = t.start(query("a", at: 10 + k, by: commits))
+        }
+        run.advance(100)
+        let r = t.take()
+        assert(r.length == 50)
+        var seen = List<i64>()
+        for _ in 0..50 {
+            seen.append(0)
+        }
+        for d in r {
+            seen[d.generation - 1] += 1
+        }
+        var ones = 0
+        for n in seen {
+            ones += 1 if n == 1
+        }
+        assert(ones == 50)
+        t.stop()
+    }
+}
+
+test "T6: drop refuses a start while a job runs" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.drop)
+    let commits = Arc(Atomic(i64(0)))
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        assert(t.start(query("x", at: 200, by: commits)))
+        assert(t.start(query("y", at: 200, by: commits)) == false)
+        run.advance(250)
+        let r = t.take()
+        assert(r.length == 1)
+        assert(r[0].value == "X")
+        assert(r[0].generation == 1)
+        assert(t.dropped == 0)
+        t.stop()
+    }
+}
+
+test "T6: queue runs the waiting inputs one after another" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.queue)
+    let commits = Arc(Atomic(i64(0)))
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        assert(t.start(query("a", at: 100, by: commits)))
+        assert(t.start(query("b", at: 100, by: commits)))
+        assert(t.start(query("c", at: 100, by: commits)))
+        assert(t.generation == 1)
+        run.advance(110)
+        var r = t.take()
+        assert(r.length == 1)
+        assert(r[0].value == "A")
+        assert(t.status == .running)
+        assert(t.generation == 2)
+        run.advance(110)
+        r = t.take()
+        assert(r.length == 1)
+        assert(r[0].value == "B")
+        assert(t.status == .running)
+        assert(t.generation == 3)
+        run.advance(110)
+        r = t.take()
+        assert(r.length == 1)
+        assert(r[0].value == "C")
+        assert(t.status == .succeeded)
+        assert(commits.value.load() == 3)
+        t.stop()
+    }
+}
+
+test "T6: concurrent gives results in completion order" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.concurrent)
+    let commits = Arc(Atomic(i64(0)))
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        let _ = t.start(query("a", at: 100, by: commits))
+        let _ = t.start(query("bb", at: 50, by: commits))
+        run.advance(150)
+        let r = t.take()
+        assert(r.length == 2)
+        assert(r[0].value == "BB")
+        assert(r[1].value == "A")
+        t.stop()
+    }
+}
+
+test "T6: replace while idle drops nothing" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.replace)
+    let commits = Arc(Atomic(i64(0)))
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        let _ = t.start(query("a", at: 200, by: commits))
+        run.advance(250)
+        let _ = t.take()
+        let _ = t.start(query("b", at: 200, by: commits))
+        run.advance(250)
+        let r = t.take()
+        assert(r.length == 1)
+        assert(r[0].value == "B")
+        assert(t.dropped == 0)
+        t.stop()
+    }
+}
