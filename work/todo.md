@@ -203,3 +203,5 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Bayān pin (2026-12-13): L22 in v0.5.4+ makes name-first locals BYN1043 (~1,376 lines in lawh+midad). Wait for the v0.5.5 tag on the board, then `bayan format --input-forms` with it, build/test, own commit, move the pin.
 - 013 T4 (`src/kit/ui/run/task.byn` computeWork/runComputeJob): if `done.send` can observe cancel after the compute side wins `claim`, neither side delivers and the task stays running; unverified whether a non-full channel send checks cancel (Neon review 2026-12-13)
 - 013 T4 test T4-4 (`tests/run-task.test.byn`) passes even if the UI fiber, not the compute thread, sends the wake; only `scripts/driver-wake-macos.sh` proves the compute-thread wake
+- 013 T10 (`src/kit/ui/run/budget.byn`): the 50 ms wall-clock handler budget can flake the suite under CPU contention (L027 failed at `budget frame 90ms layout` with 8 jobs at load ~30, passes with `--jobs 1`) until T14 measures the real budget.
+- 013 T10: UI tests that read `calls` without `UiTest.frames` (e.g. `UiTest.pointers`) don't fail on `budget` lines yet; T20 (prove L031) closes it.
