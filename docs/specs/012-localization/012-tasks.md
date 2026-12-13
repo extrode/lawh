@@ -81,7 +81,7 @@ Laws: the spec's L-a..L-d are L027-L030 here (L023-L026 are spec 011's).
 - [x] T17 Packages and overrides — files: `src/kit/locale/catalog.byn`, `tools/l10n/compile.byn` — covers: R8 — done
   when: kit and app catalogs live in separate namespaces; an app `kit.<id>` override at en-GB is used for en-GB and does
   not hide the kit's en for en-US; override with mismatched arguments fails compile.
-- [ ] T18 macOS preferences and live change — files: `src/kit/platform/macos/`, `src/kit/locale/text.byn` — covers:
+- [x] T18 macOS preferences and live change — files: `src/kit/platform/macos/`, `src/kit/locale/text.byn` — covers:
   R2, R7 — done when: language list and region read from CFLocale; a locale-change notification posts an event; the
   new catalogs load in a spec 013 task (or, before 013's task API exists, on a fiber) and swap in one frame; the
   change is announced to VoiceOver; a real-window driver script switches en → ar and checks text, direction and focus.
