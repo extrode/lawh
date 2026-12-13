@@ -30,21 +30,21 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
 - [ ] T7 Scopes and critical tasks — files: `src/kit/ui/run/scope.byn`, `src/kit/platform/macos/appkit.byn`, tests —
   covers: R8 — done when: closing a view or window cancels its tasks; a critical task holds window close with a
   progress sheet and app quit until done (real-window driver test).
-- [ ] T8 Atomic save helper — files: `src/kit/io/save.byn`, `tests/io-save.test.byn` — covers: R6, R8 — done when:
+- [x] T8 Atomic save helper — files: `src/kit/io/save.byn`, `tests/io-save.test.byn` — covers: R6, R8 — done when:
   temp beside target (`O_EXCL`), write, `fsync`, `rename`; cancel before rename leaves the old file; failure unlinks
   the temp; `notAtomic` on file systems other than local APFS/HFS+; R8's acceptance (window closes during a save: old or
   new content, never partial); the file systems tested are recorded.
-- [ ] T9 UI-thread ownership — files: `src/kit/ui/node/`, tests — covers: R5 — done when: every tree mutation entry
+- [x] T9 UI-thread ownership — files: `src/kit/ui/node/`, tests — covers: R5 — done when: every tree mutation entry
   point checks the UI thread id; a mutation from a worker is rejected (test); passing `ref Ui` to a compute worker fails
   to compile (negative compile test, Bayān sendability).
-- [ ] T10 Handler budget — files: `src/kit/ui/run/budget.byn`, `src/kit/ui/testkit/`, tests — covers: R2, R3c — done
+- [x] T10 Handler budget — files: `src/kit/ui/run/budget.byn`, `src/kit/ui/testkit/`, tests — covers: R2, R3c — done
   when: a handler over budget is reported with name, duration and phase in development builds and fails the UI test;
   R2's acceptance (500 ms loop in a click handler fails, naming it); R3's acceptance met by this report (tier (a) not
   available, see plan).
-- [ ] T11 Hang watchdog — files: `src/kit/ui/run/watchdog.byn`, tests — covers: R10 — done when: past the threshold a
+- [x] T11 Hang watchdog — files: `src/kit/ui/run/watchdog.byn`, tests — covers: R10 — done when: past the threshold a
   development build reports the breadcrumb; never kills; paused during OS modal loops and with a debugger attached;
   UI tests fail on a hang report.
-- [ ] T12 Frame trace — files: `src/kit/ui/run/trace.byn`, tests — covers: R12 — done when: per frame, input time,
+- [x] T12 Frame trace — files: `src/kit/ui/run/trace.byn`, tests — covers: R12 — done when: per frame, input time,
   each handler and duration, style, layout, paint, commit are written through `--log-events`; a test reads them back.
 - [ ] T13 Busy without blocking — files: `src/kit/ui/control/progress.byn`, `button.byn`, tests — covers: R7 — done
   when: a control binds its busy look to `Task.status`; R7's acceptance (50 ms: no indicator; 2 s: indicator after the

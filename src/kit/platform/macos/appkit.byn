@@ -117,6 +117,7 @@ extern c {
     void CGContextScaleCTM(c_void* ctx, c_double x, c_double y)
     void CGContextSaveGState(c_void* ctx)
     void CGContextRestoreGState(c_void* ctx)
+    void CGContextClipToRect(c_void* ctx, CGRect rect)
     void CGContextSetTextMatrix(c_void* ctx, CGAffineTransform matrix)
     void CGContextSetRGBFillColor(c_void* ctx, c_double r, c_double g, c_double b, c_double a)
     void CGContextFillRect(c_void* ctx, CGRect rect)
@@ -304,6 +305,8 @@ struct NativeHost : IPlatformHost {
     public i64 window = 0
     i64 layer = 0
     i64 ctx = 0
+    /// A `CGContextSaveGState` for a clip is still open on `ctx`.
+    bool clipped = false
     f64 width = 0.0
     f64 height = 0.0
     f64 scale = 1.0
@@ -322,6 +325,8 @@ struct NativeHost : IPlatformHost {
     bool driven = false
     List<string> script
     i64 scriptAt = 0
+    /// The UI loop's modal depth (`shareModal`), raised around `sendEvent:`.
+    Arc<Atomic<i64>> modal = Arc(Atomic(i64(0)))
     /// A `text` line was put straight into the input view: the next turn reports it.
     bool told = false
     /// A window's input view: a transparent NSTextView, first responder, that composes typed text (dead keys,
@@ -606,6 +611,7 @@ struct NativeHost : IPlatformHost {
         let ph = c_size(u64(newHeight * scale + 0.5 < 1.0 ? 1.0 : newHeight * scale + 0.5))
         unsafe because "the old context is released once; the new one is owned here until the next resize" {
             CGContextRelease(bitcast<c_void*>(ctx)) if ctx != 0
+            clipped = false
             let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) ?? panic("kit.platform: no sRGB colour space")
             let made = CGBitmapContextCreate(null, pw, ph, c_size(8), c_size(0), space, c_uint(alphaPremultipliedLast)) ?? panic($"kit.platform: no {newWidth}x{newHeight} bitmap")
             CGColorSpaceRelease(space)
@@ -632,6 +638,23 @@ struct NativeHost : IPlatformHost {
             let g = bitcast<c_void*>(ctx)
             CGContextSetRGBFillColor(g, r: c_double(c[0]), g: c_double(c[1]), b: c_double(c[2]), a: c_double(c[3]))
             CGContextFillRect(g, CGRect { x: rect.x, y: rect.y, w: rect.w, h: rect.h })
+        }
+    }
+
+    /// `Platform.clip`: ends the clip set before, then cuts later draws to `rect` (null: none).
+    public void clip(ref this, PlatformRect? rect) uses alloc {
+        startFrame()
+        unsafe because "ctx is this host's live bitmap context" {
+            let g = bitcast<c_void*>(ctx)
+            if clipped {
+                CGContextRestoreGState(g)
+                clipped = false
+            }
+            if let r = rect {
+                CGContextSaveGState(g)
+                CGContextClipToRect(g, CGRect { x: r.x, y: r.y, w: r.w, h: r.h })
+                clipped = true
+            }
         }
     }
 
@@ -748,6 +771,12 @@ struct NativeHost : IPlatformHost {
     /// shows empty, as in the stand-in.
     public void show(ref this) {
         startFrame()
+        if clipped {
+            unsafe because "ctx is this host's live bitmap context" {
+                CGContextRestoreGState(bitcast<c_void*>(ctx))
+            }
+            clipped = false
+        }
         frames += 1
         fresh = true
         return if layer == 0
@@ -1183,7 +1212,11 @@ struct NativeHost : IPlatformHost {
                     return null
                 }
                 let e = Native.keyEvent(key)
-                callObj(app, sel_registerName(c"sendEvent:"), event) if e is null && key.command
+                if e is null && key.command {
+                    let _ = modal.value.add(1)
+                    callObj(app, sel_registerName(c"sendEvent:"), event)
+                    let _ = modal.value.add(-1)
+                }
                 if e is not null {
                     // The program's own key ends any dead key pending in the input context: ⌥E then ← then E types
                     // e, not é.
@@ -1199,7 +1232,14 @@ struct NativeHost : IPlatformHost {
             let button = type == eventMouseDown || type == eventMouseUp || type == eventMouseDragged
                 || type == eventRightMouseDown || type == eventRightMouseUp || type == eventRightMouseDragged
                 || type == eventOtherMouseDown || type == eventOtherMouseUp || type == eventOtherMouseDragged
-            callObj(app, sel_registerName(c"sendEvent:"), event) if !driven || !button
+            if !driven || !button {
+                // AppKit's own loops (live resize, a window move, menu-bar tracking) run inside this call, so the hang
+                // watchdog pauses around it. No handler of the kit runs inside; P8 adds AppKit callbacks and must
+                // narrow this to the calls that can run one.
+                let _ = modal.value.add(1)
+                callObj(app, sel_registerName(c"sendEvent:"), event)
+                let _ = modal.value.add(-1)
+            }
             let m = mouseEvent(bitcast<i64>(event), as: type)
             if let typed = collect() {
                 queued = m
@@ -1583,6 +1623,16 @@ struct NativeHost : IPlatformHost {
             CFRelease(said)
             objc_autoreleasePoolPop(pool)
         }
+    }
+
+    /// Keeps the UI loop's modal counter.
+    public void shareModal(ref this, move Arc<Atomic<i64>> modal) {
+        this.modal = move modal
+    }
+
+    /// Prints a handler budget report (`Platform.report`) on stderr.
+    public void report(ref this, string line) uses alloc, console {
+        print(line, to: .stderr)
     }
 
     /// The language `tag` named in itself (`CFLocaleCopyDisplayNameForPropertyValue` with a locale of `tag`); the

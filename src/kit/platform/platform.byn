@@ -228,6 +228,7 @@ public interface IPlatformHost {
     List<ShapedGlyph> shape(ref this, ReadOnlySpan<u8> text, at f64 size, bool rtl) uses alloc
     void draw(ref this, List<u32> glyphs, from i64 font, at List<PlatformPoint> points, as u32 color) uses alloc
     void fill(ref this, PlatformRect rect, as u32 color) uses alloc
+    void clip(ref this, PlatformRect? rect) uses alloc
     void fillRounded(ref this, PlatformRect rect, at f64 radius, by f64 border, as u32 fill, for u32 ring) uses alloc
     void fillPath(ref this, List<PlatformPathStep> steps, as u32 color, bool evenOdd) uses alloc
     void drawImage(ref this, ReadOnlySpan<u8> pixels, at i32 width, by i32 height, to PlatformRect rect, as u8 alpha) uses alloc
@@ -267,6 +268,10 @@ public interface IPlatformHost {
     void closeWindow(ref this) uses alloc
     void showBusy(ref this, bool on, as string message) uses alloc
     void replyQuit(ref this, bool quit) uses alloc
+    /// Prints a handler budget report on stderr (`Platform.report`).
+    void report(ref this, string line) uses alloc, console
+    /// Keeps the UI loop's modal counter (`Platform.shareModal`).
+    void shareModal(ref this, move Arc<Atomic<i64>> modal)
 }
 
 enum Backend {
@@ -316,6 +321,13 @@ public struct Platform {
     /// Print `event <line>` on stdout for every event `nextEvent` gives (`PlatformEvent.line`): what a UI check
     /// compares between a driven window and a snapshot.
     public bool logEvents = false
+    /// Write `trace <n> <line>` calls (`trace`, spec 013 T12): a development or test build's per-frame record. Off, a
+    /// trace costs nothing: callers check it before they build a line or read a clock.
+    public bool tracing = false
+    /// Set by `UiLoop.next` when it wrote the `input` trace line of the event it returned; `Ui.handle` clears it.
+    public bool inputTraced = false
+    /// How many times `present` has been called: the frame being built is this plus one.
+    i64 presents = 0
     /// The native host; null for the other backends.
     Owned<dyn IPlatformHost>? host
     /// The clipboard and the primary selection when there is no window (fake, scripted, stdio, snapshot).
@@ -335,6 +347,8 @@ public struct Platform {
     /// The wakes `CountWaker`s have made, and how many `nextEvent` has already given as a `wake` event.
     Arc<Atomic<i64>> wakes = Arc(Atomic(i64(0)))
     i64 wakesSeen = 0
+    /// The UI loop's modal counter (`shareModal`); a native host raises it around the OS's own modal loops.
+    public Arc<Atomic<i64>> modal = Arc(Atomic(i64(0)))
 
     /// The host on stdin and stdout.
     public static Platform stdio() uses alloc {
@@ -567,6 +581,19 @@ public struct Platform {
         }
     }
 
+    /// Cuts every later draw call to `rect` until the next `clip`; null removes the cut.
+    public void clip(ref this, PlatformRect? rect) uses alloc, console {
+        if let h = host {
+            h.clip(rect)
+            return
+        }
+        if let r = rect {
+            emit($"clip {r.x} {r.y} {r.w} {r.h}")
+        } else {
+            emit("clip none")
+        }
+    }
+
     /// Fills `rect` in `color` (0xRRGGBBAA).
     public void fillRect(ref this, PlatformRect rect, as u32 color) uses alloc, console {
         if let h = host {
@@ -634,6 +661,7 @@ public struct Platform {
 
     /// Shows everything drawn since the last `present`.
     public void present(ref this) uses alloc, console {
+        presents += 1
         if let h = host {
             h.show()
             h.writeLine(DriverChannel.frame(h.shown())) if h.channelOn()
@@ -807,6 +835,49 @@ public struct Platform {
             return h.languageName(tag)
         }
         return tag
+    }
+
+    /// Reports a handler that ran past its budget (spec 013 R2), `line` as `budget <name> <ms>ms <phase>`: the fake
+    /// backend appends it to `calls`, the native host prints it on stderr, the others print it on stderr.
+    public void report(ref this, string line) uses alloc, console {
+        if backend == .fake {
+            calls.append(line)
+            return
+        }
+        if let h = host {
+            h.report(line)
+            return
+        }
+        print(line, to: .stderr)
+    }
+
+    /// Writes `trace <n> <line>` for the frame being built (`n` = presents so far + 1) when `tracing`: the fake backend
+    /// appends it to `calls`, the others print it on stdout beside the `event` lines.
+    public void trace(ref this, string line) uses alloc, console {
+        write(presents + 1, for: line)
+    }
+
+    /// `trace` for the frame just presented (`n` = presents so far): `commit`, which contains the `present`.
+    public void traceLast(ref this, string line) uses alloc, console {
+        write(presents, for: line)
+    }
+
+    void write(ref this, i64 frame, for string line) uses alloc, console {
+        return unless tracing
+        if backend == .fake {
+            calls.append($"trace {frame} {line}")
+        } else {
+            print($"trace {frame} {line}")
+        }
+    }
+
+    /// Keeps `counter`, the UI loop's modal depth (`UiLoop.attach`); the native host raises it while AppKit runs its own
+    /// loop, so the hang watchdog pauses. The other backends only store it.
+    public void shareModal(ref this, Arc<Atomic<i64>> counter) uses alloc {
+        modal = counter.share()
+        if let h = host {
+            h.shareModal(counter.share())
+        }
     }
 
     /// Queues `e` (a `control` event, spec 011 R7a) on this platform's one event queue: `nextEvent` gives posted

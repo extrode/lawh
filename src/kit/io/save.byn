@@ -1,0 +1,255 @@
+/// The kit's save helper (spec 013 T8, R6 R8): a document is written to a temporary file beside its target, flushed,
+/// and renamed over the target, so a cancelled or failed save leaves the old file. On a file system that is not local
+/// APFS or HFS+ the same steps run and the result says `savedNotAtomic`.
+
+/// How a save ended.
+public enum SaveOutcome {
+    saved
+    savedNotAtomic
+    cancelled
+    failed
+}
+
+/// `error` is "" unless the save failed (or the directory sync after a rename did); it names the step: `create`,
+/// `chmod`, `write`, `fsync`, `rename`, `fsync-dir`.
+public struct SaveResult {
+    public SaveOutcome outcome
+    public string error
+}
+
+// libc. `mkstemp` is the exclusive create: it makes a new file from a template and never follows an existing path.
+// `open` is declared with two parameters, never with `O_CREAT`: its mode is a variadic argument that a plain extern
+// call would not pass.
+extern c {
+    c_int mkstemp(u8* template)
+    @cName("open") c_int openNoCreate(readonly u8* path, c_int flags)
+    c_int close(c_int fd)
+    c_int fsync(c_int fd)
+    c_int fchmod(c_int fd, c_ushort mode)
+    c_int rename(readonly u8* from, readonly u8* to)
+    c_int unlink(readonly u8* path)
+    c_int stat(readonly u8* path, u8* info)
+    c_int statfs(readonly u8* path, u8* info)
+    @cName("write") c_long writeFd(c_int fd, readonly u8* bytes, c_size count)
+    @cName("__error") c_int* errnoPlace()
+    @cName("memcpy") c_void* copyBytes(u8* to, c_int* from, c_size count)
+}
+
+/// sys/stat.h on macOS arm64, measured with `cc`: `sizeof(struct stat)` 144, `st_mode` (u16) at offset 4.
+const statSize: i64 = 144
+const statModeAt: i64 = 4
+/// sys/mount.h on macOS arm64, measured with `cc`: `sizeof(struct statfs)` 2168, `f_fstypename` at offset 72.
+const statfsSize: i64 = 2168
+const statfsTypeAt: i64 = 72
+/// errno.h `EINTR`.
+const interrupted: i64 = 4
+/// Permission bits: 0o644 for a new file, and the mask 0o7777.
+const newMode: i64 = 420
+const modeMask: i64 = 4095
+
+/// The calling thread's `errno` (its low byte: the codes used here are under 256).
+i64 lastError() uses alloc {
+    var buffer = List<u8>()
+    for _ in 0..4 {
+        buffer.append(0)
+    }
+    unsafe because "errno's place is live and the buffer holds the 4 bytes of a c_int" {
+        let _ = copyBytes(buffer.mutableSpan().pointer, errnoPlace(), c_size(u64(4)))
+    }
+    return i64(buffer[0])
+}
+
+/// True for the file system types where `rename(2)` replaces atomically: `apfs` and `hfs`.
+public bool atomicName(string fsType) {
+    return fsType == "apfs" || fsType == "hfs"
+}
+
+/// `s` as NUL-terminated bytes for C.
+List<u8> cBytes(string s) uses alloc {
+    var bytes = List<u8>()
+    for b in s.bytes {
+        bytes.append(b)
+    }
+    bytes.append(0)
+    return bytes
+}
+
+/// True when the file system holding `dir` replaces atomically (`atomicName` of what `statfs` names).
+public bool atomicReplace(at string dir) uses alloc, fs {
+    let path = cBytes(dir)
+    var info = List<u8>()
+    for _ in 0..statfsSize {
+        info.append(0)
+    }
+    var ok = false
+    unsafe because "path and info are live for the call; statfs writes at most sizeof(struct statfs) bytes" {
+        ok = i64(statfs(path[0..].pointer, info.mutableSpan().pointer)) == 0
+    }
+    return false unless ok
+    var name = List<u8>()
+    var at = statfsTypeAt
+    while at < statfsSize && info[at] != 0 {
+        name.append(info[at])
+        at += 1
+    }
+    return atomicName(Utf8.tryDecode(name) ?? "")
+}
+
+/// The directory part of `path` ("." when it has no `/`, "/" for a root-level path) and its last segment.
+public struct PathParts {
+    public string dir
+    public string base
+}
+
+public PathParts splitPath(string path) uses alloc {
+    let bytes = path.bytes
+    var cut: i64 = -1
+    for i in 0..bytes.length {
+        cut = i if bytes[i] == 47
+    }
+    return PathParts { dir: ".", base: path } if cut < 0
+    if cut == 0 {
+        return PathParts { dir: "/", base: Utf8.tryDecode(bytes[1..]) ?? "" }
+    }
+    var dir = List<u8>()
+    var base = List<u8>()
+    for i in 0..bytes.length {
+        dir.append(bytes[i]) if i < cut
+        base.append(bytes[i]) if i > cut
+    }
+    return PathParts { dir: Utf8.tryDecode(dir) ?? ".", base: Utf8.tryDecode(base) ?? "" }
+}
+
+/// Creates `<dir>/.<base>.XXXXXX` as a new empty file and returns its path with its descriptor (-1 when it fails).
+struct Temp {
+    string path
+    i32 fd
+}
+
+Temp createTemp(in string dir, for string base) uses alloc, fs {
+    var template = cBytes($"{dir}/.{base}.XXXXXX")
+    var fd: i32 = -1
+    unsafe because "template is live and writable for the call; mkstemp rewrites only its X characters" {
+        fd = i32(mkstemp(template.mutableSpan().pointer))
+    }
+    var name = List<u8>()
+    for i in 0..template.length - 1 {
+        name.append(template[i])
+    }
+    return Temp { path: Utf8.tryDecode(name) ?? "", fd: fd }
+}
+
+/// Creates a new empty file `<dir>/.<base>.XXXXXX` (the six X replaced by `mkstemp`), closes it and returns its path.
+public string? makeTemp(in string dir, for string base) uses alloc, fs {
+    let temp = createTemp(dir, for: base)
+    return null if temp.fd < 0
+    unsafe because "fd was just opened here" {
+        let _ = close(c_int(temp.fd))
+    }
+    return temp.path
+}
+
+/// The permission bits of `path`, or 0o644 (`newMode`) when it does not exist.
+i64 modeOf(string path) uses alloc, fs {
+    let p = cBytes(path)
+    var info = List<u8>()
+    for _ in 0..statSize {
+        info.append(0)
+    }
+    var ok = false
+    unsafe because "p and info are live for the call; stat writes at most sizeof(struct stat) bytes" {
+        ok = i64(stat(p[0..].pointer, info.mutableSpan().pointer)) == 0
+    }
+    return newMode unless ok
+    return (i64(info[statModeAt]) + i64(info[statModeAt + 1]) * 256) & modeMask
+}
+
+/// Closes `fd` and removes the file at `path` (a failed or cancelled save's temp).
+void discard(string path, by i32 fd) uses alloc, fs {
+    let p = cBytes(path)
+    unsafe because "fd is the temp's own descriptor; p is live for the call" {
+        let _ = close(c_int(fd))
+        let _ = unlink(p[0..].pointer)
+    }
+}
+
+SaveResult failure(string step) {
+    return SaveResult { outcome: .failed, error: step }
+}
+
+/// Writes `data` to a temp file beside `path`, flushes it, and renames it over `path`. The file keeps the target's
+/// permission bits (0o644 for a new file). `cancel` is checked once, just before the rename: a cancelled save removes
+/// the temp and leaves the old file. A failed save does the same and names its step in `error`.
+public SaveResult save(to string path, from ReadOnlySpan<u8> data, for CancelSource? cancel) uses alloc, fs {
+    let parts = splitPath(path)
+    let dir = parts.dir
+    let made = createTemp(dir, for: parts.base)
+    let temp = made.path
+    let fd = made.fd
+    return failure("create") if fd < 0
+    let mode = modeOf(path)
+    var chmodOk = false
+    unsafe because "fd is the temp's own descriptor" {
+        chmodOk = i64(fchmod(c_int(fd), c_ushort(u64(mode)))) == 0
+    }
+    if !chmodOk {
+        discard(temp, by: fd)
+        return failure("chmod")
+    }
+    var at: i64 = 0
+    var wrote = true
+    unsafe because "data is live for the call; write takes at most its remaining length" {
+        while at < data.length {
+            let n = i64(writeFd(c_int(fd), data[at..].pointer, c_size(u64(data.length - at))))
+            if n > 0 {
+                at += n
+            } else if n == 0 || lastError() != interrupted {
+                wrote = false
+                break
+            }
+        }
+    }
+    if !wrote {
+        discard(temp, by: fd)
+        return failure("write")
+    }
+    var synced = false
+    unsafe because "fd is the temp's own descriptor" {
+        synced = i64(fsync(c_int(fd))) == 0
+    }
+    if !synced {
+        discard(temp, by: fd)
+        return failure("fsync")
+    }
+    var asked = false
+    if cancel is not null {
+        asked = cancel.isCanceled
+    }
+    if asked {
+        discard(temp, by: fd)
+        return SaveResult { outcome: .cancelled, error: "" }
+    }
+    let from = cBytes(temp)
+    let to = cBytes(path)
+    var renamed = false
+    unsafe because "fd is the temp's own descriptor; from and to are live for the calls" {
+        let _ = close(c_int(fd))
+        renamed = i64(rename(from[0..].pointer, to[0..].pointer)) == 0
+    }
+    if !renamed {
+        discard(temp, by: -1)
+        return failure("rename")
+    }
+    // The replace has happened; a directory sync that fails is reported but the outcome stays saved.
+    let d = cBytes(dir)
+    var dirSynced = false
+    unsafe because "d is live for the call; the descriptor is closed here" {
+        let dfd = openNoCreate(d[0..].pointer, c_int(0))
+        if i64(dfd) >= 0 {
+            dirSynced = i64(fsync(dfd)) == 0
+            let _ = close(dfd)
+        }
+    }
+    let outcome = atomicReplace(at: dir) ? SaveOutcome.saved : SaveOutcome.savedNotAtomic
+    return SaveResult { outcome: outcome, error: dirSynced ? "" : "fsync-dir" }
+}

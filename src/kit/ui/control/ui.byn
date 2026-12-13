@@ -19,6 +19,7 @@ import kit.ui.node
 import kit.ui.present
 import kit.ui.render
 import kit.ui.render.contract
+import kit.ui.run
 import kit.ui.shape
 import kit.ui.style
 
@@ -110,6 +111,8 @@ public struct Ui {
     i64 splitDrag = -1
     /// How many nodes the last frame recorded (`Frame.recorded`).
     public i64 recorded = 0
+    /// Times `handle` and each phase of a frame (spec 013 R2); a span past it is given to `Platform.report`.
+    public HandlerBudget budget = HandlerBudget {}
     f64 splitGrab = 0.0
     /// The bar whose thumb the primary pointer is dragging, -1 for none, and where in the thumb it took hold.
     i64 dragging = -1
@@ -322,7 +325,7 @@ public struct Ui {
     /// Gives a chord a canvas posted (a `key` or `text` control event) and the app did not use to the kit's normal
     /// handling, skipping the canvas: Tab moves focus, for one. True when the kit used it; false when nothing did, so
     /// the app treats it as any unused chord. Any other event returns false.
-    public bool passOn(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+    public bool passOn(ref this, PlatformEvent e, to ref Platform p) uses alloc, console {
         return false if e.kind != .control || (e.key != "key" && e.key != "text")
         var raw = e
         raw.kind = e.key == "key" ? EventKind.key : EventKind.text
@@ -1573,8 +1576,29 @@ public struct Ui {
     /// appearance settings into `pipeline` (as the first frame does); a `focus out` hides the focus ring and the focused
     /// field's caret until `focus in`. None is used up. A key chord no
     /// control uses is looked up in the commands (R7a): an enabled command's chord posts one `command` control event,
-    /// the id in `text`, and is used; any other chord returns false and passes on to the app.
-    public bool handle(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+    /// the id in `text`, and is used; any other chord returns false and passes on to the app. Timed as `handle <kind>`
+    /// in phase `input`.
+    public bool handle(ref this, PlatformEvent e, to ref Platform p) uses alloc, console {
+        if p.tracing {
+            p.trace(FrameTrace.input(HandlerBudget.kindWord(e.kind), at: HandlerBudget.now())) unless p.inputTraced
+            p.inputTraced = false
+        }
+        budget.begin($"handle {HandlerBudget.kindWord(e.kind)}", at: .input)
+        let used = handleEvent(e, to: ref p)
+        reportBudget(to: ref p)
+        p.trace(FrameTrace.handler($"handle {HandlerBudget.kindWord(e.kind)}", for: budget.lastNs)) if p.tracing
+        return used
+    }
+
+    /// Ends the open budget span and gives its report, if any, to `p`.
+    void reportBudget(ref this, to ref Platform p) uses alloc, console {
+        if let r = budget.end() {
+            p.report(r.line())
+        }
+    }
+
+    /// `handle` untimed.
+    bool handleEvent(ref this, PlatformEvent e, to ref Platform p) uses alloc {
         return true if route(e, to: ref p)
         return false if e.kind != .key
         let c = commands.forChord(e.key) ?? return false
@@ -2262,14 +2286,21 @@ public struct Ui {
     /// glyph runs, record and present; then publishes the accessibility tree to the window (VoiceOver and a
     /// `--driver` client read it). Does nothing before the first `resize`. Lists' rows are left as they are: an app
     /// with a list draws through `uiFrame`.
+    /// Timed as `frame` spans in phases `layout`, `draw` and `commit`.
     public void frame(ref this, to ref Platform p) uses alloc, console, suspend {
-        return unless beginFrame(through: ref p)
+        budget.begin("frame", at: .layout)
+        let begun = beginFrame(through: ref p)
+        reportBudget(to: ref p)
+        return unless begun
+        traceLayout(to: ref p)
         endFrame(to: ref p)
     }
 
     /// The first half of a frame: style, shape, lay out and bring the scroll bars, splits and progress bars up to it;
     /// before layout each list's content gets its rows' height. False, doing nothing, before the first `resize`.
     bool beginFrame(ref this, through ref Platform p) uses alloc, console, suspend {
+        pipeline.timing = p.tracing
+        pipeline.styleNs = 0
         readSettings(from: ref p) if !settingsRead
         syncCommands()
         resolveTexts()
@@ -2306,6 +2337,14 @@ public struct Ui {
         return true
     }
 
+    /// Writes the `style` and `layout` trace lines of the frame `beginFrame` just made: `layout` is its span less the
+    /// style step. The span just closed is the layout span.
+    void traceLayout(ref this, to ref Platform p) uses alloc, console {
+        return unless p.tracing
+        p.trace(FrameTrace.phase("style", for: pipeline.styleNs))
+        p.trace(FrameTrace.phase("layout", for: budget.lastNs - pipeline.styleNs))
+    }
+
     /// Lays out again after `syncLists` changed nodes and the app bound rows: shapes new text and brings the bars up.
     void relayLists(ref this, through ref Platform p) uses alloc, console, suspend {
         let w = i32(width)
@@ -2317,8 +2356,9 @@ public struct Ui {
     }
 
     /// The second half of a frame: place glyph runs and pictures, record and present; then publish the accessibility
-    /// tree to the window.
+    /// tree to the window. Timed as `frame` spans in phases `draw` (to the record) and `commit`.
     void endFrame(ref this, to ref Platform p) uses alloc, console, suspend {
+        budget.begin("frame", at: .draw)
         let w = i32(width)
         let h = i32(height)
         wantTicks(to: ref p)
@@ -2328,9 +2368,14 @@ public struct Ui {
         placePictures()
         let f = pipeline.record(ref table, at: w, by: h, for: clear)
         recorded = f.recorded
+        reportBudget(to: ref p)
+        p.trace(FrameTrace.phase("paint", for: budget.lastNs)) if p.tracing
+        budget.begin("frame", at: .commit)
         presenter.present(f, from: pipeline.renderer.chunks.span, by: measurer.fontTable.handles.span, to: ref p,
                           store: pipeline.renderer.store)
         publish(through: ref p)
+        reportBudget(to: ref p)
+        p.traceLast(FrameTrace.phase("commit", for: budget.lastNs)) if p.tracing
     }
 
     /// Copies the appearance settings the platform knows (dark, contrast, reduced motion, accent) into `pipeline`; one it
