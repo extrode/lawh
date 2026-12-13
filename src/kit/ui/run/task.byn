@@ -83,6 +83,8 @@ public struct Task<I, O> {
     i64 outcomeGeneration = 0
     List<TaskServer<I, O>> pending
     public i64 dropped = 0
+    /// `cancel` was called with jobs up to this generation running: their results are dropped even if they finished.
+    i64 cancelledThrough = 0
 
     public static Task<I, O> make(TaskPolicy policy) uses alloc {
         let jobs = Channel<TaskJob<I>>.open(capacity: 1024)
@@ -132,6 +134,7 @@ public struct Task<I, O> {
             r.cancel.cancel()
         }
         waiting.clear()
+        cancelledThrough = generation
     }
 
     /// The jobs that finished, in completion order; never parks.
@@ -149,11 +152,12 @@ public struct Task<I, O> {
                     i += 1
                 }
             }
+            let wasCancelled = d.cancelled || d.generation <= cancelledThrough
             if d.generation > outcomeGeneration {
                 outcomeGeneration = d.generation
-                outcome = d.cancelled ? .cancelled : d.value is null ? .failed : .succeeded
+                outcome = wasCancelled ? .cancelled : d.value is null ? .failed : .succeeded
             }
-            if d.cancelled {
+            if wasCancelled {
                 dropped += 1
                 continue
             }
@@ -240,25 +244,38 @@ public void serveCompute<I, O, W, K>(move TaskServer<I, O> s, by K work, at W wa
     }
 }
 
-O? computeWork<I, O, K>(move TaskJob<I> job, by K work, as TaskProgress progress) where K : ITaskWork<I, O> uses alloc {
+O? runWork<I, O, K>(move TaskJob<I> job, by K work, as TaskProgress progress) where K : ITaskWork<I, O> uses alloc {
     if let i = job.input {
         return work.run(i, at: progress)
     }
     return null
 }
 
-void runComputeJob<I, O, W, K>(move TaskJob<I> job, by K work, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, as TaskProgress progress, for W waker) where W : IWaker where K : ITaskWork<I, O> uses alloc, suspend {
-    var got: O? = null
-    var completed = false
+/// Runs on the compute pool: the work, then the result is sent, counted and the waker called from this thread, so the
+/// UI thread can wake before its fiber for the job runs. `claim` makes exactly one side (this or `runComputeJob`) send.
+bool computeWork<I, O, W, K>(move TaskJob<I> job, by K work, as TaskProgress progress, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, for W waker, from Arc<Atomic<i64>> claim) where W : IWaker where K : ITaskWork<I, O> uses alloc, suspend {
     let generation = job.generation
+    var got = runWork<I, O, K>(move job, by: work, as: progress)
+    let first = claim.value.add(1)
+    return false if first != 0
+    done.send(TaskDone<O> { generation: generation, value: move got, cancelled: false }) catch {}
+    let _ = count.value.add(1)
+    waker.wake()
+    return true
+}
+
+void runComputeJob<I, O, W, K>(move TaskJob<I> job, by K work, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, as TaskProgress progress, for W waker) where W : IWaker where K : ITaskWork<I, O> uses alloc, suspend {
+    let generation = job.generation
+    let claim = Arc(Atomic(i64(0)))
     scope(cancel: job.cancel.share()) {
         scope(workers: .compute) {
-            let c = spawn computeWork<I, O, K>(move job, by: work, as: progress.share())
-            got = c.join()
+            let c = spawn computeWork<I, O, W, K>(move job, by: work, as: progress.share(), to: done.share(), at: count.share(), for: waker, from: claim.share())
+            let _ = c.join()
         }
-        completed = true
     }
-    done.send(TaskDone<O> { generation: generation, value: move got, cancelled: !completed }) catch {}
+    let first = claim.value.add(1)
+    return if first != 0
+    done.send(TaskDone<O> { generation: generation, value: null, cancelled: true }) catch {}
     let _ = count.value.add(1)
     waker.wake()
 }
