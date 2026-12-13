@@ -5,6 +5,9 @@ The task that just finished: merged into `dev`, not necessarily released. One ta
 `../tasklist.md` into `next`. When a release is tagged, the same work is summarised in
 `../../CHANGELOG.md`.
 
+- P5e controls gallery demo (`docs/plans/2026-12-13-008-controls-gallery.md`), branch `feat/p5e-gallery`: one window
+  with every 011 control, live en/ar/pseudo switch (`Ui.chooseLocale`), `tests/ui-gallery.test.byn` (T1–T8), headless
+  golden `gallery-en`, native case `gallery-switch`. Run it with `scripts/gallery-macos.sh`.
 - Phase 0 headless core (archived tasklist `../archive/2026-12-10-phase-0-headless-core.md`): specs 001–005,
   renderer (003), layout (004), style compiler (005) built; laws L001–L013 enacted and proven; first styled window
   through the Swift host; Bayān pin v0.5.1. Summary in `../../CHANGELOG.md` under Unreleased.

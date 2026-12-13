@@ -176,4 +176,8 @@ The editing rows of `docs/architecture/005-text-editing-defaults.md` are tested 
   pasteboard's string before the first case and restores it on exit (a `trap`, also on failure or interrupt), so
   the user's clipboard survives a run.
 
+- Gallery (P5e): `tests/ui-gallery.test.byn` drives the controls gallery headless (every control role, the en/ar/pseudo
+  switch, a stale switch, resize, overlays); the native `gallery-switch` case switches to Arabic in a real window and
+  resizes. Its frames come from resizes, not `wait:` lines: a window's ticks carry real times the snapshot's cannot.
+
 Windows and GTK conventions run headless only until those native backends exist.

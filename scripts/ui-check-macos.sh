@@ -35,6 +35,7 @@ build tools/native/pixel-parity.byn "$dir/pixel-parity"
 build tools/native/clipboard.byn "$dir/clipboard"
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
+build demo/gallery/main.byn "$dir/gallery"
 
 # name|demo|size|script. caret-edge-clicks clicks within 3 pt of the left, right and bottom edges, where a window's
 # frame would start a resize; caret-tiny-window does the same where those bands cover most of a 40x40 window.
@@ -42,7 +43,9 @@ build demo/window/main.byn "$dir/window"
 # insertNewline:. The edit-* cases are spec 006's (word moves, ⌘⌫, ⌃K/⌃Y, double and triple click, a drag after a
 # double click, ⌘C/⌘V). The caret demo follows the mac convention, where End does not move the caret: ⌘→ goes to
 # the line's end. A `resize:` must change the size: the snapshot logs every resize line, a window only a
-# size that changed, so a resize to the current size (or one the screen clamps) fails the log check.
+# size that changed, so a resize to the current size (or one the screen clamps) fails the log check. gallery-switch
+# switches the controls gallery to Arabic and resizes: the loader reads a catalog per frame, so the resizes give it
+# frames (a `wait:` would not do: a window's ticks carry real times the snapshot's cannot).
 cases=(
   "caret-walk|bidi-caret|900x240|right,right,right,right,right,right,right,right,right,shift-left,cmd-right,cmd-left,end,home,shift-right,text:61,text:d8a7,click:100x60,backspace,delete,cmd-z,shift-cmd-z,up,down,right"
   "caret-resize|bidi-caret|900x240|cmd-right,left,resize:640x320,left"
@@ -65,6 +68,7 @@ cases=(
   "caret-text-then-command|bidi-caret|900x240|text:f3b08080,cmd-x,text:61,shift-cmd-left,text:f3b08080,cmd-x,text:f3b08080"
   "window-accent|window|900x560|text:61,left,click:200x100,resize:500x560"
   "window-close|window|900x560|text:61,close,text:61"
+  "gallery-switch|gallery|900x640|cmd-2,resize:640x640,resize:700x640,resize:640x600,resize:600x600"
 )
 
 fail=0
@@ -151,6 +155,13 @@ fi
 bmp "$dir/short.png" "$dir/short.bmp"
 if "$dir/pixel-parity" "$dir/short.bmp" "$dir/caret-resize-golden.bmp" >/dev/null 2>&1; then
   echo "ui-check: a snapshot one key short passed the golden check" >&2
+  fail=1
+fi
+# The gallery without its cmd-2 stays English and must not pass as the Arabic golden.
+perl -e 'alarm shift; exec @ARGV' 20 "$dir/gallery" --size 900x640 --keys "resize:640x640,resize:700x640,resize:640x600,resize:600x600" --snapshot "$root/$dir/gallery-en.png" >/dev/null
+bmp "$dir/gallery-en.png" "$dir/gallery-en.bmp"
+if "$dir/pixel-parity" "$dir/gallery-en.bmp" "$dir/gallery-switch-golden.bmp" >/dev/null 2>&1; then
+  echo "ui-check: the gallery without its language switch passed the gallery-switch golden" >&2
   fail=1
 fi
 

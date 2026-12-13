@@ -38,5 +38,9 @@ for f in src/kit/locales/*.ftl; do
 done
 "$bayan" run tools/l10n/compile.byn -- --source src/kit/locales/en.ftl --out src/kit/l10n-gen.byn --space kit --localizations src/kit/localizations.txt --check ${overlays[@]+"${overlays[@]}"} >"$fresh/compile.log" 2>&1 || { cat "$fresh/compile.log"; status=1; }
 
+# The controls gallery demo (docs/plans/2026-12-13-008-controls-gallery.md), an app package: Text.message, no --space.
+g=src/demos/gallery
+"$bayan" run tools/l10n/compile.byn -- --source $g/locales/en.ftl --overlay $g/locales/ar.ftl --out $g/l10n-gen.byn --localizations $g/localizations.txt --use $g/gallery.byn --use demo/gallery/main.byn --check >"$fresh/compile-gallery.log" 2>&1 || { cat "$fresh/compile-gallery.log"; status=1; }
+
 [ $status -eq 0 ] && echo "generated files: fresh run identical, sums match, catalogs compile"
 exit $status
