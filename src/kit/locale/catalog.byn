@@ -1,0 +1,456 @@
+/// kit.locale run-time catalogs and resolution (spec 012, R3, R4, R9, R11, R12).
+///
+/// `Catalog.load(source, tag:, as:)` parses one Fluent file once and indexes its entries by id in a `Map`, so a lookup
+/// costs the same in a catalog of ten messages and of ten thousand (R12). A file with errors loads what parses and
+/// keeps the diagnostics in `report`, which the caller shows once (`Catalogs.addSource` queues it for `takeReports`); nothing here prints or panics.
+///
+/// Each catalog belongs to a namespace (`space`): "" for the app's own package, `kit` (or a library's name, without
+/// `-`) for a library loaded with `Catalog.loadPackage`. A text is found only in catalogs of its own namespace, so the
+/// names of two packages never collide (R8). An app catalog entry `<space>-<id>` overrides the library message `id`:
+/// at each tag of the chain the app overrides at that tag come first, then the library's catalogs at that tag, so an
+/// `en-GB` override does not hide the library's `en` for `en-US`.
+///
+/// `Catalogs` holds the loaded catalogs. `resolve(text, for: locale)` walks `locale.chain` and the first loaded
+/// catalog that has the id wins (R3). A message found nowhere shows `⟦id⟧` in development and, in release, the
+/// source-language catalog that was compiled in (`addCompiled`), or the bare id when that has no such message either.
+/// A missing argument shows `⟦{$name}⟧`. Terms are looked up in the catalog of the message that uses them. Plural
+/// categories use the rules of the catalog's own language. Not supported: a function other than `NUMBER` (an error for
+/// its entry, which is not loaded), the options of `NUMBER` such as `type: "ordinal"` or `minimumFractionDigits` (a
+/// report; they are ignored), and escapes in string literals are written as found.
+
+const missingOpen: string = "\u{27E6}"
+const missingClose: string = "\u{27E7}"
+const termDepth: i64 = 8
+
+public struct unique Catalog {
+    public string tag
+    public string report
+    /// The file name the catalog was loaded as; `Catalogs.addSource` replaces a catalog by it.
+    public string file
+    public Resource res
+    public Map<string, i64> index
+    /// The namespace of the package this catalog belongs to; "" for the app's own.
+    public string space
+    /// Every message whose id holds a `-`, by the id after the first `-` (the library id of an override
+    /// `<space>-<id>`): the last such entry. `next[i]` is the entry before `i` with the same key, or -1.
+    public Map<string, i64> overrides
+    public List<i64> next
+    /// Per pattern: its text when it has no variable, call, select or span (terms expanded), flattened at load; `flat`
+    /// is "" where `isFlat` is false.
+    public List<string> flat
+    public List<bool> isFlat
+
+    /// A catalog of the app's own package.
+    public static Catalog load(string source, for string tag, as string file) uses alloc {
+        return Catalog.loadPackage(source, for: tag, as: file, at: "")
+    }
+
+    /// A catalog of the package `space`, a name without `-` ("" for the app's own); a `-` in it is kept in `report`.
+    public static Catalog loadPackage(string source, for string tag, as string file, at string space) uses alloc {
+        let parsed = LocaleTag.parse(tag)
+        var res = FluentParser.parse(source, as: file)
+        var index = Map<string, i64>()
+        var overrides = Map<string, i64>()
+        var next = List<i64>()
+        var found = List<FluentDiagnostic>()
+        for i in 0..res.entries.length {
+            if checkEntryCalls(res, at: i, to: ref found) > 0 {
+                next.append(-1)
+                continue
+            }
+            let id = res.entries[i].id
+            index[res.entries[i].isTerm ? $"-{id}" : id] = i
+            let dash = res.entries[i].isTerm ? -1 : (id.position("-") ?? -1)
+            next.append(dash < 0 ? -1 : (overrides.tryGet(at: id[dash + 1..id.length]) ?? -1))
+            overrides[id[dash + 1..id.length]] = i if dash >= 0
+        }
+        for d in found {
+            res.diagnostics.append(d)
+        }
+        var report = res.diagnostics.length > 0 ? res.format() : ""
+        report = $"{report}{file}: the namespace `{space}` holds a `-`.\n" if space.contains("-")
+        var c = Catalog { tag: parsed.reason.length == 0 ? parsed.text() : tag, report: report, file: file, res: move res, index: move index, space: space, overrides: move overrides, next: move next, flat: List<string>(), isFlat: List<bool>() }
+        var active = List<string>()
+        for p in 0..c.res.patterns.length {
+            let text = c.flatten(p, by: ref active, at: 0)
+            c.isFlat.append(text is not null)
+            c.flat.append(text ?? "")
+        }
+        return move c
+    }
+
+    /// The text of `pattern` when it holds only text, literals and terms whose values do so too, with no term cycle
+    /// and no deeper than `termDepth`; else null. `active` holds the terms being expanded.
+    string? flatten(i64 pattern, by ref List<string> active, at i64 depth) uses alloc {
+        let n = res.patterns[pattern].items.length
+        return res.patterns[pattern].items[0].text if n == 1 && res.patterns[pattern].items[0].kind == .text
+        var buf = StrBuf(capacity: 64)
+        for el in res.patterns[pattern].items {
+            if el.kind == .text || el.kind == .stringLiteral || el.kind == .numberLiteral {
+                buf.append(el.text)
+                continue
+            }
+            return null if el.kind != .termRef || depth >= termDepth
+            for t in active {
+                return null if t == el.text
+            }
+            let p = lookup(for: $"-{el.text}")
+            return null if p < 0
+            active.append(el.text)
+            let text = flatten(p, by: ref active, at: depth + 1)
+            let _ = active.removeLast()
+            if text is null {
+                return null
+            }
+            buf.append(text)
+        }
+        return buf.finish().copy()
+    }
+
+    /// The pattern of `id` (`name`, `-term` or `name.attribute`), or -1.
+    public i64 lookup(for string id) {
+        let dot = dotAt(id)
+        return entryPattern(index.tryGet(at: dot < 0 ? id : id[0..dot]) ?? -1, for: id, by: dot)
+    }
+
+    /// The pattern of this catalog's override `<named>-<id>` of the library message `id` (`name` or
+    /// `name.attribute`) of namespace `named`, or -1. Builds no string: it walks the entries keyed by `id`.
+    public i64 lookupOverride(for string id, at string named) {
+        let dot = dotAt(id)
+        var at = overrides.tryGet(at: dot < 0 ? id : id[0..dot]) ?? -1
+        while at >= 0 {
+            let e = res.entries[at].id
+            return entryPattern(at, for: id, by: dot) if e.length > named.length && e.bytes[named.length] == 0x2D && e[0..named.length] == named
+            at = next[at]
+        }
+        return -1
+    }
+
+    /// The pattern of `id` in namespace `named`: of an app override of it when `isOverride` (only an app catalog has
+    /// them), else of this catalog's own message when it belongs to `named`; -1 when there is none.
+    i64 find(string id, at string named, as bool isOverride) {
+        if isOverride {
+            return -1 if space.length > 0 || named.length == 0
+            return lookupOverride(for: id, at: named)
+        }
+        return -1 if space != named
+        return lookup(for: id)
+    }
+
+    /// The pattern of entry `at` for `id`: its value, or the attribute after the `.` at `dot`; -1 when `at` is.
+    i64 entryPattern(i64 at, for string id, by i64 dot) {
+        return -1 if at < 0
+        return res.entries[at].value if dot < 0
+        let attr = id[dot + 1..id.length]
+        for a in res.entries[at].attributes {
+            return a.pattern if a.name == attr
+        }
+        return -1
+    }
+
+    /// The text of `pattern` when it has no variable, call, select or span, flattened at load and borrowed from the
+    /// catalog; else null.
+    public string? plain(at i64 pattern) {
+        return null if pattern < 0 || !isFlat[pattern]
+        return flat[pattern]
+    }
+
+    /// Writes `pattern` to `acc`.
+    void write(i64 pattern, from List<Arg> args, to ref StrBuf buf, by ref Acc acc, at i64 depth, for string format) uses alloc {
+        for el in res.patterns[pattern].items {
+            if el.kind == .text {
+                buf.append(el.text)
+            } else if el.kind == .stringLiteral || el.kind == .numberLiteral {
+                buf.append(el.text)
+            } else if el.kind == .variable || el.kind == .call {
+                let at = argIndex(args, for: el.text)
+                if at < 0 {
+                    buf.append($"{missingOpen}{{${el.text}}}{missingClose}")
+                } else {
+                    args[at].writeInto(ref buf, for: format)
+                }
+            } else if el.kind == .termRef {
+                let p = lookup(for: $"-{el.text}")
+                var cycle = false
+                for t in acc.terms {
+                    cycle = true if t == el.text
+                }
+                if p < 0 || depth >= termDepth || cycle {
+                    buf.append($"{missingOpen}-{el.text}{missingClose}")
+                } else {
+                    acc.terms.append(el.text)
+                    write(p, from: List<Arg>(), to: ref buf, by: ref acc, at: depth + 1, for: format)
+                    let _ = acc.terms.removeLast()
+                }
+            } else if el.kind == .choice {
+                let v = pick(el, from: args)
+                write(res.variants[v].pattern, from: args, to: ref buf, by: ref acc, at: depth, for: format)
+            } else if el.kind == .spanOpen {
+                acc.names.append(el.text)
+                acc.starts.append(buf.view.length)
+            } else if el.kind == .spanClose {
+                if acc.names.length > 0 {
+                    let last = acc.names.length - 1
+                    acc.spans.append(Run { name: acc.names[last], start: acc.starts[last], end: buf.view.length })
+                    let _ = acc.names.removeLast()
+                    let _ = acc.starts.removeLast()
+                }
+            }
+        }
+    }
+
+    /// The variant index a choice takes: an exact key first (a number's digits or a string), then the plural category
+    /// of a number, then the default.
+    i64 pick(Element el, from List<Arg> args) uses alloc {
+        var fallback = el.first
+        for k in el.first..el.first + el.count {
+            fallback = k if res.variants[k].isDefault
+        }
+        let at = argIndex(args, for: el.text)
+        return fallback if at < 0
+        let a = args[at]
+        let shown = a.kind == .text ? a.value : a.numberText()
+        let number = a.kind == .text ? "" : numericKey(shown)
+        for k in el.first..el.first + el.count {
+            let key = res.variants[k].key
+            return k if key == shown || (number.length > 0 && numericKey(key) == number)
+        }
+        return fallback if a.kind == .text
+        let cat = a.kind == .whole ? Plural.cardinal(tag, for: a.whole) : Plural.cardinalDecimal(tag, for: a.value)
+        let name = categoryName(cat)
+        for k in el.first..el.first + el.count {
+            return k if res.variants[k].key == name
+        }
+        return fallback
+    }
+}
+
+/// `s` in one form per number when it is one (an optional `-`, digits, an optional `.` and digits): leading integer zeros (one kept), trailing fraction
+/// zeros and then a bare trailing `.` dropped, `-0` as `0`; "" when it is not a number.
+string numericKey(string s) {
+    let b = s.bytes
+    var i: i64 = (b.length > 0 && b[0] == 0x2D) ? 1 : 0
+    let start = i
+    while i < b.length && b[i] >= 0x30 && b[i] <= 0x39 {
+        i += 1
+    }
+    return "" if i == start
+    var end = b.length
+    if i < b.length {
+        return "" if b[i] != 0x2E || i + 1 == b.length
+        var k = i + 1
+        while k < b.length && b[k] >= 0x30 && b[k] <= 0x39 {
+            k += 1
+        }
+        return "" if k < b.length
+        while end > i + 1 && b[end - 1] == 0x30 {
+            end -= 1
+        }
+        end -= 1 if end == i + 1
+    }
+    var z = start
+    while z + 1 < i && b[z] == 0x30 {
+        z += 1
+    }
+    let kept = start == 1 ? $"-{s[z..end]}" : s[z..end]
+    return kept == "-0" ? "0" : kept
+}
+
+/// The calls in pattern `pattern` of `r`, its selects and variants, into `found`: an error for a function other than
+/// `NUMBER`, a report for each `NUMBER` option (ignored). Returns the number of errors.
+i64 checkCalls(Resource r, at i64 pattern, to ref List<FluentDiagnostic> found) uses alloc {
+    var errors: i64 = 0
+    for e in r.patterns[pattern].items {
+        let isCall = e.kind == .call
+        if isCall || (e.kind == .choice && e.callee.length > 0) {
+            if e.callee != "NUMBER" {
+                found.append(FluentDiagnostic { file: r.file, line: e.line, column: e.column, severity: .error, message: $"The function `{e.callee}` is not supported." })
+                errors += 1
+            } else {
+                let first = isCall ? e.first : e.optionFirst
+                let count = isCall ? e.count : e.optionCount
+                for k in first..first + count {
+                    found.append(FluentDiagnostic { file: r.file, line: e.line, column: e.column, severity: .report, message: $"The `NUMBER` option `{r.options[k].name}` is not supported yet; it is ignored." })
+                }
+            }
+        }
+        continue unless e.kind == .choice
+        for k in e.first..e.first + e.count {
+            errors += checkCalls(r, at: r.variants[k].pattern, to: ref found)
+        }
+    }
+    return errors
+}
+
+/// `checkCalls` over the value and the attributes of entry `entry` of `r`.
+i64 checkEntryCalls(Resource r, at i64 entry, to ref List<FluentDiagnostic> found) uses alloc {
+    var errors: i64 = 0
+    errors += checkCalls(r, at: r.entries[entry].value, to: ref found) if r.entries[entry].value >= 0
+    for a in r.entries[entry].attributes {
+        errors += checkCalls(r, at: a.pattern, to: ref found)
+    }
+    return errors
+}
+
+/// The byte index of the first `.` in `id`, or -1.
+i64 dotAt(string id) {
+    let b = id.bytes
+    for i in 0..b.length {
+        return i if b[i] == 0x2E
+    }
+    return -1
+}
+
+string categoryName(PluralCategory c) {
+    return "zero" if c == .zero
+    return "one" if c == .one
+    return "two" if c == .two
+    return "few" if c == .few
+    return "many" if c == .many
+    return "other"
+}
+
+i64 argIndex(List<Arg> args, for string name) {
+    for i in 0..args.length {
+        return i if args[i].name == name
+    }
+    return -1
+}
+
+/// What resolving collects beside the text: the spans closed so far, and the spans still open.
+struct unique Acc {
+    List<Run> spans
+    List<string> names
+    List<i64> starts
+    /// The terms being expanded, so a term that refers back to itself is marked, not expanded again.
+    List<string> terms
+}
+
+/// Where a message was found: `slot` counts the loaded catalogs, then the compiled-in ones; -1 when nowhere.
+struct Hit {
+    i64 slot
+    i64 pattern
+}
+
+public struct unique Catalogs {
+    public List<Catalog> loaded
+    public List<Catalog> compiled
+    public bool isDevelopment
+    List<string> pending
+    List<string> reported
+    List<string> reportedSpaces
+
+    public static Catalogs create(bool development) uses alloc => Catalogs { loaded: List<Catalog>(), compiled: List<Catalog>(), isDevelopment: development, pending: List<string>(), reported: List<string>(), reportedSpaces: List<string>() }
+
+    public void add(ref this, move Catalog catalog) uses alloc {
+        loaded.append(move catalog)
+    }
+
+    /// Loads the catalog file `file` of namespace `space` from `text`, null when the file is missing or unreadable. A
+    /// catalog already loaded from `file` in `space` is replaced in place (removed for null). A broken file falls back through the
+    /// chain (what parsed stays usable) and is queued for `takeReports` once, until it loads cleanly again (R11).
+    public void addSource(ref this, string file, as string? text, for string tag, at string space) uses alloc {
+        var slot: i64 = -1
+        for k in 0..loaded.length {
+            slot = k if loaded[k].file == file && loaded[k].space == space
+        }
+        var note = ""
+        if text is null {
+            loaded.remove(from: slot, until: slot + 1) if slot >= 0
+            note = $"{file}: missing or unreadable; falling back."
+        } else {
+            let catalog = Catalog.loadPackage(text ?? "", for: tag, as: file, at: space)
+            note = catalog.report.trimmed().replaced("\n", by: "; ")
+            if slot >= 0 {
+                loaded[slot] = move catalog
+            } else {
+                loaded.append(move catalog)
+            }
+        }
+        var seen: i64 = -1
+        for k in 0..reported.length {
+            seen = k if reported[k] == file && reportedSpaces[k] == space
+        }
+        if note.length == 0 {
+            if seen >= 0 {
+                reported.remove(from: seen, until: seen + 1)
+                reportedSpaces.remove(from: seen, until: seen + 1)
+            }
+        } else if seen < 0 {
+            reported.append(file)
+            reportedSpaces.append(space)
+            pending.append(note)
+        }
+    }
+
+    /// The reports queued since the last call, one per file, and clears them.
+    public List<string> takeReports(ref this) uses alloc {
+        return pending.take()
+    }
+
+    /// The source-language catalog compiled into the program, used only in release builds.
+    public void addCompiled(ref this, move Catalog catalog) uses alloc {
+        compiled.append(move catalog)
+    }
+
+    /// Where message `id` of namespace `named` is: per tag of the chain, an app override at that tag, then the
+    /// namespace's own catalogs at that tag; in release, then the compiled-in catalogs by the same rule (R8).
+    Hit locate(string id, at string named, for Locale locale) {
+        for tag in locale.tags {
+            for pass in 0..2 {
+                for k in 0..loaded.length {
+                    continue if loaded[k].tag != tag
+                    let p = loaded[k].find(id, at: named, as: pass == 0)
+                    return Hit { slot: k, pattern: p } if p >= 0
+                }
+            }
+        }
+        if !isDevelopment {
+            for pass in 0..2 {
+                for k in 0..compiled.length {
+                    let p = compiled[k].find(id, at: named, as: pass == 0)
+                    return Hit { slot: loaded.length + k, pattern: p } if p >= 0
+                }
+            }
+        }
+        return Hit { slot: -1, pattern: -1 }
+    }
+
+    /// The text of message `id` of namespace `named` when it has no placeables and no spans (a flattened literal or
+    /// term message included), borrowed from its catalog; null for anything else. It declares no `uses alloc`, so it cannot allocate (R12).
+    public string? borrow(string id, at string named, for Locale locale) {
+        let hit = locate(id, at: named, for: locale)
+        return null if hit.slot < 0
+        return hit.slot < loaded.length ? loaded[hit.slot].plain(at: hit.pattern) : compiled[hit.slot - loaded.length].plain(at: hit.pattern)
+    }
+
+    /// The whole no-argument path: the string of a verbatim text or of a plain message, borrowed from the text or its
+    /// catalog; null when resolving needs to build one (arguments, spans, a marked name, a pseudo-locale). It declares no `uses alloc`,
+    /// so the compiler rejects any allocation in it, and `resolve` takes it first (R12).
+    public string? shown(Text text, for Locale locale) {
+        return text.words if text.isVerbatim
+        return null if locale.pseudo != .none
+        return borrow(text.id, at: text.space, for: locale)
+    }
+
+    public Resolved resolve(Text text, for Locale locale) uses alloc {
+        let borrowed = shown(text, for: locale)
+        return Resolved { text: borrowed ?? "", spans: List<Run>() } if borrowed is not null
+        return Resolved { text: text.words, spans: List<Run>() } if text.isVerbatim
+        let hit = locate(text.id, at: text.space, for: locale)
+        if hit.slot < 0 {
+            return Resolved { text: $"{missingOpen}{text.id}{missingClose}", spans: List<Run>() } if isDevelopment
+            return Resolved { text: text.id, spans: List<Run>() }
+        }
+        let quick = hit.slot < loaded.length ? loaded[hit.slot].plain(at: hit.pattern) : compiled[hit.slot - loaded.length].plain(at: hit.pattern)
+        return PseudoText.apply(Resolved { text: quick ?? "", spans: List<Run>() }, for: locale.pseudo) if quick is not null
+        var buf = StrBuf(capacity: 64)
+        var acc = Acc { spans: List<Run>(), names: List<string>(), starts: List<i64>(), terms: List<string>() }
+        if hit.slot < loaded.length {
+            loaded[hit.slot].write(hit.pattern, from: text.args, to: ref buf, by: ref acc, at: 0, for: locale.format)
+        } else {
+            compiled[hit.slot - loaded.length].write(hit.pattern, from: text.args, to: ref buf, by: ref acc, at: 0, for: locale.format)
+        }
+        return PseudoText.apply(Resolved { text: buf.finish().copy(), spans: acc.spans.take() }, for: locale.pseudo)
+    }
+}

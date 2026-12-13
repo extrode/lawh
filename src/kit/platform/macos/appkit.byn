@@ -64,6 +64,27 @@ extern c {
     c_void* CFRetain(c_void* object)
     void CFRelease(c_void* object)
     bool CFEqual(c_void* a, c_void* b)
+    // The user's languages and region (spec 012 R2, R7), polled: CFPreferences.h, CFLocale.h.
+    c_void* kCFPreferencesCurrentApplication
+    bool CFPreferencesAppSynchronize(c_void* application)
+    c_void*? CFPreferencesCopyAppValue(c_void* key, c_void* application)
+    c_void*? CFLocaleCopyPreferredLanguages()
+    c_void*? CFLocaleCreate(c_void*? alloc, c_void* identifier)
+    c_void*? CFLocaleCopyDisplayNameForPropertyValue(c_void* locale, c_void* key, c_void* value)
+    c_void* kCFLocaleIdentifier
+    c_ulong CFGetTypeID(c_void* object)
+    c_ulong CFStringGetTypeID()
+    c_ulong CFArrayGetTypeID()
+    // A VoiceOver announcement's user info: CFNumber.h, CFDictionary.h. The key and value arrays are `const void **`,
+    // passed as a span of handles.
+    c_void*? CFNumberCreate(c_void*? alloc, c_long type, readonly c_long* value)
+    c_void*? CFDictionaryCreate(c_void*? alloc, readonly i64* keys, readonly i64* values, c_long count, c_void* keyCallBacks, c_void* valueCallBacks)
+}
+
+// dlfcn.h: the address of a C data symbol, for the two callback structs CFDictionaryCreate takes by pointer (an
+// `extern` data declaration reads the symbol's value, not its address).
+extern c {
+    c_void*? dlsym(c_void* handle, cstr name)
 }
 
 @link(framework: "CoreText", os: .macos)
@@ -161,6 +182,10 @@ extern c {
     c_void* NSAccessibilityFocusedUIElementChangedNotification
     c_void* NSAccessibilityLayoutChangedNotification
     c_void* NSAccessibilitySelectedTextChangedNotification
+    void NSAccessibilityPostNotificationWithUserInfo(c_void* element, c_void* notification, c_void*? info)
+    c_void* NSAccessibilityAnnouncementRequestedNotification
+    c_void* NSAccessibilityAnnouncementKey
+    c_void* NSAccessibilityPriorityKey
 }
 
 // The content layer's gravity: a live resize keeps the last frame at its size, pinned top left, not stretched.
@@ -232,6 +257,12 @@ const flagCommand: u64 = 1048576
 const fieldUserData: u32 = 42
 /// sys/poll.h `POLLIN`.
 const pollIn: i16 = 1
+/// dlfcn.h `RTLD_DEFAULT`: `dlsym` searches every loaded image.
+const rtldDefault: i64 = -2
+/// CFNumber.h `kCFNumberLongType`.
+const cfNumberLong: i64 = 10
+/// NSAccessibilityConstants.h `NSAccessibilityPriorityHigh`.
+const priorityHigh: i64 = 90
 
 /// One shaped glyph before the runs are put in visual order: its position in the line, as CoreText gives it.
 struct NativeGlyph {
@@ -319,12 +350,22 @@ struct NativeHost : IPlatformHost {
     f64 waitUntil = 0.0
     /// The appearance settings as the last idle wake read them; null before the first.
     PlatformSettings? looked = null
+    /// The languages and region as the last idle wake read them (`ar,en SA`); "" before the first.
+    string spoken = ""
+    /// When the idle wake last read the languages and region (`nativeNow`); 0 before the first.
+    f64 spokenAt = 0.0
+    /// A `--driver` `locale` request's languages and region, given instead of the OS preferences from then on.
+    bool overridden = false
+    /// A `--driver` `locale` request came and its event has not been given yet.
+    bool overPending = false
+    List<string> overLanguages
+    string overRegion = ""
     /// `--driver`: the test channel on stdin and stdout, and the accessibility tree published for it.
     DriverChannel channel
     AxPublisher published
 
     static NativeHost none() uses alloc {
-        return NativeHost { fonts: List<i64>(), script: List<string>(), said: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
+        return NativeHost { fonts: List<i64>(), script: List<string>(), said: List<string>(), overLanguages: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
     }
 
     /// A window for the `--driver` test channel: shown but never active, as a driven one, with `ready <pid>
@@ -391,6 +432,14 @@ struct NativeHost : IPlatformHost {
                 }
                 case .focus: writeLine(published.focusSlot < 0 ? DriverChannel.none() : DriverChannel.focus(published.focusSlot))
                 case .snap: writeLine(frames == 0 ? DriverChannel.err("no frame yet") : saveImage(r.path) ? DriverChannel.ok() : DriverChannel.err($"cannot write {r.path}"))
+                case .locale: {
+                    // The next idle wake sees the change and gives the `locale` event.
+                    overridden = true
+                    overLanguages = platform.platformTags(r.text)
+                    overRegion = r.region
+                    overPending = true
+                    writeLine(DriverChannel.ok())
+                }
                 default: {
                     channel.asked = true
                     return PlatformEvent { kind: .request, key: line }
@@ -1209,7 +1258,8 @@ struct NativeHost : IPlatformHost {
 
     /// An idle wake of `poll`: what the input view took, else `settings` when the appearance changed since the last
     /// wake (AppKit's appearance and accessibility display options, read again at each wake rather than observed),
-    /// else a `tick` when the program wants ticks or the wake it asked for (`wakeAt`) is due.
+    /// else `locale` when the languages or region changed (CFPreferences read again at most once a second, no
+    /// observer: Bayān has no C callbacks; a driver `locale` request is not delayed), else a `tick` when the program wants ticks or the wake it asked for (`wakeAt`) is due.
     PlatformEvent? idle(ref this) uses alloc {
         if let typed = collect() {
             return typed
@@ -1222,6 +1272,22 @@ struct NativeHost : IPlatformHost {
             }
         } else {
             looked = now
+        }
+        let clock = nativeNow()
+        if overPending || spokenAt == 0.0 || clock - spokenAt >= 1.0 {
+            spokenAt = clock
+            var tags = ""
+            for t in languages() {
+                tags = tags == "" ? t : $"{tags},{t}"
+            }
+            let place = region()
+            let heard = $"{tags} {place}"
+            if overPending || (spoken != "" && heard != spoken) {
+                overPending = false
+                spoken = heard
+                return PlatformEvent { kind: .locale, key: tags, text: place }
+            }
+            spoken = heard
         }
         let now = nativeNow()
         let woken = wakeAt > 0.0 && now >= wakeAt
@@ -1357,6 +1423,100 @@ struct NativeHost : IPlatformHost {
         }
     }
 
+    /// The user's languages, first choice first: the application's `AppleLanguages` preference (the argument domain,
+    /// the app's own, then the global one, as CFPreferences searches them), read again after
+    /// `CFPreferencesAppSynchronize` so a change in System Settings shows; `CFLocaleCopyPreferredLanguages` when that
+    /// gives none, `en` when both do. A `--driver` `locale` request's list instead, once one came.
+    public List<string> languages(ref this) uses alloc {
+        return overLanguages.copy() if overridden
+        var tags = List<string>()
+        unsafe because "CF objects copied or created here are released here; array elements are borrowed from it" {
+            let domain = kCFPreferencesCurrentApplication
+            // False only when the preferences daemon cannot be reached; the cached values are read then.
+            let _ = CFPreferencesAppSynchronize(domain)
+            let key = bitcast<c_void*>(nativeString("AppleLanguages"))
+            if let list = CFPreferencesCopyAppValue(key, domain) {
+                nativeTags(bitcast<i64>(list), to: ref tags)
+                CFRelease(list)
+            }
+            CFRelease(key)
+            if tags.length == 0 {
+                if let list = CFLocaleCopyPreferredLanguages() {
+                    nativeTags(bitcast<i64>(list), to: ref tags)
+                    CFRelease(list)
+                }
+            }
+        }
+        tags.append("en") if tags.length == 0
+        return tags
+    }
+
+    /// The user's region: the part after `_` of the `AppleLocale` preference (`ar_SA` gives `SA`; any `@…` keywords
+    /// dropped), "" when there is none. A `--driver` `locale` request's region instead, once one came.
+    public string region(ref this) uses alloc {
+        return overRegion if overridden
+        var id = ""
+        unsafe because "the key and the copied value are released here" {
+            let domain = kCFPreferencesCurrentApplication
+            // False only when the preferences daemon cannot be reached; the cached value is read then.
+            let _ = CFPreferencesAppSynchronize(domain)
+            let key = bitcast<c_void*>(nativeString("AppleLocale"))
+            if let value = CFPreferencesCopyAppValue(key, domain) {
+                id = nativeText(bitcast<i64>(value)) if u64(CFGetTypeID(value)) == u64(CFStringGetTypeID())
+                CFRelease(value)
+            }
+            CFRelease(key)
+        }
+        let parts = PlatformOptions.split(PlatformOptions.split(id, at: 64)[0], at: 95)
+        return parts.length >= 2 ? parts[parts.length - 1] : ""
+    }
+
+    /// Has VoiceOver say `text` at high priority: `NSAccessibilityAnnouncementRequestedNotification` posted for the
+    /// application, its user info a CFDictionary of the text and `NSAccessibilityPriorityHigh`.
+    public void announce(ref this, string text) uses alloc {
+        return if window == 0
+        unsafe because "the string, number and dictionary are created and released here; the callback structs and keys are AppKit's and CoreFoundation's constants" {
+            let pool = objc_autoreleasePoolPush()
+            let app = send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication"))
+            let said = bitcast<c_void*>(nativeString(text))
+            var level = List<c_long>()
+            level.append(c_long(priorityHigh))
+            let number = CFNumberCreate(null, c_long(cfNumberLong), level.span.pointer) ?? panic("kit.platform.announce: no CFNumber")
+            let keyCalls = dlsym(bitcast<c_void*>(rtldDefault), c"kCFTypeDictionaryKeyCallBacks") ?? panic("kit.platform.announce: no kCFTypeDictionaryKeyCallBacks")
+            let valueCalls = dlsym(bitcast<c_void*>(rtldDefault), c"kCFTypeDictionaryValueCallBacks") ?? panic("kit.platform.announce: no kCFTypeDictionaryValueCallBacks")
+            var keys = List<i64>()
+            keys.append(bitcast<i64>(NSAccessibilityAnnouncementKey))
+            keys.append(bitcast<i64>(NSAccessibilityPriorityKey))
+            var values = List<i64>()
+            values.append(bitcast<i64>(said))
+            values.append(bitcast<i64>(number))
+            let info = CFDictionaryCreate(null, keys.span.pointer, values.span.pointer, c_long(2), keyCalls, valueCalls) ?? panic("kit.platform.announce: no CFDictionary")
+            NSAccessibilityPostNotificationWithUserInfo(app, NSAccessibilityAnnouncementRequestedNotification, info)
+            CFRelease(info)
+            CFRelease(number)
+            CFRelease(said)
+            objc_autoreleasePoolPop(pool)
+        }
+    }
+
+    /// The language `tag` named in itself (`CFLocaleCopyDisplayNameForPropertyValue` with a locale of `tag`); the
+    /// tag when CoreFoundation names none.
+    public string languageName(ref this, string tag) uses alloc {
+        var name = tag
+        unsafe because "the tag string, locale and name are created or copied and released here" {
+            let id = bitcast<c_void*>(nativeString(tag))
+            if let locale = CFLocaleCreate(null, id) {
+                if let shown = CFLocaleCopyDisplayNameForPropertyValue(locale, kCFLocaleIdentifier, id) {
+                    name = nativeText(bitcast<i64>(shown))
+                    CFRelease(shown)
+                }
+                CFRelease(locale)
+            }
+            CFRelease(id)
+        }
+        return name == "" ? tag : name
+    }
+
     /// Empties the input view, ending any marked text in it: the program's own key ended a pending dead key.
     void resetInput(ref this) uses alloc {
         return if input == 0
@@ -1389,6 +1549,21 @@ struct NativeHost : IPlatformHost {
 f64 nativeNow() {
     unsafe because "a class getter" {
         return f64(sendForDouble(objc_getClass(c"NSDate"), sel_registerName(c"timeIntervalSinceReferenceDate")))
+    }
+}
+
+/// Appends the strings of CFArray `list` to `tags`; a value that is no array, or an element that is no string, adds
+/// nothing.
+void nativeTags(i64 list, to ref List<string> tags) uses alloc {
+    unsafe because "list is a live CF object; its elements are borrowed from it" {
+        let a = bitcast<c_void*>(list)
+        return if u64(CFGetTypeID(a)) != u64(CFArrayGetTypeID())
+        for i in 0..i64(CFArrayGetCount(a)) {
+            let s = CFArrayGetValueAtIndex(a, c_long(i))
+            continue if u64(CFGetTypeID(s)) != u64(CFStringGetTypeID())
+            let tag = nativeText(bitcast<i64>(s))
+            tags.append(tag) if tag != ""
+        }
     }
 }
 

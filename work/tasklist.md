@@ -67,6 +67,9 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   headless, the macOS rows natively, laws L015–L017 proven
 - [ ] P5c Out-of-process UI driver (spec `docs/specs/007-ui-driver/`) — done when: the spec's acceptance criteria hold
 - [ ] P5d Text-rendering conformance suite (spec 008) — done when: the spec's acceptance criteria hold
+- [ ] P5e Controls gallery demo (owner yes, 2026-12-13; after 012 merges) — one window with every 011 control, an
+  en/ar/pseudo switch and live resize, for the owner to try by hand — done when: `scripts/gallery-macos.sh` opens it,
+  it has `UiTest`s and a `scripts/ui-check-macos.sh` case, and its strings come from a catalog
 - [ ] P6 First Lawh release tag for Midad's `rev` pin — done when: the user tags `main` (user's call)
 - [ ] P7 Windows platform layer (milestone 1, Windows first) — done when: a spec is approved; needs FFI on Windows
 - [ ] P8 macOS callback backend (drawRect, NSTextInputClient, AX pull, zero idle) — plan: `docs/plans/2026-12-11-006-callback-backend.md` — done when: its steps 3-7 land; live-resize redraw waits for a Bayān context pointer

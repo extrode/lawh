@@ -1,0 +1,883 @@
+/// kit.locale Fluent parser: a strict subset of Fluent Syntax 1.0 (spec 012, R5, R6, R9).
+///
+/// `FluentParser.parse(source, as: file)` reads one `.ftl` file and returns a `Resource`: entries (messages and terms)
+/// in file order, their patterns, and the diagnostics. It never evaluates anything and reads no files.
+///
+/// - Messages `id = value`, terms `-id = value`, attributes `.name = value`, multiline values (indented continuation
+///   lines, dedented by their common indent) and comments. A `#` comment directly above an entry is its `note`; the
+///   other comments before an entry are its `before` (raw lines), those after the last entry are `Resource.trailing`.
+/// - Placeables: `{ $var }`, `{ -term }`, `{ "string" }`, `{ 12 }`, `{ NUMBER($n, minimumFractionDigits: 2) }` and
+///   `{ DATETIME($d, ...) }` (no other function; catalogs and the compiler then reject DATETIME), and select
+///   expressions `{ $n -> [one] ... *[other] ... }` with exactly one default variant, nested to any depth up to
+///   `maxDepth`. A message reference `{ other }` is an error.
+///   A string literal keeps its escapes as written (they are checked, not decoded).
+/// - Span tags: `<name>...</name>` in text, `name` being `[a-z][a-z0-9-]*`, become `spanOpen` and `spanClose`
+///   elements. They must nest and balance within one pattern (a variant is its own pattern). A `<` that does not start
+///   a tag is text.
+/// - Patterns live in `Resource.patterns`; an entry and a variant name one by index. A `choice` or `call` element names
+///   a range of `Resource.variants` or `Resource.options` with `first` and `count`.
+/// - Errors do not stop the parse: an entry with an error is dropped, the parser skips to the next line that starts at
+///   column 1 with a name, `-name` or `#`, and goes on. Columns count code points from 1.
+/// - Bounds: a file over `maxBytes` gets one diagnostic and is not parsed; placeables nested deeper than `maxDepth`
+///   are an error.
+/// - Bidi control characters (U+202A-202E, U+2066-2069, U+200E, U+200F, U+061C) in a value are a `report`, not an error.
+
+const maxBytes: i64 = 1048576
+const maxDepth: i64 = 32
+
+public enum FluentSeverity {
+    error
+    report
+}
+
+/// One problem at a place in one file. `line` and `column` count from 1.
+public struct FluentDiagnostic {
+    public string file
+    public i64 line
+    public i64 column
+    public FluentSeverity severity
+    public string message
+}
+
+public enum ElementKind {
+    text
+    variable
+    termRef
+    stringLiteral
+    numberLiteral
+    call
+    choice
+    spanOpen
+    spanClose
+    indent
+}
+
+/// One piece of a pattern. `text` is the text, the variable or term name (no `$`, no `-`), the literal, or the span
+/// name. A `call` has `callee` (`NUMBER` or `DATETIME`), its variable in `text` and `count` options from `first`. A
+/// `choice` selects on the variable in `text` (through `callee` when it is not empty) and has `count` variants from
+/// `first`. `indent` is internal and never in a result. A `choice` whose
+/// selector is a call has its options in `optionFirst` and `optionCount`.
+public struct Element {
+    public ElementKind kind
+    public string text
+    public string callee
+    public i64 first
+    public i64 count
+    public i64 optionFirst
+    public i64 optionCount
+    public i64 line
+    public i64 column
+}
+
+public struct FluentOption {
+    public string name
+    public string value
+    public bool isNumber
+}
+
+/// `key` is the text inside `[ ]`; `pattern` indexes `Resource.patterns`.
+public struct Variant {
+    public string key
+    public bool isDefault
+    public i64 pattern
+}
+
+public struct unique Pattern {
+    public List<Element> items
+}
+
+public struct Attribute {
+    public string name
+    public i64 pattern
+}
+
+/// A message or a term. `value` is -1 when only attributes are present. `vars` lists each variable name once, in first-use order.
+public struct unique Entry {
+    public string id
+    public bool isTerm
+    public string note
+    public string before
+    public i64 value
+    public List<Attribute> attributes
+    public List<string> vars
+    public i64 line
+    public i64 column
+}
+
+public struct unique Resource {
+    public string file
+    public List<Entry> entries
+    public List<Pattern> patterns
+    public List<Variant> variants
+    public List<FluentOption> options
+    public List<FluentDiagnostic> diagnostics
+    public string trailing
+
+    public i64 errorCount() {
+        var n: i64 = 0
+        for d in diagnostics {
+            n += 1 if d.severity == .error
+        }
+        return n
+    }
+
+    /// `<file>:<line>:<column>: error|report: <message>` per diagnostic, in the order found.
+    public string format() uses alloc {
+        var buf = StrBuf(capacity: 256)
+        for d in diagnostics {
+            let word = (d.severity == .error) ? "error" : "report"
+            buf.append($"{d.file}:{d.line}:{d.column}: {word}: {d.message}\n")
+        }
+        return buf.finish().copy()
+    }
+}
+
+public struct FluentParser {
+    public static Resource parse(string source, as string file) uses alloc {
+        var res = Resource { file: file, entries: List<Entry>(), patterns: List<Pattern>(), variants: List<Variant>(), options: List<FluentOption>(), diagnostics: List<FluentDiagnostic>(), trailing: "" }
+        if source.length > maxBytes {
+            res.diagnostics.append(FluentDiagnostic { file: file, line: 1, column: 1, severity: .error, message: $"The file is {source.length} bytes; the limit is {maxBytes}. It was not parsed." })
+            return move res
+        }
+        var rd = FluentReader { src: source, file: file, pos: 0, line: 1, col: 1, lineStart: 0, bad: false, lookIndent: 0, curId: "", vars: List<string>(), varSeen: Map<string, bool>(), res: move res, noteParts: List<string>(), noteLine: -5, looseParts: List<string>() }
+        rd.readAll()
+        return Resource { file: file, entries: rd.res.entries.take(), patterns: rd.res.patterns.take(), variants: rd.res.variants.take(), options: rd.res.options.take(), diagnostics: rd.res.diagnostics.take(), trailing: rd.res.trailing }
+    }
+}
+
+struct unique FluentReader {
+    string src
+    string file
+    i64 pos
+    i64 line
+    i64 col
+    i64 lineStart
+    bool bad
+    i64 lookIndent
+    string curId
+    List<string> vars
+    Map<string, bool> varSeen
+    Resource res
+    List<string> noteParts
+    i64 noteLine
+    List<string> looseParts
+
+    i32 byteAt(i64 i) {
+        return -1 if i < 0 || i >= src.length
+        return i32(src.bytes[i])
+    }
+
+    i32 peek(i64 ahead) => byteAt(pos + ahead)
+
+    /// Moves one byte on, keeping line and column; `\r\n` is one line break.
+    void advance(ref this) {
+        let b = peek(0)
+        let n = peek(1)
+        pos += 1
+        if b == 13 && n == 10 {
+            return
+        }
+        if b == 10 || b == 13 {
+            line += 1
+            col = 1
+            lineStart = pos
+        } else if (b & 0xC0) != 0x80 {
+            col += 1
+        }
+    }
+
+    void advanceBy(ref this, i64 n) {
+        for _ in 0..n {
+            advance()
+        }
+    }
+
+    void reject(ref this, i64 atLine, by i64 atCol, as string message) uses alloc {
+        return if bad
+        bad = true
+        res.diagnostics.append(FluentDiagnostic { file: file, line: atLine, column: atCol, severity: .error, message: message })
+    }
+
+    void rejectHere(ref this, string message) uses alloc {
+        reject(line, by: col, as: message)
+    }
+
+    void skipSpaces(ref this) {
+        while peek(0) == 32 {
+            advance()
+        }
+    }
+
+    /// Spaces and line breaks, inside a placeable.
+    void skipBlank(ref this) {
+        while peek(0) == 32 || peek(0) == 10 || peek(0) == 13 {
+            advance()
+        }
+    }
+
+    void addVar(ref this, string name) uses alloc {
+        return if varSeen.tryGet(at: name) ?? false
+        varSeen[name] = true
+        vars.append(name)
+    }
+
+    /// From the line break at `from`: the index of the first character of the next line with content, or -1 at the end
+    /// of the file. `lookIndent` is that line's indent.
+    i64 nextContent(ref this, i64 from) {
+        var i = from
+        while true {
+            let b = byteAt(i)
+            return -1 if b != 10 && b != 13
+            i += ((b == 13 && byteAt(i + 1) == 10) ? 2 : 1)
+            var k: i64 = 0
+            while byteAt(i + k) == 32 {
+                k += 1
+            }
+            let c = byteAt(i + k)
+            return -1 if c < 0
+            if c == 10 || c == 13 {
+                i += k
+                continue
+            }
+            lookIndent = k
+            return i + k
+        }
+    }
+
+    /// True when the line break at the cursor is followed by more of the same pattern.
+    bool continues(ref this) {
+        let i = nextContent(pos)
+        return false if i < 0 || lookIndent == 0
+        let c = byteAt(i)
+        return c != 91 && c != 42 && c != 46 && c != 125
+    }
+
+    bool atAttribute(ref this) {
+        let i = nextContent(pos)
+        return i >= 0 && lookIndent > 0 && byteAt(i) == 46
+    }
+
+    void readAll(ref this) uses alloc {
+        while true {
+            // At the start of a line, or at the line break that ended an entry.
+            while peek(0) == 10 || peek(0) == 13 {
+                advance()
+            }
+            if peek(0) == 32 {
+                var k: i64 = 0
+                while peek(k) == 32 {
+                    k += 1
+                }
+                if peek(k) == 10 || peek(k) == 13 || peek(k) < 0 {
+                    advanceBy(k)
+                    continue
+                }
+            }
+            break if peek(0) < 0
+            let c = peek(0)
+            let startLine = line
+            if c == 35 {
+                readComment()
+            } else if isLetter(c) || (c == 45 && isLetter(peek(1))) {
+                readEntry()
+            } else {
+                rejectHere("Expected a message, a term or a comment at the start of a line.")
+            }
+            if bad {
+                recover(from: startLine)
+            }
+        }
+        flushNote()
+        res.trailing = looseText()
+    }
+
+    /// Comment lines are collected and joined once: building the text line by line copies it per line.
+    void addLoose(ref this, string text) uses alloc {
+        looseParts.append(text)
+    }
+
+    string looseText(ref this) uses alloc {
+        var buf = StrBuf(capacity: 64)
+        for i in 0..looseParts.length {
+            buf.append("\n") if i > 0
+            buf.append(looseParts[i])
+        }
+        return buf.finish().copy()
+    }
+
+    string noteText(ref this) uses alloc {
+        var buf = StrBuf(capacity: 64)
+        for i in 0..noteParts.length {
+            buf.append("\n") if i > 0
+            buf.append(noteParts[i])
+        }
+        return buf.finish().copy()
+    }
+
+    /// Moves a `#` comment that no entry took to the loose comments.
+    void flushNote(ref this) uses alloc {
+        return if noteLine == -5
+        for text in noteParts {
+            addLoose(text.length > 0 ? $"# {text}" : "#")
+        }
+        noteParts = List<string>()
+        noteLine = -5
+    }
+
+    /// After an error: skip to the next line that starts at column 1 with a name, `-name` or `#`.
+    void recover(ref this, from i64 startLine) {
+        bad = false
+        if line > startLine {
+            pos = lineStart
+            col = 1
+        } else {
+            skipLine()
+        }
+        while pos < src.length {
+            let c = peek(0)
+            break if col == 1 && (isLetter(c) || c == 35 || (c == 45 && isLetter(peek(1))))
+            skipLine()
+        }
+    }
+
+    void skipLine(ref this) {
+        while peek(0) >= 0 && peek(0) != 10 && peek(0) != 13 {
+            advance()
+        }
+        advance() if peek(0) >= 0
+    }
+
+    void readComment(ref this) uses alloc {
+        let commentLine = line
+        var hashes: i64 = 0
+        while peek(0) == 35 {
+            hashes += 1
+            advance()
+        }
+        if hashes > 3 || (peek(0) != 32 && peek(0) != 10 && peek(0) != 13 && peek(0) >= 0) {
+            rejectHere("A comment starts with `#`, `##` or `###` and a space.")
+            return
+        }
+        advance() if peek(0) == 32
+        let begin = pos
+        while peek(0) >= 0 && peek(0) != 10 && peek(0) != 13 {
+            advance()
+        }
+        let text = src[begin..pos]
+        if hashes == 1 {
+            flushNote() if noteLine != commentLine - 1
+            noteParts.append(text)
+            noteLine = commentLine
+        } else {
+            flushNote()
+            addLoose(text.length > 0 ? $"{"#".repeated(hashes)} {text}" : "#".repeated(hashes))
+        }
+    }
+
+    string readIdent(ref this) {
+        let begin = pos
+        if isLetter(peek(0)) {
+            advance()
+            while isLetter(peek(0)) || isDigit(peek(0)) || peek(0) == 95 || peek(0) == 45 {
+                advance()
+            }
+        }
+        return src[begin..pos]
+    }
+
+    void readEntry(ref this) uses alloc {
+        let startLine = line
+        let startCol = col
+        let isTerm = peek(0) == 45
+        advance() if isTerm
+        let id = readIdent()
+        curId = id
+        vars = List<string>()
+        varSeen = Map<string, bool>()
+        skipSpaces()
+        if peek(0) != 61 {
+            rejectHere($"Expected `=` after `{id}`.")
+            return
+        }
+        advance()
+        skipSpaces()
+        let value = readPattern(1)
+        return if bad
+        var attrs = List<Attribute>()
+        while atAttribute() {
+            let target = nextContent(pos)
+            while pos < target {
+                advance()
+            }
+            advance()
+            let name = readIdent()
+            if name.length == 0 {
+                rejectHere("Expected an attribute name after `.`.")
+                return
+            }
+            skipSpaces()
+            if peek(0) != 61 {
+                rejectHere($"Expected `=` after `.{name}`.")
+                return
+            }
+            advance()
+            skipSpaces()
+            let p = readPattern(1)
+            return if bad
+            if p < 0 {
+                rejectHere($"The attribute `.{name}` needs a value.")
+                return
+            }
+            attrs.append(Attribute { name: name, pattern: p })
+        }
+        if isTerm && value < 0 {
+            reject(startLine, by: startCol, as: $"The term `-{id}` needs a value.")
+            return
+        }
+        if value < 0 && attrs.length == 0 {
+            reject(startLine, by: startCol, as: $"The message `{id}` needs a value or an attribute.")
+            return
+        }
+        flushNote() if noteLine != startLine - 1
+        let note = (noteLine == startLine - 1) ? noteText() : ""
+        noteParts = List<string>()
+        noteLine = -5
+        let before = looseText()
+        looseParts = List<string>()
+        res.entries.append(Entry { id: id, isTerm: isTerm, note: note, before: before, value: value, attributes: move attrs, vars: vars.take(), line: startLine, column: startCol })
+        vars = List<string>()
+    }
+
+    /// Reads a pattern from the cursor to the end of its last line. Returns its index in `res.patterns`, or -1 when
+    /// there is none (the line is empty and nothing follows it); check `bad`.
+    i64 readPattern(ref this, i64 depth) uses alloc {
+        var raw = List<Element>()
+        var tagNames = List<string>()
+        var tagLines = List<i64>()
+        var tagCols = List<i64>()
+        var minIndent: i64 = -1
+        var segStart = pos
+        let startsOnNextLine = peek(0) == 10 || peek(0) == 13 || peek(0) < 0
+        if startsOnNextLine && !continues() {
+            return -1
+        }
+        while !bad {
+            let b = peek(0)
+            break if b < 0
+            if b == 10 || b == 13 {
+                flushText(to: ref raw, from: segStart)
+                segStart = pos
+                break if !continues()
+                while true {
+                    let crlf = peek(0) == 13 && peek(1) == 10
+                    advance()
+                    advance() if crlf
+                    raw.append(textElement("\n"))
+                    var n: i64 = 0
+                    while peek(n) == 32 {
+                        n += 1
+                    }
+                    if peek(n) == 10 || peek(n) == 13 {
+                        advanceBy(n)
+                        continue
+                    }
+                    advanceBy(n)
+                    minIndent = n if minIndent < 0 || n < minIndent
+                    raw.append(Element { kind: .indent, text: "", callee: "", first: 0, count: n, optionFirst: 0, optionCount: 0, line: line, column: col })
+                    break
+                }
+                segStart = pos
+                continue
+            }
+            if b == 123 {
+                flushText(to: ref raw, from: segStart)
+                readPlaceable(depth, to: ref raw)
+                segStart = pos
+                continue
+            }
+            if b == 125 {
+                rejectHere("A `}` without a `{`. To show a brace, write it as a string: { \"}\" }.")
+                break
+            }
+            if b == 60 {
+                let len = tagLength()
+                if len > 0 {
+                    flushText(to: ref raw, from: segStart)
+                    let closing = peek(1) == 47
+                    let name = src[pos + (closing ? 2 : 1)..pos + len - 1]
+                    if closing {
+                        if tagNames.length > 0 && tagNames[tagNames.length - 1] == name {
+                            let _ = tagNames.removeLast()
+                            let _ = tagLines.removeLast()
+                            let _ = tagCols.removeLast()
+                        } else if tagNames.length > 0 {
+                            let top = tagNames[tagNames.length - 1]
+                            rejectHere($"The closing tag `</{name}>` crosses the open tag `<{top}>`.")
+                            break
+                        } else {
+                            rejectHere($"The closing tag `</{name}>` has no opening tag.")
+                            break
+                        }
+                    } else {
+                        tagNames.append(name)
+                        tagLines.append(line)
+                        tagCols.append(col)
+                    }
+                    raw.append(Element { kind: closing ? .spanClose : .spanOpen, text: name, callee: "", first: 0, count: 0, optionFirst: 0, optionCount: 0, line: line, column: col })
+                    advanceBy(len)
+                    segStart = pos
+                    continue
+                }
+            }
+            checkBidi()
+            advance()
+        }
+        return -1 if bad
+        flushText(to: ref raw, from: segStart)
+        if tagNames.length > 0 {
+            let top = tagNames.length - 1
+            reject(tagLines[top], by: tagCols[top], as: $"The tag `<{tagNames[top]}>` is never closed.")
+            return -1
+        }
+        return tidy(raw, by: minIndent)
+    }
+
+    Element textElement(string s) => Element { kind: .text, text: s, callee: "", first: 0, count: 0, optionFirst: 0, optionCount: 0, line: line, column: col }
+
+    void flushText(ref this, to ref List<Element> raw, from i64 begin) uses alloc {
+        raw.append(textElement(src[begin..pos])) if pos > begin
+    }
+
+    /// Length in bytes of the span tag at the cursor (`<name>` or `</name>`), 0 when it is not one.
+    i64 tagLength() {
+        var i: i64 = 1
+        i += 1 if peek(1) == 47
+        let c = peek(i)
+        return 0 if c < 97 || c > 122
+        while (peek(i) >= 97 && peek(i) <= 122) || isDigit(peek(i)) || peek(i) == 45 {
+            i += 1
+        }
+        return 0 if peek(i) != 62
+        return i + 1
+    }
+
+    /// Reports a bidi control character at the cursor.
+    void checkBidi(ref this) uses alloc {
+        let b = peek(0)
+        let c1 = peek(1)
+        let c2 = peek(2)
+        var hit = false
+        hit = true if b == 0xE2 && c1 == 0x80 && ((c2 >= 0xAA && c2 <= 0xAE) || c2 == 0x8E || c2 == 0x8F)
+        hit = true if b == 0xE2 && c1 == 0x81 && c2 >= 0xA6 && c2 <= 0xA9
+        hit = true if b == 0xD8 && c1 == 0x9C
+        return if !hit
+        res.diagnostics.append(FluentDiagnostic { file: file, line: line, column: col, severity: .report, message: $"The message `{curId}` contains a bidi control character." })
+    }
+
+    /// Dedents by the common indent, merges text, trims the ends, and stores the pattern.
+    i64 tidy(ref this, List<Element> raw, by i64 minIndent) uses alloc {
+        var items = List<Element>()
+        var pending = StrBuf(capacity: 64)
+        var pendingLen: i64 = 0
+        for e in raw {
+            if e.kind == .text {
+                pending.append(e.text)
+                pendingLen += e.text.length
+            } else if e.kind == .indent {
+                for _ in 0..(e.count - minIndent) {
+                    pending.append(" ")
+                }
+                pendingLen += e.count - minIndent
+            } else {
+                pushText(to: ref items, from: ref pending, by: pendingLen, until: false)
+                pending = StrBuf(capacity: 64)
+                pendingLen = 0
+                items.append(e)
+            }
+        }
+        pushText(to: ref items, from: ref pending, by: pendingLen, until: true)
+        res.patterns.append(Pattern { items: move items })
+        return res.patterns.length - 1
+    }
+
+    /// Adds the pending text as an element, without leading line breaks when it opens the pattern and without
+    /// trailing white space when it closes it.
+    void pushText(ref this, to ref List<Element> items, from ref StrBuf pending, by i64 len, until bool last) uses alloc {
+        return if len == 0
+        let s = pending.finish().copy()
+        var a: i64 = 0
+        if items.length == 0 {
+            while a < s.length && s.bytes[a] == 10 {
+                a += 1
+            }
+        }
+        var z = s.length
+        if last {
+            while z > a && (s.bytes[z - 1] == 10 || s.bytes[z - 1] == 32) {
+                z -= 1
+            }
+        }
+        items.append(textElement(s[a..z])) if z > a
+    }
+
+    /// At `{`. Appends the placeable to `raw`.
+    void readPlaceable(ref this, i64 depth, to ref List<Element> raw) uses alloc {
+        let startLine = line
+        let startCol = col
+        if depth > maxDepth {
+            rejectHere($"Placeables are nested more than {maxDepth} deep.")
+            return
+        }
+        advance()
+        skipBlank()
+        let c = peek(0)
+        let exprLine = line
+        let exprCol = col
+        var el = Element { kind: .variable, text: "", callee: "", first: 0, count: 0, optionFirst: 0, optionCount: 0, line: startLine, column: startCol }
+        if c == 36 {
+            advance()
+            el.text = readIdent()
+            if el.text.length == 0 {
+                rejectHere("Expected a variable name after `$`.")
+                return
+            }
+            addVar(el.text)
+        } else if c == 34 {
+            el.kind = .stringLiteral
+            el.text = readString()
+        } else if isDigit(c) || (c == 45 && isDigit(peek(1))) {
+            el.kind = .numberLiteral
+            el.text = readNumber()
+        } else if c == 45 {
+            advance()
+            el.kind = .termRef
+            el.text = readIdent()
+            if el.text.length == 0 {
+                rejectHere("Expected a term name after `-`.")
+                return
+            }
+        } else if c >= 65 && c <= 90 {
+            let name = readIdent()
+            if name != "NUMBER" && name != "DATETIME" {
+                reject(exprLine, by: exprCol, as: $"The function `{name}` is not supported; only NUMBER and DATETIME are.")
+                return
+            }
+            if peek(0) != 40 {
+                rejectHere($"Expected `(` after `{name}`.")
+                return
+            }
+            el.kind = .call
+            el.callee = name
+            readCall(to: ref el)
+        } else if isLetter(c) {
+            reject(exprLine, by: exprCol, as: "A message cannot be used inside another message; use a term (`-name`) for shared text.")
+            return
+        } else {
+            rejectHere("Expected a variable, term, string, number or function call after `{`.")
+            return
+        }
+        return if bad
+        skipBlank()
+        if peek(0) == 125 {
+            advance()
+            raw.append(el)
+            return
+        }
+        if peek(0) != 45 || peek(1) != 62 {
+            rejectHere("Expected `}` or `->`.")
+            return
+        }
+        if el.kind != .variable && el.kind != .call {
+            reject(exprLine, by: exprCol, as: "A select needs a variable or a function call before `->`.")
+            return
+        }
+        advanceBy(2)
+        readVariants(from: ref el, at: startLine, by: startCol, until: depth)
+        return if bad
+        raw.append(el)
+    }
+
+    /// At `(`: reads the arguments of a call into `el` (variable in `text`, options appended to `res.options`).
+    void readCall(ref this, to ref Element el) uses alloc {
+        advance()
+        skipBlank()
+        if peek(0) != 36 {
+            rejectHere("The first argument must be a variable, like `$count`.")
+            return
+        }
+        advance()
+        el.text = readIdent()
+        if el.text.length == 0 {
+            rejectHere("Expected a variable name after `$`.")
+            return
+        }
+        addVar(el.text)
+        var opts = List<FluentOption>()
+        while !bad {
+            skipBlank()
+            if peek(0) == 41 {
+                advance()
+                break
+            }
+            if peek(0) != 44 {
+                rejectHere("Expected `,` or `)`.")
+                return
+            }
+            advance()
+            skipBlank()
+            if peek(0) == 41 {
+                advance()
+                break
+            }
+            let name = readIdent()
+            if name.length == 0 {
+                rejectHere("Expected an option name.")
+                return
+            }
+            skipBlank()
+            if peek(0) != 58 {
+                rejectHere($"Expected `:` after the option `{name}`.")
+                return
+            }
+            advance()
+            skipBlank()
+            if peek(0) == 34 {
+                opts.append(FluentOption { name: name, value: readString(), isNumber: false })
+            } else if isDigit(peek(0)) || (peek(0) == 45 && isDigit(peek(1))) {
+                opts.append(FluentOption { name: name, value: readNumber(), isNumber: true })
+            } else {
+                rejectHere("An option value is a string or a number.")
+                return
+            }
+        }
+        return if bad
+        el.first = res.options.length
+        el.count = opts.length
+        for o in opts {
+            res.options.append(o)
+        }
+    }
+
+    /// After `->`: the variants and the closing `}`. Fills `first` and `count` of `el`, which becomes a choice.
+    void readVariants(ref this, from ref Element el, at i64 startLine, by i64 startCol, until i64 depth) uses alloc {
+        var found = List<Variant>()
+        var defaults: i64 = 0
+        while !bad {
+            skipBlank()
+            if peek(0) == 125 && found.length > 0 {
+                advance()
+                break
+            }
+            let isDefault = peek(0) == 42
+            let starLine = line
+            let starCol = col
+            advance() if isDefault
+            if peek(0) != 91 {
+                rejectHere("Expected a variant like `[one]` or `*[other]`.")
+                return
+            }
+            advance()
+            skipSpaces()
+            let begin = pos
+            while isLetter(peek(0)) || isDigit(peek(0)) || peek(0) == 95 || peek(0) == 45 || peek(0) == 46 {
+                advance()
+            }
+            let key = src[begin..pos]
+            if key.length == 0 {
+                rejectHere("Expected a variant key, like `one` or `0`.")
+                return
+            }
+            skipSpaces()
+            if peek(0) != 93 {
+                rejectHere("Expected `]` after the variant key.")
+                return
+            }
+            advance()
+            skipSpaces()
+            let p = readPattern(depth + 1)
+            return if bad
+            if p < 0 {
+                rejectHere($"The variant `[{key}]` needs a value.")
+                return
+            }
+            if isDefault {
+                defaults += 1
+                if defaults > 1 {
+                    reject(starLine, by: starCol, as: "A select can have only one default variant (`*`).")
+                    return
+                }
+            }
+            found.append(Variant { key: key, isDefault: isDefault, pattern: p })
+        }
+        return if bad
+        if defaults == 0 {
+            reject(startLine, by: startCol, as: "A select needs a default variant, written `*[other]`.")
+            return
+        }
+        el.kind = .choice
+        el.optionFirst = el.first
+        el.optionCount = el.count
+        el.first = res.variants.length
+        el.count = found.length
+        for v in found {
+            res.variants.append(v)
+        }
+    }
+
+    /// At `"`: the text up to the closing quote, escapes kept as written. Only `\"`, `\\` and `\uXXXX` are escapes.
+    string readString(ref this) uses alloc {
+        let startLine = line
+        let startCol = col
+        advance()
+        let begin = pos
+        while true {
+            let b = peek(0)
+            if b < 0 || b == 10 || b == 13 {
+                reject(startLine, by: startCol, as: "This string is never closed.")
+                return ""
+            }
+            if b == 34 {
+                let s = src[begin..pos]
+                advance()
+                return s
+            }
+            if b == 92 {
+                let n = peek(1)
+                if n == 34 || n == 92 {
+                    advanceBy(2)
+                    continue
+                }
+                if n == 117 && isHex(peek(2)) && isHex(peek(3)) && isHex(peek(4)) && isHex(peek(5)) {
+                    advanceBy(6)
+                    continue
+                }
+                rejectHere("An escape in a string is `\\\"`, `\\\\` or `\\uXXXX`.")
+                return ""
+            }
+            checkBidi()
+            advance()
+        }
+        return ""
+    }
+
+    string readNumber(ref this) {
+        let begin = pos
+        advance() if peek(0) == 45
+        while isDigit(peek(0)) {
+            advance()
+        }
+        if peek(0) == 46 && isDigit(peek(1)) {
+            advance()
+            while isDigit(peek(0)) {
+                advance()
+            }
+        }
+        return src[begin..pos]
+    }
+}
+
+bool isLetter(i32 c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+
+bool isDigit(i32 c) => c >= 48 && c <= 57
+
+bool isHex(i32 c) => isDigit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)

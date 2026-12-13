@@ -171,3 +171,25 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-12: `Native.typing`'s newline-to-Return case is no longer reached from a driven window's `text` step (fix/driven-control-text puts control text into the input view); only its test uses it.
 - Driven window, rare (1 in ~300, Midad at f4b646d): `mouse-down:695x217,text:68656c6c6f20` once logged `text` before `mouse down`. Both are posted with postEvent:atStart:NO, the mouse one as an NSEvent with timestamp 0 and the text one through a CGEvent with the current timestamp; a possible cause, unchecked.
 - Midad wish: driven drags that may leave the window (release outside); `mac.byn`/appkit drop points outside the content today.
+- 012 T7: `numberDecimal("en", for: ".5")` gives `.5`, CLDR gives `0.5` (formatsRound drops the leading zero); `Platform.formats()` returns `FakeFormats?`, must become the interface when the macOS formats land.
+- 012 R12: add a measured no-allocation test for `Catalogs.shown` once Bayān has an allocation counter (the compiler's missing `uses alloc` is the proof until then, owner 2026-12-12).
+- 012 T6b: `Arg.writeInto` (src/kit/locale/text.byn) calls `FakeFormats.table()` directly; pass an `IFormats` handle so a real macOS formatter (T18) can replace the CLDR table. (Neon review, 2026-12-12)
+- `Ui.resolveTexts` (spec 012 T13) finds each label slot by a linear scan, so a relocalize is O(text nodes squared); index it if large windows show it.
+- A command whose title is changed by `commands.add` after a button/checkbox is bound shows the new title only at the next `relocalize()` (spec 012 T13).
+- R7: announce a locale change to assistive technology (spec 012; not built in T13).
+- Scroll bars: `placeThumb` sets a horizontal thumb's length and start but not its thickness; under the scroll tests' sheet (`ssSheet`) it is 0 points tall and cannot be clicked (pre-existing, found in spec 012 T14).
+- `CatalogWatch` (src/kit/locale/watch.byn) takes no namespace, so a hot reload of a library catalog cannot pass `--space` (spec 012 T17).
+- `Text.packaged` does not reject a namespace with `-`; only `loadPackage` and `--space` do (spec 012 T17).
+- `readCatalog` lives in `tools/l10n/load.byn` (kit.locale has no `fs`); move it to an fs-capable helper when an app entry point needs it (spec 012 T20).
+- `scripts/catalog-load-check.sh` counts `REPORT:` lines without checking they name the file; its `want()` message prints the wrong argument (spec 012 T20).
+- Attach `src/kit/localizations.txt` (and each app's) to `CFBundleLocalizations` when Lawh gets an app bundler (spec 012 R14, T22).
+- 012 R12: no test asserts that catalogs outside the locale chain are not loaded, and the T23 measurement does not cover it; `Catalogs.add` takes whatever the app gives it.
+- 012 T24: tools/l10n/watch.byn:7 header says watch takes the same arguments as compile.byn; it has no --space or --localizations.
+- 012 T18: scripts/driver-locale-macos.sh AX checks (ar titles, rtl heading, focus kept) not yet run green: the screen was locked (CGSSessionScreenIsLocked=1) on 2026-12-13, which also fails driver-look on 06328c5. Re-run unlocked, then tick T18.
+- 012 review (2026-12-13): XLIFF import discards the whole file on any Fluent error (xliff.byn `read` returns text ""), and its diagnostics give Fluent-text line numbers under the `.xlf` name.
+- 012 review (2026-12-13, K3): driver/locale loader fiber parses a whole file without yielding and the main loop blocks on `receive`; one file's parse stalls the UI (R7). Needs a yield inside the parse or Bayān phase-2 threads.
+- 012 review (2026-12-13, C9): appkit.byn `region()` drops `@rg=` region overrides in AppleLocale; not seen on a real Mac yet.
+- Q31 sweep (2026-12-13): loops that rebuild a string with `s = $"{s}..."` leak each old copy on Bayān 0.5.3: kit/driver/checks.byn:108, driver/locator.byn:99, driver/actions.byn:77, locale/catalog.byn:58, locale/formats.byn:77-78,121,282,291, platform/options.byn:169, ui/control/field.byn:114, css/selectors.byn:587, ui/style/dump.byn:76. Plain locals are freed by Bayān 0.5.5; ui/edit/field.byn:292 `killBuffer` is a field and leaks until 0.6. Fix by joining a List<string> once, or wait for the pin move.
+- 012 review (2026-12-13, Neon on B2): text.byn Locale.system matches pseudo tags by string (`en-xa`, `ar-xb`), so `en-XA-US` or `en_XA` is not pseudo; parse the tag instead. Low: macOS does not produce these.
+- 012 review loop 1 (2026-12-13, E3): appkit.byn idle throttle (prefs read at most once a second) has no ui-check-macos case. An OS language change cannot be scripted without changing the owner's OS preferences; the driver `locale` path (overPending, not throttled) is covered by scripts/driver-locale-macos.sh (T18).
+- 012 review loop 2 (2026-12-13): catalog.byn numericKey builds `-<digits>` for every negative key or argument on each resolve (allocation on the UI thread; previously a borrowed slice). Low; only catalogs with negative variant keys.

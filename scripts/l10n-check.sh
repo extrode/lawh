@@ -1,0 +1,42 @@
+#!/bin/bash
+# what: check the generated localization data (spec 012, R2, R3, R4, R12): the vendored CLDR files match
+#       SHA256SUMS, and a fresh run of tools/l10n/gen-cldr.byn gives src/kit/locale/cldr-gen.byn byte for byte.
+#       Writes only under tmp/. Exit 0 when all hold, 1 otherwise.
+#       Then the catalogs (R5, R6): tools/l10n/compile.byn --check per package fails a stale generated l10n-gen.byn
+#       and any R6 error.
+# use:  bash scripts/l10n-check.sh
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+# $BAYAN, else the pinned release when install-bayan.sh has a build for this host (Linux, macOS), else the bayan on
+# PATH (Windows). Either way it must be the pinned version.
+bayan=${BAYAN:-}
+if [ -z "$bayan" ]; then
+  bayan=$(bash scripts/install-bayan.sh 2>/dev/null) || bayan=$(command -v bayan || true)
+fi
+[ -n "$bayan" ] && [ -x "$bayan" ] || { echo "no bayan at \"$bayan\": install Bayān 0.5.3 or set BAYAN"; exit 1; }
+want=$(sed -n "s/^ver=//p" scripts/install-bayan.sh)
+have=$("$bayan" --version | awk "{print \$2}")
+[ "$have" = "$want" ] || { echo "bayan $have found, $want pinned (scripts/install-bayan.sh)"; exit 1; }
+status=0
+
+cldr=testdata/cldr/49.0.0
+sha=sha256sum
+command -v sha256sum >/dev/null || sha="shasum -a 256"
+(cd "$cldr" && $sha -c --quiet SHA256SUMS) || { echo "$cldr/SHA256SUMS: mismatch"; status=1; }
+
+fresh=tmp/l10n-check
+mkdir -p "$fresh"
+"$bayan" run tools/l10n/gen-cldr.byn -- "$cldr" "$fresh/cldr-gen.byn" >/dev/null
+cmp -s "$fresh/cldr-gen.byn" src/kit/locale/cldr-gen.byn || { echo "src/kit/locale/cldr-gen.byn differs from a fresh run"; status=1; }
+
+# One compile --check per package. Today only the kit; an app package gets its own line here (its catalogs, its
+# l10n-gen.byn, --use for its sources, --library/--prefix for the overrides).
+overlays=()
+for f in src/kit/locales/*.ftl; do
+  [ "$f" = src/kit/locales/en.ftl ] || overlays+=(--overlay "$f")
+done
+"$bayan" run tools/l10n/compile.byn -- --source src/kit/locales/en.ftl --out src/kit/l10n-gen.byn --space kit --localizations src/kit/localizations.txt --check ${overlays[@]+"${overlays[@]}"} >"$fresh/compile.log" 2>&1 || { cat "$fresh/compile.log"; status=1; }
+
+[ $status -eq 0 ] && echo "generated files: fresh run identical, sums match, catalogs compile"
+exit $status
