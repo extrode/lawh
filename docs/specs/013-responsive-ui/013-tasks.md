@@ -46,7 +46,7 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
   UI tests fail on a hang report.
 - [x] T12 Frame trace — files: `src/kit/ui/run/trace.byn`, tests — covers: R12 — done when: per frame, input time,
   each handler and duration, style, layout, paint, commit are written through `--log-events`; a test reads them back.
-- [ ] T13 Busy without blocking — files: `src/kit/ui/control/progress.byn`, `button.byn`, tests — covers: R7 — done
+- [x] T13 Busy without blocking — files: `src/kit/ui/control/progress.byn`, `button.byn`, tests — covers: R7 — done
   when: a control binds its busy look to `Task.status`; R7's acceptance (50 ms: no indicator; 2 s: indicator after the
   delay, window still resizes and closes; cancel reachable).
 - [ ] T14 Budgets measured — files: `tools/budget/`, `docs/architecture/<next>-responsive-ui.md` — covers: R1, R2,
