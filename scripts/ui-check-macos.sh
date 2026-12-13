@@ -158,7 +158,7 @@ if "$dir/pixel-parity" "$dir/short.bmp" "$dir/caret-resize-golden.bmp" >/dev/nul
   fail=1
 fi
 # The gallery without its cmd-2 stays English and must not pass as the Arabic golden.
-"$dir/gallery" --size 900x640 --keys "resize:640x640,resize:700x640,resize:640x600,resize:600x600" --snapshot "$root/$dir/gallery-en.png" >/dev/null
+perl -e 'alarm shift; exec @ARGV' 20 "$dir/gallery" --size 900x640 --keys "resize:640x640,resize:700x640,resize:640x600,resize:600x600" --snapshot "$root/$dir/gallery-en.png" >/dev/null
 bmp "$dir/gallery-en.png" "$dir/gallery-en.bmp"
 if "$dir/pixel-parity" "$dir/gallery-en.bmp" "$dir/gallery-switch-golden.bmp" >/dev/null 2>&1; then
   echo "ui-check: the gallery without its language switch passed the gallery-switch golden" >&2
