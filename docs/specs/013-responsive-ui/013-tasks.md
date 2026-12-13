@@ -27,7 +27,7 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
   cancelled before committing). (T5+T6 done 2026-12-13: `src/kit/ui/run/task.byn`, 17 tests in `tests/run-task.test.byn`;
   status is the outcome of the newest generation handled. T4's counting part is done too: `EventKind.wake`, `IWaker`,
   `CountWaker`, `p.waker()`; the AppKit waker and real-window test remain.)
-- [ ] T7 Scopes and critical tasks — files: `src/kit/ui/run/scope.byn`, `src/kit/platform/macos/appkit.byn`, tests —
+- [x] T7 Scopes and critical tasks — files: `src/kit/ui/run/scope.byn`, `src/kit/platform/macos/appkit.byn`, tests —
   covers: R8 — done when: closing a view or window cancels its tasks; a critical task holds window close with a
   progress sheet and app quit until done (real-window driver test).
 - [x] T8 Atomic save helper — files: `src/kit/io/save.byn`, `tests/io-save.test.byn` — covers: R6, R8 — done when:
