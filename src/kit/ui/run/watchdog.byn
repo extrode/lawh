@@ -7,17 +7,11 @@ import kit.platform
 
 extern c {
     @cName("usleep") c_int hangSleep(c_uint microseconds)
-    @cName("getpid") c_int hangPid()
-    @cName("sysctl") c_int hangSysctl(i32* name, c_uint count, u8* old, u64* oldLength, c_void*? newp, c_ulong newLength)
 }
 
 /// How long the UI thread may stay out of its event loop before it is reported, in milliseconds. Provisional until
 /// T14 measures; it must stay above `handlerBudgetMs`.
 const hangThresholdMs: i64 = 2000
-
-/// `sizeof(struct kinfo_proc)` and the offset of `kp_proc.p_flag` in it, measured with clang on macOS arm64.
-const kinfoProcSize: i64 = 648
-const kinfoPFlagOffset: i64 = 32
 
 /// proc.h `P_TRACED`: a debugger is attached.
 const pTraced: i32 = 0x800
@@ -58,42 +52,19 @@ public struct HangCheck {
     /// Whether `pflag` (`kp_proc.p_flag`) has `P_TRACED` set.
     public static bool tracedFlag(i32 pflag) => (pflag & pTraced) != 0
 
-    /// Whether a debugger is attached to this process: `sysctl(KERN_PROC_PID)` and `tracedFlag`. Darwin only.
-    public static bool debuggerAttached() uses alloc {
-        var mib = List<i32>()
-        mib.append(1)
-        mib.append(14)
-        mib.append(1)
-        unsafe because "a pid read" {
-            mib.append(i32(hangPid()))
-        }
-        var info = List<u8>()
-        for _ in 0..kinfoProcSize {
-            info.append(0)
-        }
-        var length = List<u64>()
-        length.append(u64(kinfoProcSize))
-        var status: i32 = 0
-        unsafe because "mib holds 4 ints and info holds sizeof(kinfo_proc) bytes, which sysctl writes at most" {
-            status = i32(hangSysctl(mib.mutableSpan().pointer, c_uint(4), info.mutableSpan().pointer, length.mutableSpan().pointer, null, c_ulong(0)))
-        }
-        return false if status != 0
-        let at = kinfoPFlagOffset
-        let flags = i64(info[at]) | (i64(info[at + 1]) << 8) | (i64(info[at + 2]) << 16) | (i64(info[at + 3]) << 24)
-        return HangCheck.tracedFlag(i32(flags))
-    }
 }
 
 /// The watchdog: runs on a compute worker until `stop` is set, looking at `watch` every `everyMs` milliseconds and
-/// printing `hang … (stuck)` on stderr when the UI thread has been out of its loop `limitMs` milliseconds.
-public void watchdog(move LoopWatch watch, by Arc<Atomic<i64>> stop, at i64 everyMs, as i64 limitMs) uses alloc, console, suspend {
+/// printing `hang … (stuck)` on stderr when the UI thread has been out of its loop `limitMs` milliseconds. `debugger`
+/// says whether a debugger is attached (macOS: `MacDebugger.attached`).
+public void watchdog(move LoopWatch watch, by Arc<Atomic<i64>> stop, at i64 everyMs, as i64 limitMs, through (() -> bool uses alloc) debugger) uses alloc, console, suspend {
     scope(workers: .compute) {
-        let c = spawn watchLoop(move watch, by: stop, at: everyMs, as: limitMs)
+        let c = spawn watchLoop(move watch, by: stop, at: everyMs, as: limitMs, through: debugger)
         c.join()
     }
 }
 
-void watchLoop(move LoopWatch watch, by Arc<Atomic<i64>> stop, at i64 everyMs, as i64 limitMs) uses alloc, console, suspend {
+void watchLoop(move LoopWatch watch, by Arc<Atomic<i64>> stop, at i64 everyMs, as i64 limitMs, through (() -> bool uses alloc) debugger) uses alloc, console, suspend {
     var check = HangCheck { limitMs: limitMs }
     while stop.value.load() == 0 {
         unsafe because "a sleep" {
@@ -103,7 +74,7 @@ void watchLoop(move LoopWatch watch, by Arc<Atomic<i64>> stop, at i64 everyMs, a
         let phase = watch.phase.value.load()
         // The sysctl allocates, so it runs only when a hang can be counted: same turn, not waiting, no OS modal loop.
         let stuck = turns == check.lastTurns && phase != LoopPhase.code(.waiting)
-        let paused = watch.modal.value.load() > 0 || (stuck && HangCheck.debuggerAttached())
+        let paused = watch.modal.value.load() > 0 || (stuck && debugger())
         if let r = check.check(HandlerBudget.now(), at: turns, as: phase, by: watch.kind.value.load(), for: paused) {
             print($"{r.line()} (stuck)", to: .stderr)
         }
