@@ -14,6 +14,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- Controls gallery demo (plan `docs/plans/2026-12-13-008-controls-gallery.md`): `scripts/gallery-macos.sh` opens one
+  window with every 011 control and an English / العربية / Pseudo switch that changes language live (`Ui.chooseLocale`
+  plans from languages the app picks). Strings come from `src/demos/gallery/locales/`; `tests/ui-gallery.test.byn`
+  and the native `gallery-switch` case in `scripts/ui-check-macos.sh` check it.
 - Localization (spec `docs/specs/012-localization/`, tasks T1–T17, T20–T32): `kit.locale` with BCP 47 tags, CLDR
   plural rules and number formats (generated), fallback chains, a strict Fluent subset parser, run-time catalogs with
   packages and overrides, a message compiler that generates typed accessors (`l10n-gen.byn`, kept fresh by
