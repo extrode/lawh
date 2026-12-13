@@ -14,6 +14,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- Localization (spec `docs/specs/012-localization/`, tasks T1–T17, T20–T32): `kit.locale` with BCP 47 tags, CLDR
+  plural rules and number formats (generated), fallback chains, a strict Fluent subset parser, run-time catalogs with
+  packages and overrides, a message compiler that generates typed accessors (`l10n-gen.byn`, kept fresh by
+  `scripts/l10n-check.sh`), XLIFF 2.0 export and import, right-to-left direction and the `en-XA`/`ar-XB`
+  pseudo-locales. Controls take `Text` and resolve it late, so a locale change re-resolves every label, name and
+  command title. Laws L027–L030 are enacted and proven. Open: T18 (macOS preference change, real-window check) and
+  T19 (catalog hot reload, waits on 011 T3p).
 - Standard controls, first part (spec `docs/specs/011-standard-controls/`, tasks T2–T9, T11, T12, T14–T17):
   `kit.ui.control` builder with focus, buttons (outlined destructive style), checkbox, text field and area, scroll
   view and standalone scroll bar, split view, icon, image, progress, canvas, status bar, command registry and
