@@ -56,6 +56,8 @@ Status: draft (from the owner's kit.ui decisions, the 2026-12-09 sizing and Loom
 - Every UI-facing change ships with a `UiTest` (`src/kit/ui/testkit/ui.byn`); a change to the windowed path also
   with a `scripts/ui-check-macos.sh` case (docs/architecture/004-ui-testing.md). Added 2026-12-11: the user
   found gaps by hand that no test drove.
+- Every UI test runs under the handler budget and hang checks (`UiTest.frames` fails a test on a budget report;
+  L031), so a slow handler fails CI rather than a user.
 - A rule here that a test can check is also a law: state it in `docs/laws/` and point at it
   from here. The constitution is read; laws are run.
 
