@@ -16,7 +16,7 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
 - [x] T3 Frame loop with heartbeat — files: `src/kit/ui/run/loop.byn`, `tests/run-loop.test.byn` — covers: R1, R3c,
   R12 — done when: the loop runs ready UI fibers, drains completions, styles, lays out, paints, commits, then waits with
   the next timer deadline; heartbeat and phase breadcrumb in an `Atomic`; demos run on it unchanged (demo-check).
-- [ ] T4 Completion channel and wake — files: `src/kit/ui/run/loop.byn`, `src/kit/platform/macos/appkit.byn` —
+- [x] T4 Completion channel and wake — files: `src/kit/ui/run/loop.byn`, `src/kit/platform/macos/appkit.byn` —
   covers: R4 — done when: a result sent from a compute worker reaches the UI thread within one frame and wakes an idle
   wait (real-window test); the fake platform delivers it on `runReady()`.
 - [x] T5 Task API — files: `src/kit/ui/run/task.byn`, `tests/run-task.test.byn` — covers: R4, R6 — done when: one
