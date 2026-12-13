@@ -14,8 +14,9 @@
 /// catalog that has the id wins (R3). A message found nowhere shows `⟦id⟧` in development and, in release, the
 /// source-language catalog that was compiled in (`addCompiled`), or the bare id when that has no such message either.
 /// A missing argument shows `⟦{$name}⟧`. Terms are looked up in the catalog of the message that uses them. Plural
-/// categories use the rules of the catalog's own language. Not supported: `NUMBER(..., type: "ordinal")` (the parser
-/// does not keep options of a call that selects), and escapes in string literals are written as found.
+/// categories use the rules of the catalog's own language. Not supported: a function other than `NUMBER` (an error for
+/// its entry, which is not loaded), the options of `NUMBER` such as `type: "ordinal"` or `minimumFractionDigits` (a
+/// report; they are ignored), and escapes in string literals are written as found.
 
 const missingOpen: string = "\u{27E6}"
 const missingClose: string = "\u{27E7}"
@@ -34,6 +35,10 @@ public struct unique Catalog {
     /// `<space>-<id>`): the last such entry. `next[i]` is the entry before `i` with the same key, or -1.
     public Map<string, i64> overrides
     public List<i64> next
+    /// Per pattern: its text when it has no variable, call, select or span (terms expanded), flattened at load; `flat`
+    /// is "" where `isFlat` is false.
+    public List<string> flat
+    public List<bool> isFlat
 
     /// A catalog of the app's own package.
     public static Catalog load(string source, for string tag, as string file) uses alloc {
@@ -43,20 +48,63 @@ public struct unique Catalog {
     /// A catalog of the package `space`, a name without `-` ("" for the app's own); a `-` in it is kept in `report`.
     public static Catalog loadPackage(string source, for string tag, as string file, at string space) uses alloc {
         let parsed = LocaleTag.parse(tag)
-        let res = FluentParser.parse(source, as: file)
+        var res = FluentParser.parse(source, as: file)
         var index = Map<string, i64>()
         var overrides = Map<string, i64>()
         var next = List<i64>()
+        var found = List<FluentDiagnostic>()
         for i in 0..res.entries.length {
+            if checkEntryCalls(res, at: i, to: ref found) > 0 {
+                next.append(-1)
+                continue
+            }
             let id = res.entries[i].id
             index[res.entries[i].isTerm ? $"-{id}" : id] = i
             let dash = res.entries[i].isTerm ? -1 : (id.position("-") ?? -1)
             next.append(dash < 0 ? -1 : (overrides.tryGet(at: id[dash + 1..id.length]) ?? -1))
             overrides[id[dash + 1..id.length]] = i if dash >= 0
         }
+        for d in found {
+            res.diagnostics.append(d)
+        }
         var report = res.diagnostics.length > 0 ? res.format() : ""
         report = $"{report}{file}: the namespace `{space}` holds a `-`.\n" if space.contains("-")
-        return Catalog { tag: parsed.reason.length == 0 ? parsed.text() : tag, report: report, file: file, res: move res, index: move index, space: space, overrides: move overrides, next: move next }
+        var c = Catalog { tag: parsed.reason.length == 0 ? parsed.text() : tag, report: report, file: file, res: move res, index: move index, space: space, overrides: move overrides, next: move next, flat: List<string>(), isFlat: List<bool>() }
+        var active = List<string>()
+        for p in 0..c.res.patterns.length {
+            let text = c.flatten(p, by: ref active, at: 0)
+            c.isFlat.append(text is not null)
+            c.flat.append(text ?? "")
+        }
+        return move c
+    }
+
+    /// The text of `pattern` when it holds only text, literals and terms whose values do so too, with no term cycle
+    /// and no deeper than `termDepth`; else null. `active` holds the terms being expanded.
+    string? flatten(i64 pattern, by ref List<string> active, at i64 depth) uses alloc {
+        let n = res.patterns[pattern].items.length
+        return res.patterns[pattern].items[0].text if n == 1 && res.patterns[pattern].items[0].kind == .text
+        var buf = StrBuf(capacity: 64)
+        for el in res.patterns[pattern].items {
+            if el.kind == .text || el.kind == .stringLiteral || el.kind == .numberLiteral {
+                buf.append(el.text)
+                continue
+            }
+            return null if el.kind != .termRef || depth >= termDepth
+            for t in active {
+                return null if t == el.text
+            }
+            let p = lookup(for: $"-{el.text}")
+            return null if p < 0
+            active.append(el.text)
+            let text = flatten(p, by: ref active, at: depth + 1)
+            let _ = active.removeLast()
+            if text is null {
+                return null
+            }
+            buf.append(text)
+        }
+        return buf.finish().copy()
     }
 
     /// The pattern of `id` (`name`, `-term` or `name.attribute`), or -1.
@@ -100,11 +148,11 @@ public struct unique Catalog {
         return -1
     }
 
-    /// The text of `pattern` when it is one run of plain text, borrowed from the catalog; else null.
+    /// The text of `pattern` when it has no variable, call, select or span, flattened at load and borrowed from the
+    /// catalog; else null.
     public string? plain(at i64 pattern) {
-        return null if pattern < 0
-        return null if res.patterns[pattern].items.length != 1 || res.patterns[pattern].items[0].kind != .text
-        return res.patterns[pattern].items[0].text
+        return null if pattern < 0 || !isFlat[pattern]
+        return flat[pattern]
     }
 
     /// Writes `pattern` to `acc`.
@@ -123,10 +171,16 @@ public struct unique Catalog {
                 }
             } else if el.kind == .termRef {
                 let p = lookup(for: $"-{el.text}")
-                if p < 0 || depth >= termDepth {
+                var cycle = false
+                for t in acc.terms {
+                    cycle = true if t == el.text
+                }
+                if p < 0 || depth >= termDepth || cycle {
                     buf.append($"{missingOpen}-{el.text}{missingClose}")
                 } else {
+                    acc.terms.append(el.text)
                     write(p, from: List<Arg>(), to: ref buf, by: ref acc, at: depth + 1, for: format)
+                    let _ = acc.terms.removeLast()
                 }
             } else if el.kind == .choice {
                 let v = pick(el, from: args)
@@ -156,8 +210,10 @@ public struct unique Catalog {
         return fallback if at < 0
         let a = args[at]
         let shown = a.kind == .text ? a.value : a.numberText()
+        let number = numericKey(shown)
         for k in el.first..el.first + el.count {
-            return k if res.variants[k].key == shown
+            let key = res.variants[k].key
+            return k if key == shown || (number.length > 0 && numericKey(key) == number)
         }
         return fallback if a.kind == .text
         let cat = a.kind == .whole ? Plural.cardinal(tag, for: a.whole) : Plural.cardinalDecimal(tag, for: a.value)
@@ -167,6 +223,68 @@ public struct unique Catalog {
         }
         return fallback
     }
+}
+
+/// `s` in one form per number when it is one (an optional `-`, digits, an optional `.` and digits): trailing fraction
+/// zeros and then a bare trailing `.` dropped, `-0` as `0`; "" when it is not a number.
+string numericKey(string s) {
+    let b = s.bytes
+    var i: i64 = (b.length > 0 && b[0] == 0x2D) ? 1 : 0
+    let start = i
+    while i < b.length && b[i] >= 0x30 && b[i] <= 0x39 {
+        i += 1
+    }
+    return "" if i == start
+    var end = b.length
+    if i < b.length {
+        return "" if b[i] != 0x2E || i + 1 == b.length
+        var k = i + 1
+        while k < b.length && b[k] >= 0x30 && b[k] <= 0x39 {
+            k += 1
+        }
+        return "" if k < b.length
+        while end > i + 1 && b[end - 1] == 0x30 {
+            end -= 1
+        }
+        end -= 1 if end == i + 1
+    }
+    return s[0..end] == "-0" ? "0" : s[0..end]
+}
+
+/// The calls in pattern `pattern` of `r`, its selects and variants, into `found`: an error for a function other than
+/// `NUMBER`, a report for each `NUMBER` option (ignored). Returns the number of errors.
+i64 checkCalls(Resource r, at i64 pattern, to ref List<FluentDiagnostic> found) uses alloc {
+    var errors: i64 = 0
+    for e in r.patterns[pattern].items {
+        let isCall = e.kind == .call
+        if isCall || (e.kind == .choice && e.callee.length > 0) {
+            if e.callee != "NUMBER" {
+                found.append(FluentDiagnostic { file: r.file, line: e.line, column: e.column, severity: .error, message: $"The function `{e.callee}` is not supported." })
+                errors += 1
+            } else {
+                let first = isCall ? e.first : e.optionFirst
+                let count = isCall ? e.count : e.optionCount
+                for k in first..first + count {
+                    found.append(FluentDiagnostic { file: r.file, line: e.line, column: e.column, severity: .report, message: $"The `NUMBER` option `{r.options[k].name}` is not supported yet; it is ignored." })
+                }
+            }
+        }
+        continue unless e.kind == .choice
+        for k in e.first..e.first + e.count {
+            errors += checkCalls(r, at: r.variants[k].pattern, to: ref found)
+        }
+    }
+    return errors
+}
+
+/// `checkCalls` over the value and the attributes of entry `entry` of `r`.
+i64 checkEntryCalls(Resource r, at i64 entry, to ref List<FluentDiagnostic> found) uses alloc {
+    var errors: i64 = 0
+    errors += checkCalls(r, at: r.entries[entry].value, to: ref found) if r.entries[entry].value >= 0
+    for a in r.entries[entry].attributes {
+        errors += checkCalls(r, at: a.pattern, to: ref found)
+    }
+    return errors
 }
 
 /// The byte index of the first `.` in `id`, or -1.
@@ -199,6 +317,8 @@ struct unique Acc {
     List<Run> spans
     List<string> names
     List<i64> starts
+    /// The terms being expanded, so a term that refers back to itself is marked, not expanded again.
+    List<string> terms
 }
 
 /// Where a message was found: `slot` counts the loaded catalogs, then the compiled-in ones; -1 when nowhere.
@@ -213,20 +333,21 @@ public struct unique Catalogs {
     public bool isDevelopment
     List<string> pending
     List<string> reported
+    List<string> reportedSpaces
 
-    public static Catalogs create(bool development) uses alloc => Catalogs { loaded: List<Catalog>(), compiled: List<Catalog>(), isDevelopment: development, pending: List<string>(), reported: List<string>() }
+    public static Catalogs create(bool development) uses alloc => Catalogs { loaded: List<Catalog>(), compiled: List<Catalog>(), isDevelopment: development, pending: List<string>(), reported: List<string>(), reportedSpaces: List<string>() }
 
     public void add(ref this, move Catalog catalog) uses alloc {
         loaded.append(move catalog)
     }
 
     /// Loads the catalog file `file` of namespace `space` from `text`, null when the file is missing or unreadable. A
-    /// catalog already loaded from `file` is replaced in place (removed for null). A broken file falls back through the
+    /// catalog already loaded from `file` in `space` is replaced in place (removed for null). A broken file falls back through the
     /// chain (what parsed stays usable) and is queued for `takeReports` once, until it loads cleanly again (R11).
     public void addSource(ref this, string file, as string? text, for string tag, at string space) uses alloc {
         var slot: i64 = -1
         for k in 0..loaded.length {
-            slot = k if loaded[k].file == file
+            slot = k if loaded[k].file == file && loaded[k].space == space
         }
         var note = ""
         if text is null {
@@ -243,12 +364,16 @@ public struct unique Catalogs {
         }
         var seen: i64 = -1
         for k in 0..reported.length {
-            seen = k if reported[k] == file
+            seen = k if reported[k] == file && reportedSpaces[k] == space
         }
         if note.length == 0 {
-            reported.remove(from: seen, until: seen + 1) if seen >= 0
+            if seen >= 0 {
+                reported.remove(from: seen, until: seen + 1)
+                reportedSpaces.remove(from: seen, until: seen + 1)
+            }
         } else if seen < 0 {
             reported.append(file)
+            reportedSpaces.append(space)
             pending.append(note)
         }
     }
@@ -316,7 +441,7 @@ public struct unique Catalogs {
         let plainText = quick ?? ""
         return PseudoText.apply(Resolved { text: plainText, spans: List<Run>() }, for: locale.pseudo) if plainText.length > 0
         var buf = StrBuf(capacity: 64)
-        var acc = Acc { spans: List<Run>(), names: List<string>(), starts: List<i64>() }
+        var acc = Acc { spans: List<Run>(), names: List<string>(), starts: List<i64>(), terms: List<string>() }
         if hit.slot < loaded.length {
             loaded[hit.slot].write(hit.pattern, from: text.args, to: ref buf, by: ref acc, at: 0, for: locale.format)
         } else {
