@@ -208,3 +208,7 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Gallery real-window pass (2026-12-13): sections have the same 8 pt gap as the controls inside them, so "First pane" runs into the next section's heading; give section columns a larger gap or a separator.
 - present.byn: a rounded box cut by a non-full chunk clip still takes the four-fills path (square corners); one rounded fill under `Platform.clip` would keep them (review of fix/gallery-pseudo-note, 2026-12-13).
 - present.byn:117: inside a clipped chunk every glyph is sent, even far outside the clip; cull by clip bounds to keep long scrolled text cheap (same review).
+- 013 T10 (`src/kit/ui/run/budget.byn`): the 50 ms wall-clock handler budget can flake the suite under CPU contention (L027 failed at `budget frame 90ms layout` with 8 jobs at load ~30, passes with `--jobs 1`) until T14 measures the real budget.
+- 013 T10: UI tests that read `calls` without `UiTest.frames` (e.g. `UiTest.pointers`) don't fail on `budget` lines yet; T20 (prove L031) closes it.
+- 013 T10: `src/kit/ui/run/budget.byn` binds `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`, a Darwin-only symbol, in platform-neutral kit code; P7 (Windows) needs a per-OS clock (move it behind `kit.platform`).
+- 013 T10 made `Ui.handle` and `Ui.passOn` declare `uses alloc, console` (for `Platform.report`); callers that declare only `uses alloc` (Midad) stop compiling; note it in the CHANGELOG at merge.
