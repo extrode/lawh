@@ -131,7 +131,8 @@ found in map`). Tests reuse `QueryTask = run.Task<Query, string>` from `tests/ru
 - L031 (`docs/laws/031-kit-handlers-within-budget.md`): no kit UI handler exceeds its budget in a UI test run. Proof:
   `tests/laws-responsive.test.byn`, and `scripts/check-budget-fail.sh` for the test failing on a report.
 - L032 (`docs/laws/032-stale-task-results-never-committed.md`): nothing a superseded or orphaned task produced is
-  committed. The law has no proof file yet; the generation check and the scope drops are tested in
-  `tests/run-task.test.byn` and `tests/run-scope.test.byn`.
+  committed. Proof: `tests/laws-responsive.test.byn` (a seeded model of starts, cancels and closes under every
+  policy); the generation check and the scope drops also have unit tests in `tests/run-task.test.byn` and
+  `tests/run-scope.test.byn`.
 - L033 (`docs/laws/033-ui-tree-changes-on-ui-thread.md`): every UI tree change happens on the UI thread. Proof:
   `tests/laws-responsive.test.byn`, and `scripts/check-ui-send.sh` for the build-time rule.
