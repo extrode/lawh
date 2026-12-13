@@ -19,12 +19,14 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
 - [ ] T4 Completion channel and wake — files: `src/kit/ui/run/loop.byn`, `src/kit/platform/macos/appkit.byn` —
   covers: R4 — done when: a result sent from a compute worker reaches the UI thread within one frame and wakes an idle
   wait (real-window test); the fake platform delivers it on `runReady()`.
-- [ ] T5 Task API — files: `src/kit/ui/run/task.byn`, `tests/run-task.test.byn` — covers: R4, R6 — done when: one
+- [x] T5 Task API — files: `src/kit/ui/run/task.byn`, `tests/run-task.test.byn` — covers: R4, R6 — done when: one
   call starts fiber or compute work; result, error, cancel always delivered on the UI thread; status idle → running →
   shown → succeeded|failed|cancelled; generations; R4's progress acceptance (100,000 reports, at most one per frame).
-- [ ] T6 Policies — files: `src/kit/ui/run/task.byn`, tests — covers: R4, R6 — done when: replace, drop, queue,
+- [x] T6 Policies — files: `src/kit/ui/run/task.byn`, tests — covers: R4, R6 — done when: replace, drop, queue,
   concurrent each tested; R4/R6 acceptance (typing "abc" in 50 ms with a 200 ms replace task applies only "abc", two
-  cancelled before committing).
+  cancelled before committing). (T5+T6 done 2026-12-13: `src/kit/ui/run/task.byn`, 17 tests in `tests/run-task.test.byn`;
+  status is the outcome of the newest generation handled. T4's counting part is done too: `EventKind.wake`, `IWaker`,
+  `CountWaker`, `p.waker()`; the AppKit waker and real-window test remain.)
 - [ ] T7 Scopes and critical tasks — files: `src/kit/ui/run/scope.byn`, `src/kit/platform/macos/appkit.byn`, tests —
   covers: R8 — done when: closing a view or window cancels its tasks; a critical task holds window close with a
   progress sheet and app quit until done (real-window driver test).

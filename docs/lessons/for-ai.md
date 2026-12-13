@@ -92,3 +92,5 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
   - `comptime if` is not built (BYN1002). Per-OS code goes through `@link(..., os:)` and separate modules.
   - Under `bayan test`, one `Fiber.yieldNow()` gives each ready fiber one turn. Any positive `Fiber.sleep` runs every ready fiber until it parks, then moves the virtual clock (`run.runReady`, `run.advance`).
   - An executor fiber given the whole `(sender, receiver)` tuple holds its own sender, so `receive()` never returns null. Stop it with a sentinel job. Free functions of an imported module are called qualified (`run.advance`). Particle names cannot be `with` or `out` (keywords).
+  - A failing `assert` inside a `scope` that still runs an executor fiber hangs `bayan test` (no failure line). Collect values in the scope, stop the executor there, assert after the scope closes.
+  - Under 0.5.3 a job whose `CancelSource` was cancelled comes back cancelled even when its work ran in a `shield`; a test that isolates a generation check needs the older job to finish before the newer one starts.
