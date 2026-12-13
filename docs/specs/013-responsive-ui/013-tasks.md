@@ -68,6 +68,6 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
 - [x] T20 prove L031 via /prove (after T10) — done when: `laws-check.js --run` holds
 - [x] T21 enact L032 Nothing a superseded or orphaned task produced is ever committed (L-b) — done when: owner sets
   `status: enacted`
-- [ ] T22 prove L032 via /prove (after T6, T7) — done when: `laws-check.js --run` holds
+- [x] T22 prove L032 via /prove (after T6, T7) — done when: `laws-check.js --run` holds
 - [x] T23 enact L033 Every UI tree change happens on the UI thread (L-c) — done when: owner sets `status: enacted`
 - [x] T24 prove L033 via /prove (after T9) — done when: `laws-check.js --run` holds
