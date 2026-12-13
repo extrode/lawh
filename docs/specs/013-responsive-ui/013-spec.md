@@ -105,7 +105,9 @@ show the result. Each app built on Lawh would discover this on its own, after it
   - Closing a view cancels its view tasks.
   - Closing a window cancels its window and view tasks.
   - A task marked critical (a save) is not cancelled. Closing its window waits for it, with a standard progress sheet.
-    Quitting the app holds until it finishes, with the OS's standard "app is busy" behaviour.
+    Quitting the app holds until it finishes, with the OS's standard "app is busy" behaviour. Interim (owner, 2026-12-13):
+    until the AppKit callbacks land (P8), the quit is cancelled, the window's own progress sheet shows, and the app quits
+    when the save ends; at logout or shutdown macOS reports that the app cancelled.
   - Saving a document through the kit's save helper writes a temporary file beside the target, flushes it and
     replaces the target atomically. A cancelled or failed save leaves the old file. The plan names the filesystems
     where atomic replace is not possible and what happens there.
