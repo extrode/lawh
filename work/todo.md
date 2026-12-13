@@ -211,3 +211,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 013 T10: UI tests that read `calls` without `UiTest.frames` (e.g. `UiTest.pointers`) don't fail on `budget` lines yet; T20 (prove L031) closes it.
 - 013 T10: `src/kit/ui/run/budget.byn` binds `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`, a Darwin-only symbol, in platform-neutral kit code; P7 (Windows) needs a per-OS clock (move it behind `kit.platform`).
 - 013 T10 made `Ui.handle` and `Ui.passOn` declare `uses alloc, console` (for `Platform.report`); callers that declare only `uses alloc` (Midad) stop compiling; note it in the CHANGELOG at merge.
+- 013 T11: `src/kit/ui/run/watchdog.byn` binds `sysctl` with a Darwin `struct kinfo_proc` layout (648 bytes, `p_flag` at 32) in platform-neutral kit code; P7 needs a per-OS debugger check.
+- 013 T11: any future native modal call (`runModal`, `popUpMenu…`, open/save panel) must bump the modal counter (`Platform.shareModal`) around it; today only the two `sendEvent:` calls in appkit.byn do, and P8 must narrow them.
+- 013 T11: `driver/scope/main.byn` named in the T11 criteria does not exist; `driver/hang` copies `driver/wake`.
