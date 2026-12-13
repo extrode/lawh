@@ -67,7 +67,7 @@ public struct TaskServer<I, O> {
     TaskProgress progress
 }
 
-/// The UI side of a task.
+/// The UI side of a task. Call `stop()` before a task is dropped: the executor waits for jobs until it is stopped.
 public struct Task<I, O> {
     (Sender<TaskDone<O>> sender, Receiver<TaskDone<O>> receiver) results
     public TaskPolicy policy
@@ -147,9 +147,16 @@ public struct Task<I, O> {
         }
         running.append(RunningJob { generation: generation, cancel: src.share(), state: state.share() })
         seenVersion = cell.version.value.load()
-        // A job the executor never takes gives no result: it counts as taken, so no scope holds for it.
+        // A job the executor never takes gives no result: it counts as taken, so no scope holds for it, and it is not
+        // running, so the status stays as it was.
+        var sent = true
         send(TaskJob<I> { input: move input, generation: generation, cancel: move src }) catch {
             state.value.store(jobTaken)
+            sent = false
+        }
+        if !sent {
+            let _ = running.removeLast()
+            return
         }
         status = .running
     }
@@ -264,13 +271,14 @@ public void serve<I, O, W>(move TaskServer<I, O> s, by (I, TaskProgress) -> O? u
 }
 
 /// Work for `serveCompute`. A function value cannot cross to a compute worker (BYN6017), so the work is a method of a
-/// type with nothing in it (shareable), passed as `work`. It runs on the compute pool, so it cannot suspend.
+/// type with nothing in it (shareable), passed as `work`. It runs on the compute pool, so it cannot suspend; it may
+/// use the file system (a save, `io.save`, off the UI thread).
 public interface ITaskWork<I, O> {
-    O? run(I input, at TaskProgress progress) uses alloc
+    O? run(I input, at TaskProgress progress) uses alloc, fs
 }
 
 /// The same executor with each job's work, `work.run`, on the compute pool.
-public void serveCompute<I, O, W, K>(move TaskServer<I, O> s, by K work, at W waker) where W : IWaker where K : ITaskWork<I, O> uses alloc, suspend {
+public void serveCompute<I, O, W, K>(move TaskServer<I, O> s, by K work, at W waker) where W : IWaker where K : ITaskWork<I, O> uses alloc, fs, suspend {
     scope(policy: .collectAll) {
         while true {
             var job = s.jobs.receiver.receive() ?? break
@@ -280,7 +288,7 @@ public void serveCompute<I, O, W, K>(move TaskServer<I, O> s, by K work, at W wa
     }
 }
 
-O? runWork<I, O, K>(move TaskJob<I> job, by K work, as TaskProgress progress) where K : ITaskWork<I, O> uses alloc {
+O? runWork<I, O, K>(move TaskJob<I> job, by K work, as TaskProgress progress) where K : ITaskWork<I, O> uses alloc, fs {
     if let i = job.input {
         return work.run(i, at: progress)
     }
@@ -289,7 +297,7 @@ O? runWork<I, O, K>(move TaskJob<I> job, by K work, as TaskProgress progress) wh
 
 /// Runs on the compute pool: the work, then the result is sent, counted and the waker called from this thread, so the
 /// UI thread can wake before its fiber for the job runs. `claim` makes exactly one side (this or `runComputeJob`) send.
-bool computeWork<I, O, W, K>(move TaskJob<I> job, by K work, as TaskProgress progress, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, for W waker, from Arc<Atomic<i64>> claim) where W : IWaker where K : ITaskWork<I, O> uses alloc, suspend {
+bool computeWork<I, O, W, K>(move TaskJob<I> job, by K work, as TaskProgress progress, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, for W waker, from Arc<Atomic<i64>> claim) where W : IWaker where K : ITaskWork<I, O> uses alloc, fs, suspend {
     let generation = job.generation
     var got = runWork<I, O, K>(move job, by: work, as: progress)
     let first = claim.value.add(1)
@@ -300,7 +308,7 @@ bool computeWork<I, O, W, K>(move TaskJob<I> job, by K work, as TaskProgress pro
     return true
 }
 
-void runComputeJob<I, O, W, K>(move TaskJob<I> job, by K work, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, as TaskProgress progress, for W waker) where W : IWaker where K : ITaskWork<I, O> uses alloc, suspend {
+void runComputeJob<I, O, W, K>(move TaskJob<I> job, by K work, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, as TaskProgress progress, for W waker) where W : IWaker where K : ITaskWork<I, O> uses alloc, fs, suspend {
     let generation = job.generation
     let claim = Arc(Atomic(i64(0)))
     scope(cancel: job.cancel.share()) {

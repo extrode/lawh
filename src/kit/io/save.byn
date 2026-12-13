@@ -1,5 +1,7 @@
-/// The kit's save helper (spec 013 T8, R6 R8): a document is written to a temporary file beside its target, flushed,
-/// and renamed over the target, so a cancelled or failed save leaves the old file. On a file system that is not local
+/// The kit's save helper (spec 013 T8, R6 R8): a document is written to a temporary file beside its target, the file
+/// flushed to the disk (`F_FULLFSYNC`, or `fsync` where the file system has no full flush), renamed over the target,
+/// and the directory flushed the same way, so a cancelled or failed save leaves the old file. A target that is a
+/// symlink is saved through it: the file it names is replaced and the link stays. On a file system that is not local
 /// APFS or HFS+ the same steps run and the result says `savedNotAtomic`.
 
 /// How a save ended.
@@ -10,25 +12,30 @@ public enum SaveOutcome {
     failed
 }
 
-/// `error` is "" unless the save failed (or the directory sync after a rename did); it names the step: `create`,
-/// `chmod`, `write`, `fsync`, `rename`, `fsync-dir`.
+/// `error` is "" unless the save failed (or the directory sync after a rename did); it names the step: `path` (no
+/// file name), `realpath` (a link that names nothing), `create`, `chmod`, `write`, `fsync`, `rename`, `fsync-dir`.
+/// `fullSync` is true when the file was flushed with `F_FULLFSYNC`, false when with `fsync` or not at all.
 public struct SaveResult {
     public SaveOutcome outcome
     public string error
+    public bool fullSync = false
 }
 
-// libc. `mkstemp` is the exclusive create: it makes a new file from a template and never follows an existing path.
+// libc. `mkostemp` is the exclusive create: it makes a new file from a template and never follows an existing path.
 // `open` is declared with two parameters, never with `O_CREAT`: its mode is a variadic argument that a plain extern
-// call would not pass.
+// call would not pass. `fcntl` is declared without its variadic argument: the commands used here take none.
 extern c {
-    c_int mkstemp(u8* template)
+    c_int mkostemp(u8* template, c_int flags)
     @cName("open") c_int openNoCreate(readonly u8* path, c_int flags)
     c_int close(c_int fd)
     c_int fsync(c_int fd)
+    @cName("fcntl") c_int fcntlNoArg(c_int fd, c_int command)
     c_int fchmod(c_int fd, c_ushort mode)
     c_int rename(readonly u8* from, readonly u8* to)
     c_int unlink(readonly u8* path)
     c_int stat(readonly u8* path, u8* info)
+    c_int lstat(readonly u8* path, u8* info)
+    @cName("realpath") u8*? resolvePath(readonly u8* path, u8* resolved)
     c_int statfs(readonly u8* path, u8* info)
     @cName("write") c_long writeFd(c_int fd, readonly u8* bytes, c_size count)
     @cName("__error") c_int* errnoPlace()
@@ -46,6 +53,15 @@ const interrupted: i64 = 4
 /// Permission bits: 0o644 for a new file, and the mask 0o7777.
 const newMode: i64 = 420
 const modeMask: i64 = 4095
+/// sys/stat.h `S_IFMT` and `S_IFLNK`: the file type bits of `st_mode`, and a symlink's.
+const typeMask: i64 = 61440
+const typeLink: i64 = 40960
+/// sys/syslimits.h `PATH_MAX`: the buffer `realpath` writes.
+const pathMax: i64 = 1024
+/// fcntl.h on macOS: `F_FULLFSYNC`, `F_GETFD`, and `O_CLOEXEC`.
+const fullFsync: i64 = 51
+const getFd: i64 = 1
+const closeOnExec: i64 = 16777216
 
 /// The calling thread's `errno` (its low byte: the codes used here are under 256).
 i64 lastError() uses alloc {
@@ -120,7 +136,8 @@ public PathParts splitPath(string path) uses alloc {
     return PathParts { dir: Utf8.tryDecode(dir) ?? ".", base: Utf8.tryDecode(base) ?? "" }
 }
 
-/// Creates `<dir>/.<base>.XXXXXX` as a new empty file and returns its path with its descriptor (-1 when it fails).
+/// Creates `<dir>/.<base>.XXXXXX` as a new empty file, close-on-exec, and returns its path with its descriptor (-1
+/// when it fails).
 struct Temp {
     string path
     i32 fd
@@ -129,8 +146,8 @@ struct Temp {
 Temp createTemp(in string dir, for string base) uses alloc, fs {
     var template = cBytes($"{dir}/.{base}.XXXXXX")
     var fd: i32 = -1
-    unsafe because "template is live and writable for the call; mkstemp rewrites only its X characters" {
-        fd = i32(mkstemp(template.mutableSpan().pointer))
+    unsafe because "template is live and writable for the call; mkostemp rewrites only its X characters" {
+        fd = i32(mkostemp(template.mutableSpan().pointer, c_int(closeOnExec)))
     }
     var name = List<u8>()
     for i in 0..template.length - 1 {
@@ -139,7 +156,16 @@ Temp createTemp(in string dir, for string base) uses alloc, fs {
     return Temp { path: Utf8.tryDecode(name) ?? "", fd: fd }
 }
 
-/// Creates a new empty file `<dir>/.<base>.XXXXXX` (the six X replaced by `mkstemp`), closes it and returns its path.
+/// The descriptor flags of `fd` (`F_GETFD`): `FD_CLOEXEC` is 1. -1 when the call fails.
+i64 fdFlags(i32 fd) {
+    var flags: i64 = -1
+    unsafe because "a flag read of a descriptor" {
+        flags = i64(fcntlNoArg(c_int(fd), c_int(getFd)))
+    }
+    return flags
+}
+
+/// Creates a new empty file `<dir>/.<base>.XXXXXX` (the six X replaced by `mkostemp`), closes it and returns its path.
 public string? makeTemp(in string dir, for string base) uses alloc, fs {
     let temp = createTemp(dir, for: base)
     return null if temp.fd < 0
@@ -149,8 +175,8 @@ public string? makeTemp(in string dir, for string base) uses alloc, fs {
     return temp.path
 }
 
-/// The permission bits of `path`, or 0o644 (`newMode`) when it does not exist.
-i64 modeOf(string path) uses alloc, fs {
+/// The `st_mode` of `path` by `stat`, or by `lstat` (a link itself) when `link` is set; -1 when it does not exist.
+i64 statMode(string path, by bool link) uses alloc, fs {
     let p = cBytes(path)
     var info = List<u8>()
     for _ in 0..statSize {
@@ -158,10 +184,61 @@ i64 modeOf(string path) uses alloc, fs {
     }
     var ok = false
     unsafe because "p and info are live for the call; stat writes at most sizeof(struct stat) bytes" {
-        ok = i64(stat(p[0..].pointer, info.mutableSpan().pointer)) == 0
+        if link {
+            ok = i64(lstat(p[0..].pointer, info.mutableSpan().pointer)) == 0
+        } else {
+            ok = i64(stat(p[0..].pointer, info.mutableSpan().pointer)) == 0
+        }
     }
-    return newMode unless ok
-    return (i64(info[statModeAt]) + i64(info[statModeAt + 1]) * 256) & modeMask
+    return -1 unless ok
+    return i64(info[statModeAt]) + i64(info[statModeAt + 1]) * 256
+}
+
+/// The permission bits of `path`, or 0o644 (`newMode`) when it does not exist.
+i64 modeOf(string path) uses alloc, fs {
+    let mode = statMode(path, by: false)
+    return mode < 0 ? newMode : mode & modeMask
+}
+
+/// The absolute path `path` names with every link followed (`realpath`), or null when it names nothing.
+string? resolved(string path) uses alloc, fs {
+    let p = cBytes(path)
+    var buffer = List<u8>()
+    for _ in 0..pathMax {
+        buffer.append(0)
+    }
+    var ok = false
+    unsafe because "p is live for the call; buffer holds PATH_MAX bytes, which realpath writes at most" {
+        ok = resolvePath(p[0..].pointer, buffer.mutableSpan().pointer) is not null
+    }
+    return null unless ok
+    var name = List<u8>()
+    var at: i64 = 0
+    while at < pathMax && buffer[at] != 0 {
+        name.append(buffer[at])
+        at += 1
+    }
+    return Utf8.tryDecode(name)
+}
+
+/// How a flush ended.
+enum Flushed {
+    full
+    plain
+    failed
+}
+
+/// Flushes `fd` to the disk: `F_FULLFSYNC`, or `fsync` when the file system does not take that.
+Flushed flush(c_int fd) {
+    var how = Flushed.failed
+    unsafe because "fd is a descriptor the caller holds open" {
+        if i64(fcntlNoArg(fd, c_int(fullFsync))) == 0 {
+            how = .full
+        } else if i64(fsync(fd)) == 0 {
+            how = .plain
+        }
+    }
+    return how
 }
 
 /// Closes `fd` and removes the file at `path` (a failed or cancelled save's temp).
@@ -179,9 +256,16 @@ SaveResult failure(string step) {
 
 /// Writes `data` to a temp file beside `path`, flushes it, and renames it over `path`. The file keeps the target's
 /// permission bits (0o644 for a new file). `cancel` is checked once, just before the rename: a cancelled save removes
-/// the temp and leaves the old file. A failed save does the same and names its step in `error`.
-public SaveResult save(to string path, from ReadOnlySpan<u8> data, for CancelSource? cancel) uses alloc, fs {
+/// the temp and leaves the old file. A failed save does the same and names its step in `error`. A `path` that is a
+/// symlink is saved to the file it names, the temp beside that file.
+public SaveResult save(to string target, from ReadOnlySpan<u8> data, for CancelSource? cancel) uses alloc, fs {
+    var path = target
+    let own = statMode(path, by: true)
+    if own >= 0 && (own & typeMask) == typeLink {
+        path = resolved(path) ?? return failure("realpath")
+    }
     let parts = splitPath(path)
+    return failure("path") if parts.base == ""
     let dir = parts.dir
     let made = createTemp(dir, for: parts.base)
     let temp = made.path
@@ -213,11 +297,8 @@ public SaveResult save(to string path, from ReadOnlySpan<u8> data, for CancelSou
         discard(temp, by: fd)
         return failure("write")
     }
-    var synced = false
-    unsafe because "fd is the temp's own descriptor" {
-        synced = i64(fsync(c_int(fd))) == 0
-    }
-    if !synced {
+    let synced = flush(c_int(fd))
+    if synced == .failed {
         discard(temp, by: fd)
         return failure("fsync")
     }
@@ -246,10 +327,10 @@ public SaveResult save(to string path, from ReadOnlySpan<u8> data, for CancelSou
     unsafe because "d is live for the call; the descriptor is closed here" {
         let dfd = openNoCreate(d[0..].pointer, c_int(0))
         if i64(dfd) >= 0 {
-            dirSynced = i64(fsync(dfd)) == 0
+            dirSynced = flush(dfd) != .failed
             let _ = close(dfd)
         }
     }
     let outcome = atomicReplace(at: dir) ? SaveOutcome.saved : SaveOutcome.savedNotAtomic
-    return SaveResult { outcome: outcome, error: dirSynced ? "" : "fsync-dir" }
+    return SaveResult { outcome: outcome, error: dirSynced ? "" : "fsync-dir", fullSync: synced == .full }
 }
