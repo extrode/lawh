@@ -14,8 +14,13 @@ switch-english = English
 # Button that switches the gallery to Arabic. Always the language's own name, in that language.
 switch-arabic = العربية
 
-# Button that switches the gallery to a test pseudo-language (accented, then right-to-left). Up to 12 characters.
-switch-pseudo = Pseudo
+# Button that switches the gallery to the long pseudo-language: accented text, bracketed and padded about 30% longer,
+# to find clipped or untranslated text. Up to 16 characters.
+switch-pseudo-long = Pseudo (long)
+
+# Button that switches the gallery to the right-to-left pseudo-language: English reversed and the layout mirrored,
+# to find layout that does not mirror. Up to 16 characters.
+switch-pseudo-rtl = Pseudo (RTL)
 
 ## Section headings
 
