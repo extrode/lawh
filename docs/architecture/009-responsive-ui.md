@@ -117,6 +117,22 @@ The fake measurer does no real shaping, so real-window commits cost more; T15 me
 R10 puts the handler budget under one frame (16.7 ms at 60 Hz). On a wall clock that budget fails UI tests under
 parallel load (L027 once failed at 54 ms against 50), so the constants above stay until that is decided.
 
+### Measured (T15, 2026-12-14, mb1, real window)
+
+`scripts/driver-latency-macos.sh --runs 30` on mb1 (MacBookPro18,2), pinned Bayān 0.5.3: one driven window per pass,
+the `--ui-script` input stamped on the OS clock (`inputNs`), measured to the end of the frame's commit (`latency`
+trace line). `present` sets the layer's contents with no vsync wait, so this is input to frame submitted, not to photons.
+Microseconds; the host's load average was 64 during the run, so these are upper figures.
+
+| Kind | Program | n | median | p95 | max |
+|---|---|---|---|---|---|
+| click | `driver/button` | 30 | 172 | 269 | 834 |
+| key (letter, `text`) | `driver/field` | 30 | 2151 | 3457 | 6759 |
+| focus (Tab) | `demo/gallery` 900x640 | 30 | 4136 | 5490 | 6430 |
+
+Every p95 is under one 60 Hz frame (16,667 µs), the script's provisional R1 budget; R1's own figure waits on the same
+decision as the handler budget.
+
 A budget overrun: `HandlerBudget` times one span at a time on a monotonic wall clock (not `Uptime`, which is the
 virtual clock under test and does not move while a handler loops). `UiLoop.next` opens the span of each event, named by
 its event kind (`key`, `mouseDown`, ...; `UiLoop.name` renames it), and `frame` or `endTurn` closes it. Kit input,

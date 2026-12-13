@@ -2,7 +2,7 @@
 # what: spec 013 T15 real-window latency check (R1): builds driver/button, driver/field and demo/gallery and runs each
 #       as a driven window with `--log-events` and a `--ui-script` (`wait:30` between steps), one process per pass:
 #         click  driver/button, N x click:5x5      counted: `latency mouseDown` lines -> kind click
-#         key    driver/field, tab then N x `a`    counted: `latency text` lines     -> kind key (a letter is a `text`
+#         key    driver/field, tab then N x `text:61` (a) counted: `latency text` lines     -> kind key (a letter is a `text`
 #                                                  event; the setup tab's `latency key` line is not counted)
 #         focus  demo/gallery, N x tab             counted: `latency key` lines      -> kind focus
 #       `mouseUp` and other lines are ignored. A `latency <kind> <us>us` line (FrameTrace.latency) is commit time less
@@ -70,7 +70,7 @@ pass() {
 }
 
 pass click button 400x200 "$(script click:5x5 "$runs")" mouseDown
-pass key field 400x200 "$(script a "$runs" tab)" text
+pass key field 400x200 "$(script text:61 "$runs" tab)" text
 pass focus gallery 900x640 "$(script tab "$runs")" key
 
 fail=0

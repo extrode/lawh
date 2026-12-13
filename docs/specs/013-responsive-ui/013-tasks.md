@@ -52,7 +52,7 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
 - [ ] T14 Budgets measured — files: `tools/budget/`, `docs/architecture/<next>-responsive-ui.md` — covers: R1, R2,
   R7, R10 — done when: R1 fraction, R2 budget, R7 delay and R10 threshold measured on the reference machine, recorded,
   ordered R2 < R1 < R10, and wired into T10/T11/T13 constants.
-- [ ] T15 Input-to-commit measurement — files: `src/kit/ui/run/loop.byn`, `src/kit/platform/macos/appkit.byn` —
+- [x] T15 Input-to-commit measurement — files: `src/kit/ui/run/loop.byn`, `src/kit/platform/macos/appkit.byn` —
   covers: R1 — done when: commit time minus `NSEvent.timestamp` recorded per input in the trace; a real-window run
   stays within the R1 budget for click, key and focus.
 - [x] T16 Virtualized list at 100k rows — files: `src/kit/ui/control/list.byn`, tests — covers: R9 — done when: only
