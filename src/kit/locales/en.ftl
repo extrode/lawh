@@ -39,3 +39,9 @@ dialog-cancel = Cancel
 # Announced by a screen reader when the app's language changes while it runs; $name is the new language named in itself
 # (العربية, Deutsch). Not drawn; one short sentence.
 language-changed = Language changed to { $name }
+
+## Progress sheet
+
+# Progress sheet label: shown over a window that waits for a save or other unfinished work before it closes or the
+# app quits. Appears beside a spinning progress indicator; up to 40 characters.
+busy-finishing = Finishing before closing…
