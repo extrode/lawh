@@ -55,6 +55,8 @@ public struct TaskProgress {
 struct RunningJob {
     i64 generation
     CancelSource cancel
+    /// Shared with the scopes the job is registered with (`TaskScope`): running, cancelled by a scope, or taken.
+    Arc<Atomic<i64>> state
 }
 
 /// The executor's ends of a task: the jobs, the results sender and its count, the progress.
@@ -85,6 +87,9 @@ public struct Task<I, O> {
     public i64 dropped = 0
     /// `cancel` was called with jobs up to this generation running: their results are dropped even if they finished.
     i64 cancelledThrough = 0
+    /// `bind`: the books of the scope each job registers with, and whether the jobs are critical.
+    List<Arc<Mutex<ScopeBook>>> books = List<Arc<Mutex<ScopeBook>>>()
+    bool critical = false
 
     public static Task<I, O> make(TaskPolicy policy) uses alloc {
         let jobs = Channel<TaskJob<I>>.open(capacity: 1024)
@@ -94,6 +99,16 @@ public struct Task<I, O> {
         let sender = jobs.sender.share()
         let server = TaskServer<I, O> { jobs: move jobs, done: results.sender.share(), count: count.share(), progress: cell.share() }
         return Task<I, O> { policy: policy, running: List<RunningJob>(), waiting: List<I>(), jobs: move sender, results: move results, count: move count, cell: move cell, pending: [move server] }
+    }
+
+    /// Registers every job launched from now on with `scope` and the scopes around it: closing one cancels the job,
+    /// unless it is `critical`, which holds the scope (`TaskScope.holding`) until `take` gets its result.
+    public void bind(ref this, to ref TaskScope scope, bool critical) uses alloc {
+        books.clear()
+        for b in scope.books {
+            books.append(b.share())
+        }
+        this.critical = critical
     }
 
     /// The executor's ends, once: pass them to `serve` or `serveCompute`.
@@ -121,8 +136,14 @@ public struct Task<I, O> {
 
     void launch(ref this, move I input) uses alloc, suspend {
         generation += 1
-        let src = CancelSource()
-        running.append(RunningJob { generation: generation, cancel: src.share() })
+        var src = CancelSource()
+        var state = Arc(Atomic(jobRunning))
+        let closed = registerJob(ref books, by: ref src, at: ref state, critical: critical)
+        if closed && !critical {
+            state.value.store(jobCancelled)
+            src.cancel()
+        }
+        running.append(RunningJob { generation: generation, cancel: src.share(), state: state.share() })
         seenVersion = cell.version.value.load()
         jobs.send(TaskJob<I> { input: move input, generation: generation, cancel: move src }) catch {}
         status = .running
@@ -145,14 +166,17 @@ public struct Task<I, O> {
             var d = results.receiver.receive() ?? break
             taken += 1
             var i = 0
+            var byScope = false
             while i < running.length {
                 if running[i].generation == d.generation {
+                    byScope = running[i].state.value.load() == jobCancelled
+                    running[i].state.value.store(jobTaken)
                     running.remove(from: i, until: i + 1)
                 } else {
                     i += 1
                 }
             }
-            let wasCancelled = d.cancelled || d.generation <= cancelledThrough
+            let wasCancelled = d.cancelled || byScope || d.generation <= cancelledThrough
             if d.generation > outcomeGeneration {
                 outcomeGeneration = d.generation
                 outcome = wasCancelled ? .cancelled : d.value is null ? .failed : .succeeded

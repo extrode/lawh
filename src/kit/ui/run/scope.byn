@@ -1,0 +1,167 @@
+/// Task scopes (spec 013 R8): an app makes one `TaskScope` for the app, one per window (`child` of the app's) and one
+/// per view (`child` of its window's). A task bound to a scope (`Task.bind`) registers each job it launches with that
+/// scope and every scope around it; closing a scope cancels its own and its children's jobs but the critical ones,
+/// and `holding` says a critical one still runs. `CloseGuard` is the rule an app follows on `closeRequest` and
+/// `quitRequest`: close the scope, then close or quit at once, or behind the progress sheet when the critical work ends.
+import kit.platform
+
+/// A launched job as a scope sees it. `state` is shared with the task: 0 running, 1 cancelled by a scope, 2 taken.
+struct ScopeJob {
+    CancelSource cancel
+    bool critical
+    Arc<Atomic<i64>> state
+}
+
+/// One scope's jobs, its children's among them, and whether it was closed.
+struct ScopeBook {
+    List<ScopeJob> jobs
+    bool closed = false
+}
+
+/// What `TaskScope` keeps the job states as.
+const jobRunning: i64 = 0
+const jobCancelled: i64 = 1
+const jobTaken: i64 = 2
+
+/// Registers a job with each of `books`, for `Task.launch`; whether one of them is closed. Not in the generic `Task`:
+/// a `Mutex` lock there panics Bayān 0.5.3's emitter.
+bool registerJob(ref List<Arc<Mutex<ScopeBook>>> books, by ref CancelSource cancel, at ref Arc<Atomic<i64>> state, bool critical) uses alloc {
+    var closed = false
+    for b in books {
+        let g = b.value.lock()
+        closed = closed || g.value.closed
+        g.value.jobs.append(ScopeJob { cancel: cancel.share(), critical: critical, state: state.share() })
+    }
+    return closed
+}
+
+public struct TaskScope {
+    /// This scope's book first, then each enclosing scope's: where a bound task registers its jobs.
+    List<Arc<Mutex<ScopeBook>>> books
+
+    /// A scope with nothing around it: the app's.
+    public static TaskScope make() uses alloc {
+        var books = List<Arc<Mutex<ScopeBook>>>()
+        books.append(Arc(Mutex(ScopeBook { jobs: List<ScopeJob>() })))
+        return TaskScope { books: move books }
+    }
+
+    /// A scope inside this one (a window's in the app's, a view's in a window's): closing this one closes it too.
+    public TaskScope child(ref this) uses alloc {
+        var books = List<Arc<Mutex<ScopeBook>>>()
+        books.append(Arc(Mutex(ScopeBook { jobs: List<ScopeJob>() })))
+        for b in this.books {
+            books.append(b.share())
+        }
+        return TaskScope { books: move books }
+    }
+
+    /// Another handle on the same scope.
+    public TaskScope share(ref this) uses alloc {
+        var books = List<Arc<Mutex<ScopeBook>>>()
+        for b in this.books {
+            books.append(b.share())
+        }
+        return TaskScope { books: move books }
+    }
+
+    /// Cancels every running job of this scope and its children but the critical ones; a job registered later is
+    /// cancelled as it registers. `Task.take` drops what the cancelled jobs give.
+    public void close(ref this) {
+        let g = books[0].value.lock()
+        g.value.closed = true
+        for j in g.value.jobs {
+            if !j.critical && j.state.value.load() == jobRunning {
+                j.state.value.store(jobCancelled)
+                j.cancel.cancel()
+            }
+        }
+    }
+
+    /// Whether a critical job of this scope or its children runs, or has finished and is not taken yet.
+    public bool holding => held()
+
+    bool held() {
+        let g = books[0].value.lock()
+        var i = 0
+        var found = false
+        while i < g.value.jobs.length {
+            if g.value.jobs[i].state.value.load() == jobTaken {
+                g.value.jobs.remove(from: i, until: i + 1)
+                continue
+            }
+            found = true if g.value.jobs[i].critical
+            i += 1
+        }
+        return found
+    }
+}
+
+/// What a `CloseGuard` waits for.
+enum CloseWait {
+    none
+    close
+    quit
+}
+
+/// The app's rule for `closeRequest` and `quitRequest` (spec 013 R8). Call `request` on each such event and `check`
+/// after every `Task.take`. A close request closes the window scope, then the window at once when nothing critical
+/// holds, else shows the progress sheet and closes when the hold ends. A quit request does the same with the app
+/// scope and answers `replyQuit(quit: true)`; a quit asked while a close waits takes its place. Repeated requests add
+/// nothing.
+public struct CloseGuard {
+    TaskScope window
+    TaskScope app
+    /// The progress sheet's label: the kit catalog's `busy-finishing`, resolved by the app.
+    string message
+    CloseWait waiting = .none
+    /// The progress sheet is up.
+    public bool busy = false
+    /// The window was closed or the quit answered: nothing more to do.
+    public bool done = false
+
+    public static CloseGuard make(move TaskScope window, as move TaskScope app, for string message) uses alloc {
+        return CloseGuard { window: move window, app: move app, message: message }
+    }
+
+    public void request(ref this, ref Platform p, for EventKind kind) uses alloc {
+        return if done
+        if kind == .closeRequest {
+            return if waiting != .none
+            window.close()
+            waiting = .close
+        } else if kind == .quitRequest {
+            return if waiting == .quit
+            window.close()
+            app.close()
+            waiting = .quit
+        } else {
+            return
+        }
+        check(ref p)
+        if waiting != .none && !busy {
+            p.showBusy(on: true, as: message)
+            busy = true
+        }
+    }
+
+    public void check(ref this, ref Platform p) uses alloc {
+        return if waiting == .none || done
+        if waiting == .close {
+            return if window.holding
+        } else {
+            return if window.holding || app.holding
+        }
+        if busy {
+            p.showBusy(on: false, as: "")
+            busy = false
+        }
+        if waiting == .close {
+            p.closeWindow()
+        } else {
+            p.replyQuit(quit: true)
+        }
+        waiting = .none
+        done = true
+    }
+}

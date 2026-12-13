@@ -1,0 +1,110 @@
+// kit.platform.macos's close and quit requests (spec 013 T7): one delegate object, made at run time, is the window's
+// delegate and the app's. `windowShouldClose:` and `applicationShouldTerminate:` refuse and count the request on the
+// object (an associated NSNumber per kind: Bayān has no globals and a callback reaches no host state); the host's
+// next pass sees the count move and gives `closeRequest` or `quitRequest`. And the progress sheet `showBusy` puts on
+// the window.
+//
+// Quit refuses with `NSTerminateCancel`, not `NSTerminateLater`: after `NSTerminateLater`, `terminate:` does not return
+// until `replyToApplicationShouldTerminate:` (AppKit runs its own loop in NSModalPanelRunLoopMode meanwhile), so the
+// program, which polls from inside that call, could never answer. `Platform.replyQuit(quit: true)` closes the window
+// instead, which ends the program.
+
+import kit.platform
+
+@link(framework: "AppKit", os: .macos)
+extern c {
+    c_void*? objc_lookUpClass(cstr name)
+    c_void*? objc_allocateClassPair(c_void* superclass, cstr name, c_size extra)
+    void objc_registerClassPair(c_void* cls)
+    void objc_setAssociatedObject(c_void* object, c_void* key, c_void*? value, c_ulong policy)
+    c_void*? objc_getAssociatedObject(c_void* object, c_void* key)
+    @cName("class_addMethod") bool addShouldClose(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*) -> bool imp, cstr types)
+    @cName("class_addMethod") bool addShouldTerminate(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*) -> c_ulong imp, cstr types)
+    @cName("objc_msgSend") c_void* sendLong(c_void* receiver, c_void* selector, c_long n)
+    @cName("objc_msgSend") void callSheet(c_void* receiver, c_void* selector, c_void* sheet, c_void*? handler)
+}
+
+/// objc/runtime.h `OBJC_ASSOCIATION_RETAIN_NONATOMIC`.
+const associationRetain: u64 = 1
+/// NSApplication.h `NSTerminateCancel`.
+const terminateCancel: u64 = 0
+/// NSWindow.h `NSWindowStyleMaskTitled`: a sheet's frame.
+const sheetStyle: u64 = 1
+/// NSProgressIndicator.h `NSProgressIndicatorStyleSpinning`.
+const progressSpinning: i64 = 1
+
+/// Adds one to the count `object` keeps under `key`.
+@exportC("lawh_close_bump") void bumpRequests(c_void* object, c_void* key) {
+    unsafe because "object is the kit's live delegate; the count is an NSNumber it retains" {
+        var n: i64 = 0
+        if let o = objc_getAssociatedObject(object, key) {
+            n = i64(sendForLong(o, sel_registerName(c"longValue")))
+        }
+        let count = sendLong(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithLong:"), c_long(n + 1))
+        objc_setAssociatedObject(object, key, count, c_ulong(associationRetain))
+    }
+}
+
+@exportC("lawh_window_should_close") bool windowShouldClose(c_void* self, c_void* cmd, c_void* sender) {
+    unsafe because "a selector name is a C string" {
+        bumpRequests(self, sel_registerName(c"lawhCloseRequests"))
+    }
+    return false
+}
+
+@exportC("lawh_application_should_terminate") c_ulong applicationShouldTerminate(c_void* self, c_void* cmd, c_void* sender) {
+    unsafe because "a selector name is a C string" {
+        bumpRequests(self, sel_registerName(c"lawhQuitRequests"))
+    }
+    return c_ulong(terminateCancel)
+}
+
+/// The kit's window and app delegate, a new object of its class (made at the first call).
+i64 closeDelegate() uses alloc {
+    unsafe because "the class is registered once and the object kept for the program's life" {
+        var found = objc_lookUpClass(c"LawhCloseDelegate")
+        if found is null {
+            let made = objc_allocateClassPair(objc_getClass(c"NSObject"), c"LawhCloseDelegate", c_size(0)) ?? panic("kit.platform: no delegate class")
+            var ok = addShouldClose(made, sel_registerName(c"windowShouldClose:"), windowShouldClose, c"B@:@")
+            ok = ok && addShouldTerminate(made, sel_registerName(c"applicationShouldTerminate:"), applicationShouldTerminate, c"Q@:@")
+            panic("kit.platform: class_addMethod refused a delegate method") if !ok
+            objc_registerClassPair(made)
+            found = made
+        }
+        let cls = found
+        return bitcast<i64>(send0(send0(cls, sel_registerName(c"alloc")), sel_registerName(c"init")))
+    }
+}
+
+/// The close (`quit` false) or quit requests delegate `object` has counted.
+i64 closeRequests(i64 object, bool quit) {
+    unsafe because "object is the kit's live delegate" {
+        let key = quit ? sel_registerName(c"lawhQuitRequests") : sel_registerName(c"lawhCloseRequests")
+        let o = objc_getAssociatedObject(bitcast<c_void*>(object), key) ?? return 0
+        return i64(sendForLong(o, sel_registerName(c"longValue")))
+    }
+}
+
+/// A new sheet window: an indeterminate spinning progress indicator and `message` as a label.
+i64 busySheet(string message) uses alloc {
+    unsafe because "the sheet is kept until the host ends it; the label and indicator belong to its content view" {
+        let pool = objc_autoreleasePoolPush()
+        let rect = CGRect { x: 0.0, y: 0.0, w: 320.0, h: 72.0 }
+        let sheet = sendInit(send0(objc_getClass(c"NSWindow"), sel_registerName(c"alloc")), sel_registerName(c"initWithContentRect:styleMask:backing:defer:"), rect, style: c_ulong(sheetStyle), backing: c_ulong(backingBuffered), lazily: false)
+        callBool(sheet, sel_registerName(c"setReleasedWhenClosed:"), flag: false)
+        let content = send0(sheet, sel_registerName(c"contentView"))
+        let spinner = sendRect(send0(objc_getClass(c"NSProgressIndicator"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: 20.0, y: 20.0, w: 32.0, h: 32.0 })
+        callLong(spinner, sel_registerName(c"setStyle:"), c_long(progressSpinning))
+        callBool(spinner, sel_registerName(c"setIndeterminate:"), flag: true)
+        callObj(spinner, sel_registerName(c"startAnimation:"), null)
+        callObj(content, sel_registerName(c"addSubview:"), spinner)
+        CFRelease(spinner)
+        let text = bitcast<c_void*>(nativeString(message))
+        let label = sendForObj(objc_getClass(c"NSTextField"), sel_registerName(c"labelWithString:"), text) ?? panic("kit.platform: no label")
+        CFRelease(text)
+        callRect(label, sel_registerName(c"setFrame:"), CGRect { x: 64.0, y: 26.0, w: 240.0, h: 20.0 })
+        callObj(content, sel_registerName(c"addSubview:"), label)
+        objc_autoreleasePoolPop(pool)
+        return bitcast<i64>(sheet)
+    }
+}
