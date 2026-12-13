@@ -58,6 +58,8 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 - MEDIUM (review 2026-12-10, feat/004-layout): spec 004 R6 promises one measure per distinct key per frame, but 3
   cache slots per node (R6 allows 2–4) re-measure in rows nested 3 deep (85 of 127 measures repeated); 4 slots still
   repeat. Needs a spec call: a per-frame intrinsic-size memo outside the slots, or R6 relaxed. `layout.byn` `compute`.
+- 013 T17a out of scope: a single 1 MB line (horizontal virtualization); kit.ui.edit lays out a whole line at a time.
+- 013 T17a out of scope: piece-table content for `TextField`, only if T14 shows the per-keystroke content copy matters.
 
 ## Dropped
 
