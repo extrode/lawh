@@ -55,4 +55,9 @@ else
   want="busy-shown task-done closed "
 fi
 [[ "$order" == "$want" && "$rc" -eq 0 ]] || { echo "FAIL: order \`$order\`, exit $rc; want \`$want\`, exit 0" >&2; tail -5 "$out" >&2; exit 1; }
+if [[ -z "$mode" ]]; then
+  done_ms=$(awk '/^task-done /{print $2; exit}' "$out")
+  closed_ms=$(awk '/^closed /{print $2; exit}' "$out")
+  (( closed_ms >= done_ms )) || { echo "FAIL: closed $closed_ms < task-done $done_ms" >&2; exit 1; }
+fi
 echo "PASS scope${mode:+ $mode}"
