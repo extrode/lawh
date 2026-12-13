@@ -55,7 +55,7 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
 - [ ] T15 Input-to-commit measurement — files: `src/kit/ui/run/loop.byn`, `src/kit/platform/macos/appkit.byn` —
   covers: R1 — done when: commit time minus `NSEvent.timestamp` recorded per input in the trace; a real-window run
   stays within the R1 budget for click, key and focus.
-- [ ] T16 Virtualized list at 100k rows — files: `src/kit/ui/control/list.byn`, tests — covers: R9 — done when: only
+- [x] T16 Virtualized list at 100k rows — files: `src/kit/ui/control/list.byn`, tests — covers: R9 — done when: only
   visible rows are built; first show, scroll burst, selection and resize within R1/R2 with 100,000 rows; rows load
   through a task.
 - [ ] T17 Long text at 1 MB — files: `src/kit/ui/control/area.byn`, `field.byn`, tests — covers: R9 — done when:
