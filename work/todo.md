@@ -228,3 +228,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 013 T7 (Neon verify): `CloseGuard.check` calls `showBusy(on: false)` then `closeWindow()` back to back; check the sheet's end animation does not outlive its parent window (P8 callback backend).
 - 013 T16: R9's table/tree half waits on those controls; `src/kit/ui/control/` has only the list.
 - 013 port (platform split, plan 2026-12-12-007): `tests/locale-catalog.test.byn:203` and `driver/wake/main.byn:17` still bind macOS-only `clock_gettime_nsec_np`; port them to `HandlerBudget.now()` so they build off macOS. `src/kit/driver/mac.byn:119` is the macOS driver and stays.
+- 013 T17b: when the kit gets marked text (IME), the area pool (`Ui.syncArea`) holds the composition's row as a list holds its focused row; today no row is held.
