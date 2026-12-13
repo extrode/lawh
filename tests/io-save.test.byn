@@ -1,0 +1,232 @@
+// Spec 013 T8: the atomic save helper (R6, R8). Each test works in its own directory under tmp/io-save/<name>/.
+import kit.io
+
+@link("c")
+extern c {
+    @cName("chmod") c_int ioChmod(readonly u8* path, c_ushort mode)
+    @cName("symlink") c_int ioSymlink(readonly u8* target, readonly u8* link)
+    @cName("stat") c_int ioStat(readonly u8* path, u8* info)
+    @cName("lstat") c_int ioLstat(readonly u8* path, u8* info)
+}
+
+List<u8> ioPath(string s) uses alloc {
+    var bytes = List<u8>()
+    for b in s.bytes {
+        bytes.append(b)
+    }
+    bytes.append(0)
+    return bytes
+}
+
+/// Removes `path` and what it holds (a file, a symlink or a directory); nothing if it is missing.
+void ioWipe(string path) uses alloc, fs {
+    let names = Io.listDir(path) catch {
+        Io.remove(path) catch {}
+        return
+    }
+    for name in names {
+        ioWipe($"{path}/{name}")
+    }
+    Io.removeDirectory(path) catch {}
+}
+
+/// An empty directory tmp/io-save/<name>, with any earlier run's files removed.
+string ioFresh(string name) uses alloc, fs {
+    let dir = $"tmp/io-save/{name}"
+    ioWipe(dir)
+    Io.createDirectory("tmp") catch {}
+    Io.createDirectory("tmp/io-save") catch {}
+    Io.createDirectory(dir) catch {}
+    return dir
+}
+
+/// The entry names of `dir`, sorted.
+List<string> ioEntries(string dir) uses alloc, fs {
+    var names = List<string>()
+    let found = Io.listDir(dir) catch {
+        return names
+    }
+    for name in found {
+        names.append(name)
+    }
+    return names
+}
+
+/// `st_mode` and `st_size` of `path` (macOS arm64 `struct stat`, 144 bytes: st_mode (u16) at 4, st_size at 96), by
+/// stat, or by lstat when `link` is set. Both are -1 when the call fails.
+struct IoInfo {
+    i64 mode
+    i64 size
+}
+
+IoInfo ioInfo(string path, by bool link) uses alloc, fs {
+    let p = ioPath(path)
+    var info = List<u8>()
+    for _ in 0..144 {
+        info.append(0)
+    }
+    var ok = false
+    unsafe because "p and info are live for the call; stat writes at most sizeof(struct stat) bytes" {
+        if link {
+            ok = i64(ioLstat(p[0..].pointer, info.mutableSpan().pointer)) == 0
+        } else {
+            ok = i64(ioStat(p[0..].pointer, info.mutableSpan().pointer)) == 0
+        }
+    }
+    return IoInfo { mode: -1, size: -1 } unless ok
+    var size: i64 = 0
+    for i in 0..4 {
+        size += i64(info[96 + i]) * (1 << (8 * i))
+    }
+    return IoInfo { mode: i64(info[4]) + i64(info[5]) * 256, size: size }
+}
+
+string ioText(string path) uses alloc, fs {
+    return Io.readText(path) catch {
+        return "unreadable"
+    }
+}
+
+void ioPut(string path, to string content) uses alloc, fs {
+    Io.writeFile(path, content.bytes) catch {}
+}
+
+io.SaveResult ioSave(string path, from string content, for CancelSource? cancel) uses alloc, fs {
+    return io.save(to: path, from: content.bytes, for: cancel)
+}
+
+test "S1 new file: saved, content exact, one entry" {
+    let d = ioFresh("s1")
+    let r = ioSave($"{d}/doc.txt", from: "abc", for: null)
+    assert(r.outcome == .saved)
+    assert(r.error == "")
+    assert(ioText($"{d}/doc.txt") == "abc")
+    let names = ioEntries(d)
+    assert(names.length == 1)
+    assert(names[0] == "doc.txt")
+}
+
+test "S2 replace: new content, one entry" {
+    // fsync is not observable from these tests; the helper calls it before the rename and on the directory after.
+    let d = ioFresh("s2")
+    ioPut($"{d}/doc.txt", to: "old")
+    let r = ioSave($"{d}/doc.txt", from: "new", for: null)
+    assert(r.outcome == .saved)
+    assert(ioText($"{d}/doc.txt") == "new")
+    let names = ioEntries(d)
+    assert(names.length == 1)
+    assert(names[0] == "doc.txt")
+}
+
+test "S3 cancelled: old content, temp removed" {
+    let d = ioFresh("s3")
+    ioPut($"{d}/doc.txt", to: "old")
+    let source = CancelSource()
+    source.cancel()
+    let r = ioSave($"{d}/doc.txt", from: "new", for: source.share())
+    assert(r.outcome == .cancelled)
+    assert(r.error == "")
+    assert(ioText($"{d}/doc.txt") == "old")
+    let names = ioEntries(d)
+    assert(names.length == 1)
+    assert(names[0] == "doc.txt")
+}
+
+test "S4 failure at rename: directory target kept, temp removed" {
+    let d = ioFresh("s4")
+    Io.createDirectory($"{d}/doc.txt") catch {}
+    ioPut($"{d}/doc.txt/keep", to: "k")
+    let r = ioSave($"{d}/doc.txt", from: "new", for: null)
+    assert(r.outcome == .failed)
+    assert(r.error == "rename")
+    let inner = ioEntries($"{d}/doc.txt")
+    assert(inner.length == 1)
+    assert(inner[0] == "keep")
+    let outer = ioEntries(d)
+    assert(outer.length == 1)
+    assert(outer[0] == "doc.txt")
+}
+
+test "S5 failure at create: no directory" {
+    let d = ioFresh("s5")
+    let r = ioSave($"{d}/missing/doc.txt", from: "new", for: null)
+    assert(r.outcome == .failed)
+    assert(r.error == "create")
+}
+
+test "S6 file system: this Mac is atomic" {
+    let d = ioFresh("s6")
+    assert(io.atomicReplace(at: d) == true)
+}
+
+test "S6 atomicName by type name" {
+    assert(io.atomicName("apfs") == true)
+    assert(io.atomicName("hfs") == true)
+    assert(io.atomicName("smbfs") == false)
+    assert(io.atomicName("msdos") == false)
+    assert(io.atomicName("exfat") == false)
+    assert(io.atomicName("nfs") == false)
+}
+
+test "S7a makeTemp: name, empty regular file, one extra entry" {
+    let d = ioFresh("s7a")
+    ioPut($"{d}/doc.txt", to: "old")
+    let made = io.makeTemp(d, for: "doc.txt") ?? ""
+    let prefix = $"{d}/.doc.txt."
+    assert(made.length == prefix.length + 6)
+    var same: i64 = 0
+    let a = made.bytes
+    let b = prefix.bytes
+    for i in 0..b.length {
+        same += 1 if a[i] == b[i]
+    }
+    assert(same == b.length)
+    let info = ioInfo(made, by: false)
+    assert((info.mode & 61440) == 32768)
+    assert(info.size == 0)
+    assert(ioEntries(d).length == 2)
+}
+
+test "S7b mode kept: 0o600 target stays 0o600" {
+    let d = ioFresh("s7b")
+    ioPut($"{d}/doc.txt", to: "old")
+    let p = ioPath($"{d}/doc.txt")
+    unsafe because "p is live for the call" {
+        let _ = ioChmod(p[0..].pointer, c_ushort(384))
+    }
+    let r = ioSave($"{d}/doc.txt", from: "new", for: null)
+    assert(r.outcome == .saved)
+    assert(ioText($"{d}/doc.txt") == "new")
+    assert((ioInfo($"{d}/doc.txt", by: false).mode & 4095) == 384)
+}
+
+test "S7c new file mode: 0o644" {
+    let d = ioFresh("s7c")
+    let r = ioSave($"{d}/doc.txt", from: "new", for: null)
+    assert(r.outcome == .saved)
+    assert((ioInfo($"{d}/doc.txt", by: false).mode & 4095) == 420)
+}
+
+test "S8 empty data: empty file, one entry" {
+    let d = ioFresh("s8")
+    ioPut($"{d}/doc.txt", to: "old")
+    let r = ioSave($"{d}/doc.txt", from: "", for: null)
+    assert(r.outcome == .saved)
+    assert(ioInfo($"{d}/doc.txt", by: false).size == 0)
+    assert(ioEntries(d).length == 1)
+}
+
+test "S9 symlink target is replaced by a regular file" {
+    let d = ioFresh("s9")
+    ioPut($"{d}/real.txt", to: "old")
+    let target = ioPath("real.txt")
+    let link = ioPath($"{d}/doc.txt")
+    unsafe because "target and link are live for the call" {
+        let _ = ioSymlink(target[0..].pointer, link[0..].pointer)
+    }
+    let r = ioSave($"{d}/doc.txt", from: "new", for: null)
+    assert(r.outcome == .saved)
+    assert((ioInfo($"{d}/doc.txt", by: true).mode & 61440) == 32768)
+    assert(ioText($"{d}/doc.txt") == "new")
+    assert(ioText($"{d}/real.txt") == "old")
+}
