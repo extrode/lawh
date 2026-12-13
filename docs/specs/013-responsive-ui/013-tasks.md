@@ -13,7 +13,7 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
   `tests/run-clock.test.byn` — covers: R11 — done when: `advance(ms)` and `runReady()` drive timers and tasks; R11's
   acceptance (a 2 s task finishes in under 100 ms wall time). (Done 2026-12-13: `run.advance`, `run.runReady` in
   `src/kit/ui/run/clock.byn`; a fake `tick` sleeps to its time. 26 `T2:` tests ran in 0.74 s, the 2 s one included.)
-- [ ] T3 Frame loop with heartbeat — files: `src/kit/ui/run/loop.byn`, `tests/run-loop.test.byn` — covers: R1, R3c,
+- [x] T3 Frame loop with heartbeat — files: `src/kit/ui/run/loop.byn`, `tests/run-loop.test.byn` — covers: R1, R3c,
   R12 — done when: the loop runs ready UI fibers, drains completions, styles, lays out, paints, commits, then waits with
   the next timer deadline; heartbeat and phase breadcrumb in an `Atomic`; demos run on it unchanged (demo-check).
 - [ ] T4 Completion channel and wake — files: `src/kit/ui/run/loop.byn`, `src/kit/platform/macos/appkit.byn` —
