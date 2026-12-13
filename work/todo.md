@@ -214,3 +214,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 013 T11: `src/kit/ui/run/watchdog.byn` binds `sysctl` with a Darwin `struct kinfo_proc` layout (648 bytes, `p_flag` at 32) in platform-neutral kit code; P7 needs a per-OS debugger check.
 - 013 T11: any future native modal call (`runModal`, `popUpMenu…`, open/save panel) must bump the modal counter (`Platform.shareModal`) around it; today only the two `sendEvent:` calls in appkit.byn do, and P8 must narrow them.
 - 013 T11: `driver/scope/main.byn` named in the T11 criteria does not exist; `driver/hang` copies `driver/wake`.
+- 013 T12: `Ui.frame` redraws and presents on every call with a size (no "nothing changed" skip, despite its doc), so only a frame before the first `resize` writes no style/layout/paint/commit trace; T12-4 tests that case. The driver/* mains that do not use `UiLoop` write only `input` and no `handler <name>` line for the app's own handler.
