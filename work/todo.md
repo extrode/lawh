@@ -233,3 +233,5 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 013 T16: R9's table/tree half waits on those controls; `src/kit/ui/control/` has only the list.
 - 013 port (platform split, plan 2026-12-12-007): `tests/locale-catalog.test.byn:203` and `driver/wake/main.byn:17` still bind macOS-only `clock_gettime_nsec_np`; port them to `HandlerBudget.now()` so they build off macOS. `src/kit/driver/mac.byn:119` is the macOS driver and stays.
 - 013 T17b: when the kit gets marked text (IME), the area pool (`Ui.syncArea`) holds the composition's row as a list holds its focused row; today no row is held.
+- kit.io save (2026-12-14): the constants in `src/kit/io/save.byn` (`O_CLOEXEC` 0x1000000, `F_FULLFSYNC` 51, the errno values) are macOS-only and the module is not gated; gate or port it before a non-macOS build.
+- tests/io-save.test.byn S11 (2026-12-14): expects `fullSync == true`, which holds only on APFS/HFS+ tmp dirs; make it conditional on the file system.
