@@ -4,4 +4,5 @@ Exactly **one** task, the next one to start, pulled from `../tasklist.md` when t
 advances. The full task list for this body of work is `../tasklist.md`; the unscheduled backlog is
 `../todo.md`; where the project is going is `../milestones.md`.
 
-- P3 `kit.platform` over FFI (`../tasklist.md`): waits for Bayān FFI (`fix/023-ffi-b2`) in a release.
+- P8 macOS callback backend with live-resize reflow (`../tasklist.md`, plan
+  `docs/plans/2026-12-11-006-callback-backend.md`): owner 2026-12-13, next after 013 merges.

@@ -6,13 +6,8 @@ Exactly **one** task, the one being worked on right now. Not a list: the list is
 and this is a window onto one entry of it. If two things are genuinely in flight, that is a fact
 worth seeing here rather than hiding, but it is the exception.
 
-- P3 `kit.platform` over Bayān FFI (`docs/plans/2026-12-11-004-ffi-platform.md`), branch `feat/p3-ffi-platform`,
-  built with the land compiler; merges after the pin moves to a tag with FFI. P2 waits on the same tag.
-- UI test framework (`docs/plans/2026-12-11-005-ui-tests.md`), branch `feat/p5-ui-tests` off P3; merges after P3.
-
-- Spec 007 UI driver (`docs/specs/007-ui-driver/007-plan.md`), branch `feat/007-ui-driver`: /implement T1-T19.
-
-- Spec 012 localization (`docs/specs/012-localization/012-tasks.md`), branch `feat/012-localization`: /implement.
+- Spec 013 responsive UI (`docs/specs/013-responsive-ui/013-tasks.md`), branch `feat/013-responsive-ui`: every task
+  but T14 built and reviewed (loops 1–3). T14 (budgets) waits on the owner's handler-budget (R2) decision.
 
 Log (one line every 2 hours, newest last):
 
@@ -30,3 +25,4 @@ Log (one line every 2 hours, newest last):
 - 2026-12-11 Bayān owner chose `@link(framework: "...", os: .macos)` for 0.5.3 (`comptime if` later). On the 0.5.3 pin: add `os: .macos` to the five `@link` lines in `src/kit/platform/appkit.byn`, check a linux-x64 build of `demo/window`, then merge.
 - 2026-12-11 Spec 006 (text-editing defaults) done on `feat/006-text-editing-defaults`: 174 binding rows, 878 tests, 15 native scripts, laws L015–L017 proven; merges into `feat/caret-editing`. Next: spec 007 (UI driver, drafted) and spec 008 (text-rendering conformance, research in).
 - 2026-12-11 Building spec 011 (standard controls) on `feat/011-standard-controls`: docs/specs/011-standard-controls/011-tasks.md, M2 first (T1 budget run, T2 style/node prerequisites).
+- 2026-12-14 013: T15 native latency on mb1 (click 172 µs, key 2151 µs, focus 4136 µs median), full review F1–F16 + G1–G6 fixed, 1844 tests; T14 blocked on R2.
