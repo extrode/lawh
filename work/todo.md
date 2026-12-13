@@ -209,9 +209,7 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - present.byn:117: inside a clipped chunk every glyph is sent, even far outside the clip; cull by clip bounds to keep long scrolled text cheap (same review).
 - 013 T10 (`src/kit/ui/run/budget.byn`): the 50 ms wall-clock handler budget can flake the suite under CPU contention (L027 failed at `budget frame 90ms layout` with 8 jobs at load ~30, passes with `--jobs 1`) until T14 measures the real budget.
 - 013 T10: UI tests that read `calls` without `UiTest.frames` (e.g. `UiTest.pointers`) don't fail on `budget` lines yet; T20 (prove L031) closes it.
-- 013 T10: `src/kit/ui/run/budget.byn` binds `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`, a Darwin-only symbol, in platform-neutral kit code; P7 (Windows) needs a per-OS clock (move it behind `kit.platform`).
 - 013 T10 made `Ui.handle` and `Ui.passOn` declare `uses alloc, console` (for `Platform.report`); callers that declare only `uses alloc` (Midad) stop compiling; note it in the CHANGELOG at merge.
-- 013 T11: `src/kit/ui/run/watchdog.byn` binds `sysctl` with a Darwin `struct kinfo_proc` layout (648 bytes, `p_flag` at 32) in platform-neutral kit code; P7 needs a per-OS debugger check.
 - 013 T11: any future native modal call (`runModal`, `popUpMenu…`, open/save panel) must bump the modal counter (`Platform.shareModal`) around it; today only the two `sendEvent:` calls in appkit.byn do, and P8 must narrow them.
 - 013 T11: `driver/scope/main.byn` named in the T11 criteria does not exist; `driver/hang` copies `driver/wake`.
 - 013 T12: `Ui.frame` redraws and presents on every call with a size (no "nothing changed" skip, despite its doc), so only a frame before the first `resize` writes no style/layout/paint/commit trace; T12-4 tests that case. The driver/* mains that do not use `UiLoop` write only `input` and no `handler <name>` line for the app's own handler.
@@ -227,3 +225,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 013 T7 (Neon verify): `wantCloseRequests` sets the process-wide NSApp delegate per host; a second window's host would take quit requests from the first. Revisit with multi-window (P8).
 - 013 T7 (Neon verify): `CloseGuard.check` calls `showBusy(on: false)` then `closeWindow()` back to back; check the sheet's end animation does not outlive its parent window (P8 callback backend).
 - 013 T16: R9's table/tree half waits on those controls; `src/kit/ui/control/` has only the list.
+- 013 port (platform split, plan 2026-12-12-007): `tests/locale-catalog.test.byn:203` and `driver/wake/main.byn:17` still bind macOS-only `clock_gettime_nsec_np`; port them to `HandlerBudget.now()` so they build off macOS. `src/kit/driver/mac.byn:119` is the macOS driver and stays.

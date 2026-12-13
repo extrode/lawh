@@ -33,4 +33,14 @@ for f in $(git ls-files '*main.byn' | grep -v '^tests/'); do
     status=1
   fi
 done
+# Everything outside kit.platform.macos must build for the other targets (plan 2026-12-12-007).
+for target in linux-x64 windows-x64; do
+  if log=$("$bayan" build tools/budget/main.byn --target "$target" -o "$out/budget-$target" 2>&1); then
+    echo "ok tools/budget/main.byn --target $target"
+  else
+    echo "FAIL tools/budget/main.byn --target $target"
+    echo "$log" | grep -m1 '^error' | sed 's/^/  /'
+    status=1
+  fi
+done
 exit $status
