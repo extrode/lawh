@@ -37,7 +37,7 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
 - [x] T9 UI-thread ownership — files: `src/kit/ui/node/`, tests — covers: R5 — done when: every tree mutation entry
   point checks the UI thread id; a mutation from a worker is rejected (test); passing `ref Ui` to a compute worker fails
   to compile (negative compile test, Bayān sendability).
-- [ ] T10 Handler budget — files: `src/kit/ui/run/budget.byn`, `src/kit/ui/testkit/`, tests — covers: R2, R3c — done
+- [x] T10 Handler budget — files: `src/kit/ui/run/budget.byn`, `src/kit/ui/testkit/`, tests — covers: R2, R3c — done
   when: a handler over budget is reported with name, duration and phase in development builds and fails the UI test;
   R2's acceptance (500 ms loop in a click handler fails, naming it); R3's acceptance met by this report (tier (a) not
   available, see plan).
