@@ -32,6 +32,31 @@ queue / concurrent are a small state machine in the task, not in each app.
 move threads, so the UI thread stays the main thread and only the work moves. A thread per task loses cancellation
 scopes and costs more than a fiber.
 
+## Design after the T1 probes (2026-12-13)
+
+The probes (`docs/lessons/for-ai.md`, 2026-12-13 spec 013 entries) change the shape of the task API, not what it
+does:
+
+- **No stored callbacks.** Bayān 0.5.3 cannot store a capturing closure (BYN3223), and a struct with a function field
+  is not sendable (BYN6017). So there is no `onResult { … }`. A finished task shows up as a `wake` event on the
+  platform's one queue, and the app takes the results with `task.take()`, the same way it reads `control` events today.
+  The work function is passed once, when the app spawns the task's executor fiber (`run.serve`) in its loop scope.
+  Jobs carry only data: the input, the generation and a `CancelSource`.
+- **No non-blocking receive.** There is no `tryReceive`, so each results channel is paired with an atomic count the
+  sender bumps after it sends. `take()` receives exactly that many items and never parks the UI thread.
+- **Fibers on the UI thread run only when the loop yields.** `MacHost.next` blocks in C, and fiber timers do not
+  shorten the AppKit wait. So the loop yields once per turn and, while any task runs, caps its wait at a few
+  milliseconds. With nothing running it waits idle. Compute results also post an application-defined event
+  (`postEvent:atStart:` from the worker thread; probe (c): 100 of 100 wakes), so a compute-only task wakes an idle
+  wait at once.
+- **The waker is generic, not `dyn`.** `comptime if` is not built, and `kit.platform` cannot call AppKit. So
+  `kit.platform` defines `interface IWaker` and a counting waker. `kit.platform.macos` adds one that also posts the
+  AppKit event, and `run.serve<…, W>` takes `W : IWaker`. Both bump the platform's wake count; `Platform.nextEvent`
+  returns one `wake` event when the count moved. The fake platform does the same, so tests see the event the window
+  would.
+- **Tier (a) stays unavailable.** A function type's `uses` bound is enforced only for `suspend` (BYN6005); `fs` and
+  `alloc` pass. R3's acceptance falls to R2's report, as planned.
+
 ## Tech / dependencies
 
 - **Bayān v0.5.3** (fibers, `scope { spawn }`, `scope(workers: .compute)`, cancellation, `shield`, channels with
