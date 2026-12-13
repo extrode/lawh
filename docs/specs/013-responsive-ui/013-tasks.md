@@ -34,7 +34,7 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
   temp beside target (`O_EXCL`), write, `fsync`, `rename`; cancel before rename leaves the old file; failure unlinks
   the temp; `notAtomic` on file systems other than local APFS/HFS+; R8's acceptance (window closes during a save: old or
   new content, never partial); the file systems tested are recorded.
-- [ ] T9 UI-thread ownership — files: `src/kit/ui/node/`, tests — covers: R5 — done when: every tree mutation entry
+- [x] T9 UI-thread ownership — files: `src/kit/ui/node/`, tests — covers: R5 — done when: every tree mutation entry
   point checks the UI thread id; a mutation from a worker is rejected (test); passing `ref Ui` to a compute worker fails
   to compile (negative compile test, Bayān sendability).
 - [ ] T10 Handler budget — files: `src/kit/ui/run/budget.byn`, `src/kit/ui/testkit/`, tests — covers: R2, R3c — done
