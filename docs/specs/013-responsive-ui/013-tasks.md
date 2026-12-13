@@ -44,7 +44,7 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
 - [x] T11 Hang watchdog — files: `src/kit/ui/run/watchdog.byn`, tests — covers: R10 — done when: past the threshold a
   development build reports the breadcrumb; never kills; paused during OS modal loops and with a debugger attached;
   UI tests fail on a hang report.
-- [ ] T12 Frame trace — files: `src/kit/ui/run/trace.byn`, tests — covers: R12 — done when: per frame, input time,
+- [x] T12 Frame trace — files: `src/kit/ui/run/trace.byn`, tests — covers: R12 — done when: per frame, input time,
   each handler and duration, style, layout, paint, commit are written through `--log-events`; a test reads them back.
 - [ ] T13 Busy without blocking — files: `src/kit/ui/control/progress.byn`, `button.byn`, tests — covers: R7 — done
   when: a control binds its busy look to `Task.status`; R7's acceptance (50 ms: no indicator; 2 s: indicator after the
