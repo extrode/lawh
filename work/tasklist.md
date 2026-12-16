@@ -84,6 +84,11 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   BYN3224, BYN1093 for 0.5.6 — done when: `scripts/install-bayan.sh` takes the release's SHA256SUMS, the suite,
   laws, generated-file checks, `scripts/build-check.sh` and demo-check pass on it, board line posted. 0.5.5 half
   done 2026-12-16 (`chore/bayan-055-pin`, merged to dev); 0.5.6 waits on its tag
-- [ ] P11 Midad consumes Lawh as a path dependency (user 2026-12-16) — done when: Lawh documents the consumer setup
+- [x] P11 Midad consumes Lawh as a path dependency (user 2026-12-16) — done when: Lawh documents the consumer setup
   (`docs/architecture/010-using-lawh.md`), a consumer smoke package builds against Lawh's public API through `Dep {
   path: }`, and the board has the ask for Midad to drop `scripts/vendor-lawh.sh`
+- [x] P12 Window calls for a document app (Midad's ask, board 2026-12-16): `Platform.setTitle`, `setEdited`, `alert`
+  (an `alertReply` event) and `chooseFile` (open and save panels, a `fileChosen` event) on every backend; the fake and
+  scripted ones record calls and take answers from script words (`alert:<n>`, `file:<hex>`, `file:cancel`) — done
+  2026-12-16 (`feat/p12-window-calls`): tests/platform-window-calls.test.byn; natively, the title, the alert and its reply,
+  and the save panel were seen on screen; accepting or cancelling a panel was not driven (the display was asleep)

@@ -329,8 +329,11 @@ struct NativeHost : IPlatformHost {
     bool driven = false
     List<string> script
     i64 scriptAt = 0
-    /// The UI loop's modal depth (`shareModal`), raised around `sendEvent:`.
+    /// The UI loop's modal depth (`shareModal`), raised around `sendEvent:` and while an alert or panel runs.
     Arc<Atomic<i64>> modal = Arc(Atomic(i64(0)))
+    /// The answers of alerts and panels (`alertReply`, `fileChosen`) and a driven window's script lines for them, given
+    /// before any other event.
+    List<PlatformEvent> replies
     /// A `text` line was put straight into the input view: the next turn reports it.
     bool told = false
     /// A window's input view: a transparent NSTextView, first responder, that composes typed text (dead keys,
@@ -385,7 +388,7 @@ struct NativeHost : IPlatformHost {
     i64 sheet = 0
 
     static NativeHost none() uses alloc {
-        return NativeHost { fonts: List<i64>(), script: List<string>(), said: List<string>(), overLanguages: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
+        return NativeHost { fonts: List<i64>(), replies: List<PlatformEvent>(), script: List<string>(), said: List<string>(), overLanguages: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
     }
 
     /// A window for the `--driver` test channel: shown but never active, as a driven one, with `ready <pid>
@@ -986,6 +989,11 @@ struct NativeHost : IPlatformHost {
             clearInput() if q.kind == .mouseDown
             return q
         }
+        if replies.length > 0 {
+            let r = replies[0]
+            replies.remove(from: 0, until: 1)
+            return r
+        }
         if driven {
             let d = drive()
             if d == 1 && told {
@@ -1030,6 +1038,12 @@ struct NativeHost : IPlatformHost {
             }
             if f.length == 2 && f[0] == "focus" {
                 unkeyed = f[1] == "out"
+                return 1
+            }
+            // A driven window shows no alert or panel (its run would wait for a person): the script answers them.
+            if f.length >= 1 && (f[0] == "alert-reply" || f[0] == "file-chosen") {
+                let r = platform.platformEvent(script[scriptAt - 1]) ?? panic($"kit.platform: cannot drive a window with `{script[scriptAt - 1]}`")
+                replies.append(r)
                 return 1
             }
             if f.length == 2 && f[0] == "wait" {
@@ -1529,6 +1543,85 @@ struct NativeHost : IPlatformHost {
             CFRelease(s)
             sheet = 0
         }
+    }
+
+    public void setTitle(ref this, string title) uses alloc {
+        unsafe because "window is this host's live NSWindow; setTitle: copies the string" {
+            let name = bitcast<c_void*>(nativeString(title))
+            callObj(bitcast<c_void*>(window), sel_registerName(c"setTitle:"), name)
+            CFRelease(name)
+        }
+    }
+
+    public void setEdited(ref this, bool on) {
+        unsafe because "window is this host's live NSWindow" {
+            callBool(bitcast<c_void*>(window), sel_registerName(c"setDocumentEdited:"), flag: on)
+        }
+    }
+
+    /// An NSAlert run app-modal (`runModal`; a sheet's completion handler is a block, which Bayān cannot make), its
+    /// answer queued as an `alertReply`. The UI loop's modal depth is raised while it runs, so the hang watchdog waits.
+    /// A driven window shows none: its script answers.
+    public void alert(ref this, string message, as string detail, for ReadOnlySpan<string> buttons) uses alloc {
+        return if driven
+        var i64 pressed = 0
+        unsafe because "the alert is made, run and released here; strings are copied by their setters" {
+            let pool = objc_autoreleasePoolPush()
+            let a = send0(send0(objc_getClass(c"NSAlert"), sel_registerName(c"alloc")), sel_registerName(c"init"))
+            let m = bitcast<c_void*>(nativeString(message))
+            callObj(a, sel_registerName(c"setMessageText:"), m)
+            CFRelease(m)
+            let d = bitcast<c_void*>(nativeString(detail))
+            callObj(a, sel_registerName(c"setInformativeText:"), d)
+            CFRelease(d)
+            for b in buttons {
+                let t = bitcast<c_void*>(nativeString(b))
+                let _ = sendForObj(a, sel_registerName(c"addButtonWithTitle:"), t)
+                CFRelease(t)
+            }
+            let _ = modal.value.add(1)
+            let r = sendForLong(a, sel_registerName(c"runModal"))
+            let _ = modal.value.add(-1)
+            // NSAlertFirstButtonReturn is 1000, the next button 1001, and so on.
+            pressed = i64(r) - 1000
+            CFRelease(a)
+            objc_autoreleasePoolPop(pool)
+        }
+        replies.append(PlatformEvent { kind: .alertReply, x: f64(pressed) })
+    }
+
+    /// NSOpenPanel (one file) or NSSavePanel run app-modal, as `alert` is; the path, or "" when cancelled, queued as a
+    /// `fileChosen`. A driven window shows none.
+    public void chooseFile(ref this, bool save, as string name) uses alloc {
+        return if driven
+        var path = ""
+        unsafe because "the panel is autoreleased in the pool pushed here; strings are copied by their setters" {
+            let pool = objc_autoreleasePoolPush()
+            let panel = save ? send0(objc_getClass(c"NSSavePanel"), sel_registerName(c"savePanel"))
+                             : send0(objc_getClass(c"NSOpenPanel"), sel_registerName(c"openPanel"))
+            if save {
+                let n = bitcast<c_void*>(nativeString(name))
+                callObj(panel, sel_registerName(c"setNameFieldStringValue:"), n)
+                CFRelease(n)
+            } else {
+                callBool(panel, sel_registerName(c"setCanChooseFiles:"), flag: true)
+                callBool(panel, sel_registerName(c"setCanChooseDirectories:"), flag: false)
+                callBool(panel, sel_registerName(c"setAllowsMultipleSelection:"), flag: false)
+            }
+            let _ = modal.value.add(1)
+            let r = sendForLong(panel, sel_registerName(c"runModal"))
+            let _ = modal.value.add(-1)
+            // NSModalResponseOK.
+            if i64(r) == 1 {
+                if let url = sendMaybe(panel, sel_registerName(c"URL")) {
+                    if let p = sendMaybe(url, sel_registerName(c"path")) {
+                        path = nativeText(bitcast<i64>(p))
+                    }
+                }
+            }
+            objc_autoreleasePoolPop(pool)
+        }
+        replies.append(PlatformEvent { kind: .fileChosen, text: path })
     }
 
     /// The quit was refused when asked (`applicationShouldTerminate:`); a yes now closes the window, which ends the

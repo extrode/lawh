@@ -64,11 +64,33 @@ Control events (`press`, `change`, `submit`, …) are posted to the same queue a
 `next` on a later turn. Work that waits on the OS or grows with the data goes to a task (`kit.ui.run`), never into the
 loop (009, laws L031 to L033).
 
+## Documents: title, edited mark, unsaved changes, files
+
+A document app (Midad) uses five `Platform` calls. Each one is recorded as a call. Each answer arrives later as an
+event, so the loop never waits on the user:
+
+| Call | Shows | Answer |
+|---|---|---|
+| `p.setTitle("notes.txt — Midad")` | The window's title | — |
+| `p.setEdited(on: true)` | The dot in the close button (unsaved changes) | — |
+| `p.wantCloseRequests(on: true)` | Close and quit ask first | `closeRequest`, `quitRequest` events |
+| `p.alert(message, as: detail, for: [save, dontSave, cancel])` | An alert with those buttons (first is the default; "Cancel" also takes Escape) | One `alertReply`, `x` the button index |
+| `p.chooseFile(save: false)` / `p.chooseFile(save: true, as: "Untitled.txt")` | The system open or save panel | One `fileChosen`, `text` the path, "" when cancelled |
+
+The close flow: on `closeRequest` with unsaved changes, call `alert`. On `alertReply` 0 save, then `closeWindow`; on 1
+call `closeWindow` at once; on 2 do nothing. The button words come from the app's catalog, in the user's language.
+
+On macOS the alert and the panels run app-modal (`runModal`; a sheet needs an Objective-C block, which Bayān cannot
+make yet). While one is open the window does not redraw, and the hang watchdog waits. A driven window
+(`--ui-script`) shows neither. A fake, scripted or driven run gives the answers from its script: `alert:<n>`,
+`file:<hex path>` and `file:cancel`, or the event lines `alert-reply <n>`, `file-chosen <hex>` and `file-chosen`.
+
 ## Testing an app
 
 Write `run(ref Platform p)` once and give it either `NativePlatform.open` or `UiTest.fake("tab,end,text:21,…", …)`.
 The fake prints every platform call (`shape`, `rrect`, glyph runs, `present`), so a test diffs those against a golden.
 Script words are listed in the panic of a bad one; plain Return is `text:0a`, not a key chord.
+`closeRequest` and `quitRequest` have no script word; give `Platform.fake(["close-request", …])` the event lines.
 
 ## Known gaps
 
