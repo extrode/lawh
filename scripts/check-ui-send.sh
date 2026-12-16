@@ -31,7 +31,7 @@ i64 work(@1@) uses suspend {
 
 void main() uses alloc, console, suspend {
     var ui = Ui.makeDefault(by: GlyphSource.synthetic())
-    var sent: i64 = 0
+    var i64 sent = 0
     scope(workers: .compute) {
         let job = spawn work(@2@)
         sent = job.join()
