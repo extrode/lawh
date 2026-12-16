@@ -8,7 +8,8 @@
 #       testdata/demo/caret-walk.txt. A second replay sends the other events the host sends (up/down, a
 #       shift-selection, backspace/delete, cmd-z/shift-cmd-z and a `text` insert), one frame each, diffed with
 #       testdata/demo/edit-keys.txt. The window demo (demo/window/) draws a wide, a narrow and a recoloured frame, diffed with
-#       testdata/demo/window.txt, after its compiled sheet is checked against window.css. Writes only under tmp/.
+#       testdata/demo/window.txt, after its compiled sheet is checked against window.css. The hello app (demo/hello/)
+#       greets on Return and on a click, diffed with testdata/demo/hello.txt. Writes only under tmp/.
 #       Exit 0 on a match, 1 otherwise. With --linux it only builds demo/platform-fake (kit.platform without
 #       kit.platform.macos) for linux-x64 to tmp/p3/platform-fake: exit 0 when it links.
 # use:  bash scripts/demo-check.sh [--linux]
@@ -100,3 +101,15 @@ fi
 frames=$(grep -c '^present$' tmp/demo/window-rescale.txt || true)
 [ "$frames" -eq 2 ] || { echo "demo-check: window demo drew $frames frames for a resize, a repeat and a rescale, expected 2" >&2; exit 1; }
 echo "demo-check: window demo, a rescale redraws in full (2 frames)"
+
+# The smallest app (demo/hello/, docs/architecture/010-using-lawh.md), built as an outside app is, through a path
+# dependency: Return in the field and a click on the button each greet what the field holds.
+hello=tmp/demo/hello
+"$bayan" build demo/hello/main.byn -o "$hello" >tmp/demo/hello-build.log 2>&1 || { cat tmp/demo/hello-build.log >&2; exit 1; }
+{ "$hello" --fake-host tab,end,text:21,text:0a; echo "--"; "$hello" --fake-host click:40x62; } > tmp/demo/hello.txt
+if diff -u testdata/demo/hello.txt tmp/demo/hello.txt; then
+  echo "demo-check: hello demo, Return and a click greet, match testdata/demo/hello.txt"
+else
+  echo "demo-check: hello demo output differs from testdata/demo/hello.txt" >&2
+  exit 1
+fi

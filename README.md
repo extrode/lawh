@@ -28,16 +28,22 @@ it through `kit.platform` alone. The contract FFI must cover: `docs/architecture
 
 ```
 bayan=$(bash scripts/install-bayan.sh)   # pinned Bayān 0.5.5 into tmp/bayan/, prints its path
-"$bayan" test                            # runs the test suite (98 tests, all pass, at 8fcdd1e)
+"$bayan" test                            # runs the test suite (1844 tests, all pass, on 0.5.5)
 bash scripts/check-unicode-tables.sh     # generated tables and test data match a fresh run
 bash scripts/check-panics.sh             # caller errors in tools/panics/ panic with their message
 ```
+
+## Use it from your app
+
+Add `deps: [Dep { name: "local/lawh", path: "../lawh" }]` to your `package.byn` and import `lawh.kit.…`. The
+smallest app is `demo/hello/`; the guide is `docs/architecture/010-using-lawh.md`.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `src/` | The library: `src/kit/ui/<name>/`, imported as `kit.ui.<name>` |
+| `src/` | The library: `src/kit/ui/<name>/`, imported as `kit.ui.<name>` (`lawh.kit.ui.<name>` from another package) |
+| `demo/` | Apps built on Lawh through a path dependency, each with its own `package.byn` |
 | `tests/` | `<name>.test.byn` tests and golden cases (golden images not created yet) |
 | `testdata/` | Vendored Unicode files, node and width golden data the generated tests come from |
 | `tools/` | Bayān generators for the Unicode tables and node goldens |

@@ -42,11 +42,12 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 - [x] P1 Smoke-test Bayān `feat/path-deps` against Lawh — done when: a consumer package builds Lawh's window demo
   through `Dep { name: "local/lawh", path: … }` and matches `testdata/demo/window.txt`; done 2026-12-10 (golden
   matches, `rev` at HEAD builds, a wrong sha fails BYN2864; grammar-lint finding on the board)
-- [ ] P2 Demos import Lawh through a path dep instead of the `kit` symlinks (`demo/*/kit`) — done when: each demo
+- [x] P2 Demos import Lawh through a path dep instead of the `kit` symlinks (`demo/*/kit`) — done when: each demo
   has a `package.byn` with `Dep { name: "local/lawh", path: "../.." }`, imports `lawh.kit.*`, demo-check passes;
   waits only for a Bayān tag with path deps (on Bayān local dev 4026e1f629, unpushed) and the pin move. Flat
   `demo/<name>/{package.byn,main.byn}` works and Lawh's grammar no longer leaks into consumers: verified 2026-12-11
-  on boomerang `fix/path-deps-lawh-followups` 7abb1babd9 (BYN1012 → runs; 14 BYN5014 → 0)
+  on boomerang `fix/path-deps-lawh-followups` 7abb1babd9 (BYN1012 → runs; 14 BYN5014 → 0); done 2026-12-16 on
+  the v0.5.5 pin (`feat/p2-demo-path-deps`: five demos, demo-check and l10n-check pass)
 - [x] P3 `kit.platform` over FFI: the five boundary calls as `extern c` AppKit calls
   (`docs/architecture/002-ffi-extern-declarations.md`), replacing the stdin/stdout transport — done when: the
   window and bidi-caret demos open from `bayan run` with no Swift process and demo-check passes; waits for Bayān
@@ -81,7 +82,8 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   Writing Direction menu, caret/selection at paragraph edges, torture tests — done when: the spec's criteria hold
 - [ ] P10 Pin Bayān v0.5.5, then v0.5.6 when tagged (user 2026-12-16) — L22 migration (`bayan format --input-forms`),
   BYN3224, BYN1093 for 0.5.6 — done when: `scripts/install-bayan.sh` takes the release's SHA256SUMS, the suite,
-  laws, generated-file checks, `scripts/build-check.sh` and demo-check pass on it, board line posted
+  laws, generated-file checks, `scripts/build-check.sh` and demo-check pass on it, board line posted. 0.5.5 half
+  done 2026-12-16 (`chore/bayan-055-pin`, merged to dev); 0.5.6 waits on its tag
 - [ ] P11 Midad consumes Lawh as a path dependency (user 2026-12-16) — done when: Lawh documents the consumer setup
   (`docs/architecture/010-using-lawh.md`), a consumer smoke package builds against Lawh's public API through `Dep {
   path: }`, and the board has the ask for Midad to drop `scripts/vendor-lawh.sh`
