@@ -85,6 +85,12 @@ make yet). While one is open the window does not redraw, and the hang watchdog w
 (`--ui-script`) shows neither. A fake, scripted or driven run gives the answers from its script: `alert:<n>`,
 `file:<hex path>` and `file:cancel`, or the event lines `alert-reply <n>`, `file-chosen <hex>` and `file-chosen`.
 
+## Drawing once per batch
+
+An app that draws after every event falls behind on a drag or a fast scroll, because the OS queues many moves between
+two frames. Handle the event, mark the view dirty, and draw only when `p.hasQueued()` is false. Fake and scripted runs
+report their script lines as not queued, so per-event frames and goldens stay as they were.
+
 ## Testing an app
 
 Write `run(ref Platform p)` once and give it either `NativePlatform.open` or `UiTest.fake("tab,end,text:21,…", …)`.
