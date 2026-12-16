@@ -42,11 +42,12 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 - [x] P1 Smoke-test Bayān `feat/path-deps` against Lawh — done when: a consumer package builds Lawh's window demo
   through `Dep { name: "local/lawh", path: … }` and matches `testdata/demo/window.txt`; done 2026-12-10 (golden
   matches, `rev` at HEAD builds, a wrong sha fails BYN2864; grammar-lint finding on the board)
-- [ ] P2 Demos import Lawh through a path dep instead of the `kit` symlinks (`demo/*/kit`) — done when: each demo
+- [x] P2 Demos import Lawh through a path dep instead of the `kit` symlinks (`demo/*/kit`) — done when: each demo
   has a `package.byn` with `Dep { name: "local/lawh", path: "../.." }`, imports `lawh.kit.*`, demo-check passes;
   waits only for a Bayān tag with path deps (on Bayān local dev 4026e1f629, unpushed) and the pin move. Flat
   `demo/<name>/{package.byn,main.byn}` works and Lawh's grammar no longer leaks into consumers: verified 2026-12-11
-  on boomerang `fix/path-deps-lawh-followups` 7abb1babd9 (BYN1012 → runs; 14 BYN5014 → 0)
+  on boomerang `fix/path-deps-lawh-followups` 7abb1babd9 (BYN1012 → runs; 14 BYN5014 → 0); done 2026-12-16 on
+  the v0.5.5 pin (`feat/p2-demo-path-deps`: five demos, demo-check and l10n-check pass)
 - [x] P3 `kit.platform` over FFI: the five boundary calls as `extern c` AppKit calls
   (`docs/architecture/002-ffi-extern-declarations.md`), replacing the stdin/stdout transport — done when: the
   window and bidi-caret demos open from `bayan run` with no Swift process and demo-check passes; waits for Bayān
