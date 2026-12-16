@@ -5,9 +5,10 @@ The task that just finished: merged into `dev`, not necessarily released. One ta
 `../tasklist.md` into `next`. When a release is tagged, the same work is summarised in
 `../../CHANGELOG.md`.
 
-- Spec 013 responsive UI (`docs/specs/013-responsive-ui/013-tasks.md`), branch `feat/013-responsive-ui`: tasks,
-  priorities and policies on the UI thread, handler budget (R2, 12 ms of UI-thread CPU time, decision 005), hang
-  watchdog, busy look, 100k-row list and 1 MB text; review loops 1–3 fixed; 1844 tests, laws hold. Merged 2026-12-16.
+- P2, P11, P12 (2026-12-16): demos take Lawh through a path dependency; `demo/hello` and
+  `docs/architecture/010-using-lawh.md` for outside apps, the Midad path-dep ask on the board; window calls for a
+  document app (`setTitle`, `setEdited`, `alert`, `chooseFile`). Also the text-area RTL rows fix (013 T17b
+  regression). P10's 0.5.5 half merged (66f19d0); its 0.5.6 half waits on the tag.
 
 Log:
 
