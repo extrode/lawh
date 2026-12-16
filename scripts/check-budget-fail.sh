@@ -29,8 +29,8 @@ import kit.ui.style
 import kit.ui.testkit
 
 void spin(i64 ms) {
-    let start = run.HandlerBudget.now()
-    while run.HandlerBudget.now() - start < ms * 1000000 {
+    let start = run.HandlerBudget.cpuNow()
+    while run.HandlerBudget.cpuNow() - start < ms * 1000000 {
     }
 }
 

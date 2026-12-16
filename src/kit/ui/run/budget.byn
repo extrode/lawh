@@ -1,6 +1,8 @@
-/// The handler budget (spec 013 R2, T10): a UI handler that runs past it is reported with its name, its duration and
-/// its phase. Time is wall time from the monotonic `CLOCK_UPTIME_RAW` clock, not `Uptime`: under `bayan test`
-/// (Io.Simulated) `Uptime.now()` reads the virtual clock, which does not move while a handler loops.
+/// The handler budget (spec 013 R2, T10, T14): a UI handler that runs past it is reported with its name, its duration
+/// and its phase. A span is charged the UI thread's CPU time (`CLOCK_THREAD_CPUTIME_ID`), so a loaded host that
+/// deschedules the thread does not fail a UI test (decision 2026-12-16-005); a thread blocked past the hang threshold
+/// is R10's (wall clock). `now` is the monotonic wall clock, not `Uptime`: under `bayan test` (Io.Simulated)
+/// `Uptime.now()` reads the virtual clock, which does not move while a handler loops.
 import kit.platform
 
 @link("winpthread", os: .windows)
@@ -14,8 +16,16 @@ const budgetClockMonotonic: i32 = 1
 /// time.h `CLOCK_UPTIME_RAW` on macOS: a monotonic clock that stops while the machine sleeps.
 const budgetClockUptimeRaw: i32 = 8
 
-/// The handler budget, in milliseconds. Provisional until T14 measures R1 and R2 on the reference machine.
-const handlerBudgetMs: i64 = 50
+/// time.h `CLOCK_THREAD_CPUTIME_ID` on macOS. Linux and MinGW have no clock 16 (the call fails there) and use 3.
+const budgetClockThreadCpuMac: i32 = 16
+
+/// `CLOCK_THREAD_CPUTIME_ID` on Linux and MinGW.
+const budgetClockThreadCpu: i32 = 3
+
+/// The handler budget in milliseconds of UI-thread CPU time (R2, T14): below R1's frame (16.7 ms at 60 Hz) and the
+/// hang threshold (R10). Measured handlers take under 0.5 ms and whole frames under 4 ms on the reference hosts
+/// (`docs/architecture/009-responsive-ui.md`).
+const handlerBudgetMs: i64 = 12
 
 /// Where a handler span runs: the kit's input handling, a frame's layout, draw and commit, or an app's handler.
 public enum BudgetPhase {
@@ -57,6 +67,10 @@ public struct HandlerBudget {
     BudgetPhase phase = .handler
     /// When the open span began (`now`), -1 when none is open.
     i64 start = -1
+    /// The UI thread's CPU time when the open span began (`cpuNow`).
+    i64 cpuStart = 0
+    /// The wall time the last `pause` took off its span, given back by `resume` so `lastNs` covers the whole span.
+    i64 pausedWall = 0
     /// The duration in nanoseconds of the span the last `end` closed, -1 when that `end` had no span open (spec 013 T12).
     public i64 lastNs = -1
 
@@ -69,6 +83,17 @@ public struct HandlerBudget {
             }
         }
         // tv_nsec is a C long: 32 bits on Windows, so only the low 32 bits of the second word count.
+        return spec[0] * 1000000000 + (spec[1] & 0xFFFFFFFF)
+    }
+
+    /// The calling thread's CPU time, in nanoseconds: what a span is charged.
+    public static i64 cpuNow() {
+        var spec = [i64(0), 0]
+        unsafe because "spec holds a 16-byte, 8-aligned timespec, which clock_gettime writes" {
+            if i64(budgetClockGet(c_int(budgetClockThreadCpuMac), spec.mutableSpan().pointer)) != 0 {
+                let _ = budgetClockGet(c_int(budgetClockThreadCpu), spec.mutableSpan().pointer)
+            }
+        }
         return spec[0] * 1000000000 + (spec[1] & 0xFFFFFFFF)
     }
 
@@ -150,6 +175,7 @@ public struct HandlerBudget {
         this.name = name
         this.phase = phase
         start = HandlerBudget.now()
+        cpuStart = HandlerBudget.cpuNow()
     }
 
     /// Renames the open span.
@@ -157,28 +183,31 @@ public struct HandlerBudget {
         this.name = name
     }
 
-    /// Closes the open span without a report and returns how long it ran, in nanoseconds (0 when none is open):
+    /// Closes the open span without a report and returns the CPU time it used, in nanoseconds (0 when none is open):
     /// `resume` opens it again, so time between the two is not counted.
     public i64 pause(ref this) {
         return 0 if start < 0
-        let ran = HandlerBudget.now() - start
+        let ran = HandlerBudget.cpuNow() - cpuStart
+        pausedWall = HandlerBudget.now() - start
         start = -1
         return ran
     }
 
-    /// Opens a span named `name` in `phase` that has already run `ranNs` nanoseconds (what `pause` returned).
+    /// Opens a span named `name` in `phase` that has already used `ranNs` nanoseconds of CPU (what `pause` returned).
     public void resume(ref this, string name, at BudgetPhase phase, by i64 ranNs) {
         begin(name, at: phase)
-        start -= ranNs
+        cpuStart -= ranNs
+        start -= pausedWall
+        pausedWall = 0
     }
 
-    /// Closes the open span: its report when it ran `limitMs` or more in a development build (kept in `reports`),
-    /// else null, as with no span open.
+    /// Closes the open span: its report when it used `limitMs` or more of CPU in a development build (kept in
+    /// `reports`), else null, as with no span open. `lastNs` is the span's wall time (the latency trace).
     public BudgetReport? end(ref this) uses alloc {
         lastNs = -1
         return null if start < 0
-        let elapsed = HandlerBudget.now() - start
-        lastNs = elapsed
+        let elapsed = HandlerBudget.cpuNow() - cpuStart
+        lastNs = HandlerBudget.now() - start
         start = -1
         return null if !development || elapsed < limitMs * 1000000
         let r = BudgetReport { name: name, ms: elapsed / 1000000, phase: phase }

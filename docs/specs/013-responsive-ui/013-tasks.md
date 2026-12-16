@@ -49,9 +49,10 @@ Laws: the spec's L-a..L-c are L031-L033 here (L027-L030 are spec 012's).
 - [x] T13 Busy without blocking — files: `src/kit/ui/control/progress.byn`, `button.byn`, tests — covers: R7 — done
   when: a control binds its busy look to `Task.status`; R7's acceptance (50 ms: no indicator; 2 s: indicator after the
   delay, window still resizes and closes; cancel reachable).
-- [ ] T14 Budgets measured — files: `tools/budget/`, `docs/architecture/<next>-responsive-ui.md` — covers: R1, R2,
+- [x] T14 Budgets measured — files: `tools/budget/`, `docs/architecture/<next>-responsive-ui.md` — covers: R1, R2,
   R7, R10 — done when: R1 fraction, R2 budget, R7 delay and R10 threshold measured on the reference machine, recorded,
-  ordered R2 < R1 < R10, and wired into T10/T11/T13 constants.
+  ordered R2 < R1 < R10, and wired into T10/T11/T13 constants. (Done 2026-12-16: R2 12 ms of CPU time, R1 one
+  frame, R7 300 ms, R10 2 s; decision `docs/decisions/2026-12-16-005-handler-budget-cpu-time.md`.)
 - [x] T15 Input-to-commit measurement — files: `src/kit/ui/run/loop.byn`, `src/kit/platform/macos/appkit.byn` —
   covers: R1 — done when: commit time minus `NSEvent.timestamp` recorded per input in the trace; a real-window run
   stays within the R1 budget for click, key and focus.

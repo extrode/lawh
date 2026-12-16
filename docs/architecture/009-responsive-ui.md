@@ -88,11 +88,12 @@ kind)` on each `closeRequest` and `quitRequest` event and `check(ref p)` after e
 
 ## Budgets, hang report and busy indicator
 
-These values are as the code has them today. Provisional: T14 measures them on the reference host and replaces these.
+Set by T14 from the measurements below (decision `docs/decisions/2026-12-16-005-handler-budget-cpu-time.md`). R1 is
+one frame interval (16.7 ms at 60 Hz), input to commit.
 
 | Constant | Value | File | Meaning |
 |---|---|---|---|
-| `handlerBudgetMs` | 50 | `budget.byn` | A handler span of this many ms or more is reported. |
+| `handlerBudgetMs` | 12 | `budget.byn` | A handler span that uses this many ms of UI-thread CPU time or more is reported. |
 | `hangThresholdMs` | 2000 | `watchdog.byn` | The UI thread out of its event loop this long is reported; stays above the handler budget. |
 | `busyShowAfterMs` | 300 | `busy.byn` | Work runs this long before progress shows. |
 
@@ -114,8 +115,8 @@ is from before `ui.handle` to the end of `endFrame`. Built binaries, 30 runs eac
 
 Hosts: wlt1 (Windows x64, headless, the slowest host and the reference for headless budgets); mb1 (MacBookPro18,2).
 The fake measurer does no real shaping, so real-window commits cost more; T15 measures those. The ordering R2 < R1 <
-R10 puts the handler budget under one frame (16.7 ms at 60 Hz). On a wall clock that budget fails UI tests under
-parallel load (L027 once failed at 54 ms against 50), so the constants above stay until that is decided.
+R10 puts the handler budget under one frame (16.7 ms at 60 Hz). On a wall clock that budget failed UI tests under
+parallel load (L027 once failed at 54 ms against 50), so spans are charged the thread's CPU time instead.
 
 ### Measured (T15, 2026-12-14, mb1, real window)
 
@@ -130,11 +131,11 @@ Microseconds; the host's load average was 64 during the run, so these are upper 
 | key (letter, `text`) | `driver/field` | 30 | 2151 | 3457 | 6759 |
 | focus (Tab) | `demo/gallery` 900x640 | 30 | 4136 | 5490 | 6430 |
 
-Every p95 is under one 60 Hz frame (16,667 µs), the script's provisional R1 budget; R1's own figure waits on the same
-decision as the handler budget.
+Every p95 is under one 60 Hz frame (16,667 µs), R1's budget.
 
-A budget overrun: `HandlerBudget` times one span at a time on a monotonic wall clock (not `Uptime`, which is the
-virtual clock under test and does not move while a handler loops). `UiLoop.next` opens the span of each event, named by
+A budget overrun: `HandlerBudget` charges one span at a time the UI thread's CPU time (`cpuNow`,
+`CLOCK_THREAD_CPUTIME_ID`; not `Uptime`, which is the virtual clock under test and does not move while a handler
+loops), and keeps its wall time in `lastNs` for the latency trace. `UiLoop.next` opens the span of each event, named by
 its event kind (`key`, `mouseDown`, ...; `UiLoop.name` renames it), and `frame` or `endTurn` closes it. Kit input,
 layout, draw and commit are spans too (`BudgetPhase`). A span at or over the limit in a development build gives a
 `BudgetReport`, and `Platform.report` is given `budget <name> <ms>ms <phase>`. `UiTest.frames` panics on a `budget `
