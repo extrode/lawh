@@ -79,3 +79,9 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   alignment in fields and areas (UAX #9 P2/P3 per paragraph, like `unicode-bidi: plaintext`), an "Insert Unicode
   control character" context submenu (LRM RLM ZWJ ZWNJ ZWSP LRE RLE LRO RLO PDF LRI RLI FSI PDI), the macOS Edit >
   Writing Direction menu, caret/selection at paragraph edges, torture tests — done when: the spec's criteria hold
+- [ ] P10 Pin Bayān v0.5.5, then v0.5.6 when tagged (user 2026-12-16) — L22 migration (`bayan format --input-forms`),
+  BYN3224, BYN1093 for 0.5.6 — done when: `scripts/install-bayan.sh` takes the release's SHA256SUMS, the suite,
+  laws, generated-file checks, `scripts/build-check.sh` and demo-check pass on it, board line posted
+- [ ] P11 Midad consumes Lawh as a path dependency (user 2026-12-16) — done when: Lawh documents the consumer setup
+  (`docs/architecture/010-using-lawh.md`), a consumer smoke package builds against Lawh's public API through `Dep {
+  path: }`, and the board has the ask for Midad to drop `scripts/vendor-lawh.sh`

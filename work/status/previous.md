@@ -5,45 +5,25 @@ The task that just finished: merged into `dev`, not necessarily released. One ta
 `../tasklist.md` into `next`. When a release is tagged, the same work is summarised in
 `../../CHANGELOG.md`.
 
-- P5e controls gallery demo (`docs/plans/2026-12-13-008-controls-gallery.md`), branch `feat/p5e-gallery`: one window
-  with every 011 control, live en/ar/pseudo switch (`Ui.chooseLocale`), `tests/ui-gallery.test.byn` (T1–T8), headless
-  golden `gallery-en`, native case `gallery-switch`. Run it with `scripts/gallery-macos.sh`.
-- Phase 0 headless core (archived tasklist `../archive/2026-12-10-phase-0-headless-core.md`): specs 001–005,
-  renderer (003), layout (004), style compiler (005) built; laws L001–L013 enacted and proven; first styled window
-  through the Swift host; Bayān pin v0.5.1. Summary in `../../CHANGELOG.md` under Unreleased.
+- Spec 013 responsive UI (`docs/specs/013-responsive-ui/013-tasks.md`), branch `feat/013-responsive-ui`: tasks,
+  priorities and policies on the UI thread, handler budget (R2, 12 ms of UI-thread CPU time, decision 005), hang
+  watchdog, busy look, 100k-row list and 1 MB text; review loops 1–3 fixed; 1844 tests, laws hold. Merged 2026-12-16.
 
-Phase 0 log:
+Log:
 
-- 2026-12-10 07:39 merged to dev: D1–D5 demo (caret stops, demo program, macOS host, `scripts/demo-macos.sh`); 106
-  tests, demo-check 42/42; screenshot sent. Blocking the demo: nothing. Open: `docs/stale-facts` (ccc) to collect.
-  FFI is Bayān's (`feat/023-ffi`); Lawh waits for its emission run.
-- 2026-12-10 08:04 merged to dev: review fix of 43e3f68..3aa24a2 (`fix/review-2026-12-10-1`), `docs/stale-facts`,
-  `feat/thin-host` (user's host conditions: `kit.platform` boundary, Lawh lays out and the Swift host only shapes,
-  draws and sends events; contract `docs/architecture/001-platform-boundary.md`); 115 tests, demo-check 44 keys.
-  Blocking the demo: nothing. Next when bayan posts FFI (1)–(6) on the board: replace the Swift host.
-- 2026-12-10 10:00 merged to dev: `feat/host-editing-input` (midad ask: editing keys, `text <hex>` events, program
-  args), `fix/host-rtl-space-order` (pen starts at the leftmost glyph; `scripts/host-check.sh`),
-  `docs/architecture/002-ffi-extern-declarations.md` (FFI run 2 acceptance, items 7–12 on the board),
-  `feat/platform-utf16-map`; 117 tests, demo-check 44 keys. T1–T3 specs await owner approval (relayed by bayan).
-- 2026-12-10 specs 001 and 002 marked approved (owner, relayed by the Bayān session); T1, T2 ticked; status rolled
-  to T3 (waiting on Q1–Q8 answers) and T4.
-- 2026-12-10 spec 003 approved (owner after Neon, relayed by bayan) and amended for Neon's five problems; T3 ticked,
-  status rolled to T4 (waiting on its six questions) and T5.
-- 2026-12-10 spec 004 approved (owner after Neon, relayed by bayan) and amended for Neon's five problems; T4 ticked,
-  status rolled to T5. Spec 003 R1 reads as 004 R18's paint order.
-- 2026-12-10 spec 003 plan merged (`docs/specs/003-renderer/003-plan.md`); spec 005 draft written, Q1–Q7 open.
-- 2026-12-10 building spec 003 (`feat/003-renderer`, `docs/specs/003-renderer/003-tasks.md`), approved by the user.
-- 2026-12-10 spec 003 T1–T10 built on `feat/003-renderer` (167 tests, goldens ok, laws L001–L006 proposed); T11 waits
-  for the user's yes (ccc Linux run), laws for the owner's enactment. Spec 005 amendments (owner Q1–Q7, Neon's five)
-  queued next on a docs branch.
-- 2026-12-10 merged to dev: `feat/003-renderer` (T1–T10, full review: 2 bugs fixed — oversized glyph mask kept past
-  the cache limit, clear-colour change gave no damage; 5 findings to `work/todo.md`), `feat/host-row-keys` (midad
-  ask: ⌘←/⌘→ send `row-left`/`row-right`). Spec 005 approved and amended (owner Q1–Q7, Neon's five); T5 ticked.
-- 2026-12-10 merged to dev: `feat/005-style-compiler` (T1–T15, 424 tests, 3 review rounds); L011–L013 proposed.
-- 2026-12-10 `feat/style-frame-wiring` (plan 2026-12-10-002): `Pipeline.frame` wires style into the frame loop; 431 tests, low review: 6 findings, 5 fixed, 1 to todo.
-- 2026-12-10 `fix/emit-let`: emitter writes `let` for lists that stay empty; 116 of 118 BYN2311 warnings gone; 432 tests.
-- 2026-12-10 `perf/style-rule-index`: resolver buckets rules by subject id, first class, role; `Styler.tested` counts rules tried; 434 tests.
-- 2026-12-10 `fix/rule-index-negative-test`: negative-key test checks `opacity` (non-inherited); 435 tests.
-- 2026-12-10 `perf/style-sibling-positions`: `run` records sibling places per slot; structural tests read them, markers outside a run walk; 437 tests.
-- 2026-12-10 `perf/style-candidates-scratch`: candidate rules fill one reused list; `Table.classCount`/`classAt` read classes without a copy; 437 tests.
-- 2026-12-10 owner: L011–L013 enacted, 005 R4 role/state example dropped; proofs `tests/laws-style.test.byn` (L011), `tests/laws-css.test.byn` (L012, L013); all 11 laws hold. Review 89a3ce4..c356046 fixed on `fix/review-2026-12-10-3`. ccc started 15:09: `fix/caret-empty-line`, `fix/css-min-percent-flush`, `fix/column-flex-base`.
+- 2026-12-10 P1 path-deps smoke test passed (window demo through `local/lawh` matches its golden); grammar-lint
+  finding posted to the board for Bayān. Phase 0 tasklist archived.
+- 2026-12-10 Bayān dev has neither path deps nor FFI yet (`extern c` → BYN1001 on dev 229fbe69bf); demo package
+  layout probed: entry must sit under `src/app/` (BYN1012 otherwise), on the board.
+- 2026-12-10 merged to dev while waiting: `test/present-import-guard` (demo-check holds `kit.ui.present` clear of
+  `kit.ui.node`), `fix/window-colour-restyle` (colour-only restyle re-places text; `a` toggles accent; 3-frame golden),
+  `perf/present-skip-idle` (idle frames at an unchanged size send nothing); 504 tests, demo-check 3/3.
+- 2026-12-11 P3 started: native backend (`appkit.byn`), demos open a window without Swift; demo-check 3/3, 504 tests.
+- 2026-12-11 P3 built on `feat/p3-ffi-platform`: 514 tests, demo-check 3/3, native-check (9 shaping cases, 2 snapshots), laws and layout clean. Left: pin move to a Bayān tag with FFI (none yet), then merge.
+- 2026-12-11 P3 review fixed (pools, scale change, ⌘H, empty bitmap, blank present, whole-point `--size`, parity cap); 514 tests, native-check with 2 new controls. Blocked: any `@link(framework:)` in kit.platform breaks a linux-x64 build (the land compiler has no `comptime if`), against the constitution's headless rule.
+- 2026-12-11 Bayān: FFI ships in v0.5.2 (tagged today); the `@link(framework:)` Linux fix is taken for 0.5.3 (owner picks `@link(os:)` or `comptime if`). P3 merges on the 0.5.3 pin unless the owner decides otherwise.
+- 2026-12-11 Bayān owner chose `@link(framework: "...", os: .macos)` for 0.5.3 (`comptime if` later). On the 0.5.3 pin: add `os: .macos` to the five `@link` lines in `src/kit/platform/appkit.byn`, check a linux-x64 build of `demo/window`, then merge.
+- 2026-12-11 Spec 006 (text-editing defaults) done on `feat/006-text-editing-defaults`: 174 binding rows, 878 tests, 15 native scripts, laws L015–L017 proven; merges into `feat/caret-editing`. Next: spec 007 (UI driver, drafted) and spec 008 (text-rendering conformance, research in).
+- 2026-12-11 Building spec 011 (standard controls) on `feat/011-standard-controls`: docs/specs/011-standard-controls/011-tasks.md, M2 first (T1 budget run, T2 style/node prerequisites).
+- 2026-12-14 013: T15 native latency on mb1 (click 172 µs, key 2151 µs, focus 4136 µs median), full review F1–F16 + G1–G6 fixed, 1844 tests; T14 blocked on R2.
+- 2026-12-16 T14 done: budget spans charged CPU time (decision 005); suite stable at load ~70; 013 merged to dev.
