@@ -235,3 +235,5 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 013 T17b: when the kit gets marked text (IME), the area pool (`Ui.syncArea`) holds the composition's row as a list holds its focused row; today no row is held.
 - kit.io save (2026-12-14): the constants in `src/kit/io/save.byn` (`O_CLOEXEC` 0x1000000, `F_FULLFSYNC` 51, the errno values) are macOS-only and the module is not gated; gate or port it before a non-macOS build.
 - tests/io-save.test.byn S11 (2026-12-14): expects `fullSync == true`, which holds only on APFS/HFS+ tmp dirs; make it conditional on the file system.
+- 2026-12-16 Midad on Bayān 0.5.5: its "window fuzz: 200 seeds of 300 events" test peaks at 4.3 GB (vendored Lawh) and 5.2 GB (Lawh dev through the path dep), over the 4 GB default ceiling; posted on the board for Midad. The 0.9 GB difference is Lawh's: find which Lawh change grew the per-event footprint.
+- 2026-12-16 Midad asks `setTitle(string)` and `setEdited(bool)` on `kit.platform` (board, 2026-12-16 midad → lawh): NSWindow `title` and `documentEdited`; fake and snapshot record them.
