@@ -19,6 +19,7 @@ import kit.ui.node
 import kit.ui.present
 import kit.ui.render
 import kit.ui.render.contract
+import kit.ui.run
 import kit.ui.shape
 import kit.ui.style
 
@@ -110,6 +111,8 @@ public struct Ui {
     i64 splitDrag = -1
     /// How many nodes the last frame recorded (`Frame.recorded`).
     public i64 recorded = 0
+    /// Times `handle` and each phase of a frame (spec 013 R2); a span past it is given to `Platform.report`.
+    public HandlerBudget budget = HandlerBudget {}
     f64 splitGrab = 0.0
     /// The bar whose thumb the primary pointer is dragging, -1 for none, and where in the thumb it took hold.
     i64 dragging = -1
@@ -322,7 +325,7 @@ public struct Ui {
     /// Gives a chord a canvas posted (a `key` or `text` control event) and the app did not use to the kit's normal
     /// handling, skipping the canvas: Tab moves focus, for one. True when the kit used it; false when nothing did, so
     /// the app treats it as any unused chord. Any other event returns false.
-    public bool passOn(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+    public bool passOn(ref this, PlatformEvent e, to ref Platform p) uses alloc, console {
         return false if e.kind != .control || (e.key != "key" && e.key != "text")
         var raw = e
         raw.kind = e.key == "key" ? EventKind.key : EventKind.text
@@ -330,6 +333,8 @@ public struct Ui {
         raw.text = e.key == "key" ? "" : e.text
         raw.source = -1
         passing = true
+        // The event that brought the chord wrote this turn's `input` line; `handle` clears the flag again.
+        p.inputTraced = true if p.tracing
         let used = handle(raw, to: ref p)
         passing = false
         return used
@@ -447,20 +452,25 @@ public struct Ui {
         let n = add(.textInput, to: parent, as: words)
         table.setNameText(n, to: uiCopyText(name)) catch {}
         attach(.field, to: n)
-        fields.append(UiField { id: n, rows: List<NodeId>(), field: uiFieldMake(text, for: convention) })
+        fields.append(UiField { id: n, rows: List<UiRow>(), field: uiFieldMake(text, for: convention) })
         syncRows(fields.length - 1)
         return n
     }
 
     /// A text area holding `text`, named `name`: as `textField`, but several lines; Return inserts a line break and
-    /// posts no `submit`.
+    /// posts no `submit`. It scrolls as a scroll view does (a `content` part, a block and an inline bar; the wheel and
+    /// the thumbs move it), and after each caret move or edit it scrolls the least that shows the caret's line. Its
+    /// rows are a pool sized by its viewport as a list's are, one label per line it shows, so its node count does not
+    /// grow with its text; only the pooled lines are shaped and laid out.
     public NodeId textArea(ref this, Text name, to NodeId parent, string text = "") uses alloc {
         let words = catalogs.resolve(name, for: locale).text
-        let n = add(.textInput, to: parent, as: words)
+        let n = scrollable(.textInput, as: .field, to: parent)
+        table.setName(n, to: words) catch {}
         table.setNameText(n, to: uiCopyText(name)) catch {}
-        attach(.field, to: n)
         table.addClass(n, to: Symbol.intern("area")) catch {}
-        fields.append(UiField { id: n, rows: List<NodeId>(), field: uiAreaMake(text, for: convention) })
+        let v = views.length - 1
+        fields.append(UiField { id: n, rows: List<UiRow>(), field: uiAreaMake(text, for: convention), view: v,
+                                content: views[v].content })
         syncRows(fields.length - 1)
         return n
     }
@@ -538,14 +548,34 @@ public struct Ui {
         return null
     }
 
-    /// The row index pool row `row` shows; -1 when it is free or no list's row.
+    /// The row index pool row `row` shows, or the line a text area's pooled row shows; -1 when it is free or no
+    /// list's or area's row.
     public i64 rowIndex(NodeId row) {
         for l in lists {
             for r in l.rows {
                 return r.index if r.id == row
             }
         }
+        for f in fields {
+            continue if f.view < 0
+            for r in f.rows {
+                return r.index if r.id == row
+            }
+        }
         return -1
+    }
+
+    /// How many lines the layout of text field or area `node` keeps laid out (`FieldLayout.laidOut`); 0 for any other
+    /// node.
+    public i64 laidOutLines(NodeId node) {
+        let k = fieldAt(node)
+        return k >= 0 ? fields[k].field.layout.laidOut : 0
+    }
+
+    /// The content revision of text field or area `node` (`TextField.revision`); 0 for any other node.
+    public u64 textRevision(NodeId node) {
+        let k = fieldAt(node)
+        return k >= 0 ? fields[k].field.revision : 0
     }
 
     /// The focused row of list `list`; -1 for none.
@@ -635,6 +665,45 @@ public struct Ui {
         }
         spinners.append(n)
         return n
+    }
+
+    /// Marks `node` busy or not (spec 013 R7): sets its `loading` flag, and with `on` gives it a `spinner` child if it
+    /// has none, with `!on` removes its spinner children. The same value twice changes nothing. It never sets
+    /// `disabled`: a busy control still takes presses, so the app's cancel stays reachable. Nothing for a node not
+    /// in the table.
+    public void setBusy(ref this, NodeId node, to bool on) uses alloc {
+        return unless table.contains(node)
+        setFlag(.loading, for: node, to: on)
+        let spin = Symbol.intern("spinner")
+        var found = List<NodeId>()
+        var c = table.firstChild(node) catch null
+        while c is not null {
+            let id = c ?? panic("no child")
+            found.append(id) if table.hasClass(id, for: spin) catch false
+            c = table.nextSibling(id) catch null
+        }
+        if on {
+            if found.length == 0 {
+                let _ = spinner(to: node)
+            }
+        } else {
+            for id in found {
+                table.remove(id) catch {}
+            }
+        }
+    }
+
+    /// Whether a control is busy (spec 013 R7): its `loading` flag.
+    public bool busy(NodeId node) => table.flag(.loading, for: node) catch false
+
+    /// Shows busy on `node` after the delay (spec 013 R7): takes the work's `status` at `nowMs` into `look` and, when
+    /// whether progress shows changed, calls `setBusy`; then asks the platform to wake the loop when progress is due.
+    public void bindBusy(ref this, NodeId node, by ref BusyLook look, for TaskStatus status, at i64 nowMs, to ref Platform p) uses alloc {
+        if look.update(status, at: nowMs) {
+            setBusy(node, to: look.shown)
+        }
+        let wake = look.wakeInMs(nowMs)
+        p.wakeIn(wake) if wake >= 0
     }
 
     /// Sets a progress bar's value, held to 0 through its `max`.
@@ -809,7 +878,13 @@ public struct Ui {
             let c = fields[k].field.convention
             var f = fields[k].field.singleLine ? uiFieldMake(text, for: c) : uiAreaMake(text, for: c)
             f.focused = focused
+            f.pageLines = fields[k].field.pageLines
+            // The revision goes on from the old content's, so it never goes down.
+            f.revision = fields[k].field.revision + 1
             fields[k].field = move f
+            for i in 0..fields[k].rows.length {
+                fields[k].rows[i].shown = -1
+            }
             syncRows(k)
             table.invalidate(node, by: .content) catch {}
             return
@@ -853,30 +928,34 @@ public struct Ui {
         return UiTextFit { width: wide / k, height: tall / k, boxWidth: f64(box.w) / k, boxHeight: f64(box.h) / k }
     }
 
-    /// Gives field `k` one label per row its text shows (`uiRows`): sets the labels it has, adds or removes the
-    /// difference; its layout is then stale until the next frame shapes the rows.
+    /// Gives field `k`'s rows the words they show: a single-line field's one row (made the first time) its whole text
+    /// (`uiShown`); each pooled row of an area whose line is not the one it last showed (`shown`) that line's words,
+    /// and a row past the last line is freed. Its layout is then stale until the next frame shapes the rows.
     void syncRows(ref this, i64 k) uses alloc {
-        let rows = uiRows(fields[k].field.content, fields[k].field.singleLine)
         let n = fields[k].id
         noteText(n, as: fields[k].field.content)
-        for i in 0..rows.length {
-            if i < fields[k].rows.length {
-                setWords(fields[k].rows[i], to: rows[i])
-            } else {
-                let r = labelWords(rows[i], to: n)
-                fields[k].rows.append(r)
-            }
-        }
-        if fields[k].rows.length > rows.length {
-            while fields[k].rows.length > rows.length {
-                let r = fields[k].rows.removeLast()
-                hovered = null if contains(r, by: hovered)
-                table.remove(r) catch {}
-            }
-            pipeline.styler.childrenChanged(ref table, for: n)
-            prune()
-        }
         fields[k].stale = true
+        if fields[k].view < 0 {
+            let words = uiShown(fields[k].field.content)
+            if fields[k].rows.length == 0 {
+                let row = labelWords(words, to: n)
+                fields[k].rows.append(UiRow { id: row, index: 0, shown: 0 })
+            } else {
+                setWords(fields[k].rows[0].id, to: words)
+            }
+            return
+        }
+        let count = fields[k].field.layout.lineCount
+        for i in 0..fields[k].rows.length {
+            let x = fields[k].rows[i].index
+            fields[k].rows[i].index = -1 if x >= count
+            continue if x < 0 || x >= count || x == fields[k].rows[i].shown
+            fields[k].rows[i].shown = x
+            fields[k].rebound = true
+            let start = fields[k].field.layout.lineStart(x)
+            let end = fields[k].field.layout.lineEnd(x)
+            setWords(fields[k].rows[i].id, to: fields[k].field.content[start..end])
+        }
     }
 
     /// The slot in `fields` of `node`; -1 when it is not a text field or area.
@@ -1529,35 +1608,90 @@ public struct Ui {
         fields[k].field.focused = on && !windowOut if k >= 0
     }
 
-    /// Gives `e` to the field or area at `n`; posts `change` once when its text changed. True when it used `e`.
+    /// Gives `e` to the field or area at `n`; posts `change` once when its text changed. True when it used `e`. An
+    /// area's pooled rows follow the lines the edit moved, and it scrolls to the caret's line when the caret or the
+    /// text changed.
     bool edit(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
         let k = fieldAt(n)
         return false if k < 0
-        let before = fields[k].field.content
+        let before = fields[k].field.revision
+        let lines = fields[k].field.layout.lineCount
+        let caret = fields[k].field.caret
+        let anchor = fields[k].field.anchor
         let used = fields[k].field.handle(e, to: ref p)
-        if fields[k].field.content != before {
+        if fields[k].field.revision != before {
+            shiftLines(k, from: lines, by: fields[k].field.revision - before)
             syncRows(k)
             Ui.post("change", from: n, to: ref p)
+        }
+        if fields[k].field.revision != before || fields[k].field.caret != caret || fields[k].field.anchor != anchor {
+            follow(k)
         }
         return used
     }
 
-    /// Gives pointer event `e` to the field at `n`, its position moved onto the field's layout: the row under it (the
-    /// first above the rows, the last below), x from where that row's line starts.
+    /// Moves area `k`'s pooled rows with the lines after its last change (`TextField.splice*`), as a list's rows move
+    /// with inserted rows (`uiListShift`), so a row still showing its line is not given its words again; the rows on
+    /// the lines the change touched are given theirs. `lines` is the line count before; after more than one change
+    /// (`steps`) every row is given its words again.
+    void shiftLines(ref this, i64 k, from i64 lines, by u64 steps) {
+        return if fields[k].view < 0
+        if steps != 1 {
+            for i in 0..fields[k].rows.length {
+                fields[k].rows[i].shown = -1
+            }
+            return
+        }
+        let start = fields[k].field.spliceStart
+        let a = fields[k].field.layout.lineOf(start)
+        let last = fields[k].field.layout.lineOf(start + fields[k].field.spliceLength)
+        let delta = fields[k].field.layout.lineCount - lines
+        let from = delta >= 0 ? last - delta + 1 : last + 1
+        for i in 0..fields[k].rows.length {
+            fields[k].rows[i].index = uiListShift(fields[k].rows[i].index, from: from, by: delta)
+            fields[k].rows[i].shown = uiListShift(fields[k].rows[i].shown, from: from, by: delta)
+            let x = fields[k].rows[i].index
+            fields[k].rows[i].shown = -1 if x >= a && x <= last
+        }
+    }
+
+    /// Scrolls area `k` the least distance that shows its caret's line; posts nothing.
+    void follow(ref this, i64 k) {
+        return if fields[k].view < 0 || fields[k].lineHeight <= 0.0
+        let b = views[fields[k].view].block
+        let lh = fields[k].lineHeight
+        let top = f64(fields[k].field.layout.lineOf(fields[k].field.caret)) * lh
+        let o = bars[b].offset
+        var t = o
+        t = top if top < o
+        t = top + lh - bars[b].viewport if top + lh > o + bars[b].viewport
+        return if t == o
+        bars[b].offset = t
+        scrollDirty = true
+    }
+
+    /// Gives pointer event `e` to the field at `n`, its position moved onto the field's layout. A field's one row
+    /// takes every y; in an area the line under y from the top of its content, its scroll offset added (the first
+    /// above the lines, the last below). x is from where that line's row starts its line.
     bool editPointer(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
         let j = fieldAt(n)
         return false if j < 0
         let k = pipeline.layout.factor
-        var row: i64 = 0
-        for i in 0..fields[j].rows.length {
-            let b = pipeline.layout.contentBox(ref table, for: fields[j].rows[i])
-            row = i if i == 0 || e.y >= f64(b.y) / k
+        var line: i64 = 0
+        var x = f64(pipeline.layout.contentBox(ref table, for: n).x) / k
+        var left = 0.0
+        if fields[j].view >= 0 {
+            let top = f64(pipeline.layout.contentBox(ref table, for: n).y) / k
+            line = fields[j].field.layout.lineUnder(e.y - top + bars[views[fields[j].view].block].offset)
         }
-        let r = pipeline.layout.contentBox(ref table, for: fields[j].rows[row])
-        let left = row < fields[j].lefts.length ? fields[j].lefts[row] : 0.0
+        for i in 0..fields[j].rows.length {
+            continue unless fields[j].rows[i].index == line
+            x = f64(pipeline.layout.contentBox(ref table, for: fields[j].rows[i].id).x) / k
+            left = i < fields[j].lefts.length ? fields[j].lefts[i] : 0.0
+        }
         var m = e
-        m.x = e.x - f64(r.x) / k - left
-        m.y = (f64(row) + 0.5) * fields[j].field.layout.lineHeight
+        m.x = e.x - x - left
+        m.y = (f64(line) + 0.5) * fields[j].field.layout.lineHeight
         return edit(n, from: m, to: ref p)
     }
 
@@ -1573,8 +1707,32 @@ public struct Ui {
     /// appearance settings into `pipeline` (as the first frame does); a `focus out` hides the focus ring and the focused
     /// field's caret until `focus in`. None is used up. A key chord no
     /// control uses is looked up in the commands (R7a): an enabled command's chord posts one `command` control event,
-    /// the id in `text`, and is used; any other chord returns false and passes on to the app.
-    public bool handle(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+    /// the id in `text`, and is used; any other chord returns false and passes on to the app. Timed as `handle <kind>`
+    /// in phase `input`.
+    public bool handle(ref this, PlatformEvent e, to ref Platform p) uses alloc, console {
+        if p.tracing {
+            if !p.inputTraced {
+                p.trace(FrameTrace.input(HandlerBudget.kindWord(e.kind), at: HandlerBudget.now()))
+                p.pending.append(e) if e.inputNs > 0
+            }
+            p.inputTraced = false
+        }
+        budget.begin($"handle {HandlerBudget.kindWord(e.kind)}", at: .input)
+        let used = handleEvent(e, to: ref p)
+        reportBudget(to: ref p)
+        p.trace(FrameTrace.handler($"handle {HandlerBudget.kindWord(e.kind)}", for: budget.lastNs)) if p.tracing
+        return used
+    }
+
+    /// Ends the open budget span and gives its report, if any, to `p`.
+    void reportBudget(ref this, to ref Platform p) uses alloc, console {
+        if let r = budget.end() {
+            p.report(r.line())
+        }
+    }
+
+    /// `handle` untimed.
+    bool handleEvent(ref this, PlatformEvent e, to ref Platform p) uses alloc {
         return true if route(e, to: ref p)
         return false if e.kind != .key
         let c = commands.forChord(e.key) ?? return false
@@ -1991,13 +2149,19 @@ public struct Ui {
         return true
     }
 
-    /// Gives pool row `i` of list `k` its place capability and selection flag, and its box: the full width at its row's
-    /// top, or, free, none. True when that set a layout style.
+    /// Gives pool row `i` of list `k` its place capability and selection flag, and its box (`placeAt`). True when
+    /// that set a layout style.
     bool placeRow(ref this, i64 k, at i64 i) uses alloc {
         let id = lists[k].rows[i].id
         let x = lists[k].rows[i].index
-        let rh = lists[k].rowHeight
         setFlag(.selected, for: id, to: inSelection(k, at: x))
+        table.setPlace(id, to: AxPlace { index: x, count: lists[k].count, level: 0 }) catch {} if x >= 0
+        return placeAt(id, at: x, by: lists[k].rowHeight)
+    }
+
+    /// Gives pool row `id`, showing row `x` of rows `rh` points tall, its box: the full width at its row's top, or,
+    /// free (`x` -1), none. True when that set a layout style.
+    bool placeAt(ref this, NodeId id, at i64 x, by f64 rh) uses alloc {
         var s = pipeline.layout.style(id)
         if x < 0 {
             return false if s.display == .none
@@ -2005,7 +2169,6 @@ public struct Ui {
             pipeline.layout.setStyle(ref table, for: id, to: s) catch {}
             return true
         }
-        table.setPlace(id, to: AxPlace { index: x, count: lists[k].count, level: 0 }) catch {}
         let top = f64(x) * rh
         let at = s.inset.blockStart
         let w = s.inlineSize
@@ -2023,6 +2186,95 @@ public struct Ui {
         s.inset.inlineStart = Length.points(0.0)
         s.inlineSize = Length.percent(100.0)
         s.blockSize = Length.points(rh)
+        pipeline.layout.setStyle(ref table, for: id, to: s) catch {}
+        return true
+    }
+
+    /// Brings each area's pool up to its line count and scroll offset (`syncArea`); true when a node changed, so the
+    /// frame lays out again.
+    bool syncAreas(ref this) uses alloc {
+        var changed = false
+        for k in 0..fields.length {
+            changed = syncArea(k) || changed
+        }
+        return changed
+    }
+
+    /// `syncAreas` for field `k`, as `syncList` for a list: its line height from its style, its content the lines'
+    /// height; once layout gave it a viewport, the pool is the visible lines plus the overscan, capped at the line
+    /// count; the rows outside the window over the scroll offset are freed, each line of the window not pooled takes a
+    /// free row (the one that last showed it first), rows whose line changed get its words, and each row its box. A Page
+    /// Up or Down moves the lines the viewport shows less one. Allocates nothing when nothing changed.
+    bool syncArea(ref this, i64 k) uses alloc {
+        return false if fields[k].view < 0
+        let t = pipeline.styler.computed(fields[k].id).text
+        fields[k].lineHeight = uiLineHeight(t.lineHeight, at: t.fontSize > 0.0 ? t.fontSize : 15.0)
+        var changed = sizeArea(k)
+        let lh = fields[k].lineHeight
+        let b = views[fields[k].view].block
+        let viewport = bars[b].viewport
+        return changed if viewport <= 0.0
+        fields[k].field.pageLines = uiListPage(viewport, by: lh)
+        let n = fields[k].field.layout.lineCount
+        let visible = uiListVisible(viewport, by: lh) + 2 * uiListOverscan
+        let want = visible < n ? visible : n
+        let content = fields[k].content ?? return changed
+        while fields[k].rows.length < want {
+            let row = labelWords("", to: content)
+            fields[k].rows.append(UiRow { id: row })
+            changed = true
+        }
+        if fields[k].rows.length > want {
+            while fields[k].rows.length > want {
+                let r = fields[k].rows.removeLast()
+                hovered = null if contains(r.id, by: hovered)
+                table.remove(r.id) catch {}
+            }
+            pipeline.styler.childrenChanged(ref table, for: content)
+            prune()
+            changed = true
+        }
+        // No row is held out of the window: focus and the caret stay on the area node. When the kit gets marked text,
+        // the row holding the composition is held here, as a list holds its focused row.
+        let start = uiListStart(bars[b].offset, by: lh, for: n, at: want)
+        let end = start + want
+        for i in 0..fields[k].rows.length {
+            let x = fields[k].rows[i].index
+            fields[k].rows[i].index = -1 if x >= 0 && (x < start || x >= end)
+        }
+        for x in start..end {
+            var free: i64 = -1
+            var pooled = false
+            for i in 0..fields[k].rows.length {
+                pooled = pooled || fields[k].rows[i].index == x
+                continue if fields[k].rows[i].index >= 0
+                free = i if free < 0 || fields[k].rows[i].shown == x
+            }
+            fields[k].rows[free].index = x if !pooled && free >= 0
+        }
+        for i in 0..fields[k].rows.length {
+            let x = fields[k].rows[i].index
+            changed = true if x >= 0 && x != fields[k].rows[i].shown
+        }
+        syncRows(k) if changed
+        for i in 0..fields[k].rows.length {
+            changed = placeAt(fields[k].rows[i].id, at: fields[k].rows[i].index, by: lh) || changed
+        }
+        return changed
+    }
+
+    /// Gives area `k`'s content its lines' height, at the line height of the last frame, and the area's full width (a
+    /// positioned box, so the rows are placed in it); true when that set a layout style.
+    bool sizeArea(ref this, i64 k) uses alloc {
+        let id = fields[k].content ?? return false
+        var s = pipeline.layout.style(id)
+        let h = f64(fields[k].field.layout.lineCount) * fields[k].lineHeight
+        return false if s.position == .relative && s.blockSize.unit == .points && s.blockSize.value == h
+                        && s.inlineSize.unit == .percent && s.inlineSize.value == 100.0 && s.flexShrink == 0.0
+        s.position = .relative
+        s.blockSize = Length.points(h)
+        s.inlineSize = Length.percent(100.0)
+        s.flexShrink = 0.0
         pipeline.layout.setStyle(ref table, for: id, to: s) catch {}
         return true
     }
@@ -2262,14 +2514,21 @@ public struct Ui {
     /// glyph runs, record and present; then publishes the accessibility tree to the window (VoiceOver and a
     /// `--driver` client read it). Does nothing before the first `resize`. Lists' rows are left as they are: an app
     /// with a list draws through `uiFrame`.
+    /// Timed as `frame` spans in phases `layout`, `draw` and `commit`.
     public void frame(ref this, to ref Platform p) uses alloc, console, suspend {
-        return unless beginFrame(through: ref p)
+        budget.begin("frame", at: .layout)
+        let begun = beginFrame(through: ref p)
+        reportBudget(to: ref p)
+        return unless begun
+        traceLayout(to: ref p)
         endFrame(to: ref p)
     }
 
     /// The first half of a frame: style, shape, lay out and bring the scroll bars, splits and progress bars up to it;
     /// before layout each list's content gets its rows' height. False, doing nothing, before the first `resize`.
     bool beginFrame(ref this, through ref Platform p) uses alloc, console, suspend {
+        pipeline.timing = p.tracing
+        pipeline.styleNs = 0
         readSettings(from: ref p) if !settingsRead
         syncCommands()
         resolveTexts()
@@ -2282,13 +2541,23 @@ public struct Ui {
         for k in 0..lists.length {
             let _ = sizeList(k)
         }
+        for k in 0..fields.length {
+            let _ = sizeArea(k)
+        }
         lay(at: w, by: h)
         var laid = pipeline.laidOut.length > 0
         if shapeText(through: ref p) {
             lay(at: w, by: h)
             laid = true
         }
-        let scrolled = syncScroll(laid)
+        var scrolled = syncScroll(laid)
+        var pooled = 0
+        while pooled < 3 && syncAreas() {
+            lay(at: w, by: h)
+            lay(at: w, by: h) if shapeText(through: ref p)
+            scrolled = syncScroll(laid: true) || scrolled
+            pooled += 1
+        }
         let split = syncSplit(laid)
         let progressed = syncProgress()
         let sized = syncCanvas()
@@ -2306,6 +2575,14 @@ public struct Ui {
         return true
     }
 
+    /// Writes the `style` and `layout` trace lines of the frame `beginFrame` just made: `layout` is its span less the
+    /// style step. The span just closed is the layout span.
+    void traceLayout(ref this, to ref Platform p) uses alloc, console {
+        return unless p.tracing
+        p.trace(FrameTrace.phase("style", for: pipeline.styleNs))
+        p.trace(FrameTrace.phase("layout", for: budget.lastNs - pipeline.styleNs))
+    }
+
     /// Lays out again after `syncLists` changed nodes and the app bound rows: shapes new text and brings the bars up.
     void relayLists(ref this, through ref Platform p) uses alloc, console, suspend {
         let w = i32(width)
@@ -2317,8 +2594,9 @@ public struct Ui {
     }
 
     /// The second half of a frame: place glyph runs and pictures, record and present; then publish the accessibility
-    /// tree to the window.
+    /// tree to the window. Timed as `frame` spans in phases `draw` (to the record) and `commit`.
     void endFrame(ref this, to ref Platform p) uses alloc, console, suspend {
+        budget.begin("frame", at: .draw)
         let w = i32(width)
         let h = i32(height)
         wantTicks(to: ref p)
@@ -2328,9 +2606,28 @@ public struct Ui {
         placePictures()
         let f = pipeline.record(ref table, at: w, by: h, for: clear)
         recorded = f.recorded
+        reportBudget(to: ref p)
+        p.trace(FrameTrace.phase("paint", for: budget.lastNs)) if p.tracing
+        budget.begin("frame", at: .commit)
         presenter.present(f, from: pipeline.renderer.chunks.span, by: measurer.fontTable.handles.span, to: ref p,
                           store: pipeline.renderer.store)
         publish(through: ref p)
+        reportBudget(to: ref p)
+        p.traceLast(FrameTrace.phase("commit", for: budget.lastNs)) if p.tracing
+        traceInputs(to: ref p)
+    }
+
+    /// Writes a `latency` line for each pending input, in arrival order, from its `inputNs` to now, then clears them.
+    void traceInputs(ref this, to ref Platform p) uses alloc, console {
+        return unless p.tracing
+        let now = HandlerBudget.now()
+        var i = 0
+        while i < p.pending.length {
+            let e = p.pending[i]
+            p.traceLast(FrameTrace.latency(HandlerBudget.kindWord(e.kind), for: now - e.inputNs))
+            i += 1
+        }
+        p.pending.clear()
     }
 
     /// Copies the appearance settings the platform knows (dark, contrast, reduced motion, accent) into `pipeline`; one it
@@ -2665,44 +2962,75 @@ public struct Ui {
     }
 
     /// Gives each field the layout its rows show, built from their shaped glyphs, when its text changed or a row was
-    /// shaped or laid out again; then paints its selection and caret under the rows' glyphs (`UiField.rects`) when
-    /// those, their colours or the layout changed. Allocates nothing when nothing changed. Before `placeText`, which
-    /// clears what was shaped.
+    /// shaped, laid out again or took another line: a field's one row is its whole layout; an area shapes only its
+    /// pooled lines, and its layout keeps exactly those and the caret's and anchor's lines laid out (pruned too when it
+    /// scrolled or the caret or anchor moved). Then paints the selection and caret under the rows' glyphs
+    /// (`UiField.rects`) when those, their colours or the layout changed. Allocates nothing when nothing changed.
+    /// Before `placeText`, which clears what was shaped.
     void placeFields(ref this) uses alloc {
         let k = pipeline.layout.factor
         for i in 0..fields.length {
-            var relaid = fields[i].stale
+            var relaid = fields[i].stale || fields[i].rebound
             var shaped = true
             for r in 0..fields[i].rows.length {
-                let t = textAt(fields[i].rows[r])
+                continue if fields[i].rows[r].index < 0
+                let t = textAt(fields[i].rows[r].id)
                 shaped = false if t < 0 || !texts[t].shaped
-                relaid = true if t >= 0 && texts[t].unplaced || moved(fields[i].rows[r])
+                relaid = true if t >= 0 && texts[t].unplaced || moved(fields[i].rows[r].id)
             }
             continue unless shaped
-            if relaid {
+            let area = fields[i].view >= 0
+            let offset = area ? bars[views[fields[i].view].block].offset : 0.0
+            let moves = fields[i].caret != fields[i].field.caret || fields[i].anchor != fields[i].field.anchor
+            if relaid && !area {
                 var paras = List<u32>()
-                for r in 0..fields[i].rows.length {
-                    paras.append(texts[textAt(fields[i].rows[r])].paragraph)
-                }
-                let lh = texts[textAt(fields[i].rows[0])].lineHeight
+                paras.append(texts[textAt(fields[i].rows[0].id)].paragraph)
+                let lh = texts[textAt(fields[i].rows[0].id)].lineHeight
                 fields[i].field.setLayout(uiFieldLayout(fields[i].field.content, from: ref paras, through: ref measurer,
                                                         by: lh, at: k))
+            }
+            if relaid && area {
+                fields[i].field.layout.lineHeight = fields[i].lineHeight
+                for r in 0..fields[i].rows.length {
+                    let x = fields[i].rows[r].index
+                    continue if x < 0
+                    var glyphs = uiGlyphs(texts[textAt(fields[i].rows[r].id)].paragraph, through: ref measurer, at: k)
+                    fields[i].field.layout.keep(x, from: move glyphs)
+                }
+            }
+            if area && (relaid || moves || offset != fields[i].offset) {
+                var lines = List<i64>()
+                for r in fields[i].rows {
+                    lines.append(r.index) if r.index >= 0
+                }
+                let caretLine = fields[i].field.layout.lineOf(fields[i].field.caret)
+                let anchorLine = fields[i].field.layout.lineOf(fields[i].field.anchor)
+                lines.append(caretLine)
+                lines.append(anchorLine)
+                fields[i].field.layout.keepOnly(lines)
+                fields[i].field.layout.lay(caretLine)
+                fields[i].field.layout.lay(anchorLine)
+                fields[i].offset = offset
+            }
+            if relaid {
                 fields[i].lefts.clear()
                 for r in 0..fields[i].rows.length {
-                    let box = pipeline.layout.contentBox(ref table, for: fields[i].rows[r])
+                    let x = fields[i].rows[r].index
+                    let box = pipeline.layout.contentBox(ref table, for: fields[i].rows[r].id)
                     var left = 0.0
-                    if r < fields[i].field.layout.lineCount && measurer.rtl(paras[r]) {
-                        left = f64(box.w) / k - fields[i].field.layout.lines[r].geometry.width
+                    let t = textAt(fields[i].rows[r].id)
+                    if x >= 0 && x < fields[i].field.layout.lineCount && measurer.rtl(texts[t].paragraph) {
+                        left = f64(box.w) / k - fields[i].field.layout.line(x).geometry.width
                     }
                     fields[i].lefts.append(left)
                 }
                 fields[i].stale = false
+                fields[i].rebound = false
             }
             let c = pipeline.styler.computed(fields[i].id)
             let width = i32((pipeline.contrast ? 2.0 : 1.0) * k + 0.5)
             let shown = fields[i].field.caretVisible
-            continue if !relaid && fields[i].caret == fields[i].field.caret && fields[i].anchor == fields[i].field.anchor
-                        && fields[i].caretShown == shown && fields[i].selection == c.selection.background
+            continue if !relaid && !moves && fields[i].caretShown == shown && fields[i].selection == c.selection.background
                         && fields[i].ink == c.text.color && fields[i].caretWidth == width
             fields[i].caret = fields[i].field.caret
             fields[i].anchor = fields[i].field.anchor
@@ -2711,8 +3039,11 @@ public struct Ui {
             fields[i].ink = c.text.color
             fields[i].caretWidth = width
             for r in 0..fields[i].rows.length {
-                let box = pipeline.layout.contentBox(ref table, for: fields[i].rows[r])
-                pipeline.renderer.setRects(ref table, for: fields[i].rows[r], to: fields[i].rects(at: r, from: box, by: k)) catch {}
+                let x = fields[i].rows[r].index
+                continue if x < 0
+                let box = pipeline.layout.contentBox(ref table, for: fields[i].rows[r].id)
+                pipeline.renderer.setRects(ref table, for: fields[i].rows[r].id, to: fields[i].rects(at: x, for: r, from: box,
+                                                                                                   by: k)) catch {}
             }
         }
     }
@@ -2813,19 +3144,24 @@ public struct Ui {
         p.publish(Access.nodes(axTree(through: boxes)), by: order.span)
     }
 
-    /// The accessibility tree (`Table.axTree`, with the text fields' values) of the nodes with a box in `boxes`. While
-    /// a modal overlay is open the content below it is hidden: left out, with every overlay under the top modal, so
-    /// the tree is the path from the root to the modal, the modal's subtree and the overlays above it.
+    /// The accessibility tree (`Table.axTree`, with the text fields' values) of the nodes with a box in `boxes`. A text
+    /// area's pooled rows are left out: the area node holds its whole value and selection. While a modal overlay is
+    /// open the content below it is hidden: left out, with every overlay under the top modal, so the tree is the path
+    /// from the root to the modal, the modal's subtree and the overlays above it.
     public List<AxNode> axTree(ref this, through dyn ref IAxBoxes boxes) uses alloc {
         let all = table.axTree(through: boxes, for: axTexts())
         let m = topModal()
-        return all if m < 0
+        var pooled = false
+        for f in fields {
+            pooled = pooled || f.view >= 0
+        }
+        return all if m < 0 && !pooled
         var kept = List<AxNode>()
         var at = List<i32>()
         for i in 0..all.length {
             let p = all[i].parent
             let up: i32 = p >= 0 ? at[i64(p)] : -1
-            if (p >= 0 && up < 0) || !shown(all[i].id, at: m) {
+            if (p >= 0 && up < 0) || (m >= 0 && !shown(all[i].id, at: m)) || areaRow(all[i].id) {
                 at.append(-1)
                 continue
             }
@@ -2835,6 +3171,17 @@ public struct Ui {
             kept.append(n)
         }
         return kept
+    }
+
+    /// Whether `id` is a text area's pooled row.
+    bool areaRow(NodeId id) {
+        for f in fields {
+            continue if f.view < 0
+            for r in f.rows {
+                return true if r.id == id
+            }
+        }
+        return false
     }
 
     /// A node of `role` under `parent`.

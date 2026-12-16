@@ -1,8 +1,11 @@
-// kit.ui.edit field layout (spec 006 R6, R10): the content split into lines at "\n" (hard breaks, no wrapping),
-// each with its caret stops and cluster widths, so a field can place a caret, hit-test a click and move up and down.
+// kit.ui.edit field layout (spec 006 R6, R10; spec 013 R9): the content split into lines at "\n" (hard breaks, no
+// wrapping), each with its caret stops and cluster widths, so a field can place a caret, hit-test a click and move up
+// and down.
 //
 // Decisions: all positions in a line are relative to the line's own start (the line is resolved as its own
-// paragraph), and x is from the line's left edge. `FieldLayout.make` shapes each bidi run with the platform;
+// paragraph), and x is from the line's left edge. The layout keeps the start of every line (`lineOf` is a binary
+// search over them) and lays out lines only when asked: a line not laid out is laid out with the uniform advance,
+// kept by `lay` and not kept by the read-only accessors. `FieldLayout.make` shapes each bidi run with the platform;
 // `FieldLayout.uniform` is the pure constructor, giving every grapheme cluster the same advance. A byte at a "\n"
 // belongs to the line it ends; a byte inside a cluster takes the nearest slot.
 import kit.platform
@@ -17,66 +20,225 @@ public struct FieldLine {
     public LineGeometry geometry
 }
 
+/// A line laid out and kept: line `index`'s stops and widths.
+struct FieldCached {
+    i64 index
+    CaretStops stops
+    LineGeometry geometry
+}
+
 /// The lines of a field's content.
 public struct FieldLayout {
-    public List<FieldLine> lines
+    /// The content the lines split; a line not laid out is laid out from it.
+    string content
+    /// The first byte of each line.
+    List<i64> starts
+    /// The lines laid out and kept, in no order.
+    List<FieldCached> cache
     public f64 lineHeight
+    /// The width of every cluster of a line laid out here rather than shaped.
+    f64 advance
 
     /// The number of lines: at least 1, and one more than the number of "\n".
-    public i64 lineCount => lines.length
+    public i64 lineCount => starts.length
+
+    /// The number of lines laid out and kept.
+    public i64 laidOut => cache.length
 
     /// The first byte of `line`.
-    public i64 lineStart(i64 line) => lines[line].start
+    public i64 lineStart(i64 line) => starts[line]
 
     /// The last byte of `line`, where its "\n" is or the content ends.
-    public i64 lineEnd(i64 line) => lines[line].until
+    public i64 lineEnd(i64 line) => line + 1 < starts.length ? starts[line + 1] - 1 : content.bytes.length
 
-    /// The line holding `pos`: the first whose end is at or after it; the last line for a byte past the content,
-    /// the first for a negative one.
+    /// The line holding `pos`: the last that starts at or before it; the last line for a byte past the content, the
+    /// first for a negative one.
     public i64 lineOf(i64 pos) {
-        for i in 0..lines.length {
-            return i if pos <= lines[i].until
-        }
-        return lines.length - 1
-    }
-
-    /// The x of the caret slot for `pos` on its line.
-    public f64 caretX(i64 pos) {
-        let i = lineOf(pos)
-        let rel = pos - lines[i].start
-        var best: i64 = 0
-        var bestGap: i64 = -1
-        for k in 0..lines[i].stops.count + 1 {
-            let o = lines[i].stops.offset(k)
-            let gap = o > rel ? o - rel : rel - o
-            if bestGap < 0 || gap < bestGap {
-                best = k
-                bestGap = gap
+        var low: i64 = 0
+        var high = starts.length - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if starts[mid] <= pos {
+                low = mid
+            } else {
+                high = mid - 1
             }
         }
-        return lines[i].geometry.x(best)
+        return low
     }
 
-    /// The byte at the slot of `line` nearest `x`.
-    public i64 byteAt(i64 line, at f64 x) {
-        return lines[line].start + lines[line].stops.offset(lines[line].geometry.nearestSlot(x))
-    }
-
-    /// The byte at the slot nearest (`x`, `y`): the line under `y`, the first above the field and the last below.
-    public i64 hit(f64 x, at f64 y) {
+    /// The line under `y`: the first above the field and the last below.
+    public i64 lineUnder(f64 y) {
         var i: i64 = 0
         if y >= lineHeight {
             i = i64(y / lineHeight)
         }
-        return byteAt(i >= lines.length ? lines.length - 1 : i, at: x)
+        return i >= starts.length ? starts.length - 1 : i
     }
 
-    /// The layout of `content`, each bidi run shaped by `p` at `size` points; lines are `lineHeight` apart.
+    /// Line `i`: as kept, or laid out now with the uniform advance and kept.
+    public FieldLine line(ref this, i64 i) uses alloc {
+        lay(i)
+        return peek(i)
+    }
+
+    /// Line `i` from a layout that cannot change: as kept, or laid out now with the uniform advance and not kept.
+    public FieldLine peek(i64 i) uses alloc {
+        let k = cached(i)
+        if k >= 0 {
+            let stops = CaretStops { clusters: cache[k].stops.clusters.copy(), lineStart: cache[k].stops.lineStart }
+            let geometry = LineGeometry { widths: cache[k].geometry.widths.copy() }
+            return FieldLine { start: starts[i], until: lineEnd(i), top: lineHeight * f64(i), stops: move stops, geometry: move geometry }
+        }
+        let fresh = laidOutLine(i)
+        let stops = CaretStops { clusters: fresh.stops.clusters.copy(), lineStart: fresh.stops.lineStart }
+        let geometry = LineGeometry { widths: fresh.geometry.widths.copy() }
+        return FieldLine { start: starts[i], until: lineEnd(i), top: lineHeight * f64(i), stops: move stops, geometry: move geometry }
+    }
+
+    /// Lays out line `i` with the uniform advance and keeps it, unless it is kept already.
+    public void lay(ref this, i64 i) uses alloc {
+        return if cached(i) >= 0
+        cache.append(laidOutLine(i))
+    }
+
+    /// The x of the caret slot for `pos` on its line.
+    public f64 caretX(i64 pos) uses alloc {
+        let i = lineOf(pos)
+        let rel = pos - starts[i]
+        let k = cached(i)
+        return slotX(cache[k].stops, by: cache[k].geometry, at: rel) if k >= 0
+        let fresh = laidOutLine(i)
+        return slotX(fresh.stops, by: fresh.geometry, at: rel)
+    }
+
+    /// The byte at the slot of `line` nearest `x`.
+    public i64 byteAt(i64 line, at f64 x) uses alloc {
+        let k = cached(line)
+        return starts[line] + cache[k].stops.offset(cache[k].geometry.nearestSlot(x)) if k >= 0
+        let fresh = laidOutLine(line)
+        return starts[line] + fresh.stops.offset(fresh.geometry.nearestSlot(x))
+    }
+
+    /// The byte at the slot nearest (`x`, `y`): the line under `y`, the first above the field and the last below.
+    public i64 hit(f64 x, at f64 y) uses alloc {
+        return byteAt(lineUnder(y), at: x)
+    }
+
+    /// Puts the content `text` in place of the old content's bytes `[start, end)`, which `length` bytes replaced:
+    /// the starts of the lines after the edit move by the change in length, the starts inside it are those of `text`
+    /// there, and the lines the edit touched are laid out again (no other line is).
+    public void splice(ref this, string text, from i64 start, until i64 end, by i64 length) uses alloc {
+        let a = lineOf(start)
+        let b = lineOf(end)
+        var added = List<i64>()
+        let t = text.bytes
+        for j in start..start + length {
+            added.append(j + 1) if t[j] == 10
+        }
+        let n = added.length
+        let removed = b - a
+        let delta = length - (end - start)
+        let old = starts.length
+        if n > removed {
+            for _ in 0..n - removed {
+                starts.append(0)
+            }
+            var k = old - 1
+            while k > b {
+                starts[k + n - removed] = starts[k] + delta
+                k -= 1
+            }
+        } else {
+            for k in b + 1..old {
+                starts[k - (removed - n)] = starts[k] + delta
+            }
+            starts.remove(from: old - (removed - n), until: old)
+        }
+        for j in 0..n {
+            starts[a + 1 + j] = added[j]
+        }
+        content = text
+        var c: i64 = 0
+        while c < cache.length {
+            if cache[c].index >= a && cache[c].index <= b {
+                cache.remove(from: c, until: c + 1)
+            } else {
+                cache[c].index += n - removed if cache[c].index > b
+                c += 1
+            }
+        }
+        for i in a..a + n + 1 {
+            lay(i)
+        }
+    }
+
+    /// Keeps line `i` laid out from `glyphs` (clusters relative to the line's start), in place of what was kept.
+    public void keep(ref this, i64 i, from move List<GlyphSpan> glyphs) uses alloc {
+        let k = cached(i)
+        cache.remove(from: k, until: k + 1) if k >= 0
+        let text = content.bytes[starts[i]..lineEnd(i)]
+        let line = Bidi.resolve(text, as: .detect).line(from: 0, until: text.length)
+        let stops = CaretLayout.stops(text, for: line)
+        let geometry = LineMeasure.measure(stops, from: glyphs)
+        cache.append(FieldCached { index: i, stops: move stops, geometry: move geometry })
+    }
+
+    /// Drops every kept line but those in `lines`; a line in `lines` that is not kept stays not kept.
+    public void keepOnly(ref this, List<i64> lines) {
+        var c: i64 = 0
+        while c < cache.length {
+            var wanted = false
+            for i in lines {
+                wanted = wanted || i == cache[c].index
+            }
+            if wanted {
+                c += 1
+            } else {
+                cache.remove(from: c, until: c + 1)
+            }
+        }
+    }
+
+    /// Where line `i` is kept in `cache`, or -1.
+    i64 cached(i64 i) {
+        for k in 0..cache.length {
+            return k if cache[k].index == i
+        }
+        return -1
+    }
+
+    /// Line `i` laid out with the uniform advance.
+    FieldCached laidOutLine(i64 i) uses alloc {
+        let text = content.bytes[starts[i]..lineEnd(i)]
+        let line = Bidi.resolve(text, as: .detect).line(from: 0, until: text.length)
+        let stops = CaretLayout.stops(text, for: line)
+        var spans = List<GlyphSpan>()
+        for c in 0..stops.count {
+            spans.append(GlyphSpan { cluster: stops.clusters[c].start, advance: advance })
+        }
+        let geometry = LineMeasure.measure(stops, from: spans)
+        return FieldCached { index: i, stops: move stops, geometry: move geometry }
+    }
+
+    /// The layout of `content` with no line laid out: only where each line starts. A line laid out on demand gives
+    /// every grapheme cluster `advance`.
+    public static FieldLayout indexed(string content, by f64 lineHeight, for f64 advance) uses alloc {
+        var starts = List<i64>()
+        starts.append(0)
+        let b = content.bytes
+        for i in 0..b.length {
+            starts.append(i + 1) if b[i] == 10
+        }
+        return FieldLayout { content: content, starts: move starts, cache: List<FieldCached>(), lineHeight: lineHeight, advance: advance }
+    }
+
+    /// The layout of `content`, each bidi run of every line shaped by `p` at `size` points; lines are `lineHeight`
+    /// apart.
     public static FieldLayout make(string content, by f64 lineHeight, to ref Platform p, at f64 size) uses alloc, console, suspend {
-        var lines = List<FieldLine>()
-        let ranges = lineRanges(content)
-        for i in 0..ranges.length {
-            let text = content.bytes[ranges[i].start..ranges[i].until]
+        var l = FieldLayout.indexed(content, by: lineHeight, for: uniformAdvance)
+        for i in 0..l.lineCount {
+            let text = content.bytes[l.lineStart(i)..l.lineEnd(i)]
             let line = Bidi.resolve(text, as: .detect).line(from: 0, until: text.length)
             var spans = List<GlyphSpan>()
             for k in 0..line.runs.length {
@@ -86,72 +248,49 @@ public struct FieldLayout {
                     spans.append(GlyphSpan { cluster: run.start + glyphs[g].cluster, advance: glyphs[g].advance })
                 }
             }
-            lines.append(fieldLine(text, for: line, from: ranges[i].start, at: lineHeight * f64(i), as: move spans))
+            l.keep(i, from: move spans)
         }
-        return FieldLayout { lines: move lines, lineHeight: lineHeight }
+        return l
     }
 
     /// The layout of `content` from glyphs shaped elsewhere: `glyphs[i]` are line `i`'s, clusters relative to the
-    /// line's start (a line past the list has none); lines are `lineHeight` apart.
+    /// line's start; only those lines are laid out. Lines are `lineHeight` apart.
     public static FieldLayout shaped(string content, by f64 lineHeight, from List<List<GlyphSpan>> glyphs) uses alloc {
-        var lines = List<FieldLine>()
-        let ranges = lineRanges(content)
-        for i in 0..ranges.length {
-            let text = content.bytes[ranges[i].start..ranges[i].until]
-            let line = Bidi.resolve(text, as: .detect).line(from: 0, until: text.length)
+        var l = FieldLayout.indexed(content, by: lineHeight, for: uniformAdvance)
+        for i in 0..glyphs.length {
+            break if i >= l.lineCount
             var spans = List<GlyphSpan>()
-            if i < glyphs.length {
-                for g in glyphs[i] {
-                    spans.append(g)
-                }
+            for g in glyphs[i] {
+                spans.append(g)
             }
-            lines.append(fieldLine(text, for: line, from: ranges[i].start, at: lineHeight * f64(i), as: move spans))
+            l.keep(i, from: move spans)
         }
-        return FieldLayout { lines: move lines, lineHeight: lineHeight }
+        return l
     }
 
-    /// The layout of `content` with every grapheme cluster `advance` wide; no platform needed.
+    /// The layout of `content` with every grapheme cluster `advance` wide; no platform needed. Lays out no line.
     public static FieldLayout uniform(string content, by f64 lineHeight, for f64 advance) uses alloc {
-        var lines = List<FieldLine>()
-        let ranges = lineRanges(content)
-        for i in 0..ranges.length {
-            let text = content.bytes[ranges[i].start..ranges[i].until]
-            let line = Bidi.resolve(text, as: .detect).line(from: 0, until: text.length)
-            let stops = CaretLayout.stops(text, for: line)
-            var spans = List<GlyphSpan>()
-            for c in 0..stops.count {
-                spans.append(GlyphSpan { cluster: stops.clusters[c].start, advance: advance })
-            }
-            lines.append(fieldLine(text, for: line, from: ranges[i].start, at: lineHeight * f64(i), as: move spans))
-        }
-        return FieldLayout { lines: move lines, lineHeight: lineHeight }
+        return FieldLayout.indexed(content, by: lineHeight, for: advance)
     }
 }
 
-/// The line at content byte `start` and height `top`: `text` is its bytes, `glyphs` clusters relative to it.
-FieldLine fieldLine(ReadOnlySpan<u8> text, for BidiLine line, from i64 start, at f64 top, as move List<GlyphSpan> glyphs) uses alloc {
-    let stops = CaretLayout.stops(text, for: line)
-    let geometry = LineMeasure.measure(stops, from: glyphs)
-    return FieldLine { start: start, until: start + text.length, top: top, stops: move stops, geometry: move geometry }
+/// The x of the slot of a line (`stops`, `geometry`) nearest its byte `rel`.
+f64 slotX(CaretStops stops, by LineGeometry geometry, at i64 rel) {
+    var best: i64 = 0
+    var bestGap: i64 = -1
+    for k in 0..stops.count + 1 {
+        let o = stops.offset(k)
+        let gap = o > rel ? o - rel : rel - o
+        if bestGap < 0 || gap < bestGap {
+            best = k
+            bestGap = gap
+        }
+    }
+    return geometry.x(best)
 }
 
 /// A byte range of the content.
 struct FieldRange {
     i64 start
     i64 until
-}
-
-/// The byte ranges of the lines of `content` split at "\n", the "\n" excluded; one empty range for "".
-List<FieldRange> lineRanges(string content) uses alloc {
-    var ranges = List<FieldRange>()
-    let b = content.bytes
-    var start: i64 = 0
-    for i in 0..b.length {
-        if b[i] == 10 {
-            ranges.append(FieldRange { start: start, until: i })
-            start = i + 1
-        }
-    }
-    ranges.append(FieldRange { start: start, until: b.length })
-    return ranges
 }

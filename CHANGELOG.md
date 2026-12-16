@@ -14,6 +14,15 @@ sections that apply; drop the empty ones rather than leaving them blank.
 Merged into `dev`, not yet tagged.
 
 ### Added
+- Responsive UI (spec `docs/specs/013-responsive-ui/`): the UI thread never waits. Handler, layout, draw and commit
+  spans are budgeted (`HandlerBudget`, a `budget <name> <ms>ms <phase>` report in development builds); a watchdog
+  reports a hang past 2 s with the stuck event and phase (paused while a debugger is attached, `IDebugger`); a busy
+  indicator shows after 300 ms. `run.Task` / `serveCompute` run work off the UI thread with drop/queue/replace/
+  concurrent policies, view/window/app scopes and critical jobs that hold a closing window behind a progress sheet.
+  `io.save` saves atomically (temp beside the target, `F_FULLFSYNC`, rename; symlinks saved through). Lists
+  virtualize to 100,000 rows; the text area is a scroll view with a pooled row per visible line and holds 1 MB.
+  Input-to-commit latency is traced per input (`PlatformEvent.inputNs`, `latency` trace lines;
+  `scripts/driver-latency-macos.sh`). Laws L031–L033 enacted and proven.
 - Controls gallery demo (plan `docs/plans/2026-12-13-008-controls-gallery.md`): `scripts/gallery-macos.sh` opens one
   window with every 011 control and an English / العربية / Pseudo switch that changes language live (`Ui.chooseLocale`
   plans from languages the app picks). Strings come from `src/demos/gallery/locales/`; `tests/ui-gallery.test.byn`
@@ -106,6 +115,11 @@ Merged into `dev`, not yet tagged.
   (`testdata/layout/`), an RTL-mirrors-LTR check, a 40,000-node tall test, and incremental-equals-full over seeded
   edits. Laws L007–L010 proposed, awaiting enactment.
 ### Changed
+- `Ui.handle` and `Ui.passOn` now `uses alloc, console` (budget reports), and `EventKind` gains `wake`,
+  `closeRequest`, `quitRequest`; `IPlatformHost` has six new methods. Callers with an exhaustive `switch` on
+  `EventKind` or their own host (Midad's kit copy) must add them on re-sync.
+- A command that leaves the text unchanged keeps no undo step and leaves redo alone; `setText` carries the text
+  revision forward.
 
 - Bayān pin moved from v0.4.4 to v0.5.1 (`scripts/install-bayan.sh`). `kit.platform` reads stdin through 0.5.1's
   `Untrusted` buffer form, and the calls that wait on a host reply (`nextEvent`, `shapeRun`, `PlatformMeasurer.paragraph`

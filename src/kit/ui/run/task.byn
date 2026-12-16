@@ -1,0 +1,326 @@
+/// Tasks (spec 013 R4, R6): work that runs off the UI fiber and comes back as results the UI thread takes at its own
+/// pace. The UI side is `Task`, kept on the UI thread; the executor (`serve`) is spawned in a scope and gets the
+/// other ends from `Task.server`. A job is data only: the work function is a parameter of the executor.
+import kit.platform
+
+/// What `start` does while a job runs.
+public enum TaskPolicy {
+    /// Cancel the running jobs, then launch; results of older generations are dropped.
+    replace
+    /// Refuse: `start` returns false.
+    drop
+    /// Wait: the input launches when `take` sees no job running.
+    queue
+    /// Launch alongside the running jobs.
+    concurrent
+}
+
+public enum TaskStatus {
+    idle
+    running
+    succeeded
+    failed
+    cancelled
+}
+
+/// A job for the executor. Generation 0 stops it.
+public struct TaskJob<I> {
+    public I? input
+    public i64 generation
+    public CancelSource cancel
+}
+
+/// A finished job. `value` is null when the work failed; `cancelled` when the job was cancelled before it finished.
+public struct TaskDone<O> {
+    public i64 generation
+    public O? value
+    public bool cancelled
+}
+
+/// A running job's number reports. `report` stores the value, then bumps the version; the newest value wins.
+public struct TaskProgress {
+    Arc<Atomic<i64>> value
+    Arc<Atomic<i64>> version
+
+    public static TaskProgress make() uses alloc => TaskProgress { value: Arc(Atomic(i64(0))), version: Arc(Atomic(i64(0))) }
+
+    public TaskProgress share() uses alloc => TaskProgress { value: value.share(), version: version.share() }
+
+    public void report(i64 v) {
+        value.value.store(v)
+        let _ = version.value.add(1)
+    }
+}
+
+struct RunningJob {
+    i64 generation
+    CancelSource cancel
+    /// Shared with the scopes the job is registered with (`TaskScope`): running, cancelled by a scope, or taken.
+    Arc<Atomic<i64>> state
+}
+
+/// The executor's ends of a task: the jobs, the results sender and its count, the progress.
+public struct TaskServer<I, O> {
+    (Sender<TaskJob<I>> sender, Receiver<TaskJob<I>> receiver) jobs
+    Sender<TaskDone<O>> done
+    Arc<Atomic<i64>> count
+    TaskProgress progress
+}
+
+/// The UI side of a task. Call `stop()` before a task is dropped: the executor waits for jobs until it is stopped.
+public struct Task<I, O> {
+    (Sender<TaskDone<O>> sender, Receiver<TaskDone<O>> receiver) results
+    public TaskPolicy policy
+    public TaskStatus status = .idle
+    public i64 generation = 0
+    List<RunningJob> running
+    List<I> waiting
+    Sender<TaskJob<I>> jobs
+    Arc<Atomic<i64>> count
+    i64 taken = 0
+    public TaskProgress cell
+    i64 seenVersion = 0
+    /// The outcome of the highest generation handled so far, and that generation (0: none yet).
+    TaskStatus outcome = .idle
+    i64 outcomeGeneration = 0
+    List<TaskServer<I, O>> pending
+    public i64 dropped = 0
+    /// `cancel` was called with jobs up to this generation running: their results are dropped even if they finished.
+    i64 cancelledThrough = 0
+    /// `bind`: the books of the scope each job registers with, and whether the jobs are critical.
+    List<Arc<Mutex<ScopeBook>>> books = List<Arc<Mutex<ScopeBook>>>()
+    bool critical = false
+    /// `stop` was called: the executor takes no more jobs.
+    bool stopped = false
+
+    public static Task<I, O> make(TaskPolicy policy) uses alloc {
+        let jobs = Channel<TaskJob<I>>.open(capacity: 1024)
+        let results = Channel<TaskDone<O>>.open(capacity: 1024)
+        let count = Arc(Atomic(i64(0)))
+        let cell = TaskProgress.make()
+        let sender = jobs.sender.share()
+        let server = TaskServer<I, O> { jobs: move jobs, done: results.sender.share(), count: count.share(), progress: cell.share() }
+        return Task<I, O> { policy: policy, running: List<RunningJob>(), waiting: List<I>(), jobs: move sender, results: move results, count: move count, cell: move cell, pending: [move server] }
+    }
+
+    /// Registers every job launched from now on with `scope` and the scopes around it: closing one cancels the job,
+    /// unless it is `critical`, which holds the scope (`TaskScope.holding`) until `take` gets its result.
+    public void bind(ref this, to ref TaskScope scope, bool critical) uses alloc {
+        books.clear()
+        for b in scope.books {
+            books.append(b.share())
+        }
+        this.critical = critical
+    }
+
+    /// The executor's ends, once: pass them to `serve` or `serveCompute`.
+    public TaskServer<I, O> server(ref this) {
+        var held = pending.take()
+        return held.removeLast()
+    }
+
+    public bool start(ref this, move I input) uses alloc, suspend {
+        if policy == .drop && running.length > 0 {
+            return false
+        }
+        if policy == .queue && running.length > 0 {
+            waiting.append(move input)
+            return true
+        }
+        if policy == .replace {
+            for r in running {
+                r.cancel.cancel()
+            }
+        }
+        return launch(move input)
+    }
+
+    /// Whether the job was sent: false after `stop`.
+    bool launch(ref this, move I input) uses alloc, suspend {
+        generation += 1
+        var src = CancelSource()
+        var state = Arc(Atomic(jobRunning))
+        let closed = registerJob(ref books, by: ref src, at: ref state, critical: critical)
+        if closed && !critical {
+            state.value.store(jobCancelled)
+            src.cancel()
+        }
+        running.append(RunningJob { generation: generation, cancel: src.share(), state: state.share() })
+        seenVersion = cell.version.value.load()
+        // A job the executor never takes gives no result: it counts as taken, so no scope holds for it, and it is not
+        // running, so the status stays as it was.
+        var sent = true
+        send(TaskJob<I> { input: move input, generation: generation, cancel: move src }) catch {
+            state.value.store(jobTaken)
+            sent = false
+        }
+        if !sent {
+            let _ = running.removeLast()
+            return false
+        }
+        status = .running
+        return true
+    }
+
+    /// Sends a job to the executor; fails `.closed` after `stop`, since the channel still accepts a job then.
+    void send(ref this, move TaskJob<I> job) uses alloc, suspend fails ChannelError {
+        fail .closed if stopped
+        try jobs.send(move job)
+    }
+
+    /// Cancels every running job and forgets the waiting inputs; `take` sets `cancelled` as the jobs come back.
+    public void cancel(ref this) {
+        for r in running {
+            r.cancel.cancel()
+        }
+        waiting.clear()
+        cancelledThrough = generation
+    }
+
+    /// The jobs that finished, in completion order; never parks.
+    public List<TaskDone<O>> take(ref this) uses alloc, suspend {
+        var finished = List<TaskDone<O>>()
+        let total = count.value.load()
+        while taken < total {
+            var d = results.receiver.receive() ?? break
+            taken += 1
+            var i = 0
+            var byScope = false
+            while i < running.length {
+                if running[i].generation == d.generation {
+                    byScope = running[i].state.value.load() == jobCancelled
+                    running[i].state.value.store(jobTaken)
+                    running.remove(from: i, until: i + 1)
+                } else {
+                    i += 1
+                }
+            }
+            let wasCancelled = d.cancelled || byScope || d.generation <= cancelledThrough
+            if d.generation > outcomeGeneration {
+                outcomeGeneration = d.generation
+                outcome = wasCancelled ? .cancelled : d.value is null ? .failed : .succeeded
+            }
+            if wasCancelled {
+                dropped += 1
+                continue
+            }
+            if policy == .replace && d.generation < generation {
+                dropped += 1
+                continue
+            }
+            finished.append(move d)
+        }
+        if policy == .queue && running.length == 0 && waiting.length > 0 {
+            // `waiting` is first in, first out; List has no removeFirst, so turn it over, take the last, turn it back.
+            var turned = List<I>()
+            while waiting.length > 0 {
+                turned.append(waiting.removeLast())
+            }
+            let next = turned.removeLast()
+            while turned.length > 0 {
+                waiting.append(turned.removeLast())
+            }
+            let _ = launch(move next)
+        }
+        if running.length > 0 {
+            status = .running
+        } else if outcomeGeneration > 0 {
+            status = outcome
+        }
+        return finished
+    }
+
+    /// The newest reported value when the version moved since the last call.
+    public i64? progress(ref this) {
+        let v = cell.version.value.load()
+        return null if v == seenVersion
+        seenVersion = v
+        return cell.value.value.load()
+    }
+
+    /// Ends the executor.
+    public void stop(ref this) uses alloc, suspend {
+        stopped = true
+        jobs.send(TaskJob<I> { input: null, generation: 0, cancel: CancelSource() }) catch {}
+    }
+}
+
+void runJob<I, O, W>(move TaskJob<I> job, by (I, TaskProgress) -> O? uses suspend work, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, as TaskProgress progress, for W waker) where W : IWaker uses alloc, suspend {
+    var got: O? = null
+    var completed = false
+    scope(cancel: job.cancel) {
+        if let input = job.input {
+            got = work(input, progress)
+        }
+        completed = true
+    }
+    done.send(TaskDone<O> { generation: job.generation, value: move got, cancelled: !completed }) catch {}
+    let _ = count.value.add(1)
+    waker.wake()
+}
+
+/// The executor: each job runs `work(input, progress)` under its cancel source; the result is sent, counted, and the
+/// waker called. A job of generation 0 ends it.
+public void serve<I, O, W>(move TaskServer<I, O> s, by (I, TaskProgress) -> O? uses suspend work, at W waker) where W : IWaker uses alloc, suspend {
+    scope(policy: .collectAll) {
+        while true {
+            var job = s.jobs.receiver.receive() ?? break
+            break if job.generation == 0
+            spawn runJob(move job, by: work, to: s.done.share(), at: s.count.share(), as: s.progress.share(), for: waker)
+        }
+    }
+}
+
+/// Work for `serveCompute`. A function value cannot cross to a compute worker (BYN6017), so the work is a method of a
+/// type with nothing in it (shareable), passed as `work`. It runs on the compute pool, so it cannot suspend; it may
+/// use the file system (a save, `io.save`, off the UI thread).
+public interface ITaskWork<I, O> {
+    O? run(I input, at TaskProgress progress) uses alloc, fs
+}
+
+/// The same executor with each job's work, `work.run`, on the compute pool.
+public void serveCompute<I, O, W, K>(move TaskServer<I, O> s, by K work, at W waker) where W : IWaker where K : ITaskWork<I, O> uses alloc, fs, suspend {
+    scope(policy: .collectAll) {
+        while true {
+            var job = s.jobs.receiver.receive() ?? break
+            break if job.generation == 0
+            spawn runComputeJob<I, O, W, K>(move job, by: work, to: s.done.share(), at: s.count.share(), as: s.progress.share(), for: waker)
+        }
+    }
+}
+
+O? runWork<I, O, K>(move TaskJob<I> job, by K work, as TaskProgress progress) where K : ITaskWork<I, O> uses alloc, fs {
+    if let i = job.input {
+        return work.run(i, at: progress)
+    }
+    return null
+}
+
+/// Runs on the compute pool: the work, then the result is sent, counted and the waker called from this thread, so the
+/// UI thread can wake before its fiber for the job runs. `claim` makes exactly one side (this or `runComputeJob`) send.
+bool computeWork<I, O, W, K>(move TaskJob<I> job, by K work, as TaskProgress progress, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, for W waker, from Arc<Atomic<i64>> claim) where W : IWaker where K : ITaskWork<I, O> uses alloc, fs, suspend {
+    let generation = job.generation
+    var got = runWork<I, O, K>(move job, by: work, as: progress)
+    let first = claim.value.add(1)
+    return false if first != 0
+    done.send(TaskDone<O> { generation: generation, value: move got, cancelled: false }) catch {}
+    let _ = count.value.add(1)
+    waker.wake()
+    return true
+}
+
+void runComputeJob<I, O, W, K>(move TaskJob<I> job, by K work, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, as TaskProgress progress, for W waker) where W : IWaker where K : ITaskWork<I, O> uses alloc, fs, suspend {
+    let generation = job.generation
+    let claim = Arc(Atomic(i64(0)))
+    scope(cancel: job.cancel.share()) {
+        scope(workers: .compute) {
+            let c = spawn computeWork<I, O, W, K>(move job, by: work, as: progress.share(), to: done.share(), at: count.share(), for: waker, from: claim.share())
+            let _ = c.join()
+        }
+    }
+    let first = claim.value.add(1)
+    return if first != 0
+    done.send(TaskDone<O> { generation: generation, value: null, cancelled: true }) catch {}
+    let _ = count.value.add(1)
+    waker.wake()
+}

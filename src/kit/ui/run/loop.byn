@@ -1,0 +1,166 @@
+/// The UI thread's loop (spec 013 T3): the one place an app waits for events, so ready fibers run each turn and a
+/// watchdog thread can read the loop's progress (`LoopWatch`).
+import kit.platform
+
+/// Where the loop is: waiting for an event, handling one, or drawing its frame.
+public enum LoopPhase {
+    waiting
+    handling
+    frame
+
+    public static i64 code(LoopPhase phase) {
+        switch phase {
+            case .waiting: return 0
+            case .handling: return 1
+            case .frame: return 2
+        }
+    }
+
+    /// The phase of `code` (`code()`); an unknown code is `waiting`.
+    public static LoopPhase fromCode(i64 code) {
+        return .handling if code == 1
+        return .frame if code == 2
+        return .waiting
+    }
+
+    public static string word(LoopPhase phase) {
+        switch phase {
+            case .waiting: return "waiting"
+            case .handling: return "handling"
+            case .frame: return "frame"
+        }
+    }
+}
+
+/// The loop's progress as atomics, sendable: `beats` counts finished turns, `turns` is a sequence counter that is odd
+/// while the loop writes `phase` and `kind`: each update is one odd/even pair, so `turns / 2` counts updates, two for
+/// each event taken (a turn that skips `endTurn` still counts). `phase` holds `LoopPhase.code()`, `kind` the current event's
+/// `HandlerBudget.kindCode`, and `modal` is the depth of the OS's own modal loops (`Platform.shareModal`). The
+/// watchdog reads them; a rename through `UiLoop.name` is a string and is not shared.
+public struct LoopWatch {
+    public Arc<Atomic<i64>> beats
+    public Arc<Atomic<i64>> turns
+    public Arc<Atomic<i64>> phase
+    public Arc<Atomic<i64>> kind
+    public Arc<Atomic<i64>> modal
+
+    public LoopWatch share() uses alloc => LoopWatch { beats: beats.share(), turns: turns.share(), phase: phase.share(), kind: kind.share(), modal: modal.share() }
+}
+
+public struct UiLoop {
+    LoopWatch state
+    /// The longest wait for an event while `busy` (a task runs), in milliseconds.
+    public i64 busyCapMs = 4
+    /// Times the app's handler of each event (spec 013 R2): from `next` returning it to `frame` or `endTurn`.
+    public HandlerBudget budget = HandlerBudget {}
+    /// How many of `budget.reports` have gone to `Platform.report`.
+    i64 flushed = 0
+    /// A turn of this many milliseconds or more, from `next` returning to `endTurn`, is reported as a hang (spec 013
+    /// R10) when `budget.development`; `hangs` holds the reports, `hangsFlushed` how many have gone to `Platform.report`.
+    public i64 hangMs = hangThresholdMs
+    public List<HangReport> hangs = List<HangReport>()
+    i64 hangsFlushed = 0
+    /// When the open turn began (`HandlerBudget.now`), -1 when none is open, and the name its report gets.
+    i64 turnStart = -1
+    string turnName = ""
+
+    public static UiLoop make() uses alloc => UiLoop { state: LoopWatch { beats: Arc(Atomic(i64(0))), turns: Arc(Atomic(i64(0))), phase: Arc(Atomic(i64(0))), kind: Arc(Atomic(i64(0))), modal: Arc(Atomic(i64(0))) } }
+
+    /// Gives `p` the loop's modal counter: a native platform raises it around the OS's own modal loops, which the
+    /// watchdog does not count.
+    public void attach(ref this, ref Platform p) uses alloc {
+        p.shareModal(state.modal.share())
+    }
+
+    /// A shared copy of the loop's progress.
+    public LoopWatch watch(ref this) uses alloc => state.share()
+
+    /// The next event: ready UI fibers run first, and a wake gives them one more turn.
+    /// The handler span of a turn that skipped `frame` and `endTurn` is closed first, and every report not yet given
+    /// goes to `p.report`. The event's span is named by its kind; `name` renames it.
+    public PlatformEvent next(ref this, ref Platform p, bool busy) uses alloc, console, suspend {
+        closeTurn()
+        let _ = budget.end()
+        traceHandler(to: ref p)
+        flush(ref p)
+        Fiber.yieldNow()
+        p.wakeIn(busyCapMs) if busy
+        let _ = state.turns.value.add(1)
+        state.phase.value.store(LoopPhase.code(.waiting))
+        let _ = state.turns.value.add(1)
+        let e = p.nextEvent()
+        let _ = state.turns.value.add(1)
+        state.kind.value.store(HandlerBudget.kindCode(e.kind))
+        state.phase.value.store(LoopPhase.code(.handling))
+        let _ = state.turns.value.add(1)
+        Fiber.yieldNow() if e.kind == .wake
+        turnName = HandlerBudget.kindWord(e.kind)
+        turnStart = HandlerBudget.now()
+        budget.begin(turnName, at: .handler)
+        p.trace(FrameTrace.input(turnName, at: turnStart)) if p.tracing
+        p.inputTraced = p.tracing
+        p.pending.append(e) if p.tracing && e.inputNs > 0
+        return e
+    }
+
+    /// Names the current handler span `handler` (`"save button"`), for its report.
+    public void name(ref this, string handler) {
+        budget.rename(handler)
+        turnName = handler
+    }
+
+    /// Closes the open turn: a hang report when it ran `hangMs` or more in a development build.
+    void closeTurn(ref this) uses alloc {
+        return if turnStart < 0
+        let elapsed = HandlerBudget.now() - turnStart
+        turnStart = -1
+        return if !budget.development || elapsed < hangMs * 1000000
+        hangs.append(HangReport { name: turnName, ms: elapsed / 1000000, phase: .handling })
+    }
+
+    /// Gives every report not yet given to `p.report`: the next `next` does, and an app calls it when its loop ends.
+    public void flush(ref this, ref Platform p) uses alloc, console {
+        while flushed < budget.reports.length {
+            p.report(budget.reports[flushed].line())
+            flushed += 1
+        }
+        while hangsFlushed < hangs.length {
+            p.report(hangs[hangsFlushed].line())
+            hangsFlushed += 1
+        }
+    }
+
+    /// The turn's frame is about to be drawn; the handler span ends.
+    public void frame(ref this) uses alloc {
+        let _ = budget.end()
+        state.phase.value.store(LoopPhase.code(.frame))
+    }
+
+    /// `frame` that also writes the span's `handler` trace line to `p` (spec 013 T12).
+    public void frame(ref this, ref Platform p) uses alloc, console {
+        frame()
+        traceHandler(to: ref p)
+    }
+
+    /// `endTurn` that also writes the `handler` trace line of a span it closes to `p`. A span `next` closes is traced
+    /// there, so a turn that skipped `frame` and `endTurn` still shows.
+    public void endTurn(ref this, ref Platform p) uses alloc, console {
+        endTurn()
+        traceHandler(to: ref p)
+    }
+
+    /// Writes `handler <turnName> <us>us` when the last `budget.end` closed a span.
+    void traceHandler(ref this, to ref Platform p) uses alloc, console {
+        return unless p.tracing
+        return if budget.lastNs < 0
+        p.trace(FrameTrace.handler(turnName, for: budget.lastNs))
+    }
+
+    /// The turn is over; a handler span still open ends.
+    public void endTurn(ref this) uses alloc {
+        closeTurn()
+        let _ = budget.end()
+        let _ = state.beats.value.add(1)
+        state.phase.value.store(LoopPhase.code(.waiting))
+    }
+}

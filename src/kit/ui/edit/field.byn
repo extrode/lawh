@@ -7,8 +7,9 @@
 // right are visual through the line's caret stops; at a line's edge they cross to the neighbouring line. Word moves
 // are logical (UAX #29 Words, skipping segments that are not word-like) and land on grapheme boundaries. Up, down
 // and the page moves keep a goal x until any other command. A page is `pageLines` lines, the whole field when 0.
-// The field keeps a uniform layout (every cluster 10 wide) and rebuilds it after each edit; an owner that shapes
-// text hands its own in with `setLayout`. In a single-line field the newline commands and `insertTab` do nothing,
+// The field keeps a uniform layout (every cluster 10 wide) that lays out a line when a command reads it; an edit
+// moves the line index and lays out again only the lines it touched, and an undo step holds the edit, not the
+// content (spec 013 R9). An owner that shapes text hands its own layout in with `setLayout`. In a single-line field the newline commands and `insertTab` do nothing,
 // typed text holding "\n" types nothing (the demo's control filter), and pasted "\n" become spaces.
 // `deleteBackwardByDecomposingPreviousCharacter` deletes the last scalar of the full canonical decomposition of the
 // scalar before the caret and keeps the rest (é U+00E9 gives "e", ǘ U+01D8 gives u + U+0308); only a Hangul L and V
@@ -45,20 +46,27 @@ public struct AxRange {
     public i64 end
 }
 
-/// The UTF-16 offset of byte offset `at` in `s`: a 4-byte scalar counts 2 units, other scalars 1.
-i64 utf16At(string s, at i64 offset) {
-    var n: i64 = 0
-    var i: i64 = 0
+/// The UTF-16 offset of byte offset `at` in `s`, scanning from byte `from`, whose offset is `units`, forward or
+/// backward: a 4-byte scalar counts 2 units, other scalars 1.
+i64 utf16At(string s, at i64 offset, from i64 known, by i64 units) {
+    var n = units
+    var i = known
     while i < offset {
-        let b = s.bytes[i]
-        if b >= 240 {
-            n += 2
-        } else if b < 128 || b >= 192 {
-            n += 1
-        }
+        n += utf16Units(s.bytes[i])
         i += 1
     }
+    while i > offset {
+        i -= 1
+        n -= utf16Units(s.bytes[i])
+    }
     return n
+}
+
+/// The UTF-16 units the scalar led by byte `b` counts: 2 for a 4-byte scalar, 1 for another, 0 for a continuation.
+i64 utf16Units(u8 b) {
+    return 2 if b >= 240
+    return 1 if b < 128 || b >= 192
+    return 0
 }
 
 /// What a press selects and a drag or shift-click extends by (spec 006 R3).
@@ -68,11 +76,15 @@ public enum FieldGranularity {
     line
 }
 
-/// The text, caret and selection at one moment: what undo restores.
-public struct FieldState {
-    public string content
-    public i64    caret
-    public i64    anchor
+/// One undo step: bytes `removed` at `start` became `inserted`, and the selection before and after it.
+public struct FieldEdit {
+    public i64    start
+    public string removed
+    public string inserted
+    public i64    beforeCaret
+    public i64    beforeAnchor
+    public i64    afterCaret
+    public i64    afterAnchor
 }
 
 /// An editable text field under one OS convention.
@@ -96,8 +108,18 @@ public struct TextField {
     /// The x that up and down aim for, kept across a run of vertical moves.
     f64 goalX = 0.0
     bool hasGoal = false
-    List<FieldState> undos
-    List<FieldState> redos
+    /// Counts the changes of `content`: each edit, undo and redo adds 1.
+    public u64 revision = 0
+    List<FieldEdit> undos
+    List<FieldEdit> redos
+    /// A byte offset of `content` and its UTF-16 offset, where `axSelection` starts its scan.
+    i64 axByte = 0
+    i64 axUnits = 0
+    /// The last change of `content`: bytes `[spliceStart, spliceEnd)` of the content before it became `spliceLength`
+    /// bytes. An owner that shows lines reads it with `revision` to know which lines changed.
+    public i64 spliceStart = 0
+    public i64 spliceEnd = 0
+    public i64 spliceLength = 0
     /// The last edit was typing: more typing joins its undo step.
     bool typing = false
     /// The last command was `deleteToEndOfParagraph`: the next one appends to the kill buffer.
@@ -125,16 +147,28 @@ public struct TextField {
 
     /// A field holding `content`, the caret at its start.
     public static TextField make(string content, for Convention convention, bool singleLine = false) uses alloc {
-        return TextField { content: content, convention: convention, singleLine: singleLine, layout: FieldLayout.uniform(content, by: 20.0, for: uniformAdvance), undos: List<FieldState>(), redos: List<FieldState>() }
+        return TextField { content: content, convention: convention, singleLine: singleLine, layout: FieldLayout.uniform(content, by: 20.0, for: uniformAdvance), undos: List<FieldEdit>(), redos: List<FieldEdit>() }
     }
 
     /// The text, for an accessibility value.
     public string axValue() => content
 
-    /// The selection as UTF-16 offsets (start, end), the unit of an AX range (NSRange).
+    /// The selection as UTF-16 offsets (start, end), the unit of an AX range (NSRange); scanned from the caret as the
+    /// last event left it.
     public AxRange axSelection() {
-        return AxRange { start: utf16At(content, at: selectionStart), end: utf16At(content, at: selectionEnd) }
+        let start = utf16At(content, at: selectionStart, from: axByte, by: axUnits)
+        return AxRange { start: start, end: utf16At(content, at: selectionEnd, from: selectionStart, by: start) }
     }
+
+    /// Moves the scan start of `axSelection` to the caret, so a field made with its caret far in has a later
+    /// `axSelection` scan only from there; the next event does the same.
+    public void seedAx(ref this) {
+        axUnits = utf16At(content, at: caret, from: axByte, by: axUnits)
+        axByte = caret
+    }
+
+    /// The undo step undo would take back, if any.
+    public FieldEdit? lastUndo => undos.tryGet(at: undos.length - 1)
 
     public i64 selectionStart => anchor < caret ? anchor : caret
     public i64 selectionEnd => anchor < caret ? caret : anchor
@@ -169,7 +203,9 @@ public struct TextField {
         let wasFocused = focused
         let start = selectionStart
         let end = selectionEnd
-        let before = FieldState { content: content, caret: caret, anchor: anchor }
+        let rev = revision
+        let wasCaret = caret
+        let wasAnchor = anchor
         var changed = false
         if e.kind == .text || e.kind == .key {
             restartBlink()
@@ -185,7 +221,10 @@ public struct TextField {
             if e.kind == .mouseDown {
                 press(e, to: ref p)
             } else if e.kind == .mouseMove {
-                point(over(e) ? .text : .arrow, to: ref p) if pointing
+                if pointing {
+                    let shape: PointerShape = over(e) ? .text : .arrow
+                    point(shape, to: ref p)
+                }
                 drag(e) if pressed
             } else if e.kind == .mouseUp {
                 release(e)
@@ -195,11 +234,13 @@ public struct TextField {
                 focused = e.key == "in"
                 restartBlink() if focused
             }
-            changed = content != before.content || caret != before.caret || anchor != before.anchor
+            changed = revision != rev || caret != wasCaret || anchor != wasAnchor
         }
-        if convention == .gtk && hasSelection && (selectionStart != start || selectionEnd != end || content != before.content) {
+        if convention == .gtk && hasSelection && (selectionStart != start || selectionEnd != end || revision != rev) {
             p.setClipboard(content[selectionStart..selectionEnd], primary: true)
         }
+        axUnits = utf16At(content, at: caret, from: axByte, by: axUnits)
+        axByte = caret
         return changed || caretVisible != shown || focused != wasFocused
     }
 
@@ -215,9 +256,11 @@ public struct TextField {
         let commands = Bindings.lookup(e.key, for: convention, singleLine: singleLine)
         var changed = false
         for c in commands {
-            let before = FieldState { content: content, caret: caret, anchor: anchor }
+            let rev = revision
+            let wasCaret = caret
+            let wasAnchor = anchor
             run(c, to: ref p)
-            let did = content != before.content || caret != before.caret || anchor != before.anchor
+            let did = revision != rev || caret != wasCaret || anchor != wasAnchor
             changed = changed || did
             break if !did
         }
@@ -325,11 +368,17 @@ public struct TextField {
         return back ? selectionStart : selectionEnd
     }
 
-    /// The slot of line `i` whose byte is `pos`; 0 when none is.
-    i64 slotOf(i64 i, at i64 pos) {
-        let rel = pos - layout.lineStart(i)
-        for s in 0..layout.lines[i].stops.count + 1 {
-            return s if layout.lines[i].stops.offset(s) == rel
+    /// Line `i`, laid out and kept.
+    FieldLine laid(ref this, i64 i) uses alloc {
+        layout.lay(i)
+        return layout.line(i)
+    }
+
+    /// The slot of line `l` whose byte is `pos`; 0 when none is.
+    i64 slotOf(FieldLine l, at i64 pos) {
+        let rel = pos - l.start
+        for s in 0..l.stops.count + 1 {
+            return s if l.stops.offset(s) == rel
         }
         return 0
     }
@@ -337,19 +386,21 @@ public struct TextField {
     /// The byte one cluster to the visual left (or right) of the caret. Not extending, a selection on one line
     /// collapses to its end on that side, and one across lines to its logical start (or end). At a line's edge the
     /// caret crosses to the line before when the edge is the line's start, to the line after when it is the end.
-    i64 visualStep(bool left, bool extend) {
+    i64 visualStep(ref this, bool left, bool extend) uses alloc {
         let i = layout.lineOf(caret)
         let start = layout.lineStart(i)
         if hasSelection && !extend {
             return left ? selectionStart : selectionEnd if layout.lineOf(anchor) != i
-            let a = slotOf(i, at: caret)
-            let o = slotOf(i, at: anchor)
+            let l = laid(i)
+            let a = slotOf(l, at: caret)
+            let o = slotOf(l, at: anchor)
             let low = a < o ? a : o
             let high = a < o ? o : a
-            return start + layout.lines[i].stops.offset(left ? low : high)
+            return start + l.stops.offset(left ? low : high)
         }
-        let s = slotOf(i, at: caret)
-        let count = layout.lines[i].stops.count
+        let l = laid(i)
+        let s = slotOf(l, at: caret)
+        let count = l.stops.count
         if s == (left ? 0 : count) {
             let atStart = caret == start && i > 0
             let atEnd = caret == layout.lineEnd(i) && i + 1 < layout.lineCount
@@ -362,20 +413,21 @@ public struct TextField {
             }
             return caret
         }
-        return start + layout.lines[i].stops.offset(left ? s - 1 : s + 1)
+        return start + l.stops.offset(left ? s - 1 : s + 1)
     }
 
     /// The byte at the left (or right) end of the caret's line on screen.
-    i64 visualEdge(bool left) {
-        let i = layout.lineOf(caret)
-        return layout.lineStart(i) + layout.lines[i].stops.offset(left ? 0 : layout.lines[i].stops.count)
+    i64 visualEdge(ref this, bool left) uses alloc {
+        let l = laid(layout.lineOf(caret))
+        return l.start + l.stops.offset(left ? 0 : l.stops.count)
     }
 
     /// Moves `by` lines up (negative) or down at the goal x, setting the goal from the caret on the first of a run;
     /// above the first line the caret goes to 0, below the last to the end.
-    void vertical(ref this, i64 by, bool extend = false) {
+    void vertical(ref this, i64 by, bool extend = false) uses alloc {
         let start = origin(back: by < 0, extend: extend)
         if !hasGoal {
+            layout.lay(layout.lineOf(start))
             goalX = layout.caretX(start)
             hasGoal = true
         }
@@ -384,6 +436,7 @@ public struct TextField {
         if line >= layout.lineCount {
             target = content.bytes.length
         } else if line >= 0 {
+            layout.lay(line)
             target = layout.byteAt(line, at: goalX)
         }
         place(target, extend: extend)
@@ -576,37 +629,72 @@ public struct TextField {
         return true
     }
 
-    /// Replaces bytes `[start, until)` with `s`, the caret after it; one undo step unless `joining` the last. When
-    /// the edit merges the clusters on either side, the caret moves out of the merged cluster: past it after typing,
-    /// to its start after a delete.
+    /// Replaces bytes `[start, until)` with `s`, the caret after it; one undo step unless `joining` the last, which
+    /// it joins when it edits only the text that step inserted (else it is a step of its own). A replace that changes
+    /// nothing keeps no step and leaves redo alone. When the edit merges
+    /// the clusters on either side, the caret moves out of the merged cluster: past it after typing, to its start
+    /// after a delete.
     void replace(ref this, i64 start, until i64 end, as string s, bool joining = false) uses alloc {
-        if !joining {
-            undos.append(FieldState { content: content, caret: caret, anchor: anchor })
-        }
-        redos.clear()
-        content = $"{content[0..start]}{s}{content[end..]}"
+        let wasCaret = caret
+        let wasAnchor = anchor
+        let removed = content[start..end]
+        // The same bytes over themselves leave the content and its revision; the caret moves and no step is kept.
+        splice(start, until: end, as: s) if removed != s
         caret = start + s.bytes.length
         if !text.isBoundary(content.bytes, at: caret) {
             caret = s == "" ? text.previousBoundary(content.bytes, at: caret) : text.nextBoundary(content.bytes, at: caret)
         }
         anchor = caret
-        layout = FieldLayout.uniform(content, by: layout.lineHeight, for: uniformAdvance)
+        return if removed == s
+        redos.clear()
+        let n = undos.length
+        if joining && n > 0 && start >= undos[n - 1].start && end <= undos[n - 1].start + undos[n - 1].inserted.bytes.length {
+            let from = start - undos[n - 1].start
+            let stop = end - undos[n - 1].start
+            let was = undos[n - 1].inserted
+            undos[n - 1].inserted = $"{was[0..from]}{s}{was[stop..]}"
+            undos[n - 1].afterCaret = caret
+            undos[n - 1].afterAnchor = anchor
+            return
+        }
+        undos.append(FieldEdit { start: start, removed: removed, inserted: s, beforeCaret: wasCaret, beforeAnchor: wasAnchor, afterCaret: caret, afterAnchor: anchor })
     }
 
-    /// Undo (`back`) or redo: swaps the text and selection with the last state saved on that side.
+    /// Undo (`back`) or redo: takes the last step on that side back (or again) and moves it to the other side, with
+    /// the selection it leaves as what the other side restores.
     void restore(ref this, bool back) uses alloc {
         return if (back ? undos.length : redos.length) == 0
-        let now = FieldState { content: content, caret: caret, anchor: anchor }
-        let e = back ? undos.removeLast() : redos.removeLast()
+        var e = back ? undos.removeLast() : redos.removeLast()
         if back {
-            redos.append(now)
+            e.afterCaret = caret
+            e.afterAnchor = anchor
+            splice(e.start, until: e.start + e.inserted.bytes.length, as: e.removed)
+            caret = e.beforeCaret
+            anchor = e.beforeAnchor
+            redos.append(e)
         } else {
-            undos.append(now)
+            e.beforeCaret = caret
+            e.beforeAnchor = anchor
+            splice(e.start, until: e.start + e.removed.bytes.length, as: e.inserted)
+            caret = e.afterCaret
+            anchor = e.afterAnchor
+            undos.append(e)
         }
-        content = e.content
-        caret = e.caret
-        anchor = e.anchor
-        layout = FieldLayout.uniform(content, by: layout.lineHeight, for: uniformAdvance)
+    }
+
+    /// Puts `s` in place of bytes `[start, until)` of the content: its line index and the lines the edit touched
+    /// follow, and the revision counts it.
+    void splice(ref this, i64 start, until i64 end, as string s) uses alloc {
+        if start < axByte {
+            axUnits = utf16At(content, at: start, from: axByte, by: axUnits)
+            axByte = start
+        }
+        content = $"{content[0..start]}{s}{content[end..]}"
+        layout.splice(content, from: start, until: end, by: s.bytes.length)
+        revision += 1
+        spliceStart = start
+        spliceEnd = end
+        spliceLength = s.bytes.length
     }
 
     /// A press: the middle button pastes PRIMARY at the point (GTK only); the left one places the caret or selects
@@ -694,6 +782,8 @@ public struct TextField {
             anchor = d - (t - s)
             caret = d
         }
+        undos[undos.length - 1].afterCaret = caret
+        undos[undos.length - 1].afterAnchor = anchor
     }
 
     /// What a press of `clicks` selects: 1 a caret, 2 a word, 3 or more a line.
@@ -704,39 +794,38 @@ public struct TextField {
 
     /// The range at (`x`, `y`) by `g`: the caret stop nearest it, the word segment under it (a space or punctuation
     /// run when that is under it), or its line without the "\n".
-    FieldRange rangeAt(f64 x, at f64 y, by FieldGranularity g) {
+    FieldRange rangeAt(ref this, f64 x, at f64 y, by FieldGranularity g) uses alloc {
+        layout.lay(layout.lineUnder(y))
         let q = layout.hit(x, at: y)
         return FieldRange { start: q, until: q } if g == .character
         let i = layout.lineOf(q)
         return FieldRange { start: layout.lineStart(i), until: layout.lineEnd(i) } if g == .line
-        let b = clusterUnder(i, at: x)
+        let l = laid(i)
+        let b = clusterUnder(l, at: x)
         let t = content.bytes
         return FieldRange { start: b, until: b } if b >= t.length || b == layout.lineEnd(i)
         let s = Words.isBoundary(t, at: b) ? b : Words.previous(t, at: b)
         return FieldRange { start: clusterBefore(s), until: clusterAfter(Words.next(t, at: s)) }
     }
 
-    /// The first byte of the cluster of line `i` under `x`: the first cluster left of the line, the last right of it;
+    /// The first byte of the cluster of line `l` under `x`: the first cluster left of the line, the last right of it;
     /// the line's start when it is empty.
-    i64 clusterUnder(i64 i, at f64 x) {
-        let n = layout.lines[i].stops.count
-        return layout.lineStart(i) if n == 0
+    i64 clusterUnder(FieldLine l, at f64 x) {
+        let n = l.stops.count
+        return l.start if n == 0
         var left: f64 = 0.0
         for k in 0..n {
-            left += layout.lines[i].geometry.widths[k]
-            return layout.lineStart(i) + layout.lines[i].stops.clusters[k].start if x < left || k == n - 1
+            left += l.geometry.widths[k]
+            return l.start + l.stops.clusters[k].start if x < left || k == n - 1
         }
-        return layout.lineStart(i)
+        return l.start
     }
 
-    /// Whether `e`'s point is over the text: inside the widest line's width and the lines' height.
-    bool over(PlatformEvent e) {
-        var width: f64 = 0.0
-        for i in 0..layout.lineCount {
-            let w = layout.lines[i].geometry.width
-            width = w if w > width
-        }
-        return e.x >= 0.0 && e.y >= 0.0 && e.x <= width && e.y < layout.lineHeight * f64(layout.lineCount)
+    /// Whether `e`'s point is over the text: inside the lines' height and the width of the line under it.
+    bool over(ref this, PlatformEvent e) uses alloc {
+        return false if e.x < 0.0 || e.y < 0.0 || e.y >= layout.lineHeight * f64(layout.lineCount)
+        let l = laid(layout.lineUnder(e.y))
+        return e.x <= l.geometry.width
     }
 
     /// Sets the pointer to `shape` unless, `pointing`, it is that already.

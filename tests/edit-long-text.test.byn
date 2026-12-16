@@ -1,0 +1,177 @@
+// Tests of kit.ui.edit TextField at 1 MB (spec 013 T17a): the line index, lazy line layout, local edits, delta undo
+// and the cached UTF-16 offset, driven through `handle` with the fake platform under the Windows convention (its End
+// moves the caret). The fixture is 20,000 lines of exactly 50 bytes with their "\n", so line i starts at byte 50i
+// and the last line (20,000) is empty; line 10,000 is 24 two-byte Arabic letters and a space, the rest 49 ASCII.
+import kit.platform
+import kit.ui.edit
+
+/// 49 ASCII bytes.
+const longAscii: string = "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghi"
+
+/// The 1 MB fixture: 20,000 lines of 49 bytes and "\n", line 10,000 Arabic.
+string longText() uses alloc {
+    var arabic = StrBuf(capacity: 64)
+    for _ in 0..24 {
+        arabic.append("\u{628}")
+    }
+    arabic.append(" ")
+    let arabicLine = arabic.finish().copy()
+    var buf = StrBuf(capacity: 1_000_000)
+    for i in 0..20_000 {
+        buf.append(i == 10_000 ? arabicLine : longAscii)
+        buf.append("\n")
+    }
+    return buf.finish().copy()
+}
+
+/// A Windows field holding the fixture.
+TextField longField(string text) uses alloc {
+    return TextField.make(text, for: .windows)
+}
+
+/// Sends the chord `key` to `f`.
+void longKey(ref TextField f, by string key, to ref Platform p) uses alloc {
+    let _ = f.handle(PlatformEvent { kind: .key, key: key }, to: ref p)
+}
+
+/// Types the ASCII `s` into `f`, one byte per event.
+void longType(ref TextField f, as string s, to ref Platform p) uses alloc {
+    for i in 0..s.bytes.length {
+        let _ = f.handle(PlatformEvent { kind: .text, text: s[i..i + 1] }, to: ref p)
+    }
+}
+
+/// A mouse event of `kind` at (`x`, `y`).
+PlatformEvent longMouse(EventKind kind, at f64 x, by f64 y) {
+    return PlatformEvent { kind: kind, x: x, y: y, clicks: 1 }
+}
+
+test "T17a: a 1 MB field builds only the line index" {
+    let big = longText()
+    assert big.bytes.length == 1_000_000
+    let f = longField(big)
+    assert f.layout.lineCount == 20_001
+    assert f.layout.laidOut == 0
+    assert f.layout.lineOf(49) == 0
+    assert f.layout.lineOf(50) == 1
+    assert f.layout.lineOf(500_000) == 10_000
+    assert f.layout.lineStart(10_000) == 500_000
+    assert f.layout.lineEnd(10_000) == 500_049
+    assert f.layout.laidOut == 0
+}
+
+test "T17a: caret moves lay out only the lines they touch" {
+    var f = longField(longText())
+    var p = Platform.fake(List<string>())
+    f.caret = f.layout.lineStart(5_000)
+    f.anchor = f.caret
+    assert f.layout.caretX(f.caret) == 0.0
+    longKey(ref f, by: "down", to: ref p)
+    longKey(ref f, by: "down", to: ref p)
+    longKey(ref f, by: "down", to: ref p)
+    longKey(ref f, by: "end", to: ref p)
+    assert f.layout.laidOut == 4
+    assert f.layout.lineEnd(5_003) == 250_199
+    assert f.caret == 250_199
+}
+
+test "T17: keepOnly drops every laid-out line but the given ones" {
+    var f = longField(longText())
+    for i in 0..6 {
+        f.layout.lay(i)
+    }
+    assert f.layout.laidOut == 6
+    var lines = List<i64>()
+    lines.append(1)
+    lines.append(4)
+    lines.append(9)
+    f.layout.keepOnly(lines)
+    assert f.layout.laidOut == 2
+}
+
+test "T17a: typing 20 characters at line 10,000 lays out only that line and keeps the index exact" {
+    var f = longField(longText())
+    var p = Platform.fake(List<string>())
+    f.caret = f.layout.lineEnd(5_000)
+    f.anchor = f.caret
+    assert f.caret == 250_049
+    longType(ref f, as: "a", to: ref p)
+    assert f.layout.lineStart(5_001) == 250_051
+    longType(ref f, as: "bcdefghijklmnopqrst", to: ref p)
+    assert f.layout.lineStart(5_001) == 250_070
+    assert f.content.bytes.length == 1_000_020
+    assert f.layout.laidOut == 1
+    longKey(ref f, by: "return", to: ref p)
+    assert f.layout.lineCount == 20_002
+    assert f.layout.lineStart(5_001) == 250_070
+    assert f.layout.lineStart(5_002) == 250_071
+}
+
+test "T17a: undo and redo of a typed run restore exact content and selection with no snapshot" {
+    let big = longText()
+    var f = longField(big)
+    var p = Platform.fake(List<string>())
+    f.caret = 250_049
+    f.anchor = 250_049
+    longType(ref f, as: "abcdefghijklmnopqrst", to: ref p)
+    assert f.undoCount == 1
+    let top = f.lastUndo ?? FieldEdit { start: -1, removed: "", inserted: "", beforeCaret: -1, beforeAnchor: -1, afterCaret: -1, afterAnchor: -1 }
+    assert top.start == 250_049
+    assert top.removed == ""
+    assert top.inserted == "abcdefghijklmnopqrst"
+    assert top.beforeCaret == 250_049 && top.beforeAnchor == 250_049
+    assert top.afterCaret == 250_069 && top.afterAnchor == 250_069
+    longKey(ref f, by: "ctrl-z", to: ref p)
+    assert f.caret == 250_049 && f.anchor == 250_049
+    assert f.content == big
+    longKey(ref f, by: "ctrl-y", to: ref p)
+    assert f.caret == 250_069 && f.anchor == 250_069
+    assert f.content.bytes.length == 1_000_020
+
+    var g = longField(big)
+    g.caret = 250_049
+    g.anchor = 250_049
+    longType(ref g, as: "a", to: ref p)
+    let _ = g.handle(PlatformEvent { kind: .text, text: "\u{E1}", back: 1 }, to: ref p)
+    assert g.content.bytes.length == 1_000_002
+    longKey(ref g, by: "ctrl-z", to: ref p)
+    assert g.caret == 250_049 && g.anchor == 250_049
+    assert g.content == big
+}
+
+test "T17a: a drag-move undoes to the exact prior selection" {
+    let big = longText()
+    var f = longField(big)
+    var p = Platform.fake(List<string>())
+    f.anchor = 0
+    f.caret = 5
+    let _ = f.handle(longMouse(.mouseDown, at: 25.0, by: 5.0), to: ref p)
+    let _ = f.handle(longMouse(.mouseMove, at: 100.0, by: 25.0), to: ref p)
+    let _ = f.handle(longMouse(.mouseUp, at: 100.0, by: 25.0), to: ref p)
+    assert f.content.bytes.length == 1_000_000
+    assert f.content[50..60] == "fghijabcde"
+    assert f.selectionStart == 55 && f.selectionEnd == 60
+    assert f.undoCount == 1
+    longKey(ref f, by: "ctrl-z", to: ref p)
+    assert f.anchor == 0 && f.caret == 5
+    assert f.content == big
+    longKey(ref f, by: "ctrl-y", to: ref p)
+    assert f.selectionStart == 55 && f.selectionEnd == 60
+}
+
+test "T17a: utf16 offset of the caret near the end" {
+    var f = longField(longText())
+    var p = Platform.fake(List<string>())
+    f.caret = 999_000
+    f.anchor = 999_000
+    assert f.axSelection().start == 998_976
+    for _ in 0..10 {
+        longKey(ref f, by: "right", to: ref p)
+    }
+    assert f.caret == 999_010
+    assert f.axSelection().start == 998_986
+    assert f.axSelection().end == 998_986
+    f.caret = 500_002
+    f.anchor = 500_002
+    assert f.axSelection().start == 500_001
+}

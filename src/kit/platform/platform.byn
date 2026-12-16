@@ -50,6 +50,15 @@ public enum EventKind {
     /// comma-separated, and `text` the region, when the line gives them; read them again with `Platform.languages`
     /// and `Platform.region`.
     locale
+    /// A `CountWaker` woke the loop (`Platform.waker`): a task finished or reported. One `wake` stands for every wake
+    /// since the last one.
+    wake
+    /// The user asked to close the window (its close button, `performClose:`), after
+    /// `Platform.wantCloseRequests(on: true)`: the window stays open until the program calls `Platform.closeWindow`.
+    closeRequest
+    /// The app was asked to quit (the Dock's Quit, `terminate:`, logging out), after `Platform.wantCloseRequests(on:
+    /// true)`: the program answers with `Platform.replyQuit`.
+    quitRequest
 }
 
 /// An input event. `key` names a key chord, `[ctrl-][alt-][shift-][cmd-]<key>` in that order: `<key>` is one of
@@ -87,6 +96,9 @@ public struct PlatformEvent {
     /// For `control`: the control the event came from, its node's `Access.key`; -1 for none.
     public i64       source = -1
     public bool      rescale = false
+    /// When the OS delivered the input, in `HandlerBudget.now()` nanoseconds (spec 013 T15); 0 for unknown (the fake
+    /// platform, a script line, an event the kit made). Not part of `line()`.
+    public i64       inputNs = 0
 
     /// The event as the event line that gives it (`key left`, `text 61`, `mouse down 40 60`, `mouse down 40 60 shift`,
     /// `mouse down 40 60 clicks 2 button 1`, `scroll 0 -12.5 at 40 60 precise cmd`, `resize 900 240`, `resize 900 240 rescale`, `tick 1.5`, `focus in`, `locale ar,en SA`, `quit`,
@@ -116,7 +128,10 @@ public struct PlatformEvent {
                 let at = x != 0.0 || y != 0.0 ? $" at {platformNumber(x)} {platformNumber(y)}" : ""
                 return $"control {key} {source}{typed}{at}"
             }
+            case .wake: return "wake"
             case .quit: return "quit"
+            case .closeRequest: return "close-request"
+            case .quitRequest: return "quit-request"
         }
     }
 
@@ -251,6 +266,15 @@ public interface IPlatformHost {
     string languageName(ref this, string tag) uses alloc
     /// `--pasteboard` and `--log-events` (`PlatformOptions`), set once after the host opens.
     void configure(ref this, string pasteboard, bool logPointer)
+    /// `Platform.wantCloseRequests`, `Platform.closeWindow`, `Platform.showBusy` and `Platform.replyQuit`.
+    void wantCloseRequests(ref this, bool on) uses alloc
+    void closeWindow(ref this) uses alloc
+    void showBusy(ref this, bool on, as string message) uses alloc
+    void replyQuit(ref this, bool quit) uses alloc
+    /// Prints a handler budget report on stderr (`Platform.report`).
+    void report(ref this, string line) uses alloc, console
+    /// Keeps the UI loop's modal counter (`Platform.shareModal`).
+    void shareModal(ref this, move Arc<Atomic<i64>> modal)
 }
 
 enum Backend {
@@ -265,6 +289,20 @@ const platformChunk: i64 = 4096
 
 /// The fake backend's advance for every glyph, in points.
 const fakeAdvance: f64 = 10.0
+
+/// What a task's executor calls when it has something for the UI thread; the UI loop then sees a `wake` event.
+public interface IWaker {
+    void wake() uses alloc
+}
+
+/// A waker that counts: it shares an atomic with its `Platform`, whose `nextEvent` turns a moved count into one `wake`.
+public struct CountWaker : IWaker {
+    Arc<Atomic<i64>> count
+
+    public void wake() uses alloc {
+        let _ = count.value.add(1)
+    }
+}
 
 /// The connection to the host.
 public struct Platform {
@@ -286,6 +324,16 @@ public struct Platform {
     /// Print `event <line>` on stdout for every event `nextEvent` gives (`PlatformEvent.line`): what a UI check
     /// compares between a driven window and a snapshot.
     public bool logEvents = false
+    /// Write `trace <n> <line>` calls (`trace`, spec 013 T12): a development or test build's per-frame record. Off, a
+    /// trace costs nothing: callers check it before they build a line or read a clock.
+    public bool tracing = false
+    /// Set by `UiLoop.next` when it wrote the `input` trace line of the event it returned; `Ui.handle` clears it.
+    public bool inputTraced = false
+    /// The input events with `inputNs` > 0 taken since the last presented frame (spec 013 T15); `Ui.endFrame`
+    /// writes a `latency` line for each after `commit` and clears them.
+    public List<PlatformEvent> pending = List<PlatformEvent>()
+    /// How many times `present` has been called: the frame being built is this plus one.
+    i64 presents = 0
     /// The native host; null for the other backends.
     Owned<dyn IPlatformHost>? host
     /// The clipboard and the primary selection when there is no window (fake, scripted, stdio, snapshot).
@@ -299,6 +347,14 @@ public struct Platform {
     /// Events `post` queued, from `head` on; `nextEvent` gives them before any other.
     List<PlatformEvent> posted = List<PlatformEvent>()
     i64 head = 0
+    /// The fake backend's script time given so far, in milliseconds: a `tick` sleeps the rest of the way to its time
+    /// first, so under `bayan test` (Io.Simulated) a script's `wait:` moves the virtual clock and the fibers it wakes run.
+    i64 waitedMs = 0
+    /// The wakes `CountWaker`s have made, and how many `nextEvent` has already given as a `wake` event.
+    Arc<Atomic<i64>> wakes = Arc(Atomic(i64(0)))
+    i64 wakesSeen = 0
+    /// The UI loop's modal counter (`shareModal`); a native host raises it around the OS's own modal loops.
+    public Arc<Atomic<i64>> modal = Arc(Atomic(i64(0)))
 
     /// The host on stdin and stdout.
     public static Platform stdio() uses alloc {
@@ -611,6 +667,7 @@ public struct Platform {
 
     /// Shows everything drawn since the last `present`.
     public void present(ref this) uses alloc, console {
+        presents += 1
         if let h = host {
             h.show()
             h.writeLine(DriverChannel.frame(h.shown())) if h.channelOn()
@@ -644,6 +701,43 @@ public struct Platform {
         note($"wake {ms}")
         if let h = host {
             h.wakeIn(f64(ms) / 1000.0)
+        }
+    }
+
+    /// Whether the window's close button and the app's quit ask the program first: on, they give `closeRequest` and
+    /// `quitRequest` events instead of closing, and the program answers with `closeWindow` or `replyQuit`. Off by
+    /// default, so a program that knows nothing of them closes as before. Adds no call to `calls`: the fake and
+    /// scripted backends give the request events from their lines either way.
+    public void wantCloseRequests(ref this, bool on) uses alloc {
+        if let h = host {
+            h.wantCloseRequests(on) if h.window != 0
+        }
+    }
+
+    /// Closes the window now, without asking the program again; nothing when it is already closed. The next event is
+    /// `quit`. Call `close-window`.
+    public void closeWindow(ref this) uses alloc {
+        note("close-window")
+        if let h = host {
+            h.closeWindow() if h.window != 0
+        }
+    }
+
+    /// Shows (`on`) or hides the window's standard progress sheet, `message` its label; hiding with none shown does
+    /// nothing. Call `busy on <message>` or `busy off`.
+    public void showBusy(ref this, bool on, as string message) uses alloc {
+        note(on ? $"busy on {message}" : "busy off")
+        if let h = host {
+            h.showBusy(on, as: message) if h.window != 0
+        }
+    }
+
+    /// The program's answer to a `quitRequest`: with `quit` the app quits (the window closes and the next event is
+    /// `quit`); without, it goes on. Call `reply-quit yes` or `reply-quit no`.
+    public void replyQuit(ref this, bool quit) uses alloc {
+        note(quit ? "reply-quit yes" : "reply-quit no")
+        if let h = host {
+            h.replyQuit(quit) if h.window != 0
         }
     }
 
@@ -749,15 +843,74 @@ public struct Platform {
         return tag
     }
 
+    /// Reports a handler that ran past its budget (spec 013 R2), `line` as `budget <name> <ms>ms <phase>`: the fake
+    /// backend appends it to `calls`, the native host prints it on stderr, the others print it on stderr.
+    public void report(ref this, string line) uses alloc, console {
+        if backend == .fake {
+            calls.append(line)
+            return
+        }
+        if let h = host {
+            h.report(line)
+            return
+        }
+        print(line, to: .stderr)
+    }
+
+    /// Writes `trace <n> <line>` for the frame being built (`n` = presents so far + 1) when `tracing`: the fake backend
+    /// appends it to `calls`, the others print it on stdout beside the `event` lines.
+    public void trace(ref this, string line) uses alloc, console {
+        write(presents + 1, for: line)
+    }
+
+    /// `trace` for the frame just presented (`n` = presents so far): `commit`, which contains the `present`.
+    public void traceLast(ref this, string line) uses alloc, console {
+        write(presents, for: line)
+    }
+
+    void write(ref this, i64 frame, for string line) uses alloc, console {
+        return unless tracing
+        if backend == .fake {
+            calls.append($"trace {frame} {line}")
+        } else {
+            print($"trace {frame} {line}")
+        }
+    }
+
+    /// Keeps `counter`, the UI loop's modal depth (`UiLoop.attach`); the native host raises it while AppKit runs its own
+    /// loop, so the hang watchdog pauses. The other backends only store it.
+    public void shareModal(ref this, Arc<Atomic<i64>> counter) uses alloc {
+        modal = counter.share()
+        if let h = host {
+            h.shareModal(counter.share())
+        }
+    }
+
     /// Queues `e` (a `control` event, spec 011 R7a) on this platform's one event queue: `nextEvent` gives posted
     /// events in the order posted, before any event from the OS, host or script.
     public void post(ref this, PlatformEvent e) uses alloc {
         posted.append(e)
     }
 
-    /// Waits for the next input event, a posted one first; `quit` at the end of input.
+    /// A waker on this platform's wake count; it adds no call to `calls`.
+    public CountWaker waker(ref this) uses alloc {
+        return CountWaker { count: wakes.share() }
+    }
+
+    /// Waits for the next input event, a posted one first, then one `wake` if a waker fired since the last look;
+    /// `quit` at the end of input.
     public PlatformEvent nextEvent(ref this) uses alloc, console, suspend {
-        let e = head < posted.length ? takePosted() : readEvent()
+        var e = PlatformEvent { kind: .wake }
+        if head < posted.length {
+            e = takePosted()
+        } else {
+            let seen = wakes.value.load()
+            if seen != wakesSeen {
+                wakesSeen = seen
+            } else {
+                e = readEvent()
+            }
+        }
         print($"event {e.line()}") if logEvents
         return e
     }
@@ -796,6 +949,13 @@ public struct Platform {
             givenLanguages = platformTags(e.key)
             givenRegion = e.text
         }
+        if backend == .fake && e.kind == .tick {
+            let due = i64(e.x * 1000.0 + 0.5)
+            if due > waitedMs {
+                Fiber.sleep(for: (due - waitedMs) * 1ms)
+                waitedMs = due
+            }
+        }
         if let h = host {
             if e.kind == .quit {
                 h.writeImage()
@@ -811,6 +971,9 @@ public struct Platform {
 public PlatformEvent? platformEvent(string line) uses alloc {
     let f = platformFields(line)
     return PlatformEvent { kind: .quit } if f.length == 1 && f[0] == "quit"
+    return PlatformEvent { kind: .wake } if f.length == 1 && f[0] == "wake"
+    return PlatformEvent { kind: .closeRequest } if f.length == 1 && f[0] == "close-request"
+    return PlatformEvent { kind: .quitRequest } if f.length == 1 && f[0] == "quit-request"
     return PlatformEvent { kind: .settings } if f.length == 1 && f[0] == "settings"
     return PlatformEvent { kind: .locale } if f.length == 1 && f[0] == "locale"
     return PlatformEvent { kind: .locale, key: f[1] } if f.length == 2 && f[0] == "locale" && platformTags(f[1]).length > 0

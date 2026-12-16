@@ -1,0 +1,155 @@
+// Spec 013 T11: the hang watchdog (R10). `HangCheck` is clock-free, so W1 to W4 give it times in nanoseconds.
+import kit.platform
+import kit.platform.macos
+import kit.ui.run
+import kit.ui.testkit
+
+extern c {
+    @cName("getpid") c_int rhPid()
+}
+
+/// `ms` milliseconds in nanoseconds.
+i64 rhNs(i64 ms) => ms * 1000000
+
+test "W1: a stuck handler is reported at the limit, with its breadcrumb" {
+    var c = HangCheck {}
+    let key = HandlerBudget.kindCode(.key)
+    assert c.check(rhNs(0), at: 5, as: 1, by: key, for: false) is null
+    assert c.check(rhNs(1999), at: 5, as: 1, by: key, for: false) is null
+    let r = c.check(rhNs(2000), at: 5, as: 1, by: key, for: false) ?? panic("no report")
+    assert r.line() == "hang key 2000ms handling"
+}
+
+test "W2: one report per stuck turn; a later turn that sticks reports again" {
+    var c = HangCheck {}
+    let key = HandlerBudget.kindCode(.key)
+    assert c.check(rhNs(0), at: 5, as: 1, by: key, for: false) is null
+    assert c.check(rhNs(2000), at: 5, as: 1, by: key, for: false) is not null
+    assert c.check(rhNs(2500), at: 5, as: 1, by: key, for: false) is null
+    assert c.check(rhNs(9000), at: 5, as: 1, by: key, for: false) is null
+    assert c.check(rhNs(9100), at: 6, as: 1, by: key, for: false) is null
+    let r = c.check(rhNs(11100), at: 6, as: 1, by: key, for: false) ?? panic("no report")
+    assert r.ms == 2000
+}
+
+test "W3: a loop that waits is never stuck" {
+    var c = HangCheck {}
+    assert c.check(rhNs(0), at: 5, as: 0, by: 0, for: false) is null
+    assert c.check(rhNs(20000), at: 5, as: 0, by: 0, for: false) is null
+}
+
+test "W4: paused time does not count" {
+    var c = HangCheck {}
+    let key = HandlerBudget.kindCode(.key)
+    assert c.check(rhNs(0), at: 5, as: 1, by: key, for: true) is null
+    assert c.check(rhNs(1000), at: 5, as: 1, by: key, for: true) is null
+    assert c.check(rhNs(5000), at: 5, as: 1, by: key, for: true) is null
+    assert c.check(rhNs(6000), at: 5, as: 1, by: key, for: false) is null
+    let r = c.check(rhNs(7000), at: 5, as: 1, by: key, for: false) ?? panic("no report")
+    assert r.ms == 2000
+}
+
+test "W5: a turn of hangMs or more is reported through the platform" {
+    var p = Platform.fake(["tick 0"])
+    var l = run.UiLoop.make()
+    l.hangMs = 0
+    let _ = l.next(ref p, busy: false)
+    l.endTurn()
+    l.flush(ref p)
+    let found = UiTest.hangReports(p.calls.span)
+    assert found.length == 1
+    assert found[0].startsWith("hang tick ")
+    assert found[0].endsWith(" handling")
+}
+
+test "W6: no debugger is attached under bayan test, and the check reads this process's own kinfo_proc" {
+    assert (MacDebugger {}).attached() == false
+    var pid: i64 = -1
+    unsafe because "a pid read" {
+        pid = i64(rhPid())
+    }
+    assert MacDebugger.kinfoPid() == pid
+}
+
+/// A heartbeat that gives its `turns`, `phase` and `kind` loads from lists, one value per load.
+struct RhBeat : IBeat {
+    List<i64> turnLoads
+    List<i64> phaseLoads
+    List<i64> kindLoads
+    i64 t = 0
+    i64 ph = 0
+    i64 k = 0
+
+    public i64 turns(ref this) {
+        t += 1
+        return turnLoads[t - 1]
+    }
+
+    public i64 phase(ref this) {
+        ph += 1
+        return phaseLoads[ph - 1]
+    }
+
+    public i64 kind(ref this) {
+        k += 1
+        return kindLoads[k - 1]
+    }
+}
+
+test "W10: a reading whose turns moved between its loads is taken again, so it is of one turn" {
+    var beat = RhBeat { turnLoads: [4, 6, 6, 6], phaseLoads: [1, 2], kindLoads: [1, 11] }
+    let r = run.readBeat(ref beat) ?? panic("no reading")
+    assert r.turns == 6
+    assert r.phase == 2
+    assert r.kind == 11
+    assert beat.t == 4
+}
+
+test "W10: an odd turns (the loop is writing) is read again, without reading phase or kind" {
+    var beat = RhBeat { turnLoads: [5, 6, 6], phaseLoads: [2], kindLoads: [11] }
+    let r = run.readBeat(ref beat) ?? panic("no reading")
+    assert r.turns == 6
+    assert r.phase == 2
+    assert r.kind == 11
+    assert beat.t == 3
+    assert beat.ph == 1
+}
+
+test "W10: turns that change on every load give no reading after 3 tries" {
+    var beat = RhBeat { turnLoads: [2, 4, 6, 8, 10, 12], phaseLoads: [1, 1, 1], kindLoads: [1, 1, 1] }
+    assert run.readBeat(ref beat) is null
+    assert beat.t == 6
+}
+
+test "W10: a kind that changed while turns went odd is not accepted" {
+    var beat = RhBeat { turnLoads: [4, 5, 6, 6], phaseLoads: [1, 1], kindLoads: [1, 11] }
+    let r = run.readBeat(ref beat) ?? panic("no reading")
+    assert r.turns == 6
+    assert r.kind == 11
+    assert beat.t == 4
+}
+
+test "W7: attach gives the platform the loop's modal counter" {
+    var p = Platform.fake(["tick 0"])
+    var l = run.UiLoop.make()
+    l.attach(ref p)
+    p.modal.value.store(3)
+    assert l.watch().modal.value.load() == 3
+}
+
+test "W8: tracedFlag reads P_TRACED" {
+    assert HangCheck.tracedFlag(0x800) == true
+    assert HangCheck.tracedFlag(0x4) == false
+    assert HangCheck.tracedFlag(0x804) == true
+}
+
+test "W9: a release build adds no hang report" {
+    var p = Platform.fake(["tick 0"])
+    var l = run.UiLoop.make()
+    l.hangMs = 0
+    l.budget.development = false
+    let _ = l.next(ref p, busy: false)
+    l.endTurn()
+    l.flush(ref p)
+    assert UiTest.hangReports(p.calls.span).length == 0
+}

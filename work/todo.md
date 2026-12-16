@@ -38,6 +38,10 @@ Small, clear, and could be picked up without a design decision.
 - LOW (review 2026-12-10, ebf9491..ec5cbfc): `tests/laws-style.test.byn:51-53` falls back to `t.root` when `append` fails, then edits its classes with only `childrenChanged` sent; unreachable on a live node, but the L011 harness would then make an unannounced edit.
 - LOW (review 2026-12-10, test/node-bidi-gaps): the O(n) `dump` test (`src/kit/ui/node/node.test.byn` ~164) counts only moves through the passed `moves` reference; a per-node depth lookup via public `depth(idAt(s))` or an uncounted loop stays O(n·depth) and passes. Count via a table-level step counter instead.
 - 2026-12-11 (007 T6) `MacHost.roleOf` is lossy where `MacRole.of` maps several roles to one AX role: AXGroup reads back as `generic` (also from `listItem`, `tabPanel`, `statusBar`) and AXRow as `treeItem` (also from `row`); a locator by those roles needs the subrole or the test id.
+- 2026-12-14 (review 013 B4) compute jobs cannot see cancellation: `ITaskWork.run` gets no cancel flag, so a cancelled `.replace` job runs to completion on the pool.
+- 2026-12-14 (review 013 B5) dropping a `Task` without `stop()` leaves `serve`/`serveCompute` waiting forever: the server holds both ends of the jobs channel.
+- 2026-12-14 (review 013 A6) `io.save` keeps the permission bits only: owner, group, xattrs and ACLs are not carried over.
+- 2026-12-14 (review 013 A7) a base name over 247 bytes always fails `create` (the temp name adds 8); temps `.name.XXXXXX` orphaned by a crash are never cleaned.
 
 ## Later
 
@@ -58,6 +62,8 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 - MEDIUM (review 2026-12-10, feat/004-layout): spec 004 R6 promises one measure per distinct key per frame, but 3
   cache slots per node (R6 allows 2–4) re-measure in rows nested 3 deep (85 of 127 measures repeated); 4 slots still
   repeat. Needs a spec call: a per-frame intrinsic-size memo outside the slots, or R6 relaxed. `layout.byn` `compute`.
+- 013 T17a out of scope: a single 1 MB line (horizontal virtualization); kit.ui.edit lays out a whole line at a time.
+- 013 T17a out of scope: piece-table content for `TextField`, only if T14 shows the per-keystroke content copy matters.
 
 ## Dropped
 
@@ -200,7 +206,32 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - ui-check-macos (2026-12-13): window-accent and window-close no longer match their goldens on dev (384 px near x=35, y=144 of window-accent); not from P5e, which leaves the window demo alone. Find the dev commit that moved it, then rewrite the goldens with --write.
 - P5e review (2026-12-13): the gallery keeps ticks on (`p.wantTicks(on: true)`, gallery.byn) for its progress bar, so it lays out and paints at the tick rate while idle (constitution: zero work when idle). Turn ticks off when the window is not key or hidden.
 - P5e review (2026-12-13): demo/gallery/main.byn's default `--locales src/demos/gallery/locales` is relative to the working directory; run from elsewhere it exits 2. Resolve it from the executable or keep requiring the repo root.
+- Bayān pin (2026-12-13): L22 in v0.5.4+ makes name-first locals BYN1043 (~1,376 lines in lawh+midad). Wait for the v0.5.5 tag on the board, then `bayan format --input-forms` with it, build/test, own commit, move the pin.
+- 013 T4 (`src/kit/ui/run/task.byn` computeWork/runComputeJob): if `done.send` can observe cancel after the compute side wins `claim`, neither side delivers and the task stays running; unverified whether a non-full channel send checks cancel (Neon review 2026-12-13)
+- 013 T4 test T4-4 (`tests/run-task.test.byn`) passes even if the UI fiber, not the compute thread, sends the wake; only `scripts/driver-wake-macos.sh` proves the compute-thread wake
 - Gallery real-window pass (2026-12-13): the kit has no `src/kit/locales/ar.ftl`, so kit strings (Undo, menu items, OK/Cancel) stay English under Arabic; the gallery's status line shows raw event names (`command`, `press`, `scroll`) in every language. Add the kit Arabic catalog and catalog messages per event kind.
 - Gallery real-window pass (2026-12-13): sections have the same 8 pt gap as the controls inside them, so "First pane" runs into the next section's heading; give section columns a larger gap or a separator.
 - present.byn: a rounded box cut by a non-full chunk clip still takes the four-fills path (square corners); one rounded fill under `Platform.clip` would keep them (review of fix/gallery-pseudo-note, 2026-12-13).
 - present.byn:117: inside a clipped chunk every glyph is sent, even far outside the clip; cull by clip bounds to keep long scrolled text cheap (same review).
+- 013 review loop 3 (2026-12-14, ffc829e..9366e1c), left open: `task.byn:122-135` a `.replace` `start` after `stop()` cancels the running job and then returns false; `task.byn:123-126,212-223` a `.queue` `start` after `stop()` returns true and `take` later drops the input silently; `save.byn` `flush` falls back to `fsync` only on errno 45/22/25, so a network FS returning another errno for `F_FULLFSYNC` (file or directory fd) now fails the save (unverified per FS); `save.byn:233` `fallsBack` is public only for tests.
+- 013 T10: UI tests that read `calls` without `UiTest.frames` (e.g. `UiTest.pointers`) don't fail on `budget` lines yet; T20 (prove L031) closes it.
+- 013 T10 made `Ui.handle` and `Ui.passOn` declare `uses alloc, console` (for `Platform.report`); callers that declare only `uses alloc` (Midad) stop compiling; note it in the CHANGELOG at merge.
+- 013 T11: any future native modal call (`runModal`, `popUpMenu…`, open/save panel) must bump the modal counter (`Platform.shareModal`) around it; today only the two `sendEvent:` calls in appkit.byn do, and P8 must narrow them.
+- 013 T11: `driver/scope/main.byn` named in the T11 criteria does not exist; `driver/hang` copies `driver/wake`.
+- 013 T12: `Ui.frame` redraws and presents on every call with a size (no "nothing changed" skip, despite its doc), so only a frame before the first `resize` writes no style/layout/paint/commit trace; T12-4 tests that case. The driver/* mains that do not use `UiLoop` write only `input` and no `handler <name>` line for the app's own handler.
+- 013 T12 (Neon verify, low): a caller that runs `ui.frame` without `loop.frame`/`loop.endTurn` gets its `handler` trace line closed by the next `loop.next` and filed under the next frame (`src/kit/ui/run/loop.byn:82`).
+- 013 T12 (Neon verify, low): `p.inputTraced` is set in `UiLoop.next` and cleared only in `Ui.handle`; an event the app handles without `Ui.handle` leaves it set, and the next direct `Ui.handle` drops its `input` line (`src/kit/ui/control/ui.byn:1582`).
+- 013 T7 quit hold (interim, owner-accepted 2026-12-13): replace cancel-then-quit with `applicationShouldTerminate:` → `NSTerminateLater` + `replyToApplicationShouldTerminate:` once P8 gives AppKit callbacks; logout/shutdown then waits instead of reporting a cancel.
+- Kit atomic save (`src/kit/io/save.byn`, 013 plan R6/R8): bind its task `critical: true` by default so close/quit hold without the app opting in (owner: standard behaviour by default).
+- Idle cost (013 sluggishness debug, small in the drag sample): `NativeHost.idle` reads ~12 ObjC settings per 0.1 s wake and `CFPreferencesAppSynchronize` twice a second (`appkit.byn` idle/`languages`); poll settings at 1 s or observe them once P8 has callbacks.
+- `scripts/demo-macos.sh` caret demo publishes the accessibility tree every frame (`caret.byn:69-74`) and draws every drag event uncoalesced (`caret.byn:154`): publish on change, draw once per frame.
+- 013 T13: busy indicator has a leading-edge delay only; a minimum on-screen time (to stop a flash when work ends just after the delay) is out of scope. `busyShowAfterMs` is module-private: Bayān 0.5.3 has no `public const`.
+- 013 T7 (Neon verify): `driver/scope/main.byn:117` calls `guard.check` only when `task.take()` returned results; an explicitly cancelled critical task returns none, so the hold would never clear there. Call `guard.check` after every take (the pattern apps copy).
+- 013 T7 (Neon verify): `TaskScope.close()` (`scope.byn:71-77`) keeps `jobTaken` entries; only `held()` prunes, so a long-lived scope nobody polls grows its job list. Prune in `close()` and on register.
+- 013 T7 (Neon verify): `wantCloseRequests` sets the process-wide NSApp delegate per host; a second window's host would take quit requests from the first. Revisit with multi-window (P8).
+- 013 T7 (Neon verify): `CloseGuard.check` calls `showBusy(on: false)` then `closeWindow()` back to back; check the sheet's end animation does not outlive its parent window (P8 callback backend).
+- 013 T16: R9's table/tree half waits on those controls; `src/kit/ui/control/` has only the list.
+- 013 port (platform split, plan 2026-12-12-007): `tests/locale-catalog.test.byn:203` and `driver/wake/main.byn:17` still bind macOS-only `clock_gettime_nsec_np`; port them to `HandlerBudget.now()` so they build off macOS. `src/kit/driver/mac.byn:119` is the macOS driver and stays.
+- 013 T17b: when the kit gets marked text (IME), the area pool (`Ui.syncArea`) holds the composition's row as a list holds its focused row; today no row is held.
+- kit.io save (2026-12-14): the constants in `src/kit/io/save.byn` (`O_CLOEXEC` 0x1000000, `F_FULLFSYNC` 51, the errno values) are macOS-only and the module is not gated; gate or port it before a non-macOS build.
+- tests/io-save.test.byn S11 (2026-12-14): expects `fullSync == true`, which holds only on APFS/HFS+ tmp dirs; make it conditional on the file system.

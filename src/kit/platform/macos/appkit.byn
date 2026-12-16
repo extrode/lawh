@@ -125,6 +125,7 @@ extern c {
     c_void*? CGEventCreateKeyboardEvent(c_void*? source, c_ushort code, bool down)
     void CGEventKeyboardSetUnicodeString(c_void* event, c_ulong count, u16* chars)
     void CGEventSetFlags(c_void* event, u64 flags)
+    void CGEventSetTimestamp(c_void* event, u64 timestamp)
     c_void*? CGEventCreateScrollWheelEvent2(c_void*? source, c_int units, c_uint wheels, c_int wheel1, c_int wheel2, c_int wheel3)
     void CGEventSetLocation(c_void* event, CGPoint location)
     c_uint CGMainDisplayID()
@@ -173,6 +174,7 @@ extern c {
     @cName("objc_msgSend") void callObjBool(c_void* receiver, c_void* selector, c_void* obj, bool flag)
     @cName("objc_msgSend") void callSize(c_void* receiver, c_void* selector, CGSize size)
     @cName("objc_msgSend") c_void*? sendKeyEvent(c_void* receiver, c_void* selector, c_ulong type, CGPoint at, c_ulong flags, c_double time, c_long window, c_void*? ctx, c_void* characters, c_void* plain, bool repeat, c_ushort code)
+    @cName("objc_msgSend") c_void*? sendOther(c_void* receiver, c_void* selector, c_ulong type, CGPoint at, c_ulong flags, c_double time, c_long window, c_void*? ctx, c_short subtype, c_long d1, c_long d2)
     @cName("objc_msgSend") c_void*? sendMouseEvent(c_void* receiver, c_void* selector, c_ulong type, CGPoint at, c_ulong flags, c_double time, c_long window, c_void*? ctx, c_long number, c_long clicks, c_float pressure)
     @cName("objc_msgSend") c_void*? sendElement(c_void* receiver, c_void* selector, c_void* role, CGRect frame, c_void*? label, c_void* parent)
     @cName("objc_msgSend") void callRange(c_void* receiver, c_void* selector, NSRange range)
@@ -221,6 +223,9 @@ const nsUtf8: u64 = 4
 const uiFontSystem: u32 = 2
 /// CGImage.h `kCGImageAlphaPremultipliedLast` (RGBA, premultiplied).
 const alphaPremultipliedLast: u32 = 1
+/// CGImage.h `kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little` (BGRA in memory): the window bitmap's
+/// layout, the one Core Animation takes as layer contents without converting each frame on the main thread.
+const bitmapNative: u32 = 8194
 /// NSWindow.h `NSWindowStyleMaskTitled | Closable | Miniaturizable | Resizable`.
 const windowStyle: u64 = 15
 /// NSGraphics.h `NSBackingStoreBuffered`.
@@ -242,6 +247,8 @@ const eventOtherMouseUp: i64 = 26
 const eventOtherMouseDragged: i64 = 27
 const eventKeyDown: i64 = 10
 const eventScrollWheel: i64 = 22
+/// `NSEventTypeApplicationDefined`: what `MacWaker` posts to end a wait.
+const eventApplicationDefined: i64 = 15
 
 /// Points one line of a wheel's scroll is worth (AppKit gives line deltas when `hasPreciseScrollingDeltas` is false;
 /// CoreGraphics's own scale between lines and pixels is about 10 too).
@@ -322,6 +329,8 @@ struct NativeHost : IPlatformHost {
     bool driven = false
     List<string> script
     i64 scriptAt = 0
+    /// The UI loop's modal depth (`shareModal`), raised around `sendEvent:`.
+    Arc<Atomic<i64>> modal = Arc(Atomic(i64(0)))
     /// A `text` line was put straight into the input view: the next turn reports it.
     bool told = false
     /// A window's input view: a transparent NSTextView, first responder, that composes typed text (dead keys,
@@ -366,6 +375,14 @@ struct NativeHost : IPlatformHost {
     /// `--driver`: the test channel on stdin and stdout, and the accessibility tree published for it.
     DriverChannel channel
     AxPublisher published
+    /// `Platform.wantCloseRequests`: the window's and app's delegate (`closeDelegate`), 0 before the first call, and
+    /// the close and quit requests it counted that were already given as events.
+    i64 closer = 0
+    bool asking = false
+    i64 closesSeen = 0
+    i64 quitsSeen = 0
+    /// `Platform.showBusy`: the progress sheet on the window; 0 when none is shown.
+    i64 sheet = 0
 
     static NativeHost none() uses alloc {
         return NativeHost { fonts: List<i64>(), script: List<string>(), said: List<string>(), overLanguages: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
@@ -483,6 +500,7 @@ struct NativeHost : IPlatformHost {
             callObj(w, sel_registerName(c"performClose:"), null)
             call0(w, sel_registerName(c"close")) if windowOpen()
         }
+        releaseCloser()
         releaseBoard()
     }
 
@@ -599,7 +617,7 @@ struct NativeHost : IPlatformHost {
             CGContextRelease(bitcast<c_void*>(ctx)) if ctx != 0
             clipped = false
             let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) ?? panic("kit.platform: no sRGB colour space")
-            let made = CGBitmapContextCreate(null, pw, ph, c_size(8), c_size(0), space, c_uint(alphaPremultipliedLast)) ?? panic($"kit.platform: no {newWidth}x{newHeight} bitmap")
+            let made = CGBitmapContextCreate(null, pw, ph, c_size(8), c_size(0), space, c_uint(bitmapNative)) ?? panic($"kit.platform: no {newWidth}x{newHeight} bitmap")
             CGColorSpaceRelease(space)
             CGContextTranslateCTM(made, c_double(0.0), c_double(newHeight * scale))
             CGContextScaleCTM(made, c_double(scale), c_double(0.0 - scale))
@@ -936,8 +954,21 @@ struct NativeHost : IPlatformHost {
             return PlatformEvent { kind: .resize, x: size.width, y: size.height }
         }
         if !windowOpen() {
+            releaseCloser()
             releaseBoard()
             return PlatformEvent { kind: .quit }
+        }
+        if asking {
+            let quits = closeRequests(closer, quit: true)
+            if quits != quitsSeen {
+                quitsSeen = quits
+                return PlatformEvent { kind: .quitRequest }
+            }
+            let closes = closeRequests(closer, quit: false)
+            if closes != closesSeen {
+                closesSeen = closes
+                return PlatformEvent { kind: .closeRequest }
+            }
         }
         // A driven window never becomes key (activation policy prohibited): it has the script's keys all along, but
         // for its `focus out` lines.
@@ -985,6 +1016,7 @@ struct NativeHost : IPlatformHost {
                 callObj(w, sel_registerName(c"performClose:"), null)
                 // performClose: asks a delegate; with none it closes. Closing directly covers a window that refused.
                 call0(w, sel_registerName(c"close")) if windowOpen()
+                releaseCloser()
                 releaseBoard()
                 scriptAt = script.length
                 return 2
@@ -1018,7 +1050,7 @@ struct NativeHost : IPlatformHost {
                     type = m.kind == .mouseDown ? eventOtherMouseDown : (m.kind == .mouseUp ? eventOtherMouseUp : eventOtherMouseDragged)
                 }
                 let flags = Native.flagsOf(m)
-                let e = sendMouseEvent(objc_getClass(c"NSEvent"), sel_registerName(c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), c_ulong(u64(type)), at, flags: c_ulong(flags), time: c_double(0.0), window: number, ctx: null, number: c_long(0), clicks: c_long(m.clicks), pressure: c_float(1.0)) ?? panic("kit.platform: no mouse event")
+                let e = sendMouseEvent(objc_getClass(c"NSEvent"), sel_registerName(c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), c_ulong(u64(type)), at, flags: c_ulong(flags), time: c_double(nativeUptime()), window: number, ctx: null, number: c_long(0), clicks: c_long(m.clicks), pressure: c_float(1.0)) ?? panic("kit.platform: no mouse event")
                 callObjBool(app, sel_registerName(c"postEvent:atStart:"), e, flag: false)
                 return 1
             }
@@ -1087,6 +1119,8 @@ struct NativeHost : IPlatformHost {
                 // Typed text carries no modifiers, set here rather than left to an event with no source. A text
                 // step once arrived as a ⌘ key (Midad fuzz, 1 in 300, not reproduced); this is the suspected cause.
                 CGEventSetFlags(ev, u64(0))
+                // Stamped like the scripted mouse and key events, so `inputNs` (spec 013 T15) measures from here.
+                CGEventSetTimestamp(ev, u64(nativeUptime() * 1e9))
                 CGEventKeyboardSetUnicodeString(ev, c_ulong(units.length), units.mutableSpan().pointer)
                 let e = sendForObj(objc_getClass(c"NSEvent"), sel_registerName(c"eventWithCGEvent:"), ev) ?? panic("kit.platform: no key event")
                 callObjBool(app, sel_registerName(c"postEvent:atStart:"), e, flag: false)
@@ -1096,7 +1130,7 @@ struct NativeHost : IPlatformHost {
             let flags = (key.shift ? flagShift : u64(0)) | (key.command ? flagCommand : u64(0)) | (key.control ? flagControl : u64(0)) | (key.option ? flagOption : u64(0))
             let chars = bitcast<c_void*>(nativeString(key.characters))
             let plain = bitcast<c_void*>(nativeString(key.plain))
-            let e = sendKeyEvent(objc_getClass(c"NSEvent"), sel_registerName(c"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:"), c_ulong(u64(eventKeyDown)), CGPoint { x: 0.0, y: 0.0 }, flags: c_ulong(flags), time: c_double(0.0), window: number, ctx: null, characters: chars, plain: plain, repeat: false, code: c_ushort(key.code)) ?? panic("kit.platform: no key event")
+            let e = sendKeyEvent(objc_getClass(c"NSEvent"), sel_registerName(c"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:"), c_ulong(u64(eventKeyDown)), CGPoint { x: 0.0, y: 0.0 }, flags: c_ulong(flags), time: c_double(nativeUptime()), window: number, ctx: null, characters: chars, plain: plain, repeat: false, code: c_ushort(key.code)) ?? panic("kit.platform: no key event")
             CFRelease(chars)
             CFRelease(plain)
             callObjBool(app, sel_registerName(c"postEvent:atStart:"), e, flag: false)
@@ -1150,6 +1184,7 @@ struct NativeHost : IPlatformHost {
             let event = sendNext(app, sel_registerName(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), u64(0xffffffffffffffff), date: until, mode: mode, dequeue: true) ?? return idle()
             stamp(bitcast<i64>(event)) if channel.on
             let type = i64(sendForLong(event, sel_registerName(c"type")))
+            return PlatformEvent { kind: .wake } if type == eventApplicationDefined
             if type == eventKeyDown {
                 let flags = u64(sendForUlong(event, sel_registerName(c"modifierFlags")))
                 let key = NativeKey {
@@ -1172,18 +1207,28 @@ struct NativeHost : IPlatformHost {
                     }
                     marked = Native.inputMethod(source)
                 }
+                let typedNs = i64(f64(sendForDouble(event, sel_registerName(c"timestamp"))) * 1e9)
                 if input != 0 && Native.composes(key, marked: marked) {
                     // Straight to the view, not through the window: a driven window is not key.
                     callObj(bitcast<c_void*>(input), sel_registerName(c"keyDown:"), event)
-                    return collect()
+                    return collect(at: typedNs)
                 }
                 if key.command && key.control && key.code == 49 {
                     // ⌃⌘Space: the emoji picker, which the Edit menu opens in an app that has one.
                     callObj(app, sel_registerName(c"orderFrontCharacterPalette:"), null)
                     return null
                 }
-                let e = Native.keyEvent(key)
-                callObj(app, sel_registerName(c"sendEvent:"), event) if e is null && key.command
+                var e = Native.keyEvent(key)
+                if let k = e {
+                    var stamped = k
+                    stamped.inputNs = typedNs
+                    e = stamped
+                }
+                if e is null && key.command {
+                    let _ = modal.value.add(1)
+                    callObj(app, sel_registerName(c"sendEvent:"), event)
+                    let _ = modal.value.add(-1)
+                }
                 if e is not null {
                     // The program's own key ends any dead key pending in the input context: ⌥E then ← then E types
                     // e, not é.
@@ -1199,7 +1244,16 @@ struct NativeHost : IPlatformHost {
             let button = type == eventMouseDown || type == eventMouseUp || type == eventMouseDragged
                 || type == eventRightMouseDown || type == eventRightMouseUp || type == eventRightMouseDragged
                 || type == eventOtherMouseDown || type == eventOtherMouseUp || type == eventOtherMouseDragged
-            callObj(app, sel_registerName(c"sendEvent:"), event) if !driven || !button
+            // A plain move goes nowhere: the hidden input view, first responder, would answer each one with a blocking
+            // window-server query (`windowNumberAtPoint:`); tracking areas see moves before this call.
+            if (!driven || !button) && type != eventMouseMoved {
+                // AppKit's own loops (live resize, a window move, menu-bar tracking) run inside this call, so the hang
+                // watchdog pauses around it. No handler of the kit runs inside; P8 adds AppKit callbacks and must
+                // narrow this to the calls that can run one.
+                let _ = modal.value.add(1)
+                callObj(app, sel_registerName(c"sendEvent:"), event)
+                let _ = modal.value.add(-1)
+            }
             let m = mouseEvent(bitcast<i64>(event), as: type)
             if let typed = collect() {
                 queued = m
@@ -1248,11 +1302,12 @@ struct NativeHost : IPlatformHost {
             }
             let at = inside ?? return null
             let flags = u64(sendForUlong(event, sel_registerName(c"modifierFlags")))
+            let stamped = i64(f64(sendForDouble(event, sel_registerName(c"timestamp"))) * 1e9)
             if scroll {
                 let precise = sendForBool(event, sel_registerName(c"hasPreciseScrollingDeltas"))
                 let dx = Native.scrollPoints(f64(sendForDouble(event, sel_registerName(c"scrollingDeltaX"))), for: precise)
                 let dy = Native.scrollPoints(f64(sendForDouble(event, sel_registerName(c"scrollingDeltaY"))), for: precise)
-                return Native.held(PlatformEvent { kind: .scroll, x: at.x, y: at.y, dx: dx, dy: dy, precise: precise }, by: flags)
+                return Native.held(PlatformEvent { kind: .scroll, x: at.x, y: at.y, dx: dx, dy: dy, precise: precise, inputNs: stamped }, by: flags)
             }
             // clickCount is read only from a press or release: it raises on other events.
             let clicks = down || up ? i64(sendForLong(event, sel_registerName(c"clickCount"))) : 1
@@ -1260,8 +1315,8 @@ struct NativeHost : IPlatformHost {
             // middle-click) has no way to set buttonNumber and reports 0: it is the middle button.
             let number = other ? i64(sendForLong(event, sel_registerName(c"buttonNumber"))) : 0
             let button: i64 = right ? 1 : other ? (number < 2 ? 2 : number) : 0
-            return Native.held(PlatformEvent { kind: .mouseDown, x: at.x, y: at.y, clicks: clicks, button: button }, by: flags) if down
-            return Native.held(PlatformEvent { kind: .mouseUp, x: at.x, y: at.y, clicks: clicks, button: button }, by: flags) if up
+            return Native.held(PlatformEvent { kind: .mouseDown, x: at.x, y: at.y, clicks: clicks, button: button, inputNs: stamped }, by: flags) if down
+            return Native.held(PlatformEvent { kind: .mouseUp, x: at.x, y: at.y, clicks: clicks, button: button, inputNs: stamped }, by: flags) if up
             // Moved (no button) and dragged (a button down) both: the consumer knows which from the down and up.
             return Native.held(PlatformEvent { kind: .mouseMove, x: at.x, y: at.y, button: drag ?? 0 }, by: flags)
         }
@@ -1269,13 +1324,18 @@ struct NativeHost : IPlatformHost {
 
     /// What the input view took since the last call, as a `text` event (`Native.inputChange`); null when it took
     /// nothing or holds marked text: a dead key or an input method is still composing.
-    PlatformEvent? collect(ref this) uses alloc {
+    PlatformEvent? collect(ref this, at i64 ns = 0) uses alloc {
         return null if input == 0
         unsafe because "input is this host's live NSTextView" {
             let field = bitcast<c_void*>(input)
             return null if sendForBool(field, sel_registerName(c"hasMarkedText"))
             let now = nativeText(bitcast<i64>(send0(field, sel_registerName(c"string"))))
-            let e = Native.inputChange(mirror, to: now)
+            var e = Native.inputChange(mirror, to: now)
+            if let t = e {
+                var stamped = t
+                stamped.inputNs = ns
+                e = stamped
+            }
             mirror = now
             // Only the last letter is ever replaced (press-and-hold); the view need not grow.
             clearInput() if now.bytes.length > 256
@@ -1418,6 +1478,65 @@ struct NativeHost : IPlatformHost {
         wakeAt = nativeNow() + seconds
     }
 
+    public void wantCloseRequests(ref this, bool on) uses alloc {
+        closer = closeDelegate() if on && closer == 0
+        return if closer == 0
+        asking = on
+        closesSeen = closeRequests(closer, quit: false)
+        quitsSeen = closeRequests(closer, quit: true)
+        unsafe because "window, app and delegate are this host's live objects; a window's delegate is not retained" {
+            let d: c_void*? = on ? bitcast<c_void*>(closer) : null
+            callObj(bitcast<c_void*>(window), sel_registerName(c"setDelegate:"), d)
+            callObj(bitcast<c_void*>(app), sel_registerName(c"setDelegate:"), d)
+        }
+    }
+
+    /// Clears the window's and app's delegate, then releases `closer`, once the window closes. A closed window stays
+    /// allocated (`setReleasedWhenClosed:` NO), so it can still be told.
+    void releaseCloser(ref this) uses alloc {
+        return if closer == 0
+        unsafe because "window and app are this host's live objects; closer is the delegate it made, +1 from init" {
+            callObj(bitcast<c_void*>(window), sel_registerName(c"setDelegate:"), null)
+            callObj(bitcast<c_void*>(app), sel_registerName(c"setDelegate:"), null)
+            CFRelease(bitcast<c_void*>(closer))
+        }
+        closer = 0
+        asking = false
+    }
+
+    /// Closes the window with `close`, which asks no delegate.
+    public void closeWindow(ref this) uses alloc {
+        return if !windowOpen()
+        unsafe because "window is this host's live NSWindow" {
+            call0(bitcast<c_void*>(window), sel_registerName(c"close"))
+        }
+        releaseCloser()
+        releaseBoard()
+    }
+
+    public void showBusy(ref this, bool on, as string message) uses alloc {
+        return if on == (sheet != 0)
+        unsafe because "window is this host's live NSWindow; the sheet is this host's until released here" {
+            let w = bitcast<c_void*>(window)
+            if on {
+                sheet = busySheet(message)
+                callSheet(w, sel_registerName(c"beginSheet:completionHandler:"), bitcast<c_void*>(sheet), handler: null)
+                return
+            }
+            let s = bitcast<c_void*>(sheet)
+            callObj(w, sel_registerName(c"endSheet:"), s)
+            callObj(s, sel_registerName(c"orderOut:"), null)
+            CFRelease(s)
+            sheet = 0
+        }
+    }
+
+    /// The quit was refused when asked (`applicationShouldTerminate:`); a yes now closes the window, which ends the
+    /// program.
+    public void replyQuit(ref this, bool quit) uses alloc {
+        closeWindow() if quit
+    }
+
     public void configure(ref this, string pasteboard, bool logPointer) {
         this.pasteboard = pasteboard
         this.logPointer = logPointer
@@ -1526,6 +1645,16 @@ struct NativeHost : IPlatformHost {
         }
     }
 
+    /// Keeps the UI loop's modal counter.
+    public void shareModal(ref this, move Arc<Atomic<i64>> modal) {
+        this.modal = move modal
+    }
+
+    /// Prints a handler budget report (`Platform.report`) on stderr.
+    public void report(ref this, string line) uses alloc, console {
+        print(line, to: .stderr)
+    }
+
     /// The language `tag` named in itself (`CFLocaleCopyDisplayNameForPropertyValue` with a locale of `tag`); the
     /// tag when CoreFoundation names none.
     public string languageName(ref this, string tag) uses alloc {
@@ -1576,6 +1705,14 @@ struct NativeHost : IPlatformHost {
 f64 nativeNow() {
     unsafe because "a class getter" {
         return f64(sendForDouble(objc_getClass(c"NSDate"), sel_registerName(c"timeIntervalSinceReferenceDate")))
+    }
+}
+
+/// The time since boot in seconds (`-[NSProcessInfo systemUptime]`): the base of `-[NSEvent timestamp]`, and of
+/// `HandlerBudget.now()` (`CLOCK_UPTIME_RAW`).
+f64 nativeUptime() {
+    unsafe because "a class getter, then an instance getter" {
+        return f64(sendForDouble(send0(objc_getClass(c"NSProcessInfo"), sel_registerName(c"processInfo")), sel_registerName(c"systemUptime")))
     }
 }
 
