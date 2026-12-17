@@ -1,8 +1,8 @@
 /// The kit's save helper (spec 013 T8, R6 R8): a document is written to a temporary file beside its target, the file
 /// flushed to the disk (`F_FULLFSYNC`, or `fsync` where the file system has no full flush), renamed over the target,
 /// and the directory flushed the same way, so a cancelled or failed save leaves the old file. A target that is a
-/// symlink is saved through it: the file it names is replaced and the link stays. On a file system that is not local
-/// APFS or HFS+ the same steps run and the result says `savedNotAtomic`.
+/// symlink is saved through it: the file it names is replaced and the link stays. On a file system `atomicName` does not
+/// list (network, FUSE, FAT) the same steps run and the result says `savedNotAtomic`.
 
 /// How a save ended.
 public enum SaveOutcome {
@@ -52,12 +52,26 @@ comptime if Target.os is .macos {
     }
 }
 
-/// sys/stat.h on macOS arm64, measured with `cc`: `sizeof(struct stat)` 144, `st_mode` (u16) at offset 4.
-const i64 statSize = 144
-const i64 statModeAt = 4
-/// sys/mount.h on macOS arm64, measured with `cc`: `sizeof(struct statfs)` 2168, `f_fstypename` at offset 72.
-const i64 statfsSize = 2168
-const i64 statfsTypeAt = 72
+// The C layouts, per OS. macOS arm64, measured with `cc`: `sizeof(struct stat)` 144, `st_mode` (u16) at offset 4;
+// `sizeof(struct statfs)` 2168, `f_fstypename` (a name) at offset 72; `PATH_MAX` 1024. Linux glibc x86-64, measured
+// with `zig cc` on ghosthive: `struct stat` 144, `st_mode` (u32) at 24; `struct statfs` 120, `f_type` (a magic
+// number, long) at 0; `PATH_MAX` 4096. Linux arm64 uses the generic layout: `struct stat` 128, `st_mode` at 16.
+comptime if Target.os is .macos {
+    i64 statSize() => 144
+    i64 statModeAt() => 4
+    i64 statfsSize() => 2168
+    i64 pathMax() => 1024
+} else {
+    comptime if Target.arch is .arm64 {
+        i64 statSize() => 128
+        i64 statModeAt() => 16
+    } else {
+        i64 statSize() => 144
+        i64 statModeAt() => 24
+    }
+    i64 statfsSize() => 120
+    i64 pathMax() => 4096
+}
 /// errno.h `EINTR`.
 const i64 interrupted = 4
 /// Permission bits: 0o644 for a new file, and the mask 0o7777.
@@ -66,8 +80,6 @@ const i64 modeMask = 4095
 /// sys/stat.h `S_IFMT` and `S_IFLNK`: the file type bits of `st_mode`, and a symlink's.
 const i64 typeMask = 61440
 const i64 typeLink = 40960
-/// sys/syslimits.h `PATH_MAX`: the buffer `realpath` writes.
-const i64 pathMax = 1024
 /// fcntl.h on macOS: `F_FULLFSYNC` and `F_GETFD`.
 const i64 fullFsync = 51
 const i64 getFd = 1
@@ -90,9 +102,25 @@ i64 lastError() uses alloc {
     return i64(buffer[0])
 }
 
-/// True for the file system types where `rename(2)` replaces atomically: `apfs` and `hfs`.
+/// True for the file system types where `rename(2)` replaces atomically: local journaled or copy-on-write ones
+/// (`apfs` `hfs` on macOS; `ext4` `xfs` `btrfs` `f2fs` `zfs` `bcachefs` `tmpfs` on Linux). Network, FUSE, overlay and
+/// FAT-family file systems are not on the list (decision 2026-12-17-006).
 public bool atomicName(string fsType) {
-    return fsType == "apfs" || fsType == "hfs"
+    return fsType == "apfs" || fsType == "hfs" || fsType == "ext4" || fsType == "xfs" || fsType == "btrfs"
+        || fsType == "f2fs" || fsType == "zfs" || fsType == "bcachefs" || fsType == "tmpfs"
+}
+
+/// The name of the Linux file system whose `statfs` `f_type` is `magic` (linux/magic.h), or "" when it is not one
+/// `atomicName` knows. ext2, ext3 and ext4 share one magic number; all three are journaled or rename atomically.
+public string linuxFsName(i64 magic) {
+    return "ext4" if magic == 61267
+    return "xfs" if magic == 1481003842
+    return "btrfs" if magic == 2435016766
+    return "f2fs" if magic == 4076150800
+    return "zfs" if magic == 801189825
+    return "bcachefs" if magic == 3393526350
+    return "tmpfs" if magic == 16914836
+    return ""
 }
 
 /// `s` as NUL-terminated bytes for C.
@@ -105,11 +133,12 @@ List<u8> cBytes(string s) uses alloc {
     return bytes
 }
 
-/// True when the file system holding `dir` replaces atomically (`atomicName` of what `statfs` names).
+/// True when the file system holding `dir` replaces atomically (`atomicName` of what `statfs` names: macOS's
+/// `f_fstypename`, Linux's `f_type` through `linuxFsName`).
 public bool atomicReplace(at string dir) uses alloc, fs {
     let path = cBytes(dir)
     var info = List<u8>()
-    for _ in 0..statfsSize {
+    for _ in 0..statfsSize() {
         info.append(0)
     }
     var ok = false
@@ -117,13 +146,18 @@ public bool atomicReplace(at string dir) uses alloc, fs {
         ok = i64(statfs(path[0..].pointer, info.mutableSpan().pointer)) == 0
     }
     return false unless ok
-    var name = List<u8>()
-    var at = statfsTypeAt
-    while at < statfsSize && info[at] != 0 {
-        name.append(info[at])
-        at += 1
+    comptime if Target.os is .macos {
+        var name = List<u8>()
+        var at = 72
+        while at < statfsSize() && info[at] != 0 {
+            name.append(info[at])
+            at += 1
+        }
+        return atomicName(Utf8.tryDecode(name) ?? "")
+    } else {
+        let magic = i64(info[0]) + i64(info[1]) * 256 + i64(info[2]) * 65536 + i64(info[3]) * 16777216
+        return atomicName(linuxFsName(magic))
     }
-    return atomicName(Utf8.tryDecode(name) ?? "")
 }
 
 /// The directory part of `path` ("." when it has no `/`, "/" for a root-level path) and its last segment.
@@ -194,7 +228,7 @@ public string? makeTemp(in string dir, for string base) uses alloc, fs {
 i64 statMode(string path, by bool link) uses alloc, fs {
     let p = cBytes(path)
     var info = List<u8>()
-    for _ in 0..statSize {
+    for _ in 0..statSize() {
         info.append(0)
     }
     var ok = false
@@ -206,7 +240,7 @@ i64 statMode(string path, by bool link) uses alloc, fs {
         }
     }
     return -1 unless ok
-    return i64(info[statModeAt]) + i64(info[statModeAt + 1]) * 256
+    return i64(info[statModeAt()]) + i64(info[statModeAt() + 1]) * 256
 }
 
 /// The permission bits of `path`, or 0o644 (`newMode`) when it does not exist.
@@ -219,7 +253,7 @@ i64 modeOf(string path) uses alloc, fs {
 List<u8>? resolved(string path) uses alloc, fs {
     let p = cBytes(path)
     var buffer = List<u8>()
-    for _ in 0..pathMax {
+    for _ in 0..pathMax() {
         buffer.append(0)
     }
     var ok = false
@@ -229,7 +263,7 @@ List<u8>? resolved(string path) uses alloc, fs {
     return null unless ok
     var name = List<u8>()
     var i64 at = 0
-    while at < pathMax && buffer[at] != 0 {
+    while at < pathMax() && buffer[at] != 0 {
         name.append(buffer[at])
         at += 1
     }
@@ -247,14 +281,21 @@ enum Flushed {
 /// `ENOTTY`), so `fsync` is the fallback; any other errno is a failed flush.
 public bool fallsBack(i64 errno) => errno == 45 || errno == 22 || errno == 25
 
-/// Flushes `fd` to the disk: `F_FULLFSYNC`, or `fsync` when the file system does not take that.
+/// Flushes `fd` to the disk: `F_FULLFSYNC`, or `fsync` when the file system does not take that. Linux has no
+/// `F_FULLFSYNC` (its `fsync` flushes the drive cache): `fsync` there, reported as `plain`.
 Flushed flush(c_int fd) uses alloc {
     var how = Flushed.failed
-    unsafe because "fd is a descriptor the caller holds open" {
-        if i64(fcntlNoArg(fd, c_int(fullFsync))) == 0 {
-            how = .full
-        } else if fallsBack(lastError()) && i64(fsync(fd)) == 0 {
-            how = .plain
+    comptime if Target.os is .macos {
+        unsafe because "fd is a descriptor the caller holds open" {
+            if i64(fcntlNoArg(fd, c_int(fullFsync))) == 0 {
+                how = .full
+            } else if fallsBack(lastError()) && i64(fsync(fd)) == 0 {
+                how = .plain
+            }
+        }
+    } else {
+        unsafe because "fd is a descriptor the caller holds open" {
+            how = .plain if i64(fsync(fd)) == 0
         }
     }
     return how
