@@ -282,11 +282,12 @@ const i64 probeStamp = 1818326888
 /// `data2` of the NSApplicationDefined event a driven window posts behind each scripted event (`data1` its number):
 /// the script waits for it before the next line. ASCII "lawi".
 const i64 scriptMark = 1818326889
-/// What a driven window's scripted event in flight is: a mouse button, a scroll, a key.
+/// What a driven window's scripted event in flight is: a mouse button, a scroll, a key, a close request, a resize.
 const i64 postedMouse = 1
 const i64 postedScroll = 2
 const i64 postedKey = 3
 const i64 postedClose = 4
+const i64 postedResize = 5
 /// sys/poll.h `POLLIN`.
 const i16 pollIn = 1
 /// dlfcn.h `RTLD_DEFAULT`: `dlsym` searches every loaded image.
@@ -370,6 +371,13 @@ struct NativeHost : IPlatformHost {
     i64 postedKind = 0
     i64 postedLine = 0
     bool delivered = false
+    /// Why `mouseEvent` last turned down the scripted mouse event in flight ("" for never), named when it is lost.
+    string rejected = ""
+    /// A scripted `resize` in flight: the size asked, and the time (`nativeNow`) after which its sentinel settles it
+    /// even if the content never took that size (a screen that clamps it), so the log check names the difference.
+    f64 askedWidth = 0.0
+    f64 askedHeight = 0.0
+    f64 resizeUntil = 0.0
     /// The UI loop's modal depth (`shareModal`), raised around `sendEvent:` and while an alert or panel runs.
     Arc<Atomic<i64>> modal = Arc(Atomic(i64(0)))
     /// The answers of alerts and panels (`alertReply`, `fileChosen`) and a driven window's script lines for them, given
@@ -1130,7 +1138,8 @@ struct NativeHost : IPlatformHost {
                 return PlatformEvent { kind: .resize, x: toldWidth, y: toldHeight, rescale: true }
             }
             let size = contentSize()
-            if size.width != toldWidth || size.height != toldHeight {
+            let held = Native.holdsSize(driven, for: posted, as: postedKind == postedResize, by: queued is not null)
+            if (size.width != toldWidth || size.height != toldHeight) && !held {
                 toldWidth = size.width
                 toldHeight = size.height
                 resize(size.width, by: size.height) if size.width != width || size.height != height
@@ -1228,7 +1237,13 @@ struct NativeHost : IPlatformHost {
                 seq += 1
                 let number = sendForLong(w, sel_registerName(c"windowNumber"))
                 if f.length == 3 && f[0] == "resize" {
-                    callSize(w, sel_registerName(c"setContentSize:"), CGSize { width: platform.platformFloat(f[1], for: "width"), height: platform.platformFloat(f[2], for: "height") })
+                    askedWidth = platform.platformFloat(f[1], for: "width")
+                    askedHeight = platform.platformFloat(f[2], for: "height")
+                    resizeUntil = nativeNow() + 1.0
+                    callSize(w, sel_registerName(c"setContentSize:"), CGSize { width: askedWidth, height: askedHeight })
+                    // The content view may take the new frame a turn later: the next line waits until the program was
+                    // told it (`settle`), or a mouse point posted for the old size falls outside the new one.
+                    follow(postedResize)
                     return 1
                 }
                 if f.length == 2 && f[0] == "focus" {
@@ -1374,6 +1389,7 @@ struct NativeHost : IPlatformHost {
             postedKind = kind
             postedLine = scriptAt - 1
             delivered = false
+            rejected = ""
             unsafe because "app and window are this host's live objects; the event is autoreleased in next()'s pool" {
                 let number = sendForLong(bitcast<c_void*>(window), sel_registerName(c"windowNumber"))
                 let e = sendOther(objc_getClass(c"NSEvent"), sel_registerName(c"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"), c_ulong(u64(eventApplicationDefined)), CGPoint { x: 0.0, y: 0.0 }, flags: c_ulong(0), time: c_double(0.0), window: number, ctx: null, subtype: c_short(0), d1: c_long(seq), d2: c_long(scriptMark)) ?? panic("kit.platform: no sentinel event")
@@ -1388,7 +1404,20 @@ struct NativeHost : IPlatformHost {
     /// which is a failure of the run, never a silent skip.
     void settle(ref this, i64 n) uses alloc {
         return if n != posted
-        panic($"kit.platform: a driven window lost script line {postedLine + 1}, `{script[postedLine]}`: it was posted, and its sentinel came back before the program was told it") if !delivered
+        if postedKind == postedResize {
+            let now = contentSize()
+            let asked = PlatformPoint { x: askedWidth, y: askedHeight }
+            let settled = Native.sizeSettled(asked, at: PlatformPoint { x: now.width, y: now.height }, by: PlatformPoint { x: toldWidth, y: toldHeight })
+            if !settled && nativeNow() < resizeUntil {
+                // Not laid out or not told yet: the sentinel goes round again, and no line runs meanwhile.
+                follow(postedResize)
+                return
+            }
+            posted = 0
+            return
+        }
+        let why = rejected == "" ? "AppKit gave it back to no handler that took it" : rejected
+        panic($"kit.platform: a driven window lost script line {postedLine + 1}, `{script[postedLine]}`: it was posted, and its sentinel came back before the program was told it ({why})") if !delivered
         posted = 0
     }
 
@@ -1589,11 +1618,17 @@ struct NativeHost : IPlatformHost {
                     return null if !moved && !scroll && (posted == 0 || postedKind != postedMouse || i64(sendForLong(event, sel_registerName(c"eventNumber"))) != posted)
                 }
                 if let from = sendMaybe(event, sel_registerName(c"window")) {
-                    return null if bitcast<i64>(from) != window
+                    if bitcast<i64>(from) != window {
+                        rejected = "it came back for another window" if driven && !moved
+                        return null
+                    }
                 } else if driven && !moved && !scroll {
                     // A posted button event may come back with no window: it is this one's when it has its number, and
                     // its point is the window's already.
-                    return null if i64(sendForLong(event, sel_registerName(c"windowNumber"))) != i64(sendForLong(bitcast<c_void*>(window), sel_registerName(c"windowNumber")))
+                    if i64(sendForLong(event, sel_registerName(c"windowNumber"))) != i64(sendForLong(bitcast<c_void*>(window), sel_registerName(c"windowNumber"))) {
+                        rejected = "it came back with another window's number"
+                        return null
+                    }
                 } else {
                     // A driven scroll is a CGEvent wrapped by NSEvent, which gives it no window: its location is the
                     // screen's, taken into the window's. So is a plain move posted to this process only.
@@ -1603,6 +1638,7 @@ struct NativeHost : IPlatformHost {
                 let size = contentSize()
                 let inside = Native.mousePoint(PlatformPoint { x: p.x, y: p.y }, for: size.width, by: size.height)
                 if inside is null {
+                    rejected = $"its point {p.x}x{p.y} fell outside the content, {size.width}x{size.height} then" if driven && !moved
                     // Over the title bar or a frame edge the program sees no move, so the I-beam it last set would stay.
                     if let shape = Native.outsideShape(type) {
                         setPointer(shape)
