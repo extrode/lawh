@@ -85,7 +85,8 @@ A failing `assert` in the body fails the test and does not hang it (probed).
 - `width` and `height`;
 - `languages` (default `["en"]`);
 - `settings` (`PlatformSettings`, default the fake's);
-- `ticks`, the auto-wait budget (default 30 frames of 16 ms).
+- `ticks`, the auto-wait budget (default 30 frames of 16 ms);
+- `name`, the first words of a failure report (default `UiTest`), since a test can't read its own name.
 
 It is a struct so the list can grow without changing every call. Bayān 0.5.x allows only particles as labels, so
 named parameters can't do this job.
@@ -108,7 +109,9 @@ Limits of 0.5.x the shape works within:
 | `el.focused()` | whichever element has focus |
 | `el.point(150.0, by: 80.0)` | a point, for canvases with no element |
 
-Refinements return a new value: `.inside(el.row("notes.txt"))`, `.nth(1)`, `.named("Delete")`.
+Refinements return a new value: `.inside(el.row("notes.txt"))`, `.nth(1)`, `.named("Delete")`. `nth` counts from 0
+(`.nth(1)` is the second match). `inside` takes up to three enclosing levels (`a.inside(b.inside(c.inside(d)))`); a
+fourth panics. That keeps `Target` a plain value: a `List` or `Arc` field would make it unique (BYN2780).
 
 Roles are the kit's `Role` enum (`src/kit/ui/node/ax.byn`), never AX strings. A target matches a published node
 when the node's `role` and `subrole` equal `MacRole.of(role)`, the one mapping table the window already uses
@@ -117,7 +120,9 @@ and a text area are both `.textInput` (`AXTextField`), so `el.textField` finds e
 There is no `el.textArea`.
 
 A target resolves on the latest published tree when it is used, never earlier. An action or `node` needs exactly one
-match after `nth`. None is `notFound`, and two or more is `ambiguous`. Both fail with the nearest elements listed.
+match after `nth`. None is `notFound`, and two or more is `ambiguous`. `notFound` lists the nearest elements,
+`ambiguous` every match. `Target.resolve(nodes)` gives indices into the tree (`UiFound.one(i64)`), not nodes: a node
+returned out of a `ReadOnlySpan` parameter is read as a borrow of it (BYN3003).
 
 ### Act
 ```bayan
@@ -131,12 +136,12 @@ ui.drag(el.point(60.0, by: 80.0), to: el.point(300.0, by: 90.0))
 ui.scrollDown(el.list("Files"), by: 120)     // points; also scrollUp, scrollLeft, scrollRight
 ui.fill(el.textField("Name"), to: "Aisha")   // focus, select all, type
 ui.resize(1200.0, by: 500.0)
-ui.focusWindow(false)
-ui.requestClose()
+ui.focusWindow(focused: false)                // a bool argument is labeled by its name (BYN2305)
+ui.requestClose()                             // script word `close-request`
 ui.replyAlert(1)
 ui.replyFile("/tmp/a.txt")                    // or ui.cancelFile()
 ui.mark("か")                                 // input method: marked text
-ui.commit("漢")                               // unmark and insert
+ui.commit("漢")                               // unmark and insert; recorded as `text:<hex>`
 ui.wait(48)                                    // advance the fake clock 48 ms, in 16 ms frames (animations, debounce)
 ui.run(step)                                   // a `UiStep` value (fuzzers, replays)
 ```
@@ -195,6 +200,12 @@ is reserved.
 Window checks read `calls`: the last `title`, `edited` and `pointer` lines, and an `alert` line not yet answered by
 `replyAlert`. `Platform` keeps no fields for them.
 
+`.golden(path)` takes the last presented frame, drawn by `UiFrame.raster` at the window's size (the start size, then
+each `resize`) scaled down by the least whole factor that fits 256 by 256, and compares it pixel for pixel with the PNG
+at `path` (from the package root; the package has `capabilities: [.fs]`). It auto-waits like any check. A golden that
+can't be read fails at once and writes the frame to `tmp/ui-failures/<name>-actual.png`: copied to `path`, it is the
+golden.
+
 **Auto-wait:** a check is tried first on the frame the action produced, with no tick. Only when it is false does the
 session send ticks and check again, up to `UiStart.ticks` frames. Each tick carries the cumulative fake time
 (`tick <seconds since start>`), which the session keeps, because `readEvent` only sleeps for a tick past the time
@@ -208,12 +219,15 @@ T2), so A2 uses the auto-wait.
 
 ### Look
 ```bayan
-let n = ui.node(el.focused())           // one PlatformAxNode, or fail as for an action
-let rows = ui.nodes(el.role("row"))     // List<PlatformAxNode>, may be empty
+let n = ui.node(el.focused())           // one PlatformAxNode now, or fail as for an action
+let rows = ui.nodes(el.role(.row))      // List<PlatformAxNode>, may be empty
 let frame = ui.frame()                   // the last presented UiFrame (fills, glyphs, caret) for glyph-level checks
 let calls = ui.calls()                   // the platform calls since the start (title, edited, alerts, pointer)
 let script = ui.script()                 // the replay line of every step so far
 ```
+
+Looks never wait: `node` and `nodes` read the latest report as it is. A noun can't take `ref this` (BYN5101), and a
+look that ticks would change the app. To wait for an element, `expect` it first.
 
 ### Fail
 Every failure goes through one formatter and ends the test with `panic`, so it reads like `assert`:
@@ -228,15 +242,42 @@ ui-gallery T2 — not found at step 3
   replay:  tab,text:68656c6c6f
 ```
 
-The kinds are `notFound`, `ambiguous`, `timeout` (the expected and the last actual value, after N frames),
-`badChord`, `appExited` (the app's loop returned early), `appHung` (no `readEvent` within the step's limit, below),
-`overBudget` and `hang` (a spec 013 `budget` or `hang` line in `calls`, checked on every report and once more after
-the app returns, as `UiTest.frames` does today) and `goldenMismatch` (the diff box and the paths of the
-expected, actual and diff images under `tmp/ui-failures/`). `ui.fail(reason)` raises the same report from a test's
-own check.
+`union error UiFailure` has one case per kind, each holding a `UiFault` (the test name, the step number, the step's
+call, the detail lines and the replay line). `UiFailures.text` is the one formatter. The first line is
+`<UiStart.name> — <kind> at step <n>`, step 0 being the start handshake. Then come `step:`, the kind's lines, and
+`replay:`. The kinds and their lines:
 
-Fuzzers want to keep going. They use `ui.tryRun(step)` and `ui.tryExpect(...)`, which `fail UiFailure` instead of
-panicking.
+| Kind | Raised by | Lines |
+|---|---|---|
+| `notFound` | an action's target, after the tick budget; `node` at once | `sought:`, `found:   none in N elements; nearest:` and up to three elements |
+| `ambiguous` | the same, two or more matches | `sought:`, `found:   N elements; add …:` and each match |
+| `timeout` | `expect`, `expectWindow` | `sought:` (element checks), `expected:`, `actual:  … after N frames` (or `on this frame` with `now: true`) |
+| `badChord` | `press`, a click's modifier | `chord:` and, for a key chord, `nearest:` |
+| `appExited` | any step whose events the app's loop returned before handling | `app:`, naming the last event line sent |
+| `appHung` | no `readEvent` within the step's limit (T8) | `app:` |
+| `overBudget`, `hang` | a spec 013 `budget` or `hang` line in a report's calls, at every step, at the end and once more after the app returns | `report:` and the line |
+| `goldenMismatch` | `expectWindow(to: .golden(…))` | `golden:`, `differ:` (count and box), `first:` (the first differing pixel's BGRA), then the paths of `expected:`, `actual:` and `diff:` images under `tmp/ui-failures/` |
+
+The report of a golden that moved a box:
+
+```text
+ui-failure — golden mismatch at step 3
+  step:    ui.expectWindow(to: .golden("testdata/ui/failure-toy.png"))
+  golden:  testdata/ui/failure-toy.png, 64×48 pixels at scale 1
+  differ:  128 pixels in (4,8 18×8) after 2 frames
+  first:   (4,8): expected BGRA 204,102,51,255, actual 255,255,255,255
+  expected: tmp/ui-failures/failure-toy-expected.png
+  actual:  tmp/ui-failures/failure-toy-actual.png
+  diff:    tmp/ui-failures/failure-toy-diff.png
+  replay:  cmd-m,wait:16,wait:16
+```
+
+The diff image is the golden faded toward white with each differing pixel red.
+
+`ui.fail(reason)` is not built: `fail` is a keyword in 0.5.x. A test's own check is an `assert`.
+
+Fuzzers want to keep going. They use `ui.tryRun(step)` (T7), `ui.tryExpect(...)` and `ui.tryExpectWindow(...)`, which
+`fail UiFailure` instead of panicking.
 
 ### Steps, replay, fuzz
 `UiStep` is a union of every action (`press(string)`, `text(string)`, `click(Target, string mods)`, …). Every action
@@ -355,3 +396,17 @@ Taken from Neon's review:
   - A3 importable scene;
   - A4 compares trees;
   - A8 and A9.
+
+## Changes while building (T3–T6, 2026-12-17)
+Each is written into the sections above:
+- `Target.resolve` gives indices into the tree, not nodes (BYN3003).
+- `inside` takes up to three enclosing levels (BYN2780).
+- `nth` counts from 0.
+- `node` and `nodes` never wait (BYN5101); `expect` does.
+- `focusWindow(focused:)` (BYN2305).
+- `requestClose` sends a new script word, `close-request`.
+- `commit` records `text:<hex>`.
+- `UiStart.name` heads a report.
+- `ui.fail(reason)` is not built (`fail` is a keyword).
+- `tryExpectWindow` joins `tryExpect`.
+- `goldenMismatch` adds a `first:` line.
