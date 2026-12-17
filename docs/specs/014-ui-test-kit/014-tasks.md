@@ -1,0 +1,25 @@
+# 014 tasks — UI tests, phase 1 (headless)
+Spec `014-spec.md`, plan `014-plan.md`. Tick each task here and in `work/tasklist.md`.
+
+- [ ] T1 Live link on the fake platform: `Platform.live`, `UiReport`, `readEvent` over the channels, a closed
+  channel reads as `quit`. Tests: a toy app loop sees steps in order, and reports carry `published` and the calls.
+- [ ] T2 `UiTest.live(UiStart, by:, for:)` and `UiSession` with `press`, `node`, `nodes`, `calls`, `frame`, `script`.
+  Include the start handshake (`resize`, then the first report) and the end (`quit`, scope exit, the tail calls). Run
+  it against `gallery.run`. Prove the borrow shape first (plan, risk 1).
+- [ ] T3 `kit.ui.testkit.el`: `Target`, builders (`button checkbox textField label list row menuItem text id key
+  focused point role`), refinements (`named inside nth`), and resolution through `MacRole.of`, with none / one /
+  many and the nearest elements. Unit tests on hand-built node lists.
+- [ ] T4 Actions: `type click doubleClick rightClick drag scrollDown scrollUp scrollLeft scrollRight fill resize
+  focusWindow requestClose replyAlert replyFile cancelFile mark commit wait`. Chord canonicalization and `badChord`,
+  one event per `readEvent` for multi-event words, and `appExited` on a closed channel. Targets auto-wait.
+- [ ] T5 Checks: `UiExpect` (`named value ticked mixed enabled focused selected expanded selection range count gone
+  leftEdge rightEdge top bottom size frame`) and `UiWindowExpect` (`title edited alert pointer golden`). Check once,
+  then tick with cumulative fake time up to `UiStart.ticks`; `now: true` never ticks.
+- [ ] T6 `UiFailure` and the one report formatter. A5: each kind is triggered and its text compared.
+- [ ] T7 `UiStep` with `script`/`parse`, `ui.run`/`ui.tryRun`/`ui.tryExpect`. A8: a 1,000-step round trip.
+- [ ] T8 `overBudget` and `hang` from report calls and the tail. `appHung`, as the plan says. A9.
+- [ ] T9 Port `tests/ui-gallery.test.byn` T2 (A2, plus the broken-handler report). Move the checkbox scene's `run`
+  into an importable module and test it (A3). Parity: 10 gallery scripts, live vs fake frames and trees (A4).
+- [ ] T10 Headless gallery fuzz through `ui.run`, shrink, `--ui-script` replay (A6).
+- [ ] T11 `docs/architecture/010-using-lawh.md` section "Testing your app", a lesson line, and a board line to
+  Midad and Dalil. A7: the native checks still run and pass.
