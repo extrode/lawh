@@ -7,7 +7,7 @@ on it. Plan and scope: `docs/plans/2026-12-18-010-release-0-1-0.md`.
 
 ## Platforms
 
-- **macOS:** native back end. Windows, text and input go through Bayān FFI over AppKit and CoreText
+- **macOS:** native back end. Window, text and input go through Bayān FFI over AppKit and CoreText
   (`src/kit/platform/macos/`), with accessibility (AX tree, VoiceOver basics).
 - **Linux, Windows:** the headless library builds and the headless tests pass. No window opens.
 
@@ -31,7 +31,7 @@ bayan=$(bash scripts/install-bayan.sh)   # downloads the pinned Bayān into tmp/
 bash scripts/check-unicode-tables.sh     # generated Unicode tables and test data match a fresh run
 bash scripts/check-panics.sh             # caller errors in tools/panics/ panic with their message
 bash scripts/l10n-check.sh               # generated localization data and catalogs are current
-bash scripts/build-check.sh              # builds the demos for the supported targets
+bash scripts/build-check.sh              # builds every main.byn (demos, drivers, tools)
 bash scripts/demo-check.sh               # the BiDi caret demo on a fake platform, against a golden (any OS)
 ```
 
@@ -52,7 +52,7 @@ bash scripts/demo-macos.sh --demo window # the styled first window (demo/window/
 ```
 
 `demo/hello/` is the minimal app built through a path dependency. `scripts/demo-macos.sh --snapshot <png> --keys …`
-renders off-screen to a PNG. Run each script with `--help` or read its header for flags.
+renders off-screen to a PNG. Each script's header lists its flags.
 
 The Swift host in `demo/bidi-caret/macos/` is the old stand-in from before FFI could emit calls. It is not used by
 default. It remains only for `scripts/demo-macos.sh --stdio-host`, `scripts/host-check.sh` and
