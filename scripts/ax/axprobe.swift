@@ -9,6 +9,8 @@
 //   axprobe move <pid> <x>,<y> …       posts a plain mouse move to <pid> only at each point (points from the top left
 //                                      of its window's frame, title bar included), 0.5 s apart; prints `moved <x>,<y>`
 //                                      after each. The real pointer stays where it is.
+//   axprobe move-plain <pid> <x>,<y> … the same moves without the stamp a driven window takes them by: the real
+//                                      pointer's, which it must drop
 //   axprobe close <pid>                presses its window's close button through accessibility, so it quits on its own
 //   axprobe crop <in.png> <x> <y> <w> <h> <ow> <oh> <out.png>   pixels <x>,<y> (top left) <w>x<h> of <in.png>, drawn
 //                                      at <ow>x<oh> in sRGB (scaled down to a golden's size)
@@ -116,7 +118,8 @@ case "tabs" where args.count == 4:
 case "window" where args.count == 3:
   let (id, r) = window(Int(args[2])!)
   print("\(id) \(Int(r.width))x\(Int(r.height))")
-case "move" where args.count >= 4:
+case "move" where args.count >= 4, "move-plain" where args.count >= 4:
+  let plain = args[1] == "move-plain"
   let pid = Int(args[2])!
   let (id, r) = window(pid)
   for p in args[3...] {
@@ -126,6 +129,9 @@ case "move" where args.count >= 4:
     // The window under the point, as the window server stamps a real move: AppKit gives the event that window.
     e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(id))
     e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(id))
+    // A driven window takes no plain move but one stamped this way (appkit.byn `probeStamp`, ASCII "lawh"); `move-plain`
+    // posts the moves unstamped, as the real pointer's, which such a window must drop.
+    if !plain { e.setIntegerValueField(.eventSourceUserData, value: 1818326888) }
     e.postToPid(pid_t(pid))
     spin(0.5)
     print("moved \(p)")

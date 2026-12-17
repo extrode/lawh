@@ -36,6 +36,8 @@ build tools/native/clipboard.byn "$dir/clipboard"
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 build demo/gallery/main.byn "$dir/gallery"
+swiftc -O scripts/ax/axprobe.swift -o "$dir/axprobe" >>"$log" 2>&1 \
+  || { tail -30 "$log" >&2; echo "ui-check: cannot build scripts/ax/axprobe.swift" >&2; exit 1; }
 
 # name|demo|size|script. caret-edge-clicks clicks within 3 pt of the left, right and bottom edges, where a window's
 # frame would start a resize; caret-tiny-window does the same where those bands cover most of a 40x40 window.
@@ -45,7 +47,13 @@ build demo/gallery/main.byn "$dir/gallery"
 # the line's end. A `resize:` must change the size: the snapshot logs every resize line, a window only a
 # size that changed, so a resize to the current size (or one the screen clamps) fails the log check. gallery-switch
 # switches the controls gallery to Arabic and resizes: the loader reads a catalog per frame, so the resizes give it
-# frames (a `wait:` would not do: a window's ticks carry real times the snapshot's cannot).
+# frames (a `wait:` would not do: a window's ticks carry real times the snapshot's cannot). The drive-* cases hold the
+# driven window to one scripted event in flight (appkit.byn `drive`): two drag steps in a row are both told (no
+# coalescing), and 50 rounds of a held press, a resize and typed text come in script order (a resize done at once
+# once overtook the press still queued).
+alternate=""
+for i in $(seq 25); do alternate+="mouse-down:100x60,resize:640x300,text:61,mouse-up:100x60,mouse-down:120x60,resize:900x240,text:62,mouse-up:120x60,"; done
+alternate=${alternate%,}
 cases=(
   "caret-walk|bidi-caret|900x240|right,right,right,right,right,right,right,right,right,shift-left,cmd-right,cmd-left,end,home,shift-right,text:61,text:d8a7,click:100x60,backspace,delete,cmd-z,shift-cmd-z,up,down,right"
   "caret-resize|bidi-caret|900x240|cmd-right,left,resize:640x320,left"
@@ -69,6 +77,8 @@ cases=(
   "window-accent|window|900x560|text:61,left,click:200x100,resize:500x560"
   "window-close|window|900x560|text:61,close,text:61"
   "gallery-switch|gallery|900x640|cmd-2,resize:640x640,resize:700x640,resize:640x600,resize:600x600"
+  "drive-two-moves|bidi-caret|900x240|mouse-down:100x60,mouse-move:150x60,mouse-move:200x60,mouse-up:200x60"
+  "drive-alternate|bidi-caret|900x240|$alternate"
 )
 
 fail=0
@@ -143,6 +153,25 @@ else
   echo "ui-check: compose: skipped, keyboard layout is ${layout:-unknown}, not US or ABC" >&2
 fi
 
+# The pointer passing over a driven window, or AppKit's move after a resize under it, is no script line: plain moves
+# posted to its pid between resizes give no `mouse move` event. The same moves stamped as a test's (axprobe `move`)
+# do, or the check proves nothing.
+for how in move-plain move; do
+  "$dir/bidi-caret" --size 900x240 --ui-script "resize:640x320,wait:1500,resize:900x240,wait:1500" --log-events \
+    >"$dir/pointer-$how.out" 2>&1 &
+  pid=$!
+  perl -e 'alarm shift; exec @ARGV' 15 "$dir/axprobe" "$how" "$pid" 100,100 300,120 200,90 >/dev/null 2>&1 || true
+  wait "$pid" || { echo "ui-check: pointer ($how): the window run failed" >&2; tail -5 "$dir/pointer-$how.out" >&2; fail=1; }
+  moves=$(grep -c '^event mouse move' "$dir/pointer-$how.out" || true)
+  if [[ $how == move-plain && $moves != 0 ]]; then
+    echo "ui-check: pointer: a driven window took $moves plain moves no script line made ($dir/pointer-$how.out)" >&2
+    fail=1
+  elif [[ $how == move && $moves == 0 ]]; then
+    echo "ui-check: pointer: a driven window took none of the stamped moves ($dir/pointer-$how.out)" >&2
+    fail=1
+  fi
+done
+
 # The private pasteboard is released when its window closes: nothing is left on it.
 read -r _ held < <("$dir/clipboard" "$board" peek | grep '^held ') || true
 if [[ "${held:-?}" != 0 ]]; then
@@ -165,5 +194,5 @@ if "$dir/pixel-parity" "$dir/gallery-en.bmp" "$dir/gallery-switch-golden.bmp" >/
   fail=1
 fi
 
-[[ $fail == 0 ]] && echo "ui-check: ${#cases[@]} scripts: window events and frames equal the snapshot's, frames match testdata/native/; composed key presses equal their text"
+[[ $fail == 0 ]] && echo "ui-check: ${#cases[@]} scripts: window events and frames equal the snapshot's, frames match testdata/native/; composed key presses equal their text; a driven window drops plain moves"
 exit $fail
