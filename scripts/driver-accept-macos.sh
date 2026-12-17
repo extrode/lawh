@@ -15,6 +15,17 @@ cd "$root"
 [[ "$(uname)" == Darwin ]] || { echo "driver-accept-macos.sh: macOS only" >&2; exit 2; }
 bayan=${BAYAN:-}
 [[ -n "$bayan" ]] || { echo "driver-accept-macos.sh: set BAYAN to a bayan with extern c" >&2; exit 2; }
+# A sleeping display or a locked screen stops the scene's frames, so every step times out with "no line from the
+# app" (seen 2026-12-17: 10 failures, all with the display off). Refuse to run then, naming the cause.
+screen=$(osascript -l JavaScript -e 'ObjC.import("CoreGraphics");
+  const s = ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary())) || {};
+  `${$.CGDisplayIsAsleep($.CGMainDisplayID())} ${s.CGSSessionScreenIsLocked ? 1 : 0}`' 2>/dev/null || echo "? ?")
+case $screen in
+  "0 0") ;;
+  "1 "*) echo "driver-accept-macos.sh: the display is asleep; wake it and rerun" >&2; exit 2 ;;
+  *" 1") echo "driver-accept-macos.sh: the screen is locked; unlock it and rerun" >&2; exit 2 ;;
+  *) echo "driver-accept-macos.sh: cannot read the display state ($screen); running anyway" >&2 ;;
+esac
 
 dir=tmp/driver-accept
 mkdir -p "$dir"
