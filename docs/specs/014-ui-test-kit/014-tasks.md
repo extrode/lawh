@@ -1,9 +1,9 @@
 # 014 tasks — UI tests, phase 1 (headless)
 Spec `014-spec.md`, plan `014-plan.md`. Tick each task here and in `work/tasklist.md`.
 
-- [ ] T1 Live link on the fake platform: `Platform.live`, `UiReport`, `readEvent` over the channels, a closed
+- [x] T1 Live link on the fake platform: `Platform.live`, `UiReport`, `readEvent` over the channels, a closed
   channel reads as `quit`. Tests: a toy app loop sees steps in order, and reports carry `published` and the calls.
-- [ ] T2 `UiTest.live(UiStart, by:, for:)` and `UiSession` with `press`, `node`, `nodes`, `calls`, `frame`, `script`.
+- [x] T2 `UiTest.live(UiStart, by:, for:)` and `UiSession` with `press`, `node`, `nodes`, `calls`, `frame`, `script`.
   Include the start handshake (`resize`, then the first report) and the end (`quit`, scope exit, the tail calls). Run
   it against `gallery.run`. Prove the borrow shape first (plan, risk 1).
 - [ ] T3 `kit.ui.testkit.el`: `Target`, builders (`button checkbox textField label list row menuItem text id key

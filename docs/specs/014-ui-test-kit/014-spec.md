@@ -202,8 +202,9 @@ already waited (`platform.byn` ~1036) and `appendEvents` builds that sum from a 
 Time is the fake clock, so a check that holds after 3 frames holds after 3 frames on every run.
 
 Trade-off, stated in the docs: ticking advances tick-driven UI (a progress bar, a spinner). A check that must hold
-on the action's own frame uses `ui.expect(…, now: true)`, which never ticks. The gallery's synchronous changes (the
-locale switch, ticking a checkbox) are tested that way in A2 and A3.
+on the action's own frame uses `ui.expect(…, now: true)`, which never ticks. Ticking a checkbox is synchronous and is
+tested that way in A3. The gallery's locale switch is not: its texts land two 16 ms frames after `cmd-2` (measured in
+T2), so A2 uses the auto-wait.
 
 ### Look
 ```bayan
