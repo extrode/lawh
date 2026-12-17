@@ -20,6 +20,14 @@ but open no window. Built and tested on Bayān v0.5.6. The UI test kit (spec 014
 change in 0.2.0.
 
 ### Added
+- UI test kit, preview (spec `docs/specs/014-ui-test-kit/`, T1–T6): `UiTest.live` runs an app on the fake platform
+  in the test's thread; `UiSession` finds elements (`el.button("Go")`, `inside`, `nth`), acts (`type click drag
+  scroll fill resize press`), checks (`expect(...).named(...)`, `expectWindow(...).golden(path)`) and fails with one
+  report per `UiFailure` kind (not found, ambiguous, timeout, bad chord, app exited, over budget, hang, golden
+  mismatch), naming the step and the replay line.
+- `io.save` on Linux: glibc layouts, `fsync`, and ext2–4/xfs/btrfs/f2fs/zfs/bcachefs/tmpfs count as atomic (decision
+  `2026-12-17-006`).
+- A `--ui-script` driven window posts `close-request`.
 - Responsive UI (spec `docs/specs/013-responsive-ui/`): the UI thread never waits. Handler, layout, draw and commit
   spans are budgeted (`HandlerBudget`, a `budget <name> <ms>ms <phase>` report in development builds); a watchdog
   reports a hang past 2 s with the stuck event and phase (paused while a debugger is attached, `IDebugger`); a busy
@@ -150,6 +158,10 @@ change in 0.2.0.
 - `kit.ui.node.Table`: a node with no classes holds no class list (an index into a shared pool, taken on the first
   class, reused after the node is removed); creating 100,000 nodes is about 17% faster.
 ### Fixed
+- macOS: a text starting with U+FEFF kept its BOM through CFString (CoreFoundation drops one leading BOM); Midad's
+  ui-fuzz seed 111 pasted 13 bytes instead of 16.
+- Accessibility: a focused list published two focused nodes; the active row is now the one focused node (the list
+  itself when it has no active row).
 - Caret demo: deleting an invisible character between two clusters that then merge (🇦 U+FEFF U+0301) left the
   caret inside the merged cluster; it moves to the cluster's start
 - `kit.platform`: U+F750–U+F8FF are typed text again (⌥⇧K types U+F8FF); only U+F700–U+F74F, the function keys'
