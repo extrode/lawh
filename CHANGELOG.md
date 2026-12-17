@@ -158,6 +158,8 @@ change in 0.2.0.
 - `kit.ui.node.Table`: a node with no classes holds no class list (an index into a shared pool, taken on the first
   class, reused after the node is removed); creating 100,000 nodes is about 17% faster.
 ### Fixed
+- A driven window waited for a frame that a no-change tick never presents, so a script could end 10–800 s late
+  (gallery 40-down/40-up scroll: 797 s → 1 s). `Platform.keepFrame()` tells the host a skipped frame is not owed.
 - macOS: a text starting with U+FEFF kept its BOM through CFString (CoreFoundation drops one leading BOM); Midad's
   ui-fuzz seed 111 pasted 13 bytes instead of 16.
 - Accessibility: a focused list published two focused nodes; the active row is now the one focused node (the list
