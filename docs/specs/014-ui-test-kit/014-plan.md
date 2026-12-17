@@ -17,7 +17,8 @@ Spec: `014-spec.md`. Probes: `tmp/session-1217/fiber/` (Bayān 0.5.6).
     - the step tape (`List<UiStep>`) and the call log;
     - the alert state.
 - **Finder (`src/kit/ui/testkit/el/`).** `Target` (role `Role?`, name, id, text, key, point, inside, nth), the
-  builders, and `resolve(target, in nodes) -> UiFound` (the node, or none, or two or more, with the nearest elements).
+  builders, and `target.resolve(nodes) -> UiFound` (the index of the node, or none with the nearest elements, or
+  the indices of two or more).
   Roles match through `MacRole.of`.
 - **Steps (`src/kit/ui/testkit/step.byn`).**
   - `union UiStep`, plus `script(steps)` and `parse(line)`.
