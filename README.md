@@ -32,6 +32,7 @@ bash scripts/check-unicode-tables.sh     # generated Unicode tables and test dat
 bash scripts/check-panics.sh             # caller errors in tools/panics/ panic with their message
 bash scripts/l10n-check.sh               # generated localization data and catalogs are current
 bash scripts/build-check.sh              # builds every main.byn (demos, drivers, tools)
+bash scripts/linux-check.sh              # the full suite on a Linux x64 host over ssh (LAWH_LINUX_HOST)
 bash scripts/demo-check.sh               # the BiDi caret demo on a fake platform, against a golden (any OS)
 ```
 

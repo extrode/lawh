@@ -4,12 +4,12 @@
 #       Exit status is the remote `bayan test` status.
 # use:  bash scripts/linux-check.sh
 #       env: LAWH_LINUX_HOST (default ghosthive), LAWH_LINUX_BAYAN (default ~/opt/bayan-0.5.6/bayan),
-#            LAWH_LINUX_ZIG (dir holding zig, put first on PATH; default /tmp/zig-x86_64-linux-0.17.0)
+#            LAWH_LINUX_ZIG (dir holding zig, put first on PATH; default ~/opt/zig-x86_64-linux-0.17.0 on the host)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 host=${LAWH_LINUX_HOST:-ghosthive}
 bayan=${LAWH_LINUX_BAYAN:-'~/opt/bayan-0.5.6/bayan'}
-zig=${LAWH_LINUX_ZIG:-/tmp/zig-x86_64-linux-0.17.0}
+zig=${LAWH_LINUX_ZIG:-'~/opt/zig-x86_64-linux-0.17.0'}
 rsync -a --delete --exclude=.git --exclude=/tmp --exclude=/out --exclude=/dist --exclude=/gen \
   --exclude=.bayan --exclude=.worktrees --exclude=.claude ./ "$host:lawh-linux/"
 ssh "$host" "cd ~/lawh-linux && PATH=$zig:\$PATH BAYAN_MAX_MEMORY=4G $bayan test" 2>&1 | tail -${LAWH_LINUX_TAIL:-60}
