@@ -102,7 +102,8 @@ for entry in "${worktrees[@]}"; do
         if [ "$branch" != "-" ]; then git -C "$repo" branch -d "$branch"; fi
         printf 'removed  %s %s\n' "$path" "$branch"
     else
-        printf 'would    git worktree remove %s; git branch -d %s\n' "$path" "$branch"
+        if [ "$branch" = "-" ]; then printf 'would    git worktree remove %s (detached, no branch)\n' "$path"
+        else printf 'would    git worktree remove %s; git branch -d %s\n' "$path" "$branch"; fi
     fi
     done_n=$((done_n+1))
 done
