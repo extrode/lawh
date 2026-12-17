@@ -11,7 +11,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
-Merged into `dev`, not yet tagged.
+## [0.1.0] — 2026-12-18
+
+The first tagged Lawh, a **macOS developer preview** (plan `docs/plans/2026-12-18-010-release-0-1-0.md`): a Bayān
+program can open a native macOS window with Lawh's controls, right-to-left text, localization and a responsive UI
+thread, and test it headless or through a driven real window. Linux and Windows build and pass the headless suite
+but open no window. Built and tested on Bayān v0.5.6. The UI test kit (spec 014, T1–T6) is a preview; its names may
+change in 0.2.0.
 
 ### Added
 - Responsive UI (spec `docs/specs/013-responsive-ui/`): the UI thread never waits. Handler, layout, draw and commit
@@ -178,11 +184,3 @@ Merged into `dev`, not yet tagged.
   ms, draw with 8 damaged leaves 57.5 ms -> 13.5 ms (spec 003 R5, R9, R16).
 - kit.ui.node: an id from another table is `gone` at every `Table` call instead of naming whichever node holds its slot
   there; `NodeId` carries its table's `tag` (`Table.make(tag:)`), 8 to 12 bytes.
-### Removed
-
----
-
-## [0.1.0] — 2026-12-09
-
-### Added
-- (nothing yet)
