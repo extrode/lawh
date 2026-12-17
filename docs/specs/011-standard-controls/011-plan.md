@@ -279,6 +279,8 @@ struct AxCaps {
 - Law 019 (`docs/laws/019-ax-tree-matches-nodes.md`) is extended to the capabilities.
 
 ### Virtualized list contract (R8)
+
+_2026-12-17:_ a list also posts `open` (`x` the row) on Return with a focused row or a double click (`clicks` 2); `Ui.focusRow`, `scrollRows`, `topRow` drive it from the app. See architecture 010, "Lists".
 ```
 interface IRows {
     i64 count(NodeId list)

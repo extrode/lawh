@@ -91,6 +91,16 @@ An app that draws after every event falls behind on a drag or a fast scroll, bec
 two frames. Handle the event, mark the view dirty, and draw only when `p.hasQueued()` is false. Fake and scripted runs
 report their script lines as not queued, so per-event frames and goldens stay as they were.
 
+## Lists
+
+`ui.list(to:, by:)` rows come from `IRows` through `uiFrame`. A list posts control events from its node: `select`
+(`x` the focused row, `y` the anchor) and `open` (`x` the row): Return on the focused row, or a double click
+(`clicks` 2, no Shift) on a row. Return no longer reaches the app as a key while a row is focused; with none focused it
+still does. The app drives a list with `ui.focusRow(list, at:)` (focuses the list, selects the row, scrolls the least
+that shows it; the focused row's node is the focused one in the accessibility tree), `ui.scrollRows(list, to:)` and
+the getters `activeRow(list)`, `topRow(list)`, `scrollOffset(list)`. The setters post nothing and hold the scroll to
+the range of the last layout, so call them after the frame that sized the list.
+
 ## Testing an app
 
 Write `run(ref Platform p)` once and give it either `NativePlatform.open` or `UiTest.fake("tab,end,text:21,…", …)`.
