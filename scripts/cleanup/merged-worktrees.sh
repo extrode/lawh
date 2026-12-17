@@ -3,6 +3,7 @@
 # For each listed worktree: checks again that its HEAD is in dev and that it has no changes, then
 # `git worktree remove` (never --force, never rm -rf) and, when it is on a branch, `git branch -d`
 # (lowercase: git refuses a branch not merged). Detached worktrees have no branch to delete.
+# Also the detached checkout a 2026-12-17 Midad ui-fuzz trial used (tmp/session-1217/midad-copy/.deps/lawh).
 # Left out on purpose: .worktrees/worker-lawh-stdio-clip (merged, but 10 modified files and 2 untracked),
 # and six unmerged worktrees (chore/demo-int, feat/008-text-torture, feat/009-buffer-spike,
 # chore/worker-007-t13, chore/worker-011-plan, chore/worker-lawh-dclick).
@@ -29,6 +30,7 @@ fi
 
 # path <TAB> branch ("-" for detached)
 worktrees=(
+    "$repo/tmp/session-1217/midad-copy/.deps/lawh	-"
     "$HOME/.pi/neon/worktrees/lawh-202612161256-m9cs	neon/202612161256-m9cs"
     "$HOME/.pi/neon/worktrees/lawh-202612161500-a4rg	neon/202612161500-a4rg"
     "$repo/../lawh-base	-"
