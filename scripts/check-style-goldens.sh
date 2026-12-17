@@ -12,7 +12,7 @@ bayan=${BAYAN:-}
 if [ -z "$bayan" ]; then
   bayan=$(bash scripts/install-bayan.sh 2>/dev/null) || bayan=$(command -v bayan || true)
 fi
-[ -n "$bayan" ] && [ -x "$bayan" ] || { echo "no bayan at \"$bayan\": install Bayān 0.5.5 or set BAYAN"; exit 1; }
+[ -n "$bayan" ] && [ -x "$bayan" ] || { echo "no bayan at \"$bayan\": install Bayān 0.5.6 or set BAYAN"; exit 1; }
 
 stage=tmp/style-tool
 mkdir -p "$stage" tmp/style-check
