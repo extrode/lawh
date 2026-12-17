@@ -23,8 +23,6 @@ Small, clear, and could be picked up without a design decision.
   word moves need `alt-` names in the key set (`demo/bidi-caret/macos/main.swift` keyDown, contract 001).
 - Replace kit.ui.node's `u32` state word with `Set<StateFlag>` when Bayān ships `Set<T>` (not in 0.4.4).
 - Rename `StateFlag.ticked` to `checked` if Bayān ever makes `checked` contextual; it is a reserved keyword in 0.4.4.
-- LOW (review 2026-12-09): `tests/node.test.byn:384-385` asserts `1 + d + siblings`; spec R6 acceptance still says
-  `d + siblings`. Settle with the open-question proposal in `001-spec.md`.
 - kit.ui.node `Table.make(tag:)` defaults to 0, so two untagged tables still accept each other's ids; the window host
   must hand each window a distinct tag, or `make` counts them itself once Bayān allows a module `Atomic<u32>` (BYN2015 in 0.4.4).
 - Call `scripts/check-unicode-tables.sh` from CI once the tables are in (spec 002 R7 fresh-run, R8 imports)
@@ -108,7 +106,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - kit.ui.edit single-line paste turns \n into spaces and cmd-backspace at line start eats the \n: TextEdit behaviour unverified, check in T14 probe.
 - kit.ui.edit mac shift-click keeps the anchor; NSTextView may extend from the far end: confirm with the T14 NSTextView probe.
 - kit.ui.edit paste's linear-time build (review 006 loop 2) has no test that fails on a quadratic revert; caret demo releaseDraws call site is unreachable until Conventions.running() can return gtk/windows.
-- 007 driver: `Response.line()` (src/kit/driver/protocol.byn ~311) writes hello `capabilities` only when `backend` is non-empty, so a hello with an empty backend drops them (gate note on T1b, 2026-12-11).
 - ui-check-macos.sh flaked once (2026-12-11, under load from 2 parallel workers): event diff `< event mouse down 200 80 clicks 3`, i.e. a triple click counted differently; passed 2 reruns. Click counting in driven runs may depend on wall-clock spacing; stamp click state on posted events.
 - kit.driver mac.byn: `window()` and the post functions still `panic` when CoreGraphics returns null (event source, window list); fail with HostError instead (driver-fixes worker, 2026-12-11). EINTR retry path is unverified natively (could not provoke EINTR).
 - Midad board 2026-12-11 (callback backend): a Bayān panic must not unwind through AppKit/CoreText frames; once IMPs run Bayān code, catch at each @exportC entry and fail the frame instead (criterion for the callback backend).
@@ -243,3 +240,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-17 unmerged work audit (nothing lost; decide merge, port or drop per line): `feat/008-text-torture` (74 commits, 215 files dev lacks, incl. laws 020–022 and the 008 plan/tasks; P5d; the 008 worker branches are all inside it); `feat/009-buffer-spike` (rope and piece-table spike, 8 files); `chore/worker-007-t13` (driver edit catalogue, `driver/edit/`); `fix/render-unordered-chunk` (3 commits: render draws held chunks missing from the paint order, with test R18); `chore/dev-cli-and-parallel-build` (`scripts/dev.sh`, JOBS=4 build-check); `chore/worker-011-plan` (another 011 plan draft); `chore/worker-lawh-dclick` (stopped, two test edits); `chore/worker-lawh-stdio-clip` (the stdio clipboard round trip, was uncommitted, now commit 83dc123 on its branch); `chore/demo-int` (only a merge commit, content superseded). Their worktrees stay until each is decided.
 - 2026-12-17 Bayān 0.5.6 warns 48× BYN2248 (`??` fallback never used, the left side always holds a value) and 33× BYN2311 (`var` never reassigned); warnings only, the suite passes. Clean up in one mechanical commit.
 - 2026-12-17 Scroll-bar overview ruler (VS Code style: errors, search hits, changes, caret line), markers as child elements of the scroll bar so VoiceOver reads them. After M3 controls.
+- 2026-12-14 (auto): `bayan test` does not link on linux-x64 at the 0.5.3 pin: undefined macOS symbols (`objc_msgSend`, CF*/CG*/CT*/AX*, `clock_gettime_nsec_np`, `__error`) from kit.platform/kit.driver, against the constitution's headless rule; with a link-ignore wrapper 83 tests panic where they reach them. Gate the macOS calls by `os: .macos` or split the modules.

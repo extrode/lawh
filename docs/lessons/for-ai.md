@@ -114,3 +114,5 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 - **A lambda argument whose parameter is `ref` is written `(ref p) => …`**, parentheses required. `p => …` is
   BYN2853, and `ref p => …` parses as a `ref` argument (BYN2306). Such a lambda can be called from a spawned fiber:
   `drive(by: (ref p) => app.run(ref p), for: (ref ui) => { … })` works on 0.5.5 (`tmp/session-1217/fiber/`).
+- The cloud session has no `~/.claude/tools/` (structure-audit.js, laws-check.js) and no `deno`; say so in the handoff rather than skipping silently (2026-12-12).
+- 2026-12-14: on Linux at the 0.5.3 pin, `bayan test` fails to link (undefined `objc_msgSend`, CF*, CG*, `clock_gettime_nsec_np`): the test binary pulls in kit.platform/kit.driver macOS code. To run the suite in a Linux container, point `BAYAN_CC` at an absolute-path wrapper that runs `cc "$@" -Wl,--unresolved-symbols=ignore-all`; 83 tests that reach macOS calls then panic, the rest pass. Compare failures against a stashed baseline, not against zero.
