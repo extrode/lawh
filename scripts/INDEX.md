@@ -48,6 +48,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/host-check.sh` | checks the macOS stand-in host's CoreText shaping replies (glyph order and offsets) without opening a window. |
 | `scripts/install-bayan.sh` | download the pinned Bayān release for this host (Linux or macOS, x64 or arm64) into tmp/bayan/, verify its |
 | `scripts/l10n-check.sh` | check the generated localization data (spec 012, R2, R3, R4, R12): the vendored CLDR files match |
+| `scripts/linux-check.sh` | run the full `bayan test` on a Linux x64 host over ssh. Copies this tree (no .git, tmp, caches or build output) |
 | `scripts/look-check-macos.sh` | real-window checks of driver/look from outside the process (docs/architecture/004-ui-testing.md, "Outside |
 | `scripts/native-check.sh` | checks kit.platform's native backend (Bayān FFI, src/kit/platform/macos/appkit.byn) against the Swift stand-in host: |
 | `scripts/native-rounded-macos.sh` | spec 011 T10 native rounded corners: builds driver/rounded (one fillRoundedRect through the AppKit host: a |
