@@ -90,9 +90,10 @@ is false, the session sends `wait:16` and checks again, up to its tick budget. H
 
 ## Open for the owner
 
-1. Is the three-line `scope { spawn … }` start acceptable, or should phase 1 hide it behind a lambda argument
-   (`UiTest.live(at:, by:, for: ui => { … })` around a `run` the test still names)? That would need one more probe:
-   can a capturing lambda argument spawn a fiber?
+1. Which start? **A**: the test writes `scope { spawn app.run(ref p) … }` itself. **B**: one call,
+   `UiTest.live(by: (ref p) => app.run(ref p), for: (ref ui) => { … })`, which hides the scope, the spawn and the
+   quit. Both are probed on 0.5.5 (`tmp/session-1217/fiber/tests/live.test.byn`, including a failing assert inside B's
+   body, which fails without hanging).
 2. Is the name `UiSession` right?
 3. Should the spec cover the headless `live` backend only (phase 1), with the native and driver backends as later
    specs?
