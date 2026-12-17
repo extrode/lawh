@@ -18,6 +18,7 @@ for arg in "$@"; do
     case "$arg" in
         -e|--execute) execute=1 ;;
         --remove-wlt1-bench) wlt1=1 ;;
+        -d|-n|--delete|--dry-run) printf '%s: not a flag. A bare run is the dry run; -e acts (deletes are soft: git branch -d, folders to ~/.Trash)\n' "$arg"; exit 2 ;;
         *) printf 'unknown argument: %s\n' "$arg"; exit 2 ;;
     esac
 done

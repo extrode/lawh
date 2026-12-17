@@ -26,6 +26,8 @@ project memory lives in docs/lessons/.
   `--yes` or `-WhatIf`. Anything irreversible beyond that (deleting untracked files, `git rm`,
   dropping tables, rewriting history) needs a second flag named for what it does, on top of
   `--execute`. A dry run always exits 0; `--execute` with a failed precondition exits non-zero.
+  `-d`, `-n`, `--delete` and `--dry-run` are refused with exit 2 and a one-line pointer: `-d` means "dry run" in
+  some tools and "delete" in others, so guessing either way is unsafe, and a bare run already is the dry run.
 - Script rules: `$ErrorActionPreference='Stop'` (or `set -euo pipefail`); safety gate (refuse if
   not on the expected branch); numbered sections; `git branch -d` (never `-D`); print the
   remaining state at the end; header comment naming the work and date that produced it.
