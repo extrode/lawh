@@ -158,6 +158,9 @@ change in 0.2.0.
 - `kit.ui.node.Table`: a node with no classes holds no class list (an index into a shared pool, taken on the first
   class, reused after the node is removed); creating 100,000 nodes is about 17% faster.
 ### Fixed
+- Driven windows: a scripted `resize:` now settles (content at the asked size, program told) before the next line,
+  and a late size change no longer jumps ahead of a posted mouse event; a lost scripted event's panic names why it was
+  rejected. Behind `caret-tiny-window`'s "lost script line 2" and Midad's out-of-order ui-fuzz flake.
 - A driven window waited for a frame that a no-change tick never presents, so a script could end 10–800 s late
   (gallery 40-down/40-up scroll: 797 s → 1 s). `Platform.keepFrame()` tells the host a skipped frame is not owed.
 - macOS: a text starting with U+FEFF kept its BOM through CFString (CoreFoundation drops one leading BOM); Midad's
