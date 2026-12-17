@@ -111,3 +111,6 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
   `Channel.open` tuple.
 - **Labels in 0.5.5 are particles only**, even though the Bayān spec now allows a parameter's own name as its label.
   `i64 within` is BYN5004/BYN5006. Don't trust the spec text over the pinned compiler.
+- **A lambda argument whose parameter is `ref` is written `(ref p) => …`**, parentheses required. `p => …` is
+  BYN2853, and `ref p => …` parses as a `ref` argument (BYN2306). Such a lambda can be called from a spawned fiber:
+  `drive(by: (ref p) => app.run(ref p), for: (ref ui) => { … })` works on 0.5.5 (`tmp/session-1217/fiber/`).
