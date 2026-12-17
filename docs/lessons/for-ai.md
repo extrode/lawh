@@ -103,3 +103,11 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 - 2026-12-16 Fake-host scripts: plain Return is `text:0a` (a field submits on text `\n`); `return` alone is no chord, only with ⌃⌥⌘.
 - Bayān 0.5.5: a `bool` query named as state (`hasQueued`) must not take `ref this` (BYN5002) and must not spell `this` (BYN1061): write `bool hasQueued()` in both the interface and the impl. `Platform` already has a field `pending` (latency events), so a method of that name is BYN2006.
 - A native `runModal` alert or panel cannot be driven while the display sleeps: keys posted to the pid (`CGEvent.postToPid`) reached the NSAlert but not the save panel, whose content is a remote view service. Check panels on an active session; `CGWindowListCopyWindowInfo` by pid shows what is on screen (AX shows no windows then).
+
+- **A test can drive a Lawh app live on Bayān 0.5.5.** Spawn the app's own `run(ref p)` inside `scope { … }` on a
+  channel-fed platform, and the test fiber sends one step at a time and reads each reply. A failing `assert` in the
+  scope fails the test; it does not hang on the parked fiber. Probe: `tmp/session-1217/fiber/`; design:
+  `docs/architecture/013-ui-test-api-review.md`. A tuple element can't be moved out (BYN2782); store the whole
+  `Channel.open` tuple.
+- **Labels in 0.5.5 are particles only**, even though the Bayān spec now allows a parameter's own name as its label.
+  `i64 within` is BYN5004/BYN5006. Don't trust the spec text over the pinned compiler.
