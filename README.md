@@ -1,58 +1,93 @@
 # Lawh (لوح)
 
-A cross-platform UI library written in Bayān: rhun-class speed (nothing runs when idle, only damaged regions
-redraw), File Pilot-class size (2–3 MB apps), low memory, CSS-like styling compiled at build time, and correct
-Arabic and Hebrew text. Bayān code imports it as `kit.ui`. Its first app is Midad, the editor
-(`~/Developer/ikhbat.org/midad`).
+A UI library written in Bayān. It aims at low idle cost (nothing runs when idle, only damaged regions redraw), small
+apps, CSS-like styling compiled at build time, and correct Arabic and Hebrew text. The version in this tree is 0.1.0,
+a macOS developer preview: the API can still change in 0.x. Midad (the editor) and Dalil (the file browser) are built
+on it. Plan and scope: `docs/plans/2026-12-18-010-release-0-1-0.md`.
 
-Code so far: `kit.ui.node` (`src/kit/ui/node/`, spec 001) and `kit.ui.text` (`src/kit/ui/text/`, spec 002).
-Plan: `docs/handoffs/2026-12-09-lawh-start.md`. Background: `docs/design/2026-12-09-kit-ui-decisions-so-far.md`
-(decisions), `docs/design/2026-12-09-kit-ui-what-it-takes.md` (sizing, memory, order),
-`docs/design/2026-12-09-loom-what-to-borrow.md` (the earlier Rust attempt).
+## Platforms
 
-## Run it
-
-The BiDi caret demo (macOS, Xcode's `swiftc`): one line mixing English and Arabic, arrows move the caret.
-
-```
-bash scripts/demo-macos.sh                     # opens the window
-bash scripts/demo-check.sh                     # the same program on a fake platform, any OS, against a golden
-bash scripts/host-check.sh                     # the macOS host's CoreText shaping replies, no window
-```
-
-**The Swift host in `demo/bidi-caret/macos/` is a temporary stand-in** until Bayān FFI can emit calls. It only
-opens the window, shapes and draws glyphs with CoreText and sends input events; Lawh decides the layout and reaches
-it through `kit.platform` alone. The contract FFI must cover: `docs/architecture/001-platform-boundary.md`.
-
-## Build and test
-
-```
-bayan=$(bash scripts/install-bayan.sh)   # pinned Bayān 0.5.5 into tmp/bayan/, prints its path
-"$bayan" test                            # runs the test suite (1844 tests, all pass, on 0.5.5)
-bash scripts/check-unicode-tables.sh     # generated tables and test data match a fresh run
-bash scripts/check-panics.sh             # caller errors in tools/panics/ panic with their message
-```
+- **macOS:** native back end. Window, text and input go through Bayān FFI over AppKit and CoreText
+  (`src/kit/platform/macos/`), with accessibility (AX tree, VoiceOver basics).
+- **Linux, Windows:** the headless library builds and the headless tests pass. No window opens.
 
 ## Use it from your app
 
-Add `deps: [Dep { name: "local/lawh", path: "../lawh" }]` to your `package.byn` and import `lawh.kit.…`. The
-smallest app is `demo/hello/`; the guide is `docs/architecture/010-using-lawh.md`.
+Lawh is a `.lib` package named `local/lawh`. Add a path dependency to your `package.byn` and import `lawh.kit.…`:
+
+```
+deps: [Dep { name: "local/lawh", path: "../lawh" }],
+```
+
+The smallest app is `demo/hello/`. The guide is `docs/architecture/010-using-lawh.md`.
+
+## Build and test
+
+Lawh builds against Bayān v0.5.6, pinned in `scripts/install-bayan.sh`.
+
+```
+bayan=$(bash scripts/install-bayan.sh)   # downloads the pinned Bayān into tmp/bayan/, prints its path
+"$bayan" test                            # the test suite
+bash scripts/check-unicode-tables.sh     # generated Unicode tables and test data match a fresh run
+bash scripts/check-panics.sh             # caller errors in tools/panics/ panic with their message
+bash scripts/l10n-check.sh               # generated localization data and catalogs are current
+bash scripts/build-check.sh              # builds every main.byn (demos, drivers, tools)
+bash scripts/demo-check.sh               # the BiDi caret demo on a fake platform, against a golden (any OS)
+```
+
+macOS only, each opens windows or drives them:
+
+```
+bash scripts/ui-check-macos.sh           # driven window vs. snapshot, against goldens
+bash scripts/driver-accept-macos.sh      # UI driver acceptance
+bash scripts/look-check-macos.sh         # look checks
+```
+
+## Run the demos (macOS)
+
+```
+bash scripts/gallery-macos.sh            # controls gallery (demo/gallery/), live English / Arabic / Pseudo switch
+bash scripts/demo-macos.sh               # BiDi caret demo (demo/bidi-caret/); arrows move the caret
+bash scripts/demo-macos.sh --demo window # the styled first window (demo/window/)
+```
+
+`demo/hello/` is the minimal app built through a path dependency. `scripts/demo-macos.sh --snapshot <png> --keys …`
+renders off-screen to a PNG. Each script's header lists its flags.
+
+The Swift host in `demo/bidi-caret/macos/` is the old stand-in from before FFI could emit calls. It is not used by
+default. It remains only for `scripts/demo-macos.sh --stdio-host`, `scripts/host-check.sh` and
+`scripts/native-check.sh`, which compare the native back end against it.
+
+## In 0.1.0
+
+- Headless core: node table, damage-tracking renderer, flex layout, style compiler, golden images.
+- Text: BiDi (UAX #9), CoreText shaping, caret, editing defaults, text field engine.
+- Controls: buttons, checkbox, text field and area, list (100k rows), scroll view, split, icon, image, progress,
+  canvas, status bar, commands, overlays.
+- Window calls: title, edited dot, alert, open/save panels, close requests (app-modal, no sheets).
+- Localization: BCP 47, CLDR plurals and numbers, Fluent catalogs, XLIFF, RTL, pseudo-locales.
+- Responsive UI: handler budgets, hang watchdog, `run.Task`, atomic `io.save`.
+- UI driver: drive a real window from a script (`--ui-script`).
+- UI test kit (`UiSession`, finders, actions, checks): preview; names may change in 0.2.
+
+## Not in 0.1.0
+
+- Rest of the UI test kit (steps, replay, fuzz), callback back end: 0.2.0.
+- Table, tabs, menus, command palette, tree, drag and drop, theming: 0.3.0.
+- Sheets, GPU back end, Windows UIA, native Linux and Windows windows: later.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `src/` | The library: `src/kit/ui/<name>/`, imported as `kit.ui.<name>` (`lawh.kit.ui.<name>` from another package) |
+| `src/` | The library: `src/kit/…`, imported as `lawh.kit.…` from another package |
 | `demo/` | Apps built on Lawh through a path dependency, each with its own `package.byn` |
-| `tests/` | `<name>.test.byn` tests and golden cases (golden images not created yet) |
-| `testdata/` | Vendored Unicode files, node and width golden data the generated tests come from |
-| `tools/` | Bayān generators for the Unicode tables and node goldens |
-| `work/` | Current work: tasklist, status window, backlog, milestones |
+| `tests/` | `<name>.test.byn` tests |
+| `testdata/` | Vendored Unicode and CLDR files, golden data |
+| `tools/` | Bayān generators and checkers |
 | `docs/` | Specs, plans, architecture, decisions, conventions, lessons |
-| `scripts/` | Operational scripts. `scripts/cleanup/` is written but never run |
+| `work/` | Current work: tasklist, status, backlog |
+| `scripts/` | Operational scripts; `scripts/INDEX.md` lists them |
 
-Agent instructions are in `AGENTS.md`. `CLAUDE.md` is a one-line shim that imports it.
-
-## Status
-
-See `work/status/current.md` for what is being worked on right now, and `CHANGELOG.md` for what has shipped.
+Agent instructions are in `AGENTS.md`. Current work is in `work/status/current.md`. Shipped changes are in
+`CHANGELOG.md`.

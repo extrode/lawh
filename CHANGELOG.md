@@ -11,9 +11,23 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
-Merged into `dev`, not yet tagged.
+## [0.1.0] — 2026-12-18
+
+The first tagged Lawh, a **macOS developer preview** (plan `docs/plans/2026-12-18-010-release-0-1-0.md`): a Bayān
+program can open a native macOS window with Lawh's controls, right-to-left text, localization and a responsive UI
+thread, and test it headless or through a driven real window. Linux and Windows build and pass the headless suite
+but open no window. Built and tested on Bayān v0.5.6. The UI test kit (spec 014, T1–T6) is a preview; its names may
+change in 0.2.0.
 
 ### Added
+- UI test kit, preview (spec `docs/specs/014-ui-test-kit/`, T1–T6): `UiTest.live` runs an app on the fake platform
+  in the test's thread; `UiSession` finds elements (`el.button("Go")`, `inside`, `nth`), acts (`type click drag
+  scroll fill resize press`), checks (`expect(...).named(...)`, `expectWindow(...).golden(path)`) and fails with one
+  report per `UiFailure` kind (not found, ambiguous, timeout, bad chord, app exited, over budget, hang, golden
+  mismatch), naming the step and the replay line.
+- `io.save` on Linux: glibc layouts, `fsync`, and ext2–4/xfs/btrfs/f2fs/zfs/bcachefs/tmpfs count as atomic (decision
+  `2026-12-17-006`).
+- A `--ui-script` driven window posts `close-request`.
 - Responsive UI (spec `docs/specs/013-responsive-ui/`): the UI thread never waits. Handler, layout, draw and commit
   spans are budgeted (`HandlerBudget`, a `budget <name> <ms>ms <phase>` report in development builds); a watchdog
   reports a hang past 2 s with the stuck event and phase (paused while a debugger is attached, `IDebugger`); a busy
@@ -144,6 +158,15 @@ Merged into `dev`, not yet tagged.
 - `kit.ui.node.Table`: a node with no classes holds no class list (an index into a shared pool, taken on the first
   class, reused after the node is removed); creating 100,000 nodes is about 17% faster.
 ### Fixed
+- Driven windows: a scripted `resize:` now settles (content at the asked size, program told) before the next line,
+  and a late size change no longer jumps ahead of a posted mouse event; a lost scripted event's panic names why it was
+  rejected. Behind `caret-tiny-window`'s "lost script line 2" and Midad's out-of-order ui-fuzz flake.
+- A driven window waited for a frame that a no-change tick never presents, so a script could end 10–800 s late
+  (gallery 40-down/40-up scroll: 797 s → 1 s). `Platform.keepFrame()` tells the host a skipped frame is not owed.
+- macOS: a text starting with U+FEFF kept its BOM through CFString (CoreFoundation drops one leading BOM); Midad's
+  ui-fuzz seed 111 pasted 13 bytes instead of 16.
+- Accessibility: a focused list published two focused nodes; the active row is now the one focused node (the list
+  itself when it has no active row).
 - Caret demo: deleting an invisible character between two clusters that then merge (🇦 U+FEFF U+0301) left the
   caret inside the merged cluster; it moves to the cluster's start
 - `kit.platform`: U+F750–U+F8FF are typed text again (⌥⇧K types U+F8FF); only U+F700–U+F74F, the function keys'
@@ -178,11 +201,3 @@ Merged into `dev`, not yet tagged.
   ms, draw with 8 damaged leaves 57.5 ms -> 13.5 ms (spec 003 R5, R9, R16).
 - kit.ui.node: an id from another table is `gone` at every `Table` call instead of naming whichever node holds its slot
   there; `NodeId` carries its table's `tag` (`Table.make(tag:)`), 8 to 12 bytes.
-### Removed
-
----
-
-## [0.1.0] — 2026-12-09
-
-### Added
-- (nothing yet)

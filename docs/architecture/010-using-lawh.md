@@ -13,10 +13,10 @@ Lawh is a `.lib` package named `local/lawh`. An app names it in `deps` with a pa
 deps: [Dep { name: "local/lawh", path: "../lawh" }],
 ```
 
-`rev: "<tag or full sha>"` pins the checkout; the build then refuses a Lawh tree at another commit. Lawh has no
-release tags yet, so pin by sha until it does. Lawh's `tests/` and `*.test.byn` are never compiled into the app.
+`rev: "<tag or full sha>"` pins the checkout; the build then refuses a Lawh tree at another commit. Pin a release
+tag (`rev: "v0.1.0"`) unless you need a dev commit. Lawh's `tests/` and `*.test.byn` are never compiled into the app.
 
-Lawh builds against one Bayān (see `scripts/install-bayan.sh`, currently 0.5.5). An app on an older Bayān cannot use
+Lawh builds against one Bayān (see `scripts/install-bayan.sh`, currently 0.5.6). An app on an older Bayān cannot use
 it: 0.5.5 refuses the name-before-type local forms (BYN1043), so run `bayan format --input-forms <dir>` over `src` and
 `tests` once when moving up.
 
