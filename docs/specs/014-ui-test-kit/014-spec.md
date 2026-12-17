@@ -1,5 +1,5 @@
-# 014 — kit.ui.test: one way to write UI tests
-Status: draft, revision 3 with the owner's answers (2026-12-17); next: plan
+# 014 — UI tests: one way to write them
+Status: approved (owner, 2026-12-17); plan `014-plan.md`, tasks `014-tasks.md`
 Created: 2026-12-17
 
 Inputs:
@@ -54,7 +54,7 @@ boolean, not what was on screen. Midad and Dalil copy the helpers.
 - No fluent chains. Without `ref` returns, a chain on a live session cannot compile.
 
 ## The API
-Module `lawh.kit.ui.test`. All examples below use real Lawh names; The finder is the module `el` (Q1): `el.button("Save")`.
+Modules `kit.ui.testkit` (`UiTest.live`, `UiSession`, `UiStart`, `UiExpect`, `UiStep`, beside today's `UiTest.fake`) and `kit.ui.testkit.el` (the finder). `test` is a keyword, so a module can't be named `test` (BYN1001, probed); a nested module `kit.ui.testkit.el` imports as `el` (probed). All examples below use real Lawh names; The finder is the module `el` (Q1): `el.button("Save")`.
 
 ### Start: `UiTest.live`
 ```bayan
@@ -280,14 +280,14 @@ So a headless live test and a `UiTest.fake` test with the same script see the sa
 - Stored closures (Bayān ask 2026-12-17) would allow `Fuzz.window(...)`. `ref` returns add nothing this needs.
 
 ## Migration
-1. Build `kit.ui.test` and the live channel pair on the fake platform. Change no existing test.
+1. Build the session in `kit.ui.testkit` and the live channel pair on the fake platform. Change no existing test.
 2. Port `tests/ui-gallery.test.byn` and the checkbox driver scene as the proof (A2, A3). Their `gl*` helpers go.
 3. Port the other `UiTest.fake` suites that inspect state midway, file by file. Plumbing tests of the platform and
    driver stay as they are.
 4. Document it in `010-using-lawh.md` as the way apps test. Tell Midad and Dalil on the board.
 
 ## Acceptance
-- A1. `kit.ui.test` and the live platform exist, and `bayan test` passes on the pinned Bayān.
+- A1. `UiTest.live`, `kit.ui.testkit.el` and the live platform exist, and `bayan test` passes on the pinned Bayān.
 - A2. `ui-gallery` T2 reads as in "Start" above and passes. Breaking it, by deleting the cmd-2 handler, fails with a
   `timeout` report naming step 3 (the first `expect` after `press("cmd-2")`), the expected and actual names, and the
   replay line.
@@ -306,7 +306,7 @@ So a headless live test and a `UiTest.fake` test with the same script see the sa
   run in `scripts/` and pass.
 
 ## Decided (owner, 2026-12-17)
-- Q1. The finder is **`el`**, lower case. It is a module (`kit.ui.test.el`) of free functions, so `el.button("Save")`
+- Q1. The finder is **`el`**, lower case. It is a module (`kit.ui.testkit.el`) of free functions, so `el.button("Save")`
   is a module-qualified call, like `gallery.run`, and breaks no naming rule. Probed on 0.5.6. A type would have to be
   PascalCase (`El`), and so would a struct holding static functions. `el.button("Save")` is a description, not a
   search. Nothing is looked up until an action or check uses it, and it never yields null: a missing element is a
