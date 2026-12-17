@@ -36,6 +36,7 @@ build tools/native/clipboard.byn "$dir/clipboard"
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 build demo/gallery/main.byn "$dir/gallery"
+build tools/native/close-ask.byn "$dir/close-ask"
 swiftc -O scripts/ax/axprobe.swift -o "$dir/axprobe" >>"$log" 2>&1 \
   || { tail -30 "$log" >&2; echo "ui-check: cannot build scripts/ax/axprobe.swift" >&2; exit 1; }
 
@@ -151,6 +152,22 @@ if [[ $layout == com.apple.keylayout.US || $layout == com.apple.keylayout.ABC ]]
     || { echo "ui-check: compose: the window's last frame differs from the composed text's" >&2; fail=1; }
 else
   echo "ui-check: compose: skipped, keyboard layout is ${layout:-unknown}, not US or ABC" >&2
+fi
+
+# `close-request` on a driven window is the close button (performClose:): the program is asked and vetoes. The driven window's events must equal the snapshot's, and the veto leaves it open (the
+# `text:61` between the two requests is told).
+for how in window snap; do
+  flag=--keys
+  [[ $how == window ]] && flag=--ui-script
+  perl -e 'alarm shift; exec @ARGV' 20 "$dir/close-ask" --size 300x200 "$flag" "close-request,text:61,close-request" --snapshot "$root/$dir/close-request-$how.png" --log-events --pasteboard "$board" \
+    >"$dir/close-request-$how.out" 2>&1 || { echo "ui-check: close-request: the $how run failed" >&2; tail -5 "$dir/close-request-$how.out" >&2; fail=1; }
+  events "$dir/close-request-$how.out" "$how" >"$dir/close-request-$how.log"
+done
+if [[ "$(sed -n 2,4p "$dir/close-request-snap.log" | tr '\n' ',')" != "event close-request,event text 61,event close-request," ]] \
+  || ! diff -q "$dir/close-request-snap.log" "$dir/close-request-window.log" >/dev/null; then
+  echo "ui-check: close-request: the driven window's events differ from the snapshot's:" >&2
+  diff "$dir/close-request-snap.log" "$dir/close-request-window.log" | head -8 >&2
+  fail=1
 fi
 
 # The pointer passing over a driven window, or AppKit's move after a resize under it, is no script line: plain moves
