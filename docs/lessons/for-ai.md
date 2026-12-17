@@ -115,6 +115,4 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
   BYN2853, and `ref p => …` parses as a `ref` argument (BYN2306). Such a lambda can be called from a spawned fiber:
   `drive(by: (ref p) => app.run(ref p), for: (ref ui) => { … })` works on 0.5.5 (`tmp/session-1217/fiber/`).
 ||||||| 9b2d757
-=======
 - The cloud session has no `~/.claude/tools/` (structure-audit.js, laws-check.js) and no `deno`; say so in the handoff rather than skipping silently (2026-12-12).
->>>>>>> auto/2026-12-12-1
