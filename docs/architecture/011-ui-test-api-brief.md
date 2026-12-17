@@ -8,8 +8,8 @@ back as a proposal; the owner picks, then it becomes a spec.
 Design the API Lawh's UI tests are written in. Today there are two unrelated ones, a comma-separated script string
 and a JSON-line driver client, plus shell scripts on top. Both work and are well tested; neither is pleasant. The
 owner wants one API that is **elegant, obvious on first read, and fun to write**: a test should read like what a
-person did to the window and what they saw. A fluent style is one candidate, not a requirement. Argue for the
-shape you pick and against the two strongest alternatives.
+person did to the window and what they saw. The owner is not attached to a fluent style: if fluent is the better
+API, use it; if not, don't. Argue for the shape you pick and against the two strongest alternatives.
 
 Deliver, in one markdown document:
 
@@ -187,10 +187,19 @@ test "ui-gallery T2: cmd-2 shows the Arabic texts right to left and keeps the fo
 
 ## Language limits (Bayān 0.5.5; verify in the spec)
 
-- Lambdas: only as arguments (`by (T -> bool) p`, `it` shorthand), captured by copy, never stored or returned; no
-  `this` capture; no `dyn (A -> B)`. Spec §3.16.
-- Structs have `ref this` methods; check whether a method can return `ref this` / `ref Self` for chaining, or only a
-  value (moving `this` through a chain has ownership costs). Spec §3, §9.
+Measured on v0.5.5, 2026-12-17:
+
+- **No `ref` return types.** `ref Session press(ref this, …) { …; return ref this }` is BYN1004. So a chain
+  `ui.press(.tab).type("x")` on a mutable session that owns a window does not compile. What does compile: a chain
+  of **values** (`S press(string k) => S { … }` returns a new value; fine for an immutable step list or matcher
+  description, not for a live session), and one `ref this` call per line on a `var`.
+- **Lambdas only as arguments**, captured by copy: `within(ref s, by: (ref x) => { x.n += k })` works (a lambda
+  may take a `ref` parameter). A capturing lambda stored in a field is BYN3223; no `dyn (A -> B)`, no `move` lambdas,
+  no `this` capture, no lambda-taking `where`/`first`/`sort(by:)` on `List`. Spec §3.16.
+- Lawh asked Bayān on 2026-12-17 for `dyn (A -> B)` closures (designed, prerequisite done), `ref` returns, and the
+  lambda-taking collection methods (board, and `~/Developer/ikhbat.org/handoff/lawh-bayan-2026-12-17/`). None is
+  promised or dated. **Design for 0.5.5 first.** Then show, separately, what changes if `ref` returns land and what
+  changes if closures land, so the owner can see what each is worth.
 - Call sites use particles: `find(role: .button, named: "Save")`, `click(at: x, by: y)`. Use them; they read well.
 - Errors are `fails E` with `try`/`catch`; tests use `assert`. A failing expectation should probably end the test
   with a good message rather than return an error every caller must catch.
