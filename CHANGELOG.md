@@ -158,6 +158,7 @@ change in 0.2.0.
 - `kit.ui.node.Table`: a node with no classes holds no class list (an index into a shared pool, taken on the first
   class, reused after the node is removed); creating 100,000 nodes is about 17% faster.
 ### Fixed
+- A spinner or a field's caret scrolled out of view no longer asks for a wake 4 times a second (`Ui.onScreen`).
 - Driven windows: a scripted `resize:` now settles (content at the asked size, program told) before the next line,
   and a late size change no longer jumps ahead of a posted mouse event; a lost scripted event's panic names why it was
   rejected. Behind `caret-tiny-window`'s "lost script line 2" and Midad's out-of-order ui-fuzz flake.
