@@ -23,7 +23,14 @@ Spec `014-spec.md`, plan `014-plan.md`. Tick each task here and in `work/tasklis
   then tick with cumulative fake time up to `UiStart.ticks`; `now: true` never ticks. Done: `expect.byn`; the
   gallery T2 test waits by `expect` (no `ui.wait`). `golden` moves to T6 with `goldenMismatch` (it needs the
   raster and a file read).
-- [ ] T6 `UiFailure` and the one report formatter. A5: each kind is triggered and its text compared.
+- [x] T6 `UiFailure` and the one report formatter. A5: each kind is triggered and its text compared. Done:
+  `failure.byn` (`UiFailure`, `UiFault`, `UiFailures.text`), `src/kit/ui/testkit/failure.test.byn` (a sibling test, so
+  it reaches the private `tryClick`/`tryPress` that T7's `tryRun` will use). Each action is a private `try` form that
+  fails `UiFailure`, and a public one that panics with the report; `tryExpect` and `tryExpectWindow` are public.
+  `UiWindowExpect.golden(path)` reads the PNG from the package root (`capabilities: [.fs]`), rasterises the last frame
+  at the window size scaled to fit 256, and writes expected, actual and diff images to `tmp/ui-failures/`. Golden:
+  `testdata/ui/failure-toy.png`. `appHung` is formatted and tested on a built value; T8 raises it. `UiStart.name`
+  heads a report. `ui.fail` is not built (`fail` is a keyword).
 - [ ] T7 `UiStep` with `script`/`parse`, `ui.run`/`ui.tryRun`/`ui.tryExpect`. A8: a 1,000-step round trip.
 - [ ] T8 `overBudget` and `hang` from report calls and the tail. `appHung`, as the plan says. A9.
 - [ ] T9 Port `tests/ui-gallery.test.byn` T2 (A2, plus the broken-handler report). Move the checkbox scene's `run`
