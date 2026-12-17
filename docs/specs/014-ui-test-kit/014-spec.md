@@ -1,5 +1,5 @@
 # 014 — kit.ui.test: one way to write UI tests
-Status: draft, revision 2 after Neon review (2026-12-17); awaiting owner
+Status: draft, revision 3 with the owner's answers (2026-12-17); next: plan
 Created: 2026-12-17
 
 Inputs:
@@ -54,7 +54,7 @@ boolean, not what was on screen. Midad and Dalil copy the helpers.
 - No fluent chains. Without `ref` returns, a chain on a live session cannot compile.
 
 ## The API
-Module `lawh.kit.ui.test`. All examples below use real Lawh names; `Find` is the recommended name for Q1.
+Module `lawh.kit.ui.test`. All examples below use real Lawh names; The finder is `El` (Q1).
 
 ### Start: `UiTest.live`
 ```bayan
@@ -62,14 +62,14 @@ test "ui-gallery T2: cmd-2 shows the Arabic texts right to left and keeps the fo
     let source = GallerySource { arabic: glArabic() }
     UiTest.live(UiStart { width: 900.0, height: 640.0 }, by: (ref p) => gallery.run(ref p, from: source), for: (ref ui) => {
         ui.press("tab")
-        let focused = ui.node(Find.focused())
+        let focused = ui.node(El.focused())
         assert focused.key == 4294967300
 
         ui.press("cmd-2")
-        ui.expect(Find.id("heading"), to: .named("كل عناصر التحكم"))
-        ui.expect(Find.id("heading"), to: .rightEdge(888.0))
-        ui.expect(Find.id("button-press"), to: .named("اضغطني"))
-        ui.expect(Find.key(focused.key), to: .focused(true))
+        ui.expect(El.id("heading"), to: .named("كل عناصر التحكم"))
+        ui.expect(El.id("heading"), to: .rightEdge(888.0))
+        ui.expect(El.id("button-press"), to: .named("اضغطني"))
+        ui.expect(El.key(focused.key), to: .focused(true))
     })
 }
 ```
@@ -95,26 +95,26 @@ Limits of 0.5.x the shape works within:
 - A lambda reads outer `let`s but cannot capture a `var` (BYN2821). Results the test needs are asserted inside the
   body.
 
-### Find: `Find`
+### Find: `El`
 `Target` is a plain value. Its builders read as the element a user would name:
 
 | Call | Finds |
 |---|---|
-| `Find.button("Save")`, `.checkbox("Wrap")`, `.textField("Name")`, `.label("Ready")`, `.list("Files")`, `.row("notes.txt")`, `.menuItem("Copy")` | role and accessible name |
-| `Find.role(.slider).named("Volume")` | any kit `Role`, then a name |
-| `Find.text("Hello")` | any element whose name or value is that text |
-| `Find.id("heading")` | `testId` |
-| `Find.key(4294967300)` | the node key a test read earlier |
-| `Find.focused()` | whichever element has focus |
-| `Find.point(150.0, by: 80.0)` | a point, for canvases with no element |
+| `El.button("Save")`, `.checkbox("Wrap")`, `.textField("Name")`, `.label("Ready")`, `.list("Files")`, `.row("notes.txt")`, `.menuItem("Copy")` | role and accessible name |
+| `El.role(.slider).named("Volume")` | any kit `Role`, then a name |
+| `El.text("Hello")` | any element whose name or value is that text |
+| `El.id("heading")` | `testId` |
+| `El.key(4294967300)` | the node key a test read earlier |
+| `El.focused()` | whichever element has focus |
+| `El.point(150.0, by: 80.0)` | a point, for canvases with no element |
 
-Refinements return a new value: `.inside(Find.row("notes.txt"))`, `.nth(1)`, `.named("Delete")`.
+Refinements return a new value: `.inside(El.row("notes.txt"))`, `.nth(1)`, `.named("Delete")`.
 
 Roles are the kit's `Role` enum (`src/kit/ui/node/ax.byn`), never AX strings. A target matches a published node
 when the node's `role` and `subrole` equal `MacRole.of(role)`, the one mapping table the window already uses
 (`.button` is `AXButton`, `.toggle` is `AXCheckBox` + `AXSwitch`, `.label` is `.text`, `AXStaticText`). A text field
-and a text area are both `.textInput` (`AXTextField`), so `Find.textField` finds either and the name tells them apart.
-There is no `Find.textArea`.
+and a text area are both `.textInput` (`AXTextField`), so `El.textField` finds either and the name tells them apart.
+There is no `El.textArea`.
 
 A target resolves on the latest published tree when it is used, never earlier. An action or `node` needs exactly one
 match after `nth`. None is `notFound`, and two or more is `ambiguous`. Both fail with the nearest elements listed.
@@ -123,13 +123,13 @@ match after `nth`. None is `notFound`, and two or more is `ambiguous`. Both fail
 ```bayan
 ui.press("shift-cmd-z")              // a chord in the script's words, `[ctrl-][alt-][shift-][cmd-]<key>`
 ui.type("مرحبا 👋")                   // text, any script; recorded as `text:<hex>`
-ui.click(Find.button("Save"))         // at the element's centre
-ui.click(Find.row("a.txt"), as: "shift")       // modifiers for the click
-ui.doubleClick(Find.row("a.txt"))
-ui.rightClick(Find.row("a.txt"))
-ui.drag(Find.point(60.0, by: 80.0), to: Find.point(300.0, by: 90.0))
-ui.scroll(Find.list("Files"), by: -120.0)
-ui.fill(Find.textField("Name"), to: "Aisha")   // focus, select all, type
+ui.click(El.button("Save"))         // at the element's centre
+ui.click(El.row("a.txt"), as: "shift")       // modifiers for the click
+ui.doubleClick(El.row("a.txt"))
+ui.rightClick(El.row("a.txt"))
+ui.drag(El.point(60.0, by: 80.0), to: El.point(300.0, by: 90.0))
+ui.scroll(El.list("Files"), by: Scroll.down(120.0))   // also .up .left .right, .diagonal(dx, by: dy)
+ui.fill(El.textField("Name"), to: "Aisha")   // focus, select all, type
 ui.resize(1200.0, by: 500.0)
 ui.focusWindow(false)
 ui.requestClose()
@@ -169,18 +169,18 @@ that appears a frame later works. `notFound` comes after the tick budget, not at
 
 ### Check
 ```bayan
-ui.expect(Find.checkbox("Wrap"), to: .ticked(true))
-ui.expect(Find.id("heading"), to: .named("كل عناصر التحكم"))
-ui.expect(Find.textField("Name"), to: .value("Aisha"))
-ui.expect(Find.textField("Notes"), to: .selection(3, 7))  // UTF-16 offsets, as PlatformAxNode.selStart/selEnd
-ui.expect(Find.role(.slider).named("Volume"), to: .range(0.4)) // rangeNow
-ui.expect(Find.checkbox("All"), to: .mixed)                   // tick == 2
-ui.expect(Find.row("src"), to: .expanded(true))
-ui.expect(Find.row("a.txt"), to: .selected(true))
-ui.expect(Find.button("Save"), to: .enabled(false))
-ui.expect(Find.row("a.txt"), to: .count(1))
-ui.expect(Find.id("heading"), to: .rightEdge(888.0))   // also .leftEdge .top .bottom .size .frame, 0.5 pt tolerance
-ui.expect(Find.button("Save"), to: .gone)
+ui.expect(El.checkbox("Wrap"), to: .ticked(true))
+ui.expect(El.id("heading"), to: .named("كل عناصر التحكم"))
+ui.expect(El.textField("Name"), to: .value("Aisha"))
+ui.expect(El.textField("Notes"), to: .selection(3, 7))  // UTF-16 offsets, as PlatformAxNode.selStart/selEnd
+ui.expect(El.role(.slider).named("Volume"), to: .range(0.4)) // rangeNow
+ui.expect(El.checkbox("All"), to: .mixed)                   // tick == 2
+ui.expect(El.row("src"), to: .expanded(true))
+ui.expect(El.row("a.txt"), to: .selected(true))
+ui.expect(El.button("Save"), to: .enabled(false))
+ui.expect(El.row("a.txt"), to: .count(1))
+ui.expect(El.id("heading"), to: .rightEdge(888.0))   // also .leftEdge .top .bottom .size .frame, 0.5 pt tolerance
+ui.expect(El.button("Save"), to: .gone)
 ui.expectWindow(to: .title("notes.txt — Midad"))
 ui.expectWindow(to: .edited(true))
 ui.expectWindow(to: .alert("Save changes"))           // an alert is showing whose text contains this
@@ -207,8 +207,8 @@ locale switch, ticking a checkbox) are tested that way in A2 and A3.
 
 ### Look
 ```bayan
-let n = ui.node(Find.focused())           // one PlatformAxNode, or fail as for an action
-let rows = ui.nodes(Find.role("row"))     // List<PlatformAxNode>, may be empty
+let n = ui.node(El.focused())           // one PlatformAxNode, or fail as for an action
+let rows = ui.nodes(El.role("row"))     // List<PlatformAxNode>, may be empty
 let frame = ui.frame()                   // the last presented UiFrame (fills, glyphs, caret) for glyph-level checks
 let calls = ui.calls()                   // the platform calls since the start (title, edited, alerts, pointer)
 let script = ui.script()                 // the replay line of every step so far
@@ -219,7 +219,7 @@ Every failure goes through one formatter and ends the test with `panic`, so it r
 
 ```text
 ui-gallery T2 — not found at step 3
-  step:    ui.click(Find.button("Save Changes"))
+  step:    ui.click(El.button("Save Changes"))
   sought:  role button, name "Save Changes"
   found:   none in 14 elements; nearest:
     button "Save"        id btn-save     (740,540 96×28)
@@ -305,15 +305,25 @@ So a headless live test and a `UiTest.fake` test with the same script see the sa
 - A7. No headless test is cited as covering a real-window behaviour. The native checks listed under Non-goals still
   run in `scripts/` and pass.
 
-## Open questions
-- Q1. The name of the finder (`By` in the proposal). Recommended: `Find`, which Neon also ranks first: it reads for one
-  element and for many (`ui.nodes(Find.role(.row))`) and for points. Others: `The` (reads well for one element, oddly for
-  many), `Element`, `Get`. `Ui` is taken by `kit.ui.control.Ui`. Owner's pick.
-- Q2. `UiStart.ticks` default: 30 frames (half a second of fake time)?
-- Q4. Horizontal scroll: `ui.scroll(target, by: dy)` is vertical only. Add `ui.scrollSideways(target, by: dx)`, or a
-  `UiDelta` value?
-- Q3. Should `press` also take the old hex `text:` form, or only chords? Proposed: only chords. Text goes through
-  `type`.
+## Decided (owner, 2026-12-17)
+- Q1. The finder is **`El`**, short for element. `El.button("Save")` is a description, not a search. Nothing is looked
+  up until an action or check uses it, and it never yields null: a missing element is a `notFound` report after the
+  auto-wait. Rejected names:
+  - `Find` reads as an eager search that may return null (.NET `List.Find`, EF `Find`).
+  - `Get` reads as possibly null to readers from databases.
+  - `Element` is taken twice (`kit.driver.protocol.Element`, `kit.locale.fluent.Element`).
+  - `By` reads as the agent of the action.
+
+  The only call that can come back empty is `ui.nodes(...)`, a list.
+- Q2. `UiStart.ticks` defaults to 30 frames (0.5 s of fake time).
+- Q3. `press` takes chords only. Text goes through `type`, which records `text:<hex>` itself.
+- Q4. Scroll takes a `Scroll` value: `Scroll.down(120.0)`, `.up`, `.left`, `.right`, `.diagonal(dx, by: dy)`. It is
+  the platform's own `dx`/`dy`, so one call covers both axes and trackpad diagonals. Left and right are physical,
+  as the scroll event is, in RTL too. Dragging a scroll bar's thumb is `ui.drag`. Probed on 0.5.6.
+
+  Scroll-bar indicators like VS Code's overview ruler (errors, search hits, changes, the caret line) are a later
+  control. Each marker would be a child element of the scroll bar with a role and name ("error, line 40"). VoiceOver
+  can then read them, and a test finds them with `El.role(.scrollBar)` and `.inside(...)`, with no new test API.
 
 ## Revision 2 (after Neon, 2026-12-17)
 Taken from Neon's review:
