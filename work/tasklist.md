@@ -79,7 +79,7 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
     `Platform.setInput` as a recorded call. Steps 2-7 are native and need ui-check-macos on an active session.
   - Owner 2026-12-13: next after 013 merges. Live resize must reflow during the drag (browser-like); the
     `look-check --live-drag` test gets a mid-drag screenshot asserting content fits the current size.
-- [ ] P9 BiDi input spec 015 (owner 2026-12-13; spec written after 013 merges; 014 went to the UI test kit) — per-paragraph base direction and
+- [ ] P9 BiDi input spec 015 (owner 2026-12-13; draft `docs/specs/015-bidi-input/015-spec.md` 2026-12-17, awaiting owner review; 014 went to the UI test kit) — per-paragraph base direction and
   alignment in fields and areas (UAX #9 P2/P3 per paragraph, like `unicode-bidi: plaintext`), an "Insert Unicode
   control character" context submenu (LRM RLM ZWJ ZWNJ ZWSP LRE RLE LRO RLO PDF LRI RLI FSI PDI), the macOS Edit >
   Writing Direction menu, caret/selection at paragraph edges, torture tests — done when: the spec's criteria hold
