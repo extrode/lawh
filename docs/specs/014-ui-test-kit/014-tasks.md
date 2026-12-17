@@ -6,15 +6,23 @@ Spec `014-spec.md`, plan `014-plan.md`. Tick each task here and in `work/tasklis
 - [x] T2 `UiTest.live(UiStart, by:, for:)` and `UiSession` with `press`, `node`, `nodes`, `calls`, `frame`, `script`.
   Include the start handshake (`resize`, then the first report) and the end (`quit`, scope exit, the tail calls). Run
   it against `gallery.run`. Prove the borrow shape first (plan, risk 1).
-- [ ] T3 `kit.ui.testkit.el`: `Target`, builders (`button checkbox textField label list row menuItem text id key
+- [x] T3 `kit.ui.testkit.el`: `Target`, builders (`button checkbox textField label list row menuItem text id key
   focused point role`), refinements (`named inside nth`), and resolution through `MacRole.of`, with none / one /
-  many and the nearest elements. Unit tests on hand-built node lists.
-- [ ] T4 Actions: `type click doubleClick rightClick drag scrollDown scrollUp scrollLeft scrollRight fill resize
+  many and the nearest elements. Unit tests on hand-built node lists. Done: `el/target.byn`, `tests/ui-el.test.byn`.
+  `resolve` gives indices into the tree (a node returned from a span borrows it, BYN3003); `nth` counts from 0;
+  `inside` takes up to three enclosing levels, so `Target` stays a plain value (a `List` or `Arc` field makes it
+  unique, BYN2780).
+- [x] T4 Actions: `type click doubleClick rightClick drag scrollDown scrollUp scrollLeft scrollRight fill resize
   focusWindow requestClose replyAlert replyFile cancelFile mark commit wait`. Chord canonicalization and `badChord`,
-  one event per `readEvent` for multi-event words, and `appExited` on a closed channel. Targets auto-wait.
-- [ ] T5 Checks: `UiExpect` (`named value ticked mixed enabled focused selected expanded selection range count gone
+  one event per `readEvent` for multi-event words, and `appExited` on a closed channel. Targets auto-wait. Done:
+  `session.byn`, `chord.byn`, `tests/ui-act.test.byn`. `focusWindow(focused:)` (a bool argument must be named,
+  BYN2305). `requestClose` needed a script word: `close-request` (options.byn; a driven window does not post it
+  yet). `node`/`nodes` stay looks that never wait (a noun can't take `ref this`, BYN5101); `expect` waits.
+- [x] T5 Checks: `UiExpect` (`named value ticked mixed enabled focused selected expanded selection range count gone
   leftEdge rightEdge top bottom size frame`) and `UiWindowExpect` (`title edited alert pointer golden`). Check once,
-  then tick with cumulative fake time up to `UiStart.ticks`; `now: true` never ticks.
+  then tick with cumulative fake time up to `UiStart.ticks`; `now: true` never ticks. Done: `expect.byn`; the
+  gallery T2 test waits by `expect` (no `ui.wait`). `golden` moves to T6 with `goldenMismatch` (it needs the
+  raster and a file read).
 - [ ] T6 `UiFailure` and the one report formatter. A5: each kind is triggered and its text compared.
 - [ ] T7 `UiStep` with `script`/`parse`, `ui.run`/`ui.tryRun`/`ui.tryExpect`. A8: a 1,000-step round trip.
 - [ ] T8 `overBudget` and `hang` from report calls and the tail. `appHung`, as the plan says. A9.
