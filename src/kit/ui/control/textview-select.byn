@@ -1,0 +1,873 @@
+import kit.platform
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.text
+
+// Spec 018 T6: the text view's selection set (R8–R11, L045). The live selections, sorted and merged when they touch or
+// overlap (Midad's `normalized`, touching included), every end on a grapheme boundary, a primary always present.
+//
+// - Normalize: sorted by (start, end), merged when one starts at or before the last one's end; the merged selection
+//   keeps the direction of the first, and the primary is the merged selection holding the old primary (R8).
+// - Map through changes (R9): one pass over the sorted changes and the sorted ends. An end before a change is unchanged,
+//   one after it shifts; an end at an insertion point (a pure insertion's `start`, or a replacement's `oldUntil`) or
+//   strictly inside a replaced range goes to the change's new start (it stays before the new text). A selection whose
+//   own request edit a change covers (`start ≤ edit.start`, `edit.until ≤ oldUntil`) collapses after the change's new
+//   text instead; a `.drop` selects the new text. Changes with no request pending cover nothing. Then every end is
+//   clamped and rounded down to a grapheme boundary of the new text, and the set normalized.
+// - Moves (R10): the spec 006 catalogue's moves, per caret, for each convention, as `TextField` runs them
+//   (`edit/field.byn`): left and right visual through the line's caret stops with affinity (spec 015 R3, R4), crossing
+//   lines at the edges by the line's base direction; backward and forward by grapheme; words by UAX #29 (Windows:
+//   forward to the next word's start); up, down and pages at a goal x kept per caret until another command; Home and
+//   End logical, ⌘←/⌘→ to the line's visual edges. No wrap yet (T8): a line is a paragraph.
+// - Mouse (R11): a click places the primary caret (all others dropped), ⇧-click extends the primary, double and triple
+//   clicks select the word and line, a drag extends by the click's granularity, ⌥-click adds a caret (primary), ⌥-drag
+//   makes a column selection, one per line. Points are in text coordinates: x from the text's left edge, y from line
+//   0's top; an RTL line sits at the right of `width`. The drag of a selection (a move or copy) is a `.drop` edit
+//   (textview-edit.byn); autoscroll is T13's.
+//
+// Decisions: the source is read one line at a time (`dyn ref ITextViewSource`), a grapheme cluster never crossing a
+// line break except "\r\n", which is read with its line; a word move crosses lines until it finds a word. Lines are
+// laid with the `dyn ref ITextShaper` per command, the last one kept for the next caret on it.
+
+/// One line read for a move: bytes `[start, next)` of the source, its break included.
+struct TvLine {
+    i64 index = -1
+    i64 start = 0
+    /// Where the line's text ends: the break's start.
+    i64 end = 0
+    /// Where the next line starts.
+    i64 next = 0
+    List<u8> bytes = List<u8>()
+}
+
+/// What a press selects by: a caret, a word, a line.
+public enum TextGranularity {
+    character
+    word
+    line
+}
+
+/// A request edit made for a selection, kept until the matching `textChanged` (R9's insertion bias): the range it
+/// replaces and the index of the selection (in the set as it was) it was made for.
+public struct TextOwnedEdit {
+    public i64 start
+    public i64 until
+    public i64 owner
+}
+
+/// The live selections of a text view and the moves over them (R8–R11). `view` is the id the source is asked with.
+public struct TextSelections {
+    /// Sorted, merged, every end on a grapheme boundary (L045).
+    public List<Selection> items = List<Selection>()
+    public i64 primary = 0
+    public NodeId view = NodeId { slot: 0, generation: 0 }
+    public Convention convention = Convention.mac
+    public f64 size = 15.0
+    public i64 tabWidth = 4
+    public f64 lineHeight = 22.0
+    /// The text's width: an RTL line is laid at its right. 0: every line starts at x 0.
+    public f64 width = 0.0
+    /// The lines a page move goes.
+    public i64 pageLines = 20
+    /// Changes `map` refused (unsorted or overlapping): a contract error of the app (R9).
+    public i64 refused = 0
+    // The press being dragged.
+    TextGranularity granularity = TextGranularity.character
+    bool pressed = false
+    bool columns = false
+    i64 pressStart = 0
+    i64 pressEnd = 0
+    i64 pressLine = 0
+    f64 pressX = 0.0
+    /// Where an ⌥-press put its caret, so a column drag replaces it.
+    i64 pressAt = 0
+    /// The selections an ⌥-press kept besides its own, for a column drag.
+    List<Selection> others = List<Selection>()
+    // The last line read and laid, for the next caret on it.
+    TvLine kept = TvLine {}
+    LaidLine laidKept = LaidLine { start: 0, until: 0, baseLevel: 0, clusters: List<TextCluster>(), runs: List<TextRun>(), pieces: List<TextPiece>(), glyphs: List<LaidGlyph>(), boxes: List<TextInlineBox>(), width: 0.0, logical: List<i64>() }
+    i64 laidLine = -1
+
+    /// One caret at `offset`.
+    public static TextSelections caret(at i64 offset) uses alloc {
+        var s = TextSelections {}
+        s.items.append(Selection { anchor: offset, head: offset })
+        return s
+    }
+
+    /// The primary selection.
+    public Selection main => items[primary]
+
+    /// A copy: the selections and the settings, no press or kept line.
+    public TextSelections copy() uses alloc {
+        return TextSelections { items: items.copy(), primary: primary, view: view, convention: convention, size: size, tabWidth: tabWidth, lineHeight: lineHeight, width: width, pageLines: pageLines, refused: refused }
+    }
+
+    /// The selection's first and last byte.
+    public static i64 low(Selection s) => s.anchor < s.head ? s.anchor : s.head
+    public static i64 high(Selection s) => s.anchor < s.head ? s.head : s.anchor
+
+    /// Whether the set is valid by L045 except for grapheme boundaries: non-empty, sorted, none overlapping or
+    /// touching, the primary inside it, every end in `[0, length]`.
+    public bool isValid(i64 length) {
+        return false if items.length == 0 || primary < 0 || primary >= items.length
+        for i in 0..items.length {
+            let s = items[i]
+            return false if s.anchor < 0 || s.head < 0 || s.anchor > length || s.head > length
+            return false if i > 0 && TextSelections.low(s) <= TextSelections.high(items[i - 1])
+        }
+        return true
+    }
+
+    // ---- normalize (R8) ----
+
+    /// Sorts by (start, end) and merges selections that touch or overlap; the primary becomes the merged selection
+    /// holding it. An empty set becomes a caret at 0.
+    public void normalize(ref this) uses alloc {
+        if items.length == 0 {
+            items.append(Selection { anchor: 0, head: 0 })
+            primary = 0
+            return
+        }
+        primary = primary < 0 ? 0 : (primary >= items.length ? items.length - 1 : primary)
+        if items.length == 1 {
+            return
+        }
+        let order = TextSelections.sorted(items)
+        var merged = List<Selection>()
+        var i64 main = 0
+        for k in 0..order.length {
+            let x = items[order[k]]
+            let last = merged.length - 1
+            if last >= 0 && TextSelections.low(x) <= TextSelections.high(merged[last]) {
+                let m = merged[last]
+                let s = TextSelections.low(m)
+                let e = TextSelections.high(x) > TextSelections.high(m) ? TextSelections.high(x) : TextSelections.high(m)
+                let reversed = m.head < m.anchor
+                let head = reversed ? s : e
+                let goal = m.head == head ? m.goalX : (x.head == head ? x.goalX : -1.0)
+                let aff = m.head == head ? m.affinity : x.affinity
+                merged[last] = reversed ? Selection { anchor: e, head: s, affinity: aff, goalX: goal } : Selection { anchor: s, head: e, affinity: aff, goalX: goal }
+            } else {
+                merged.append(x)
+            }
+            main = merged.length - 1 if order[k] == primary
+        }
+        items = move merged
+        primary = main
+    }
+
+    /// The indices of `list` sorted by (start, end), stable. Bottom-up merge sort.
+    static List<i64> sorted(List<Selection> list) uses alloc {
+        var xs = List<i64>()
+        var other = List<i64>()
+        for i in 0..list.length {
+            xs.append(i)
+            other.append(i)
+        }
+        let n = list.length
+        var i64 w = 1
+        while w < n {
+            var i64 lo = 0
+            while lo < n {
+                let mid = lo + w < n ? lo + w : n
+                let hi = lo + 2 * w < n ? lo + 2 * w : n
+                var i = lo
+                var j = mid
+                for k in lo..hi {
+                    if j >= hi || (i < mid && !TextSelections.before(list[xs[j]], as: list[xs[i]])) {
+                        other[k] = xs[i]
+                        i += 1
+                    } else {
+                        other[k] = xs[j]
+                        j += 1
+                    }
+                }
+                lo = hi
+            }
+            let t = move xs
+            xs = move other
+            other = move t
+            w *= 2
+        }
+        return xs
+    }
+
+    static bool before(Selection a, as Selection b) {
+        let la = TextSelections.low(a)
+        let lb = TextSelections.low(b)
+        return la < lb || (la == lb && TextSelections.high(a) < TextSelections.high(b))
+    }
+
+    // ---- set and snap (R8, L045) ----
+
+    /// Takes `list` as the selections, `main` the primary's index in it (setSelections, `after`): ends clamped to the
+    /// text and rounded down to a grapheme boundary, then normalized.
+    public void set(ref this, to List<Selection> list, at i64 main, through dyn ref ITextViewSource source) uses alloc {
+        items = list.copy()
+        primary = main
+        snap(through: source)
+    }
+
+    /// Clamps every end to `[0, length]`, rounds it down to a grapheme boundary and normalizes.
+    public void snap(ref this, through dyn ref ITextViewSource source) uses alloc {
+        let n = source.length(view)
+        var line = TvLine {}
+        for i in 0..items.length {
+            let s = items[i]
+            let a = snapped(s.anchor, from: n, to: ref line, through: source)
+            let h = snapped(s.head, from: n, to: ref line, through: source)
+            items[i] = Selection { anchor: a, head: h, affinity: s.affinity, goalX: s.goalX }
+        }
+        normalize()
+    }
+
+    /// `p` clamped to `[0, n]` and rounded down to a grapheme boundary; `line` keeps the line read last.
+    i64 snapped(i64 p, from i64 n, to ref TvLine line, through dyn ref ITextViewSource source) uses alloc {
+        return 0 if p <= 0
+        return n if p >= n
+        if line.index < 0 || p < line.start || p >= line.next {
+            line = TextSelections.lineAt(source, for: view, at: source.lineOf(view, at: p))
+        }
+        let rel = p - line.start
+        return p if text.isBoundary(line.bytes.span, at: rel)
+        return line.start + text.previousBoundary(line.bytes.span, at: rel)
+    }
+
+    /// Line `i` of `source` read whole, its break included.
+    static TvLine lineAt(dyn ref ITextViewSource source, for NodeId view, at i64 i) uses alloc {
+        let start = source.lineStart(view, at: i)
+        let count = source.lineCount(view)
+        let next = i + 1 < count ? source.lineStart(view, at: i + 1) : source.length(view)
+        let end = next - i64(source.breakLength(view, at: i))
+        var bytes = List<u8>()
+        source.read(view, from: start, until: next, to: ref bytes)
+        return TvLine { index: i, start: start, end: end, next: next, bytes: move bytes }
+    }
+
+    // ---- map through changes (R9) ----
+
+    /// Whether `changes` are sorted and non-overlapping (each starts at or after the last one's `oldUntil`), each
+    /// with `start ≤ oldUntil` and `newLength ≥ 0`.
+    public static bool isOrdered(ReadOnlySpan<TextChange> changes) {
+        var i64 last = 0
+        for c in changes {
+            return false if c.start < last || c.oldUntil < c.start || c.newLength < 0
+            last = c.oldUntil
+        }
+        return true
+    }
+
+    /// Maps every end through `changes` (R9) with `owned` the pending request's edits (empty: no request, so every end
+    /// at an insertion point stays before it), then snaps to the new text and normalizes. `selects` (a drop) makes a
+    /// covered selection select its change's new text and drops the uncovered ones. False, and only a snap, when the
+    /// changes are unsorted or overlapping (counted in `refused`).
+    public bool map(ref this, ReadOnlySpan<TextChange> changes, by ReadOnlySpan<TextOwnedEdit> owned, through dyn ref ITextViewSource source, bool selects = false) uses alloc {
+        if !TextSelections.isOrdered(changes) {
+            refused += 1
+            snap(through: source)
+            return false
+        }
+        shift(changes, by: owned, selects: selects)
+        snap(through: source)
+        return true
+    }
+
+    /// The mapping of `map` without the snap: ends in the new text's coordinates, normalized.
+    public void shift(ref this, ReadOnlySpan<TextChange> changes, by ReadOnlySpan<TextOwnedEdit> owned, bool selects = false) uses alloc {
+        let n = changes.length
+        return if n == 0 && owned.length == 0
+        // The new start of each change.
+        var starts = List<i64>()
+        var i64 d = 0
+        for c in changes {
+            starts.append(c.start + d)
+            d += c.newLength - (c.oldUntil - c.start)
+        }
+        // The change covering each selection's own edit, or -1.
+        var covered = List<i64>()
+        for i in 0..items.length {
+            covered.append(-1)
+        }
+        var i64 j = 0
+        for e in owned {
+            while j < n && changes[j].oldUntil < e.until {
+                j += 1
+            }
+            if j < n && changes[j].start <= e.start && e.owner >= 0 && e.owner < items.length && covered[e.owner] < 0 {
+                covered[e.owner] = j
+            }
+        }
+        var any = false
+        for c in covered {
+            any = any || c >= 0
+        }
+        var moved = List<Selection>()
+        var i64 main = -1
+        var i64 k = 0
+        for i in 0..items.length {
+            let s = items[i]
+            let c = covered[i]
+            if c >= 0 {
+                let after = starts[c] + changes[c].newLength
+                let aff = changes[c].newLength > 0 ? Affinity.upstream : Affinity.downstream
+                moved.append(Selection { anchor: selects ? starts[c] : after, head: after, affinity: aff })
+            } else if selects && any {
+                continue
+            } else {
+                // Ends in sorted order: the low end first.
+                let lo = TextSelections.low(s)
+                let hi = TextSelections.high(s)
+                let nlo = TextSelections.mapped(lo, through: changes, at: ref k, by: starts.span)
+                let nhi = TextSelections.mapped(hi, through: changes, at: ref k, by: starts.span)
+                let back = s.head < s.anchor
+                let same = nlo == lo && nhi == hi
+                moved.append(Selection { anchor: back ? nhi : nlo, head: back ? nlo : nhi, affinity: s.affinity, goalX: same ? s.goalX : -1.0 })
+            }
+            main = moved.length - 1 if i == primary
+        }
+        items = move moved
+        primary = main < 0 ? 0 : main
+        normalize()
+    }
+
+    /// End `p` mapped positionally through `changes` (no request covering it); `k` is the first change not wholly
+    /// before the last end mapped, so a pass over sorted ends is linear.
+    static i64 mapped(i64 p, through ReadOnlySpan<TextChange> changes, at ref i64 k, by ReadOnlySpan<i64> starts) {
+        while k < changes.length && changes[k].oldUntil < p {
+            k += 1
+        }
+        if k >= changes.length {
+            return p if changes.length == 0
+            let c = changes[changes.length - 1]
+            return p + (starts[changes.length - 1] + c.newLength - c.oldUntil)
+        }
+        let c = changes[k]
+        // Before the change (or at a replacement's start): shifted by the changes before it. At an insertion point or
+        // inside a replaced range: its new start.
+        return starts[k] - (c.start - p) if c.start >= p
+        return starts[k]
+    }
+
+    // ---- moves (R10) ----
+
+    /// Runs the move or selection command `c` on every caret (selectAll and unselect too) and normalizes. False when
+    /// `c` is not a move or nothing changed. Up, down and the page moves keep each caret's goal x; any other command
+    /// clears it.
+    public bool run(ref this, EditCommand c, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc {
+        return false unless TextSelections.isMove(c)
+        laidLine = -1
+        let n = source.length(view)
+        let before = items.copy()
+        let wasPrimary = primary
+        if c == .selectAll {
+            items.clear()
+            items.append(Selection { anchor: 0, head: n })
+            primary = 0
+            return !TextSelections.same(before, as: items) || wasPrimary != 0
+        }
+        for i in 0..items.length {
+            items[i] = step(items[i], by: c, through: source, as: shaper)
+        }
+        normalize()
+        return !TextSelections.same(before, as: items) || primary != wasPrimary
+    }
+
+    /// Whether `c` is one `run` takes: a move, a move that extends, selectAll or unselect.
+    public static bool isMove(EditCommand c) {
+        return true if c == .selectAll || c == .unselect || c == .pageUp || c == .pageDown || c == .pageUpAndModifySelection || c == .pageDownAndModifySelection
+        return c.name.startsWith("move")
+    }
+
+    static bool same(List<Selection> a, as List<Selection> b) {
+        return false if a.length != b.length
+        for i in 0..a.length {
+            return false if a[i].anchor != b[i].anchor || a[i].head != b[i].head || a[i].affinity != b[i].affinity
+        }
+        return true
+    }
+
+    /// Selection `s` after command `c`.
+    Selection step(ref this, Selection s, by EditCommand c, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        let n = source.length(view)
+        let page = pageLines > 0 ? pageLines : source.lineCount(view)
+        let lo = TextSelections.low(s)
+        let hi = TextSelections.high(s)
+        let has = lo != hi
+        let h = s.head
+        switch c {
+            case .moveLeft: return visual(s, left: true, extend: false, through: source, as: shaper)
+            case .moveLeftAndModifySelection: return visual(s, left: true, extend: true, through: source, as: shaper)
+            case .moveRight: return visual(s, left: false, extend: false, through: source, as: shaper)
+            case .moveRightAndModifySelection: return visual(s, left: false, extend: true, through: source, as: shaper)
+            case .moveBackward: return TextSelections.placed(has ? lo : clusterBefore(h, through: source))
+            case .moveBackwardAndModifySelection: return TextSelections.extended(s, to: clusterBefore(h, through: source))
+            case .moveForward: return TextSelections.placed(has ? hi : clusterAfter(h, through: source))
+            case .moveForwardAndModifySelection: return TextSelections.extended(s, to: clusterAfter(h, through: source))
+            case .moveUp: return stepLines(s, by: -1, extend: false, through: source, as: shaper)
+            case .moveUpAndModifySelection: return stepLines(s, by: -1, extend: true, through: source, as: shaper)
+            case .moveDown: return stepLines(s, by: 1, extend: false, through: source, as: shaper)
+            case .moveDownAndModifySelection: return stepLines(s, by: 1, extend: true, through: source, as: shaper)
+            case .pageUp: return stepLines(s, by: -page, extend: false, through: source, as: shaper)
+            case .pageUpAndModifySelection: return stepLines(s, by: -page, extend: true, through: source, as: shaper)
+            case .pageDown: return stepLines(s, by: page, extend: false, through: source, as: shaper)
+            case .pageDownAndModifySelection: return stepLines(s, by: page, extend: true, through: source, as: shaper)
+            case .moveWordBackward: return TextSelections.placed(wordBefore(has ? lo : h, through: source))
+            case .moveWordBackwardAndModifySelection: return TextSelections.extended(s, to: wordBefore(h, through: source))
+            case .moveWordForward: return TextSelections.placed(wordAfter(has ? hi : h, through: source))
+            case .moveWordForwardAndModifySelection: return TextSelections.extended(s, to: wordAfter(h, through: source))
+            case .moveWordLeft: return wordVisual(s, left: true, extend: false, through: source)
+            case .moveWordLeftAndModifySelection: return wordVisual(s, left: true, extend: true, through: source)
+            case .moveWordRight: return wordVisual(s, left: false, extend: false, through: source)
+            case .moveWordRightAndModifySelection: return wordVisual(s, left: false, extend: true, through: source)
+            case .moveToBeginningOfLine or .moveToBeginningOfParagraph:
+                return TextSelections.placed(source.lineStart(view, at: source.lineOf(view, at: has ? lo : h)))
+            case .moveToBeginningOfLineAndModifySelection or .moveToBeginningOfParagraphAndModifySelection:
+                return TextSelections.extended(s, to: source.lineStart(view, at: source.lineOf(view, at: h)))
+            case .moveToEndOfLine or .moveToEndOfParagraph:
+                return Selection { anchor: endOf(source.lineOf(view, at: has ? hi : h), through: source), head: endOf(source.lineOf(view, at: has ? hi : h), through: source), affinity: Affinity.upstream }
+            case .moveToEndOfLineAndModifySelection or .moveToEndOfParagraphAndModifySelection:
+                return TextSelections.extended(s, to: endOf(source.lineOf(view, at: h), through: source))
+            case .moveToLeftEndOfLine: return edge(s, left: true, extend: false, through: source, as: shaper)
+            case .moveToLeftEndOfLineAndModifySelection: return edge(s, left: true, extend: true, through: source, as: shaper)
+            case .moveToRightEndOfLine: return edge(s, left: false, extend: false, through: source, as: shaper)
+            case .moveToRightEndOfLineAndModifySelection: return edge(s, left: false, extend: true, through: source, as: shaper)
+            case .moveParagraphBackward: return TextSelections.placed(paragraphBefore(has ? lo : h, through: source))
+            case .moveParagraphBackwardAndModifySelection: return TextSelections.extended(s, to: paragraphBefore(h, through: source))
+            case .moveParagraphForward: return TextSelections.placed(paragraphAfter(has ? hi : h, through: source))
+            case .moveParagraphForwardAndModifySelection: return TextSelections.extended(s, to: paragraphAfter(h, through: source))
+            case .moveToBeginningOfDocument: return TextSelections.placed(0)
+            case .moveToBeginningOfDocumentAndModifySelection: return TextSelections.extended(s, to: 0)
+            case .moveToEndOfDocument: return TextSelections.placed(n)
+            case .moveToEndOfDocumentAndModifySelection: return TextSelections.extended(s, to: n)
+            case .unselect: return Selection { anchor: h, head: h, affinity: s.affinity }
+            default: return s
+        }
+    }
+
+    static Selection placed(i64 p) => Selection { anchor: p, head: p }
+    static Selection extended(Selection s, to i64 p) => Selection { anchor: s.anchor, head: p }
+
+    /// Reads line `i` into `kept` unless it is there.
+    void need(ref this, i64 i, through dyn ref ITextViewSource source) uses alloc {
+        return if kept.index == i
+        // Read into a local, then copied: a nested field passed `ref` to a `dyn` call is taken to borrow the source
+        // (Bayān 0.5.6), as is a line returned from it.
+        let count = source.lineCount(view)
+        let start = source.lineStart(view, at: i)
+        let next = i + 1 < count ? source.lineStart(view, at: i + 1) : source.length(view)
+        var got = List<u8>()
+        source.read(view, from: start, until: next, to: ref got)
+        kept.bytes.clear()
+        for b in got {
+            kept.bytes.append(b)
+        }
+        kept.index = i
+        kept.start = start
+        kept.next = next
+        kept.end = next - i64(source.breakLength(view, at: i))
+        laidLine = -1
+    }
+
+    /// Where line `i`'s text ends (its break's start).
+    i64 endOf(ref this, i64 i, through dyn ref ITextViewSource source) {
+        let count = source.lineCount(view)
+        let next = i + 1 < count ? source.lineStart(view, at: i + 1) : source.length(view)
+        return next - i64(source.breakLength(view, at: i))
+    }
+
+    /// The grapheme boundary before `p` (across a line break: before it).
+    i64 clusterBefore(ref this, i64 p, through dyn ref ITextViewSource source) uses alloc {
+        return 0 if p <= 0
+        let i = source.lineOf(view, at: p)
+        let start = source.lineStart(view, at: i)
+        if p == start {
+            return p if i == 0
+            need(i - 1, through: source)
+        } else {
+            need(i, through: source)
+        }
+        return kept.start + text.previousBoundary(kept.bytes.span, at: p - kept.start)
+    }
+
+    /// The grapheme boundary after `p` (across a line break: after it).
+    i64 clusterAfter(ref this, i64 p, through dyn ref ITextViewSource source) uses alloc {
+        let n = source.length(view)
+        return n if p >= n
+        need(source.lineOf(view, at: p), through: source)
+        return kept.start + text.nextBoundary(kept.bytes.span, at: p - kept.start)
+    }
+
+    /// The end of the next word after `p`, skipping spaces, punctuation and line breaks; on Windows the start of the
+    /// next word after `p`. On a grapheme boundary; the text's end when there is none.
+    i64 wordAfter(ref this, i64 p, through dyn ref ITextViewSource source) uses alloc {
+        let count = source.lineCount(view)
+        var i = source.lineOf(view, at: p)
+        var rel = p - source.lineStart(view, at: i)
+        while i < count {
+            need(i, through: source)
+            let b = kept.bytes.span[0..(kept.end - kept.start)]
+            var o = rel < 0 ? 0 : rel
+            while o < b.length {
+                let next = Words.next(b, at: o)
+                if convention == .windows {
+                    return kept.start + TextSelections.after(b, at: o) if o > rel && Words.isWordLike(b, from: o, until: next)
+                } else {
+                    return kept.start + TextSelections.after(b, at: next) if Words.isWordLike(b, from: o, until: next)
+                }
+                o = next
+            }
+            i += 1
+            rel = -1
+        }
+        return source.length(view)
+    }
+
+    /// The start of the word before `p`, skipping spaces, punctuation and line breaks; on a grapheme boundary.
+    i64 wordBefore(ref this, i64 p, through dyn ref ITextViewSource source) uses alloc {
+        var i = source.lineOf(view, at: p)
+        var rel = p - source.lineStart(view, at: i)
+        while i >= 0 {
+            need(i, through: source)
+            let b = kept.bytes.span[0..(kept.end - kept.start)]
+            var o = rel < 0 || rel > b.length ? b.length : rel
+            while o > 0 {
+                let prev = Words.previous(b, at: o)
+                return kept.start + TextSelections.ahead(b, at: prev) if Words.isWordLike(b, from: prev, until: o)
+                o = prev
+            }
+            i -= 1
+            rel = -1
+        }
+        return 0
+    }
+
+    /// `p`, or the grapheme boundary after it inside `b`.
+    static i64 after(ReadOnlySpan<u8> b, at i64 p) => text.isBoundary(b, at: p) ? p : text.nextBoundary(b, at: p)
+
+    /// `p`, or the grapheme boundary before it inside `b`.
+    static i64 ahead(ReadOnlySpan<u8> b, at i64 p) => text.isBoundary(b, at: p) ? p : text.previousBoundary(b, at: p)
+
+    /// A word move to the left (or right): backward in an LTR line, forward in an RTL one; a selection collapses by
+    /// the direction of its start's line.
+    Selection wordVisual(ref this, Selection s, bool left, bool extend, through dyn ref ITextViewSource source) uses alloc {
+        let lo = TextSelections.low(s)
+        let hi = TextSelections.high(s)
+        let has = lo != hi
+        let i = source.lineOf(view, at: has && !extend ? lo : s.head)
+        need(i, through: source)
+        let rtl = Bidi.resolve(kept.bytes.span[0..(kept.end - kept.start)], as: .detect).baseLevel % 2 == 1
+        let backward = left != rtl
+        if extend {
+            return TextSelections.extended(s, to: backward ? wordBefore(s.head, through: source) : wordAfter(s.head, through: source))
+        }
+        let origin = has ? (backward ? lo : hi) : s.head
+        return TextSelections.placed(backward ? wordBefore(origin, through: source) : wordAfter(origin, through: source))
+    }
+
+    /// The start of the paragraph before `p`, or the one before that when `p` is at a start.
+    i64 paragraphBefore(ref this, i64 p, through dyn ref ITextViewSource source) {
+        let i = source.lineOf(view, at: p)
+        let start = source.lineStart(view, at: i)
+        return start if p > start || i == 0
+        return source.lineStart(view, at: i - 1)
+    }
+
+    /// The end of the paragraph after `p`, or the one after that when `p` is at an end; on Windows the start of the
+    /// next paragraph, or the end of the last.
+    i64 paragraphAfter(ref this, i64 p, through dyn ref ITextViewSource source) {
+        let i = source.lineOf(view, at: p)
+        let count = source.lineCount(view)
+        if convention == .windows {
+            return i + 1 < count ? source.lineStart(view, at: i + 1) : source.length(view)
+        }
+        let end = endOf(i, through: source)
+        return end if p < end || i + 1 == count
+        return endOf(i + 1, through: source)
+    }
+
+    // ---- lines laid (visual moves, goal x, hits) ----
+
+    /// Lays line `i` with `shaper` into `laidKept` unless it is there.
+    void needLayout(ref this, i64 i, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        need(i, through: source)
+        if laidLine != i {
+            laidKept = TextSelections.lay(kept.bytes.span[0..(kept.end - kept.start)], at: kept.start, by: size, for: tabWidth, through: shaper)
+            laidLine = i
+        }
+    }
+
+    /// `layTextLine` with a `dyn` shaper, no boxes, the line's base detected.
+    static LaidLine lay(ReadOnlySpan<u8> bytes, at i64 start, by f64 size, for i64 tabs, through dyn ref ITextShaper shaper) uses alloc {
+        let boxes = List<TextInlineBox>()
+        var plan = TextLayout.plan(bytes, at: start, as: BidiBase.detect, through: boxes.span)
+        // Every piece's text in one buffer that outlives the shaping (a `dyn` shaper may keep what it is given).
+        var all = List<u8>()
+        var cuts = List<i64>()
+        for k in 0..plan.pieces.length {
+            cuts.append(all.length)
+            let kind = plan.pieces[k].kind
+            continue if kind != TextPieceKind.text && kind != TextPieceKind.standIn
+            let shown = plan.shapeText(k)
+            for b in shown {
+                all.append(b)
+            }
+        }
+        cuts.append(all.length)
+        for c in " ".bytes {
+            all.append(c)
+        }
+        let space = TextSelections.shapeAll(ref plan, from: all.span, at: cuts.span, by: size, through: shaper)
+        return TextLayout.finish(ref plan, by: space, for: tabs)
+    }
+
+    /// Shapes every text and stand-in piece of `plan` (its bytes `texts[cuts[k]..cuts[k + 1]]`) and a space (after the
+    /// last cut); returns the space's advance.
+    static f64 shapeAll(ref TextLinePlan plan, from ReadOnlySpan<u8> texts, at ReadOnlySpan<i64> cuts, by f64 size, through dyn ref ITextShaper shaper) uses alloc {
+        for k in 0..plan.pieces.length {
+            let kind = plan.pieces[k].kind
+            continue if kind != TextPieceKind.text && kind != TextPieceKind.standIn
+            var made = List<ShapedGlyph>()
+            shaper.shape(texts[cuts[k]..cuts[k + 1]], at: size, rtl: plan.rtl(k), to: ref made)
+            plan.take(made.span, for: k)
+        }
+        var glyphs = List<ShapedGlyph>()
+        shaper.shape(texts[cuts[plan.pieces.length]..texts.length], at: size, rtl: false, to: ref glyphs)
+        var f64 space = 0.0
+        for g in glyphs {
+            space += g.advance
+        }
+        return space
+    }
+
+    /// Where line `l` starts on x: an RTL line sits at the right of `width`.
+    f64 inset(ref this) {
+        return 0.0 if laidKept.baseLevel % 2 == 0 || width <= laidKept.width
+        return width - laidKept.width
+    }
+
+    /// The caret's x in text coordinates (R10's goal x).
+    public f64 caretX(ref this, Selection s, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        needLayout(source.lineOf(view, at: s.head), through: source, as: shaper)
+        return inset() + laidKept.caretX(TextStop { offset: s.head, affinity: s.affinity })
+    }
+
+    /// One cluster to the visual left (or right). Not extending, a selection on one line collapses to its visual edge
+    /// on that side, one across lines to its logical start (or end). At a line's edge the caret crosses to the line
+    /// before when the edge is the line's start, to the line after when it is the end (spec 015 R4).
+    Selection visual(ref this, Selection s, bool left, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        let lo = TextSelections.low(s)
+        let hi = TextSelections.high(s)
+        let i = source.lineOf(view, at: s.head)
+        if lo != hi && !extend {
+            return TextSelections.placed(left ? lo : hi) if source.lineOf(view, at: s.anchor) != i
+            needLayout(i, through: source, as: shaper)
+            let a = laidKept.slotOf(TextStop { offset: s.head, affinity: s.affinity })
+            let o = laidKept.slotOf(TextStop { offset: s.anchor })
+            let k = left ? (a < o ? a : o) : (a < o ? o : a)
+            let stop = left ? laidKept.rightStop(k) : laidKept.leftStop(k)
+            return Selection { anchor: stop.offset, head: stop.offset, affinity: stop.affinity }
+        }
+        needLayout(i, through: source, as: shaper)
+        let slot = laidKept.slotOf(TextStop { offset: s.head, affinity: s.affinity })
+        let count = laidKept.clusters.length
+        var target = TextStop { offset: s.head, affinity: s.affinity }
+        if slot == (left ? 0 : count) {
+            // At the visual edge: on into the line before when this edge is the line's start side (left in an LTR
+            // line, right in an RTL one), else into the line after (spec 015 R4).
+            let rtl = laidKept.baseLevel % 2 == 1
+            if left != rtl {
+                target = TextStop { offset: endOf(i - 1, through: source), affinity: Affinity.upstream } if i > 0
+            } else if i + 1 < source.lineCount(view) {
+                target = TextStop { offset: source.lineStart(view, at: i + 1) }
+            }
+        } else {
+            target = left ? laidKept.rightStop(slot - 1) : laidKept.leftStop(slot + 1)
+        }
+        return Selection { anchor: extend ? s.anchor : target.offset, head: target.offset, affinity: target.affinity }
+    }
+
+    /// The left (or right) end of the caret's line on screen (⌘← and ⌘→).
+    Selection edge(ref this, Selection s, bool left, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        needLayout(source.lineOf(view, at: s.head), through: source, as: shaper)
+        let stop = left ? laidKept.rightStop(0) : laidKept.leftStop(laidKept.clusters.length)
+        return Selection { anchor: extend ? s.anchor : stop.offset, head: stop.offset, affinity: stop.affinity }
+    }
+
+    /// `by` lines up (negative) or down at the caret's goal x, set from the caret on the first of a run; above the
+    /// first line the caret goes to 0, below the last to the end.
+    Selection stepLines(ref this, Selection s, by i64 lines, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        let lo = TextSelections.low(s)
+        let hi = TextSelections.high(s)
+        let from = extend || lo == hi ? Selection { anchor: s.head, head: s.head, affinity: s.affinity } : TextSelections.placed(lines < 0 ? lo : hi)
+        let goal = s.goalX >= 0.0 ? s.goalX : caretX(from, through: source, as: shaper)
+        let target = source.lineOf(view, at: from.head) + lines
+        var stop = TextStop { offset: 0 }
+        if target >= source.lineCount(view) {
+            stop = TextStop { offset: source.length(view) }
+        } else if target >= 0 {
+            stop = hitLine(target, at: goal, through: source, as: shaper)
+        }
+        return Selection { anchor: extend ? s.anchor : stop.offset, head: stop.offset, affinity: stop.affinity, goalX: goal }
+    }
+
+    /// The stop a point at `x` on line `i` hits.
+    TextStop hitLine(ref this, i64 i, at f64 x, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        needLayout(i, through: source, as: shaper)
+        let ins = inset()
+        return laidKept.hit(x - ins)
+    }
+
+    // ---- mouse (R11) ----
+
+    /// The line under `y` (text coordinates), clamped to the text.
+    i64 lineAtY(f64 y, through dyn ref ITextViewSource source) {
+        let count = source.lineCount(view)
+        let i = y < 0.0 ? i64(0) : i64(y / lineHeight)
+        return i >= count ? count - 1 : i
+    }
+
+    /// The stop under (`x`, `y`).
+    public TextStop hit(ref this, f64 x, at f64 y, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        laidLine = -1
+        return hitLine(lineAtY(y, through: source), at: x, through: source, as: shaper)
+    }
+
+    /// The range a press at (`x`, `y`) selects by `g`: the stop, the UAX #29 segment under it (a space or punctuation
+    /// run when that is under it), or the line without its break.
+    TextSpanBytes rangeAt(ref this, f64 x, at f64 y, by TextGranularity g, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        let i = lineAtY(y, through: source)
+        need(i, through: source)
+        if g == .line {
+            return TextSpanBytes { start: kept.start, until: kept.end }
+        }
+        let stop = hitLine(i, at: x, through: source, as: shaper)
+        if g == .character {
+            return TextSpanBytes { start: stop.offset, until: stop.offset, affinity: stop.affinity }
+        }
+        let start = kept.start
+        let b = kept.bytes.span[0..(kept.end - kept.start)]
+        return TextSpanBytes { start: start, until: start } if b.length == 0
+        // The cluster under the point: the one the hit's cluster index names.
+        let ins = inset()
+        let hitAt = laidKept.locate(x - ins)
+        var rel = stop.offset - start
+        if hitAt.cluster >= 0 && hitAt.cluster < laidKept.clusters.length {
+            rel = laidKept.clusters[hitAt.cluster].start - start
+        }
+        rel = b.length - 1 if rel >= b.length
+        let ws = Words.isBoundary(b, at: rel) ? rel : Words.previous(b, at: rel)
+        let we = Words.next(b, at: rel)
+        return TextSpanBytes { start: start + TextSelections.ahead(b, at: ws), until: start + TextSelections.after(b, at: we) }
+    }
+
+    /// A press at (`x`, `y`) with `clicks`: ⇧ extends the primary from its anchor at the press's granularity, ⌥ adds a
+    /// caret (and a drag then makes columns), else the primary alone selects the stop, word or line. True when the set
+    /// changed.
+    public bool press(ref this, f64 x, at f64 y, by i64 clicks, bool shift, bool alt, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        laidLine = -1
+        let before = items.copy()
+        let wasPrimary = primary
+        pressed = true
+        columns = false
+        granularity = clicks <= 1 ? TextGranularity.character : (clicks == 2 ? TextGranularity.word : TextGranularity.line)
+        if shift {
+            let m = items[primary]
+            pressStart = m.anchor
+            pressEnd = m.anchor
+            let keep = m
+            items.clear()
+            items.append(keep)
+            primary = 0
+            extendTo(x, at: y, through: source, as: shaper)
+            return !TextSelections.same(before, as: items) || primary != wasPrimary
+        }
+        let r = rangeAt(x, at: y, by: granularity, through: source, as: shaper)
+        pressStart = r.start
+        pressEnd = r.until
+        pressLine = lineAtY(y, through: source)
+        pressX = x
+        let made = Selection { anchor: r.start, head: r.until, affinity: r.affinity }
+        if alt {
+            columns = true
+            items.append(made)
+            primary = items.length - 1
+            normalize()
+            pressAt = primary
+            return true
+        }
+        items.clear()
+        items.append(made)
+        primary = 0
+        return !TextSelections.same(before, as: items) || primary != wasPrimary
+    }
+
+    /// A move with the button down: extends the primary by the press's granularity, keeping the press's range; after
+    /// an ⌥-press, a column selection: one selection per line from the press's x to the point's, primary on the
+    /// point's line.
+    public bool drag(ref this, f64 x, at f64 y, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        return false unless pressed
+        laidLine = -1
+        let before = items.copy()
+        if columns {
+            column(x, at: y, through: source, as: shaper)
+        } else {
+            extendTo(x, at: y, through: source, as: shaper)
+        }
+        return !TextSelections.same(before, as: items)
+    }
+
+    /// The button's release: ends the press.
+    public void release(ref this) {
+        pressed = false
+        columns = false
+        others.clear()
+    }
+
+    /// The primary from the press's range to the range under (`x`, `y`).
+    void extendTo(ref this, f64 x, at f64 y, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        let g = convention == .windows && granularity != .character ? TextGranularity.character : granularity
+        let r = rangeAt(x, at: y, by: g, through: source, as: shaper)
+        var s = items[primary]
+        if r.start < pressStart {
+            s = Selection { anchor: pressEnd, head: r.start, affinity: r.affinity }
+        } else {
+            s = Selection { anchor: pressStart, head: r.until > pressEnd ? r.until : pressEnd, affinity: r.affinity }
+        }
+        items[primary] = s
+        normalize()
+    }
+
+    /// The column selection from the press to (`x`, `y`): the press's caret replaced by one selection per line.
+    void column(ref this, f64 x, at f64 y, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc {
+        if others.length == 0 {
+            for k in 0..items.length {
+                others.append(items[k]) if k != pressAt
+            }
+            others.append(Selection { anchor: -1, head: -1 })
+        }
+        let last = lineAtY(y, through: source)
+        let step = last >= pressLine ? i64(1) : i64(-1)
+        items.clear()
+        for k in 0..others.length - 1 {
+            items.append(others[k])
+        }
+        var i = pressLine
+        while true {
+            let a = hitLine(i, at: pressX, through: source, as: shaper)
+            let h = hitLine(i, at: x, through: source, as: shaper)
+            items.append(Selection { anchor: a.offset, head: h.offset, affinity: h.affinity })
+            primary = items.length - 1 if i == last
+            break if i == last
+            i += step
+        }
+        normalize()
+    }
+}
+
+/// A byte range with the affinity of its end (a press's range).
+struct TextSpanBytes {
+    i64 start
+    i64 until
+    Affinity affinity = Affinity.downstream
+}

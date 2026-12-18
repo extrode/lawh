@@ -1,0 +1,665 @@
+// Spec 018 T6: the text view's selection set (`textview-select.byn`) over the fake source and shaper: normalize and
+// the primary after a merge (R8), mapping through changes with R9's insertion bias, the spec 006 catalogue's moves per
+// caret under every convention against `TextField` (R10), goal x per caret, bidi moves with affinity, the mouse (R11),
+// and L045 by a fuzz against a reference model, 10 000 carets included.
+import kit.platform
+import kit.ui.control
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.testkit
+import kit.ui.text
+
+u64 tvsNext(u64 x) {
+    var y = x
+    y ^= y << 13
+    y ^= y >> 7
+    y ^= y << 17
+    return y
+}
+
+/// A caret at `p`.
+Selection tvsAt(i64 p) => Selection { anchor: p, head: p }
+
+/// A selection from `a` to `h`.
+Selection tvsSel(i64 a, to i64 h) => Selection { anchor: a, head: h }
+
+/// The set as "a-h,a-h" with a `*` after the primary.
+string tvsShow(TextSelections s) uses alloc {
+    var parts = List<string>()
+    for i in 0..s.items.length {
+        let x = s.items[i]
+        let mark = i == s.primary ? "*" : ""
+        parts.append(x.anchor == x.head ? $"{x.head}{mark}" : $"{x.anchor}-{x.head}{mark}")
+    }
+    return parts.joined(by: ",")
+}
+
+/// A selection set over `list`, normalized, its primary `main`.
+TextSelections tvsSet(List<Selection> list, at i64 main) uses alloc {
+    var s = TextSelections {}
+    s.items = list.copy()
+    s.primary = main
+    s.normalize()
+    return s
+}
+
+test "T6 normalize sorts, merges touching and overlapping selections, and keeps the primary in the merged one (R8)" {
+    var list = List<Selection>()
+    list.append(tvsSel(10, to: 12))
+    list.append(tvsAt(3))
+    list.append(tvsSel(5, to: 3))
+    list.append(tvsAt(12))
+    list.append(tvsAt(20))
+    list.append(tvsAt(20))
+    list.append(tvsSel(30, to: 25))
+    list.append(tvsSel(31, to: 33))
+    // The primary is the caret at 12: it merges with 10-12.
+    let s = tvsSet(list, at: 3)
+    assert tvsShow(s) == "3-5,10-12*,20,30-25,31-33"
+    assert s.isValid(100)
+    // Two touching selections become one, direction of the first.
+    var two = List<Selection>()
+    two.append(tvsSel(8, to: 4))
+    two.append(tvsSel(8, to: 9))
+    let t = tvsSet(two, at: 1)
+    assert tvsShow(t) == "9-4*"
+    // An empty set becomes a caret at 0.
+    let e = tvsSet(List<Selection>(), at: 0)
+    assert tvsShow(e) == "0*"
+}
+
+test "T6 set clamps ends and rounds them down to grapheme boundaries, CRLF included (L045)" {
+    // "e" + U+0301 (3 bytes), "\r\n", a ZWJ family of 11 bytes.
+    var src = FakeTextSource.of("e\u{301}x\r\n\u{1F469}\u{200D}\u{1F4BB}!")
+    var s = TextSelections {}
+    var list = List<Selection>()
+    list.append(tvsAt(2))
+    list.append(tvsSel(5, to: 9))
+    list.append(tvsAt(99))
+    list.append(tvsAt(-4))
+    s.set(to: list, at: 1, through: src)
+    // 2 → 0 (inside é), 5 → 4 (between \r and \n), 9 → 6 (inside the family), 99 → 18, -4 → 0.
+    assert tvsShow(s) == "0,4-6*,18"
+}
+
+test "T6 mapping with no request: every end at an insertion point stays before it; others shift or go to the start (R9)" {
+    var src = FakeTextSource.of("0123456789abcdefghij")
+    var list = List<Selection>()
+    list.append(tvsAt(2))
+    list.append(tvsSel(4, to: 6))
+    list.append(tvsAt(9))
+    list.append(tvsAt(12))
+    list.append(tvsAt(16))
+    var s = tvsSet(list, at: 2)
+    // Insert 2 bytes at 2 and at 6 (a caret and a selection's head there), replace [8, 10) by 3 bytes (the caret at 9
+    // is inside), replace [10, 12) by 1 byte (the caret at 12 is at its oldUntil), delete [14, 16) (the caret at 16).
+    var edits = List<TextEdit>()
+    edits.append(TextEdit { start: 2, until: 2, text: "AA" })
+    edits.append(TextEdit { start: 6, until: 6, text: "BB" })
+    edits.append(TextEdit { start: 8, until: 10, text: "CCC" })
+    edits.append(TextEdit { start: 10, until: 12, text: "D" })
+    edits.append(TextEdit { start: 14, until: 16, text: "" })
+    src.applyEdits(from: edits)
+    let none = List<TextOwnedEdit>()
+    assert s.map(src.changes.span, by: none.span, through: src)
+    // 2 stays; 4-6 → 6-8 (head before "BB"); 9 → new start of [8,10) = 12; 12 → new start of [10,12) = 15;
+    // 16 → 14 + 4 = 18.
+    assert tvsShow(s) == "2,6-8,12*,15,18"
+}
+
+test "T6 mapping with a request: the caret whose edit a change covers goes after it, the others stay before (R9 bias)" {
+    var src = FakeTextSource.of("abcdefghijklmnop")
+    var list = List<Selection>()
+    list.append(tvsAt(5))
+    list.append(tvsSel(8, to: 10))
+    var s = tvsSet(list, at: 0)
+    // The view asked to type "x" at 5 (caret 0). The app inserts "x" at 5 and, on its own, "yy" at 8, where
+    // selection 1's anchor sits.
+    var owned = List<TextOwnedEdit>()
+    owned.append(TextOwnedEdit { start: 5, until: 5, owner: 0 })
+    var edits = List<TextEdit>()
+    edits.append(TextEdit { start: 5, until: 5, text: "x" })
+    edits.append(TextEdit { start: 8, until: 8, text: "yy" })
+    src.applyEdits(from: edits)
+    assert s.map(src.changes.span, by: owned.span, through: src)
+    assert tvsShow(s) == "6*,9-13"
+    // An app that grows the edit ("(" becomes "()"): the caret goes after the app's text.
+    var src2 = FakeTextSource.of("ab")
+    var s2 = TextSelections.caret(at: 1)
+    var owned2 = List<TextOwnedEdit>()
+    owned2.append(TextOwnedEdit { start: 1, until: 1, owner: 0 })
+    var e2 = List<TextEdit>()
+    e2.append(TextEdit { start: 1, until: 1, text: "()" })
+    src2.applyEdits(from: e2)
+    assert s2.map(src2.changes.span, by: owned2.span, through: src2)
+    assert tvsShow(s2) == "3*"
+}
+
+test "T6 after a merge through changes the primary is the merged selection that holds the old primary (R8)" {
+    var src = FakeTextSource.of("aa bb cc dd")
+    var list = List<Selection>()
+    list.append(tvsAt(2))
+    list.append(tvsAt(5))
+    list.append(tvsAt(10))
+    var s = tvsSet(list, at: 1)
+    // A reload deletes [2, 5): the carets at 2 and 5 meet at 2; the primary (5) is in the merged one.
+    var edits = List<TextEdit>()
+    edits.append(TextEdit { start: 2, until: 5, text: "" })
+    src.applyEdits(from: edits)
+    let none = List<TextOwnedEdit>()
+    assert s.map(src.changes.span, by: none.span, through: src)
+    assert tvsShow(s) == "2*,7"
+}
+
+test "T6 unsorted or overlapping changes are refused and counted, the set only snapped (R9 contract)" {
+    var src = FakeTextSource.of("abcdef")
+    var s = TextSelections.caret(at: 4)
+    var bad = List<TextChange>()
+    bad.append(TextChange { start: 3, oldUntil: 5, newLength: 0 })
+    bad.append(TextChange { start: 4, oldUntil: 4, newLength: 1 })
+    let none = List<TextOwnedEdit>()
+    assert !s.map(bad.span, by: none.span, through: src)
+    assert s.refused == 1 && tvsShow(s) == "4*"
+    var back = List<TextChange>()
+    back.append(TextChange { start: 3, oldUntil: 3, newLength: 1 })
+    back.append(TextChange { start: 1, oldUntil: 1, newLength: 1 })
+    assert !s.map(back.span, by: none.span, through: src) && s.refused == 2
+}
+
+// ---- moves against TextField (R10) ----
+
+/// Narrow pieces (every cluster one column, as TextField's uniform layout): Latin, a combining mark, Arabic, Hebrew,
+/// spaces, punctuation, line breaks.
+const string[14] tvsNarrow = ["ab", "foo", "x", " ", "  ", ",", ".", "\n", "\u{633}\u{644}\u{627}\u{645}", "e\u{301}", "\u{5D0}\u{5D1}", "Zed", "\u{627} ", "4"]
+
+/// Pieces with wide and joined clusters and CRLF, for moves that use no x.
+const string[6] tvsWide = ["\u{1F469}\u{200D}\u{1F4BB}", "\u{1F1EF}\u{1F1F5}", "\u{4E2D}", "\r\n", "\u{200D}", "\t"]
+
+string tvsText(ref u64 seed, by i64 pieces, bool wide) uses alloc {
+    var parts = List<string>()
+    for k in 0..pieces {
+        seed = tvsNext(seed)
+        if wide && seed % 5 == 0 {
+            parts.append(tvsWide[i64((seed >> 8) % 6)])
+        } else {
+            parts.append(tvsNarrow[i64((seed >> 8) % 14)])
+        }
+    }
+    return parts.joined(by: "")
+}
+
+List<i64> tvsBoundaries(string s) uses alloc {
+    var found = List<i64>()
+    for o in 0..s.bytes.length + 1 {
+        found.append(o) if text.isBoundary(s.bytes, at: o)
+    }
+    return found
+}
+
+/// Whether the line holding `p` in `s` is empty.
+bool tvsEmptyLineAt(string s, at i64 p) {
+    let b = s.bytes
+    let before = p == 0 || b[p - 1] == 10
+    let after = p == b.length || b[p] == 10 || b[p] == 13
+    return before && after
+}
+
+/// Whether `s` holds a Hebrew or Arabic letter.
+bool tvsHasRtl(string s) => s.contains("\u{5D0}") || s.contains("\u{633}") || s.contains("\u{627}")
+
+/// The commands of `b` when all are moves `run` takes.
+bool tvsMoves(Binding b) uses alloc {
+    for part in b.commands.parts(by: '+') {
+        let c = EditCommands.named(part.trimmed()) ?? return false
+        return false unless TextSelections.isMove(c)
+    }
+    return true
+}
+
+/// Runs `b`'s commands on `s` as TextField does: in order, stopping at one that changes nothing.
+void tvsRun(ref TextSelections s, by Binding b, through ref FakeTextSource src, as ref FakeTextShaper shaper) uses alloc {
+    for part in b.commands.parts(by: '+') {
+        let c = EditCommands.named(part.trimmed()) ?? return
+        break unless s.run(c, through: src, by: shaper)
+    }
+}
+
+/// A view over `src` with one caret (anchor `a`, head `h`) under `c`.
+TextSelections tvsOne(i64 a, to i64 h, for Convention c) uses alloc {
+    var s = TextSelections { convention: c, width: 0.0 }
+    s.items.append(tvsSel(a, to: h))
+    return s
+}
+
+test "T6 every move of the 006 catalogue, under every convention, puts one caret where TextField puts it (R10)" {
+    let Convention[3] conventions = [.mac, .windows, .gtk]
+    var wrong = 0
+    var ran = 0
+    var u64 seed = 7
+    for round in 0..60 {
+        let wide = round % 2 == 1
+        let s = tvsText(ref seed, by: 3 + round % 9, wide: wide)
+        let cuts = tvsBoundaries(s)
+        for ci in 0..3 {
+            let c = conventions[ci]
+            for b in Bindings.all(for: c) {
+                continue unless tvsMoves(b)
+                // TextField's layout gives every cluster 10; a wide cluster is 20 here, so x moves use narrow texts.
+                let usesX = b.commands.contains("Up") || b.commands.contains("Down") || b.commands.contains("page")
+                continue if wide && usesX
+                // TextField has no affinity, stops at a mixed line's visual end and lays RTL lines its own way (spec
+                // 015 R3, R4 are the view's): visual and x moves are compared on texts with no right-to-left letter,
+                // and tested on bidi below.
+                let visual = (b.commands.contains("Left") || b.commands.contains("Right")) && !b.commands.contains("Word")
+                continue if (visual || usesX) && tvsHasRtl(s)
+                seed = tvsNext(seed)
+                let h = cuts[i64(seed % u64(cuts.length))]
+                let a = seed % 3 == 0 ? cuts[i64((seed >> 9) % u64(cuts.length))] : h
+                // On an empty line TextField's left goes to the line after (its start is also its end); the view's goes
+                // to the line before (spec 015 R4).
+                continue if visual && tvsEmptyLineAt(s, at: h)
+                var f = TextField.make(s, for: c)
+                f.caret = h
+                f.anchor = a
+                f.pageLines = 2
+                var p = Platform.fake(List<string>())
+                let _ = f.handle(PlatformEvent { kind: .key, key: b.chord }, to: ref p)
+                var src = FakeTextSource.of(s)
+                var shaper = FakeTextShaper { unit: 10.0 }
+                var v = tvsOne(a, to: h, for: c)
+                v.pageLines = 2
+                tvsRun(ref v, by: b, through: ref src, as: ref shaper)
+                ran += 1
+                let m = v.items[0]
+                if v.items.length != 1 || m.head != f.caret || m.anchor != f.anchor {
+                    wrong += 1
+                    print($"T6 moves: \"{s}\" {b.chord} ({b.commands}) caret {h} anchor {a}: field {f.anchor}-{f.caret}, view {tvsShow(v)}") if wrong < 20
+                }
+            }
+        }
+    }
+    assert ran > 2000
+    assert wrong == 0
+}
+
+test "T6 a move runs on every caret: the set equals each caret moved alone, normalized (R10, 10 carets per text)" {
+    let Convention[3] conventions = [.mac, .windows, .gtk]
+    var wrong = 0
+    var u64 seed = 99
+    for round in 0..20 {
+        let s = tvsText(ref seed, by: 12, wide: round % 2 == 0)
+        let cuts = tvsBoundaries(s)
+        var list = List<Selection>()
+        for k in 0..10 {
+            seed = tvsNext(seed)
+            let h = cuts[i64(seed % u64(cuts.length))]
+            list.append(seed % 4 == 0 ? tvsSel(cuts[i64((seed >> 7) % u64(cuts.length))], to: h) : tvsAt(h))
+        }
+        let start = tvsSet(list, at: 0)
+        for ci in 0..3 {
+            for b in Bindings.all(for: conventions[ci]) {
+                continue if !(tvsMoves(b) && !b.commands.contains("+") && !b.commands.contains("selectAll"))
+                var src = FakeTextSource.of(s)
+                var shaper = FakeTextShaper { unit: 10.0 }
+                var all = start.copy()
+                all.convention = conventions[ci]
+                tvsRun(ref all, by: b, through: ref src, as: ref shaper)
+                var alone = List<Selection>()
+                for x in start.items {
+                    var one = tvsOne(x.anchor, to: x.head, for: conventions[ci])
+                    tvsRun(ref one, by: b, through: ref src, as: ref shaper)
+                    alone.append(one.items[0])
+                }
+                let expect = tvsSet(alone, at: start.primary)
+                var same = expect.items.length == all.items.length && expect.primary == all.primary
+                for i in 0..(same ? all.items.length : 0) {
+                    same = same && expect.items[i].anchor == all.items[i].anchor && expect.items[i].head == all.items[i].head
+                }
+                if !same {
+                    wrong += 1
+                    print($"T6 per caret: \"{s}\" {b.chord}: all {tvsShow(all)}, alone {tvsShow(expect)}") if wrong < 10
+                }
+            }
+        }
+    }
+    assert wrong == 0
+}
+
+test "T6 up and down keep a goal x per caret across short lines, and another move clears it (R10)" {
+    var src = FakeTextSource.of("abcdefgh\nab\nabcdefgh\nabcdefgh")
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var list = List<Selection>()
+    // Carets at x 60 (line 0, column 6) and x 20 (line 2, column 2).
+    list.append(tvsAt(6))
+    list.append(tvsAt(14))
+    var s = tvsSet(list, at: 0)
+    assert s.run(EditCommand.moveDown, through: src, by: shaper)
+    // Line 1 is 20 wide: the first caret clamps to its end (11); the second goes to line 3, column 2 (23).
+    assert tvsShow(s) == "11*,23" && s.items[0].goalX == 60.0 && s.items[1].goalX == 20.0
+    assert s.run(EditCommand.moveDown, through: src, by: shaper)
+    // Back at column 6 on line 2 (12 + 6); below the last line the second goes to the end.
+    assert tvsShow(s) == "18*,29"
+    assert s.run(EditCommand.moveLeft, through: src, by: shaper)
+    assert s.items[0].goalX == -1.0 && s.items[1].goalX == -1.0
+}
+
+test "T6 left and right walk a mixed line visually, the split caret's two stops by affinity, and cross lines by the base direction (spec 015 R3, R4)" {
+    // Line 0: "ab" then Arabic سل (LTR base), shown a b ل س; line 1: Arabic اب (RTL base).
+    var src = FakeTextSource.of("ab\u{633}\u{644}\n\u{627}\u{628}")
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var s = TextSelections.caret(at: 0)
+    var seen = List<string>()
+    for k in 0..6 {
+        let _ = s.run(EditCommand.moveRight, through: src, by: shaper)
+        let m = s.items[0]
+        seen.append($"{m.head}{m.affinity == Affinity.upstream ? "u" : "d"}")
+    }
+    // Slots: 1 (after a), 2 upstream (after b: the split caret's LTR half), 4 (between ل and س), 2 downstream (the
+    // line's right end, س's right edge), then line 1's start, then one step into the RTL line.
+    assert seen.joined(by: ",").startsWith("1u,2u,4d,2d,7d")
+    // Left at line 1's left end (its logical end in an RTL line) goes on to the line after; there is none: it stays.
+    var t = TextSelections.caret(at: 11)
+    let _ = t.run(EditCommand.moveLeft, through: src, by: shaper)
+    assert t.items[0].head == 11
+    // Right at line 1's right end (its logical start) goes back to line 0's end.
+    var r = TextSelections.caret(at: 7)
+    assert r.run(EditCommand.moveRight, through: src, by: shaper)
+    assert r.items[0].head == 6
+}
+
+test "T6 the mouse: click, shift-click, double and triple click, drag, option-click adds a caret, option-drag columns (R11)" {
+    var src = FakeTextSource.of("one two\nthree four\nfive six")
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var s = TextSelections { lineHeight: 20.0 }
+    s.items.append(tvsAt(0))
+    // Click at line 1, x 32 (column 3): caret 11.
+    assert s.press(32.0, at: 25.0, by: 1, shift: false, alt: false, through: src, as: shaper)
+    s.release()
+    assert tvsShow(s) == "11*"
+    // Shift-click on line 2, column 4: extends to 23.
+    assert s.press(41.0, at: 45.0, by: 1, shift: true, alt: false, through: src, as: shaper)
+    s.release()
+    assert tvsShow(s) == "11-23*"
+    // Double click on "four": 14-18; drag to "one" extends by word, keeping "four".
+    assert s.press(72.0, at: 30.0, by: 2, shift: false, alt: false, through: src, as: shaper)
+    assert tvsShow(s) == "14-18*"
+    assert s.drag(12.0, at: 5.0, through: src, as: shaper)
+    s.release()
+    assert tvsShow(s) == "18-0*"
+    // Triple click selects the line without its break.
+    assert s.press(5.0, at: 45.0, by: 3, shift: false, alt: false, through: src, as: shaper)
+    s.release()
+    assert tvsShow(s) == "19-27*"
+    // Option-click adds a caret at line 0, column 2, which becomes the primary.
+    assert s.press(22.0, at: 5.0, by: 1, shift: false, alt: true, through: src, as: shaper)
+    s.release()
+    assert tvsShow(s) == "2*,19-27"
+    // Option-drag from line 0 column 1 to line 2 column 3: one selection per line, primary on line 2.
+    var c = TextSelections { lineHeight: 20.0 }
+    c.items.append(tvsAt(0))
+    assert c.press(12.0, at: 5.0, by: 1, shift: false, alt: true, through: src, as: shaper)
+    assert c.drag(32.0, at: 45.0, through: src, as: shaper)
+    c.release()
+    assert tvsShow(c) == "0,1-3,9-11,20-22*"
+}
+
+// ---- L045: a fuzz against a reference model ----
+
+/// Pieces for the L045 fuzz: every kind of cluster the moves and snaps must keep whole.
+const string[20] tvsPieces = [
+    "ab", "foo", "x", " ", ",", "\n", "\r\n", "\u{633}\u{644}\u{627}\u{645}", "e\u{301}", "\u{301}",
+    "\u{1F469}\u{200D}\u{1F4BB}", "\u{1F1EF}\u{1F1F5}", "\u{1F1EF}", "\u{200D}", "\u{4E2D}", "\t", "Zed", "\u{5D0}", "4",
+    "\u{915}\u{94D}\u{937}",
+]
+
+string tvsFuzzText(ref u64 seed, by i64 pieces) uses alloc {
+    var parts = List<string>()
+    for k in 0..pieces {
+        seed = tvsNext(seed)
+        parts.append(tvsPieces[i64((seed >> 11) % 20)])
+    }
+    return parts.joined(by: "")
+}
+
+/// L045 over the whole text: sorted, none touching, a primary, every end in range on a grapheme boundary.
+bool tvsValid(TextSelections s, for string t) uses alloc {
+    return false unless s.isValid(t.bytes.length)
+    for x in s.items {
+        return false if !(text.isBoundary(t.bytes, at: x.anchor) && text.isBoundary(t.bytes, at: x.head))
+    }
+    return true
+}
+
+/// The reference model's snap: clamped, rounded down to a boundary of the whole text.
+i64 tvsRefSnap(i64 p, for string t) {
+    let n = t.bytes.length
+    return 0 if p <= 0
+    return n if p >= n
+    return text.isBoundary(t.bytes, at: p) ? p : text.previousBoundary(t.bytes, at: p)
+}
+
+/// The reference model's normalize: closed ranges bucketed by start, merged in one sweep over positions; the primary
+/// is the group holding the old primary's start. Directions as the first of each group by (start, end, index).
+List<Selection> tvsRefNormalize(List<Selection> list, at i64 main, to ref i64 primary, for i64 n) uses alloc {
+    // Bucket the indices by start.
+    var heads = List<i64>()
+    for p in 0..n + 1 {
+        heads.append(-1)
+    }
+    var links = List<i64>()
+    for i in 0..list.length {
+        links.append(-1)
+    }
+    // Insert each index into its start's bucket, kept sorted by (end, index).
+    for i in 0..list.length {
+        let lo = TextSelections.low(list[i])
+        let hi = TextSelections.high(list[i])
+        var prev = -1
+        var cur = heads[lo]
+        while cur >= 0 && TextSelections.high(list[cur]) <= hi {
+            prev = cur
+            cur = links[cur]
+        }
+        links[i] = cur
+        if prev < 0 {
+            heads[lo] = i
+        } else {
+            links[prev] = i
+        }
+    }
+    var merged = List<Selection>()
+    var i64 groupEnd = -1
+    let mainLow = TextSelections.low(list[main])
+    let mainHigh = TextSelections.high(list[main])
+    primary = -1
+    for p in 0..n + 1 {
+        var cur = heads[p]
+        while cur >= 0 {
+            let x = list[cur]
+            let hi = TextSelections.high(x)
+            if merged.length > 0 && p <= groupEnd {
+                let m = merged[merged.length - 1]
+                let s = TextSelections.low(m)
+                let e = hi > groupEnd ? hi : groupEnd
+                merged[merged.length - 1] = m.head < m.anchor ? Selection { anchor: e, head: s } : Selection { anchor: s, head: e }
+                groupEnd = e
+            } else {
+                merged.append(Selection { anchor: x.anchor, head: x.head })
+                groupEnd = hi
+            }
+            cur = links[cur]
+        }
+    }
+    for k in 0..merged.length {
+        primary = k if TextSelections.low(merged[k]) <= mainLow && mainHigh <= TextSelections.high(merged[k])
+    }
+    return merged
+}
+
+/// The reference model's map of end `p`: every change scanned.
+i64 tvsRefEnd(i64 p, through List<TextChange> changes) {
+    var i64 d = 0
+    for c in changes {
+        if c.oldUntil < p {
+            d += c.newLength - (c.oldUntil - c.start)
+            continue
+        }
+        return p + d if c.start >= p
+        return c.start + d
+    }
+    return p + d
+}
+
+/// The expected and the set agree on every end and the primary.
+bool tvsSame(TextSelections s, as List<Selection> expected, at i64 primary) {
+    return false if s.items.length != expected.length || s.primary != primary
+    for i in 0..expected.length {
+        return false if s.items[i].anchor != expected[i].anchor || s.items[i].head != expected[i].head
+    }
+    return true
+}
+
+/// The expected's `set`: snapped ends, then normalized.
+List<Selection> tvsRefSet(List<Selection> list, at i64 main, for string t, to ref i64 primary) uses alloc {
+    var snapped = List<Selection>()
+    for x in list {
+        snapped.append(Selection { anchor: tvsRefSnap(x.anchor, for: t), head: tvsRefSnap(x.head, for: t) })
+    }
+    if snapped.length == 0 {
+        snapped.append(tvsAt(0))
+    }
+    return tvsRefNormalize(snapped, at: main < 0 ? 0 : (main >= snapped.length ? snapped.length - 1 : main), to: ref primary, for: t.bytes.length)
+}
+
+/// `p` clamped, rounded up to a boundary of the whole text.
+i64 tvsRefUp(i64 p, for string t) {
+    let n = t.bytes.length
+    return 0 if p <= 0
+    return n if p >= n
+    return text.isBoundary(t.bytes, at: p) ? p : text.nextBoundary(t.bytes, at: p)
+}
+
+/// Random sorted, non-overlapping edits over `t` at grapheme boundaries, with random replacement text.
+List<TextEdit> tvsRandomEdits(string t, by ref u64 seed) uses alloc {
+    var edits = List<TextEdit>()
+    let n = t.bytes.length
+    var i64 at = 0
+    let count = 1 + i64(seed % 4)
+    for k in 0..count {
+        seed = tvsNext(seed)
+        let start = tvsRefUp(at + i64(seed % u64(n / count + 2)), for: t)
+        break if start > n || at > n
+        seed = tvsNext(seed)
+        let until = tvsRefUp(start + i64(seed % 4), for: t)
+        seed = tvsNext(seed)
+        let piece = seed % 3 == 0 ? "" : tvsPieces[i64((seed >> 5) % 20)]
+        edits.append(TextEdit { start: start, until: until, text: piece })
+        at = until + 1
+    }
+    return edits
+}
+
+test "L045: selections stay valid and equal a reference model through set, moves and textChanged (300 seeds, every convention)" {
+    let Convention[3] conventions = [.mac, .windows, .gtk]
+    let EditCommand[12] moves = [
+        .moveLeft, .moveRightAndModifySelection, .moveWordForward, .moveWordBackwardAndModifySelection, .moveUp,
+        .moveDownAndModifySelection, .moveToEndOfLine, .moveToBeginningOfParagraphAndModifySelection,
+        .moveForward, .moveBackwardAndModifySelection, .moveToRightEndOfLine, .unselect,
+    ]
+    var bad = 0
+    var u64 seed = 1
+    while seed <= 300 {
+        var g = tvsNext(seed + 0x9E3779B97F4A7C15)
+        var t = tvsFuzzText(ref g, by: 2 + i64(g % 14))
+        var src = FakeTextSource.of(t)
+        var shaper = FakeTextShaper { unit: 10.0 }
+        var s = TextSelections { convention: conventions[i64(seed % 3)] }
+        for step in 0..12 {
+            g = tvsNext(g)
+            let kind = g % 3
+            if kind == 0 {
+                // setSelections with any ends, in or merged of range and inside clusters.
+                var list = List<Selection>()
+                let count = i64((g >> 4) % 6)
+                for k in 0..count {
+                    g = tvsNext(g)
+                    let n = t.bytes.length + 3
+                    list.append(tvsSel(i64(g % u64(n)) - 1, to: i64((g >> 20) % u64(n)) - 1))
+                }
+                g = tvsNext(g)
+                let main = count == 0 ? i64(0) : i64(g % u64(count))
+                var i64 rp = 0
+                let expected = tvsRefSet(list, at: main, for: t, to: ref rp)
+                s.set(to: list, at: main, through: src)
+                if !tvsSame(s, as: expected, at: rp) {
+                    bad += 1
+                    print($"L045 set: seed {seed} step {step}: view {tvsShow(s)}") if bad < 10
+                }
+            } else if kind == 1 {
+                let _ = s.run(moves[i64((g >> 3) % 12)], through: src, by: shaper)
+            } else {
+                // A change with no request: the expected maps every end, snaps and normalizes.
+                let edits = tvsRandomEdits(t, by: ref g)
+                src.applyEdits(from: edits)
+                let after = src.text()
+                var mapped = List<Selection>()
+                for x in s.items {
+                    mapped.append(Selection { anchor: tvsRefSnap(tvsRefEnd(x.anchor, through: src.changes), for: after), head: tvsRefSnap(tvsRefEnd(x.head, through: src.changes), for: after) })
+                }
+                var i64 rp = 0
+                let expected = tvsRefNormalize(mapped, at: s.primary, to: ref rp, for: after.bytes.length)
+                let none = List<TextOwnedEdit>()
+                assert s.map(src.changes.span, by: none.span, through: src)
+                t = after
+                if !tvsSame(s, as: expected, at: rp) {
+                    bad += 1
+                    print($"L045 map: seed {seed} step {step}: view {tvsShow(s)}") if bad < 10
+                }
+            }
+            if !tvsValid(s, for: t) {
+                bad += 1
+                print($"L045 invalid: seed {seed} step {step}: {tvsShow(s)}") if bad < 10
+            }
+        }
+        seed += 1
+    }
+    assert bad == 0
+}
+
+test "L045: 10 000 carets stay valid and equal the reference model through moves and changes" {
+    var g = tvsNext(45)
+    var t = tvsFuzzText(ref g, by: 12000)
+    var src = FakeTextSource.of(t)
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var list = List<Selection>()
+    let n = t.bytes.length
+    for k in 0..10000 {
+        g = tvsNext(g)
+        list.append(tvsAt(i64(g % u64(n + 1))))
+    }
+    var s = TextSelections {}
+    var i64 rp = 0
+    let expected = tvsRefSet(list, at: 5000, for: t, to: ref rp)
+    s.set(to: list, at: 5000, through: src)
+    assert tvsSame(s, as: expected, at: rp)
+    assert s.items.length > 5000
+    assert tvsValid(s, for: t)
+    for round in 0..3 {
+        let _ = s.run(round == 1 ? EditCommand.moveWordForward : EditCommand.moveRight, through: src, by: shaper)
+        assert tvsValid(s, for: t)
+        let edits = tvsRandomEdits(t, by: ref g)
+        src.applyEdits(from: edits)
+        let after = src.text()
+        var mapped = List<Selection>()
+        for x in s.items {
+            mapped.append(Selection { anchor: tvsRefSnap(tvsRefEnd(x.anchor, through: src.changes), for: after), head: tvsRefSnap(tvsRefEnd(x.head, through: src.changes), for: after) })
+        }
+        var i64 p2 = 0
+        let m2 = tvsRefNormalize(mapped, at: s.primary, to: ref p2, for: after.bytes.length)
+        let none = List<TextOwnedEdit>()
+        assert s.map(src.changes.span, by: none.span, through: src)
+        t = after
+        assert tvsSame(s, as: m2, at: p2)
+        assert tvsValid(s, for: t)
+    }
+}
