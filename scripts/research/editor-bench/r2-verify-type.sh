@@ -2,7 +2,7 @@
 # what: check a typing-latency number by eye. Opens a scratch copy of the file in the editor, waits for loading to
 #       settle, records the top of its window as video (screencapture -v), and posts 3 keys 1.5 s apart through
 #       actprobe (which also prints, per key, the first and last changed frame of the whole window, from
-#       ScreenCaptureKit display times). Then cuts, per key, a 0–1.2 s strip of 100 ms frames (ffmpeg tile) to
+#       ScreenCaptureKit display times). Then cuts, per key, a 2.4 s strip of 100 ms frames (left half of the window, time stamped) (ffmpeg tile) to
 #       $R/bench/shots/r2/verify-<editor>-<file>-k<n>.png, to see in which frame the glyph appears.
 # use:  bash scripts/with-screen.sh scripts/research/editor-bench/r2-verify-type.sh vscode big-200m.txt
 set -uo pipefail
@@ -22,9 +22,9 @@ keys=""
 for k in 1 2 3; do tk=$(now_ms); r=$("$B/actprobe" keys $pid x | tr '\t' ' '); keys="$keys k$k@$((tk - v0))ms[$r]"; sleep 1.5; done
 wait $rec 2>/dev/null
 echo "verify	$e	$fn	settle_wait=${waited}ms	rect=$rect	$keys"
-# actprobe activates and waits ~0.8 s before it posts: the strip starts 0.6 s after the call to cover the key
+# actprobe activates the app and waits ~0.8 s before it posts, so each strip covers 2.4 s from the call, 100 ms a frame
 for k in 1 2 3; do
   at=$(echo "$keys" | sed -E "s/.*k$k@([0-9]+)ms.*/\1/")
-  ss=$(python3 -c "print(max(0,($at+600)/1000))")
-  ffmpeg -loglevel error -y -ss "$ss" -i "$mov" -t 1.2 -vf "fps=10,scale=900:-1,tile=1x12" -frames:v 1 "$out/verify-$e-$fn-k$k.png"
+  ss=$(python3 -c "print(max(0,$at/1000))")
+  ffmpeg -loglevel error -y -ss "$ss" -i "$mov" -t 2.4 -vf "fps=10,crop=iw/2:ih:0:0,scale=700:-1,drawtext=text='%{pts\:hms}':x=5:y=5:fontcolor=red:fontsize=18,tile=2x12" -frames:v 1 "$out/verify-$e-$fn-k$k.png"
 done
