@@ -23,6 +23,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
   (`scripts/ui-fuzz-replay-macos.sh` checks it on a real window). A seeded gallery fuzz runs 3 seeds by default and A6's
   200 under `--nightly`. A click on an element scrolled out of the window now fails with `notFound`, not a panic.
 
+### Fixed
+
+- Headless frames no longer leak about 90 KB each: layout's per-frame scratch arena is freed at the end of the pass,
+  and the accessibility tree built for `publish` is freed once published. 30 gallery runs of 500 frames on
+  `UiTest.fake` peak at 20 MB, down from 1.39 GB; the nightly gallery fuzz runs 50 seeds a case, up from 20.
+
 ## [0.1.0] — 2026-12-18
 
 The first tagged Lawh, a **macOS developer preview** (plan `docs/plans/2026-12-18-010-release-0-1-0.md`): a Bayān
