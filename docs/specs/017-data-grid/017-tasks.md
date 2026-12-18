@@ -171,6 +171,8 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
 - [x] T3a Streaming CSV reader for the demo (RFC 4180, UTF-8, batches of ≥ 1 screen of rows into `rowsChanged`), and
   a fixture writer for the file-browser columns (name, size, kind, modified, 1M and 10M rows; names with digit
   runs, case, Arabic). Check: Flat's 255 MB sample reads to 1,004,894 rows × 28.
+  Done: `GridCsvReader` (`src/kit/ui/testkit/grid-csv.byn`, `tests/control-grid-csv.test.byn`) and `GridFiles`
+  (`src/kit/ui/testkit/grid-files.byn`, `tests/control-grid-files.test.byn`, `tools/gridbench/main.byn --write-files`).
 - [x] T8a `grid-keys.byn`: first check that a frozen list can cross to the compute pool on Bayān 0.5.6 (else fixed
   shared buffers); `GridKeyChunk` (freeze when full and per tick, block table, coalescing), `GridTextKeys` on ICU
   (`libicucore` FFI: `ucol_open`, `ucol_setAttribute`, `ucol_getSortKey`, `ucol_strcoll`), number and code keys,
