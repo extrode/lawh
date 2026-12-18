@@ -61,6 +61,11 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/release/preflight.sh` | refuses to ship X.Y.Z unless the tree is clean, on branch release/X.Y.Z, tag vX.Y.Z is free, CHANGELOG.md has |
 | `scripts/release/ship.sh` | ships release X.Y.Z from branch release/X.Y.Z (docs/releasing.md): preflight, merge to main --no-ff, annotated |
 | `scripts/release/version.sh` | sourced by scripts/release/*: where Lawh states its version. package.byn's `version: "X.Y.Z"` is the source; |
+| `scripts/site-build.mjs` | build the website (lawh.extrode.com) from site/content/ into an output directory, default dist/site/. |
+| `scripts/site-build.sh` | build the website (lawh.extrode.com) from site/ into dist/site/, then check every internal link. |
+| `scripts/site-check-links.mjs` | check every internal link in the built site: each href and src that is not external names a file in the |
+| `scripts/site-crops.sh` | cut the per-control pictures in site/assets/controls/ out of the gallery screenshot |
+| `scripts/site-preview.sh` | build the website and serve it at http://localhost:8000 (or the port given) until Ctrl-C. |
 | `scripts/style-compile.sh` | run tools/style/compile.byn (spec 005 R12a). Bayān 0.4.4 scripts find modules only next to the entry file, |
 | `scripts/ui-check-macos.sh` | UI checks on the real macOS event path (docs/architecture/004-ui-testing.md, layer 3). Each case runs a demo |
 | `scripts/ui-fuzz-macos.py` | ui-fuzz-macos.py [runs] (default 50): drives the caret demo's real window with seeded random scripts (keys and typed text, |

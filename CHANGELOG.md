@@ -35,6 +35,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   in a 1 s drag, median 5 ms from the drag event to the frame shown). Apps with their own loop, such as Midad, get
   it with no change. Gate `scripts/driver-resize-macos.sh` drags the gallery's corner with the real pointer.
 
+- A clipped chunk no longer sends glyphs more than two sizes outside its clip, so long scrolled text stays cheap; the output is unchanged.
+
 - The native back end leaks much less per event. The gallery driven through 3,103 events leaked 23.8 MB (7.7 KB an
   event), now 0.56 MB (179 bytes), and peaks at 27 MB, down from 43 MB: the accessibility publisher compares children
   as handles, not a string built per publish; `shapeRun` checks UTF-8 without a decoded copy; a key or `Ui.handle`
