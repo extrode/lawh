@@ -65,5 +65,7 @@ Spec `014-spec.md`, plan `014-plan.md`. Tick each task here and in `work/tasklis
   element scrolled out of the window; `spot` now fails it with `notFound`. Native replay:
   `scripts/ui-fuzz-replay-macos.sh` (window against snapshot); not run, the display was asleep and the screen locked.
   Fuzz runs use `ticks: 2`: memory the gallery uses per frame is not given back between runs (work/todo.md).
-- [ ] T11 `docs/architecture/010-using-lawh.md` section "Testing your app", a lesson line, and a board line to
+- [x] T11 `docs/architecture/010-using-lawh.md` section "Testing your app", a lesson line, and a board line to
   Midad and Dalil. A7: the native checks still run and pass.
+  Done 2026-12-18: section on dev (f09d8ef); board line in the v0.1.0 post; A7: ui-check (25), driver-accept,
+  look-check, driver-checkbox and ui-fuzz-replay all pass on dev 4b9aaa7 with the screen awake.
