@@ -17,7 +17,7 @@ profiles() {
  "workbench.startupEditor":"none","security.workspace.trust.enabled":false,"update.mode":"none","extensions.autoCheckUpdates":false,
  "workbench.enableExperiments":false,"window.restoreWindows":"none","files.hotExit":"off","editor.minimap.enabled":true}
 J
-  local z='{"buffer_font_family":"Menlo","buffer_font_size":13,"theme":"One Light","telemetry":{"diagnostics":false,"metrics":false},"auto_update":false,"restore_on_startup":"none","session":{"restore_unsaved_buffers":false}}'
+  local z='{"buffer_font_family":"Menlo","buffer_font_size":13,"theme":"One Light","telemetry":{"diagnostics":false,"metrics":false},"auto_update":false,"restore_on_startup":"none","session":{"restore_unsaved_buffers":false,"trust_all_worktrees":true}}'
   echo "$z" > $P/zed/config/settings.json; echo "$z" > $P/zed/settings.json
 }
 fair_on() { mkdir -p "$BK"; case $e in   # back up the user's settings once (never overwrite a backup), then set Menlo 13
@@ -45,7 +45,7 @@ launch() { local f=$1; case $e in   # echoes the window owner for winwait: a nam
   sublime)  open -na "Sublime Text" --args "$f"; echo "Sublime Text" ;;
   textedit) open -na TextEdit "$f"; echo TextEdit ;;
   coteditor) open -na "$A/CotEditor.app" "$f"; echo CotEditor ;;
-  lapce)    "$A/Lapce.app/Contents/MacOS/lapce" "$f" >/dev/null 2>&1 & echo pid=$! ;;
+  lapce)    "$A/Lapce.app/Contents/MacOS/lapce" "$f" >/dev/null 2>&1 & echo Lapce ;;   # it re-launches itself: match by name
   xcode)    open -na Xcode "$f"; echo Xcode ;;
   rhun)     open -na /Applications/rhun.app "$f"; echo rhun ;;
   helix)    /Applications/Ghostty.app/Contents/MacOS/ghostty --config-default-files=false --font-family=Menlo --font-size=13 \
@@ -57,3 +57,5 @@ quit() { case $e in
   sublime) pkill -x sublime_text; pkill -f plugin_host ;; textedit) pkill -x TextEdit ;; coteditor) pkill -x CotEditor ;;
   lapce) pkill -f "Lapce.app" ;; xcode) pkill -x Xcode ;; rhun) pkill -f rhun.app ;;
   helix) pkill -f "helix-25.07.1-aarch64-macos/hx"; pkill -f "Ghostty.app/Contents/MacOS/ghostty --config-default-files=false" ;; esac; sleep 1.5; }
+shots() { # screenshots of every display after a run, to see where the keys went: $R/bench/shots/r2/<tag>-<n>.png
+  local dir="$R/bench/shots/r2"; mkdir -p "$dir"; screencapture -x "$dir/$1-1.png" "$dir/$1-2.png" "$dir/$1-3.png" 2>/dev/null; }

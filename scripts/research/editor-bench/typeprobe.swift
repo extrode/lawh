@@ -91,15 +91,30 @@ func caretRect() -> CGRect? {
     }
     return nil
 }
+// the pid owning the frontmost normal window, from the window server (NSWorkspace is stale in a tool without an app loop)
+func frontPid() -> Int {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    for w in list where (w[kCGWindowLayer as String] as? Int) == 0 { if let p = w[kCGWindowOwnerPID as String] as? Int { return p } }
+    return -1
+}
+func guardFront() { if frontPid() != Int(pid) { print("typeprobe: pid \(pid) lost the front to pid \(frontPid()); stopped, no more keys"); exit(5) } }
 let src = CGEventSource(stateID: .hidSystemState)
 func key(_ code: CGKeyCode) -> UInt64 {
+    guardFront()
     let d = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true), u = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)
     let t = mach_absolute_time(); d?.post(tap: .cghidEventTap); u?.post(tap: .cghidEventTap); return t
 }
 
 func run() async {
-    NSRunningApplication(processIdentifier: pid)?.activate()
-    try? await Task.sleep(nanoseconds: 700_000_000)
+    // keys go to the frontmost app: refuse to post unless it is this pid (never type into someone else's window)
+    for _ in 0..<30 {
+        if frontPid() == Int(pid) { break }
+        NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows])
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    guard frontPid() == Int(pid) else {
+        fail("pid \(pid) is not frontmost (\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")); no keys posted") }
+    try? await Task.sleep(nanoseconds: 300_000_000)
     guard let win = window() else { fail("no window for pid \(pid)") }
     guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { fail("no shareable content (Screen Recording permission?)") }
     guard let disp = content.displays.first(where: { $0.frame.contains(CGPoint(x: win.midX, y: win.midY)) }) ?? content.displays.first else { fail("no display") }
@@ -133,10 +148,12 @@ func run() async {
         try? await Task.sleep(nanoseconds: 800_000_000)
         sink.lock.lock(); let after = sink.last; sink.lock.unlock()
         guard before.count == after.count, w > 0, let (r0, r1, c0, c1) = changedBlock(before, after, w: w) else { fail("calibration: no change seen") }
-        // the caret now sits after the 10 typed keys, at the block's right end
-        let x0 = win.minX + Double(c1) / scale - 12
-        band = CGRect(x: x0, y: win.minY + Double(r0) / scale - 1, width: min(240, win.maxX - x0), height: min(Double(r1 - r0 + 1) / scale + 2, 40))
-        _ = c0
+        // the typed text starts at the block's left end (the caret was at the line start); the right end can be a
+        // minimap or overview ruler on the same row, so the band runs 260 pt from the left end: the 10 calibration
+        // keys plus the N sampled ones land inside it
+        let x0 = win.minX + Double(c0) / scale - 2
+        band = CGRect(x: x0, y: win.minY + Double(r0) / scale - 1, width: min(260, win.maxX - x0), height: min(Double(r1 - r0 + 1) / scale + 2, 40))
+        _ = c1
         try! await stream.updateConfiguration(conf(band))
     }
     // caret blink: the largest frame-to-frame change on the band with no typing

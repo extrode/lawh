@@ -67,8 +67,16 @@ let codes: [String: CGKeyCode] = ["a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5
     "home": 115, "pgup": 116, "del": 117, "end": 119, "pgdn": 121, "left": 123, "right": 124, "down": 125, "up": 126]
 let shifted: [Character: String] = ["|": "\\", "_": "-", ":": ";", "\"": "'", "<": ",", ">": ".", "?": "/", "!": "1", "@": "2",
     "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0", "+": "=", "{": "[", "}": "]", "~": "`"]
+// the pid owning the frontmost normal window, from the window server (NSWorkspace is stale in a tool without an app loop)
+func frontPid() -> Int {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    for w in list where (w[kCGWindowLayer as String] as? Int) == 0 { if let p = w[kCGWindowOwnerPID as String] as? Int { return p } }
+    return -1
+}
+func guardFront() { if frontPid() != Int(pid) { print("actprobe: pid \(pid) lost the front to pid \(frontPid()); stopped, no more keys"); exit(5) } }
 let src = CGEventSource(stateID: .hidSystemState)
 func post(_ code: CGKeyCode, _ flags: CGEventFlags) -> UInt64 {
+    guardFront()
     let d = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true)!, u = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)!
     d.flags = flags; u.flags = flags
     let t = mach_absolute_time(); d.post(tap: .cghidEventTap); usleep(2000); u.post(tap: .cghidEventTap); return t
@@ -120,8 +128,15 @@ final class Sink: NSObject, SCStreamOutput {
     }
 }
 func run() async {
-    NSRunningApplication(processIdentifier: pid)?.activate()
-    try? await Task.sleep(nanoseconds: 500_000_000)
+    // keys go to the frontmost app: refuse to post unless it is this pid (never type into someone else's window)
+    for _ in 0..<30 {
+        if frontPid() == Int(pid) { break }
+        NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows])
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    guard frontPid() == Int(pid) else {
+        fail("pid \(pid) is not frontmost (\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")); no keys posted") }
+    try? await Task.sleep(nanoseconds: 300_000_000)
     guard let win = window() else { fail("no window for pid \(pid)") }
     guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
           let disp = content.displays.first(where: { $0.frame.contains(CGPoint(x: win.midX, y: win.midY)) }) ?? content.displays.first else { fail("no display") }
@@ -159,6 +174,7 @@ func run() async {
         let start = mach_absolute_time(); var end: UInt64 = 0
         let pt = CGPoint(x: win.midX, y: win.midY)
         let saved = CGEvent(source: nil)?.location ?? pt
+        guardFront()
         if a[3] == "fling" {
             CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
             for i in 0..<180 {
