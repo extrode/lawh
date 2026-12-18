@@ -188,6 +188,8 @@ func run() async {
             CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
             for i in 0..<180 {
                 let e = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 1, wheel1: i < 120 ? -40 : Int32(-40 * (180 - i) / 60), wheel2: 0, wheel3: 0)!
+                e.location = pt
+                if ProcessInfo.processInfo.environment["FLING_PLAIN"] != nil { e.post(tap: .cghidEventTap); usleep(8333); continue }
                 e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
                 if i == 0 { e.setIntegerValueField(.scrollWheelEventScrollPhase, value: 1) }
                 else if i < 120 { e.setIntegerValueField(.scrollWheelEventScrollPhase, value: 2) }
