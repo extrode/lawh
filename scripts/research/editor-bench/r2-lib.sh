@@ -43,7 +43,7 @@ launch() { local f=$1; case $e in   # echoes the window owner for winwait: a nam
   zed)      "$A/Zed.app/Contents/MacOS/zed" --user-data-dir $P/zed "$f" >/dev/null 2>&1 & echo pid=$! ;;
   vscode)   "/Applications/Visual Studio Code.app/Contents/MacOS/Code" --user-data-dir $P/vscode --extensions-dir $P/vscode-ext \
               --disable-extensions --new-window "$f" >/dev/null 2>&1 & echo pid=$! ;;
-  sublime)  "/Applications/Sublime Text.app/Contents/MacOS/sublime_text" --safe-mode "$f" >/dev/null 2>&1; echo "Sublime Text" ;;
+  sublime)  "/Applications/Sublime Text.app/Contents/MacOS/sublime_text" --safe-mode "$f" >/dev/null 2>&1 & echo "Sublime Text" ;;
   textedit) open -na TextEdit "$f"; echo TextEdit ;;
   coteditor) open -na "$A/CotEditor.app" "$f"; echo CotEditor ;;
   lapce)    "$A/Lapce.app/Contents/MacOS/lapce" "$f" >/dev/null 2>&1 & echo Lapce ;;   # it re-launches itself: match by name
