@@ -65,6 +65,14 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/release/preflight.sh` | refuses to ship X.Y.Z unless the tree is clean, on branch release/X.Y.Z, tag vX.Y.Z is free, CHANGELOG.md has |
 | `scripts/release/ship.sh` | ships release X.Y.Z from branch release/X.Y.Z (docs/releasing.md): preflight, merge to main --no-ff, annotated |
 | `scripts/release/version.sh` | sourced by scripts/release/*: where Lawh states its version. package.byn's `version: "X.Y.Z"` is the source; |
+| `scripts/research/editor-bench/bidi-shots.sh` | bidi/emoji visual check: opens a file in each editor through play.sh, waits, and screenshots the editor's |
+| `scripts/research/editor-bench/gen-files.sh` | generate the editor-research test files (outside the repo): 100 KB TypeScript, 10 MB log, 200 MB text, |
+| `scripts/research/editor-bench/open-bench.sh` | cold-open benchmark of the native/installed editors on the research test files. Per (editor, file): quits the |
+| `scripts/research/editor-bench/play.sh` | the side-by-side launcher: opens one test file in each editor candidate so they can be tried by hand. |
+| `scripts/research/editor-bench/rope-bench.sh` | build and run the headless buffer benchmark (rope-bench/) on the research files: ropey (Helix) and xi-rope |
+| `scripts/research/editor-bench/web-bench.mjs` | drive the CodeMirror 6 harness in Playwright's Chromium (headed, so frames are real): per file, open time, |
+| `scripts/research/editor-bench/web-build.sh` | bundle the CodeMirror 6 harness (web/cm6-entry.js) with esbuild into $R/codemirror/app/, linking $R/files. |
+| `scripts/research/editor-bench/web/cm6-entry.js` | CodeMirror 6 harness: opens ?file=<name> from ./files, exposes window.bench() for web-bench.mjs. |
 | `scripts/site-build.mjs` | build the website (lawh.extrode.com) from site/content/ into an output directory, default dist/site/. |
 | `scripts/site-build.sh` | build the website (lawh.extrode.com) from site/ into dist/site/, then check every internal link. |
 | `scripts/site-check-examples.sh` | compile the whole-file Bayān examples on the website (site/content) against this Lawh. |
