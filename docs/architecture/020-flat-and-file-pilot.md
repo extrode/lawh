@@ -10,7 +10,7 @@ Date: 2026-12-18. Documents only: nothing was run, built or opened in a browser.
 
 Numbered 020: a parallel worker is writing `019-app-api-design.md`.
 
-The spec changes this leads to are in `docs/specs/017-data-grid/` (requirements R44–R57, tasks under "Phase 7").
+The spec changes this leads to are in `docs/specs/017-data-grid/` (requirements R44–R58, tasks under "Phase 7").
 
 ## 1. How Flat works
 
