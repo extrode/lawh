@@ -4,7 +4,8 @@
 #       and close done to the window) and as a snapshot (`--keys`: the same event lines, no window). The two event
 #       logs must be equal (the key table, `characters` and the mouse flip give back what the script said), the two
 #       PNGs byte-equal, and the snapshot must match its golden testdata/native/<name>.png within pixel-parity's
-#       measured tolerance. A snapshot one key short must fail that check, or it proves nothing. macOS only.
+#       measured tolerance. A snapshot one key short must fail that check, or it proves nothing. Runs with
+#       LAWH_DAMAGE_CHECK=1: a damage-only frame unlike a whole redraw fails its case. macOS only.
 #
 #   BAYAN=<bayan with extern c> scripts/ui-check-macos.sh            # exit 0 = every case holds
 #   BAYAN=… scripts/ui-check-macos.sh --write                        # rewrite the goldens, then check
@@ -23,6 +24,9 @@ write=0
 [[ "${1:-}" == "--write" ]] && write=1
 
 dir=tmp/ui-check
+# Every frame drawn from its damage alone is drawn whole again and compared (kit.platform's LAWH_DAMAGE_CHECK): a
+# draw that spills past its chunk's extent fails the case.
+export LAWH_DAMAGE_CHECK=1
 mkdir -p "$dir" testdata/native
 log=$dir/build.log
 : >"$log"
@@ -102,6 +106,11 @@ run() { # run <name> <demo> <size> <script>: driven and snapshot, logs and PNGs 
       >"$dir/$name-$how.out" 2>&1; then
       echo "ui-check: $name: the $how run failed:" >&2
       tail -5 "$dir/$name-$how.out" >&2
+      fail=1
+    fi
+    if grep -q 'LAWH_DAMAGE_CHECK' "$dir/$name-$how.out"; then
+      echo "ui-check: $name: the $how run drew a damage-only frame unlike a whole redraw:" >&2
+      grep 'LAWH_DAMAGE_CHECK' "$dir/$name-$how.out" | head -3 >&2
       fail=1
     fi
     events "$dir/$name-$how.out" "$how" >"$dir/$name-$how.log"
