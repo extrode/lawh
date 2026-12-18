@@ -1,5 +1,9 @@
 import kit.locale
+import kit.platform
+import kit.ui.layout
 import kit.ui.node
+import kit.ui.render
+import kit.ui.render.contract
 
 // Spec 017 T4: the data grid's types. No behavior yet: geometry, selection, TSV, order, paint and the `Ui` calls come
 // in the tasks after (017-tasks.md).
@@ -126,4 +130,316 @@ struct UiGrid {
     GridSelection selection = GridSelection {}
     string findPrefix = ""
     i64 findAt = 0
+    /// The scroll view this is (`Ui.views`) and its `content` part, sized to the rows and columns (T12a).
+    i64 view = -1
+    NodeId? content = null
+    /// The window cache, the look, the paint state, the cell shaper and the geometry of the last frame (pixels).
+    GridWindow window = GridWindow {}
+    GridLook look = GridLook {}
+    GridPaintState state = GridPaintState {}
+    UiGridShaper shaper = UiGridShaper {}
+    GridGeometry geo = GridGeometry {}
+    Rect box = Rect { x: 0, y: 0, w: 0, h: 0 }
+    /// The bands must be painted again: a setter, the selection or the look changed.
+    bool dirty = true
+    /// The last frame's work (L034): `text` calls, glyph runs given to the bands, and whether it painted.
+    public i64 frameTexts = 0
+    public i64 frameRuns = 0
+    public bool framePainted = false
+
+    /// Brings the window to `now` (device pixels, the content box at `at`), shaping the titles and the ellipsis
+    /// first when `names` (the resolved titles) are given; marks the bands for paint when the window or the geometry
+    /// moved.
+    void fill(ref this, move GridGeometry now, through dyn ref ICells cells, at Rect at, by f64 scale, from ReadOnlySpan<string> names) uses alloc {
+        var sh = UiGridShaper {}
+        window.grid = id
+        window.font.size = 13.0 * scale
+        window.font.rtl = now.rtl
+        if names.length > 0 || state.titles.length != columns.length {
+            state.titles = GridPaint.titles(ref window, from: names, by: sh)
+            var e = List<ShapedGlyph>()
+            sh.shape("\u{2026}".bytes, at: window.font.size, rtl: window.font.rtl, to: ref e)
+            state.ellipsis = move e
+            state.order.clear()
+            state.kinds.clear()
+            for d in order {
+                state.order.append(d)
+                state.kinds.append(columns[d].kind)
+            }
+            dirty = true
+        }
+        var lanes = List<i64>()
+        for d in order {
+            lanes.append(d)
+        }
+        var g = move now
+        let before = window.texts
+        let worked = window.frame(ref g, by: lanes.span, through: cells, as: sh)
+        let moved = !(at == box) || g.offsetBlock != geo.offsetBlock || g.offsetInline != geo.offsetInline
+            || g.width != geo.width || g.height != geo.height || g.frozenRows != geo.frozenRows
+            || g.frozenColumns != geo.frozenColumns || g.rowCount != geo.rowCount || g.rtl != geo.rtl
+        dirty = dirty || worked || moved
+        box = at
+        geo = move g
+        frameTexts = window.texts - before
+    }
+
+    /// Band `band` as the last frame painted it (`uiGridBandDump`).
+    string dump(ref this, i64 band) uses alloc {
+        let p = GridPaint.paint(window, for: uiGridBand(band), through: geo, by: ref selection, as: look, at: box, from: state)
+        var s = StrBuf(capacity: 256)
+        s.append($"{p.band.rect.x},{p.band.rect.y} {p.band.rect.w}x{p.band.rect.h}\n")
+        for run in p.text.runs {
+            for g in run.glyphs {
+                s.append($"{g.glyph} {g.x} {g.y}\n")
+            }
+        }
+        return s.finish()
+    }
+
+    /// The five bands' paint inputs when anything they show changed; none on a still frame (L040).
+    List<GridBandPaint> paint(ref this) uses alloc {
+        var list = List<GridBandPaint>()
+        frameRuns = 0
+        framePainted = false
+        return list unless dirty
+        dirty = false
+        framePainted = true
+        for n in 0..bands.length {
+            var bp = GridPaint.paint(window, for: uiGridBand(n), through: geo, by: ref selection, as: look, at: box, from: state)
+            frameRuns += bp.text.runs.length
+            list.append(move bp)
+        }
+        return list
+    }
+}
+
+/// The shaper the grid shapes cells with until spec 017 T14 brings in `kit.ui.shape` (an `ITextShaper` must not
+/// talk to the host): one glyph per character, its lead byte, `advance` times the size wide, font 0.
+struct UiGridShaper : ITextShaper {
+    f64 advance = 0.6
+    public i64 calls = 0
+
+    public void shape(ref this, ReadOnlySpan<u8> text, at f64 size, bool rtl, to ref List<ShapedGlyph> glyphs) uses alloc {
+        calls += 1
+        var logical = List<ShapedGlyph>()
+        for i in 0..text.length {
+            let b = text[i]
+            continue if b >= 128 && b < 192
+            logical.append(ShapedGlyph { font: 0, glyph: u32(b), advance: advance * size, cluster: i })
+        }
+        for j in 0..logical.length {
+            glyphs.append(logical[rtl ? logical.length - 1 - j : j])
+        }
+    }
+}
+
+/// The band order of `UiGrid.bands`: header, corner, frozen rows, frozen columns, body.
+GridBand uiGridBand(i64 k) {
+    return GridBand.header if k == 0
+    return GridBand.corner if k == 1
+    return GridBand.frozenRows if k == 2
+    return GridBand.frozenColumns if k == 3
+    return GridBand.body
+}
+
+/// Draws a frame of `ui` on `p` with every grid's cells from `cells` (spec 017 plan "Rendering path"): asks each grid
+/// its counts, lays out, sizes each grid's content to its rows and columns and its bands to their rects (laying out
+/// again when that moved a node), brings each window to the scroll offsets (asking `text` only for entered cells,
+/// timed as a `bind` span) and paints the bands that changed, then records and presents. The node count and a frame's
+/// work depend on the viewport, not on the row count (R1, R2, L034).
+public void uiFrame<C>(ref Ui ui, to ref Platform p, for ref C cells) where C : ICells uses alloc, console, suspend {
+    for k in 0..ui.grids.length {
+        let id = ui.grids[k].id
+        ui.grids[k].rowCount = cells.rowCount(id)
+        ui.grids[k].columnCount = cells.columnCount(id)
+    }
+    ui.budget.begin("frame", at: .layout)
+    if !ui.beginFrame(through: ref p) {
+        ui.reportBudget(to: ref p)
+        return
+    }
+    var round = 0
+    while round < 3 {
+        var moved = false
+        for k in 0..ui.grids.length {
+            moved = uiGridPlace(ref ui, at: k) || moved
+        }
+        break unless moved
+        ui.relayLists(through: ref p)
+        round += 1
+    }
+    let ran = ui.budget.pause()
+    ui.budget.begin("bind", at: .handler)
+    for k in 0..ui.grids.length {
+        uiGridFill(ref ui, at: k, through: ref cells)
+    }
+    ui.reportBudget(to: ref p)
+    ui.budget.resume("frame", at: .layout, by: ran)
+    for k in 0..ui.grids.length {
+        uiGridPaint(ref ui, at: k)
+    }
+    ui.reportBudget(to: ref p)
+    ui.traceLayout(to: ref p)
+    ui.endFrame(to: ref p)
+}
+
+/// Sets `id`'s layout style to `s` unless it is that already; true when it set it.
+bool uiGridStyle(ref Ui ui, for NodeId id, to LayoutStyle s, as LayoutStyle was) uses alloc {
+    let same = was.position == s.position && was.display == s.display && was.clips == s.clips
+        && was.inlineSize == s.inlineSize && was.blockSize == s.blockSize && was.inset.inlineStart == s.inset.inlineStart
+        && was.inset.inlineEnd == s.inset.inlineEnd && was.inset.blockStart == s.inset.blockStart
+        && was.inset.blockEnd == s.inset.blockEnd && was.margin.inlineStart == s.margin.inlineStart
+        && was.margin.blockStart == s.margin.blockStart
+    return false if same
+    ui.setLayoutStyle(id, to: s)
+    return true
+}
+
+/// `id` placed absolutely at `x`, `y` (points from the grid's start corner, logical) and `w` by `h` points; a null
+/// size fills the parent on that axis.
+bool uiGridBox(ref Ui ui, for NodeId id, at f64 x, by f64 y, as f64? w, to f64? h) uses alloc {
+    let was = ui.pipeline.layout.style(id)
+    var s = was
+    s.position = .absolute
+    s.inset.inlineStart = Length.points(x)
+    s.inset.blockStart = Length.points(y)
+    s.inset.inlineEnd = Length.auto()
+    s.inset.blockEnd = Length.auto()
+    s.inlineSize = w is null ? Length.percent(100.0) : Length.points(w ?? 0.0)
+    s.blockSize = h is null ? Length.percent(100.0) : Length.points(h ?? 0.0)
+    return uiGridStyle(ref ui, for: id, to: s, as: was)
+}
+
+/// Gives grid `k`'s nodes their boxes (the kit sets them until T13's `look/controls.css` section): the grid fills its
+/// parent and clips; its content is as large as the header, the rows and the columns, so the bars scroll them; the
+/// block bar runs down the end edge and the inline bar along the bottom; each band sits on its rect (R4) with its text
+/// child over it. True when a style changed.
+bool uiGridPlace(ref Ui ui, at i64 k) uses alloc {
+    let id = ui.grids[k].id
+    let content = ui.grids[k].content ?? return false
+    let f = ui.pipeline.layout.factor
+    var changed = false
+    let gw = ui.pipeline.layout.style(id)
+    var g = gw
+    g.position = gw.position == .absolute ? Position.absolute : Position.relative
+    g.clips = true
+    g.inlineSize = gw.inlineSize.unit == .auto ? Length.percent(100.0) : gw.inlineSize
+    g.blockSize = gw.blockSize.unit == .auto ? Length.percent(100.0) : gw.blockSize
+    changed = uiGridStyle(ref ui, for: id, to: g, as: gw) || changed
+    var geo = uiGridGeometry(ref ui, at: k, by: 1.0)
+    geo.rtl = false
+    let total = geo.columns() > 0 ? geo.edges[geo.columns()] : 0.0
+    let cw = ui.pipeline.layout.style(content)
+    var c = cw
+    c.position = .relative
+    c.inlineSize = Length.points(geo.gutter + total)
+    c.blockSize = Length.points(geo.headerHeight + f64(geo.rowCount) * geo.rowHeight)
+    changed = uiGridStyle(ref ui, for: content, to: c, as: cw) || changed
+    let bb = ui.grids[k].blockBar
+    let ib = ui.grids[k].inlineBar
+    let bw = ui.pipeline.layout.style(bb)
+    var b = bw
+    b.position = .absolute
+    b.inset.blockStart = Length.points(0.0)
+    b.inset.blockEnd = Length.points(0.0)
+    b.inset.inlineEnd = Length.points(2.0)
+    b.inset.inlineStart = Length.auto()
+    b.inlineSize = Length.points(6.0)
+    b.blockSize = Length.auto()
+    changed = uiGridStyle(ref ui, for: bb, to: b, as: bw) || changed
+    let iw = ui.pipeline.layout.style(ib)
+    var i = iw
+    i.position = .absolute
+    i.inset.inlineStart = Length.points(0.0)
+    i.inset.inlineEnd = Length.points(0.0)
+    i.inset.blockEnd = Length.points(2.0)
+    i.inset.blockStart = Length.auto()
+    i.inlineSize = Length.auto()
+    i.blockSize = Length.points(6.0)
+    changed = uiGridStyle(ref ui, for: ib, to: i, as: iw) || changed
+    for n in 0..ui.grids[k].bands.length {
+        let r = geo.band(uiGridBand(n))
+        changed = uiGridBox(ref ui, for: ui.grids[k].bands[n], at: r.x, by: r.y, as: r.w, to: r.h) || changed
+        changed = uiGridBox(ref ui, for: ui.grids[k].texts[n], at: 0.0, by: 0.0, as: null, to: null) || changed
+    }
+    let _ = f
+    return changed
+}
+
+/// Grid `k`'s geometry at `scale` (1 for points, the layout factor for device pixels): its padding box, the header
+/// and row heights, the frozen counts, the display order's prefix sums and the bars' offsets.
+GridGeometry uiGridGeometry(ref Ui ui, at i64 k, by f64 scale) uses alloc {
+    let f = ui.pipeline.layout.factor
+    let pad = ui.box(ui.grids[k].id)
+    var cols = List<GridColumn>()
+    for c in ui.grids[k].columns {
+        cols.append(GridColumn { title: Text.verbatim(""), width: c.width * scale, minWidth: c.minWidth * scale, kind: c.kind,
+                                 visible: c.visible })
+    }
+    var order = List<i64>()
+    for d in ui.grids[k].order {
+        order.append(d)
+    }
+    let v = ui.grids[k].view
+    let rh = ui.grids[k].rowHeight * scale
+    let rtl = ui.pipeline.styler.computed(ui.grids[k].id).layout.direction == .rtl
+    return GridGeometry { width: f64(pad.w) / f * scale, height: f64(pad.h) / f * scale, headerHeight: rh, rowHeight: rh,
+                          rowCount: ui.grids[k].rowCount, frozenRows: ui.grids[k].frozenRows,
+                          frozenColumns: ui.grids[k].frozenColumns, rtl: rtl,
+                          offsetInline: v >= 0 ? ui.bars[ui.views[v].inline].offset * scale : 0.0,
+                          offsetBlock: v >= 0 ? ui.bars[ui.views[v].block].offset * scale : 0.0,
+                          edges: GridGeometry.prefixSums(ref cols, by: ref order) }
+}
+
+/// Brings grid `k`'s window to this frame's geometry (device pixels), asking `cells` only for entered cells (R5).
+void uiGridFill<C>(ref Ui ui, at i64 k, through ref C cells) where C : ICells uses alloc {
+    let f = ui.pipeline.layout.factor
+    var geo = uiGridGeometry(ref ui, at: k, by: f)
+    let box = ui.box(ui.grids[k].id)
+    var names = List<string>()
+    if ui.grids[k].state.titles.length != ui.grids[k].columns.length {
+        for c in ui.grids[k].columns {
+            names.append(ui.catalogs.resolve(c.title, for: ui.locale).text)
+        }
+    }
+    ui.grids[k].fill(move geo, through: cells, at: box, by: f, from: names.span)
+}
+
+/// Paints grid `k`'s five bands and their text children when anything they show changed; a still frame paints
+/// nothing (L040).
+void uiGridPaint(ref Ui ui, at i64 k) uses alloc {
+    var paints = ui.grids[k].paint()
+    for n in 0..paints.length {
+        let b = ui.grids[k].bands[n]
+        let t = ui.grids[k].texts[n]
+        ui.setNodePaint(b, to: paints[n].takeBand())
+        ui.setNodePaint(t, to: paints[n].takeText())
+    }
+}
+
+/// What grid `grid`'s last frame did (L034): its `text` calls, the glyph runs it gave its bands and whether it painted.
+public struct GridFrameWork {
+    public i64 texts = 0
+    public i64 runs = 0
+    public bool painted = false
+}
+
+/// Grid `grid`'s last frame's work; all zero for a node that is not a grid.
+public GridFrameWork uiGridWork(ref Ui ui, for NodeId grid) {
+    for k in 0..ui.grids.length {
+        continue unless ui.grids[k].id == grid
+        return GridFrameWork { texts: ui.grids[k].frameTexts, runs: ui.grids[k].frameRuns, painted: ui.grids[k].framePainted }
+    }
+    return GridFrameWork {}
+}
+
+/// Band `band` of grid `grid` (`uiGridBand` order) as its last frame painted it: its rect and each glyph of its text
+/// child as `glyph x y` (1/64 pixel). For tests; empty for a node that is not a grid.
+public string uiGridBandDump(ref Ui ui, for NodeId grid, at i64 band) uses alloc {
+    for k in 0..ui.grids.length {
+        continue unless ui.grids[k].id == grid
+        return ui.grids[k].dump(band)
+    }
+    return ""
 }
