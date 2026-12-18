@@ -13,6 +13,7 @@
 //                                    refresh periods while moving; dropped: display frames with no new picture then).
 //   actprobe axdump <pid>            node count, roles, and the focused element's role, value length, caret line and
 //                                    selection, as VoiceOver gets them (no screen capture)
+//   actprobe rect <pid>              x,y,w,h (points, top left) of its largest on-screen window
 //   actprobe ime on|off              on: enable and select Japanese Romaji (Kotoeri); off: select U.S., disable it
 // use:  actprobe keys 1234 cmd+f text:NEEDLE mark enter
 import AppKit
@@ -113,6 +114,7 @@ func window() -> CGRect? {
     }
     return best
 }
+if a[1] == "rect" { guard let w = window() else { fail("no window") }; print("\(Int(w.minX)),\(Int(w.minY)),\(Int(w.width)),\(Int(w.height))"); exit(0) }
 final class Sink: NSObject, SCStreamOutput {
     let lock = NSLock(); var prev: [UInt8] = []; var changes: [UInt64] = []
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {

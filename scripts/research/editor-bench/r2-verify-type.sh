@@ -14,12 +14,12 @@ quit; t0=$(now_ms); owner=$(launch "$d/$fn")
 read -r win pid < <("$B/winwait" "$owner" "$t0" 60) || true
 [ -z "${pid:-}" ] && { echo "verify $e $fn: no window"; exit 0; }
 waited=$(settle_wait $pid); dismiss $pid
-rect=$(osascript -l JavaScript -e "ObjC.import('CoreGraphics');var l=ObjC.deepUnwrap(\$.CGWindowListCopyWindowInfo(1,0));var b=null,a=0;l.forEach(function(w){if(w.kCGWindowOwnerPID==$pid&&w.kCGWindowLayer==0){var r=w.kCGWindowBounds;if(r.Width*r.Height>a){a=r.Width*r.Height;b=r}}});[b.X,b.Y,b.Width,Math.min(220,b.Height)].map(Math.round).join(',')")
+rect=$("$B/actprobe" rect $pid | awk -F, '{ h = $4 < 220 ? $4 : 220; print $1 "," $2 "," $3 "," h }')
 out="$R/bench/shots/r2"; mkdir -p "$out"; mov="$out/verify-$e-$fn.mov"; rm -f "$mov"
 v0=$(now_ms); screencapture -x -v -V 8 -R"$rect" "$mov" & rec=$!
 sleep 1.2
 keys=""
-for k in 1 2 3; do tk=$(now_ms); r=$("$B/actprobe" keys $pid x | tr '\t' ' '); keys="$keys k$k@$((tk - v0))ms[$r]"; sleep 1.5; done
+for k in 1 2 3; do tk=$(now_ms); r=$("$B/actprobe" keys $pid x 2>&1 | tr '\t\n' '  '); keys="$keys k$k@$((tk - v0))ms[$r]"; sleep 1.5; done
 wait $rec 2>/dev/null
 echo "verify	$e	$fn	settle_wait=${waited}ms	rect=$rect	$keys"
 # actprobe activates the app and waits ~0.8 s before it posts, so each strip covers 2.4 s from the call, 100 ms a frame
