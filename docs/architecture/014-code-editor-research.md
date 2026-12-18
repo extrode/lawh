@@ -13,6 +13,30 @@ matters to Lawh, correct mixed Arabic/English editing, is something only Midad, 
 TextKit do right. Midad's buffer is already in the same class as ropey and xi-rope. What's missing sits above the buffer:
 syntax, LSP, folding, IME, a minimap and diff. All of it can be built from MIT/Apache parts.
 
+## Round 2 (2026-12-18, run `2026-12-18-r2`)
+
+Report: `benchmarks/reports/2026-12-18-editor-r2.md`. New this round: the official Zed 1.33 release, Lapce 0.4.6,
+CotEditor 7.2.1, Helix 25.07.1 (all release binaries), rhun 0.20.1 and Xcode, and Midad on Lawh's dev. Cold run
+kept, then 3 warm runs (median, p95). Monaco on its own (npm at ~6 KB/s) and xi-editor (no front end built) did not
+run. The round stopped at its time box with only the open bench done.
+
+| Metric (ts-100k unless said) | Best product, number | Midad | Midad vs best |
+|---|---|---|---|
+| Warm open, first window | Midad 196 ms (Lapce 313, rhun 336, Zed 413) | 196 ms | best |
+| Warm open, settled | Midad 499 ms (rhun 677, TextEdit 848–1762, Sublime 1329) | 499 ms | best |
+| Footprint after open | Midad 19 MB (TextEdit 37, CotEditor 96, rhun 152) | 19 MB | best |
+| Idle CPU | Midad, TextEdit, CotEditor 0% | 0% | tied best |
+| big-200m open, footprint | see the report (partial) | 386 ms cold, 227 MB | see report |
+| Typing to screen, scroll, search 200 MB, 1000 cursors, undo 10k, memory after editing | **not measured** | — | unknown |
+| Bidi caret, ZWJ, CRLF, IME, VoiceOver | round 1 only (bidi by eye) | bidi visual; no IME | IME missing |
+
+**Does "grow Midad" still hold?** On what round 2 measured, yes: Midad opens fastest and smallest and sits idle at
+0%. But that is the cheap half of an editor. Midad does no highlighting, LSP or folding, so its open times are not
+like for like with Zed, Lapce, rhun or VS Code, and the metrics where an editor is felt (typing to glass, scroll,
+big-file search, multi-cursor, IME) are still unmeasured. rhun is the closest real code editor (336 ms window,
+677 ms settled, 152 MB, with LSP and extensions) and should be the bar Midad is measured against next. The call is
+not yet objective: it stands on open time and memory alone until round 3 measures typing, scroll and correctness.
+
 ## Test files (`gen-files.sh`)
 
 | File | Size | Stresses |
