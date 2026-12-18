@@ -31,9 +31,15 @@ if a[1] == "ime" {
         let l = TISCreateInputSourceList([kTISPropertyInputSourceID as String: id] as CFDictionary, true)?.takeRetainedValue() as? [TISInputSource]
         return l?.first
     }
+    let prevFile = "/tmp/r2-ime-prev"   // the source selected before "on", put back by "off"
     if a[2] == "on" { guard let s = find(jp) else { fail("no \(jp)") }
+        let cur = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+        if let p = TISGetInputSourceProperty(cur, kTISPropertyInputSourceID) {
+            let id = Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String
+            if id != jp { try? id.write(toFile: prevFile, atomically: true, encoding: .utf8) } }
         TISEnableInputSource(s); usleep(300_000); print(TISSelectInputSource(s) == noErr ? "ime on" : "ime select failed") }
-    else { if let u = find(us) { TISSelectInputSource(u) }; if let s = find(jp) { TISDisableInputSource(s) }; print("ime off") }
+    else { let prev = (try? String(contentsOfFile: prevFile, encoding: .utf8)) ?? us
+        if let u = find(prev) ?? find(us) { TISSelectInputSource(u) }; if let s = find(jp) { TISDisableInputSource(s) }; print("ime off (\(prev))") }
     exit(0)
 }
 
