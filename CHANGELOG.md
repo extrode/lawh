@@ -34,6 +34,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   new `src/kit/locales/ar.ftl`, compiled into the kit (`--space` packages now get `Msg.addOverlays`, which
   `Ui.sourceCatalogs()` calls). A pseudo-locale resolves only the source catalog, so `ar-XB` keeps transforming
   English.
+- Gallery sections stand 24 pt apart (new `.sections` class in the default look), wider than the 8 pt between
+  controls inside one, so a section no longer runs into the next heading. Golden `gallery-en` re-recorded.
 
 ## [0.1.0] — 2026-12-18
 
