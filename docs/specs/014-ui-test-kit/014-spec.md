@@ -300,6 +300,26 @@ holding `,` or `:`, or one that reads as another word (`unmark`), is written `pr
 So a fuzzer generates `List<UiStep>`, runs it with `ui.run`, and on failure shrinks it by re-running fresh sessions.
 It prints the shrunk line for `--ui-script`.
 
+**As built (T10).** A lambda cannot assign a captured `var` and a lambda type cannot `fail` on 0.5.6, so a test body
+cannot hand a failure or a line back out of `UiTest.live`. The fuzz loop lives in the kit instead (`fuzz.byn`):
+- `UiFuzz.run(start, by: app, for: steps, as: check)` runs the steps through a fresh live session with `tryRun`, calls
+  `check(ref ui)` after each one, and gives a `UiFuzzRun`: the first failure's `report`, the `failure` two runs are
+  compared by (the report's kind and step line, without the step number), the `replay` line and the `steps` run.
+  `check` returns a `tryExpect` report or ""; it should use `now: true`, so it adds no ticks to the line. A step whose
+  target finds nothing (`notFound`) is skipped, as the generator cannot know what is on screen; any other failure
+  ends the run.
+- `UiFuzz.shrink(…, to: failure, …)` is delta debugging over the list: it drops each of n chunks, n from 2 up to one
+  step a chunk, keeps a shorter list that still gives the same `failure` (cut after its failing step), and stops when
+  no single step can go.
+
+The replay line is `UiFuzzRun.replay`, the session's own `ui.script()`, not `UiSteps.script` of the steps: a step
+with an element target has no `--ui-script` word, and the session's line holds the point it clicked. The line takes
+the start size as `--size` (`scripts/gallery-macos.sh --size 900x640 --ui-script <line>`).
+
+The fuzz found that a click on an element scrolled out of the window made a script word with a negative point, which
+ends the test with a panic (`is no script word`). An action now finds such an element as `notFound`, with the line
+`found:   <element>, its centre outside the W×H window; scroll it into view`.
+
 ## The headless backend: `Backend.live`
 `Platform` has a `stdio` backend: `readEvent` emits `next` and reads one event line per call, and calls go to stdout.
 It is **not a new `Backend` case**. `backend == .fake` is tested in eight places (`formats` ~458,
@@ -354,7 +374,9 @@ So a headless live test and a `UiTest.fake` test with the same script see the sa
   `published` trees.
 - A5. Each failure kind has a test that triggers it and compares the report text.
 - A6. A 200-seed × 100-step headless fuzz of the gallery runs through `ui.run`, shrinks a planted failure to at most 3
-  steps, and prints a line `--ui-script` replays to the same failure.
+  steps, and prints a line `--ui-script` replays to the same failure. (T10: the 200 seeds run under
+  `bayan test --nightly`, 20 seeds a case, as one process of 200 runs passes the 2 GB memory limit; the default run
+  takes 3 seeds of 40 steps.)
 - A8. `UiSteps.parse(UiSteps.script(steps))` gives back `steps` for a 1,000-step generated list.
 - A9. A planted over-budget handler fails a live test with `overBudget`. A planted endless handler fails with
   `appHung` within the limit. An app that returns early fails with `appExited`. None of the three hangs the test run.
