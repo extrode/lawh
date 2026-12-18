@@ -5,11 +5,25 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
 `scripts/with-screen.sh` and the owner's go-ahead; all others are headless. No task benchmarks rival editors.
 
 ## Phase 0 — Documents and prerequisites
-- [x] T1 Spec, plan, tasks.
+- [x] T1 Spec, plan, tasks; revised after Neon's review (plan "Review").
 - [ ] T2 Laws L044–L053 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
-  `src/kit/ui/control/textview*.byn`, `string-source.byn`, `popover.byn`. Also: check P8's Bayān dependency 1
-  (nullable `c_void*?` in a callback) on the pinned 0.5.6 with the existing probe (`tmp/callbacks-probe/`, no
-  window: compile only); post a board line to Bayān if it still fails. The owner enacts the laws.
+  `src/kit/ui/control/textview*.byn`, `string-source.byn`, `popover.byn`. Also: confirm P8's Bayān dependency 1
+  (`c_void*?` parameters in an `@exportC` IMP, shipped in Bayān 0.5.3) compiles on the pinned 0.5.6 (`bayan
+  check` of a probe, no window); post the "lend a borrow to callbacks" ask (plan "AX and IME callbacks", draft
+  line) to the board and `~/Developer/ikhbat.org/handoff/`. The owner enacts the laws.
+- [ ] T2b Renderer prerequisites, **shared with spec 017** (this is 017 T10a and T10b; tick them there too):
+  - 017 T10a: `PaintInput.damage` rects, the headless whole-versus-damage compare, `LAWH_DAMAGE_CHECK` in tests;
+  - 017 T10b: `grid_record_us` and `grid_present_us` recorded first, `PaintInput.contained`, batched runs, numbers
+    after;
+  - `present.byn:164-180`: the `glyphs` and `points` lists become presenter fields cleared per run (no list made
+    per run); test: a 1,500-run frame allocates no list (allocation count);
+  - `recorder.byn:320-325, 381-413`: an unchanged paint input at the same opacity keeps the chunk's lists; a
+    changed one at opacity 1 is swapped, not copied; test: a scroll re-records the band with zero list copies, and
+    the frame equals the copying version.
+  Proves L043 and the two micro-benchmarks for both specs.
+- [ ] T2c **screen** P8 step 4: zero idle and the tick timer behind `wantTicks` (`poll` waits `distantFuture`),
+  so the caret blink (R25) and R43's 0% idle have a timer to ride on. Gate: `ui-check-macos`, idle CPU 0% over
+  10 s with no focused text, the blink at the system rate with one.
 
 ## Phase 1 — Headless core
 - [ ] T3 `textview.byn` types only: `ITextViewSource`, `ITextDecorations`, `TextEdit`, `TextEditRequest`,
@@ -21,35 +35,57 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   ghost, inlay, placeholder, marked text). Tests ported from Midad's `display` tests and spec 008's corpus.
   Proves R6, L049 (no wrap, no chunks).
 - [ ] T5 `textview-cache.byn` and the window: two-tier line cache, relocation on edits above, LRU at 4× the
-  viewport; window of rows from a (line, row, px) anchor with 8 overscan. If 017 T10a/T10b are not merged, build
-  them here as 017's plan says (damage rects, contained fast path). Proves R1, R2, R3, R4 (no wrap), L044 (equal
+  viewport; window of rows from a (line, row, px) anchor with 8 overscan. Needs T2b. Proves R1, R2, R3, R4 (no
+  wrap), L044 (equal
   counts at 100 KB and the generated 200 MB), L050, L051.
 - [ ] T6 `textview-select.byn`: the selection set, normalization, mapping through changes, `setSelections`;
   the spec 006 catalogue moves per caret for every convention, goal x per caret, visual/logical bidi walk with
   affinity (spec 015's caret rules); ⌥-click add, column selection. Proves R8, R9, R10, L045 (fuzz vs a reference
-  model, 10 000 carets).
-- [ ] T7 `textview-edit.byn`: keys, text, paste, cut, drop, kill and yank → `TextEditRequest`; refused edits; the
-  `command` event for keys the view does not own, before its defaults. Proves R11 (logic), R12, L046 (recording
-  source fuzz).
+  model, 10 000 carets); primary after a merge is the merged selection holding the old primary; the insertion bias
+  of R9 (own caret after, other ends before, no-request changes leave every end before).
+- [ ] T7 `textview-edit.byn`: keys, text, paste, cut, drop, kill and yank → `TextEditRequest`; the pending request
+  and its matching `textChanged`; `TextChange` checks (unsorted or overlapping refused); refused edits; the
+  `command` event for keys the view does not own, before its defaults. Tests:
+  - **unchanged edits:** the app applies the request as given and passes no `after` → selections equal the
+    request's proposal (property over all causes, 1–10 000 carets);
+  - **changed edits:** Return → Return + 4 spaces (carets after the spaces), `(` → `()` with the app's `after`
+    (carets between), at 3 carets; the app reads `selections` after `textChanged` and finds them so;
+  - **no-request change** at a caret (a reload inserting there) leaves the caret before the insertion.
+  Proves R9, R11 (logic), R12, L046 (recording source fuzz).
 - [ ] T8 `textview-wrap.byn`: UAX #14 wrap with the whole line's levels, display rows, anchor with wrap, scroll bar
   estimate, resize without reshape; Home/End/arrows on wrapped rows as Midad's spec 013. Proves R4 (wrap), R5,
   R10 (wrapped), L051 with wrap.
-- [ ] T9 Long lines: chunks of 16 KB at grapheme boundaries, width prefix sums, horizontal window, per-chunk bidi
-  over 64 KB, caret and hit test across chunk edges. Tests: 1 MB and 10 MB generated lines, mixed Arabic, a ZWJ
+- [ ] T9 Long lines: chunks of 16 KB at grapheme boundaries, a **lazy** width sum (estimates from the font's
+  average advance, exact on shaping, a Fenwick tree), the (chunk, x) horizontal anchor, horizontal window,
+  per-chunk bidi over 64 KB, caret and hit test across chunk edges. Tests: opening the 1 MB line shapes ≤ 3
+  chunks; replacing estimates during a horizontal fling keeps the visible glyphs still; all chunks shaped give
+  the eager sum. Tests: 1 MB and 10 MB generated lines, mixed Arabic, a ZWJ
   family across a chunk edge. Proves R13, R14, R41 headless (key on the 1 MB line ≤ 3.5 ms, layout memory ≤ 64 MB
   at 10 MB), L044 on the long line, L049 across chunks.
-- [ ] T10 IME, headless: marked text state, inline run at every caret, underline styles, commit as `.imeCommit`,
-  cancel on Esc, focus loss and click; script words `commit <hex>` and `cancel` beside P8 step 1's `marked` and
-  `unmark`. Proves R15, R16, L047 (generated IME scripts against the recording source).
-- [ ] T11 `textview-paint.byn`: rects, squiggle paths and batched runs per band, caret chunk, current line,
-  selection focused/unfocused, damage rects per change. Goldens LTR and RTL. Proves R25, L053, L002 and L043 for
-  the view (`LAWH_DAMAGE_CHECK` logic headless).
+- [ ] T10 IME, headless: marked text state, inline run at every caret, underline styles; R16's transitions
+  (`insertText` commits and clears in one step; `unmarkText` commits only non-empty marked text; cancel clears
+  before `discardMarkedText`); script words `commit <hex>` and `cancel` beside P8 step 1's `marked` and `unmark`.
+  Named cases: **`commit` then `unmark` at once commits once**; commit text differing from the marked text;
+  `cancel` then `unmark` commits nothing; `marked ""` clears with no edit. Proves R15, R16, L047 (those cases plus
+  generated IME scripts against the recording source).
+- [ ] T11 `textview-paint.byn`: rects, squiggle paths and batched runs per band, the caret part node, current
+  line, selection focused/unfocused, damage rects per change. Goldens LTR and RTL. **Blink test:** 20 blink ticks
+  on a still view damage only the caret rects and call `read`, `styles` and `marks` 0 times (counting source,
+  `LAWH_DAMAGE_CHECK` logic headless). Proves R25, L050 (blink), L053, L002 and L043 for the view.
 
 ## Phase 2 — The control
-- [ ] T12 The node: `ui.textView`, parts, `uiFrame` overload, focus, keys and mouse wired to T6–T10, events
-  (`selection`, `command`, `scrolled`, `contextMenu`, `imeState`, `submit`, `change`), `textChanged`,
-  `setSelections`, `scrollTo`, reveal and `copiesOnly`. UiTest scripts for the 006 catalogue through the view in
-  `.document` mode. Proves R1, R11, R12, R29, L044 and L050 end to end.
+- [ ] T12a The control: `ui.textView`, its parts (bands, text, caret, scroll bars, probes), the `uiFrame`
+  overload, record, `textChanged`, `setSelections`, `selections`, `scrollTo`, reveal. Proves R1, R29 (reveal),
+  L044 and L050 end to end, L051.
+- [ ] T12b Input routing and events: focus, keys and mouse wired to T6–T10 (`command` first, then the view's
+  defaults), `copiesOnly`, events `selection`, `command`, `scrolled`, `contextMenu`, `imeState`, `submit`,
+  `change`; the spec 006 catalogue as UiTest scripts through the view in `.document` mode, every convention.
+  Proves R10–R12 end to end.
+- [ ] T12c Platform text transfer: clipboard writes and reads of large text without a Bayān `string` per copy
+  (bytes from the source in slices into the pasteboard), a 200 MB copy and paste in the fake host; then
+  **screen**: drag and drop between apps (NSDraggingSource from a selection, NSDraggingDestination for text
+  drops, answers through the window store as AX does), in-view drag already done in T12b. Proves R11 (drag across
+  apps), R12 (paste, drop).
 - [ ] T13 `textview-scroll.byn` headless: wheel and precise deltas, momentum and phase lines in `kit.platform`
   script and fake host, rubber band, scroll bars (drag, page), autoscroll during a drag; the r2 fling as a script.
   Proves R28 (logic), L044 under the fling.
@@ -65,22 +101,42 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
 - [ ] T17 Folds: `folds` → hidden rows, chevrons, placeholders, `foldToggle`, nested folds, caret skipping,
   O(log folds) line ↔ row. Proves R27, L048 (folds), L051 with folds.
 
+- [ ] T17b Minimal demo harness `src/demos/textview` (before any screen task): a generated source (sizes 100 KB to
+  200 MB, one-line 1 MB and 10 MB), a file source, Midad's `Look.editor`, wrap toggle, a fake highlighter, find
+  highlights, a "904 carets" command, folds; `--bench type|find|carets|fling|drag|longline|idle`, `live` frame
+  lines; headless snapshot only here. T18–T20b and T27 run against it; T26 grows it.
+
 ## Phase 3 — Native: IME, accessibility, scrolling
 - [ ] T18 **screen** Scroll phases in the macOS host (`phase`, `momentumPhase` into `PlatformEvent`); the r2 fling
-  and drag against the demo (T26's) on ts-100k, log-10m and big-200m, wrap off and on. Gate R40 (0 dropped).
-- [ ] T19 **screen** IME in the host: P8 steps 5–6 (NSTextInputClient on the input view, `firstRectFor…` from
-  `textAnchor`, `characterIndexForPoint` from the hit test) routed to the focused view. Checks: Kotoeri and Pinyin
+  and drag against the T17b demo on ts-100k, log-10m and big-200m, wrap off and on. Gate R40 (0 dropped).
+- [ ] T19 **screen** IME in the host: P8 steps 5–6 (NSTextInputClient on `LawhInputView`; `insertText:`,
+  `setMarkedText:`, `unmarkText` push event lines; `markedRange`, `selectedRange`, `firstRectFor…`,
+  `characterIndexForPoint:`, `attributedSubstring…` answer from the window store the kit pushes) routed to the
+  focused view. Checks: Kotoeri and Pinyin
   by hand (the r2 probe cannot drive an IME, lessons 2026-12-18: select the source from an LSUIElement app), dead
   keys, Press-and-Hold, the candidate window at the caret, the committed text in the source and the saved demo
   file. Proves R15–R17 natively, L047 natively.
-- [ ] T20a Publisher, headless: the text capability in `PlatformAxNode` (AXNumberOfCharacters,
+- [ ] T20a The AX mirror, headless: the text capability in `PlatformAxNode` (AXNumberOfCharacters,
   AXSelectedTextRanges, AXInsertionPointLineNumber, AXVisibleCharacterRange, AXPlaceholderValue, the search
-  subrole), AXSelectedTextChanged and AXValueChanged with VoiceOver's user-info keys, and
-  `textview-access.byn` answers for every parameterized attribute. Proves R18, R19, R19a, L052 (dump vs fake).
-- [ ] T20b **screen** AX pull in the host: P8 step 7 and the element subclass (shared with 017 T23a; build it once)
-  answering the parameterized attributes from T20a; axprobe reads value, line for index, range for line, string
-  and bounds for range on the demo. Then the VoiceOver hands-on (spec "Hands-on" 2) against TextEdit. Proves
-  R18–R19b natively; closes the r2 `ax` row (`value_chars > 0`, caret line right).
+  subrole), AXSelectedTextChanged and AXValueChanged with VoiceOver's user-info keys; `textview-access.byn` builds
+  the mirror (text, base, row starts and rects, line samples, IME fields), updates it per `TextChange`, re-centers
+  it, and answers every parameterized attribute from it, with `axMiss` for out-of-mirror asks; a recording store
+  stands in for the dictionary. Tests:
+  - a source ≤ 1 MB: the mirror is the whole text; every answer equals the source (L052);
+  - **a source over 16 MB** (the generated 200 MB): the mirror is ≤ 1 MB around the viewport; AXStringForRange and
+    AXLineForIndex inside it are exact; outside, AXLineForIndex is within 1,024 lines and AXStringForRange returns
+    only the mirrored part, an `axMiss` is queued, and after one frame the same asks are exact; AXNumberOfCharacters
+    is the full UTF-16 length throughout; typing updates the mirror by range, not rebuild.
+  Proves R18, R19, R19a, L052 (inside the mirror; outside after the `axMiss` frame).
+- [ ] T20b **screen** AX in the host: P8 step 7 and the element subclass (shared with 017 T23a; build it once)
+  answering from the window store T20a fills; axprobe reads value, line for index, range for line, string and
+  bounds for range on the demo, inside and outside the mirror of a 200 MB file; mirror update ≤ 0.3 ms per key on
+  1 MB, re-center ≤ 2 ms. Then the VoiceOver hands-on (spec "Hands-on" 2) against TextEdit, including read-all past
+  the mirror's edge. Proves R18–R19b natively; closes the r2 `ax` row (`value_chars > 0`, caret line right). Not
+  blocked by Bayān.
+- [ ] T20c **screen**, **blocked on Bayān** ("Midad fully ready" item 23): exact AX and IME answers outside the
+  mirror by lending the loop's state to the IMPs; the mirror stays for the window. Proves L052 everywhere without
+  the `axMiss` frame.
 
 ## Phase 4 — Companions
 - [ ] T21 Text-range anchors: `OverlayKind.popover` with a (view, range) anchor, placement below/above, edge
@@ -101,9 +157,8 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   the gallery; spec 017's grid editor tests run against the view through `UiField` (note in 017 R21). Proves R32.
 
 ## Phase 6 — Budgets and handoff
-- [ ] T26 Demo `src/demos/textview`: a rope-like generated source and a file source, Midad's `Look.editor`, wrap
-  toggle, fake highlighter, find highlights, 904-caret command, completion, hover, folds; `--bench
-  type|find|carets|fling|drag|longline|idle`, `live` frame lines. Headless numbers recorded with `tools/budget`
+- [ ] T26 The T17b demo grown: completion, hover, signature, ghost text, inlays, gutter marks, rename field and
+  search box. Headless numbers recorded with `tools/budget`
   (suite `textview`, appended to `benchmarks/runs/`): R37, R38, R39, R41, R42, R43 (view parts).
 - [ ] T27 **screen** End-to-end budgets on the demo with the r2 probes (typing, find, carets, fling, drag, long
   line, memory over 10 min, idle CPU); report `benchmarks/reports/<date>-textview-1.md` with hands-on notes 1–4.
