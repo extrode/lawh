@@ -36,7 +36,7 @@ quit; t0=$(now_ms); owner=$(launch "$f")
 read -r win pid < <("$B/winwait" "$owner" "$t0" 60) || true
 [ "${win:-timeout}" = timeout ] && { printf 'act\t%s\t%s\tload=%s\twindow timeout\n' $e $case $load; exit 0; }
 # wait for the open to settle (tree CPU quiet), 30 s cap, so the action is not timed against loading
-waited=$(settle_wait $pid)
+waited=$(settle_wait $pid); dismiss $pid
 k() { "$B/actprobe" keys $pid "$@"; }
 sel_all() { case $e in sublime|midad) echo ctrl+cmd+g ;; *) echo cmd+shift+l ;; esac; }
 save() { k cmd+s sleep:800 >/dev/null; sleep 0.5; }

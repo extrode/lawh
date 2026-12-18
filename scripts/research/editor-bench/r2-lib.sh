@@ -68,3 +68,5 @@ settle_wait() { # wait until the editor finished loading: at least 4 s, then the
     if [ $((c-last)) -lt 40 ] && [ "$title" = "$prev" ]; then quiet=$((quiet+1)); else quiet=0; fi
     last=$c; prev=$title; [ $quiet -ge 8 ] && break; done
   echo $(( $(now_ms) - t0 )); }
+dismiss() { # Sublime's --safe-mode greets with a modal "Safe Mode" notice (OK is the default button): Return closes it
+  [ "$e" = sublime ] && { "$B/actprobe" keys $1 enter >/dev/null; sleep 0.6; }; true; }
