@@ -17,6 +17,22 @@ public struct Renderer {
     List<Rect> childClips
     /// Per slot: the product of the opacities from the root down to and including this node.
     List<f64> childOpacity
+    /// Per slot: the node's next record must damage its extents, not its declared damage: its first record, or a
+    /// rect, clip or opacity change since its last record (L043).
+    List<bool> wide = List<bool>()
+    /// Per slot, bits `lentRuns`, `lentRects`, `lentImages`, `lentPaths`: the chunk holds that list of the input itself,
+    /// moved there at opacity 1 rather than copied (spec 018 T2b), and the input's own list is empty; read it through
+    /// `runsOf` and its siblings.
+    List<u8> lent = List<u8>()
+    /// Per slot, the same bits: that list of the input was replaced since the chunk was recorded.
+    List<u8> fresh = List<u8>()
+    /// Per slot: the opacity the chunk's lists were made at; -1 when they were not.
+    List<f64> madeAt = List<f64>()
+    /// Lists `render` has copied from paint inputs into chunks (an allocation count, spec 018 T2b): an unchanged list at
+    /// the same opacity is kept, a changed one at opacity 1 is moved, so only a faded one is copied.
+    public i64 listCopies = 0
+    /// False copies every list of every node it records, as the recorder did before spec 018 T2b; for comparisons.
+    public bool reuse = true
     /// Damage gathered since the last frame (resize, removals, a slot taken over by a new node).
     List<Rect> pending
     i32 width
@@ -50,10 +66,11 @@ public struct Renderer {
         let s = i64(id.slot)
         if hasInput[s] && generations[s] == id.generation {
             let geometry = !(inputs[s].rect == input.rect) || inputs[s].clips != input.clips
-                || clampedOpacity(inputs[s].opacity) != clampedOpacity(input.opacity)
+                || inputs[s].contained != input.contained || clampedOpacity(inputs[s].opacity) != clampedOpacity(input.opacity)
             if geometry {
+                wide[s] = true
                 try table.invalidate(id, by: .geometry)
-            } else if !samePaint(inputs[s], to: input) {
+            } else if !samePaintAt(s, to: input) {
                 try table.invalidate(id, by: .paint)
             } else {
                 return
@@ -62,12 +79,15 @@ public struct Renderer {
             if hasInput[s] {
                 pending.append(chunks[s].extent)
             }
+            wide[s] = true
             try table.invalidate(id, by: .geometry)
             drawnStale = true
         }
         hasInput[s] = true
         generations[s] = id.generation
         inputs[s] = move input
+        lent[s] = 0
+        fresh[s] = allLists
     }
 
     /// Spec 004 R16a: sets only a node's rect (layout's snapped border box), keeping the rest of its paint input; a
@@ -84,6 +104,7 @@ public struct Renderer {
         let s = i64(id.slot)
         return if inputs[s].rect == rect
         inputs[s].rect = rect
+        wide[s] = true
         try table.invalidate(id, by: .geometry)
     }
 
@@ -118,6 +139,7 @@ public struct Renderer {
         inputs[s].radius = input.radius
         inputs[s].clips = input.clips
         inputs[s].opacity = input.opacity
+        wide[s] = true if geometry
         try table.invalidate(id, by: geometry ? .geometry : .paint)
     }
 
@@ -133,8 +155,9 @@ public struct Renderer {
             return
         }
         let s = i64(id.slot)
-        return if sameRuns(inputs[s].runs.span, to: runs.span)
+        return if sameRuns(runsOf(s), to: runs.span)
         inputs[s].runs = move runs
+        stale(s, for: lentRuns)
         try table.invalidate(id, by: .paint)
     }
 
@@ -149,8 +172,9 @@ public struct Renderer {
             return
         }
         let s = i64(id.slot)
-        return if sameImages(inputs[s].images.span, to: list.span)
+        return if sameImages(imagesOf(s), to: list.span)
         inputs[s].images = move list
+        stale(s, for: lentImages)
         try table.invalidate(id, by: .paint)
     }
 
@@ -164,8 +188,9 @@ public struct Renderer {
             return
         }
         let s = i64(id.slot)
-        return if samePaths(inputs[s].paths.span, to: list.span)
+        return if samePaths(pathsOf(s), to: list.span)
         inputs[s].paths = move list
+        stale(s, for: lentPaths)
         try table.invalidate(id, by: .paint)
     }
 
@@ -179,8 +204,24 @@ public struct Renderer {
             return
         }
         let s = i64(id.slot)
-        return if sameRects(inputs[s].rects.span, to: list.span)
+        return if sameRects(rectsOf(s), to: list.span)
         inputs[s].rects = move list
+        stale(s, for: lentRects)
+        try table.invalidate(id, by: .paint)
+    }
+
+    /// Declares damage for a node's next paint-only change (L043): `rects`, in window coordinates, join any declared
+    /// since its last record, and the node is invalidated by `.paint`. Set it beside the `setRects` or `setRuns` call it
+    /// covers. A node with no input is left alone.
+    public void setDamage(ref this, ref Table table, for NodeId id, to move List<Rect> rects) uses alloc fails NodeError {
+        fail .gone unless table.contains(id)
+        return unless holds(id)
+        let s = i64(id.slot)
+        var all = move rects
+        for r in inputs[s].damage ?? List<Rect>() {
+            all.append(r)
+        }
+        inputs[s].damage = move all
         try table.invalidate(id, by: .paint)
     }
 
@@ -191,10 +232,19 @@ public struct Renderer {
         return unless holds(id)
         let s = i64(id.slot)
         var changed = false
-        for i in 0..inputs[s].runs.length {
-            continue if inputs[s].runs[i].color == color && inputs[s].runs[i].size == size
-            inputs[s].runs[i].color = color
-            inputs[s].runs[i].size = size
+        // Runs lent to the chunk are the input's: restyled where they are, as the next record would leave them.
+        let inChunk = (lent[s] & lentRuns) != 0
+        for i in 0..(inChunk ? chunks[s].runs.length : inputs[s].runs.length) {
+            if inChunk {
+                continue if chunks[s].runs[i].color == color && chunks[s].runs[i].size == size
+                chunks[s].runs[i].color = color
+                chunks[s].runs[i].size = size
+            } else {
+                continue if inputs[s].runs[i].color == color && inputs[s].runs[i].size == size
+                inputs[s].runs[i].color = color
+                inputs[s].runs[i].size = size
+                fresh[s] = fresh[s] | lentRuns
+            }
             changed = true
         }
         try table.invalidate(id, by: .paint) if changed
@@ -228,6 +278,9 @@ public struct Renderer {
             drawnStale = true
             chunks[s] = emptyChunk()
             inputs[s] = emptyInput()
+            lent[s] = 0
+            fresh[s] = allLists
+            madeAt[s] = -1.0
         }
         var i64 recorded = 0
         for id in walk.paintIds {
@@ -240,13 +293,28 @@ public struct Renderer {
                 clip = childClips[i64(p.slot)]
                 above = childOpacity[i64(p.slot)]
             }
+            let before = childOpacity[s]
             childOpacity[s] = above
             if holds(id) {
-                pending.append(chunks[s].extent)
                 let wasEmpty = chunks[s].extent.isEmpty
-                childOpacity[s] = above * clampedOpacity(inputs[s].opacity)
-                chunks[s] = record(s, at: clip, by: childOpacity[s])
-                pending.append(chunks[s].extent)
+                let opacity = above * clampedOpacity(inputs[s].opacity)
+                // Declared damage stands only when nothing moved the node's pixels as a whole: not its own rect, clip
+                // or opacity (`wide`), and not an ancestor's (the clip or opacity it draws under).
+                let declared = !wide[s] && inputs[s].damage is not null && chunks[s].clip == chunkClip(s, at: clip)
+                    && before == opacity
+                childOpacity[s] = opacity
+                if declared {
+                    for r in inputs[s].damage ?? List<Rect>() {
+                        let cut = r.intersection(clip)
+                        pending.append(cut) if !cut.isEmpty
+                    }
+                } else {
+                    pending.append(chunks[s].extent)
+                }
+                record(s, at: clip, by: opacity)
+                pending.append(chunks[s].extent) if !declared
+                inputs[s].damage = null
+                wide[s] = false
                 drawnStale = true if chunks[s].extent.isEmpty != wasEmpty
                 recorded += 1
                 childClips[s] = inputs[s].clips ? clip.intersection(inputs[s].rect) : clip
@@ -279,32 +347,21 @@ public struct Renderer {
                        recorded: recorded }
     }
 
-    /// The chunk for slot `s` drawn inside `clip`: its box when it paints anything, its rects, its images, its paths,
+    /// Records slot `s`'s chunk drawn inside `clip`: its box when it paints anything, its rects, its images, its paths,
     /// then its runs; its extent is the rect joined with every rect's and image's rect, path's bounds and glyph's mask
-    /// box, cut by the clip.
-    Chunk record(ref this, i64 s, at Rect clip, by f64 opacity) uses alloc {
+    /// box, cut by the clip; a contained node's is its rect, and its chunk's clip is cut to the rect. A list of the
+    /// input that did not change since the last record, at the same opacity, is kept as the chunk holds it; a changed
+    /// one at opacity 1 is moved into the chunk (lent); only a faded one is copied (spec 018 T2b).
+    void record(ref this, i64 s, at Rect clip, by f64 opacity) uses alloc {
         let r = inputs[s].rect
         if opacity <= 0.0 {
-            return Chunk { extent: Rect { x: 0, y: 0, w: 0, h: 0 }, clip: clip, box: null, runs: List<GlyphRun>() }
+            reclaim(s, for: allLists)
+            chunks[s] = Chunk { extent: Rect { x: 0, y: 0, w: 0, h: 0 }, clip: clip, box: null, runs: List<GlyphRun>() }
+            madeAt[s] = -1.0
+            fresh[s] = allLists
+            return
         }
-        var extent = r
-        for rp in inputs[s].rects {
-            extent = extent.isEmpty ? rp.rect : extent.join(rp.rect)
-        }
-        for im in inputs[s].images {
-            extent = extent.isEmpty ? im.rect : extent.join(im.rect)
-        }
-        for path in inputs[s].paths {
-            let b = path.bounds()
-            extent = extent.isEmpty ? b : extent.join(b)
-        }
-        for run in inputs[s].runs {
-            for g in run.glyphs {
-                let m = source.mask(run.font, for: g.glyph, at: run.size, by: 0) catch continue
-                let box = Rect { x: ((g.x + 32) >> 6) + m.left, y: ((g.y + 32) >> 6) + m.top, w: m.w, h: m.h }
-                extent = extent.isEmpty ? box : extent.join(box)
-            }
-        }
+        let cut = chunkClip(s, at: clip)
         let fill = faded(inputs[s].background, by: opacity)
         let ring = faded(inputs[s].borderColor, by: opacity)
         let bw = inputs[s].borderWidth
@@ -313,16 +370,127 @@ public struct Renderer {
         if paints {
             box = RectPrim { rect: r, fill: fill, radius: inputs[s].radius, borderWidth: bw, border: ring }
         }
-        var rects = List<RectPrim>()
-        if bw == 0 && !r.isEmpty && ring.a > 0 {
+        // `keep`: the bits of lists the chunk holds as they must be; `lend`: changed ones move rather than copy.
+        let keep = reuse && madeAt[s] == opacity ? ~fresh[s] & allLists : u8(0)
+        let lend = reuse && opacity >= 1.0
+        let strips = bw == 0 && !r.isEmpty && ring.a > 0 && hasSides(inputs[s])
+        if (keep & lentRuns) == 0 {
+            if lend {
+                chunks[s].runs = inputs[s].runs.take() if (lent[s] & lentRuns) == 0
+                lent[s] = lent[s] | lentRuns
+            } else {
+                reclaim(s, for: lentRuns)
+                chunks[s].runs = copiedRuns(inputs[s].runs, by: opacity)
+                listCopies += 1
+            }
+        }
+        if strips {
+            // The strips go under the rects in the same list, so it is built afresh.
+            reclaim(s, for: lentRects)
+            var rects = List<RectPrim>()
             sideStrips(ref rects, for: inputs[s], at: r, as: ring)
+            for rp in inputs[s].rects {
+                rects.append(RectPrim { rect: rp.rect, fill: faded(rp.fill, by: opacity), radius: rp.radius,
+                                        borderWidth: rp.borderWidth, border: faded(rp.border, by: opacity) })
+            }
+            chunks[s].rects = move rects
+            listCopies += 1
+            fresh[s] = fresh[s] | lentRects        // the chunk's list is not the input's
+        } else if (keep & lentRects) == 0 {
+            if lend {
+                chunks[s].rects = inputs[s].rects.take() if (lent[s] & lentRects) == 0
+                lent[s] = lent[s] | lentRects
+            } else {
+                reclaim(s, for: lentRects)
+                chunks[s].rects = copiedRects(inputs[s].rects, by: opacity)
+                listCopies += 1
+            }
         }
-        for rp in copiedRects(inputs[s].rects, by: opacity) {
-            rects.append(rp)
+        if (keep & lentImages) == 0 {
+            if lend {
+                chunks[s].images = inputs[s].images.take() if (lent[s] & lentImages) == 0
+                lent[s] = lent[s] | lentImages
+            } else {
+                reclaim(s, for: lentImages)
+                chunks[s].images = copiedImages(inputs[s].images, by: opacity)
+                listCopies += 1
+            }
         }
-        return Chunk { extent: extent.intersection(clip), clip: clip, box: box, runs: copiedRuns(inputs[s].runs, by: opacity),
-                       rects: move rects, images: copiedImages(inputs[s].images, by: opacity),
-                       paths: copiedPaths(inputs[s].paths, by: opacity) }
+        if (keep & lentPaths) == 0 {
+            if lend {
+                chunks[s].paths = inputs[s].paths.take() if (lent[s] & lentPaths) == 0
+                lent[s] = lent[s] | lentPaths
+            } else {
+                reclaim(s, for: lentPaths)
+                chunks[s].paths = copiedPaths(inputs[s].paths, by: opacity)
+                listCopies += 1
+            }
+        }
+        // A contained node's paint stays inside its rect: no walk over its primitives (spec 017 T10b).
+        let extent = inputs[s].contained ? r : paintExtent(s)
+        chunks[s].extent = extent.intersection(cut)
+        chunks[s].clip = cut
+        chunks[s].box = box
+        madeAt[s] = opacity
+        fresh[s] = strips ? lentRects : u8(0)
+    }
+
+    /// Moves the lists of slot `s` named by `bits` that its chunk holds back into its input.
+    void reclaim(ref this, i64 s, for u8 bits) {
+        let back = lent[s] & bits
+        return if back == 0
+        inputs[s].runs = chunks[s].runs.take() if (back & lentRuns) != 0
+        inputs[s].rects = chunks[s].rects.take() if (back & lentRects) != 0
+        inputs[s].images = chunks[s].images.take() if (back & lentImages) != 0
+        inputs[s].paths = chunks[s].paths.take() if (back & lentPaths) != 0
+        lent[s] = lent[s] & ~back
+    }
+
+    /// Notes that slot `s`'s input list `bit` was replaced: the chunk's list (lent or copied) is now stale.
+    void stale(ref this, i64 s, for u8 bit) {
+        lent[s] = lent[s] & ~bit
+        fresh[s] = fresh[s] | bit
+    }
+
+    /// Slot `s`'s input lists, wherever they are (the chunk holds the lent ones).
+    ReadOnlySpan<GlyphRun> runsOf(i64 s) => (lent[s] & lentRuns) != 0 ? chunks[s].runs.span : inputs[s].runs.span
+    ReadOnlySpan<RectPrim> rectsOf(i64 s) => (lent[s] & lentRects) != 0 ? chunks[s].rects.span : inputs[s].rects.span
+    ReadOnlySpan<ImagePrim> imagesOf(i64 s) => (lent[s] & lentImages) != 0 ? chunks[s].images.span : inputs[s].images.span
+    ReadOnlySpan<PathPrim> pathsOf(i64 s) => (lent[s] & lentPaths) != 0 ? chunks[s].paths.span : inputs[s].paths.span
+
+    /// Whether slot `s`'s input paints the same as `b`.
+    bool samePaintAt(i64 s, to PaintInput b) {
+        let same = inputs[s].background == b.background && inputs[s].borderWidth == b.borderWidth
+            && inputs[s].borderColor == b.borderColor && inputs[s].radius == b.radius
+        return false if !same || !sameSides(inputs[s], to: b)
+        return sameRuns(runsOf(s), to: b.runs.span) && sameImages(imagesOf(s), to: b.images.span)
+            && samePaths(pathsOf(s), to: b.paths.span) && sameRects(rectsOf(s), to: b.rects.span)
+    }
+
+    /// The clip slot `s`'s chunk draws inside, under `clip`: cut to its rect when its paint is contained.
+    Rect chunkClip(i64 s, at Rect clip) => inputs[s].contained ? clip.intersection(inputs[s].rect) : clip
+
+    /// Slot `s`'s rect joined with every rect's and image's rect, path's bounds and glyph's mask box.
+    Rect paintExtent(ref this, i64 s) uses alloc {
+        var extent = inputs[s].rect
+        for rp in rectsOf(s) {
+            extent = extent.isEmpty ? rp.rect : extent.join(rp.rect)
+        }
+        for im in imagesOf(s) {
+            extent = extent.isEmpty ? im.rect : extent.join(im.rect)
+        }
+        for path in pathsOf(s) {
+            let b = path.bounds()
+            extent = extent.isEmpty ? b : extent.join(b)
+        }
+        for run in runsOf(s) {
+            for g in run.glyphs {
+                let m = source.mask(run.font, for: g.glyph, at: run.size, by: 0) catch continue
+                let box = Rect { x: ((g.x + 32) >> 6) + m.left, y: ((g.y + 32) >> 6) + m.top, w: m.w, h: m.h }
+                extent = extent.isEmpty ? box : extent.join(box)
+            }
+        }
+        return extent
     }
 
     /// Rebuilds the cached tree order when the table (by tag), its shape or its node count moved since it was taken;
@@ -349,9 +517,24 @@ public struct Renderer {
             chunks.append(emptyChunk())
             childClips.append(Rect { x: 0, y: 0, w: 0, h: 0 })
             childOpacity.append(1.0)
+            wide.append(true)
+            lent.append(0)
+            fresh.append(allLists)
+            madeAt.append(-1.0)
         }
     }
 }
+
+/// `Renderer.lent` and `Renderer.fresh` bits, one per list of a paint input.
+const u8 lentRuns = 1
+const u8 lentRects = 2
+const u8 lentImages = 4
+const u8 lentPaths = 8
+const u8 allLists = 15
+
+/// Whether `input` has a per-side border width.
+bool hasSides(PaintInput input) => input.borderTop > 0 || input.borderRight > 0 || input.borderBottom > 0
+    || input.borderLeft > 0
 
 /// The order chunks draw in (R1) when `render` is given none: tree pre-order, which spec 004 R18's paint order equals
 /// when no node is positioned or has a flex `order`.
@@ -436,13 +619,6 @@ void sideStrips(ref List<RectPrim> rects, for PaintInput input, at Rect r, as Rg
 bool sameSides(PaintInput a, to PaintInput b) {
     return a.borderTop == b.borderTop && a.borderRight == b.borderRight && a.borderBottom == b.borderBottom
         && a.borderLeft == b.borderLeft
-}
-
-bool samePaint(PaintInput a, to PaintInput b) {
-    let same = a.background == b.background && a.borderWidth == b.borderWidth && a.borderColor == b.borderColor
-    return false if !same || a.radius != b.radius || !sameSides(a, to: b)
-    return sameRuns(a.runs.span, to: b.runs.span) && sameImages(a.images.span, to: b.images.span)
-        && samePaths(a.paths.span, to: b.paths.span) && sameRects(a.rects.span, to: b.rects.span)
 }
 
 bool sameRects(ReadOnlySpan<RectPrim> a, to ReadOnlySpan<RectPrim> b) {

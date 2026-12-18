@@ -6,13 +6,14 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
 
 ## Phase 0 — Documents and prerequisites
 - [x] T1 Spec, plan, tasks; revised after Neon's review (plan "Review").
-- [ ] T2 Laws L044–L053 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
+- [x] T2 Laws L044–L053 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
   `src/kit/ui/control/textview*.byn`, `string-source.byn`, `popover.byn`. Also: confirm P8's Bayān dependency 1
   (`c_void*?` parameters in an `@exportC` IMP, shipped in Bayān 0.5.3) compiles on the pinned 0.5.6 (`bayan
   check` of a probe, no window); post the "lend a borrow to callbacks" ask (plan "AX and IME callbacks", draft
   line) to the board and `~/Developer/ikhbat.org/handoff/`. The owner enacts the laws.
-- [ ] T2b Renderer prerequisites, **shared with spec 017** (this is 017 T10a and T10b; tick them there too):
-  - 017 T10a: `PaintInput.damage` rects, the headless whole-versus-damage compare, `LAWH_DAMAGE_CHECK` in tests;
+- [x] T2b Renderer prerequisites, **shared with spec 017** (this is 017 T10a and T10b; tick them there too):
+  - 017 T10a: `PaintInput.damage` rects, the headless whole-versus-damage compare, `LAWH_DAMAGE_CHECK` in tests; **done**
+    (`tests/render-damage.test.byn`; grid wiring waits for grid paint);
   - 017 T10b: `grid_record_us` and `grid_present_us` recorded first, `PaintInput.contained`, batched runs, numbers
     after;
   - `present.byn:164-180`: the `glyphs` and `points` lists become presenter fields cleared per run (no list made
@@ -20,17 +21,18 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   - `recorder.byn:320-325, 381-413`: an unchanged paint input at the same opacity keeps the chunk's lists; a
     changed one at opacity 1 is swapped, not copied; test: a scroll re-records the band with zero list copies, and
     the frame equals the copying version.
-  Proves L043 and the two micro-benchmarks for both specs.
+  **Done** (`tests/render-fast.test.byn`; numbers in `benchmarks/runs/2026-12-18-render.jsonl`, synthetic grid frame
+  until grid paint exists). Proves L043 and the two micro-benchmarks for both specs.
 - [ ] T2c **screen** P8 step 4: zero idle and the tick timer behind `wantTicks` (`poll` waits `distantFuture`),
   so the caret blink (R25) and R43's 0% idle have a timer to ride on. Gate: `ui-check-macos`, idle CPU 0% over
   10 s with no focused text, the blink at the system rate with one.
 
 ## Phase 1 — Headless core
-- [ ] T3 `textview.byn` types only: `ITextViewSource`, `ITextDecorations`, `TextEdit`, `TextEditRequest`,
+- [x] T3 `textview.byn` types only: `ITextViewSource`, `ITextDecorations`, `TextEdit`, `TextEditRequest`,
   `EditCause`, `Selection`, `StyleSpan`, `TextMark`, `MarkKind`, `GutterMark`, `FoldRange`, `UiTextView`; in
   `tests/`: a string fake source, a recording source (every `edit` call kept), and a counting generated source
   ("200 MB": lines made from their index, nothing stored). No behavior.
-- [ ] T4 `textview-layout.byn` over a fake shaper: a line → runs → clusters → caret stops (merging Midad's
+- [x] T4 `textview-layout.byn` over a fake shaper: a line → runs → clusters → caret stops (merging Midad's
   `RowLayout` with `CaretLayout`), hit test, tabs, control and invalid-UTF-8 stand-ins, inline boxes (for later
   ghost, inlay, placeholder, marked text). Tests ported from Midad's `display` tests and spec 008's corpus.
   Proves R6, L049 (no wrap, no chunks).
@@ -38,7 +40,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   viewport; window of rows from a (line, row, px) anchor with 8 overscan. Needs T2b. Proves R1, R2, R3, R4 (no
   wrap), L044 (equal
   counts at 100 KB and the generated 200 MB), L050, L051.
-- [ ] T6 `textview-select.byn`: the selection set, normalization, mapping through changes, `setSelections`;
+- [x] T6 `textview-select.byn`: the selection set, normalization, mapping through changes, `setSelections`;
   the spec 006 catalogue moves per caret for every convention, goal x per caret, visual/logical bidi walk with
   affinity (spec 015's caret rules); ⌥-click add, column selection. Proves R8, R9, R10, L045 (fuzz vs a reference
   model, 10 000 carets); primary after a merge is the merged selection holding the old primary; the insertion bias

@@ -1,0 +1,897 @@
+import kit.platform
+import kit.ui.text
+
+// Spec 018 T4: one line of a text view laid out, with no wrap and no chunks (R6, L049). Midad's `RowLayout` merged
+// with `kit.ui.text`'s caret stops: grapheme clusters in visual order with x and advance in points, the bidi runs, the
+// shaped pieces and their glyphs, inline boxes (ghost text, inlays, placeholders, marked text), and the caret slots
+// with the stop on each side.
+//
+// A line is laid in three steps so it needs no generic method (Bayān 0.5.6 has none): `TextLayout.plan` cuts it
+// into clusters and pieces in visual order, the caller shapes each `.text` and `.standIn` piece (`TextLinePlan.
+// shapeText`) with any shaper and hands the glyphs back (`take`), and `finish` places them. `layTextLine` does the
+// three over an `ITextShaper`.
+//
+// Pieces: a maximal stretch of visually adjacent text clusters of one level that follow each other in the text and
+// have no box between them is one `.text` piece, shaped as one run. A tab is a `.tab` piece, not shaped: it reaches
+// the next stop, every `tabWidth` spaces from the line's start edge (left for an LTR line, right for an RTL one). A
+// C0 control, DEL, a C1 control or an invalid UTF-8 byte is a `.standIn` piece: shaped as its stand-in (a control
+// picture, or `?`), its offsets kept, so the shaper never sees a control or invalid UTF-8.
+//
+// Decisions: a cluster whose glyphs advance 0 (ZWSP, BOM, a lone mark) gets a space's advance, as Midad gives it a
+// column, so every caret slot has its own x and a hit can reach it (L049); a glyph covering several clusters (a
+// ligature) shares its advance evenly among them. A box at offset `o` sits after the cluster ending at `o` on that
+// cluster's trailing side, else before the cluster starting there on its leading side; it is no caret stop: the
+// slot it sits in draws its upstream stop before it and its downstream stop after it.
+
+/// Shapes one run of text: `glyphs` in visual order, `cluster` the byte offset in `text` of the first character each
+/// shows, advances in points. `kit.platform`'s `Platform.shapeRun` is the native one; tests use a fake.
+public interface ITextShaper {
+    void shape(ref this, ReadOnlySpan<u8> text, at f64 size, bool rtl, to ref List<ShapedGlyph> glyphs) uses alloc
+}
+
+/// A caret position: a byte offset of the source and the side it leans to.
+public struct TextStop {
+    public i64 offset
+    public Affinity affinity = Affinity.downstream
+}
+
+/// What a cluster or piece is.
+public enum TextPieceKind {
+    text
+    tab
+    standIn
+    box
+}
+
+/// One grapheme cluster, bytes `[start, until)` of the source, drawn at `[x, x + advance)` from the line's left.
+public struct TextCluster {
+    public i64 start
+    public i64 until
+    /// The level after UAX #9 L1; odd is right to left.
+    public u8 level
+    public f64 x = 0.0
+    public f64 advance = 0.0
+    public TextPieceKind kind = TextPieceKind.text
+
+    public bool isRtl => level % 2 == 1
+
+    /// The stop at this cluster's left edge: its start in an LTR cluster, its end in an RTL one.
+    public TextStop leftEdge => isRtl ? TextStop { offset: until, affinity: Affinity.upstream } : TextStop { offset: start }
+
+    /// The stop at this cluster's right edge.
+    public TextStop rightEdge => isRtl ? TextStop { offset: start } : TextStop { offset: until, affinity: Affinity.upstream }
+}
+
+/// An inline box the view puts in a line without it being text (R22–R24, R15): ghost text, an inlay hint, a fold
+/// placeholder or marked text. `at` is a byte offset of the source; `id` is the caller's.
+public struct TextInlineBox {
+    public i64 at
+    public f64 width
+    public i64 id = 0
+    /// Set by layout: the box's left x.
+    public f64 x = 0.0
+}
+
+/// A shaped glyph placed on the line: `x` the pen's left, `cluster` a byte offset of the source.
+public struct LaidGlyph {
+    public i64 font
+    public u32 glyph
+    public f64 x
+    public f64 dx = 0.0
+    public f64 dy = 0.0
+    public i64 cluster
+}
+
+/// A stretch of the line drawn as one: bytes `[start, until)`, glyphs `[glyphFrom, glyphUntil)`, at `[x, x + width)`.
+/// For a `.box` piece `box` is its index in `boxes` and the byte range is empty.
+public struct TextPiece {
+    public i64 start
+    public i64 until
+    public u8 level
+    public TextPieceKind kind
+    public f64 x = 0.0
+    public f64 width = 0.0
+    public i64 glyphFrom = 0
+    public i64 glyphUntil = 0
+    public i64 box = -1
+}
+
+/// A bidi run of the line: a maximal visual stretch of one level whose clusters follow each other in the text.
+public struct TextRun {
+    public i64 start
+    public i64 until
+    public u8 level
+}
+
+/// Where an x falls on a line: visual cluster `cluster` (-1 left of the line, `clusters.length` right of it) and
+/// whether it is over that cluster's right half (or the left half of a box after it).
+public struct TextHit {
+    public i64 cluster
+    public bool right = false
+}
+
+/// A laid line (one row: no wrap). Slots are the caret positions, `0..clusters.length`, left to right: slot `k` sits
+/// on the left edge of visual cluster `k`, the last on the line's right end. A box between two clusters splits a
+/// slot's x: `leftX(k)` is cluster `k - 1`'s right edge, `rightX(k)` cluster `k`'s left edge.
+public struct LaidLine {
+    /// The source offset of the line's first byte, and of its end (its break excluded).
+    public i64 start
+    public i64 until
+    /// 0 for an LTR line, 1 for an RTL one.
+    public u8 baseLevel
+    /// The clusters in visual order, left to right.
+    public List<TextCluster> clusters
+    /// The bidi runs in visual order.
+    public List<TextRun> runs
+    /// The pieces in visual order (text, tabs, stand-ins and boxes); empty for a `TextLayout.fixed` line.
+    public List<TextPiece> pieces
+    /// The glyphs in visual order; each piece holds a range of them.
+    public List<LaidGlyph> glyphs
+    /// The inline boxes, as given, with their x set.
+    public List<TextInlineBox> boxes
+    /// The line's width: the clusters' and boxes' advances.
+    public f64 width
+    /// The visual index of each cluster, in logical order.
+    List<i64> logical
+
+    /// The number of caret slots: one more than the clusters.
+    public i64 slotCount => clusters.length + 1
+
+    /// The x of slot `slot` on its right side (cluster `slot`'s left edge), clamped to the line.
+    public f64 x(i64 slot) {
+        return clusters.length == 0 ? 0.0 : clusters[0].x if slot <= 0
+        return width if slot >= clusters.length
+        return clusters[slot].x
+    }
+
+    /// The x of slot `slot` on its left side (cluster `slot - 1`'s right edge), clamped to the line.
+    public f64 leftX(i64 slot) {
+        return clusters.length == 0 ? 0.0 : clusters[0].x if slot <= 0
+        let k = slot > clusters.length ? clusters.length : slot
+        let c = clusters[k - 1]
+        return c.x + c.advance
+    }
+
+    /// The stop on the left side of slot `slot`: the right edge of the cluster to its left, or at slot 0 the only one.
+    public TextStop leftStop(i64 slot) {
+        return emptyStop() if clusters.length == 0
+        return clusters[0].leftEdge if slot <= 0
+        return clusters[clusters.length - 1].rightEdge if slot > clusters.length
+        return clusters[slot - 1].rightEdge
+    }
+
+    /// The stop on the right side of slot `slot`: the left edge of the cluster to its right, or at the last slot the
+    /// only one.
+    public TextStop rightStop(i64 slot) {
+        return emptyStop() if clusters.length == 0
+        return clusters[0].leftEdge if slot < 0
+        return clusters[clusters.length - 1].rightEdge if slot >= clusters.length
+        return clusters[slot].leftEdge
+    }
+
+    /// The one slot where `stop` is drawn (Midad's `slotOf`). An offset inside a cluster rounds down to the cluster's
+    /// start and is drawn at that cluster's leading edge, whatever its affinity; one outside `[start, until]` clamps.
+    /// At a cluster boundary, upstream belongs to the cluster ending there and downstream to the one starting there;
+    /// at a line end where that cluster is missing, the other one is used.
+    public i64 slotOf(TextStop stop) {
+        return 0 if clusters.length == 0
+        let n = clusters.length
+        var o = stop.offset
+        o = start if o < start
+        o = until if o > until
+        var i64 lo = 0
+        var hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if clusters[logical[mid]].start < o {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        var i = lo
+        var inside = false
+        if (i < n && clusters[logical[i]].start != o) || (i == n && o < until) {
+            i -= 1
+            o = clusters[logical[i]].start
+            inside = true
+        }
+        let upstream = !inside && stop.affinity == Affinity.upstream && i > 0 && clusters[logical[i - 1]].until == o
+        if upstream || i == n {
+            let k = logical[i - 1]
+            return clusters[k].isRtl ? k : k + 1
+        }
+        let k = logical[i]
+        return clusters[k].isRtl ? k + 1 : k
+    }
+
+    /// The x where `stop` is drawn: slot `slotOf(stop)`'s left side when `stop` is the stop there, else its right.
+    public f64 caretX(TextStop stop) {
+        let k = slotOf(stop)
+        return leftX(k) if k > 0 && sameStop(leftStop(k), as: stop) && !sameStop(rightStop(k), as: stop)
+        return leftX(k) if k >= clusters.length
+        return x(k)
+    }
+
+    /// The caret's x-interval for `stop`, `w` wide, on the side of its slot its stop belongs to: left of the slot for
+    /// the left cluster's edge (and at the line's right end), right of it otherwise. Its middle hit-tests back to
+    /// `stop` (L049) when `w` is under every cluster's advance.
+    public TextSpan caretSpan(TextStop stop, by f64 w) {
+        let k = slotOf(stop)
+        let leftSide = k >= clusters.length || (k > 0 && sameStop(leftStop(k), as: stop) && !sameStop(rightStop(k), as: stop))
+        if clusters.length > 0 && leftSide {
+            let lx = leftX(k)
+            return TextSpan { x0: lx - w, x1: lx }
+        }
+        let rx = x(k)
+        return TextSpan { x0: rx, x1: rx + w }
+    }
+
+    /// The stop a click at `x` gives (R11): over a cluster's left half its left edge, over its right half its right
+    /// edge; over a box's left half the stop before it, its right half the stop after it; left of the line slot 0's,
+    /// at or right of its end the last slot's.
+    public TextStop hit(f64 x) => stopAt(locate(x))
+
+    /// The cluster under `x` and which half of it; over a box, the cluster after it (`right` false) or before it
+    /// (`right` true) by the box's half.
+    public TextHit locate(f64 px) {
+        return TextHit { cluster: -1 } if clusters.length == 0 || px < 0.0
+        return TextHit { cluster: clusters.length } if px >= width
+        var i64 lo = 0
+        var hi = clusters.length - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if clusters[mid].x <= px {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        let c = clusters[lo]
+        if px < c.x {
+            // In a box before cluster 0.
+            return TextHit { cluster: -1 }
+        }
+        if px >= c.x + c.advance {
+            // In a box after cluster `lo`: its left half belongs to `lo`'s right edge, its right half to the next.
+            let gapEnd = lo + 1 < clusters.length ? clusters[lo + 1].x : width
+            let mid = (c.x + c.advance + gapEnd) / 2.0
+            return TextHit { cluster: lo, right: true } if px < mid
+            return TextHit { cluster: lo + 1 }
+        }
+        return TextHit { cluster: lo, right: 2.0 * (px - c.x) >= c.advance }
+    }
+
+    /// The stop for hit `h`.
+    public TextStop stopAt(TextHit h) {
+        return emptyStop() if clusters.length == 0
+        return leftStop(0) if h.cluster < 0
+        return rightStop(clusters.length) if h.cluster >= clusters.length
+        let c = clusters[h.cluster]
+        return h.right ? c.rightEdge : c.leftEdge
+    }
+
+    /// The x-intervals painted for the selection `[s, e)` (Midad's R12): each cluster whose end lies in `(s, e]`,
+    /// neighbours merged, sorted by x. The line break is not part of the line.
+    public List<TextSpan> paint(from i64 s, until i64 e) uses alloc {
+        var spans = List<TextSpan>()
+        for c in clusters {
+            continue if !(c.until > s && c.until <= e)
+            let last = spans.length - 1
+            if last >= 0 && spans[last].x1 == c.x {
+                spans[last] = TextSpan { x0: spans[last].x0, x1: c.x + c.advance }
+            } else {
+                spans.append(TextSpan { x0: c.x, x1: c.x + c.advance })
+            }
+        }
+        return spans
+    }
+
+    /// Moves the line to start at source offset `to`, as when an edit above shifts its bytes unchanged.
+    public void relocate(ref this, to i64 at) {
+        let d = at - start
+        return if d == 0
+        start += d
+        until += d
+        for k in 0..clusters.length {
+            clusters[k].start += d
+            clusters[k].until += d
+        }
+        for k in 0..runs.length {
+            runs[k].start += d
+            runs[k].until += d
+        }
+        for k in 0..pieces.length {
+            pieces[k].start += d
+            pieces[k].until += d
+        }
+        for k in 0..glyphs.length {
+            glyphs[k].cluster += d
+        }
+        for k in 0..boxes.length {
+            boxes[k].at += d
+        }
+    }
+
+    TextStop emptyStop() => TextStop { offset: start }
+
+    static bool sameStop(TextStop a, as TextStop b) => a.offset == b.offset && a.affinity == b.affinity
+}
+
+/// An x-interval `[x0, x1)`.
+public struct TextSpan {
+    public f64 x0
+    public f64 x1
+}
+
+/// A line cut into clusters and pieces, waiting for its pieces' glyphs (`TextLayout.plan`).
+public struct TextLinePlan {
+    /// The line's bytes (a copy; at most one line).
+    public List<u8> bytes
+    public i64 start
+    public u8 baseLevel
+    /// The clusters in visual order, x not yet set.
+    public List<TextCluster> clusters
+    /// The pieces in visual order; `.text` and `.standIn` pieces wait for glyphs.
+    public List<TextPiece> pieces
+    public List<TextInlineBox> boxes
+    /// The visual index of each cluster in logical order.
+    List<i64> logical
+    /// The visual clusters of each piece: `[firsts[p], firsts[p + 1])`; a box piece has none.
+    List<i64> firsts
+    /// Each piece's glyphs as shaped, in visual order, clusters relative to the piece's shaped text.
+    List<ShapedGlyph> shaped
+    List<i64> shapedFrom
+    List<i64> shapedUntil
+
+    /// The bytes piece `k` is shaped as: the line's bytes for a `.text` piece, the stand-in for a `.standIn` one, none
+    /// for a tab or a box.
+    public List<u8> shapeText(i64 k) uses alloc {
+        var made = List<u8>()
+        let p = pieces[k]
+        if p.kind == TextPieceKind.text {
+            for i in (p.start - start)..(p.until - start) {
+                made.append(bytes[i])
+            }
+        } else if p.kind == TextPieceKind.standIn {
+            TextLayout.standIn(bytes[(p.start - start)..(p.until - start)], to: ref made)
+        }
+        return made
+    }
+
+    /// Whether piece `k` is shaped right to left.
+    public bool rtl(i64 k) => pieces[k].level % 2 == 1
+
+    /// Takes piece `k`'s glyphs (as the shaper gave them for `shapeText(k)`).
+    public void take(ref this, ReadOnlySpan<ShapedGlyph> glyphs, for i64 k) uses alloc {
+        shapedFrom[k] = shaped.length
+        for g in glyphs {
+            shaped.append(g)
+        }
+        shapedUntil[k] = shaped.length
+    }
+}
+
+/// Lays out lines (static: Bayān 0.5.6 tests do not see a new public free function).
+public struct TextLayout {
+    /// Cuts line `bytes` (no line break), which starts at source offset `start`, into grapheme clusters in visual
+    /// order and pieces, with `boxes` placed between them. An invalid UTF-8 byte is a cluster of its own.
+    public static TextLinePlan plan(ReadOnlySpan<u8> bytes, at i64 start, as BidiBase base, through ReadOnlySpan<TextInlineBox> boxes) uses alloc {
+        let paragraph = Bidi.resolve(bytes, as: base)
+        let line = paragraph.line(from: 0, until: bytes.length)
+        // Clusters in logical order, offsets relative to the line.
+        var logicalClusters = List<TextCluster>()
+        var i64 ch = 0
+        var i64 i = 0
+        while i < bytes.length {
+            var e = i + 1
+            if TextLayout.unitLength(bytes, at: i) > 1 || bytes[i] < 0x80 {
+                e = text.graphemeEnd(bytes, from: i)
+                // A cluster never swallows an invalid byte.
+                var j = i + TextLayout.unitLength(bytes, at: i)
+                while j < e {
+                    let u = TextLayout.unitLength(bytes, at: j)
+                    if u == 1 && bytes[j] >= 0x80 {
+                        e = j
+                    } else {
+                        j += u
+                    }
+                }
+            }
+            while ch + 1 < line.length && line.start(ch + 1) <= i {
+                ch += 1
+            }
+            logicalClusters.append(TextCluster { start: i, until: e, level: line.level(ch), kind: TextLayout.kindOf(bytes[i..e]) })
+            i = e
+        }
+        // Visual order: the runs left to right; a run's clusters are those starting in it, reversed when it is RTL.
+        var order = List<i64>()
+        for r in line.runs {
+            var a = TextLayout.firstAtOrAfter(logicalClusters.span, at: r.start)
+            let b = TextLayout.firstAtOrAfter(logicalClusters.span, at: r.until)
+            if r.level % 2 == 1 {
+                var k = b - 1
+                while k >= a {
+                    order.append(k)
+                    k -= 1
+                }
+            } else {
+                while a < b {
+                    order.append(a)
+                    a += 1
+                }
+            }
+        }
+        return TextLayout.planned(bytes, at: start, by: logicalClusters.span, as: order.span, for: paragraph.baseLevel, through: boxes)
+    }
+
+    /// The plan of clusters given in logical order (offsets relative to the line) drawn in `order`.
+    static TextLinePlan planned(ReadOnlySpan<u8> bytes, at i64 start, by ReadOnlySpan<TextCluster> logicalClusters, as ReadOnlySpan<i64> order, for u8 baseLevel, through ReadOnlySpan<TextInlineBox> boxes) uses alloc {
+        let n = logicalClusters.length
+        var clusters = List<TextCluster>()
+        var logical = List<i64>()
+        for k in 0..n {
+            logical.append(0)
+        }
+        for v in 0..n {
+            var c = logicalClusters[order[v]]
+            c.start += start
+            c.until += start
+            clusters.append(c)
+            logical[order[v]] = v
+        }
+        // Each box's place: before (`side` 0) or after (1) a visual cluster; -1 on an empty line.
+        var anchors = List<i64>()
+        var sides = List<i64>()
+        var placed = List<TextInlineBox>()
+        for b in boxes {
+            placed.append(b)
+            var at = -1
+            var side = 0
+            if n > 0 {
+                // The logical cluster ending at the box, else the one holding or starting at it.
+                var o = b.at - start
+                o = 0 if o < 0
+                o = bytes.length if o > bytes.length
+                let next = TextLayout.firstAtOrAfter(logicalClusters, at: o)
+                if next > 0 && (next == n || logicalClusters[next].start > o) && logicalClusters[next - 1].until > o {
+                    // Inside cluster next - 1: before it, on its leading side.
+                    at = logical[next - 1]
+                    side = clusters[at].isRtl ? 1 : 0
+                } else if next > 0 && logicalClusters[next - 1].until == o {
+                    at = logical[next - 1]
+                    side = clusters[at].isRtl ? 0 : 1
+                } else {
+                    at = logical[next < n ? next : n - 1]
+                    side = clusters[at].isRtl ? 1 : 0
+                }
+            }
+            anchors.append(at)
+            sides.append(side)
+        }
+        // Pieces in visual order.
+        var pieces = List<TextPiece>()
+        var firsts = List<i64>()
+        for k in 0..boxes.length {
+            TextLayout.addBox(k, to: ref pieces, at: ref firsts, by: placed.span, from: 0) if anchors[k] < 0
+        }
+        var v = 0
+        while v < n {
+            for k in 0..boxes.length {
+                TextLayout.addBox(k, to: ref pieces, at: ref firsts, by: placed.span, from: v) if anchors[k] == v && sides[k] == 0
+            }
+            let c = clusters[v]
+            var e = v + 1
+            if c.kind == TextPieceKind.text {
+                while e < n && clusters[e].kind == TextPieceKind.text && clusters[e].level == c.level && TextLayout.follows(clusters[e], from: clusters[e - 1]) && !TextLayout.boxAfter(e - 1, by: anchors.span, as: sides.span) {
+                    e += 1
+                }
+            }
+            var lo = clusters[v].start
+            var hi = clusters[v].until
+            for j in v..e {
+                lo = clusters[j].start if clusters[j].start < lo
+                hi = clusters[j].until if clusters[j].until > hi
+            }
+            pieces.append(TextPiece { start: lo, until: hi, level: c.level, kind: c.kind })
+            firsts.append(v)
+            for j in v..e {
+                for k in 0..boxes.length {
+                    TextLayout.addBox(k, to: ref pieces, at: ref firsts, by: placed.span, from: j + 1) if anchors[k] == j && sides[k] == 1 && j + 1 == e
+                    // A box after a cluster inside the piece cannot happen: `boxAfter` cut the piece there.
+                }
+            }
+            v = e
+        }
+        firsts.append(n)
+        var shapedFrom = List<i64>()
+        var shapedUntil = List<i64>()
+        for k in 0..pieces.length {
+            shapedFrom.append(0)
+            shapedUntil.append(0)
+        }
+        var copy = List<u8>()
+        for b in bytes {
+            copy.append(b)
+        }
+        return TextLinePlan {
+            bytes: move copy,
+            start: start,
+            baseLevel: baseLevel,
+            clusters: move clusters,
+            pieces: move pieces,
+            boxes: move placed,
+            logical: move logical,
+            firsts: move firsts,
+            shaped: List<ShapedGlyph>(),
+            shapedFrom: move shapedFrom,
+            shapedUntil: move shapedUntil,
+        }
+    }
+
+    /// Appends box `k` as a piece before visual cluster `v`.
+    static void addBox(i64 k, to ref List<TextPiece> pieces, at ref List<i64> firsts, by ReadOnlySpan<TextInlineBox> boxes, from i64 v) uses alloc {
+        let o = boxes[k].at
+        pieces.append(TextPiece { start: o, until: o, level: 0, kind: TextPieceKind.box, box: k })
+        firsts.append(v)
+    }
+
+    /// Whether a box sits between visual clusters `a` and `a + 1`.
+    static bool boxAfter(i64 a, by ReadOnlySpan<i64> anchors, as ReadOnlySpan<i64> sides) {
+        let b = a + 1
+        for k in 0..anchors.length {
+            return true if (anchors[k] == a && sides[k] == 1) || (anchors[k] == b && sides[k] == 0)
+        }
+        return false
+    }
+
+    /// Places a plan whose `.text` and `.standIn` pieces have their glyphs: cluster advances from the glyphs (a
+    /// ligature's shared, an empty cluster given `space`), tabs to the next stop every `tabWidth` spaces from the
+    /// line's start edge, boxes at their widths, then x left to right.
+    public static LaidLine finish(ref TextLinePlan plan, by f64 space, for i64 tabWidth) uses alloc {
+        let n = plan.clusters.length
+        var glyphCounts = List<i64>()
+        var sums = List<f64>()
+        for k in 0..n {
+            glyphCounts.append(0)
+            sums.append(0.0)
+        }
+        // The visual cluster of each shaped glyph.
+        var owners = List<i64>()
+        for g in 0..plan.shaped.length {
+            owners.append(0)
+        }
+        // Advances of text and stand-in clusters from their glyphs.
+        for p in 0..plan.pieces.length {
+            let piece = plan.pieces[p]
+            continue if piece.kind != TextPieceKind.text && piece.kind != TextPieceKind.standIn
+            let a = plan.firsts[p]
+            let b = plan.firsts[p + 1]
+            for g in plan.shapedFrom[p]..plan.shapedUntil[p] {
+                let glyph = plan.shaped[g]
+                // The visual cluster holding the glyph's first byte; a stand-in piece is one cluster.
+                let k = piece.kind == TextPieceKind.text ? TextLayout.clusterAt(plan.clusters.span, from: a, until: b, as: piece.level % 2 == 1, at: piece.start + glyph.cluster) : a
+                owners[g] = k
+                plan.clusters[k].advance += glyph.advance
+                sums[k] += glyph.advance
+                glyphCounts[k] += 1
+            }
+            if piece.kind == TextPieceKind.text {
+                TextLayout.shareLigatures(ref plan.clusters, by: ref glyphCounts, from: a, until: b, as: piece.level % 2 == 1)
+            }
+        }
+        for k in 0..n {
+            plan.clusters[k].advance = space if plan.clusters[k].kind != TextPieceKind.tab && plan.clusters[k].advance <= 0.0
+        }
+        // Tabs, walking from the start edge.
+        let stop = space * f64(tabWidth)
+        var f64 pos = 0.0
+        for j in 0..plan.pieces.length {
+            let p = plan.baseLevel == 1 ? plan.pieces.length - 1 - j : j
+            let piece = plan.pieces[p]
+            if piece.kind == TextPieceKind.box {
+                pos += plan.boxes[piece.box].width
+                continue
+            }
+            for k in plan.firsts[p]..plan.firsts[p + 1] {
+                if plan.clusters[k].kind == TextPieceKind.tab {
+                    plan.clusters[k].advance = stop > 0.0 ? TextLayout.tabFill(pos, by: stop) : space
+                }
+                pos += plan.clusters[k].advance
+            }
+        }
+        // x left to right; pieces and glyphs.
+        var glyphs = List<LaidGlyph>()
+        var f64 x = 0.0
+        for p in 0..plan.pieces.length {
+            let piece = plan.pieces[p]
+            plan.pieces[p].x = x
+            if piece.kind == TextPieceKind.box {
+                plan.boxes[piece.box].x = x
+                x += plan.boxes[piece.box].width
+                plan.pieces[p].width = plan.boxes[piece.box].width
+                continue
+            }
+            let a = plan.firsts[p]
+            let b = plan.firsts[p + 1]
+            plan.pieces[p].glyphFrom = glyphs.length
+            // Glyphs run from the piece's left with their advances; a cluster given a space's advance is padded after
+            // its last glyph.
+            var pen = x
+            let gEnd = plan.shapedUntil[p]
+            for g in plan.shapedFrom[p]..gEnd {
+                let s = plan.shaped[g]
+                let o = piece.kind == TextPieceKind.text ? piece.start + s.cluster : piece.start
+                glyphs.append(LaidGlyph { font: s.font, glyph: s.glyph, x: pen, dx: s.dx, dy: s.dy, cluster: o })
+                pen += s.advance
+                let k = owners[g]
+                if (g + 1 == gEnd || owners[g + 1] != k) && sums[k] <= 0.0 {
+                    pen += plan.clusters[k].advance - sums[k]
+                }
+            }
+            plan.pieces[p].glyphUntil = glyphs.length
+            for k in a..b {
+                plan.clusters[k].x = x
+                x += plan.clusters[k].advance
+            }
+            plan.pieces[p].width = x - plan.pieces[p].x
+        }
+        let runs = TextLayout.runsOf(plan.clusters.span, by: plan.logical.span)
+        return LaidLine {
+            start: plan.start,
+            until: plan.start + plan.bytes.length,
+            baseLevel: plan.baseLevel,
+            clusters: plan.clusters.take(),
+            runs: move runs,
+            pieces: plan.pieces.take(),
+            glyphs: move glyphs,
+            boxes: plan.boxes.take(),
+            width: x,
+            logical: plan.logical.take(),
+        }
+    }
+
+    /// Shares a ligature's advance: in visual clusters `[a, b)` of one piece, a cluster with no glyph takes an even
+    /// share of the glyph-holding cluster before it in the text.
+    static void shareLigatures(ref List<TextCluster> clusters, by ref List<i64> counts, from i64 a, until i64 b, as bool rtl) uses alloc {
+        // Walk in logical order: left to right for LTR, right to left for RTL.
+        var i64 j = 0
+        while j < b - a {
+            let k = rtl ? b - 1 - j : a + j
+            if counts[k] > 0 {
+                var e = j + 1
+                while e < b - a && counts[rtl ? b - 1 - e : a + e] == 0 {
+                    e += 1
+                }
+                if e > j + 1 {
+                    let share = clusters[k].advance / f64(e - j)
+                    for t in j..e {
+                        let m = rtl ? b - 1 - t : a + t
+                        clusters[m].advance = share
+                        counts[m] = 1
+                    }
+                }
+                j = e
+            } else {
+                j += 1
+            }
+        }
+    }
+
+    /// The visual cluster in `[a, b)` (one piece: logical order left to right, or right to left when `rtl`) holding
+    /// source offset `o`.
+    static i64 clusterAt(ReadOnlySpan<TextCluster> clusters, from i64 a, until i64 b, as bool rtl, at i64 o) {
+        // Binary search in logical order: index t is visual `a + t`, or `b - 1 - t` when `rtl`.
+        var i64 lo = 0
+        var hi = b - a - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            let k = rtl ? b - 1 - mid : a + mid
+            if clusters[k].start <= o {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return rtl ? b - 1 - lo : a + lo
+    }
+
+    /// The stand-in shaped for cluster `cluster`: a control picture for a C0 control (U+2400 + c) or DEL (U+2421),
+    /// `?` for a C1 control or an invalid byte.
+    public static void standIn(ReadOnlySpan<u8> bytes, to ref List<u8> made) uses alloc {
+        let b = bytes[0]
+        if b < 0x20 || b == 0x7F {
+            made.append(0xE2)
+            made.append(0x90)
+            made.append(b == 0x7F ? u8(0xA1) : u8(0x80 + b))
+            return
+        }
+        made.append(0x3F)
+    }
+
+    /// The kind of cluster `cluster`.
+    public static TextPieceKind kindOf(ReadOnlySpan<u8> bytes) {
+        let b = bytes[0]
+        return TextPieceKind.tab if b == 9 && bytes.length == 1
+        return TextPieceKind.standIn if b < 0x20 || b == 0x7F
+        return TextPieceKind.standIn if TextLayout.unitLength(bytes, at: 0) == 1 && b >= 0x80
+        return TextPieceKind.standIn if b == 0xC2 && bytes.length >= 2 && bytes[1] >= 0x80 && bytes[1] <= 0x9F
+        return TextPieceKind.text
+    }
+
+    /// The width from `x` to the next tab stop, stops every `stop` points: a whole `stop` on one. Within a millionth
+    /// of a stop counts as on it (Midad's `tabFill`: advances summed in floats miss a stop by an ulp).
+    public static f64 tabFill(f64 x, by f64 stop) {
+        let w = stop - (x - f64(i64(x / stop)) * stop)
+        return w < stop * 0.000001 ? w + stop : w
+    }
+
+    /// The byte length of the well-formed UTF-8 code point at `i`, 1 for a byte that does not start one.
+    public static i64 unitLength(ReadOnlySpan<u8> s, at i64 i) {
+        let b = s[i]
+        var i64 k = 1
+        var u8 lo = 0x80
+        var u8 hi = 0xBF
+        if b >= 0xC2 && b <= 0xDF {
+            k = 2
+        } else if b >= 0xE0 && b <= 0xEF {
+            k = 3
+            lo = b == 0xE0 ? u8(0xA0) : u8(0x80)
+            hi = b == 0xED ? u8(0x9F) : u8(0xBF)
+        } else if b >= 0xF0 && b <= 0xF4 {
+            k = 4
+            lo = b == 0xF0 ? u8(0x90) : u8(0x80)
+            hi = b == 0xF4 ? u8(0x8F) : u8(0xBF)
+        }
+        return 1 if i + k > s.length
+        return 1 if k > 1 && (s[i + 1] < lo || s[i + 1] > hi)
+        for j in 2..k {
+            return 1 if s[i + j] < 0x80 || s[i + j] > 0xBF
+        }
+        return k
+    }
+
+    /// The index of the first of `clusters` (logical order) starting at or after `offset`.
+    static i64 firstAtOrAfter(ReadOnlySpan<TextCluster> clusters, at i64 offset) {
+        var i64 lo = 0
+        var hi = clusters.length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if clusters[mid].start < offset {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// Whether `c`, drawn right after `before` at the same level, continues it in the text.
+    static bool follows(TextCluster c, from TextCluster before) => before.isRtl ? c.until == before.start : c.start == before.until
+
+    /// Maximal visual stretches of one level whose clusters follow each other in the text.
+    static List<TextRun> runsOf(ReadOnlySpan<TextCluster> visual, by ReadOnlySpan<i64> logical) uses alloc {
+        var runs = List<TextRun>()
+        let n = visual.length
+        var i64 k = 0
+        while k < n {
+            let level = visual[k].level
+            var e = k + 1
+            while e < n && visual[e].level == level && TextLayout.follows(visual[e], from: visual[e - 1]) {
+                e += 1
+            }
+            let a = visual[k]
+            let b = visual[e - 1]
+            runs.append(TextRun { start: a.start < b.start ? a.start : b.start, until: a.until > b.until ? a.until : b.until, level: level })
+            k = e
+        }
+        return runs
+    }
+
+    /// A line from hand-set levels and advances, one cluster per code point of `bytes` (an invalid byte is one): for
+    /// tests, with no grapheme, width or bidi rules (Midad's `fixedRow`). `levels` and `advances` hold one entry per
+    /// cluster in logical order; visual order is UAX #9 L2 over the levels. Panics on an advance not above 0.
+    public static LaidLine fixed(ReadOnlySpan<u8> bytes, at i64 start, as ReadOnlySpan<u8> levels, by ReadOnlySpan<f64> advances, u8 baseLevel = 0) uses alloc {
+        var logicalClusters = List<TextCluster>()
+        var i64 i = 0
+        while i < bytes.length {
+            let k = TextLayout.unitLength(bytes, at: i)
+            logicalClusters.append(TextCluster { start: i, until: i + k, level: 0 })
+            i += k
+        }
+        let n = logicalClusters.length
+        panic($"TextLayout.fixed: {n} clusters, {levels.length} levels") if levels.length != n
+        panic($"TextLayout.fixed: {n} clusters, {advances.length} advances") if advances.length != n
+        for c in 0..n {
+            panic($"TextLayout.fixed: advance {advances[c]} at cluster {c}") if advances[c] <= 0.0
+            logicalClusters[c].level = levels[c]
+            logicalClusters[c].advance = advances[c]
+        }
+        let order = TextLayout.reordered(logicalClusters.span)
+        let noBoxes = List<TextInlineBox>()
+        var plan = TextLayout.planned(bytes, at: start, by: logicalClusters.span, as: order.span, for: baseLevel, through: noBoxes.span)
+        var f64 x = 0.0
+        for k in 0..n {
+            plan.clusters[k].x = x
+            x += plan.clusters[k].advance
+        }
+        let runs = TextLayout.runsOf(plan.clusters.span, by: plan.logical.span)
+        return LaidLine {
+            start: start,
+            until: start + bytes.length,
+            baseLevel: baseLevel,
+            clusters: plan.clusters.take(),
+            runs: move runs,
+            pieces: List<TextPiece>(),
+            glyphs: List<LaidGlyph>(),
+            boxes: List<TextInlineBox>(),
+            width: x,
+            logical: plan.logical.take(),
+        }
+    }
+
+    /// The visual order of `clusters`, given in logical order with their levels (UAX #9 L2): entry `k` is the logical
+    /// index of the cluster drawn `k`-th from the left.
+    static List<i64> reordered(ReadOnlySpan<TextCluster> clusters) uses alloc {
+        let n = clusters.length
+        var order = List<i64>()
+        var u8 highest = 0
+        var u8 lowest = 255
+        for k in 0..n {
+            order.append(k)
+            let level = clusters[k].level
+            highest = level if level > highest
+            lowest = level if level < lowest
+        }
+        return order if n == 0
+        let lowestOdd = lowest | 1
+        var lv = highest
+        while lv >= lowestOdd {
+            var i64 k = 0
+            while k < n {
+                if clusters[order[k]].level >= lv {
+                    var e = k
+                    while e < n && clusters[order[e]].level >= lv {
+                        e += 1
+                    }
+                    var p = k
+                    var q = e - 1
+                    while p < q {
+                        let t = order[p]
+                        order[p] = order[q]
+                        order[q] = t
+                        p += 1
+                        q -= 1
+                    }
+                    k = e
+                } else {
+                    k += 1
+                }
+            }
+            lv -= 1
+        }
+        return order
+    }
+}
+
+/// Lays out line `bytes` (no break) from source offset `start` with `shaper`: plan, shape each piece, finish. The
+/// space advance is `shaper`'s for " ".
+public LaidLine layTextLine<S>(ref S shaper, from ReadOnlySpan<u8> bytes, at i64 start, as BidiBase base, by f64 size, for i64 tabWidth, through ReadOnlySpan<TextInlineBox> boxes) where S : ITextShaper uses alloc {
+    var plan = TextLayout.plan(bytes, at: start, as: base, through: boxes)
+    var glyphs = List<ShapedGlyph>()
+    for k in 0..plan.pieces.length {
+        let kind = plan.pieces[k].kind
+        continue if kind != TextPieceKind.text && kind != TextPieceKind.standIn
+        let text = plan.shapeText(k)
+        glyphs.clear()
+        shaper.shape(text.span, at: size, rtl: plan.rtl(k), to: ref glyphs)
+        plan.take(glyphs.span, for: k)
+    }
+    glyphs.clear()
+    shaper.shape(" ".bytes, at: size, rtl: false, to: ref glyphs)
+    var f64 space = 0.0
+    for g in glyphs {
+        space += g.advance
+    }
+    return TextLayout.finish(ref plan, by: space, for: tabWidth)
+}

@@ -31,12 +31,17 @@ Edit this file; never edit the shim.
 | `docs/specs/<NNN>-<slug>/` | `<NNN>-{spec,plan,tasks}.md` for durable work | Per spec |
 | `docs/plans/2026-12-09-<NNN>-<slug>.md` | Approved plans with no spec | Per plan |
 | `docs/architecture/<NNN>-<slug>.md` | Design and architecture notes | Repo |
+| `tests/<area>-<topic>.test.byn` | Public-API and law tests, flat (only top-level files compile); naming in `docs/conventions.md` "Test layout" | Repo |
+| `src/<module>/<file>.test.byn` | Tests that need the module's private names | Repo |
+| `src/kit/ui/testkit/` | Fakes, harnesses, fuzz and datasets that Lawh's and apps' tests reuse (`tests/` is invisible to apps) | Repo |
+| `testdata/<area>/` | Test inputs and text goldens; picture goldens in `testdata/golden/<suite>/` (still `tests/golden/` until decision 008's moves) | Repo |
 | `docs/decisions/2026-12-09-<NNN>-<slug>.md` | Decision records, superseded not edited | Repo |
 | `docs/laws/<NNN>-<slug>.md` | Rules that must never break, each proven by a tagged test. Human owns the claim, `/prove` owns the proof | Repo |
 | `docs/constitution.md` | Binding rules for this project | Repo |
 | `docs/conventions.md` | Naming, git flow, cleanup interface | Repo |
 | `docs/lessons/for-ai.md` | **Read first. Append when you learn a gotcha** | Repo |
 | `docs/lessons/for-humans.md` | Same, for people | Repo |
+| `docs/samples/` | Large local data files for benchmarks (git-ignored; README lists them) | Repo |
 | `benchmarks/` | Every bench and comparison run's numbers (`runs/*.jsonl`) and reports. Append-only | Repo |
 | `scripts/cleanup/<work>.ps1` \| `.sh` | Cleanup scripts, written for the user to run, never run | Per work |
 

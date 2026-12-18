@@ -1,0 +1,189 @@
+// Spec 017 T10a: declared damage rects (`PaintInput.damage`, `Renderer.setDamage`) and L043, declared damage covers
+// the change. Headless, in the manner of LAWH_DAMAGE_CHECK=1: every frame is drawn twice, once only inside its
+// damage onto the last frame's pixels and once whole, and the two must be equal pixel for pixel.
+import kit.ui.node
+import kit.ui.raster
+import kit.ui.render
+import kit.ui.render.contract
+import kit.ui.testkit
+
+/// A small deterministic generator (xorshift32).
+struct RdmgRng {
+    u32 s
+
+    i32 below(ref this, i32 n) {
+        s = s ^ (s << 13)
+        s = s ^ (s >> 17)
+        s = s ^ (s << 5)
+        return i32(s % u32(n))
+    }
+}
+
+/// The two pictures of one window: drawn by damage only, and drawn whole.
+struct RdmgCheck {
+    PixelBuffer partial
+    PixelBuffer whole
+    Software sw
+
+    static RdmgCheck make(i32 w, by i32 h) uses alloc {
+        return RdmgCheck { partial: PixelBuffer.make(w, by: h), whole: PixelBuffer.make(w, by: h),
+                           sw: Software.make(GlyphSource.synthetic(), by: 1 << 20) }
+    }
+
+    /// Renders a frame, draws it both ways, and says whether the pictures agree.
+    bool frame(ref this, ref Renderer rd, for ref Table t) uses alloc {
+        let f = rd.render(ref t, at: partial.width, by: partial.height, for: Rgba { r: 255, g: 255, b: 255, a: 255 })
+        return drawn(f, from: rd.chunks.span)
+    }
+
+    /// Draws a frame rendered elsewhere both ways, and says whether the pictures agree.
+    bool drawn(ref this, Frame f, from ReadOnlySpan<Chunk> chunks) uses alloc {
+        let w = partial.width
+        let h = partial.height
+        sw.draw(f, from: chunks, to: ref partial)
+        if f.damage.length > 0 {
+            var all = List<Rect>()
+            all.append(Rect { x: 0, y: 0, w: w, h: h })
+            let full = Frame { width: w, height: h, clear: f.clear, damage: move all, order: f.order.copy(), recorded: 0 }
+            sw.draw(full, from: chunks, to: ref whole)
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let a = partial.pixel(i32(x), at: i32(y))
+                let b = whole.pixel(i32(x), at: i32(y))
+                return false if a.r != b.r || a.g != b.g || a.b != b.b || a.a != b.a
+            }
+        }
+        return true
+    }
+}
+
+/// A rect prim of `r` in a colour picked by `k`.
+RectPrim rdmgPrim(Rect r, by i32 k) => RectPrim { rect: r, fill: Rgba { r: u8(40 * (k % 6)), g: u8(200 - 30 * (k % 5)), b: 90, a: 255 },
+                                                   radius: 0, borderWidth: 0, border: Rgba { r: 0, g: 0, b: 0, a: 0 } }
+
+/// A random rect inside 80 × 60.
+Rect rdmgRect(ref RdmgRng g) {
+    return Rect { x: g.below(70), y: g.below(50), w: 1 + g.below(20), h: 1 + g.below(15) }
+}
+
+/// An empty paint input over `r`.
+PaintInput rdmgInput(Rect r, for bool clips) uses alloc {
+    let clear = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    return PaintInput { rect: r, background: clear, borderWidth: 0, borderColor: clear, radius: 0, clips: clips,
+                        runs: List<GlyphRun>() }
+}
+
+test "L043: declared damage covers the change: random rect edits drawn by damage equal whole frames" {
+    var t = Table.make()
+    var rd = Renderer.make(GlyphSource.synthetic())
+    var check = RdmgCheck.make(80, by: 60)
+    let band = try t.append(.generic, to: t.root)
+    try rd.setPaint(ref t, for: band, to: rdmgInput(Rect { x: 5, y: 4, w: 66, h: 50 }, for: true))
+    // `fade` paints nothing and has no extent: only its opacity reaches its children's pixels
+    let fade = try t.append(.generic, to: band)
+    try rd.setPaint(ref t, for: fade, to: rdmgInput(Rect { x: 0, y: 0, w: 0, h: 0 }, for: false))
+    var nodes = List<NodeId>()
+    var olds = List<Rect>()           // each node's one rect prim
+    var g = RdmgRng { s: 2463534242 }
+    for k in 0..4 {
+        let n = try t.append(.generic, to: fade)
+        nodes.append(n)
+        let r = rdmgRect(ref g)
+        olds.append(r)
+        var prims = List<RectPrim>()
+        prims.append(rdmgPrim(r, by: i32(k)))
+        try rd.setRects(ref t, for: n, to: move prims)
+    }
+    assert check.frame(ref rd, for: ref t)
+    var i64 declaredFrames = 0
+    for step in 0..400 {
+        let k = i64(g.below(4))
+        let n = nodes[k]
+        let what = g.below(10)
+        if what < 7 {
+            // a paint-only change with its damage declared: the old and new rects
+            let r = rdmgRect(ref g)
+            var prims = List<RectPrim>()
+            prims.append(rdmgPrim(r, by: i32(step)))
+            try rd.setRects(ref t, for: n, to: move prims)
+            var d = List<Rect>()
+            d.append(olds[k])
+            d.append(r)
+            try rd.setDamage(ref t, for: n, to: move d)
+            olds[k] = r
+            declaredFrames += 1
+        } else if what < 9 {
+            // a geometry change of a painted box with damage declared too small: the extents must win
+            var input = rdmgInput(rdmgRect(ref g), for: false)
+            input.background = Rgba { r: 10, g: 10, b: u8(g.below(250)), a: 255 }
+            var prims = List<RectPrim>()
+            prims.append(rdmgPrim(olds[k], by: i32(step)))
+            input.rects = move prims
+            try rd.setPaint(ref t, for: n, to: move input)
+            var d = List<Rect>()
+            d.append(Rect { x: 0, y: 0, w: 1, h: 1 })
+            try rd.setDamage(ref t, for: n, to: move d)
+        } else {
+            // an ancestor moves its clip or changes its opacity: children's declared damage must not stand
+            if g.below(2) == 0 {
+                try rd.setRect(ref t, for: band, to: Rect { x: 2 + g.below(8), y: 2 + g.below(8), w: 60 + g.below(15), h: 45 + g.below(10) })
+            } else {
+                var o = rdmgInput(Rect { x: 0, y: 0, w: 0, h: 0 }, for: false)
+                o.opacity = 0.25 + 0.25 * f64(g.below(4))
+                try rd.setDecoration(ref t, for: fade, to: move o)
+            }
+            var d = List<Rect>()
+            d.append(Rect { x: 0, y: 0, w: 1, h: 1 })
+            try rd.setDamage(ref t, for: n, to: move d)
+        }
+        assert check.frame(ref rd, for: ref t)
+    }
+    assert declaredFrames > 200
+}
+
+test "L043: a too-small declared rect is caught by the whole-versus-damage compare" {
+    var t = Table.make()
+    var rd = Renderer.make(GlyphSource.synthetic())
+    var check = RdmgCheck.make(40, by: 30)
+    let n = try t.append(.generic, to: t.root)
+    var prims = List<RectPrim>()
+    prims.append(rdmgPrim(Rect { x: 2, y: 2, w: 10, h: 10 }, by: 1))
+    try rd.setRects(ref t, for: n, to: move prims)
+    assert check.frame(ref rd, for: ref t)
+    var moved = List<RectPrim>()
+    moved.append(rdmgPrim(Rect { x: 20, y: 10, w: 10, h: 10 }, by: 1))
+    try rd.setRects(ref t, for: n, to: move moved)
+    var d = List<Rect>()
+    d.append(Rect { x: 20, y: 10, w: 10, h: 10 })     // the new rect only: the old one's pixels go stale
+    try rd.setDamage(ref t, for: n, to: move d)
+    assert !check.frame(ref rd, for: ref t)
+}
+
+test "T10a declared damage is used once: the next undeclared change damages the extents again" {
+    var t = Table.make()
+    var rd = Renderer.make(GlyphSource.synthetic())
+    var check = RdmgCheck.make(40, by: 30)
+    let n = try t.append(.generic, to: t.root)
+    var prims = List<RectPrim>()
+    prims.append(rdmgPrim(Rect { x: 2, y: 2, w: 10, h: 10 }, by: 1))
+    try rd.setRects(ref t, for: n, to: move prims)
+    assert check.frame(ref rd, for: ref t)
+    var recolored = List<RectPrim>()
+    recolored.append(rdmgPrim(Rect { x: 2, y: 2, w: 10, h: 10 }, by: 2))
+    try rd.setRects(ref t, for: n, to: move recolored)
+    var d = List<Rect>()
+    d.append(Rect { x: 2, y: 2, w: 10, h: 10 })
+    try rd.setDamage(ref t, for: n, to: move d)
+    let f = rd.render(ref t, at: 40, by: 30, for: Rgba { r: 255, g: 255, b: 255, a: 255 })
+    assert f.damage.length == 1 && f.damage[0] == Rect { x: 2, y: 2, w: 10, h: 10 }
+    var moved = List<RectPrim>()
+    moved.append(rdmgPrim(Rect { x: 20, y: 10, w: 10, h: 10 }, by: 2))
+    try rd.setRects(ref t, for: n, to: move moved)
+    let g = rd.render(ref t, at: 40, by: 30, for: Rgba { r: 255, g: 255, b: 255, a: 255 })
+    var i64 area = 0
+    for r in g.damage {
+        area += r.area
+    }
+    assert area == 200                                 // old and new extents, not the stale declared rect
+}

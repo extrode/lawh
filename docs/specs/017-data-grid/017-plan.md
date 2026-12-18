@@ -283,7 +283,8 @@ GridOrder   { ColumnOrder?[] cols; Chunks? group; i32 tieCol; List<i32> tieRank;
   - all but a few names share ~24 key bytes past `L` (one odd name keeps `L` small): step 5 reloads the run three
     times, one random arena read per row each (≈ 10 ns with overlapping misses, ×2 in Bayān): + ≈ 60 ms at 1M and
     + ≈ 0.6 s at 10M, so ≈ 180 ms and ≈ 2.1 s, **over R44's text row by 20% and 5%**. Stated in R46, not budgeted:
-    the owner accepts it or widens the text row (spec Open questions).
+    the owner accepts it or widens the text row (spec Open questions). **Answered:** accepted with visible-first
+    sorting (below, decision 009): a full build is a background finish, and the click shows the first screen.
 - **Pool** (review point 4): `SlabPool` makes `orderCacheMb / (4.125 B × capacity)` slabs once; columns take and
   return slabs; LRU picks the column to evict; the shown column's slab is pinned. Capacity doubles while streaming;
   each doubling re-makes the pool and abandons the old slabs (bounded: a geometric sum), avoided by `expect:`.
@@ -350,6 +351,7 @@ GridOrder   { ColumnOrder?[] cols; Chunks? group; i32 tieCol; List<i32> tieRank;
 | Text keys disagree with the collator, or with Finder | Two orders | L054 against `ucol_strcoll`; Finder differences recorded by T8a's parity tool |
 | A pool result lands after the user changed the selection | A click undone | Generation check, remap re-run inline (R58), L056 fuzz |
 | A pool result lands after the user scrolled or opened, committed or cancelled the editor | View jumps back; editor lost or reopened | Anchor, active, editor and top row mapped from their current model ids at apply, hover hit-tested (R58), T10c |
+| A visible-first sort leaves placeholders under a deep scroll at 10M for 1–2 s (decision 009) | Blank rows while sorting | Final scroll bar and selection at once; hands-on 12; rank-range window job if needed (spec Open questions) |
 | Names sharing a long key prefix (`IMG_2026_12_18_…`) | Fresh text sort over R44 | Common prefix skipped in the pack; equal-prefix runs re-sorted in place on later arena bytes; worst case stated in R46 |
 
 ### Review of revision 2 (Neon, 2026-12-18): NO-GO; response
@@ -390,3 +392,80 @@ unchanged.
 
 No requirement, task or law was renumbered; no law was added (L057 stays free). Tasks: T1c added (done), T8b's
 and T10c's tests extended.
+
+## Visible-first sort (decision 009, 2026-12-18): NO-GO answered, pending re-review
+The owner's answer to the third review's worst case: sort what is visible first and let the rest come later.
+`docs/decisions/2026-12-18-009-visible-first-sort.md` has the reasons, the choices and the comparison with Finder and
+Flat; spec R44 (budget and behavior), R46 (cancellation, streaming), R48 and R58 (provisional reorders). Neon
+returned NO-GO on five points; each is answered in the decision's "Review" table and fixed below. **The fixes
+are pending re-review.** It changes the click path and the build's end; keys and pool are unchanged.
+
+### Click path (`grid-order.byn`, `grid.byn`)
+```
+click on a header
+├─ cached key (slab present)          → R49 fast path or pass, as before (≤ 16.7 ms)
+├─ n ≤ gridSyncSortRows (50,000), or
+│  T8b's rate puts the build < 6 ms   → full build inline, one reorder (no provisional view)
+└─ else visible-first
+   1. sortGeneration += 1 (the shared Arc<Atomic<i64>>): any running build stops within ~1 ms
+   2. firstScreen: inline if n × the key type's measured worst rate ≤ 6 ms (numbers ≈ 1.2M, text ≈ 250k
+      by the estimates), else the first pool job
+   3. provisional gridReorder: known rows [v0, v0 + k), others RowKind.pending
+   4. full build on the pool (R46) over the n₀ rows frozen at the click, progress through TaskProgress;
+      ticks don't cancel it or reorder its column; the tie slab it packed against stays pinned;
+      no tie merge runs during a first-screen pass or the pack, and neither starts during one
+   5. catch-up: one R48 merge of the chunks frozen since n₀ and the queued key changes
+   6. final gridReorder (R58 mapping; view rows for rows reached on placeholders); announcement if the
+      busy mark showed or AX focus touched a pending row
+```
+- **`firstScreen(by:, descending:, keep:, from: snapshot, rows: k)`** → `GridFirstScreen { ids, start, before,
+  count }` in buffers made once: `ids` the k model ids in view order from view row `start`; `before` the anchor
+  row's exact view row (rows before it, plus group headers); `count` the view's row count (kept rows plus
+  headers). The anchor row is the editor's row when the editor is open, else the active row, else none. One pass
+  over **every** row: per row one compare against the heap's worst by (group ascending, key in the direction,
+  tie rank ascending), R47's order; text compares the prefix lane and reads arena bytes only on a tie with the
+  worst; kept rows and group codes counted. Chunks are visited best bound first (min ascending, max descending;
+  ≤ 2,500 entries), which only fills the heap early; a chunk is skipped only with no filter, no grouping and no
+  anchor (then `count` = n). With an anchor: two heaps (a rows before it, b after) and a counter of rows before
+  it; without one: one heap of the k first rows. k = visible rows + 2 × 4 overscan, ≤ 128.
+- **`sortState(col:)`** → `.idle`, `.firstScreen`, `.building(rowsPlaced)`, `.done`: the grid's busy mark (after
+  300 ms) and the AX announcement read it.
+- **Provisional view.** `GridOrderView` gains a known range: `rowKind(v)` is `.pending` outside it, `modelAt(v)`
+  null there; `viewOf(id)` answers for known rows and returns null for the rest. R58's mapping at either landing:
+  a top row (with its offset), active row or anchor with a model id maps through `viewOf`; one on a pending row
+  has no id and is kept by view row (the final order fills it). A row selected before the sort but not in the
+  first screen is held as a **hidden id** (not at its old view row) and shown at the final landing.
+- **Grid side.** `grid-window` never asks `ICells` for a pending row; `grid-paint` draws its row fill and grid
+  lines, and one "Sorting…" run centred on the visible pending area of the body band (the text node's runs
+  change only when that area does). `grid-select` holds moves and selections onto pending rows as view rows
+  (they are final positions) and resolves them to model ids at the final landing. Hidden ids count as selected
+  for R12: a plain click, ⌘A, Esc or a plain arrow replaces the selection and drops them; ⌘-click toggles one row
+  and keeps them; ⇧-click and ⇧-arrows extend from the anchor and keep rows outside the range. Type-select keeps its prefix
+  and posts `find` at the landing; copy and drag of rows queue until it. The scroll range is `count × rowHeight`
+  from the first reorder, and the offset puts `before` where the active row was (or a third from the top), or 0.
+- **AX.** Pending rows stay in the table (the row count is unchanged); a pending row's primary cell (first in
+  display order) has the value "Sorting" (catalog), its other cells none. The publisher gains an announcement
+  note (`AXAnnouncementRequested`, the localized "Sorted by <column>"), posted at the final landing only if the
+  busy mark showed (over 300 ms) or the AX focus or VoiceOver cursor was on a pending row.
+- **Streaming (R46, R48).** The build's input is the chunk-handle snapshot at the click; it is cancelled only by
+  the sort generation. Meanwhile ticks still merge the tie column (a new slab and `tieRank`), so the build pins
+  the old tie slab and releases it after its gather; the shown column's pending run grows and key changes are
+  queued; the build's job then chains one R48 merge (O(n + k)) before the final reorder. **`tieRank` readers and
+  writers never overlap** (second re-review): `GridOrder` starts every job, so it starts no tie merge (tick or
+  rename) while a first-screen pass or a pack runs (`sortState` `.firstScreen` or `.building` before its pack
+  ends), and starts neither while a tie merge is in flight; n₀ is the tie column's row count when the pack starts.
+  No memory (a double-buffered `tieRank` was rejected: 4 B a row, 40 MB at 10M); while streaming, at most one tie
+  merge's wait or one tick's delay (≈ 10 ms at 1M, ≈ 0.1 s at 10M).
+- **Reversal mid-build.** The first screen is recomputed for the new direction; every view-row hold (top, active
+  or anchor row on a placeholder, selections and moves on pending rows) is dropped, model-id and hidden-id
+  selections stay, and the viewport comes from the anchor row, else the top. The provisional view
+  stays at n₀ rows until then (≤ R44's full-order time).
+- **Cost.** One extra pass (≈ 4–5 ms at 1M, ≈ 25 ms at 10M in Bayān; ≈ 25 ms and ≈ 0.15 s for text whose prefix
+  lane ties), two reorders instead of one, ≈ 25 KB of reused buffers; nothing per row.
+
+### What T8 (in progress, lead-api-if08) needs
+Nothing to ship T8: `sort`, `filter` and `remap` keep their API and their buffers. T8d then adds, beside them:
+`firstScreen` over the same key access T8 sorts by (numbers through the index, text through collation keys), the
+two heaps as buffers made in the constructor, and the sort generation and `sortState`. Over T8's flat key arrays
+the pass is one plain scan; the chunk visit order and skipping come with T8a's chunks.
+`RowKind.pending` is added to `grid.byn` by T10d, not T8.

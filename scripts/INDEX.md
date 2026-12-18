@@ -86,6 +86,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/research/grid-bench/native-bench.sh` | data grid research (docs/architecture/015): builds and benches the native candidates in |
 | `scripts/research/grid-bench/web-bench.mjs` | data grid research (docs/architecture/015): benches each web grid under ~/Developer/research/grids/<name>/ in |
 | `scripts/research/grid-bench/web-serve.sh` | data grid research (docs/architecture/015): builds every web candidate in ~/Developer/research/grids for |
+| `scripts/screen-stop.sh` | stop a screen run: the with-screen.sh job holding /tmp/screen-runner.lock, any other with-screen.sh, every |
 | `scripts/site-build.mjs` | build the website (lawh.extrode.com) from site/content/ into an output directory, default dist/site/. |
 | `scripts/site-build.sh` | build the website (lawh.extrode.com) from site/ into dist/site/, then check every internal link. |
 | `scripts/site-check-examples.sh` | compile the whole-file Bayān examples on the website (site/content) against this Lawh. |
