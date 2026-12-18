@@ -48,7 +48,7 @@ counts=tests/conformance-counts.test.byn
 datalines() { grep -v '^[[:space:]]*#' "$1" | grep -v '^[[:space:]]*$' | grep -v '^@' || true; }
 expect_count() {
   local name=$1 want=$2 have
-  have=$(sed -n "s/^const $name: i64 = \([0-9]*\)\$/\1/p" "$counts")
+  have=$(sed -n "s/^const i64 $name = \([0-9]*\)\$/\1/p" "$counts")
   [ "$have" = "$want" ] || fail "$counts: $name is '$have', $(echo "$want") data lines in the file"
 }
 [ -f "$counts" ] || fail "no $counts"
