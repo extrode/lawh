@@ -40,7 +40,9 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
 - [ ] T10 `grid-window.byn` and `GridRunCache` over a fake shaper: window shift on scroll and on append, fill only new
   cells, LRU bound, collision check. Proves R5, R41 (cache side), L040, L034 (text calls and shapes equal at 1k and
   1M).
-- [x] T10a Renderer damage rects: `PaintInput.damage: List<Rect>?` (`render/paint.byn`). On a paint-only change with
+- [x] T10a (with T10b, built once as spec 018 T2b, which also reuses the presenter's run lists and stops
+  copying unchanged primitives; tick both specs; T10a's part done, T10b and the rest of 018 T2b open) Renderer damage
+  rects: `PaintInput.damage: List<Rect>?` (`render/paint.byn`). On a paint-only change with
   `damage` set, `Renderer.render` appends the rects, cut by the node's clip, instead of the old and new extents
   (`recorder.byn:244-250`); geometry changes, first records and removals keep extents. Tests: a headless
   whole-versus-damage-only compare over random rect edits; a too-small rect is caught. Wire `LAWH_DAMAGE_CHECK=1`
@@ -142,27 +144,44 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
 - [ ] T30 Windows: Win32 ListView (`LVS_OWNERDATA`) twin and UIA Grid and Table patterns (spec 016 phase 4).
 
 ## Phase 7 — Revision 2: instant sort, streaming load, rename (added 2026-12-18)
-Spec R44–R57, plan "Revision 2", study `docs/architecture/020-flat-and-file-pilot.md`. Each task is lettered after
+Spec R44–R58, plan "Revision 2", study `docs/architecture/020-flat-and-file-pilot.md`. Each task is lettered after
 the task it builds on and runs in that task's phase; it is listed here so the tasks above keep their lines.
 - [x] T1a Revision 2 of spec, plan and tasks; study 020 (Flat, the File Pilot prototypes, Dalil).
-- [ ] T2a Laws L044–L045 as `docs/laws/<NNN>-<slug>.md`, `status: proposed` (scope `src/kit/ui/control/grid-keys.byn`,
+- [x] T1b Revision 2 after Neon's review (NO-GO, seven points): R45–R50 rewritten, R58, R53 safety rules, laws
+  L054–L056; response in the plan.
+- [x] T1c Third review fixes (NO-GO, four points): R46's build (group as a partition, the wide rank lane in the
+  slab, equal-prefix runs), R45 and R37 key memory, R58 current state at apply; response in the plan.
+- [ ] T2a Laws L054–L056 as `docs/laws/<NNN>-<slug>.md`, `status: proposed` (scope `src/kit/ui/control/grid-keys.byn`,
   `grid-order.byn`).
 - [ ] T3a Streaming CSV reader for the demo (RFC 4180, UTF-8, batches of ≥ 1 screen of rows into `rowsChanged`), and
   a fixture writer for the file-browser columns (name, size, kind, modified, 1M and 10M rows; names with digit
   runs, case, Arabic). Check: Flat's 255 MB sample reads to 1,004,894 rows × 28.
-- [ ] T8a `grid-keys.byn`: `GridTextKeys` (arena, offsets, prefix), number and code keys, f64 mapping. Proves R45,
-  L044 (against a copy of Dalil's `naturalCompare`); records key build µs per name.
-- [ ] T8b Permutation cache in `grid-order.byn`: per-column build with pass skipping and text prefix radix, tie-run
-  bitset, group partition and tie key (R47), free and run-wise reversal, the fused arrange pass with filter bitset,
-  selection remap and group header rows, `orderCacheMb` LRU. Proves R46, R47, R49, L045 (against Dalil's
-  `arranged()` at small n); records `perm_build_ms`, `sort_cached_ms`, `sort_reverse_ms` headless at 1M and 10M.
-- [ ] T8c Upkeep: append into pending runs and throttled merges, key change by compaction and merge, stale columns
-  and background rebuild, arena compaction. Proves R48, L045 under random append and rename scripts.
+- [ ] T8a `grid-keys.byn`: first check that a frozen list can cross to the compute pool on Bayān 0.5.6 (else fixed
+  shared buffers); `GridKeyChunk` (freeze when full and per tick, block table, coalescing), `GridTextKeys` on ICU
+  (`libicucore` FFI: `ucol_open`, `ucol_setAttribute`, `ucol_getSortKey`, `ucol_strcoll`), number and code keys,
+  f64 mapping. A Swift tool sorts the corpus with `localizedStandardCompare:` and the differences go to
+  `benchmarks/reports/`. Proves R45, L054; records key µs and key bytes per name.
+- [ ] T8b Orders in `grid-order.byn`: the slab pool (fixed, recycled, never dropped; allocation count flat over 1,000
+  sorts with evictions), `tieRank`, the packed build (group partition in the pack, narrow and wide with the rank
+  lane in the slab, in-place MSD, in-cache LSD, text run fix-up with the common-prefix skip and in-place recursion
+  on later arena bytes; tests that grouping survives every key including a full-range `i64` and `f64` under groups,
+  that 1M names sharing a 20-byte prefix, all but ten sharing one, and 100k equal names sort correctly with the
+  bucket scratch never over 1 MB, timed against R46's worst cases), runs bitset, free and run-wise reversal, the O(1) fast
+  path with binary-searched selection, the one-pass arrange (filter, group headers, selection and identity remap),
+  `GridOrderView`. Proves R46, R47, R49, L055 (against a reference sort, and Dalil's `arranged()` on ASCII names);
+  records `perm_build_ms`, `sort_cached_ms`, `sort_reverse_ms` headless at 1M and 10M, which re-set R44's numbers.
+- [ ] T8c Upkeep: pending runs per frozen chunk, tick merges (tie column first, `tieRank` rewritten, then the shown
+  column), key change by chunk copy, compaction and merge, stale columns rebuilt in place. Proves R48, L055 under
+  random append and rename scripts; records the memory abandoned per rename on 0.5.6.
 - [ ] T9a Pool jobs for builds and merges (one per column, latest generation wins), background build of name,
   modified and size after a load, inline threshold for cached arranges. Proves R44 (UI handler ≤ 12 ms meanwhile).
-- [ ] T10c Streaming in the window: the anchor rule, refill only window rows whose model id changed after a merge,
-  sorting during a stream. Proves R50 (headless: first frame after the first batch; the top row's model id stays at
-  its screen row across 100 merges).
+- [ ] T10c Reorders and streaming in the grid: `ui.gridReorder`, `ICells.rowId` keying the window cache, the
+  generation check with inline re-remap, the top-row anchor, sorting during a stream. Tests: R58's test (1M rows in
+  100 shuffled batches into a name-sorted view; selected, anchor, active and editor model ids, editor text and caret
+  unchanged after every merge; ⇧-click range equal to a reference sort's); a click landing between a pool pass and
+  its application is kept; a scroll, an editor opened and an edit cancelled in that gap are kept, with hover under
+  the pointer (R58, third review); the first frame after the first batch. Proves R50, R58, L056 (fuzz); records
+  `reorder_ms`.
 - [ ] T11a Cell decorations (`marks`: icon, bar, dots) in `grid-paint` and the window cache, LTR and RTL goldens, R7
   cut with decorations. Proves R54.
 - [ ] T12c Growing column and density: leftover width, `grow` cleared by a drag, row-height and font changes keeping
@@ -172,7 +191,7 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   R52 (looks).
 - [ ] T20b `setArrowsSelect(false)`; Space, ⌫ and ⌘⌫ left to the app. Proves R57.
 - [ ] T22a Inline rename keys: F2, the second-click rule, Tab and ⇧Tab posting `editNext`, `setEditColumn`,
-  `setEditInvalid`; commit re-sorted by name through `GridOrder.changed`. Proves R51; records `rename_commit_ms`.
+  `setEditInvalid`; commit re-sorted by name through `GridOrder.changed` and one reorder (R58). Proves R51; records `rename_commit_ms`.
 - [ ] T22b Preview column APIs: column-wide `cellsChanged` in O(window), hand edits in the preview column, filter
   to the selection and back; the demo's reference batch rename (find and replace, counter, conflict check on the
   pool, apply with re-sort). Proves R52, R53 (grid side); records `rename_preview_ms`, `rename_check_ms`,
@@ -181,6 +200,10 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   table): `sort_cached_ms`, `sort_reverse_ms`, `sort_fresh_ms`, `first_rows_ms`, `full_load_ms`,
   `sort_after_load_ms`, `stream_dropped_frames`, cold and warm; Flat's own load and sort recorded as `app: flat`.
   Gate: R44, R50. Hands-on items 7 and 8.
-- [ ] T27a Handoff to Dalil on the board: columnar keys beside `entries` (R45), `Arrangement` → `GridOrder` calls
-  (R44's split), selection as grid rows instead of a `List<string>` of names, `RenamePlan` asked per visible row for
-  the preview column, `editNext` for Tab-to-next rename, `arranged()` kept as the test oracle.
+- [ ] T27a Handoff to Dalil on the board: key chunks beside `entries`, frozen as the listing streams (R45);
+  `Arrangement` → `GridOrder` calls (R44's split) and `rowId` = `modelAt`; selection as grid rows instead of a
+  `List<string>` of names, kept across reorders by R58; `RenamePlan` asked per visible row for the preview column;
+  `editNext` for Tab-to-next rename; names compared with the same ICU collator (its `naturalCompare` is ASCII-only
+  and becomes the oracle for ASCII names only); and R53's safety rules 1–9 for the executor, with its tests. Post
+  the Bayān std asks (exclusive and swapping rename, NFC and full case folding, volume case sensitivity) on the
+  board as blocking for Dalil's batch rename, not for the grid.

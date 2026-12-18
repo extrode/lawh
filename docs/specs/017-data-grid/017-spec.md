@@ -1,6 +1,8 @@
 # 017 — Data grid
 Status: draft (2026-12-18); nothing built. Revised 2026-12-18 for instant sort, streaming load and rename
-(R44–R57; study `docs/architecture/020-flat-and-file-pilot.md`).
+(R44–R58; study `docs/architecture/020-flat-and-file-pilot.md`), and again after Neon's review of that
+revision (NO-GO, seven points; response at the end of `017-plan.md`), and after a third review (NO-GO, four
+points: R37, R45, R46, R58; response at the end of `017-plan.md`).
 Created: 2026-12-18
 
 Research and verdict: `docs/architecture/015-data-grid-research.md` (build our own, canvas-style). First user: Dalil
@@ -108,18 +110,19 @@ public struct CellMarks {
 }
 ```
 
-The order helper, `kit.ui.control.GridOrder` (R19, revised by R44–R49; headless, the app calls it):
+The order helper, `kit.ui.control.GridOrder` (R19, revised by R44–R49 and R58; headless, the app calls it):
 ```
-var o = GridOrder(rows: n)                                  // buffers sized to n, grown never shrunk
-o.setKey(col: 0, text: keys)        // keys: GridTextKeys (sort-key bytes + u64 prefix per row, R45)
-o.setKey(col: 1, i64: sizes)        // or f64:, or code: (u16, the app's rank of each code)
-o.setGroup(codes)                   // u8 per row: folders first, or a group-by bucket (R47); null for none
-o.setTie(col: 0)                    // the stable secondary key, ascending under either direction (R47)
-o.arrange(by: 1, descending: true, keep: filterBits)   // -> a ticket; the result lands as a GridOrder event
-o.modelAt(viewRow) -> i64           // O(1); what ICells.text uses to find the row
-o.append(from: n, by: k)            // rows streamed in (R48); keys for them already set
+var o = GridOrder(rows: n, expect: m)       // pool sized by orderCacheMb (R46); expect avoids regrowth
+o.setKey(col: 0, text: chunks)      // frozen GridKeyChunks: ICU sort-key bytes + u64 prefix per row (R45)
+o.setKey(col: 1, i64: chunks)       // or f64:, or code: (u16, the app's rank of each code)
+o.setGroup(chunks)                  // u8 per row: folders first, or a group-by bucket (R47); none by default
+o.setTie(col: 0)                    // the secondary key, ascending under either direction (R47)
+o.arrange(by: 1, descending: true, keep: filterBits, from: snapshot)   // snapshot: selection, anchor, active,
+                                    //   edit, hover and top rows as model ids; -> a ticket, lands as an event
+o.frozen(chunk)                     // a key chunk froze (R45): its rows join the order at the next tick (R48)
 o.changed(rows: ids)                // keys of k rows changed: a rename (R48)
-o.remap(selection) -> GridSelection // R20, fused into arrange when passed to it (R49)
+let v = o.view()                    // GridOrderView: rowKind, modelAt (data rows), groupAt, groupCount, viewOf
+ui.gridReorder(grid, to: result)    // R58: the new order with its remapped selection, atomically
 ```
 
 Building and changing (on `Ui`, like `list`):
@@ -128,7 +131,7 @@ Building and changing (on `Ui`, like `list`):
 `UiList`), `ui.gridReset(grid)` (order or filter changed: everything new), `ui.setSelection(grid, to:)`,
 `ui.focusCell`, `ui.scrollToCell`, `ui.beginEdit(grid, row:, col:)`, `ui.gridEditor(grid) -> NodeId?` (the overlaid
 field, for its existing setters). The frame call is `uiFrame(ref ui, to:, through: ref cells)` as for lists.
-Revision 2 adds `ui.rowLook(grid, name) -> i32`, `ui.gridIcon`, `ui.gridDotColors` (R52, R54),
+Revision 2 adds `ICells.rowId` and `ui.gridReorder` (R58), `ui.rowLook(grid, name) -> i32`, `ui.gridIcon`, `ui.gridDotColors` (R52, R54),
 `ui.setArrowsSelect(grid, on)` (R57), and `ui.setEditColumn(grid, col)` and `ui.setEditInvalid(grid, on)` (R51).
 
 What the user did comes back as `control` events (spec 011 R7a), `source` the grid: `select`, `activate` (x row,
@@ -138,7 +141,7 @@ y col; −1 for the header or empty space; the pointer's window point is the eve
 `editNext` (text, x row, y col: Tab or ⇧Tab during an edit, R51).
 
 ## Requirements
-R39–R43 were added in review and R44–R57 in revision 2 (both 2026-12-18); each sits under its topic, so numbers are
+R39–R43 were added in review and R44–R58 in revision 2 (both 2026-12-18); each sits under its topic, so numbers are
 not in order. Where a revision-2 requirement tightens an older one, the older one says so. Each is checked by a test named in `017-tasks.md`, headless where it can be (UiTest, spec 014), natively where it
 can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz, window 1400 × 900 pt, the research
 dataset (`cell(r, c)`, 1M × 30), release build, warm.
@@ -171,7 +174,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
 - R41 **Streaming appends.** `rowsChanged(grid, from: rowCount, by: k)` appends `k` rows: the scroll offset, the
   selection and the window's cached cells stay; only the scroll range and the rows that entered the window change.
   Appending 1,000 rows a second to a 1M-row grid drops no frame. Keeping the view pinned to the bottom is the app's
-  job (`scrollToCell` after the append when it was at the end); the grid does not follow by itself.
+  job (`scrollToCell` after the append when it was at the end); the grid does not follow by itself. **Only for an arrival-order view** (rows
+  appended at the view's end): in a sorted or filtered view, streamed rows are merged all through the view and reach
+  the grid as reorders (R58), never as `rowsChanged`.
 
 ### Columns
 - R8 **Resize.** Dragging a header divider resizes the column live, not below `minWidth`; each step is drawn within
@@ -229,8 +234,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     frees a dropped list, so a fresh array per sort would grow memory by 4n bytes each time. The sort reads keys
     through the index (no key copy).
   - **Numbers.** Sort 1M rows on one numeric key ≤ 200 ms (≤ 2 s at 10M), off the UI thread; filter 1M rows on one
-    equality ≤ 20 ms (≤ 50 ms at 10M). **Tightened by R44** for sorts: a cached key in the next frame, a fresh key
-    ≤ 100 ms at 1M and ≤ 1 s at 10M. The UI thread stays responsive meanwhile (spec 013: no handler over 12 ms) and
+    equality ≤ 20 ms (≤ 50 ms at 10M). **Tightened by R44** for sorts: a cached key in the next frame, a fresh number
+    key ≤ 100 ms at 1M and ≤ 1 s at 10M (text ≤ 150 ms and ≤ 2 s). The UI thread stays responsive meanwhile (spec 013: no handler over 12 ms) and
     a superseded sort's result is dropped (L032).
 - R20 **Selection across a reorder.** `gridReset` keeps the selection by view index unless the app restores it:
   `GridOrder.remap(selection, from: old, to: new)` maps it through the two index arrays in O(n) on the compute pool
@@ -240,82 +245,186 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   range, and the first half selected then a sort by an unrelated key is one 125 KB bitset, not 250k ranges; either
   remap takes ≤ 50 ms at 1M. A remap after a *sort* is fused into the sort's pass and costs no separate time (R49).
 
-### Instant sort and streaming load (revision 2; doc 020)
-- R44 **Instant sort, and who owns what.** On the reference host, at 1M rows, from the header click to the drawn
-  frame with the new order:
-  - a **cached** key (its permutation is in the cache, R46), either direction: ≤ 16.7 ms, i.e. the next frame,
-    selection kept (R49) and no frame dropped;
-  - **reversing** the current key: the same ≤ 16.7 ms;
-  - a **fresh** key (no permutation yet): ≤ 100 ms, the UI handling every event meanwhile (spec 013: no handler
-    over 12 ms) and the old order drawn until the new one lands;
-  - at 10M: cached ≤ 100 ms, fresh ≤ 1 s.
-  Flat copies the whole table per sort (`CREATE TABLE … ORDER BY`, doc 020 §1); none of this copies a value.
-  **Ownership.** The `table` control still only draws view rows (R18). **Dalil** (the app) owns its rows, their
-  columnar keys (it fills them as rows are read, with the kit's key builders), its `Arrangement` and the mapping from
-  it to `GridOrder` calls (key, direction, folders first or group-by as the group code, the filter as a bitset), its
-  rename planner, and its old `arranged()` as the test oracle. **`GridOrder`** (kit) owns the permutations: the
-  key builders (R45), the cache (R46), groups and ties (R47), upkeep on append and key change (R48), the view pass
-  with filter and selection (R49), the buffers, and the compute-pool jobs. It never holds or copies a value: only
-  `i32` positions, bitsets and the keys the app handed it.
-- R45 **Typed columnar keys, collation done once.** A key column is one of `i64` (sizes, times), `f64` (mapped to
-  an order-preserving `u64`), `code` (`u16` per row with the app's rank per code: kind), or **text**. A text key is
-  built once per row when the row arrives, by `GridTextKeys.add(s, natural:, caseless:)`: a byte string whose plain
-  byte order is the app's comparison (natural digit runs, caseless, then the raw bytes so the order is total),
-  stored in one byte arena with offsets, plus its first 8 bytes as a `u64` prefix column. No string is compared
-  during a sort. Cost ≤ 0.5 µs a key (≤ 500 ms of compute-pool time for 1M names, spread over the load). The keys
-  agree with Dalil's `naturalCompare` exactly (L044); memory is the app's (R37).
-- R46 **A permutation cache.** For each key column used, `GridOrder` keeps its full ascending permutation (`i32`
-  per row, ties in tie-key order, grouped by R47's code) and a **tie-run bitset** (1 bit per row: "this row starts a
-  new key value"). Built:
-  - **numbers and codes:** stable LSD radix sort over the tie key's order, 8 bits a pass, **skipping every pass
-    whose histogram has one bucket** (sizes below 2^40 take 5 passes, a folder's times 5–6, a code 1–2);
-  - **text:** LSD radix on the `u64` prefix, then each run of equal prefixes (rare, short) ordered by comparing the
-    rest of the key bytes;
-  - on the compute pool, one job per column; columns build in parallel when the pool has more than one worker.
-  **Reversing** never sorts: with no ties in a group (names in one folder), the view walks the permutation backward
-  within each group (`modelAt` is O(1), zero work, zero memory); with ties, one sequential O(n) pass emits the
-  tie runs in reverse order, each run kept forward (no key is read; ≤ 4 ms at 1M), and the result is cached as that
-  column's descending permutation. The cache holds the shown order and, by least recent use, as many columns as
-  fit `orderCacheMb` (default 64 MB: every Dalil column at 1M, one or two at 10M). After a listing completes, the
-  name, modified and size columns are built in the background in that order, so the first click on them is
-  already cached.
-- R47 **Groups and a stable secondary key.** The order is (group code, key, tie key). The group code is the app's
+### Instant sort and streaming load (revision 2; doc 020; revised after review 2026-12-18)
+- R44 **Instant sort, and who owns what.** On the reference host, from the header click to the drawn frame with the
+  new order, selection kept (R49):
+
+  | Case | 1M rows | 10M rows |
+  |---|---|---|
+  | cached key, either direction, no filter, selection empty, all or ≤ 4,096 rows (fast path, R49) | ≤ 16.7 ms | ≤ 16.7 ms |
+  | cached key with a filter, group headers or a larger selection (one O(n) pass, R49) | ≤ 16.7 ms | ≤ 100 ms |
+  | fresh number or code key (R46) | ≤ 100 ms | ≤ 1 s |
+  | fresh text key (R46) | ≤ 150 ms | ≤ 2 s |
+
+  During a fresh build the UI handles every event (spec 013: no handler over 12 ms) and draws the old order. The
+  10M rows are kept from the first draft only with the arithmetic of the plan's "Build" (about 0.3–0.4 s of memory
+  traffic for a number key at 10M, ×2 for Bayān), and are re-set by T8b's headless numbers before any gate; the
+  text row is the research prototype's 1.8 s at 10M (doc 015), not better. Flat copies its whole table per sort
+  (doc 020 §1); nothing here copies a value.
+  **Ownership.** The `table` control still only draws view rows (R18). **Dalil** owns its rows, their key chunks
+  (R45; it fills them as rows are read, with the kit's key builders), its `Arrangement` and its mapping to
+  `GridOrder` calls (key, direction, folders first or group-by as the group code, the filter as a bitset), its
+  rename planner and executor (R53), and its old `arranged()` as an oracle for ASCII names. **`GridOrder`** (kit)
+  owns the orders: key builders (R45), the column cache and buffer pool (R46), groups and ties (R47), upkeep on
+  append and key change (R48), the arrange pass and its view adapter (R49), and the compute-pool jobs. It holds no
+  value: only `i32` positions, `u64` work lanes, bitsets, and read-only access to the app's frozen key chunks.
+- R45 **Keys: typed, chunked, frozen, collated once.**
+  - **Types.** `i64` (sizes, times), `f64` (mapped to an order-preserving `u64`), `code` (`u16` with the app's rank
+    per code: kind), **text** (sort-key bytes in an arena with `i32` offsets, plus the key's first 8 bytes as a `u64`
+    prefix).
+  - **Chunks** (review point 5: a growing `List` cannot be shared with compute workers while the app appends). Keys
+    live in chunks of at most 65,536 rows. The chunk being filled is the app's own; it is **frozen** (made
+    immutable and shared, never written again) when full, at each 100 ms merge tick while rows stream (so a slow
+    stream still shows its rows within 100 ms), and when the stream ends. Pool jobs read only frozen chunks; rows
+    not yet frozen are not in a sorted view until the next tick (an arrival-order view shows them at once, R41).
+    Small chunks frozen at ticks are coalesced, on the pool, into one chunk per 4,096-row block once the block is
+    full; the small ones are then abandoned (Bayān 0.5.6 frees nothing), at most once per slowly streamed row's
+    key, never on a fast stream (chunks fill between ticks). A row's chunk is found in O(1): a table per 4,096-row
+    block gives its chunk; only the last, unfilled block may need a short forward probe. Each job gets a snapshot
+    of the chunk handles (≤ 2,500 at 10M; the only per-job allocation). T8a first confirms that Bayān 0.5.6 lets a
+    frozen list cross to the compute pool (BYN2780); if it can't, chunks become fixed-size shared buffers made
+    once and filled before sharing.
+  - **Collation (review point 6; decision).** Text keys are **ICU sort keys** (`ucol_getSortKey`) from the system's
+    ICU (`libicucore` on macOS; `libicu` on Linux; `icu.dll` on Windows 10 1903+), with the user's sort locale,
+    `UCOL_NUMERIC_COLLATION` on, strength **secondary** (case-insensitive, accent-sensitive, width-insensitive),
+    then a `0x01` byte and the name's NFC UTF-8 bytes so the order is total. Why ICU: it is the only option that
+    gives byte keys (sorting by `memcmp` and radix, R46) with Unicode-wide collation, on every OS Lawh targets, from
+    the OS; CFString has compare only (no key), so CFString-derived keys would be ranks from a comparison sort,
+    about 20M `CFStringCompare` FFI calls at 1M (seconds) and O(log n) calls per appended row; ASCII folding (the
+    first draft, and Dalil's `naturalCompare`) sorts "Éclair" after "zebra", separates أحمد from احمد, and reads
+    Arabic-Indic digits as text. With ICU: É sorts with E, hamza-on-alef forms are a secondary difference so they
+    sit together, digits of every script compare by value. Cost: one `ucol_getSortKey` per row on arrival (UTF-16
+    from a reused buffer, no string kept), ≤ 1 µs a name. Key size (third review, point 3): the ICU part about
+    1.5–2× the name's UTF-8 at secondary strength, plus the `0x01` byte and the NFC name itself, so about 2.5–3×
+    the name in all (51–61 bytes for a 20-byte name); with the 4-byte offset and the 8-byte prefix, 63–73 bytes a
+    row: ≈ 63–73 MB for 1M names of 20 bytes, ≈ 0.63–0.73 GB at 10M (T8a measures), the app's memory (R37).
+  - **Where v1 differs from Finder** (`localizedStandardCompare:`): Finder's exact options (punctuation and space
+    weights, its own ICU version and tailoring) are not public, so equality is not claimed. T8a's parity tool sorts
+    a corpus (Latin with accents, Arabic with hamza forms and Arabic-Indic digits, CJK, emoji, punctuation, digit
+    runs with leading zeros) with both and records every difference in `benchmarks/reports/`; the owner decides
+    whether any needs a tailoring. Known before measuring: ICU sorts punctuation as non-ignorable by default.
+  - **Risk.** Apple ships no ICU headers in the SDK, and `libicucore` is not documented public API (used by many
+    apps through their own declarations; Bayān's FFI does the same). Fallback: CFString ranks built on the pool
+    after the load, slower to first sort (plan, Risks).
+  - Keys agree with `ucol_strcoll` under the same attributes and are total (L054).
+- R46 **Column cache in a fixed buffer pool.**
+  - **What a cached column holds.** `asc`: its ascending order (`i32` per row) by (group, key, tie rank); `runs`: one
+    bit per row, set where a new (group, key) starts; optionally `desc`, the descending order, when that column
+    has ties and a slab is free. 4.125 bytes a row, 8.125 with `desc` (review point 4): 8.1 MB per column at 1M,
+    81 MB at 10M.
+  - **Pool (review point 4: Bayān 0.5.6 never frees a dropped list).** All `asc` and `desc` arrays are slabs of a
+    pool made once with `orderCacheMb / (4.125 × capacity)` slabs, never dropped: evicting a column or dropping a
+    `desc` returns its slab to the pool's free list. Default `orderCacheMb` = 64 MB: 15 slabs of
+    4.125 MB at 1M (all four Dalil columns in both directions use 8), **1 slab at 10M** (the shown column only; a
+    reversal with ties then runs R49's pass into `next` instead of a cached `desc`). Apps that sort 10M rows by several keys raise it
+    (each slab 41 MB). Capacity grows by doubling as rows stream in; each growth re-makes the pool once, so the
+    abandoned memory is bounded by the final size (a geometric sum), and an app that passes the expected count
+    (`GridOrder(rows:, expect:)`) pays none.
+  - **Build** (fresh key; plan "Build", review point 2; third review points 1 and 2). The order is (group, key, tie
+    rank). The **group is never packed** into the `u64` (a `u8` group plus a 64-bit number or an 8-byte text prefix
+    is 72 bits): a **sequential** pass over rows (no gather) writes each row into its group's segment of the work
+    lane (a counting pass over the `u8` group codes first; ≤ 256 write streams, 2 under "folders first"), so the
+    group is the outermost partition and no later pass can undo it. In a segment each row is one `u64`,
+    `(key bits | tie rank)` when they fit in 64 bits (narrow), else the full key or text prefix with the rank in an
+    `i32` lane beside it (wide: text, wide numbers); the wide rank lane is the destination slab's own `asc`
+    array, so it costs no memory. Each segment is sorted by an in-place MSD pass on its top active byte, then each
+    bucket (≤ 64k rows, in cache) by LSD on the rest, the rank included, skipping bytes with one value; values are
+    unique (the rank is in them), so the order is fully defined without stability. One gather at the end maps
+    ranks to rows (in place in the slab on the wide path). Text: the pack reads the 8 key bytes after the
+    column's common key prefix (its length kept per chunk at freeze, as min and max are), so names that all share
+    a long prefix cost one sequential arena read; a run of equal 8-byte values over 64k rows recurses: in-place MSD
+    on its next 8 arena bytes, skipping bytes the whole run shares, until each run is ≤ 64k rows; such a run is
+    ordered by arena bytes, then rank, in the bucket scratch (≤ 64k × 12 B = 768 KB); a run whose keys all ended
+    (equal names) is ordered by rank alone, by the same MSD-then-LSD on the rank lane. No step's scratch grows with
+    a run. Scratch: the work lane, 8 B a row, plus 1 MB of bucket scratch; R19's `scratch` is not used by builds.
+    Worst cases for R44 (arithmetic, T8b measures both): every name sharing a 20-byte prefix costs one extra
+    sequential arena read, ≈ 135 ms at 1M and ≈ 1.6 s at 10M, inside R44; a run of all but a few rows sharing ~24
+    key bytes past the column's common prefix (the skip then can't apply) costs three random arena reads per row,
+    ≈ 180 ms at 1M and ≈ 2.1 s at 10M, **over R44's text row**, stated here and not budgeted.
+  - **Tie rank.** `GridOrder` keeps `tieRank` (`i32` per row: each row's position in the tie column's order), the
+    rank used by builds and by R48's merges (review point 4). 4 B a row.
+  - Builds run on the compute pool, one job per column; after a listing completes, name, modified and size are built
+    in the background in that order while slabs are free.
+- R47 **Groups and a stable secondary key.** The order is (group code, key, tie rank). The group code is the app's
   (`u8` per row: folders before files under "folders first", or the group-by bucket, R27), kept in its order under
-  either direction, as Dalil's `comesBefore` does (`entry.byn:22-32`). The tie key (Dalil: the name; for rows from
-  several folders, the path) stays **ascending under either direction**, and a final tie by row id makes the order
-  total. So reversing a sort by size lists equal sizes A→Z both ways, as Dalil's `arranged()` does today.
+  either direction, as Dalil's `comesBefore` does (`entry.byn:22-32`). The tie key (Dalil: the name; rows from
+  several folders: the path) stays **ascending under either direction**; the tie column's own tie is the row id, so
+  the order is total. Reversal: with no ties in a group (names in one folder), the view walks `asc` backward within
+  each group, O(1) per row; with ties, R49's pass emits the runs in reverse, each run forward, or the cached `desc`
+  is used.
 - R48 **Incremental upkeep.**
-  - **Append** (a streamed batch of k rows, R41): the batch is sorted alone (radix, O(k)) into a pending run per
-    cached column; the shown column merges its pending run into its permutation (one O(n + k) pass on the pool) at
-    most every 100 ms while rows stream, and at the end; other columns merge when next shown or when the pending
-    run passes n/8 rows. Total merge work over a whole load stays O(n log n).
-  - **Key change** (a rename, a size change from file watching): the k changed rows are dropped from each affected
-    permutation in one compaction pass, sorted alone and merged back: O(n + k log k), ≤ 10 ms for k ≤ 10,000 at
-    1M, for the shown column; other columns are marked stale and rebuilt in the background. A tie-key change (a
-    rename) re-merges only the runs it touched in the other columns; the run bitset finds them.
-  - The maintained order always equals a fresh stable sort of the current keys (L045).
-- R49 **One pass per arrange.** `arrange` composes, in one sequential O(n) pass over the chosen permutation, the
-  direction (R46), the filter (a membership bitset the app builds once per filter text; the pass only tests bits),
-  and the selection remap: the selection is held, before the pass, as a bitset of model rows; the pass writes the
-  new view selection and finds the active row's new position. The view keeps the active row where it was on screen
-  if it is still in the result, else the top. Cost ≤ 6 ms at 1M (inline on the UI thread up to 1M rows, on the pool
-  above), leaving the frame's other ≤ 8 ms (R35) for the window's new cells.
-- R50 **Streaming load: rows on screen before the load ends.** A listing arrives as batches through
-  `rowsChanged(from: rowCount, by: k)` (R41); the grid draws whatever has arrived, in the current arrangement.
+  - **Append.** Each time a key chunk freezes, its rows are sorted alone (R46 build, k rows) into a pending run per
+    column; at most every 100 ms the tie column merges first (O(n + k) on the pool), `tieRank` is rewritten from it,
+    then the shown column merges by (group, key, tie rank). Existing rows keep their relative order in every merge,
+    so the ranks stay consistent. Other columns merge when next shown or when pending passes n/8. Each merge of the
+    shown column is a **reorder** of the view (R58), never `rowsChanged`.
+  - **Key change** (a rename, a size change from file watching): the k rows are dropped in one compaction pass,
+    sorted alone and merged: O(n + k log k), ≤ 10 ms for k ≤ 10,000 at 1M on the shown column; other columns are
+    marked stale and rebuilt in the background (their slabs kept). A rename changes the tie rank: `tieRank` is
+    rewritten after the tie column's merge, and other columns' touched runs (found through `runs`) are re-sorted.
+    A key change is also a reorder (R58).
+  - The kept order always equals a fresh sort of the current frozen keys (L055).
+- R49 **Arrange: an O(1) fast path, else one pass; a view adapter.** `arrange(by:, descending:, keep:, selection:)`:
+  - **Fast path, O(1) in n:** no filter, no group headers, and a selection that is empty, all, or ≤ 4,096 rows: the
+    shown order *is* the column's slab (`asc`, `desc`, or `asc` walked backward); nothing is copied. Each selected
+    row's new place is found by binary search on (group, key, tie rank) in the slab: O(k log n).
+  - **Otherwise one sequential pass** over the slab (forward, backward or run-reversed) into `next`: tests the
+    filter bitset, writes the group header rows, and turns the selection (held for the pass as a model-row bitset)
+    into the new view selection. ≤ 6 ms at 1M (inline up to 1M, a pool job above), leaving the frame's ≤ 8 ms for
+    new cells (R35).
+  - **Identity carried through** (review point 1): with the selection, the pass (or the fast path) maps the anchor,
+    the active row, the editor's row, the hovered row and the top visible row from their **model ids** before to
+    their view rows after. Rows a filter removed leave the selection; an editor whose row was filtered out is
+    cancelled (R23).
+  - **View adapter** (review point 7). `GridOrderView` answers `rowKind(viewRow)` (`.data` or `.group`, the value
+    `ICells.rowKind` returns, `grid.byn:25-26`), `modelAt(viewRow)` for data rows only, `groupAt(viewRow)` and
+    `groupCount(g)` for headers, and `viewOf(modelRow)`. No negative ids: a group header is a row kind, not a model
+    row.
+- R58 **Reorders are atomic and keep identity** (review point 1, CRITICAL). A sorted merge (R48) inserts rows all
+  through the view, so `rowsChanged(from: rowCount, by: k)` (R41) is correct **only for an arrival-order view**. Any
+  other change of order (sort, reversal, filter, streamed merge, key change) reaches the grid as one call between
+  frames: `ui.gridReorder(grid, to: GridReorder { rowCount, selection, anchor, active, editRow, hoverRow, topRow,
+  topOffset })`, all in the new view's rows, from R49. Nothing of the old view survives it by index:
+  - the window cache keys its cells by `ICells.rowId(grid, row)` (new, optional; default the view row; Dalil:
+    `modelAt`), so rows still in the window keep their shaped text and only entering ids are asked (R5);
+  - the editor stays on its file, with its text, caret and marked text (R23); a ⇧-click after the reorder extends
+    from the anchor's file to the clicked one in the current order;
+  - **generations:** a pass computed on the pool from a snapshot carries its **selection** generation; its
+    selection is applied only if the grid's selection has not changed since; otherwise only the selection remap
+    re-runs with the current selection (≤ 3 ms at 1M; the order is reused), so a click made while a merge was in
+    flight is never undone;
+  - **current state at apply** (third review, point 4): the anchor, the active row, the editor's row and the top
+    visible row (with its offset) are never taken from the snapshot: at apply each is mapped from the grid's
+    **current** model id through the result's `viewOf` (binary search in the slab on the fast path; on a pass,
+    the model-to-view inverse the pass leaves in R19's `scratch`), and the hovered row is hit-tested again from
+    the pointer. A scroll, or an editor opened, committed or cancelled, while a merge is in flight therefore
+    survives it; scrolling does not bump the generation, so a user scrolling through a streamed 10M load still
+    sees every merge;
+  - the top visible row keeps its screen position (R50) unless the view was at the top untouched.
+  Test (T10c): 1M rows streamed in 100 shuffled batches into a name-sorted view; three files selected, one being
+  renamed in the editor with typed text, the anchor on a fourth; after every merge the selected, anchor, active and
+  editor **model ids** are unchanged, the editor's text and caret are unchanged, and a ⇧-click selects exactly the
+  rows between the anchor's and the clicked file in a reference sort. With a pool result held back between its
+  pass and its application (third review, point 4): a scroll of 500 rows, an editor opened on another file, and
+  an edit cancelled, each made in the gap; after the apply the top visible row is the model id scrolled to, at
+  its screen position, the editor is open on the file it was opened on (closed after the cancel), and the hovered
+  row is the one under the pointer. L056 states it for every reorder.
+- R50 **Streaming load: rows on screen before the load ends.** A listing arrives in batches; in an arrival-order view
+  through `rowsChanged` (R41), in a sorted view through R48's merges and R58's reorders.
   - **First rows:** the first frame with rows is drawn ≤ 50 ms after the first batch (≥ 1 screen of rows) reaches
-    the app.
-  - **While streaming** the order is provisional: R48 merges at most every 100 ms; the top visible row stays at its
-    screen position (the scroll offset follows it) unless the view is at the top and the user hasn't scrolled, as
-    Finder fills a window. Selection, an edit in progress and the scroll bar stay usable throughout. Sorting during
-    the stream works: it sorts what has arrived and keeps merging.
+    the app: in a sorted view the first chunk is frozen early for it (R45), sorted alone (≤ 2 ms for 64k rows) and
+    shown.
+  - **While streaming** the order is provisional, reordered at most every 100 ms; the top visible row stays at its
+    screen position (R58) unless the view is at the top and untouched, as Finder fills a window. Selection, edits,
+    scrolling and sorting all work meanwhile.
   - **Against Flat, on the same file and machine** (doc 020 §1; Flat draws nothing until its import ends): the
     1,004,894 × 28 sample CSV (255 MB), read by the demo's streaming reader (T3a), versus Flat's release build with
     its parse cache cleared (cold) and present (warm):
     - `first_rows_ms` ≤ 150 ms cold and ≤ 50 ms warm: under Flat's whole load, 0.92 s cold
       (`001-plan.md:106`) and 300–400 ms warm (owner);
-    - `full_load_ms` (all rows in, shown column merged, the grid idle) below Flat's measured cold and warm load
+    - `full_load_ms` (all rows in, the shown column merged, the grid idle) below Flat's measured cold and warm load
       (target ≤ 0.8 s cold, ≤ 250 ms warm);
-    - `sort_after_load_ms`: the first sort by name, modified or size after `full_load_ms` meets R44's cached bound.
+    - `sort_after_load_ms`: the first sort by name, modified or size after `full_load_ms` meets R44's cached row.
     Cold means the OS file cache purged (`purge`) and the app not running, for both. Flat's own numbers come from a
     Windows machine; T16a measures it on the reference host before the bar is set.
 
@@ -346,7 +455,7 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   a run of renames needs no mouse. A refused commit keeps the editor open with its text, and
   `ui.setEditInvalid(grid, true)` gives it the `:invalid` look (`::part(editor):invalid`) until the next keystroke.
   Commit to drawn frame ≤ 10 ms (R22) **including** the re-sort of the renamed row when the grid is sorted by name
-  (R48): the row moves to its new place and stays selected and revealed.
+  (R48, R58): the row moves to its new place and stays selected and revealed.
 - R52 **Preview column and proposed looks (grid APIs for batch rename).** Nothing here is rename-specific; it is
   what a live preview over a large selection needs:
   - **A column the app adds and removes** with `setColumns` (Dalil: "New name" after Name), whose cells the app
@@ -362,14 +471,53 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     overrides.
   - **Only the affected rows**, when the app asks: a filter by the selection's bitset through `GridOrder` (R49),
     undone when the preview closes, with the selection and scroll restored.
-- R53 **Batch rename (Dalil, on R51 and R52), acceptance.** ⌘⇧R over the selection (or every file of the folder when at
-  most one is selected, as the prototype): find and replace with optional regex, prefix, suffix, a template with
-  `{name}` `{n}` `{ext}` `{date}`, counter start and width, case modes, through Dalil's `RenamePlan`. Each keystroke
-  in the rename fields is drawn within one frame at any selection size (window cells only); duplicate and
-  existing-name checks over the whole selection run on the compute pool, ≤ 100 ms at 1M selected, and their result
-  re-asks only the preview column (R52). Apply renames on disk as one undo step (Dalil's op log), then updates the
-  name keys and re-sorts by merging the k renamed rows (R48): ≤ 100 ms from the last rename to the drawn re-sorted
-  frame at k = 10,000 of 1M.
+- R53 **Batch rename (Dalil, on R51 and R52): acceptance, and safety on APFS** (revised after review, point 3).
+  ⌘⇧R over the selection (or every file of the folder when at most one is selected, as the prototype): find and
+  replace with optional regex, prefix, suffix, a template with `{name}` `{n}` `{ext}` `{date}`, counter start and
+  width, case modes, through Dalil's `RenamePlan`. Grid side: each keystroke in the rename fields is drawn within one
+  frame at any selection size (preview cells of the window only, R52); the conflict check runs on the compute pool,
+  ≤ 100 ms at 1M selected, and re-asks only the preview column; Apply ends with the new names' keys changed and one
+  reorder (R48, R58): ≤ 100 ms from the last rename to the drawn frame at k = 10,000 of 1M.
+  Safety rules, **all Dalil's** (Lawh's library has no file system access, spec R8; Lawh's part is R52's preview
+  column and the `conflict` / `unchanged` looks). Today Dalil checks then renames with `Fs.rename`
+  (`dalil/src/ops/real-disk.byn:35-40`), which replaces an existing target, and its planner folds ASCII case only
+  (`dalil/src/rename/plan.byn:39-41`):
+  1. **Name identity.** Two names are the same file name when their *name keys* match: NFC-normalized (APFS is
+     normalization-insensitive and -preserving; HFS+ stores NFD), and case-folded with Unicode full case folding when
+     the volume is case-insensitive (asked per volume: `VOL_CAP_FMT_CASE_SENSITIVE`), never by ASCII alone.
+  2. **Conflicts against the whole folder.** A proposed name conflicts if its name key equals: another proposed name;
+     or the key of any entry in the folder (hidden and unselected ones included, read fresh at Apply) that is not
+     itself being renamed away in this batch. A rename whose new key equals its own old key (case-only, or
+     NFC/NFD-only) is **not** a conflict: it is the file itself.
+  3. **Invalid names**, flagged in the preview: empty, `.` or `..`, containing `/` or NUL, over **255 UTF-8 bytes**
+     (APFS's limit) or, on HFS+, over 255 UTF-16 units; `:` is shown as `/` by Finder and is flagged as a warning.
+  4. **Never overwrite.** Every rename is exclusive: `renameatx_np(dirfd, old, dirfd, new, RENAME_EXCL)` relative to
+     one open descriptor of the folder (so a moved or replaced folder can't redirect it); `EEXIST` is a conflict
+     found late, never an overwrite. (Linux: `renameat2(… RENAME_NOREPLACE)`; Windows: `MoveFileExW` without
+     `MOVEFILE_REPLACE_EXISTING`.) A Bayān std ask: these calls are not in std today.
+  5. **Case-only and normalization-only renames** go through a temporary name (`old → .dalil-<id>-<n> → new`, both
+     exclusive), because an exclusive rename onto a name that resolves to the same file fails, and a plain rename
+     would give up rule 4.
+  6. **Chains and swaps.** The renames form a graph (an edge where a new key is another selected file's old key).
+     Dalil runs them in topological order (a file's target is vacated first); each cycle (a ↔ b, a → b → c → a) is
+     broken by moving one member to a temporary name first (`RENAME_SWAP` may do a 2-cycle in one atomic call;
+     optional).
+  7. **Check at Apply, not only at preview** (time of check to time of use). Before the first rename, every source is
+     re-checked by `fstatat` on the folder's descriptor (same device, inode and modification time as the preview
+     saw); a mismatch stops the batch before anything changes, and the preview is refreshed. Folder changes seen by
+     file watching while the preview is open re-run the conflict check. Rule 4 still guards the gap after the check.
+  8. **Partial failure: roll back.** Before the first rename Dalil writes the plan (all steps, temporary names
+     included) to its operation log. On a failure it undoes the steps done, newest first, each exclusive; the batch
+     is all or nothing from the user's side. If a rollback step fails too (the disk changed under it), Dalil stops,
+     keeps what is done, and shows the list of files left renamed and any temporary names left behind; the log
+     records exactly the steps that took effect, so **Undo** reverses exactly them. A crash mid-batch is finished or
+     rolled back from the log at the next launch.
+  9. **One undo step** for a committed batch: the log entry lists the final (old, new) pairs; undo is the same
+     algorithm in reverse (rules 2–8 apply to it).
+  Tests (Dalil's, with its fake disk plus a real APFS volume in a disk image, case-insensitive and case-sensitive):
+  a swap a ↔ b; a 3-cycle; `photo.JPG → photo.jpg`; `é` NFC to NFD; a target that appears between preview and
+  Apply (`EEXIST`, nothing overwritten, batch rolled back); a 256-byte name; an unselected sibling with the proposed
+  name; a failure at step 500 of 1,000 rolled back to the start.
 
 ### Look
 - R24 **Theming through Lawh CSS.** The grid's look comes from the sheet: `table` and its parts
@@ -415,8 +563,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
 - R27 **Group rows.** A row with `rowKind == .group` draws its `text(row, 0)` across all columns in `::part(group)`,
   at the uniform row height, and is skipped by cell navigation and copy (Dalil's group by kind or size).
   With `GridOrder`, group rows come from the order itself: when the app asks for headers, R49's pass puts one view
-  row before each non-empty group (`modelAt` answers `GridOrder.groupRow(g)`, a negative id) and counts the group's
-  rows for the header text (the prototype's "KIND (12)"); a sort moves rows within groups only (R47).
+  row before each non-empty group (`GridOrderView.rowKind` answers `.group` there, R49, and the app's
+  `ICells.rowKind` forwards it) and counts the group's rows for the header text (the prototype's "KIND (12)"); a sort moves rows within groups only (R47).
 - R28 **Long text.** A cell's text is shaped in pieces of at most `shapeChunk` bytes (CoreText's 10k-unit limit,
   lessons 2026-12-18); one cell never costs more than one screen's budget.
 - R29 **Fonts.** Fallback fonts per cell as Lawh labels do (Arabic, CJK, emoji).
@@ -462,12 +610,17 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   - `grid_mem_mb`, the grid itself (window cache, run cache, band chunks, AX records, selection, style probes):
     ≤ 16 MB, the same at 1M and 10M rows (bitset selection aside: n / 8 bytes);
   - `order_mem_mb`, `GridOrder`'s three reused `i32` buffers: 12 bytes a row, 12 MB at 1M and 120 MB at 10M, and no
-    more after any number of sorts, filters and remaps (R19); plus the permutation cache (R46), 4.125 bytes a row
-    per cached direction of a column, capped by `orderCacheMb` (default 64 MB) and never above it.
-  The app's key columns (R45: about 8 bytes a row per number column, and for names the key bytes, about 1.2 × the
-  name, plus 12 bytes of prefix and offset) are the app's data, not the grid's.
-  At 1M the grid and the three buffers together stay ≤ 32 MB (the research budget); the permutation cache is
-  counted apart, within `orderCacheMb`. Both are flat over a 10-minute fling loop (no growth per
+    more after any number of sorts, filters and remaps (R19); plus `tieRank` (4 bytes a row) and the
+    work lane (8 bytes a row) of R46, so 24 bytes a row in all (24 MB at 1M, 240 MB at 10M); plus the column cache
+    (R46), 4.125 bytes a row per cached column and 8.125 with its `desc`, in a slab pool made once
+    and capped by `orderCacheMb` (default 64 MB; 15 slabs at 1M, 1 at 10M), never above it and never re-made except
+    by capacity doubling while rows stream (bounded abandoned memory, R46).
+  The app's key chunks (R45: 8 bytes a row per number column; for names the ICU key, the `0x01` byte and the NFC
+  name, about 2.5–3× the name, plus 12 bytes of prefix and offset: ≈ 63–73 MB at 1M names of 20 bytes, ≈ 0.7 GB
+  at 10M) are the app's data, not the grid's.
+  At 1M the grid itself stays ≤ 16 MB and `GridOrder` ≤ 24 MB fixed plus `orderCacheMb`; the research's 32 MB
+  budget (grid overhead with one index array) is kept for the grid plus one order (16 + 4 + 12 MB of R19's
+  buffers); the column cache and `tieRank` are what instant sort costs, counted apart. Both are flat over a 10-minute fling loop (no growth per
   frame once Bayān frees strings, 0.5.7). An app keeping its own order arrays (Dalil's `List<i64>`) counts them as its
   data.
 - R38 **Idle.** A still grid does nothing per frame (L003, L008, L011 hold) and uses no CPU between events.
@@ -487,8 +640,9 @@ Created as `status: proposed`; the owner enacts them. Numbers follow L033.
 | L041 | GridOrder is a stable permutation | `sort` and `filter` return each kept index once, filter keeps exactly the matches, sort is ordered and stable | property test vs a reference sort |
 | L042 | Cancelling an edit changes nothing | Esc after any typing leaves the data, selection and scroll as before the edit and focus on the cell | UiTest |
 | L043 | Declared damage covers the change | When a node gives damage rects instead of its extent (plan "Damage"), a frame drawn only inside the frame's damage equals the same frame drawn whole | `LAWH_DAMAGE_CHECK` logic headless, random grid scripts with hover, selection, edits, appends |
-| L044 | Sort keys agree with the comparison (rev. 2) | For all strings a, b: the sign of the byte comparison of `GridTextKeys` keys equals the app comparison's (Dalil's `naturalCompare`, caseless), and equal keys mean equal strings | property test: generated names with digit runs, leading zeros, case, Arabic, emoji |
-| L045 | The kept order is a fresh sort (rev. 2) | After any sequence of appends, key changes, reversals, group and filter changes and arranges, `GridOrder`'s view equals a fresh stable sort of the current keys by (group, key, tie key ascending, row id), filtered, and the selection selects the same model rows as before | property test vs Dalil's `arranged()` and a reference sort |
+| L054 | Sort keys agree with the collator (rev. 2) | For all strings a, b: the sign of the byte comparison of their text keys equals `ucol_strcoll` under the same attributes (locale, numeric, secondary strength) when that is non-zero, and else the order of their NFC bytes; equal keys mean equal NFC strings | property test: generated names with digit runs in several scripts, leading zeros, case, accents NFC and NFD, Arabic hamza forms, emoji |
+| L055 | The kept order is a fresh sort (rev. 2) | After any sequence of appends, key changes, reversals, group and filter changes and arranges, `GridOrder`'s view equals a fresh stable sort of the current keys by (group, key, tie key ascending, row id), filtered | property test vs a reference sort (and Dalil's `arranged()` on ASCII names) |
+| L056 | A reorder keeps identity (rev. 2) | After any reorder (sort, reversal, filter, streamed merge, key change), the selection, anchor, active row, editor and top visible row name the same model rows as before, less rows the filter removed, and the editor's text and caret are unchanged | fuzz: streamed shuffled batches with clicks, ⇧-clicks and edits interleaved, against a reference set of model ids |
 
 ## Parity (AGENTS.md Rules)
 Per metric, the bar is the best measured rival, not the average.
@@ -500,7 +654,7 @@ Per metric, the bar is the best measured rival, not the average.
 | **Glide Data Grid 6** (web) | The web bar: matches the prototype on scroll at 14 MB heap | production build, cells computed on demand, no row objects (research's `web-bench.mjs`) |
 | egui `TableBuilder` | Frame-work reference (scroll only) | release; unpaced frames noted |
 | **Flat** (`~/Developer/extrode.com/flat`, Avalonia + DuckDB, rev. 2) | The in-house bar for load and sort (R44, R50), doc 020 | Release build (NativeAOT as it ships), its 255 MB sample, parse cache cleared for cold and present for warm (its warm fast path), the DuckDB memory limit at its default, same machine and window size; sort and load timed to its drawn frame |
-| **Finder** (rev. 2) | Behavior bar for sort, inline rename and Tab-to-next, and the batch-rename sheet | List view, "Use groups" off and on, a local APFS folder; hands-on only |
+| **Finder** (rev. 2) | Behavior bar for sort, inline rename and Tab-to-next, and the batch-rename sheet; name order through `localizedStandardCompare:` (R45: differences recorded, not claimed equal) | List view, "Use groups" off and on, a local APFS folder; hands-on, plus T8a's corpus order compared by a Swift tool |
 | GTK 4 `GtkColumnView` (later, phase 3) | Linux bar | `GtkSingleSelection` over a `GListModel` with no per-row GObject beyond the window, fixed row height |
 | Qt 6 `QTableView` (later, phase 3) | Linux second | `QAbstractTableModel`, vertical header in `QHeaderView::Fixed` mode with a set default section size, no `QSortFilterProxyModel` on the hot path |
 | Win32 ListView, `LVS_REPORT` with `LVS_OWNERDATA` (later, phase 4) | Windows bar | virtual mode, `LVN_GETDISPINFO`, double buffering on |
@@ -540,6 +694,7 @@ Rows as `benchmarks/README.md`: `case` is the size (`rows-1m`, `rows-10m`, `rows
 | `stream_dropped_frames` (rev. 2) | frames dropped while 1M rows stream in, the user flinging (R50) | frames |
 | `rename_commit_ms` (rev. 2) | inline rename commit to the drawn re-sorted frame, sorted by name, 1M rows (R51) | ms |
 | `rename_preview_ms`, `rename_check_ms`, `rename_apply_ms` (rev. 2) | a keystroke in the find field to the drawn preview column over 1M selected rows; the conflict check; apply of 10k to the re-sorted frame (R53) | ms |
+| `reorder_ms`, `reorder_dropped_frames` (rev. 2) | a streamed merge or key change to the drawn reorder at 1M, the user scrolling and clicking (R58) | ms, frames |
 | `density_ms` (rev. 2) | row height 22 → 38 pt to the drawn frame (R56) | ms |
 
 Micro-benchmarks for the record and present paths (plan "Glyph runs"), headless, suite `perf`: `grid_record_us`
@@ -567,6 +722,9 @@ report:
    counter, a conflict, a hand edit in the preview column, Apply, undo. Compare to Finder's rename and its "Rename
    N items" sheet.
 10. (rev. 2) Density from 22 to 38 pt and back while scrolled deep: the top row stays.
+11. (rev. 2) Names in French, Arabic (hamza forms, Arabic-Indic digits) and with numbers, sorted beside Finder: any
+    order a person would call wrong. Select and rename files while a 1M listing streams in: nothing jumps to the
+    wrong file.
 
 ## Open questions
 - Bayān 0.5.6 leaks every string made per event (lessons 2026-12-18): `text` returns one per new cell. R37's "flat"
@@ -576,10 +734,18 @@ report:
   route in T23a before T23b.
 - Whether L019 (AX tree matches nodes) is amended for the grid's virtual AX elements, or the grid's elements get
   their own law (L039). Proposed: amend L019's scope to "nodes and grid elements".
-- (rev. 2) The R44–R49 numbers are estimates from memory-bandwidth arithmetic (an O(n) pass over 4 MB of `i32`, radix
+- (rev. 2) The R44–R49 and R58 numbers are estimates from memory-bandwidth arithmetic (an O(n) pass over 4 MB of `i32`, radix
   passes skipped by histogram), not measurements: T8b records them headless first; if a fused pass misses 6 ms at
   1M in Bayān, the fallback is to draw the window's rows first (the pass emits the top rows, the frame draws, the
   pass finishes on the pool).
+- (rev. 2) ICU from `libicucore` is not in the macOS SDK (R45, Risk): the owner accepts own FFI declarations, or
+  takes the CFString-rank fallback.
+- (rev. 2) Bayān std asks for R53 (Dalil, through T27a): `renameatx_np` with `RENAME_EXCL` (and `RENAME_SWAP`), NFC
+  normalization and full case folding, the volume's case sensitivity. Until they land Dalil can't ship batch
+  rename safely.
+- (third review) A fresh text sort where all but a few names share ~24 key bytes past the column's common prefix
+  is estimated at ≈ 180 ms at 1M and ≈ 2.1 s at 10M (R46 "Build"), over R44's text row: the owner accepts it as a
+  stated worst case, or widens the row, after T8b measures it.
 - (rev. 2) Whether the compute pool runs jobs on more than one worker on Bayān 0.5.6 decides whether columns build
   in parallel (R46); the budgets assume one worker.
 - (rev. 2) Tie semantics: R47 keeps Dalil's current rule (ties A→Z under either direction). If the owner prefers a

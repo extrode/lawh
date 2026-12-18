@@ -1,5 +1,5 @@
 # 018 — Text view
-Status: draft (2026-12-18); nothing built
+Status: draft (2026-12-18), revised after Neon's review (2026-12-18); nothing built
 Created: 2026-12-18
 
 Owner decision (2026-12-18): Lawh gets a **shared text view**. "We dogfood our own apps; pay the testing tax once.
@@ -117,12 +117,15 @@ public interface ITextViewSource {
     i64  lineOf(NodeId view, i64 offset)
     i32  breakLength(NodeId view, i64 line)             // 0 (last line), 1 ("\n") or 2 ("\r\n")
     void read(NodeId view, i64 from, i64 until, ref List<u8> into)  // appends bytes; no string made (Bayān 0.5.6)
-    i64  utf16Of(NodeId view, i64 offset)               // AX and IME only
+    /// AX and IME only. Optional: a source without UTF-16 sums answers `-1`, and the view counts with
+    /// `Utf16Scan` (Lawh helper: a scan from the nearest cached (byte, unit) pair, fine up to 1 MB). A source over
+    /// 1 MB must answer in O(log n) (Midad's rope already keeps UTF-16 sums per node, `rope.byn:1-27`).
+    i64  utf16Of(NodeId view, i64 offset)
     i64  offsetOfUtf16(NodeId view, i64 units)
     bool editable(NodeId view)                          // false: read-only view (D3)
     /// The view asks for an edit; the app applies what it decides (it may change, merge or refuse it) and reports
-    /// back with `ui.textChanged`. `request.before` and `request.after` are the view's selections around it, for
-    /// the app's undo.
+    /// back with `ui.textChanged`, inside this call or later. `request.before` is the view's selections before it;
+    /// `request.after` is only the view's *proposal* for after it (R9).
     void edit(NodeId view, ref TextEditRequest request)
 }
 
@@ -130,8 +133,13 @@ public struct TextEdit { i64 start; i64 until; string text }       // replace [s
 public struct TextEditRequest {
     List<TextEdit> edits              // sorted, non-overlapping, one per caret for typing
     EditCause cause                   // .typing | .delete | .paste | .cut | .drop | .imeCommit | .kill | .yank | .transpose
-    List<Selection> before; List<Selection> after
+    List<Selection> before
+    List<Selection> after             // a proposal: what the view would show if the app applied `edits` unchanged
 }
+/// What changed, in the *old* text's coordinates: sorted by `start`, non-overlapping (`oldUntil` ≤ the next
+/// `start`); a list of one for a single edit. The view refuses (panics in debug, ignores in release with a
+/// diagnostic) a list that is unsorted or overlapping.
+public struct TextChange { i64 start; i64 oldUntil; i64 newLength }
 public struct Selection { i64 anchor; i64 head; Affinity affinity = .downstream; f64 goalX = -1.0 }
 
 /// What the view draws on, under and between the text. All optional; asked per visible line range; cached per
@@ -152,9 +160,8 @@ public struct FoldRange  { i64 start; i64 until; bool folded }       // lines: [
 ```
 
 Building and changing (on `Ui`, like `list` and `grid`): `ui.textView(to:, mode: .document | .area | .singleLine,
-source:, decorations:)`, `ui.textChanged(view, changes: List<TextChange>, after: List<Selection>?)` (a change is
-`(start, oldUntil, newLength)` in the old text; `after` given restores selections, as undo does; null maps them,
-R9), `ui.decorationsChanged(view, from:, until:)`, `ui.setSelections(view, to:, primary:, reveal:)`,
+source:, decorations:)`, `ui.textChanged(view, changes: List<TextChange>, after: List<Selection>?)` (`after` given sets the selections,
+as undo does; null maps them, R9), `ui.decorationsChanged(view, from:, until:)`, `ui.setSelections(view, to:, primary:, reveal:)`,
 `ui.selections(view)`, `ui.scrollTo(view, offset:, align: .nearest | .center | .top)`, `ui.textAnchor(view, at
 offset) -> Rect?` (window points; null when not visible), `ui.rangeRects(view, from:, until:)`, `ui.textLook(view,
 name) -> i32`, `ui.setWrap(view, on:)`, `ui.setGutter(view, numbers:, folds:, marks:)`,
@@ -175,8 +182,8 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 800 pt, 15 pt text on 22 pt rows (Midad's `Look.editor`).
 
 ### Viewport and layout
-- R1 **O(1) nodes.** A view is one node and a fixed set of parts: the text band (clips), the gutter band, two scroll
-  bars, the IME/AX proxy, and style probes. The node count does not depend on the line count (L044).
+- R1 **O(1) nodes.** A view is one node and a fixed set of parts: the text band (clips), its text and caret
+  children, the gutter band, two scroll bars, and style probes. The node count does not depend on the line count (L044).
 - R2 **Visible work only.** A frame reads, lays out, shapes and records only the lines in the viewport plus an
   overscan of 8 rows each side; the same script at 100 KB and 200 MB does the same work (L044). A frame with no
   input, no source or decoration change and no resize reads nothing and shapes nothing (L050).
@@ -198,11 +205,26 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 
 ### Carets and selections
 - R8 **Selection set.** The view holds the live selections: a list of `Selection`, a primary index, kept sorted,
-  merged when they touch or overlap (Midad's `normalized`), every end on a grapheme boundary (L045). One selection
-  is the common case and costs nothing extra; 10 000 selections are supported.
-- R9 **Changes.** On `textChanged` without `after`, every selection end is mapped through the changes: before a
-  change unchanged, after it shifted, inside it clamped to the change's end (typing: after the inserted text).
-  With `after`, the view takes it (undo, redo, the app's commands). The view never edits text itself (L046).
+  merged when they touch or overlap (Midad's `normalized`), every end on a grapheme boundary (L045). When
+  selections merge, the primary is the merged selection that contains the old primary. One selection is the common
+  case and costs nothing extra; 10 000 selections are supported.
+- R9 **Changes.** `textChanged`'s changes are sorted and non-overlapping in old coordinates (`TextChange`). With
+  `after`, the view takes it (undo, redo, the app's commands, an edit the app changed and wants placed). Without
+  it, every selection end is mapped through the changes:
+  - before a change: unchanged; after it (≥ `oldUntil`, with the insertion rule below): shifted by the change's
+    `newLength − (oldUntil − start)`;
+  - **at an insertion point** (an end equal to `start` of a change with `start == oldUntil`, or at `oldUntil` of a
+    replacement): the caret whose own request edit the change covers moves **after** the inserted text; every
+    other end stays **before** it. Why: only the typist's caret follows its text; a caret or anchor that merely sat
+    there (another caret's anchor, a second view of the same source, the app's formatter or a reload) must not be
+    dragged along. A change covers caret i's request edit when `start ≤ edit.start` and `edit.until ≤ oldUntil`;
+    changes reported with no request pending cover no caret, so every end at their insertion point stays;
+  - strictly inside a replaced range: the covered caret goes to `start + newLength`, any other end to `start`.
+  `TextEditRequest.after` is only a proposal: when the app applies the edits unchanged, the mapping above gives
+  exactly the proposal (tested); when it changes them (auto-indent, bracket pairing), the mapping places each
+  caret after the app's text for its edit, and an app that wants another place passes `after` or calls
+  `setSelections`. The app reads the result with `selections` after `textChanged`, never from the request. The
+  view never edits text itself (L046).
 - R10 **Moves.** The spec 006 catalogue's moves and selections (character, word by UAX #29, line, paragraph,
   document, page) for each OS convention, applied to every caret; up and down keep a goal x per caret in pixels
   (Midad's `moveVertical`); on a wrapped line Home and End go to the row's edges as the convention says. Bidi: the
@@ -211,14 +233,22 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   (spec 006 R3, R4); drag extends by the click's granularity with autoscroll past the edges; ⌥-click adds a caret,
   ⌥-drag makes a column selection (one selection per row); drag of a selection moves or copies it (`.drop` edit).
 - R12 **Edits as requests.** Typing, paste, cut, delete and the 006 edit commands become one `TextEditRequest` per
-  user action, one `TextEdit` per caret, with the selections before and after; the source applies it and answers
-  with `textChanged`. A refused edit (no `textChanged`) leaves everything as it was. Keys the view does not own go
+  user action, one `TextEdit` per caret, with the selections before and the proposed after; the source applies
+  it, or a changed version of it, and answers with `textChanged`. A refused edit (no `textChanged`) leaves
+  everything as it was. A changed edit is tested: the app turns a typed Return into Return plus four spaces and a
+  typed `(` into `()`, and the carets land after the spaces and (with the app's `after`) between the brackets, at
+  every caret. Keys the view does not own go
   to the app as `command` events before the view's defaults, so the app can override any chord.
 
 ### Long lines and huge files
 - R13 **Long lines.** A line is laid out in chunks of at most `shapeChunk` bytes cut at grapheme (and, where
   possible, word) boundaries, and only the chunks that intersect the viewport horizontally (plus one each side) are
-  shaped (horizontal virtualization; Midad's paint culling, plan 013 scaling guard, moved into layout). Bidi levels
+  shaped (horizontal virtualization; Midad's paint culling, plan 013 scaling guard, moved into layout). Chunk
+  x positions come from a **lazy** prefix sum: an unshaped chunk's width is estimated (its character count × the
+  font's average advance, measured once per font and size), and replaced by its exact width when the chunk is
+  shaped; the line's total and the horizontal scroll range are corrected then, keeping the shown chunk still on
+  screen (the anchor is a chunk and an offset in it, as R4's is a line). So opening a 1 MB line shapes only what
+  is visible (R41), never the whole line to sum its width. Bidi levels
   for a line over 64 KB are resolved per chunk with the paragraph level of the line's first strong character
   (documented deviation from UAX #9 for one paragraph over 64 KB; R13a in the plan). Caret stops, hit testing and
   word moves work across chunk edges.
@@ -228,11 +258,19 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 ### IME and text input
 - R15 **Marked text.** `setMarkedText` shows the composition at every caret (VS Code's rule), underlined as the
   input method says (thick for the converted clause), with the IME's selection inside it; it lives in the view and
-  is drawn as an inline insertion; it is **not** in the source until committed. The view posts `imeState`.
-- R16 **Commit reaches the source.** `insertText` (or `unmarkText` with text) ends composition and sends one
-  `TextEditRequest` with cause `.imeCommit` replacing each caret's selection by the committed text. Cancelling
-  (Esc, focus loss, a click) drops the marked text with no edit. For any IME sequence the source receives exactly
-  the committed text, once (L047); this closes the r2 `ime` row ("marked kana shown, commit not saved").
+  is drawn as an inline insertion; it is **not** in the source until committed. `setMarkedText` with an empty
+  string clears it with no edit. The view posts `imeState`.
+- R16 **Commit reaches the source, once.** The rules, in this order:
+  - `insertText:` with marked text present commits: one `TextEditRequest` with cause `.imeCommit` replacing each
+    caret's selection by the inserted text (not the marked text: the input method may insert something else), and
+    the marked text is **cleared in the same step**. `insertText:` with nothing marked is plain typing.
+  - `unmarkText` commits the marked text **only if it is still non-empty**, then clears it. So `insertText:`
+    followed at once by `unmarkText` (AppKit does this when focus moves during a commit) commits once.
+  - Cancel (Esc, a click, focus loss, another view taking the keys) **clears** the marked text first and then
+    calls the input context's `discardMarkedText`, so the `unmarkText` that `discardMarkedText` may trigger finds
+    nothing to commit. No edit.
+  For any IME sequence the source receives exactly the committed text, once (L047); this closes the r2 `ime` row
+  ("marked kana shown, commit not saved").
 - R17 **Candidate window.** `firstRectForCharacterRange` gives the primary caret's marked range rect in screen
   coordinates (R33's anchor), so the candidate window opens at the caret and follows it; `characterIndexForPoint`
   uses the view's hit test. Dead keys (⌥E E), the Character Viewer, dictation and Press-and-Hold accents all reach
@@ -240,15 +278,30 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 
 ### Accessibility
 - R18 **Role and value.** A `.document` or `.area` view is an `AXTextArea`; `.singleLine` is an `AXTextField` (with
-  `AXSearchField` subrole when the app says so, D2). AXValue is the text (see R19 for size), AXNumberOfCharacters
+  `AXSearchField` subrole when the app says so, D2). AXValue is the mirrored text (R19), AXNumberOfCharacters
   the full UTF-16 length, AXSelectedTextRange the primary selection, AXSelectedTextRanges all of them,
   AXSelectedText, AXInsertionPointLineNumber, AXVisibleCharacterRange, AXEditable (`editable`), AXPlaceholderValue.
-- R19 **Ranges, pulled.** The parameterized attributes are answered on request, not published per frame:
-  AXLineForIndex and AXRangeForLine (lines are display rows, wrap included, as NSTextView), AXStringForRange,
-  AXAttributedStringForRange (plain, with the misspelling attribute left out), AXBoundsForRange (from the view's
-  layout, laying out off-screen lines on demand), AXRangeForPosition, AXRangeForIndex (grapheme), AXStyleRangeForIndex.
-  AXValue is built on request from `read` into one reused buffer, once per `revision`; for a source over
-  `axValueLimit` (16 MB) see Open questions.
+- R19 **Ranges, from a pushed mirror.** AppKit asks on the main thread, inside an `@exportC` IMP; on Bayān 0.5.6
+  that IMP cannot reach the app's `Ui` or source (no module storage, no context pointer; see "AX and IME
+  callbacks" in the plan). So the kit **pushes** an AX mirror for the focused view into the window's store (the
+  NSMutableDictionary P8 uses; a typed 0.5.7 registry handler later), and the IMPs answer from it:
+  - **Always exact:** AXNumberOfCharacters, the selections, AXInsertionPointLineNumber, AXVisibleCharacterRange,
+    and every attribute for ranges inside the mirrored text.
+  - **Mirrored text:** the whole text when the source is ≤ `axWholeLimit` (1 MB); above, the display rows of the
+    viewport ± 2,000 rows, at most 1 MB, with its UTF-16 base, its row starts (UTF-16) and row rects. Pushed when
+    the revision changes or the viewport leaves the middle half of the mirror; never per frame otherwise.
+  - **Outside the mirror** (sources over 1 MB only): AXLineForIndex and AXRangeForLine are estimated from a
+    sampled line table (UTF-16 start of every 1,024th source line, kept per revision by shifting through
+    changes); AXStringForRange returns the mirrored part of the range (empty when none); AXBoundsForRange an
+    estimated rect off screen; AXValue is the mirrored text. Each such answer also queues an `axMiss` event (range
+    asked), and the next frame (≤ 1 frame) re-centers the mirror on it, so VoiceOver's next ask there is exact.
+  - Lines are display rows (wrap included), as NSTextView. AXAttributedStringForRange is plain (no misspelling
+    attribute); AXRangeForPosition uses the pushed row rects; AXRangeForIndex is the grapheme; AXStyleRangeForIndex
+    the style span.
+  - Tested on a source over 16 MB (the generated 200 MB): the window, AXStringForRange and AXLineForIndex inside
+    (exact) and outside (estimate within the sample interval, then exact after the `axMiss` frame).
+  Exact answers everywhere wait for a Bayān way to lend the loop's state to a callback ("Midad fully ready"
+  item 18, T20c); what VoiceOver loses until then is listed in the plan.
 - R19a **Notes.** AXValueChanged after each applied change, AXSelectedTextChanged after each selection change
   (with the AXTextStateChangeType and the selection direction and granularity keys VoiceOver uses to speak
   "word", "line"), focus changes; at most one of each per frame.
@@ -275,8 +328,11 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 - R24 **Inlay hints.** An `.inlay` mark is an inline box holding `text` in the inlay look, with padding, at an
   offset; same rules as ghost text for AX, copy and carets (L048); a click on it posts `inlayClick` (x offset). Hit testing maps a point on an inlay to the nearer side.
 - R25 **Selection, caret, current line.** Selection fill (focused and unfocused colors), caret (width, color,
-  blink at the system rate, solid while typing, spec 006 R9), current-line tint; a blink damages only the caret
-  rects (L050).
+  blink at the system rate, solid while typing, spec 006 R9), current-line tint. The carets are **their own part
+  node** (`caret`, child of the text band), so a blink changes only that node's paint: it damages only the caret
+  rects and calls `read`, `styles` and `marks` zero times (L050; tested with the counting source and
+  `LAWH_DAMAGE_CHECK`). The blink is a tick the kit asks for (P8 step 4's timer), so an unfocused or still view
+  uses no CPU.
 
 ### Gutters and folds
 - R26 **Gutter.** On the start side (right in RTL): line numbers (width by digits, Midad's rule), the app's
@@ -359,7 +415,7 @@ Created as `status: proposed`; the owner enacts them. Numbers follow 017's L034�
 | L044 | Text view work is bounded by the viewport | For any length n and scroll or edit script, nodes, bytes read, lines laid out, glyphs shaped and AX elements per frame are ≤ visible rows × row width + a constant, equal for n = 100 KB and n = 200 MB (extends L025, L034) | counting fake source, UiTest |
 | L045 | Selections stay valid | After any input, `textChanged` and `setSelections`, every selection end is in [0, length] on a grapheme boundary, the set is sorted and non-overlapping, a primary exists (L038's sibling) | fuzz, reference model |
 | L046 | The view never edits | The source's text changes only through `ITextViewSource.edit` calls the app applied; the view's shown text equals the source's text at its revision plus marked text, ghost text and inlays | fuzz with a recording source |
-| L047 | IME commits reach the source once | For every sequence of marked, unmark, insert, cancel and focus events, the source receives exactly the committed strings, each once, at the carets; marked text never reaches it | generated IME scripts, headless `marked` events |
+| L047 | IME commits reach the source once | For every sequence of marked, unmark, insert, cancel and focus events, the source receives exactly the committed strings, each once, at the carets; marked text never reaches it; `insertText:` then `unmarkText` at once commits once | generated IME scripts, headless `marked` events, the insert-then-unmark case named |
 | L048 | Decorations never change the text | With any decorations (ghost, inlays, folds, styles), AXValue, copy, caret offsets after any moves, and the source equal the same view with none | property test |
 | L049 | Hit test inverts caret geometry | For every caret stop on a laid-out row (bidi, wrap, chunks, inlays), hit-testing the middle of its caret rect returns that stop | property test over the torture corpus (spec 008) |
 | L050 | A still view asks nothing | A frame with no input, no change and no resize calls `read`, `styles` and `marks` zero times and shapes nothing; a blink damages only caret rects | counting fake |
@@ -388,32 +444,44 @@ Midad's work after the handoff and are listed so nothing falls between the repos
 
 | # | Item | Owner | Proof |
 |---|---|---|---|
-| 1 | `ITextViewSource`, `ITextDecorations`, `ui.textView` and the events | Lawh | T3, T12 |
+| 1 | `ITextViewSource`, `ITextDecorations`, `TextChange`, `ui.textView` and the events | Lawh | T3, T12a |
 | 2 | Viewport, line cache, scroll anchor, overscan (R1–R4) | Lawh | L044, L051 |
 | 3 | Soft wrap, tabs, controls, fonts (R5–R7) | Lawh | T8 goldens |
-| 4 | Multi-caret selection set, mapping, 006 moves, mouse, edit requests (R8–R12) | Lawh | L045, L046 |
-| 5 | Long lines by chunks, huge files (R13, R14) | Lawh | R41 headless, L044 |
-| 6 | IME: marked text, commit to source, candidate window (R15–R17), NSTextInputClient in the host (P8 steps 5–6) | Lawh | L047, T10, T19 screen |
-| 7 | AX: text area with value, ranges, pulled parameterized attributes, notes (R18–R19b), AX pull in the host (P8 step 7) | Lawh | L052, T20a, T20b screen + VoiceOver hands-on |
+| 4 | Multi-caret selection set, mapping with the insertion bias, primary on merge, 006 moves, mouse, edit requests, an app-changed edit (R8–R12) | Lawh | L045, L046, T6, T7 |
+| 5 | Long lines by chunks with lazy widths, huge files (R13, R14) | Lawh | R41 headless, L044, T9 |
+| 6 | IME: marked text, commit once, candidate window (R15–R17) | Lawh | L047, T10, T19 screen |
+| 7 | AX: text area, value, ranges and line for index from the pushed mirror, notes (R18–R19b) | Lawh | L052, T20a, T20b screen + VoiceOver hands-on |
 | 8 | Styles and highlighting hook (R20, R21) | Lawh | T15 |
 | 9 | Highlights, squiggles, ghost text, inlay hints (R22–R24) | Lawh | L048 |
-| 10 | Selection, caret, current line looks (R25) | Lawh | goldens |
-| 11 | Gutter and fold gutter (R26, R27) | Lawh | T17 |
-| 12 | Scroll with momentum phases from the host, rubber band, scroll bars (R28, R29) | Lawh | T18 screen |
+| 10 | Selection, caret node, current line (R25) | Lawh | T11 blink test, goldens |
+| 11 | Gutter and fold gutter (R26, R27) | Lawh | T14, T17 |
+| 12 | Scroll with momentum phases from the host, rubber band, scroll bars (R28, R29) | Lawh | T13, T18 screen |
 | 13 | Popover anchors, completion popup, hover and signature (R33–R35) | Lawh | T21–T23 |
 | 14 | `UiField` on the view, `StringTextSource`, all 006/015 tests green (R30, R31) | Lawh | T24 |
 | 15 | Dalil rename field, search box, grid editor on the view (R32) | Lawh | T25 |
-| 16 | Budgets R36–R43 met in the Midad-shaped demo and then in Midad's build | Lawh (demo), Midad (its build) | T26, T27 screen |
-| 17 | Laws L044–L053 enacted and proven | Lawh (owner enacts) | `laws-check.js --run` |
-| 18 | Callback nullable pointers (`c_void*?` in `firstRectForCharacterRange:actualRange:`, `attributedSubstring…`) | Bayān (verify on 0.5.6 first; P8 plan dependency 1) | P8 step 6 runs with NULL `actualRange` |
-| 19 | Runtime strings and lists freed (0.5.7 / 0.5.8) | Bayān | R42 flat over 10 min |
-| 20 | Wake the UI loop when a child's pipe has data (LSP) | Bayān (Lawh fallback: 8 ms polling while a request is out) | LSP diagnostics stream with no dropped frame |
-| 21 | Vendored C sources in a package, or `@link` to a prebuilt lib confirmed (tree-sitter and grammars) | Bayān | Midad's tree-sitter spike builds |
-| 22 | A blocking C call off the UI fiber (tree-sitter parse of a large file) | Bayān | parse of 10 MB does not block a frame |
-| 23 | Midad's window on `Ui` and `ui.textView`; its rope as `ITextViewSource`; its undo stores the view's selections | Midad | Midad's suite |
-| 24 | Midad's commands (⌘D, ⌃⌘G, ⇧⌘L, lines, comment, find) over `selections` / `setSelections` | Midad | Midad's suite |
-| 25 | Tree-sitter, folds, word index, LSP, completion items as decorations and popovers | Midad | 017 I1–I6 |
-| 26 | Midad's Lawh pin moved to the release that holds items 1–17 | Midad | board line |
+| 16 | Renderer prerequisites, shared with 017: damage rects (017 T10a), contained fast path and batched runs (017 T10b), present without per-run lists (`present.byn:164-180`), no copy of unchanged primitives (`recorder.byn:381-413`) | Lawh | T2b; L043; `grid_record_us`, `grid_present_us` |
+| 17 | P8 step 4: zero idle, the tick timer (caret blink, R25, R43's 0% idle) | Lawh | T2c; idle CPU in T27 |
+| 18 | P8 steps 5–7: `LawhInputView` with NSTextInputClient, `firstRect…`/`attributedSubstring…`, AX answers from the window store | Lawh | T19, T20b |
+| 19 | Platform clipboard for large text (a copy of 200 MB without a Bayān `string` per copy) and drag and drop between apps (NSDraggingSource and destination, R11, R12); in-view drag needs neither | Lawh | T12c |
+| 20 | Budgets R36–R43 met in the Midad-shaped demo, then in Midad's build | Lawh (demo), Midad (its build) | T26, T27 screen |
+| 21 | Laws L044–L053 enacted and proven | Lawh (owner enacts) | `laws-check.js --run` |
+| 22 | `@exportC` IMPs with `c_void*?` parameters (NULL `actualRange`): P8 dependency 1. Shipped in Bayān 0.5.3 (`CHANGELOG.md` 0.5.3, Q1369); T2 confirms on 0.5.6 | Bayān (done; verify) | T2 compile probe |
+| 23 | **Lend the loop's state to a callback**: a scoped registration that gives an IMP `ref` access to a value on the stack below the AppKit call that runs it (`nextEventMatchingMask…`, `sendEvent:`), so AX and IME answers come from the source, exact everywhere. 0.5.7's registry (`Callbacks.reserve`, an owned handler) is not enough: the handler cannot borrow the app's `Ui` | Bayān | blocks T20c only (exact AX outside the mirror); not T20b |
+| 24 | Runtime strings and lists freed (0.5.7 / 0.5.8) | Bayān | R42 flat over 10 min |
+| 25 | Wake the UI loop when a child's pipe has data (LSP) | Bayān (Lawh fallback: 8 ms polling while a request is out) | LSP diagnostics stream with no dropped frame |
+| 26 | Vendored C sources in a package, or `@link` to a prebuilt lib confirmed (tree-sitter and grammars) | Bayān | Midad's tree-sitter spike builds |
+| 27 | A blocking C call off the UI fiber (tree-sitter parse of a large file) | Bayān | parse of 10 MB does not block a frame |
+| 28 | Midad's window on `Ui` and `ui.textView`; its rope as `ITextViewSource`; its undo stores `before` and the selections it reads after `textChanged` | Midad | Midad's suite |
+| 29 | `utf16Of` and `offsetOfUtf16` in O(log n): Midad's rope already sums UTF-16 per node (`rope.byn:1-27`); pieces not yet counted (`chunkUtf16` −1, `measureUtf16`) are counted on first ask, so a 200 MB file costs one pass once, never per query | Midad (verify) | Midad test: 10k AX-style queries on big-200m ≤ 10 ms |
+| 30 | Midad's commands (⌘D, ⌃⌘G, ⇧⌘L, lines, comment, find) over `selections` / `setSelections` | Midad | Midad's suite |
+| 31 | Tree-sitter, folds, word index, LSP, completion items as decorations and popovers | Midad | 017 I1–I6 |
+| 32 | Midad's Lawh pin moved to the release that holds items 1–21 | Midad | board line |
+
+"Ready" is every Lawh and Bayān line (1–27) done and verified, with one interim the owner may accept: until item
+23 lands, the AX mirror answers out-of-mirror requests on files over 1 MB approximately for one frame (plan "AX
+and IME callbacks" lists what VoiceOver loses); the owner decides after hands-on item 2 whether 23 gates the
+handoff. Items 25–27 serve Midad's own features (LSP, tree-sitter) rather than the view; they stay in the gate
+because the owner's definition includes the Bayān asks.
 
 ## Hands-on
 Every screen task ends with a person at the machine (AGENTS.md "Numbers inform, people decide"), notes in the
@@ -426,9 +494,9 @@ report:
 5. Dalil's rename and search box in the gallery: IME, Esc, Return, VoiceOver.
 
 ## Open questions
-- **AXValue above 16 MB.** NSTextView publishes everything; a 200 MB AXValue is 400 MB of UTF-16. Proposal: above
-  `axValueLimit` AXValue is the visible lines ± 1 MB while AXNumberOfCharacters and every range stay in whole-document
-  units, and the owner judges VoiceOver with it in hands-on item 2.
+- **AX outside the mirror** (R19): for sources over 1 MB, AXValue is the mirrored text (NSTextView would give all
+  200 MB, 400 MB of UTF-16) and out-of-mirror answers are estimates for one frame. The owner judges it with
+  VoiceOver in hands-on item 2 and decides whether Bayān item 23 becomes a gate.
 - **Who owns selections in undo.** The view gives `before`/`after` with each request and takes `after` back on undo;
   Midad's `Buffer` keeps its own selection log today (`buffer.byn` `EditRecord`). Midad mirrors the view's set; if
   that proves awkward, the view can ask the source for selections instead (a second interface, not planned).
