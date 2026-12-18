@@ -30,8 +30,16 @@ Text and structure are not copied by hand: the twins read the gallery's own cata
 |---|---|---|---|
 | macOS | AppKit in Swift (`native-twins/macos/appkit-gallery`) | `swiftc`, no Xcode project | built |
 | macOS | SwiftUI (`native-twins/macos/swiftui-gallery`), hosted in an NSWindow for the shared flags | `swiftc` | built |
-| Linux | GTK 4 (C or Vala, `pkg-config gtk4`), AT-SPI for the tree | `cc` | later (phase 3) |
-| Windows | WinUI 3, or Win32 + UI Automation where WinUI is too heavy to script | MSBuild / `cl` | later (phase 4) |
+| Linux | GTK 4 (C) and Qt 6 Widgets (C++); each metric is judged against the better of the two. AT-SPI for the tree | `cc`, `c++` | later (phase 3) |
+| Windows | Win32 in C++ drawing with Direct2D and DirectWrite, presented through DirectComposition: the stack Windows Terminal and Chromium are built on. Not WinUI 3, whose XAML layers cost speed and which Microsoft itself does not lead with. UI Automation for the tree | MSVC `cl` | later (phase 4) |
+
+### Rival rules
+- **The best, not the average.** Each metric is judged against the fastest, leanest twin on that OS, never a mean of
+  twins. SwiftUI stays as a second reference; AppKit is the bar on macOS.
+- **Fair twins.** A twin is written the way that platform's experts would write it: release build (`-O`, `/O2`),
+  the platform's recommended fast paths (layer-backed views, cell reuse, `DirectWrite` caching), no debug or logging
+  on hot paths, the same warm or cold state as Lawh. Each twin's README lists the settings. A twin found slower than
+  it should be is fixed before its numbers are used; a comparison that flatters Lawh is a bug.
 
 ## Requirements
 - R1 Each twin reproduces the gallery's first page: header (heading, four locale buttons), Text, Buttons and choices,

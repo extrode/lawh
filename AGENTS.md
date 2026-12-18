@@ -36,6 +36,7 @@ Edit this file; never edit the shim.
 | `docs/conventions.md` | Naming, git flow, cleanup interface | Repo |
 | `docs/lessons/for-ai.md` | **Read first. Append when you learn a gotcha** | Repo |
 | `docs/lessons/for-humans.md` | Same, for people | Repo |
+| `benchmarks/` | Every bench and comparison run's numbers (`runs/*.jsonl`) and reports. Append-only | Repo |
 | `scripts/cleanup/<work>.ps1` \| `.sh` | Cleanup scripts, written for the user to run, never run | Per work |
 
 Any subdirectory whose purpose is not obvious from its name has its own `README.md`. If you are
@@ -103,6 +104,16 @@ When the whole tasklist is done: summarise it into `CHANGELOG.md` under `## [Unr
   commit, made after that version's own tests pass.
 
 ## Rules
+
+- **Compare against the best.** Every comparison (parity, benchmarks, research) is against the best product in its
+  class, per metric, never the average. The goal is to beat the best.
+- **Fair rivals.** A rival's app, twin or bench harness is written as well as its own experts would: release builds,
+  its recommended fast paths and settings, extensions off, the same warm or cold state as ours. Record the settings
+  with the numbers. A comparison that flatters us is a bug.
+- **Keep every number.** Each bench or comparison run appends its results to `benchmarks/` (see its README), so runs
+  can be compared over time: to see how much we improved, and whether a test was biased.
+- **Numbers inform, people decide.** Benchmarks don't replace a developer at the machine. Every comparison ends with a
+  hands-on session, and its notes go in the report.
 
 - Cleanup is never performed, only written: `scripts/cleanup/<work>.ps1` (or `.sh`) for the user
   to run. Dry run is the default; `--execute` / `-e` is the only way to act.

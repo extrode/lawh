@@ -21,7 +21,7 @@ Spec `016-spec.md`, plan `016-plan.md`.
 - [ ] T12 `parity` gate in scripts/release-check.sh (R8).
 
 ## Phase 3 — Linux
-- [ ] T13 GTK 4 twin, AT-SPI dump, `parity-check-linux.sh`.
+- [ ] T13 GTK 4 and Qt 6 twins, AT-SPI dump, `parity-check-linux.sh`.
 
 ## Phase 4 — Windows
-- [ ] T14 WinUI 3 or Win32 twin, UI Automation dump, `parity-check-windows`.
+- [ ] T14 Win32 + Direct2D/DirectWrite/DirectComposition twin (C++), UI Automation dump, `parity-check-windows`.

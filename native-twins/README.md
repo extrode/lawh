@@ -10,7 +10,7 @@ The gallery's first page rebuilt in each OS's own toolkit, so Lawh can be measur
 | `macos/swiftui-gallery/` | The SwiftUI twin, hosted in an NSWindow |
 | `macos/tools/parity-probe.swift` | AX tree dump, image diff, CPU at idle |
 | `macos/build.sh` | `swiftc -O` builds of all three into `tmp/parity/`; no Xcode project |
-| `linux/`, `windows/` | Later: GTK 4, WinUI 3 or Win32 |
+| `linux/`, `windows/` | Later: GTK 4 and Qt 6; Win32 + Direct2D/DirectWrite (C++) |
 
 Rules:
 - A twin's texts come from `src/demos/gallery/locales/*.ftl`; never copy a string into a twin.
