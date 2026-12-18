@@ -192,7 +192,7 @@ var dropped = 0
 var t = t0 + period
 let inDrag = times.filter { $0 <= tLast + period }
 while t <= tLast + period { if !inDrag.contains(where: { $0 > t - period && $0 <= t }) { dropped += 1 }; t += period }
-print("{\"gesture\":\"\(gesture)\",\"drag_ms\":\(Int((tLast - t0) * 1000)),\"start\":\"\(Int(r.width))x\(Int(r.height))\",\"end\":\"\(Int(held.width))x\(Int(held.height))\",\"frames\":\(frames),\"lag_frames\":\(lag),\"max_stale_pt\":\(worst),\"settle_ms\":\(Int(settleMs)),\"dropped\":\(dropped),\"refresh\":\(Int(refresh)),\"content\":\"\(rgb(content))\"}")
+print("{\"gesture\":\"\(gesture)\",\"drag_ms\":\(Int((tLast - t0) * 1000)),\"start\":\"\(Int(r.width))x\(Int(r.height))\",\"end\":\"\(Int(held.width))x\(Int(held.height))\",\"frames\":\(frames),\"lag_frames\":\(lag),\"max_stale_pt\":\(worst),\"settle_ms\":\(Int(settleMs)),\"dropped\":\(dropped),\"past_screen_pt\":\(Int(max(0, r.minX + held.width - sr.maxX))),\"refresh\":\(Int(refresh)),\"content\":\"\(rgb(content))\"}")
 // The recorded row of every frame, stacked top to bottom (6 pixels each): a stale strip shows as a white wedge
 // between the content's right end and the window's edge.
 do {

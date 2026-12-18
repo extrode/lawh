@@ -7,7 +7,9 @@
 #       edge, as in the capture before the drag. A frame that stays at the old size (AppKit's own resize loop running
 #       inside `sendEvent:` until the button is up) shows the window's white there and fails. Frame times: each size
 #       the drag set is logged by the window as `live <w>x<h> <µs>` (the drag event to its frame shown); their median
-#       must be under 16 ms. macOS only.
+#       must be under 16 ms. Then four fast drags (scripts/ax/fling.swift, see below) on a window drawing 30 ms per
+#       frame: no recorded frame may show the window grown ahead of its contents, and the window stops at the screen's
+#       edge. macOS only.
 #
 #   BAYAN=<bayan> scripts/driver-resize-macos.sh                # 0 = reflows, 1 = a check failed, 2 = cannot run
 #   LAWH_GALLERY=<built gallery> scripts/driver-resize-macos.sh  # check that binary instead of building one
@@ -105,4 +107,29 @@ else
 fi
 
 [[ $fail == 0 ]] && echo "driver-resize: ${#offsets[@]} captures taken mid-drag, button held, show the content reflowed to the new size"
+
+# Fast drags, the owner's fling (scripts/ax/fling.swift): 600 pt in 100 ms, a fling that stops dead, back and forth
+# fast, and fast past the screen's right edge, each on a fresh window, recorded on the screen at the display's rate.
+# The window paints its undrawn area magenta (LAWH_UNDRAWN) and takes 30 ms per frame (LAWH_SLOW_FRAME, a slow layout
+# like Midad's on a 10 MB file). A recorded frame with magenta in it is the window grown ahead of its contents, a lag
+# frame: there must be none. The edge drag must stop at the screen's edge, as AppKit's does.
+swiftc -O scripts/ax/fling.swift -o "$dir/fling" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "driver-resize: cannot build scripts/ax/fling.swift" >&2; exit 1; }
+for g in fast stop shake edge; do
+  LAWH_UNDRAWN=1 LAWH_SLOW_FRAME=1 "$app" --locales src/demos/gallery/locales --size 900x640 --log-events >"$dir/fling-$g.out" 2>&1 &
+  pid=$!
+  "$probe" window "$pid" >/dev/null
+  frc=0
+  FLING_STALE=magenta "$dir/fling" "$pid" "$g" "$root/$dir/fling-$g" >"$dir/fling-$g.json" || frc=$?
+  "$probe" close "$pid" || true
+  for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  stop
+  [[ $frc == 0 ]] || { echo "driver-resize: no fast drag $g (fling exit $frc)" >&2; exit 2; }
+  lag=$(grep -o '"lag_frames":[0-9]*' "$dir/fling-$g.json" | cut -d: -f2)
+  stale=$(grep -o '"max_stale_pt":[0-9]*' "$dir/fling-$g.json" | cut -d: -f2)
+  past=$(grep -o '"past_screen_pt":[0-9]*' "$dir/fling-$g.json" | cut -d: -f2)
+  dropped=$(grep -o '"dropped":[0-9]*' "$dir/fling-$g.json" | cut -d: -f2)
+  echo "driver-resize: fast drag $g: $lag lag frames (widest undrawn strip $stale pt), $dropped display frames with no new picture, $past pt past the screen"
+  (( lag == 0 )) || { echo "driver-resize: fast drag $g showed $lag frames with the window grown ahead of its contents ($dir/fling-$g-kymo.png)" >&2; fail=1; }
+  (( past == 0 )) || { echo "driver-resize: fast drag $g grew the window $past pt past the screen's edge" >&2; fail=1; }
+done
 exit $fail
