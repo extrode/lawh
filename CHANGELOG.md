@@ -35,6 +35,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Fixed
+- `shapeRun` on macOS no longer panics `no typesetter` for a very long run (an editor's 860 KB single line): CoreText makes no typesetter past about 10 000 UTF-16 units, so the native host shapes text in pieces of at most 4096 bytes.
 
 - A live resize reflows while dragging: grabbing a window's edge or corner and holding the button no longer shows
   the old frame until release. The macOS back end tracks the resize in its own loop instead of AppKit's nested one,
