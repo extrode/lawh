@@ -24,6 +24,7 @@ Edit this file; never edit the shim.
 | `work/status/previous.md` | The task that just finished | One task |
 | `work/todo.md` | Unscheduled backlog. Out-of-scope findings land here | Repo |
 | `work/milestones.md` | Where the project is going. Coarse, rarely edited | Repo |
+| `examples/` | Small apps comparing app-API designs (doc 019), built as outside apps through a path dependency | Repo |
 | `budget/` | Perf baselines written by `scripts/budget-macos.sh` | Repo |
 | `native-twins/` | Native twins of the gallery per OS (AppKit, SwiftUI; GTK 4, WinUI later) for `scripts/parity-check-<os>.sh`, spec 016 | Repo |
 | `work/archive/` | Completed tasklists, `YYYY-MM-DD-<slug>.md`, one per shipped body of work | Repo |
