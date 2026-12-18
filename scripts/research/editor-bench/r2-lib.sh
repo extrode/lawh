@@ -68,5 +68,24 @@ settle_wait() { # wait until the editor finished loading: at least 4 s, then the
     if [ $((c-last)) -lt 40 ] && [ "$title" = "$prev" ]; then quiet=$((quiet+1)); else quiet=0; fi
     last=$c; prev=$title; [ $quiet -ge 8 ] && break; done
   echo $(( $(now_ms) - t0 )); }
-dismiss() { # Sublime's --safe-mode greets with a modal "Safe Mode" notice (OK is the default button): Return closes it
-  [ "$e" = sublime ] && { "$B/actprobe" keys $1 enter >/dev/null; sleep 0.6; }; true; }
+dismiss() { # modal notices that would eat the keys. Sublime's --safe-mode greets with "Safe Mode" (OK is the
+  # default: Return closes it). CotEditor asks "Do you really want to open the file?" for big files: press its Open
+  # button through AX (never a blind Return into a document), then wait for the load again.
+  [ "$e" = sublime ] && { "$B/actprobe" keys $1 enter >/dev/null; sleep 0.6; }
+  if [ "$e" = coteditor ]; then
+    local hit; hit=$(osascript -e "tell application \"System Events\" to tell (first process whose unix id is $1)
+      set n to 0
+      repeat with w in windows
+        try
+          click button \"Open\" of sheet 1 of w
+          set n to n + 1
+        end try
+        try
+          click button \"Open\" of w
+          set n to n + 1
+        end try
+      end repeat
+      return n
+    end tell" 2>/dev/null)
+    [ "${hit:-0}" -gt 0 ] && settle_wait $1 >/dev/null
+  fi; true; }
