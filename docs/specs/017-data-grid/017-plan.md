@@ -215,3 +215,75 @@ into a `GridLook` table, and `grid-paint` reads only that table. App looks use h
 The accessibility subclass is feasible: `close.byn:82-92` already proves `objc_allocateClassPair`,
 `class_addMethod` and associated objects. For T23a, give each element one shared request queue on the view, so the
 host drains requests instead of polling every element.
+
+## Revision 2 (2026-12-18): instant sort, streaming load, rename
+Spec R44–R57, study `docs/architecture/020-flat-and-file-pilot.md`. Flat, the in-house bar, copies its whole
+DuckDB table per sort and draws nothing until its import ends; this revision makes sorting a permutation swap and
+drawing start with the first batch. It replaces "Sort and filter" above where they differ.
+
+### Keys (`grid-keys.byn`, R45)
+- `GridTextKeys`: one byte arena (`List<u8>`), `i32` offsets, a `u64` prefix column; `add(s)` encodes once:
+  caseless fold (ASCII, as Dalil's `naturalCompare`; Unicode folding is a later option behind the same API), each
+  digit run as a marker, its length without leading zeros, then the digits, and after a `0x00` the raw bytes, so
+  byte order is total and matches the comparator (L044, tested against a copy of Dalil's function).
+- Number keys are the app's `i64` or `f64` arrays (shared, read only), `f64` flipped to an order-preserving `u64`
+  on read; codes are `u16` with a rank table.
+- Keys are the app's data and grow with it; `GridOrder` only reads them, so they must be shareable to the pool:
+  plain lists handed over by `share()` once a batch is complete (no unique values cross, BYN2780).
+
+### Permutations (`grid-order.byn`, R46–R49)
+```
+ColumnOrder { List<i32> asc; List<u64> ties; List<i32>? desc; List<i32> pending; bool stale }
+GridOrder   { ColumnOrder?[] cols; List<u8>? group; i32 tieCol; shown, next, scratch: List<i32>; …buffers of R19 }
+```
+- **Build** (a pool job per column): start from the tie column's permutation (or row order when none), stable-
+  partition by group (counting sort over `u8`), then LSD radix by the key, 8 bits a pass, computing all histograms in
+  one read and skipping any pass with a single non-empty bucket. Text: radix on the prefix, then fix runs of equal
+  prefixes by comparing arena bytes (insertion sort under 16, merge above). The tie-run bitset is written in the
+  last pass by comparing neighbours' keys (sequential after the sort).
+- **Reverse**: no ties in a group → `modelAt(i)` walks backward inside the group (a binary search over ≤ 256 group
+  starts); else one pass over `asc` emitting runs last to first, cached in `desc`.
+- **Arrange** (R49): one loop over the chosen permutation (forward, backward or `desc`) that tests the filter bitset,
+  writes `next`, tests the model-selection bitset into the new view selection, notes the active row's position and
+  the group header rows; then `shown` and `next` swap. Inline up to 1M rows when cached, else a pool job.
+- **Append** (R48): the batch's rows sorted alone into `pending` (same build, k rows); merged into `asc` in
+  `scratch` (two-pointer merge on keys, ties by tie rank) then swapped; `desc` dropped and rebuilt on demand.
+- **Key change**: compaction pass dropping the changed rows (a bitset of them), sort them alone, merge; for other
+  columns, set `stale`, rebuild in the background unless the change only touched the tie key, in which case only
+  the touched tie runs are re-sorted.
+- **Memory**: `asc` 4 B/row, `ties` 1 bit/row, `desc` 4 B/row when built; LRU over columns by `orderCacheMb`;
+  the shown column is never evicted.
+- **Throttle while streaming**: merges of the shown column at most every 100 ms; each lands as a `gridReset`-free
+  update: the grid gets `rowsChanged(from:, by:)` for the count and a new `GridOrder` generation; the window cache
+  refills only rows whose model id changed (a compare of old and new `modelAt` over the window, ~50 rows).
+- **Anchor** (R50): before swapping, the app reads the top visible row's model id; after, `GridOrder.viewOf(id)`
+  (a scan of `shown`, O(n), on the same pass) gives its new row and the grid's offset is moved by the difference.
+
+### Rename (R51–R53)
+- R51 is key routing in `grid-edit.byn` (F2; the second-click timer keyed to the hit row and the double-click
+  interval; Tab and ⇧Tab posting `editNext` instead of moving right in `.rows` mode) and `:invalid` on the editor
+  probe.
+- R52 is three small additions: `rowLook` read with the window's row fill (one call per entering row), the
+  `row-<look>` style probes (as R24's cell looks), and a `cellsChanged` fast path that, for a full row range,
+  intersects with the window first.
+- R53 lives in Dalil. The grid demo gets a reference batch rename over the fixture's `name` column (find and
+  replace, counter) to measure `rename_preview_ms` and `rename_apply_ms` without Dalil.
+
+### Decorations, growing column, density, arrows (R54–R57)
+- `grid-paint` reads `marks` with `text` for entering cells and caches them in the window slot; the icon is one
+  glyph in the band's run for its font, the bar one rect, dots one rect each with full corner radius (the display
+  list has rounded rects). R7's cut leaves the icon's and dots' width.
+- `grow`: the prefix sums take the leftover width into the growing column on every width change; a drag on its
+  divider clears `grow` and posts `columnResize`.
+- Density: on a style pass that changes the row height, the grid keeps `topRow` and sets the offset to
+  `topRow × newHeight + (old fraction × newHeight)`; the run cache drops entries of the old font only.
+- `arrowsSelect` is one flag in `grid-select`'s key mapping.
+
+### Risks (revision 2)
+| Risk | Effect | Mitigation |
+|---|---|---|
+| Bayān loops slower than the arithmetic says | Cached sort over 16.7 ms | T8b measures first; window-first fallback (spec Open questions) |
+| Compute pool single-worker | Column builds serial: 4 × ~60 ms after a load | Built in background after load; shown column first |
+| Key arena grows with every rename on 0.5.x (no free) | Memory creeps | Arena compacted when garbage passes 25 %, on the pool |
+| Provisional order while streaming jumps under the user | Lost place | Anchor rule (R50), hands-on 8 |
+| Text keys disagree with Dalil's comparator | Two orders | L044 property test against Dalil's function |

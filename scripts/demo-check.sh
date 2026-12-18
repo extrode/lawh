@@ -9,7 +9,8 @@
 #       shift-selection, backspace/delete, cmd-z/shift-cmd-z and a `text` insert), one frame each, diffed with
 #       testdata/demo/edit-keys.txt. The window demo (demo/window/) draws a wide, a narrow and a recoloured frame, diffed with
 #       testdata/demo/window.txt, after its compiled sheet is checked against window.css. The hello app (demo/hello/)
-#       greets on Return and on a click, diffed with testdata/demo/hello.txt. Writes only under tmp/.
+#       greets on Return and on a click, diffed with testdata/demo/hello.txt. The API examples (examples/api-today/,
+#       examples/api-a/) run one script each, diffed with testdata/demo/api-today.txt. Writes only under tmp/.
 #       Exit 0 on a match, 1 otherwise. With --linux it only builds demo/platform-fake (kit.platform without
 #       kit.platform.macos) for linux-x64 to tmp/p3/platform-fake: exit 0 when it links.
 # use:  bash scripts/demo-check.sh [--linux]
@@ -113,3 +114,20 @@ else
   echo "demo-check: hello demo output differs from testdata/demo/hello.txt" >&2
   exit 1
 fi
+
+# The API examples (docs/architecture/019-app-api-design.md): one two-screen app written against today's API
+# (examples/api-today/) and against the option (a) prototype (examples/api-a/), both driven by one keyboard script
+# (greet by Return and by Space, open Settings, pick Dark, tick Autosave, Save, pick System, back to Hello) and both
+# diffed with testdata/demo/api-today.txt: the same UI behaves the same.
+script=tab,tab,tab,end,text:21,text:0a,tab,text:20,shift-tab,shift-tab,text:20,up,shift-tab,text:20,tab,tab,text:20,shift-tab,down
+script=$script,shift-tab,shift-tab,shift-tab,shift-tab,shift-tab,shift-tab,text:20
+for ex in api-today api-a; do
+  "$bayan" build "examples/$ex/main.byn" -o "tmp/demo/$ex" >"tmp/demo/$ex-build.log" 2>&1 || { cat "tmp/demo/$ex-build.log" >&2; exit 1; }
+  "tmp/demo/$ex" --fake-host "$script" > "tmp/demo/$ex.txt"
+  if diff -u testdata/demo/api-today.txt "tmp/demo/$ex.txt"; then
+    echo "demo-check: examples/$ex matches testdata/demo/api-today.txt"
+  else
+    echo "demo-check: examples/$ex output differs from testdata/demo/api-today.txt" >&2
+    exit 1
+  fi
+done
