@@ -16,6 +16,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - UI test kit (spec 014 T8): a live test fails with `appHung` when the app spins on posted events or wakes past
   `UiStart.hangMs` (5 s of CPU time) and is given `quit`; `overBudget`/`hang` tested on real `UiLoop` lines, the tail
   included. `PlatformClock` holds the wall and thread CPU clocks `HandlerBudget` used.
+- UI test kit (spec 014 T9): `ui.tree()` gives the whole published tree. The checkbox scene's loop is importable
+  (`demos.checkbox`'s `run`), and the gallery T2 and checkbox tests run on `UiTest.live`.
 
 ## [0.1.0] — 2026-12-18
 

@@ -224,6 +224,7 @@ let rows = ui.nodes(el.role(.row))      // List<PlatformAxNode>, may be empty
 let frame = ui.frame()                   // the last presented UiFrame (fills, glyphs, caret) for glyph-level checks
 let calls = ui.calls()                   // the platform calls since the start (title, edited, alerts, pointer)
 let script = ui.script()                 // the replay line of every step so far
+let tree = ui.tree()                     // the whole published tree, as a fake platform's `published` (T9)
 ```
 
 Looks never wait: `node` and `nodes` read the latest report as it is. A noun can't take `ref this` (BYN5101), and a
@@ -441,3 +442,13 @@ Each is written into the sections above:
 - The clocks moved to `kit.platform` (`PlatformClock.now`, `cpuNow`); `HandlerBudget.now` and `cpuNow` call them.
 - `UiTest.frames` still panics on budget and hang lines; a session reads frames with `UiTest.framesOf`, which does
   not, so a caught `overBudget` or `hang` does not come back as a panic.
+
+## Changes while building (T9, 2026-12-18)
+- A2's broken case is not a deleted handler in the test, because a test can't edit the app. It runs the gallery with
+  an empty Arabic catalog: cmd-2 then shows no Arabic text, and the test compares the whole `timeout at step 3`
+  report. Deleting the cmd-2 line by hand gives the same report.
+- A new look, `ui.tree()`: the whole published tree of the latest report. A4 compares it with the fake's
+  `published`.
+- A lambda can't capture a `List` (an implicit copy, BYN2780). A4's body parses its script line inside the lambda.
+- The checkbox scene's loop is `demos.checkbox`'s `run` (`src/demos/checkbox/`). driver/checkbox reaches it through a
+  `demos` symlink, as tools/budget does.

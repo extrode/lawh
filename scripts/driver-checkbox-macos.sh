@@ -16,6 +16,7 @@ bayan=${BAYAN:-}
 [[ -n "$bayan" ]] || { echo "driver-checkbox-macos.sh: set BAYAN to a bayan with extern c" >&2; exit 2; }
 
 [[ -e driver/checkbox/kit ]] || ln -s ../../src/kit driver/checkbox/kit
+[[ -e driver/checkbox/demos ]] || ln -s ../../src/demos driver/checkbox/demos
 [[ -e driver/checkbox-drive/kit ]] || ln -s ../../src/kit driver/checkbox-drive/kit
 dir=tmp/driver-checkbox
 mkdir -p "$dir"
