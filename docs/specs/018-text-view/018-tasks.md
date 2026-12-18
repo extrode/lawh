@@ -30,7 +30,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   `EditCause`, `Selection`, `StyleSpan`, `TextMark`, `MarkKind`, `GutterMark`, `FoldRange`, `UiTextView`; in
   `tests/`: a string fake source, a recording source (every `edit` call kept), and a counting generated source
   ("200 MB": lines made from their index, nothing stored). No behavior.
-- [ ] T4 `textview-layout.byn` over a fake shaper: a line → runs → clusters → caret stops (merging Midad's
+- [x] T4 `textview-layout.byn` over a fake shaper: a line → runs → clusters → caret stops (merging Midad's
   `RowLayout` with `CaretLayout`), hit test, tabs, control and invalid-UTF-8 stand-ins, inline boxes (for later
   ghost, inlay, placeholder, marked text). Tests ported from Midad's `display` tests and spec 008's corpus.
   Proves R6, L049 (no wrap, no chunks).
