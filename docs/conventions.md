@@ -118,6 +118,7 @@ SHA into it; `scripts/demo-macos.sh` and `scripts/gallery-macos.sh` stamp, build
 A script that builds a demo you will run should do the same. Dev builds (a `-` in the version) put
 ` — Lawh 0.2.0-dev (abc1234)` on the default window title (not on `--title`), print one `lawh: …` line on stderr at
 startup (`LAWH_DEBUG=1` does so on a release too), and every demo takes `--version`. A release shows no suffix.
+
 ## Native runs while the owner works
 
 `bash scripts/with-screen.sh --watching <cmd>` runs a native gate without touching the owner's screen: it exports
