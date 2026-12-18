@@ -1,0 +1,376 @@
+import kit.ui.control
+import kit.ui.node
+
+// Spec 017 T3a: streaming RFC 4180 UTF-8 CSV reader. Reads a file in fixed-size blocks (default 1 MB) and emits
+// complete rows in batches of at least `batchRows` rows without holding the whole file. Cells are stored compactly per
+// batch in one byte buffer plus offsets (no Bayān `string` per cell); `GridCsvBatch` implements `ICells` and also
+// exposes `cellBytes` for zero-string key building.
+
+extern c {
+    @cName("open") c_int csvOpen(readonly u8* path, c_int flags)
+    @cName("read") c_long csvRead(c_int fd, u8* buf, c_size count)
+    @cName("close") c_int csvClose(c_int fd)
+}
+
+/// Default block size for file reads: 1 MB.
+const i64 csvDefaultBlock = 1048576
+
+/// Default rows per emitted batch (at least one screen of rows).
+const i64 csvDefaultBatch = 4096
+
+/// Parser states.
+const i32 csvStart = 0
+const i32 csvUnquoted = 1
+const i32 csvQuoted = 2
+const i32 csvQuoteInQuoted = 3
+const i32 csvAfterCr = 4
+
+/// One batch of parsed CSV rows, stored as a single byte buffer plus cell and row offsets.
+public struct GridCsvBatch : ICells {
+    /// Concatenated UTF-8 bytes of all cells in this batch.
+    public List<u8> bytes = List<u8>()
+    /// Byte offset of each cell in `bytes`; length is `totalCells + 1`.
+    public List<i32> cellOffsets = List<i32>()
+    /// Cell index of each row in `cellOffsets`; length is `rows + 1`.
+    public List<i32> rowOffsets = List<i32>()
+    /// Maximum column count seen in this batch.
+    public i64 cols = 0
+    /// Global 0-based row index of row 0 in this batch.
+    public i64 firstRow = 0
+
+    /// Resets the batch for reuse without dropping its backing buffers.
+    public void clear(ref this) uses alloc {
+        bytes.clear()
+        cellOffsets.clear()
+        cellOffsets.append(0)
+        rowOffsets.clear()
+        rowOffsets.append(0)
+        cols = 0
+    }
+
+    /// Number of complete rows in this batch.
+    public i64 rows() => rowOffsets.length > 0 ? rowOffsets.length - 1 : 0
+
+    /// Number of fields in `row`.
+    public i64 rowCols(i64 row) {
+        return 0 if row < 0 || row >= rows()
+        return i64(rowOffsets[row + 1] - rowOffsets[row])
+    }
+
+    /// Raw UTF-8 bytes of `(row, col)`, or an empty span when out of range.
+    public ReadOnlySpan<u8> cellBytes(at i64 row, for i64 col) {
+        return bytes.span[0..0] if row < 0 || row >= rows() || col < 0 || col >= rowCols(row)
+        let idx = i64(rowOffsets[row]) + col
+        return bytes.span[i64(cellOffsets[idx])..i64(cellOffsets[idx + 1])]
+    }
+
+    public i64 rowCount(NodeId grid) => rows()
+    public i64 columnCount(NodeId grid) => cols
+
+    public string text(ref this, NodeId grid, at i64 row, for i64 col) uses alloc {
+        return Utf8.tryDecode(cellBytes(at: row, for: col)) ?? ""
+    }
+
+    /// Finishes the current field (whose bytes were appended to `bytes`).
+    void endCell(ref this) uses alloc {
+        cellOffsets.append(i32(bytes.length))
+    }
+
+    /// Finishes the current row.
+    void endRow(ref this) uses alloc {
+        let prev = rowOffsets[rowOffsets.length - 1]
+        let cur = i32(cellOffsets.length - 1)
+        let c = i64(cur - prev)
+        cols = c if c > cols
+        rowOffsets.append(cur)
+    }
+}
+
+/// Streaming RFC 4180 UTF-8 CSV reader. Pulls fixed-size blocks from a file or byte slice and fills a reusable
+/// `GridCsvBatch` with at least `batchRows` rows per `next` call (fewer only on the final batch).
+public struct GridCsvReader {
+    c_int fd = c_int(-1)
+    bool fromFile = false
+    List<u8> mem = List<u8>()
+    i64 memPos = 0
+    List<u8> buf = List<u8>()
+    i64 pos = 0
+    i64 len = 0
+    i64 blockSize = csvDefaultBlock
+    i64 batchRows = csvDefaultBatch
+    i32 state = csvStart
+    i32 bomPos = 0
+    bool rowOpen = false
+    bool trailingComma = false
+    bool eof = false
+    bool finished = false
+    /// Total rows emitted so far.
+    public i64 totalRows = 0
+    /// Total bytes read from the source so far.
+    public i64 totalBytes = 0
+
+    /// Opens `path` for streaming CSV reads. Returns null if the file cannot be opened.
+    public static GridCsvReader? open(string path, i64 blockSize = csvDefaultBlock, i64 batchRows = csvDefaultBatch) uses alloc {
+        var p = List<u8>()
+        for b in path.bytes {
+            p.append(b)
+        }
+        p.append(0)
+        var fd = c_int(-1)
+        unsafe because "p is NUL-terminated and live for the call" {
+            fd = csvOpen(p.span.pointer, c_int(0))
+        }
+        return null if i32(fd) < 0
+        var r = GridCsvReader {
+            fd: fd,
+            fromFile: true,
+            blockSize: blockSize > 0 ? blockSize : csvDefaultBlock,
+            batchRows: batchRows > 0 ? batchRows : 1,
+        }
+        r.allocBuf()
+        return r
+    }
+
+    /// Creates a streaming reader over in-memory bytes, reading in `blockSize`-byte chunks.
+    public static GridCsvReader fromBytes(ReadOnlySpan<u8> data, i64 blockSize = csvDefaultBlock, i64 batchRows = csvDefaultBatch) uses alloc {
+        var r = GridCsvReader {
+            fromFile: false,
+            blockSize: blockSize > 0 ? blockSize : csvDefaultBlock,
+            batchRows: batchRows > 0 ? batchRows : 1,
+        }
+        for i in 0..data.length {
+            r.mem.append(data[i])
+        }
+        r.allocBuf()
+        return r
+    }
+
+    /// Creates a streaming reader over an in-memory UTF-8 string.
+    public static GridCsvReader fromText(string text, i64 blockSize = csvDefaultBlock, i64 batchRows = csvDefaultBatch) uses alloc {
+        return GridCsvReader.fromBytes(text.bytes, blockSize: blockSize, batchRows: batchRows)
+    }
+
+    /// Closes the underlying file descriptor if still open.
+    public void close(ref this) {
+        if fromFile && i32(fd) >= 0 {
+            unsafe because "fd is an open file descriptor owned by this reader" {
+                let _ = csvClose(fd)
+            }
+            fd = c_int(-1)
+        }
+    }
+
+    void allocBuf(ref this) uses alloc {
+        buf.clear()
+        for _ in 0..blockSize {
+            buf.append(0)
+        }
+    }
+
+    /// Reads the next block into `buf`. Returns false on EOF.
+    bool refill(ref this) {
+        pos = 0
+        len = 0
+        return false if eof
+        if fromFile {
+            if i32(fd) < 0 {
+                eof = true
+                return false
+            }
+            var i64 got = 0
+            unsafe because "buf has length blockSize and fd is open" {
+                got = i64(csvRead(fd, buf.mutableSpan().pointer, c_size(u64(blockSize))))
+            }
+            if got <= 0 {
+                eof = true
+                close()
+                return false
+            }
+            len = got
+            totalBytes += got
+            return true
+        }
+        if memPos >= mem.length {
+            eof = true
+            return false
+        }
+        let remain = mem.length - memPos
+        let take = remain < blockSize ? remain : blockSize
+        for i in 0..take {
+            buf[i] = mem[memPos + i]
+        }
+        memPos += take
+        len = take
+        totalBytes += take
+        return true
+    }
+
+    /// Feeds one byte (after BOM handling) into the RFC 4180 state machine.
+    void step(ref this, u8 b, to ref GridCsvBatch batch) uses alloc {
+        if state == csvAfterCr {
+            state = csvStart
+            return if b == 10
+        }
+        if state == csvStart {
+            rowOpen = true
+            if b == 34 {
+                trailingComma = false
+                state = csvQuoted
+            } else if b == 44 {
+                batch.endCell()
+                trailingComma = true
+            } else if b == 10 {
+                batch.endCell()
+                batch.endRow()
+                rowOpen = false
+                trailingComma = false
+            } else if b == 13 {
+                batch.endCell()
+                batch.endRow()
+                rowOpen = false
+                trailingComma = false
+                state = csvAfterCr
+            } else {
+                trailingComma = false
+                batch.bytes.append(b)
+                state = csvUnquoted
+            }
+            return
+        }
+        if state == csvUnquoted {
+            if b == 44 {
+                batch.endCell()
+                trailingComma = true
+                state = csvStart
+            } else if b == 10 {
+                batch.endCell()
+                batch.endRow()
+                rowOpen = false
+                trailingComma = false
+                state = csvStart
+            } else if b == 13 {
+                batch.endCell()
+                batch.endRow()
+                rowOpen = false
+                trailingComma = false
+                state = csvAfterCr
+            } else {
+                batch.bytes.append(b)
+            }
+            return
+        }
+        if state == csvQuoted {
+            if b == 34 {
+                state = csvQuoteInQuoted
+            } else {
+                batch.bytes.append(b)
+            }
+            return
+        }
+        // state == csvQuoteInQuoted
+        if b == 34 {
+            batch.bytes.append(34)
+            state = csvQuoted
+        } else if b == 44 {
+            batch.endCell()
+            trailingComma = true
+            state = csvStart
+        } else if b == 10 {
+            batch.endCell()
+            batch.endRow()
+            rowOpen = false
+            trailingComma = false
+            state = csvStart
+        } else if b == 13 {
+            batch.endCell()
+            batch.endRow()
+            rowOpen = false
+            trailingComma = false
+            state = csvAfterCr
+        } else {
+            batch.bytes.append(b)
+            state = csvUnquoted
+        }
+    }
+
+    /// Feeds one byte through the UTF-8 BOM detector and into `step`.
+    void push(ref this, u8 b, to ref GridCsvBatch batch) uses alloc {
+        if bomPos == 3 {
+            step(b, to: ref batch)
+            return
+        }
+        if bomPos == 0 {
+            if b == 239 {
+                bomPos = 1
+                return
+            }
+            bomPos = 3
+            step(b, to: ref batch)
+            return
+        }
+        if bomPos == 1 {
+            if b == 187 {
+                bomPos = 2
+                return
+            }
+            bomPos = 3
+            step(239, to: ref batch)
+            step(b, to: ref batch)
+            return
+        }
+        // bomPos == 2
+        if b == 191 {
+            bomPos = 3
+            return
+        }
+        bomPos = 3
+        step(239, to: ref batch)
+        step(187, to: ref batch)
+        step(b, to: ref batch)
+    }
+
+    /// Flushes any pending BOM bytes or open row at EOF.
+    void finish(ref this, to ref GridCsvBatch batch) uses alloc {
+        return if finished
+        finished = true
+        if bomPos == 1 {
+            bomPos = 3
+            step(239, to: ref batch)
+        } else if bomPos == 2 {
+            bomPos = 3
+            step(239, to: ref batch)
+            step(187, to: ref batch)
+        }
+        if state == csvUnquoted || state == csvQuoted || state == csvQuoteInQuoted {
+            batch.endCell()
+            batch.endRow()
+        } else if state == csvStart && trailingComma {
+            batch.endCell()
+            batch.endRow()
+        }
+        state = csvStart
+        rowOpen = false
+        trailingComma = false
+    }
+
+    /// Reads the next batch of rows into `batch`. Returns true if at least one row was read, false at EOF.
+    public bool next(ref this, to ref GridCsvBatch batch) uses alloc {
+        batch.clear()
+        batch.firstRow = totalRows
+        while batch.rows() < batchRows {
+            if pos >= len {
+                if !refill() {
+                    finish(to: ref batch)
+                    break
+                }
+            }
+            while pos < len && batch.rows() < batchRows {
+                let b = buf[pos]
+                pos += 1
+                push(b, to: ref batch)
+            }
+        }
+        totalRows += batch.rows()
+        return batch.rows() > 0
+    }
+}
