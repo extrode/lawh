@@ -14,7 +14,9 @@ Keep the copyright notice and the full license text with any copy you share, inc
 
 ## Needs a commercial license
 
-Any commercial use: inside a for-profit business, or in an app that is sold or makes money in any other way. Ask Extrode at **licensing@ikhbat.org**.
+Any commercial use: inside a for-profit business, or in an app that is sold or makes money in any other way. Commercial licenses come from Extrode, the licensor, on terms rooted in the same Islamic ethics. Write to **hello@extrode.com**.
+
+The license text (section 2.4) still names licensing@ikhbat.org, the license steward's address, because that line is fixed in ISL 1.2. Either address reaches Extrode.
 
 ## Never allowed
 
