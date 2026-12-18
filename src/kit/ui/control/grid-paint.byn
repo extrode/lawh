@@ -1,0 +1,388 @@
+import kit.platform
+import kit.ui.node
+import kit.ui.render
+import kit.ui.render.contract
+
+// Spec 017 T11: the grid's paint (R6 rect sets, R7, R26 alignment, R30). A pure function of the window cache
+// (`GridWindow`, after its `frame`), the geometry, the selection, the hover and the look: it asks no `ICells` and
+// shapes nothing, so a hover or selection change costs no `text` call (R5, L040).
+//
+// Two paint inputs per band, one per node of the plan's "Shape": the band node (clips; alt-row fills, hover,
+// selection, grid lines, the active ring, the header's fill and dividers) and its text child (the cells' glyphs
+// batched into one run per font, size and colour, `GlyphBatch.merged`). Both are `contained` in the band's rect
+// (plan risk 1), and every rect but the ring is cut to it. `GridPaint.damage` gives the rects a paint-only change
+// touches (old and new prims that differ: a hover or selection change damages just the rows or cells whose look
+// changed, R6); `GridPaint.entered` the rects of the cells the last frame filled (a cell change, an append).
+//
+// Geometry: device pixels (scale 1; the control scales), the grid's content box at `box`. An edge is floored, so
+// neighbouring cells tile. A grid line sits on each row's bottom pixel row and on each column's end edge pixel
+// column (the left one in RTL), so an RTL band's rects are the LTR band's mirrored (L036).
+//
+// Text (R7, R26): a run that fits in its cell less `padding` each side sits on its alignment's edge: `.column` is the
+// start for `.text` columns and the end for `.number` ones, in the grid's direction (R26), `.start`, `.end` and
+// `.center` likewise. A run that does not fit keeps its clusters from its start edge while they and the ellipsis fit,
+// and ends in the ellipsis on its end edge (left for an RTL run), so no glyph leaves its cell; a cell too narrow for
+// the ellipsis draws no text. Header titles start on the start edge.
+//
+// Decisions: alt rows are the odd view rows; in `.rows` mode hover and selection are row strips across the band, in
+// `.cells` mode the cells; hover lies under selection; a selected cell's text takes `selectedText` when focused; the
+// active ring (`.cells` mode, focused) is a bordered rect over the active cell. Group rows (R27), the gutter's row
+// numbers and the sort marks come with T12a/T13.
+
+/// Colours and metrics of a grid's paint (T13's `GridLook` table fills it from `::part(...)`).
+public struct GridLook {
+    public Rgba background = Rgba { r: 255, g: 255, b: 255, a: 255 }
+    public Rgba altRow = Rgba { r: 244, g: 245, b: 247, a: 255 }
+    public Rgba text = Rgba { r: 30, g: 30, b: 30, a: 255 }
+    public Rgba selectedText = Rgba { r: 255, g: 255, b: 255, a: 255 }
+    public Rgba header = Rgba { r: 236, g: 236, b: 236, a: 255 }
+    public Rgba headerText = Rgba { r: 60, g: 60, b: 60, a: 255 }
+    public Rgba selection = Rgba { r: 0, g: 99, b: 225, a: 255 }
+    public Rgba selectionUnfocused = Rgba { r: 220, g: 220, b: 220, a: 255 }
+    public Rgba hover = Rgba { r: 228, g: 236, b: 250, a: 255 }
+    public Rgba ring = Rgba { r: 0, g: 70, b: 180, a: 255 }
+    public Rgba line = Rgba { r: 210, g: 210, b: 210, a: 255 }
+    /// Inline padding each side of a cell's text, points.
+    public f64 padding = 6.0
+    /// The baseline's depth in a row, as a fraction of the row's height.
+    public f64 baseline = 0.75
+    public i32 ringWidth = 2
+}
+
+/// What a grid's paint reads besides the window, the geometry, the selection and the look.
+public struct GridPaintState {
+    public GridMode mode = GridMode.rows
+    public bool focused = true
+    /// The hovered view row and display column (-1 for none); the column counts in `.cells` mode only.
+    public i64 hoverRow = -1
+    public i64 hoverCol = -1
+    /// Per display column: its model column and its kind (for `.column` alignment).
+    public List<i64> order = List<i64>()
+    public List<ColumnKind> kinds = List<ColumnKind>()
+    /// Per display column: its title's run in the window's run cache (`GridPaint.titles`), -1 for none.
+    public List<i64> titles = List<i64>()
+    /// The ellipsis, shaped once (`GridPaint.ellipsis`).
+    public List<ShapedGlyph> ellipsis = List<ShapedGlyph>()
+    /// One run per cell instead of the batch: the reference the batched paint is compared against.
+    public bool unbatched = false
+}
+
+/// The paint inputs of one band node and its text child.
+public struct GridBandPaint {
+    public PaintInput band
+    public PaintInput text
+
+    public PaintInput takeBand(ref this) uses alloc => GridBandPaint.moved(ref band)
+    public PaintInput takeText(ref this) uses alloc => GridBandPaint.moved(ref text)
+
+    static PaintInput moved(ref PaintInput p) uses alloc {
+        return PaintInput { rect: p.rect, background: p.background, borderWidth: p.borderWidth, borderColor: p.borderColor,
+                            radius: p.radius, clips: p.clips, runs: p.runs.take(), opacity: p.opacity, images: p.images.take(),
+                            paths: p.paths.take(), rects: p.rects.take(), contained: p.contained }
+    }
+}
+
+/// The grid's paint.
+public struct GridPaint {
+    /// Band `band`'s two paint inputs, the grid's content box at `box` (window coordinates).
+    public static GridBandPaint paint(GridWindow window, for GridBand band, through GridGeometry geo, by ref GridSelection selection, as GridLook look, at Rect box, from GridPaintState state) uses alloc {
+        let br = GridPaint.bandRect(geo, for: band, at: box)
+        var p = GridPainter { look: look, box: box, rect: br }
+        p.walk(window, for: band, through: geo, by: ref selection, from: state)
+        var bandInput = GridPaint.input(br, as: band == .header ? look.header : look.background)
+        bandInput.clips = true
+        bandInput.rects = p.rects.take()
+        var text = GridPaint.input(br, as: GridPaint.clear())
+        text.runs = state.unbatched ? p.runs.take() : GlyphBatch.merged(p.runs.span)
+        return GridBandPaint { band: move bandInput, text: move text }
+    }
+
+    /// The damage of a paint-only change of a band's rects from `old` to `now` (L043, R6): the rect of every prim in
+    /// one list and not the other (same rect, fill and border), old first. Give it to the band and its text child.
+    public static List<Rect> damage(from ReadOnlySpan<RectPrim> old, to ReadOnlySpan<RectPrim> now) uses alloc {
+        var d = List<Rect>()
+        for a in old {
+            d.append(a.rect) unless GridPaint.holds(now, for: a)
+        }
+        for b in now {
+            d.append(b.rect) unless GridPaint.holds(old, for: b)
+        }
+        return d
+    }
+
+    /// The rects, cut to band `band`, of the cells the window's last frame filled (a `cellsChanged`, an append).
+    public static List<Rect> entered(GridWindow window, for GridBand band, through GridGeometry geo, at Rect box) uses alloc {
+        let br = GridPaint.bandRect(geo, for: band, at: box)
+        var d = List<Rect>()
+        return d if band == .header
+        for c in window.entered {
+            continue if !GridPaint.rowIn(geo, for: band, at: c.row) || !GridPaint.columnIn(geo, for: band, at: c.col)
+            let r = GridPaint.pixels(geo.cell(c.row, at: c.col), at: box).intersection(br)
+            d.append(r) unless r.isEmpty
+        }
+        return d
+    }
+
+    /// The ellipsis glyphs at the window's font, shaped once.
+    public static List<ShapedGlyph> ellipsis(GridRunStyle font, by dyn ref ITextShaper shaper) uses alloc {
+        var g = List<ShapedGlyph>()
+        let s = "\u{2026}"
+        shaper.shape(s.bytes, at: font.size, rtl: font.rtl, to: ref g)
+        return g
+    }
+
+    /// The header titles' runs in the window's run cache, per display column (a column change re-asks them).
+    public static List<i64> titles(ref GridWindow window, from ReadOnlySpan<string> names, by dyn ref ITextShaper shaper) uses alloc {
+        var k = List<i64>()
+        for n in names {
+            k.append(window.runs.run(n.bytes, as: window.font, by: shaper))
+        }
+        return k
+    }
+
+    /// Band `band`'s rect in device pixels.
+    public static Rect bandRect(GridGeometry geo, for GridBand band, at Rect box) => GridPaint.pixels(geo.band(band), at: box)
+
+    /// Grid box `b` in device pixels, its edges floored.
+    public static Rect pixels(GridBox b, at Rect box) {
+        let x0 = GridPaint.floor(f64(box.x) + b.x)
+        let y0 = GridPaint.floor(f64(box.y) + b.y)
+        let x1 = GridPaint.floor(f64(box.x) + b.x + b.w)
+        let y1 = GridPaint.floor(f64(box.y) + b.y + b.h)
+        return Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
+
+    static i32 floor(f64 v) {
+        let t = i32(v)
+        return f64(t) > v ? t - 1 : t
+    }
+
+    /// Whether view row `row` is drawn in band `band` (the header row is -1).
+    static bool rowIn(GridGeometry geo, for GridBand band, at i64 row) {
+        let kr = geo.frozenRows < geo.rowCount ? geo.frozenRows : geo.rowCount
+        return false if band == .header
+        return row >= 0 && row < kr if band == .corner || band == .frozenRows
+        let rw = geo.rowWindow()
+        return row >= rw.start && row < rw.end
+    }
+
+    /// Whether display column `d` is drawn in band `band`.
+    static bool columnIn(GridGeometry geo, for GridBand band, at i64 d) {
+        let n = geo.columns()
+        let kc = geo.frozenColumns < n ? geo.frozenColumns : n
+        return d >= 0 && d < kc if band == .corner || band == .frozenColumns
+        let cw = geo.columnWindow()
+        return d >= cw.start && d < cw.end
+    }
+
+    static bool holds(ReadOnlySpan<RectPrim> list, for RectPrim p) {
+        for q in list {
+            let r = q.rect
+            return true if r.x == p.rect.x && r.y == p.rect.y && r.w == p.rect.w && r.h == p.rect.h && q.fill == p.fill && q.borderWidth == p.borderWidth && q.border == p.border
+        }
+        return false
+    }
+
+    static Rgba clear() => Rgba { r: 0, g: 0, b: 0, a: 0 }
+
+    static PaintInput input(Rect r, as Rgba fill) uses alloc {
+        let clear = GridPaint.clear()
+        return PaintInput { rect: r, background: fill, borderWidth: 0, borderColor: clear, radius: 0, clips: false,
+                            runs: List<GlyphRun>(), contained: true }
+    }
+
+    static RectPrim prim(Rect r, as Rgba fill) => RectPrim { rect: r, fill: fill, radius: 0, borderWidth: 0, border: GridPaint.clear() }
+}
+
+/// The prims built over one band.
+struct GridPainter {
+    GridLook look
+    Rect box
+    Rect rect
+    List<RectPrim> rects = List<RectPrim>()
+    List<GlyphRun> runs = List<GlyphRun>()
+
+    void walk(ref this, GridWindow w, for GridBand band, through GridGeometry geo, by ref GridSelection sel, from GridPaintState st) uses alloc {
+        let n = geo.columns()
+        let kc = geo.frozenColumns < n ? geo.frozenColumns : n
+        let kr = geo.frozenRows < geo.rowCount ? geo.frozenRows : geo.rowCount
+        let frozenSide = band == .corner || band == .frozenColumns
+        let cw = geo.columnWindow()
+        let c0 = frozenSide ? i64(0) : cw.start
+        let c1 = frozenSide ? kc : cw.end
+        if band == .header || band == .corner {
+            header(w, from: c0, until: c1, through: geo, by: st)
+        }
+        return if band == .header
+        let rw = geo.rowWindow()
+        let r0 = band == .corner || band == .frozenRows ? i64(0) : rw.start
+        let r1 = band == .corner || band == .frozenRows ? kr : rw.end
+        return if r0 >= r1
+        let g = GridShape { mode: st.mode, rows: geo.rowCount, cols: n, rtl: geo.rtl }
+        // fills: alt rows, hover, selection
+        for r in r0..r1 {
+            let strip = stripOf(geo, at: r)
+            add(strip, as: look.altRow) if r % 2 == 1
+            if st.mode == .rows {
+                add(strip, as: look.hover) if r == st.hoverRow
+                add(strip, as: st.focused ? look.selection : look.selectionUnfocused) if GridSelect.rowSelected(ref sel, at: r)
+                continue
+            }
+            for d in c0..c1 {
+                continue if geo.columnWidth(d) <= 0.0
+                let cell = GridPaint.pixels(geo.cell(r, at: d), at: box)
+                add(cell, as: look.hover) if r == st.hoverRow && d == st.hoverCol
+                add(cell, as: st.focused ? look.selection : look.selectionUnfocused) if GridSelect.cellSelected(ref sel, at: GridCell { row: r, col: d }, for: g)
+            }
+        }
+        // grid lines: each row's bottom, each column's end edge over the rows
+        let top = GridPaint.pixels(geo.cell(r0, at: 0), at: box).y
+        let last = GridPaint.pixels(geo.cell(r1 - 1, at: 0), at: box)
+        for r in r0..r1 {
+            let s = stripOf(geo, at: r)
+            add(Rect { x: s.x, y: s.y + s.h - 1, w: s.w, h: 1 }, as: look.line)
+        }
+        for d in c0..c1 {
+            continue if geo.columnWidth(d) <= 0.0
+            let c = GridPaint.pixels(geo.cell(r0, at: d), at: box)
+            add(Rect { x: geo.rtl ? c.x : c.x + c.w - 1, y: top, w: 1, h: last.y + last.h - top }, as: look.line)
+        }
+        // the active ring, uncut: the band clips it
+        let a = sel.active
+        if st.mode == .cells && st.focused && a.row >= r0 && a.row < r1 && a.col >= c0 && a.col < c1 {
+            let c = GridPaint.pixels(geo.cell(a.row, at: a.col), at: box)
+            if !c.intersection(rect).isEmpty {
+                rects.append(RectPrim { rect: c, fill: GridPaint.clear(), radius: 0, borderWidth: look.ringWidth, border: look.ring })
+            }
+        }
+        // text
+        for r in r0..r1 {
+            for d in c0..c1 {
+                continue if geo.columnWidth(d) <= 0.0 || d >= st.order.length
+                continue unless w.has(r, at: d, for: st.order[d])
+                let k = w.run(r, at: d)
+                continue if k < 0 || !w.runs.entries[k].live
+                let selected = st.focused && GridSelect.cellSelected(ref sel, at: GridCell { row: r, col: d }, for: g)
+                let kind = d < st.kinds.length ? st.kinds[d] : ColumnKind.text
+                let end = GridPainter.endAligned(w.style(r, at: d).align, as: kind)
+                let center = w.style(r, at: d).align == .center
+                text(w.runs.entries[k], at: GridPaint.pixels(geo.cell(r, at: d), at: box), end: end, center: center, as: selected ? look.selectedText : look.text, through: geo, from: st)
+            }
+        }
+    }
+
+    /// The header row over display columns `c0..<c1`: its fill, each column's divider and title, its bottom line.
+    void header(ref this, GridWindow w, from i64 c0, until i64 c1, through GridGeometry geo, by GridPaintState st) uses alloc {
+        let h = GridPaint.pixels(GridBox { x: 0.0, y: 0.0, w: geo.width, h: geo.headerHeight }, at: box)
+        let strip = Rect { x: rect.x, y: h.y, w: rect.w, h: h.h }
+        add(strip, as: look.header)
+        for d in c0..c1 {
+            continue if geo.columnWidth(d) <= 0.0
+            let c = GridPaint.pixels(geo.headerCell(d), at: box)
+            add(Rect { x: geo.rtl ? c.x : c.x + c.w - 1, y: c.y, w: 1, h: c.h }, as: look.line)
+        }
+        add(Rect { x: strip.x, y: strip.y + strip.h - 1, w: strip.w, h: 1 }, as: look.line)
+        for d in c0..c1 {
+            continue if geo.columnWidth(d) <= 0.0 || d >= st.titles.length
+            let k = st.titles[d]
+            continue if k < 0 || !w.runs.entries[k].live
+            text(w.runs.entries[k], at: GridPaint.pixels(geo.headerCell(d), at: box), end: false, center: false, as: look.headerText, through: geo, from: st)
+        }
+    }
+
+    /// Whether alignment `a` in a `kind` column puts the text on the end edge (R26).
+    static bool endAligned(CellAlign a, as ColumnKind kind) {
+        return kind == .number if a == .column
+        return a == .end
+    }
+
+    /// The row's strip across the band, cut to it.
+    Rect stripOf(GridGeometry geo, at i64 r) {
+        let c = GridPaint.pixels(geo.cell(r, at: 0), at: box)
+        return Rect { x: rect.x, y: c.y, w: rect.w, h: c.h }.intersection(rect)
+    }
+
+    void add(ref this, Rect r, as Rgba fill) uses alloc {
+        let cut = r.intersection(rect)
+        rects.append(GridPaint.prim(cut, as: fill)) unless cut.isEmpty
+    }
+
+    /// Run `run` placed in cell `cell` (R7, R26): `end` and `center` say where a fitting run sits, in the grid's
+    /// direction; a run too wide is cut at a cluster boundary and ends in the ellipsis.
+    void text(ref this, GridRun run, at Rect cell, bool end, bool center, as Rgba color, through GridGeometry geo, from GridPaintState st) uses alloc {
+        let pad = look.padding
+        let avail = f64(cell.w) - 2.0 * pad
+        return if avail <= 0.0 || run.glyphs.length == 0
+        var placed = List<ShapedGlyph>()
+        var f64 width = 0.0
+        var atEnd = end
+        var centered = center
+        if run.width <= avail {
+            for g in run.glyphs {
+                placed.append(g)
+            }
+            width = run.width
+        } else {
+            var f64 ell = 0.0
+            for g in st.ellipsis {
+                ell += g.advance
+            }
+            return if ell > avail
+            // keep whole clusters from the run's start edge (the right end of an RTL run's visual order)
+            let n = run.glyphs.length
+            var f64 kept = 0.0
+            var i64 taken = 0
+            while taken < n {
+                let first = run.style.rtl ? n - 1 - taken : taken
+                let cl = run.glyphs[first].cluster
+                var f64 adv = 0.0
+                var i64 m = 0
+                while taken + m < n && run.glyphs[run.style.rtl ? n - 1 - taken - m : taken + m].cluster == cl {
+                    adv += run.glyphs[run.style.rtl ? n - 1 - taken - m : taken + m].advance
+                    m += 1
+                }
+                break if kept + adv + ell > avail
+                kept += adv
+                taken += m
+            }
+            if run.style.rtl {
+                for g in st.ellipsis {
+                    placed.append(g)
+                }
+                for i in (n - taken)..n {
+                    placed.append(run.glyphs[i])
+                }
+            } else {
+                for i in 0..taken {
+                    placed.append(run.glyphs[i])
+                }
+                for g in st.ellipsis {
+                    placed.append(g)
+                }
+            }
+            width = kept + ell
+            // a cut run sits on its start edge
+            atEnd = geo.rtl != run.style.rtl
+            centered = false
+        }
+        let atRight = atEnd != geo.rtl
+        var left = atRight ? f64(cell.x + cell.w) - pad - width : f64(cell.x) + pad
+        left = f64(cell.x) + (f64(cell.w) - width) / 2.0 if centered
+        let base = (f64(cell.y) + f64(cell.h) * look.baseline) * 64.0
+        let size = u16(run.style.size + 0.5)
+        var glyphs = List<PlacedGlyph>()
+        var i64 font = -1
+        var f64 pen = left
+        for g in placed {
+            if font >= 0 && g.font != font {
+                runs.append(GlyphRun { font: u16(font), size: size, color: color, glyphs: glyphs.take() })
+            }
+            font = g.font
+            glyphs.append(PlacedGlyph { glyph: g.glyph, x: i32((pen + g.dx) * 64.0), y: i32(base - g.dy * 64.0) })
+            pen += g.advance
+        }
+        if glyphs.length > 0 {
+            runs.append(GlyphRun { font: u16(font), size: size, color: color, glyphs: glyphs.take() })
+        }
+    }
+}
