@@ -30,6 +30,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `UiTest.fake` peak at 20 MB, down from 1.39 GB; the nightly gallery fuzz runs 50 seeds a case, up from 20.
 - `kit.io` save test S11 expects an `F_FULLFSYNC` flush only on APFS or HFS+, so it passes with tmp/ on another
   file system. New `io.fileSystem(at:)` names the file system holding a directory.
+- Kit strings (Edit menu, OK/Cancel, the status bar name, announcements, the progress sheet) are Arabic under `ar`:
+  new `src/kit/locales/ar.ftl`, compiled into the kit (`--space` packages now get `Msg.addOverlays`, which
+  `Ui.sourceCatalogs()` calls). A pseudo-locale resolves only the source catalog, so `ar-XB` keeps transforming
+  English.
 
 ## [0.1.0] — 2026-12-18
 
