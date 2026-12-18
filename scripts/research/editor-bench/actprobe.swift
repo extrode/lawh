@@ -15,6 +15,8 @@
 //                                    refresh periods while moving; dropped: display frames with no new picture then).
 //   actprobe axdump <pid>            node count, roles, and the focused element's role, value length, caret line and
 //                                    selection, as VoiceOver gets them (no screen capture)
+//   actprobe menus <pid> [Top]      the menu bar's titles, or one menu's items (indented submenus), through AX
+//   actprobe buttons <pid>           every button of every window: title | description
 //   actprobe rect <pid>              x,y,w,h (points, top left) of its largest on-screen window
 //   actprobe ime on|off              on: enable and select Japanese Romaji (Kotoeri); off: select U.S., disable it
 // use:  actprobe keys 1234 cmd+f text:NEEDLE mark enter
@@ -144,8 +146,9 @@ func pressMenu(_ path: String) -> UInt64 {
     return 0 }
 func pressButton(_ title: String) -> UInt64 {
     let app = AXUIElementCreateApplication(pid)
-    guard let w = axAttr(app, kAXFocusedWindowAttribute),
-          let b = axFind(w as! AXUIElement, 0, { (axAttr($0, kAXRoleAttribute) as? String) == "AXButton" && axTitle($0) == title }) else { fail("no button \(title)") }
+    let wins = ((axAttr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [])
+    guard let b = wins.lazy.compactMap({ axFind($0, 0, { (axAttr($0, kAXRoleAttribute) as? String) == "AXButton" &&
+              (axTitle($0) == title || (axAttr($0, kAXDescriptionAttribute) as? String) == title) }) }).first else { fail("no button \(title)") }
     guardFront(); let t = mach_absolute_time(); AXUIElementPerformAction(b, kAXPressAction as CFString); return t }
 func click(_ spec: String) -> UInt64 {
     guard let w = window() else { fail("no window") }; let f = spec.split(separator: ",").map { Double($0)! }
@@ -190,6 +193,26 @@ func thumb(_ win: CGRect) -> (CGPoint, String)? {
     }
     guard best.r0 >= 0 else { return nil }
     return (CGPoint(x: strip.minX + Double(best.col) / sc, y: strip.minY + Double(best.r0) / sc + 4), "pixels") }
+if a[1] == "menus" || a[1] == "buttons" {
+    let app = AXUIElementCreateApplication(pid)
+    if a[1] == "menus" {   // menus <pid> [Top]: the menu bar's titles, or the items of one menu (with their submenus)
+        guard let bar = axAttr(app, kAXMenuBarAttribute) else { fail("no menu bar") }
+        for top in axKids(bar as! AXUIElement) {
+            if a.count > 3 && axTitle(top) != a[3] { continue }
+            if a.count <= 3 { print(axTitle(top)); continue }
+            func dump(_ m: AXUIElement, _ ind: String) { for it in axKids(m) { let t = axTitle(it); if !t.isEmpty { print(ind + t) }
+                for sub in axKids(it) where (axAttr(sub, kAXRoleAttribute) as? String) == "AXMenu" { dump(sub, ind + "  ") } } }
+            for m in axKids(top) { dump(m, "") }
+        }
+    } else {               // buttons <pid>: every button of every window: title | description
+        for w in (axAttr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+            func walk(_ e: AXUIElement, _ d: Int) { guard d < 30 else { return }
+                if (axAttr(e, kAXRoleAttribute) as? String) == "AXButton" { print("\(axTitle(e)) | \((axAttr(e, kAXDescriptionAttribute) as? String) ?? "")") }
+                for c in axKids(e) { walk(c, d + 1) } }
+            walk(w, 0) }
+    }
+    exit(0)
+}
 final class Sink: NSObject, SCStreamOutput {
     let lock = NSLock(); var prev: [UInt8] = []; var changes: [UInt64] = []
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
