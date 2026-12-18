@@ -1,0 +1,158 @@
+#!/usr/bin/env bayan
+// Generates the advance table of the Ahem test font (spec 008, T4) from testdata/fonts/ahem/Ahem.ttf: its head, hhea,
+// cmap (format 4, platform 3 encoding 1) and hmtx tables.
+//
+//   bayan run tools/fonts/gen-ahem.byn [--font <dir>] [--out <dir>]
+//
+// --font  the directory of Ahem.ttf and SHA256SUMS (default testdata/fonts/ahem)
+// --out   where the table goes (default src/kit/ui/testkit): ahem-tables.byn
+//
+// The font's SHA-256 is read from SHA256SUMS and written on the first line of the table; scripts/check-ahem.sh checks
+// the file against it with shasum. The output depends only on the input bytes: same inputs, byte-identical file.
+// Exit 0 on success, 1 when an input cannot be read or parsed or the output cannot be written, 2 on bad usage.
+
+i32 failed(string why) {
+    print($"gen-ahem: {why}")
+    return 1
+}
+
+/// Big-endian u16 at `at`, -1 past the end.
+i64 u16At(ReadOnlySpan<u8> d, at i64 at) {
+    return -1 if at < 0 || at + 2 > d.length
+    return i64(d[at]) * 256 + i64(d[at + 1])
+}
+
+/// Big-endian i16 at `at`.
+i64 i16At(ReadOnlySpan<u8> d, at i64 at) {
+    let v = u16At(d, at: at)
+    return v >= 32768 ? v - 65536 : v
+}
+
+/// Big-endian u32 at `at`, -1 past the end.
+i64 u32At(ReadOnlySpan<u8> d, at i64 at) {
+    return -1 if at < 0 || at + 4 > d.length
+    return u16At(d, at: at) * 65536 + u16At(d, at: at + 2)
+}
+
+/// The offset of table `tag` (four ASCII bytes) in the table directory, -1 when absent.
+i64 tableOffset(ReadOnlySpan<u8> d, for string tag) {
+    let count = u16At(d, at: 4)
+    for k in 0..count {
+        let rec = 12 + 16 * k
+        var same = true
+        for j in 0..4 {
+            same = false if rec + j >= d.length || d[rec + j] != tag.bytes[j]
+        }
+        return u32At(d, at: rec + 8) if same
+    }
+    return -1
+}
+
+i32 main(ReadOnlySpan<string> argv) uses fs, alloc {
+    var fontDir = "testdata/fonts/ahem"
+    var outDir = "src/kit/ui/testkit"
+    var i = 0
+    while i < argv.length {
+        let flag = argv[i]
+        if i + 1 >= argv.length {
+            print($"gen-ahem: {flag} needs a value")
+            return 2
+        }
+        let value = argv[i + 1]
+        if flag == "--font" {
+            fontDir = value
+        } else if flag == "--out" {
+            outDir = value
+        } else {
+            print($"gen-ahem: unknown flag {flag}")
+            return 2
+        }
+        i += 2
+    }
+
+    let sums = Io.readFile($"{fontDir}/SHA256SUMS") catch return failed($"cannot read {fontDir}/SHA256SUMS")
+    let sumText = Utf8.tryDecode(sums.span) ?? return failed("SHA256SUMS is not UTF-8")
+    let sha = sumText[0..(sumText.position(" ") ?? 0)]
+    return failed("SHA256SUMS has no sha") if sha.length != 64
+    let file = Io.readFile($"{fontDir}/Ahem.ttf") catch return failed($"cannot read {fontDir}/Ahem.ttf")
+    let d = file.span
+
+    let head = tableOffset(d, for: "head")
+    let hhea = tableOffset(d, for: "hhea")
+    let hmtx = tableOffset(d, for: "hmtx")
+    let cmap = tableOffset(d, for: "cmap")
+    return failed("a head, hhea, hmtx or cmap table is missing") if head < 0 || hhea < 0 || hmtx < 0 || cmap < 0
+    let unitsPerEm = u16At(d, at: head + 18)
+    let ascent = i16At(d, at: hhea + 4)
+    let descent = -i16At(d, at: hhea + 6)
+    let metrics = u16At(d, at: hhea + 34)
+    return failed("hmtx has no entries") if metrics < 1
+
+    // The format 4 subtable of platform 3, encoding 1.
+    var i64 sub = -1
+    for k in 0..u16At(d, at: cmap + 2) {
+        let rec = cmap + 4 + 8 * k
+        sub = cmap + u32At(d, at: rec + 4) if u16At(d, at: rec) == 3 && u16At(d, at: rec + 2) == 1
+    }
+    return failed("no cmap subtable for platform 3, encoding 1") if sub < 0
+    return failed("the cmap subtable is not format 4") if u16At(d, at: sub) != 4
+    let segs = u16At(d, at: sub + 6) / 2
+    let endAt = sub + 14
+    let startAt = endAt + 2 * segs + 2
+    let deltaAt = startAt + 2 * segs
+    let offsetAt = deltaAt + 2 * segs
+
+    // Mapped code points with the advance of their glyph (glyph 0 is .notdef: the advance of every unmapped one).
+    var starts = List<i64>()
+    var ends = List<i64>()
+    var advances = List<i64>()
+    for s in 0..segs {
+        return failed("a cmap segment uses idRangeOffset") if u16At(d, at: offsetAt + 2 * s) != 0
+        let first = u16At(d, at: startAt + 2 * s)
+        let last = u16At(d, at: endAt + 2 * s)
+        let delta = u16At(d, at: deltaAt + 2 * s)
+        var cp = first
+        while cp <= last && cp < 0xFFFF {
+            let gid = (cp + delta) % 65536
+            let slot = gid < metrics ? gid : metrics - 1
+            let adv = u16At(d, at: hmtx + 4 * slot)
+            return failed("hmtx is cut short") if adv < 0
+            if starts.length > 0 && ends[ends.length - 1] + 1 == cp && advances[advances.length - 1] == adv {
+                ends[ends.length - 1] = cp
+            } else {
+                starts.append(cp)
+                ends.append(cp)
+                advances.append(adv)
+            }
+            cp += 1
+        }
+    }
+    let notdef = u16At(d, at: hmtx)
+
+    var t = StrBuf()
+    t.append($"// Generated by tools/fonts/gen-ahem.byn from Ahem.ttf (sha256 {sha}). Do not edit.\n")
+    t.append("// Units are font units (ahemUnitsPerEm to the em). ahemFirsts[i] to ahemLasts[i] is a run of code points whose\n")
+    t.append("// glyphs all advance ahemAdvances[i]; a code point in no run is unmapped and takes the .notdef advance.\n\n")
+    t.append($"const i64 ahemUnitsPerEm = {unitsPerEm}\n")
+    t.append($"const i64 ahemAscent = {ascent}\n")
+    t.append($"const i64 ahemDescent = {descent}\n")
+    t.append($"const i64 ahemNotdefAdvance = {notdef}\n\n")
+    var cols = StrBuf()
+    for k in 0..starts.length {
+        cols.append($"{k % 8 == 0 ? "\n   " : ""} 0x{string(starts[k], as: .hex)},")
+    }
+    t.append($"const i32[{starts.length}] ahemFirsts = [{cols.view}\n]\n\n")
+    var lasts = StrBuf()
+    for k in 0..ends.length {
+        lasts.append($"{k % 8 == 0 ? "\n   " : ""} 0x{string(ends[k], as: .hex)},")
+    }
+    t.append($"const i32[{ends.length}] ahemLasts = [{lasts.view}\n]\n\n")
+    var advs = StrBuf()
+    for k in 0..advances.length {
+        advs.append($"{k % 16 == 0 ? "\n   " : ""} {advances[k]},")
+    }
+    t.append($"const i32[{advances.length}] ahemAdvances = [{advs.view}\n]\n")
+    Io.writeFile($"{outDir}/ahem-tables.byn", t.finish().bytes) catch return failed($"cannot write {outDir}/ahem-tables.byn")
+    print($"gen-ahem: {starts.length} runs, {unitsPerEm} units per em")
+    return 0
+}

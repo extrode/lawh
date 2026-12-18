@@ -1,0 +1,325 @@
+// Taxonomy section B.9 (docs/architecture/006-text-failure-taxonomy.md): the caret and selection rows that hold
+// today at the kit.ui.text level (slots and clusters; wrapped lines from LineFill with 10 px a byte), and the soft
+// hyphen, hyphenation and justification rows with Ahem exact widths, the ellipsis rows of B.8 (B189, B190), and the
+// tracker rows of B.12 (hyphenation, justification, ellipsis). The rest of B.9 needs CSS properties and is in
+// testdata/torture/gaps.txt.
+import kit.platform
+import kit.ui.layout
+import kit.ui.render.contract
+import kit.ui.shape
+import kit.ui.testkit
+import kit.ui.text
+
+test "B192 hit-test bidi boundary: the slots at a direction change are different logical offsets" {
+    // Slot 1 is the left edge of the Hebrew cluster (its logical end, 3); the last slot is its right edge (its start, 1).
+    assert caretClustersOf("a\u{5D0}".bytes, as: .ltr) == "0-1@0 1-3@1"
+    assert caretOffsetsOf("a\u{5D0}".bytes, as: .ltr) == "0 3 1"
+}
+
+test "B194 selection across bidi: one logical range covers two separate visual clusters" {
+    // a, alef, bet, b: visual order a, bet, alef, b. Selecting bytes 0..3 (a and alef) skips the bet between them.
+    let s = "a\u{5D0}\u{5D1}b"
+    assert caretClustersOf(s.bytes, as: .ltr) == "0-1@0 3-5@1 1-3@1 5-6@0"
+    let stops = caretLineStops(s.bytes, as: .ltr)
+    var sb = StrBuf()
+    var first = true
+    for k in 0..stops.count {
+        let c = stops.clusters[k]
+        continue if c.until > 3
+        sb.append(" ") unless first
+        sb.append($"{k}")
+        first = false
+    }
+    assert $"{sb.finish()}" == "0 2"
+}
+
+/// The lines `LineFill` fills `text` into at `width`, 10 px a byte.
+List<LineSpan> hitLines(ReadOnlySpan<u8> text, for f64 width) uses alloc {
+    var advances = List<f64>()
+    for b in text {
+        advances.append(10.0)
+    }
+    let breaks = LineBreaks.find(text)
+    return LineFill.lines(text, by: breaks.span, from: advances.span, for: FillOptions { width: width })
+}
+
+/// The caret stops of the left-to-right line `[from, next)` of `text`, its hanging tail included.
+CaretStops hitStops(ReadOnlySpan<u8> text, from i64 from, until i64 next) uses alloc {
+    let p = Bidi.resolve(text, as: .ltr)
+    let line = p.line(from: from, until: next)
+    return CaretLayout.stops(text, for: line)
+}
+
+/// The geometry of `stops` with 10 px for each byte in `[from, until)`.
+LineGeometry hitGeometry(CaretStops stops, from i64 from, until i64 until) uses alloc {
+    var glyphs = List<GlyphSpan>()
+    for b in from..until {
+        glyphs.append(GlyphSpan { cluster: b, advance: 10.0 })
+    }
+    return LineMeasure.measure(stops, from: glyphs)
+}
+
+test "B188 caret at line end: the caret after a hanging space is the last slot of its line" {
+    let text = "a ".bytes
+    let ls = hitLines(text, for: 10.0)
+    assert ls.length == 1 && ls[0].until == 1 && ls[0].next == 2 && ls[0].width == 10.0
+    let stops = hitStops(text, from: ls[0].from, until: ls[0].next)
+    assert stops.offset(stops.last()) == 2
+    // The space hangs past the line's width, and the caret after it is at its far edge.
+    assert hitGeometry(stops, from: 0, until: 2).x(stops.last()) == 20.0
+}
+
+test "B191 hit-test wrap point: a click past the end of a wrapped line maps to that line's end" {
+    let text = "a b".bytes
+    let ls = hitLines(text, for: 10.0)
+    assert ls.length == 2 && ls[0].next == 2 && ls[1].from == 2
+    let first = hitStops(text, from: ls[0].from, until: ls[0].next)
+    let geo = hitGeometry(first, from: 0, until: 2)
+    // Past the end: offset 2 on the first line (upstream of the wrap); on the `a`: offset 1.
+    assert first.offset(geo.nearestSlot(100.0)) == 2
+    assert first.offset(geo.nearestSlot(12.0)) == 1
+    let second = hitStops(text, from: ls[1].from, until: ls[1].next)
+    assert second.offset(hitGeometry(second, from: 2, until: 3).nearestSlot(0.0)) == 2
+}
+
+/// Lines as `from-until-next:width`, `!` after a hard one, `-` after a hyphenated one, `~` after one cut with an
+/// ellipsis, `+spacing` after a justified one, space-separated.
+string hyphenSpans(ReadOnlySpan<LineSpan> lines) uses alloc {
+    var sb = StrBuf()
+    for i in 0..lines.length {
+        sb.append(" ") if i > 0
+        sb.append($"{lines[i].from}-{lines[i].until}-{lines[i].next}:{i64(lines[i].width)}")
+        sb.append("!") if lines[i].hard
+        sb.append("-") if lines[i].hyphenated
+        sb.append("~") if lines[i].ellipsis
+        sb.append($"+{i64(lines[i].spacing)}") if lines[i].spacing != 0.0
+    }
+    return $"{sb.finish()}"
+}
+
+/// The glyph ids `place` draws for `content` in a box `width` wide (the fake shaper: id = first byte, advance 10),
+/// one line per `|`-separated group in drawing order.
+string hyphenGlyphs(string content, for i32 width) uses alloc, console, suspend {
+    var p = Platform.fake(List<string>())
+    var pm = PlatformMeasurer.make()
+    let h = pm.paragraph(content, through: ref p, at: 10.0, by: 10.0)
+    var sb = StrBuf()
+    var i64 y = -1
+    for r in pm.place(h, at: Rect { x: 0, y: 0, w: width, h: 100 }, as: Rgba { r: 0, g: 0, b: 0, a: 255 }) {
+        for g in r.glyphs {
+            if y >= 0 && i64(g.y) != y {
+                sb.append("|")
+            } else if y >= 0 {
+                sb.append(" ")
+            }
+            y = i64(g.y)
+            sb.append($"{g.glyph}")
+        }
+    }
+    return $"{sb.finish()}"
+}
+
+test "B195 soft hyphen: a break after U+00AD shows a hyphen, and the soft hyphen is invisible elsewhere" {
+    var m = AhemMeasurer.make()
+    let h = m.paragraph("a\u{AD}b", at: 10.0, by: 12.0)
+    // Wrapped at 10: `a` and the hyphen would be 20, so the hyphen is dropped (`a` alone on its line), then `b`. Unwrapped: 20
+    // wide, the soft hyphen adds nothing.
+    assert hyphenSpans(m.lines(h, for: 10.0).span) == "0-1-1:10 1-4-4:10!"
+    assert hyphenSpans(m.lines(h, for: 30.0).span) == "0-4-4:20!"
+    assert m.measure(h, for: Probe { inline: 0.0, mode: .maxContent }).inline == 20.0
+    // Drawn: `a` (97), no hyphen (it would not fit beside `a`), then `b` (98) on the next line; unwrapped, no soft
+    // hyphen (194) and no hyphen.
+    assert hyphenGlyphs("a\u{AD}b", for: 10) == "97|98"
+    // Where the hyphen fits beside the piece before it: `ab-` at 30, then `cd`.
+    let w = m.paragraph("ab\u{AD}cd", at: 10.0, by: 12.0)
+    assert hyphenSpans(m.lines(w, for: 30.0).span) == "0-4-4:30- 4-6-6:20!"
+    assert hyphenGlyphs("a\u{AD}b", for: 40) == "97 98"
+}
+
+test "B196 SHY at line start: no line is only a hyphen" {
+    var m = AhemMeasurer.make()
+    // A leading soft hyphen is not a break even at min-content, and no line is hyphenated.
+    let h = m.paragraph("\u{AD}b", at: 10.0, by: 12.0)
+    assert hyphenSpans(m.lines(h, for: 0.0).span) == "0-3-3:10!"
+    assert m.measure(h, for: Probe { inline: 0.0, mode: .minContent }).inline == 10.0
+    // After a wrap at the space, the soft hyphen starts the second line and stays invisible.
+    let w = m.paragraph("a \u{AD}b", at: 10.0, by: 12.0)
+    assert hyphenSpans(m.lines(w, for: 10.0).span) == "0-1-2:10 2-5-5:10!"
+}
+
+test "B197 hyphenation: `hyphenation` breaks at hy-phen-ation when hyphenating, never otherwise" {
+    assert Hyphenation.points("hyphenation".bytes).length == 2
+    var m = AhemMeasurer.make()
+    let on = m.paragraph("hyphenation", at: 10.0, by: 12.0, options: TextOptions { hyphenate: true })
+    // At 50: `hy-` 30, `phen-` 50, `ation` 50.
+    assert hyphenSpans(m.lines(on, for: 50.0).span) == "0-2-2:30- 2-6-6:50- 6-11-11:50!"
+    let off = m.paragraph("hyphenation", at: 10.0, by: 12.0)
+    assert hyphenSpans(m.lines(off, for: 50.0).span) == "0-5-5:50 5-10-10:50 10-11-11:10!"
+}
+
+/// The glyphs `place` draws for `content` set by `options` in a box `width` wide (the fake shaper: id = first byte,
+/// advance 10), as `id@x` in pixels, space-separated in drawing order.
+string placedGlyphs(string content, for i32 width, by TextOptions options) uses alloc, console, suspend {
+    var p = Platform.fake(List<string>())
+    var pm = PlatformMeasurer.make()
+    let h = pm.paragraph(content, through: ref p, at: 10.0, by: 10.0, options: options)
+    var sb = StrBuf()
+    var first = true
+    for r in pm.place(h, at: Rect { x: 0, y: 0, w: width, h: 100 }, as: Rgba { r: 0, g: 0, b: 0, a: 255 }) {
+        for g in r.glyphs {
+            sb.append(" ") unless first
+            first = false
+            sb.append($"{g.glyph}@{g.x / 64}")
+        }
+    }
+    return $"{sb.finish()}"
+}
+
+/// `text` as bytes in a list, for `Platform.scripted`.
+List<u8> tortureFeed(string text) uses alloc {
+    var feed = List<u8>()
+    for b in text.bytes {
+        feed.append(b)
+    }
+    return feed
+}
+
+test "B189 ellipsis mid-cluster: the ellipsis replaces the whole cluster `a` U+0301, not the base alone" {
+    var m = AhemMeasurer.make()
+    let h = m.paragraph("xa\u{301}y", at: 10.0, by: 12.0, options: TextOptions { ellipsis: true })
+    // 40 wide in 30: `x` and the ellipsis (20); `xa` and the ellipsis would fit but split the cluster.
+    assert hyphenSpans(m.lines(h, for: 30.0).span) == "0-1-5:20!~"
+    // Exactly as wide as the line: no ellipsis. Off: the line breaks inside, between clusters.
+    assert hyphenSpans(m.lines(h, for: 40.0).span) == "0-5-5:40!"
+    let off = m.paragraph("xa\u{301}y", at: 10.0, by: 12.0)
+    assert hyphenSpans(m.lines(off, for: 30.0).span) == "0-4-4:30 4-5-5:10!"
+    // The ellipsis advance counts: min-content is the ellipsis alone, max-content the whole line.
+    assert m.measure(h, for: Probe { inline: 0.0, mode: .minContent }).inline == 10.0
+    assert m.measure(h, for: Probe { inline: 0.0, mode: .maxContent }).inline == 40.0
+}
+
+test "B190 ellipsis after ZWJ: the ellipsis respects the cluster of a ZWJ emoji sequence" {
+    var m = AhemMeasurer.make()
+    let h = m.paragraph("a\u{1F469}\u{200D}\u{1F4BB}b", at: 10.0, by: 12.0, options: TextOptions { ellipsis: true })
+    // 40 wide (the ZWJ advances 0) in 30: `a` and the ellipsis; `a` and the woman alone would fit.
+    assert hyphenSpans(m.lines(h, for: 30.0).span) == "0-1-13:20!~"
+    assert hyphenSpans(m.lines(h, for: 40.0).span) == "0-13-13:40!"
+    // A line too wide even for the ellipsis keeps nothing and shows the ellipsis.
+    assert hyphenSpans(m.lines(h, for: 5.0).span) == "0-0-13:10!~"
+}
+
+test "B200 justification: lines widen their spaces to the width, the last line does not" {
+    var m = AhemMeasurer.make()
+    let h = m.paragraph("ab cd ef", at: 10.0, by: 12.0, options: TextOptions { align: .justify })
+    // At 60: `ab cd` (50, one space) is widened to 60; `ef` is the last line.
+    assert hyphenSpans(m.lines(h, for: 60.0).span) == "0-5-6:60+10 6-8-8:20!"
+    // Two spaces share the room: `ab cd` and `ef` at 90 is one line (the last); at 80 `ab cd` gets 30 over one space.
+    let t = m.paragraph("a b c d", at: 10.0, by: 12.0, options: TextOptions { align: .justify })
+    assert hyphenSpans(m.lines(t, for: 60.0).span) == "0-5-6:60+5 6-7-7:10!"
+    // A line with no space is not justified. Default `.start`: nothing widens.
+    let n = m.paragraph("ab-cdef", at: 10.0, by: 12.0, options: TextOptions { align: .justify })
+    assert hyphenSpans(m.lines(n, for: 50.0).span) == "0-3-3:30 3-7-7:40!"
+    let s = m.paragraph("ab cd ef", at: 10.0, by: 12.0)
+    assert hyphenSpans(m.lines(s, for: 60.0).span) == "0-5-6:50 6-8-8:20!"
+    // Drawn: the space after `b` advances 10 more, so `c` starts at 40.
+    let drawn = placedGlyphs("ab cd ef", for: 60, by: TextOptions { align: .justify })
+    assert drawn == "97@0 98@10 32@20 99@40 100@50 101@0 102@10"
+}
+
+test "B215 explicit soft hyphen wins: a word holding U+00AD gets no dictionary points (Mozilla 1056516)" {
+    var m = AhemMeasurer.make()
+    let h = m.paragraph("supercalifragilistic\u{AD}expialidocious", at: 10.0, by: 12.0,
+                        options: TextOptions { hyphenate: true })
+    // At 100, the only break opportunity is after U+00AD; the pieces either side break inside, by grapheme.
+    assert hyphenSpans(m.lines(h, for: 100.0).span) == "0-10-10:100 10-19-19:90 19-22-22:20- 22-32-32:100 32-36-36:40!"
+}
+
+test "B216 no dictionary hyphen in a word holding U+002D (Mozilla 1476437)" {
+    var m = AhemMeasurer.make()
+    let h = m.paragraph("flow-relative", at: 10.0, by: 12.0, options: TextOptions { hyphenate: true })
+    // `relative` alone has points (rel-a-tive); joined by U+002D it has none, so the only break opportunity is after the `-`; `relative` then breaks inside, by grapheme.
+    assert Hyphenation.points("relative".bytes).length > 0
+    assert hyphenSpans(m.lines(h, for: 50.0).span) == "0-5-5:50 5-10-10:50 10-13-13:30!"
+    let spaced = m.paragraph("   flow-relative", at: 10.0, by: 12.0, options: TextOptions { hyphenate: true })
+    assert hyphenSpans(m.lines(spaced, for: 80.0).span) == "0-8-8:80 8-16-16:80!"
+}
+
+test "B217 soft hyphen at the end of a shaped run is still a break (WebKit 56269)" {
+    // `ab` U+00AD ends the left-to-right run; the Hebrew after it is a run of its own.
+    var p = Platform.fake(List<string>())
+    var pm = PlatformMeasurer.make()
+    let h = pm.paragraph("ab\u{AD}\u{5D0}\u{5D1}", through: ref p, at: 10.0, by: 10.0)
+    assert pm.shapes == 3
+    assert hyphenSpans(pm.lines(h, for: 30.0).span) == "0-4-4:30- 4-8-8:20!"
+    assert hyphenGlyphs("ab\u{AD}\u{5D0}\u{5D1}", for: 30) == "97 98 226|215 215"
+}
+
+test "B218 hyphen glyph: U+002D when the font has no glyph for U+2010 (Mozilla 476378)" {
+    // The host shapes `a` U+00AD `b`, then answers glyph 0 (missing) for U+2010, then glyph 45 for U+002D.
+    let run = "shaped 3\n0 97 10 0 0 0\n0 194 10 0 0 1\n0 98 10 0 0 3\n"
+    var p = Platform.scripted(tortureFeed($"{run}shaped 1\n0 0 10 0 0 0\nshaped 1\n0 45 7 0 0 0\n"))
+    var pm = PlatformMeasurer.make()
+    let h = pm.paragraph("a\u{AD}b", through: ref p, at: 10.0, by: 10.0)
+    assert pm.shapes == 3
+    assert p.calls[2] == "shape 10 0 -"
+    // The hyphen is U+002D's: 7 wide, glyph 45.
+    assert hyphenSpans(pm.lines(h, for: 17.0).span) == "0-3-3:17- 3-4-4:10!"
+    var ids = StrBuf()
+    for r in pm.place(h, at: Rect { x: 0, y: 0, w: 17, h: 100 }, as: Rgba { r: 0, g: 0, b: 0, a: 255 }) {
+        for g in r.glyphs {
+            ids.append($"{g.glyph} ")
+        }
+    }
+    assert ids.finish() == "97 45 98 "
+}
+
+test "B219 measured min-content and laid-out lines agree on breaks after U+002D (Mozilla 1674204)" {
+    var m = AhemMeasurer.make()
+    var text = StrBuf()
+    for _ in 0..16 {
+        text.append("2020-")
+    }
+    let h = m.paragraph($"{text.finish()}", at: 10.0, by: 12.0)
+    let min = m.measure(h, for: Probe { inline: 0.0, mode: .minContent })
+    let lines = m.lines(h, for: min.inline)
+    var wide = 0.0
+    for l in lines {
+        wide = l.width if l.width > wide
+    }
+    assert wide == min.inline
+    assert min.block == 12.0 * f64(lines.length)
+    // UAX #14 LB25 holds HY to a following digit, so the text is one piece: 800 wide either way.
+    assert hyphenSpans(lines.span) == "0-80-80:800!"
+    // Before a letter the hyphen is a break: min-content is `ab-`, and laid out at it every line is `ab-`.
+    let w = m.paragraph("ab-ab-ab-ab", at: 10.0, by: 12.0)
+    let wmin = m.measure(w, for: Probe { inline: 0.0, mode: .minContent })
+    assert wmin.inline == 30.0
+    assert hyphenSpans(m.lines(w, for: wmin.inline).span) == "0-3-3:30 3-6-6:30 6-9-9:30 9-11-11:20!"
+}
+
+test "B220 justification: the last line is not justified (WebKit 320944)" {
+    var m = AhemMeasurer.make()
+    // One line, so the last one: it keeps its width at any wider width, and is drawn from the start edge.
+    let h = m.paragraph("ab cd", at: 10.0, by: 12.0, options: TextOptions { align: .justify })
+    assert hyphenSpans(m.lines(h, for: 100.0).span) == "0-5-5:50!"
+    assert placedGlyphs("ab cd", for: 100, by: TextOptions { align: .justify }) == "97@0 98@10 32@20 99@30 100@40"
+}
+
+test "B221 justification: a line ended by a forced break is not justified (WebKit 208761)" {
+    var m = AhemMeasurer.make()
+    let h = m.paragraph("ab cd\nef gh ij", at: 10.0, by: 12.0, options: TextOptions { align: .justify })
+    // `ab cd` ends at the LF: kept at 50 in 70; `ef gh` wraps and is widened; `ij` is the last line.
+    assert hyphenSpans(m.lines(h, for: 70.0).span) == "0-5-6:50! 6-11-12:70+20 12-14-14:20!"
+}
+
+test "B222 RTL ellipsis keeps the logical start and shows the ellipsis on the left (WebKit 164999)" {
+    var p = Platform.fake(List<string>())
+    var pm = PlatformMeasurer.make()
+    let h = pm.paragraph("\u{5D0}\u{5D1}\u{5D2}\u{5D3}", through: ref p, at: 10.0, by: 10.0,
+                         options: TextOptions { ellipsis: true })
+    // 40 wide in 30: the first two letters (logical bytes 0..4) and the ellipsis.
+    assert hyphenSpans(pm.lines(h, for: 30.0).span) == "0-4-8:30!~"
+    // Drawn at the right edge of a 30 box: the ellipsis (226) leftmost, then the kept letters.
+    let drawn = placedGlyphs("\u{5D0}\u{5D1}\u{5D2}\u{5D3}", for: 30, by: TextOptions { ellipsis: true })
+    assert drawn == "226@0 215@10 215@20"
+}
