@@ -44,7 +44,12 @@ AppKit and SwiftUI rows are from the second run (2026-12-18, `native-bench.sh` w
 | NSTableView, frame-based NSTextField cells | 0.7 s | 16.7 / 78 ms, 30 | 74 / 93 ms, **94** | 350 ms | 202 ms | 1.9 ms | 46 ms | 26 ms | 148 MB |
 | NSTableView, frame-based cells, 10M | 0.8 s | 16.7 / 82 ms, 27 | 76 / 92 ms, **96** | 1.9 s | 231 ms | 1.9 ms | 56 ms | 29 ms | 275 MB |
 | SwiftUI `Table`, **100k** rows (1M did not finish in 5 min) | 1.4 s | 16.7 / 229 ms, 60 | 235 / 301 ms, **123** | 35 s | 10 s | 100 ms | – | 31 ms | 477 MB |
-| Web: AG Grid, Glide, SlickGrid, RevoGrid, TanStack, Handsontable, Perspective | not measured | | | | | | | | |
+| Web: **Glide Data Grid** 6 (canvas, computed cells) | 0.15 s | 16.7 / 16.8 ms, **0** | 16.7 / 16.8 ms, **0** | 398 ms | 32 ms | 31 ms | 32 ms | 32 ms | 234 MB (heap 14 MB) |
+| Web: RevoGrid 4.35 | 2.1 s | 16.7 / 16.8 ms, 0 | 16.7 / 16.8 ms, 0 | 1.39 s | invalid (0 rows) | 22 ms | 34 ms | 32 ms | 1.79 GB |
+| Web: Perspective 3.8 (WASM) | 10.7 s | 16.7 / 16.8 ms, 0 | 16.7 / 16.8 ms, 0 | 1.32 s | 248 ms | 30 ms | – | 1.40 s | 2.72 GB |
+| Web: SlickGrid 5 | 2.2 s | 16.7 / 16.8 ms, 0 | 16.7 / 33 ms, 8 | 1.73 s | 111 ms | 176 ms | 33 ms | 32 ms | 2.32 GB |
+| Web: AG Grid Community 33 | 2.8 s | 16.7 / 33 ms, 6 | 33 / 83 ms, **65** | 6.4 s | 905 ms | 27 ms | 32 ms | 33 ms | 2.30 GB |
+| Web: Handsontable 15, TanStack Table 8 | did not finish at 1M (see below) | | | | | | | | |
 
 Notes on the numbers:
 
@@ -63,12 +68,29 @@ Notes on the numbers:
 
 ### Not measured, and why
 
-- **The seven web grids.** Their pages are written (`ag-grid/`, `glide/`, `slickgrid/`, `revogrid/`, `tanstack/`,
-  `handsontable/`, `perspective/`, all on the shared `common/bench.js` protocol), and `web-bench.mjs` measures them in
-  Playwright's Chromium. The npm registry crawled at 14–21 KiB/s with dropped requests during the session, and
-  `pnpm install` did not finish in 40 minutes. Run `web-serve.sh`, then `node web-bench.mjs`, and add the rows.
-  Their ranking is not likely to change the recommendation. None of them can run inside Lawh: each is a
-  JavaScript/DOM or JavaScript/canvas program, so only its techniques can be ported.
+- **Web grids, how they ran.** Production build (`vite build`, served by `vite preview`), Chrome for Testing,
+  headed, run 2026-12-18T17:05-web in `benchmarks/runs/2026-12-18-grid.jsonl`. Each grid is set up the way its docs
+  advise for large data (AG Grid: `rowBuffer` 10, `animateRows` off; SlickGrid: DataView `inlineFilters`; Glide:
+  cells computed on demand, no row objects). Every row records a probe after sort and filter (rows shown, amount of
+  the first row), so an operation that silently did nothing is visible. Each run was taken once (n = 1).
+  - Frame times are main-thread `requestAnimationFrame` intervals, and the page's renderer RSS is reported as its
+    memory. The compositor can still show blank tiles while rAF holds 60 fps; that was not measured.
+  - At 1M rows every grid hits Chrome's maximum element height of about 16.7M px and scales its scrollbar. The drag
+    still reached the bottom (`drag_reach` 1).
+  - Operations are timed from the API call to two frames later, which is about 32 ms at minimum. Times near 32 ms
+    therefore mean "next frame".
+  - **RevoGrid's filter at 1M is invalid.** The same filter gave 772 rows at 10k but 0 rows at 1M, so its 12 ms is
+    not a filter time.
+  - **Handsontable** did not reach its first paint within the 15-minute cap at 1M (it took 0.27 s at 10k).
+  - **TanStack Table** had not finished after more than 10 minutes in the earlier 1M run, and was not retried. Its
+    `getCoreRowModel` builds a Row object for each of the 1M rows. At 10k both ran (smoke run, not kept): TanStack painted first in 0.13 s, dropped 0 frames
+    and sorted in 60 ms; Handsontable painted first in 0.27 s and dropped 33 frames on the drag.
+  - Install: the npm registry ran at 3–40 KiB/s and timed pnpm out on esbuild's binary, Handsontable and
+    Perspective. Those three tarballs were fetched with resumable curl, their shasums checked against the registry,
+    and installed through `pnpm-workspace.yaml` overrides (`grids/vendor/`).
+  - Glide is the only web grid that matches the native prototype on every scroll number while staying small (14 MB
+    JS heap). It does so with the prototype's design: a canvas, cells from a `(col, row)` callback, and no row objects.
+    Its AX tree has a hidden ARIA grid (28 rows). It has no RTL mode.
 - **Zed `uniform_list` (gpui).** Not built: gpui needs Zed's Metal shader build. Its technique is fully
   represented by egui and the prototype: uniform row height, so offset → visible range is O(1), and only that range
   is built each frame.
@@ -118,7 +140,9 @@ Notes on the numbers:
 ## Recommendation: build it on Lawh
 
 A port is not possible, because no candidate is in Bayān and the useful ones are JavaScript or Rust. It is also not
-needed: the fastest grid measured was the simplest one. It draws the visible cells straight into one surface each
+needed: the fastest grids measured were the simplest ones. On the web, Glide (a canvas fed by a cell callback) held
+every frame at 1M with a 14 MB heap, while the row-object grids (AG Grid, SlickGrid, RevoGrid, Perspective) took
+2–11 s to first paint and 1.8–2.7 GB. Natively, the CoreText prototype did the same. It draws the visible cells straight into one surface each
 frame, with no per-cell objects. Lawh already draws its own text with CoreText (Linux: its own shaping), already
 has a pooled virtual `UiList`, and already has a `canvas` control. Take these techniques:
 
