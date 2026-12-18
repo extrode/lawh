@@ -54,7 +54,8 @@ case $case in
     s1=$(k cmd+f sleep:600 text:WARN mark enter)
     case $e in
       midad)     r=$(k esc sleep:300 cmd+alt+f sleep:400 text:WRN mark cmd+enter) ;;
-      sublime)   r=$(k esc sleep:300 cmd+alt+f sleep:400 tab text:WRN mark ctrl+alt+enter) ;;
+      sublime)   # ⌃⌥⏎ left WARN in place (screenshot); its panel has no AX, so click its "Replace All" button (bottom right)
+                 r=$(k esc sleep:300 cmd+alt+f sleep:400 tab text:WRN mark click:0.977,0.976) ;;
       vscode)    r=$(k esc sleep:300 cmd+alt+f sleep:600 text:WRN mark cmd+alt+enter) ;;   # ⌥⌘F focuses the replace field (Tab went to Match Case)
       zed)       # the bar from the find step stays open (Tab in it focuses the editor, Escape closes it): screenshot it,
                  # then ⌘⇧H (search::ToggleReplace), WRN into the replace field, ⌘⏎ (search::ReplaceAll)
@@ -119,8 +120,8 @@ case $case in
   ime)
     # Kotoeri is selected from imeprobe.app (outside the terminal's tree, so the terminal doesn't come forward), the keys
     # and AX reads come from the terminal side; U.S. is selected back the same way and read back
-    sel() { rm -f /tmp/imeprobe-sel; open -W -n "$B/imeprobe.app" --args select $1 /tmp/imeprobe-sel; cat /tmp/imeprobe-sel 2>/dev/null | tr -d '\n'; }
-    k cmd+up >/dev/null; s_on=$(sel jp); k sleep:300 >/dev/null
+    sel() { rm -f /tmp/imeprobe-sel; open -g -W -n "$B/imeprobe.app" --args select $1 /tmp/imeprobe-sel; cat /tmp/imeprobe-sel 2>/dev/null | tr -d '\n'; }
+    k cmd+up >/dev/null; s_on=$(sel jp); sleep 1; k sleep:300 >/dev/null
     mkdir -p "$R/bench/shots/r3"; r=$(IMESHOT="$R/bench/shots/r3/ime-$e.png" IMERECT=$("$B/actprobe" rect $pid) "$B/imeprobe" type $pid nihon)
     s_end=$(sel us); save
     out "selected=$s_on	$r	source_end=$s_end	line1=$(head -1 $f | cut -c1-24)" ;;

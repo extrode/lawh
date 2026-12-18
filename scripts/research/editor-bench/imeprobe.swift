@@ -6,7 +6,7 @@
 //       type (run from the terminal, which has the Accessibility grant): post the romaji keys through the HID tap
 //       while the editor owns the front window, read the focused element's AX value (and AXMarkedTextRange where
 //       exposed) after the keys and after Return.
-// use:  open -W -n imeprobe.app --args select jp|us <out-file>     (imeprobe-app.sh builds the bundle)
+// use:  open -g -W -n imeprobe.app --args select jp|us <out-file>     (imeprobe-app.sh builds the bundle)
 //       imeprobe type <pid> nihon     prints: marked=<range or -> before=<value> after_keys=<value> after_return=<value>
 import AppKit
 import Carbon
