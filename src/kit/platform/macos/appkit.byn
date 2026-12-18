@@ -189,6 +189,8 @@ comptime if Target.os is .macos {
         @cName("objc_msgSend") c_void*? sendElement(c_void* receiver, c_void* selector, c_void* role, CGRect frame, c_void*? label, c_void* parent)
         @cName("objc_msgSend") void callRange(c_void* receiver, c_void* selector, NSRange range)
         @cName("objc_msgSend") void callRect(c_void* receiver, c_void* selector, CGRect rect)
+        @cName("objc_msgSend") void callRectBool(c_void* receiver, c_void* selector, CGRect rect, bool flag)
+        @cName("objc_msgSend") CGSize sendForSize(c_void* receiver, c_void* selector)
         @cName("objc_msgSend") CGRect sendRectForRect(c_void* receiver, c_void* selector, CGRect rect)
         void NSAccessibilityPostNotification(c_void* element, c_void* notification)
         c_void* NSAccessibilityValueChangedNotification
@@ -241,6 +243,9 @@ const u32 alphaPremultipliedLast = 1
 const u32 bitmapNative = 8194
 /// NSWindow.h `NSWindowStyleMaskTitled | Closable | Miniaturizable | Resizable`.
 const u64 windowStyle = 15
+/// NSWindow.h `NSWindowStyleMaskResizable`, `NSWindowStyleMaskFullScreen`.
+const u64 styleResizable = 8
+const u64 styleFullScreen = 16384
 /// NSGraphics.h `NSBackingStoreBuffered`.
 const u64 backingBuffered = 2
 /// NSRunningApplication.h `NSApplicationActivationPolicyRegular`.
@@ -439,6 +444,20 @@ struct NativeHost : IPlatformHost {
     i64 quitsSeen = 0
     /// `Platform.showBusy`: the progress sheet on the window; 0 when none is shown.
     i64 sheet = 0
+    /// A live resize this host tracks itself (`grab`, `follow`), so the program lays out and draws each size during
+    /// the drag: AppKit's own resize loop would run inside `sendEvent:` until the button is up. `grabbed` is the
+    /// edges held (`Native.resizeEdges`, 0 for none), `grabFrame` the window frame and `grabAt` the pointer (screen
+    /// points, y up) at the mouse-down, `least` and `most` the frame's size bounds.
+    i64 grabbed = 0
+    PlatformRect grabFrame = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    PlatformPoint grabAt = PlatformPoint { x: 0.0, y: 0.0 }
+    PlatformPoint least = PlatformPoint { x: 0.0, y: 0.0 }
+    PlatformPoint most = PlatformPoint { x: 0.0, y: 0.0 }
+    /// `--log-events`: the time (`nativeUptime`, the events' clock) of the drag event behind the size of the next
+    /// frame shown, and the seconds from it to that frame's `show`, which `next` prints as `live <w>x<h> <µs>`; 0 for
+    /// none.
+    f64 liveAt = 0.0
+    f64 liveTook = 0.0
 
     static NativeHost none() uses alloc {
         return NativeHost { fonts: List<i64>(), uiSizes: List<f64>(), uiFonts: List<i64>(), replies: List<PlatformEvent>(), script: List<string>(), said: List<string>(), overLanguages: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
@@ -924,6 +943,10 @@ struct NativeHost : IPlatformHost {
             }
             frames += 1
             fresh = true
+            if liveAt > 0.0 {
+                liveTook = nativeUptime() - liveAt
+                liveAt = 0.0
+            }
             return if layer == 0
             unsafe because "the image is retained by the layer and released here" {
                 let image = CGBitmapContextCreateImage(bitcast<c_void*>(ctx)) ?? panic("kit.platform.present: no image from the bitmap")
@@ -1118,6 +1141,10 @@ struct NativeHost : IPlatformHost {
                         print(line)
                     }
                     said.clear()
+                    if liveTook > 0.0 {
+                        print($"live {i64(width)}x{i64(height)} {i64(liveTook * 1e6)}") if logPointer
+                        liveTook = 0.0
+                    }
                     if let found = e {
                         putOff = true
                         return found
@@ -1566,6 +1593,15 @@ struct NativeHost : IPlatformHost {
                 let button = type == eventMouseDown || type == eventMouseUp || type == eventMouseDragged
                     || type == eventRightMouseDown || type == eventRightMouseUp || type == eventRightMouseDragged
                     || type == eventOtherMouseDown || type == eventOtherMouseUp || type == eventOtherMouseDragged
+                // A live resize is tracked here, not by AppKit, whose resize loop would keep the program from drawing
+                // until the button is up: each drag sets the frame, and the next pass tells the program the new size.
+                if !driven && grabbed != 0 && (type == eventMouseDragged || type == eventMouseUp) {
+                    follow(bitcast<i64>(event), up: type == eventMouseUp)
+                    return null
+                }
+                if !driven && type == eventMouseDown && grab(bitcast<i64>(event)) {
+                    return null
+                }
                 // A plain move goes nowhere: the hidden input view, first responder, would answer each one with a blocking
                 // window-server query (`windowNumberAtPoint:`); tracking areas see moves before this call.
                 if (!driven || !button) && type != eventMouseMoved {
@@ -1586,6 +1622,84 @@ struct NativeHost : IPlatformHost {
                 let got = m ?? return null
                 clearInput() if got.kind == .mouseDown
                 return got
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Starts a live resize when mouse-down `object` (a live NSEvent) is on a resize edge of this resizable window, not
+    /// full screen; false when it is not, and AppKit has it.
+    bool grab(ref this, i64 object) {
+        comptime if Target.os is .macos {
+            unsafe because "object is a live NSEvent of this call; window is this host's live NSWindow" {
+                let event = bitcast<c_void*>(object)
+                let w = bitcast<c_void*>(window)
+                // A double click on an edge is AppKit's (it fills the screen that way).
+                return false if i64(sendForLong(event, sel_registerName(c"clickCount"))) != 1
+                let style = u64(sendForUlong(w, sel_registerName(c"styleMask")))
+                return false if (style & styleResizable) == 0 || (style & styleFullScreen) != 0
+                let frame = sendForRect(w, sel_registerName(c"frame"))
+                let at = screenPoint(object)
+                let edges = Native.resizeEdges(PlatformPoint { x: at.x - frame.x, y: at.y - frame.y }, for: frame.w, by: frame.h)
+                return false if edges == 0
+                let content = contentSize()
+                let lo = sendForSize(w, sel_registerName(c"minSize"))
+                let hi = sendForSize(w, sel_registerName(c"maxSize"))
+                // At least the title bar and a point of content; AppKit's own bound is the frame's `minSize`.
+                let chrome = frame.h - content.height
+                least = PlatformPoint { x: lo.width < 1.0 ? 1.0 : lo.width, y: lo.height < chrome + 1.0 ? chrome + 1.0 : lo.height }
+                most = PlatformPoint { x: hi.width >= 1e6 ? 0.0 : hi.width, y: hi.height >= 1e6 ? 0.0 : hi.height }
+                grabbed = edges
+                grabFrame = PlatformRect { x: frame.x, y: frame.y, w: frame.w, h: frame.h }
+                grabAt = PlatformPoint { x: at.x, y: at.y }
+                return true
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Moves the grabbed edges to drag or mouse-up `object` (a live NSEvent), or to the last drag already queued
+    /// behind it: the program draws the newest size, not each one it fell behind. A mouse-up ends the resize.
+    void follow(ref this, i64 object, bool up) {
+        comptime if Target.os is .macos {
+            unsafe because "object is a live NSEvent of this call, and each queued drag one of this pool; window is this host's live NSWindow" {
+                var last = bitcast<c_void*>(object)
+                if !up {
+                    let mode = sendStr(objc_getClass(c"NSString"), sel_registerName(c"stringWithUTF8String:"), c"kCFRunLoopDefaultMode")
+                    let past = send0(objc_getClass(c"NSDate"), sel_registerName(c"distantPast"))
+                    while true {
+                        let next = sendNext(bitcast<c_void*>(app), sel_registerName(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), u64(1) << u64(eventMouseDragged), date: past, mode: mode, dequeue: true) ?? break
+                        last = next
+                    }
+                }
+                let at = screenPoint(bitcast<i64>(last))
+                let moved = PlatformPoint { x: at.x - grabAt.x, y: at.y - grabAt.y }
+                let r = Native.resizedFrame(grabFrame, by: grabbed, at: moved, from: least, to: most)
+                let w = bitcast<c_void*>(window)
+                let now = sendForRect(w, sel_registerName(c"frame"))
+                if r.x != now.x || r.y != now.y || r.w != now.w || r.h != now.h {
+                    callRectBool(w, sel_registerName(c"setFrame:display:"), CGRect { x: r.x, y: r.y, w: r.w, h: r.h }, flag: false)
+                    liveAt = f64(sendForDouble(last, sel_registerName(c"timestamp")))
+                }
+                grabbed = 0 if up
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Where mouse event `object` (a live NSEvent) happened, in screen points (y up).
+    CGPoint screenPoint(ref this, i64 object) {
+        comptime if Target.os is .macos {
+            unsafe because "object is a live NSEvent of this call" {
+                let event = bitcast<c_void*>(object)
+                let p = sendForPoint(event, sel_registerName(c"locationInWindow"))
+                // An event with no window has its location on the screen already.
+                let on = sendMaybe(event, sel_registerName(c"window")) ?? return p
+                let frame = sendForRect(on, sel_registerName(c"frame"))
+                return CGPoint { x: frame.x + p.x, y: frame.y + p.y }
             }
         } else {
             panic("kit.platform.macos: macOS only")
