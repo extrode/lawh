@@ -216,7 +216,14 @@ final class TwinHost: NSObject, NSWindowDelegate {
             let at = window.convertPoint(toScreen: point(s[1]))
             let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: d[1], wheel2: d[0], wheel3: 0)!
             cg.location = CGPoint(x: at.x, y: NSScreen.screens[0].frame.height - at.y)
+            // --log-events: `scroll <µs>` from the event to its frame on screen, as Lawh logs it (spec 016 scroll metric).
+            let t0 = now()
             window.sendEvent(NSEvent(cgEvent: cg)!)
+            if o.logEvents {
+                window.displayIfNeeded()
+                CATransaction.flush()
+                print("scroll \(Int((now() - t0) * 1e6))")
+            }
         } else {
             die("unknown step `\(step)`")
         }
