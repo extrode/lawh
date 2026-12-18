@@ -200,3 +200,18 @@ into a `GridLook` table, and `grid-paint` reads only that table. App looks use h
 | 10M rows: `order_mem_mb` 120 MB | Over a naive 64 MB budget | Stated separately in R37; buffers reused, never re-made |
 | Group rows tempting variable heights | O(1) row math lost | Uniform height; variable heights are v2 |
 | `UiList` and the grid diverge on keys and selection | Two behaviors for one user | Reuse `uiListKey`, `uiListPage`, `uiListReveal`; one key table test for both |
+
+## Second review (Neon, 2026-12-18): go, with three notes
+
+1. **Band rects bleed.** A band node's own chunk is recorded with its parent's clip (`recorder.byn:248-252`), so
+   partly visible edge rows and columns drawn as the band's `rects` spill into the next band. Set
+   `PaintInput.contained = true` on band nodes as well as their text children (T12a).
+2. **Stale declared damage.** `inputs[s]` persists across frames, and `walk.paintIds` doesn't say whether a node
+   changed by geometry or paint. In T10a, track per slot whether a node had its first record or a
+   geometry, clip or opacity change (then fall back to extents), and clear `inputs[s].damage` once `render` consumes it.
+3. **Glyph culling.** `drawChunk` culls glyphs against `c.clip`, not the damage rect (`present.byn:79-80, 171-176`),
+   so a hover change still submits all of the body's glyphs. Cull against the damage clip when one is set (T10b).
+
+The accessibility subclass is feasible: `close.byn:82-92` already proves `objc_allocateClassPair`,
+`class_addMethod` and associated objects. For T23a, give each element one shared request queue on the view, so the
+host drains requests instead of polling every element.

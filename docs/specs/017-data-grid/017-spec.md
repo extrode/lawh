@@ -195,7 +195,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
 ### Editing
 - R21 **Inline editor.** One Lawh `textField` (spec 011 R6: a `UiField` around `TextField`, both unchanged) is
   overlaid on the cell, with the cell's font, padding and alignment. v1 reuses `UiField` as it is; it does not wait
-  for a shared text view or field editor. It begins on Return (`.rows`), on typing a printable key or Return (`.cells`),
+  for a shared text view or field editor. When spec 018 moves `UiField` onto the text view's `.singleLine` mode (018 R32, T24–T25), the
+  editor moves with it through the same `UiField` API; this spec's editor tests are that task's acceptance. It begins on Return (`.rows`), on typing a printable key or Return (`.cells`),
   on double-click, or by `beginEdit`, only where `editable` is true. `editBegin` lets the app set the field's
   selection (Dalil: the name without its extension).
 - R22 **Commit and cancel.** Return commits and keeps the active cell (`.rows`) or moves down (`.cells`); Tab commits

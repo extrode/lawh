@@ -151,3 +151,4 @@ next agent doesn't hit it. Keep entries true; delete stale ones.
 - Screen runs take the owner's mouse and keyboard: ask before any GUI or benchmark session, keep it short, release it (kill caffeinate) when done, and record contested input in `benchmarks/README.md`.
 - 2026-12-18 Only `tests/*.test.byn` join the test build (spec layout); a `.byn` under `tests/<dir>/` is never compiled and `import fixtures` is BYN2004. Shared test data goes in `src/kit/ui/testkit/` (`GridData`) or a top-level `tests/*.test.byn`.
 - 2026-12-18 Bayān 0.5.6 has no generic methods (BYN2022) and a public generic free function is BYN2001 from `tests/`: test it from a sibling `src/<module>/x.test.byn` with a local fake (`grid-tsv.test.byn`).
+- 2026-12-18: No rival benchmarks until our side has the same features (owner); Midad's memory/latency wins without highlighting, completion and LSP are a theory, not a result.
