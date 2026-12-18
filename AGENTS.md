@@ -102,3 +102,6 @@ When the whole tasklist is done: summarise it into `CHANGELOG.md` under `## [Unr
   to run. Dry run is the default; `--execute` / `-e` is the only way to act.
 - New files and directories are `kebab-case`, except names someone else's tooling reads.
 - Touch only what the task requires.
+- Writing (docs, README, board, handoffs): brevity with clarity. Fewest words that keep the meaning; human voice.
+- Git remotes: `origin` (github.com/extrode/lawh, public) is the home: push `main`, `dev` and tags there.
+  Never push to `boomerang` (boomerang-org/lawh) unless the owner asks or the session runs in Claude Code cloud.
