@@ -66,7 +66,28 @@ for line in open(tsv):
         def mrow(metric, v, unit, stat="single", n=1): row(e, case, metric, v, unit, stat, n, load, "r2-act.sh; raw: " + txt[:300])
         if case.startswith("scroll-") and (len(rest) < 6 or not num(rest[3])):
             row(e, case + "-" + base(re.search(r"file=(\S+)", txt).group(1) if "file=" in txt else "?"), "scroll_failed", 0, "", "single", 1, load, "r2-act.sh; raw: " + txt[:300]); continue
-        if case in ("search-200m", "replace-200m") and len(rest) >= 2 and num(rest[1]) is not None:
+        if case == "replace-200m" and txt.startswith("find="):
+            fm = re.search(r"find=\[([-\d.]+) ([-\d.]+)", txt.replace("\t", " ")); rm = re.search(r"replace=\[([-\d.]+) ([-\d.]+)", txt.replace("\t", " "))
+            cm = re.search(r"WRN_lines_in_first_1MB=(\d+) of (\d+)", txt)
+            if fm: mrow("find_last_frame_ms", num(fm.group(2)), "ms")
+            if rm: mrow("replace_all_last_frame_ms", num(rm.group(2)), "ms")
+            if cm: mrow("replaced_lines_first_1mb", num(cm.group(1)), "lines", "single", int(cm.group(2)))
+            if not (fm or rm): mrow("failed", 0, "")
+        elif case == "cursors-1000" and "cursors_effective=" in txt and "of" in txt:
+            t = txt.replace("\t", " ")
+            m = re.search(r"type_first_last_frames=([-\d.]+) ([-\d.]+)", t); c = re.search(r"cursors_effective=(-?\d+) of (\d+)", t)
+            u = re.search(r"undo_last_frame_ms_per_press=([-\d. ]*?) restored=(\d+) of (\d+)", t)
+            if m: mrow("type_all_cursors_last_frame_ms", num(m.group(2)), "ms")
+            if c: mrow("cursors_effective", num(c.group(1)), "cursors", "single", int(c.group(2)))
+            if u:
+                presses = [num(x) for x in u.group(1).split() if num(x) is not None]
+                mrow("undo_10k_presses", len(presses), "presses"); mrow("undo_10k_total_last_frame_ms", sum(x for x in presses if x > 0), "ms")
+                mrow("undo_restored", num(u.group(2)), "occurrences", "single", int(u.group(3)))
+        elif txt.startswith("n/a"):
+            out.append({"run": "2026-12-18-r2", "date": "2026-12-18", "suite": "editor", "case": case, "app": e, "app_version": VER.get(e, e),
+                        "metric": "n/a", "value": None, "unit": "", "stat": "single", "n": 0, "commit": commit, "host": "m1max-64g",
+                        "load1": load, "settings": SET.get(e, ""), "notes": txt[:300]})
+        elif case in ("search-200m", "replace-200m") and len(rest) >= 2 and num(rest[1]) is not None:
             mrow("first_frame_ms", num(rest[0]), "ms"); mrow("last_frame_ms", num(rest[1]), "ms")
         elif case.startswith("scroll-") and len(rest) >= 6 and num(rest[3]):
             fm = re.search(r"file=(\S+)", txt); case = case + "-" + base(fm.group(1)) if fm else case
@@ -82,8 +103,8 @@ for line in open(tsv):
                 mrow("undo_10k_last_frame_ms", num(m.group(5)), "ms")
             else: mrow("cursors_effective", 0, "cursors")
         elif case == "memory-edit":
-            m = re.search(r"footprint_before_mb=(\d+).*after_10min_mb=(\d+)", txt)
-            if m: mrow("mem_before_edit_mb", num(m.group(1)), "MB"); mrow("mem_after_10min_edit_mb", num(m.group(2)), "MB")
+            m = re.search(r"footprint_before_mb=(\d+).*after_(\d+)min_mb=(\d+)", txt)
+            if m: mrow("mem_before_edit_mb", num(m.group(1)), "MB"); mrow(f"mem_after_{m.group(2)}min_edit_mb", num(m.group(3)), "MB")
         else:
             out.append({"run": "2026-12-18-r2", "date": "2026-12-18", "suite": "editor", "case": "check-" + case, "app": e,
                         "app_version": VER.get(e, e), "metric": "saved_text", "value": None, "unit": "text", "stat": "single", "n": 1,
