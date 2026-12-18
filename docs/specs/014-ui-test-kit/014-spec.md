@@ -254,7 +254,7 @@ call, the detail lines and the replay line). `UiFailures.text` is the one format
 | `timeout` | `expect`, `expectWindow` | `sought:` (element checks), `expected:`, `actual:  … after N frames` (or `on this frame` with `now: true`) |
 | `badChord` | `press`, a click's modifier | `chord:` and, for a key chord, `nearest:` |
 | `appExited` | any step whose events the app's loop returned before handling | `app:`, naming the last event line sent |
-| `appHung` | no `readEvent` within the step's limit (T8) | `app:` |
+| `appHung` | posted events or wakes past `UiStart.hangMs` of CPU time with no `readEvent` (T8) | `app:` |
 | `overBudget`, `hang` | a spec 013 `budget` or `hang` line in a report's calls, at every step, at the end and once more after the app returns | `report:` and the line |
 | `goldenMismatch` | `expectWindow(to: .golden(…))` | `golden:`, `differ:` (count and box), `first:` (the first differing pixel's BGRA), then the paths of `expected:`, `actual:` and `diff:` images under `tmp/ui-failures/` |
 
@@ -318,9 +318,12 @@ starts.
 after its last `readEvent`, such as `loop.flush` on the way out (`demo/hello/main.byn` ~54). It checks those for
 budget and hang lines.
 
-**A hung app.** The session waits for each report on a timer fiber, 5 s of thread CPU time by default, as decision
-005 measures handlers. When the timer wins, it cancels the scope and fails with `appHung`, naming the step and the
-last report. A handler that loops forever, or a busy `post` loop, ends the test instead of hanging it.
+**A hung app.** The live platform times the app's thread CPU from each line it hands out, 5 s by default
+(`UiStart.hangMs`), as decision 005 measures handlers. When `nextEvent` would give a posted event or a wake past
+it, the platform sends a last report marked `hung`, closes the link and gives the app `quit`. The session fails
+that step with `appHung`, naming the step and the last event sent. A busy `post` loop ends the test instead of
+hanging it. A handler that never returns to `nextEvent` still hangs it: fibers share one thread on 0.5.x, so no
+timer fiber can run, and spec 013's hang watchdog thread only writes to stderr.
 
 So a headless live test and a `UiTest.fake` test with the same script see the same frames. That is tested (A4).
 
@@ -426,3 +429,15 @@ Each is written into the sections above:
 - A step with a target writes the target, not the point it hit, so its words are not all `--ui-script` words.
 - `UiStep` has no `commit`: it records `text` or `mark("")`.
 - `ui.tape()` gives the steps a session ran.
+
+## Changes while building (T8, 2026-12-18)
+- `appHung` comes from the platform, not a timer fiber: one thread runs every fiber on 0.5.x, so nothing runs while
+  the app spins. The platform checks its CPU deadline where `nextEvent` gives a posted event or a wake, reports
+  `hung`, closes the link and gives the app `quit`, so no scope is canceled. One limit for the whole run
+  (`UiStart.hangMs`, `UiLink.hangMs`), not a deadline sent with each step. A handler that never comes back to
+  `nextEvent` still hangs the test; spec 013's watchdog thread writes `hang … (stuck)` to stderr and does not exit
+  (the plan said it exits).
+- After `appExited` or `appHung` the session sends no more lines; each later step fails with `appExited`.
+- The clocks moved to `kit.platform` (`PlatformClock.now`, `cpuNow`); `HandlerBudget.now` and `cpuNow` call them.
+- `UiTest.frames` still panics on budget and hang lines; a session reads frames with `UiTest.framesOf`, which does
+  not, so a caught `overBudget` or `hang` does not come back as a panic.
