@@ -37,6 +37,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Fixed
+- A fast live resize no longer shows the window ahead of its contents: the new frame now waits in one Core Animation
+  transaction for the program's frame at that size, as AppKit's own resize does. A fast drag on Midad showed undrawn
+  strips up to 149 pt wide in 1–7 frames per drag; now none. A drag past the screen's edge now stops there.
 - `shapeRun` on macOS no longer panics `no typesetter` for a very long run (an editor's 860 KB single line): CoreText makes no typesetter past about 10 000 UTF-16 units, so the native host shapes text in pieces of at most 4096 bytes.
 
 - A live resize reflows while dragging: grabbing a window's edge or corner and holding the button no longer shows
