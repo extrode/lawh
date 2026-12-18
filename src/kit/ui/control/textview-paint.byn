@@ -1,0 +1,282 @@
+import kit.platform
+import kit.ui.node
+import kit.ui.render
+import kit.ui.render.contract
+import kit.ui.text
+
+// Spec 018 T11: the text view's paint (R25; L050's blink, L053, L002, L043 for the view). A pure function of the
+// viewport's laid window (`TextViewport`, after its `frame`), the selections and the look: it reads no source and asks
+// no decorations, so a blink or a selection change costs no `read`, `styles` or `marks` call (L050).
+//
+// Three paint inputs, one per part node of the plan's "Shape": the text band (clips; current-line tints, selection
+// fills, squiggle paths), its `text` child (the rows' glyphs batched into one run per font, size and colour,
+// `GlyphBatch.merged`) and its `caret` child (the carets' rects only, so a blink edits only that node's paint). All
+// three are `contained` in the band's rect (spec 017 T10b). `TextPaint.damage` gives the rects a paint-only change
+// touches (old and new prims that differ), for `PaintInput.damage` (L043).
+//
+// Geometry: points are device pixels (scale 1; the control scales). Without wrap line `l` sits `(l - anchor.line) ×
+// rowHeight - anchor.offset` below the band's top; with wrap each of a line's rows is one `rowHeight`, the anchor's
+// row at `-anchor.offset`. A row whose base direction is RTL sits at the band's right edge (the inset
+// `TextSelections` uses), so an RTL view mirrors the LTR one while each line keeps its own bidi order (L053).
+//
+// Decisions: the current-line tint is the full band width on each caret's row, under the selection, shown only when
+// focused; the carets are hidden when unfocused or in the blink's off phase; the selection is the clusters
+// `LaidLine.paint` gives (the line break is not painted); squiggles are given as byte ranges until marks (T16) feed
+// them; the split caret's second half comes with T12a.
+
+/// Colours and metrics of a text view's paint (the `ui.textLook` of T15 fills it).
+public struct TextLook {
+    public Rgba background = Rgba { r: 255, g: 255, b: 255, a: 255 }
+    public Rgba text = Rgba { r: 30, g: 30, b: 30, a: 255 }
+    public Rgba selection = Rgba { r: 179, g: 215, b: 255, a: 255 }
+    public Rgba selectionUnfocused = Rgba { r: 220, g: 220, b: 220, a: 255 }
+    public Rgba currentLine = Rgba { r: 245, g: 245, b: 235, a: 255 }
+    public Rgba caret = Rgba { r: 0, g: 0, b: 0, a: 255 }
+    public Rgba squiggle = Rgba { r: 220, g: 40, b: 40, a: 255 }
+    public f64 caretWidth = 2.0
+    /// The baseline's depth in a row, as a fraction of the row's height.
+    public f64 baseline = 0.75
+}
+
+/// A squiggle under the bytes `[start, until)` (a diagnostic mark).
+public struct TextSquiggle {
+    public i64 start
+    public i64 until
+}
+
+/// The paint inputs of the text band and its `text` and `caret` children.
+public struct TextBands {
+    public PaintInput band
+    public PaintInput text
+    public PaintInput caret
+
+    /// The band's input, moved out (its lists left empty): a `PaintInput` field cannot be moved out of whole.
+    public PaintInput takeBand(ref this) uses alloc => TextBands.moved(ref band)
+    public PaintInput takeText(ref this) uses alloc => TextBands.moved(ref text)
+    public PaintInput takeCaret(ref this) uses alloc => TextBands.moved(ref caret)
+
+    static PaintInput moved(ref PaintInput p) uses alloc {
+        return PaintInput { rect: p.rect, background: p.background, borderWidth: p.borderWidth, borderColor: p.borderColor,
+                            radius: p.radius, clips: p.clips, runs: p.runs.take(), opacity: p.opacity, images: p.images.take(),
+                            paths: p.paths.take(), rects: p.rects.take(), contained: p.contained }
+    }
+}
+
+/// The text view's paint.
+public struct TextPaint {
+    /// The three part nodes' paint inputs for the band at `band` (window coordinates): `focused` picks the selection
+    /// colour and shows the current line and carets, `caretOn` is the blink phase.
+    public static TextBands paint(TextViewport viewport, for TextSelections selections, as TextLook look, at Rect band, bool focused, bool caretOn, through ReadOnlySpan<TextSquiggle> squiggles) uses alloc {
+        var p = TvPainter.make(look, at: band, focused: focused, caretOn: caretOn)
+        p.walk(from: viewport, for: selections, through: squiggles)
+        var bandInput = TextPaint.input(band, as: look.background)
+        bandInput.clips = true
+        bandInput.rects = p.fills.take()
+        bandInput.paths = p.paths.take()
+        var text = TextPaint.input(band, as: TextPaint.clear())
+        text.runs = GlyphBatch.merged(p.runs.span)
+        var caret = TextPaint.input(band, as: TextPaint.clear())
+        caret.rects = p.carets.take()
+        return TextBands { band: move bandInput, text: move text, caret: move caret }
+    }
+
+    /// Only the caret node's paint input: what a blink tick sets (nothing else is built or read).
+    public static PaintInput caret(TextViewport viewport, for TextSelections selections, as TextLook look, at Rect band, bool focused, bool caretOn) uses alloc {
+        var p = TvPainter.make(look, at: band, focused: focused, caretOn: caretOn)
+        p.onlyCarets = true
+        let none = List<TextSquiggle>()
+        p.walk(from: viewport, for: selections, through: none.span)
+        var caret = TextPaint.input(band, as: TextPaint.clear())
+        caret.rects = p.carets.take()
+        return caret
+    }
+
+    /// The damage of a paint-only change from `old` to `now` prims (L043): the rect of every prim in one list and not
+    /// the other (same rect and fill), in order, old first.
+    public static List<Rect> damage(from ReadOnlySpan<RectPrim> old, to ReadOnlySpan<RectPrim> now) uses alloc {
+        var d = List<Rect>()
+        for a in old {
+            d.append(a.rect) unless TextPaint.holds(now, for: a)
+        }
+        for b in now {
+            d.append(b.rect) unless TextPaint.holds(old, for: b)
+        }
+        return d
+    }
+
+    /// A squiggle from `x0` to `x1` (device pixels) just under `y`: a filled zigzag 1 px thick, 2 px tall, 4 px long
+    /// per wave.
+    public static PathPrim squiggle(i32 x0, until i32 x1, at i32 y, as Rgba color) uses alloc {
+        var c = List<PathCommand>()
+        c.append(PathCommand { verb: .moveTo, x: x0 * 64, y: (y + 2) * 64 })
+        var x = x0
+        var up = true
+        while x < x1 {
+            let nx = x + 2 > x1 ? x1 : x + 2
+            c.append(PathCommand { verb: .lineTo, x: nx * 64, y: (up ? y : y + 2) * 64 })
+            up = !up
+            x = nx
+        }
+        // back along the same zigzag one pixel lower
+        var k = c.length - 1
+        while k >= 0 {
+            c.append(PathCommand { verb: .lineTo, x: c[k].x, y: c[k].y + 64 })
+            k -= 1
+        }
+        c.append(PathCommand { verb: .close })
+        return PathPrim { commands: move c, fill: color }
+    }
+
+    static bool holds(ReadOnlySpan<RectPrim> list, for RectPrim p) {
+        for q in list {
+            let r = q.rect
+            return true if r.x == p.rect.x && r.y == p.rect.y && r.w == p.rect.w && r.h == p.rect.h && q.fill == p.fill
+        }
+        return false
+    }
+
+    static Rgba clear() => Rgba { r: 0, g: 0, b: 0, a: 0 }
+
+    static PaintInput input(Rect r, as Rgba fill) uses alloc {
+        let clear = TextPaint.clear()
+        return PaintInput { rect: r, background: fill, borderWidth: 0, borderColor: clear, radius: 0, clips: false,
+                            runs: List<GlyphRun>(), contained: true }
+    }
+}
+
+/// The prims built over the visible rows.
+struct TvPainter {
+    TextLook look
+    Rect band
+    bool focused
+    bool caretOn
+    bool onlyCarets = false
+    f64 rowHeight = 22.0
+    u16 size = 15
+    List<RectPrim> tints = List<RectPrim>()
+    List<RectPrim> fills = List<RectPrim>()
+    List<PathPrim> paths = List<PathPrim>()
+    List<GlyphRun> runs = List<GlyphRun>()
+    List<RectPrim> carets = List<RectPrim>()
+
+    static TvPainter make(TextLook look, at Rect band, bool focused, bool caretOn) uses alloc {
+        return TvPainter { look: look, band: band, focused: focused, caretOn: caretOn }
+    }
+
+    /// Paints every row of the window that meets the band; tints go under the selection fills.
+    void walk(ref this, from TextViewport v, for TextSelections sel, through ReadOnlySpan<TextSquiggle> squiggles) uses alloc {
+        rowHeight = v.rowHeight
+        size = u16(v.size + 0.5)
+        let rh = v.rowHeight
+        let top = f64(band.y)
+        if !v.wrap {
+            for line in v.first..v.past {
+                let k = v.indexOf(line)
+                continue if k < 0
+                let y = top + f64(line - v.anchor.line) * rh - v.anchor.offset
+                row(v.entries[k].laid, at: y, for: sel, through: squiggles, from: v.entries[k].rows, by: -1)
+            }
+        } else {
+            // the anchor line's top, then lines down and lines up from it
+            var y = top - f64(v.anchor.row) * rh - v.anchor.offset
+            for line in v.anchor.line..v.past {
+                let k = v.indexOf(line)
+                continue if k < 0
+                y = wrappedLine(v, at: k, from: y, for: sel, through: squiggles)
+            }
+            var up = top - f64(v.anchor.row) * rh - v.anchor.offset
+            var line = v.anchor.line - 1
+            while line >= v.first {
+                let k = v.indexOf(line)
+                break if k < 0
+                let n = v.entries[k].rows.count > 0 ? v.entries[k].rows.count : i64(1)
+                up -= f64(n) * rh
+                let _ = wrappedLine(v, at: k, from: up, for: sel, through: squiggles)
+                line -= 1
+            }
+        }
+        if !onlyCarets {
+            for f in fills {
+                tints.append(f)
+            }
+            fills = tints.take()
+        }
+    }
+
+    /// Paints wrapped line `k` from `y`; the y below it.
+    f64 wrappedLine(ref this, TextViewport v, at i64 k, from f64 y, for TextSelections sel, through ReadOnlySpan<TextSquiggle> squiggles) uses alloc {
+        let n = v.entries[k].rows.count
+        if n == 0 {
+            row(v.entries[k].laid, at: y, for: sel, through: squiggles, from: v.entries[k].rows, by: -1)
+            return y + rowHeight
+        }
+        for r in 0..n {
+            row(v.entries[k].rows.rows[r], at: y + f64(r) * rowHeight, for: sel, through: squiggles, from: v.entries[k].rows, by: r)
+        }
+        return y + f64(n) * rowHeight
+    }
+
+    /// Paints one row at `y` (window coordinates): `r` is its index in `wrapped`, or -1 for an unwrapped line.
+    void row(ref this, LaidLine l, at f64 y, for TextSelections sel, through ReadOnlySpan<TextSquiggle> squiggles, from TextWrappedLine wrapped, by i64 r) uses alloc {
+        let bandTop = f64(band.y)
+        return if y + rowHeight <= bandTop || y >= bandTop + f64(band.h)
+        let inset = l.baseLevel % 2 == 1 && f64(band.w) > l.width ? f64(band.w) - l.width : 0.0
+        let left = f64(band.x) + inset
+        let y0 = i32(y)
+        let h = i32(rowHeight + 0.5)
+        for s in sel.items {
+            let stop = TextStop { offset: s.head, affinity: s.affinity }
+            continue unless TvPainter.onRow(l, at: stop, from: wrapped, by: r)
+            if focused && !onlyCarets {
+                tints.append(TvPainter.prim(Rect { x: band.x, y: y0, w: band.w, h: h }, as: look.currentLine))
+            }
+            if focused && caretOn {
+                let span = l.caretSpan(stop, by: look.caretWidth)
+                let x0 = i32(left + span.x0)
+                let x1 = i32(left + span.x1 + 0.999)
+                carets.append(TvPainter.prim(Rect { x: x0, y: y0, w: x1 - x0, h: h }, as: look.caret))
+            }
+        }
+        return if onlyCarets
+        let selColor = focused ? look.selection : look.selectionUnfocused
+        for s in sel.items {
+            let lo = TextSelections.low(s)
+            let hi = TextSelections.high(s)
+            continue if lo == hi || hi <= l.start || lo > l.until
+            for span in l.paint(from: lo, until: hi) {
+                let x0 = i32(left + span.x0)
+                let x1 = i32(left + span.x1 + 0.999)
+                fills.append(TvPainter.prim(Rect { x: x0, y: y0, w: x1 - x0, h: h }, as: selColor))
+            }
+        }
+        for q in squiggles {
+            continue if q.until <= l.start || q.start >= l.until
+            for span in l.paint(from: q.start, until: q.until) {
+                paths.append(TextPaint.squiggle(i32(left + span.x0), until: i32(left + span.x1 + 0.999), at: y0 + h - 3, as: look.squiggle))
+            }
+        }
+        let base = (y + rowHeight * look.baseline) * 64.0
+        var glyphs = List<PlacedGlyph>()
+        var i64 font = -1
+        for g in l.glyphs {
+            if font >= 0 && g.font != font {
+                runs.append(GlyphRun { font: u16(font), size: size, color: look.text, glyphs: glyphs.take() })
+            }
+            font = g.font
+            glyphs.append(PlacedGlyph { glyph: g.glyph, x: i32((left + g.x + g.dx) * 64.0), y: i32(base - g.dy * 64.0) })
+        }
+        if glyphs.length > 0 {
+            runs.append(GlyphRun { font: u16(font), size: size, color: look.text, glyphs: glyphs.take() })
+        }
+    }
+
+    /// Whether `stop` is drawn on this row: inside the line, and on row `r` of a wrapped line.
+    static bool onRow(LaidLine l, at TextStop stop, from TextWrappedLine wrapped, by i64 r) {
+        return false if r < 0 && (stop.offset < l.start || stop.offset > l.until)
+        return true if r < 0
+        return false if stop.offset < wrapped.start || stop.offset > wrapped.until
+        return wrapped.rowOf(stop) == r
+    }
+
+    static RectPrim prim(Rect r, as Rgba fill) => RectPrim { rect: r, fill: fill, radius: 0, borderWidth: 0, border: TextPaint.clear() }
+}

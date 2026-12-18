@@ -78,7 +78,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   Named cases: **`commit` then `unmark` at once commits once**; commit text differing from the marked text;
   `cancel` then `unmark` commits nothing; `marked ""` clears with no edit. Proves R15, R16, L047 (those cases plus
   generated IME scripts against the recording source).
-- [ ] T11 `textview-paint.byn`: rects, squiggle paths and batched runs per band, the caret part node, current
+- [x] T11 `textview-paint.byn`: rects, squiggle paths and batched runs per band, the caret part node, current
   line, selection focused/unfocused, damage rects per change. Goldens LTR and RTL. **Blink test:** 20 blink ticks
   on a still view damage only the caret rects and call `read`, `styles` and `marks` 0 times (counting source,
   `LAWH_DAMAGE_CHECK` logic headless). Proves R25, L050 (blink), L053, L002 and L043 for the view.
