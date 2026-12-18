@@ -142,6 +142,19 @@ struct UiGrid {
     Rect box = Rect { x: 0, y: 0, w: 0, h: 0 }
     /// The bands must be painted again: a setter, the selection or the look changed.
     bool dirty = true
+    /// The next paint damages the bands whole (a column change, `gridReset`), not just the changed prims and cells.
+    bool whole = true
+    /// Each band's rects, the geometry and the box as last painted, for the damage of the next paint (R6, L043).
+    List<List<RectPrim>> shown = List<List<RectPrim>>()
+    GridGeometry paintedGeo = GridGeometry {}
+    Rect paintedBox = Rect { x: 0, y: 0, w: 0, h: 0 }
+    /// Per band, from the last `paint`: whether it is left as it was (no damage), so its nodes are not set; whether it
+    /// declares damage, and which.
+    List<bool> kept = List<bool>()
+    List<bool> declares = List<bool>()
+    List<List<Rect>> damages = List<List<Rect>>()
+    /// The cell `scrollToCell` asked to show (view row, display column), applied on the next frame.
+    GridCell? reveal = null
     /// The last frame's work (L034): `text` calls, glyph runs given to the bands, and whether it painted.
     public i64 frameTexts = 0
     public i64 frameRuns = 0
@@ -184,6 +197,49 @@ struct UiGrid {
         frameTexts = window.texts - before
     }
 
+    /// Takes new columns (`Ui.setColumns`): the display order stays when the count does, else becomes the model order;
+    /// the window refills and the bands are damaged whole (every edge may have moved).
+    void setColumns(ref this, move List<GridColumn> cols) uses alloc {
+        let same = cols.length == columns.length
+        columns = move cols
+        if !same {
+            order.clear()
+            for i in 0..columns.length {
+                order.append(i)
+            }
+        }
+        state.titles.clear()
+        window.reset()
+        whole = true
+        dirty = true
+    }
+
+    /// `delta` rows inserted (> 0) or removed (< 0) at view row `index` (`Ui.rowsChanged`, R41): the held cells from
+    /// `index` on refill (an append, at `rowCount`, refills none) and the selection follows its rows.
+    void rowsChanged(ref this, from i64 index, by i64 delta) uses alloc {
+        return if delta == 0
+        window.rowsFrom(index)
+        let n = rowCount + delta
+        rowCount = n < 0 ? 0 : n
+        let g = GridShape { mode: mode, rows: rowCount, cols: order.length, rtl: geo.rtl }
+        GridSelect.rowsChanged(ref selection, from: index, by: delta, for: g)
+        state.hoverRow = -1 if state.hoverRow >= index
+        dirty = true
+    }
+
+    /// Sets the hovered row (and in `.cells` mode column) to the cell under content point (`x`, `y`), device pixels
+    /// from the grid's content box; true when it changed. The paint damages the old and new rows or cells only (R6).
+    bool hover(ref this, at f64 x, by f64 y) {
+        let h = geo.hit(x, at: y)
+        let row = h.kind == .cell ? h.row : i64(-1)
+        let col = h.kind == .cell && mode == .cells ? h.col : i64(-1)
+        return false if row == state.hoverRow && col == state.hoverCol
+        state.hoverRow = row
+        state.hoverCol = col
+        dirty = true
+        return true
+    }
+
     /// Band `band` as the last frame painted it (`uiGridBandDump`).
     string dump(ref this, i64 band) uses alloc {
         let p = GridPaint.paint(window, for: uiGridBand(band), through: geo, by: ref selection, as: look, at: box, from: state)
@@ -205,11 +261,38 @@ struct UiGrid {
         return list unless dirty
         dirty = false
         framePainted = true
+        let declared = !whole && shown.length == bands.length && paintedBox == box && uiGridSameGeometry(paintedGeo, as: geo)
+        kept.clear()
+        declares.clear()
+        damages.clear()
         for n in 0..bands.length {
-            let bp = GridPaint.paint(window, for: uiGridBand(n), through: geo, by: ref selection, as: look, at: box, from: state)
-            frameRuns += bp.text.runs.length
+            let band = uiGridBand(n)
+            let bp = GridPaint.paint(window, for: band, through: geo, by: ref selection, as: look, at: box, from: state)
+            var keep = false
+            if declared {
+                // Same geometry: only the prims that differ and the cells that entered changed (R6).
+                var d = GridPaint.damage(from: shown[n].span, to: bp.band.rects.span)
+                for r in GridPaint.entered(window, for: band, through: geo, at: box) {
+                    d.append(r)
+                }
+                keep = d.length == 0
+                damages.append(move d)
+            } else {
+                damages.append(List<Rect>())
+            }
+            declares.append(declared)
+            if shown.length <= n {
+                shown.append(bp.band.rects.copy())
+            } else if !keep {
+                shown[n] = bp.band.rects.copy()
+            }
+            kept.append(keep)
+            frameRuns += bp.text.runs.length unless keep
             list.append(move bp)
         }
+        whole = false
+        paintedGeo = uiGridGeometryCopy(geo)
+        paintedBox = box
         return list
     }
 }
@@ -249,6 +332,10 @@ GridBand uiGridBand(i64 k) {
 /// timed as a `bind` span) and paints the bands that changed, then records and presents. The node count and a frame's
 /// work depend on the viewport, not on the row count (R1, R2, L034).
 public void uiFrame<C>(ref Ui ui, to ref Platform p, for ref C cells) where C : ICells uses alloc, console, suspend {
+    var i64 at = 0
+    while at < ui.grids.length {
+        if ui.table.contains(ui.grids[at].id) { at += 1 } else { ui.grids.remove(from: at, until: at + 1) }
+    }
     for k in 0..ui.grids.length {
         let id = ui.grids[k].id
         ui.grids[k].rowCount = cells.rowCount(id)
@@ -268,6 +355,14 @@ public void uiFrame<C>(ref Ui ui, to ref Platform p, for ref C cells) where C : 
         break unless moved
         ui.relayLists(through: ref p)
         round += 1
+    }
+    var revealed = false
+    for k in 0..ui.grids.length {
+        revealed = uiGridReveal(ref ui, at: k) || revealed
+    }
+    if revealed {
+        ui.scrollDirty = true
+        ui.relayLists(through: ref p)
     }
     let ran = ui.budget.pause()
     ui.budget.begin("bind", at: .handler)
@@ -309,6 +404,42 @@ bool uiGridBox(ref Ui ui, for NodeId id, at f64 x, by f64 y, as f64? w, to f64? 
     s.inlineSize = w is null ? Length.percent(100.0) : Length.points(w ?? 0.0)
     s.blockSize = h is null ? Length.percent(100.0) : Length.points(h ?? 0.0)
     return uiGridStyle(ref ui, for: id, to: s, as: was)
+}
+
+/// Scrolls grid `k` the least that shows the cell `scrollToCell` asked for, now its content is sized; true when it
+/// scrolled. A frozen row or column needs no scroll on its axis.
+bool uiGridReveal(ref Ui ui, at i64 k) uses alloc {
+    let c = ui.grids[k].reveal ?? return false
+    ui.grids[k].reveal = null
+    let v = ui.grids[k].view
+    return false if v < 0
+    let geo = uiGridGeometry(ref ui, at: k, by: 1.0)
+    let bb = ui.views[v].block
+    let ib = ui.views[v].inline
+    let ob = ui.bars[bb].offset
+    let oi = ui.bars[ib].offset
+    let kr = geo.frozenRows
+    var nb = ob
+    if c.row >= kr && c.row < geo.rowCount {
+        nb = uiListReveal(ob, by: geo.height - geo.frozenHeight(), for: c.row - kr, at: geo.rowHeight)
+    }
+    var ni = oi
+    let n = geo.columns()
+    let kc = geo.frozenColumns < n ? geo.frozenColumns : n
+    if c.col >= kc && c.col < n {
+        let start = geo.edges[c.col] - geo.edges[kc]
+        let w = geo.edges[c.col + 1] - geo.edges[c.col]
+        let vp = geo.width - geo.frozenWidth()
+        ni = start if start < oi
+        ni = start + w - vp if start + w > oi + vp && start >= oi
+    }
+    let total = n > 0 ? geo.edges[n] : 0.0
+    nb = uiScrollClamp(nb, by: uiScrollMax(geo.headerHeight + f64(geo.rowCount) * geo.rowHeight, by: geo.height))
+    ni = uiScrollClamp(ni, by: uiScrollMax(geo.gutter + total, by: geo.width))
+    return false if nb == ob && ni == oi
+    ui.bars[bb].offset = nb
+    ui.bars[ib].offset = ni
+    return true
 }
 
 /// Gives grid `k`'s nodes their boxes (the kit sets them until T13's `look/controls.css` section): the grid fills its
@@ -411,11 +542,37 @@ void uiGridFill<C>(ref Ui ui, at i64 k, through ref C cells) where C : ICells us
 void uiGridPaint(ref Ui ui, at i64 k) uses alloc {
     var paints = ui.grids[k].paint()
     for n in 0..paints.length {
+        continue if ui.grids[k].kept[n]
         let b = ui.grids[k].bands[n]
         let t = ui.grids[k].texts[n]
-        ui.setNodePaint(b, to: paints[n].takeBand())
-        ui.setNodePaint(t, to: paints[n].takeText())
+        var bi = paints[n].takeBand()
+        var ti = paints[n].takeText()
+        if ui.grids[k].declares[n] {
+            bi.damage = ui.grids[k].damages[n].copy()
+            ti.damage = ui.grids[k].damages[n].copy()
+        }
+        ui.setNodePaint(b, to: move bi)
+        ui.setNodePaint(t, to: move ti)
     }
+}
+
+/// Whether `a` and `b` place every band and cell alike: all but the row count, which moves no painted pixel by itself.
+bool uiGridSameGeometry(GridGeometry a, as GridGeometry b) {
+    return false if a.width != b.width || a.height != b.height || a.headerHeight != b.headerHeight
+        || a.rowHeight != b.rowHeight || a.gutter != b.gutter || a.frozenRows != b.frozenRows
+        || a.frozenColumns != b.frozenColumns || a.offsetInline != b.offsetInline || a.offsetBlock != b.offsetBlock
+        || a.rtl != b.rtl || a.edges.length != b.edges.length
+    for i in 0..a.edges.length {
+        return false if a.edges[i] != b.edges[i]
+    }
+    return true
+}
+
+/// A copy of `g`, its edges too.
+GridGeometry uiGridGeometryCopy(GridGeometry g) uses alloc {
+    return GridGeometry { width: g.width, height: g.height, headerHeight: g.headerHeight, rowHeight: g.rowHeight,
+                          gutter: g.gutter, rowCount: g.rowCount, frozenRows: g.frozenRows, frozenColumns: g.frozenColumns,
+                          offsetInline: g.offsetInline, offsetBlock: g.offsetBlock, rtl: g.rtl, edges: g.edges.copy() }
 }
 
 /// What grid `grid`'s last frame did (L034): its `text` calls, the glyph runs it gave its bands and whether it painted.
@@ -442,4 +599,17 @@ public string uiGridBandDump(ref Ui ui, for NodeId grid, at i64 band) uses alloc
         return ui.grids[k].dump(band)
     }
     return ""
+}
+
+/// Moves grid `grid`'s hover to the cell under window point (`x`, `y`), points; a point off the cells clears it. True
+/// when the hovered row (or cell, `.cells` mode) changed: the next frame damages only the old and new ones (R6). Spec
+/// 017 T14a calls it from `mouseMove`.
+public bool uiGridHover(ref Ui ui, for NodeId grid, at f64 x, by f64 y) {
+    let f = ui.pipeline.layout.factor
+    for k in 0..ui.grids.length {
+        continue unless ui.grids[k].id == grid
+        let b = ui.grids[k].box
+        return ui.grids[k].hover(at: x * f - f64(b.x), by: y * f - f64(b.y))
+    }
+    return false
 }
