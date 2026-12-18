@@ -110,6 +110,9 @@ When the whole tasklist is done: summarise it into `CHANGELOG.md` under `## [Unr
 - **Fair rivals.** A rival's app, twin or bench harness is written as well as its own experts would: release builds,
   its recommended fast paths and settings, extensions off, the same warm or cold state as ours. Record the settings
   with the numbers. A comparison that flatters us is a bug.
+- **Same features before a comparison.** Don't bench against rivals until ours has the features being compared
+  (highlighting, completion, LSP, …). Until then a number is a theory. Internal budgets and headless micro-benches
+  of our own code are fine.
 - **Keep every number.** Each bench or comparison run appends its results to `benchmarks/` (see its README), so runs
   can be compared over time: to see how much we improved, and whether a test was biased.
 - **Numbers inform, people decide.** Benchmarks don't replace a developer at the machine. Every comparison ends with a
