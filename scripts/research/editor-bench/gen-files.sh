@@ -73,4 +73,17 @@ def emoji(f):
         for l in lines: f.write(f"{i:03d} {l}\n")
 w("emoji.txt", emoji)
 PY
+# 10 MB of TypeScript (ts-100k x 100): typing latency in a large file with highlighting on
+[ -f "$dir/ts-10m.ts" ] || for i in $(seq 100); do cat "$dir/ts-100k.ts"; done > "$dir/ts-10m.ts"
+# CRLF copy of the 100 KB file, for the line-ending check
+[ -f "$dir/crlf-100k.ts" ] || sed 's/$/\r/' "$dir/ts-100k.ts" > "$dir/crlf-100k.ts"
+# correctness fixtures for r2-act.sh: bidi caret, ZWJ grapheme, 1000 cursors
+python3 -I - "$dir" <<'FX'
+import sys, os
+d = sys.argv[1]
+open(os.path.join(d, "bidi-caret.txt"), "w").write("abc \u0645\u0631\u062d\u0628\u0627 def\n" * 2)
+fam = "\U0001F468\u200d\U0001F469\u200d\U0001F467\u200d\U0001F466"
+open(os.path.join(d, "zwj.txt"), "w").write(f"A{fam}B\nC{fam}D\n")
+open(os.path.join(d, "words-1000.txt"), "w").write("".join(f"foo bar baz {i}\n" for i in range(1000)))
+FX
 ls -la "$dir"
