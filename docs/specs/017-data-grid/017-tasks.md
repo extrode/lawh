@@ -47,7 +47,7 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   (`recorder.byn:244-250`); geometry changes, first records and removals keep extents. Tests: a headless
   whole-versus-damage-only compare over random rect edits; a too-small rect is caught. Wire `LAWH_DAMAGE_CHECK=1`
   into the grid tests. Proves L043.
-- [ ] T10b Record and present fast paths, with micro-benchmarks first:
+- [x] T10b Record and present fast paths, with micro-benchmarks first:
   - `tools/budget` cases `grid_record_us` (`Renderer.render` of a 1,500-cell band after a scroll) and
     `grid_present_us` (`drawChunk` with a counting platform: calls and µs), recorded before any change;
   - `PaintInput.contained`: extent is `rect ∩ clip`, with no `source.mask` per glyph (`recorder.byn:301-307`), and
