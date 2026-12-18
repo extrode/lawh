@@ -43,11 +43,13 @@ dir=tmp/budget
 mkdir -p "$dir" budget
 log=$dir/build.log
 : >"$log"
-build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "budget: cannot build $1" >&2; exit 1; }; }
+build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { bash scripts/stamp-build.sh --reset; tail -30 "$log" >&2; echo "budget: cannot build $1" >&2; exit 1; }; }
 if [[ -z $compare ]]; then
+  bash scripts/stamp-build.sh
   build tools/budget/main.byn "$dir/budget"
   build demo/window/main.byn "$dir/window"
   build demo/bidi-caret/main.byn "$dir/bidi-caret"
+  bash scripts/stamp-build.sh --reset
 fi
 tool=$dir/budget
 "$bayan" test tools/budget/stats >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "budget: the arithmetic tests (tools/budget/stats) fail" >&2; exit 1; }
