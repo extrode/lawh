@@ -305,3 +305,43 @@ with Lawh's ethics-rooted license. Gemma's terms carry their own use restriction
 - Grid research: `docs/architecture/015-data-grid-research.md`.
 - Parity: `docs/specs/016-native-parity/`.
 - Midad and Dalil handoffs: `~/Developer/ikhbat.org/handoff/`.
+
+## Addendum, 22:30: owner's answers and Neon's review
+
+- **Decisions:**
+  - The TUI is **Harf** (decision 007).
+  - Spec 017 (the data grid) is started, writing only. Neon reviews it before any building.
+  - LLM research: built-in OS model against our own, in progress.
+  - Re-runs: when the owner is away. **Dim the displays; don't switch them off**, because a monitor that's off can
+    disappear from macOS and move windows. MonitorControl (MIT) can set external displays to 0 brightness.
+- **Corrections to this report:**
+  - Lawh already has East Asian width tables (`src/kit/ui/text/width.byn`) and a full UAX #9 (`bidi.byn`), so the
+    TUI's "cell measurer" work is smaller than estimated.
+  - **Accessibility:** Lawh's controls do have an accessibility tree, and VoiceOver reads them. The gaps named above
+    are elsewhere:
+    - Midad's editor draws its own text, so VoiceOver sees an empty text area (an app gap, fixed by a shared text
+      view);
+    - 2 items still differ from AppKit;
+    - a terminal has no accessibility tree at all.
+- **Neon's review** (full text in the session log), the points taken:
+  - **Layout:** move splits and virtualized scrolling, and intrinsic sizing (`min()`, `max()`, `clamp()`,
+    `fit-content`), ahead of full Grid. Then ship Grid as an "app-shell subset" first: explicit tracks, `fr`, `auto`,
+    `minmax`, `gap`, named areas, no auto-placement corner cases. Add anchored popovers with collision flipping,
+    baseline alignment and `position: sticky` to the list. A dock manager is a state-machine and serialization
+    problem, not a layout one.
+  - **Shared text view:** yes, but thin. Lawh owns the viewport, line cache, bidi drawing, caret and selection
+    geometry, scrolling, IME and accessibility. The app owns storage (a string or a rope), folds, inlays, style spans
+    and edit commands, behind an `ITextViewSource`.
+  - **LLM:**
+    - split the interface by capability (chat and structured output, fill-in-the-middle, embeddings), since Apple's
+      model can't do fill-in-the-middle or embeddings;
+    - run llama.cpp in a helper process, not in the app;
+    - check Apple's Arabic quality;
+    - after layout, the text view and the grid in priority.
+  - **Benchmark fairness:**
+    - feature-matched tiers;
+    - time to frame presented, not to handler return;
+    - abort, not just flag, when load1 > 2 or the front app changes;
+    - log refresh rate, power and thermal state;
+    - separate cold from warm runs;
+    - at least 5 interleaved A/B runs, with the IQR reported.
