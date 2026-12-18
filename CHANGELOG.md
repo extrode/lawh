@@ -22,8 +22,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `UiFuzz.shrink` cuts a failing list down by delta debugging, and the session's replay line goes to `--ui-script`
   (`scripts/ui-fuzz-replay-macos.sh` checks it on a real window). A seeded gallery fuzz runs 3 seeds by default and A6's
   200 under `--nightly`. A click on an element scrolled out of the window now fails with `notFound`, not a panic.
-
 ### Fixed
+
+- The native back end leaks much less per event. The gallery driven through 3,103 events leaked 23.8 MB (7.7 KB an
+  event), now 0.56 MB (179 bytes), and peaks at 27 MB, down from 43 MB: the accessibility publisher compares children
+  as handles, not a string built per publish; `shapeRun` checks UTF-8 without a decoded copy; a key or `Ui.handle`
+  turn builds no name string; window setup drains its autorelease pool (5,000 objects); and the text field's bidi
+  and glyph temporaries are bound before use. Midad on the same 6,200-event script leaks 11.2 MB, down from 15.1 MB.
 
 - Headless frames no longer leak about 90 KB each: layout's per-frame scratch arena is freed at the end of the pass,
   and the accessibility tree built for `publish` is freed once published. 30 gallery runs of 500 frames on
