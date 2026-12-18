@@ -26,7 +26,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   10 s with no focused text, the blink at the system rate with one.
 
 ## Phase 1 — Headless core
-- [ ] T3 `textview.byn` types only: `ITextViewSource`, `ITextDecorations`, `TextEdit`, `TextEditRequest`,
+- [x] T3 `textview.byn` types only: `ITextViewSource`, `ITextDecorations`, `TextEdit`, `TextEditRequest`,
   `EditCause`, `Selection`, `StyleSpan`, `TextMark`, `MarkKind`, `GutterMark`, `FoldRange`, `UiTextView`; in
   `tests/`: a string fake source, a recording source (every `edit` call kept), and a counting generated source
   ("200 MB": lines made from their index, nothing stored). No behavior.
