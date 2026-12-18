@@ -1,7 +1,8 @@
 # 017 — Data grid
 Status: draft (2026-12-18); nothing built. Revised 2026-12-18 for instant sort, streaming load and rename
 (R44–R58; study `docs/architecture/020-flat-and-file-pilot.md`), and again after Neon's review of that
-revision (NO-GO, seven points; response at the end of `017-plan.md`).
+revision (NO-GO, seven points; response at the end of `017-plan.md`), and after a third review (NO-GO, four
+points: R37, R45, R46, R58; response at the end of `017-plan.md`).
 Created: 2026-12-18
 
 Research and verdict: `docs/architecture/015-data-grid-research.md` (build our own, canvas-style). First user: Dalil
@@ -293,8 +294,10 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     first draft, and Dalil's `naturalCompare`) sorts "Éclair" after "zebra", separates أحمد from احمد, and reads
     Arabic-Indic digits as text. With ICU: É sorts with E, hamza-on-alef forms are a secondary difference so they
     sit together, digits of every script compare by value. Cost: one `ucol_getSortKey` per row on arrival (UTF-16
-    from a reused buffer, no string kept), ≤ 1 µs a name; key size about 1.5–2× the name's UTF-8 at secondary
-    strength (≈ 35–45 MB of keys for 1M names of 20 bytes, ≈ 10× at 10M; T8a measures), the app's memory (R37).
+    from a reused buffer, no string kept), ≤ 1 µs a name. Key size (third review, point 3): the ICU part about
+    1.5–2× the name's UTF-8 at secondary strength, plus the `0x01` byte and the NFC name itself, so about 2.5–3×
+    the name in all (51–61 bytes for a 20-byte name); with the 4-byte offset and the 8-byte prefix, 63–73 bytes a
+    row: ≈ 63–73 MB for 1M names of 20 bytes, ≈ 0.63–0.73 GB at 10M (T8a measures), the app's memory (R37).
   - **Where v1 differs from Finder** (`localizedStandardCompare:`): Finder's exact options (punctuation and space
     weights, its own ICU version and tailoring) are not public, so equality is not claimed. T8a's parity tool sorts
     a corpus (Latin with accents, Arabic with hamza forms and Arabic-Indic digits, CJK, emoji, punctuation, digit
@@ -317,14 +320,27 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     (each slab 41 MB). Capacity grows by doubling as rows stream in; each growth re-makes the pool once, so the
     abandoned memory is bounded by the final size (a geometric sum), and an app that passes the expected count
     (`GridOrder(rows:, expect:)`) pays none.
-  - **Build** (fresh key; plan "Build", review point 2): one composite `u64` per row, `(group | key bits | tie rank)`
-    when they fit in 64 bits (narrow), else a `u64` key lane plus an `i32` rank lane (wide: text prefixes, wide
-    numbers). Built by a **sequential** pass over rows (no gather), sorted by an in-place MSD pass on the top active
-    byte, then each bucket (≤ 64k rows, in cache) by LSD on the rest, skipping bytes with one value; values are
-    unique (the rank is in them), so the order is fully defined without stability. One gather at the end maps ranks
-    to rows. Text resolves runs of equal prefixes by comparing arena bytes. Group is the most significant field, so
-    grouping can never be undone by a later pass. Scratch: the work lane, 8 B a row, from the pool, plus 1 MB of
-    bucket scratch; the wide path also uses R19's `scratch` buffer as its rank lane.
+  - **Build** (fresh key; plan "Build", review point 2; third review points 1 and 2). The order is (group, key, tie
+    rank). The **group is never packed** into the `u64` (a `u8` group plus a 64-bit number or an 8-byte text prefix
+    is 72 bits): a **sequential** pass over rows (no gather) writes each row into its group's segment of the work
+    lane (a counting pass over the `u8` group codes first; ≤ 256 write streams, 2 under "folders first"), so the
+    group is the outermost partition and no later pass can undo it. In a segment each row is one `u64`,
+    `(key bits | tie rank)` when they fit in 64 bits (narrow), else the full key or text prefix with the rank in an
+    `i32` lane beside it (wide: text, wide numbers); the wide rank lane is the destination slab's own `asc`
+    array, so it costs no memory. Each segment is sorted by an in-place MSD pass on its top active byte, then each
+    bucket (≤ 64k rows, in cache) by LSD on the rest, the rank included, skipping bytes with one value; values are
+    unique (the rank is in them), so the order is fully defined without stability. One gather at the end maps
+    ranks to rows (in place in the slab on the wide path). Text: the pack reads the 8 key bytes after the
+    column's common key prefix (its length kept per chunk at freeze, as min and max are), so names that all share
+    a long prefix cost one sequential arena read; a run of equal 8-byte values over 64k rows recurses: in-place MSD
+    on its next 8 arena bytes, skipping bytes the whole run shares, until each run is ≤ 64k rows; such a run is
+    ordered by arena bytes, then rank, in the bucket scratch (≤ 64k × 12 B = 768 KB); a run whose keys all ended
+    (equal names) is ordered by rank alone, by the same MSD-then-LSD on the rank lane. No step's scratch grows with
+    a run. Scratch: the work lane, 8 B a row, plus 1 MB of bucket scratch; R19's `scratch` is not used by builds.
+    Worst cases for R44 (arithmetic, T8b measures both): every name sharing a 20-byte prefix costs one extra
+    sequential arena read, ≈ 135 ms at 1M and ≈ 1.6 s at 10M, inside R44; a run of all but a few rows sharing ~24
+    key bytes past the column's common prefix (the skip then can't apply) costs three random arena reads per row,
+    ≈ 180 ms at 1M and ≈ 2.1 s at 10M, **over R44's text row**, stated here and not budgeted.
   - **Tie rank.** `GridOrder` keeps `tieRank` (`i32` per row: each row's position in the tie column's order), the
     rank used by builds and by R48's merges (review point 4). 4 B a row.
   - Builds run on the compute pool, one job per column; after a listing completes, name, modified and size are built
@@ -373,14 +389,26 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     `modelAt`), so rows still in the window keep their shaped text and only entering ids are asked (R5);
   - the editor stays on its file, with its text, caret and marked text (R23); a ⇧-click after the reorder extends
     from the anchor's file to the clicked one in the current order;
-  - **generations:** a pass computed on the pool from a snapshot is applied only if the grid's selection has not
-    changed since; otherwise only the remap part re-runs with the current selection (≤ 3 ms at 1M; the order is
-    reused), so a click made while a merge was in flight is never undone;
+  - **generations:** a pass computed on the pool from a snapshot carries its **selection** generation; its
+    selection is applied only if the grid's selection has not changed since; otherwise only the selection remap
+    re-runs with the current selection (≤ 3 ms at 1M; the order is reused), so a click made while a merge was in
+    flight is never undone;
+  - **current state at apply** (third review, point 4): the anchor, the active row, the editor's row and the top
+    visible row (with its offset) are never taken from the snapshot: at apply each is mapped from the grid's
+    **current** model id through the result's `viewOf` (binary search in the slab on the fast path; on a pass,
+    the model-to-view inverse the pass leaves in R19's `scratch`), and the hovered row is hit-tested again from
+    the pointer. A scroll, or an editor opened, committed or cancelled, while a merge is in flight therefore
+    survives it; scrolling does not bump the generation, so a user scrolling through a streamed 10M load still
+    sees every merge;
   - the top visible row keeps its screen position (R50) unless the view was at the top untouched.
   Test (T10c): 1M rows streamed in 100 shuffled batches into a name-sorted view; three files selected, one being
   renamed in the editor with typed text, the anchor on a fourth; after every merge the selected, anchor, active and
   editor **model ids** are unchanged, the editor's text and caret are unchanged, and a ⇧-click selects exactly the
-  rows between the anchor's and the clicked file in a reference sort. L056 states it for every reorder.
+  rows between the anchor's and the clicked file in a reference sort. With a pool result held back between its
+  pass and its application (third review, point 4): a scroll of 500 rows, an editor opened on another file, and
+  an edit cancelled, each made in the gap; after the apply the top visible row is the model id scrolled to, at
+  its screen position, the editor is open on the file it was opened on (closed after the cancel), and the hovered
+  row is the one under the pointer. L056 states it for every reorder.
 - R50 **Streaming load: rows on screen before the load ends.** A listing arrives in batches; in an arrival-order view
   through `rowsChanged` (R41), in a sorted view through R48's merges and R58's reorders.
   - **First rows:** the first frame with rows is drawn ≤ 50 ms after the first batch (≥ 1 screen of rows) reaches
@@ -587,8 +615,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     (R46), 4.125 bytes a row per cached column and 8.125 with its `desc`, in a slab pool made once
     and capped by `orderCacheMb` (default 64 MB; 15 slabs at 1M, 1 at 10M), never above it and never re-made except
     by capacity doubling while rows stream (bounded abandoned memory, R46).
-  The app's key chunks (R45: 8 bytes a row per number column; for names the ICU key bytes, about 1.5–2× the name,
-  plus 12 bytes of prefix and offset) are the app's data, not the grid's.
+  The app's key chunks (R45: 8 bytes a row per number column; for names the ICU key, the `0x01` byte and the NFC
+  name, about 2.5–3× the name, plus 12 bytes of prefix and offset: ≈ 63–73 MB at 1M names of 20 bytes, ≈ 0.7 GB
+  at 10M) are the app's data, not the grid's.
   At 1M the grid itself stays ≤ 16 MB and `GridOrder` ≤ 24 MB fixed plus `orderCacheMb`; the research's 32 MB
   budget (grid overhead with one index array) is kept for the grid plus one order (16 + 4 + 12 MB of R19's
   buffers); the column cache and `tieRank` are what instant sort costs, counted apart. Both are flat over a 10-minute fling loop (no growth per
@@ -714,6 +743,9 @@ report:
 - (rev. 2) Bayān std asks for R53 (Dalil, through T27a): `renameatx_np` with `RENAME_EXCL` (and `RENAME_SWAP`), NFC
   normalization and full case folding, the volume's case sensitivity. Until they land Dalil can't ship batch
   rename safely.
+- (third review) A fresh text sort where all but a few names share ~24 key bytes past the column's common prefix
+  is estimated at ≈ 180 ms at 1M and ≈ 2.1 s at 10M (R46 "Build"), over R44's text row: the owner accepts it as a
+  stated worst case, or widens the row, after T8b measures it.
 - (rev. 2) Whether the compute pool runs jobs on more than one worker on Bayān 0.5.6 decides whether columns build
   in parallel (R46); the budgets assume one worker.
 - (rev. 2) Tie semantics: R47 keeps Dalil's current rule (ties A→Z under either direction). If the owner prefers a
