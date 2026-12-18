@@ -39,7 +39,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   viewport; window of rows from a (line, row, px) anchor with 8 overscan. Needs T2b. Proves R1, R2, R3, R4 (no
   wrap), L044 (equal
   counts at 100 KB and the generated 200 MB), L050, L051.
-- [ ] T6 `textview-select.byn`: the selection set, normalization, mapping through changes, `setSelections`;
+- [x] T6 `textview-select.byn`: the selection set, normalization, mapping through changes, `setSelections`;
   the spec 006 catalogue moves per caret for every convention, goal x per caret, visual/logical bidi walk with
   affinity (spec 015's caret rules); ⌥-click add, column selection. Proves R8, R9, R10, L045 (fuzz vs a reference
   model, 10 000 carets); primary after a merge is the merged selection holding the old primary; the insertion bias
