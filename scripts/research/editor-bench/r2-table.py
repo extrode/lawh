@@ -45,3 +45,12 @@ if sc:
             print(f"| {e} | {c} | {fn} | {r[0]} / {r[1]} / {r[2]} ms | {r[3]} | {mv} | {dr} | {r[4]} | {f[3][5:]} |")
         else:
             print(f"| {e} | {c} | {fn} | failed: {' '.join(r)[:70]} | | | | | {f[3][5:]} |")
+# other action rows (r2-act.sh replace-200m, cursors-1000, memory-edit): the raw result, last row per editor x case
+oa = {}
+for l in open(sys.argv[1]):
+    f = l.rstrip("\n").split("\t")
+    if f[0] == "act" and f[2] in ("replace-200m", "cursors-1000", "memory-edit"): oa[(f[2], f[1])] = f
+if oa:
+    print("\n| Case | Editor | Result (raw: [first-frame last-frame changed-frames] ms) | load1 |\n|---|---|---|---|")
+    for (c, e), f in sorted(oa.items()):
+        print(f"| {c} | {e} | {' '.join(f[4:]).replace('|', '/')[:240]} | {f[3][5:]} |")

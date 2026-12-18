@@ -40,6 +40,8 @@ type)
   [ "$e" = helix ] && pid=$(pgrep -f "Ghostty.app/Contents/MacOS/ghostty --config-default-files=false" | head -1)
   [ -z "${pid:-}" ] && { printf 'type\t%s\t%s\tload=%s\tno window within 60 s\n' $e $fn "$load"; exit 0; }
   waited=$(settle_wait $pid); dismiss $pid
+  # Lapce can leave the keyboard in its terminal panel: click into the text, then go to the document's start
+  [ "$e" = lapce ] && { "$B/actprobe" keys $pid click:0.5,0.3 sleep:300 cmd+up >/dev/null; sleep 0.5; }
   [ "$e" = helix ] && "$B/actprobe" keys $pid i >/dev/null && sleep 0.5   # insert mode
   printf 'type\t%s\t%s\tload=%s\t' $e $fn "$load"; { echo "== $e $fn $(date +%T) settle_wait=${waited}ms"; "$B/typeprobe" $pid ${reps:-20}; } | tee -a "$R/bench/results/r2-type-samples.log" | tail -1; shots "type-$e-$fn" ;;
 esac

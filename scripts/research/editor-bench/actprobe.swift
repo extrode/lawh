@@ -1,13 +1,15 @@
 // what: scripted editor actions timed on the screen, for r2-act.sh. Activates <pid>, posts keys or scrolls with
 //       CGEvent (HID tap, real key codes on a US layout so IMEs see them), and streams the pid's largest window with
 //       ScreenCaptureKit, timing with each frame's SCStreamFrameInfo.displayTime (mach host time).
-//   actprobe keys <pid> <token>...   tokens: a key chord (cmd+shift+l, right, enter, esc, bs, del, up, down, home, end,
+//   actprobe keys <pid> <token>...   tokens: menu:Find>Replace All and button:All (AXPress), click:fx,fy (a click at a
+//                                    fraction of the window), a key chord (cmd+shift+l, right, enter, esc, bs, del, up, down, home, end,
 //                                    pgdn, tab, space, a-z, 0-9, f), text:<ascii> (typed key by key), sleep:<ms>,
 //                                    mark (t0 = the next key's post time; default: the last key). Prints
 //                                    "first_ms settle_ms frames": first changed frame after t0, and the last changed
 //                                    frame before the window holds still for 1.5 s (60 s cap).
 //   actprobe scroll <pid> fling|drag fling: 1.5 s of pixel scroll-wheel events at 120 Hz (40 px each, then momentum
-//                                    phase); drag: mouse down 6 pt in from the right edge, 90 pt below the top (the thumb at the document's start), drag to the
+//                                    phase); drag: mouse down on the vertical scrollbar's thumb (AXValueIndicator; else a pixel scan of the window's
+//                                    right 16 pt; else 6 pt in, 90 pt down; stderr says which), drag to the
 //                                    bottom in 1.5 s. Prints frame intervals of changed frames: "p50 p95 max frames
 //                                    hitches refresh_hz dropped= moving_frames= span_ms=" (hitch: an interval over 1.5
 //                                    refresh periods while moving; dropped: display frames with no new picture then).
@@ -115,6 +117,77 @@ func window() -> CGRect? {
     return best
 }
 if a[1] == "rect" { guard let w = window() else { fail("no window") }; print("\(Int(w.minX)),\(Int(w.minY)),\(Int(w.width)),\(Int(w.height))"); exit(0) }
+// AX helpers: a menu item (menu:Top>Item), a button of the front window by title (button:All), a click at a fraction of
+// the window (click:0.5,0.3), and the vertical scrollbar thumb's center
+func axAttr(_ e: AXUIElement, _ n: String) -> CFTypeRef? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, n as CFString, &v) == .success ? v : nil }
+func axKids(_ e: AXUIElement) -> [AXUIElement] { (axAttr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] }
+func axTitle(_ e: AXUIElement) -> String { (axAttr(e, kAXTitleAttribute) as? String) ?? "" }
+func axFrame(_ e: AXUIElement) -> CGRect? {
+    guard let p = axAttr(e, kAXPositionAttribute), let z = axAttr(e, kAXSizeAttribute) else { return nil }
+    var pt = CGPoint(), sz = CGSize(); AXValueGetValue(p as! AXValue, .cgPoint, &pt); AXValueGetValue(z as! AXValue, .cgSize, &sz)
+    return CGRect(origin: pt, size: sz) }
+func axFind(_ e: AXUIElement, _ d: Int, _ hit: (AXUIElement) -> Bool) -> AXUIElement? {
+    if hit(e) { return e }; guard d < 30 else { return nil }
+    for c in axKids(e) { if let f = axFind(c, d + 1, hit) { return f } }; return nil }
+func pressMenu(_ path: String) -> UInt64 {
+    let parts = path.split(separator: ">").map(String.init); let app = AXUIElementCreateApplication(pid)
+    guard let bar = axAttr(app, kAXMenuBarAttribute) else { fail("no menu bar") }
+    var cur = bar as! AXUIElement
+    for (i, name) in parts.enumerated() {
+        guard let item = axKids(cur).first(where: { axTitle($0) == name }) ?? axKids(axKids(cur).first ?? cur).first(where: { axTitle($0) == name })
+        else { fail("no menu item \(name)") }
+        if i == parts.count - 1 { guardFront(); let t = mach_absolute_time(); AXUIElementPerformAction(item, kAXPressAction as CFString); return t }
+        cur = axKids(item).first ?? item
+    }
+    return 0 }
+func pressButton(_ title: String) -> UInt64 {
+    let app = AXUIElementCreateApplication(pid)
+    guard let w = axAttr(app, kAXFocusedWindowAttribute),
+          let b = axFind(w as! AXUIElement, 0, { (axAttr($0, kAXRoleAttribute) as? String) == "AXButton" && axTitle($0) == title }) else { fail("no button \(title)") }
+    guardFront(); let t = mach_absolute_time(); AXUIElementPerformAction(b, kAXPressAction as CFString); return t }
+func click(_ spec: String) -> UInt64 {
+    guard let w = window() else { fail("no window") }; let f = spec.split(separator: ",").map { Double($0)! }
+    let pt = CGPoint(x: w.minX + w.width * f[0], y: w.minY + w.height * f[1]); guardFront()
+    let t = mach_absolute_time()
+    CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+    return t }
+// the vertical scrollbar thumb: AXScrollBar (vertical) -> AXValueIndicator frame; else the right 16 pt of the window
+// scanned for the topmost run of rows that differ from the strip's median color (an overlay or drawn thumb)
+typealias CreateForRect = @convention(c) (CGDirectDisplayID, CGRect) -> Unmanaged<CGImage>?
+func thumb(_ win: CGRect) -> (CGPoint, String)? {
+    let app = AXUIElementCreateApplication(pid)
+    if let w = axAttr(app, kAXFocusedWindowAttribute) {
+        var bars: [AXUIElement] = []
+        func walk(_ e: AXUIElement, _ d: Int) { guard d < 30 else { return }
+            if (axAttr(e, kAXRoleAttribute) as? String) == "AXScrollBar", (axAttr(e, kAXOrientationAttribute) as? String) == "AXVerticalOrientation" { bars.append(e) }
+            for c in axKids(e) { walk(c, d + 1) } }
+        walk(w as! AXUIElement, 0)
+        // the tallest vertical bar is the editor's
+        if let bar = bars.max(by: { (axFrame($0)?.height ?? 0) < (axFrame($1)?.height ?? 0) }),
+           let ind = axKids(bar).first(where: { (axAttr($0, kAXRoleAttribute) as? String) == "AXValueIndicator" }), let f = axFrame(ind), f.height > 2 {
+            return (CGPoint(x: f.midX, y: f.minY + min(f.height / 2, 8)), "ax") }
+    }
+    guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGDisplayCreateImageForRect") else { return nil }
+    let strip = CGRect(x: win.maxX - 16, y: win.minY + 30, width: 16, height: win.height - 60)
+    var did = CGMainDisplayID(); var cnt: UInt32 = 0
+    CGGetDisplaysWithPoint(CGPoint(x: strip.midX, y: strip.midY), 1, &did, &cnt)
+    let db = CGDisplayBounds(did)
+    guard let img = unsafeBitCast(sym, to: CreateForRect.self)(did, strip.offsetBy(dx: -db.minX, dy: -db.minY))?.takeRetainedValue() else { return nil }
+    let w = img.width, h = img.height; var buf = [UInt8](repeating: 0, count: w * h * 4)
+    buf.withUnsafeMutableBytes { p in CGContext(data: p.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h)) }
+    let sc = Double(h) / strip.height
+    var best = (dev: 0, col: 0, r0: -1, r1: -1)
+    for c in 0..<w {
+        let lum = (0..<h).map { r -> Int in let i = (r * w + c) * 4; return Int(buf[i]) + Int(buf[i + 1]) + Int(buf[i + 2]) }
+        let med = lum.sorted()[h / 2]
+        var r = 0
+        while r < h { if abs(lum[r] - med) > 36 { var e2 = r; while e2 + 1 < h && abs(lum[e2 + 1] - med) > 36 { e2 += 1 }
+                if e2 - r > 6 && (best.r0 < 0 || r < best.r0 || (r == best.r0 && e2 - r > best.r1 - best.r0)) { best = (abs(lum[r] - med), c, r, e2) }; r = e2 + 1 } else { r += 1 } }
+    }
+    guard best.r0 >= 0 else { return nil }
+    return (CGPoint(x: strip.minX + Double(best.col) / sc, y: strip.minY + Double(best.r0) / sc + 4), "pixels") }
 final class Sink: NSObject, SCStreamOutput {
     let lock = NSLock(); var prev: [UInt8] = []; var changes: [UInt64] = []
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -165,7 +238,8 @@ func run() async {
         for tok in a.dropFirst(3) {
             if tok == "mark" { markNext = true; continue }
             if tok.hasPrefix("sleep:") { try? await Task.sleep(nanoseconds: UInt64(Int(tok.dropFirst(6))!) * 1_000_000); continue }
-            let t = tok.hasPrefix("text:") ? typeText(String(tok.dropFirst(5))) : chord(tok)
+            let t = tok.hasPrefix("text:") ? typeText(String(tok.dropFirst(5))) : tok.hasPrefix("menu:") ? pressMenu(String(tok.dropFirst(5)))
+                : tok.hasPrefix("button:") ? pressButton(String(tok.dropFirst(7))) : tok.hasPrefix("click:") ? click(String(tok.dropFirst(6))) : chord(tok)
             if markNext { t0 = t; markNext = false }; last = t
             usleep(30_000)
         }
@@ -200,7 +274,11 @@ func run() async {
             // show overlay scrollbars first, then drag the right-edge thumb from the top to the bottom
             let e0 = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0)!; e0.post(tap: .cghidEventTap)
             usleep(150_000)
-            let x = win.maxX - 6, y0 = win.minY + 90, y1 = win.maxY - 30
+            usleep(250_000)
+            var x = win.maxX - 6, y0 = win.minY + 90; var how = "fixed"
+            if let (p, h) = thumb(win) { x = p.x; y0 = p.y; how = h }
+            let y1 = win.maxY - 30
+            FileHandle.standardError.write("thumb \(how) at \(Int(x)),\(Int(y0))\n".data(using: .utf8)!)
             CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y0), mouseButton: .left)?.post(tap: .cghidEventTap)
             usleep(50_000)
             CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: x, y: y0), mouseButton: .left)?.post(tap: .cghidEventTap)

@@ -5,12 +5,13 @@
 #       act <editor> <case> <load> <result...>. Cases:
 #         search-200m    find NEEDLE-AT-THE-END in big-200m.txt: ms from the first typed key of the needle to the
 #                        last changed frame (includes ~0.6 s of typing the 17 keys, the same for every editor)
-#         replace-200m   replace all WARN with WRN in big-200m.txt (~460k matches): ms from the replace-all key to
-#                        the last changed frame (midad, sublime, vscode, zed: the editors with a known key flow)
-#         cursors-1000   select all 1000 "foo" in words-1000.txt, type x (1000 edits; ms to last frame), type 9 more
-#                        (10k edits), save and count the lines changed; then ⌘Z once (ms), save, count what undid
+#         replace-200m   find WARN in big-200m.txt (~460k matches; ms from Return to the last changed frame), then
+#                        replace all with WRN (ms from the replace-all key, menu item or button to the last changed
+#                        frame), save, count WRN in the first 1 MB. Per-editor key flows below; n/a where none exists
+#         cursors-1000   select all 904 "items" in ts-100k.ts, type x (ms to the last frame), type 10 more keys
+#                        (~10k edits), save and count; then ⌘Z until the file is back (≤ 4 presses, each timed)
 #         scroll-fling / scroll-drag [file]   on the file (default log-10m.log), after loading settles: frame intervals while scrolling (p50 p95 max frames hitches hz)
-#         memory-edit    10 minutes of scripted editing in ts-100k.ts (type, newline, undo, paste, select-all-matches
+#         memory-edit    MEM_MIN (default 10) minutes of scripted editing in ts-100k.ts (type, newline, undo, paste, select-all-matches
 #                        off), then the process tree's footprint; also before
 #         zwj            zwj.txt: → → | on line 1 and ⌫ after the family on line 2; prints both lines as saved
 #         bidi           bidi-caret.txt: 6 × → then |, and 6 × ⇧→ then #; prints the two lines as saved
@@ -23,12 +24,12 @@ e=$1 case=$2 file=${3:-}
 . "$(dirname "$0")/r2-lib.sh"
 load=$(sysctl -n vm.loadavg | awk '{print $2}')
 case $case in
-  search-200m|replace-200m) fn=big-200m.txt ;; cursors-1000) fn=words-1000.txt ;; scroll-*) fn=${file:-log-10m.log} ;;
+  search-200m|replace-200m) fn=big-200m.txt ;; cursors-1000) fn=ts-100k.ts ;; scroll-*) fn=${file:-log-10m.log} ;;
   memory-edit) fn=ts-100k.ts ;; zwj) fn=zwj.txt ;; bidi) fn=bidi-caret.txt ;; crlf) fn=crlf-100k.ts ;;
   ime) fn=ts-100k.ts ;; ax) fn=bidi-ar-en.txt ;; *) echo "unknown case $case" >&2; exit 2 ;;
 esac
 d=/tmp/r2-act/$e; rm -rf $d; mkdir -p $d
-case $fn in big-200m.txt|log-10m.log|ts-100k.ts) ln -s "$F/$fn" $d/$fn ;; *) cp "$F/$fn" $d/ ;; esac
+case $fn in log-10m.log) ln -s "$F/$fn" $d/$fn ;; *) cp "$F/$fn" $d/ ;; esac
 [ $case = replace-200m ] && { rm $d/$fn; cp "$F/$fn" $d/; }
 f=$d/$fn
 profiles; fair_on; trap 'quit; fair_off; "$B/actprobe" ime off >/dev/null 2>&1' EXIT
@@ -43,29 +44,43 @@ save() { k cmd+s sleep:800 >/dev/null; sleep 0.5; }
 out() { printf 'act\t%s\t%s\tload=%s\t%s\tfile=%s settle_wait=%sms\n' $e $case $load "$*" $fn $waited; }
 case $case in
   search-200m) out "$(k cmd+f sleep:500 mark text:NEEDLE-AT-THE-END enter)" ;;
-  replace-200m)
+  replace-200m)   # find WARN (time from Return to the last changed frame), then replace all with WRN (from the trigger)
+    s1=$(k cmd+f sleep:600 text:WARN mark enter)
     case $e in
-      midad)   r=$(k cmd+f sleep:300 text:WARN enter sleep:2000 esc cmd+alt+f sleep:300 text:WRN mark cmd+enter) ;;
-      sublime) r=$(k cmd+alt+f sleep:400 text:WARN tab text:WRN mark ctrl+alt+enter) ;;
-      vscode)  r=$(k cmd+alt+f sleep:400 text:WARN sleep:2000 tab text:WRN mark cmd+alt+enter) ;;
-      zed)     r=$(k cmd+alt+f sleep:400 text:WARN sleep:2000 tab text:WRN mark cmd+enter) ;;
-      *)       out "skipped: no known replace-all key flow"; exit 0 ;;
+      midad)     r=$(k esc sleep:300 cmd+alt+f sleep:400 text:WRN mark cmd+enter) ;;
+      sublime)   r=$(k esc sleep:300 cmd+alt+f sleep:400 tab text:WRN mark ctrl+alt+enter) ;;
+      vscode)    r=$(k esc sleep:300 cmd+alt+f sleep:600 tab text:WRN mark cmd+alt+enter) ;;
+      zed)       r=$(k esc sleep:300 cmd+alt+f sleep:600 tab text:WRN mark cmd+enter) ;;
+      rhun)      r=$(k esc sleep:300 cmd+h sleep:600 tab text:WRN mark cmd+alt+enter) ;;
+      coteditor) r=$(k tab text:WRN sleep:300 mark menu:Find\>Replace\ All) ;;
+      textedit)  r=$(k cmd+alt+f sleep:600 tab text:WRN sleep:300 mark button:All) ;;
+      *)         out "n/a"; exit 0 ;;
     esac
-    save; out "$r	WRN_lines_in_first_1MB=$(head -c 1000000 $f | grep -c WRN)" ;;
-  cursors-1000)
-    a=$(k cmd+up sleep:200 alt+shift+right sleep:200 "$(sel_all)" sleep:1500 mark x)
-    k text:yyyyyyyyy sleep:500 >/dev/null; save; n1=$(grep -c '^xyyyyyyyyy bar' $f)
-    u=$(k mark cmd+z); save; n2=$(grep -c '^xyyyyyyyyy bar' $f); n3=$(grep -c '^foo bar' $f)
-    out "type_first_last_frames=$a	cursors_effective=$n1	undo_first_last_frames=$u	after_undo_full=$n2 restored=$n3" ;;
+    k esc sleep:300 >/dev/null; k cmd+s sleep:8000 >/dev/null
+    out "find=[$s1]	replace=[$r]	WRN_lines_in_first_1MB=$(head -c 1000000 $f | grep -c WRN) of $(head -c 1000000 "$F/$fn" | grep -c WARN)" ;;
+  cursors-1000)   # select every "items" in ts-100k (904), type x: ms to the last frame; then 10 more keys (~10k edits)
+    total=$(grep -o '\bitems\b' $f | wc -l | tr -d ' ')
+    case $e in
+      textedit) out "n/a: no select-all-occurrences"; exit 0 ;;
+      coteditor) k cmd+f sleep:600 text:items sleep:300 menu:Find\>Select\ All sleep:800 >/dev/null ;;
+      sublime|midad) k cmd+f sleep:600 text:items enter sleep:300 esc sleep:300 ctrl+cmd+g sleep:1500 >/dev/null ;;
+      *) k cmd+f sleep:600 text:items enter sleep:300 esc sleep:300 cmd+shift+l sleep:1500 >/dev/null ;;
+    esac
+    a=$(k mark x); k text:yyyyyyyyyy sleep:800 >/dev/null; save
+    n1=$(( total - $(grep -o '\bitems\b' $f | wc -l | tr -d ' ') ))
+    # undo until the file is back (or 4 presses): each press timed from the key to its last changed frame
+    u=""; for i in 1 2 3 4; do u="$u $(k mark cmd+z | cut -f2)"; save; [ "$(grep -o '\bitems\b' $f | wc -l | tr -d ' ')" = "$total" ] && break; done
+    n2=$(grep -o '\bitems\b' $f | wc -l | tr -d ' ')
+    out "type_first_last_frames=$a	cursors_effective=$n1 of $total	undo_last_frame_ms_per_press=${u# }	restored=$n2 of $total" ;;
   scroll-fling) out "$("$B/actprobe" scroll $pid fling)" ;;
   scroll-drag)  out "$("$B/actprobe" scroll $pid drag)" ;;
   memory-edit)
     fp() { local s=0; for p in $(tree $pid); do v=$(footprint -p $p 2>/dev/null | awk '/Footprint:/ { v=$(NF-5); u=$(NF-4); if (u=="MB") v*=1024; if (u=="GB") v*=1048576; print v; exit }'); v=${v%.*}; s=$((s+${v:-0})); done; echo $((s/1024)); }
-    m0=$(fp); end=$(( $(date +%s) + 600 ))
+    m0=$(fp); end=$(( $(date +%s) + ${MEM_MIN:-10} * 60 ))
     while [ $(date +%s) -lt $end ]; do
       k text:"const x = foo(bar, 42); // edit" enter cmd+z cmd+z down down text:"let y = 1;" enter alt+shift+left cmd+c cmd+v pgdn >/dev/null
     done
-    out "footprint_before_mb=$m0	after_10min_mb=$(fp)" ;;
+    out "footprint_before_mb=$m0	after_${MEM_MIN:-10}min_mb=$(fp)" ;;
   zwj)
     k cmd+up down right right bs cmd+up right right "text:|" >/dev/null; save
     out "$(python3 -I -c 'import sys;print(repr(open(sys.argv[1],encoding="utf-8").read()))' $f)" ;;
