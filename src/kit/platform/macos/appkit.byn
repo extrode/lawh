@@ -242,6 +242,9 @@ extern c {
     @cName("read") c_long readFd(c_int fd, u8* buffer, c_size count)
     @cName("write") c_long writeFd(c_int fd, readonly u8* bytes, c_size count)
     c_int getpid()
+    // stdlib.h, unistd.h: the test aids `LAWH_UNDRAWN` and `LAWH_SLOW_FRAME`, read once per window.
+    c_void*? getenv(cstr name)
+    c_int usleep(c_uint microseconds)
 }
 
 /// Bytes read from stdin at a time (kit.platform's `platformChunk`, which a module can't export).
@@ -478,6 +481,17 @@ struct NativeHost : IPlatformHost {
     /// none.
     f64 liveAt = 0.0
     f64 liveTook = 0.0
+    /// A live resize's frame change waits in an open Core Animation transaction for the program's frame at that size
+    /// (`follow` opens it, `show` or `keep` commits it), so the window server shows the new frame and its contents
+    /// together, as AppKit's own live resize does. Without it the grown window showed its undrawn area for as long
+    /// as the program took to lay out, a strip as wide as the drag moved in that time.
+    bool liveOpen = false
+    /// `LAWH_SLOW_FRAME` set: `show` waits 30 ms first (a test aid).
+    bool slowFrame = false
+    /// When `liveOpen` began (`nativeUptime`): a program that draws nothing for 0.2 s no longer holds the window back.
+    f64 liveSince = 0.0
+    /// The bounds of the screens' visible frames at the grab: the grabbed edges stop there (`Native.keptOnScreen`).
+    PlatformRect grabScreen = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 
     static NativeHost none() uses alloc {
         return NativeHost { fonts: List<i64>(), uiSizes: List<f64>(), uiFonts: List<i64>(), replies: List<PlatformEvent>(), script: List<string>(), said: List<string>(), overLanguages: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
@@ -716,6 +730,15 @@ struct NativeHost : IPlatformHost {
                 // own resize on a double click) AppKit shows the last contents. The default gravity (resize) stretches
                 // them to the new bounds; this keeps them at their size. The content view is not flipped, so its layer's y runs up and "top" is the window's top.
                 callObj(send0(view, sel_registerName(c"layer")), sel_registerName(c"setContentsGravity:"), kCAGravityTopLeft)
+                // A test aid (scripts/driver-resize-macos.sh): every frame shown takes 30 ms longer, as a program
+                // with a slow layout (Midad on a 10 MB file) does.
+                h.slowFrame = getenv(c"LAWH_SLOW_FRAME") is not null
+                if getenv(c"LAWH_UNDRAWN") is not null {
+                    // A test aid (scripts/ax/fling.swift): the window's area no frame has drawn yet shows magenta, so a
+                    // screen recording can tell it from content.
+                    let magenta = send0(objc_getClass(c"NSColor"), sel_registerName(c"magentaColor"))
+                    callObj(send0(view, sel_registerName(c"layer")), sel_registerName(c"setBackgroundColor:"), send0(magenta, sel_registerName(c"CGColor")))
+                }
                 objc_autoreleasePoolPop(pool)
             }
             h.started = nativeNow()
@@ -951,6 +974,20 @@ struct NativeHost : IPlatformHost {
     /// `Platform.keepFrame`: the program drew a frame that matched the one shown, so it has put nothing off.
     public void keep(ref this) {
         putOff = false
+        commitLive()
+    }
+
+    /// Commits the transaction a live resize's frame change waits in (`liveOpen`); nothing when none is open.
+    void commitLive(ref this) {
+        comptime if Target.os is .macos {
+            return if !liveOpen
+            liveOpen = false
+            unsafe because "CATransaction's class methods act on this thread's transaction" {
+                call0(objc_getClass(c"CATransaction"), sel_registerName(c"commit"))
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
     }
 
     /// Shows the frame: the bitmap becomes the layer's contents (a snapshot only counts it). A frame with no draw
@@ -973,12 +1010,16 @@ struct NativeHost : IPlatformHost {
             }
             return if layer == 0
             unsafe because "the image is retained by the layer and released here" {
+                if slowFrame {
+                    let _ = usleep(30000)
+                }
                 let image = CGBitmapContextCreateImage(bitcast<c_void*>(ctx)) ?? panic("kit.platform.present: no image from the bitmap")
                 // Unstretched contents show at their pixels over this scale: the bitmap's, so a point is a point.
                 callDouble(bitcast<c_void*>(layer), sel_registerName(c"setContentsScale:"), c_double(scale))
                 callObj(bitcast<c_void*>(layer), sel_registerName(c"setContents:"), image)
                 CGImageRelease(image)
             }
+            commitLive()
         } else {
             panic("kit.platform.macos: macOS only")
         }
@@ -1719,6 +1760,19 @@ struct NativeHost : IPlatformHost {
                 grabbed = edges
                 grabFrame = PlatformRect { x: frame.x, y: frame.y, w: frame.w, h: frame.h }
                 grabAt = PlatformPoint { x: at.x, y: at.y }
+                // The screens' visible frames together: an edge may cross onto another display, not past them all.
+                let screens = send0(objc_getClass(c"NSScreen"), sel_registerName(c"screens"))
+                var low = PlatformPoint { x: 0.0, y: 0.0 }
+                var high = PlatformPoint { x: 0.0, y: 0.0 }
+                let count = i64(CFArrayGetCount(screens))
+                for k in 0..count {
+                    let v = sendForRect(CFArrayGetValueAtIndex(screens, c_long(k)), sel_registerName(c"visibleFrame"))
+                    low.x = v.x if k == 0 || v.x < low.x
+                    low.y = v.y if k == 0 || v.y < low.y
+                    high.x = v.x + v.w if k == 0 || v.x + v.w > high.x
+                    high.y = v.y + v.h if k == 0 || v.y + v.h > high.y
+                }
+                grabScreen = PlatformRect { x: low.x, y: low.y, w: high.x - low.x, h: high.y - low.y }
                 return true
             }
         } else {
@@ -1742,10 +1796,22 @@ struct NativeHost : IPlatformHost {
                 }
                 let at = screenPoint(bitcast<i64>(last))
                 let moved = PlatformPoint { x: at.x - grabAt.x, y: at.y - grabAt.y }
-                let r = Native.resizedFrame(grabFrame, by: grabbed, at: moved, from: least, to: most)
+                var r = Native.resizedFrame(grabFrame, by: grabbed, at: moved, from: least, to: most)
+                r = Native.keptOnScreen(r, by: grabbed, from: grabFrame, at: grabScreen) if grabScreen.w > 0.0
                 let w = bitcast<c_void*>(window)
                 let now = sendForRect(w, sel_registerName(c"frame"))
                 if r.x != now.x || r.y != now.y || r.w != now.w || r.h != now.h {
+                    // One transaction for the new frame and the program's contents at its size (`liveOpen`). A program
+                    // that reads on before drawing (it drains queued events first) keeps the one already open: the
+                    // window grows when the program has drawn, never ahead of it.
+                    commitLive() if liveOpen && nativeUptime() - liveSince > 0.2
+                    if !liveOpen {
+                        let ca = objc_getClass(c"CATransaction")
+                        call0(ca, sel_registerName(c"begin"))
+                        callBool(ca, sel_registerName(c"setDisableActions:"), flag: true)
+                        liveOpen = true
+                        liveSince = nativeUptime()
+                    }
                     callRectBool(w, sel_registerName(c"setFrame:display:"), CGRect { x: r.x, y: r.y, w: r.w, h: r.h }, flag: false)
                     liveAt = f64(sendForDouble(last, sel_registerName(c"timestamp")))
                 }
