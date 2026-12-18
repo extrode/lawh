@@ -45,7 +45,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   affinity (spec 015's caret rules); ⌥-click add, column selection. Proves R8, R9, R10, L045 (fuzz vs a reference
   model, 10 000 carets); primary after a merge is the merged selection holding the old primary; the insertion bias
   of R9 (own caret after, other ends before, no-request changes leave every end before).
-- [ ] T7 `textview-edit.byn`: keys, text, paste, cut, drop, kill and yank → `TextEditRequest`; the pending request
+- [x] T7 `textview-edit.byn`: keys, text, paste, cut, drop, kill and yank → `TextEditRequest`; the pending request
   and its matching `textChanged`; `TextChange` checks (unsorted or overlapping refused); refused edits; the
   `command` event for keys the view does not own, before its defaults. Tests:
   - **unchanged edits:** the app applies the request as given and passes no `after` → selections equal the
