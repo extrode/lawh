@@ -5,7 +5,7 @@
 #       Exit 0 when fresh, 1 otherwise.
 # use:  bash scripts/check-look.sh            check
 #       bash scripts/check-look.sh --update   regenerate look-gen.byn
-#       bash scripts/check-look.sh --goldens  redraw tests/golden/look/*.png and tests/look-goldens-cases.test.byn: the
+#       bash scripts/check-look.sh --goldens  redraw testdata/golden/look/*.png and tests/look-goldens-cases.test.byn: the
 #                                             scenes of tests/look-scenes.test.byn and driver/look-goldens/main.byn are
 #                                             staged as one script beside a link to src/kit under tmp/look-goldens/
 set -euo pipefail
@@ -23,7 +23,7 @@ export BAYAN="$bayan"
 
 if [ "${1:-}" = "--goldens" ]; then
   stage=tmp/look-goldens
-  mkdir -p "$stage" tests/golden/look
+  mkdir -p "$stage" testdata/golden/look
   ln -sfn "$root/src/kit" "$stage/kit"
   cp package.byn "$stage/package.byn"
   parts="tests/look-scenes.test.byn driver/look-goldens/main.byn"

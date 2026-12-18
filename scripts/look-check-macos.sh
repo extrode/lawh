@@ -11,7 +11,7 @@
 #       text, the title bar, the field, the area's text, the title bar); the shapes it set, its `pointer` lines under
 #       --log-events, must be arrow arrow text arrow text text arrow.
 #       Checkbox: the ticked Wrap checkbox of the unresized window's capture matches its snapshot (pixel-parity), and
-#       the snapshot's box at half scale matches the committed tests/golden/look/checkbox-light.png (pixel-parity).
+#       the snapshot's box at half scale matches the committed testdata/golden/look/checkbox-light.png (pixel-parity).
 #       Focus: driven windows lose the keyboard (`focus:out`) and get it back (`focus:in`); their own last frames
 #       (--snapshot) must show no focus ring and no caret while out, and both again once in.
 #       Then scripts/driver-look-macos.sh (spec 011 T7).
@@ -151,7 +151,7 @@ pix() { "$probe" crop "$1" 20 200 48 48 48 48 "$2" && sips -s format bmp "$2" --
 pix "$dir/still-capture-content.png" "$dir/box-capture.png" && pix "$dir/still-snap-content.png" "$dir/box-snap.png" \
   && "$dir/pixel-parity" "$dir/box-capture.bmp" "$dir/box-snap.bmp" >"$dir/box-parity.txt" 2>&1 \
   || { echo "look-check: checkbox: the box on screen differs from its snapshot" >&2; tail -3 "$dir/box-parity.txt" >&2; fail=1; }
-golden=tests/golden/look/checkbox-light.png
+golden=testdata/golden/look/checkbox-light.png
 bands=(
   "cols|32 204 24 40|8 20 6 10"
   "rows|24 212 40 24|6 22 10 6"

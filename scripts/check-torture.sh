@@ -2,7 +2,7 @@
 # what: spec 008 R1. Every row id of the failure taxonomy has exactly one test (a `test "B0NN ..."` in
 #       tests/torture-b*.test.byn) or exactly one line in testdata/torture/gaps.txt, never both and never neither; a
 #       test naming an id the taxonomy lacks fails; a gap line must read `B0NN | <missing feature> | T<2..13>`.
-#       Spec 008 R2: each count constant in tests/conformance-counts.test.byn equals the data lines of its file under
+#       Spec 008 R2: each count constant in tests/text-conformance-counts.test.byn equals the data lines of its file under
 #       testdata/unicode/18.0.0/. Each failure names the row or constant. Reads files only; writes nothing. Exit 0 when clean.
 # use:  bash scripts/check-torture.sh
 set -euo pipefail
@@ -42,9 +42,9 @@ for id in $rows; do
   if [ "$t" -eq 0 ] && [ "$g" -eq 0 ]; then fail "$id has neither a test nor a gap line"; fi
 done
 
-# R2: each conformance count constant in tests/conformance-counts.test.byn equals the data lines of its file.
+# R2: each conformance count constant in tests/text-conformance-counts.test.byn equals the data lines of its file.
 ucd=testdata/unicode/18.0.0
-counts=tests/conformance-counts.test.byn
+counts=tests/text-conformance-counts.test.byn
 datalines() { grep -v '^[[:space:]]*#' "$1" | grep -v '^[[:space:]]*$' | grep -v '^@' || true; }
 expect_count() {
   local name=$1 want=$2 have

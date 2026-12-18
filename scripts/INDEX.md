@@ -12,7 +12,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/catalog-load-check.sh` | check run-time catalog loading through tools/l10n/load.byn (spec 012, R11): a truncated, a bad-UTF-8 and a missing |
 | `scripts/check-ahem.sh` | spec 008 T4. testdata/fonts/ahem/Ahem.ttf matches its SHA256SUMS, and a fresh run of tools/fonts/gen-ahem.byn |
 | `scripts/check-budget-fail.sh` | spec 013 R2 negative test: a UI test with a handler over budget fails. Stages under tmp/budget-fail/ beside a |
-| `scripts/check-goldens.sh` | check the render and UI goldens (spec 003 R20, R21, R25; laws L-e, L-f): a fresh `embed` of tests/golden/render/ |
+| `scripts/check-goldens.sh` | check the render and UI goldens (spec 003 R20, R21, R25; laws L-e, L-f): a fresh `embed` of testdata/golden/render/ |
 | `scripts/check-hang-fail.sh` | spec 013 R10 negative test: a UI test with a turn past the hang threshold fails. Stages under tmp/hang-fail/ |
 | `scripts/check-law.sh` | Runs the proof of one law: the tests whose names start with "<id>:" (docs/laws/). Exits non-zero when none ran. |
 | `scripts/check-look.sh` | check the compiled default look (spec 011 T3): a fresh scripts/style-compile.sh run on |
