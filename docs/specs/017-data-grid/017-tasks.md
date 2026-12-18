@@ -26,7 +26,7 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   column changes, type-select prefix; normalization after every change; the row bitset past `gridRangeMax` and back.
   Tests: ⌘-clicking every row of a block back in gives one range; 70k toggled rows switch to the bitset and back.
   Proves R11–R15, R39 (selection side), L038 (fuzz against a reference set).
-- [ ] T7 `grid-tsv.byn`: encode and parse. Proves R16 (format, bounding box, `copyTooLarge` threshold), R17, L037.
+- [x] T7 `grid-tsv.byn`: encode and parse. Proves R16 (format, bounding box, `copyTooLarge` threshold), R17, L037.
 - [ ] T8 `grid-order.byn` inline: the three reused `i32` buffers; stable radix sort on numeric keys over `base`,
   merge sort on collation keys, chained two-key sort; filter by data predicate; `remap` through the bitset.
   Tests:
