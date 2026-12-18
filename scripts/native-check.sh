@@ -21,13 +21,15 @@ dir=tmp/native-check
 mkdir -p "$dir" out/demo
 log=$dir/build.log
 : >"$log"
-build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "native-check: cannot build $1" >&2; exit 1; }; }
+build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { bash scripts/stamp-build.sh --reset; tail -30 "$log" >&2; echo "native-check: cannot build $1" >&2; exit 1; }; }
 build tools/native/shape.byn "$dir/shape"
 build tools/native/pixel-parity.byn "$dir/pixel-parity"
 build tools/native/frames.byn "$dir/frames"
 build tools/native/clipboard.byn "$dir/clipboard"
+bash scripts/stamp-build.sh
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
+bash scripts/stamp-build.sh --reset
 xcrun swiftc -O -o out/demo/lawh-bidi-caret demo/bidi-caret/macos/main.swift >>"$log" 2>&1 \
   || { tail -30 "$log" >&2; echo "native-check: swiftc failed" >&2; exit 1; }
 host=out/demo/lawh-bidi-caret

@@ -30,13 +30,15 @@ mkdir -p "$dir"
 log=$dir/build.log
 : >"$log"
 board=lawh.driver-check.$$
-build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "driver-check: cannot build $1" >&2; exit 1; }; }
+build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { bash scripts/stamp-build.sh --reset; tail -30 "$log" >&2; echo "driver-check: cannot build $1" >&2; exit 1; }; }
+bash scripts/stamp-build.sh
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 build demo/gallery/main.byn "$dir/gallery"
 build driver/check/main.byn "$dir/check"
 build tools/driver/pasteboard.byn "$dir/pasteboard"
 build driver/edit/main.byn "$dir/edit"
+bash scripts/stamp-build.sh --reset
 driver=$(bash scripts/build-driver.sh "$dir/lawh-driver")
 
 # The cases are ui-check's, read from it, so the two never drift apart: its block from `alternate=""` to the end of
