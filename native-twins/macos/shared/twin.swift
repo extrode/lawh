@@ -88,7 +88,9 @@ struct Catalog {
     func t(_ key: String, _ args: [String: String] = [:]) -> String {
         var s = local[key] ?? en[key] ?? key
         for (k, v) in args {
-            s = s.replacingOccurrences(of: "{ NUMBER($\(k)) }", with: v).replacingOccurrences(of: "{ $\(k) }", with: v)
+            // Fluent isolates each placeable (FSI … PDI), as Lawh's catalogs do: the same strings reach the screen and AX.
+            let w = "\u{2068}\(v)\u{2069}"
+            s = s.replacingOccurrences(of: "{ NUMBER($\(k)) }", with: w).replacingOccurrences(of: "{ $\(k) }", with: w)
         }
         return s
     }
