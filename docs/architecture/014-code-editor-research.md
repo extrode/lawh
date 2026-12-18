@@ -33,24 +33,24 @@ run. Six sessions measured open, typing, scrolling, find and replace, cursors, u
 | Scrollbar drag, dropped frames | Midad and Sublime 0 / 0 (rhun 2 / 3, VS Code 35 / 8, TextEdit 88 / 87; Zed and CotEditor not measured, probe missed the thumb) | 0 / 0 | tied best |
 | 904 cursors (all `items` in ts-100k), type one key: first frame | Zed 52.8 ms (904), rhun 59.8 ms (512 cursors, its cap), Midad 66.7 ms (904), Sublime 72.3 ms (904; last frame 1372 ms), VS Code 78.3 ms (904; last 862 ms), CotEditor 341.9 ms (904) | 66.7 ms, last frame the same | behind Zed by 14 ms on the first frame; Midad is the only one whose last frame is also its first (Zed and rhun repaint, so their last frame is unknown) |
 | Undo ~10k edits (904 cursors × 11 keys) to the original | Midad 1 press, 76 ms; Sublime 2 presses, 248 ms (Zed and CotEditor not restored in 4 presses; VS Code interrupted) | 76 ms | best measured |
-| Find `WARN` in 200 MB (Return to last frame) and replace all | Midad: find 30 ms, replace shown in the next frame, file verified. No rival verified: Sublime 978 ms and CotEditor 1544 ms to last frame, VS Code 316 ms, Zed 510 ms to first frame, all with 0 `WRN` in the saved file; TextEdit no effect seen | find 30 ms, replace within 1 frame | best measured; rivals' replace counts unverified |
+| Find `WARN` in 200 MB (Return to last frame) and replace all | Midad: find 30 ms, replace shown in the next frame, saved file verified. CotEditor: replace 1554 ms to last frame, verified from its panel (462,689 replaced). Sublime 887–978 ms, count unread (no AX). VS Code and Zed: the probe's replace never ran (screenshots), so their times are void. TextEdit: no effect seen | find 30 ms, replace within 1 frame | best measured; CotEditor the only rival verified |
 | Memory after 2 min of scripted editing (ts-100k), before → after | Midad 19 → 22 MB (rhun 151 → 154, TextEdit 146 → 141, Sublime 165 → 195, CotEditor 1602 → 703, Zed 815 → 915, VS Code 3136 → 3493) | 19 → 22 MB | best, by 6× or more |
-| Bidi caret, ZWJ, CRLF, IME, VoiceOver (Midad, Zed, Sublime; VS Code bidi only) | Logical bidi walk: Zed, Sublime, VS Code. ZWJ one cluster: Midad, Zed (Sublime ⌫ splits it). CRLF kept: all three. IME: probe failed for all (no verdict). AX text: none of the three | bidi walk off by one char (not logical), ZWJ ok, CRLF ok, AX text area with empty value | behind on bidi caret and AX; ZWJ and CRLF tied best |
+| Bidi caret, ZWJ, CRLF, IME, VoiceOver (Midad, Zed, Sublime, TextEdit, part of CotEditor and VS Code) | Bidi: visual walk in Midad, TextEdit, CotEditor (macOS native); logical in Zed and VS Code; Sublime lays Arabic out wrong (strip: `docs/assets/research/bidi-caret-walk-2026-12-18.png`). ZWJ one cluster: Midad, Zed, TextEdit, CotEditor (Sublime ⌫ splits it). CRLF kept: Midad, Zed, Sublime, CotEditor (TextEdit inserts a bare LF). AX text: TextEdit (full value); not Midad, Zed or Sublime. IME: unmeasured (probe can't select Kotoeri) | visual walk (correct), ZWJ ok, CRLF ok, AX text area with empty value | tied best on bidi, ZWJ, CRLF; behind TextEdit on AX |
 
-**Does "grow Midad" still hold?** Yes, on everything measured so far, with two exceptions that are work to do,
-not reasons to switch. Midad is best or tied best on open time, footprint, idle CPU, typing to the screen, scrollbar
-drag, 200 MB find and replace (the only one whose replace is verified in the saved file), undo of 10k edits, and
-memory after 2 minutes of editing (19 → 22 MB against 141–3493 MB for the rest). It is close on fling scrolling and
-on the first frame with 904 cursors (66.7 ms against Zed's 52.8 ms). It is behind on two: its bidi caret walk isn't
-the logical one Zed, Sublime and VS Code use (off by one character after an RTL run), and VoiceOver gets an empty
-text area. Both are Midad bugs to fix, and no rival does AX well either. The caveat stays: Midad does no
-highlighting, LSP or folding, so open, typing and memory are not like for like with Zed, rhun or VS Code.
+**Does "grow Midad" still hold?** Yes, on everything measured so far. Midad is best or tied best on open time,
+footprint, idle CPU, typing to the screen, scrollbar drag, 200 MB find and replace (verified in the saved file; of
+the rivals only CotEditor is verified, from its own panel), undo of 10k edits, and memory after 2 minutes of editing
+(19 → 22 MB against 141–3493 MB). It is close on fling scrolling and on the first frame with 904 cursors (66.7 ms
+against Zed's 52.8 ms). Its bidi caret walk, checked by eye in session 7, is the platform's visual walk (as in
+TextEdit and CotEditor), so that is not a gap. The one measured gap is accessibility: VoiceOver gets an empty text
+area from Midad, where TextEdit gives the full text. The caveat stays: Midad does no highlighting, LSP or folding,
+so open, typing and memory are not like for like with Zed, rhun or VS Code.
 
-**Still unmeasured:** Japanese IME on every editor (the probe doesn't drive Kotoeri); the correctness checks on
-CotEditor, TextEdit, rhun, Lapce, Xcode and most of VS Code; whether Midad's bidi walk is a correct visual walk;
-replace-all counts for every rival (Zed, Sublime, CotEditor, VS Code and TextEdit saved files show no `WRN`);
-undo to the original for Zed, CotEditor and VS Code; memory after 10 minutes; Monaco alone and xi-editor; a
-highlighted Midad against highlighted rivals. rhun stays the bar for round 3.
+**Still unmeasured:** Japanese IME on every editor (the probe can't make Kotoeri the current source yet); the
+correctness checks on rhun, Lapce, Xcode and most of VS Code and CotEditor; replace-all counts for Sublime and
+TextEdit, and a working replace flow for VS Code and Zed; undo to the original for Zed, CotEditor and VS Code; memory
+after 10 minutes; Monaco alone and xi-editor; a highlighted Midad against highlighted rivals. rhun stays the bar for
+round 3.
 
 ## Test files (`gen-files.sh`)
 
