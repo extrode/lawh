@@ -1,0 +1,251 @@
+import kit.platform
+import kit.ui.node
+import kit.ui.text
+
+// Spec 018 T5: the text view's line cache and window (R2, R3, R4 without wrap; L044, L050, L051). Headless: the
+// control and its fixed parts (R1's node count) come with T12a.
+//
+// - The window: the rows a (line, row, px) anchor shows in `height`, plus `overscan` (8) lines each side. Without wrap
+//   a line is one row of `rowHeight`, so line → y is O(1) and nothing indexes every line's height (R4).
+// - The cache, two tiers: the window's lines (read and laid, pinned while visible) and the lines kept beyond them, up
+//   to `4 ×` the window, dropped least recently used first (R3). An entry is a line's bytes (its break included), its
+//   start, and its layout.
+// - Changes (`textChanged`): an entry no change touches (its bytes and break wholly before or after every change) is
+//   relocated, not redone: its start mapped and its line found again (`lineOf`, O(log n) in the app's index); a
+//   touched one is dropped. The anchor's line start is mapped the same way (an end before a change stays), so an edit
+//   never moves the anchor line on screen (R4).
+// - A frame with nothing changed (no scroll, resize, change or new revision) reads and shapes nothing (L050). A new
+//   revision with no `textChanged` drops the cache (the view cannot know what moved).
+//
+// Decisions: lookups are linear over at most 4 × the window's entries; the counters (`reads`, `bytesRead`, `laid`,
+// `shapedBytes`) are what L044 compares at 100 KB and 200 MB.
+
+/// One cached line.
+struct TextCachedLine {
+    i64 line
+    i64 start
+    i64 next
+    List<u8> bytes
+    LaidLine laid
+    u64 stamp
+}
+
+/// The text view's window over the source and its line cache.
+public struct TextViewport {
+    public TextScrollAnchor anchor = TextScrollAnchor {}
+    public f64 height = 800.0
+    public f64 rowHeight = 22.0
+    public f64 size = 15.0
+    public i64 tabWidth = 4
+    public i64 overscan = 8
+    public NodeId view = NodeId { slot: 0, generation: 0 }
+    /// The window's lines `[first, past)` after the last frame.
+    public i64 first = 0
+    public i64 past = 0
+    /// Work done: `read` calls, bytes read, lines laid, bytes shaped; frames that did any.
+    public i64 reads = 0
+    public i64 bytesRead = 0
+    public i64 laid = 0
+    public i64 shapedBytes = 0
+    public i64 busyFrames = 0
+    /// Lines relocated by changes instead of laid again.
+    public i64 relocated = 0
+    List<TextCachedLine> entries = List<TextCachedLine>()
+    u64 clock = 0
+    u64 revision = 0
+    bool dirty = true
+    /// The anchor line's start offset, mapped through changes.
+    i64 anchorStart = 0
+
+    /// The lines kept at most: 4 × the window.
+    public i64 capacity => 4 * (past - first > 0 ? past - first : 1)
+    /// The lines cached now.
+    public i64 cached => entries.length
+
+    /// Lines shown in the viewport from the anchor (a partly shown one counts).
+    public i64 visibleLines => i64((anchor.offset + height + rowHeight - 1.0) / rowHeight)
+
+    /// Scrolls by `dy` points (positive: down), clamped to the text. Only the anchor moves.
+    public void scroll(ref this, by f64 dy, through dyn ref ITextViewSource source) {
+        let count = source.lineCount(view)
+        var y = f64(anchor.line) * rowHeight + anchor.offset + dy
+        let most = f64(count - 1) * rowHeight
+        y = y < 0.0 ? 0.0 : (y > most ? most : y)
+        let line = i64(y / rowHeight)
+        anchor = TextScrollAnchor { line: line, row: 0, offset: y - f64(line) * rowHeight }
+        anchorStart = source.lineStart(view, at: line)
+        dirty = true
+    }
+
+    /// Puts line `line` at the top.
+    public void scrollTo(ref this, at i64 target, through dyn ref ITextViewSource source) {
+        let count = source.lineCount(view)
+        let l = target < 0 ? i64(0) : (target >= count ? count - 1 : target)
+        anchor = TextScrollAnchor { line: l, row: 0, offset: 0.0 }
+        anchorStart = source.lineStart(view, at: l)
+        dirty = true
+    }
+
+    /// A new viewport height; the anchor stays.
+    public void resize(ref this, to f64 h) {
+        height = h
+        dirty = true
+    }
+
+    /// The app's changes (R3, R4): untouched lines relocated, touched ones dropped, the anchor line kept on screen.
+    public void textChanged(ref this, ReadOnlySpan<TextChange> changes, through dyn ref ITextViewSource source) uses alloc {
+        dirty = true
+        revision = source.revision(view)
+        if !TextSelections.isOrdered(changes) {
+            entries.clear()
+            let l = clampLine(anchor.line, through: source)
+            anchor.line = l
+            anchorStart = source.lineStart(view, at: l)
+            return
+        }
+        var k = entries.length - 1
+        while k >= 0 {
+            var touched = false
+            var i64 d = 0
+            let n = entries[k].bytes.length
+            let broken = n > 0 && entries[k].bytes[n - 1] == 10
+            for c in changes {
+                if c.oldUntil < entries[k].start {
+                    d += c.newLength - (c.oldUntil - c.start)
+                } else if c.start > entries[k].next || (c.start == entries[k].next && broken) {
+                    break
+                } else {
+                    touched = true
+                    break
+                }
+            }
+            if touched {
+                entries.remove(from: k, until: k + 1)
+            } else {
+                if d != 0 {
+                    let start = entries[k].start + d
+                    entries[k].laid.relocate(to: start)
+                    entries[k].start = start
+                    entries[k].next += d
+                    relocated += 1
+                }
+                let at = entries[k].start
+                entries[k].line = source.lineOf(view, at: at)
+            }
+            k -= 1
+        }
+        anchorStart = TextViewport.mapped(anchorStart, through: changes)
+        let n = source.length(view)
+        anchorStart = anchorStart > n ? n : anchorStart
+        anchor.line = source.lineOf(view, at: anchorStart)
+        anchorStart = source.lineStart(view, at: anchor.line)
+    }
+
+    /// `p` mapped as a selection end with no request: before a change it stays, inside one it goes to its start.
+    static i64 mapped(i64 p, through ReadOnlySpan<TextChange> changes) {
+        var i64 d = 0
+        for c in changes {
+            if c.oldUntil < p {
+                d += c.newLength - (c.oldUntil - c.start)
+                continue
+            }
+            return p + d if c.start >= p
+            return c.start + d
+        }
+        return p + d
+    }
+
+    i64 clampLine(ref this, i64 l, through dyn ref ITextViewSource source) {
+        let count = source.lineCount(view)
+        return l >= count ? count - 1 : (l < 0 ? i64(0) : l)
+    }
+
+    /// Lays out the window: reads and shapes only lines not cached; nothing when nothing changed (L050). True when it
+    /// did work.
+    public bool frame(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc {
+        let rev = source.revision(view)
+        if rev != revision {
+            entries.clear()
+            revision = rev
+            dirty = true
+            anchor.line = clampLine(anchor.line, through: source)
+        }
+        return false unless dirty
+        dirty = false
+        let count = source.lineCount(view)
+        first = anchor.line - overscan < 0 ? i64(0) : anchor.line - overscan
+        let end = anchor.line + visibleLines + overscan
+        past = end > count ? count : end
+        let wasLaid = laid
+        let wasReads = reads
+        clock += 1
+        for line in first..past {
+            var hit = false
+            for k in 0..entries.length {
+                if entries[k].line == line {
+                    entries[k].stamp = clock
+                    hit = true
+                    break
+                }
+            }
+            continue if hit
+            let start = source.lineStart(view, at: line)
+            let next = line + 1 < count ? source.lineStart(view, at: line + 1) : source.length(view)
+            let stop = next - i64(source.breakLength(view, at: line))
+            var got = List<u8>()
+            source.read(view, from: start, until: next, to: ref got)
+            reads += 1
+            bytesRead += next - start
+            let made = TextSelections.lay(got.span[0..(stop - start)], at: start, by: size, for: tabWidth, through: shaper)
+            laid += 1
+            shapedBytes += stop - start
+            // Copied: a list filled by the `dyn` source would be taken to borrow it.
+            var own = List<u8>()
+            for b in got {
+                own.append(b)
+            }
+            entries.append(TextCachedLine { line: line, start: start, next: next, bytes: move own, laid: move made, stamp: clock })
+        }
+        evict()
+        let did = laid != wasLaid || reads != wasReads
+        busyFrames += 1 if did
+        return did
+    }
+
+    /// Drops the least recently used lines outside the window beyond `capacity`.
+    void evict(ref this) uses alloc {
+        while entries.length > capacity {
+            var i64 oldest = -1
+            for k in 0..entries.length {
+                continue if entries[k].line >= first && entries[k].line < past
+                oldest = k if oldest < 0 || entries[k].stamp < entries[oldest].stamp
+            }
+            return if oldest < 0
+            entries.remove(from: oldest, until: oldest + 1)
+        }
+    }
+
+    /// A hash of line `line`'s cached start, bytes and layout (clusters' offsets, levels and x); 0 when not cached.
+    /// L051 compares it with a fresh viewport's.
+    public u64 hashOf(i64 line) {
+        for k in 0..entries.length {
+            continue if entries[k].line != line
+            var h = u64(14695981039346656037)
+            h = TextViewport.mix(h, by: u64(entries[k].start))
+            h = TextViewport.mix(h, by: u64(entries[k].next))
+            for b in entries[k].bytes {
+                h = TextViewport.mix(h, by: u64(b))
+            }
+            for c in entries[k].laid.clusters {
+                h = TextViewport.mix(h, by: u64(c.start))
+                h = TextViewport.mix(h, by: u64(c.until))
+                h = TextViewport.mix(h, by: u64(c.level))
+                h = TextViewport.mix(h, by: u64(i64(c.x * 64.0)))
+            }
+            return h
+        }
+        return 0
+    }
+
+    static u64 mix(u64 h, by u64 v) => (h ^ v) *% 1099511628211
+}
