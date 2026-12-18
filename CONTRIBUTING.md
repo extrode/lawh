@@ -17,6 +17,8 @@ bash scripts/build-check.sh          # every demo, driver and tool builds
 bash scripts/release-check.sh        # every release gate; macOS gates need an awake, unlocked screen
 ```
 
+The Linux gate runs the suite over ssh on the host named by `LAWH_LINUX_HOST`.
+
 `scripts/INDEX.md` lists the other checks. Run the ones near your change.
 
 ## Branches and commits
