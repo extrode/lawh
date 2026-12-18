@@ -31,9 +31,12 @@ func frontPid() -> Int { let l = CGWindowListCopyWindowInfo([.optionOnScreenOnly
         let path = NSRunningApplication(processIdentifier: pid_t(p))?.bundleURL?.path ?? ""
         if path.contains("Input Methods") || path.contains("TextInput") || path.contains("Kotoeri") || path.contains("JapaneseIM") { continue }
         return p } }; return -1 }
-func key(_ c: CGKeyCode) { if frontPid() != Int(pid) { let fp = frontPid(); restore(); print("imeprobe: pid \(pid) lost the front to \(fp) (\(NSRunningApplication(processIdentifier: pid_t(fp))?.bundleURL?.path ?? "?")); stopped"); exit(5) }
+// keys go to the editor's pid only (CGEventPostToPid), so they can't land in another window: selecting a source from
+// a terminal-launched tool brings the terminal forward, which stopped the HID-tap version
+var frontAtKeys = -1
+func key(_ c: CGKeyCode) { if frontAtKeys < 0 { frontAtKeys = frontPid() }
     let d = CGEvent(keyboardEventSource: src, virtualKey: c, keyDown: true)!, u = CGEvent(keyboardEventSource: src, virtualKey: c, keyDown: false)!
-    d.post(tap: .cghidEventTap); usleep(3000); u.post(tap: .cghidEventTap); usleep(60_000) }
+    d.postToPid(pid); usleep(3000); u.postToPid(pid); usleep(60_000) }
 let prev = curID()
 func restore() { if let u = find(prev == jp ? us : prev) ?? find(us) { TISSelectInputSource(u) }
     usleep(300_000); if let s = find(jp) { TISDisableInputSource(s) } }
@@ -47,4 +50,4 @@ for ch in romaji { if let c = codes[ch] { key(c) } }
 usleep(600_000); let mk = marked(); let afterKeys = focusValue()
 key(36); usleep(600_000); let afterRet = focusValue()
 restore(); usleep(300_000)
-print("source_on=\(on) marked=\(mk) before=\(before) after_keys=\(afterKeys) after_return=\(afterRet) source_end=\(curID())")
+print("front_at_keys=\(frontAtKeys == Int(pid) ? "editor" : String(frontAtKeys)) source_on=\(on) marked=\(mk) before=\(before) after_keys=\(afterKeys) after_return=\(afterRet) source_end=\(curID())")
