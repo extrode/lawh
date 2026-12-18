@@ -64,10 +64,13 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   - a `grid-paint` helper that batches glyphs into one `GlyphRun` per (font, size, color) per band;
   - numbers after the change, appended to `benchmarks/runs/<date>-perf.jsonl`.
   Tests: contained and uncontained chunks of in-rect content draw the same pixels; an overflowing glyph is clipped.
-- [ ] T11 `grid-paint.byn`: per band, the band node's rects (fills, alt rows, selection, hover, active ring, grid
+- [x] T11 `grid-paint.byn`: per band, the band node's rects (fills, alt rows, selection, hover, active ring, grid
   lines) and the text node's batched runs; alignment (start, end, RTL), ellipsis; the damage rects of R6. Golden
   display-list dumps LTR and RTL, and a golden comparison against an unbatched paint. Proves R6 (rect sets), R7,
   R26 (alignment), R30.
+  Done: `GridPaint.paint` (band rects + batched text runs, both `contained`), `damage` (prim diff), `entered` (filled
+  cells' rects), `titles`/`ellipsis` (shaped once). Group rows, gutter numbers and sort marks left to T12a/T13. Tests
+  `tests/control-grid-paint.test.byn`, dumps `testdata/golden/control/grid-paint-{ltr,rtl}.txt`.
 
 ## Phase 2 — Native draw
 - [ ] T12a The node: `ui.grid(...)`; the `table` node, five clipping band nodes, each with its text child (contained);
