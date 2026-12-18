@@ -316,12 +316,14 @@ const i64 probeStamp = 1818326888
 /// `data2` of the NSApplicationDefined event a driven window posts behind each scripted event (`data1` its number):
 /// the script waits for it before the next line. ASCII "lawi".
 const i64 scriptMark = 1818326889
-/// What a driven window's scripted event in flight is: a mouse button, a scroll, a key, a close request, a resize.
+/// What a driven window's scripted event in flight is: a mouse button, a scroll, a key, a close request, a resize,
+/// or the initial settle before line 1.
 const i64 postedMouse = 1
 const i64 postedScroll = 2
 const i64 postedKey = 3
 const i64 postedClose = 4
 const i64 postedResize = 5
+const i64 postedOpen = 6
 /// sys/poll.h `POLLIN`.
 const i16 pollIn = 1
 /// dlfcn.h `RTLD_DEFAULT`: `dlsym` searches every loaded image.
@@ -414,6 +416,12 @@ struct NativeHost : IPlatformHost {
     f64 askedWidth = 0.0
     f64 askedHeight = 0.0
     f64 resizeUntil = 0.0
+    /// Initial settle gate before script line 1: waits until `contentSize()` matches the requested size and the
+    /// window's frame and `backingScale()` are unchanged across one turn, bounded by `openUntil` (`nativeNow`).
+    bool openSettled = false
+    f64 openUntil = 0.0
+    CGRect openFrame = CGRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    f64 openScale = 0.0
     /// The UI loop's modal depth (`shareModal`), raised around `sendEvent:` and while an alert or panel runs.
     Arc<Atomic<i64>> modal = Arc(Atomic(i64(0)))
     /// The answers of alerts and panels (`alertReply`, `fileChosen`) and a driven window's script lines for them, given
@@ -690,6 +698,8 @@ struct NativeHost : IPlatformHost {
         comptime if Target.os is .macos {
             var h = NativeHost.make(title, at: width, by: height, front: false)
             h.driven = true
+            h.askedWidth = width
+            h.askedHeight = height
             h.script = move script
             h.png = png
             unsafe because "a class method of NSEvent, set once for the process" {
@@ -751,13 +761,15 @@ struct NativeHost : IPlatformHost {
                 h.input = bitcast<i64>(field)
                 call0(window, sel_registerName(c"center"))
                 placeOffscreen(bitcast<i64>(window)) if h.offscreen
+                if !front || !activates {
+                    // NSWindowAnimationBehaviorNone: no zoom-in while the first events are posted. A posted mouse event
+                    // passes through screen coordinates, and a window still zooming in gives it a point off by points.
+                    callLong(window, sel_registerName(c"setAnimationBehavior:"), n: c_long(2))
+                }
                 if activates {
                     callObj(window, sel_registerName(c"makeKeyAndOrderFront:"), null)
                     callBool(app, sel_registerName(c"activateIgnoringOtherApps:"), flag: true)
                 } else {
-                    // NSWindowAnimationBehaviorNone: no zoom-in while the first events are posted. A posted mouse event
-                    // passes through screen coordinates, and a window still zooming in gives it a point off by points.
-                    callLong(window, sel_registerName(c"setAnimationBehavior:"), n: c_long(2))
                     call0(window, sel_registerName(c"orderFrontRegardless"))
                 }
                 callObj(window, sel_registerName(c"setColorSpace:"), send0(objc_getClass(c"NSColorSpace"), sel_registerName(c"sRGBColorSpace")))
@@ -1423,7 +1435,7 @@ struct NativeHost : IPlatformHost {
                 return PlatformEvent { kind: .resize, x: toldWidth, y: toldHeight, rescale: true }
             }
             let size = contentSize()
-            let held = Native.holdsSize(driven, for: posted, as: postedKind == postedResize, by: queued is not null)
+            let held = Native.holdsSize(driven, for: posted, as: postedKind == postedResize || postedKind == postedOpen, by: queued is not null)
             if (size.width != toldWidth || size.height != toldHeight) && !held {
                 toldWidth = size.width
                 toldHeight = size.height
@@ -1502,6 +1514,16 @@ struct NativeHost : IPlatformHost {
                 return 0 if posted != 0
                 // A `wait` line: AppKit's queue is polled (its idle wakes give ticks) until the time is up.
                 return 0 if nativeNow() < waitUntil
+                if scriptAt == 0 && !openSettled && script.length > 0 && script[0] != "quit" {
+                    // Wait until the newly ordered window has its requested content size and its frame and backing
+                    // scale are unchanged across one turn before posting script line 1.
+                    openFrame = windowFrame()
+                    openScale = backingScale()
+                    openUntil = nativeNow() + 2.0
+                    seq += 1
+                    follow(postedOpen)
+                    return 1
+                }
                 // A program that put off a frame (`hasQueued`, then no `present`) gets the wake it asked for (`wakeIn`)
                 // before the script ends, so the last frame written is the one it meant. Only then: a wake pending in a
                 // program that drew every frame would give a tick the headless snapshot of the same script never has.
@@ -1689,6 +1711,22 @@ struct NativeHost : IPlatformHost {
     /// which is a failure of the run, never a silent skip.
     void settle(ref this, i64 n) uses alloc {
         return if n != posted
+        if postedKind == postedOpen {
+            let now = contentSize()
+            let frame = windowFrame()
+            let s = backingScale()
+            let sameFrame = frame.x == openFrame.x && frame.y == openFrame.y && frame.w == openFrame.w && frame.h == openFrame.h
+            let settled = now.width == askedWidth && now.height == askedHeight && sameFrame && s == openScale
+            if !settled && nativeNow() < openUntil {
+                openFrame = frame
+                openScale = s
+                follow(postedOpen)
+                return
+            }
+            openSettled = true
+            posted = 0
+            return
+        }
         if postedKind == postedResize {
             let now = contentSize()
             let asked = PlatformPoint { x: askedWidth, y: askedHeight }
@@ -1726,6 +1764,16 @@ struct NativeHost : IPlatformHost {
                 let view = send0(bitcast<c_void*>(window), sel_registerName(c"contentView"))
                 let frame = sendForRect(view, sel_registerName(c"frame"))
                 return CGSize { width: frame.w, height: frame.h }
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    CGRect windowFrame(ref this) {
+        comptime if Target.os is .macos {
+            unsafe because "window is this host's live NSWindow" {
+                return sendForRect(bitcast<c_void*>(window), sel_registerName(c"frame"))
             }
         } else {
             panic("kit.platform.macos: macOS only")
