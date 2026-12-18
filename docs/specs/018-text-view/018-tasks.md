@@ -36,7 +36,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   `RowLayout` with `CaretLayout`), hit test, tabs, control and invalid-UTF-8 stand-ins, inline boxes (for later
   ghost, inlay, placeholder, marked text). Tests ported from Midad's `display` tests and spec 008's corpus.
   Proves R6, L049 (no wrap, no chunks).
-- [ ] T5 `textview-cache.byn` and the window: two-tier line cache, relocation on edits above, LRU at 4× the
+- [x] T5 `textview-cache.byn` and the window: two-tier line cache, relocation on edits above, LRU at 4× the
   viewport; window of rows from a (line, row, px) anchor with 8 overscan. Needs T2b. Proves R1, R2, R3, R4 (no
   wrap), L044 (equal
   counts at 100 KB and the generated 200 MB), L050, L051.
@@ -45,7 +45,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   affinity (spec 015's caret rules); ⌥-click add, column selection. Proves R8, R9, R10, L045 (fuzz vs a reference
   model, 10 000 carets); primary after a merge is the merged selection holding the old primary; the insertion bias
   of R9 (own caret after, other ends before, no-request changes leave every end before).
-- [ ] T7 `textview-edit.byn`: keys, text, paste, cut, drop, kill and yank → `TextEditRequest`; the pending request
+- [x] T7 `textview-edit.byn`: keys, text, paste, cut, drop, kill and yank → `TextEditRequest`; the pending request
   and its matching `textChanged`; `TextChange` checks (unsorted or overlapping refused); refused edits; the
   `command` event for keys the view does not own, before its defaults. Tests:
   - **unchanged edits:** the app applies the request as given and passes no `after` → selections equal the
