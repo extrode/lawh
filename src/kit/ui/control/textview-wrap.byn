@@ -1,0 +1,234 @@
+import kit.platform
+import kit.ui.text
+
+// Spec 018 T8: soft wrap of a laid line (R5), its display rows, and the caret's moves on them (R10 wrapped, Midad's
+// spec 013): Home and End to the row's edges, up and down by rows with a goal x.
+//
+// A line is laid once, unwrapped (`TextLayout`, T4), and wrapped from that layout: the break opportunities are
+// UAX #14's (`kit.ui.text.LineBreaks`), the rows are filled greedily by `kit.ui.text.LineFill` from the clusters'
+// advances, and each row keeps the whole line's bidi levels (Midad's `wrapLine`), reordered per row (UAX #9 L2),
+// with the spaces that hang at its end at the line's base level (L1). So a new width wraps again with no read and
+// no shaping (R5, 009 R9's two tiers): `TextViewport.setWidth`.
+//
+// A row is a `LaidLine` of its own (clusters from x 0, runs, glyphs moved with their clusters), so the T4 caret
+// stops, caret rects and hit test work on it unchanged (L049). Its `until` is the next row's start: the hanging
+// spaces are its last clusters and count in its `width`, so each has a caret stop. At the offset where two rows
+// meet, the upstream stop is the end of the upper row and the downstream stop the start of the lower one.
+//
+// Decisions: a tab keeps the advance it had on the unwrapped line (its stop is not measured again from the row's
+// start); inline boxes and pieces are not carried into rows (T11 paints from the rows' glyphs; boxes on wrapped
+// rows come with their users, T10/T12a); a width ≤ 0 or an empty line gives one row.
+
+/// A line wrapped at a width: its rows, top to bottom.
+public struct TextWrappedLine {
+    /// The source offsets of the line's start and end (its break excluded).
+    public i64 start
+    public i64 until
+    /// The width it was wrapped at.
+    public f64 width
+    /// The rows; never empty.
+    public List<LaidLine> rows
+
+    /// The number of rows.
+    public i64 count => rows.length
+
+    /// Moves the line and its rows by `d` bytes, as when an edit above shifts it unchanged.
+    public void relocate(ref this, by i64 d) {
+        return if d == 0
+        start += d
+        until += d
+        for r in 0..rows.length {
+            let at = rows[r].start + d
+            rows[r].relocate(to: at)
+        }
+    }
+
+    /// The row `stop` is drawn on: the row holding its offset; at the offset where two rows meet, the upper row
+    /// when the stop leans upstream, else the lower one.
+    public i64 rowOf(TextStop stop) {
+        var i64 lo = 0
+        var hi = rows.length - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if rows[mid].start <= stop.offset {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        if lo > 0 && stop.offset == rows[lo].start && stop.affinity == Affinity.upstream {
+            return lo - 1
+        }
+        return lo
+    }
+
+    /// Home on a wrapped line (R10): the logical start of the stop's row.
+    public TextStop home(TextStop stop) {
+        let r = rowOf(stop)
+        return TextStop { offset: rows[r].start }
+    }
+
+    /// End on a wrapped line (R10): the logical end of the stop's row, after its hanging spaces and leaning upstream
+    /// so it stays on that row; on the last row the line's end.
+    public TextStop end(TextStop stop) {
+        let r = rowOf(stop)
+        return TextStop { offset: until } if r == rows.length - 1
+        return TextStop { offset: rows[r].until, affinity: Affinity.upstream }
+    }
+
+    /// The x of `stop` on its row.
+    public f64 caretX(TextStop stop) {
+        let r = rowOf(stop)
+        return rows[r].caretX(stop)
+    }
+
+    /// Up (`by` -1) or down (`by` 1) one row from `stop`, keeping goal x `goal` (Midad's `moveVertical`); null when
+    /// the move leaves the line, so the caller goes on to the next line's first or last row.
+    public TextStop? vertical(TextStop stop, at f64 goal, by i64 step) {
+        let r = rowOf(stop) + step
+        return null if r < 0 || r >= rows.length
+        return rows[r].hit(goal)
+    }
+
+    /// The stop at `x` on the line's first (`last` false) or last row: where an up or down move enters the line.
+    public TextStop entry(f64 x, bool last) {
+        let r = last ? rows.length - 1 : i64(0)
+        return rows[r].hit(x)
+    }
+
+    /// The stop a click at (`x`, `y`) gives, `y` from the line's top, rows `rowHeight` tall (clamped to the rows).
+    public TextStop hit(f64 x, at f64 y, by f64 rowHeight) {
+        var r = i64(y / rowHeight)
+        r = y < 0.0 ? i64(0) : (r >= rows.length ? rows.length - 1 : r)
+        return rows[r].hit(x)
+    }
+}
+
+/// Wraps laid lines (static: Bayān 0.5.6 tests do not see a new public free function).
+public struct TextWrap {
+    /// `laid` (one unwrapped line from `TextLayout`, its bytes `bytes` with no break) wrapped at `width` (R5). Reads
+    /// and shapes nothing.
+    public static TextWrappedLine wrap(LaidLine laid, from ReadOnlySpan<u8> bytes, at f64 width) uses alloc {
+        var rows = List<LaidLine>()
+        let n = laid.clusters.length
+        if width <= 0.0 || n == 0 || laid.width <= width {
+            rows.append(TextWrap.copied(laid))
+            return TextWrappedLine { start: laid.start, until: laid.until, width: width, rows: move rows }
+        }
+        // The clusters in logical order.
+        var logical = List<TextCluster>()
+        for i in 0..n {
+            logical.append(laid.clusters[laid.logical[i]])
+        }
+        var advances = List<f64>()
+        for o in 0..bytes.length {
+            advances.append(0.0)
+        }
+        for c in logical {
+            let o = c.start - laid.start
+            advances[o] += c.advance if o >= 0 && o < bytes.length
+        }
+        let breaks = LineBreaks.find(bytes)
+        let spans = LineFill.lines(bytes, by: breaks.span, from: advances.span, for: FillOptions { width: width })
+        // Each glyph's logical cluster.
+        var owner = List<i64>()
+        for g in laid.glyphs {
+            owner.append(TextWrap.clusterAt(logical.span, at: g.cluster))
+        }
+        var i64 i = 0
+        for s in spans {
+            let from = laid.start + s.from
+            let next = s.next >= bytes.length ? laid.until : laid.start + s.next
+            let hang = laid.start + s.until
+            let first = i
+            while i < n && logical[i].start < next {
+                i += 1
+            }
+            rows.append(TextWrap.row(laid, by: logical.span[first..i], at: from, until: next, as: hang, for: owner.span, through: first))
+        }
+        if rows.length == 0 {
+            rows.append(TextWrap.copied(laid))
+        }
+        return TextWrappedLine { start: laid.start, until: laid.until, width: width, rows: move rows }
+    }
+
+    /// One row: `clusters` (logical order, the line's levels) from `from` until `next`, those at or after `hang` set
+    /// to the base level (UAX #9 L1), reordered and placed from x 0; the glyphs follow their clusters.
+    static LaidLine row(LaidLine laid, by ReadOnlySpan<TextCluster> clusters, at i64 from, until i64 next, as i64 hang, for ReadOnlySpan<i64> owner, through i64 first) uses alloc {
+        let n = clusters.length
+        var mine = List<TextCluster>()
+        for c in clusters {
+            var d = c
+            d.level = laid.baseLevel if d.start >= hang
+            mine.append(d)
+        }
+        let order = TextLayout.reordered(mine.span)
+        var visual = List<TextCluster>()
+        var logicalIndex = List<i64>()
+        for k in 0..n {
+            logicalIndex.append(0)
+        }
+        // The shift of each logical cluster's x from the unwrapped line to the row.
+        var shift = List<f64>()
+        for k in 0..n {
+            shift.append(0.0)
+        }
+        var f64 x = 0.0
+        for v in 0..n {
+            var c = mine[order[v]]
+            shift[order[v]] = x - c.x
+            c.x = x
+            x += c.advance
+            visual.append(c)
+            logicalIndex[order[v]] = v
+        }
+        // Glyphs in the row's visual order: cluster by cluster, each keeping the order it had.
+        var glyphs = List<LaidGlyph>()
+        if laid.glyphs.length > 0 {
+            for v in 0..n {
+                let li = order[v]
+                for g in 0..laid.glyphs.length {
+                    continue if owner[g] != first + li
+                    var lg = laid.glyphs[g]
+                    lg.x += shift[li]
+                    glyphs.append(lg)
+                }
+            }
+        }
+        let runs = TextLayout.runsOf(visual.span, by: logicalIndex.span)
+        return LaidLine {
+            start: from,
+            until: next,
+            baseLevel: laid.baseLevel,
+            clusters: move visual,
+            runs: move runs,
+            pieces: List<TextPiece>(),
+            glyphs: move glyphs,
+            boxes: List<TextInlineBox>(),
+            width: x,
+            logical: move logicalIndex,
+        }
+    }
+
+    /// The index of the last logical cluster starting at or before `offset`.
+    static i64 clusterAt(ReadOnlySpan<TextCluster> logical, at i64 offset) {
+        let k = TextLayout.firstAtOrAfter(logical, at: offset + 1)
+        return k > 0 ? k - 1 : i64(0)
+    }
+
+    /// A copy of `laid` (one row: the line fits).
+    static LaidLine copied(LaidLine laid) uses alloc {
+        return LaidLine {
+            start: laid.start,
+            until: laid.until,
+            baseLevel: laid.baseLevel,
+            clusters: laid.clusters.copy(),
+            runs: laid.runs.copy(),
+            pieces: laid.pieces.copy(),
+            glyphs: laid.glyphs.copy(),
+            boxes: laid.boxes.copy(),
+            width: laid.width,
+            logical: laid.logical.copy(),
+        }
+    }
+}
