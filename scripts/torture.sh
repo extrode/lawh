@@ -1,0 +1,90 @@
+#!/bin/bash
+# what: spec 008 R10. Runs scripts/check-torture.sh, then the row tests (`bayan test --json`, tests whose
+#       name starts `B0NN `), and has tools/torture/report.byn write out/torture/report.txt and report.html: a table
+#       per taxonomy section, one row per id (pass, fail, gap with its owner, or error for a row with neither) and the counts.
+#       --fuzz <seconds> adds the long fuzz run (spec 008 R8, tools/torture/fuzz.byn): it prints the seed and the
+#       case count; on a finding it prints the reproducer, and on a panic the case it was on (tmp/torture/fuzz-case.txt).
+#       --perf adds the layout time check (R9, tools/torture/perf.byn) against testdata/torture/budgets.txt;
+#       --perf-record measures and rewrites that file (budget = measured x 3) with this machine and commit.
+#       Both tools are staged beside a link to src/kit under tmp/torture-tool/, as scripts/gen-goldens.sh does.
+#       Writes only under out/ and tmp/ (and budgets.txt with --perf-record). Exit 1 when a row fails or errors, the row map
+#       is not clean, the fuzz run has a finding or a layout runs past its budget.
+# use:  bash scripts/torture.sh [--fuzz <seconds> [--seed <n>]] [--perf | --perf-record]
+set -euo pipefail
+fuzz=""
+seed=""
+perf=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --fuzz) fuzz=${2:?--fuzz needs a number of seconds}; shift 2 ;;
+    --seed) seed=${2:?--seed needs a number}; shift 2 ;;
+    --perf) perf=check; shift ;;
+    --perf-record) perf=record; shift ;;
+    *) echo "use: bash scripts/torture.sh [--fuzz <seconds> [--seed <n>]] [--perf | --perf-record]" >&2; exit 2 ;;
+  esac
+done
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+bayan=${BAYAN:-}
+if [ -z "$bayan" ]; then
+  bayan=$(bash scripts/install-bayan.sh 2>/dev/null) || bayan=$(command -v bayan || true)
+fi
+[ -n "$bayan" ] || { echo "torture: no bayan; set BAYAN" >&2; exit 1; }
+bash scripts/check-torture.sh
+
+mkdir -p tmp/torture out/torture
+"$bayan" test --json --only B0 --only B1 --only B2 > tmp/torture/tests.json 2> tmp/torture/tests.err || true
+# `"name": "B054 …"` is followed by `"status": "pass"` in the JSON; one `torture B0NN pass|fail <test name>` line per row test.
+awk -F'"' '
+  /^ *"name": "B[0-9][0-9][0-9][ :]/ { id = substr($4, 1, 4); name = $4 }
+  /^ *"status": / && id != "" { print "torture", id, ($4 == "pass" ? "pass" : "fail"), name; id = "" }
+' tmp/torture/tests.json | sort > tmp/torture/results.txt
+
+# tools/torture/report.byn: the files' text as arguments, `report.txt`, a line `@@@` and `report.html` on stdout.
+diffs=$(ls out/torture/diff 2>/dev/null | sed -n 's/^\(B[0-9]*\)\.txt$/\1/p' | tr '\n' ' ' || true)
+report=0
+"$bayan" run tools/torture/report.byn -- "$(cat docs/architecture/006-text-failure-taxonomy.md)" \
+  "$(cat testdata/torture/gaps.txt)" "$(cat tmp/torture/results.txt)" "$(cat work/todo.md)" "$diffs" \
+  > tmp/torture/report.out 2> tmp/torture/report.err || report=$?
+[ "$report" -le 1 ] || { echo "torture: report.byn failed (exit $report):" >&2; tail -5 tmp/torture/report.err >&2; exit 1; }
+awk '/^@@@$/ { html = 1; next } { print > (html ? "out/torture/report.html" : "out/torture/report.txt") }' tmp/torture/report.out
+sed -n 2p out/torture/report.txt
+status=0
+[ "$report" -eq 0 ] || status=1
+
+if [ -n "$fuzz$perf" ]; then
+  stage=tmp/torture-tool
+  mkdir -p "$stage/fuzz" "$stage/perf"
+  ln -sfn "$root/src/kit" "$stage/fuzz/kit"
+  ln -sfn "$root/src/kit" "$stage/perf/kit"
+  cp tools/torture/fuzz.byn "$stage/fuzz/fuzz.byn"
+  cp tools/torture/perf.byn "$stage/perf/perf.byn"
+fi
+if [ -n "$fuzz" ]; then
+  rm -f tmp/torture/fuzz-case.txt
+  # The load average every 5 s, for a timing finding to report (fuzz.byn reads tmp/torture/loadavg.txt).
+  ( while true; do printf '%s' "$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null)" > tmp/torture/loadavg.txt
+      sleep 5; done ) &
+  loadpid=$!
+  "$bayan" run "$stage/fuzz/fuzz.byn" -- "$fuzz" "$seed" > tmp/torture/fuzz.out 2> tmp/torture/fuzz.err && r=0 || r=$?
+  kill "$loadpid" 2>/dev/null || true
+  grep '^fuzz: ' tmp/torture/fuzz.out || true
+  if [ "$r" -ne 0 ]; then
+    status=1
+    if ! grep -q '^fuzz: finding' tmp/torture/fuzz.out; then
+      echo "fuzz: the run stopped (exit $r); last lines of tmp/torture/fuzz.err:"
+      tail -5 tmp/torture/fuzz.err
+      [ -f tmp/torture/fuzz-case.txt ] && { echo "fuzz: reproducer (the case it was on):"; cat tmp/torture/fuzz-case.txt; }
+    fi
+  fi
+fi
+if [ -n "$perf" ]; then
+  budgets=testdata/torture/budgets.txt
+  machine="$(uname -sm), $(sysctl -n machdep.cpu.brand_string 2>/dev/null || uname -p)"
+  commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+  "$bayan" run "$stage/perf/perf.byn" -- "$perf" "$budgets" "$machine" "$commit" > tmp/torture/perf.out \
+    2> tmp/torture/perf.err && r=0 || r=$?
+  grep '^perf: ' tmp/torture/perf.out || tail -5 tmp/torture/perf.err
+  [ "$r" -eq 0 ] || status=1
+fi
+exit "$status"

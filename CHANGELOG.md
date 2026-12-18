@@ -12,6 +12,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Text torture suite (spec 008): UAX #14 line breaking (`LineBreaks.find`, LineBreakTest.txt 19,346/19,346 on
+  Unicode 18.0.0), en-US hyphenation (`Hyphenation.mark`, soft hyphen, hyphen glyph), `LineFill` with emergency
+  breaks, and `PlatformMeasurer` `TextOptions` (align, hyphenate, ellipsis). Failure taxonomy rows B001–B223 each
+  have a test or a gap line (`scripts/check-torture.sh`); corpus, geometry goldens, Ahem metrics, a seeded text fuzz
+  (`TextFuzz`), the CoreText reference compare (`scripts/coretext-compare.sh`) and `scripts/torture.sh`.
+- Laws L020 (text entry points are total), L021 (edits keep the text valid), L022 (layout is linear time), each
+  proven by tagged tests.
 - UI test kit (spec 014 T7): `UiStep` values, `UiSteps.script`/`parse` step lines, and `ui.run`/`ui.tryRun`/`ui.tape()`.
 - UI test kit (spec 014 T8): a live test fails with `appHung` when the app spins on posted events or wakes past
   `UiStart.hangMs` (5 s of CPU time) and is given `quit`; `overBudget`/`hang` tested on real `UiLoop` lines, the tail

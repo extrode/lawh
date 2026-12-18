@@ -9,6 +9,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/build-check.sh` | build every main.byn tracked by git outside tests/ (the drivers, demos and tools that `bayan test` never builds) |
 | `scripts/build-driver.sh` | builds lawh-driver (driver/main.byn, spec 007 T11), the protocol v1 server on stdin and stdout, into |
 | `scripts/catalog-load-check.sh` | check run-time catalog loading through tools/l10n/load.byn (spec 012, R11): a truncated, a bad-UTF-8 and a missing |
+| `scripts/check-ahem.sh` | spec 008 T4. testdata/fonts/ahem/Ahem.ttf matches its SHA256SUMS, and a fresh run of tools/fonts/gen-ahem.byn |
 | `scripts/check-budget-fail.sh` | spec 013 R2 negative test: a UI test with a handler over budget fails. Stages under tmp/budget-fail/ beside a |
 | `scripts/check-goldens.sh` | check the render and UI goldens (spec 003 R20, R21, R25; laws L-e, L-f): a fresh `embed` of tests/golden/render/ |
 | `scripts/check-hang-fail.sh` | spec 013 R10 negative test: a UI test with a turn past the hang threshold fails. Stages under tmp/hang-fail/ |
@@ -21,8 +22,10 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/check-style-goldens.sh` | check the style goldens (spec 005 T14, A1, A2): a fresh run of tools/style/gen-goldens.byn on testdata/style/ |
 | `scripts/check-style.sh` | check the generated style code (spec 005 R6, R12a, A8): a fresh run of tools/style/gen-properties.byn gives |
 | `scripts/check-text-params.sh` | spec 012 R1 negative compile test. Stages a control program under tmp/text-params/ beside a link to src/kit that |
+| `scripts/check-torture.sh` | spec 008 R1. Every row id of the failure taxonomy has exactly one test (a `test "B0NN ..."` in |
 | `scripts/check-ui-send.sh` | spec 013 R5 negative compile test. Stages a control program under tmp/ui-send/ beside a link to src/kit that |
 | `scripts/check-unicode-tables.sh` | check the generated files (spec 002, R7, R8; spec 001 R10): the vendored Unicode files match SHA256SUMS, |
+| `scripts/coretext-compare.sh` | spec 008 R6 (T12). Lays every corpus text (testdata/torture/corpus/*/*.txt) out with CoreText and with Lawh |
 | `scripts/demo-check.sh` | build the BiDi caret demo (demo/bidi-caret/main.byn) to tmp/demo/bidi-caret and run its event loop on the |
 | `scripts/demo-macos.sh` | Lawh demos on macOS: builds the demo and opens its window. The window, text and input go through Bayān FFI |
 | `scripts/driver-accept-macos.sh` | spec 007 acceptance 2 to 4 (T14): builds the acceptance scene (demo/driver-accept/main.byn) and |
@@ -46,6 +49,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/fetch-unicode.sh` | download the Unicode 18.0.0 data files kit.ui.text needs into testdata/unicode/18.0.0/ and write SHA256SUMS |
 | `scripts/gallery-macos.sh` | The controls gallery on macOS: builds demo/gallery/main.byn and opens its window, every kit control with a live |
 | `scripts/gen-goldens.sh` | run tools/golden/gen-goldens.byn (spec 003 R21). Bayān 0.4.4 scripts find modules only next to the entry |
+| `scripts/gen-torture.sh` | run tools/torture/gen-corpus.byn (spec 008 T9): the torture corpus under testdata/torture/corpus/, its geometry |
 | `scripts/host-check.sh` | checks the macOS stand-in host's CoreText shaping replies (glyph order and offsets) without opening a window. |
 | `scripts/install-bayan.sh` | download the pinned Bayān release for this host (Linux or macOS, x64 or arm64) into tmp/bayan/, verify its |
 | `scripts/l10n-check.sh` | check the generated localization data (spec 012, R2, R3, R4, R12): the vendored CLDR files match |
@@ -63,10 +67,13 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/release/version.sh` | sourced by scripts/release/*: where Lawh states its version. package.byn's `version: "X.Y.Z"` is the source; |
 | `scripts/site-build.mjs` | build the website (lawh.extrode.com) from site/content/ into an output directory, default dist/site/. |
 | `scripts/site-build.sh` | build the website (lawh.extrode.com) from site/ into dist/site/, then check every internal link. |
+| `scripts/site-check-examples.sh` | (no what: header) Compiles the whole-file Bayān examples in site/content: every ```swift block whose first line is a path comment |
 | `scripts/site-check-links.mjs` | check every internal link in the built site: each href and src that is not external names a file in the |
 | `scripts/site-crops.sh` | cut the per-control pictures in site/assets/controls/ out of the gallery screenshot |
 | `scripts/site-preview.sh` | build the website and serve it at http://localhost:8000 (or the port given) until Ctrl-C. |
 | `scripts/style-compile.sh` | run tools/style/compile.byn (spec 005 R12a). Bayān 0.4.4 scripts find modules only next to the entry file, |
+| `scripts/torture-golden.sh` | spec 008 R4 (T12) native goldens: one picture per script area, the area's `line` corpus text as Lawh lays it |
+| `scripts/torture.sh` | spec 008 R10. Runs scripts/check-torture.sh, then the row tests (`bayan test --json`, tests whose |
 | `scripts/ui-check-macos.sh` | UI checks on the real macOS event path (docs/architecture/004-ui-testing.md, layer 3). Each case runs a demo |
 | `scripts/ui-fuzz-macos.py` | ui-fuzz-macos.py [runs] (default 50): drives the caret demo's real window with seeded random scripts (keys and typed text, |
 | `scripts/ui-fuzz-replay-macos.sh` | spec 014 A6, the native half: replays a gallery fuzz line (the `replay:` tests/ui-fuzz.test.byn prints; by |

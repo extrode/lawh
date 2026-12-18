@@ -1,0 +1,431 @@
+import kit.platform
+import kit.ui.edit
+import kit.ui.layout
+import kit.ui.render.contract
+import kit.ui.shape
+import kit.ui.text
+
+// Seeded adversarial text (spec 008 R8), shared by tests/torture-fuzz.test.byn (short runs inside `bayan test`) and
+// tools/torture/fuzz.byn (long runs): generators of random and adversarial input, and one pass of an input through
+// every text entry point that checks what each gives back and counts the work the entry points report.
+
+/// What a generator makes.
+public enum TextFuzzKind {
+    /// Random pieces of many scripts, controls, joiners and directional marks.
+    pieces
+    /// Random bytes, mostly invalid UTF-8.
+    bytes
+    /// A base letter then a long run of combining marks, repeated.
+    marks
+    /// Embeddings, overrides and isolates nested deeper than 125 levels, then closed (some left open).
+    nesting
+    /// Emoji joined by thousands of ZWJ, and bare ZWJ runs.
+    joiners
+    /// One long line of words, no hard break.
+    line
+}
+
+/// What one pass found.
+public struct TextFuzzResult {
+    /// The entry point and what it got wrong, or null.
+    public string? finding
+    /// Work the entry points report (grapheme search units, shaping calls, glyphs, lines, caret stops, word and
+    /// BiDi runs): linear in the input when each of them is.
+    public i64 steps
+}
+
+/// Linear step budgets of the grapheme walk and of each word walk, per byte: the generated inputs take at most about
+/// 94 (a run of Regional Indicators, bounded by graphemes.byn's regionalLimit) and 4 (measured at T11).
+const i64 textFuzzGraphemeSteps = 256
+const i64 textFuzzWordSteps = 32
+
+const string[48] textFuzzPieces = [
+    "a", "Z", "7", "é", "e\u{301}", "\u{301}", "\u{64B}", "\u{627}", "\u{644}\u{627}", "\u{5D0}", "\u{661}",
+    "\u{4E2D}", "\u{AC00}", "\u{1100}", "\u{1161}", "\u{11A8}", "\u{E01}\u{E33}", "\u{915}\u{94D}\u{937}",
+    "\u{1F469}\u{200D}\u{1F4BB}", "\u{1F44D}\u{1F3FB}", "\u{1F1F8}", "#\u{FE0F}\u{20E3}", "\u{200D}", "\u{200C}",
+    "\u{200B}", "\u{AD}", "\u{FEFF}", "\u{200E}", "\u{200F}", "\u{61C}", "\u{202B}", "\u{202E}", "\u{202C}",
+    "\u{2067}", "\u{2068}", "\u{2069}", "\u{FE0F}", "\u{FFFF}", "\u{10FFFF}", "\u{A0}", " ", " ", "(", ")", "\t",
+    "\n", "\r\n", "\u{2029}",
+]
+
+const string[6] textFuzzBases = ["a", "\u{627}", "\u{915}", "\u{5D0}", "\u{AC00}", "\u{1F469}"]
+
+const string[12] textFuzzMarks = [
+    "\u{300}", "\u{301}", "\u{64B}", "\u{650}", "\u{94D}", "\u{93F}", "\u{5B4}", "\u{20DD}", "\u{1AB0}", "\u{FE0F}",
+    "\u{200D}", "\u{34F}",
+]
+
+/// LRE, RLE, LRO, RLO (closed by PDF) and LRI, RLI, FSI (closed by PDI).
+const string[7] textFuzzOpeners = ["\u{202A}", "\u{202B}", "\u{202D}", "\u{202E}", "\u{2066}", "\u{2067}", "\u{2068}"]
+
+const string[9] textFuzzFillers = ["a", "\u{5D0}", "1", "\u{627}", " ", "(", ")", "\u{661}", ""]
+
+const string[7] textFuzzEmoji = ["\u{1F469}", "\u{1F468}", "\u{1F466}", "\u{1F3FB}", "\u{2764}\u{FE0F}", "\u{1F1F8}", "a"]
+
+const string[12] textFuzzWords = [
+    "lorem", "hyphenation", "\u{633}\u{644}\u{627}\u{645}", "\u{5E9}\u{5DC}\u{5D5}\u{5DD}", "\u{4E2D}\u{6587}\u{5B57}",
+    "\u{928}\u{92E}\u{938}\u{94D}\u{924}\u{947}", "\u{1F600}", "e\u{301}t\u{E9}", "(a)", "123", "\u{AD}soft\u{AD}ly",
+    "\u{E2A}\u{E27}\u{E31}\u{E2A}\u{E14}\u{E35}",
+]
+
+/// A seeded xorshift64 generator of adversarial text: the same seed gives the same inputs everywhere.
+public struct TextFuzz {
+    public u64 state
+
+    public static TextFuzz seeded(u64 seed) => TextFuzz { state: seed == 0 ? 0x2545F4914F6CDD1D : seed }
+
+    public u64 next(ref this) {
+        var x = state
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        state = x
+        return x
+    }
+
+    /// A number in `0..n`.
+    public i64 draw(ref this, i64 n) => i64(next() % u64(n))
+
+    /// Kind number `k` of the six, in declaration order.
+    public static TextFuzzKind kind(i64 k) {
+        return .pieces if k % 6 == 0
+        return .bytes if k % 6 == 1
+        return .marks if k % 6 == 2
+        return .nesting if k % 6 == 3
+        return .joiners if k % 6 == 4
+        return .line
+    }
+
+    /// An input of `kind`, at least `size` bytes long (a nesting or joiner run may go past it).
+    public List<u8> input(ref this, TextFuzzKind kind, for i64 size) uses alloc {
+        var b = List<u8>()
+        while b.length < size {
+            if kind == .pieces {
+                TextFuzz.add(textFuzzPieces[draw(48)], to: ref b)
+            } else if kind == .bytes {
+                let pick = draw(4)
+                if pick == 0 {
+                    b.append(u8(0x80 + draw(64)))
+                } else if pick == 1 {
+                    b.append(u8(0xC0 + draw(64)))
+                } else if pick == 2 {
+                    b.append(u8(draw(128)))
+                } else {
+                    TextFuzz.add(textFuzzPieces[draw(48)], to: ref b)
+                }
+            } else if kind == .marks {
+                TextFuzz.add(textFuzzBases[draw(6)], to: ref b)
+                for _ in 0..draw(300) + 1 {
+                    TextFuzz.add(textFuzzMarks[draw(12)], to: ref b)
+                }
+            } else if kind == .nesting {
+                var open = List<i64>()
+                for _ in 0..126 + draw(40) {
+                    let o = draw(7)
+                    open.append(o)
+                    TextFuzz.add(textFuzzOpeners[o], to: ref b)
+                    TextFuzz.add(textFuzzFillers[draw(9)], to: ref b)
+                }
+                var k = open.length - 1
+                while k >= 0 {
+                    if draw(8) != 0 {
+                        TextFuzz.add(open[k] >= 4 ? "\u{2069}" : "\u{202C}", to: ref b)
+                    }
+                    TextFuzz.add(textFuzzFillers[draw(9)], to: ref b)
+                    k -= 1
+                }
+            } else if kind == .joiners {
+                for _ in 0..size / 6 + 1 {
+                    TextFuzz.add(textFuzzEmoji[draw(7)], to: ref b) if draw(16) != 0
+                    TextFuzz.add("\u{200D}", to: ref b)
+                }
+            } else {
+                TextFuzz.add(textFuzzWords[draw(12)], to: ref b)
+                TextFuzz.add(" ", to: ref b)
+            }
+        }
+        return b
+    }
+
+    static void add(string s, to ref List<u8> b) uses alloc {
+        for c in s.bytes {
+            b.append(c)
+        }
+    }
+
+    /// The valid clusters of `b` (an invalid byte is a cluster of its own), as a string for the measurers and the
+    /// field, which take valid text.
+    public static string valid(ReadOnlySpan<u8> b) uses alloc {
+        var keep = List<u8>()
+        var i64 i = 0
+        while i < b.length {
+            let e = text.graphemeEnd(b, from: i)
+            if Utf8.tryDecode(b[i..e]) is not null {
+                for k in i..e {
+                    keep.append(b[k])
+                }
+            }
+            i = e
+        }
+        return Utf8.tryDecode(keep.span) ?? ""
+    }
+
+    /// `b` as hex, two digits a byte: the reproducer of a finding.
+    public static string hex(ReadOnlySpan<u8> b) uses alloc {
+        let digits = "0123456789abcdef".bytes
+        var h = List<u8>()
+        for c in b {
+            h.append(digits[i64(c >> 4)])
+            h.append(digits[i64(c & 15)])
+        }
+        return Utf8.tryDecode(h.span) ?? ""
+    }
+
+    static TextFuzzResult found(string what, at i64 steps) => TextFuzzResult { finding: what, steps: steps }
+
+    /// The steps a linear walk over `n` bytes may take at `perByte` steps a byte.
+    static i64 budget(i64 n, by i64 perByte) => perByte * (n + 64)
+
+    /// Why `lines` do not cover `n` bytes in order (each line from where the last one went on, `from <= until <=
+    /// next`, the last going on at `n`, none for empty text), or null.
+    static string? uncovered(ReadOnlySpan<LineSpan> lines, for i64 n) uses alloc {
+        return lines.length == 0 ? null : $"{lines.length} lines for empty text" if n == 0
+        return "no line for non-empty text" if lines.length == 0
+        var i64 at = 0
+        for i in 0..lines.length {
+            let l = lines[i]
+            return $"line {i} is {l.from}-{l.until}-{l.next}, the last went on at {at}" if l.from != at
+            return $"line {i} is {l.from}-{l.until}-{l.next}" if l.until < l.from || l.next < l.until || l.next > n
+            return $"line {i} is {l.from}-{l.until}-{l.next} and makes no progress" if l.next == l.from
+            at = l.next
+        }
+        return at == n ? null : $"the last line goes on at {at}, not {n}"
+    }
+
+    /// Runs `b` through every text entry point: grapheme and word walks both ways, UAX #14 breaks and hyphenation,
+    /// `LineFill` (justified and cut lines too) at widths 0, negative, NaN, narrow and huge, BiDi at each base
+    /// direction with caret stops, geometry and hit-tests, the Ahem and platform measurers (paragraph, reshape with
+    /// each option, lines, measure, place) on the fake platform, and length-changing edits of a `TextField` drawn
+    /// from `seed`. Gives the first finding and the steps counted.
+    public static TextFuzzResult check(ReadOnlySpan<u8> b, by u64 seed) uses alloc, console, suspend {
+        var i64 steps = 0
+        let n = b.length
+        // Graphemes: the forward walk, its count and the backward walk agree; the search cost is counted, and a walk
+        // past a linear budget (textFuzzStepsPerByte) stops at once, so a quadratic search fails fast.
+        var bounds = List<i64>()
+        bounds.append(0)
+        var i64 at = 0
+        while at < n {
+            let e = text.nextBoundary(b, at: at)
+            return TextFuzz.found($"graphemes: nextBoundary at {at} gave {e}", at: steps) if e <= at || e > n
+            steps += text.boundaryCost(b, at: e)
+            if steps > TextFuzz.budget(n, by: textFuzzGraphemeSteps) {
+                return TextFuzz.found($"graphemes: {steps} steps by offset {e} of {n}, not linear", at: steps)
+            }
+            bounds.append(e)
+            at = e
+        }
+        let count = text.graphemeCount(b)
+        if count != bounds.length - 1 {
+            return TextFuzz.found($"graphemes: count {count}, walk {bounds.length - 1}", at: steps)
+        }
+        var back = bounds.length - 1
+        while back > 0 {
+            let p = text.previousBoundary(b, at: bounds[back])
+            if p != bounds[back - 1] {
+                return TextFuzz.found($"graphemes: previousBoundary at {bounds[back]} gave {p}", at: steps)
+            }
+            back -= 1
+        }
+        // Words: both walks make progress and meet the same number of boundaries, each within a linear budget.
+        at = 0
+        var i64 words = 0
+        var i64 wordSteps = 0
+        var walk = WordWalk {}
+        while at < n {
+            let e = Words.step(b, by: ref walk)
+            wordSteps = walk.units
+            return TextFuzz.found($"words: next at {at} gave {e}", at: steps) if e <= at || e > n
+            if wordSteps > TextFuzz.budget(n, by: textFuzzWordSteps) {
+                return TextFuzz.found($"words: next took {wordSteps} steps by offset {e} of {n}, not linear", at: steps)
+            }
+            let _ = Words.isWordLike(b, from: at, until: e)
+            words += 1
+            at = e
+        }
+        steps += wordSteps
+        wordSteps = 0
+        var i64 wordsBack = 0
+        at = n
+        while at > 0 {
+            let p = Words.previous(b, at: at)
+            wordSteps += Words.previousCost(b, at: at)
+            return TextFuzz.found($"words: previous at {at} gave {p}", at: steps) if p >= at || p < 0
+            if wordSteps > TextFuzz.budget(n, by: textFuzzWordSteps) {
+                return TextFuzz.found($"words: previous took {wordSteps} steps by offset {p} of {n}, not linear",
+                                      at: steps)
+            }
+            wordsBack += 1
+            at = p
+        }
+        steps += wordSteps
+        return TextFuzz.found($"words: {words} forward, {wordsBack} back", at: steps) if words != wordsBack
+        // Line breaks and hyphenation: one kind per offset, mandatory at the end.
+        var breaks = LineBreaks.find(b)
+        steps += LineBreaks.cost(b)
+        return TextFuzz.found($"line breaks: {breaks.length} kinds for {n} bytes", at: steps) if breaks.length != n + 1
+        if n > 0 && breaks[n] != .mandatory {
+            return TextFuzz.found("line breaks: the end is not mandatory", at: steps)
+        }
+        steps += Hyphenation.markCost(b, to: ref breaks)
+        return TextFuzz.found($"hyphenation: {breaks.length} kinds for {n} bytes", at: steps) if breaks.length != n + 1
+        for p in Hyphenation.points(b[0..(n < 40 ? n : 40)]) {
+            return TextFuzz.found($"hyphenation: point {p}", at: steps) if p <= 0 || p >= n
+        }
+        // LineFill over per-cluster advances.
+        var advances = List<f64>()
+        for _ in 0..n {
+            advances.append(0.0)
+        }
+        for k in 0..bounds.length - 1 {
+            advances[bounds[k]] = f64(text.width(b[bounds[k]..bounds[k + 1]])) * 8.0
+        }
+        let zero = 0.0
+        var widths = List<f64>()
+        widths.append(0.0)
+        widths.append(-5.0)
+        widths.append(zero / zero)
+        widths.append(37.0)
+        widths.append(1.0e12)
+        for w in widths {
+            for hyphenate in [false, true] {
+                let lines = LineFill.lines(b, by: breaks.span, from: advances.span,
+                                           for: FillOptions { width: w, hyphenate: hyphenate, hyphenAdvance: 4.0 })
+                let why = TextFuzz.uncovered(lines.span, for: n)
+                return TextFuzz.found($"LineFill at {w}: {why ?? ""}", at: steps) if why is not null
+                steps += LineFill.cost(b, by: breaks.span, from: advances.span,
+                                       for: FillOptions { width: w, hyphenate: hyphenate, hyphenAdvance: 4.0 })
+                for l in lines {
+                    let _ = LineFill.justified(l, through: b, to: w)
+                    let cut = LineFill.truncated(l, through: b, from: advances.span, to: w, by: 8.0)
+                    // A UAX #14 opportunity can fall inside a cluster (SP CM, a mark between virama and consonant), so `from`
+                    // need not be a cluster boundary; the cut is `from`, `until` or a cluster boundary between.
+                    if cut.until < l.from || cut.until > l.until || (cut.until > l.from && cut.until < l.until && !text.isBoundary(b, at: cut.until)) {
+                        return TextFuzz.found($"LineFill.truncated at {w}: {l.from}-{l.until} cut to {cut.until}", at: steps)
+                    }
+                }
+            }
+        }
+        // BiDi, caret stops, geometry and hit-tests, at each base direction.
+        for base in [BidiBase.ltr, BidiBase.rtl, BidiBase.detect] {
+            let para = Bidi.resolve(b, as: base)
+            let line = para.line(from: 0, until: n)
+            steps += Bidi.resolveCost(b, as: base) + para.lineCost(from: 0, until: n)
+            for r in line.runs {
+                if r.start < 0 || r.until > n || r.until < r.start || r.level > 126 {
+                    return TextFuzz.found($"bidi: run {r.start}-{r.until} at level {r.level}", at: steps)
+                }
+            }
+            var r = TextFuzz.seeded(seed)
+            let a = bounds[r.draw(bounds.length)]
+            let z = bounds[r.draw(bounds.length)]
+            let _ = para.line(from: a < z ? a : z, until: a < z ? z : a)
+            let stops = CaretLayout.stops(b, for: line)
+            if stops.count + 1 != bounds.length {
+                return TextFuzz.found($"caret: {stops.count} stops for {bounds.length - 1} clusters", at: steps)
+            }
+            for s in 0..stops.count + 1 {
+                let o = stops.offset(s)
+                if o < 0 || o > n || !text.isBoundary(b, at: o) {
+                    return TextFuzz.found($"caret: slot {s} at {o}", at: steps)
+                }
+            }
+            steps += CaretLayout.cost(b, for: line)
+            var glyphs = List<GlyphSpan>()
+            for c in stops.clusters {
+                glyphs.append(GlyphSpan { cluster: c.start, advance: 8.0 })
+            }
+            let g = LineMeasure.measure(stops, from: glyphs)
+            steps += LineMeasure.cost(stops, from: glyphs)
+            for x in [-1.0e9, zero / zero, 0.0, 13.0, g.width / 2.0, g.width + 5.0, 1.0e300] {
+                let slot = g.nearestSlot(x)
+                if slot < 0 || slot > stops.count {
+                    return TextFuzz.found($"hit-test: x {x} gave slot {slot} of {stops.count}", at: steps)
+                }
+            }
+        }
+        // The measurers, with each option, on the valid clusters.
+        let s = TextFuzz.valid(b)
+        let sn = s.bytes.length
+        var options = List<TextOptions>()
+        options.append(TextOptions {})
+        options.append(TextOptions { align: .justify, hyphenate: true })
+        options.append(TextOptions { ellipsis: true })
+        options.append(TextOptions { align: .justify, hyphenate: true, ellipsis: true })
+        var am = AhemMeasurer.make()
+        var pm = PlatformMeasurer.make()
+        var p = Platform.fake(List<string>())
+        let ah = am.paragraph(s, at: 10.0, by: 12.0)
+        let ph = pm.paragraph(s, through: ref p, at: 12.0, by: 16.0)
+        for o in options {
+            am.reshape(ah, to: s, at: 10.0, by: 12.0, options: o)
+            pm.reshape(ph, to: s, through: ref p, at: 12.0, by: 16.0, options: o)
+            for w in widths {
+                let al = am.lines(ah, for: w)
+                let aw = TextFuzz.uncovered(al.span, for: sn)
+                return TextFuzz.found($"Ahem lines at {w}: {aw ?? ""}", at: steps) if aw is not null
+                let pl = pm.lines(ph, for: w)
+                let pw = TextFuzz.uncovered(pl.span, for: sn)
+                return TextFuzz.found($"platform lines at {w}: {pw ?? ""}", at: steps) if pw is not null
+                steps += al.length + pl.length
+                for mode in [ProbeMode.definite, ProbeMode.minContent, ProbeMode.maxContent, ProbeMode.atMost] {
+                    let sa = am.measure(ah, for: Probe { inline: w, mode: mode })
+                    let sp = pm.measure(ph, for: Probe { inline: w, mode: mode })
+                    if !(sa.block > 0.0) || !(sp.block > 0.0) {
+                        return TextFuzz.found($"measure at {w}: blocks {sa.block}, {sp.block}", at: steps)
+                    }
+                }
+            }
+            let runs = pm.place(ph, at: Rect { x: 0, y: 0, w: 300, h: 100000 }, as: Rgba { r: 0, g: 0, b: 0, a: 255 })
+            for run in runs {
+                steps += run.glyphs.length
+            }
+        }
+        steps += am.steps + pm.shapes + p.calls.length
+        // Length-changing edits of a field: inserts, deletes and replaced selections at random boundaries.
+        var f = TextField.make(s, for: .mac)
+        var r = TextFuzz.seeded(seed)
+        for k in 0..8 {
+            let fb = f.content.bytes
+            var c = r.draw(fb.length + 1)
+            c = text.previousBoundary(fb, at: c) if !text.isBoundary(fb, at: c)
+            var an = r.draw(fb.length + 1)
+            an = text.previousBoundary(fb, at: an) if !text.isBoundary(fb, at: an)
+            f.caret = c
+            f.anchor = r.draw(3) == 0 ? an : c
+            let pick = r.draw(4)
+            var what = ""
+            if pick == 0 {
+                what = "backspace"
+                let _ = f.handle(PlatformEvent { kind: .key, key: what }, to: ref p)
+            } else if pick == 1 {
+                what = "delete"
+                let _ = f.handle(PlatformEvent { kind: .key, key: what }, to: ref p)
+            } else {
+                let piece = textFuzzPieces[r.draw(48)]
+                what = $"type {TextFuzz.hex(piece.bytes)}"
+                let _ = f.handle(PlatformEvent { kind: .text, text: piece }, to: ref p)
+            }
+            let e = f.content.bytes
+            let step = $"edit {k} ({what} at {f.anchor}-{c})"
+            return TextFuzz.found($"field: {step} left invalid UTF-8", at: steps) if Utf8.tryDecode(e) is null
+            if f.caret < 0 || f.caret > e.length || !text.isBoundary(e, at: f.caret) {
+                return TextFuzz.found($"field: {step} left the caret at {f.caret} of {e.length}", at: steps)
+            }
+            if f.anchor < 0 || f.anchor > e.length || !text.isBoundary(e, at: f.anchor) {
+                return TextFuzz.found($"field: {step} left the anchor at {f.anchor} of {e.length}", at: steps)
+            }
+        }
+        return TextFuzzResult { finding: null, steps: steps }
+    }
+}

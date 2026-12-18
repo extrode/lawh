@@ -1,7 +1,15 @@
 // kit.ui.shape: text through the platform's shaper into layout and the display list
 // (docs/plans/2026-12-10-003-first-window.md). A paragraph is resolved for BiDi and shaped once per text change, one
 // `shapeRun` per level run; `measure` and `place` then break lines from the cached advances without calling the
-// platform. Lines break greedily after spaces; a paragraph holds no line break.
+// platform. Lines are filled by `LineFill` (kit.ui.text) at the UAX #14 opportunities, only where the shaper reported
+// a cluster start. Hard break characters (BK, CR, LF, NL) end lines and are never shaped: each level run is cut at
+// them, and they advance 0. U+2029 also ends a BiDi paragraph: a handle holds one or more, each resolved on its own.
+// A soft hyphen (U+00AD) advances 0 and is not drawn; a line that ends at one, or at a hyphenation point when
+// `TextOptions.hyphenate` is on, ends in a hyphen glyph (U+2010, or U+002D when the font has no glyph for it), shaped
+// once per paragraph and only when one can be needed. `TextOptions.align = .justify` widens the spaces of every line
+// but a hard one to the width (`LineFill.justified`). `TextOptions.ellipsis` breaks lines only at mandatory breaks and
+// cuts a line wider than the width at a grapheme cluster boundary, ending it in U+2026 (`LineFill.truncated`), shaped
+// once per paragraph when the option is on.
 import kit.platform
 import kit.ui.layout
 import kit.ui.render.contract
@@ -29,6 +37,21 @@ public struct FontTable {
     public i64 length => handles.length
 }
 
+/// How a paragraph is set: alignment, hyphenation (Liang en-US points, `Hyphenation`) and ellipsis (each line on one
+/// line, cut with U+2026 at its logical end when too wide). The defaults change nothing.
+public struct TextOptions {
+    public TextAlign align = .start
+    public bool hyphenate = false
+    public bool ellipsis = false
+}
+
+/// Line alignment: from the start edge, or justified (inter-word, not the last line nor one ended by a mandatory
+/// break).
+public enum TextAlign {
+    start
+    justify
+}
+
 /// One shaped glyph of a paragraph: `cluster` is a byte offset into the whole paragraph, lengths in device pixels.
 struct CachedGlyph {
     u16 font
@@ -39,25 +62,46 @@ struct CachedGlyph {
     i64 cluster
 }
 
-/// A paragraph: its bytes, BiDi resolution, glyphs grouped by level run (each group in visual order), and the
-/// break segments: `[segStart[i], segStart[i + 1])` is a word with the spaces after it.
+/// One BiDi paragraph of a handle: the bytes `[start, until)`, U+2029 last when one ends it. Its offsets are
+/// relative to `start`.
+struct BidiPart {
+    i64 start
+    i64 until
+    BidiParagraph bidi
+}
+
+/// One `shapeRun` call: the bytes `[start, until)` and its glyphs, `glyphs[first..past]`.
+struct ShapedSpan {
+    i64 start
+    i64 until
+    i64 first
+    i64 past
+}
+
+/// A paragraph: its bytes, BiDi paragraphs, glyphs grouped by shaped span (each group in visual order), and per
+/// byte the advances, break kinds (LineFill's inputs), the span holding it (-1 for a hard break) and the lowest and
+/// highest index of a glyph whose cluster starts there (-1 for none).
 struct ShapedParagraph {
     List<u8> text
-    BidiParagraph bidi
+    List<BidiPart> parts
     f64 size
     f64 lineHeight
     List<CachedGlyph> glyphs
-    List<i64> segStart
-    /// Per segment: the width of its word and of the spaces after it.
-    List<f64> wordWidth
-    List<f64> spaceWidth
-}
-
-/// One broken line: the bytes `[from, until)`, trailing spaces excluded, and its width.
-public struct TextLine {
-    public i64 from
-    public i64 until
-    public f64 width
+    List<ShapedSpan> spans
+    List<i64> spanAt
+    List<i64> glyphFirst
+    List<i64> glyphLast
+    List<BreakKind> breaks
+    List<f64> advances
+    /// The sum of the advances.
+    f64 total
+    TextOptions options
+    /// The hyphen's glyphs (cluster 0) and advance; empty when no line can end in a hyphen.
+    List<CachedGlyph> hyphen
+    f64 hyphenAdvance
+    /// The ellipsis's glyphs (cluster 0) and advance; empty unless `options.ellipsis`.
+    List<CachedGlyph> ellipsisGlyphs
+    f64 ellipsisAdvance
 }
 
 /// The platform-backed measurer (spec 004 R2): layout gets sizes from glyph advances the host shaped.
@@ -65,7 +109,7 @@ public struct PlatformMeasurer : IMeasurer {
     public FontTable fontTable
     /// Device pixels per point; shaping sizes are in points.
     public f64 scale = 1.0
-    /// `shapeRun` calls made (A7: once per level run per text change).
+    /// `shapeRun` calls made (A7: once per level run, cut at hard breaks, per text change).
     public i64 shapes = 0
     List<ShapedParagraph> paras
 
@@ -74,107 +118,169 @@ public struct PlatformMeasurer : IMeasurer {
     }
 
     /// Resolves and shapes `content` at `size` points with lines `lineHeight` points apart; returns its handle.
-    public u32 paragraph(ref this, string content, through ref Platform p, at f64 size, by f64 lineHeight)
-        uses alloc, console, suspend {
-        paras.append(shape(content, through: ref p, at: size, by: lineHeight))
+    public u32 paragraph(ref this, string content, through ref Platform p, at f64 size, by f64 lineHeight,
+                         TextOptions? options = null) uses alloc, console, suspend {
+        paras.append(shape(content, through: ref p, at: size, by: lineHeight, for: options ?? TextOptions {}))
         return u32(paras.length - 1)
     }
 
     /// Re-shapes the paragraph behind `handle` with new text or size (a text change, A7).
     public void reshape(ref this, u32 handle, to string content, through ref Platform p, at f64 size,
-                        by f64 lineHeight) uses alloc, console, suspend {
-        paras[i64(handle)] = shape(content, through: ref p, at: size, by: lineHeight)
+                        by f64 lineHeight, TextOptions? options = null) uses alloc, console, suspend {
+        paras[i64(handle)] = shape(content, through: ref p, at: size, by: lineHeight, for: options ?? TextOptions {})
     }
 
-    ShapedParagraph shape(ref this, string content, through ref Platform p, at f64 size, by f64 lineHeight)
-        uses alloc, console, suspend {
+    ShapedParagraph shape(ref this, string content, through ref Platform p, at f64 size, by f64 lineHeight,
+                          for TextOptions options) uses alloc, console, suspend {
         let text = content.bytes
-        let bidi = Bidi.resolve(text, as: .detect)
-        let whole = bidi.line(from: 0, until: text.length)
-        var glyphs = List<CachedGlyph>()
-        for run in whole.runs {
-            let got = p.shapeRun(text[run.start..run.until], at: size, rtl: run.level % 2 == 1)
-            shapes += 1
-            for g in got {
-                glyphs.append(CachedGlyph { font: fontTable.index(g.font), glyph: g.glyph, advance: g.advance * scale,
-                                            dx: g.dx * scale, dy: g.dy * scale, cluster: run.start + g.cluster })
+        let n = text.length
+        var parts = List<BidiPart>()
+        var i64 a = 0
+        while a < n {
+            var z = a
+            while z < n && !(LineFill.hardBreakLength(text, at: z) == 3 && text[z + 2] == 0xA9) {
+                z += 1
             }
+            z = z < n ? z + 3 : n
+            parts.append(BidiPart { start: a, until: z, bidi: Bidi.resolve(text[a..z], as: .detect) })
+            a = z
         }
+        var glyphs = List<CachedGlyph>()
+        var spans = List<ShapedSpan>()
+        var spanAt = List<i64>()
+        var glyphFirst = List<i64>()
+        var glyphLast = List<i64>()
+        var advances = List<f64>()
         var bytes = List<u8>()
         for b in text {
             bytes.append(b)
+            spanAt.append(-1)
+            glyphFirst.append(-1)
+            glyphLast.append(-1)
+            advances.append(0.0)
         }
-        var para = ShapedParagraph { text: move bytes, bidi: move bidi, size: size, lineHeight: lineHeight * scale,
-                                     glyphs: move glyphs, segStart: List<i64>(), wordWidth: List<f64>(),
-                                     spaceWidth: List<f64>() }
-        segment(ref para)
-        return para
+        for k in 0..parts.length {
+            let base = parts[k].start
+            let stop = parts[k].until
+            var s = base
+            while s < stop {
+                let hard = LineFill.hardBreakLength(text, at: s)
+                if hard > 0 {
+                    s += hard
+                    continue
+                }
+                var e = s
+                while e < stop && LineFill.hardBreakLength(text, at: e) == 0 {
+                    e += 1
+                }
+                let visual = parts[k].bidi.line(from: s - base, until: e - base)
+                for run in visual.runs {
+                    let rs = base + run.start
+                    let ru = base + run.until
+                    let got = p.shapeRun(text[rs..ru], at: size, rtl: run.level % 2 == 1)
+                    shapes += 1
+                    let first = glyphs.length
+                    for g in got {
+                        glyphs.append(CachedGlyph { font: fontTable.index(g.font), glyph: g.glyph,
+                                                    advance: g.advance * scale, dx: g.dx * scale, dy: g.dy * scale,
+                                                    cluster: rs + g.cluster })
+                    }
+                    for b in rs..ru {
+                        spanAt[b] = spans.length
+                    }
+                    spans.append(ShapedSpan { start: rs, until: ru, first: first, past: glyphs.length })
+                }
+                s = e
+            }
+        }
+        var total = 0.0
+        var soft = false
+        for i in 0..glyphs.length {
+            let c = glyphs[i].cluster
+            continue if c >= n
+            // A soft hyphen is invisible: no advance, and `place` skips it.
+            if text[c] == 0xC2 && c + 1 < n && text[c + 1] == 0xAD {
+                glyphs[i].advance = 0.0
+                soft = true
+            }
+            advances[c] = advances[c] + glyphs[i].advance
+            total += glyphs[i].advance
+            glyphFirst[c] = i if glyphFirst[c] < 0
+            glyphLast[c] = i
+        }
+        // An opportunity inside a shaper cluster (a ligature across it) is dropped.
+        var breaks = LineBreaks.find(text)
+        Hyphenation.mark(text, to: ref breaks) if options.hyphenate
+        var i64 o = 1
+        while o < n {
+            breaks[o] = .none if breaks[o] != .mandatory && glyphFirst[o] < 0
+            o += 1
+        }
+        var hyphen = List<CachedGlyph>()
+        var hyphenAdvance = 0.0
+        if options.hyphenate || soft {
+            var got = p.shapeRun("\u{2010}".bytes, at: size, rtl: false)
+            shapes += 1
+            var missing = false
+            for g in got {
+                missing = true if g.glyph == 0
+            }
+            if missing {
+                got = p.shapeRun("-".bytes, at: size, rtl: false)
+                shapes += 1
+            }
+            for g in got {
+                hyphen.append(CachedGlyph { font: fontTable.index(g.font), glyph: g.glyph, advance: g.advance * scale,
+                                            dx: g.dx * scale, dy: g.dy * scale, cluster: 0 })
+                hyphenAdvance += g.advance * scale
+            }
+        }
+        var ellipsisGlyphs = List<CachedGlyph>()
+        var ellipsisAdvance = 0.0
+        if options.ellipsis {
+            for g in p.shapeRun("\u{2026}".bytes, at: size, rtl: false) {
+                ellipsisGlyphs.append(CachedGlyph { font: fontTable.index(g.font), glyph: g.glyph,
+                                                    advance: g.advance * scale, dx: g.dx * scale, dy: g.dy * scale,
+                                                    cluster: 0 })
+                ellipsisAdvance += g.advance * scale
+            }
+            shapes += 1
+        }
+        return ShapedParagraph { text: move bytes, parts: move parts, size: size, lineHeight: lineHeight * scale,
+                                 glyphs: move glyphs, spans: move spans, spanAt: move spanAt,
+                                 glyphFirst: move glyphFirst, glyphLast: move glyphLast, breaks: move breaks,
+                                 advances: move advances, total: total, options: options, hyphen: move hyphen,
+                                 hyphenAdvance: hyphenAdvance, ellipsisGlyphs: move ellipsisGlyphs,
+                                 ellipsisAdvance: ellipsisAdvance }
     }
 
-    /// Splits `para` after each run of spaces and sums each segment's word and space advances.
-    static void segment(ref ShapedParagraph para) uses alloc {
-        let n = para.text.length
-        var perByte = List<f64>()
-        for _ in 0..n {
-            perByte.append(0.0)
-        }
-        for g in para.glyphs {
-            perByte[g.cluster] = perByte[g.cluster] + g.advance if g.cluster < n
-        }
-        var i64 i = 0
-        while i < n {
-            para.segStart.append(i)
-            var word = 0.0
-            while i < n && para.text[i] != 32 {
-                word += perByte[i]
-                i += 1
-            }
-            var space = 0.0
-            while i < n && para.text[i] == 32 {
-                space += perByte[i]
-                i += 1
-            }
-            para.wordWidth.append(word)
-            para.spaceWidth.append(space)
-        }
-        para.segStart.append(n)
+    /// How paragraph `h` is filled at `width`; with an ellipsis, only at mandatory breaks.
+    FillOptions fillOptions(i64 h, for f64 width) {
+        return FillOptions { width: paras[h].options.ellipsis ? paras[h].total + 1.0 : width,
+                             hyphenate: paras[h].options.hyphenate, hyphenAdvance: paras[h].hyphenAdvance }
     }
 
-    /// The lines of paragraph `handle` no wider than `width` (a word wider than that gets a line of its own); one
-    /// line when `width` is negative.
-    public List<TextLine> lines(u32 handle, for f64 width) uses alloc {
+    /// Line `l` of paragraph `h` as its `TextOptions` set it at `width`: cut with an ellipsis, or justified.
+    LineSpan setLine(LineSpan l, for i64 h, to f64 width) {
+        if paras[h].options.ellipsis {
+            return LineFill.truncated(l, through: paras[h].text.span, from: paras[h].advances.span, to: width,
+                                      by: paras[h].ellipsisAdvance)
+        }
+        return LineFill.justified(l, through: paras[h].text.span, to: width) if paras[h].options.align == .justify
+        return l
+    }
+
+    /// The lines of paragraph `handle` no wider than `width` where UAX #14 allows (`LineFill`): a piece wider than
+    /// that gets a line of its own, and a negative or NaN width is 0. Then justified or cut (`TextOptions`).
+    public List<LineSpan> lines(u32 handle, for f64 width) uses alloc {
         let h = i64(handle)
-        var broken = List<TextLine>()
-        let count = paras[h].wordWidth.length
-        return broken if count == 0
-        var from = paras[h].segStart[0]
-        var line = paras[h].wordWidth[0]
-        var until = paras[h].segStart[1] - spaceCount(h, at: 0)
-        for k in 1..count {
-            let gap = paras[h].spaceWidth[k - 1]
-            let word = paras[h].wordWidth[k]
-            if width < 0.0 || line == 0.0 || line + gap + word <= width {
-                line += gap + word
-            } else {
-                broken.append(TextLine { from: from, until: until, width: line })
-                from = paras[h].segStart[k]
-                line = word
-            }
-            until = paras[h].segStart[k + 1] - spaceCount(h, at: k)
+        var result = LineFill.lines(paras[h].text.span, by: paras[h].breaks.span, from: paras[h].advances.span,
+                                    for: fillOptions(h, for: width))
+        let w = width > 0.0 ? width : 0.0
+        for i in 0..result.length {
+            result[i] = setLine(result[i], for: h, to: w)
         }
-        broken.append(TextLine { from: from, until: until, width: line })
-        return broken
-    }
-
-    /// The count of space bytes that end segment `k`.
-    i64 spaceCount(i64 h, at i64 k) {
-        var end = paras[h].segStart[k + 1]
-        var i64 n = 0
-        while end > paras[h].segStart[k] && paras[h].text[end - 1] == 32 {
-            n += 1
-            end -= 1
-        }
-        return n
+        return result
     }
 
     /// The glyphs of paragraph `handle` as `place` advances them: each one's byte offset in the paragraph and its
@@ -187,80 +293,146 @@ public struct PlatformMeasurer : IMeasurer {
         return got
     }
 
-    /// Whether paragraph `handle` runs right to left, so `place` puts its lines against the box's right edge.
-    public bool rtl(u32 handle) => paras[i64(handle)].bidi.baseLevel % 2 == 1
+    /// Whether paragraph `handle` runs right to left (its first U+2029 part does), so `place` puts its lines
+    /// against the box's right edge.
+    public bool rtl(u32 handle) => paras[i64(handle)].parts.length > 0 && paras[i64(handle)].parts[0].bidi.baseLevel % 2 == 1
 
+    /// Min-content fills at width 0, so its width is the widest unbreakable piece under UAX #14 (with any leading
+    /// spaces of its line); max-content breaks only at mandatory breaks. A negative or NaN width is 0. Empty text
+    /// is one line high.
     public Size measure(ref this, u32 paragraph, for Probe probe) {
         let h = i64(paragraph)
         let lh = paras[h].lineHeight
-        var widest = 0.0
-        var i64 words = 0
-        for w in paras[h].wordWidth {
-            widest = w if w > widest
-            words += 1 if w > 0.0
+        var width = probe.inline > 0.0 ? probe.inline : 0.0
+        if probe.mode == .minContent {
+            width = 0.0
+        } else if probe.mode == .maxContent {
+            width = paras[h].total + 1.0
         }
-        let count = paras[h].wordWidth.length
-        switch probe.mode {
-            case .minContent: return Size { inline: widest, block: lh * f64(words > 0 ? words : 1) }
-            default: {}
-        }
-        let limit = probe.mode == .maxContent ? -1.0 : probe.inline
-        var i64 rows = 1
-        var line = count > 0 ? paras[h].wordWidth[0] : 0.0
+        var f = LineFill.make(for: fillOptions(h, for: width))
+        var i64 rows = 0
         var wide = 0.0
-        for k in 1..count {
-            let gap = paras[h].spaceWidth[k - 1]
-            let word = paras[h].wordWidth[k]
-            if limit < 0.0 || line == 0.0 || line + gap + word <= limit {
-                line += gap + word
-            } else {
-                wide = line if line > wide
-                rows += 1
-                line = word
-            }
+        while true {
+            let l = f.fill(paras[h].text.span, by: paras[h].breaks.span, from: paras[h].advances.span) ?? break
+            rows += 1
+            let set = setLine(l, for: h, to: width)
+            wide = set.width if set.width > wide
         }
-        wide = line if line > wide
-        let inline = probe.mode == .definite ? probe.inline : wide
+        rows = 1 if rows == 0
+        let inline = probe.mode == .definite ? width : wide
         return Size { inline: inline, block: lh * f64(rows) }
     }
 
     /// Glyph runs for paragraph `handle` laid out in `box` (device pixels, window coordinates) in `color`: lines
-    /// broken at the box width, each in visual order, starting at the left edge, or the right edge when the
-    /// paragraph's base direction is right to left. The baseline sits at 80% of the line height.
+    /// broken at the box width, each in visual order, starting at the left edge, or the right edge when its BiDi
+    /// paragraph's base direction is right to left. The baseline sits at 80% of the line height. Each line reads
+    /// only the glyphs of its own bytes, found through the per-byte span and glyph indexes. A hyphenated line ends in
+    /// the hyphen, and a cut line the ellipsis, as a run of its own at the line's end edge (the left one for a
+    /// right-to-left paragraph). A justified line spans the box: each of its spaces advances `spacing` more.
     public List<GlyphRun> place(u32 handle, at Rect box, as Rgba color) uses alloc {
         let h = i64(handle)
         var runs = List<GlyphRun>()
         // Layout rounds each box edge to a whole pixel, so the box can be up to a pixel narrower than the width
-        // `measure` gave; breaking at the bare width would wrap a line that was measured as fitting.
-        let found = lines(handle, for: f64(box.w) + 1.0)
+        // `measure` gave; breaking or cutting at the bare width would wrap or cut a line that was measured as
+        // fitting. Justification fills the box itself.
+        var found = LineFill.lines(paras[h].text.span, by: paras[h].breaks.span, from: paras[h].advances.span,
+                                   for: fillOptions(h, for: f64(box.w) + 1.0))
+        for i in 0..found.length {
+            found[i] = setLine(found[i], for: h, to: paras[h].options.ellipsis ? f64(box.w) + 1.0 : f64(box.w))
+        }
         let lh = paras[h].lineHeight
-        let rtl = paras[h].bidi.baseLevel % 2 == 1
         let size = u16(paras[h].size * scale + 0.5)
         var i64 row = 0
+        var i64 part = 0
         for l in found {
+            while part + 1 < paras[h].parts.length && l.from >= paras[h].parts[part].until {
+                part += 1
+            }
+            let base = paras[h].parts[part].start
+            let rtl = paras[h].parts[part].bidi.baseLevel % 2 == 1
             let baseline = f64(box.y) + f64(row) * lh + lh * 0.8
             var pen = rtl ? f64(box.x) + f64(box.w) - l.width : f64(box.x)
-            let visual = paras[h].bidi.line(from: l.from, until: l.until)
+            row += 1
+            if l.hyphenated && rtl {
+                runs.append(endRun(h, ellipsis: false, at: pen, by: baseline, as: color))
+                pen += paras[h].hyphenAdvance
+            }
+            if l.ellipsis && rtl {
+                runs.append(endRun(h, ellipsis: true, at: pen, by: baseline, as: color))
+                pen += paras[h].ellipsisAdvance
+            }
+            if l.until == l.from {
+                runs.append(endRun(h, ellipsis: true, at: pen, by: baseline, as: color)) if l.ellipsis && !rtl
+                continue
+            }
+            let visual = paras[h].parts[part].bidi.line(from: l.from - base, until: l.until - base)
             for r in visual.runs {
+                let rs = base + r.start
+                let ru = base + r.until
+                // The shaped spans under the run, in logical order.
+                var order = List<i64>()
+                var b = rs
+                while b < ru {
+                    let s = paras[h].spanAt[b]
+                    if s < 0 {
+                        b += 1
+                        continue
+                    }
+                    order.append(s)
+                    b = paras[h].spans[s].until
+                }
                 var placed = List<PlacedGlyph>()
                 var u16 font = 0
-                for g in paras[h].glyphs {
-                    continue if g.cluster < r.start || g.cluster >= r.until
-                    if placed.length > 0 && g.font != font {
-                        runs.append(GlyphRun { font: font, size: size, color: color, glyphs: move placed })
-                        placed = List<PlacedGlyph>()
+                for k in 0..order.length {
+                    let s = order[r.level % 2 == 1 ? order.length - 1 - k : k]
+                    let a = rs > paras[h].spans[s].start ? rs : paras[h].spans[s].start
+                    let z = ru < paras[h].spans[s].until ? ru : paras[h].spans[s].until
+                    var lo = paras[h].glyphs.length
+                    var i64 hi = -1
+                    for c in a..z {
+                        let gf = paras[h].glyphFirst[c]
+                        continue if gf < 0
+                        lo = gf if gf < lo
+                        hi = paras[h].glyphLast[c] if paras[h].glyphLast[c] > hi
                     }
-                    font = g.font
-                    placed.append(PlacedGlyph { glyph: g.glyph, x: fixed(pen + g.dx), y: fixed(baseline - g.dy) })
-                    pen += g.advance
+                    continue if hi < lo
+                    for gi in lo..(hi + 1) {
+                        let g = paras[h].glyphs[gi]
+                        continue if g.cluster < a || g.cluster >= z
+                        continue if paras[h].text[g.cluster] == 0xC2 && paras[h].text[g.cluster + 1] == 0xAD
+                        if placed.length > 0 && g.font != font {
+                            runs.append(GlyphRun { font: font, size: size, color: color, glyphs: move placed })
+                            placed = List<PlacedGlyph>()
+                        }
+                        font = g.font
+                        placed.append(PlacedGlyph { glyph: g.glyph, x: fixed(pen + g.dx), y: fixed(baseline - g.dy) })
+                        pen += g.advance
+                        pen += l.spacing if paras[h].text[g.cluster] == 32 && gi == paras[h].glyphFirst[g.cluster]
+                    }
                 }
                 if placed.length > 0 {
                     runs.append(GlyphRun { font: font, size: size, color: color, glyphs: move placed })
                 }
             }
-            row += 1
+            runs.append(endRun(h, ellipsis: false, at: pen, by: baseline, as: color)) if l.hyphenated && !rtl
+            runs.append(endRun(h, ellipsis: true, at: pen, by: baseline, as: color)) if l.ellipsis && !rtl
         }
         return runs
+    }
+
+    /// The hyphen of paragraph `h`, or its ellipsis, as one run with its pen at `x` on `baseline`.
+    GlyphRun endRun(i64 h, bool ellipsis, at f64 x, by f64 baseline, as Rgba color) uses alloc {
+        var placed = List<PlacedGlyph>()
+        var pen = x
+        var u16 font = 0
+        let n = ellipsis ? paras[h].ellipsisGlyphs.length : paras[h].hyphen.length
+        for k in 0..n {
+            let g = ellipsis ? paras[h].ellipsisGlyphs[k] : paras[h].hyphen[k]
+            font = g.font
+            placed.append(PlacedGlyph { glyph: g.glyph, x: fixed(pen + g.dx), y: fixed(baseline - g.dy) })
+            pen += g.advance
+        }
+        return GlyphRun { font: font, size: u16(paras[h].size * scale + 0.5), color: color, glyphs: move placed }
     }
 }
 
