@@ -5,7 +5,7 @@
 //       unpainted (stale: the window grown before its content was drawn at the new size).
 //
 //   fling <pid> <gesture> <prefix>     gesture: slow (600 pt in 1.5 s), fast (600 pt in 100 ms), stop (a fling that
-//                                      stops dead), shake (back and forth fast, 5 times), edge (fast, past the screen's
+//                                      stops dead), shake (back and forth fast, 5 times), edge (fast, past the screens'
 //                                      right edge). Writes <prefix>-mid.png (a screencapture taken mid-drag, button
 //                                      held), and prints one JSON object: frames recorded, lag frames (stale over 1
 //                                      pt), the widest stale strip, the ms from the last drag to the final width
@@ -43,6 +43,8 @@ func cgRect(_ s: NSScreen) -> CGRect { CGRect(x: s.frame.minX, y: mainTop - s.fr
 func cgVisible(_ s: NSScreen) -> CGRect { CGRect(x: s.visibleFrame.minX, y: mainTop - s.visibleFrame.maxY, width: s.visibleFrame.width, height: s.visibleFrame.height) }
 guard let screen = NSScreen.screens.first(where: { cgRect($0).contains(CGPoint(x: r.midX, y: r.midY)) }) else { fail("the window is on no screen") }
 let sr = cgRect(screen), vis = cgVisible(screen)
+// The right edge of all the screens: an edge drag may cross onto another display, as AppKit's does, not past them all.
+let outerX = NSScreen.screens.map { cgRect($0).maxX }.max()!
 let scale = screen.backingScaleFactor
 let refresh = Double(screen.maximumFramesPerSecond)
 let corner = CGPoint(x: r.maxX - 2, y: r.maxY - 2)
@@ -67,7 +69,7 @@ case "stop": line((0, 0), (room, 0), ms: 80, n: 10, ease: true)
 case "shake":
   var at = (0.0, 0.0)
   for i in 0..<10 { let to = i % 2 == 0 ? (room, 0) : (room / 4, 0.0); line(at, to, ms: 60, n: 7); at = to }
-case "edge": line((0, 0), (Double(sr.maxX - corner.x + 300), 0), ms: 100, n: 12)
+case "edge": line((0, 0), (Double(outerX - corner.x + 300), 0), ms: 100, n: 12)
 default: fail("no gesture \(gesture)", 2)
 }
 
@@ -192,7 +194,7 @@ var dropped = 0
 var t = t0 + period
 let inDrag = times.filter { $0 <= tLast + period }
 while t <= tLast + period { if !inDrag.contains(where: { $0 > t - period && $0 <= t }) { dropped += 1 }; t += period }
-print("{\"gesture\":\"\(gesture)\",\"drag_ms\":\(Int((tLast - t0) * 1000)),\"start\":\"\(Int(r.width))x\(Int(r.height))\",\"end\":\"\(Int(held.width))x\(Int(held.height))\",\"frames\":\(frames),\"lag_frames\":\(lag),\"max_stale_pt\":\(worst),\"settle_ms\":\(Int(settleMs)),\"dropped\":\(dropped),\"past_screen_pt\":\(Int(max(0, r.minX + held.width - sr.maxX))),\"refresh\":\(Int(refresh)),\"content\":\"\(rgb(content))\"}")
+print("{\"gesture\":\"\(gesture)\",\"drag_ms\":\(Int((tLast - t0) * 1000)),\"start\":\"\(Int(r.width))x\(Int(r.height))\",\"end\":\"\(Int(held.width))x\(Int(held.height))\",\"frames\":\(frames),\"lag_frames\":\(lag),\"max_stale_pt\":\(worst),\"settle_ms\":\(Int(settleMs)),\"dropped\":\(dropped),\"past_screen_pt\":\(Int(max(0, r.minX + held.width - outerX))),\"refresh\":\(Int(refresh)),\"content\":\"\(rgb(content))\"}")
 // The recorded row of every frame, stacked top to bottom (6 pixels each): a stale strip shows as a white wedge
 // between the content's right end and the window's edge.
 do {
