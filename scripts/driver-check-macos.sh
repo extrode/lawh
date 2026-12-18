@@ -8,6 +8,11 @@
 #       after, read only; nothing here writes it), and driver input reaches only the app under test (R9): a second
 #       demo, a sentinel on its own channel, must log no input event during the run, and no app of this run may
 #       become the frontmost app. What cannot be checked here is printed as a manual step.
+#       Spec 007 R11 (T13): every reachable spec 006 macOS case of tests/driver/edit-mac-cases.json (written by
+#       tools/edit/gen-catalogue.byn, checked fresh here) runs through lawh-driver (driver/edit/main.byn) on a fresh caret
+#       demo; the field's text and selection (AX value and AXSelectedTextRange) must be the case's start after its setup
+#       and its expected state after its input. Prints pass or fail per row and the totals; a case marked expectedFail
+#       (a spec 006 bug with a work/todo.md entry) counts apart, and fails the run if it passes.
 #       Needs the Accessibility grant (System Settings > Privacy & Security > Accessibility). Do not type, click or
 #       move the pointer over the demo windows while it runs. macOS only.
 #
@@ -30,6 +35,7 @@ build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 build driver/check/main.byn "$dir/check"
 build tools/driver/pasteboard.byn "$dir/pasteboard"
+build driver/edit/main.byn "$dir/edit"
 driver=$(bash scripts/build-driver.sh "$dir/lawh-driver")
 
 # The cases are ui-check's, read from it, so the two never drift apart.
@@ -146,6 +152,68 @@ else
   echo "driver-check: compose: skipped, keyboard layout is ${layout:-unknown}, not US or ABC" >&2
 fi
 
+# R11: the spec 006 mac cases. The cases file must be what gen-catalogue writes now.
+mkdir -p "$dir/gen/driver"
+"$bayan" run tools/edit/gen-catalogue.byn -- --tests "$dir/gen" >>"$log" 2>&1 || { tail -5 "$log" >&2; echo "driver-check: gen-catalogue failed" >&2; exit 1; }
+for f in edit-catalogue-cases.test.byn driver/edit-mac-cases.json; do
+  if ! cmp -s "$dir/gen/$f" "tests/$f"; then
+    echo "driver-check: tests/$f is not what tools/edit/gen-catalogue.byn writes; regenerate it" >&2
+    failed+=("fresh:$f")
+    fail=1
+  fi
+done
+if ! python3 -I -u -c '
+import json, subprocess, sys
+edit, driver, demo, board, times = sys.argv[1:6]
+d = json.load(open("tests/driver/edit-mac-cases.json", encoding="utf-8"))
+cases, unreachable, rows = d["cases"], d["unreachable"], d["rows"]
+if len(cases) + len(unreachable) != rows:
+    sys.exit(print(f"driver-check: edit: {len(cases)} cases and {len(unreachable)} unreachable rows are not the {rows} macOS rows"))
+passed = failed = xfail = 0
+with open(times, "a") as t:
+    for c in cases:
+        cid, todo = c["id"], c.get("expectedFail", "")
+        steps = [json.dumps(s, ensure_ascii=False) for s in c["setup"] + c["input"]]
+        try:
+            out = subprocess.run([edit, driver, demo, board, str(len(c["setup"]))] + steps,
+                                 capture_output=True, text=True, timeout=180).stdout.splitlines()
+        except subprocess.TimeoutExpired:
+            out = ["FAIL timed out after 180 s"]
+        got = {}
+        for line in out:
+            f = line.split(" ")
+            if f[0] in ("start", "end") and len(f) == 4:
+                got[f[0]] = (bytes.fromhex(f[1]).decode("utf-8"), [int(f[2]), int(f[3])])
+            elif f[0] == "time" and len(f) == 2:
+                t.write("edit-cases " + f[1] + "\n")
+        why = next((l[5:] for l in out if l.startswith("FAIL ")), "")
+        want_start = (c["start"]["text"], c["start"]["selection"])
+        want_end = (c["expected"]["text"], c["expected"]["selection"])
+        got_start, got_end = got.get("start"), got.get("end")
+        if not why and got_start != want_start:
+            why = f"after the setup the field is {got_start!r}, not the start {want_start!r}"
+        if not why and got_end != want_end:
+            why = f"the field is {got_end!r}, expected {want_end!r}"
+        if why and todo:
+            xfail += 1
+            print(f"driver-check: edit {cid}: expected fail ({todo}): {why}")
+        elif why:
+            failed += 1
+            print(f"driver-check: edit {cid}: FAIL: {why}", file=sys.stderr)
+        elif todo:
+            failed += 1
+            print(f"driver-check: edit {cid}: FAIL: passes but is marked expectedFail ({todo})", file=sys.stderr)
+        else:
+            passed += 1
+            print(f"driver-check: edit {cid}: pass")
+print(f"driver-check: edit: {rows} macOS rows: {len(cases)} reachable, {len(unreachable)} unreachable; "
+      f"{passed} passed, {failed} failed, {xfail} expected-fail")
+sys.exit(1 if failed else 0)
+' "$dir/edit" "$root/$driver" "$root/$dir/bidi-caret" "$board.edit" "$dir/times.txt"; then
+  failed+=("edit-cases")
+  fail=1
+fi
+
 kill "$sampler" 2>/dev/null || true
 wait "$sampler" 2>/dev/null || true
 echo quit >&3
@@ -210,7 +278,7 @@ driver-check: manual step (not checked here): keep a text editor frontmost and t
 EOF
 
 if [[ $fail == 0 ]]; then
-  echo "driver-check: PASS (${#cases[@]} ui-check scripts and compose)"
+  echo "driver-check: PASS (${#cases[@]} ui-check scripts, compose and the spec 006 mac cases)"
 else
   echo "driver-check: FAIL: ${failed[*]:-}" >&2
   exit 1

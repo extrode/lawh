@@ -240,3 +240,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-18 Off-screen `--keys cmd-2`/`cmd-3 --snapshot` stays English (Arabic and pseudo): the Arabic catalog loads on a task that never finishes off-screen; `gallery-ar.png` needed a real window (`--ui-script cmd-2,wait:800`).
 - 2026-12-18 `budget/` has no row in AGENTS.md; add one or move it to `docs/specs/011-standard-controls/budget/` (011-plan.md:139; update scripts/budget-macos.sh and docs/architecture/008-localization.md:67).
 - 2026-12-18 `src/kit/io/save.byn:57` comment still names the private Linux host; reword to "the Linux x64 test host".
+- 2026-12-18 `chore/worker-007-t13` merged in the branch cleanup (driver `selection` on Element, stable re-read, `driver/edit`, `tests/driver/edit-mac-cases.json` fresh); `bayan test` passes, `scripts/driver-check-macos.sh` (needs a GUI session) not run since, so 007 T13 stays open.
