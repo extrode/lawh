@@ -53,6 +53,12 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/native-check.sh` | checks kit.platform's native backend (Bayān FFI, src/kit/platform/macos/appkit.byn) against the Swift stand-in host: |
 | `scripts/native-rounded-macos.sh` | spec 011 T10 native rounded corners: builds driver/rounded (one fillRoundedRect through the AppKit host: a |
 | `scripts/release-check.sh` | every release gate on the checked-out commit (plan docs/plans/2026-12-18-010-release-0-1-0.md): the full |
+| `scripts/release/cut.sh` | prepares release X.Y.Z in the working tree (docs/releasing.md): CHANGELOG.md's `## [Unreleased]` body becomes |
+| `scripts/release/notes.sh` | prints release X.Y.Z's GitHub notes: a short header (what Lawh is, how to pin vX.Y.Z, the Bayān it needs, the |
+| `scripts/release/package.sh` | builds release X.Y.Z's assets into dist/ from a checkout at tag vX.Y.Z: lawh-X.Y.Z-src.tar.gz (git archive of |
+| `scripts/release/preflight.sh` | refuses to ship X.Y.Z unless the tree is clean, on branch release/X.Y.Z, tag vX.Y.Z is free, CHANGELOG.md has |
+| `scripts/release/ship.sh` | ships release X.Y.Z from branch release/X.Y.Z (docs/releasing.md): preflight, merge to main --no-ff, annotated |
+| `scripts/release/version.sh` | sourced by scripts/release/*: where Lawh states its version. package.byn's `version: "X.Y.Z"` is the source; |
 | `scripts/style-compile.sh` | run tools/style/compile.byn (spec 005 R12a). Bayān 0.4.4 scripts find modules only next to the entry file, |
 | `scripts/ui-check-macos.sh` | UI checks on the real macOS event path (docs/architecture/004-ui-testing.md, layer 3). Each case runs a demo |
 | `scripts/ui-fuzz-macos.py` | ui-fuzz-macos.py [runs] (default 50): drives the caret demo's real window with seeded random scripts (keys and typed text, |
