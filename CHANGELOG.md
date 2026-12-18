@@ -36,6 +36,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   English.
 - Gallery sections stand 24 pt apart (new `.sections` class in the default look), wider than the 8 pt between
   controls inside one, so a section no longer runs into the next heading. Golden `gallery-en` re-recorded.
+- The gallery asks for ticks only while its progress bar shows (now-public `Ui.onScreen`) and motion is allowed, so
+  it no longer lays out and paints at the tick rate while idle with the bar out of view.
 
 ## [0.1.0] — 2026-12-18
 
