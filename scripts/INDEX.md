@@ -67,7 +67,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/release/version.sh` | sourced by scripts/release/*: where Lawh states its version. package.byn's `version: "X.Y.Z"` is the source; |
 | `scripts/site-build.mjs` | build the website (lawh.extrode.com) from site/content/ into an output directory, default dist/site/. |
 | `scripts/site-build.sh` | build the website (lawh.extrode.com) from site/ into dist/site/, then check every internal link. |
-| `scripts/site-check-examples.sh` | (no what: header) Compiles the whole-file Bayān examples in site/content: every ```swift block whose first line is a path comment |
+| `scripts/site-check-examples.sh` | compile the whole-file Bayān examples on the website (site/content) against this Lawh. |
 | `scripts/site-check-links.mjs` | check every internal link in the built site: each href and src that is not external names a file in the |
 | `scripts/site-crops.sh` | cut the per-control pictures in site/assets/controls/ out of the gallery screenshot |
 | `scripts/site-preview.sh` | build the website and serve it at http://localhost:8000 (or the port given) until Ctrl-C. |
