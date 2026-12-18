@@ -168,7 +168,7 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   view-row holds dropped on a mid-build reversal; tests in T9c and T10d (pending re-review).
 - [ ] T2a Laws L054–L056 as `docs/laws/<NNN>-<slug>.md`, `status: proposed` (scope `src/kit/ui/control/grid-keys.byn`,
   `grid-order.byn`).
-- [ ] T3a Streaming CSV reader for the demo (RFC 4180, UTF-8, batches of ≥ 1 screen of rows into `rowsChanged`), and
+- [x] T3a Streaming CSV reader for the demo (RFC 4180, UTF-8, batches of ≥ 1 screen of rows into `rowsChanged`), and
   a fixture writer for the file-browser columns (name, size, kind, modified, 1M and 10M rows; names with digit
   runs, case, Arabic). Check: Flat's 255 MB sample reads to 1,004,894 rows × 28.
 - [x] T8a `grid-keys.byn`: first check that a frozen list can cross to the compute pool on Bayān 0.5.6 (else fixed
