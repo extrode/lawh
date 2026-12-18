@@ -11,6 +11,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+### Added
+- UI test kit (spec 014 T7): `UiStep` values, `UiSteps.script`/`parse` step lines, and `ui.run`/`ui.tryRun`/`ui.tape()`.
+
 ## [0.1.0] — 2026-12-18
 
 The first tagged Lawh, a **macOS developer preview** (plan `docs/plans/2026-12-18-010-release-0-1-0.md`): a Bayān
