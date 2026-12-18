@@ -37,6 +37,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Fixed
+- Typing and event handling: a window redraws only the frame's damage over the pixels it kept (the whole window
+  before), and the hidden input view keeps one letter instead of up to 256 bytes. Gallery typing per key and the
+  3,103-event run, against AppKit's twin, in `benchmarks/runs/2026-12-18-parity.jsonl`.
 - macOS: an idle window no longer wakes. CPU over 5 idle seconds fell from 13.3 ms to 0.4 ms (AppKit: 0.5 ms). The accessibility tree now matches AppKit's: one `AXTextArea` for a text area, no title child under a button, labeled scroll bars. Items only Lawh exposed fell from 19 to 2.
 - A fast live resize no longer shows the window ahead of its contents: the new frame now waits in one Core Animation
   transaction for the program's frame at that size, as AppKit's own resize does. A fast drag on Midad showed undrawn
