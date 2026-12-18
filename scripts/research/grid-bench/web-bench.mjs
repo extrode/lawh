@@ -10,7 +10,7 @@ const GRIDS = process.env.GRIDS || `${os.homedir()}/Developer/research/grids`;
 const require = createRequire(`${GRIDS}/package.json`);
 const puppeteer = require("puppeteer-core");
 const CHROME = process.env.CHROME ||
-  `${os.homedir()}/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium`;
+  `${os.homedir()}/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing`;
 const args = process.argv.slice(2);
 const rows = (args.find((a) => a.startsWith("--rows=")) || "--rows=1000000").slice(7);
 const rtl = args.includes("--rtl");
@@ -18,7 +18,12 @@ const names = args.filter((a) => !a.startsWith("--"));
 const all = ["ag-grid", "glide", "slickgrid", "revogrid", "tanstack", "handsontable", "perspective"];
 const PORT = process.env.PORT || 5199;
 
-const rss = (pid) => { try { return Number(execSync(`ps -o rss= -p ${pid}`).toString().trim()) / 1024; } catch { return 0; } };
+/** RSS in MB of the renderer processes the browser `pid` started (the page's renderer holds the grid). */
+const rendererRss = (pid) => { try {
+  return execSync("ps -A -o ppid=,rss=,command=").toString().split("\n").map((l) => l.trim().split(/\s+/))
+    .filter((f) => Number(f[0]) === pid && f.slice(2).join(" ").includes("--type=renderer"))
+    .reduce((m, f) => Math.max(m, Number(f[1]) / 1024), 0);
+} catch { return 0; } };
 function stats(d) {
   const s = [...d].sort((a, b) => a - b), q = (p) => s[Math.min(s.length - 1, Math.floor(s.length * p))];
   const period = 1000 / 60;
@@ -36,12 +41,10 @@ for (const name of names.length ? names : all) {
     const cdp = await page.createCDPSession();
     await cdp.send("Performance.enable");
     let peakHeap = 0, peakRss = 0, stop = false;
-    const rendererPid = async () => { const { processInfo } = await cdp.send("SystemInfo.getProcessInfo").catch(() => ({ processInfo: [] }));
-      return processInfo.filter((p) => p.type === "renderer").map((p) => p.id); };
     const sample = async () => { while (!stop) {
       const m = await cdp.send("Performance.getMetrics").catch(() => null);
       const h = m?.metrics.find((x) => x.name === "JSHeapUsedSize")?.value || 0; peakHeap = Math.max(peakHeap, h / 1048576);
-      for (const pid of await rendererPid()) peakRss = Math.max(peakRss, rss(pid));
+      peakRss = Math.max(peakRss, rendererRss(browser.process().pid));
       await new Promise((r) => setTimeout(r, 200)); } };
     const t0 = Date.now();
     await page.goto(`http://localhost:${PORT}/${name}/?rows=${rows}${rtl ? "&rtl" : ""}`, { waitUntil: "domcontentloaded", timeout: 600_000 });
@@ -49,10 +52,12 @@ for (const name of names.length ? names : all) {
     await page.waitForFunction(() => window.__bench && window.__bench.readyMs > 0, { timeout: 600_000, polling: 100 });
     out.firstPaintMs = await page.evaluate(() => window.__bench.readyMs);
     out.wallFirstPaintMs = Date.now() - t0;
-    out.fling = stats(await page.evaluate(() => window.__bench.scroll("fling")));
-    out.drag = stats(await page.evaluate(() => window.__bench.scroll("drag")));
+    // a scroll that never moved would look perfectly smooth: keep how far the drag got (1 = bottom) and the range
+    const f = await page.evaluate(() => window.__bench.scroll("fling")), d = await page.evaluate(() => window.__bench.scroll("drag"));
+    out.fling = stats(f.deltas ?? f);
+    out.drag = { ...stats(d.deltas ?? d), reach: +(d.reach ?? NaN).toFixed(3), rangePx: Math.round(d.max ?? NaN) };
     for (const op of ["sort", "filter", "unfilter", "edit", "resize", "move"])
-      out[op + "Ms"] = await page.evaluate((o) => window.__bench[o]().catch?.((e) => "err " + e) ?? window.__bench[o](), op).catch((e) => "err " + String(e).slice(0, 80));
+      out[op + "Ms"] = await page.evaluate(async (o) => { try { return await window.__bench[o](); } catch (e) { return "err " + String(e).slice(0, 80); } }, op);
     const ax = await cdp.send("Accessibility.getFullAXTree").catch(() => ({ nodes: [] }));
     const roles = {}; for (const n of ax.nodes) { const r = n.role?.value; if (["grid", "table", "treegrid", "row", "gridcell", "cell", "columnheader"].includes(r)) roles[r] = (roles[r] || 0) + 1; }
     out.ax = roles;
