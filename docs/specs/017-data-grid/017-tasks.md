@@ -148,6 +148,8 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
 - [x] T1a Revision 2 of spec, plan and tasks; study 020 (Flat, the File Pilot prototypes, Dalil).
 - [x] T1b Revision 2 after Neon's review (NO-GO, seven points): R45–R50 rewritten, R58, R53 safety rules, laws
   L054–L056; response in the plan.
+- [x] T1c Third review fixes (NO-GO, four points): R46's build (group as a partition, the wide rank lane in the
+  slab, equal-prefix runs), R45 and R37 key memory, R58 current state at apply; response in the plan.
 - [ ] T2a Laws L054–L056 as `docs/laws/<NNN>-<slug>.md`, `status: proposed` (scope `src/kit/ui/control/grid-keys.byn`,
   `grid-order.byn`).
 - [ ] T3a Streaming CSV reader for the demo (RFC 4180, UTF-8, batches of ≥ 1 screen of rows into `rowsChanged`), and
@@ -159,8 +161,11 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   f64 mapping. A Swift tool sorts the corpus with `localizedStandardCompare:` and the differences go to
   `benchmarks/reports/`. Proves R45, L054; records key µs and key bytes per name.
 - [ ] T8b Orders in `grid-order.byn`: the slab pool (fixed, recycled, never dropped; allocation count flat over 1,000
-  sorts with evictions), `tieRank`, the packed build (narrow and wide, sequential pack, in-place MSD, in-cache LSD,
-  text run fix-up; a test that grouping survives every key), runs bitset, free and run-wise reversal, the O(1) fast
+  sorts with evictions), `tieRank`, the packed build (group partition in the pack, narrow and wide with the rank
+  lane in the slab, in-place MSD, in-cache LSD, text run fix-up with the common-prefix skip and in-place recursion
+  on later arena bytes; tests that grouping survives every key including a full-range `i64` and `f64` under groups,
+  that 1M names sharing a 20-byte prefix, all but ten sharing one, and 100k equal names sort correctly with the
+  bucket scratch never over 1 MB, timed against R46's worst cases), runs bitset, free and run-wise reversal, the O(1) fast
   path with binary-searched selection, the one-pass arrange (filter, group headers, selection and identity remap),
   `GridOrderView`. Proves R46, R47, R49, L055 (against a reference sort, and Dalil's `arranged()` on ASCII names);
   records `perm_build_ms`, `sort_cached_ms`, `sort_reverse_ms` headless at 1M and 10M, which re-set R44's numbers.
@@ -173,7 +178,8 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   generation check with inline re-remap, the top-row anchor, sorting during a stream. Tests: R58's test (1M rows in
   100 shuffled batches into a name-sorted view; selected, anchor, active and editor model ids, editor text and caret
   unchanged after every merge; ⇧-click range equal to a reference sort's); a click landing between a pool pass and
-  its application is kept; the first frame after the first batch. Proves R50, R58, L056 (fuzz); records
+  its application is kept; a scroll, an editor opened and an edit cancelled in that gap are kept, with hover under
+  the pointer (R58, third review); the first frame after the first batch. Proves R50, R58, L056 (fuzz); records
   `reorder_ms`.
 - [ ] T11a Cell decorations (`marks`: icon, bar, dots) in `grid-paint` and the window cache, LTR and RTL goldens, R7
   cut with decorations. Proves R54.
