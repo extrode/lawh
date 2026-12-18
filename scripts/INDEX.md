@@ -57,6 +57,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/look-check-macos.sh` | real-window checks of driver/look from outside the process (docs/architecture/004-ui-testing.md, "Outside |
 | `scripts/native-check.sh` | checks kit.platform's native backend (Bayān FFI, src/kit/platform/macos/appkit.byn) against the Swift stand-in host: |
 | `scripts/native-rounded-macos.sh` | spec 011 T10 native rounded corners: builds driver/rounded (one fillRoundedRect through the AppKit host: a |
+| `scripts/parity-check-macos.sh` | native parity, spec 016 (macOS slice): Lawh's controls gallery against its AppKit and SwiftUI twins |
 | `scripts/perf-check.sh` | memory and speed release gate: measures each metric in testdata/perf/budgets.txt and fails any over its |
 | `scripts/release-check.sh` | every release gate on the checked-out commit (plan docs/plans/2026-12-18-010-release-0-1-0.md): the full |
 | `scripts/release/cut.sh` | prepares release X.Y.Z in the working tree (docs/releasing.md): CHANGELOG.md's `## [Unreleased]` body becomes |
@@ -73,6 +74,9 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/research/editor-bench/web-bench.mjs` | drive the CodeMirror 6 harness in Playwright's Chromium (headed, so frames are real): per file, open time, |
 | `scripts/research/editor-bench/web-build.sh` | bundle the CodeMirror 6 harness (web/cm6-entry.js) with esbuild into $R/codemirror/app/, linking $R/files. |
 | `scripts/research/editor-bench/web/cm6-entry.js` | CodeMirror 6 harness: opens ?file=<name> from ./files, exposes window.bench() for web-bench.mjs. |
+| `scripts/research/grid-bench/native-bench.sh` | data grid research (docs/architecture/015): builds and benches the native candidates in |
+| `scripts/research/grid-bench/web-bench.mjs` | data grid research (docs/architecture/015): benches each web grid under ~/Developer/research/grids/<name>/ in |
+| `scripts/research/grid-bench/web-serve.sh` | data grid research (docs/architecture/015): serves every web candidate in ~/Developer/research/grids with vite |
 | `scripts/site-build.mjs` | build the website (lawh.extrode.com) from site/content/ into an output directory, default dist/site/. |
 | `scripts/site-build.sh` | build the website (lawh.extrode.com) from site/ into dist/site/, then check every internal link. |
 | `scripts/site-check-examples.sh` | compile the whole-file Bayān examples on the website (site/content) against this Lawh. |

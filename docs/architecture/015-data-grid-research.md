@@ -1,0 +1,182 @@
+# 015 — Data grid research: how Lawh gets a fast grid for Dalil
+
+2026-12-18. Question: build Lawh's virtualized table (M3, Dalil's first ask) ourselves, or port one? Answer: **build it
+on Lawh**, taking the techniques below. Natively drawn text with no per-cell objects was the only design that held
+every frame at 1M and at 10M rows.
+
+## What Dalil needs
+
+From `dalil/docs/architecture/001-overview.md`, its todo, and the 12-18 handoff: a details list with columns sized
+and aligned, sort by column, filter as you type, group by kind or size, hidden-file toggle, selection (click,
+⇧-click, ⌘-click, ⌘A, arrows), inline rename, Arabic names and RTL, and File Pilot's speed and memory as the bar.
+A file explorer rarely has more than 10^5 rows, but flattened hierarchies and search results can reach 10^6. The
+owner set 1M × 30 as the test, with 10M where a candidate can take it.
+
+## Setup
+
+- Everything is under `~/Developer/research/grids/` (outside the repo). `./play.sh list`, `./play.sh <name>`
+  (`--10m`, `--rtl`) and `./play.sh all` open the candidates side by side.
+- One dataset: `common/data.js` (Swift port `common/Data.swift`). `cell(r, c)` is a pure hash of row and column, so
+  every candidate shows the same 1M × 30 table: ints, floats, dates, bools, Latin and Arabic strings, and mixed
+  Arabic, digits and Latin in `notes_ar` (BiDi). There is no file to load, so a 10M variant costs nothing.
+- The same scroll script everywhere, driven once per frame (CADisplayLink natively, `requestAnimationFrame` on the
+  web): **fling**, 24 000 pt/s decaying 0.95 a frame for 2.5 s; **drag**, the scrollbar thumb dragged top to bottom
+  in 2 s, so each frame lands about 8 000 rows further and every visible row is new.
+- The same operations: sort `amount` descending; filter `city_ar == "القاهرة"` (1/12 of the rows); clear the
+  filter; edit one cell; widen one column; move one column. Each is timed until the frame it causes is drawn.
+- Machine: MacBook Pro M1 Max, macOS 26.6, 60 Hz display (16.7 ms frames), window 1400 × 900 pt.
+- Scripts, kept in this repo: `scripts/research/grid-bench/native-bench.sh` (native),
+  `web-serve.sh` and `web-bench.mjs` (web, Playwright's Chromium driven over CDP).
+
+## Numbers (1M rows × 30, 60 Hz)
+
+"Dropped" counts vsyncs missed during the run: fling has 150 frames, drag has 120.
+
+| Candidate | First paint | Fling p50 / p99, dropped | Drag p50 / p99, dropped | Sort | Filter | Edit | Resize | Move | Peak memory |
+|---|---|---|---|---|---|---|---|---|---|
+| **CoreText prototype** (own design, Swift) | 0.31 s warm | 16.7 / 16.7 ms, **1** | 16.7 / 16.7 ms, **0** | 168 ms | 11 ms | 8 ms | 9 ms | 8–17 ms | 151 MB |
+| CoreText prototype, **10M** rows | 0.35 s | 16.7 / 16.7 ms, 0 | 16.7 / 16.7 ms, 0 | 1.8 s | 38 ms | 9 ms | 8 ms | 8 ms | 241 MB |
+| egui `TableBuilder` (Rust) | 0.17 s | 10 / 17 ms, 3 | 10 / 14 ms, 0 | – | – | – | – | – | 109 MB |
+| egui, 10M | 0.16 s | 10 / 16 ms, 4 | 12 / 14 ms, 0 | – | – | – | – | – | – |
+| NSTableView, view-based (NSTableCellView, Auto Layout) | 1.1 s | 16.7 / 102 ms, 36 | 101 / 142 ms, **99** | 594 ms | 459 ms | 1.5 ms | 54 ms | 32 ms | 282 MB |
+| NSTableView, frame-based NSTextField cells | 0.9 s | 16.7 / 79 ms, 29 | 77 / 91 ms, **93** | 354 ms | 208 ms | 2.2 ms | 49 ms | 27 ms | 146 MB |
+| NSTableView, frame-based cells, 10M | 1.0 s | 16.7 / 75 ms, 23 | 73 / 106 ms, **92** | 1.8 s | 214 ms | 1.8 ms | 44 ms | 26 ms | 273 MB |
+| SwiftUI `Table`, **100k** rows (1M did not finish in 5 min) | 1.1–1.7 s | 16.7 / 223–258 ms, 63–69 | 216–230 / 335–347 ms, **110** | 32–33 s | 9.5–9.7 s | 97–101 ms | – | 28–31 ms | 476–479 MB |
+| Web: AG Grid, Glide, SlickGrid, RevoGrid, TanStack, Handsontable, Perspective | not measured | | | | | | | | |
+
+Notes on the numbers:
+
+- First paint is process start to the first drawn frame. A freshly built binary's first launch adds about 1 s (the
+  system scans it); the table uses warm runs.
+- egui's frames are not paced to vsync (eframe redraws as fast as it is asked), so its p50 sits under 16.7 ms. Its
+  table shows the same 30 columns, but only 3 kinds of data (id, Arabic city, number), and it has no sort, filter,
+  edit or column move: those would be app code over an index array, as in the prototype.
+- Edit, resize and move time only the commit and its drawn frame. No keystroke is typed into an editor.
+- NSTableView's sort and filter time is mostly `reloadData`, not the sort: the same index-array sort costs 168 ms in
+  the prototype. Its fling holds 60 fps while rows trickle in and drops frames once whole screens change; the drag
+  changes every visible row every frame and runs at 6–10 fps. That is the cost of a view per cell (about 500
+  live cells on screen), even with reuse.
+- SwiftUI `Table` diffs its whole row array on every change: 33 s to sort 100k rows. It is not a candidate at this size.
+- Raw JSON: run the scripts; each prints one line per candidate.
+
+### Not measured, and why
+
+- **The seven web grids.** Their pages are written (`ag-grid/`, `glide/`, `slickgrid/`, `revogrid/`, `tanstack/`,
+  `handsontable/`, `perspective/`, all on the shared `common/bench.js` protocol), and `web-bench.mjs` measures them in
+  Playwright's Chromium. The npm registry crawled at 14–21 KiB/s with dropped requests during the session, and
+  `pnpm install` did not finish in 40 minutes. Run `web-serve.sh`, then `node web-bench.mjs`, and add the rows.
+  Their ranking is not likely to change the recommendation. None of them can run inside Lawh: each is a
+  JavaScript/DOM or JavaScript/canvas program, so only its techniques can be ported.
+- **Zed `uniform_list` (gpui).** Not built: gpui needs Zed's Metal shader build. Its technique is fully
+  represented by egui and the prototype: uniform row height, so offset → visible range is O(1), and only that range
+  is built each frame.
+- **Lawh itself.** Today's `UiList` (`src/kit/ui/control/list.byn`) is one column; no 30-column table exists to
+  measure yet. The prototype's design is what the Lawh grid would be.
+- **VoiceOver.** Not driven: VoiceOver needs a person. What exists: NSTableView and SwiftUI Table are full AX
+  tables. The prototype and egui expose nothing per cell (egui has AccessKit, but its table cells come out as loose
+  labels). On the web, AG Grid, SlickGrid and Handsontable emit ARIA grid roles; Glide keeps a hidden ARIA table
+  beside its canvas.
+- **RTL and Arabic: not checked by eye in this pass.** Every candidate has an `RTL=1` / `--rtl` switch, but no RTL
+  run was screenshotted or timed. What is known: the AppKit candidates and the prototype shape text with CoreText,
+  so Arabic joins and BiDi runs are ordered. NSTableView mirrors with `userInterfaceLayoutDirection`. The prototype
+  mirrors its column x and keeps the frozen column on the trailing side. egui has no complex-script shaping or BiDi
+  (known upstream limitation), so its Arabic comes out unjoined. Web, from the libraries' docs: AG Grid
+  (`enableRtl`), Handsontable (`layoutDirection`) and RevoGrid (`rtl`) mirror; Glide and Perspective have no RTL
+  mode.
+
+## Candidates
+
+| Candidate | License | Port to Bayān? | Verdict |
+|---|---|---|---|
+| Glide Data Grid | MIT | Ideas only (TS + React) | Its techniques are the right ones: tiled canvas, damage regions, a `getCellContent(col, row)` callback and no row objects. |
+| AG Grid Community | MIT (Enterprise is commercial) | Ideas only | Its features set the bar: pinning, column state, an editing model, keyboard navigation. It is DOM-based and heavy. |
+| FINOS Perspective | Apache-2.0 | Ideas only (C++/Rust WASM engine) | A columnar engine with group-by and pivots, which is more than Dalil needs. Its `regular-table` pages data in by viewport. |
+| SlickGrid | MIT | Ideas only | The classic DOM row-recycling design: a DataView keeps an index array over the items. Small and readable. |
+| RevoGrid | MIT | Ideas only | Viewport row and column virtualization with RTL. |
+| TanStack Table + Virtual | MIT | Ideas only | Headless: the row model (sort, filter, group as pure functions) is split from the virtualizer. That split matches Lawh's headless-first design. |
+| Handsontable | Commercial / non-commercial key | Reference only | Spreadsheet editing UX and RTL. Do not copy code. |
+| egui `TableBuilder` | MIT / Apache-2.0 | Rust; nothing to link | Immediate mode with a uniform row height: it built a 10M-row frame in about 10 ms. No Arabic shaping and no AX table. |
+| Zed `uniform_list` (gpui) | Apache-2.0 (gpui) | Rust; ideas only | The same O(1) range technique, drawn on the GPU. |
+| NSTableView | Apple | Not portable | Gives AX, editing, reorder and RTL for free, but a view per cell cannot keep up with fast scrolling. It is the reference for behaviour, not for speed. |
+| SwiftUI Table | Apple | Not portable | Too slow past 10^5 rows. |
+| **Own, on Lawh** | ISL-NC (ours) | Native | Prototype: 0 dropped frames at 10M rows, filter in 11 ms. |
+
+## Recommendation: build it on Lawh
+
+A port is not possible, because no candidate is in Bayān and the useful ones are JavaScript or Rust. It is also not
+needed: the fastest grid measured was the simplest one. It draws the visible cells straight into one surface each
+frame, with no per-cell objects. Lawh already draws its own text with CoreText (Linux: its own shaping), already
+has a pooled virtual `UiList`, and already has a `canvas` control. Take these techniques:
+
+1. **Uniform row height and an O(1) range.** offset / rowHeight gives the first row. No measuring pass, and 10M rows
+   costs the same as 1M. Variable height, if it is ever needed, uses a Fenwick tree of heights (still O(log n)).
+2. **Row and column virtualization.** Lay out and draw only visible rows × visible columns, plus overscan (UiList's
+   4 rows). Column x-offsets are a prefix sum, and a binary search on scrollX finds the first visible column.
+3. **No node per cell.** A grid is one node, or one per visible row at most. It draws cells as display-list text
+   runs, like the prototype's single view, not like NSTableView's 500 views. An editor is the only node at cell level:
+   one `TextField` overlaid on the edited cell.
+4. **Columnar data behind a callback.** The app implements something like `IRows`: `count` plus `text(row, col)`
+   (or a typed cell). It never hands over row objects. Sort and filter produce an **index array** (`List<i32>`) over
+   the source. They run headless in the app (Dalil's `folder.Arrangement` already does) or in a kit helper, and on a
+   `kit.ui.run` task above about 100k rows.
+5. **A shaped-text cache keyed by string.** Data columns repeat values (cities, kinds, extensions). Cache shaped
+   runs in a small LRU (about 4k entries), so a fling reshapes only new strings. The prototype did not cache and
+   still held 16.7 ms, so this is headroom for Bayān's slower string path (it leaks strings until 0.5.7).
+6. **Tiled raster only if needed.** Glide's damage tiles and blitting the scrolled part pay off in a browser. Lawh's
+   frame is already cheap at 1M (see `budget/`); measure before adding tiles.
+7. **Frozen columns and RTL as layout, not special cases.** Frozen columns are drawn last at a fixed x. RTL mirrors
+   the x of every column (`x' = width − x − w`), and the frozen column moves to the right edge. Number cells align to
+   the trailing edge in LTR and to the leading edge in RTL.
+8. **AX table from the visible range.** Expose `NSAccessibilityTable` with `accessibilityRowCount` = count and
+   row/cell elements made on demand for the visible range, the way NSTableView does. Lawh's `kit.ui.access` already
+   builds an AX tree; the grid adds the table, row, cell and column-header roles.
+
+## Budgets for Lawh's grid
+
+Set by the best native numbers above (CoreText prototype, egui), on an M1 Max at 60 Hz, 1M × 30, window 1400 × 900:
+
+| Measure | Budget |
+|---|---|
+| Fling and scrollbar drag | 0 dropped frames in the scripted runs; p99 frame ≤ 16.7 ms at 60 Hz and ≤ 8.3 ms of work at 120 Hz |
+| Frame work for a full new screen (drag) | ≤ 8 ms (half a 60 Hz frame) |
+| First paint, 1M rows | ≤ 350 ms from process start (warm) |
+| Sort 1M rows, one numeric key | ≤ 200 ms, off the UI thread; ≤ 2 s at 10M |
+| Filter 1M rows, one equality | ≤ 20 ms (≤ 50 ms at 10M) |
+| Edit commit to drawn frame | ≤ 10 ms |
+| Column resize or move to drawn frame | ≤ 10 ms per step |
+| Peak memory, grid overhead above the app's data | ≤ 32 MB at 1M rows (the index array is 4 MB); the whole prototype peaked at 151 MB including two sort arrays |
+| 10M rows | Same frame budgets as 1M |
+| RTL/Arabic | Arabic shaped and joined, BiDi `notes_ar` in visual order, columns mirrored, frozen column on the trailing side |
+| VoiceOver | Reads table, row and column headers and cell values; ↑↓←→ move by cell |
+
+## Plan
+
+1. **Spec 015 (the first concrete step):** write `docs/specs/015-table/015-spec.md` from this note. The API extends
+   `IRows` to `ICells`: `count`, `text(row, col)`, an optional `kind(col)` for alignment, and a column model (width,
+   order, frozen, sort indicator). List Dalil's behaviours as requirements, and the budgets above as the acceptance
+   numbers. Then port `grids/common/Data.swift`'s `cell(r, c)` to a Bayān bench fixture under `tests/`, so the
+   budgets are checked by `scripts/budget-macos.sh`.
+2. **Draw path:** a `table` control as one node that draws visible rows × columns as text runs, plus header and
+   frozen column, scroll from the existing `scroll` control. Gate: the 1M/10M drag and fling budgets in a driven
+   window (`driver-scroll-macos.sh` pattern).
+3. **Columns:** resize and move by dragging the header, sort indicator click sends an event to the app, RTL
+   mirroring. Gate: goldens for LTR and RTL, and the resize and move budgets.
+4. **Selection and keys:** reuse `UiList`'s active/anchor model and keys, and add ⌘-click and ⌘A, then cell focus.
+5. **Editing:** one overlaid `TextField`; Return commits and Esc cancels. Dalil's inline rename uses it.
+6. **Accessibility:** AX table, rows and cells for the visible range. Gate: AX tree test plus one manual VoiceOver
+   pass.
+7. **Groups:** section header rows (Dalil's group by kind or size) as rows of a second kind with their own height.
+   Fenwick heights only if two heights cannot stay O(1).
+8. **Linux:** the same draw path through Lawh's Linux text backend.
+
+## Re-running
+
+```
+scripts/research/grid-bench/native-bench.sh 1000000              # all native candidates
+scripts/research/grid-bench/native-bench.sh 10000000 coretext-proto egui
+scripts/research/grid-bench/web-serve.sh &                       # then:
+node scripts/research/grid-bench/web-bench.mjs [ag-grid glide …] [--rows=10m] [--rtl]
+~/Developer/research/grids/play.sh all                           # try them by hand
+```
+
+The screen must be awake and unlocked (see `docs/lessons/for-ai.md`): the bench drives real windows.

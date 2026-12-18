@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Native parity (spec 016, macOS slice): AppKit and SwiftUI twins of the gallery in `native-twins/macos/`, and
+  `scripts/parity-check-macos.sh`, a side-by-side table of perf, look and AX against them. Reports only, no gate yet.
 - Text torture suite (spec 008): UAX #14 line breaking (`LineBreaks.find`, LineBreakTest.txt 19,346/19,346 on
   Unicode 18.0.0), en-US hyphenation (`Hyphenation.mark`, soft hyphen, hyphen glyph), `LineFill` with emergency
   breaks, and `PlatformMeasurer` `TextOptions` (align, hyphenate, ellipsis). Failure taxonomy rows B001–B223 each
