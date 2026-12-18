@@ -64,11 +64,17 @@ for line in open(tsv):
     else:
         load = num(f[3].split("=")[1]); case = f[2]; rest = f[4:]; txt = "\t".join(rest)
         def mrow(metric, v, unit, stat="single", n=1): row(e, case, metric, v, unit, stat, n, load, "r2-act.sh; raw: " + txt[:300])
+        if case.startswith("scroll-") and (len(rest) < 6 or not num(rest[3])):
+            row(e, case + "-" + base(re.search(r"file=(\S+)", txt).group(1) if "file=" in txt else "?"), "scroll_failed", 0, "", "single", 1, load, "r2-act.sh; raw: " + txt[:300]); continue
         if case in ("search-200m", "replace-200m") and len(rest) >= 2 and num(rest[1]) is not None:
             mrow("first_frame_ms", num(rest[0]), "ms"); mrow("last_frame_ms", num(rest[1]), "ms")
-        elif case.startswith("scroll-") and len(rest) >= 6:
-            for i, s in ((0, "median"), (1, "p95"), (2, "max")): mrow("frame_interval_ms", num(rest[i]), "ms", s, int(rest[3]))
-            mrow("hitches", num(rest[4]), "frames"); 
+        elif case.startswith("scroll-") and len(rest) >= 6 and num(rest[3]):
+            fm = re.search(r"file=(\S+)", txt); case = case + "-" + base(fm.group(1)) if fm else case
+            dm = re.search(r"dropped=(\d+)", txt); mf = re.search(r"moving_frames=(\d+)", txt); sp = re.search(r"span_ms=(\d+)", txt)
+            for i, st in ((0, "median"), (1, "p95"), (2, "max")): mrow("frame_interval_ms", num(rest[i]), "ms", st, int(rest[3]))
+            mrow("hitches", num(rest[4]), "frames")
+            if dm: mrow("dropped_frames", num(dm.group(1)), "frames", "single", int(mf.group(1)) if mf else 1)
+            if sp: mrow("moving_span_ms", num(sp.group(1)), "ms")
         elif case == "cursors-1000":
             m = re.search(r"type_first_last_frames=([-\d.]+) ([-\d.]+).*cursors_effective=(\d+).*undo_first_last_frames=([-\d.]+) ([-\d.]+)", txt.replace("\t", " "))
             if m:

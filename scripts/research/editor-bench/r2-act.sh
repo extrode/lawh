@@ -9,7 +9,7 @@
 #                        the last changed frame (midad, sublime, vscode, zed: the editors with a known key flow)
 #         cursors-1000   select all 1000 "foo" in words-1000.txt, type x (1000 edits; ms to last frame), type 9 more
 #                        (10k edits), save and count the lines changed; then ⌘Z once (ms), save, count what undid
-#         scroll-fling / scroll-drag   on log-10m.log: frame intervals while scrolling (p50 p95 max frames hitches hz)
+#         scroll-fling / scroll-drag [file]   on the file (default log-10m.log), after loading settles: frame intervals while scrolling (p50 p95 max frames hitches hz)
 #         memory-edit    10 minutes of scripted editing in ts-100k.ts (type, newline, undo, paste, select-all-matches
 #                        off), then the process tree's footprint; also before
 #         zwj            zwj.txt: → → | on line 1 and ⌫ after the family on line 2; prints both lines as saved
@@ -19,16 +19,16 @@
 #         ax             actprobe axdump of the window (VoiceOver's view)
 # use:  bash scripts/with-screen.sh scripts/research/editor-bench/r2-act.sh zed search-200m
 set -uo pipefail
-e=$1 case=$2
+e=$1 case=$2 file=${3:-}
 . "$(dirname "$0")/r2-lib.sh"
 load=$(sysctl -n vm.loadavg | awk '{print $2}')
 case $case in
-  search-200m|replace-200m) fn=big-200m.txt ;; cursors-1000) fn=words-1000.txt ;; scroll-*) fn=log-10m.log ;;
+  search-200m|replace-200m) fn=big-200m.txt ;; cursors-1000) fn=words-1000.txt ;; scroll-*) fn=${file:-log-10m.log} ;;
   memory-edit) fn=ts-100k.ts ;; zwj) fn=zwj.txt ;; bidi) fn=bidi-caret.txt ;; crlf) fn=crlf-100k.ts ;;
   ime) fn=ts-100k.ts ;; ax) fn=bidi-ar-en.txt ;; *) echo "unknown case $case" >&2; exit 2 ;;
 esac
 d=/tmp/r2-act/$e; rm -rf $d; mkdir -p $d
-case $fn in big-200m.txt|log-10m.log) ln -s "$F/$fn" $d/$fn ;; *) cp "$F/$fn" $d/ ;; esac
+case $fn in big-200m.txt|log-10m.log|ts-100k.ts) ln -s "$F/$fn" $d/$fn ;; *) cp "$F/$fn" $d/ ;; esac
 [ $case = replace-200m ] && { rm $d/$fn; cp "$F/$fn" $d/; }
 f=$d/$fn
 profiles; fair_on; trap 'quit; fair_off; "$B/actprobe" ime off >/dev/null 2>&1' EXIT
@@ -36,11 +36,11 @@ quit; t0=$(now_ms); owner=$(launch "$f")
 read -r win pid < <("$B/winwait" "$owner" "$t0" 60) || true
 [ "${win:-timeout}" = timeout ] && { printf 'act\t%s\t%s\tload=%s\twindow timeout\n' $e $case $load; exit 0; }
 # wait for the open to settle (tree CPU quiet), 30 s cap, so the action is not timed against loading
-quiet=0; last=$(cpu_ms $pid); for i in $(seq 1 120); do sleep 0.25; c=$(cpu_ms $pid); [ $((c-last)) -lt 40 ] && quiet=$((quiet+1)) || quiet=0; last=$c; [ $quiet -ge 4 ] && break; done
+waited=$(settle_wait $pid); dismiss $pid
 k() { "$B/actprobe" keys $pid "$@"; }
 sel_all() { case $e in sublime|midad) echo ctrl+cmd+g ;; *) echo cmd+shift+l ;; esac; }
 save() { k cmd+s sleep:800 >/dev/null; sleep 0.5; }
-out() { printf 'act\t%s\t%s\tload=%s\t%s\n' $e $case $load "$*"; }
+out() { printf 'act\t%s\t%s\tload=%s\t%s\tfile=%s settle_wait=%sms\n' $e $case $load "$*" $fn $waited; }
 case $case in
   search-200m) out "$(k cmd+f sleep:500 mark text:NEEDLE-AT-THE-END enter)" ;;
   replace-200m)

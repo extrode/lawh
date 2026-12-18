@@ -27,15 +27,19 @@ run. The round stopped at its time box with only the open bench done.
 | Footprint after open | Midad 19 MB (TextEdit 37, CotEditor 96, rhun 152) | 19 MB | best |
 | Idle CPU | Midad, TextEdit, CotEditor 0% | 0% | tied best |
 | big-200m open, footprint | see the report (partial) | 386 ms cold, 227 MB | see report |
-| Typing to screen, ts-100k (median, 60 Hz display) | Midad and TextEdit 32.8 ms (rhun 37.8, VS Code 37.7, Zed 40.5, Lapce 40.8, CotEditor 42.0, Helix in Ghostty 46.7) | 32.8 ms, p95 38.5 | tied best |
-| Typing to screen, large file | Midad 32.6 ms in ts-10m (highlighted rivals: rhun 37.9, VS Code 34.7 with a 996 ms max, CotEditor 63.0, Lapce 89.1); big-200m (plain text): Midad 32.8, TextEdit 33.1, rhun 38.0, Zed 39.6, VS Code 765 | 32.6–32.8 ms | best; Midad doesn't highlight, so this favors it |
-| Scroll, search 200 MB, 1000 cursors, undo 10k, memory after editing | **not measured** | — | unknown |
+| Typing to screen, ts-100k (median, 60 Hz display) | Midad and TextEdit 32.8 ms (VS Code 37.7, rhun 37.8, Zed 40.5, Lapce 40.8, CotEditor 42.0, Sublime 45.9, Helix in Ghostty 46.7) | 32.8 ms, p95 38.5 | tied best |
+| Typing to screen, large file | Midad 32.6 ms in ts-10m (highlighted rivals: rhun 37.9, VS Code 34.7 with a 996 ms max, CotEditor 63.0, Lapce 89.1); big-200m (plain text): Midad 32.8, TextEdit 33.1, rhun 38.0, Zed 39.6, Sublime 43.9, CotEditor 411.8; VS Code's 765 is likely a probe error (report) | 32.6–32.8 ms | best; Midad doesn't highlight, so this favors it |
+| Scroll fling, dropped frames in ~1.8 s at 60 Hz (ts-100k / big-200m) | Zed 0 / 1, rhun 0 / 0, CotEditor 1 / 0 (Sublime 12 / 1, VS Code 30 / 0) | 5 / 2 | close; behind Zed and rhun on the small file |
+| Scrollbar drag, dropped frames | Midad and Sublime 0 / 0 (rhun 2 / 3, VS Code 35 / 8, TextEdit 88 / 87; Zed and CotEditor not measured, probe missed the thumb) | 0 / 0 | tied best |
+| Search 200 MB, 1000 cursors, undo 10k, memory after editing | **not measured** | — | unknown |
 | Bidi caret, ZWJ, CRLF, IME, VoiceOver | round 1 only (bidi by eye) | bidi visual; no IME | IME missing |
 
 **Does "grow Midad" still hold?** On what round 2 measured, yes: Midad opens fastest and smallest and sits idle at
 0%. But that is the cheap half of an editor. Midad does no highlighting, LSP or folding, so its open times are not
-like for like with Zed, Lapce, rhun or VS Code, and the metrics where an editor is felt (typing to glass, scroll,
-big-file search, multi-cursor, IME) are still unmeasured. rhun is the closest real code editor (336 ms window,
+like for like with Zed, Lapce, rhun or VS Code, and of the
+metrics where an editor is felt, typing to glass and scrolling are now measured: Midad is tied best on typing
+(32.8 ms, no highlighting) and on scrollbar drag (0 dropped frames), and close on fling (5 / 2 dropped against
+Zed's 0 / 1). Big-file search, multi-cursor, undo and IME are still unmeasured. rhun is the closest real code editor (336 ms window,
 677 ms settled, 152 MB, with LSP and extensions) and should be the bar Midad is measured against next. The call is
 not yet objective: it stands on open time and memory alone until round 3 measures typing, scroll and correctness.
 

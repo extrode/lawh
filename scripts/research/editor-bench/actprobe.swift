@@ -7,11 +7,13 @@
 //                                    "first_ms settle_ms frames": first changed frame after t0, and the last changed
 //                                    frame before the window holds still for 1.5 s (60 s cap).
 //   actprobe scroll <pid> fling|drag fling: 1.5 s of pixel scroll-wheel events at 120 Hz (40 px each, then momentum
-//                                    phase); drag: mouse down on the right edge 6 pt in (the scrollbar), drag to the
+//                                    phase); drag: mouse down 6 pt in from the right edge, 90 pt below the top (the thumb at the document's start), drag to the
 //                                    bottom in 1.5 s. Prints frame intervals of changed frames: "p50 p95 max frames
-//                                    hitches refresh_hz" (hitch: an interval over 1.5 refresh periods while moving).
+//                                    hitches refresh_hz dropped= moving_frames= span_ms=" (hitch: an interval over 1.5
+//                                    refresh periods while moving; dropped: display frames with no new picture then).
 //   actprobe axdump <pid>            node count, roles, and the focused element's role, value length, caret line and
 //                                    selection, as VoiceOver gets them (no screen capture)
+//   actprobe rect <pid>              x,y,w,h (points, top left) of its largest on-screen window
 //   actprobe ime on|off              on: enable and select Japanese Romaji (Kotoeri); off: select U.S., disable it
 // use:  actprobe keys 1234 cmd+f text:NEEDLE mark enter
 import AppKit
@@ -112,6 +114,7 @@ func window() -> CGRect? {
     }
     return best
 }
+if a[1] == "rect" { guard let w = window() else { fail("no window") }; print("\(Int(w.minX)),\(Int(w.minY)),\(Int(w.width)),\(Int(w.height))"); exit(0) }
 final class Sink: NSObject, SCStreamOutput {
     let lock = NSLock(); var prev: [UInt8] = []; var changes: [UInt64] = []
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -185,6 +188,7 @@ func run() async {
             CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
             for i in 0..<180 {
                 let e = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 1, wheel1: i < 120 ? -40 : Int32(-40 * (180 - i) / 60), wheel2: 0, wheel3: 0)!
+                e.location = pt   // without it the wheel events reached no view (0 frames moved)
                 e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
                 if i == 0 { e.setIntegerValueField(.scrollWheelEventScrollPhase, value: 1) }
                 else if i < 120 { e.setIntegerValueField(.scrollWheelEventScrollPhase, value: 2) }
@@ -196,7 +200,7 @@ func run() async {
             // show overlay scrollbars first, then drag the right-edge thumb from the top to the bottom
             let e0 = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0)!; e0.post(tap: .cghidEventTap)
             usleep(150_000)
-            let x = win.maxX - 6, y0 = win.minY + 60, y1 = win.maxY - 30
+            let x = win.maxX - 6, y0 = win.minY + 90, y1 = win.maxY - 30
             CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y0), mouseButton: .left)?.post(tap: .cghidEventTap)
             usleep(50_000)
             CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: x, y: y0), mouseButton: .left)?.post(tap: .cghidEventTap)
@@ -214,8 +218,12 @@ func run() async {
         let moving = ch.filter { $0 <= end + UInt64(200 * 1e6 * Double(tb.denom) / Double(tb.numer)) }.count
         let s = iv.sorted(); let period = 1000 / hz
         func p(_ q: Double) -> Double { s.isEmpty ? -1 : s[min(s.count - 1, Int((Double(s.count - 1) * q).rounded()))] }
-        let hitches = iv.prefix(max(0, moving - 1)).filter { $0 > 1.5 * period }.count
-        print(String(format: "%.1f\t%.1f\t%.1f\t%d\t%d\t%.0f", p(0.5), p(0.95), s.last ?? -1, ch.count, hitches, hz))
+        let mv = Array(iv.prefix(max(0, moving - 1)))
+        let hitches = mv.filter { $0 > 1.5 * period }.count
+        // display frames that passed without a new picture while the view was moving
+        let dropped = mv.reduce(0) { $0 + max(0, Int(($1 / period).rounded()) - 1) }
+        let span = moving > 1 ? ms(ch[moving - 1] - ch[0]) : 0
+        print(String(format: "%.1f\t%.1f\t%.1f\t%d\t%d\t%.0f\tdropped=%d\tmoving_frames=%d\tspan_ms=%.0f", p(0.5), p(0.95), s.last ?? -1, ch.count, hitches, hz, dropped, moving, span))
     }
     exit(0)
 }

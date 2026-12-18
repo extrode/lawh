@@ -29,3 +29,19 @@ if ty:
             print(f"| {e} | {fn} | {float(f[5]):.1f} ms | {float(f[6]):.1f} ms | {float(f[7]):.1f} ms | {f[8]}/{f[9]} | {f[10]} | {f[3][5:]} |")
         else:
             print(f"| {e} | {fn} | failed | | | {f[8] + '/' + f[9] if len(f) > 9 and f[4] == 'summary' else '0'} | {' '.join(f[4:])[:60]} | {f[3][5:]} |")
+# scroll rows (r2-act.sh scroll-fling / scroll-drag): one table, last row per editor x case x file wins
+sc = {}
+for l in open(sys.argv[1]):
+    f = l.rstrip("\n").split("\t")
+    if f[0] == "act" and f[2].startswith("scroll-"):
+        fm = [x for x in f if x.startswith("file=")]
+        sc[(f[1], f[2], fm[0].split()[0][5:] if fm else "?")] = f
+if sc:
+    print("\n| Editor | Case | File | Frame interval median / p95 / max | Frames | Moving frames | Dropped frames | Hitches | load1 |\n|---|---|---|---|---|---|---|---|---|")
+    for (e, c, fn), f in sorted(sc.items()):
+        r = f[4:]
+        if len(r) >= 9 and r[3].isdigit() and int(r[3]) > 0:
+            mv = r[7].split("=")[1]; dr = r[6].split("=")[1]
+            print(f"| {e} | {c} | {fn} | {r[0]} / {r[1]} / {r[2]} ms | {r[3]} | {mv} | {dr} | {r[4]} | {f[3][5:]} |")
+        else:
+            print(f"| {e} | {c} | {fn} | failed: {' '.join(r)[:70]} | | | | | {f[3][5:]} |")
