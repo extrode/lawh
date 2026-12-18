@@ -11,9 +11,11 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   the tasks below.
 
 ## Phase 1 — Headless core
-- [ ] T3 Bench fixture: port `grids/common/Data.swift`'s `cell(r, c)` (1M and 10M × 30, ints, floats, dates, bools,
+- [x] T3 Bench fixture: port `grids/common/Data.swift`'s `cell(r, c)` (1M and 10M × 30, ints, floats, dates, bools,
   Latin, Arabic, `notes_ar`) to `tests/fixtures/grid-data.byn`, plus columnar key arrays for `amount` and `city_ar`.
   Check: 20 sampled cells equal the Swift output byte for byte.
+  Built as `src/kit/ui/testkit/grid-data.byn` (`GridData`): only `tests/*.test.byn` join the test build, and bench
+  apps need it too; checked by `tests/grid-data.test.byn` (23 cells).
 - [ ] T4 `grid.byn` types only: `ICells`, `CellStyle`, `GridColumn`, `ColumnKind`, `SortMark`, `RowKind`,
   `GridSelection`, `UiGrid`; a counting fake `ICells` in `tests/`. No behavior.
 - [ ] T5 `grid-geometry.byn`: row range (reusing `uiListVisible`, `uiListStart`), column prefix sums, binary search,
