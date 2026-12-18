@@ -31,7 +31,10 @@ run. The round stopped at its time box with only the open bench done.
 | Typing to screen, large file | Midad 32.6 ms in ts-10m (highlighted rivals: rhun 37.9, VS Code 34.7 with a 996 ms max, CotEditor 63.0, Lapce 89.1); big-200m (plain text): Midad 32.8, TextEdit 33.1, rhun 38.0, Zed 39.6, Sublime 43.9, CotEditor 411.8; VS Code's 765 is likely a probe error (report) | 32.6–32.8 ms | best; Midad doesn't highlight, so this favors it |
 | Scroll fling, dropped frames in ~1.8 s at 60 Hz (ts-100k / big-200m) | Zed 0 / 1, rhun 0 / 0, CotEditor 1 / 0 (Sublime 12 / 1, VS Code 30 / 0) | 5 / 2 | close; behind Zed and rhun on the small file |
 | Scrollbar drag, dropped frames | Midad and Sublime 0 / 0 (rhun 2 / 3, VS Code 35 / 8, TextEdit 88 / 87; Zed and CotEditor not measured, probe missed the thumb) | 0 / 0 | tied best |
-| Search 200 MB, 1000 cursors, undo 10k, memory after editing | **not measured** | — | unknown |
+| 904 cursors (all `items` in ts-100k), type one key: first frame | rhun 59.8 ms (512 cursors, its cap), Midad 66.7 ms (904), Sublime 72.3 ms (904; last frame 1372 ms) | 66.7 ms, last frame the same | close to best; Zed, VS Code and CotEditor not yet measured (probe flow) |
+| Undo ~10k edits (904 cursors × 11 keys) to the original | Midad 1 press, 76 ms; Sublime 2 presses, 248 ms; CotEditor 285 ms | 76 ms | best measured |
+| Find `WARN` in 200 MB (Return to last frame) and replace all | partial: Sublime replace 978 ms to last frame, VS Code 316 ms, CotEditor 1544 ms; the 200 MB save check was unreliable | find 27 ms; replace not timed (probe crash, fixed) | unknown |
+| Memory after 2 min of scripted editing (2-minute version), ts-100k | Midad 19 → 22 MB (Zed 815 → 915 MB; others not run yet) | 19 → 22 MB | best measured |
 | Bidi caret, ZWJ, CRLF, IME, VoiceOver | round 1 only (bidi by eye) | bidi visual; no IME | IME missing |
 
 **Does "grow Midad" still hold?** On what round 2 measured, yes: Midad opens fastest and smallest and sits idle at
