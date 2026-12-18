@@ -1,0 +1,146 @@
+// Spec 017 T10b and spec 018 T2b: the record and present fast paths. `PaintInput.contained` (extent from the rect, no
+// glyph-mask walk, the chunk's clip cut to the rect), glyph runs batched per (font, size, colour), and glyph culling
+// against the damage when only the damage is drawn. Pixels are compared through the software back end
+// (`RdmgCheck`, tests/render-damage.test.byn); calls through `CountingHost`.
+import kit.platform
+import kit.ui.node
+import kit.ui.present
+import kit.ui.raster
+import kit.ui.render
+import kit.ui.render.contract
+import kit.ui.testkit
+
+/// Whether two buffers hold the same pixels.
+bool rfastSame(PixelBuffer a, to PixelBuffer b) {
+    return false if a.width != b.width || a.height != b.height
+    for i in 0..a.bytes.length {
+        return false if a.bytes[i] != b.bytes[i]
+    }
+    return true
+}
+
+/// A drawn one-node window and its node's chunk extent.
+struct RfastDrawn {
+    RdmgCheck check
+    Rect extent
+}
+
+/// A run of `count` glyphs of `size`, 8 px apart from (`x`, `y`).
+GlyphRun rfastRun(i32 x, at i32 y, by i32 count, as u16 size) uses alloc {
+    var glyphs = List<PlacedGlyph>()
+    for k in 0..count {
+        glyphs.append(PlacedGlyph { glyph: u32(40 + k * 3), x: (x + i32(k) * 8) * 64, y: y * 64 })
+    }
+    return GlyphRun { font: 0, size: size, color: Rgba { r: 20, g: 20, b: 120, a: 255 }, glyphs: move glyphs }
+}
+
+/// One node over `r` holding `run`, contained or not, rendered once; its check holds the whole picture.
+RfastDrawn rfastDrawn(Rect r, for move GlyphRun run, bool contained) uses alloc {
+    var t = Table.make()
+    var rd = Renderer.make(GlyphSource.synthetic())
+    var check = RdmgCheck.make(80, by: 60)
+    let n = t.append(.generic, to: t.root) catch return RfastDrawn { check: move check, extent: r }
+    var runs = List<GlyphRun>()
+    runs.append(move run)
+    var input = rdmgInput(r, for: false)
+    input.background = Rgba { r: 230, g: 240, b: 230, a: 255 }
+    input.runs = move runs
+    input.contained = contained
+    rd.setPaint(ref t, for: n, to: move input) catch {}
+    assert check.frame(ref rd, for: ref t)
+    let extent = rd.chunks[i64(n.slot)].extent
+    return RfastDrawn { check: move check, extent: extent }
+}
+
+test "T10b contained and uncontained chunks of in-rect content draw the same pixels" {
+    let r = Rect { x: 8, y: 6, w: 64, h: 44 }
+    var runA = rfastRun(14, at: 28, by: 6, as: 10)
+    let a = rfastDrawn(r, for: move runA, contained: false)
+    var runB = rfastRun(14, at: 28, by: 6, as: 10)
+    let b = rfastDrawn(r, for: move runB, contained: true)
+    assert a.extent == r                               // every glyph's mask lies inside the rect
+    assert b.extent == r
+    assert rfastSame(a.check.whole, to: b.check.whole)
+}
+
+test "T10b a contained node's overflowing glyph is clipped to its rect" {
+    let r = Rect { x: 10, y: 10, w: 20, h: 12 }
+    var runA = rfastRun(24, at: 24, by: 2, as: 18)
+    let a = rfastDrawn(r, for: move runA, contained: false)
+    var runB = rfastRun(24, at: 24, by: 2, as: 18)
+    let b = rfastDrawn(r, for: move runB, contained: true)
+    assert !(a.extent == r) && a.extent.join(r) == a.extent   // uncontained: the glyphs reach past the rect
+    assert b.extent == r
+    var i64 outsideOpen = 0
+    var i64 outsideShut = 0
+    for y in 0..60 {
+        for x in 0..80 {
+            continue if r.contains(i32(x), at: i32(y))
+            let p = a.check.whole.pixel(i32(x), at: i32(y))
+            let q = b.check.whole.pixel(i32(x), at: i32(y))
+            outsideOpen += 1 if p.r != 255 || p.g != 255 || p.b != 255
+            outsideShut += 1 if q.r != 255 || q.g != 255 || q.b != 255
+        }
+    }
+    assert outsideOpen > 0
+    assert outsideShut == 0
+}
+
+test "T10b GlyphBatch.merged keeps one run per font, size and colour, glyphs in order" {
+    var runs = List<GlyphRun>()
+    var first = rfastRun(0, at: 10, by: 2, as: 10)
+    runs.append(move first)
+    var other = rfastRun(40, at: 10, by: 1, as: 10)
+    other.color = Rgba { r: 200, g: 0, b: 0, a: 255 }
+    runs.append(move other)
+    var third = rfastRun(60, at: 10, by: 3, as: 10)
+    runs.append(move third)
+    var fourth = rfastRun(90, at: 10, by: 1, as: 12)
+    runs.append(move fourth)
+    let merged = GlyphBatch.merged(runs.span)
+    assert merged.length == 3
+    assert merged[0].glyphs.length == 5 && merged[1].glyphs.length == 1 && merged[2].glyphs.length == 1
+    assert merged[0].glyphs[1].x == 8 * 64 && merged[0].glyphs[2].x == 60 * 64
+    assert merged[1].color == Rgba { r: 200, g: 0, b: 0, a: 255 } && merged[2].size == 12
+}
+
+test "T10b the batched synthetic grid draws the cell-per-node grid's pixels, before and after a scroll" {
+    for contained in [false, true] {
+        var cells = SyntheticGridFrame.make(contained: contained)
+        var bands = SyntheticGridFrame.make(contained: contained, batched: true)
+        var a = RdmgCheck.make(1200, by: 800)
+        var b = RdmgCheck.make(1200, by: 800)
+        let fa = cells.render()
+        assert a.drawn(fa, from: cells.renderer.chunks.span)
+        let fb = bands.render()
+        assert b.drawn(fb, from: bands.renderer.chunks.span)
+        assert rfastSame(a.whole, to: b.whole)
+        assert cells.runCount() == 1500 && bands.runCount() == 100
+        cells.scroll(by: 5)
+        bands.scroll(by: 5)
+        let fa = cells.render()
+        assert a.drawn(fa, from: cells.renderer.chunks.span)
+        let fb = bands.render()
+        assert b.drawn(fb, from: bands.renderer.chunks.span)
+        assert rfastSame(a.whole, to: b.whole)
+    }
+}
+
+test "T10b a hover's damage-only present culls a batched band's glyphs to the damage" {
+    var g = SyntheticGridFrame.make(contained: true, batched: true)
+    let counts = CountingHost.make()
+    var p = CountingHost.platform(counts)
+    var presenter = HostPresenter.make()
+    let fonts = [i64(0)]
+    let first = g.render()
+    presenter.present(first, from: g.renderer.chunks.span, by: fonts.span, to: ref p)
+    assert counts.glyphs.value.load() == 9000
+    g.hover(5, at: 10)
+    let f = g.render()
+    assert f.damage.length == 1 && f.damage[0] == Rect { x: 400, y: 80, w: 40, h: 16 }
+    let before = counts.glyphs.value.load()
+    presenter.present(f, from: g.renderer.chunks.span, by: fonts.span, to: ref p)
+    let sent = counts.glyphs.value.load() - before
+    assert sent >= 6                                    // the hovered cell's glyphs
+    assert sent < 30                                    // not the band's 180
+}
