@@ -51,9 +51,12 @@ swiftc -O scripts/ax/axprobe.swift -o "$dir/axprobe" >>"$log" 2>&1 \
 # frames (a `wait:` would not do: a window's ticks carry real times the snapshot's cannot). The drive-* cases hold the
 # driven window to one scripted event in flight (appkit.byn `drive`): two drag steps in a row are both told (no
 # coalescing), and 50 rounds of a held press, a resize and typed text come in script order (a resize done at once
-# once overtook the press still queued).
+# once overtook the press still queued). drive-resize-edges presses near the edges of a 40x40 and a 900x240 window in
+# turn, 50 rounds: a press posted for one size must not meet the other (AppKit may lay out a `resize:` a turn late).
 alternate=""
 for i in $(seq 25); do alternate+="mouse-down:100x60,resize:640x300,text:61,mouse-up:100x60,mouse-down:120x60,resize:900x240,text:62,mouse-up:120x60,"; done
+edges=""
+for i in $(seq 50); do edges+="resize:40x40,mouse-down:2x20,mouse-up:2x20,mouse-down:38x38,mouse-up:38x38,resize:900x240,mouse-down:898x120,mouse-up:898x120,mouse-down:450x238,mouse-up:450x238,"; done
 alternate=${alternate%,}
 cases=(
   "caret-walk|bidi-caret|900x240|right,right,right,right,right,right,right,right,right,shift-left,cmd-right,cmd-left,end,home,shift-right,text:61,text:d8a7,click:100x60,backspace,delete,cmd-z,shift-cmd-z,up,down,right"
@@ -80,6 +83,7 @@ cases=(
   "gallery-switch|gallery|900x640|cmd-2,resize:640x640,resize:700x640,resize:640x600,resize:600x600"
   "drive-two-moves|bidi-caret|900x240|mouse-down:100x60,mouse-move:150x60,mouse-move:200x60,mouse-up:200x60"
   "drive-alternate|bidi-caret|900x240|$alternate"
+  "drive-resize-edges|bidi-caret|900x240|${edges%,}"
 )
 
 fail=0
