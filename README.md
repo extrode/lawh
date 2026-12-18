@@ -169,7 +169,8 @@ Design notes, in more depth:
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Design notes and decisions are under [docs/](docs/).
+Contributions are not accepted yet; issues are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Design notes and
+decisions are under [docs/](docs/).
 
 ## License
 
