@@ -60,6 +60,9 @@ Real, but needs a decision, a dependency, or more information first. Say which.
   repeat. Needs a spec call: a per-frame intrinsic-size memo outside the slots, or R6 relaxed. `layout.byn` `compute`.
 - 013 T17a out of scope: a single 1 MB line (horizontal virtualization); kit.ui.edit lays out a whole line at a time.
 - 013 T17a out of scope: piece-table content for `TextField`, only if T14 shows the per-keystroke content copy matters.
+- torture gap: not planned (spec 008 B103, B116, B177): dictionary line breaking for Thai, Lao and Khmer, kashida justification, tab stops. No spec or plan yet; each needs a design call first.
+- torture gap: CSS text properties not in the style compiler (spec 008 B127 hanging-punctuation, B128 line-break, B131 word-break keep-all, B134 CJK justification, B151/B152 line-height below 1, B166 mark clipping under overflow, B198 letter-spacing, B199 word-spacing); each row stays a gap until its property exists.
+- torture gap: not applicable (spec 008 B209, B210): WPT reftest viewport and HarfBuzz hb-shape input rows test other engines' harnesses; permanent, kept so the taxonomy stays whole.
 
 ## Dropped
 
@@ -240,3 +243,9 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-18 Off-screen `--keys cmd-2`/`cmd-3 --snapshot` stays English (Arabic and pseudo): the Arabic catalog loads on a task that never finishes off-screen; `gallery-ar.png` needed a real window (`--ui-script cmd-2,wait:800`).
 - 2026-12-18 `budget/` has no row in AGENTS.md; add one or move it to `docs/specs/011-standard-controls/budget/` (011-plan.md:139; update scripts/budget-macos.sh and docs/architecture/008-localization.md:67).
 - 2026-12-18 `src/kit/io/save.byn:57` comment still names the private Linux host; reword to "the Linux x64 test host".
+- 2026-12-11 (008 T11): `CaretLayout.stops` and `LineMeasure.measure` have no step counter, so the runs x clusters regression test only gets slow under the old code instead of failing; add a counter like `boundaryCost`. Also `LineMeasure.measure` is O(glyphs x clusters) per line (008 T9 note).
+- 2026-12-11 (008 T12): Arabic harakat: `shapeRun` gives marks negative advances plus an accumulating x offset (up to 14.58 px at 36 px); `kit.ui.shape` measures by summed advances but draws at pen+offset, so lines overfill vs CoreText. Fix in `kit.ui.shape` (measure with offsets) or appkit `shapeRun` + Swift host parity. Gap B119 already has a test, so it needs its own task.
+- 2026-12-11 (008 T10): `field.byn:536` `transpose` and the doc comments in `field.byn`/`layout.byn` still assume "\n"-only lines; check transpose on CR LF.
+- 2026-12-11 (008 T13): `testdata/torture/gaps.txt` still lists B153–B155 (T9) and B175 (T5) as gaps though those steps landed; `scripts/check-torture.sh` owner column accepts only `T2..T13`, not `spec NNN` or a quoted todo line (R1 wording).
+- 2026-12-11 (008 emergency): `separators/crlf.txt` differs from a fresh `scripts/gen-torture.sh` run (predates emergency breaks), so `gen-torture.sh --check` fails on the corpus.
+- 2026-12-11 (008 emergency): CoreText caret differences on hebrew/essay, hebrew/paragraph, separators/bom, separators/nul were exposed once emergency rows stopped masking them; `coretext-deviations.txt` caret row widened to cover them, cause not investigated.

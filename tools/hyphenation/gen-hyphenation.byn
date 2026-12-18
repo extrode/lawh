@@ -1,0 +1,282 @@
+#!/usr/bin/env bayan
+// Generates the hyphenation tables of kit.ui.text (spec 008, T6) from the vendored TeX patterns.
+//
+//   bayan run tools/hyphenation/gen-hyphenation.byn [--tex <file>] [--out <dir>] [--tests <dir>]
+//
+// --tex    the pattern file (default testdata/hyphenation/hyph-en-us.tex)
+// --out    where the module's table goes (default src/kit/ui/text): hyphenation-tables.byn
+// --tests  where the test data goes (default tests): hyphenation-cases.test.byn
+//
+// Reads the header up to its `% ====` line (kept in the table as a comment: its licence asks for the copyright notice
+// and the licence to be preserved), the `left:` and `right:` minimums under `hyphenmins:`, the `\patterns{...}` block
+// and the `\hyphenation{...}` exception block (`%` starts a comment). Patterns are written sorted by their letters, so
+// hyphenation.byn searches them by halves; a pattern's levels are a digit string one longer than its letters, the
+// level before each letter and after the last. The output depends only on the input bytes: same input,
+// byte-identical files. Exit 0 on success, 1 when the input cannot be read or parsed or an output cannot be written,
+// 2 on bad usage.
+
+i32 failed(string message) {
+    print($"gen-hyphenation: {message}")
+    return 1
+}
+
+/// A string literal for `s`, which holds no `"` or `\`.
+string quoted(string s) uses alloc {
+    return $"\"{s}\""
+}
+
+/// The part of a TeX line before its `%` comment.
+string dataOf(string line) {
+    let at = line.position("%") ?? line.length
+    return line[0..at]
+}
+
+/// Whether byte `b` is an ASCII digit.
+bool isDigit(u8 b) => b >= 48 && b <= 57
+
+/// Whether the bytes of `a` sort before those of `b`.
+bool sortsBefore(string a, as string b) {
+    let x = a.bytes
+    let y = b.bytes
+    let n = x.length < y.length ? x.length : y.length
+    for i in 0..n {
+        return x[i] < y[i] if x[i] != y[i]
+    }
+    return x.length < y.length
+}
+
+/// `a` merge-sorted by `sortsBefore`.
+List<string> sortedOf(List<string> a) uses alloc {
+    var merged = List<string>()
+    if a.length <= 1 {
+        for s in a {
+            merged.append(s)
+        }
+        return merged
+    }
+    let mid = a.length / 2
+    var left = List<string>()
+    var right = List<string>()
+    for i in 0..a.length {
+        if i < mid {
+            left.append(a[i])
+        } else {
+            right.append(a[i])
+        }
+    }
+    let l = sortedOf(left)
+    let r = sortedOf(right)
+    var i64 i = 0
+    var i64 j = 0
+    while i < l.length || j < r.length {
+        if j >= r.length || (i < l.length && !sortsBefore(r[j], as: l[i])) {
+            merged.append(l[i])
+            i += 1
+        } else {
+            merged.append(r[j])
+            j += 1
+        }
+    }
+    return merged
+}
+
+/// The letters of a pattern, its digits removed.
+string lettersOf(string pattern) uses alloc {
+    var sb = StrBuf()
+    let b = pattern.bytes
+    for i in 0..b.length {
+        sb.append(pattern[i..i + 1]) unless isDigit(b[i])
+    }
+    return sb.finish().copy()
+}
+
+/// The levels of a pattern: one digit before each letter and after the last, 0 where the pattern has none.
+string levelsOf(string pattern) uses alloc {
+    var sb = StrBuf()
+    var pending = "0"
+    let b = pattern.bytes
+    for i in 0..b.length {
+        if isDigit(b[i]) {
+            pending = pattern[i..i + 1]
+        } else {
+            sb.append(pending)
+            pending = "0"
+        }
+    }
+    sb.append(pending)
+    return sb.finish().copy()
+}
+
+/// The break offsets of an exception word (`as-so-ciate` gives 2 4) kept by the left and right minimums,
+/// space-separated.
+string offsetsOf(string exception, from i64 left, until i64 right) uses alloc {
+    let n = lettersLength(exception)
+    var sb = StrBuf()
+    var i64 k = 0
+    for b in exception.bytes {
+        if b == 45 {
+            if k >= left && n - k >= right {
+                sb.append(" ") if sb.view.length > 0
+                sb.append($"{k}")
+            }
+        } else {
+            k += 1
+        }
+    }
+    return sb.finish().copy()
+}
+
+/// The number of letters of an exception word (its bytes that are not `-`).
+i64 lettersLength(string exception) {
+    var i64 n = 0
+    for b in exception.bytes {
+        n += 1 if b != 45
+    }
+    return n
+}
+
+i32 main(ReadOnlySpan<string> argv) uses fs, alloc {
+    var tex = "testdata/hyphenation/hyph-en-us.tex"
+    var outDir = "src/kit/ui/text"
+    var tests = "tests"
+    var i = 0
+    while i < argv.length {
+        let flag = argv[i]
+        if i + 1 >= argv.length {
+            print($"gen-hyphenation: {flag} needs a value")
+            return 2
+        }
+        let value = argv[i + 1]
+        if flag == "--tex" {
+            tex = value
+        } else if flag == "--out" {
+            outDir = value
+        } else if flag == "--tests" {
+            tests = value
+        } else {
+            print($"gen-hyphenation: unknown flag {flag}")
+            return 2
+        }
+        i += 2
+    }
+
+    let bytes = Io.readFile(tex) catch return failed($"cannot read {tex}")
+    let text = Utf8.tryDecode(bytes.span) ?? return failed($"{tex} is not UTF-8")
+
+    // The header comment, the minimums, then the two blocks.
+    var notice = StrBuf()
+    var inHeader = true
+    var inMins = false
+    var i64 left = -1
+    var i64 right = -1
+    var block = ""
+    var patterns = List<string>()
+    var exceptions = List<string>()
+    for line in text.lines {
+        if inHeader {
+            if line.startsWith("% ====") {
+                inHeader = false
+                continue
+            }
+            return failed($"header line without %: {line}") unless line.startsWith("%")
+            let body = line[1..line.length]
+            notice.append(body.length > 0 ? $"//{body}\n" : "//\n")
+            let t = body.trimmed()
+            if t == "hyphenmins:" {
+                inMins = true
+            } else if inMins && t.startsWith("left:") {
+                left = i64.tryParse(t[5..t.length].trimmed()) ?? return failed($"bad left minimum: {line}")
+            } else if inMins && t.startsWith("right:") {
+                right = i64.tryParse(t[6..t.length].trimmed()) ?? return failed($"bad right minimum: {line}")
+                inMins = false
+            }
+            continue
+        }
+        var d = dataOf(line).trimmed()
+        if d.startsWith("\\patterns{") {
+            block = "patterns"
+            d = d[10..d.length].trimmed()
+        } else if d.startsWith("\\hyphenation{") {
+            block = "hyphenation"
+            d = d[13..d.length].trimmed()
+        }
+        for word in d.parts(by: ' ') {
+            let w = word.trimmed()
+            continue if w == ""
+            if w == "}" {
+                block = ""
+                continue
+            }
+            if block == "patterns" {
+                patterns.append(w.copy())
+            } else if block == "hyphenation" {
+                exceptions.append(w.copy())
+            } else {
+                return failed($"text outside a block: {line}")
+            }
+        }
+    }
+    return failed("no hyphenmins left/right in the header") if left < 0 || right < 0
+    return failed("no patterns") if patterns.length == 0
+    return failed("no exceptions") if exceptions.length == 0
+
+    // Sort as `letters levels` lines so the levels travel with their letters; no letters string holds a space.
+    var rows = List<string>()
+    for p in patterns {
+        rows.append($"{lettersOf(p)} {levelsOf(p)}")
+    }
+    let sorted = sortedOf(rows)
+    var letters = StrBuf()
+    var levels = StrBuf()
+    var i64 longest = 0
+    var prev = ""
+    for k in 0..sorted.length {
+        let row = sorted[k]
+        let space = row.position(" ") ?? return failed($"bad row {row}")
+        let l = row[0..space]
+        return failed($"pattern letters {l} appear twice") if k > 0 && l == prev
+        prev = l.copy()
+        longest = l.length if l.length > longest
+        letters.append($"\n    {quoted(l)},")
+        levels.append($"\n    {quoted(row[space + 1..row.length])},")
+    }
+    var exc = StrBuf()
+    for e in exceptions {
+        exc.append($"\n    {quoted(e)},")
+    }
+
+    var tt = StrBuf()
+    tt.append($"// Generated by tools/hyphenation/gen-hyphenation.byn from {tex}. Do not edit.\n")
+    tt.append("// The source file's header, kept as its licence requires:\n")
+    tt.append(notice.view)
+    tt.append("\n")
+    tt.append("/// The fewest letters before and after a hyphen (the header's hyphenmins).\n")
+    tt.append($"const hyphenLeftMin: i64 = {left}\n")
+    tt.append($"const hyphenRightMin: i64 = {right}\n\n")
+    tt.append("/// The most letters of a pattern (`.` included).\n")
+    tt.append($"const hyphenPatternMax: i64 = {longest}\n\n")
+    tt.append("/// The patterns' letters (`.` is a word edge), sorted by bytes; hyphenLevels[i] belongs to\n")
+    tt.append("/// hyphenLetters[i].\n")
+    tt.append($"const hyphenLetters: string[{sorted.length}] = [{letters.view}\n]\n\n")
+    tt.append("/// Per pattern, the level before each letter and after the last.\n")
+    tt.append($"const hyphenLevels: string[{sorted.length}] = [{levels.view}\n]\n\n")
+    tt.append("/// The exception words, `-` where they break, in file order.\n")
+    tt.append($"const hyphenExceptions: string[{exceptions.length}] = [{exc.view}\n]\n")
+
+    var ct = StrBuf()
+    ct.append($"// Generated by tools/hyphenation/gen-hyphenation.byn from {tex}. Do not edit.\n")
+    ct.append("// Every exception word of the file, `-` where it breaks, and the byte offsets Hyphenation.points must\n")
+    ct.append($"// give for it: the hyphens kept by the minimums (left {left}, right {right}), space-separated.\n\n")
+    ct.append($"const hyphenationCaseCount: i64 = {exceptions.length}\n\n")
+    ct.append($"const hyphenationCaseWords: string[{exceptions.length}] = [{exc.view}\n]\n\n")
+    var offs = StrBuf()
+    for e in exceptions {
+        offs.append($"\n    {quoted(offsetsOf(e, from: left, until: right))},")
+    }
+    ct.append($"const hyphenationCaseOffsets: string[{exceptions.length}] = [{offs.view}\n]\n")
+
+    Io.writeFile($"{outDir}/hyphenation-tables.byn", tt.finish().bytes) catch return failed($"cannot write {outDir}/hyphenation-tables.byn")
+    Io.writeFile($"{tests}/hyphenation-cases.test.byn", ct.finish().bytes) catch return failed($"cannot write {tests}/hyphenation-cases.test.byn")
+    print($"gen-hyphenation: {sorted.length} patterns, {exceptions.length} exceptions, left {left}, right {right}")
+    return 0
+}

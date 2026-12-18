@@ -57,6 +57,8 @@ comptime if Target.os is .macos {
     @link(framework: "CoreFoundation")
     extern c {
         c_void*? CFStringCreateWithBytes(c_void*? alloc, readonly u8* bytes, c_long count, c_uint encoding, bool external)
+        // CFString.h:189
+        c_void*? CFStringCreateWithCharacters(c_void*? alloc, readonly u16* chars, c_long count)
         c_void*? CFAttributedStringCreate(c_void*? alloc, c_void* string, c_void* attributes)
         c_void*? CFURLCreateFromFileSystemRepresentation(c_void*? alloc, readonly u8* path, c_long length, bool directory)
         c_long CFArrayGetCount(c_void* array)
@@ -105,6 +107,19 @@ comptime if Target.os is .macos {
         void CTRunGetAdvances(c_void* run, CFRange range, CGSize* buffer)
         void CTRunGetStringIndices(c_void* run, CFRange range, c_long* buffer)
         void CTFontDrawGlyphs(c_void* font, readonly u16* glyphs, readonly CGPoint* positions, c_size count, c_void* ctx)
+        // The reference layout of spec 008 R6 (CoreTextLayout), from CTFontManager.h, CTFont.h, CTTypesetter.h, CTLine.h.
+        // CTFontManager.h:171
+        bool CTFontManagerRegisterFontsForURL(c_void* url, c_uint scope, c_void*? error)
+        // CTFont.h:169
+        c_void*? CTFontCreateWithName(c_void* name, c_double size, readonly CGAffineTransform*? matrix)
+        // CTTypesetter.h:225
+        c_long CTTypesetterSuggestLineBreak(c_void* typesetter, c_long start, c_double width)
+        // CTLine.h:262
+        CFRange CTLineGetStringRange(c_void* line)
+        // CTLine.h:463
+        c_long CTLineGetStringIndexForPosition(c_void* line, CGPoint position)
+        // CTLine.h:501
+        c_double CTLineGetOffsetForStringIndex(c_void* line, c_long index, c_double*? secondary)
     }
 }
 
@@ -234,6 +249,8 @@ const u32 cfUtf8 = 0x08000100
 const u64 nsUtf8 = 4
 /// CTFont.h `kCTFontUIFontSystem`.
 const u32 uiFontSystem = 2
+/// CTFontManager.h:136 `kCTFontManagerScopeProcess`.
+const u32 fontScopeProcess = 1
 /// CGImage.h `kCGImageAlphaPremultipliedLast` (RGBA, premultiplied).
 const u32 alphaPremultipliedLast = 1
 /// CGImage.h `kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little` (BGRA in memory): the window bitmap's
@@ -2334,5 +2351,186 @@ string nativeText(i64 object) uses alloc {
         }
     } else {
         panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// CoreText's layout of one text in one font (spec 008 R6, T12): the reference that tools/native/reference.byn
+/// compares Lawh's line breaks, caret stops and hit tests with. Offsets are UTF-8 bytes of the text; CoreText's
+/// UTF-16 indices are mapped both ways. The paragraph direction is CoreText's own (natural). Call `release` at the end.
+public struct CoreTextLayout {
+    i64 str
+    i64 attributed
+    i64 typesetter
+    /// The byte of each UTF-16 index (0 to the unit count), and the first UTF-16 index of each byte that starts a
+    /// character (-1 inside one).
+    List<i64> byteAt
+    List<i64> unitAt
+
+    /// Registers the font file at `path` for this process (`CTFontManagerRegisterFontsForURL`); false when CoreText
+    /// refuses it, as for a file already registered.
+    public static bool registerFont(string path) {
+        comptime if Target.os is .macos {
+            let p = path.bytes
+            unsafe because "the URL is released here" {
+                let url = CFURLCreateFromFileSystemRepresentation(null, p.pointer, c_long(p.length), directory: false) ?? return false
+                let ok = CTFontManagerRegisterFontsForURL(url, c_uint(fontScopeProcess), null)
+                CFRelease(url)
+                return ok
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// `text` (valid UTF-8) set in the font named `font` at `size`, ready to break into lines.
+    public static CoreTextLayout make(ReadOnlySpan<u8> text, for string font, at f64 size) uses alloc {
+        comptime if Target.os is .macos {
+            let byteAt = Utf16Map.byteOffsets(text)
+            var unitAt = List<i64>()
+            for _ in 0..=text.length {
+                unitAt.append(-1)
+            }
+            var u = byteAt.length - 1
+            while u >= 0 {
+                unitAt[byteAt[u]] = u
+                u -= 1
+            }
+            unsafe because "CoreText objects made here are kept until release; the attributed string retains the font" {
+                let name = bitcast<c_void*>(nativeString(font))
+                let f = CTFontCreateWithName(name, c_double(size), null) ?? panic($"CoreTextLayout: no font {font}")
+                CFRelease(name)
+                // From UTF-16, not UTF-8 bytes: CFStringCreateWithBytes drops a leading U+FEFF, which would shift every index.
+                let units = Native.utf16(Utf8.tryDecode(text) ?? panic("CoreTextLayout: text is not UTF-8"))
+                let str = CFStringCreateWithCharacters(null, units.span.pointer, c_long(units.length)) ?? panic("CoreTextLayout: no string")
+                let attrs = bitcast<c_void*>(nativeDictionary())
+                callObjObj(attrs, sel_registerName(c"setObject:forKey:"), f, kCTFontAttributeName)
+                let attributed = CFAttributedStringCreate(null, str, attrs) ?? panic("CoreTextLayout: no attributed string")
+                call0(attrs, sel_registerName(c"release"))
+                CFRelease(f)
+                let typesetter = CTTypesetterCreateWithAttributedStringAndOptions(attributed, null) ?? panic("CoreTextLayout: no typesetter")
+                return CoreTextLayout { str: bitcast<i64>(str), attributed: bitcast<i64>(attributed),
+                                        typesetter: bitcast<i64>(typesetter), byteAt: move byteAt, unitAt: move unitAt }
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// The byte where a line that starts at byte `from` ends when it may be `width` wide
+    /// (`CTTypesetterSuggestLineBreak`): past its trailing spaces and hard break.
+    public i64 lineEnd(i64 from, for f64 width) {
+        comptime if Target.os is .macos {
+            let start = unitAt[from]
+            unsafe because "the typesetter is live until release" {
+                let n = i64(CTTypesetterSuggestLineBreak(bitcast<c_void*>(typesetter), c_long(start), c_double(width)))
+                return byteAt[start + n]
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// The bytes `[from, until)` as one CoreText line: a handle for `carets` and `hit`, freed by `dropLine`.
+    public i64 line(i64 from, until i64 until) {
+        comptime if Target.os is .macos {
+            unsafe because "the line is freed by dropLine" {
+                let range = CFRange { location: c_long(unitAt[from]), length: c_long(unitAt[until] - unitAt[from]) }
+                return bitcast<i64>(CTTypesetterCreateLine(bitcast<c_void*>(typesetter), range))
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    public void dropLine(i64 line) {
+        comptime if Target.os is .macos {
+            unsafe because "a handle from `line`" {
+                CFRelease(bitcast<c_void*>(line))
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// The primary and secondary caret x of byte `offset` (a character start) on `line`, from the line's origin
+    /// (`CTLineGetOffsetForStringIndex`).
+    public List<f64> carets(i64 line, at i64 offset) uses alloc {
+        comptime if Target.os is .macos {
+            var secondary = List<c_double>()
+            secondary.append(c_double(0.0))
+            var xs = List<f64>()
+            unsafe because "a handle from `line`; the buffer holds one double" {
+                let primary = CTLineGetOffsetForStringIndex(bitcast<c_void*>(line), c_long(unitAt[offset]), secondary.mutableSpan().pointer)
+                xs.append(f64(primary))
+            }
+            xs.append(f64(secondary[0]))
+            return xs
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// The byte offset CoreText gives a click at `x` on `line` (`CTLineGetStringIndexForPosition`), -1 for none.
+    public i64 hit(i64 line, at f64 x) {
+        comptime if Target.os is .macos {
+            unsafe because "a handle from `line`" {
+                let u = i64(CTLineGetStringIndexForPosition(bitcast<c_void*>(line), CGPoint { x: x, y: 0.0 }))
+                return u < 0 || u >= byteAt.length ? -1 : byteAt[u]
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// The advance of each byte when the whole text is one line: each glyph's advance added at the byte of its
+    /// first character, 0 elsewhere (as `LineFill.lines` takes them); with `counts`, the number of glyphs instead.
+    public List<f64> advances(bool counts = false) uses alloc {
+        comptime if Target.os is .macos {
+            var a = List<f64>()
+            for _ in 0..byteAt[byteAt.length - 1] {
+                a.append(0.0)
+            }
+            unsafe because "the line is released here; buffers hold the run's glyph count" {
+                let all = CFRange { location: 0, length: 0 }
+                let line = CTTypesetterCreateLine(bitcast<c_void*>(typesetter), all)
+                let runs = CTLineGetGlyphRuns(line)
+                for r in 0..i64(CFArrayGetCount(runs)) {
+                    let run = CFArrayGetValueAtIndex(runs, c_long(r))
+                    let n = i64(CTRunGetGlyphCount(run))
+                    continue if n == 0
+                    var advances = List<CGSize>()
+                    var indices = List<c_long>()
+                    for _ in 0..n {
+                        advances.append(CGSize { width: 0.0, height: 0.0 })
+                        indices.append(c_long(0))
+                    }
+                    CTRunGetAdvances(run, all, advances.mutableSpan().pointer)
+                    CTRunGetStringIndices(run, all, indices.mutableSpan().pointer)
+                    for g in 0..n {
+                        var u = i64(indices[g])
+                        u = 0 if u < 0
+                        u = byteAt.length - 2 if u > byteAt.length - 2
+                        a[byteAt[u]] = a[byteAt[u]] + (counts ? 1.0 : advances[g].width)
+                    }
+                }
+                CFRelease(line)
+            }
+            return a
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    public void release(ref this) {
+        comptime if Target.os is .macos {
+            unsafe because "the objects made by make, freed once" {
+                CFRelease(bitcast<c_void*>(typesetter))
+                CFRelease(bitcast<c_void*>(attributed))
+                CFRelease(bitcast<c_void*>(str))
+            }
+            typesetter = 0
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
     }
 }
