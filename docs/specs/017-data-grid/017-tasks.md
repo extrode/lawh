@@ -38,7 +38,8 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
 - [ ] T10 `grid-window.byn` and `GridRunCache` over a fake shaper: window shift on scroll and on append, fill only new
   cells, LRU bound, collision check. Proves R5, R41 (cache side), L040, L034 (text calls and shapes equal at 1k and
   1M).
-- [ ] T10a Renderer damage rects: `PaintInput.damage: List<Rect>?` (`render/paint.byn`). On a paint-only change with
+- [ ] T10a (with T10b, built once as spec 018 T2b, which also reuses the presenter's run lists and stops
+  copying unchanged primitives; tick both specs) Renderer damage rects: `PaintInput.damage: List<Rect>?` (`render/paint.byn`). On a paint-only change with
   `damage` set, `Renderer.render` appends the rects, cut by the node's clip, instead of the old and new extents
   (`recorder.byn:244-250`); geometry changes, first records and removals keep extents. Tests: a headless
   whole-versus-damage-only compare over random rect edits; a too-small rect is caught. Wire `LAWH_DAMAGE_CHECK=1`
