@@ -1,0 +1,201 @@
+// what: scripted editor actions timed on the screen, for r2-act.sh. Activates <pid>, posts keys or scrolls with
+//       CGEvent (HID tap, real key codes on a US layout so IMEs see them), and streams the pid's largest window with
+//       ScreenCaptureKit, timing with each frame's SCStreamFrameInfo.displayTime (mach host time).
+//   actprobe keys <pid> <token>...   tokens: a key chord (cmd+shift+l, right, enter, esc, bs, del, up, down, home, end,
+//                                    pgdn, tab, space, a-z, 0-9, f), text:<ascii> (typed key by key), sleep:<ms>,
+//                                    mark (t0 = the next key's post time; default: the last key). Prints
+//                                    "first_ms settle_ms frames": first changed frame after t0, and the last changed
+//                                    frame before the window holds still for 1.5 s (60 s cap).
+//   actprobe scroll <pid> fling|drag fling: 1.5 s of pixel scroll-wheel events at 120 Hz (40 px each, then momentum
+//                                    phase); drag: mouse down on the right edge 6 pt in (the scrollbar), drag to the
+//                                    bottom in 1.5 s. Prints frame intervals of changed frames: "p50 p95 max frames
+//                                    hitches refresh_hz" (hitch: an interval over 1.5 refresh periods while moving).
+//   actprobe axdump <pid>            node count, roles, and the focused element's role, value length, caret line and
+//                                    selection, as VoiceOver gets them (no screen capture)
+//   actprobe ime on|off              on: enable and select Japanese Romaji (Kotoeri); off: select U.S., disable it
+// use:  actprobe keys 1234 cmd+f text:NEEDLE mark enter
+import AppKit
+import Carbon
+import CoreMedia
+import Foundation
+import ScreenCaptureKit
+
+let a = CommandLine.arguments
+var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb)
+func ms(_ t: UInt64) -> Double { Double(t) * Double(tb.numer) / Double(tb.denom) / 1e6 }
+func fail(_ s: String) -> Never { print("actprobe: \(s)"); exit(3) }
+
+if a[1] == "ime" {
+    let jp = "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese", us = "com.apple.keylayout.US"
+    func find(_ id: String) -> TISInputSource? {
+        let l = TISCreateInputSourceList([kTISPropertyInputSourceID as String: id] as CFDictionary, true)?.takeRetainedValue() as? [TISInputSource]
+        return l?.first
+    }
+    if a[2] == "on" { guard let s = find(jp) else { fail("no \(jp)") }
+        TISEnableInputSource(s); usleep(300_000); print(TISSelectInputSource(s) == noErr ? "ime on" : "ime select failed") }
+    else { if let u = find(us) { TISSelectInputSource(u) }; if let s = find(jp) { TISDisableInputSource(s) }; print("ime off") }
+    exit(0)
+}
+
+let pid = pid_t(a[2])!
+if a[1] == "axdump" {
+    // the window's AX tree as VoiceOver reads it: per role a count, then the text element under focus and what it says
+    let app = AXUIElementCreateApplication(pid)
+    func attr(_ e: AXUIElement, _ n: String) -> CFTypeRef? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, n as CFString, &v) == .success ? v : nil }
+    var roles: [String: Int] = [:]; var texts = 0; var total = 0
+    func walk(_ e: AXUIElement, _ d: Int) {
+        guard d < 25, total < 5000 else { return }; total += 1
+        let r = attr(e, kAXRoleAttribute) as? String ?? "?"; roles[r, default: 0] += 1
+        if let s = attr(e, kAXValueAttribute) as? String, s.count > 20 { texts += 1 }
+        for c in (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] { walk(c, d + 1) }
+    }
+    if let w = attr(app, kAXFocusedWindowAttribute) { walk(w as! AXUIElement, 0) }
+    var focus = "none"
+    if let f = attr(app, kAXFocusedUIElementAttribute) { let e = f as! AXUIElement
+        let r = attr(e, kAXRoleAttribute) as? String ?? "?"; let v = attr(e, kAXValueAttribute) as? String
+        var line = "-"; if let ln = attr(e, kAXInsertionPointLineNumberAttribute) as? Int { line = String(ln) }
+        var sel = "-"; if let rv = attr(e, kAXSelectedTextRangeAttribute) { var cr = CFRange(); AXValueGetValue(rv as! AXValue, .cfRange, &cr); sel = "\(cr.location),\(cr.length)" }
+        focus = "\(r) value_chars=\(v?.count ?? -1) caret_line=\(line) selection=\(sel)" }
+    print("nodes=\(total) text_values=\(texts) focus: \(focus)")
+    print(roles.sorted { $0.value > $1.value }.prefix(12).map { "\($0.key)=\($0.value)" }.joined(separator: " "))
+    exit(0)
+}
+let codes: [String: CGKeyCode] = ["a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
+    "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26,
+    "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "enter": 36, "l": 37, "j": 38, "'": 39, "k": 40,
+    ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "tab": 48, "space": 49, "`": 50, "bs": 51, "esc": 53,
+    "home": 115, "pgup": 116, "del": 117, "end": 119, "pgdn": 121, "left": 123, "right": 124, "down": 125, "up": 126]
+let shifted: [Character: String] = ["|": "\\", "_": "-", ":": ";", "\"": "'", "<": ",", ">": ".", "?": "/", "!": "1", "@": "2",
+    "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0", "+": "=", "{": "[", "}": "]", "~": "`"]
+let src = CGEventSource(stateID: .hidSystemState)
+func post(_ code: CGKeyCode, _ flags: CGEventFlags) -> UInt64 {
+    let d = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true)!, u = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)!
+    d.flags = flags; u.flags = flags
+    let t = mach_absolute_time(); d.post(tap: .cghidEventTap); usleep(2000); u.post(tap: .cghidEventTap); return t
+}
+func chord(_ s: String) -> UInt64 {
+    var flags: CGEventFlags = []; var k = s
+    if s.count > 1, s.contains("+") { let parts = s.split(separator: "+").map(String.init); k = parts.last!
+        for m in parts.dropLast() { switch m { case "cmd": flags.insert(.maskCommand); case "shift": flags.insert(.maskShift)
+            case "opt", "alt": flags.insert(.maskAlternate); case "ctrl": flags.insert(.maskControl); default: fail("modifier \(m)") } } }
+    guard let c = codes[k.lowercased()] else { fail("key \(k)") }
+    if k.count == 1, k != k.lowercased() { flags.insert(.maskShift) }
+    return post(c, flags)
+}
+func typeText(_ s: String) -> UInt64 {
+    var t: UInt64 = 0
+    for ch in s { if let base = shifted[ch] { t = post(codes[base]!, .maskShift) }
+        else if ch == " " { t = post(49, []) } else { t = chord(String(ch)) }; usleep(8000) }
+    return t
+}
+func window() -> CGRect? {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    var best: CGRect?; var area = 0.0
+    for w in list where (w[kCGWindowOwnerPID as String] as? Int) == Int(pid) && (w[kCGWindowLayer as String] as? Int) == 0 {
+        guard let b = w[kCGWindowBounds as String] as? [String: Double] else { continue }
+        let r = CGRect(x: b["X"]!, y: b["Y"]!, width: b["Width"]!, height: b["Height"]!)
+        if r.width * r.height > area { area = r.width * r.height; best = r }
+    }
+    return best
+}
+final class Sink: NSObject, SCStreamOutput {
+    let lock = NSLock(); var prev: [UInt8] = []; var changes: [UInt64] = []
+    func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen,
+              let atts = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let att = atts.first, let raw = att[.status] as? Int, raw == SCFrameStatus.complete.rawValue,
+              let pb = CMSampleBufferGetImageBuffer(sb) else { return }
+        let t = (att[.displayTime] as? UInt64) ?? mach_absolute_time()
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb), bpr = CVPixelBufferGetBytesPerRow(pb)
+        // a sparse sample (every 4th pixel of every 4th row) is enough to see the view move
+        var px = [UInt8](); px.reserveCapacity(w * h / 4)
+        if let p = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) {
+            var r = 0; while r < h { var c = 0; while c < w { px.append(p[r * bpr + c * 4 + 1]); c += 4 }; r += 4 } }
+        CVPixelBufferUnlockBaseAddress(pb, .readOnly)
+        lock.lock(); defer { lock.unlock() }
+        if prev.count == px.count { var d = 0; for i in 0..<px.count where abs(Int(px[i]) - Int(prev[i])) > 20 { d += 1 }
+            if d > 3 { changes.append(t) } }
+        prev = px
+    }
+}
+func run() async {
+    NSRunningApplication(processIdentifier: pid)?.activate()
+    try? await Task.sleep(nanoseconds: 500_000_000)
+    guard let win = window() else { fail("no window for pid \(pid)") }
+    guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+          let disp = content.displays.first(where: { $0.frame.contains(CGPoint(x: win.midX, y: win.midY)) }) ?? content.displays.first else { fail("no display") }
+    let hz = CGDisplayCopyDisplayMode(disp.displayID)?.refreshRate ?? 60
+    let c = SCStreamConfiguration()
+    c.sourceRect = CGRect(x: win.minX - disp.frame.minX, y: win.minY - disp.frame.minY + 28, width: win.width, height: win.height - 28)
+    c.width = Int(win.width); c.height = Int(win.height - 28)   // 1x is enough to see motion
+    c.minimumFrameInterval = CMTime(value: 1, timescale: 120); c.showsCursor = false; c.queueDepth = 4
+    c.pixelFormat = kCVPixelFormatType_32BGRA
+    let sink = Sink()
+    let stream = SCStream(filter: SCContentFilter(display: disp, excludingWindows: []), configuration: c, delegate: nil)
+    try! stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: DispatchQueue(label: "f"))
+    try! await stream.startCapture()
+    try? await Task.sleep(nanoseconds: 400_000_000)
+    if a[1] == "keys" {
+        var t0: UInt64 = 0; var markNext = false; var last: UInt64 = 0
+        for tok in a.dropFirst(3) {
+            if tok == "mark" { markNext = true; continue }
+            if tok.hasPrefix("sleep:") { try? await Task.sleep(nanoseconds: UInt64(Int(tok.dropFirst(6))!) * 1_000_000); continue }
+            let t = tok.hasPrefix("text:") ? typeText(String(tok.dropFirst(5))) : chord(tok)
+            if markNext { t0 = t; markNext = false }; last = t
+            usleep(30_000)
+        }
+        if t0 == 0 { t0 = last }
+        let deadline = mach_absolute_time() + UInt64(60_000 * 1e6 * Double(tb.denom) / Double(tb.numer))
+        while mach_absolute_time() < deadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            sink.lock.lock(); let lc = sink.changes.last ?? 0; sink.lock.unlock()
+            if ms(mach_absolute_time() - max(lc, t0)) > 1500 { break }
+        }
+        sink.lock.lock(); let ch = sink.changes.filter { $0 > t0 }; sink.lock.unlock()
+        try? await stream.stopCapture()
+        print(String(format: "%.1f\t%.1f\t%d", ch.first.map { ms($0 - t0) } ?? -1, ch.last.map { ms($0 - t0) } ?? -1, ch.count))
+    } else {
+        let start = mach_absolute_time(); var end: UInt64 = 0
+        let pt = CGPoint(x: win.midX, y: win.midY)
+        let saved = CGEvent(source: nil)?.location ?? pt
+        if a[3] == "fling" {
+            CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+            for i in 0..<180 {
+                let e = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 1, wheel1: i < 120 ? -40 : Int32(-40 * (180 - i) / 60), wheel2: 0, wheel3: 0)!
+                e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                if i == 0 { e.setIntegerValueField(.scrollWheelEventScrollPhase, value: 1) }
+                else if i < 120 { e.setIntegerValueField(.scrollWheelEventScrollPhase, value: 2) }
+                else if i == 120 { e.setIntegerValueField(.scrollWheelEventScrollPhase, value: 4); e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 1) }
+                else { e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: i == 179 ? 3 : 2) }
+                e.post(tap: .cghidEventTap); usleep(8333)
+            }
+        } else {
+            // show overlay scrollbars first, then drag the right-edge thumb from the top to the bottom
+            let e0 = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0)!; e0.post(tap: .cghidEventTap)
+            usleep(150_000)
+            let x = win.maxX - 6, y0 = win.minY + 60, y1 = win.maxY - 30
+            CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y0), mouseButton: .left)?.post(tap: .cghidEventTap)
+            usleep(50_000)
+            CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: x, y: y0), mouseButton: .left)?.post(tap: .cghidEventTap)
+            for i in 1...180 { let y = y0 + (y1 - y0) * Double(i) / 180
+                CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)?.post(tap: .cghidEventTap)
+                usleep(8333) }
+            CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: CGPoint(x: x, y: y1), mouseButton: .left)?.post(tap: .cghidEventTap)
+        }
+        end = mach_absolute_time()
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        CGWarpMouseCursorPosition(saved)
+        sink.lock.lock(); let ch = sink.changes.filter { $0 > start }; sink.lock.unlock()
+        try? await stream.stopCapture()
+        var iv: [Double] = []; for i in 1..<max(1, ch.count) { iv.append(ms(ch[i] - ch[i - 1])) }
+        let moving = ch.filter { $0 <= end + UInt64(200 * 1e6 * Double(tb.denom) / Double(tb.numer)) }.count
+        let s = iv.sorted(); let period = 1000 / hz
+        func p(_ q: Double) -> Double { s.isEmpty ? -1 : s[min(s.count - 1, Int((Double(s.count - 1) * q).rounded()))] }
+        let hitches = iv.prefix(max(0, moving - 1)).filter { $0 > 1.5 * period }.count
+        print(String(format: "%.1f\t%.1f\t%.1f\t%d\t%d\t%.0f", p(0.5), p(0.95), s.last ?? -1, ch.count, hitches, hz))
+    }
+    exit(0)
+}
+Task { await run() }
+RunLoop.main.run()
