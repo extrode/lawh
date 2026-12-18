@@ -6,7 +6,9 @@
 // `isBoundary` decides one offset exactly. WB4 makes Extend, Format and ZWJ invisible after a base, so the rules read
 // the base before the offset and, for WB6, WB7b and WB12, the base after it, and for WB7, WB7c and WB11 the base
 // before that. A Regional Indicator run (WB15, WB16) is counted back to its start, so a run costs its length.
-// `next` and `previous` walk byte offsets to the nearest boundary, which is linear in the distance they cover.
+// `next` and `previous` walk byte offsets to the nearest boundary, which is linear in the distance they cover; a
+// single call pays the run count once. A `WordWalk` carries the base and the run count from one boundary to the next,
+// so walking a whole text with `Words.step` is linear even through a long Regional Indicator run.
 
 /// Word_Break values (low five bits of a property value; the generator numbers them the same).
 const i32 wbOther = 0
@@ -70,9 +72,11 @@ bool isMidNumLetQ(i32 w) {
 
 /// The start of the base unit before `q` (above 0) once WB4 has absorbed the Extend, Format and ZWJ run that ends at
 /// `q`. A run after the start of the text or a line break is not absorbed: its first unit is the base.
-i64 baseBefore(ReadOnlySpan<u8> text, at i64 q) {
+i64 baseBefore(ReadOnlySpan<u8> text, at i64 q, by ref Cost cost) {
+    cost.units += 1
     var s = unitBefore(text, at: q)
     while isIgnorable(wbOf(text, at: s)) && s > 0 {
+        cost.units += 1
         let t = unitBefore(text, at: s)
         return s if isNewlineClass(wbOf(text, at: t))
         s = t
@@ -80,17 +84,34 @@ i64 baseBefore(ReadOnlySpan<u8> text, at i64 q) {
     return s
 }
 
+/// The number of Regional Indicator bases that end at `q`, each with the Extend, Format and ZWJ run WB4 absorbs.
+i64 riRunBefore(ReadOnlySpan<u8> text, at i64 q, by ref Cost cost) {
+    var i64 run = 0
+    var p = q
+    while p > 0 {
+        let s = baseBefore(text, at: p, by: ref cost)
+        break if wbOf(text, at: s) != wbRi
+        run += 1
+        p = s
+    }
+    return run
+}
+
 /// The start of the first unit at or after `j` that WB4 does not absorb, the length when there is none.
-i64 skipIgnorable(ReadOnlySpan<u8> text, at i64 j) {
+i64 skipIgnorable(ReadOnlySpan<u8> text, at i64 j, by ref Cost cost) {
     var k = j
     while k < text.length && isIgnorable(wbOf(text, at: k)) {
+        cost.units += 1
         k += unitAt(text, at: k).length
     }
     return k
 }
 
-/// Whether `i`, strictly inside the text and on a unit start, is a word boundary.
-bool wordBoundaryAt(ReadOnlySpan<u8> text, at i64 i) {
+/// Whether `i`, strictly inside the text and on a unit start, is a word boundary. `known` is `baseBefore(text, at: i)`
+/// when the caller already carries it along a forward walk, or -1 to look it up; `knownRun` is likewise
+/// `riRunBefore(text, at: i)`, or -1 to count it.
+bool wordBoundaryAt(ReadOnlySpan<u8> text, at i64 i, for i64 known, as i64 knownRun, by ref Cost cost) {
+    cost.units += 1
     let n = text.length
     let before = unitBefore(text, at: i)
     let raw = wbOf(text, at: before)
@@ -102,13 +123,20 @@ bool wordBoundaryAt(ReadOnlySpan<u8> text, at i64 i) {
     return false if raw == wbWSegSpace && b == wbWSegSpace
     return false if isIgnorable(b)
 
-    let pStart = baseBefore(text, at: i)
+    let pStart = known >= 0 ? known : baseBefore(text, at: i, by: ref cost)
     let a = wbOf(text, at: pStart)
-    let afterStart = skipIgnorable(text, at: i + unitAt(text, at: i).length)
-    let c = afterStart < n ? wbOf(text, at: afterStart) : -1
+    // WB6 to WB12 read the base after the offset only when `b` is a mid-word mark or a double quote, and the base
+    // before `a` only when `a` is one, so a letter beside a long Extend run does not pay for scanning it.
+    let midB = b == wbMidLetter || isMidNumLetQ(b) || b == wbDoubleQuote || b == wbMidNum
+    let midA = a == wbMidLetter || isMidNumLetQ(a) || a == wbDoubleQuote || a == wbMidNum
+    var c = -1
+    if midB {
+        let afterStart = skipIgnorable(text, at: i + unitAt(text, at: i).length, by: ref cost)
+        c = wbOf(text, at: afterStart) if afterStart < n
+    }
     var d = -1
-    if pStart > 0 {
-        d = wbOf(text, at: baseBefore(text, at: pStart))
+    if midA && pStart > 0 {
+        d = wbOf(text, at: baseBefore(text, at: pStart, by: ref cost))
     }
 
     return false if isAhLetter(a) && isAhLetter(b)
@@ -126,17 +154,20 @@ bool wordBoundaryAt(ReadOnlySpan<u8> text, at i64 i) {
     return false if (isAhLetter(a) || a == wbNumeric || a == wbKatakana || a == wbExtendNumLet) && b == wbExtendNumLet
     return false if a == wbExtendNumLet && (isAhLetter(b) || b == wbNumeric || b == wbKatakana)
     if a == wbRi && b == wbRi {
-        var run = 0
-        var q = i
-        while q > 0 {
-            let s = baseBefore(text, at: q)
-            break if wbOf(text, at: s) != wbRi
-            run += 1
-            q = s
-        }
+        let run = knownRun >= 0 ? knownRun : riRunBefore(text, at: i, by: ref cost)
         return run % 2 == 0
     }
     return true
+}
+
+/// The state of a forward walk over the word boundaries of one text, from `Words.step`: the offset reached, the WB4
+/// base before the next offset (-1 until found), the Regional Indicator bases that end at it, and the steps taken so
+/// far (counted as `Words.nextCost` counts them).
+public struct WordWalk {
+    public i64 at = 0
+    public i64 units = 0
+    i64 base = -1
+    i64 ri = 0
 }
 
 /// UAX #29 word boundaries, at the Unicode version of word-tables.byn.
@@ -147,29 +178,97 @@ public struct Words {
         return false if offset < 0 || offset > text.length
         return true if offset == 0 || offset == text.length
         return false if unitStart(text, at: offset) != offset
-        return wordBoundaryAt(text, at: offset)
+        var cost = Cost {}
+        return wordBoundaryAt(text, at: offset, for: -1, as: -1, by: ref cost)
     }
 
     /// The smallest word boundary greater than `at`: 0 for a negative offset, the length from the last word on.
     public static i64 next(ReadOnlySpan<u8> text, at i64 offset) {
-        let n = text.length
-        return 0 if offset < 0
-        var o = offset + 1
-        while o < n {
-            return o if Words.isBoundary(text, at: o)
-            o += 1
-        }
-        return n
+        var cost = Cost {}
+        return Words.nextCounted(text, at: offset, by: ref cost)
     }
 
     /// The largest word boundary less than `at`: 0 up to the first word's end, the length for an offset past it.
     public static i64 previous(ReadOnlySpan<u8> text, at i64 offset) {
+        var cost = Cost {}
+        return Words.previousCounted(text, at: offset, by: ref cost)
+    }
+
+    /// The steps `next` takes from `at`: one per offset tried and per unit a boundary test looks at. For tests (spec
+    /// 008 R8 bounds it); not part of the `std.text` shape.
+    public static i64 nextCost(ReadOnlySpan<u8> text, at i64 offset) {
+        var cost = Cost {}
+        let _ = Words.nextCounted(text, at: offset, by: ref cost)
+        return cost.units
+    }
+
+    /// The steps `previous` takes from `at`, counted as `nextCost` counts them.
+    public static i64 previousCost(ReadOnlySpan<u8> text, at i64 offset) {
+        var cost = Cost {}
+        let _ = Words.previousCounted(text, at: offset, by: ref cost)
+        return cost.units
+    }
+
+    static bool counted(ReadOnlySpan<u8> text, at i64 offset, for i64 known, as i64 run, by ref Cost cost) {
+        cost.units += 1
+        return false if offset < 0 || offset > text.length
+        return true if offset == 0 || offset == text.length
+        return false if unitStart(text, at: offset) != offset
+        return wordBoundaryAt(text, at: offset, for: known, as: run, by: ref cost)
+    }
+
+    static i64 nextCounted(ReadOnlySpan<u8> text, at i64 offset, by ref Cost cost) {
+        return 0 if offset < 0
+        var walk = WordWalk { at: offset }
+        let e = Words.step(text, by: ref walk)
+        cost.units += walk.units
+        return e
+    }
+
+    /// The next word boundary after `walk.at`, which becomes `walk.at`; the length at the end. Start from
+    /// `WordWalk {}` (offset 0). The base before the offset (WB4) and the Regional Indicator count (WB15, WB16) are
+    /// found once and then carried forward a unit at a time, so neither a long Extend, Format or ZWJ run nor a long
+    /// indicator run is rescanned at the next boundary or the next call.
+    public static i64 step(ReadOnlySpan<u8> text, by ref WordWalk walk) {
+        let n = text.length
+        var cost = Cost {}
+        var o = walk.at + 1
+        var base = walk.base
+        var ri = walk.ri
+        var found = n
+        while o < n {
+            cost.units += 1
+            let onStart = unitStart(text, at: o) == o
+            if base < 0 && onStart {
+                base = baseBefore(text, at: o, by: ref cost)
+                ri = riRunBefore(text, at: o, by: ref cost) if wbOf(text, at: base) == wbRi
+            }
+            let hit = Words.counted(text, at: o, for: base, as: ri, by: ref cost)
+            if onStart && (!isIgnorable(wbOf(text, at: o)) || isNewlineClass(wbOf(text, at: unitBefore(text, at: o)))) {
+                base = o
+                ri = wbOf(text, at: o) == wbRi ? ri + 1 : 0
+            }
+            if hit {
+                found = o
+                break
+            }
+            o += 1
+        }
+        walk.at = found
+        walk.base = base
+        walk.ri = ri
+        walk.units += cost.units
+        return found
+    }
+
+    static i64 previousCounted(ReadOnlySpan<u8> text, at i64 offset, by ref Cost cost) {
         let n = text.length
         return 0 if offset <= 0
         return n if offset > n
         var o = offset - 1
         while o > 0 {
-            return o if Words.isBoundary(text, at: o)
+            cost.units += 1
+            return o if Words.counted(text, at: o, for: -1, as: -1, by: ref cost)
             o -= 1
         }
         return 0

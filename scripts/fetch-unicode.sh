@@ -1,7 +1,7 @@
 #!/bin/bash
 # what: download the Unicode 18.0.0 data files kit.ui.text needs into testdata/unicode/18.0.0/ and write SHA256SUMS
 #       there (spec 002, R7). Run once to vendor them; commit the files and SHA256SUMS. Needs www.unicode.org.
-# use:  bash scripts/fetch-unicode.sh [words|decomposition]    then  bayan run tools/unicode/gen-graphemes.byn
+# use:  bash scripts/fetch-unicode.sh [words|decomposition|linebreak]    then  bayan run tools/unicode/gen-graphemes.byn
 set -euo pipefail
 ver=18.0.0
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,6 +17,11 @@ fi
 if [ "${1:-}" = decomposition ]; then
   files="UnicodeData.txt"
   sums=SHA256SUMS-decomposition
+fi
+# `linebreak`: the UAX #14 data (spec 008, T2), into SHA256SUMS-linebreak.
+if [ "${1:-}" = linebreak ]; then
+  files="LineBreak.txt auxiliary/LineBreakTest.txt"
+  sums=SHA256SUMS-linebreak
 fi
 for f in $files; do
   mkdir -p "$dir/$(dirname "$f")"

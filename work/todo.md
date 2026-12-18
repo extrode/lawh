@@ -60,6 +60,10 @@ Real, but needs a decision, a dependency, or more information first. Say which.
   repeat. Needs a spec call: a per-frame intrinsic-size memo outside the slots, or R6 relaxed. `layout.byn` `compute`.
 - 013 T17a out of scope: a single 1 MB line (horizontal virtualization); kit.ui.edit lays out a whole line at a time.
 - 013 T17a out of scope: piece-table content for `TextField`, only if T14 shows the per-keystroke content copy matters.
+- torture gap: not planned (spec 008 B103, B116, B177): dictionary line breaking for Thai, Lao and Khmer, kashida justification, tab stops. No spec or plan yet; each needs a design call first.
+- torture gap: CSS text properties not in the style compiler (spec 008 B127 hanging-punctuation, B128 line-break, B131 word-break keep-all, B134 CJK justification, B151/B152 line-height below 1, B166 mark clipping under overflow, B198 letter-spacing, B199 word-spacing); each row stays a gap until its property exists.
+- torture gap: not applicable (spec 008 B209, B210): WPT reftest viewport and HarfBuzz hb-shape input rows test other engines' harnesses; permanent, kept so the taxonomy stays whole.
+- 2026-12-18 (008 port): spec 008 files carry Bayān 0.5.6 warnings dev had cleared elsewhere: BYN2248 (`?? ` on a non-optional, text-fuzz.byn, laws-text.test.byn), BYN3224 (string rebuilt in a loop, torture-b1-linebreak, torture-edit, laws-text tests), BYN2405 (torture-fuzz.test.byn:13), and BYN5014 grammar words.
 
 ## Dropped
 
@@ -237,5 +241,11 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-18 native per-event leak (narrowed, perf gate `native.gallery-leaked-bytes-per-event`): what is left on Bayān 0.5.6 is strings it never frees: `nativeText` twice per key down (appkit.byn `poll`, `characters` and `charactersIgnoringModifiers`, ~32 B), a driven script's `platformFields`/`platformHexText` per line, `NativeAxSink.set`'s interpolated strings, and `PlatformOptions.parse` of a `--ui-script` (one-time, ~60 B per event of script). Recheck when Bayān owns strings (0.5.7, spec 033).
 - 2026-12-18 Off-screen `--keys cmd-2`/`cmd-3 --snapshot` stays English (Arabic and pseudo): the Arabic catalog loads on a task that never finishes off-screen; `gallery-ar.png` needed a real window (`--ui-script cmd-2,wait:800`).
 - 2026-12-18 `src/kit/io/save.byn:57` comment still names the private Linux host; reword to "the Linux x64 test host".
+- 2026-12-11 (008 T11): `CaretLayout.stops` and `LineMeasure.measure` have no step counter, so the runs x clusters regression test only gets slow under the old code instead of failing; add a counter like `boundaryCost`. Also `LineMeasure.measure` is O(glyphs x clusters) per line (008 T9 note).
+- 2026-12-11 (008 T12): Arabic harakat: `shapeRun` gives marks negative advances plus an accumulating x offset (up to 14.58 px at 36 px); `kit.ui.shape` measures by summed advances but draws at pen+offset, so lines overfill vs CoreText. Fix in `kit.ui.shape` (measure with offsets) or appkit `shapeRun` + Swift host parity. Gap B119 already has a test, so it needs its own task.
+- 2026-12-11 (008 T10): `field.byn:536` `transpose` and the doc comments in `field.byn`/`layout.byn` still assume "\n"-only lines; check transpose on CR LF.
+- 2026-12-11 (008 T13): `testdata/torture/gaps.txt` still lists B153–B155 (T9) and B175 (T5) as gaps though those steps landed; `scripts/check-torture.sh` owner column accepts only `T2..T13`, not `spec NNN` or a quoted todo line (R1 wording).
+- 2026-12-11 (008 emergency): `separators/crlf.txt` differs from a fresh `scripts/gen-torture.sh` run (predates emergency breaks), so `gen-torture.sh --check` fails on the corpus.
+- 2026-12-11 (008 emergency): CoreText caret differences on hebrew/essay, hebrew/paragraph, separators/bom, separators/nul were exposed once emergency rows stopped masking them; `coretext-deviations.txt` caret row widened to cover them, cause not investigated.
 - 2026-12-18 `chore/worker-007-t13` merged in the branch cleanup (driver `selection` on Element, stable re-read, `driver/edit`, `tests/driver/edit-mac-cases.json` fresh); `bayan test` passes, `scripts/driver-check-macos.sh` (needs a GUI session) not run since, so 007 T13 stays open.
 - 2026-12-18 Live resize (7edd833) replaces AppKit's own drag: Option-drag (from center), Shift (aspect), edge snapping, top-edge clamp under the menu bar and the resize cursor are not done; only bottom-right corner and right edge were compared with AppKit.

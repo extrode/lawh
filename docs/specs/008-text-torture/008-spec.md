@@ -13,7 +13,7 @@ is tested by tens of thousands of reftests and conformance files. Lawh should be
 
 ## Goals
 
-- Every row of the failure taxonomy (`docs/architecture/006-text-failure-taxonomy.md`, 210 rows) has a test. Each
+- Every row of the failure taxonomy (`docs/architecture/006-text-failure-taxonomy.md`, 223 rows after T7/T8) has a test. Each
   test passes, or is listed as a known gap with the reason and the spec that will close it.
 - Every Unicode conformance file that covers a text feature Lawh implements runs in full, on every build.
 - A text corpus (single words up to essays, every script in the taxonomy, every line-break character) renders at a
