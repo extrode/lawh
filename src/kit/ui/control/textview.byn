@@ -1,4 +1,6 @@
+import kit.platform
 import kit.ui.node
+import kit.ui.render.contract
 
 // Spec 018 T3: the text view's types. No behavior yet: layout, wrap, cache, selections, edits, paint, AX and the `Ui`
 // calls come in the tasks after (018-tasks.md). Offsets are bytes of UTF-8 (the app's unit); UTF-16 only at the AX and
@@ -160,9 +162,49 @@ public struct TextScrollAnchor {
     public f64 offset = 0.0
 }
 
+/// Where `ui.scrollTo` puts an offset's line: with the least scroll (and the reveal margin), centred, or at the top.
+public enum TextScrollAlign {
+    nearest
+    center
+    top
+}
+
+/// What a text view's last frames did (`ui.textWork`): the window's lines `[first, past)`, the source's `read` calls
+/// and bytes, lines laid, bytes shaped, lines cached, and frames that painted the parts (L044, L050).
+public struct TextViewWork {
+    public i64 first = 0
+    public i64 past = 0
+    public i64 reads = 0
+    public i64 bytesRead = 0
+    public i64 laid = 0
+    public i64 shapedBytes = 0
+    public i64 cached = 0
+    public i64 painted = 0
+}
+
+/// Draws a frame of `ui` on `p` with every text view's text from `source`, shaped by `shaper` (spec 018 plan
+/// "Frame"): style and layout, then each view brings its window up to the source and its band (reading and shaping
+/// only lines not cached; nothing when nothing changed, L050) and paints its parts if anything moved, then record and
+/// present. A free function as the `IRows` overload is.
+public void uiFrame<S, H>(ref Ui ui, to ref Platform p, through ref S source, by ref H shaper) where S : ITextViewSource where H : ITextShaper uses alloc, console, suspend {
+    ui.budget.begin("frame", at: .layout)
+    if !ui.beginFrame(through: ref p) {
+        ui.reportBudget(to: ref p)
+        return
+    }
+    ui.syncTextViews(through: source, by: shaper)
+    ui.reportBudget(to: ref p)
+    ui.traceLayout(to: ref p)
+    ui.endFrame(to: ref p)
+}
+
+/// The rows the reveal keeps around the primary caret (R29, the convention's 3).
+const i64 textRevealMargin = 3
+
 /// The text view's state, kept by the kit as `UiGrid` is (spec 018 plan "Shape"): the node and its fixed parts, the
-/// live selections and the primary, the scroll anchor and sideways offset, wrap, the revisions last seen, and the
-/// marked text (IME).
+/// live selections and the window over the source (its line cache, scroll anchor and wrap), the revisions last seen,
+/// the marked text (IME), and what the next frame owes: changes not yet given to the window, a snap of selections the
+/// app set, and a reveal.
 struct UiTextView {
     NodeId id
     TextViewMode mode = TextViewMode.document
@@ -174,16 +216,94 @@ struct UiTextView {
     NodeId blockBar
     NodeId inlineBar
     /// Sorted, merged, every end on a grapheme boundary (L045).
-    List<Selection> selections = List<Selection>()
-    i64 primary = 0
-    TextScrollAnchor anchor = TextScrollAnchor {}
+    TextSelections sel = TextSelections {}
+    /// The window, its cache and the scroll anchor (R2–R4).
+    TextViewport port = TextViewport {}
     f64 offsetInline = 0.0
-    bool wrap = false
-    i32 tabWidth = 4
     u64 revision = 0
     u64 decorationRevision = 0
     /// The IME composition shown at every caret, not in the source (R15); empty when not composing.
     string marked = ""
     i64 markedSelStart = 0
     i64 markedSelEnd = 0
+    /// Changes `textChanged` reported since the last frame, and in how many calls; one call's are relocated through
+    /// the window, more drop its cache (their coordinates are not the source's any more).
+    List<TextChange> pending = List<TextChange>()
+    i64 batches = 0
+    /// The app set the selections: the next frame snaps them to the source (L045).
+    bool snapping = false
+    /// The offset the next frame reveals (-1 for none) and how.
+    i64 reveal = -1
+    TextScrollAlign align = TextScrollAlign.nearest
+    /// The paint is stale: selections, focus or the band's box changed.
+    bool dirty = true
+    Rect box = Rect { x: 0, y: 0, w: 0, h: 0 }
+    bool focused = false
+    /// Frames that set the parts' paint.
+    i64 painted = 0
+
+    /// Brings the window up to the source and the band `box` (window points): owed changes, a snap, a reveal, a
+    /// resize, then the frame (only lines not cached are read and shaped, L044; nothing when nothing changed, L050).
+    /// True when the parts must be painted again.
+    bool sync(ref this, Rect band, bool focus, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc {
+        if batches == 1 {
+            port.textChanged(pending.span, through: source)
+        }
+        batches = 0
+        pending.clear()
+        if snapping {
+            sel.snap(through: source)
+            snapping = false
+            dirty = true
+        }
+        if !(band == box) {
+            box = band
+            port.resize(to: f64(band.h))
+            port.setWidth(to: f64(band.w)) if port.wrap
+            sel.width = f64(band.w)
+            sel.pageLines = port.visibleLines > 1 ? port.visibleLines - 1 : 1
+            dirty = true
+        }
+        if focus != focused {
+            focused = focus
+            dirty = true
+        }
+        if reveal >= 0 {
+            revealNow(reveal, as: align, through: source)
+            reveal = -1
+        }
+        if port.frame(through: source, by: shaper) {
+            dirty = true
+        }
+        let paint = dirty
+        dirty = false
+        painted += 1 if paint
+        return paint
+    }
+
+    /// Scrolls so `offset`'s line shows as `how` says (R29): `.nearest` with the least scroll keeping
+    /// `textRevealMargin` rows around it (fewer in a short view), `.center` in the middle, `.top` at the top. Rows are
+    /// lines here: with wrap, lines of several rows reveal by their first row.
+    void revealNow(ref this, i64 offset, as TextScrollAlign how, through dyn ref ITextViewSource source) {
+        let line = source.lineOf(view(), at: offset)
+        var rows = port.rowHeight > 0.0 ? i64(port.height / port.rowHeight) : i64(1)
+        rows = 1 if rows < 1
+        let margin = rows > 2 * textRevealMargin + 1 ? textRevealMargin : (rows - 1) / 2
+        let top = port.anchor.line
+        var t = top
+        if how == TextScrollAlign.top {
+            t = line
+        } else if how == TextScrollAlign.center {
+            t = line - rows / 2
+        } else if line < top + margin || (line == top && port.anchor.offset > 0.0) {
+            t = line - margin
+        } else if line > top + rows - 1 - margin {
+            t = line - rows + 1 + margin
+        }
+        t = 0 if t < 0
+        return if t == top && (port.anchor.offset == 0.0 || t != line)
+        port.scrollTo(at: t, through: source)
+    }
+
+    NodeId view() => port.view
 }
