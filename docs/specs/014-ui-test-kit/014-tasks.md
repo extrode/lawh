@@ -45,8 +45,15 @@ Spec `014-spec.md`, plan `014-plan.md`. Tick each task here and in `work/tasklis
   `UiTest.framesOf`, which does not, so a caught `overBudget` or `hang` stays caught. Tests in `failure.test.byn`:
   over budget and hang from a real `UiLoop`, a budget line after the loop returned (tail), and a busy `post` loop
   that fails with `appHung` in 50 ms (replacing T6's hand-built one).
-- [ ] T9 Port `tests/ui-gallery.test.byn` T2 (A2, plus the broken-handler report). Move the checkbox scene's `run`
-  into an importable module and test it (A3). Parity: 10 gallery scripts, live vs fake frames and trees (A4).
+- [x] T9 Port `tests/ui-gallery.test.byn` T2 (A2, plus the broken-handler report). Move the checkbox scene's `run`
+  into an importable module and test it (A3). Parity: 10 gallery scripts, live vs fake frames and trees (A4). Done:
+  T2 reads as in "Start" (`name: "ui-gallery T2"`). "T2, broken" runs the gallery with an empty Arabic catalog, so
+  cmd-2 shows no Arabic text, and compares the whole `timeout at step 3` report. Deleting the cmd-2 handler gave the
+  same report (checked by hand, 2026-12-18). The scene's loop is `src/demos/checkbox/checkbox.byn` (`demos.checkbox`'s
+  `run`); driver/checkbox imports it through a `demos` symlink. `tests/ui-checkbox.test.byn` has 6 lines in the body.
+  `tests/ui-parity.test.byn` runs 10 gallery scripts as `UiSteps.parse` steps through `ui.run` and with `UiTest.fake`,
+  then compares every frame (fills, runs, shaped texts, paths) and every field of the tree as text. The live tree
+  comes from the new look `ui.tree()`. A test fails when one side gets an extra `tab` (checked by hand).
 - [ ] T10 Headless gallery fuzz through `ui.run`, shrink, `--ui-script` replay (A6).
 - [ ] T11 `docs/architecture/010-using-lawh.md` section "Testing your app", a lesson line, and a board line to
   Midad and Dalil. A7: the native checks still run and pass.
