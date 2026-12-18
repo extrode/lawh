@@ -64,6 +64,14 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   the eager sum. Tests: 1 MB and 10 MB generated lines, mixed Arabic, a ZWJ
   family across a chunk edge. Proves R13, R14, R41 headless (key on the 1 MB line ≤ 3.5 ms, layout memory ≤ 64 MB
   at 10 MB), L044 on the long line, L049 across chunks.
+  - Done (not ticked): `textview-chunks.byn` `TextLongLine` (lines over 64 KB; 16 KB cuts at grapheme boundaries,
+    after a space when near; Fenwick `TextWidthSum` with char count × `averageAdvance` estimates; (chunk, x) anchor;
+    window ±1 chunk; per-chunk bidi at the first chunk's level; caret/hit across cuts) and
+    `tests/textview-chunks.test.byn` (≤ 3 chunks on open, still glyphs in a fling, eager sum, 1 MB/10 MB, mixed
+    Arabic, ZWJ edge, L044 per frame, L049 across chunks). Left: wire `TextLongLine` into `TextViewport` (frame,
+    cache, wrap by chunks), edits inside a long line (re-cut and reshape the touched chunk), word moves across
+    chunks, the R41 key ≤ 3.5 ms timing and ≤ 64 MB memory measure at 10 MB. Open reads the whole line once
+    (windows not kept) to place cuts and count characters.
 - [ ] T10 IME, headless: marked text state, inline run at every caret, underline styles; R16's transitions
   (`insertText` commits and clears in one step; `unmarkText` commits only non-empty marked text; cancel clears
   before `discardMarkedText`); script words `commit <hex>` and `cancel` beside P8 step 1's `marked` and `unmark`.
