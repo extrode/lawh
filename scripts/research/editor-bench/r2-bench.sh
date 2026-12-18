@@ -34,7 +34,7 @@ open)
     printf 'open\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\tload=%s\n' $e $fn $run "$win" "$settled" $((fp/1024)) "$idle" "$title" "$load"
   done ;;
 type)
-  d=/tmp/r2-type/$e; rm -rf $d; mkdir -p $d; cp "$F/$fn" $d/
+  d=/tmp/r2-type/$e/$(date +%s); mkdir -p $d; cp "$F/$fn" $d/   # a fresh path per run: no restored tab of the same file
   quit; t0=$(now_ms); owner=$(launch "$d/$fn")
   read -r win pid < <("$B/winwait" "$owner" "$t0" 60) || true
   [ "$e" = helix ] && pid=$(pgrep -f "Ghostty.app/Contents/MacOS/ghostty --config-default-files=false" | head -1)
