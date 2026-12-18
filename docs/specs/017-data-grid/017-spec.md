@@ -3,7 +3,7 @@ Status: draft (2026-12-18); nothing built. Revised 2026-12-18 for instant sort, 
 (R44–R58; study `docs/architecture/020-flat-and-file-pilot.md`), and again after Neon's review of that
 revision (NO-GO, seven points; response at the end of `017-plan.md`), and after a third review (NO-GO, four
 points: R37, R45, R46, R58; response at the end of `017-plan.md`). Visible-first sort (decision 009, the owner's
-direction, **pending review**) then changed R44, R46 and R58.
+direction; Neon's NO-GO answered in the decision, **pending re-review**) then changed R44, R46, R48 and R58.
 Created: 2026-12-18
 
 Research and verdict: `docs/architecture/015-data-grid-research.md` (build our own, canvas-style). First user: Dalil
@@ -124,7 +124,7 @@ o.frozen(chunk)                     // a key chunk froze (R45): its rows join th
 o.changed(rows: ids)                // keys of k rows changed: a rename (R48)
 let v = o.view()                    // GridOrderView: rowKind, modelAt (data rows), groupAt, groupCount, viewOf
 let f = o.firstScreen(by: 1, descending: true, keep: filterBits, from: snapshot, rows: k)  // decision 009,
-                                    //   pending review: the provisional first screen (ids, its view row, count)
+                                    //   pending re-review: the provisional first screen (ids, its view row, count)
 let st = o.sortState(col: 1)        // .idle, .firstScreen, .building(rowsPlaced), .done (decision 009)
 ui.gridReorder(grid, to: result)    // R58: the new order with its remapped selection, atomically
 ```
@@ -257,22 +257,29 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   |---|---|---|
   | cached key, either direction, no filter, selection empty, all or ≤ 4,096 rows (fast path, R49) | ≤ 16.7 ms | ≤ 16.7 ms |
   | cached key with a filter, group headers or a larger selection (one O(n) pass, R49) | ≤ 16.7 ms | ≤ 100 ms |
-  | fresh key, any type, **first screen** (visible-first, below; decision 009, pending review) | ≤ 16.7 ms | ≤ 33 ms |
+  | fresh number or code key, **first screen** (visible-first, below; decision 009, pending re-review) | ≤ 16.7 ms | ≤ 33 ms |
+  | fresh text key, **first screen** (on the pool above ≈ 250k rows, decision 009) | ≤ 33 ms | ≤ 33 ms |
   | fresh number or code key, **full order** (R46, in the background) | ≤ 100 ms | ≤ 1 s |
   | fresh text key, **full order** (R46, in the background) | ≤ 150 ms | ≤ 2 s |
 
-  **Visible-first** (decision 009, the default above `gridSyncSortRows` = 50,000 rows; **pending review**). A
-  fresh key's click shows the correct first screen of the new order at once, found by partial selection (a bounded
-  heap of ≤ 128 entries over the key chunks in one sequential pass, chunks skipped by their min or max), as a
-  provisional reorder (R58); the full order is built on the compute pool, cancellable by a newer sort through a
-  shared generation, and lands as one final reorder. Where the first screen is: with a selection, the active row
-  keeps its screen position (revealed a third from the top if it was off screen), its exact view row counted in
-  the same pass; without one, the top. The scroll fraction is not kept. Until the landing: the scroll bar shows the
+  **Visible-first** (decision 009, the default above `gridSyncSortRows` = 50,000 rows; **pending re-review**
+  after Neon's NO-GO, answered in the decision). A fresh key's click shows the correct first screen of the new
+  order at once, found by partial selection (a bounded heap of ≤ 128 entries in one sequential pass over every
+  row, compared by (group ascending, key in the sort's direction, tie rank ascending); chunks are visited best
+  bound first, and skipped only with no filter, no grouping and no anchor row), as a provisional reorder (R58); the
+  pass runs inline only when n × the key type's measured worst-case rate is ≤ 6 ms (text by its arena rate), else
+  as the first pool job. The full order is built on the compute pool, cancellable by a newer sort through a shared
+  generation, never by a streaming tick, and lands as one final reorder after catching up on rows frozen
+  meanwhile (R46). Where the first screen is: the anchor row (the editor's row when the editor is open, else the
+  active row) keeps its screen position (revealed a third from the top if it was off screen), its exact view row
+  counted in the same pass; without one, the top. The scroll fraction is not kept. Until the landing: the scroll bar shows the
   final geometry; rows past the first screen draw as placeholders ("Sorting…"), never blocking a scroll; the sort
-  mark is final at once, with a progress mark after 300 ms; the selection is kept by model id; keys move by view
-  rows (moves onto placeholders resolve at the landing); type-select, copy and drag wait for the landing;
-  accessibility keeps the row count, publishes placeholder cells as "Sorting", and announces "Sorted by <column>"
-  at the landing. At or under the threshold, or when the full build is measured under 6 ms, the sort is inline and
+  mark is final at once, with a progress mark after 300 ms; the selection is kept by model id, rows outside the first screen as hidden ids that
+  R12's rules treat as selected (a plain click clears them, ⌘-click keeps them); keys move by view rows (moves
+  onto placeholders, and a top row scrolled onto them, are kept by view row and resolve at the landing);
+  type-select, copy and drag wait for the landing; accessibility keeps the row count, gives a placeholder row's
+  primary cell the value "Sorting" (its other cells empty), and announces "Sorted by <column>" at the landing only
+  if the busy mark showed or the AX focus touched a pending row. At or under the threshold, or when the full build is measured under 6 ms, the sort is inline and
   synchronous (no placeholders, no flash). The first-screen exception: text whose 8-byte prefix lane can't decide
   (most names sharing more than 8 key bytes) needs an arena compare per row, ≈ 25 ms at 1M and ≈ 0.15 s at 10M.
   So the full-order rows, including R46's stated worst case (≈ 180 ms at 1M, ≈ 2.1 s at 10M), only delay the
@@ -367,11 +374,19 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     rank used by builds and by R48's merges (review point 4). 4 B a row.
   - Builds run on the compute pool, one job per column; after a listing completes, name, modified and size are built
     in the background in that order while slabs are free.
-  - **Visible-first** (decision 009, pending review): a fresh build after a click is preceded by R44's first-screen
-    pass (inline at 1M, the first pool job at 10M). The build job shares `GridOrder`'s sort generation
+  - **Visible-first** (decision 009, pending re-review): a fresh build after a click is preceded by R44's
+    first-screen pass (inline or the first pool job by measured rate). It sorts the frozen rows at the click (n₀);
+    while a listing streams, R48's ticks do not cancel it and do not reorder that column, the tie column's slab its
+    ranks were packed against stays pinned until its gather, and key changes are queued; when it ends, one R48
+    merge adds the chunks frozen since n₀ and the queued changes, then the final reorder lands (L055). `tieRank`
+    is never rewritten while it is read: no tie merge (tick or rename) starts while a first-screen pass or a pack
+    runs, those wait for a tie merge in flight, and n₀ (the rows in the tie column's order) is fixed when the pack
+    starts; no memory, at most ≈ 10 ms at 1M and ≈ 0.1 s at 10M of delay while streaming (decision 009, second
+    re-review). The build job shares `GridOrder`'s sort generation
     (`Arc<Atomic<i64>>`, as `TaskProgress` is shared) and returns null when it changed, checked every 64k rows and
     per bucket, so a newer sort waits ≤ ~1 ms for the pool; it reports rows placed through `TaskProgress`. A
-    reversal of the column being built does not cancel it (one `asc` serves both directions, R47).
+    reversal of the column being built does not cancel it (one `asc` serves both directions, R47); its view-row
+    holds are dropped (R58).
 - R47 **Groups and a stable secondary key.** The order is (group code, key, tie rank). The group code is the app's
   (`u8` per row: folders before files under "folders first", or the group-by bucket, R27), kept in its order under
   either direction, as Dalil's `comesBefore` does (`entry.byn:22-32`). The tie key (Dalil: the name; rows from
@@ -385,6 +400,10 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     then the shown column merges by (group, key, tie rank). Existing rows keep their relative order in every merge,
     so the ranks stay consistent. Other columns merge when next shown or when pending passes n/8. Each merge of the
     shown column is a **reorder** of the view (R58), never `rowsChanged`.
+    While the shown column is being built (visible-first, R46; decision 009, pending re-review), its merges wait
+    and its pending run grows; the build's end merges it once, before the final reorder. The tie column still
+    merges on its ticks, except while a first-screen pass or the build's pack reads `tieRank` (R46); the slab it
+    replaces stays pinned for the running build.
   - **Key change** (a rename, a size change from file watching): the k rows are dropped in one compaction pass,
     sorted alone and merged: O(n + k log k), ≤ 10 ms for k ≤ 10,000 at 1M on the shown column; other columns are
     marked stale and rebuilt in the background (their slabs kept). A rename changes the tie rank: `tieRank` is
@@ -428,11 +447,15 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     survives it; scrolling does not bump the generation, so a user scrolling through a streamed 10M load still
     sees every merge;
   - the top visible row keeps its screen position (R50) unless the view was at the top untouched;
-  - **provisional reorders** (decision 009, pending review): a visible-first sort lands twice, its first screen as
-    a reorder whose rows outside the known range are `RowKind.pending` (placeholders; `ICells` is not asked for
+  - **provisional reorders** (decision 009, pending re-review): a visible-first sort lands twice, its first screen
+    as a reorder whose rows outside the known range are `RowKind.pending` (placeholders; `ICells` is not asked for
     them), then the full order as a final reorder. Both map the current anchor, active, editor and top rows by
-    model id as above; selections and key moves made on pending rows are held as view rows and resolved to model
-    ids at the final landing.
+    model id as above; a top row (with its offset), active row or anchor on a pending row has no model id and is
+    kept by view row; selections and key moves made on pending rows are held as view rows and resolved to model
+    ids at the final landing; pre-sort selected rows outside the first screen are held as hidden model ids, cleared
+    by a plain click and kept by ⌘-click (R12). A reversal during the build drops every view-row hold (they name
+    old-direction positions), keeps model-id and hidden-id selections, and recomputes the first screen from the
+    anchor row, else the top.
   Test (T10c): 1M rows streamed in 100 shuffled batches into a name-sorted view; three files selected, one being
   renamed in the editor with typed text, the anchor on a fourth; after every merge the selected, anchor, active and
   editor **model ids** are unchanged, the editor's text and caret are unchanged, and a ⇧-click selects exactly the
@@ -637,7 +660,7 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
 - R35 **Frame work.** ≤ 8 ms of UI-thread work for a frame where every visible cell is new (the drag), p99; ≤ 8.3 ms
   at 120 Hz when a ProMotion host is available.
 - R36 **Operations.** First paint at 1M ≤ 350 ms from process start (warm); first rows of a streamed load and the
-  full load as R50; sort as R44 (cached ≤ 16.7 ms; fresh: first screen ≤ 16.7 ms, full order ≤ 100 ms in the background); filter as R19; filter clear ≤ 20 ms; edit commit, column resize step and column move step to drawn frame ≤ 10 ms.
+  full load as R50; sort as R44 (cached ≤ 16.7 ms; fresh: first screen ≤ 16.7 ms for numbers and ≤ 33 ms for text, full order ≤ 100 ms in the background); filter as R19; filter clear ≤ 20 ms; edit commit, column resize step and column move step to drawn frame ≤ 10 ms.
 - R37 **Memory.** Two numbers, both above a dataset-only run of the same app:
   - `grid_mem_mb`, the grid itself (window cache, run cache, band chunks, AX records, selection, style probes):
     ≤ 16 MB, the same at 1M and 10M rows (bitset selection aside: n / 8 bytes);
@@ -721,7 +744,7 @@ Rows as `benchmarks/README.md`: `case` is the size (`rows-1m`, `rows-10m`, `rows
 | `append_dropped_frames` (new) | 1,000 rows a second appended to 1M for 10 s, pinned by the app (R41) | frames |
 | `idle_cpu_pct` (new) | 10 s still window | % |
 | `sort_cached_ms`, `sort_reverse_ms`, `sort_fresh_ms` (rev. 2) | click to drawn frame: a cached key, the shown key reversed, a key never sorted; per key `name`, `modified`, `size`, `kind` of the file fixture and `amount` of the research one (R44) | ms |
-| `first_screen_ms` (decision 009, pending review) | click to the drawn first screen of a fresh key, visible-first path; per key type, at the top and scrolled deep with a selection, 1M and 10M (R44) | ms |
+| `first_screen_ms` (decision 009, pending re-review) | click to the drawn first screen of a fresh key, visible-first path; per key type, at the top and scrolled deep with a selection, 1M and 10M (R44) | ms |
 | `perm_build_ms` (rev. 2) | one column's permutation on the pool, per key type (R46) | ms |
 | `first_rows_ms`, `full_load_ms`, `sort_after_load_ms` (rev. 2) | Flat's 255 MB sample, cold and warm, against `app: flat` (R50) | ms |
 | `stream_dropped_frames` (rev. 2) | frames dropped while 1M rows stream in, the user flinging (R50) | frames |
@@ -758,7 +781,7 @@ report:
 11. (rev. 2) Names in French, Arabic (hamza forms, Arabic-Indic digits) and with numbers, sorted beside Finder: any
     order a person would call wrong. Select and rename files while a 1M listing streams in: nothing jumps to the
     wrong file.
-12. (decision 009, pending review) A fresh sort by name of the 10M listing, at the top and scrolled deep with a
+12. (decision 009, pending re-review) A fresh sort by name of the 10M listing, at the top and scrolled deep with a
     selection: the first screen right at once, the selected row where it was; scroll into the placeholders and
     back; Page Down, type-select and a ⇧-click during the build; nothing jumps when the order lands. VoiceOver hears
     "Sorted by Name". Beside Finder on its largest folder.
@@ -784,7 +807,7 @@ report:
   prefix is estimated at ≈ 180 ms at 1M and ≈ 2.1 s at 10M (R46 "Build"). The owner accepts it ("how often does a
   user have 1M files in one folder?") with visible-first sorting (decision 009): it now delays only the background
   finish. T8b measures it.
-- (decision 009, pending review) A rank-range window job (select the ranks under a deep scroll during a full
+- (decision 009, pending re-review) A rank-range window job (select the ranks under a deep scroll during a full
   build) if hands-on 12 shows placeholders for too long at 10M.
 - (rev. 2) Whether the compute pool runs jobs on more than one worker on Bayān 0.5.6 decides whether columns build
   in parallel (R46); the budgets assume one worker.

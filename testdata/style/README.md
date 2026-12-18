@@ -3,7 +3,7 @@
 Goldens for spec 005 (A1, A2). One directory per case; `a1-*` are computed-style cases, `a2-*` diagnostics cases.
 `bash scripts/check-style-goldens.sh --update` turns every file here into `tests/style-goldens-cases.test.byn`
 (`tests/style-goldens.test.byn` runs it); without `--update` it fails when that file is stale. `fixture/` is the
-T11 fixture and is not a case. Goldens are written by hand from the spec, never copied from a run.
+T11 fixture and `a8/` the A8 fixture (`scripts/check-style-a8.sh`); neither is a case. Goldens are written by hand from the spec, never copied from a run.
 
 ## A1 case: `entry.css`, other `.css` files, `tree.txt`, `expected.txt`
 `entry.css` is compiled (with its `@import`s, relative to the case directory); the sheet is applied to the tree and

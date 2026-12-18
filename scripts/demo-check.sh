@@ -81,7 +81,7 @@ cmp -s tmp/demo/window-sheet.byn src/demos/window/sheet-gen.byn \
 # The window draws through kit.ui.present, which must stay clear of the node table (plan 2026-12-10-003 step 4).
 # kit.platform imports kit.locale for its format tables (spec 012 T7); kit.locale is walked too, so a later
 # import from it that reaches kit.ui.node still fails.
-bash scripts/check-raster-imports.sh --module kit.ui.present --allow 'kit\.platform|kit\.locale' >tmp/demo/present-imports.log 2>&1 \
+bash scripts/check-raster-imports.sh --module kit.ui.present --allow 'kit\.platform|kit\.locale|kit\.version' >tmp/demo/present-imports.log 2>&1 \
   || { cat tmp/demo/present-imports.log >&2; exit 1; }
 win=tmp/demo/window
 "$bayan" build demo/window/main.byn -o "$win" >tmp/demo/window-build.log 2>&1 || { cat tmp/demo/window-build.log >&2; exit 1; }

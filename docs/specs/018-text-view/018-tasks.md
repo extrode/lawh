@@ -11,7 +11,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   (`c_void*?` parameters in an `@exportC` IMP, shipped in Bayān 0.5.3) compiles on the pinned 0.5.6 (`bayan
   check` of a probe, no window); post the "lend a borrow to callbacks" ask (plan "AX and IME callbacks", draft
   line) to the board and `~/Developer/ikhbat.org/handoff/`. The owner enacts the laws.
-- [ ] T2b Renderer prerequisites, **shared with spec 017** (this is 017 T10a and T10b; tick them there too):
+- [x] T2b Renderer prerequisites, **shared with spec 017** (this is 017 T10a and T10b; tick them there too):
   - 017 T10a: `PaintInput.damage` rects, the headless whole-versus-damage compare, `LAWH_DAMAGE_CHECK` in tests; **done**
     (`tests/render-damage.test.byn`; grid wiring waits for grid paint);
   - 017 T10b: `grid_record_us` and `grid_present_us` recorded first, `PaintInput.contained`, batched runs, numbers
@@ -21,7 +21,8 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   - `recorder.byn:320-325, 381-413`: an unchanged paint input at the same opacity keeps the chunk's lists; a
     changed one at opacity 1 is swapped, not copied; test: a scroll re-records the band with zero list copies, and
     the frame equals the copying version.
-  Proves L043 and the two micro-benchmarks for both specs.
+  **Done** (`tests/render-fast.test.byn`; numbers in `benchmarks/runs/2026-12-18-render.jsonl`, synthetic grid frame
+  until grid paint exists). Proves L043 and the two micro-benchmarks for both specs.
 - [ ] T2c **screen** P8 step 4: zero idle and the tick timer behind `wantTicks` (`poll` waits `distantFuture`),
   so the caret blink (R25) and R43's 0% idle have a timer to ride on. Gate: `ui-check-macos`, idle CPU 0% over
   10 s with no focused text, the blink at the system rate with one.

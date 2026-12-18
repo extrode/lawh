@@ -1,7 +1,10 @@
 ---
 id: L037
 title: Copy then paste is identity
-status: proposed
+status: enacted
+enacted: 2026-12-18
+proof: tests/grid-tsv.test.byn
+check: bash scripts/check-law.sh L037
 kind: property
 scope: src/kit/ui/control/grid*.byn
 ---
