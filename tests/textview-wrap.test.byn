@@ -1,0 +1,327 @@
+// Spec 018 T8: soft wrap (`textview-wrap.byn`) and the viewport with wrap: UAX #14 rows with the whole line's levels
+// (R5), display rows, the (line, row, px) anchor and the scroll bar estimate (R4), resize without reshape, Home, End,
+// up and down on wrapped rows (R10 wrapped); L049 and L051 with wrap, L044 with wrap.
+import kit.platform
+import kit.ui.control
+import kit.ui.node
+import kit.ui.testkit
+import kit.ui.text
+
+u64 twNext(u64 x) {
+    var y = x
+    y ^= y << 13
+    y ^= y >> 7
+    y ^= y << 17
+    return y
+}
+
+/// `s` laid with the fake shaper (10 points a column), tab width 4, no boxes.
+LaidLine twLay(string s, as BidiBase base) uses alloc {
+    var shaper = FakeTextShaper { unit: 10.0 }
+    let none = List<TextInlineBox>()
+    return shaper.line(from: s.bytes, at: 0, as: base, for: 4, through: none.span)
+}
+
+/// `count` lines of mixed text, some word enough to wrap.
+string twText(i64 count) uses alloc {
+    var parts = List<string>()
+    for k in 0..count {
+        if k % 3 == 0 {
+            parts.append($"line {k} \u{633}\u{644}\u{627}\u{645} \u{639}\u{644}\u{64a}\u{643}\u{645} and some more words end\n")
+        } else if k % 3 == 1 {
+            parts.append($"line {k}\tx e\u{301}\n")
+        } else {
+            parts.append($"line {k} a much longer line of plain words that wraps over a few rows at most widths\n")
+        }
+    }
+    return parts.joined(by: "")
+}
+
+test "T8 a line wraps at UAX #14 opportunities with its spaces hanging, each row from x 0 (R5)" {
+    let s = "aaa bbb ccc"
+    let laid = twLay(s, as: BidiBase.ltr)
+    let w = TextWrap.wrap(laid, from: s.bytes, at: 65.0)
+    assert w.count == 3
+    assert w.rows[0].start == 0 && w.rows[0].until == 4 && w.rows[0].width == 40.0
+    assert w.rows[1].start == 4 && w.rows[1].until == 8
+    assert w.rows[2].start == 8 && w.rows[2].until == 11 && w.rows[2].width == 30.0
+    assert w.rows[1].clusters[0].x == 0.0 && w.rows[1].glyphs.length == 4 && w.rows[1].glyphs[0].x == 0.0
+    // Wide enough, or no width: one row, the line as laid.
+    assert TextWrap.wrap(laid, from: s.bytes, at: 110.0).count == 1
+    assert TextWrap.wrap(laid, from: s.bytes, at: 0.0).count == 1
+    // A word wider than the row breaks between clusters.
+    let word = "abcdefghij"
+    let one = TextWrap.wrap(twLay(word, as: BidiBase.ltr), from: word.bytes, at: 35.0)
+    assert one.count == 4 && one.rows[1].start == 3
+}
+
+test "T8 rows keep the whole line's bidi levels, reordered per row, hanging spaces at the base level (R5)" {
+    let s = "abc \u{633}\u{644}\u{627} \u{645}\u{646}\u{647} def"
+    let laid = twLay(s, as: BidiBase.ltr)
+    let w = TextWrap.wrap(laid, from: s.bytes, at: 65.0)
+    assert w.count >= 3
+    var pairs = 0
+    for r in 0..w.count {
+        for v in 0..w.rows[r].clusters.length {
+            let c = w.rows[r].clusters[v]
+            var level = c.level
+            for d in laid.clusters {
+                level = d.level if d.start == c.start
+            }
+            let hangs = c.start >= w.rows[r].until - 1 && s.bytes[c.start] == 0x20 && r < w.count - 1
+            assert c.level == (hangs ? laid.baseLevel : level)
+            // Arabic clusters run right to left within the row.
+            if v > 0 && c.isRtl && w.rows[r].clusters[v - 1].isRtl {
+                assert c.until == w.rows[r].clusters[v - 1].start
+                pairs += 1
+            }
+        }
+    }
+    assert pairs >= 2
+    // An RTL line: the first row is on the right, its first cluster the rightmost.
+    let rtl = twLay(s, as: BidiBase.rtl)
+    let wr = TextWrap.wrap(rtl, from: s.bytes, at: 65.0)
+    assert wr.rows[0].baseLevel == 1 && wr.rows[0].start == 0
+}
+
+/// Whether every caret stop on every row of `w` hit-tests back from its caret rect's middle and is on that row.
+bool twStopsHold(TextWrappedLine w) {
+    for r in 0..w.count {
+        for k in 0..w.rows[r].slotCount {
+            for side in 0..2 {
+                let stop = side == 0 ? w.rows[r].leftStop(k) : w.rows[r].rightStop(k)
+                let span = w.rows[r].caretSpan(stop, by: 1.0)
+                let back = w.rows[r].hit((span.x0 + span.x1) / 2.0)
+                return false if back.offset != stop.offset || back.affinity != stop.affinity
+                return false if w.rowOf(stop) != r
+            }
+        }
+    }
+    return true
+}
+
+test "L049: with wrap, the middle of every caret stop's rect on every row hits back to that stop" {
+    var corpus = List<string>()
+    corpus.append("the quick brown fox jumps over the lazy dog")
+    corpus.append("abc \u{633}\u{644}\u{627} \u{645}\u{646}\u{647} def ghi")
+    corpus.append("\u{627}\u{644}\u{633}\u{644}\u{627}\u{645} \u{639}\u{644}\u{64a}\u{643}\u{645} hello world 123 \u{631}\u{62d}\u{645}\u{629}")
+    corpus.append("e\u{301}e\u{301} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} x\ty  z\u{4E2D}\u{6587}\u{4E2D}\u{6587}")
+    corpus.append("word    spaces   between   them")
+    var bad = 0
+    var tried = 0
+    for s in corpus {
+        for base in 0..2 {
+            let laid = twLay(s, as: base == 0 ? BidiBase.ltr : BidiBase.rtl)
+            var width = 25.0
+            while width <= 260.0 {
+                let w = TextWrap.wrap(laid, from: s.bytes, at: width)
+                tried += 1
+                bad += 1 if !twStopsHold(w)
+                width += 15.0
+            }
+        }
+    }
+    assert tried > 100 && bad == 0
+}
+
+test "T8 Home, End, up and down on wrapped rows keep the row and the goal x (R10 wrapped)" {
+    let s = "aaa bbb ccc"
+    let w = TextWrap.wrap(twLay(s, as: BidiBase.ltr), from: s.bytes, at: 65.0)
+    // The offset where rows 0 and 1 meet: upstream ends row 0, downstream starts row 1.
+    assert w.rowOf(TextStop { offset: 4, affinity: Affinity.upstream }) == 0
+    assert w.rowOf(TextStop { offset: 4 }) == 1
+    let mid = TextStop { offset: 6 }
+    assert w.home(mid).offset == 4 && w.home(mid).affinity == Affinity.downstream
+    let e = w.end(mid)
+    assert e.offset == 8 && e.affinity == Affinity.upstream && w.rowOf(e) == 1
+    assert w.end(TextStop { offset: 9 }).offset == 11
+    // End then Home stays on the row.
+    assert w.home(e).offset == 4
+    // Down from x 20 on row 0 lands at x 20 on row 1; up from row 0 leaves the line.
+    let x = w.caretX(TextStop { offset: 2 })
+    let down = w.vertical(TextStop { offset: 2 }, at: x, by: 1) ?? TextStop { offset: -1 }
+    assert down.offset == 6
+    let up = w.vertical(TextStop { offset: 2 }, at: x, by: -1) ?? TextStop { offset: -1 }
+    assert up.offset == -1
+    let last = w.vertical(down, at: x, by: 1) ?? TextStop { offset: -1 }
+    assert last.offset == 10
+    let out2 = w.vertical(last, at: x, by: 1) ?? TextStop { offset: -1 }
+    assert out2.offset == -1
+    assert w.entry(x, last: true).offset == 10 && w.entry(x, last: false).offset == 2
+    assert w.hit(15.0, at: 30.0, by: 22.0).offset == 6
+}
+
+test "T8 with wrap the window fills the height with display rows plus overscan; scrolling walks rows (R4)" {
+    var src = FakeTextSource.of(twText(300))
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var v = TextViewport { height: 220.0, wrap: true, width: 300.0 }
+    v.scrollTo(at: 100, through: src)
+    assert v.frame(through: src, by: shaper)
+    assert v.first == 92
+    var rows = v.rowsOf(100) - v.anchor.row
+    var line = 101
+    while line < v.past - 1 {
+        rows += v.rowsOf(line)
+        line += 1
+    }
+    // The rows below the anchor's top, all but the last line, fall short of 10 visible + 8 overscan.
+    assert rows < v.visibleLines + 8 && rows + v.rowsOf(v.past - 1) >= v.visibleLines + 8
+    assert v.rowsOf(100) == 1 && v.rowsOf(101) > 2
+    // One row down at a time walks line 101's rows before line 102.
+    v.scrollTo(at: 101, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    let n = v.rowsOf(101)
+    for k in 1..n {
+        v.scroll(by: 22.0, through: src)
+        assert v.anchor.line == 101 && v.anchor.row == k
+    }
+    v.scroll(by: 22.0, through: src)
+    assert v.anchor.line == 102 && v.anchor.row == 0
+    v.scroll(by: -22.0 * f64(n), through: src)
+    assert v.anchor.line == 101 && v.anchor.row == 0
+    assert v.rowStart(101, at: 1) > src.lineStart(v.view, at: 101)
+    // Far scrolls clamp.
+    v.scroll(by: 1.0e9, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    assert v.anchor.line == 300
+    v.scroll(by: -1.0e9, through: src)
+    assert v.anchor.line == 0 && v.anchor.row == 0 && v.anchor.offset == 0.0
+}
+
+test "T8 a resize wraps the window again without reading or shaping; the anchor keeps its line and row text (R4, R5)" {
+    var src = FakeTextSource.of(twText(200))
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var v = TextViewport { height: 220.0, wrap: true, width: 600.0 }
+    v.scrollTo(at: 50, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    v.scroll(by: 22.0, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    let line = v.anchor.line
+    let at = v.rowStart(line, at: v.anchor.row)
+    let reads = src.reads
+    let calls = shaper.calls
+    let laid = v.laid
+    // Narrower: more rows per line, so no new line is needed.
+    v.setWidth(to: 250.0)
+    let _ = v.frame(through: src, by: shaper)
+    assert src.reads == reads && shaper.calls == calls && v.laid == laid && v.wrapped > 0
+    assert v.anchor.line == line
+    let now = v.rowStart(line, at: v.anchor.row)
+    let next = v.rowStart(line, at: v.anchor.row + 1)
+    assert now <= at && (next < 0 || at < next)
+    // Wrap off and on again: still no reshaping of cached lines.
+    v.setWrap(on: false)
+    assert v.anchor.line == line && v.anchor.row == 0 && v.rowsOf(line) == 1
+    v.setWrap(on: true)
+    assert v.anchor.line == line && shaper.calls == calls
+}
+
+test "T8 the scroll bar estimate is lines × average rows, corrected as lines are laid (R4)" {
+    var src = FakeTextSource.of(twText(300))
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var v = TextViewport { height: 220.0 }
+    v.scrollTo(at: 30, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    // No wrap: exact, one row a line.
+    assert v.contentHeight(through: src) == 301.0 * 22.0 && v.scrollTop() == 30.0 * 22.0
+    v.setWrap(on: true)
+    v.setWidth(to: 300.0)
+    let _ = v.frame(through: src, by: shaper)
+    let avg = v.averageRows()
+    assert avg > 1.0
+    assert v.contentHeight(through: src) == 301.0 * avg * 22.0
+    // Laying other lines moves the estimate toward theirs.
+    v.scrollTo(at: 250, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    assert v.averageRows() > 1.0
+    // Every line alike: the estimate is exact.
+    var parts = List<string>()
+    for k in 0..100 {
+        parts.append("aaaa bbbb cccc dddd eeee ffff\n")
+    }
+    var same = FakeTextSource.of(parts.joined(by: ""))
+    var u = TextViewport { height: 220.0, wrap: true, width: 100.0 }
+    let _ = u.frame(through: same, by: shaper)
+    assert u.rowsOf(0) == 3 && u.averageRows() == 3.0 && u.contentHeight(through: same) == 3.0 * 101.0 * 22.0
+}
+
+/// Runs a scroll script with wrap over `src`; returns the work counts as one string.
+string twScript(ref GeneratedTextSource src) uses alloc {
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var v = TextViewport { height: 800.0, wrap: true, width: 200.0 }
+    v.scrollTo(at: 100, through: src)
+    var u64 g = 44
+    for k in 0..40 {
+        g = twNext(g)
+        let dy = f64(i64(g % 2000)) - 1000.0
+        v.scroll(by: dy, through: src)
+        v.scrollTo(at: 400, through: src) if v.anchor.line > 800
+        let _ = v.frame(through: src, by: shaper)
+        let _ = v.frame(through: src, by: shaper)
+    }
+    return $"reads {src.reads} bytes {src.bytesRead} laid {v.laid} shaped {v.shapedBytes} wrapped {v.wrapped} busy {v.busyFrames}"
+}
+
+test "L044: with wrap the same scroll script does the same work at 100 KB and at the generated 200 MB" {
+    var small = GeneratedTextSource { lines: 1000 }
+    var big = GeneratedTextSource.big()
+    let a = twScript(ref small)
+    let b = twScript(ref big)
+    assert a == b
+}
+
+/// The window's lines of `v` hash as those of a fresh wrapped viewport at the same anchor, height and width.
+bool twFresh(ref TextViewport v, through ref FakeTextSource src) uses alloc {
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var f = TextViewport { height: v.height, wrap: true, width: v.width }
+    f.place(at: v.anchor, through: src)
+    let _ = f.frame(through: src, by: shaper)
+    return false if f.first != v.first || f.past != v.past || f.anchor.row != v.anchor.row
+    for line in v.first..v.past {
+        return false if v.hashOf(line) == 0 || v.hashOf(line) != f.hashOf(line)
+    }
+    return true
+}
+
+test "L051: with wrap, after scrolls, edits, resizes and width changes the window equals a fresh one (100 seeds)" {
+    var bad = 0
+    var u64 seed = 1
+    while seed <= 100 {
+        var g = twNext(seed + 0x9E3779B97F4A7C15)
+        var src = FakeTextSource.of(twText(150))
+        var shaper = FakeTextShaper { unit: 10.0 }
+        var v = TextViewport { height: 220.0, wrap: true, width: 300.0 }
+        for step in 0..12 {
+            g = twNext(g)
+            let kind = g % 5
+            if kind == 0 {
+                v.scroll(by: f64(i64((g >> 8) % 600)) - 300.0, through: src)
+            } else if kind == 1 {
+                v.resize(to: 100.0 + f64(i64((g >> 8) % 300)))
+            } else if kind == 2 {
+                v.setWidth(to: 120.0 + f64(i64((g >> 8) % 500)))
+            } else {
+                let line = i64((g >> 8) % u64(src.lineCount(v.view)))
+                let at = src.lineStart(v.view, at: line)
+                var edits = List<TextEdit>()
+                let n = src.length(v.view)
+                if g % 3 == 0 || at + 1 > n {
+                    edits.append(TextEdit { start: at, until: at, text: "some words x\n" })
+                } else if g % 3 == 1 {
+                    edits.append(TextEdit { start: at, until: at + 1, text: "\u{627} \u{644}" })
+                } else {
+                    edits.append(TextEdit { start: at > 0 ? at - 1 : 0, until: at, text: "" })
+                }
+                src.applyEdits(from: edits)
+                v.textChanged(src.changes.span, through: src)
+            }
+            let _ = v.frame(through: src, by: shaper)
+            if !twFresh(ref v, through: ref src) {
+                bad += 1
+                print($"L051 wrap: seed {seed} step {step} anchor {v.anchor.line}/{v.anchor.row}") if bad < 5
+            }
+        }
+        seed += 1
+    }
+    assert bad == 0
+}
