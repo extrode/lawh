@@ -5,6 +5,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 
 | Script | What it does, key params |
 |---|---|
+| `scripts/bench-compare.mjs` | compare two runs of one benchmark suite from benchmarks/runs/*-<suite>.jsonl. Per case, a table of app, |
 | `scripts/budget-macos.sh` | spec 011 T1 (R15): the budget measurement run, on what exists today. Measures, on this Mac: |
 | `scripts/build-check.sh` | build every main.byn tracked by git outside tests/ (the drivers, demos and tools that `bayan test` never builds) |
 | `scripts/build-driver.sh` | builds lawh-driver (driver/main.byn, spec 007 T11), the protocol v1 server on stdin and stdout, into |
