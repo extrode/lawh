@@ -465,7 +465,7 @@ Midad's work after the handoff and are listed so nothing falls between the repos
 | 19 | Platform clipboard for large text (a copy of 200 MB without a Bayān `string` per copy) and drag and drop between apps (NSDraggingSource and destination, R11, R12); in-view drag needs neither | Lawh | T12c |
 | 20 | Budgets R36–R43 met in the Midad-shaped demo, then in Midad's build | Lawh (demo), Midad (its build) | T26, T27 screen |
 | 21 | Laws L044–L053 enacted and proven | Lawh (owner enacts) | `laws-check.js --run` |
-| 22 | `@exportC` IMPs with `c_void*?` parameters (NULL `actualRange`): P8 dependency 1. Shipped in Bayān 0.5.3 (`CHANGELOG.md` 0.5.3, Q1369); T2 confirms on 0.5.6 | Bayān (done; verify) | T2 compile probe |
+| 22 | `@exportC` IMPs with `c_void*?` parameters (NULL `actualRange`): P8 dependency 1. Shipped in Bayān 0.5.3 (`CHANGELOG.md` 0.5.3, Q1369); confirmed on 0.5.6 by T2 | Bayān (done) | `tools/native/exportc-nullable-probe.byn` checks, builds and answers NULL |
 | 23 | **Lend the loop's state to a callback**: a scoped registration that gives an IMP `ref` access to a value on the stack below the AppKit call that runs it (`nextEventMatchingMask…`, `sendEvent:`), so AX and IME answers come from the source, exact everywhere. 0.5.7's registry (`Callbacks.reserve`, an owned handler) is not enough: the handler cannot borrow the app's `Ui` | Bayān | blocks T20c only (exact AX outside the mirror); not T20b |
 | 24 | Runtime strings and lists freed (0.5.7 / 0.5.8) | Bayān | R42 flat over 10 min |
 | 25 | Wake the UI loop when a child's pipe has data (LSP) | Bayān (Lawh fallback: 8 ms polling while a request is out) | LSP diagnostics stream with no dropped frame |

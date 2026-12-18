@@ -6,7 +6,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
 
 ## Phase 0 — Documents and prerequisites
 - [x] T1 Spec, plan, tasks; revised after Neon's review (plan "Review").
-- [ ] T2 Laws L044–L053 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
+- [x] T2 Laws L044–L053 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
   `src/kit/ui/control/textview*.byn`, `string-source.byn`, `popover.byn`. Also: confirm P8's Bayān dependency 1
   (`c_void*?` parameters in an `@exportC` IMP, shipped in Bayān 0.5.3) compiles on the pinned 0.5.6 (`bayan
   check` of a probe, no window); post the "lend a borrow to callbacks" ask (plan "AX and IME callbacks", draft
