@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- `LAWH_DAMAGE_CHECK=1` (macOS): each damage-only frame is also drawn whole and compared; a difference is reported on
+  stderr and exits 3 at quit. `scripts/ui-check-macos.sh` runs with it.
 - Native parity (spec 016, macOS slice): AppKit and SwiftUI twins of the gallery in `native-twins/macos/`, and
   `scripts/parity-check-macos.sh`, a side-by-side table of perf, look and AX against them. Reports only, no gate yet.
 - Text torture suite (spec 008): UAX #14 line breaking (`LineBreaks.find`, LineBreakTest.txt 19,346/19,346 on
