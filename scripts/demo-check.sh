@@ -1,0 +1,115 @@
+#!/bin/bash
+# what: build the BiDi caret demo (demo/bidi-caret/main.byn) to tmp/demo/bidi-caret and run its event loop on the
+#       fake platform (no window; one glyph per character, advance 10) with the keys cmd-right, right (held at the
+#       last slot), cmd-left, left (held at 0), right 20 times (across both direction changes) and left 20 times back
+#       to 0. (The field follows the mac convention, where end and home leave the caret; ⌘→ and ⌘← are the old walk's
+#       end and home.)
+#       The calls it makes (shape, fill, draw, present; the info line names slot and byte) are diffed with
+#       testdata/demo/caret-walk.txt. A second replay sends the other events the host sends (up/down, a
+#       shift-selection, backspace/delete, cmd-z/shift-cmd-z and a `text` insert), one frame each, diffed with
+#       testdata/demo/edit-keys.txt. The window demo (demo/window/) draws a wide, a narrow and a recoloured frame, diffed with
+#       testdata/demo/window.txt, after its compiled sheet is checked against window.css. The hello app (demo/hello/)
+#       greets on Return and on a click, diffed with testdata/demo/hello.txt. Writes only under tmp/.
+#       Exit 0 on a match, 1 otherwise. With --linux it only builds demo/platform-fake (kit.platform without
+#       kit.platform.macos) for linux-x64 to tmp/p3/platform-fake: exit 0 when it links.
+# use:  bash scripts/demo-check.sh [--linux]
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+bayan=${BAYAN:-}
+if [ -z "$bayan" ]; then
+  bayan=$(bash scripts/install-bayan.sh 2>/dev/null) || bayan=$(command -v bayan || true)
+fi
+[ -n "$bayan" ] || { echo "demo-check: no bayan; set BAYAN" >&2; exit 1; }
+if [ "${1:-}" = "--linux" ]; then
+  mkdir -p tmp/p3
+  "$bayan" build demo/platform-fake/main.byn --target linux-x64 -o tmp/p3/platform-fake >tmp/p3/linux-build.log 2>&1 \
+    || { cat tmp/p3/linux-build.log >&2; exit 1; }
+  echo "demo-check: demo/platform-fake links for linux-x64"
+  exit 0
+fi
+mkdir -p tmp/demo
+bin=tmp/demo/bidi-caret
+"$bayan" build demo/bidi-caret/main.byn -o "$bin" >tmp/demo/build.log 2>&1 || { cat tmp/demo/build.log >&2; exit 1; }
+
+keys=(cmd-right right cmd-left left)
+for _ in $(seq 20); do keys+=(right); done
+for _ in $(seq 20); do keys+=(left); done
+
+out=tmp/demo/caret-walk.txt
+list=$(IFS=,; echo "${keys[*]}")
+"$bin" --fake-host "$list" > "$out"
+frames=$(grep -c '^present$' "$out" || true)
+[ "$frames" -eq $((${#keys[@]} + 1)) ] || { echo "demo-check: $frames frames for ${#keys[@]} keys and a resize" >&2; exit 1; }
+
+# The demo's field follows the mac convention: Home and End leave the caret (docs/architecture/005-text-editing-defaults.md),
+# so at either end of the line they draw what a held arrow draws there.
+for pair in "cmd-right,end|cmd-right,right" "cmd-right,home|cmd-right,right" "home,end|left,left"; do
+  [ "$("$bin" --fake-host "${pair%%|*}" 2>&1)" = "$("$bin" --fake-host "${pair#*|}" 2>&1)" ] \
+    || { echo "demo-check: keys ${pair%%|*} differ from ${pair#*|}" >&2; exit 1; }
+done
+
+if diff -u testdata/demo/caret-walk.txt "$out"; then
+  echo "demo-check: ${#keys[@]} keys, $frames frames match testdata/demo/caret-walk.txt"
+else
+  echo "demo-check: output differs from testdata/demo/caret-walk.txt" >&2
+  exit 1
+fi
+
+# Every other event the host sends (contract 001 `next`): each reaches the demo and draws one frame. text:d8a7 is "ا".
+edit=(cmd-right up down shift-left shift-right shift-home shift-end backspace delete cmd-z shift-cmd-z text:d8a7)
+out=tmp/demo/edit-keys.txt
+list=$(IFS=,; echo "${edit[*]}")
+"$bin" --fake-host "$list" > "$out"
+frames=$(grep -c '^present$' "$out" || true)
+[ "$frames" -eq $((${#edit[@]} + 1)) ] || { echo "demo-check: $frames frames for ${#edit[@]} events and a resize" >&2; exit 1; }
+if diff -u testdata/demo/edit-keys.txt "$out"; then
+  echo "demo-check: ${#edit[@]} edit events, $frames frames match testdata/demo/edit-keys.txt"
+else
+  echo "demo-check: output differs from testdata/demo/edit-keys.txt" >&2
+  exit 1
+fi
+
+# The styled first window (demo/window/): its compiled sheet is current with window.css, and a wide then a narrow
+# frame on the fake platform (cards in a row, then stacked), then typing `a` (the first card turns accent: colours
+# only, no layout change) make the calls in testdata/demo/window.txt.
+bash scripts/style-compile.sh src/demos/window/window.css tmp/demo/window-sheet.byn window-sheet >tmp/demo/window-css.log 2>&1 \
+  || { cat tmp/demo/window-css.log >&2; exit 1; }
+cmp -s tmp/demo/window-sheet.byn src/demos/window/sheet-gen.byn \
+  || { echo "demo-check: src/demos/window/sheet-gen.byn is stale: run bash scripts/style-compile.sh src/demos/window/window.css src/demos/window/sheet-gen.byn window-sheet" >&2; exit 1; }
+# The window draws through kit.ui.present, which must stay clear of the node table (plan 2026-12-10-003 step 4).
+# kit.platform imports kit.locale for its format tables (spec 012 T7); kit.locale is walked too, so a later
+# import from it that reaches kit.ui.node still fails.
+bash scripts/check-raster-imports.sh --module kit.ui.present --allow 'kit\.platform|kit\.locale' >tmp/demo/present-imports.log 2>&1 \
+  || { cat tmp/demo/present-imports.log >&2; exit 1; }
+win=tmp/demo/window
+"$bayan" build demo/window/main.byn -o "$win" >tmp/demo/window-build.log 2>&1 || { cat tmp/demo/window-build.log >&2; exit 1; }
+out=tmp/demo/window.txt
+"$win" --fake-host 900x600,500x600,a > "$out"
+frames=$(grep -c '^present$' "$out" || true)
+[ "$frames" -eq 3 ] || { echo "demo-check: window demo drew $frames frames for 2 sizes and a recolour" >&2; exit 1; }
+if diff -u testdata/demo/window.txt "$out"; then
+  echo "demo-check: window demo, 3 frames match testdata/demo/window.txt"
+else
+  echo "demo-check: window demo output differs from testdata/demo/window.txt" >&2
+  exit 1
+fi
+
+# A backing-scale change (`900x600r`, `resize 900 600 rescale`) sends the next frame in full: the first frame and the
+# one after the rescale are drawn, the same-size resize between them is skipped.
+"$win" --fake-host 900x600,900x600,900x600r > tmp/demo/window-rescale.txt
+frames=$(grep -c '^present$' tmp/demo/window-rescale.txt || true)
+[ "$frames" -eq 2 ] || { echo "demo-check: window demo drew $frames frames for a resize, a repeat and a rescale, expected 2" >&2; exit 1; }
+echo "demo-check: window demo, a rescale redraws in full (2 frames)"
+
+# The smallest app (demo/hello/, docs/architecture/010-using-lawh.md), built as an outside app is, through a path
+# dependency: Return in the field and a click on the button each greet what the field holds.
+hello=tmp/demo/hello
+"$bayan" build demo/hello/main.byn -o "$hello" >tmp/demo/hello-build.log 2>&1 || { cat tmp/demo/hello-build.log >&2; exit 1; }
+{ "$hello" --fake-host tab,end,text:21,text:0a; echo "--"; "$hello" --fake-host click:40x62; } > tmp/demo/hello.txt
+if diff -u testdata/demo/hello.txt tmp/demo/hello.txt; then
+  echo "demo-check: hello demo, Return and a click greet, match testdata/demo/hello.txt"
+else
+  echo "demo-check: hello demo output differs from testdata/demo/hello.txt" >&2
+  exit 1
+fi

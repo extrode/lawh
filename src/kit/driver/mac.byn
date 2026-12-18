@@ -1,0 +1,1186 @@
+// kit.driver's macOS host (spec 007 T6, R1 R8 R9): launch with NSTask and two NSPipes, read the app's AX tree with
+// AXUIElementCopyAttributeValue, post input with CGEventPostToPid to the launched pid only. Never CGEventPost to a
+// tap, never a prompting trust call. No C callbacks: the child's stdout is read with poll() and read(), so a line
+// read waits at most its timeout.
+//
+// Values are copied from the macOS SDK headers named beside them. Object handles are kept as `i64` (`bitcast`), as
+// in kit.platform.macos's appkit.byn.
+import kit.platform
+import kit.ui.node
+
+@cLayout
+struct MacPoint {
+    f64 x
+    f64 y
+}
+
+@cLayout
+struct MacSize {
+    f64 width
+    f64 height
+}
+
+@cLayout
+struct MacRange {
+    c_long location
+    c_long length
+}
+
+/// sys/poll.h `struct pollfd`.
+@cLayout
+struct MacPollFd {
+    c_int fd
+    c_short events
+    c_short revents
+}
+
+comptime if Target.os is .macos {
+    @link(framework: "CoreFoundation")
+    extern c {
+        c_void*? CFStringCreateWithBytes(c_void*? alloc, readonly u8* bytes, c_long count, c_uint encoding, bool external)
+        c_long CFStringGetLength(c_void* string)
+        c_long CFStringGetMaximumSizeForEncoding(c_long length, c_uint encoding)
+        bool CFStringGetCString(c_void* string, u8* buffer, c_long size, c_uint encoding)
+        c_ulong CFStringGetTypeID()
+        c_ulong CFNumberGetTypeID()
+        c_ulong CFBooleanGetTypeID()
+        c_ulong CFGetTypeID(c_void* object)
+        bool CFNumberGetValue(c_void* number, c_long type, i64* value)
+        @cName("CFNumberGetValue") bool cfNumberReal(c_void* number, c_long type, f64* value)
+        bool CFBooleanGetValue(c_void* boolean)
+        c_ulong CFArrayGetTypeID()
+        c_long CFArrayGetCount(c_void* array)
+        c_void* CFArrayGetValueAtIndex(c_void* array, c_long index)
+        c_void*? CFDictionaryGetValue(c_void* dict, c_void* key)
+        c_void* CFRetain(c_void* object)
+        void CFRelease(c_void* object)
+        bool CFEqual(c_void* a, c_void* b)
+    }
+}
+
+comptime if Target.os is .macos {
+    @link(framework: "ApplicationServices")
+    extern c {
+        bool AXIsProcessTrusted()
+        c_void* AXUIElementCreateApplication(c_int pid)
+        c_int AXUIElementCopyAttributeValue(c_void* element, c_void* attribute, i64* value)
+        c_int AXUIElementCopyElementAtPosition(c_void* application, c_float x, c_float y, i64* element)
+        @cName("AXValueGetValue") bool axPoint(c_void* value, c_uint type, MacPoint* point)
+        @cName("AXValueGetValue") bool axSize(c_void* value, c_uint type, MacSize* size)
+        @cName("AXValueGetValue") bool axRange(c_void* value, c_uint type, MacRange* range)
+        @cName("AXValueCreate") c_void*? axSizeValue(c_uint type, MacSize* size)
+        c_int AXUIElementSetAttributeValue(c_void* element, c_void* attribute, c_void* value)
+    }
+}
+
+comptime if Target.os is .macos {
+    @link(framework: "CoreGraphics")
+    extern c {
+        c_void* kCGWindowNumber
+        c_void* kCGWindowLayer
+        c_void* kCGWindowOwnerPID
+        c_void*? CGWindowListCopyWindowInfo(c_uint option, c_uint relativeTo)
+        bool CGPreflightPostEventAccess()
+        c_void*? CGEventSourceCreate(c_int state)
+        c_void*? CGEventCreate(c_void*? source)
+        MacPoint CGEventGetLocation(c_void* event)
+        c_void*? CGEventCreateKeyboardEvent(c_void*? source, c_ushort code, bool down)
+        void CGEventKeyboardSetUnicodeString(c_void* event, c_ulong count, u16* chars)
+        @cName("CGEventCreateMouseEvent") c_void*? createMouseEvent(c_void*? source, c_uint type, MacPoint at, c_uint button)
+        c_void*? CGEventCreateScrollWheelEvent2(c_void*? source, c_int units, c_uint wheels, c_int wheel1, c_int wheel2, c_int wheel3)
+        @cName("CGEventSetLocation") void setEventLocation(c_void* event, MacPoint location)
+        void CGEventSetFlags(c_void* event, u64 flags)
+        void CGEventSetIntegerValueField(c_void* event, c_uint field, i64 value)
+        i64 CGEventGetIntegerValueField(c_void* event, c_uint field)
+        void CGEventPostToPid(c_int pid, c_void* event)
+    }
+}
+
+comptime if Target.os is .macos {
+    @link(framework: "Foundation")
+    @link("objc")
+    extern c {
+        @cName("objc_getClass") c_void* taskClass(cstr name)
+        @cName("sel_registerName") c_void* taskSelector(cstr name)
+        @cName("objc_autoreleasePoolPush") c_void* taskPoolPush()
+        @cName("objc_autoreleasePoolPop") void taskPoolPop(c_void* pool)
+        @cName("objc_msgSend") c_void* taskSend(c_void* receiver, c_void* selector)
+        @cName("objc_msgSend") c_void* taskSendObj(c_void* receiver, c_void* selector, c_void* obj)
+        @cName("objc_msgSend") c_void* taskSendStr(c_void* receiver, c_void* selector, cstr s)
+        @cName("objc_msgSend") void taskCall(c_void* receiver, c_void* selector)
+        @cName("objc_msgSend") void taskCallObj(c_void* receiver, c_void* selector, c_void* obj)
+        @cName("objc_msgSend") bool taskLaunch(c_void* receiver, c_void* selector, i64* error)
+        @cName("objc_msgSend") c_int taskForInt(c_void* receiver, c_void* selector)
+        @cName("objc_msgSend") bool taskForBool(c_void* receiver, c_void* selector)
+    }
+}
+
+extern c {
+    c_int poll(MacPollFd* fds, c_uint count, c_int timeout)
+    c_long read(c_int fd, u8* buffer, c_ulong count)
+    c_long write(c_int fd, u8* buffer, c_ulong count)
+    c_int kill(c_int pid, c_int sig)
+    c_int usleep(c_uint microseconds)
+    @cName("signal") c_long setSignal(c_int sig, c_long handler)
+    @cName("memcpy") c_void* copyErrno(u8* to, c_void* from, c_ulong count)
+}
+
+// The errno slot and the clock: Darwin's, else glibc's and musl's.
+comptime if Target.os is .macos {
+    extern c {
+        @cName("__error") c_void* errnoSlot()
+        @cName("clock_gettime_nsec_np") u64 clockNanos(c_int clock)
+    }
+} else {
+    extern c {
+        @cName("__errno_location") c_void* errnoSlot()
+        @cName("clock_gettime") c_int clockGet(c_int clock, i64* spec)
+    }
+}
+
+/// CFString.h `kCFStringEncodingUTF8`.
+const u32 macUtf8 = 0x08000100
+/// CFNumber.h `kCFNumberSInt64Type`.
+const i64 numberInt64 = 4
+/// CFNumber.h `kCFNumberFloat64Type`.
+const i64 numberFloat64 = 6
+/// AXValue.h `kAXValueTypeCGPoint`, `…CGSize`, `…CFRange`.
+const u32 axValuePoint = 1
+const u32 axValueSize = 2
+const u32 axValueRange = 4
+/// CGEventSource.h `kCGEventSourceStatePrivate`: a source with its own modifier state, so the user's held keys
+/// never mix into a posted event.
+const i32 sourcePrivate = -1
+/// CGEventTypes.h `CGEventField`s.
+const u32 fieldClickState = 1
+const u32 fieldWindowUnderPointer = 91
+const u32 fieldWindowThatCanHandle = 92
+const u32 fieldScrollPhase = 99
+const u32 fieldMomentumPhase = 123
+/// sys/poll.h `POLLIN`.
+const i16 pollIn = 1
+/// errno.h `EINTR`: a call a signal cut short, to be made again. Any other failure of a read or write is the app
+/// having gone.
+const i64 errnoInterrupted = 4
+/// signal.h `SIGPIPE` 13, `SIGKILL` 9 and `SIG_IGN` (the handler value 1).
+const i32 sigPipe = 13
+const i32 sigKill = 9
+const i64 sigIgnore = 1
+/// time.h `CLOCK_UPTIME_RAW`: a monotonic clock that stops while the machine sleeps.
+const i32 clockUptimeRaw = 8
+/// time.h `CLOCK_MONOTONIC` on Linux.
+const i32 clockMonotonicLinux = 1
+/// How long `quit` waits for the app to end after `terminate`, then kills it.
+const i64 quitWaitMs = 2000
+/// How long `readTree` waits for the app's answer to `focus`.
+const i64 focusWaitMs = 2000
+/// The deepest AX tree and the most elements read: a cycle in a broken app's tree stops here.
+const i64 axMaxDepth = 64
+const i64 axMaxNodes = 10000
+
+/// The real host. Made by `MacHost.make()`; `trust()` before anything else.
+public struct unique MacHost : IHost {
+    public i64 pid = 0
+    /// The stamp read back from the last posted event, just before it was posted (field 42).
+    public i64 stamp = 0
+    i64 task = 0
+    i64 app = 0
+    i64 source = 0
+    i32 readFd = -1
+    i32 writeFd = -1
+    MacLines pending
+    /// The app's `event` lines read and not yet taken by `takeEvents`.
+    List<string> events
+    ChannelAnswers answers
+
+    public static MacHost make() uses alloc => MacHost { pending: MacLines.make(), events: List<string>(), answers: ChannelAnswers {} }
+
+    /// CGEventTypes.h `kCGEventSourceUserData`: the field every post stamps with its seq.
+    public static u32 stampField() => 42
+
+    /// The message naming the System Settings pane that holds the missing grant, or null when both are granted.
+    /// AX reads need Accessibility (AXUIElement.h `AXIsProcessTrusted`); CGEvent.h calls posting "event
+    /// synthesizing access", which System Settings lists under Accessibility too (listening is Input Monitoring).
+    public static string? trustError(bool ax, bool post) uses alloc {
+        let pane = "System Settings > Privacy & Security > Accessibility"
+        return $"this process may not read other apps' accessibility trees: allow it in {pane}" if !ax
+        return $"this process may not post events to other apps: allow it in {pane}" if !post
+        return null
+    }
+
+    /// The deadline, in nanoseconds on the monotonic clock, `ms` after `now`; a negative `ms` is 0, one past
+    /// `maxTimeout` is `maxTimeout`.
+    public static i64 deadline(i64 now, for i64 ms) => now + (ms < 0 ? 0 : ms > maxTimeout() ? maxTimeout() : ms) * 1000000
+
+    /// Whole milliseconds from `now` to `deadline`, rounded up (so a poll never wakes early); 0 once it has passed.
+    public static i64 remainingMs(i64 deadline, at i64 now) {
+        return 0 if deadline <= now
+        return (deadline - now + 999999) / 1000000
+    }
+
+    /// CGEventFlags for the protocol's modifier names (`shift`, `ctrl`, `alt`, `cmd`); other names add nothing.
+    /// CGEventTypes.h `kCGEventFlagMaskShift`, `…Control`, `…Alternate`, `…Command`.
+    public static u64 flags(List<string> modifiers) {
+        var u64 f = 0
+        for m in modifiers {
+            f = f | (m == "shift" ? u64(0x20000) : m == "ctrl" ? u64(0x40000) : m == "alt" ? u64(0x80000) : m == "cmd" ? u64(0x100000) : u64(0))
+        }
+        return f
+    }
+
+    /// The CGEventType of a mouse post. CGEventTypes.h: left down 1, up 2, dragged 6; right 3, 4, 7; other 25, 26,
+    /// 27; moved 5 for any button.
+    public static u32 mouseType(MouseKind kind, for i64 button) {
+        return 5 if kind == .moved
+        if button == 0 {
+            return kind == .down ? 1 : kind == .up ? 2 : 6
+        }
+        if button == 1 {
+            return kind == .down ? 3 : kind == .up ? 4 : 7
+        }
+        return kind == .down ? 25 : kind == .up ? 26 : 27
+    }
+
+    /// `kCGScrollWheelEventScrollPhase` values: CGEventTypes.h `kCGScrollPhaseBegan` 1, `…Changed` 2, `…Ended` 4.
+    public static i64 scrollPhase(ScrollPhase p) {
+        switch p {
+            case .began: return 1
+            case .changed: return 2
+            case .ended: return 4
+            case .none: return 0
+        }
+    }
+
+    /// `kCGScrollWheelEventMomentumPhase` values: CGEventTypes.h `kCGMomentumScrollPhaseBegin` 1, `…Continue` 2,
+    /// `…End` 3.
+    public static i64 momentumPhase(ScrollPhase p) {
+        switch p {
+            case .began: return 1
+            case .changed: return 2
+            case .ended: return 3
+            case .none: return 0
+        }
+    }
+
+    /// Whether the driver lists an element with accessibility identifier `id` (not the hidden `lawh.input` view).
+    public static bool listed(string id) => AxPublisher.driverSees(id)
+
+    /// The slot in the app's answer `line` to `focus` (-1 for `none`), or null when `line` is no such answer.
+    public static i64? focusAnswer(string line) {
+        return -1 if line == "none"
+        return null unless line.startsWith("focus ")
+        return i64.tryParse(line[6..])
+    }
+
+    /// Sets `focused` of the node whose id has slot `slot` and clears it on every other node.
+    public static void markFocus(ref List<AxNode> nodes, at i64 slot) {
+        for i in 0..nodes.length {
+            nodes[i].focused = slot >= 0 && i64(nodes[i].id.slot) == slot
+        }
+    }
+
+    /// Every `Role`, in declaration order.
+    public static List<Role> roles() uses alloc {
+        return [.generic, .window, .text, .button, .checkbox, .radio, .toggle, .list, .listItem, .tree, .treeItem,
+            .table, .row, .cell, .textInput, .scrollView, .scrollBar, .menu, .menuItem, .tabList, .tab, .tabPanel,
+            .dialog, .toolbar, .statusBar, .progress, .slider, .image, .link, .separator]
+    }
+
+    /// The `Role` of an AX role and subrole: the one inverse of `MacRole.of`. `MacRole.of` is many to one, so each
+    /// pair maps back to the first Role in declaration order whose pair it is (AXGroup is `generic`, AXRow is
+    /// `treeItem`). A pair no Role has falls back to the role with no subrole (AXWindow/AXStandardWindow is
+    /// `window`), then to `generic`.
+    public static Role roleOf(string role, at string subrole) uses alloc {
+        let all = roles()
+        for r in all {
+            let p = MacRole.of(r)
+            return r if p.role == role && p.subrole == subrole
+        }
+        for r in all {
+            let p = MacRole.of(r)
+            return r if p.role == role && p.subrole == ""
+        }
+        return .generic
+    }
+
+    /// The capabilities of an element read back from AX: AXValue of a checkbox, switch or radio button is its tick
+    /// (0, 1, 2), of anything else its value ("" is none); AXSelectedTextRange (`start`, `end`, -1 when absent) is its
+    /// selection. The OS ties AXValue's meaning to the role; the kit's tree never does.
+    public static AxCaps capsOf(string value, for Role role, from i64 start, to i64 end) uses alloc {
+        var caps = AxCaps {}
+        if role == .checkbox || role == .toggle || role == .radio {
+            caps.tick = .off if value == "0"
+            caps.tick = .on if value == "1"
+            caps.tick = .mixed if value == "2"
+        } else if value != "" {
+            caps.value = value
+        }
+        caps.selection = AxSpan { start: start, end: end } if start >= 0
+        return caps
+    }
+
+    /// `caps` with the capabilities AX gives apart from AXValue: AXExpanded and AXSelected (`1`, `0`, "" for none) and
+    /// the range (AXMinValue, AXMaxValue and AXValue; a node with both bounds has the range capability, and its AXValue
+    /// is then the range's value, not a text value).
+    public static AxCaps capsMore(AxCaps caps, as string expanded, for string selected, from f64? low, to f64? high, at f64? now) {
+        var c = caps
+        c.expanded = expanded == "1" if expanded != ""
+        c.selected = selected == "1" if selected != ""
+        if low is not null && high is not null {
+            c.value = null
+            c.tick = null
+            c.range = AxRange { low: low, high: high, now: now ?? 0.0 }
+        }
+        return c
+    }
+
+    public void trust(ref this) uses alloc fails HostError {
+        comptime if Target.os is .macos {
+            var ax = false
+            var post = false
+            unsafe because "two read-only permission queries; neither prompts" {
+                ax = AXIsProcessTrusted()
+                post = CGPreflightPostEventAccess()
+            }
+            if let m = MacHost.trustError(ax: ax, post: post) {
+                fail .untrusted(m)
+            }
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    public i64 launch(ref this, string program, at List<string> args) uses alloc fails HostError {
+        comptime if Target.os is .macos {
+            fail .launch("an app is running already: quit it first") if task != 0
+            var i64 made = 0
+            unsafe because "a private event source, released in quit() or below" {
+                if let s = CGEventSourceCreate(c_int(sourcePrivate)) {
+                    made = bitcast<i64>(s)
+                }
+            }
+            fail .launch("no CGEventSource: cannot post events") if made == 0
+            var ok = false
+            unsafe because "Foundation objects made here; the task keeps its pipes, and is released in quit()" {
+                let pool = taskPoolPush()
+                let t = taskSend(taskSend(taskClass(c"NSTask"), taskSelector(c"alloc")), taskSelector(c"init"))
+                let path = bitcast<c_void*>(macString(program))
+                taskCallObj(t, taskSelector(c"setExecutableURL:"), taskSendObj(taskClass(c"NSURL"), taskSelector(c"fileURLWithPath:"), path))
+                CFRelease(path)
+                let list = taskSend(taskClass(c"NSMutableArray"), taskSelector(c"array"))
+                for a in args {
+                    let s = bitcast<c_void*>(macString(a))
+                    taskCallObj(list, taskSelector(c"addObject:"), s)
+                    CFRelease(s)
+                }
+                taskCallObj(t, taskSelector(c"setArguments:"), list)
+                let input = taskSend(taskClass(c"NSPipe"), taskSelector(c"pipe"))
+                let output = taskSend(taskClass(c"NSPipe"), taskSelector(c"pipe"))
+                taskCallObj(t, taskSelector(c"setStandardInput:"), input)
+                taskCallObj(t, taskSelector(c"setStandardOutput:"), output)
+                var error = List<i64>()
+                error.append(0)
+                ok = taskLaunch(t, taskSelector(c"launchAndReturnError:"), error.mutableSpan().pointer)
+                if ok {
+                    task = bitcast<i64>(t)
+                    pid = i64(taskForInt(t, taskSelector(c"processIdentifier")))
+                    readFd = i32(taskForInt(taskSend(output, taskSelector(c"fileHandleForReading")), taskSelector(c"fileDescriptor")))
+                    writeFd = i32(taskForInt(taskSend(input, taskSelector(c"fileHandleForWriting")), taskSelector(c"fileDescriptor")))
+                    app = bitcast<i64>(AXUIElementCreateApplication(c_int(i32(pid))))
+                    source = made
+                    // A write to an app that closed its stdin is EPIPE from write(), not a SIGPIPE that ends the driver.
+                    let _ = setSignal(c_int(sigPipe), c_long(sigIgnore))
+                } else {
+                    CFRelease(t)
+                    CFRelease(bitcast<c_void*>(made))
+                }
+                taskPoolPop(pool)
+            }
+            fail .launch($"cannot launch `{program}`") if !ok
+            pending = MacLines.make()
+            answers = ChannelAnswers {}
+            return pid
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    public string readLine(ref this, i64 ms) uses alloc fails HostError {
+        return try line(ms, for: false)
+    }
+
+    /// A line the app has already written: `readLine` with one poll that does not wait. Null when no whole line is
+    /// there.
+    public string? waiting(ref this) uses alloc fails HostError {
+        let got = line(0, for: true) catch switch {
+            .timeout(let m) => return null,
+            .untrusted(let m) => fail .untrusted(m),
+            .launch(let m) => fail .launch(m),
+            .exited(let m) => fail .exited(m),
+            .ax(let m) => fail .ax(m),
+            .tooLong(let m) => fail .tooLong(m),
+        }
+        return got
+    }
+
+    /// `readLine`; with `once`, the pipe is polled once without waiting, even when `ms` has run out.
+    string line(ref this, i64 ms, for bool once) uses alloc fails HostError {
+        let deadline = MacHost.deadline(now(), for: ms)
+        var polled = false
+        while true {
+            // Lines already read are taken first, one by one in this loop: a run of `event` lines is no recursion.
+            if let got = pending.take() {
+                fail .tooLong($"the app wrote a line over {maxLine()} bytes") if got.tooLong
+                if got.text.startsWith("event ") {
+                    events.append(got.text)
+                    continue
+                }
+                continue if answers.stale(got.text)
+                return got.text
+            }
+            fail .exited("no app launched") if readFd < 0
+            let left = MacHost.remainingMs(deadline, at: now())
+            fail .timeout($"no line from the app in {ms} ms") if left <= 0 && (!once || polled)
+            var fds = List<MacPollFd>()
+            fds.append(MacPollFd { fd: c_int(readFd), events: c_short(pollIn), revents: c_short(0) })
+            var i64 ready = 0
+            var i64 got = 0
+            var interrupted = false
+            var chunk = List<u8>()
+            for _ in 0..4096 {
+                chunk.append(0)
+            }
+            unsafe because "fds holds one pollfd; chunk holds 4096 bytes and read() writes at most that" {
+                ready = i64(poll(fds.mutableSpan().pointer, c_uint(1), c_int(i32(left > 2000000000 ? 2000000000 : left))))
+                if ready < 0 {
+                    interrupted = lastErrno() == errnoInterrupted
+                } else if ready > 0 {
+                    got = i64(read(c_int(readFd), chunk.mutableSpan().pointer, c_ulong(4096)))
+                    if got < 0 {
+                        interrupted = lastErrno() == errnoInterrupted
+                    }
+                }
+            }
+            continue if interrupted
+            polled = true
+            fail .timeout($"no line from the app in {ms} ms") if ready == 0
+            fail .exited("the app closed its stdout") if ready < 0 || got <= 0
+            pending.push(chunk[0..got])
+        }
+    }
+
+    /// Adds `bytes` as if read from the app's stdout: a test's fake reader.
+    public void feed(ref this, ReadOnlySpan<u8> bytes) uses alloc {
+        pending.push(bytes)
+    }
+
+    public void writeLine(ref this, string line) uses alloc fails HostError {
+        fail .exited("no app launched") if writeFd < 0
+        var bytes = List<u8>()
+        for b in line.bytes {
+            bytes.append(b)
+        }
+        bytes.append(10)
+        var i64 done = 0
+        while done < bytes.length {
+            var i64 n = 0
+            unsafe because "bytes is live; write() reads at most the bytes left" {
+                n = i64(write(c_int(writeFd), bytes[done..bytes.length].pointer, c_ulong(bytes.length - done)))
+            }
+            if n < 0 {
+                var interrupted = false
+                unsafe because "errno is read straight after the failed write" {
+                    interrupted = lastErrno() == errnoInterrupted
+                }
+                continue if interrupted
+            }
+            fail .exited("the app closed its stdin") if n <= 0
+            done += n
+        }
+        answers.wrote(line)
+    }
+
+    /// The tree, with `focused` set from the app channel's focus key. A published element names its node's key in
+    /// its AXIdentifier (`AxPublisher.identifier`), so `id` carries the node's slot and generation; chrome has slot -1.
+    public List<AxNode> readTree(ref this) uses alloc fails HostError {
+        var nodes = List<AxNode>()
+        var refs = List<i64>()
+        try walk(to: ref nodes, for: ref refs)
+        release(refs)
+        MacHost.markFocus(ref nodes, at: try focusSlot())
+        return nodes
+    }
+
+    /// The slot the app's channel names as focused (`focus <slot>`), or -1 for `none`. Other lines the app writes
+    /// meanwhile (`idle`, `frame`) stay queued, in order, for `readLine`. An app that has gone is `exited`.
+    public i64 focusSlot(ref this) uses alloc fails HostError {
+        try writeLine("focus")
+        var skipped = List<string>()
+        var i64 slot = -1
+        var answered = false
+        while !answered {
+            let line = readLine(focusWaitMs) catch switch {
+                .timeout(let m) => {
+                    requeue(skipped)
+                    fail .timeout("no answer to focus from the app")
+                },
+                HostError e => {
+                    requeue(skipped)
+                    fail e
+                },
+            }
+            if let s = MacHost.focusAnswer(line) {
+                slot = s
+                answered = true
+            } else {
+                skipped.append(line)
+            }
+        }
+        requeue(skipped)
+        return slot
+    }
+
+    public i64? hitTest(ref this, f64 x, at f64 y) uses alloc fails HostError {
+        comptime if Target.os is .macos {
+            fail .ax("no app launched") if app == 0
+            var i64 found = 0
+            unsafe because "app is this host's AX application element; the hit element is released below" {
+                var slot = List<i64>()
+                slot.append(0)
+                let err = AXUIElementCopyElementAtPosition(bitcast<c_void*>(app), c_float(f32(x)), c_float(f32(y)), slot.mutableSpan().pointer)
+                found = i64(err) == 0 ? slot[0] : 0
+            }
+            return null if found == 0
+            var nodes = List<AxNode>()
+            var refs = List<i64>()
+            var i64? at = null
+            walk(to: ref nodes, for: ref refs) catch {}
+            unsafe because "refs and found are retained AX elements" {
+                for i in 0..refs.length {
+                    if CFEqual(bitcast<c_void*>(refs[i]), bitcast<c_void*>(found)) {
+                        at = i
+                        break
+                    }
+                }
+                CFRelease(bitcast<c_void*>(found))
+            }
+            release(refs)
+            return at
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    public void postKey(ref this, KeyPost k) uses alloc fails HostError {
+        comptime if Target.os is .macos {
+            fail .ax("no app launched") if pid == 0
+            unsafe because "the event is made, posted and released here" {
+                let e = CGEventCreateKeyboardEvent(bitcast<c_void*>(source), c_ushort(k.code), down: k.down) ?? panic("kit.driver: no key event")
+                CGEventSetFlags(e, k.flags)
+                post(bitcast<i64>(e), for: k.seq)
+            }
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    public void postText(ref this, string text, for i64 seq) uses alloc fails HostError {
+        comptime if Target.os is .macos {
+            fail .ax("no app launched") if pid == 0
+            var units = Native.utf16(text)
+            unsafe because "the events are made, posted and released here; units outlives them" {
+                for down in [true, false] {
+                    let e = CGEventCreateKeyboardEvent(bitcast<c_void*>(source), c_ushort(0), down: down) ?? panic("kit.driver: no key event")
+                    CGEventKeyboardSetUnicodeString(e, c_ulong(units.length), units.mutableSpan().pointer)
+                    // No modifiers: left unset, the source's last flags (a ⌘ of the key before) would make it a ⌘ key.
+                    CGEventSetFlags(e, 0)
+                    post(bitcast<i64>(e), for: seq)
+                }
+            }
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    public void postMouse(ref this, MousePost m) uses alloc fails HostError {
+        comptime if Target.os is .macos {
+            fail .ax("no app launched") if pid == 0
+            unsafe because "the event is made, posted and released here" {
+                let type = MacHost.mouseType(m.kind, for: m.button)
+                let e = createMouseEvent(bitcast<c_void*>(source), c_uint(type), MacPoint { x: m.x, y: m.y }, c_uint(u32(m.button))) ?? panic("kit.driver: no mouse event")
+                CGEventSetIntegerValueField(e, c_uint(fieldClickState), m.clicks)
+                CGEventSetIntegerValueField(e, c_uint(fieldWindowUnderPointer), m.window)
+                CGEventSetIntegerValueField(e, c_uint(fieldWindowThatCanHandle), m.window)
+                CGEventSetFlags(e, m.flags)
+                post(bitcast<i64>(e), for: m.seq)
+            }
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    public void postScroll(ref this, ScrollPost s) uses alloc fails HostError {
+        comptime if Target.os is .macos {
+            fail .ax("no app launched") if pid == 0
+            unsafe because "the event is made, posted and released here" {
+                // CGEventTypes.h `kCGScrollEventUnitPixel` 0, `kCGScrollEventUnitLine` 1; wheel 1 is vertical.
+                let units = s.unit == .line ? 1 : 0
+                let e = CGEventCreateScrollWheelEvent2(bitcast<c_void*>(source), c_int(i32(units)), c_uint(2), c_int(i32(s.dy)), c_int(i32(s.dx)), c_int(0)) ?? panic("kit.driver: no scroll event")
+                setEventLocation(e, MacPoint { x: s.x, y: s.y })
+                CGEventSetIntegerValueField(e, c_uint(fieldScrollPhase), MacHost.scrollPhase(s.phase))
+                CGEventSetIntegerValueField(e, c_uint(fieldMomentumPhase), MacHost.momentumPhase(s.momentum))
+                CGEventSetFlags(e, s.flags)
+                post(bitcast<i64>(e), for: s.seq)
+            }
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    /// Sets AXSize of the first of the app's AXWindows.
+    public void resize(ref this, f64 width, at f64 height) uses alloc fails HostError {
+        comptime if Target.os is .macos {
+            fail .ax("no app launched") if app == 0
+            var i64 err = -1
+            unsafe because "app is this host's AX application element; the copied windows, key and value are released here" {
+                let windows = macCopy(app, at: "AXWindows")
+                fail .ax("no AX windows: the app does not answer, or it has none") if windows == 0
+                let w = bitcast<c_void*>(windows)
+                if macIsArray(windows) && i64(CFArrayGetCount(w)) > 0 {
+                    var size = List<MacSize>()
+                    size.append(MacSize { width: width, height: height })
+                    let value = axSizeValue(c_uint(axValueSize), size.mutableSpan().pointer) ?? panic("kit.driver: no AXValue")
+                    let key = bitcast<c_void*>(macString("AXSize"))
+                    err = i64(AXUIElementSetAttributeValue(CFArrayGetValueAtIndex(w, c_long(0)), key, value))
+                    CFRelease(key)
+                    CFRelease(value)
+                }
+                CFRelease(w)
+            }
+            fail .ax($"the window cannot be resized: AX error {err}") if err != 0
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    public List<string> takeEvents(ref this) uses alloc {
+        var taken = List<string>()
+        for e in events {
+            taken.append(e)
+        }
+        events = List<string>()
+        return taken
+    }
+
+    public void quit(ref this) uses alloc {
+        comptime if Target.os is .macos {
+            return if task == 0
+            unsafe because "task is this host's NSTask; it and the AX element and source are released once" {
+                let t = bitcast<c_void*>(task)
+                taskCall(t, taskSelector(c"terminate"))
+                // An app that ignores SIGTERM is killed after quitWaitMs, so quit never hangs.
+                let deadline = MacHost.deadline(now(), for: quitWaitMs)
+                while taskForBool(t, taskSelector(c"isRunning")) && MacHost.remainingMs(deadline, at: now()) > 0 {
+                    let _ = usleep(c_uint(10000))
+                }
+                if taskForBool(t, taskSelector(c"isRunning")) {
+                    let _ = kill(c_int(i32(pid)), c_int(sigKill))
+                }
+                taskCall(t, taskSelector(c"waitUntilExit"))
+                CFRelease(t)
+                CFRelease(bitcast<c_void*>(app)) if app != 0
+                CFRelease(bitcast<c_void*>(source)) if source != 0
+            }
+            task = 0
+            app = 0
+            source = 0
+            pid = 0
+            readFd = -1
+            writeFd = -1
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    /// The number of the launched app's first window at layer 0 (CGWindow.h), or 0 when it has none yet.
+    public i64 window(ref this) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the window list is copied and released here; its dictionaries are read only" {
+                let list = CGWindowListCopyWindowInfo(c_uint(0), c_uint(0)) ?? panic("kit.driver: no window list")
+                var i64 number = 0
+                let i64 count = macIsArray(bitcast<i64>(list)) ? i64(CFArrayGetCount(list)) : 0
+                for i in 0..count {
+                    let d = bitcast<i64>(CFArrayGetValueAtIndex(list, c_long(i)))
+                    if macNumber(d, at: bitcast<i64>(kCGWindowOwnerPID)) == pid && macNumber(d, at: bitcast<i64>(kCGWindowLayer)) == 0 {
+                        number = macNumber(d, at: bitcast<i64>(kCGWindowNumber))
+                        break
+                    }
+                }
+                CFRelease(list)
+                return number
+            }
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    /// Where the visible cursor is, in screen points (`CGEventGetLocation` of a new event).
+    public static List<f64> cursor() uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the event is made and released here" {
+                let e = CGEventCreate(null) ?? panic("kit.driver: no CGEvent")
+                let p = CGEventGetLocation(e)
+                CFRelease(e)
+                return [f64(p.x), f64(p.y)]
+            }
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    /// Stamps `e` with `seq`, posts it to the launched pid only, and releases it.
+    void post(ref this, i64 event, for i64 seq) {
+        comptime if Target.os is .macos {
+            unsafe because "event is a live CGEvent made by the caller" {
+                let e = bitcast<c_void*>(event)
+                CGEventSetIntegerValueField(e, c_uint(stampField()), seq)
+                stamp = CGEventGetIntegerValueField(e, c_uint(stampField()))
+                CGEventPostToPid(c_int(i32(pid)), e)
+                CFRelease(e)
+            }
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    /// The app's windows and their descendants, pre-order, into `nodes`; each element retained into `refs`.
+    void walk(ref this, to ref List<AxNode> nodes, for ref List<i64> refs) uses alloc fails HostError {
+        comptime if Target.os is .macos {
+            fail .ax("no app launched") if app == 0
+            unsafe because "app is this host's AX application element; copied values are released here" {
+                let windows = macCopy(app, at: "AXWindows")
+                fail .ax("no AX windows: the app does not answer, or it has none") if windows == 0
+                let w = bitcast<c_void*>(windows)
+                if !macIsArray(windows) {
+                    CFRelease(w)
+                    fail .ax("AXWindows is not a list")
+                }
+                for i in 0..i64(CFArrayGetCount(w)) {
+                    macWalk(bitcast<i64>(CFArrayGetValueAtIndex(w, c_long(i))), at: -1, by: 0, to: ref nodes, for: ref refs)
+                }
+                CFRelease(w)
+            }
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+
+    /// Puts `lines` back at the front of the bytes read and not yet taken.
+    void requeue(ref this, List<string> lines) uses alloc {
+        for line in lines {
+            answers.unread(line)
+        }
+        pending.unshift(lines)
+    }
+
+    void release(ref this, List<i64> refs) {
+        comptime if Target.os is .macos {
+            unsafe because "each ref was retained by walk" {
+                for r in refs {
+                    CFRelease(bitcast<c_void*>(r))
+                }
+            }
+        } else {
+            panic("kit.driver: the macOS host needs macOS")
+        }
+    }
+}
+
+/// lawh-driver's own stdin and stdout: lines in, read with read(2), and lines out, written with write(2) at once,
+/// past Bayān's print buffer, since the client waits for each answer.
+public struct unique MacStdio {
+    MacLines pending
+
+    public static MacStdio make() uses alloc => MacStdio { pending: MacLines.make() }
+
+    /// The next stdin line without its newline, or null at the end of stdin. A line over `maxLine` is `tooLong` as soon
+    /// as that many bytes came, its text "".
+    public MacLine? readLine(ref this) uses alloc {
+        while true {
+            if let got = pending.take() {
+                return got
+            }
+            var chunk = List<u8>()
+            for _ in 0..4096 {
+                chunk.append(0)
+            }
+            var i64 got = 0
+            var interrupted = false
+            unsafe because "chunk holds 4096 bytes and read() writes at most that" {
+                got = i64(read(c_int(0), chunk.mutableSpan().pointer, c_ulong(4096)))
+                interrupted = got < 0 && lastErrno() == errnoInterrupted
+            }
+            continue if interrupted
+            return pending.rest() if got <= 0
+            pending.push(chunk[0..got])
+        }
+    }
+
+    /// Writes `line` and a newline to stdout; false when stdout is closed.
+    public static bool writeLine(string line) uses alloc {
+        var b = List<u8>()
+        for x in line.bytes {
+            b.append(x)
+        }
+        b.append(10)
+        var i64 at = 0
+        while at < b.length {
+            var i64 n = 0
+            var interrupted = false
+            unsafe because "b is live for the call; write() reads at most the bytes left" {
+                n = i64(write(c_int(1), b[at..b.length].pointer, c_ulong(b.length - at)))
+                interrupted = n < 0 && lastErrno() == errnoInterrupted
+            }
+            continue if interrupted
+            return false if n <= 0
+            at += n
+        }
+        return true
+    }
+}
+
+/// One line taken from `MacLines`: its text without the newline, or `tooLong` (text "") for one over `maxLine`.
+public struct MacLine {
+    public string text
+    public bool tooLong = false
+}
+
+/// Bytes read from a pipe and not yet taken as lines. Each byte is looked at once for the newline, and a line is
+/// refused as soon as it is over `maxLine`, its bytes dropped up to its newline, so a long line costs linear time
+/// and at most `maxLine` bytes of memory.
+public struct MacLines {
+    List<u8> bytes
+    /// `bytes` before `start` are taken; those from `start` to `scanned` hold no newline.
+    i64 start = 0
+    i64 scanned = 0
+    /// The bytes up to the next newline belong to a line refused as too long.
+    bool dropping = false
+    /// Every byte looked at for a newline, in all.
+    public i64 examined = 0
+
+    public static MacLines make() uses alloc => MacLines { bytes: List<u8>() }
+
+    /// Adds bytes read.
+    public void push(ref this, ReadOnlySpan<u8> more) uses alloc {
+        var i64 from = 0
+        if dropping {
+            while from < more.length && more[from] != 10 {
+                from += 1
+            }
+            examined += from
+            return if from == more.length
+            dropping = false
+            from += 1
+        }
+        for k in from..more.length {
+            bytes.append(more[k])
+        }
+    }
+
+    /// Puts `lines` back in front of the bytes not yet taken.
+    public void unshift(ref this, List<string> lines) uses alloc {
+        var q = List<u8>()
+        for l in lines {
+            for b in l.bytes {
+                q.append(b)
+            }
+            q.append(10)
+        }
+        for k in start..bytes.length {
+            q.append(bytes[k])
+        }
+        // The lines put back hold newlines: the scan starts again at the front.
+        scanned = 0
+        bytes = move q
+        start = 0
+    }
+
+    /// The next whole line, or null when none is complete yet.
+    public MacLine? take(ref this) uses alloc {
+        while scanned < bytes.length {
+            examined += 1
+            if bytes[scanned] == 10 {
+                let line = Utf8.tryDecode(bytes[start..scanned]) ?? ""
+                let over = scanned - start > maxLine()
+                start = scanned + 1
+                scanned = start
+                compact()
+                return MacLine { text: "", tooLong: true } if over
+                return MacLine { text: $"{line}" }
+            }
+            scanned += 1
+        }
+        if bytes.length - start > maxLine() {
+            bytes = List<u8>()
+            start = 0
+            scanned = 0
+            dropping = true
+            return MacLine { text: "", tooLong: true }
+        }
+        return null
+    }
+
+    /// The bytes after the last newline as a line, at the end of the input; null when there are none.
+    public MacLine? rest(ref this) uses alloc {
+        return null if start == bytes.length
+        let over = bytes.length - start > maxLine()
+        let line = Utf8.tryDecode(bytes[start..bytes.length]) ?? ""
+        bytes = List<u8>()
+        start = 0
+        scanned = 0
+        return MacLine { text: "", tooLong: true } if over
+        return MacLine { text: $"{line}" }
+    }
+
+    /// Drops the bytes taken once they are at least half the list, so taking lines costs linear time in all.
+    void compact(ref this) uses alloc {
+        if start == bytes.length {
+            bytes = List<u8>()
+            start = 0
+            scanned = 0
+        } else if start >= bytes.length / 2 {
+            bytes.remove(from: 0, until: start)
+            scanned -= start
+            start = 0
+        }
+    }
+}
+
+/// The monotonic clock, in nanoseconds.
+i64 now() {
+    comptime if Target.os is .macos {
+        unsafe because "a clock read" {
+            return i64(clockNanos(c_int(clockUptimeRaw)))
+        }
+    } else {
+        var spec = [i64(0), 0]
+        unsafe because "spec holds a 16-byte, 8-aligned timespec, which clock_gettime writes" {
+            let _ = clockGet(c_int(clockMonotonicLinux), spec.mutableSpan().pointer)
+        }
+        return spec[0] * 1000000000 + spec[1]
+    }
+}
+
+/// errno of the call that just failed (`__error()` is the thread's errno slot); read it before any other call.
+i64 lastErrno() uses alloc {
+    unsafe because "errnoSlot points at the thread's int errno; four bytes are copied into a list that holds them" {
+        var slot = List<u8>()
+        for _ in 0..4 {
+            slot.append(0)
+        }
+        let _ = copyErrno(slot.mutableSpan().pointer, errnoSlot(), c_ulong(4))
+        return i64(slot[0]) + i64(slot[1]) * 256
+    }
+}
+
+/// Whether the CF value `v` is a CFArray.
+bool macIsArray(i64 v) {
+    comptime if Target.os is .macos {
+        unsafe because "v is a live CF value" {
+            return u64(CFGetTypeID(bitcast<c_void*>(v))) == u64(CFArrayGetTypeID())
+        }
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}
+
+/// `text` as a new CFString (released by the caller).
+i64 macString(string text) {
+    comptime if Target.os is .macos {
+        let b = text.bytes
+        unsafe because "CFStringCreateWithBytes copies b" {
+            let made = CFStringCreateWithBytes(null, b.pointer, c_long(b.length), c_uint(macUtf8), external: false) ?? panic("kit.driver: text is not UTF-8")
+            return bitcast<i64>(made)
+        }
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}
+
+/// The text of the CFString `s`.
+string macText(i64 string) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "string is a live CFString; the buffer holds the most bytes its UTF-8 can take, plus the NUL" {
+            let s = bitcast<c_void*>(string)
+            let n = i64(CFStringGetMaximumSizeForEncoding(CFStringGetLength(s), c_uint(macUtf8))) + 1
+            var buffer = List<u8>()
+            for _ in 0..n {
+                buffer.append(0)
+            }
+            return "" if !CFStringGetCString(s, buffer.mutableSpan().pointer, c_long(n), c_uint(macUtf8))
+            var i64 end = 0
+            while end < n && buffer[end] != 0 {
+                end += 1
+            }
+            return Utf8.tryDecode(buffer[0..end]) ?? ""
+        }
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}
+
+/// The integer in `dict` under `key` (a CFNumber), or -1.
+i64 macNumber(i64 dict, at i64 key) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "dict is a live CFDictionary; the number is not retained" {
+            let v = CFDictionaryGetValue(bitcast<c_void*>(dict), bitcast<c_void*>(key)) ?? return -1
+            var slot = List<i64>()
+            slot.append(-1)
+            let _ = CFNumberGetValue(v, c_long(numberInt64), slot.mutableSpan().pointer)
+            return slot[0]
+        }
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}
+
+/// AX attribute `name` of `element` as a real number, or null when it has none or it is not a number.
+f64? macReal(i64 element, at string name) uses alloc {
+    comptime if Target.os is .macos {
+        let v = macCopy(element, at: name)
+        return null if v == 0
+        unsafe because "v is a retained CF value, released here" {
+            let o = bitcast<c_void*>(v)
+            var f64? found = null
+            if u64(CFGetTypeID(o)) == u64(CFNumberGetTypeID()) {
+                var n = List<f64>()
+                n.append(0.0)
+                if cfNumberReal(o, c_long(numberFloat64), n.mutableSpan().pointer) {
+                    found = n[0]
+                }
+            }
+            CFRelease(o)
+            return found
+        }
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}
+
+/// The value of AX attribute `name` of `element`, retained (0 when it has none).
+i64 macCopy(i64 element, at string name) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the key is made and released here; the value is returned retained" {
+            let key = bitcast<c_void*>(macString(name))
+            var slot = List<i64>()
+            slot.append(0)
+            let err = AXUIElementCopyAttributeValue(bitcast<c_void*>(element), key, slot.mutableSpan().pointer)
+            CFRelease(key)
+            return i64(err) == 0 ? slot[0] : 0
+        }
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}
+
+/// Attribute `name` as text: a string as is, a number in decimal, a bool as 0 or 1; "" for anything else.
+string macAttribute(i64 element, at string name) uses alloc {
+    comptime if Target.os is .macos {
+        let v = macCopy(element, at: name)
+        return "" if v == 0
+        unsafe because "v is a retained CF value, released here" {
+            let o = bitcast<c_void*>(v)
+            let type = u64(CFGetTypeID(o))
+            var s = ""
+            if type == u64(CFStringGetTypeID()) {
+                s = macText(v)
+            } else if type == u64(CFNumberGetTypeID()) {
+                var n = List<i64>()
+                n.append(0)
+                let _ = CFNumberGetValue(o, c_long(numberInt64), n.mutableSpan().pointer)
+                s = $"{n[0]}"
+            } else if type == u64(CFBooleanGetTypeID()) {
+                s = CFBooleanGetValue(o) ? "1" : "0"
+            }
+            CFRelease(o)
+            return s
+        }
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}
+
+/// One element and its children, pre-order (`focused` is set by `readTree`). The name is AXTitle, or AXDescription when the title is empty (a label
+/// set with `setAccessibilityLabel:` is the description).
+void macWalk(i64 element, at i32 parent, by i64 depth, to ref List<AxNode> nodes, for ref List<i64> refs) uses alloc {
+    comptime if Target.os is .macos {
+        return if depth > axMaxDepth || nodes.length >= axMaxNodes
+        // An element the driver does not list is left out with everything under it.
+        let raw = macAttribute(element, at: "AXIdentifier")
+        return if !MacHost.listed(raw)
+        let key = AxPublisher.keyOf(raw)
+        let index = i32(nodes.length)
+        var frame = AxFrame { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        var i64 selStart = -1
+        var i64 selEnd = -1
+        unsafe because "element is a live AX element; copied values are released here" {
+            refs.append(bitcast<i64>(CFRetain(bitcast<c_void*>(element))))
+            let pos = macCopy(element, at: "AXPosition")
+            if pos != 0 {
+                var p = List<MacPoint>()
+                p.append(MacPoint { x: 0.0, y: 0.0 })
+                let _ = axPoint(bitcast<c_void*>(pos), c_uint(axValuePoint), p.mutableSpan().pointer)
+                frame.x = p[0].x
+                frame.y = p[0].y
+                CFRelease(bitcast<c_void*>(pos))
+            }
+            let size = macCopy(element, at: "AXSize")
+            if size != 0 {
+                var s = List<MacSize>()
+                s.append(MacSize { width: 0.0, height: 0.0 })
+                let _ = axSize(bitcast<c_void*>(size), c_uint(axValueSize), s.mutableSpan().pointer)
+                frame.w = s[0].width
+                frame.h = s[0].height
+                CFRelease(bitcast<c_void*>(size))
+            }
+            let range = macCopy(element, at: "AXSelectedTextRange")
+            if range != 0 {
+                var r = List<MacRange>()
+                r.append(MacRange { location: c_long(-1), length: c_long(0) })
+                if axRange(bitcast<c_void*>(range), c_uint(axValueRange), r.mutableSpan().pointer) {
+                    selStart = i64(r[0].location)
+                    selEnd = i64(r[0].location) + i64(r[0].length)
+                }
+                CFRelease(bitcast<c_void*>(range))
+            }
+        }
+        var name = macAttribute(element, at: "AXTitle")
+        name = macAttribute(element, at: "AXDescription") if name == ""
+        let role = MacHost.roleOf(macAttribute(element, at: "AXRole"), at: macAttribute(element, at: "AXSubrole"))
+        nodes.append(AxNode {
+            id: NodeId { slot: key < 0 ? -1 : i32(key & 4294967295), generation: key < 0 ? 0 : u32(key >> 32) }, parent: parent,
+            role: role, name: name, testId: AxPublisher.testIdOf(raw),
+            frame: frame, enabled: macAttribute(element, at: "AXEnabled") != "0",
+            focused: false, caps: MacHost.capsMore(
+                MacHost.capsOf(macAttribute(element, at: "AXValue"), for: role, from: selStart, to: selEnd),
+                as: macAttribute(element, at: "AXExpanded"), for: macAttribute(element, at: "AXSelected"),
+                from: macReal(element, at: "AXMinValue"), to: macReal(element, at: "AXMaxValue"), at: macReal(element, at: "AXValue")
+            )
+        })
+        let children = macCopy(element, at: "AXChildren")
+        return if children == 0
+        unsafe because "children is a retained CFArray, released after the walk" {
+            let c = bitcast<c_void*>(children)
+            if !macIsArray(children) {
+                CFRelease(c)
+                return
+            }
+            for i in 0..i64(CFArrayGetCount(c)) {
+                macWalk(bitcast<i64>(CFArrayGetValueAtIndex(c, c_long(i))), at: index, by: depth + 1, to: ref nodes, for: ref refs)
+            }
+            CFRelease(c)
+        }
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}

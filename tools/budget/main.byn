@@ -1,0 +1,198 @@
+#!/usr/bin/env bayan
+// The measuring half of the budget run (spec 011 T1, R15; scripts/budget-macos.sh runs it and stores the numbers).
+//
+//   bayan run tools/budget/main.byn -- frame <nodes> <runs>
+//       builds a window-demo-styled table of <nodes> `.card` nodes and times <runs> frames of `Pipeline.frame`, each at
+//       a width the one before did not have (a full restyle and relayout), on the fake measurer. Prints
+//       `runs=<n> median_ms=<x> p95_ms=<x>` (the cold first frame is not one of the runs; `first_ms=<x>`). With
+//       <runs> 0 it only builds; the script compares the two processes' peak memory.
+//   bayan run tools/budget/main.byn -- lookup <messages> <runs> [<distinct>]
+//       builds an app catalog of <messages> plain messages and as many one-argument messages (spec 012 R12), then takes
+//       <runs> samples of 10,000 lookups each of three kinds, ids cycling through the catalog: a plain message through
+//       `Catalogs.resolve`, a one-argument message through `Catalogs.resolve`, and a plain message through the no-argument
+//       `Catalogs.shown`. Prints `messages=<n> plain_ns=<median> arg_ns=<median> shown_ns=<median> sink=<n>` (ns per
+//       lookup; sink sums the result lengths so nothing is optimised away). With <distinct> the ids cycle through only the
+//       first <distinct> of each kind, so the catalog size changes and the working set does not.
+//   bayan run tools/budget/main.byn -- stat <value>…
+//       prints `n=<count> median=<x> p95=<x>` of the values.
+//   bayan run tools/budget/main.byn -- slope <x>:<y>…
+//       prints `slope=<per x>` of the least-squares line through the points.
+//   bayan run tools/budget/main.byn -- input <runs> [<rows>]
+//       builds a `Ui` on the fake platform at 900x640 holding the gallery's controls, a virtualized list of <rows> rows
+//       (default 100,000) and a 1 MB text area (20,000 lines of 49 bytes), draws its first frame, then <runs> times
+//       each: clicks the button, types into the field, Tabs, scrolls the list by 3 rows, types into the area at line
+//       10,000, resizes. Prints one line per kind:
+//       `kind=<click|key|focus|scroll|area-key|resize> runs=<n> handle_median_ms=<x> handle_p95_ms=<x> handle_max_ms=<x>
+//       commit_median_ms=<x> commit_p95_ms=<x> commit_max_ms=<x>` (`handle` is `Ui.handle` alone; `commit` is the
+//       handler and the frame that shows its response, through `endFrame`), then `first_ms=<x>`. The area numbers are the
+//       pre-T17b baseline: the area is not row-virtualized yet.
+// Exit 0; 2 on a usage error.
+import kit.locale
+import kit.platform
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.run
+import kit.ui.style
+import kit.ui.testkit
+import demos.window
+import stats
+
+i64 now() => run.HandlerBudget.now()
+
+i32 usage(string why) uses console {
+    print($"budget: {why}", to: .stderr)
+    print("usage: main.byn frame <nodes> <runs> | lookup <messages> <runs> [<distinct>] | input <runs> [<rows>] | stat <value>… | slope <x>:<y>…", to: .stderr)
+    return 2
+}
+
+/// `v` with three decimals.
+string one(f64 v) {
+    let m = i64(v * 1000.0 + 0.5)
+    let f = m % 1000
+    return $"{m / 1000}.{f < 10 ? "00" : (f < 100 ? "0" : "")}{f}"
+}
+
+List<f64> numbers(ReadOnlySpan<string> words) uses alloc {
+    var found = List<f64>()
+    for w in words {
+        found.append(f64.tryParse(w) ?? panic($"budget: `{w}` is not a number"))
+    }
+    return found
+}
+
+i32 frames(i64 count, by i64 runs) uses alloc, console {
+    var table = Table.make()
+    let page = table.append(.generic, to: table.root) catch panic("budget: append failed")
+    table.addClass(page, to: Symbol.intern("page")) catch {}
+    let cards = table.append(.generic, to: page) catch panic("budget: append failed")
+    table.addClass(cards, to: Symbol.intern("cards")) catch {}
+    for _ in 0..count {
+        let n = table.append(.generic, to: cards) catch panic("budget: append failed")
+        table.addClass(n, to: Symbol.intern("card")) catch {}
+    }
+    var pipeline = Pipeline.make(window.styleSheet(), by: GlyphSource.synthetic())
+    var measurer = FakeMeasurer.make()
+    let clear = Rgba { r: 244, g: 241, b: 234, a: 255 }
+    let t0 = now()
+    let _ = pipeline.frame(ref table, at: 900, by: 560, for: clear, through: measurer)
+    let first = f64(now() - t0) / 1000000.0
+    var times = List<f64>()
+    for i in 0..runs {
+        let start = now()
+        let _ = pipeline.frame(ref table, at: i32(901 + i), by: 560, for: clear, through: measurer)
+        times.append(f64(now() - start) / 1000000.0)
+    }
+    print($"runs={runs} first_ms={one(first)} median_ms={one(Stats.median(times.span))} p95_ms={one(Stats.p95(times.span))}")
+    return 0
+}
+
+const i64 lookupBatch = 10000
+
+i32 lookups(i64 count, by i64 runs, through i64 distinct) uses alloc, console {
+    var source = StrBuf(capacity: 64)
+    for i in 0..count {
+        source.append($"p{i} = Plain message {i}\n")
+        source.append($"a{i} = Message {i} with {{ $n }}\n")
+    }
+    var catalogs = Catalogs.create(development: true)
+    catalogs.add(Catalog.load(source.finish(), for: "en", as: "en.ftl"))
+    var prefs = List<string>()
+    prefs.append("en")
+    let locale = Locale.of(prefs, to: "en", as: "en")
+    var plain = List<Text>()
+    var withArg = List<Text>()
+    for i in 0..count {
+        plain.append(Text.message($"p{i}", as: List<Arg>()))
+        var args = List<Arg>()
+        args.append(Arg.integer("n", as: i))
+        withArg.append(Text.message($"a{i}", as: move args))
+    }
+    var i64 sink = 0
+    var plainNs = List<f64>()
+    var argNs = List<f64>()
+    var shownNs = List<f64>()
+    for _ in 0..runs {
+        var t = now()
+        for k in 0..lookupBatch {
+            sink += catalogs.resolve(plain[k % distinct], for: locale).text.length
+        }
+        plainNs.append(f64(now() - t) / f64(lookupBatch))
+        t = now()
+        for k in 0..lookupBatch {
+            sink += catalogs.resolve(withArg[k % distinct], for: locale).text.length
+        }
+        argNs.append(f64(now() - t) / f64(lookupBatch))
+        t = now()
+        for k in 0..lookupBatch {
+            sink += (catalogs.shown(plain[k % distinct], for: locale) ?? "").length
+        }
+        shownNs.append(f64(now() - t) / f64(lookupBatch))
+    }
+    print($"messages={count} plain_ns={one(Stats.median(plainNs.span))} arg_ns={one(Stats.median(argNs.span))} shown_ns={one(Stats.median(shownNs.span))} sink={sink}")
+    return 0
+}
+
+/// The largest of `values`.
+f64 largest(List<f64> values) {
+    var m = values[0]
+    for v in values {
+        m = v if v > m
+    }
+    return m
+}
+
+i32 inputs(i64 runs, for i64 rows) uses alloc, console, suspend {
+    let bench = InputBench.run(runs, for: rows)
+    for k in bench.kinds {
+        print($"kind={k.kind} runs={runs} handle_median_ms={one(Stats.median(k.handle.span))} handle_p95_ms={one(Stats.p95(k.handle.span))} handle_max_ms={one(largest(k.handle))} commit_median_ms={one(Stats.median(k.commit.span))} commit_p95_ms={one(Stats.p95(k.commit.span))} commit_max_ms={one(largest(k.commit))}")
+    }
+    print($"first_ms={one(bench.firstMs)}")
+    return 0
+}
+
+i32 main(ReadOnlySpan<string> args) uses alloc, console, suspend {
+    return usage("no command") if args.length == 0
+    if args[0] == "frame" && args.length == 3 {
+        let count = i64.tryParse(args[1]) ?? return usage("`frame` takes two integers")
+        let runs = i64.tryParse(args[2]) ?? return usage("`frame` takes two integers")
+        return frames(count, by: runs)
+    }
+    if args[0] == "lookup" && args.length == 3 {
+        let count = i64.tryParse(args[1]) ?? return usage("`lookup` takes two integers")
+        let runs = i64.tryParse(args[2]) ?? return usage("`lookup` takes two integers")
+        return usage("`lookup` takes positive integers") if count < 1 || runs < 1
+        return lookups(count, by: runs, through: count)
+    }
+    if args[0] == "lookup" && args.length == 4 {
+        let count = i64.tryParse(args[1]) ?? return usage("`lookup` takes three integers")
+        let runs = i64.tryParse(args[2]) ?? return usage("`lookup` takes three integers")
+        let distinct = i64.tryParse(args[3]) ?? return usage("`lookup` takes three integers")
+        return usage("`lookup` takes positive integers, <distinct> at most <messages>") if count < 1 || runs < 1 || distinct < 1 || distinct > count
+        return lookups(count, by: runs, through: distinct)
+    }
+    if args[0] == "input" && (args.length == 2 || args.length == 3) {
+        let runs = i64.tryParse(args[1]) ?? return usage("`input` takes integers")
+        let rows = args.length == 3 ? (i64.tryParse(args[2]) ?? return usage("`input` takes integers")) : 100000
+        return usage("`input` takes <runs> at least 1 and <rows> at least 0") if runs < 1 || rows < 0
+        return inputs(runs, for: rows)
+    }
+    if args[0] == "stat" {
+        let v = numbers(args[1..])
+        print($"n={v.length} median={one(Stats.median(v.span))} p95={one(Stats.p95(v.span))}")
+        return 0
+    }
+    if args[0] == "slope" {
+        var xs = List<f64>()
+        var ys = List<f64>()
+        for pair in args[1..] {
+            let p = PlatformOptions.split(pair, at: 58)
+            return usage($"`{pair}`: expected x:y") if p.length != 2
+            xs.append(f64.tryParse(p[0]) ?? return usage($"`{pair}`: expected x:y"))
+            ys.append(f64.tryParse(p[1]) ?? return usage($"`{pair}`: expected x:y"))
+        }
+        print($"slope={one(Stats.slope(xs.span, by: ys.span))}")
+        return 0
+    }
+    return usage($"unknown command `{args[0]}`")
+}

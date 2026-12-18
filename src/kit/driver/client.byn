@@ -1,0 +1,495 @@
+/// kit.driver's server and client (spec 007 T11, R1 R13). `Server.handle` answers one protocol v1 request line with
+/// one response line; `driver/main.byn` (lawh-driver) runs it on stdin and stdout over `MacHost`. `Client` speaks the
+/// same lines through a transport: `InProcess` calls `Server.handle` directly, `Subprocess` writes to a launched
+/// lawh-driver. Both carry the strings `Request.line()` makes and `Response.parse` reads, so the protocol is the only
+/// interface.
+import kit.platform
+import kit.ui.node
+
+public union error ClientError {
+    /// The line could not be written, or no answer line came.
+    transport(string message)
+    /// The answer line is not protocol v1.
+    protocol(string message)
+}
+
+/// How long `launch` waits for the app's `ready` line.
+const i64 readyWaitMs = 10000
+/// How long `close` waits for the app to end after its channel `quit`, before it is terminated.
+const i64 closeWaitMs = 5000
+
+public struct unique Server {
+    /// What `hello` names as the backend: `macos`, or `fake` over `FakeHost`.
+    public string backend
+    /// The host's trust failure at start, naming the System Settings pane; "" when trusted.
+    public string untrusted = ""
+    bool running = false
+    Actions actions
+    /// The launch's `trace` path ("" for none); the executable writes `trace` there, as the kit has no file access.
+    public string tracePath = ""
+    /// Each act and expect since a launch with a `trace` path.
+    public Trace trace
+    /// The trace step whose frames the app wrote to `framePath("before")` and `framePath("after")`, -1 when none
+    /// waits; the executable reads them and calls `Trace.attach`, as the kit has no file access.
+    public i64 framed = -1
+
+    /// A server over `host`, its trust checked once, here. Never prompts.
+    public static Server start(dyn ref IHost host, as string backend) uses alloc {
+        return Server { backend: backend, untrusted: Server.trustOf(host), actions: Actions.make(), trace: Trace.make() }
+    }
+
+    static string trustOf(dyn ref IHost host) uses alloc {
+        host.trust() catch switch {
+            .untrusted(let m) => return m,
+            .launch(let m) => return m,
+            .timeout(let m) => return m,
+            .exited(let m) => return m,
+            .ax(let m) => return m,
+            .tooLong(let m) => return m,
+        }
+        return ""
+    }
+
+    /// Whether `op` reads the AX tree or posts input, so it needs the grants `trust` checks.
+    public static bool needsTrust(Op op) {
+        return op == .launch || op == .tree || op == .resolve || op == .act || op == .expect
+    }
+
+    /// The answer line to request `line`. A line that is not a v1 request is a `protocol` error with id 0.
+    public string handle(ref this, dyn ref IHost host, for string line) uses alloc {
+        let r = Request.parse(line) catch switch {
+            .syntax(let m, let at) => return Server.malformed($"syntax: {m} at {at}"),
+            .tooLarge => return Server.malformed("line too long"),
+            .tooDeep => return Server.malformed("nested too deep"),
+            .version => return Server.malformed("not protocol v1"),
+            .missingId => return Server.malformed("no id"),
+            .unknownOp(let name) => return Server.malformed($"unknown op `{name}`"),
+            .badField(let name) => return Server.malformed($"bad field `{name}`"),
+        }
+        return answer(host, for: r).line()
+    }
+
+    static string malformed(string message) uses alloc => Response.reject(0, for: .protocol, as: message).line()
+
+    /// The answer to a request line over `maxLine`, which a reader refuses before its newline.
+    public static string tooLong() uses alloc => Server.malformed("line too long")
+
+    Response answer(ref this, dyn ref IHost host, for Request r) uses alloc {
+        return Response.reject(r.id, for: .untrusted, as: untrusted) if untrusted != "" && Server.needsTrust(r.op)
+        switch r.op {
+            case .hello: {
+                var a = Response.accept(r.id)
+                a.backend = backend
+                for c in ["launch", "tree", "resolve", "act", "expect", "wait", "snap", "close", "resize", "locale"] {
+                    a.capabilities.append(c)
+                }
+                return a
+            }
+            case .launch: return launch(host, for: r)
+            case .tree: {
+                let nodes = host.readTree() catch switch {
+                    HostError e => return Server.refused(r.id, from: e),
+                }
+                var a = Response.accept(r.id)
+                for n in nodes {
+                    var e = Locate.elementOf(n)
+                    e.parent = i64(n.parent)
+                    a.tree.append(e)
+                }
+                return a
+            }
+            case .resolve: {
+                let nodes = host.readTree() catch switch {
+                    HostError e => return Server.refused(r.id, from: e),
+                }
+                let e = Locate.resolve(r.locator, through: nodes) catch switch {
+                    .notFound(let m) => return Response.reject(r.id, for: .notFound, as: m),
+                    .ambiguous(let m) => return Response.reject(r.id, for: .ambiguous, as: m),
+                }
+                var a = Response.accept(r.id)
+                a.element = e
+                return a
+            }
+            case .act: return act(host, for: r)
+            case .expect: return expect(host, for: r)
+            case .wait: return wait(host, for: r)
+            case .snap: return snap(host, for: r)
+            case .close: return close(host, for: r)
+            case .resize: {
+                host.resize(f64(r.width), at: f64(r.height)) catch switch {
+                    HostError e => return Server.refused(r.id, from: e),
+                }
+                return wait(host, for: r)
+            }
+            case .locale: return locale(host, for: r)
+        }
+    }
+
+    /// Gives the app the language override `locale <tags> [<region>]` on its channel, waits for its `ok` or `err`, then
+    /// for its `idle`. The app loads the new catalogs on a fiber, so the swap may come a few frames later: check the
+    /// result with `expect`, which waits.
+    Response locale(ref this, dyn ref IHost host, for Request r) uses alloc {
+        return Response.reject(r.id, for: .protocol, as: $"locale: `{r.tags}` is no comma-separated tag list") if platform.platformTags(r.tags).length == 0
+        host.writeLine(r.region == "" ? $"locale {r.tags}" : $"locale {r.tags} {r.region}") catch switch {
+            HostError e => return Server.refused(r.id, from: e),
+        }
+        let deadline = MacHost.deadline(now(), for: r.timeout)
+        while true {
+            let line = host.readLine(MacHost.remainingMs(deadline, at: now())) catch switch {
+                .timeout(let m) => return Response.reject(r.id, for: .timeout, as: $"locale: no answer in {r.timeout} ms"),
+                HostError e => return Server.refused(r.id, from: e),
+            }
+            break if line == "ok"
+            return Response.reject(r.id, for: .protocol, as: $"locale: {line[4..]}") if line.startsWith("err ")
+        }
+        return wait(host, for: r)
+    }
+
+    /// Asks a running app to `quit` on its channel and reads its lines until its stdout closes, so the `event` lines
+    /// it holds in its print buffer come out; then ends it. The answer carries those lines.
+    Response close(ref this, dyn ref IHost host, for Request r) uses alloc {
+        if running {
+            var open = true
+            host.writeLine("quit") catch switch {
+                HostError e => {
+                    open = false
+                },
+            }
+            let deadline = MacHost.deadline(now(), for: closeWaitMs)
+            // A blank line is a line: only the end of stdout (or the wait running out) ends the reading.
+            while open {
+                let _ = host.readLine(MacHost.remainingMs(deadline, at: now())) catch switch {
+                    HostError e => break,
+                }
+            }
+        }
+        host.quit()
+        running = false
+        var a = Response.accept(r.id)
+        a.events = host.takeEvents()
+        return a
+    }
+
+    /// Launches the program and waits for its `ready <pid> <window>` line; the window number goes on every mouse post.
+    Response launch(ref this, dyn ref IHost host, for Request r) uses alloc {
+        return Response.reject(r.id, for: .protocol, as: "an app is running already: close it first") if running
+        let _ = host.launch(r.program, at: r.args) catch switch {
+            HostError e => return Server.refused(r.id, from: e),
+        }
+        running = true
+        tracePath = r.trace
+        trace = Trace.make()
+        trace.on = r.trace != ""
+        let deadline = MacHost.deadline(now(), for: readyWaitMs)
+        while true {
+            let line = host.readLine(MacHost.remainingMs(deadline, at: now())) catch switch {
+                .timeout(let m) => return Response.reject(r.id, for: .timeout, as: $"launch: no `ready` from {r.program}: {m}"),
+                HostError e => return Server.refused(r.id, from: e),
+            }
+            let f = PlatformOptions.split(line, at: 32)
+            if f.length >= 3 && f[0] == "ready" {
+                actions.window = i64.tryParse(f[2]) ?? 0
+                return Response.accept(r.id)
+            }
+        }
+    }
+
+    /// Where a traced act's frame `which` ("before" or "after") is written: beside the trace.
+    public string framePath(string which) uses alloc => $"{tracePath}.{which}.png"
+
+    Response act(ref this, dyn ref IHost host, for Request r) uses alloc {
+        let kind = Server.kindNamed(r.action) ?? return Response.reject(r.id, for: .protocol, as: $"unknown action `{r.action}`")
+        framed = -1
+        // A traced act asks the app for its frame before and after; a frame that cannot be had leaves the step without.
+        let before = trace.on && shoot(host, to: framePath("before"), for: r.id, by: r.options.timeout).ok
+        var key = u16(r.options.key)
+        var flags = MacHost.flags(r.options.modifiers)
+        if r.options.chord != "" {
+            let c = Keys.chord(r.options.chord) ?? return Response.reject(r.id, for: .protocol, as: $"unknown key `{r.options.chord}`")
+            key = c.code
+            flags = flags | c.flags
+        }
+        let a = Action {
+            kind: kind, locator: r.locator, timeout: r.options.timeout, force: r.options.force, text: r.options.text,
+            key: key, flags: flags, dx: f64(r.options.dx), dy: f64(r.options.dy), pointed: r.options.at.length == 2,
+            px: r.options.at.length == 2 ? r.options.at[0] : 0.0, py: r.options.at.length == 2 ? r.options.at[1] : 0.0,
+            button: r.options.button == "right" ? 1 : r.options.button == "middle" ? 2 : 0, clicks: r.options.clicks
+        }
+        let done = actions.record(host, for: a, by: ref trace) catch switch {
+            .notFound(let m) => return Response.reject(r.id, for: .notFound, as: m),
+            .ambiguous(let m) => return Response.reject(r.id, for: .ambiguous, as: m),
+            .timeout(let m) => return Response.reject(r.id, for: m.contains("not actionable") ? .notActionable : .timeout, as: m),
+            .host(let m) => return Response.reject(r.id, for: .appExited, as: m),
+            .tooLong(let m) => return Response.reject(r.id, for: .protocol, as: m),
+        }
+        if before && shoot(host, to: framePath("after"), for: r.id, by: r.options.timeout).ok {
+            framed = trace.steps.length - 1
+        }
+        var answer = Response.accept(r.id)
+        answer.element = done.element
+        answer.settled = Settled { frame: done.frame, seq: done.seq }
+        answer.ms = done.ms
+        return answer
+    }
+
+    Response expect(ref this, dyn ref IHost host, for Request r) uses alloc {
+        let m = r.matching() ?? return Response.reject(r.id, for: .protocol, as: $"unknown assert `{r.check}`")
+        return Response.reject(r.id, for: .protocol, as: "only matcher mode `equals` is served") if m.mode != .equals
+        let want = Server.wantOf(m.kind) ?? return Response.reject(r.id, for: .protocol, as: $"matcher `{matcherTypeName(m.kind)}` is not served")
+        var expected = ""
+        switch m.expected {
+            case .text(let s): expected = s
+            case .number(let n): expected = $"{n}"
+            case .flag(let b): expected = $"{b}"
+        }
+        Expect.record(host, for: Expectation { want: want, locator: r.locator, expected: expected, timeout: r.timeout }, by: ref trace) catch switch {
+            .timeout(let message) => return Response.reject(r.id, for: .timeout, as: message),
+            .host(let message) => return Response.reject(r.id, for: .appExited, as: message),
+            .tooLong(let message) => return Response.reject(r.id, for: .protocol, as: message),
+        }
+        return Response.accept(r.id)
+    }
+
+    /// Asks for an `idle` (`idle?`, answered even when unchanged) and reads the app's lines until one, which is the
+    /// answer's `settled`.
+    Response wait(ref this, dyn ref IHost host, for Request r) uses alloc {
+        let deadline = MacHost.deadline(now(), for: r.timeout)
+        host.writeLine("idle?") catch switch {
+            HostError e => return Server.refused(r.id, from: e),
+        }
+        while true {
+            let line = host.readLine(MacHost.remainingMs(deadline, at: now())) catch switch {
+                .timeout(let m) => return Response.reject(r.id, for: .timeout, as: $"wait: no idle in {r.timeout} ms"),
+                HostError e => return Server.refused(r.id, from: e),
+            }
+            if let i = Actions.idle(line) {
+                var a = Response.accept(r.id)
+                a.settled = Settled { frame: i[0], seq: i[1] }
+                return a
+            }
+        }
+    }
+
+    /// Asks the app to write its last frame to `path`, and waits for its `ok` or `err`.
+    Response snap(ref this, dyn ref IHost host, for Request r) uses alloc {
+        return Response.reject(r.id, for: .protocol, as: "snap: `inline` is not served yet") if r.inline
+        return shoot(host, to: r.path, for: r.id, by: r.timeout)
+    }
+
+    /// Asks the app to write its last frame to `path` and waits `timeout` ms for its `ok` or `err`; answers as `id`.
+    Response shoot(ref this, dyn ref IHost host, to string path, for i64 id, by i64 timeout) uses alloc {
+        host.writeLine($"snap {path}") catch switch {
+            HostError e => return Server.refused(id, from: e),
+        }
+        let deadline = MacHost.deadline(now(), for: timeout)
+        while true {
+            let line = host.readLine(MacHost.remainingMs(deadline, at: now())) catch switch {
+                .timeout(let m) => return Response.reject(id, for: .timeout, as: $"snap: no answer in {timeout} ms"),
+                HostError e => return Server.refused(id, from: e),
+            }
+            return Response.accept(id) if line == "ok"
+            return Response.reject(id, for: .protocol, as: $"snap: {line[4..]}") if line.startsWith("err ")
+        }
+    }
+
+    /// A host failure as an answer: `untrusted`, `timeout`, `appExited` for an app that did not start, has gone, or
+    /// does not answer AX, and `protocol` for an app line over `maxLine` (the app may still be running).
+    static Response refused(i64 id, from HostError e) uses alloc {
+        switch e {
+            case .untrusted(let m): return Response.reject(id, for: .untrusted, as: m)
+            case .launch(let m): return Response.reject(id, for: .appExited, as: m)
+            case .timeout(let m): return Response.reject(id, for: .timeout, as: m)
+            case .exited(let m): return Response.reject(id, for: .appExited, as: m)
+            case .ax(let m): return Response.reject(id, for: .appExited, as: m)
+            case .tooLong(let m): return Response.reject(id, for: .protocol, as: m)
+        }
+    }
+
+    static Kind? kindNamed(string name) uses alloc {
+        for k in [Kind.click, .dblclick, .hover, .drag, .type, .press, .fill, .selectText, .scroll, .axPress, .setValue] {
+            return k if $"{k}" == name
+        }
+        return null
+    }
+
+    static Want? wantOf(MatcherType t) {
+        switch t {
+            case .value: return .toHaveValue
+            case .text or .name: return .toHaveText
+            case .enabled: return .toBeEnabled
+            case .focused: return .toBeFocused
+            case .ticked: return .toBeChecked
+            case .range: return .toHaveRange
+            case .expanded: return .toBeExpanded
+            case .selected: return .toBeSelected
+            case .count: return .toHaveCount
+            case .selection: return .toHaveSelection
+            case .visible: return null
+        }
+    }
+}
+
+/// Moves one request line to a server and brings back its answer line.
+public interface ITransport {
+    string exchange(ref this, string line) uses alloc fails ClientError
+}
+
+/// The server in this process, over `host`.
+public struct unique InProcess<H> : ITransport where H : IHost {
+    public Server server
+    public H host
+    /// Every request line sent, in order.
+    public List<string> sent
+
+    /// A server over `host`, `backend` named in `hello`; trust is checked here.
+    public static InProcess<H> over(move H host, as string backend) uses alloc {
+        var h = move host
+        let s = Server.start(h, as: backend)
+        return InProcess<H> { server: move s, host: move h, sent: List<string>() }
+    }
+
+    public string exchange(ref this, string line) uses alloc fails ClientError {
+        sent.append(line)
+        return server.handle(host, for: sent[sent.length - 1])
+    }
+}
+
+/// A lawh-driver child: request lines go to its stdin, answer lines come from its stdout.
+public struct unique Subprocess : ITransport {
+    /// The longest wait for one answer line.
+    public i64 waitMs = 600000
+    /// Every request line sent, in order, whether or not the child took it.
+    public List<string> sent
+    MacHost pipe
+
+    public static Subprocess make() uses alloc => Subprocess { sent: List<string>(), pipe: MacHost.make() }
+
+    /// Starts the lawh-driver at `program`.
+    public void start(ref this, string program) uses alloc fails ClientError {
+        let _ = pipe.launch(program, at: List<string>()) catch switch {
+            .launch(let m) => fail .transport(m),
+            .untrusted(let m) => fail .transport(m),
+            .timeout(let m) => fail .transport(m),
+            .exited(let m) => fail .transport(m),
+            .ax(let m) => fail .transport(m),
+            .tooLong(let m) => fail .transport(m),
+        }
+    }
+
+    public string exchange(ref this, string line) uses alloc fails ClientError {
+        sent.append(line)
+        pipe.writeLine(sent[sent.length - 1]) catch switch {
+            .launch(let m) => fail .transport(m),
+            .untrusted(let m) => fail .transport(m),
+            .timeout(let m) => fail .transport(m),
+            .exited(let m) => fail .transport(m),
+            .ax(let m) => fail .transport(m),
+            .tooLong(let m) => fail .transport(m),
+        }
+        return pipe.readLine(waitMs) catch switch {
+            .launch(let m) => fail .transport(m),
+            .untrusted(let m) => fail .transport(m),
+            .timeout(let m) => fail .transport($"no answer from lawh-driver: {m}"),
+            .exited(let m) => fail .transport($"lawh-driver ended: {m}"),
+            .ax(let m) => fail .transport(m),
+            .tooLong(let m) => fail .transport(m),
+        }
+    }
+
+    /// Ends the child (after `close`, it has quit its app).
+    public void stop(ref this) uses alloc {
+        pipe.quit()
+    }
+}
+
+/// The protocol client: each call is one request line and one answer line over `transport`.
+public struct unique Client<T> where T : ITransport {
+    public T transport
+    i64 next = 0
+
+    public static Client<T> over(move T transport) => Client<T> { transport: move transport }
+
+    /// Sends `r` with the next id and reads its answer.
+    public Response send(ref this, move Request request) uses alloc fails ClientError {
+        next += 1
+        var r = move request
+        r.id = next
+        let line = try transport.exchange(r.line())
+        return Response.parse(line) catch switch {
+            .syntax(let m, let at) => fail .protocol($"syntax: {m} at {at}: {line}"),
+            .tooLarge => fail .protocol("answer too long"),
+            .tooDeep => fail .protocol("answer nested too deep"),
+            .version => fail .protocol($"not protocol v1: {line}"),
+            .missingId => fail .protocol($"no id: {line}"),
+            .unknownOp(let name) => fail .protocol($"unknown op `{name}`"),
+            .badField(let name) => fail .protocol($"bad field `{name}`: {line}"),
+        }
+    }
+
+    public Response hello(ref this) uses alloc fails ClientError => try send(Request.make(0, as: .hello))
+
+    /// Launches `program`; a `trace` path asks the driver to write the trace viewer there.
+    public Response launch(ref this, string program, at List<string> args, as string trace = "") uses alloc fails ClientError {
+        var r = Request.make(0, as: .launch)
+        r.program = program
+        r.trace = trace
+        for a in args {
+            r.args.append(a)
+        }
+        return try send(move r)
+    }
+
+    public Response tree(ref this) uses alloc fails ClientError => try send(Request.make(0, as: .tree))
+
+    public Response resolve(ref this, Locator l) uses alloc fails ClientError {
+        var r = Request.make(0, as: .resolve)
+        r.locator = l
+        return try send(move r)
+    }
+
+    public Response act(ref this, string action, at Locator l, as move ActOptions options) uses alloc fails ClientError {
+        var r = Request.make(0, as: .act)
+        r.action = action
+        r.locator = l
+        r.options = move options
+        return try send(move r)
+    }
+
+    public Response expect(ref this, Locator l, as Matcher m, by i64 timeout = 5000) uses alloc fails ClientError {
+        var r = Request.make(0, as: .expect)
+        r.locator = l
+        r.matcher = m
+        r.timeout = timeout
+        return try send(move r)
+    }
+
+    public Response wait(ref this, i64 timeout) uses alloc fails ClientError {
+        var r = Request.make(0, as: .wait)
+        r.timeout = timeout
+        return try send(move r)
+    }
+
+    public Response snap(ref this, string path) uses alloc fails ClientError {
+        var r = Request.make(0, as: .snap)
+        r.path = path
+        return try send(move r)
+    }
+
+    public Response close(ref this) uses alloc fails ClientError => try send(Request.make(0, as: .close))
+
+    /// Sets the window's frame size, title bar included, and waits for the app's `idle`.
+    public Response resize(ref this, f64 width, at f64 height) uses alloc fails ClientError {
+        var r = Request.make(0, as: .resize)
+        r.width = i64(width)
+        r.height = i64(height)
+        return try send(move r)
+    }
+
+    /// Overrides the app's languages with `tags` (comma-separated) and its region, and waits for the app's `idle`.
+    public Response locale(ref this, string tags, at string region = "") uses alloc fails ClientError {
+        var r = Request.make(0, as: .locale)
+        r.tags = tags
+        r.region = region
+        return try send(move r)
+    }
+}

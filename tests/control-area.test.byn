@@ -1,0 +1,218 @@
+// Tests of the text area control (spec 011 R6, R10, R11, plan step 7): typing, selection and Return through `ui.handle`; one
+// `change` per edit; the value and selection in the accessibility tree; focus and the I-beam.
+import kit.locale
+import kit.platform
+import kit.ui.access
+import kit.ui.control
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.style
+import kit.ui.testkit
+
+/// A sheet with no rules: every node keeps the initial style.
+Sheet taSheet() uses alloc {
+    var flagSens = List<List<SensEntry>>()
+    for _ in StateFlag.values {
+        flagSens.append(List<SensEntry>())
+    }
+    return Sheet { classes: List<Symbol>(), ids: List<Symbol>(), breakpoints: List<Breakpoint>(),
+                   rules: List<StyleRule>(), flagSens: move flagSens, classSens: List<ClassSens>(),
+                   usesStructural: false }
+}
+
+/// The control events of `p` still queued, as their key and source.
+List<string> taPosted(ref Platform p) uses alloc, console, suspend {
+    var got = List<string>()
+    while true {
+        let e = p.nextEvent()
+        break if e.kind == .quit
+        got.append($"{e.key} {e.source}") if e.kind == .control
+    }
+    return got
+}
+
+/// A ready window 200 by 100.
+Platform taPlatform(ref Ui ui) uses alloc, console, suspend {
+    var p = UiTest.fake("", at: 200.0, by: 100.0)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    ui.frame(to: ref p)
+    return p
+}
+
+/// Every node has a box at the origin.
+struct TaBoxes : IAxBoxes {
+    public AxFrame? frame(ref this, NodeId id) => AxFrame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }
+}
+
+/// `node`'s accessibility node in `ui`'s tree.
+AxNode taAx(ref Ui ui, for NodeId node) uses alloc {
+    var boxes = TaBoxes {}
+    for n in ui.table.axTree(through: boxes, for: ui.axTexts()) {
+        return n if n.id == node
+    }
+    panic("no accessibility node")
+}
+
+/// Types `s` into the focused control.
+bool taType(ref Ui ui, as string s, to ref Platform p) uses alloc, console {
+    return ui.handle(PlatformEvent { kind: .text, text: s }, to: ref p)
+}
+
+/// Gives chord `k` to the focused control.
+bool taKey(ref Ui ui, by string k, to ref Platform p) uses alloc, console {
+    return ui.handle(PlatformEvent { kind: .key, key: k }, to: ref p)
+}
+
+test "area: a text area is a textInput node with the field behaviour and its text in the tree" {
+    var ui = Ui.make(taSheet(), by: GlyphSource.synthetic())
+    let notes = ui.textArea(Text.verbatim("Notes"), to: ui.root, text: "a\nb")
+    assert (ui.table.role(notes) catch Role.generic) == .textInput
+    assert ui.behaviour(notes) == .field
+    let ax = taAx(ref ui, for: notes)
+    assert ax.caps.value == "a\nb"
+    assert ax.caps.selection == AxSpan { start: 3, end: 3 }
+}
+
+test "area: Return inserts a line break, as chord or typed text, posts change and no submit" {
+    var ui = Ui.make(taSheet(), by: GlyphSource.synthetic())
+    let notes = ui.textArea(Text.verbatim("Notes"), to: ui.root)
+    var p = taPlatform(ref ui)
+    let _ = taKey(ref ui, by: "tab", to: ref p)
+    assert taType(ref ui, as: "a", to: ref p)
+    assert taKey(ref ui, by: "return", to: ref p)
+    assert taType(ref ui, as: "b", to: ref p)
+    assert ui.text(notes) == "a\nb"
+    assert taAx(ref ui, for: notes).caps.value == "a\nb"
+    let got = taPosted(ref p)
+    assert got.length == 3
+    for g in got {
+        assert g == $"change {Access.key(notes)}"
+    }
+}
+
+test "area: select all and Up/Down moves set the selection; setText with the same text does nothing" {
+    var ui = Ui.make(taSheet(), by: GlyphSource.synthetic())
+    let notes = ui.textArea(Text.verbatim("Notes"), to: ui.root, text: "ab\ncd")
+    var p = taPlatform(ref ui)
+    let _ = taKey(ref ui, by: "tab", to: ref p)
+    assert taKey(ref ui, by: "cmd-a", to: ref p)
+    assert taAx(ref ui, for: notes).caps.selection == AxSpan { start: 0, end: 5 }
+    assert taKey(ref ui, by: "up", to: ref p)
+    assert taAx(ref ui, for: notes).caps.selection == AxSpan { start: 0, end: 0 }
+    ui.setText(notes, to: Text.verbatim("ab\ncd"))
+    assert taPosted(ref p).length == 0
+    ui.setText(notes, to: Text.verbatim("x"))
+    assert ui.text(notes) == "x"
+}
+
+test "area: typing goes to the focused area only; the I-beam is over it; Tab leaves it" {
+    var ui = Ui.make(taSheet(), by: GlyphSource.synthetic())
+    let a = ui.textArea(Text.verbatim("A"), to: ui.root)
+    let b = ui.textArea(Text.verbatim("B"), to: ui.root)
+    var p = taPlatform(ref ui)
+    assert !taType(ref ui, as: "x", to: ref p)
+    let _ = taKey(ref ui, by: "tab", to: ref p)
+    let _ = taType(ref ui, as: "1", to: ref p)
+    let _ = taKey(ref ui, by: "tab", to: ref p)
+    let _ = taType(ref ui, as: "2", to: ref p)
+    assert ui.text(a) == "1" && ui.text(b) == "2"
+    let _ = ui.handle(PlatformEvent { kind: .mouseMove, x: 5.0, y: 5.0 }, to: ref p)
+    let shapes = UiTest.pointers(p.calls.span)
+    assert shapes.length == 1 && shapes[0] == "text"
+}
+
+/// The texts of an area's rows (its `content` part's children), joined by `|`.
+string taRows(ref Ui ui, for NodeId n) uses alloc {
+    var got = StrBuf(capacity: 32)
+    var sep = ""
+    var c = ui.table.firstChild(ui.part(n, as: "content") ?? n) catch null
+    while c is not null {
+        let id = c ?? n
+        got.append($"{sep}{ui.table.name(id) catch ""}")
+        sep = "|"
+        c = ui.table.nextSibling(id) catch null
+    }
+    return got.finish().copy()
+}
+
+test "area: a frame with a line break in the text shapes, one row per line" {
+    var ui = Ui.make(taSheet(), by: GlyphSource.synthetic())
+    let notes = ui.textArea(Text.verbatim("Notes"), to: ui.root, text: "a\nb")
+    var p = taPlatform(ref ui)
+    assert taRows(ref ui, for: notes) == "a|b"
+    let _ = taKey(ref ui, by: "tab", to: ref p)
+    let _ = taKey(ref ui, by: "return", to: ref p)
+    ui.frame(to: ref p)
+    assert ui.text(notes) == "a\nb\n"
+    assert taRows(ref ui, for: notes) == "a|b|"
+    let first = ui.table.firstChild(ui.part(notes, as: "content") ?? notes) catch null ?? notes
+    let second = ui.table.nextSibling(first) catch null ?? notes
+    assert ui.box(second).y > ui.box(first).y
+}
+
+/// A press and a release at (`x`, `y`) carrying click count `n`, given to `ui`.
+void taClick(ref Ui ui, at f64 x, by f64 y, for i64 n, to ref Platform p) uses alloc, console {
+    assert ui.handle(PlatformEvent { kind: .mouseDown, x: x, y: y, clicks: n }, to: ref p)
+    assert ui.handle(PlatformEvent { kind: .mouseUp, x: x, y: y, clicks: n }, to: ref p)
+}
+
+/// Where the last frame on `p` drew each glyph of the run showing `text`, in points: x is the glyph's left, y its
+/// baseline.
+List<PlatformPoint> taDrawn(ref Ui ui, for string text, through ref Platform p) uses alloc {
+    let frames = UiTest.frames(p.calls.span)
+    let k = ui.pipeline.layout.factor
+    var got = List<PlatformPoint>()
+    for r in frames[frames.length - 1].runs {
+        continue unless r.ascii() == text
+        for q in r.points {
+            got.append(PlatformPoint { x: q.x / k, y: q.y / k })
+        }
+        return got
+    }
+    panic($"no run shows {text}")
+}
+
+test "area: through ui.handle a double click on a drawn glyph selects its word, a triple click only its line" {
+    var ui = Ui.make(taSheet(), by: GlyphSource.synthetic())
+    let notes = ui.textArea(Text.verbatim("Notes"), to: ui.root, text: "one two\nthree")
+    var p = taPlatform(ref ui)
+    let at = taDrawn(ref ui, for: "one two", through: ref p)
+    // On the "w" of "two".
+    let x = at[5].x + 3.0
+    let y = at[5].y - 4.0
+    taClick(ref ui, at: x, by: y, for: 1, to: ref p)
+    taClick(ref ui, at: x, by: y, for: 2, to: ref p)
+    assert taAx(ref ui, for: notes).caps.selection == AxSpan { start: 4, end: 7 }
+    taClick(ref ui, at: x, by: y, for: 3, to: ref p)
+    assert taAx(ref ui, for: notes).caps.selection == AxSpan { start: 0, end: 7 }
+}
+
+test "area: each line is drawn on its own row, and a click on the second row puts the caret on the second line" {
+    var ui = Ui.make(taSheet(), by: GlyphSource.synthetic())
+    let notes = ui.textArea(Text.verbatim("Notes"), to: ui.root, text: "one two\nthree")
+    var p = taPlatform(ref ui)
+    let first = taDrawn(ref ui, for: "one two", through: ref p)
+    let second = taDrawn(ref ui, for: "three", through: ref p)
+    assert second[0].y > first[0].y && second[0].x == first[0].x
+    // On the left half of "r", the third glyph of "three": the caret before it, 8 + 2.
+    taClick(ref ui, at: second[2].x + 2.0, by: second[2].y - 4.0, for: 1, to: ref p)
+    assert taAx(ref ui, for: notes).caps.selection == AxSpan { start: 10, end: 10 }
+    // Back on the first row, the same x is on the first line.
+    taClick(ref ui, at: second[2].x + 2.0, by: first[2].y - 4.0, for: 1, to: ref p)
+    assert taAx(ref ui, for: notes).caps.selection == AxSpan { start: 2, end: 2 }
+}
+
+test "area: a selection over both lines is painted on each row" {
+    var ui = Ui.makeDefault(by: GlyphSource.synthetic())
+    let notes = ui.textArea(Text.verbatim("Notes"), to: ui.root, text: "one two\nthree")
+    var p = taPlatform(ref ui)
+    ui.focus(notes, by: true)
+    assert taKey(ref ui, by: "cmd-a", to: ref p)
+    ui.frame(to: ref p)
+    let first = taDrawn(ref ui, for: "one two", through: ref p)
+    let second = taDrawn(ref ui, for: "three", through: ref p)
+    let frames = UiTest.frames(p.calls.span)
+    let sel = frames[frames.length - 1].rects(0xe3ebfdff)
+    assert sel.length == 2
+    assert sel[0].x == first[0].x && sel[0].y < first[0].y && sel[1].x == second[0].x && sel[1].y > sel[0].y
+}

@@ -1,0 +1,248 @@
+// Sibling test of kit.ui.node, so it reads the private `steps` count: cost bounded by count, not by time
+// (spec 001 R2, R8).
+import kit.locale
+
+test "R2: inserts at the child count take no sibling steps" {
+    var t = Table.make()
+    for k in 0..1000 {
+        let _ = try t.insert(.listItem, to: t.root, at: k)
+    }
+    assert t.steps == 0
+    let _ = try t.insert(.listItem, to: t.root, at: 10)
+    assert t.steps == 10
+}
+
+test "R8: an idle frame after a serviced one takes no walk steps" {
+    var t = Table.make()
+    let _ = try t.append(.button, to: t.root)
+    let first = t.service()
+    assert t.steps > 0
+    let before = t.steps
+    let w = t.service()
+    assert t.steps == before
+    assert w.visits == 1
+    assert w.styled == 0
+    assert w.laidOut == 0
+    assert w.painted == 0
+    assert first.visits == 2
+}
+
+test "spec 005 R3: nodes that never take a class hold no class list; a freed node's list is reused" {
+    var t = Table.make()
+    for k in 0..100000 {
+        let _ = try t.append(.listItem, to: t.root)
+    }
+    assert t.classPool.length == 0
+    let a = try t.append(.generic, to: t.root)
+    try t.setClasses(a, to: ["x", "y"])
+    assert t.classPool.length == 1
+    try t.remove(a)
+    assert t.classFrees.length == 1
+    let b = try t.append(.generic, to: t.root)
+    assert t.classSlots[b.slot] == -1
+    try t.addClass(b, to: "z")
+    assert t.classPool.length == 1 && t.classFrees.length == 0
+    try t.setClasses(b, to: [])
+    assert t.classSlots[b.slot] == -1 && t.classFrees.length == 1
+}
+
+test "R10: dump carries the depth, so a deep chain costs O(n) link moves, not O(n·depth)" {
+    var t = Table.make()
+    var p = t.root
+    for k in 0..2000 {
+        p = try t.append(.generic, to: p)
+    }
+    for k in 0..2000 {
+        let _ = try t.append(.listItem, to: t.root)
+    }
+    var i64 moves = 0
+    let before = t.steps
+    let text = t.dumpCounting(ref moves)
+    assert text == t.dump()
+    assert moves > 0
+    assert moves <= 3 * t.slotCount
+    // A dump that asked each node's depth would add its parent links here.
+    assert t.steps == before
+}
+
+test "R10: a depth lookup counts each parent link in steps, whoever asks" {
+    var t = Table.make()
+    var p = t.root
+    for k in 0..50 {
+        p = try t.append(.generic, to: p)
+    }
+    let before = t.steps
+    assert (try t.depth(p)) == 50
+    assert t.steps == before + 50
+    assert t.depthAt(p.slot) == 50
+    assert t.steps == before + 100
+}
+
+test "slot retire: a slot whose generation reaches u32 max is never handed out again" {
+    var t = Table.make()
+    let a = try t.append(.button, to: t.root)
+    t.generations[a.slot] = lastGeneration() - 1
+    let old = t.idAt(a.slot)
+    try t.remove(old)
+    assert !t.contains(old)
+    // One generation was left: the slot comes back once, at the last generation.
+    let b = try t.append(.button, to: t.root)
+    assert b.slot == a.slot
+    assert b.generation == lastGeneration()
+    let count = t.slotCount
+    try t.remove(b)
+    assert !t.contains(b)
+    assert t.generations[a.slot] == lastGeneration()
+    assert t.frees.length == 0
+    // Retired: the next node takes a new slot, and the stale id still resolves to gone.
+    let c = try t.append(.button, to: t.root)
+    assert c.slot != a.slot
+    assert t.slotCount == count + 1
+    assert !t.contains(b)
+}
+
+// Spec 013 T9: a table is changed only by the thread that made it. Each test moves the table to a worker thread, tries
+// the change there and moves it back with what the worker saw (`Away`). `bayan test` runs one thread, so each test
+// starts a second with `Io.Evented(workers: 2)`.
+
+struct Away {
+    Table t
+    i64 off
+    i64 visits
+    i64 painted
+}
+
+bool offAppend(ref Table t) uses alloc {
+    let _ = t.append(.button, to: t.root) catch switch {
+        NodeError.offThread => return true,
+        NodeError.gone => return false,
+        NodeError.isRoot => return false,
+        NodeError.cycle => return false,
+        NodeError.outOfRange => return false,
+        NodeError.notDynamic => return false,
+    }
+    return false
+}
+
+bool offFlag(ref Table t, for NodeId n) uses alloc {
+    t.setFlag(.hover, for: n, to: false) catch switch {
+        NodeError.offThread => return true,
+        NodeError.gone => return false,
+        NodeError.isRoot => return false,
+        NodeError.cycle => return false,
+        NodeError.outOfRange => return false,
+        NodeError.notDynamic => return false,
+    }
+    return false
+}
+
+bool offRemove(ref Table t, for NodeId n) uses alloc {
+    t.remove(n) catch switch {
+        NodeError.offThread => return true,
+        NodeError.gone => return false,
+        NodeError.isRoot => return false,
+        NodeError.cycle => return false,
+        NodeError.outOfRange => return false,
+        NodeError.notDynamic => return false,
+    }
+    return false
+}
+
+bool offName(ref Table t, for NodeId n) uses alloc {
+    t.setName(n, to: "new") catch switch {
+        NodeError.offThread => return true,
+        NodeError.gone => return false,
+        NodeError.isRoot => return false,
+        NodeError.cycle => return false,
+        NodeError.outOfRange => return false,
+        NodeError.notDynamic => return false,
+    }
+    return false
+}
+
+Away awayAppend(move Table t) uses alloc, suspend {
+    var u = move t
+    var i64 off = 0
+    if offAppend(ref u) {
+        off += 1
+    }
+    return Away { t: move u, off: off, visits: 0, painted: 0 }
+}
+
+Away awayEdit(move Table t, for NodeId n) uses alloc, suspend {
+    var u = move t
+    var i64 off = 0
+    if offFlag(ref u, for: n) {
+        off += 1
+    }
+    if offRemove(ref u, for: n) {
+        off += 1
+    }
+    if offName(ref u, for: n) {
+        off += 1
+    }
+    return Away { t: move u, off: off, visits: 0, painted: 0 }
+}
+
+Away awayService(move Table t) uses alloc, suspend {
+    var u = move t
+    u.relocalize()
+    let w = u.service()
+    return Away { t: move u, off: 0, visits: w.visits, painted: w.paintIds.length }
+}
+
+test "T9-2: append from another thread fails with offThread and adds no node" {
+    let t = Table.make()
+    var a = Away { t: Table.make(), off: 0, visits: 0, painted: 0 }
+    provide io: Io.Evented(workers: 2) {
+        scope(workers: .compute) {
+            let job = spawn awayAppend(move t)
+            a = job.join()
+        }
+    }
+    assert a.off == 1
+    assert a.t.nodeCount == 1
+}
+
+test "T9-3: setFlag, remove and setName from another thread fail and leave their state as it was" {
+    var t = Table.make()
+    let n = try t.append(.button, to: t.root, name: "old")
+    try t.setFlag(.hover, for: n, to: true)
+    var a = Away { t: Table.make(), off: 0, visits: 0, painted: 0 }
+    provide io: Io.Evented(workers: 2) {
+        scope(workers: .compute) {
+            let job = spawn awayEdit(move t, for: n)
+            a = job.join()
+        }
+    }
+    assert a.off == 3
+    assert (try a.t.stateWord(n)) == 1
+    assert (try a.t.children(a.t.root)).length == 1
+    assert (try a.t.name(n)) == "old"
+}
+
+test "T9-4: relocalize and service from another thread change nothing" {
+    var t = Table.make()
+    let n = try t.append(.button, to: t.root, name: "old")
+    try t.setNameText(n, to: Text.verbatim("old"))
+    let first = t.service()
+    assert first.visits == 2
+    let settled = t.service()
+    assert settled.visits == 1
+    assert settled.paintIds.length == 0
+    var a = Away { t: Table.make(), off: 0, visits: 0, painted: 0 }
+    provide io: Io.Evented(workers: 2) {
+        scope(workers: .compute) {
+            let job = spawn awayService(move t)
+            a = job.join()
+        }
+    }
+    assert a.visits == 0
+    assert a.painted == 0
+    assert (try a.t.name(n)) == "old"
+    assert a.t.staleTexts == 0
+    assert a.t.stale().length == 0
+    let after = a.t.service()
+    assert after.visits == 1
+    assert after.paintIds.length == 0
+}

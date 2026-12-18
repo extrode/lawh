@@ -1,0 +1,207 @@
+# Changelog — Lawh
+
+What shipped, newest first. One entry per release, not per commit: the git log already records
+every commit, and a changelog that repeats it is read by nobody.
+
+An entry is added when `dev` merges to `main` and gets its semver tag. Work that is merged into
+`dev` but not yet released belongs in `status/previous.md`, not here.
+
+Format is [Keep a Changelog](https://keepachangelog.com/), versions are semver. Use only the
+sections that apply; drop the empty ones rather than leaving them blank.
+
+## [Unreleased]
+
+## [0.1.0] — 2026-12-18
+
+The first tagged Lawh, a **macOS developer preview** (plan `docs/plans/2026-12-18-010-release-0-1-0.md`): a Bayān
+program can open a native macOS window with Lawh's controls, right-to-left text, localization and a responsive UI
+thread, and test it headless or through a driven real window. Linux and Windows build and pass the headless suite
+but open no window. Built and tested on Bayān v0.5.6. The UI test kit (spec 014, T1–T6) is a preview; its names may
+change in 0.2.0.
+
+Licensed under the Islamic Software License, NonCommercial (ISL-NC) 1.2 (`LICENSE.md`): free for personal and
+non-profit use; commercial use needs a license from Extrode.
+
+### Added
+- UI test kit, preview (spec `docs/specs/014-ui-test-kit/`, T1–T6): `UiTest.live` runs an app on the fake platform
+  in the test's thread; `UiSession` finds elements (`el.button("Go")`, `inside`, `nth`), acts (`type click drag
+  scroll fill resize press`), checks (`expect(...).named(...)`, `expectWindow(...).golden(path)`) and fails with one
+  report per `UiFailure` kind (not found, ambiguous, timeout, bad chord, app exited, over budget, hang, golden
+  mismatch), naming the step and the replay line.
+- `io.save` on Linux: glibc layouts, `fsync`, and ext2–4/xfs/btrfs/f2fs/zfs/bcachefs/tmpfs count as atomic (decision
+  `2026-12-17-006`).
+- A `--ui-script` driven window posts `close-request`.
+- Responsive UI (spec `docs/specs/013-responsive-ui/`): the UI thread never waits. Handler, layout, draw and commit
+  spans are budgeted (`HandlerBudget`, a `budget <name> <ms>ms <phase>` report in development builds); a watchdog
+  reports a hang past 2 s with the stuck event and phase (paused while a debugger is attached, `IDebugger`); a busy
+  indicator shows after 300 ms. `run.Task` / `serveCompute` run work off the UI thread with drop/queue/replace/
+  concurrent policies, view/window/app scopes and critical jobs that hold a closing window behind a progress sheet.
+  `io.save` saves atomically (temp beside the target, `F_FULLFSYNC`, rename; symlinks saved through). Lists
+  virtualize to 100,000 rows; the text area is a scroll view with a pooled row per visible line and holds 1 MB.
+  Input-to-commit latency is traced per input (`PlatformEvent.inputNs`, `latency` trace lines;
+  `scripts/driver-latency-macos.sh`). Laws L031–L033 enacted and proven.
+- Controls gallery demo (plan `docs/plans/2026-12-13-008-controls-gallery.md`): `scripts/gallery-macos.sh` opens one
+  window with every 011 control and an English / العربية / Pseudo switch that changes language live (`Ui.chooseLocale`
+  plans from languages the app picks). Strings come from `src/demos/gallery/locales/`; `tests/ui-gallery.test.byn`
+  and the native `gallery-switch` case in `scripts/ui-check-macos.sh` check it.
+- Localization (spec `docs/specs/012-localization/`, tasks T1–T17, T20–T32): `kit.locale` with BCP 47 tags, CLDR
+  plural rules and number formats (generated), fallback chains, a strict Fluent subset parser, run-time catalogs with
+  packages and overrides, a message compiler that generates typed accessors (`l10n-gen.byn`, kept fresh by
+  `scripts/l10n-check.sh`), XLIFF 2.0 export and import, right-to-left direction and the `en-XA`/`ar-XB`
+  pseudo-locales. Controls take `Text` and resolve it late, so a locale change re-resolves every label, name and
+  command title. Laws L027–L030 are enacted and proven. T18's real-window check
+  (`scripts/driver-locale-macos.sh`) passes. Open: T19 (catalog hot reload, waits on 011 T3p).
+- Standard controls, first part (spec `docs/specs/011-standard-controls/`, tasks T2–T9, T11, T12, T14–T17):
+  `kit.ui.control` builder with focus, buttons (outlined destructive style), checkbox, text field and area, scroll
+  view and standalone scroll bar, split view, icon, image, progress, canvas, status bar, command registry and
+  overlays, with the default look, accessibility state (expanded, selected, level, labelled-by) and real-window
+  driver checks (`scripts/driver-{button,checkbox,scroll,split}-macos.sh`). The platform split (plan
+  `docs/plans/2026-12-12-007-platform-split.md`) moves the AppKit host under `src/kit/platform/macos/`.
+- The UI driver's `press` no longer requires a text field: Space on a checkbox or Enter on a button works without
+  `force`; `type` and `fill` still do (007 plan actionability table, owner decision 2026-12-12).
+- Platform text-editing defaults (spec `docs/specs/006-text-editing-defaults/`): `kit.ui.edit` gives a text field
+  every default caret, keyboard, mouse and pointer behaviour of macOS, Windows and GTK from one per-OS binding table
+  (174 rows, catalogue in `docs/architecture/005-text-editing-defaults.md`): word, line and paragraph moves by UAX #29
+  (`kit.ui.text.Words`, generated from vendored Unicode data), multi-click word/line selection, drag by granularity,
+  drag-move, kill/yank, undo, clipboard and PRIMARY, decomposing backspace. `FieldView` draws a field; the caret
+  demo now runs on it. Laws L015–L017 (word ops keep clusters, undo restores state, multi-click covers the click)
+  are enacted and proven.
+- `kit.platform` native backend over Bayān FFI (plan `docs/plans/2026-12-11-004-ffi-platform.md`,
+  `src/kit/platform/appkit.byn`): the five boundary calls go to AppKit, CoreText and CoreGraphics directly, so both
+  demos open a window with no Swift process. `PlatformOptions` gives the demos one command line (`--size`, `--title`,
+  `--snapshot <png> --keys k,…`, `--stdio` for the stand-in host); `scripts/demo-macos.sh` runs without `swiftc`
+  (`--stdio-host` for the old path). `scripts/native-check.sh` (with `tools/native/shape.byn` and
+  `tools/native/pixel-parity.byn`) checks shaping and snapshot pixels against the Swift host.
+- UI test framework (plan `docs/plans/2026-12-11-005-ui-tests.md`, `docs/architecture/004-ui-testing.md`): the
+  demos' loops are modules (`src/demos/`); `UiTest` runs one on the fake platform and reads the frames back
+  (`tests/ui-caret.test.byn`, `tests/ui-window.test.byn`); headless UI goldens (`tests/golden/ui/`); and
+  `scripts/ui-check-macos.sh` drives a real window with posted NSEvents (`--ui-script`, `--log-events`) against
+  the snapshot and native goldens (`testdata/native/`)
+- The caret demo edits its line (`CaretEditor`, `src/demos/caret/caret.byn`): typing, grapheme Backspace/Delete,
+  ⇧-arrow selection drawn across direction changes, ⌘Z/⇧⌘Z undo and redo with typing joined into one step. Tests:
+  `tests/demo-caret-editor.test.byn`, `tests/ui-caret.test.byn`, golden `caret-selection`, ui-check `caret-edit`
+- Composed typing in the native window (`src/kit/platform/appkit.byn`): keys that type text go to a transparent
+  NSTextView, so dead keys (⌥E then E), press-and-hold accents, the emoji picker (⌃⌘Space) and input methods
+  work with no callbacks; a `text` event can replace the bytes before the caret (`back`). ui-check drives dead keys
+  with raw key presses (`press:<code>+option`) and picker text with `insert:<hex>`; a driven window never activates,
+  so the user's typing and pointer cannot reach it
+- Fuzzing for the caret demo: `tests/demo-caret-fuzz.test.byn` (seeded random edits with visible and invisible
+  characters, editor invariants after every step) and `scripts/ui-fuzz-macos.py` (the same against the real window)
+- `HostPresenter` skips a frame with no damage at the size it last sent (the host still shows it); `sent` and
+  `skipped` count frames.
+- `scripts/check-raster-imports.sh --module <m> --allow <regex>` checks any module's imports the L005 way; `demo-check.sh`
+  runs it for `kit.ui.present` (only `kit.platform` added), so the presenter cannot reach `kit.ui.node`.
+- First styled window (plan `docs/plans/2026-12-10-003-first-window.md`): `demo/window/` builds a node tree styled by
+  `window.css`, runs style, layout and the renderer, and draws through the five platform calls
+  (`scripts/demo-macos.sh --demo window`). New `kit.ui.shape` (`PlatformMeasurer`: BiDi-resolved paragraphs shaped once
+  by the host, greedy line breaks, glyph runs placed in visual order) and `kit.ui.present` (`HostPresenter`: the
+  display list as `fillRect`/`drawGlyphs`/`present`; radii drawn square, glyphs clipped by origin).
+  `Pipeline.layoutPass` + `Pipeline.record` split `frame` so text is placed between them (`Pipeline.laidOut`);
+  `Renderer.setRuns` replaces only a node's glyph runs. The Swift stand-in host takes `--size WxH` and `--title`.
+  `scripts/demo-check.sh` replays the window demo against `testdata/demo/window.txt` and checks its compiled sheet.
+- `scripts/check-panics.sh`: builds the programs in `tools/panics/` and checks each caller error panics with its
+  message (first: `BidiParagraph.line` with `from > until`), as Bayān 0.4.4 tests cannot assert a panic.
+- kit.ui.node tests: `dump`'s walk is held to O(n) by a link-move count (private `dumpCounting`; `depthAt` counts
+  into it too), and a slot whose generation reaches `u32` max retires.
+- Laws L011 (an idle styler does no style work), L012 (no silent CSS) and L013 (logical properties only), enacted
+  and proven by `tests/laws-style.test.byn` and `tests/laws-css.test.byn`.
+- Style resolver rule index: a node is matched only against rules keyed by its id, classes or role plus universal
+  ones (`Styler.tested` counts them).
+- Structural selectors (`:first-child`, `:last-child`, `:nth-child`) read each node's place as recorded by the style
+  run instead of walking its siblings per test (`Styler.siblingWalks` counts the walks left).
+- `kit.ui.style.Pipeline`: one `frame` call runs style, copies the paint group into the renderer's paint input
+  (`Renderer.setDecoration` keeps rect and glyph runs), lays out and records; `Styler.paintChanged`, `Layout.factor`.
+- Spec 005 style compiler: `kit.css` compiles a strict CSS subset (logical properties only, nesting, `@import`,
+  `@media` for size, colour scheme and reduced motion, `:is`/`:not`/structural selectors, `calc`/`var()`) into
+  generated Bayān data, with file:line:column diagnostics, near-miss suggestions and errors for physical, cut and
+  not-yet-supported CSS; `kit.ui.style` resolves it at run time with variant-sensitivity marks so state, class and
+  condition changes restyle only nodes a selector can see. Tools: `scripts/style-compile.sh`,
+  `scripts/check-style.sh`, `scripts/check-style-goldens.sh`, `scripts/check-style-a8.sh`. Laws L011–L013 drafted.
+- Node classes (`Table.setClasses`/`addClass`/...), `Length` percent+offset pair and `Layout.setScale`,
+  `PaintInput.opacity` (per-node, not group opacity).
+- Spec 003 renderer (`kit.ui.render`, `kit.ui.raster`, `kit.ui.testkit`): per-node display list with damage
+  (at most 8 disjoint rects), integer software rasterizer over premultiplied BGRA8 with an LRU glyph-mask cache,
+  stored-deflate PNG codec, seven golden scenes with a draw-twice check (`scripts/gen-goldens.sh`,
+  `scripts/check-goldens.sh`), and an incremental-equals-full test over 300 seeded edit sequences.
+- Laws L001–L006 proposed in `docs/laws/` (renderer properties), awaiting enactment.
+- Laws L007–L010 (layout: RTL mirrors LTR at any width, idle pass does no work, hit-testing never stale,
+  incremental equals full) enacted and proven (`tests/laws-layout.test.byn`, `tests/layout-incremental.test.byn`).
+- Spec 004 layout (`kit.ui.layout`): block flow and a CSS flex subset with logical sides resolved per node, a
+  3-slot measure cache, incremental passes driven by the node table's marks, absolute and relative positioning,
+  paint order and hit testing, `Layout.place` feeding the renderer's rects. Ten golden scenes in both directions
+  (`testdata/layout/`), an RTL-mirrors-LTR check, a 40,000-node tall test, and incremental-equals-full over seeded
+  edits. Laws L007–L010 proposed, awaiting enactment.
+### Changed
+- `Ui.handle` and `Ui.passOn` now `uses alloc, console` (budget reports), and `EventKind` gains `wake`,
+  `closeRequest`, `quitRequest`; `IPlatformHost` has six new methods. Callers with an exhaustive `switch` on
+  `EventKind` or their own host (Midad's kit copy) must add them on re-sync.
+- A command that leaves the text unchanged keeps no undo step and leaves redo alone; `setText` carries the text
+  revision forward.
+
+- Bayān pin moved from v0.4.4 to v0.5.1 (`scripts/install-bayan.sh`). `kit.platform` reads stdin through 0.5.1's
+  `Untrusted` buffer form, and the calls that wait on a host reply (`nextEvent`, `shapeRun`, `PlatformMeasurer.paragraph`
+  and `reshape`) now declare `uses suspend`.
+- Law L005's Statement now names `kit.ui.render.contract` and forbids any import path from raster to `kit.ui.node` (owner, 2026-12-10). `scripts/check-service-callers.sh` holds `Renderer.render` as the only `Table.service()` caller (decision 2026-12-10-002).
+- `Renderer.render` reuses its draw list (`Frame.order`) while the order it is given holds: `Layout.paintOrderStamp`
+  moves on each paint order rebuild and `Pipeline.frame` passes it as `orderStamp`; a node gaining or losing input,
+  or a chunk turning empty or not, also rebuilds it. 10,000 nodes, one leaf's colour per frame: ~105 µs to ~57 µs.
+- Checked, no code change: an idle `Table.service()` / `Renderer.render` frame makes no heap call. Its empty
+  lists and the copy of an empty `removedIds` compile to `{NULL,0,0,ctx}` (Bayān 0.4.4 `--emit-c`).
+- The display-list and glyph-source types (`Rect`, `Rgba`, `Chunk`, `Frame`, `GlyphSource`, …) moved from
+  `kit.ui.render` to `kit.ui.render.contract`, which does not import `kit.ui.node`; `kit.ui.raster` imports only it,
+  and the L005 proof (`scripts/check-raster-imports.sh`) now fails on any transitive import path to `kit.ui.node`.
+- `Pipeline.frame` re-borders moved boxes with a visited list kept across frames (an epoch per slot), so a frame
+  allocates only when the table grew instead of a list of every slot.
+- Layout outputs (`borderBox`, `contentBox`, `paddingBox`, `place`, `hitTest`) find each node's window origin and
+  hidden-ancestor check once per pass, not per call, so `place` and a missed hit are O(n) (`Layout.anchorWalks`
+  counts them; new `Table.shape` tells a tree edit).
+- `Renderer.render` takes an optional paint order (`ReadOnlySpan<NodeId>`); without one it draws in tree order.
+- `Styler.childrenChanged` re-resolves the subtree of a child only when that child can match an ancestor step with a
+  structural pseudo-class, instead of every child subtree whenever the sheet has one.
+- `kit.ui.node.Table`: a node with no classes holds no class list (an index into a shared pool, taken on the first
+  class, reused after the node is removed); creating 100,000 nodes is about 17% faster.
+### Fixed
+- A spinner or a field's caret scrolled out of view no longer asks for a wake 4 times a second (`Ui.onScreen`).
+- Driven windows: a scripted `resize:` now settles (content at the asked size, program told) before the next line,
+  and a late size change no longer jumps ahead of a posted mouse event; a lost scripted event's panic names why it was
+  rejected. Behind `caret-tiny-window`'s "lost script line 2" and Midad's out-of-order ui-fuzz flake.
+- A driven window waited for a frame that a no-change tick never presents, so a script could end 10–800 s late
+  (gallery 40-down/40-up scroll: 797 s → 1 s). `Platform.keepFrame()` tells the host a skipped frame is not owed.
+- macOS: a text starting with U+FEFF kept its BOM through CFString (CoreFoundation drops one leading BOM); Midad's
+  ui-fuzz seed 111 pasted 13 bytes instead of 16.
+- Accessibility: a focused list published two focused nodes; the active row is now the one focused node (the list
+  itself when it has no active row).
+- Caret demo: deleting an invisible character between two clusters that then merge (🇦 U+FEFF U+0301) left the
+  caret inside the merged cluster; it moves to the cluster's start
+- `kit.platform`: U+F750–U+F8FF are typed text again (⌥⇧K types U+F8FF); only U+F700–U+F74F, the function keys'
+  range, is dropped. A driven window typed any text longer than one UTF-16 unit as `a`; it posts text as a CGEvent
+- Window demo: a restyle that changes only text colour (typing `a` toggles the first card's `.accent`) re-places
+  that text in the new colour; before, glyph runs were re-placed only for nodes layout moved.
+- A `Renderer` handed a second table with the same shape and node count rebuilds its cached paint order: the cache
+  key now includes `table.tag`.
+- A `Layout` handed a table of another tag (`setStyle`, `setText`, `run`) drops every slot's state and lays that table
+  out as a fresh layout would, instead of carrying the first table's styles, caches and boxes into it and stamping
+  stale tags; boxes asked for ids of the table it left are empty.
+- `0%` and other percent-only zeros (`calc(50% - 50%)`) stay percentages, so against an indefinite size they act as `auto`/`none` as in CSS, not as `0px`; px-only properties (margins, `line-height` lengths) refuse `0%` instead of reading it as `0px` (owner decision 2026-12-10, law L012).
+- A `calc()` with a percentage term that cancels (`calc(50% - 50% + 10px)`, `calc(0% + 0px)`) stays percentage-based, emitted as a calc with a 0 percent part, not as points; px-only properties refuse it, and `min()`/`max()`/`clamp()` treat it as mixed units.
+- A CSS number over 1e9 in magnitude (`inline-size: 1e300px`, a breakpoint, a `flex` factor) is an error at its
+  declaration, not saturated to ~9.2e12 on emission (law L012).
+- A CSS rule under `@media` conditions that can never hold together (dark inside light) is an error on each declaration, not dropped silently (law L012).
+- Flex: an auto-height column container is as tall as its items' hypothetical main sizes, not their targets (0 before
+  §9.7), so its items no longer shrink to their minimum (CSS Flexbox §9.2 step 5).
+- Flex: a column item's automatic minimum is its content height capped by its own block size, not that size
+  (CSS Flexbox §4.5).
+- The caret on an empty line sits at the line's start byte, not at the paragraph start (`CaretStops.lineStart`).
+- `min()`, `max()` and `clamp()` of percentages that fold to 0 give `0%`, not `0px` (`min(0%, 10%)`).
+- The style compiler de-duplicates diagnostics with a map lookup, not a scan of every earlier one (was O(n²)).
+- Custom properties set under nested breakpoints (`min-width: 600px` and `min-width: 900px`) compile, the inner one
+  winning where both hold, instead of being reported as overlapping.
+- Flex: a column item's content-based flex base size is no longer clamped by its min/max block size (CSS Flexbox
+  §9.2), and the scaled flex shrink factor uses the inner flex base size (§9.7 step 4c).
+- `Pipeline`: the drawn border width is the gap between layout's snapped border and padding box edges, not the
+  width rounded alone, so the ring meets the content inset at fractional scales and origins.
+- Renderer: when no paint order is passed (testkit scenes; `Pipeline.frame` always passes one), the tree pre-order is cached and rebuilt only when the table's shape changes; and `Software.draw` finds the
+  chunks meeting each damage rectangle through a 32 px grid in one pass; 10,000 nodes, 100 frames: render 13.9 ms -> 5.6
+  ms, draw with 8 damaged leaves 57.5 ms -> 13.5 ms (spec 003 R5, R9, R16).
+- kit.ui.node: an id from another table is `gone` at every `Table` call instead of naming whichever node holds its slot
+  there; `NodeId` carries its table's `tag` (`Table.make(tag:)`), 8 to 12 bytes.

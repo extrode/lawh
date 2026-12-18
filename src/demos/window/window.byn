@@ -1,0 +1,209 @@
+// The first-window demo's loop (docs/plans/2026-12-10-003-first-window.md), a module so UI tests drive it
+// (docs/plans/2026-12-11-005-ui-tests.md): a node tree styled by window.css (compiled to sheet-gen.byn by
+// scripts/style-compile.sh), laid out, recorded by the renderer, and drawn through kit.platform's five calls
+// (docs/architecture/001-platform-boundary.md). The entry point is demo/window/main.byn.
+import kit.platform
+import kit.ui.access
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.present
+import kit.ui.render
+import kit.ui.render.contract
+import kit.ui.run
+import kit.ui.shape
+import kit.ui.style
+
+/// One text node and the paragraph it is measured and placed by.
+struct TextNode {
+    NodeId id
+    u32 paragraph
+    string content
+    /// The font size and line height (points) the paragraph was last shaped at.
+    f64 size
+    f64 lineHeight
+    /// The colour its glyph runs were last placed in; a restyle that changes only this still re-places them.
+    Rgba color = Rgba { r: 0, g: 0, b: 0, a: 0 }
+}
+
+/// The window: its node table, the frame pipeline, the measurer and the back end.
+struct Demo {
+    Table table
+    Pipeline pipeline
+    PlatformMeasurer measurer
+    HostPresenter presenter
+    List<TextNode> texts
+    /// The first card; typing `a` toggles its `accent` class, a restyle that moves nothing.
+    NodeId? firstCard = null
+
+    static Demo make() uses alloc {
+        return Demo { table: Table.make(), pipeline: Pipeline.make(styleSheet(), by: GlyphSource.synthetic()),
+                      measurer: PlatformMeasurer.make(), presenter: HostPresenter.make(), texts: List<TextNode>() }
+    }
+
+    /// Toggles the first card's `accent` class.
+    void toggleAccent(ref this) uses alloc {
+        let card = firstCard ?? return
+        let accent = Symbol.intern("accent")
+        let on = table.hasClass(card, for: accent) catch false
+        if on {
+            table.removeClass(card, for: accent) catch {}
+        } else {
+            table.addClass(card, to: accent) catch {}
+        }
+    }
+
+    /// A child of `parent` with class `cls`, its test id `cls` too.
+    NodeId box(ref this, string cls, to NodeId parent) uses alloc {
+        let n = table.append(.generic, to: parent) catch panic("demo: append failed")
+        table.addClass(n, to: Symbol.intern(cls)) catch {}
+        table.setTestId(n, to: cls) catch {}
+        return n
+    }
+
+    /// A text child of `parent` holding `content`, shaped at a provisional size until its style is known.
+    void text(ref this, string content, to NodeId parent, through ref Platform p) uses alloc, console, suspend {
+        let n = table.append(.text, to: parent) catch panic("demo: append failed")
+        table.setName(n, to: content) catch {}
+        let para = measurer.paragraph(content, through: ref p, at: 15.0, by: 19.0)
+        pipeline.layout.setText(ref table, for: n, to: para) catch {}
+        texts.append(TextNode { id: n, paragraph: para, content: content, size: 15.0, lineHeight: 19.0 })
+    }
+
+    void build(ref this, through ref Platform p) uses alloc, console, suspend {
+        let page = box("page", to: table.root)
+        let bar = box("bar", to: page)
+        text("Lawh — first window: style, layout, renderer, host", to: bar, through: ref p)
+        let cards = box("cards", to: page)
+        let a = box("card", to: cards)
+        firstCard = a
+        table.setTestId(a, to: "card-1") catch {}
+        text("Every box here comes from window.css: flex rows above 640px, a column below.", to: a, through: ref p)
+        let b = box("card", to: cards)
+        table.addClass(b, to: Symbol.intern("accent")) catch {}
+        table.setTestId(b, to: "card-2") catch {}
+        text("مرحبا بالعالم. هذا النص يُشكَّل في المضيف ويوضع في لوح.", to: b, through: ref p)
+        let note = box("note", to: page)
+        text("Mixed: the word لوح means tablet, and بيان means clarity.", to: note, through: ref p)
+    }
+
+    /// Re-shapes every text node whose computed font size or line height moved; true when one did.
+    bool syncText(ref this, through ref Platform p) uses alloc, console, suspend {
+        var moved = false
+        for i in 0..texts.length {
+            let t = pipeline.styler.computed(texts[i].id).text
+            let size = t.fontSize > 0.0 ? t.fontSize : 15.0
+            let lh = lineHeightOf(t.lineHeight, at: size)
+            continue if size == texts[i].size && lh == texts[i].lineHeight
+            measurer.reshape(texts[i].paragraph, to: texts[i].content, through: ref p, at: size, by: lh)
+            texts[i].size = size
+            texts[i].lineHeight = lh
+            pipeline.layout.setText(ref table, for: texts[i].id, to: texts[i].paragraph) catch {}
+            moved = true
+        }
+        return moved
+    }
+
+    /// Places the glyph runs of every text node in or under a node layout changed, or whose text colour changed.
+    void placeText(ref this) uses alloc {
+        for i in 0..texts.length {
+            let id = texts[i].id
+            let color = pipeline.styler.computed(id).text.color
+            continue if !laidOutUnder(id) && color == texts[i].color
+            texts[i].color = color
+            let at = pipeline.layout.contentBox(ref table, for: id)
+            pipeline.renderer.setRuns(ref table, for: id, to: measurer.place(texts[i].paragraph, at: at, as: color)) catch {}
+        }
+    }
+
+    /// Whether `id` or an ancestor is in the pipeline's `laidOut`.
+    bool laidOutUnder(ref this, NodeId id) {
+        var NodeId? k = id
+        while true {
+            let n = k ?? break
+            for c in pipeline.laidOut {
+                return true if c == n
+            }
+            k = table.parent(n) catch null
+        }
+        return false
+    }
+
+    /// One frame for a `width` by `height` window.
+    void frame(ref this, at i32 width, by i32 height, through ref Platform p) uses alloc, console, suspend {
+        pipeline.layoutPass(ref table, at: width, by: height, through: measurer)
+        if syncText(through: ref p) {
+            pipeline.layoutPass(ref table, at: width, by: height, through: measurer)
+        }
+        placeText()
+        let f = pipeline.record(ref table, at: width, by: height, for: pageColor())
+        presenter.present(f, from: pipeline.renderer.chunks.span, by: measurer.fontTable.handles.span, to: ref p,
+                          store: pipeline.renderer.store)
+    }
+
+    /// Publishes the accessibility tree of the frame just laid out: to the window, driven or not.
+    void publish(ref this, through ref Platform p) uses alloc {
+        return unless p.canPublish
+        var boxes = LayoutAxBoxes.make(ref pipeline.layout, from: ref table, through: ScrollOffsets.none())
+        let order = Access.keys(pipeline.layout.paintOrder)
+        p.publish(Access.nodes(table.axTree(through: boxes, for: List<AxText>())), by: order.span)
+    }
+
+    /// Answers `--driver` request `line`: `hit` with the node there; the rest with `err`, as this window has no
+    /// control or text input.
+    void answer(ref this, string line, through ref Platform p) uses alloc {
+        let r = DriverRequest.parse(line)
+        if r.kind != .hit {
+            p.answer(DriverChannel.err("the window demo has no control or text input"))
+            return
+        }
+        let k = pipeline.layout.factor
+        let hit = pipeline.layout.hitTest(ref table, at: i32(r.x * k), by: i32(r.y * k), through: ScrollOffsets.none())
+        if let n = hit {
+            p.answer(DriverChannel.node(i64(n.slot)))
+        } else {
+            p.answer(DriverChannel.none())
+        }
+    }
+}
+
+/// The page colour behind everything (window.css `.page`).
+Rgba pageColor() => Rgba { r: 244, g: 241, b: 234, a: 255 }
+
+/// `line-height` in points for text of `size` points; `normal` is 1.25 times the size.
+f64 lineHeightOf(LineHeight h, at f64 size) {
+    switch h.kind {
+        case .number: return h.value * size
+        case .length: return h.value
+        case .normal: return size * 1.25
+    }
+}
+
+/// Runs the event loop on `p` until it quits. Every resize draws a frame (and publishes its accessibility tree to a
+/// `--driver` client); a `--driver` request is answered; other events are ignored.
+public void run(ref Platform p) uses alloc, console, suspend {
+    var demo = Demo.make()
+    demo.build(through: ref p)
+    var i32 width = 0
+    var i32 height = 0
+    var loop = UiLoop.make()
+    while true {
+        loop.endTurn()
+        let e = loop.next(ref p, busy: false)
+        return if e.kind == .quit
+        if e.kind == .resize {
+            width = i32(e.x)
+            height = i32(e.y)
+            demo.presenter.observe(e)
+        } else if e.kind == .request {
+            demo.answer(e.key, through: ref p)
+            continue
+        } else if e.kind == .text && e.text == "a" && width > 0 {
+            demo.toggleAccent()
+        } else {
+            continue
+        }
+        loop.frame()
+        demo.frame(at: width, by: height, through: ref p)
+        demo.publish(through: ref p)
+    }
+}

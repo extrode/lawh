@@ -1,0 +1,219 @@
+// Spec 013 T10: the handler budget (R2). Spans are charged CPU time, so B1 and B4 busy-loop on the thread CPU clock.
+import kit.locale
+import kit.platform
+import kit.ui.access
+import kit.ui.control
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.run
+import kit.ui.style
+import kit.ui.testkit
+
+/// Loops for `ms` milliseconds of this thread's CPU time, what a budget span is charged.
+void rbSpin(i64 ms) {
+    let start = run.HandlerBudget.cpuNow()
+    while run.HandlerBudget.cpuNow() - start < ms * 1000000 {
+    }
+}
+
+/// A sheet with no rules: every node keeps the initial style.
+Sheet rbSheet() uses alloc {
+    var flagSens = List<List<SensEntry>>()
+    for _ in StateFlag.values {
+        flagSens.append(List<SensEntry>())
+    }
+    return Sheet { classes: List<Symbol>(), ids: List<Symbol>(), breakpoints: List<Breakpoint>(),
+                   rules: List<StyleRule>(), flagSens: move flagSens, classSens: List<ClassSens>(),
+                   usesStructural: false }
+}
+
+/// Three rows, each bound as a label.
+struct RbRows : IRows {
+    public i64 count(NodeId list) => 3
+
+    public void bind(ref Ui ui, for NodeId row, at i64 index) uses alloc {
+        return if (ui.table.firstChild(row) catch null) is not null
+        let _ = ui.label(Text.verbatim("row"), to: row)
+    }
+}
+
+test "B1: a span past the limit is reported with its name, phase and duration" {
+    var b = HandlerBudget { limitMs: 20 }
+    b.begin("spin", at: .draw)
+    rbSpin(60)
+    let r = b.end() ?? panic("no report")
+    assert r.name == "spin"
+    assert run.BudgetPhase.word(r.phase) == "draw"
+    assert b.reports.length == 1
+    // The duration is in whole milliseconds, cut down: a span that had run 60,500,000 ns when it was closed is 60 ms.
+    b.resume("spin", at: .draw, by: 60500000)
+    let k = b.end() ?? panic("no report")
+    assert k.ms == 60
+    assert b.reports.length == 2
+}
+
+test "B2: a release build reports nothing" {
+    var b = HandlerBudget { limitMs: 20, development: false }
+    b.begin("spin", at: .draw)
+    rbSpin(60)
+    assert b.end() is null
+    assert b.reports.length == 0
+}
+
+test "B3: a span of no work under the limit gives no report" {
+    var b = HandlerBudget { limitMs: 60000 }
+    b.begin("idle", at: .handler)
+    assert b.end() is null
+    assert b.reports.length == 0
+}
+
+test "B4: a click handler looping 500 ms is reported by its name and fails the UI test" {
+    var ui = Ui.make(rbSheet(), by: GlyphSource.synthetic())
+    let save = ui.button(Text.verbatim("Save"), to: ui.root)
+    var p = UiTest.fake("click:5x5", at: 200.0, by: 100.0)
+    var loop = run.UiLoop.make()
+    while true {
+        loop.endTurn()
+        let e = loop.next(ref p, busy: false)
+        break if e.kind == .quit
+        let _ = ui.handle(e, to: ref p)
+        if e.kind == .control && e.key == "press" && e.source == Access.key(save) {
+            loop.name("save button")
+            rbSpin(500)
+        }
+        loop.frame()
+        ui.frame(to: ref p)
+    }
+    loop.flush(ref p)
+    var lines = List<string>()
+    for c in p.calls {
+        lines.append(c) if c.startsWith("budget save button ")
+    }
+    assert lines.length == 1
+    assert lines[0].endsWith("ms handler")
+    let r = loop.budget.reports[0]
+    assert lines[0] == $"budget save button {r.ms}ms handler"
+    assert UiTest.budgetReports(p.calls.span).length == 1
+}
+
+test "B5: Ui.handle is timed as input" {
+    var ui = Ui.make(rbSheet(), by: GlyphSource.synthetic())
+    let _ = ui.button(Text.verbatim("Save"), to: ui.root)
+    var p = UiTest.fake("", at: 200.0, by: 100.0)
+    ui.budget.limitMs = 0
+    let _ = ui.handle(PlatformEvent { kind: .key, key: "tab" }, to: ref p)
+    assert ui.budget.reports.length == 1
+    let r = ui.budget.reports[0]
+    assert r.name == "handle key"
+    assert run.BudgetPhase.word(r.phase) == "input"
+    let reports = UiTest.budgetReports(p.calls.span)
+    assert reports.length == 1
+    assert reports[0] == $"budget handle key {r.ms}ms input"
+}
+
+test "B6: a report's line" {
+    let r = BudgetReport { name: "frame", ms: 73, phase: .draw }
+    assert r.line() == "budget frame 73ms draw"
+}
+
+test "B7: Ui.frame is timed as layout, draw and commit" {
+    var ui = Ui.make(rbSheet(), by: GlyphSource.synthetic())
+    let _ = ui.button(Text.verbatim("Save"), to: ui.root)
+    var p = UiTest.fake("", at: 200.0, by: 100.0)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    ui.budget.limitMs = 0
+    ui.frame(to: ref p)
+    var phases = List<string>()
+    for line in UiTest.budgetReports(p.calls.span) {
+        phases.append(line) if line.startsWith("budget frame ")
+    }
+    assert phases.length == 3
+    assert phases[0].endsWith("ms layout")
+    assert phases[1].endsWith("ms draw")
+    assert phases[2].endsWith("ms commit")
+    assert ui.budget.reports.length == 3
+    assert run.BudgetPhase.word(ui.budget.reports[0].phase) == "layout"
+    assert run.BudgetPhase.word(ui.budget.reports[1].phase) == "draw"
+    assert run.BudgetPhase.word(ui.budget.reports[2].phase) == "commit"
+    assert phases[0] == ui.budget.reports[0].line()
+    assert phases[1] == ui.budget.reports[1].line()
+    assert phases[2] == ui.budget.reports[2].line()
+}
+
+test "B8: uiFrame is timed as layout, draw and commit" {
+    var ui = Ui.make(rbSheet(), by: GlyphSource.synthetic())
+    let _ = ui.list(to: ui.root, by: 10.0)
+    var rows = RbRows {}
+    var p = UiTest.fake("", at: 200.0, by: 100.0)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    ui.budget.limitMs = 0
+    control.uiFrame(ref ui, to: ref p, through: ref rows)
+    var phases = List<string>()
+    for r in ui.budget.reports {
+        phases.append(run.BudgetPhase.word(r.phase)) if r.name == "frame"
+    }
+    assert phases.length == 3
+    assert phases[0] == "layout"
+    assert phases[1] == "draw"
+    assert phases[2] == "commit"
+    var lines = List<string>()
+    for line in UiTest.budgetReports(p.calls.span) {
+        lines.append(line) if line.startsWith("budget frame ")
+    }
+    assert lines.length == 3
+    var frames = List<string>()
+    for r in ui.budget.reports {
+        frames.append(r.line()) if r.name == "frame"
+    }
+    for i in 0..3 {
+        assert lines[i] == frames[i]
+    }
+}
+
+test "B9: the wall clock moves less than a second over a 2 ms busy loop; a span's ns become whole ms" {
+    let a = run.HandlerBudget.now()
+    rbSpin(2)
+    let d = run.HandlerBudget.now() - a
+    assert d < 2000000000
+    var b = HandlerBudget { limitMs: 2 }
+    b.resume("span", at: .handler, by: 2500000)
+    let r = b.end() ?? panic("no report")
+    assert r.ms == 2
+    b.resume("span", at: .handler, by: 1000000)
+    assert b.end() is null
+    assert b.reports.length == 1
+}
+
+/// Three rows; binding row 0 the first time spins 10 ms.
+struct RbSlowRows : IRows {
+    public i64 count(NodeId list) => 3
+
+    public void bind(ref Ui ui, for NodeId row, at i64 index) uses alloc {
+        return if (ui.table.firstChild(row) catch null) is not null
+        rbSpin(10) if index == 0
+        let _ = ui.label(Text.verbatim("row"), to: row)
+    }
+}
+
+test "B10: a slow bind is reported as bind in the handler phase, not as the frame's layout" {
+    var ui = Ui.make(rbSheet(), by: GlyphSource.synthetic())
+    let _ = ui.list(to: ui.root, by: 10.0)
+    var rows = RbSlowRows {}
+    var p = UiTest.fake("", at: 200.0, by: 100.0)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    ui.budget.limitMs = 5
+    control.uiFrame(ref ui, to: ref p, through: ref rows)
+    var binds = List<string>()
+    var frames = 0
+    for line in UiTest.budgetReports(p.calls.span) {
+        binds.append(line) if line.startsWith("budget bind ")
+        frames += 1 if line.startsWith("budget frame ")
+    }
+    assert binds.length == 1
+    assert frames == 0
+    var i64 ms = -1
+    for r in ui.budget.reports {
+        ms = r.ms if r.name == "bind"
+    }
+    assert binds[0] == $"budget bind {ms}ms handler"
+}

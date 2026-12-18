@@ -1,0 +1,599 @@
+// A live UI test session (spec 014): `UiTest.live` runs the app's own loop on a live fake platform in one fiber and
+// the test body in another. Each step sends one event line and waits for the report the platform sends when the app
+// next asks for an event, so the body acts, looks and acts again in one run.
+import kit.platform
+import kit.ui.raster
+import kit.ui.testkit.el
+
+/// What the app sees at launch in `UiTest.live`.
+public struct UiStart {
+    /// The window's content size in points.
+    public f64 width
+    public f64 height
+    /// The preferred languages, most preferred first.
+    public List<string> languages = ["en"]
+    /// The OS settings `Platform.settings` gives.
+    public PlatformSettings settings = PlatformSettings {}
+    /// How many 16 ms frames a check may tick before it fails (spec 014 "Auto-wait").
+    public i64 ticks = 30
+    /// The test's name, a failure report's first word (`ui-gallery T2 — not found at step 3`).
+    public string name = "UiTest"
+}
+
+/// The test's end of a live session: one call per user action, each waiting until the app has handled it.
+///
+/// Actions (`press`, `click`, …) and checks (`expect`, `expectWindow`) count as steps and wait: a target that does not
+/// resolve yet, or a check that does not hold, is tried again after each 16 ms frame of fake time, up to
+/// `UiStart.ticks` frames. Looks (`node`, `nodes`, `calls`, `frame`, `script`) read the latest report and never wait.
+/// A step that fails ends the test with a report (`UiFailures.text`); `tryExpect` and `tryExpectWindow` fail with the
+/// `UiFailure` instead.
+public struct UiSession {
+    Sender<string> stepOut
+    Receiver<UiReport> reportIn
+    /// The tree of the last report.
+    List<PlatformAxNode> shown = List<PlatformAxNode>()
+    /// Every call the app made since the start, in order.
+    List<string> made = List<string>()
+    /// The script word of each step so far.
+    List<string> words = List<string>()
+    /// The fake time given so far, in milliseconds: each tick carries the sum (`tick <seconds>`).
+    i64 clockMs = 0
+    /// The actions and checks so far; a report names the step it failed at.
+    i64 steps = 0
+    /// The length of `made` at the last `replyAlert`: an alert call before it was answered.
+    i64 answered = 0
+    /// `UiStart.ticks`.
+    public i64 ticks = 30
+    /// `UiStart.name`, a report's first word.
+    string name = "UiTest"
+    /// The window's content size in points: the start size, then each `resize`.
+    f64 windowWidth = 0.0
+    f64 windowHeight = 0.0
+    /// The step running, as the test wrote it, for a report.
+    string doing = ""
+    /// The last event line sent, for an `appExited` report.
+    string sent = ""
+
+    /// Presses `chord`, a key chord in the script's words (`tab`, `cmd-2`, `shift-cmd-z`); modifiers in any order are
+    /// sent in the canonical one. Text goes through `type`. Fails with `badChord` on a word that is no chord.
+    public void press(ref this, string chord) uses alloc, console, suspend {
+        tryPress(chord) catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// Types `text` (any script) into the focused element, recorded as `text:<hex>`.
+    public void type(ref this, string text) uses alloc, console, suspend {
+        tryType(text) catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// Clicks at the centre of the element `target` finds, holding `mods` (`shift`, `ctrl`, `alt` or `cmd`; "" for
+    /// none).
+    public void click(ref this, Target target, as string mods = "") uses alloc, console, suspend {
+        tryClick(target, as: mods) catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// Double-clicks at the centre of the element `target` finds (one down and up with click count 2).
+    public void doubleClick(ref this, Target target) uses alloc, console, suspend {
+        tryDoubleClick(target) catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// Clicks the right button at the centre of the element `target` finds.
+    public void rightClick(ref this, Target target) uses alloc, console, suspend {
+        tryRightClick(target) catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// Drags from the centre of the element `start` finds to that of `stop`'s: a down, two moves, an up.
+    public void drag(ref this, Target start, to Target stop) uses alloc, console, suspend {
+        tryDrag(start, to: stop) catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// Scrolls the element `target` finds down by `points` (a precise scroll with the pointer on it).
+    public void scrollDown(ref this, Target target, by i64 points) uses alloc, console, suspend {
+        tryScroll(target, by: 0, for: 0 - points, as: $"ui.scrollDown({target.code()}, by: {points})") catch switch {
+            UiFailure f => UiFailures.stop(f)
+        }
+    }
+
+    /// Scrolls the element `target` finds up by `points`.
+    public void scrollUp(ref this, Target target, by i64 points) uses alloc, console, suspend {
+        tryScroll(target, by: 0, for: points, as: $"ui.scrollUp({target.code()}, by: {points})") catch switch {
+            UiFailure f => UiFailures.stop(f)
+        }
+    }
+
+    /// Scrolls the element `target` finds left by `points`: physical, in any writing direction.
+    public void scrollLeft(ref this, Target target, by i64 points) uses alloc, console, suspend {
+        tryScroll(target, by: points, for: 0, as: $"ui.scrollLeft({target.code()}, by: {points})") catch switch {
+            UiFailure f => UiFailures.stop(f)
+        }
+    }
+
+    /// Scrolls the element `target` finds right by `points`.
+    public void scrollRight(ref this, Target target, by i64 points) uses alloc, console, suspend {
+        tryScroll(target, by: 0 - points, for: 0, as: $"ui.scrollRight({target.code()}, by: {points})") catch switch {
+            UiFailure f => UiFailures.stop(f)
+        }
+    }
+
+    /// Replaces the text of the element `target` finds with `text`: a click to focus it, select all (cmd-a), then the
+    /// text (or backspace for "").
+    public void fill(ref this, Target target, to string text) uses alloc, console, suspend {
+        tryFill(target, to: text) catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// Resizes the window's content to `width` by `height` points (whole points; a fraction is dropped).
+    public void resize(ref this, f64 width, by f64 height) uses alloc, console, suspend {
+        tryResize(width, by: height) catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// The window takes (`focused: true`) or loses the keyboard focus.
+    public void focusWindow(ref this, bool focused) uses alloc, console, suspend {
+        tryWord(focused ? "focus:in" : "focus:out", for: $"ui.focusWindow(focused: {focused})") catch switch {
+            UiFailure f => UiFailures.stop(f)
+        }
+    }
+
+    /// The user asks to close the window (the close button): the app gets `closeRequest`.
+    public void requestClose(ref this) uses alloc, console, suspend {
+        tryWord("close-request", for: "ui.requestClose()") catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// Answers the alert showing with its button number `button` (0 is the first, the default).
+    public void replyAlert(ref this, i64 button) uses alloc, console, suspend {
+        answered = made.length
+        tryWord($"alert:{button}", for: $"ui.replyAlert({button})") catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// Answers the open or save panel showing with file `path`.
+    public void replyFile(ref this, string path) uses alloc, console, suspend {
+        tryWord($"file:{uiHex(path)}", for: $"ui.replyFile(\"{path}\")") catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// Cancels the open or save panel showing.
+    public void cancelFile(ref this) uses alloc, console, suspend {
+        tryWord("file:cancel", for: "ui.cancelFile()") catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// The input method marks `text` in the focused element (composition, as for か before it becomes 漢); ""
+    /// drops the marked text.
+    public void mark(ref this, string text) uses alloc, console, suspend {
+        tryWord(text == "" ? "unmark" : $"marked:{uiHex(text)}", for: $"ui.mark(\"{text}\")") catch switch {
+            UiFailure f => UiFailures.stop(f)
+        }
+    }
+
+    /// The input method commits `text` in place of the marked text (or inserts it when nothing is marked), recorded
+    /// as `text:<hex>`.
+    public void commit(ref this, string text) uses alloc, console, suspend {
+        tryWord(text == "" ? "unmark" : $"text:{uiHex(text)}", for: $"ui.commit(\"{text}\")") catch switch {
+            UiFailure f => UiFailures.stop(f)
+        }
+    }
+
+    /// Lets `ms` milliseconds of fake time pass, one 16 ms frame at a time (the last may be shorter), so animations
+    /// and timers run. Checks wait by themselves; this is for time a test means to pass.
+    public void wait(ref this, i64 ms) uses alloc, console, suspend {
+        tryWait(ms) catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// Checks the element `target` finds against `check`, ticking up to `ticks` frames until it holds; with `now`, on
+    /// the latest frame only. Fails with `timeout`, the expected and the last actual value.
+    public void expect(ref this, Target target, to UiExpect check, bool now = false) uses alloc, console, suspend {
+        tryExpect(target, to: check, now: now) catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// `expect` that fails with the `UiFailure` instead of ending the test.
+    public void tryExpect(ref this, Target target, to UiExpect check, bool now = false) uses alloc, console, suspend fails UiFailure {
+        enter($"ui.expect({target.code()}, to: {uiCode(check)}{now ? ", now: true" : ""})")
+        var tries = now ? 0 : ticks
+        while true {
+            let verdict = uiJudge(check, for: shown.span, as: target.resolve(shown.span))
+            return if verdict.holds
+            if tries == 0 {
+                fail .timeout(note(doing, as: [$"sought:  {target.summary()}", $"expected: {uiWanted(check)}",
+                                               $"actual:  {verdict.actual} {frames(now)}"]))
+            }
+            tries -= 1
+            try tick(16)
+        }
+    }
+
+    /// Checks the window against `check` (title, edited mark, alert, pointer, golden image), ticking as `expect` does.
+    /// A golden check fails with `goldenMismatch` and writes its images under `tmp/ui-failures/`.
+    public void expectWindow(ref this, to UiWindowExpect check, bool now = false) uses alloc, console, suspend, fs {
+        tryExpectWindow(to: check, now: now) catch switch { UiFailure f => UiFailures.stop(f) }
+    }
+
+    /// `expectWindow` that fails with the `UiFailure` instead of ending the test.
+    public void tryExpectWindow(ref this, to UiWindowExpect check, bool now = false) uses alloc, console, suspend, fs fails UiFailure {
+        enter($"ui.expectWindow(to: {uiWindowCode(check)}{now ? ", now: true" : ""})")
+        switch check {
+            case .golden(let path):
+                try golden(path, now: now)
+                return
+            default: {}
+        }
+        var tries = now ? 0 : ticks
+        while true {
+            let verdict = uiJudgeWindow(check, for: made.span, at: answered)
+            return if verdict.holds
+            if tries == 0 {
+                fail .timeout(note(doing, as: [$"expected: {uiWantedWindow(check)}", $"actual:  {verdict.actual} {frames(now)}"]))
+            }
+            tries -= 1
+            try tick(16)
+        }
+    }
+
+    /// The one element `target` finds on the latest published tree, now (a look never waits; `expect` does). Fails
+    /// with `notFound` or `ambiguous`, as an action does.
+    public PlatformAxNode node(Target target) uses alloc {
+        switch target.resolve(shown.span) {
+            case .one(let i): return shown[i]
+            case .none(let near):
+                UiFailures.stop(.notFound(note($"ui.node({target.code()})", as: uiMissing(target, as: near.span, for: shown.span))))
+            case .many(let all):
+                UiFailures.stop(.ambiguous(note($"ui.node({target.code()})", as: uiTwice(target, as: all.span, for: shown.span))))
+        }
+    }
+
+    /// Every element `target` finds on the latest published tree, in tree order; may be empty.
+    public List<PlatformAxNode> nodes(Target target) uses alloc {
+        var picked = List<PlatformAxNode>()
+        switch target.resolve(shown.span) {
+            case .one(let i): picked.append(shown[i])
+            case .none(let _): {}
+            case .many(let all):
+                for i in all {
+                    picked.append(shown[i])
+                }
+        }
+        return picked
+    }
+
+    /// The platform calls the app made since the start (title, edited, alerts, pointer, draws), in order.
+    public List<string> calls() uses alloc => made.copy()
+
+    /// The last presented frame (`UiTest.frames` on `calls`). Panics when none was presented yet.
+    public UiFrame frame() uses alloc {
+        var frames = UiTest.frames(made.span)
+        panic($"UiTest: no frame presented yet; replay: {script()}") if frames.length == 0
+        return frames.removeLast()
+    }
+
+    /// The replay line of every step so far: the script words `--ui-script` and `UiTest.fake` take.
+    public string script() uses alloc => words.joined(by: ",")
+
+    /// Starts step `call`: counts it and names it for a report.
+    void enter(ref this, string call) {
+        steps += 1
+        doing = call
+    }
+
+    /// `press`, failing with the `UiFailure`.
+    void tryPress(ref this, string chord) uses alloc, console, suspend fails UiFailure {
+        enter($"ui.press(\"{chord}\")")
+        let line = UiChord.canonical(chord) ?? fail .badChord(note(doing, as: [$"chord:   `{chord}` is no key chord [ctrl-][alt-][shift-][cmd-]<key>",
+                                                                              $"nearest: {UiChord.nearest(chord)}"]))
+        try act(line)
+    }
+
+    /// `type`, failing with the `UiFailure`.
+    void tryType(ref this, string text) uses alloc, console, suspend fails UiFailure {
+        enter($"ui.type(\"{text}\")")
+        try act($"text:{uiHex(text)}") if text != ""
+    }
+
+    /// `click`, failing with the `UiFailure`.
+    void tryClick(ref this, Target target, as string mods = "") uses alloc, console, suspend fails UiFailure {
+        enter(mods == "" ? $"ui.click({target.code()})" : $"ui.click({target.code()}, as: \"{mods}\")")
+        if mods != "" && mods != "shift" && mods != "ctrl" && mods != "alt" && mods != "cmd" {
+            fail .badChord(note(doing, as: [$"chord:   `{mods}` is no click modifier: shift, ctrl, alt or cmd"]))
+        }
+        let at = try spot(target)
+        try act(mods == "" ? $"click:{at}" : $"{mods}-click:{at}")
+    }
+
+    /// `doubleClick`, failing with the `UiFailure`.
+    void tryDoubleClick(ref this, Target target) uses alloc, console, suspend fails UiFailure {
+        enter($"ui.doubleClick({target.code()})")
+        let at = try spot(target)
+        try act($"click:{at}*2")
+    }
+
+    /// `rightClick`, failing with the `UiFailure`.
+    void tryRightClick(ref this, Target target) uses alloc, console, suspend fails UiFailure {
+        enter($"ui.rightClick({target.code()})")
+        let at = try spot(target)
+        try act($"right-click:{at}")
+    }
+
+    /// `drag`, failing with the `UiFailure`.
+    void tryDrag(ref this, Target start, to Target stop) uses alloc, console, suspend fails UiFailure {
+        enter($"ui.drag({start.code()}, to: {stop.code()})")
+        let a = try spot(start)
+        let b = try spot(stop)
+        try act($"drag:{a}-{b}")
+    }
+
+    /// A precise scroll of `dx`, `dy` points with the pointer at the centre of the element `target` finds, as step
+    /// `call`.
+    void tryScroll(ref this, Target target, by i64 dx, for i64 dy, as string call) uses alloc, console, suspend fails UiFailure {
+        enter(call)
+        let at = try spot(target)
+        try act($"scroll:{dx}x{dy}@{at}")
+    }
+
+    /// `fill`, failing with the `UiFailure`.
+    void tryFill(ref this, Target target, to string text) uses alloc, console, suspend fails UiFailure {
+        enter($"ui.fill({target.code()}, to: \"{text}\")")
+        let at = try spot(target)
+        try act($"click:{at}")
+        try act("cmd-a")
+        try act(text == "" ? "backspace" : $"text:{uiHex(text)}")
+    }
+
+    /// `resize`, failing with the `UiFailure`.
+    void tryResize(ref this, f64 width, by f64 height) uses alloc, console, suspend fails UiFailure {
+        enter($"ui.resize({width}, by: {height})")
+        try act($"resize:{i64(width)}x{i64(height)}")
+        windowWidth = f64(i64(width))
+        windowHeight = f64(i64(height))
+    }
+
+    /// A step that sends script word `word` and nothing else, as step `call`.
+    void tryWord(ref this, string word, for string call) uses alloc, console, suspend fails UiFailure {
+        enter(call)
+        try act(word)
+    }
+
+    /// `wait`, failing with the `UiFailure`.
+    void tryWait(ref this, i64 ms) uses alloc, console, suspend fails UiFailure {
+        var left = ms
+        while left > 0 {
+            let step = left < 16 ? left : 16
+            left -= step
+            try tick(step)
+        }
+    }
+
+    /// The golden check of `expectWindow`: the last frame rasterised at the window's size (`UiFrame.raster`, scaled
+    /// down to fit 256 by 256, `uiGoldenScale`) against the PNG at `path`, ticking as `expect` does. On a mismatch it
+    /// writes `<name>-expected.png` (the golden), `<name>-actual.png` and `<name>-diff.png` (differing pixels red on
+    /// a faded golden) under `tmp/ui-failures/`, `<name>` being the golden's file name. An unreadable golden fails at
+    /// once and writes the frame as it is now: copied to `path`, it is the golden.
+    void golden(ref this, string path, bool now) uses alloc, console, suspend, fs fails UiFailure {
+        let file = uiBaseName(path)
+        let scale = uiGoldenScale(windowWidth, by: windowHeight)
+        let data = uiReadFile(path) ?? List<u8>()
+        let problem = data.length == 0 ? "cannot be read" : Golden.checkFormat(data.span) ?? ""
+        if problem != "" {
+            let seen = shot(scale)
+            let actual = uiWritePng(seen, as: $"{file}-actual")
+            fail .goldenMismatch(note(doing, as: [$"golden:  {path} {problem == "cannot be read" ? problem : $"is no golden: {problem}"}",
+                                                  $"actual:  {actual}, {seen.width}×{seen.height} pixels at scale {scale}; copy it to the golden's path to accept it"]))
+        }
+        let want = Png.decode(data.span) catch {
+            fail .goldenMismatch(note(doing, as: [$"golden:  {path} is no golden"]))
+        }
+        var tries = now ? 0 : ticks
+        while true {
+            let got = shot(scale)
+            let diff = uiPixelDiff(want, to: got)
+            return if diff.count == 0
+            if tries == 0 {
+                var lines = List<string>()
+                lines.append($"golden:  {path}, {want.width}×{want.height} pixels at scale {scale}")
+                if diff.count < 0 {
+                    lines.append($"differ:  size {got.width}×{got.height} pixels {frames(now)}")
+                } else {
+                    let e = want.pixel(diff.firstX, at: diff.firstY)
+                    let g = got.pixel(diff.firstX, at: diff.firstY)
+                    lines.append($"differ:  {diff.count} pixels in ({diff.left},{diff.top} {diff.right - diff.left + 1}×{diff.bottom - diff.top + 1}) {frames(now)}")
+                    lines.append($"first:   ({diff.firstX},{diff.firstY}): expected BGRA {e.b},{e.g},{e.r},{e.a}, actual {g.b},{g.g},{g.r},{g.a}")
+                }
+                lines.append($"expected: {uiWritePng(want, as: $"{file}-expected")}")
+                lines.append($"actual:  {uiWritePng(got, as: $"{file}-actual")}")
+                lines.append(diff.count < 0 ? "diff:    none, the sizes differ" : $"diff:    {uiWritePng(uiDiffImage(want, to: got), as: $"{file}-diff")}")
+                fail .goldenMismatch(note(doing, as: lines))
+            }
+            tries -= 1
+            try tick(16)
+        }
+    }
+
+    /// The last presented frame rasterised at the window's size and `scale` (an empty frame when none was presented).
+    PixelBuffer shot(i32 scale) uses alloc {
+        let all = UiTest.frames(made.span)
+        return UiTest.empty().raster(i32(windowWidth), by: i32(windowHeight), for: scale) if all.length == 0
+        return all[all.length - 1].raster(i32(windowWidth), by: i32(windowHeight), for: scale)
+    }
+
+    /// How long a check waited, for its report: `after 30 frames`, or `on this frame` with `now`.
+    string frames(bool now) uses alloc => now ? "on this frame" : $"after {ticks} frames"
+
+    /// The report parts of a failure at step `call`: `lines`, the step count and the replay line so far.
+    UiFault note(string call, as List<string> lines) uses alloc {
+        return UiFault { title: name, step: steps, call: call, details: lines.joined(by: "\n"), replay: script() }
+    }
+
+    /// Records script word `word` and sends its events one at a time, each after the app asked for the next.
+    void act(ref this, string word) uses alloc, console, suspend fails UiFailure {
+        var lines = List<string>()
+        if !PlatformOptions.appendEvents(word, to: ref lines) {
+            panic($"UiTest: `{word}` (from {doing}) is no script word; {PlatformOptions.badKey(word)}")
+        }
+        words.append(word)
+        for line in lines {
+            try send(line)
+        }
+    }
+
+    /// One frame of `ms` milliseconds: a `tick` at the fake time so far, recorded as `wait:<ms>`.
+    void tick(ref this, i64 ms) uses alloc, console, suspend fails UiFailure {
+        clockMs += ms
+        words.append($"wait:{ms}")
+        try send($"tick {UiSession.seconds(clockMs)}")
+    }
+
+    /// The point of `target` as a script word's `XxY` (whole points): an `el.point`, or the centre of the one element
+    /// it finds, ticking up to `ticks` frames until there is exactly one. Fails with `notFound` or `ambiguous`.
+    string spot(ref this, Target target) uses alloc, console, suspend fails UiFailure {
+        if let p = target.point {
+            return $"{i64(p.x)}x{i64(p.y)}"
+        }
+        var tries = ticks
+        while true {
+            switch target.resolve(shown.span) {
+                case .one(let i):
+                    let f = shown[i].frame
+                    return $"{i64(f.x + f.w / 2.0)}x{i64(f.y + f.h / 2.0)}"
+                case .none(let near):
+                    fail .notFound(note(doing, as: uiMissing(target, as: near.span, for: shown.span))) if tries == 0
+                case .many(let all):
+                    fail .ambiguous(note(doing, as: uiTwice(target, as: all.span, for: shown.span))) if tries == 0
+            }
+            tries -= 1
+            try tick(16)
+        }
+    }
+
+    /// Sends event `line` and waits for the report that follows it. Fails with `appExited` when the app's loop has
+    /// returned.
+    void send(ref this, string line) uses alloc, console, suspend fails UiFailure {
+        sent = line
+        stepOut.send(line) catch {}
+        try take()
+    }
+
+    /// Waits for the next report and keeps it. Fails with `appExited` when the app's loop has returned, and with
+    /// `overBudget` or `hang` on such a line in the report's calls.
+    void take(ref this) uses alloc, console, suspend fails UiFailure {
+        let r = reportIn.receive() ?? fail .appExited(note(doing, as: [$"app:     its loop returned; the last event sent was `{sent}`"]))
+        for c in r.calls {
+            made.append(c)
+        }
+        shown = r.published.copy()
+        try screen(r.calls.span)
+    }
+
+    /// Fails with `overBudget` or `hang` on a spec 013 `budget` or `hang` line in `lines`, as `UiTest.frames` does.
+    void screen(ReadOnlySpan<string> lines) uses alloc fails UiFailure {
+        for r in UiTest.budgetReports(lines) {
+            fail .overBudget(note(doing, as: [$"report:  {r}", "         a handler ran past its budget (spec 013 R2)"]))
+        }
+        for r in UiTest.hangReports(lines) {
+            fail .hang(note(doing, as: [$"report:  {r}", "         a turn ran past the hang threshold (spec 013 R10)"]))
+        }
+    }
+
+    /// `ms` milliseconds as the seconds of a `tick` line: `0.016`, `1.5`.
+    static string seconds(i64 ms) uses alloc {
+        let frac = ms % 1000
+        return $"{ms / 1000}" if frac == 0
+        var digits = $"{frac + 1000}"[1..]
+        while digits.endsWith("0") {
+            digits = digits[..(digits.length - 1)]
+        }
+        return $"{ms / 1000}.{digits}"
+    }
+
+    /// The start handshake: the report of the app's first `readEvent`, then `resize` to the start size and its
+    /// report, so the first frame is drawn and its tree published when the body starts. Step 0 in a report.
+    void begin(ref this, f64 width, by f64 height) uses alloc, console, suspend fails UiFailure {
+        windowWidth = f64(i64(width))
+        windowHeight = f64(i64(height))
+        doing = $"UiTest.live: the start (resize {i64(width)} {i64(height)})"
+        try take()
+        try send($"resize {i64(width)} {i64(height)}")
+    }
+
+    /// Sends `quit` until the app's loop returns (an app may ask for events after `quit`), keeping the calls of each
+    /// report. Panics after 100 asks.
+    void end(ref this) uses alloc, console, suspend fails UiFailure {
+        doing = "UiTest.live: the end (quit)"
+        for _ in 0..100 {
+            stepOut.send("quit") catch {}
+            let r = reportIn.receive() ?? return
+            for c in r.calls {
+                made.append(c)
+            }
+            shown = r.published.copy()
+            try screen(r.calls.span)
+        }
+        panic($"UiTest: the app kept asking for events after 100 quits; replay: {script()}")
+    }
+}
+
+/// Runs the app's loop on `p`, then closes the live link so the session sees the loop has returned.
+void uiRunApp(by (ref Platform) -> void uses alloc, console, suspend app, for ref Platform p) uses alloc, console, suspend {
+    app(ref p)
+    p.unlink()
+}
+
+/// `UiTest.live`'s body.
+void uiLive(UiStart start, by (ref Platform) -> void uses alloc, console, suspend app,
+            for (ref UiSession) -> void uses alloc, console, suspend body) uses alloc, console, suspend {
+    let reports = Channel<UiReport>.open(capacity: 1)
+    let steps = Channel<string>.open(capacity: 1)
+    switch move reports {
+        case (let reportOut, let reportIn):
+            switch move steps {
+                case (let stepOut, let stepIn):
+                    var p = Platform.live(UiLink { report: move reportOut, step: move stepIn })
+                    p.setSettings(start.settings)
+                    p.setLanguages(start.languages, at: "US")
+                    var ui = UiSession { stepOut: move stepOut, reportIn: move reportIn, ticks: start.ticks, name: start.name }
+                    scope {
+                        spawn uiRunApp(by: app, for: ref p)
+                        ui.begin(start.width, by: start.height) catch switch { UiFailure f => UiFailures.stop(f) }
+                        body(ref ui)
+                        ui.end() catch switch { UiFailure f => UiFailures.stop(f) }
+                    }
+                    // The calls after the app's last `readEvent` (`loop.flush` on the way out): those no report
+                    // carried, as `made` holds every report's calls in order.
+                    var tail = List<string>()
+                    for i in ui.made.length..p.calls.length {
+                        tail.append(p.calls[i])
+                    }
+                    ui.doing = "UiTest.live: after the app's loop returned"
+                    ui.screen(tail.span) catch switch { UiFailure f => UiFailures.stop(f) }
+            }
+    }
+}
+
+/// The report lines of a target that found nothing: what it sought, and the elements most like it.
+List<string> uiMissing(Target target, as ReadOnlySpan<i64> near, for ReadOnlySpan<PlatformAxNode> nodes) uses alloc {
+    var lines = List<string>()
+    lines.append($"sought:  {target.summary()}")
+    if near.length == 0 {
+        lines.append($"found:   none in {nodes.length} elements")
+        return lines
+    }
+    lines.append($"found:   none in {nodes.length} elements; nearest:")
+    for i in near {
+        lines.append($"  {el.describe(nodes[i])}")
+    }
+    return lines
+}
+
+/// The report lines of a target that found two or more elements: what it sought, and each of them.
+List<string> uiTwice(Target target, as ReadOnlySpan<i64> all, for ReadOnlySpan<PlatformAxNode> nodes) uses alloc {
+    var lines = List<string>()
+    lines.append($"sought:  {target.summary()}")
+    lines.append($"found:   {all.length} elements; add `.named`, `.inside` or `.nth`:")
+    for i in all {
+        lines.append($"  {el.describe(nodes[i])}")
+    }
+    return lines
+}
+
+/// `text` in UTF-8 as lowercase hex, as a script's `text:` word holds it.
+string uiHex(string text) uses alloc {
+    let digits = "0123456789abcdef"
+    var line = StrBuf(capacity: text.bytes.length * 2)
+    for b in text.bytes {
+        line.append(digits[i64(b >> 4)..i64((b >> 4) + 1)])
+        line.append(digits[i64(b & 15)..i64((b & 15) + 1)])
+    }
+    return line.finish().copy()
+}

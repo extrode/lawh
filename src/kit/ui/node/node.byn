@@ -1,0 +1,1210 @@
+/// kit.ui.node: the headless node table of one window (spec 001).
+///
+/// A struct of arrays indexed by slot. A node id is its slot plus the slot's generation; removing a node
+/// bumps the generation, so an id held from before the removal resolves to `gone`, never to a new node.
+
+import kit.locale
+
+/// What a node is, for accessibility and for styles. Closed: the roles the planned v1 controls need.
+public enum Role {
+    generic
+    window
+    text
+    button
+    checkbox
+    radio
+    toggle
+    list
+    listItem
+    tree
+    treeItem
+    table
+    row
+    cell
+    textInput
+    scrollView
+    scrollBar
+    menu
+    menuItem
+    tabList
+    tab
+    tabPanel
+    dialog
+    toolbar
+    statusBar
+    progress
+    slider
+    image
+    link
+    separator
+    comboBox
+    tooltip
+    menuBar
+    group
+    canvas
+}
+
+/// A named state flag; styles match each as a pseudo-class. `ticked` is the `:checked` pseudo-class
+/// (`checked` is a Bayān keyword).
+public enum StateFlag {
+    hover
+    pressed
+    focused
+    focusVisible
+    disabled
+    selected
+    ticked
+    expanded
+    loading
+}
+
+/// Pending work on a node. `descendant` means some node below it has pending work.
+public enum Mark {
+    style
+    layout
+    paint
+    descendant
+    /// Paint the node and its whole subtree: set when the node moves or its geometry or clip changes
+    /// (spec 003 R5a), so every chunk below it is recorded again.
+    subtree
+}
+
+/// What changed about a node, beyond its state flags and its children.
+public enum Change {
+    styleInputs
+    content
+    /// Paint only: colours, borders, glyph runs; marks paint and nothing else.
+    paint
+    /// Position, size or clip: marks paint on the node's whole subtree (spec 003 R5a).
+    geometry
+}
+
+public union error NodeError {
+    gone
+    isRoot
+    cycle
+    outOfRange
+    notDynamic
+    /// The call came from a thread other than the one that made the table (spec 013 R5).
+    offThread
+}
+
+/// A node's identity: stable while the node lives, never equal to a later node's id. `tag` names the table that
+/// handed it out; any other table refuses it as `gone`. 12 bytes.
+public struct NodeId {
+    public i32 slot
+    public u32 generation
+    public u32 tag = 0
+}
+
+/// What one servicing walk did, counted by the walk itself.
+public struct Walk {
+    public i64 visits
+    public i64 styled
+    public i64 laidOut
+    public i64 painted
+    /// The ids whose paint mark the walk cleared, in pre-order (spec 003 R5, Q6 (a)).
+    public List<NodeId> paintIds
+    /// The ids removed since the last walk, in removal order (spec 003 R5b).
+    public List<NodeId> removed
+}
+
+u8 markBit(Mark m) => u8(1 << m.ordinal)
+
+u8 allWork() => markBit(.style) | markBit(.layout) | markBit(.paint)
+
+u8 structureWork() => markBit(.layout) | markBit(.paint)
+
+u32 flagBit(StateFlag f) => u32(1) << f.ordinal
+
+u8 capBit(AxCap c) => u8(1 << c.ordinal)
+
+/// `derived` with every capability set in `given` put in its place.
+AxCaps givenCaps(AxCaps derived, by AxCaps given) {
+    var c = derived
+    c.tick = given.tick ?? c.tick
+    c.value = given.value ?? c.value
+    c.selection = given.selection ?? c.selection
+    c.range = given.range ?? c.range
+    c.expanded = given.expanded ?? c.expanded
+    c.selected = given.selected ?? c.selected
+    c.place = given.place ?? c.place
+    c.labelledBy = given.labelledBy ?? c.labelledBy
+    return c
+}
+
+/// A generation that has reached this is never handed out again: its slot retires.
+u32 lastGeneration() => 4294967295
+
+extern c {
+    c_ulong pthread_self()
+}
+
+u64 threadSelf() {
+    unsafe because "pthread_self takes no argument, reads nothing and cannot fail" {
+        return u64(pthread_self())
+    }
+}
+
+/// The node table of one window. Only the thread that made it (the UI thread) may change it: a change from another
+/// thread is refused with `offThread`, or ignored where the method cannot fail (spec 013 R5).
+public struct Table {
+    List<u32> generations
+    List<bool> lives
+    List<i32> parents
+    List<i32> firstChildren
+    List<i32> lastChildren
+    List<i32> childCounts
+    List<i32> nextSiblings
+    List<i32> prevSiblings
+    List<Role> roles
+    List<string> names
+    List<string> testIds
+    /// Per node, the `Text` its accessible name and its shown content were resolved from (spec 012 R7), valid where
+    /// `textBits` has the bit; a frame step resolves a stale one again after a locale change.
+    List<Text> nameTexts
+    List<Text> contentTexts
+    /// Per node: `textHasName`, `textHasContent`, `textStaleName`, `textStaleContent`.
+    List<u8> textBits
+    /// Nodes with a stale bit, so a frame with nothing stale skips the resolve step.
+    i64 staleCount = 0
+    /// Per node, its part name within its control (`::part(name)` in styles, spec 011); "" for none.
+    List<string> parts
+    List<u32> states
+    /// Per node, the `AxCap`s it exposes, one bit each.
+    List<u8> exposes
+    /// Per node, the bounds and value of its range capability (`setRange`); read only for a node that exposes it.
+    List<AxRange> ranges
+    /// Per node, its index and set size in a list (`setPlace`); read only for a node that exposes the place capability.
+    List<AxPlace> places
+    /// The nodes given capabilities outright (`setAccess`), by slot, and what each was given; few, so kept apart.
+    List<i32> givenSlots = List<i32>()
+    List<AxCaps> givens = List<AxCaps>()
+    /// Per node, its entry in `classPool`; -1 for a node with no classes, so a node that never takes one costs
+    /// no class list (005 review). An entry is taken on the first class and given back when the node is freed or
+    /// `setClasses` empties a non-empty list; `removeClass` keeps an emptied entry, as it may not allocate, and a later
+    /// `setClasses` with no classes leaves it held (the lists are already equal), until the node is freed.
+    List<i32> classSlots
+    List<List<Symbol>> classPool
+    List<i32> classFrees
+    List<u8> marks
+    List<bool> dynamics
+    List<i32> frees
+    List<NodeId> removedIds
+    i64 liveCount = 0
+    /// Sibling steps and walk-stack pushes taken by the internals, so a sibling test can bound
+    /// their cost by count rather than by time.
+    i64 steps = 0
+    /// Bumped by every link and unlink, so a reader can tell the tree shape changed since it last looked.
+    i64 shapes = 0
+    /// Carried in every id this table hands out; ids with another tag are refused as `gone`.
+    u32 tags = 0
+    /// The `pthread_self` of the thread that made the table (Bayān 0.5.3 std has no thread id).
+    u64 owner = 0
+
+    /// A table holding one root node with role `window`, marked for all work. `tag` tells its ids from another
+    /// table's: give each live table a distinct one (Bayān 0.4.4 has no process-wide counter to do it here).
+    public static Table make(string name = "", u32 tag = 0) uses alloc {
+        var t = Table {
+            tags: tag,
+            owner: threadSelf(),
+            generations: List<u32>(),
+            lives: List<bool>(),
+            parents: List<i32>(),
+            firstChildren: List<i32>(),
+            lastChildren: List<i32>(),
+            childCounts: List<i32>(),
+            nextSiblings: List<i32>(),
+            prevSiblings: List<i32>(),
+            roles: List<Role>(),
+            names: List<string>(),
+            testIds: List<string>(),
+            nameTexts: List<Text>(),
+            contentTexts: List<Text>(),
+            textBits: List<u8>(),
+            parts: List<string>(),
+            states: List<u32>(),
+            exposes: List<u8>(),
+            ranges: List<AxRange>(),
+            places: List<AxPlace>(),
+            classSlots: List<i32>(),
+            classPool: List<List<Symbol>>(),
+            classFrees: List<i32>(),
+            marks: List<u8>(),
+            dynamics: List<bool>(),
+            frees: List<i32>(),
+            removedIds: List<NodeId>(),
+        }
+        let s = t.allocate(.window, name: name)
+        t.marks[s] = allWork()
+        return t
+    }
+
+    /// Whether the calling thread is the one that made the table.
+    bool onOwner() => owner == threadSelf()
+
+    // ---- queries ----
+
+    public NodeId root => idAt(0)
+
+    /// The tag every id from this table carries.
+    public u32 tag => tags
+
+    /// Live nodes, the root included.
+    public i64 nodeCount => liveCount
+
+    /// A count that changes whenever a node is attached, detached or moved; equal counts mean the same tree shape.
+    public i64 shape => shapes
+
+    /// Whether `id` names a live node of this table; false for an id whose node was removed or from another table.
+    public bool contains(NodeId id) {
+        return false if id.tag != tags || id.slot < 0 || i64(id.slot) >= generations.length
+        return lives[id.slot] && generations[id.slot] == id.generation
+    }
+
+    public Role role(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return roles[s]
+    }
+
+    public string name(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return names[s]
+    }
+
+    /// The id a test driver finds the node by; "" when none.
+    public string testId(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return testIds[s]
+    }
+
+    /// The node's part name within its control; "" when none.
+    public string part(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return parts[s]
+    }
+
+    /// The node's state word: bit `f.ordinal` is flag `f`.
+    public u32 stateWord(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return states[s]
+    }
+
+    public bool flag(StateFlag f, for NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return (states[s] & flagBit(f)) != 0
+    }
+
+    public bool mark(Mark m, for NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return (marks[s] & markBit(m)) != 0
+    }
+
+    /// Whether the node has style, layout or paint work of its own.
+    public bool pending(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return (marks[s] & allWork()) != 0
+    }
+
+    public bool dynamic(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return dynamics[s]
+    }
+
+    /// The parent, or null for the root.
+    public NodeId? parent(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        let p = parents[s]
+        return null if p < 0
+        return idAt(p)
+    }
+
+    /// Edges from the root: the root is 0. `ref this` because each parent link it follows adds to the table's
+    /// step count, so a read-only walk (`dump`) cannot fall back to asking every node's depth.
+    public i64 depth(ref this, NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return depthAt(s)
+    }
+
+    public List<NodeId> children(NodeId node) uses alloc fails NodeError {
+        let s = try slotOf(node)
+        var found = List<NodeId>()
+        var c = firstChildren[s]
+        while c >= 0 {
+            found.append(idAt(c))
+            c = nextSiblings[c]
+        }
+        return found
+    }
+
+    /// The first child, or null for a leaf. With `nextSibling` it walks children without allocating (spec 004).
+    public NodeId? firstChild(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        let c = firstChildren[s]
+        return null if c < 0
+        return idAt(c)
+    }
+
+    /// The next sibling, or null for the last child.
+    public NodeId? nextSibling(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        let n = nextSiblings[s]
+        return null if n < 0
+        return idAt(n)
+    }
+
+    /// Slots in use or free: an upper bound on any live node's slot, for per-slot state kept beside the table.
+    public i64 slotCount => generations.length
+
+    /// Clears only the node's layout mark (spec 004 R14). Its other marks and every descendant mark stay
+    /// for the servicing walk, which still visits the node.
+    public void settleLayout(ref this, NodeId node) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        marks[s] = marks[s] & ~markBit(.layout)
+    }
+
+    /// Clears only the node's style mark (spec 005 R17). Its other marks and every descendant mark stay.
+    public void settleStyle(ref this, NodeId node) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        marks[s] = marks[s] & ~markBit(.style)
+    }
+
+    /// Every live node in document order (pre-order, children in order).
+    public List<NodeId> nodes() uses alloc {
+        var found = List<NodeId>()
+        var i32 s = 0
+        while s >= 0 {
+            found.append(idAt(s))
+            s = nextInOrder(s)
+        }
+        return found
+    }
+
+    // ---- structural edits (R2) ----
+
+    /// Adds a new leaf as the last child of `parent`.
+    public NodeId append(ref this, Role role, to NodeId parent, string name = "") uses alloc fails NodeError {
+        fail .offThread unless onOwner()
+        let p = try slotOf(parent)
+        let made = attachNew(role, to: p, at: -1, name: name)
+        return idAt(made)
+    }
+
+    /// Adds a new leaf as child number `index` of `parent` (0 is first; the child count appends).
+    public NodeId insert(ref this, Role role, to NodeId parent, at i64 index, string name = "") uses alloc
+        fails NodeError {
+        fail .offThread unless onOwner()
+        let p = try slotOf(parent)
+        let before = try childAt(p, at: index)
+        let made = attachNew(role, to: p, at: before, name: name)
+        return idAt(made)
+    }
+
+    /// Removes the node and its whole subtree; every id in it resolves to `gone` afterwards.
+    public void remove(ref this, NodeId node) uses alloc fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        fail .isRoot if s == 0
+        let p = parents[s]
+        unlink(s)
+        release(s)
+        settle(p)
+        touch(p, by: structureWork())
+    }
+
+    /// Moves the node with its subtree to child number `index` of `parent`, counted after it leaves its
+    /// old place. Ids in the subtree stay the same.
+    public void relocate(ref this, NodeId node, to NodeId parent, at i64 index) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        let p = try slotOf(parent)
+        fail .isRoot if s == 0
+        var a = p
+        while a >= 0 {
+            fail .cycle if a == s
+            a = parents[a]
+        }
+        let old = parents[s]
+        let oldNext = nextSiblings[s]
+        unlink(s)
+        let before = childAt(p, at: index) catch {
+            link(s, to: old, at: oldNext)
+            fail .outOfRange
+        }
+        link(s, to: p, at: before)
+        settle(old)
+        touch(old, by: structureWork())
+        touch(p, by: structureWork())
+        touch(s, by: allWork() | markBit(.subtree))
+    }
+
+    /// Removes the node's subtree and puts a new leaf in its place; returns the new leaf's id.
+    public NodeId replace(ref this, NodeId node, by Role role, string name = "") uses alloc fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        fail .isRoot if s == 0
+        let p = parents[s]
+        let before = nextSiblings[s]
+        unlink(s)
+        release(s)
+        touch(p, by: structureWork())
+        let made = attachNew(role, to: p, at: before, name: name)
+        return idAt(made)
+    }
+
+    // ---- node data (R3, R4, R5) ----
+
+    /// Sets or clears a state flag. A change restyles the node; setting it to what it was marks nothing.
+    public void setFlag(ref this, StateFlag f, for NodeId node, to bool value) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        let before = states[s]
+        let after = value ? before | flagBit(f) : before & ~flagBit(f)
+        return if after == before
+        states[s] = after
+        touch(s, by: markBit(.style))
+    }
+
+    /// Replaces the node's class list (spec 005 R3). A different set restyles the node; the same set, in any
+    /// order, marks nothing. Repeated names are kept once.
+    public void setClasses(ref this, NodeId node, to List<Symbol> classes) uses alloc fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        // The current list holds no repeats, so the sets are equal when each holds every member of the other.
+        var same = true
+        for c in classes {
+            same = false unless hasClassAt(s, for: c)
+        }
+        let k = classSlots[s]
+        if k >= 0 {
+            for c in classPool[k] {
+                same = false unless hasSymbol(classes, for: c)
+            }
+        }
+        return if same
+        if classes.length == 0 {
+            dropClasses(s)
+        } else {
+            let n = takeClasses(s)
+            classPool[n].clear()
+            for c in classes {
+                classPool[n].append(c) unless hasSymbol(classPool[n], for: c)
+            }
+        }
+        touch(s, by: markBit(.style))
+    }
+
+    /// Adds a class; present already is a no-op that marks nothing.
+    public void addClass(ref this, NodeId node, to Symbol c) uses alloc fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        return if hasClassAt(s, for: c)
+        let k = takeClasses(s)
+        classPool[k].append(c)
+        touch(s, by: markBit(.style))
+    }
+
+    /// Removes a class; absent is a no-op that marks nothing.
+    public void removeClass(ref this, NodeId node, for Symbol c) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        let k = classSlots[s]
+        return if k < 0
+        var i64 at = -1
+        var i64 i = 0
+        while i < classPool[k].length {
+            at = i if classPool[k][i] == c
+            i += 1
+        }
+        return if at < 0
+        classPool[k].remove(at: at)
+        touch(s, by: markBit(.style))
+    }
+
+    public bool hasClass(NodeId node, for Symbol c) fails NodeError {
+        let s = try slotOf(node)
+        return hasClassAt(s, for: c)
+    }
+
+    /// How many classes the node has.
+    public i64 classCount(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return classLength(s)
+    }
+
+    /// The node's class at `index` in the order they were added; reads without copying. Fails `.outOfRange` outside
+    /// `0 ..< classCount`.
+    public Symbol classAt(NodeId node, at i64 index) fails NodeError {
+        let s = try slotOf(node)
+        fail .outOfRange if index < 0 || index >= classLength(s)
+        return classPool[classSlots[s]][index]
+    }
+
+    /// A copy of the node's classes, in the order they were added.
+    public List<Symbol> classes(NodeId node) uses alloc fails NodeError {
+        let s = try slotOf(node)
+        var copy = List<Symbol>()
+        let k = classSlots[s]
+        if k >= 0 {
+            for c in classPool[k] {
+                copy.append(c)
+            }
+        }
+        return copy
+    }
+
+    /// Sets the accessible name. A change is a content change: layout and paint.
+    public void setName(ref this, NodeId node, to string name) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        return if names[s] == name
+        names[s] = name
+        touch(s, by: structureWork())
+    }
+
+    /// Records the `Text` the accessible name of `node` was resolved from; the caller has set the name from it.
+    public void setNameText(ref this, NodeId node, to move Text text) uses alloc fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        nameTexts[s] = move text
+        putBits(s, to: (textBits[s] | textHasName) & ~textStaleName)
+    }
+
+    /// Records the `Text` the content `node` shows was resolved from; the caller has written it.
+    public void setContentText(ref this, NodeId node, to move Text text) uses alloc fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        contentTexts[s] = move text
+        putBits(s, to: (textBits[s] | textHasContent) & ~textStaleContent)
+    }
+
+    /// Whether `node` has a recorded name text.
+    public bool hasNameText(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return (textBits[s] & textHasName) != 0
+    }
+
+    /// Whether `node` has a recorded content text.
+    public bool hasContentText(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return (textBits[s] & textHasContent) != 0
+    }
+
+    /// Whether the recorded name text of `node` is marked verbatim; false when it has none.
+    public bool hasVerbatimName(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return (textBits[s] & textHasName) != 0 && nameTexts[s].isVerbatim
+    }
+
+    /// Whether the recorded content text of `node` is marked verbatim; false when it has none.
+    public bool hasVerbatimContent(NodeId node) fails NodeError {
+        let s = try slotOf(node)
+        return (textBits[s] & textHasContent) != 0 && contentTexts[s].isVerbatim
+    }
+
+    /// The recorded name text of `node` resolved against `catalogs` and `locale`; null when it has none.
+    public string? nameWords(NodeId node, from Catalogs catalogs, for Locale locale) uses alloc fails NodeError {
+        let s = try slotOf(node)
+        return null if (textBits[s] & textHasName) == 0
+        return catalogs.resolve(nameTexts[s], for: locale).text
+    }
+
+    /// The recorded content text of `node` resolved against `catalogs` and `locale`; null when it has none.
+    public string? contentWords(NodeId node, from Catalogs catalogs, for Locale locale) uses alloc fails NodeError {
+        let s = try slotOf(node)
+        return null if (textBits[s] & textHasContent) == 0
+        return catalogs.resolve(contentTexts[s], for: locale).text
+    }
+
+    /// Nodes with a text not resolved since the last `relocalize`; none when nothing is stale.
+    public i64 staleTexts => staleCount
+
+    /// The nodes whose recorded texts are stale, in slot order.
+    public List<NodeId> stale() uses alloc {
+        var ids = List<NodeId>()
+        return ids if staleCount == 0
+        for s in 0..generations.length {
+            ids.append(idAt(i32(s))) if lives[s] && (textBits[s] & (textStaleName | textStaleContent)) != 0
+        }
+        return ids
+    }
+
+    /// Says the stale texts of `node` were resolved and written.
+    public void settleTexts(ref this, NodeId node) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        putBits(s, to: textBits[s] & ~(textStaleName | textStaleContent))
+    }
+
+    /// A locale change (spec 012 R7): every node with a recorded text becomes stale and has layout and paint work,
+    /// and the root has all work (the layout direction hangs from it). No node is added, removed or moved.
+    public void relocalize(ref this) {
+        return unless onOwner()
+        for s in 0..generations.length {
+            continue unless lives[s]
+            var bits = textBits[s]
+            bits = bits | textStaleName if (bits & textHasName) != 0
+            bits = bits | textStaleContent if (bits & textHasContent) != 0
+            continue if bits == textBits[s]
+            putBits(i32(s), to: bits)
+            touch(i32(s), by: structureWork())
+        }
+        touch(0, by: allWork())
+    }
+
+    /// Sets the test id. A change marks layout and paint, as `setName` does.
+    public void setTestId(ref this, NodeId node, to string id) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        return if testIds[s] == id
+        testIds[s] = id
+        touch(s, by: structureWork())
+    }
+
+    /// Sets the part name a `::part(name)` style rule matches (spec 011). A change restyles the node; the same name
+    /// marks nothing.
+    public void setPart(ref this, NodeId node, to string name) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        return if parts[s] == name
+        parts[s] = name
+        touch(s, by: markBit(.style))
+    }
+
+    /// Gives the node capability `cap` in the accessibility tree (spec 011 R11), read from its state flags.
+    public void addCapability(ref this, AxCap cap, for NodeId node) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        exposes[s] = exposes[s] | capBit(cap)
+    }
+
+    /// Gives the node the range capability (spec 011 R11) with bounds `low` to `high` and value `now`. Marks nothing: the
+    /// tree is read each frame.
+    public void setRange(ref this, NodeId node, to AxRange range) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        exposes[s] = exposes[s] | capBit(.range)
+        ranges[s] = range
+    }
+
+    /// Takes the range capability from the node: its value is no longer published.
+    public void clearRange(ref this, NodeId node) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        exposes[s] = exposes[s] - capBit(.range) if (exposes[s] & capBit(.range)) != 0
+    }
+
+    /// Gives the node the place capability (spec 011 R11): its position `place` in a list. Marks nothing: the tree is
+    /// read each frame.
+    public void setPlace(ref this, NodeId node, to AxPlace place) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        exposes[s] = exposes[s] | capBit(.place)
+        places[s] = place
+    }
+
+    /// Gives the node the capabilities `caps` as they are (spec 011 R3b: a low-level control's `setAccess`): each one
+    /// set in `caps` is published in place of what the node's flags and values would give; one not set is left to them.
+    /// Replaces what an earlier call gave. Marks nothing: the tree is read each frame.
+    public void setAccess(ref this, NodeId node, to AxCaps caps) uses alloc fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        for i in 0..givenSlots.length {
+            continue unless givenSlots[i] == s
+            givens[i] = caps
+            return
+        }
+        givenSlots.append(s)
+        givens.append(caps)
+    }
+
+    /// The accessibility tree, in pre-order: a node before its descendants, siblings in order. Each node's
+    /// capabilities come from what it exposes (`addCapability`) and, for a node listed in `texts`, its value and selection;
+    /// never from its role. A node with no box in `boxes` is left out with its subtree.
+    public List<AxNode> axTree(ref this, through dyn ref IAxBoxes boxes, for List<AxText> texts) uses alloc {
+        var result = List<AxNode>()
+        var slots = List<i32>()
+        var parents = List<i32>()
+        slots.append(0)
+        parents.append(-1)
+        while slots.length > 0 {
+            let s = slots.removeLast()
+            let p = parents.removeLast()
+            let id = idAt(s)
+            let f = boxes.frame(id) ?? continue
+            var n = AxNode {
+                id: id, parent: p, role: roles[s], name: names[s], testId: testIds[s], frame: f,
+                enabled: (states[s] & flagBit(.disabled)) == 0, focused: (states[s] & flagBit(.focused)) != 0,
+            }
+            if (exposes[s] & capBit(.toggle)) != 0 {
+                n.caps.tick = (states[s] & flagBit(.ticked)) != 0 ? Tick.on : Tick.off
+            }
+            if (exposes[s] & capBit(.expand)) != 0 {
+                n.caps.expanded = (states[s] & flagBit(.expanded)) != 0
+            }
+            if (exposes[s] & capBit(.choice)) != 0 {
+                n.caps.selected = (states[s] & flagBit(.selected)) != 0
+            }
+            if (exposes[s] & capBit(.range)) != 0 {
+                n.caps.range = ranges[s]
+            }
+            if (exposes[s] & capBit(.place)) != 0 {
+                n.caps.place = places[s]
+            }
+            for t in texts {
+                if t.id == id {
+                    n.caps.value = t.value
+                    n.caps.selection = AxSpan { start: t.selStart, end: t.selEnd }
+                }
+            }
+            for i in 0..givenSlots.length {
+                if givenSlots[i] == s {
+                    n.caps = givenCaps(n.caps, by: givens[i])
+                }
+            }
+            let me = i32(result.length)
+            result.append(n)
+            var c = lastChildren[s]
+            while c >= 0 {
+                slots.append(c)
+                parents.append(me)
+                c = prevSiblings[c]
+            }
+        }
+        return result
+    }
+
+    /// Records that the node's style inputs or content changed.
+    public void invalidate(ref this, NodeId node, by Change change) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        switch change {
+            case .styleInputs: touch(s, by: markBit(.style))
+            case .content: touch(s, by: structureWork())
+            case .paint: touch(s, by: markBit(.paint))
+            case .geometry: touch(s, by: markBit(.paint) | markBit(.subtree))
+        }
+    }
+
+    // ---- dynamic regions (R9) ----
+
+    /// Marks the node as the root of a dynamic region: its contents are replaced on re-evaluation.
+    public void makeDynamic(ref this, NodeId node) fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(node)
+        dynamics[s] = true
+    }
+
+    /// Starts a re-evaluation: removes every node inside the region, keeps the region node, and marks it
+    /// for layout and paint. The caller then appends the new contents. Nodes outside keep ids and marks.
+    public void clearRegion(ref this, NodeId region) uses alloc fails NodeError {
+        fail .offThread unless onOwner()
+        let s = try slotOf(region)
+        fail .notDynamic unless dynamics[s]
+        while firstChildren[s] >= 0 {
+            let c = firstChildren[s]
+            unlink(c)
+            release(c)
+        }
+        settle(s)
+        touch(s, by: structureWork())
+    }
+
+    // ---- the servicing walk (R6, R7, R8) ----
+
+    /// Services every pending mark and clears it. A node without marks is visited and not descended into;
+    /// the root is always visited, so a frame with nothing pending visits exactly one node.
+    public Walk service(ref this) uses alloc {
+        return Walk { visits: 0, styled: 0, laidOut: 0, painted: 0, paintIds: List<NodeId>(), removed: List<NodeId>() } unless onOwner()
+        var w = Walk { visits: 0, styled: 0, laidOut: 0, painted: 0, paintIds: List<NodeId>(), removed: removedIds.copy() }
+        removedIds = List<NodeId>()
+        if marks[0] == 0 {
+            w.visits = 1
+            return w
+        }
+        var stack = List<i32>()
+        var forced = List<bool>()
+        stack.append(0)
+        forced.append(false)
+        steps += 1
+        while stack.length > 0 {
+            let s = stack.removeLast()
+            let inSubtree = forced.removeLast()
+            w.visits += 1
+            let m = marks[s]
+            continue if m == 0 && !inSubtree
+            w.styled += 1 if (m & markBit(.style)) != 0
+            w.laidOut += 1 if (m & markBit(.layout)) != 0
+            if inSubtree || (m & markBit(.paint)) != 0 {
+                w.painted += 1
+                w.paintIds.append(idAt(s))
+            }
+            marks[s] = 0
+            let below = inSubtree || (m & markBit(.subtree)) != 0
+            continue if !below && (m & markBit(.descendant)) == 0
+            var c = lastChildren[s]
+            while c >= 0 {
+                stack.append(c)
+                forced.append(below)
+                steps += 1
+                c = prevSiblings[c]
+            }
+        }
+        return w
+    }
+
+    // ---- text dump (R10) ----
+
+    /// One line per live node in document order:
+    /// `<2·depth spaces>#<slot>.<generation> <role> "<name>" state=<flags> marks=<marks> depth=<depth>`.
+    /// Flags and marks are listed in declaration order, joined by `,`; none is `-`.
+    public string dump() uses alloc {
+        var i64 moves = 0
+        return dumpCounting(ref moves)
+    }
+
+    // ---- internals ----
+
+    /// `dump`, adding to `moves` one per parent or child link it follows, so the sibling test can hold the walk to
+    /// O(n) (`dump` is not `ref this`, so it cannot bump `steps`). The depth is carried, not asked per node: `depth`
+    /// and `depthAt` are `ref this` and count into `steps`, so this read-only walk cannot call them.
+    string dumpCounting(ref i64 moves) uses alloc {
+        var sb = StrBuf(capacity: 256)
+        var i32 s = 0
+        var i64 d = 0
+        while s >= 0 {
+            sb.appendRepeated(' ', by: d * 2)
+            sb.append($"#{s}.{generations[s]} {roles[s]} \"{escaped(names[s])}\"")
+            sb.append(" state=")
+            var any = false
+            for f in StateFlag.values {
+                if (states[s] & flagBit(f)) != 0 {
+                    sb.append(",") if any
+                    sb.append($"{f}")
+                    any = true
+                }
+            }
+            sb.append("-") unless any
+            sb.append(" marks=")
+            any = false
+            for m in Mark.values {
+                if (marks[s] & markBit(m)) != 0 {
+                    sb.append(",") if any
+                    sb.append($"{m}")
+                    any = true
+                }
+            }
+            sb.append("-") unless any
+            sb.append($" depth={d}")
+            if classLength(s) > 0 {
+                sb.append(" classes=")
+                var first = true
+                for c in classPool[classSlots[s]] {
+                    sb.append(",") unless first
+                    sb.append(c.text)
+                    first = false
+                }
+            }
+            sb.append("\n")
+            // Pre-order step carrying the depth: down one, or up to the first ancestor with a next sibling.
+            if firstChildren[s] >= 0 {
+                s = firstChildren[s]
+                d += 1
+                moves += 1
+            } else {
+                while s >= 0 && nextSiblings[s] < 0 {
+                    s = parents[s]
+                    d -= 1
+                    moves += 1
+                }
+                s = nextSiblings[s] if s >= 0
+                moves += 1
+            }
+        }
+        return sb.finish()
+    }
+
+    NodeId idAt(i32 s) => NodeId { slot: s, generation: generations[s], tag: tags }
+
+    i32 slotOf(NodeId id) fails NodeError {
+        fail .gone unless contains(id)
+        return id.slot
+    }
+
+    /// The slot that child number `index` of `p` would sit before; -1 to append. The end position takes no
+    /// steps, so N appends through `insert` cost O(N).
+    i32 childAt(ref this, i32 p, at i64 index) fails NodeError {
+        fail .outOfRange if index < 0 || index > i64(childCounts[p])
+        return -1 if index == i64(childCounts[p])
+        var c = firstChildren[p]
+        var i64 i = 0
+        while i < index {
+            c = nextSiblings[c]
+            steps += 1
+            i += 1
+        }
+        return c
+    }
+
+    /// Edges from the root to `s`, adding one to `steps` per parent link followed: every depth lookup is counted
+    /// at the table, whoever asks.
+    i64 depthAt(ref this, i32 s) {
+        var a = s
+        var i64 d = 0
+        while parents[a] >= 0 {
+            a = parents[a]
+            d += 1
+            steps += 1
+        }
+        return d
+    }
+
+    /// The next slot in document order after `s`; -1 at the end.
+    i32 nextInOrder(i32 s) {
+        return firstChildren[s] if firstChildren[s] >= 0
+        var n = s
+        while n >= 0 {
+            return nextSiblings[n] if nextSiblings[n] >= 0
+            n = parents[n]
+        }
+        return -1
+    }
+
+    /// Takes a free slot or grows the arrays; the node is live, detached and unmarked.
+    i32 allocate(ref this, Role role, string name = "") uses alloc {
+        var i32 s = -1
+        if frees.length > 0 {
+            s = frees.removeLast()
+            lives[s] = true
+            parents[s] = -1
+            firstChildren[s] = -1
+            lastChildren[s] = -1
+            childCounts[s] = 0
+            nextSiblings[s] = -1
+            prevSiblings[s] = -1
+            roles[s] = role
+            names[s] = name
+            testIds[s] = ""
+            clearTexts(s)
+            parts[s] = ""
+            states[s] = 0
+            exposes[s] = 0
+            ranges[s] = AxRange { low: 0.0, high: 0.0, now: 0.0 }
+            places[s] = AxPlace { index: 0, count: 0, level: 0 }
+            for i in 0..givenSlots.length {
+                if givenSlots[i] == s {
+                    givenSlots.remove(from: i, until: i + 1)
+                    givens.remove(from: i, until: i + 1)
+                    break
+                }
+            }
+            classSlots[s] = -1
+            marks[s] = 0
+            dynamics[s] = false
+        } else {
+            s = i32(generations.length)
+            generations.append(1)
+            lives.append(true)
+            parents.append(-1)
+            firstChildren.append(-1)
+            lastChildren.append(-1)
+            childCounts.append(0)
+            nextSiblings.append(-1)
+            prevSiblings.append(-1)
+            roles.append(role)
+            names.append(name)
+            testIds.append("")
+            nameTexts.append(Text.verbatim(""))
+            contentTexts.append(Text.verbatim(""))
+            textBits.append(0)
+            parts.append("")
+            states.append(0)
+            exposes.append(0)
+            ranges.append(AxRange { low: 0.0, high: 0.0, now: 0.0 })
+            places.append(AxPlace { index: 0, count: 0, level: 0 })
+            classSlots.append(-1)
+            marks.append(0)
+            dynamics.append(false)
+        }
+        liveCount += 1
+        return s
+    }
+
+    i32 attachNew(ref this, Role role, to i32 parent, at i32 before, string name = "") uses alloc {
+        let s = allocate(role, name: name)
+        link(s, to: parent, at: before)
+        touch(parent, by: structureWork())
+        touch(s, by: allWork())
+        return s
+    }
+
+    /// Links a detached `s` under `p`, before sibling `before` (-1: last).
+    void link(ref this, i32 s, to i32 p, at i32 before) {
+        shapes += 1
+        parents[s] = p
+        childCounts[p] += 1
+        nextSiblings[s] = before
+        if before < 0 {
+            prevSiblings[s] = lastChildren[p]
+            if lastChildren[p] >= 0 {
+                nextSiblings[lastChildren[p]] = s
+            } else {
+                firstChildren[p] = s
+            }
+            lastChildren[p] = s
+        } else {
+            prevSiblings[s] = prevSiblings[before]
+            if prevSiblings[before] >= 0 {
+                nextSiblings[prevSiblings[before]] = s
+            } else {
+                firstChildren[p] = s
+            }
+            prevSiblings[before] = s
+        }
+    }
+
+    void unlink(ref this, i32 s) {
+        shapes += 1
+        let p = parents[s]
+        childCounts[p] -= 1
+        if prevSiblings[s] >= 0 {
+            nextSiblings[prevSiblings[s]] = nextSiblings[s]
+        } else {
+            firstChildren[p] = nextSiblings[s]
+        }
+        if nextSiblings[s] >= 0 {
+            prevSiblings[nextSiblings[s]] = prevSiblings[s]
+        } else {
+            lastChildren[p] = prevSiblings[s]
+        }
+        parents[s] = -1
+        nextSiblings[s] = -1
+        prevSiblings[s] = -1
+    }
+
+    /// How many classes `s` has.
+    i64 classLength(i32 s) {
+        let k = classSlots[s]
+        return k < 0 ? 0 : classPool[k].length
+    }
+
+    bool hasClassAt(i32 s, for Symbol c) {
+        let k = classSlots[s]
+        return k >= 0 && hasSymbol(classPool[k], for: c)
+    }
+
+    /// The pool entry of `s`, taken from the free entries (or grown) on its first class.
+    i32 takeClasses(ref this, i32 s) uses alloc {
+        return classSlots[s] if classSlots[s] >= 0
+        var i32 k = -1
+        if classFrees.length > 0 {
+            k = classFrees.removeLast()
+        } else {
+            k = i32(classPool.length)
+            classPool.append(List<Symbol>())
+        }
+        classSlots[s] = k
+        return k
+    }
+
+    /// Gives the pool entry of `s` back, emptied but keeping its room, so `s` reads as never classed.
+    void dropClasses(ref this, i32 s) uses alloc {
+        let k = classSlots[s]
+        return if k < 0
+        classPool[k].clear()
+        classFrees.append(k)
+        classSlots[s] = -1
+    }
+
+    /// Frees a detached subtree: every slot in it gets a new generation, so its ids go stale.
+    void release(ref this, i32 top) uses alloc {
+        var stack = List<i32>()
+        stack.append(top)
+        while stack.length > 0 {
+            let s = stack.removeLast()
+            var c = firstChildren[s]
+            while c >= 0 {
+                stack.append(c)
+                c = nextSiblings[c]
+            }
+            removedIds.append(idAt(s))
+            lives[s] = false
+            names[s] = ""
+            testIds[s] = ""
+            clearTexts(s)
+            parts[s] = ""
+            marks[s] = 0
+            dropClasses(s)
+            liveCount -= 1
+            if generations[s] < lastGeneration() {
+                generations[s] += 1
+                frees.append(s)
+            }
+        }
+    }
+
+    /// Forgets the recorded texts of slot `s`.
+    void clearTexts(ref this, i32 s) uses alloc {
+        if textBits[s] != 0 {
+            nameTexts[s] = Text.verbatim("")
+            contentTexts[s] = Text.verbatim("")
+            putBits(s, to: 0)
+        }
+    }
+
+    /// Sets the text bits of slot `s`, keeping `staleCount` equal to the slots with a stale bit.
+    void putBits(ref this, i32 s, to u8 bits) {
+        let was = (textBits[s] & (textStaleName | textStaleContent)) != 0
+        let now = (bits & (textStaleName | textStaleContent)) != 0
+        staleCount += 1 if now && !was
+        staleCount -= 1 if was && !now
+        textBits[s] = bits
+    }
+
+    /// Sets `work` on `s` and the descendant mark on every ancestor that lacks it. An ancestor that has
+    /// it already has it on all of its own ancestors (L-b), so the climb stops there.
+    void touch(ref this, i32 s, by u8 work) {
+        marks[s] = marks[s] | work
+        var a = parents[s]
+        while a >= 0 && (marks[a] & markBit(.descendant)) == 0 {
+            marks[a] = marks[a] | markBit(.descendant)
+            a = parents[a]
+        }
+    }
+
+    /// Clears a `descendant` mark that nothing below holds up any more, from `start` upward, after a child
+    /// left. Stops at the first node that keeps a mark: its ancestors' descendant marks still hold (L-b).
+    /// Costs the siblings along the path, the R6 bound.
+    void settle(ref this, i32 start) {
+        var a = start
+        while a >= 0 && (marks[a] & markBit(.descendant)) != 0 {
+            var c = firstChildren[a]
+            while c >= 0 {
+                return if marks[c] != 0
+                c = nextSiblings[c]
+            }
+            marks[a] = marks[a] & ~markBit(.descendant)
+            return if marks[a] != 0
+            a = parents[a]
+        }
+    }
+}
+
+bool hasSymbol(List<Symbol> xs, for Symbol c) {
+    for x in xs {
+        return true if x == c
+    }
+    return false
+}
+
+/// The name as it appears between quotes in a dump: `\`, `"` and line breaks escaped.
+string escaped(string name) uses alloc {
+    return name.replaced("\\", by: "\\\\").replaced("\"", by: "\\\"").replaced("\n", by: "\\n").replaced("\r", by: "\\r")
+}
+
+const u8 textHasName = 1
+const u8 textHasContent = 2
+const u8 textStaleName = 4
+const u8 textStaleContent = 8

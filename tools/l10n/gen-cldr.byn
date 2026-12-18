@@ -1,0 +1,549 @@
+#!/usr/bin/env bayan
+// Generates src/kit/locale/cldr-gen.byn from the vendored CLDR JSON (spec 012, R2, R3, R4, R12).
+//
+// use: bayan run tools/l10n/gen-cldr.byn -- <cldr dir> <out file>
+//      from the repository root, e.g. testdata/cldr/49.0.0 src/kit/locale/cldr-gen.byn.
+// Reads plurals.json, ordinals.json, parentLocales.json and likelySubtags.json. The same files give the same output,
+// byte for byte: nothing in it depends on the clock, the machine or the order of a map (every key is sorted).
+//
+// Plural rules cannot be a table of closures (Bayān function values in tables, plan "Risks"), so each CLDR rule is
+// compiled to Bayān code: one function per rule set, one `case` per set of languages that share it.
+
+import std.json
+
+/// Right-to-left scripts (ISO 15924 codes): the scripts of Unicode's Script property whose characters are written
+/// right to left (UAX #24 script codes; Bidi_Class R or AL in UnicodeData for the script's letters). Sorted.
+const string[35] rtlScripts = [
+    "Adlm", "Arab", "Armi", "Avst", "Chrs", "Cprt", "Elym", "Hatr", "Hebr", "Hung", "Khar", "Lydi", "Mand", "Mani",
+    "Mend", "Merc", "Mero", "Narb", "Nbat", "Nkoo", "Orkh", "Ougr", "Palm", "Phli", "Phlp", "Phnx", "Prti", "Rohg",
+    "Samr", "Sarb", "Sogd", "Sogo", "Syrc", "Thaa", "Yezi",
+]
+
+/// The categories in the order CLDR tests them; `other` is the fall-through.
+const string[5] categories = ["zero", "one", "two", "few", "many"]
+
+/// The most sample values taken from one `a~b` range.
+const i64 maxRange = 20
+
+/// Every string leaf of `v` as `path<TAB>text`, in file order.
+void collect(ref List<string> rows, from JsonValue v, at string path) uses alloc {
+    switch v {
+        case .object(let ms):
+            for i in 0..ms.length {
+                collect(ref rows, from: ms[i].value, at: $"{path}/{ms[i].key}")
+            }
+        case .text(let s):
+            rows.append($"{path}\t{s}")
+        default:
+            panic($"not an object or a string at {path}")
+    }
+}
+
+/// The rows of the file `name` in `dir`, as `path<TAB>text`.
+List<string> readRows(string dir, from string name) uses alloc, fs {
+    let text = Io.readText($"{dir}/{name}") catch {
+        panic($"cannot read {dir}/{name}")
+    }
+    let parsed = Json.parse(text) catch {
+        panic($"{name} is not JSON")
+    }
+    let root = (move parsed).trustUnchecked() because "vendored file, checked against SHA256SUMS"
+    var rows = List<string>()
+    collect(ref rows, from: root, at: "")
+    return rows
+}
+
+/// The rows under `prefix`, with the prefix and its `/` taken off, in file order.
+List<string> under(List<string> rows, at string prefix) uses alloc {
+    var found = List<string>()
+    let head = $"{prefix}/"
+    for i in 0..rows.length {
+        let r = rows[i]
+        found.append(r[head.length..r.length]) if r.length > head.length && r[0..head.length] == head
+    }
+    return found
+}
+
+/// `text` before the first `sep`, or all of it.
+string before(string text, at string sep) {
+    let p = text.position(sep) ?? return text
+    return text[0..p]
+}
+
+/// `text` after the first `sep`, or "".
+string after(string text, at string sep) {
+    let p = text.position(sep) ?? return ""
+    return text[p + sep.length..text.length]
+}
+
+/// The pieces of `text` between single bytes `sep`.
+List<string> split(string text, by u8 sep) uses alloc {
+    var parts = List<string>()
+    var start = 0
+    for i in 0..text.bytes.length {
+        if text.bytes[i] == sep {
+            parts.append(text[start..i])
+            start = i + 1
+        }
+    }
+    parts.append(text[start..text.length])
+    return parts
+}
+
+string joined(List<string> parts, by string sep) uses alloc {
+    var sb = StrBuf()
+    for i in 0..parts.length {
+        sb.append(sep) if i > 0
+        sb.append(parts[i])
+    }
+    return sb.finish()
+}
+
+i64 number(string text) {
+    return i64.tryParse(text.trimmed()) ?? panic($"not a number: `{text}`")
+}
+
+/// The Bayān value of operand letter `name`.
+string operandOf(string name) {
+    return "o.n" if name == "n"
+    return "o.i" if name == "i"
+    return "o.v" if name == "v"
+    return "o.w" if name == "w"
+    return "o.f" if name == "f"
+    return "o.t" if name == "t"
+    return "o.e" if name == "e" || name == "c"
+    panic($"unknown plural operand `{name}`")
+}
+
+/// One CLDR relation `operand [% mod] (=|!=) list` as a Bayān condition.
+string relation(string name, by i64 mod, as bool negated, from string list) uses alloc {
+    let isN = name == "n"
+    var x = operandOf(name)
+    if mod > 0 {
+        x = isN ? $"cldrModulo({x}, by: {mod})" : $"{x} % {mod}"
+    }
+    var tests = List<string>()
+    let items = split(list, by: 0x2C)
+    for i in 0..items.length {
+        let item = items[i]
+        let dots = item.position("..") ?? -1
+        if dots >= 0 {
+            let lo = number(item[0..dots])
+            let hi = number(item[dots + 2..item.length])
+            tests.append(isN ? $"cldrWithin({x}, from: {lo}, through: {hi})" : $"({x} >= {lo} && {x} <= {hi})")
+        } else {
+            let v = number(item)
+            tests.append(isN ? $"{x} == f64({v})" : $"{x} == {v}")
+        }
+    }
+    if tests.length == 1 {
+        return negated ? $"!({tests[0]})" : tests[0]
+    }
+    let any = joined(tests, by: " || ")
+    return negated ? $"!({any})" : $"({any})"
+}
+
+/// A CLDR plural rule (the text before `@`) as one Bayān condition; "" for the empty rule of `other`.
+string compileRule(string rule) uses alloc {
+    let words = split(rule.trimmed(), by: 0x20)
+    var orParts = List<string>()
+    var andParts = List<string>()
+    var k = 0
+    while k < words.length && words[k] != "" {
+        let name = words[k]
+        k = k + 1
+        var i64 mod = 0
+        if words[k] == "%" {
+            mod = number(words[k + 1])
+            k = k + 2
+        }
+        let op = words[k]
+        panic($"unsupported relation `{op}` in `{rule}`") if op != "=" && op != "!="
+        andParts.append(relation(name, by: mod, as: op == "!=", from: words[k + 1]))
+        k = k + 2
+        if k < words.length {
+            if words[k] == "or" {
+                orParts.append(joined(andParts, by: " && "))
+                andParts = List<string>()
+            } else if words[k] != "and" {
+                panic($"unexpected `{words[k]}` in `{rule}`")
+            }
+            k = k + 1
+        }
+    }
+    return "" if andParts.length == 0
+    orParts.append(joined(andParts, by: " && "))
+    return joined(orParts, by: " || ")
+}
+
+/// `value` as a decimal with `places` fraction digits, the digits of `value` being scaled by 10^places.
+string fixed(i64 value, by i64 places) uses alloc {
+    return $"{value}" if places == 0
+    var i64 scale = 1
+    for i in 0..places {
+        scale = scale * 10
+    }
+    var frac = $"{value % scale}"
+    while frac.length < places {
+        frac = $"0{frac}"
+    }
+    return $"{value / scale}.{frac}"
+}
+
+/// The digits of `text` ("12", "0.50") scaled to a whole number, and its fraction digit count.
+i64 scaled(string text) {
+    var i64 digits = 0
+    for i in 0..text.bytes.length {
+        let c = text.bytes[i]
+        digits = digits * 10 + i64(c) - 0x30 if c >= 0x30 && c <= 0x39
+    }
+    return digits
+}
+
+i64 placesOf(string text) {
+    let dot = text.position(".") ?? return 0
+    return text.length - dot - 1
+}
+
+/// Whether `text` is written with a compact exponent (`1c3`) or `e`; those samples are left out.
+bool exponential(string text) {
+    for i in 0..text.bytes.length {
+        return true if text.bytes[i] == 0x63 || text.bytes[i] == 0x65
+    }
+    return false
+}
+
+/// The sample values of a rule's `@integer ... @decimal ...` part, `a~b` ranges expanded to at most `maxRange` values,
+/// `…` and exponent samples skipped, separated by single spaces.
+string samplesOf(string rule) uses alloc {
+    var values = List<string>()
+    let all = split(rule, by: 0x40)
+    for s in 1..all.length {
+        let segment = all[s].trimmed()
+        let items = split(after(segment, at: " "), by: 0x2C)
+        for j in 0..items.length {
+            let item = items[j].trimmed()
+            continue if item == "" || item == "…" || exponential(item)
+            let tilde = item.position("~") ?? -1
+            if tilde < 0 {
+                values.append(item)
+            } else {
+                let lo = item[0..tilde]
+                let hi = item[tilde + 1..item.length]
+                let places = placesOf(lo)
+                let first = scaled(lo)
+                let last = scaled(hi)
+                var count = last - first + 1
+                count = maxRange if count > maxRange
+                for k in 0..count {
+                    values.append(fixed(first + k, by: places))
+                }
+            }
+        }
+    }
+    return joined(values, by: " ")
+}
+
+/// Appends the quoted `values` as the body of a constant array, wrapped under 118 columns.
+void appendStrings(ref StrBuf sb, from List<string> values) uses alloc {
+    var width = 0
+    for i in 0..values.length {
+        let v = values[i]
+        panic($"`{v}` needs escaping") if v.position("\"") is not null || v.position("\\") is not null
+        let piece = $"\"{v}\","
+        if width == 0 || width + piece.length + 1 > 116 {
+            sb.append("\n   ")
+            width = 3
+        }
+        sb.append($" {piece}")
+        width = width + piece.length + 1
+    }
+    sb.append("\n")
+}
+
+/// Panics unless `values` is strictly increasing in byte order.
+void assertSorted(List<string> values, for string name) {
+    for i in 1..values.length {
+        panic($"{name}: `{values[i]}` is not above `{values[i - 1]}`") if !(values[i - 1] < values[i])
+    }
+}
+
+/// Column `which` (0 or 1) of the `key<TAB>value` rows.
+List<string> column(List<string> rows, at i64 which) uses alloc {
+    var found = List<string>()
+    for i in 0..rows.length {
+        found.append(which == 0 ? before(rows[i], at: "\t") : after(rows[i], at: "\t"))
+    }
+    return found
+}
+
+/// The plural rule sets of `rows` (`lang/pluralRule-count-cat<TAB>rule`) and their code, appended to `sb`.
+List<string> appendPlurals(ref StrBuf sb, from List<string> rows, as string kind) uses alloc {
+    var sampleLines = List<string>()
+    var languages = List<string>()
+    for i in 0..rows.length {
+        languages.append(before(rows[i], at: "/"))
+    }
+    languages.sort()
+    var langs = List<string>()
+    for i in 0..languages.length {
+        langs.append(languages[i]) if i == 0 || languages[i] != languages[i - 1]
+    }
+    // Group the languages by identical rules, in order of first appearance.
+    var signatures = List<string>()
+    var groupConditions = List<List<string>>()
+    var groupOf = List<i64>()
+    for u in 0..langs.length {
+        var conditions = List<string>()
+        for c in 0..categories.length {
+            let key = $"{langs[u]}/pluralRule-count-{categories[c]}\t"
+            var cond = ""
+            for r in 0..rows.length {
+                if rows[r].length >= key.length && rows[r][0..key.length] == key {
+                    let rule = rows[r][key.length..rows[r].length]
+                    cond = compileRule(before(rule, at: "@"))
+                    sampleLines.append($"{langs[u]}\t{kind}\t{categories[c]}\t{samplesOf(rule)}")
+                }
+            }
+            conditions.append(cond)
+        }
+        let other = $"{langs[u]}/pluralRule-count-other\t"
+        for r in 0..rows.length {
+            if rows[r].length >= other.length && rows[r][0..other.length] == other {
+                sampleLines.append($"{langs[u]}\t{kind}\tother\t{samplesOf(rows[r][other.length..rows[r].length])}")
+            }
+        }
+        let signature = joined(conditions, by: "\t")
+        var i64 found = -1
+        for g in 0..signatures.length {
+            found = g if signatures[g] == signature
+        }
+        if found < 0 {
+            found = signatures.length
+            signatures.append(signature)
+            groupConditions.append(move conditions)
+        }
+        groupOf.append(found)
+    }
+    sb.append($"/// The {kind} plural rule sets of CLDR: one function per set of rules, tried in order zero to many.\n")
+    for g in 0..signatures.length {
+        sb.append($"PluralCategory {kind}Set{g}(PluralOperands o) {{\n")
+        for c in 0..categories.length {
+            sb.append($"    return .{categories[c]} if {groupConditions[g][c]}\n") if groupConditions[g][c] != ""
+        }
+        sb.append("    return .other\n}\n\n")
+    }
+    sb.append($"/// The {kind} plural category of `o` in `language` (a CLDR language code); `other` for a language CLDR\n")
+    sb.append("/// has no rule for (the `root` rules).\n")
+    sb.append($"PluralCategory {kind}Category(string language, for PluralOperands o) {{\n")
+    sb.append("    switch language {\n")
+    for g in 0..signatures.length {
+        var names = List<string>()
+        for u in 0..langs.length {
+            names.append($"\"{langs[u]}\"") if groupOf[u] == g
+        }
+        sb.append($"        case {joined(names, by: " or ")}: return {kind}Set{g}(o)\n")
+    }
+    sb.append("        default: return .other\n    }\n}\n\n")
+    return sampleLines
+}
+
+/// The fixed code after the tables: the search helper and the public accessors.
+void appendAccess(ref StrBuf sb) {
+    sb.append("/// One row of CLDR's plural samples: `values` are numbers separated by spaces, as `PluralOperands.ofDecimal` reads.\n")
+    sb.append("public struct PluralSample {\n    public string language\n    public bool ordinal\n")
+    sb.append("    public PluralCategory category\n    public string values\n}\n\n")
+    sb.append("/// The index of `key` in the sorted `keys`, or -1.\n")
+    sb.append("i64 cldrFind(ReadOnlySpan<string> keys, at string key) {\n    var i64 lo = 0\n    var hi = keys.length\n")
+    sb.append("    while lo < hi {\n        let mid = (lo + hi) / 2\n        return mid if keys[mid] == key\n")
+    sb.append("        if keys[mid] < key {\n            lo = mid + 1\n        } else {\n            hi = mid\n        }\n    }\n    return -1\n}\n\n")
+    sb.append("/// The plural category named `name` (`other` for any other text).\n")
+    sb.append("PluralCategory cldrCategory(string name) {\n")
+    for c in 0..categories.length {
+        sb.append($"    return .{categories[c]} if name == \"{categories[c]}\"\n")
+    }
+    sb.append("    return .other\n}\n\n")
+    sb.append("/// The plural category of a number in a language, by CLDR's rules (a public free function is not visible to\n")
+    sb.append("/// tests, so these are statics).\npublic struct PluralRules {\n")
+    sb.append("    /// The cardinal category of `o` in `language`; `other` for a language without rules.\n")
+    sb.append("    public static PluralCategory cardinal(string language, for PluralOperands o) => cardinalCategory(language, for: o)\n\n")
+    sb.append("    /// The ordinal category of `o` in `language`; `other` for a language without rules.\n")
+    sb.append("    public static PluralCategory ordinal(string language, for PluralOperands o) => ordinalCategory(language, for: o)\n}\n\n")
+    sb.append("/// The generated CLDR tables.\npublic struct Cldr {\n")
+    sb.append("    /// The CLDR version of the tables.\n    public static string version() => cldrVersion\n\n")
+    sb.append("    /// The CLDR parent of locale `tag` (`parentLocales`), or null when it has none.\n")
+    sb.append("    public static string? parent(string tag) {\n        let i = cldrFind(parentChildren, at: tag)\n")
+    sb.append("        return null if i < 0\n        return parentParents[i]\n    }\n\n")
+    sb.append("    /// The locale whose plural rules `tag` uses when it has none of its own, or null.\n")
+    sb.append("    public static string? pluralParent(string tag) {\n        let i = cldrFind(pluralChildren, at: tag)\n")
+    sb.append("        return null if i < 0\n        return pluralParents[i]\n    }\n\n")
+    sb.append("    /// The most likely full tag of `tag` (`likelySubtags`; `und` and `und-Arab` style keys too), or null.\n")
+    sb.append("    public static string? likely(string tag) {\n        let i = cldrFind(likelyFrom, at: tag)\n")
+    sb.append("        return null if i < 0\n        return likelyTo[i]\n    }\n\n")
+    sb.append("    /// Whether the ISO 15924 `script` is written right to left.\n")
+    sb.append("    public static bool isRightToLeft(string script) => cldrFind(rtlScripts, at: script) >= 0\n\n")
+    sb.append("    /// How many plural sample rows there are.\n    public static i64 sampleCount() => sampleLanguages.length\n\n")
+    sb.append("    /// Plural sample row `index`, `0..sampleCount()`.\n")
+    sb.append("    public static PluralSample sample(i64 index) {\n        return PluralSample {\n")
+    sb.append("            language: sampleLanguages[index],\n            ordinal: sampleKinds[index] == \"ordinal\",\n")
+    sb.append("            category: cldrCategory(sampleCategories[index]),\n            values: sampleValues[index],\n        }\n    }\n}\n")
+}
+
+i32 main(ReadOnlySpan<string> args) {
+    let dir = args.length > 0 ? args[0] : "testdata/cldr/49.0.0"
+    let target = args.length > 1 ? args[1] : "src/kit/locale/cldr-gen.byn"
+    let slash = dir.lastPosition("/") ?? -1
+    let version = dir[slash + 1..dir.length]
+
+    let cardinal = under(readRows(dir, from: "plurals.json"), at: "/supplemental/plurals-type-cardinal")
+    let ordinal = under(readRows(dir, from: "ordinals.json"), at: "/supplemental/plurals-type-ordinal")
+    let parentRows = readRows(dir, from: "parentLocales.json")
+    var likelyRows = under(readRows(dir, from: "likelySubtags.json"), at: "/supplemental/likelySubtags")
+    panic("no plural rules read") if cardinal.length == 0 || ordinal.length == 0
+    panic("no likely subtags read") if likelyRows.length == 0
+
+    var sb = StrBuf()
+    sb.append($"// Generated by tools/l10n/gen-cldr.byn from the CLDR {version} JSON files plurals.json, ordinals.json,\n")
+    sb.append("// parentLocales.json and likelySubtags.json. Do not edit; rerun the generator.\n\n")
+    sb.append($"/// The CLDR version these tables come from.\nconst string cldrVersion = \"{version}\"\n\n")
+    sb.append("/// CLDR's plural categories.\npublic enum PluralCategory {\n")
+    sb.append("    zero\n    one\n    two\n    few\n    many\n    other\n}\n\n")
+    sb.append("/// The operands of UTS #35 for a number: `n` its absolute value, `i` its integer digits, `v` and `w` the count of\n")
+    sb.append("/// fraction digits with and without trailing zeros, `f` and `t` those digits as an integer, `e` the compact\n")
+    sb.append("/// exponent (always 0: numbers are never written in compact form here).\n")
+    sb.append("public struct PluralOperands {\n")
+    sb.append("    public f64 n\n    public i64 i\n    public i64 v\n    public i64 w\n    public i64 f\n    public i64 t\n    public i64 e\n\n")
+    sb.append("    /// The operands of a whole number.\n")
+    sb.append("    public static PluralOperands of(i64 value) {\n")
+    sb.append("        let a = value < 0 ? -value : value\n")
+    sb.append("        return PluralOperands { n: f64(a), i: a, v: 0, w: 0, f: 0, t: 0, e: 0 }\n    }\n\n")
+    sb.append("    /// The operands of a decimal written as text, such as \"1.50\" (v 2, w 1, f 50, t 5). A sign is ignored; any\n")
+    sb.append("    /// byte that is neither a digit nor the point is skipped, and digits past 18 in either part are dropped.\n")
+    sb.append("    public static PluralOperands ofDecimal(string text) {\n")
+    sb.append("        var i64 whole = 0\n        var i64 wholeDigits = 0\n        var i64 f = 0\n        var i64 v = 0\n")
+    sb.append("        var f64 scale = 1.0\n        var fraction = false\n")
+    sb.append("        for k in 0..text.bytes.length {\n")
+    sb.append("            let c = text.bytes[k]\n")
+    sb.append("            if c == 0x2E {\n                fraction = true\n")
+    sb.append("            } else if c >= 0x30 && c <= 0x39 {\n")
+    sb.append("                let d = i64(c) - 0x30\n")
+    sb.append("                if fraction {\n")
+    sb.append("                    if v < 18 {\n                        f = f * 10 + d\n                        v = v + 1\n                        scale = scale * 10.0\n                    }\n")
+    sb.append("                } else if wholeDigits < 18 {\n                    whole = whole * 10 + d\n                    wholeDigits = wholeDigits + 1\n                }\n")
+    sb.append("            }\n        }\n")
+    sb.append("        var t = f\n        var w = v\n")
+    sb.append("        while w > 0 && t % 10 == 0 {\n            t = t / 10\n            w = w - 1\n        }\n")
+    sb.append("        return PluralOperands { n: f64(whole) + f64(f) / scale, i: whole, v: v, w: w, f: f, t: t, e: 0 }\n    }\n}\n\n")
+    sb.append("/// `x` modulo the whole number `m`, keeping the fraction of `x` (UTS #35: 1.5 % 10 is 1.5).\n")
+    sb.append("f64 cldrModulo(f64 x, by i64 m) {\n    let whole = i64(x)\n    return f64(whole % m) + (x - f64(whole))\n}\n\n")
+    sb.append("/// Whether `x` is a whole number from `lo` through `hi`: `=` on a range matches whole numbers only.\n")
+    sb.append("bool cldrWithin(f64 x, from i64 lo, through i64 hi) => x == f64(i64(x)) && x >= f64(lo) && x <= f64(hi)\n\n")
+
+    var sampleLines = appendPlurals(ref sb, from: cardinal, as: "cardinal")
+    let ordinalLines = appendPlurals(ref sb, from: ordinal, as: "ordinal")
+    for i in 0..ordinalLines.length {
+        sampleLines.append(ordinalLines[i])
+    }
+
+    // The samples: one row per language, type and category, the values separated by spaces.
+    var sampleLanguages = List<string>()
+    var sampleKinds = List<string>()
+    var sampleCategories = List<string>()
+    var sampleValues = List<string>()
+    for i in 0..sampleLines.length {
+        let parts = split(sampleLines[i], by: 0x09)
+        continue if parts[3] == ""
+        sampleLanguages.append(parts[0])
+        sampleKinds.append(parts[1])
+        sampleCategories.append(parts[2])
+        sampleValues.append(parts[3])
+    }
+    sb.append("/// The `@integer` and `@decimal` samples CLDR gives for each rule (ranges cut at 20 values, `…` and compact\n")
+    sb.append("/// exponent samples left out): row `i` is a language, `cardinal` or `ordinal`, a category and its values.\n")
+    sb.append($"const string[{sampleLanguages.length}] sampleLanguages = [")
+    appendStrings(ref sb, from: sampleLanguages)
+    sb.append("]\n\n")
+    sb.append($"const string[{sampleKinds.length}] sampleKinds = [")
+    appendStrings(ref sb, from: sampleKinds)
+    sb.append("]\n\n")
+    sb.append($"const string[{sampleCategories.length}] sampleCategories = [")
+    appendStrings(ref sb, from: sampleCategories)
+    sb.append("]\n\n")
+    sb.append($"const string[{sampleValues.length}] sampleValues = [")
+    appendStrings(ref sb, from: sampleValues)
+    sb.append("]\n\n")
+
+    // parentLocales.json: `parentLocale` and `plurals` as sorted (child, parent) tables; `_localeRules` in a comment.
+    var childRows = List<string>()
+    var pluralParentRows = List<string>()
+    var rules = List<string>()
+    for i in 0..parentRows.length {
+        let row = parentRows[i]
+        let p = row.position("\t") ?? panic("a row without a tab")
+        let path = row[0..p]
+        let name = path[(path.lastPosition("/") ?? -1) + 1..path.length]
+        let value = row[p + 1..row.length]
+        if path.position("/parentLocales/parentLocale/") is not null {
+            childRows.append($"{name}\t{value}")
+        } else if path.position("/parentLocales/plurals/") is not null {
+            pluralParentRows.append($"{name}\t{value}")
+        } else if path.position("/_localeRules/") is not null {
+            rules.append($"{name} = {value}")
+        }
+    }
+    childRows.sort()
+    pluralParentRows.sort()
+    let parentChildren = column(childRows, at: 0)
+    let parentParents = column(childRows, at: 1)
+    let pluralChildren = column(pluralParentRows, at: 0)
+    let pluralParents = column(pluralParentRows, at: 1)
+    assertSorted(parentChildren, for: "parentChildren")
+    assertSorted(pluralChildren, for: "pluralChildren")
+    sb.append($"// _localeRules in parentLocales.json (not used by the tables): {joined(rules, by: ", ")}\n\n")
+    sb.append("/// `parentLocale`: each child locale and its parent, sorted by child.\n")
+    sb.append($"const string[{parentChildren.length}] parentChildren = [")
+    appendStrings(ref sb, from: parentChildren)
+    sb.append("]\n\n")
+    sb.append($"const string[{parentParents.length}] parentParents = [")
+    appendStrings(ref sb, from: parentParents)
+    sb.append("]\n\n")
+    sb.append("/// `plurals` parents: the same for plural rules, sorted by child.\n")
+    sb.append($"const string[{pluralChildren.length}] pluralChildren = [")
+    appendStrings(ref sb, from: pluralChildren)
+    sb.append("]\n\n")
+    sb.append($"const string[{pluralParents.length}] pluralParents = [")
+    appendStrings(ref sb, from: pluralParents)
+    sb.append("]\n\n")
+
+    // likelySubtags.json: sorted (from, to) tables for binary search.
+    likelyRows.sort()
+    let likelyFrom = column(likelyRows, at: 0)
+    let likelyTo = column(likelyRows, at: 1)
+    assertSorted(likelyFrom, for: "likelyFrom")
+    sb.append("/// `likelySubtags`: each tag and its most likely full form, sorted by tag.\n")
+    sb.append($"const string[{likelyFrom.length}] likelyFrom = [")
+    appendStrings(ref sb, from: likelyFrom)
+    sb.append("]\n\n")
+    sb.append($"const string[{likelyTo.length}] likelyTo = [")
+    appendStrings(ref sb, from: likelyTo)
+    sb.append("]\n\n")
+
+    var scripts = List<string>()
+    for i in 0..rtlScripts.length {
+        scripts.append(rtlScripts[i])
+    }
+    assertSorted(scripts, for: "rtlScripts")
+    sb.append("/// The scripts written right to left (ISO 15924), sorted; from Unicode's Script property by direction.\n")
+    sb.append($"const string[{scripts.length}] rtlScripts = [")
+    appendStrings(ref sb, from: scripts)
+    sb.append("]\n\n")
+
+    appendAccess(ref sb)
+    let text = sb.finish()
+    Io.writeFile(target, text.bytes) catch {
+        print($"cannot write {target}")
+        return 1
+    }
+    print($"{target}: {text.bytes.length} bytes, {childRows.length} parents, {likelyFrom.length} likely subtags, {sampleValues.length} sample rows")
+    return 0
+}

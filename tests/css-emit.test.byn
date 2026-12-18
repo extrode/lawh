@@ -1,0 +1,360 @@
+// Tests for kit.css emit: the compiler pipeline, diagnostics, cascade order, sensitivity and the written source
+// (spec 005, R7, R8, R9, R11, R12, R13, R14, R17).
+import kit.css
+
+struct unique CssEmitFiles : ISheetSource {
+    List<string> names
+    List<string> texts
+
+    static CssEmitFiles make() uses alloc => CssEmitFiles { names: List<string>(), texts: List<string>() }
+
+    void add(ref this, string name, as string text) uses alloc {
+        names.append(name)
+        texts.append(text)
+    }
+
+    string? read(ref this, string path) {
+        for i in 0..names.length {
+            return texts[i] if names[i] == path
+        }
+        return null
+    }
+}
+
+/// The report of compiling `css` as the one file `st/app.css`; `null` is added when the compile failed.
+string cssEmitReport(string css) uses alloc {
+    var files = CssEmitFiles.make()
+    files.add("st/app.css", as: css)
+    var diags = Diagnostics.make()
+    let sheet = Compiler.compile("st/app.css", from: files, to: ref diags)
+    return $"{diags.format()}{sheet is null ? "failed\n" : ""}"
+}
+
+/// The two-file fixture: `base.css` has the custom properties and a rule, `app.css` imports it.
+CssEmitFiles cssEmitFixture() uses alloc {
+    var files = CssEmitFiles.make()
+    files.add("st/base.css", as: ":root { --gap: 8px; --ink: #102030; }\n@media (prefers-color-scheme: dark) { :root { --ink: #f0f0f0; } }\n.card { padding-block-start: var(--gap); color: var(--ink); }\n")
+    files.add("st/app.css", as: "@import \"base.css\";\nbutton { width: 120px; }\n.card > button.primary:hover { color: #ffffff; }\n.card:hover button { border-color: #ffffff; }\n@media (min-width: 600px) { .card { inline-size: calc(50% - 4px); } }\nbutton.x { block-size: 10px; }\n")
+    return move files
+}
+
+string cssEmitSource(ref CssEmitFiles files, as string module) uses alloc {
+    var diags = Diagnostics.make()
+    let sheet = Compiler.compile("st/app.css", from: files, to: ref diags)
+    return Emitter.write(sheet ?? return "failed", as: module)
+}
+
+/// One line per rule: `specificity order target [guards] deltas`.
+string cssEmitDump(ref CompiledSheet sheet) uses alloc {
+    var buf = StrBuf(capacity: 256)
+    for r in sheet.rules {
+        buf.append($"{r.specificity} {r.order} {r.target} [{r.guards}] {r.deltas}\n")
+    }
+    return buf.finish().copy()
+}
+
+test "a list nothing is appended to is declared with let, a filled one with var" {
+    var files = cssEmitFixture()
+    let a = cssEmitSource(ref files, as: "m")
+    assert a.contains("\n    var classes = ") && a.contains("\n    let ids = ") && a.contains("\n    var breakpoints = ")
+    assert !a.contains("\n    var ids = ")
+}
+
+test "R5 R12 rules come in cascade order with guards and variants" {
+    var files = cssEmitFixture()
+    var diags = Diagnostics.make()
+    var sheet = Compiler.compile("st/app.css", from: files, to: ref diags) ?? return
+    assert diags.format() == "st/app.css:2:10: warning: `width` is rewritten to `inline-size`.\n  fix: Write `inline-size`.\n"
+    let dump = cssEmitDump(ref sheet)
+    let want = "1 2 .own [] Delta { prop: PropId.inlineSize(), value: StyleValue.points(120.0) }\n"
+    assert dump.startsWith(want)
+    assert sheet.rules.length == 7
+    let orders = [2, 0, 1, 5, 6, 4, 3]
+    for i in 0..7 {
+        assert sheet.rules[i].order == orders[i]
+    }
+    assert sheet.rules[1].guards == "" && sheet.rules[1].deltas.startsWith("Delta { prop: PropId.paddingBlockStart(), value: StyleValue.points(8.0) }, Delta { prop: PropId.color(), value: StyleValue.tint(Rgba { r: 16, g: 32, b: 48, a: 255 }) }")
+    assert sheet.rules[2].guards == "Guard { kind: .dark, index: 0 }"
+    assert sheet.rules[2].deltas == "Delta { prop: PropId.color(), value: StyleValue.tint(Rgba { r: 240, g: 240, b: 240, a: 255 }) }"
+    assert sheet.rules[3].guards == "Guard { kind: .breakpoint, index: 0 }"
+    assert sheet.rules[3].deltas == "Delta { prop: PropId.inlineSize(), value: StyleValue.calc(50.0, by: -4.0) }"
+    assert sheet.breakpoints.length == 1 && sheet.breakpoints[0].min == 600.0 && sheet.breakpoints[0].max == -1.0
+    assert sheet.rules[5].specificity == 513 && sheet.rules[6].specificity == 769
+}
+
+test "R17 the sensitivity index lists ancestor steps per flag and class" {
+    var files = cssEmitFixture()
+    var diags = Diagnostics.make()
+    let sheet = Compiler.compile("st/app.css", from: files, to: ref diags) ?? return
+    // rule 5 is `.card:hover button` (ancestor `.card:hover`), rule 6 `.card > button.primary:hover` (ancestor `.card`)
+    assert sheet.flagSens.length == 9
+    assert sheet.flagSens[0].length == 1 && sheet.flagSens[0][0].rule == 5 && sheet.flagSens[0][0].step == 0
+    for f in 1..9 {
+        assert sheet.flagSens[f].length == 0
+    }
+    assert sheet.classSens.length == 1 && sheet.classSens[0].name == "card"
+    assert sheet.classSens[0].entries.length == 2
+    assert sheet.classSens[0].entries[0].rule == 5 && sheet.classSens[0].entries[1].rule == 6
+    assert sheet.classes.length == 3 && sheet.classes[0] == "card" && sheet.classes[1] == "primary" && sheet.classes[2] == "x"
+    assert sheet.ids.length == 0 && sheet.usesStructural == false
+}
+
+test "A7 compiling twice writes byte-identical source" {
+    var files = cssEmitFixture()
+    let a = cssEmitSource(ref files, as: "m")
+    let b = cssEmitSource(ref files, as: "m")
+    assert a.length > 0 && a == b
+    assert a.startsWith("// generated by tools/style/compile.byn — do not edit\n// module: m\n")
+    assert a.contains("public Sheet styleSheet() uses alloc {")
+}
+
+test "A7 a sheet of more than 64 rules is written in parts of 64, every rule once and in source order" {
+    var css = StrBuf(capacity: 4096)
+    for i in 0..130 {
+        css.append($".c{i} {{ block-size: {i + 1}px; }}\n")
+    }
+    var files = CssEmitFiles.make()
+    files.add("st/app.css", as: css.finish().copy())
+    let a = cssEmitSource(ref files, as: "m")
+    assert a.contains("    styleSheetPart2(ref rules)\n") && !a.contains("styleSheetPart3")
+    let b = a.bytes
+    var next = 0
+    var i64 start = 0
+    for i in 0..b.length {
+        if b[i] == 10 {
+            let line = a[start..i]
+            if line.startsWith("    rules.append(") {
+                assert line.contains($"StyleValue.points({next + 1}.0)")
+                next += 1
+            }
+            start = i + 1
+        }
+    }
+    assert next == 130
+}
+
+test "R7 a physical property is an error naming the logical one" {
+    assert cssEmitReport("button {\n  margin-left: 4px;\n}\n") == "st/app.css:2:3: error: `margin-left` is a physical property.\n  fix: Use `margin-inline-start`.\nfailed\n"
+}
+
+test "R7 width is rewritten with a warning and the compile still succeeds" {
+    assert cssEmitReport("button { width: 4px; }\n") == "st/app.css:1:10: warning: `width` is rewritten to `inline-size`.\n  fix: Write `inline-size`.\n"
+    assert cssEmitReport("button { min-height: 4px; }\n") == "st/app.css:1:10: warning: `min-height` is rewritten to `min-block-size`.\n  fix: Write `min-block-size`.\n"
+}
+
+test "R8 an unknown property names the nearest one within distance 2" {
+    assert cssEmitReport("button { colour: #fff; }\n") == "st/app.css:1:10: error: `colour` is not a property Lawh knows.\n  fix: Did you mean `color`?\nfailed\n"
+    assert cssEmitReport("button { zzzzzzzz: 1; }\n") == "st/app.css:1:10: error: `zzzzzzzz` is not a property Lawh knows.\n  fix: Check the spelling.\nfailed\n"
+}
+
+test "R9 a cut property is an error with its alternative" {
+    assert cssEmitReport("button { filter: blur(2px); }\n") == "st/app.css:1:10: error: `filter` is not supported.\n  fix: use opacity\nfailed\n"
+}
+
+test "R14 a property not supported yet says so" {
+    assert cssEmitReport("button { transform: none; }\n") == "st/app.css:1:10: error: `transform` is not supported yet.\nfailed\n"
+}
+
+test "R11 every error of the file is reported, sorted by position" {
+    let css = "button {\n  margin-top: 1px;\n  colour: red;\n}\nlist-item {\n  filter: none;\n  transform: none;\n}\n"
+    let one = "st/app.css:2:3: error: `margin-top` is a physical property.\n  fix: Use `margin-block-start`.\n"
+    let two = "st/app.css:3:3: error: `colour` is not a property Lawh knows.\n  fix: Did you mean `color`?\n"
+    let three = "st/app.css:6:3: error: `filter` is not supported.\n  fix: use opacity\n"
+    let four = "st/app.css:7:3: error: `transform` is not supported yet.\nfailed\n"
+    let want = $"{one}{two}{three}{four}"
+    assert cssEmitReport(css) == want
+}
+
+test "R11 errors of an imported file and of the entry are both reported" {
+    var files = CssEmitFiles.make()
+    files.add("st/b.css", as: "button { margin-left: 1px; }\n")
+    files.add("st/app.css", as: "@import \"b.css\";\nbutton { top: 1px; }\n")
+    var diags = Diagnostics.make()
+    let sheet = Compiler.compile("st/app.css", from: files, to: ref diags)
+    assert sheet is null
+    assert diags.errorCount() == 2
+}
+
+test "R12 a guard that cannot hold is an error per declaration (L012) and a not-supported selector is an error" {
+    assert cssEmitReport("@media (prefers-color-scheme: dark) { @media (prefers-color-scheme: light) { button { color: #fff; } } }\n") == "st/app.css:1:87: error: `color` never applies: its @media conditions dark and light cannot hold together.\n  fix: Remove one of the two @media blocks around it.\nfailed\n"
+    assert cssEmitReport("button:not(list-item) { color: #fff; }\n") == ""
+}
+
+test "R3a a property outside the sub-group is an error" {
+    assert cssEmitReport("text-input::placeholder { inline-size: 3px; }\n") == "st/app.css:1:27: error: `inline-size` does not apply in ::placeholder.\n  fix: Only color, font-family, font-size, font-weight, letter-spacing apply here; move `inline-size` to a rule for the node itself.\nfailed\n"
+}
+
+test "R2 a bad value inside a rule is reported with the file position" {
+    assert cssEmitReport("button { inline-size: red; }\n").endsWith("failed\n")
+}
+
+test "011 T2: ::part(name) and prefers-contrast are written" {
+    var files = CssEmitFiles.make()
+    files.add("st/app.css", as: "scroll-bar::part(thumb) { color: #fff; }\n@media (prefers-contrast: more) { .edge { color: #000; } }\n")
+    var diags = Diagnostics.make()
+    let sheet = Compiler.compile("st/app.css", from: files, to: ref diags) ?? return
+    assert sheet.rules.length == 2
+    assert sheet.rules[0].matcher.contains(", part: \"thumb\" }, steps: [Step { relation: .descendant, compound: Compound { role: Role.scrollBar")
+    assert sheet.rules[1].guards == "Guard { kind: .contrast, index: 0 }"
+    assert cssEmitReport("@media (prefers-contrast: less) { .a { color: #000; } }\n").contains("`less` is not a supported value of prefers-contrast.")
+}
+
+test "R17 structural, id and not-class selectors are written" {
+    var files = CssEmitFiles.make()
+    files.add("st/app.css", as: "#main:not(.quiet) > list-item:last-child { color: #fff; }\n")
+    var diags = Diagnostics.make()
+    let sheet = Compiler.compile("st/app.css", from: files, to: ref diags) ?? return
+    assert sheet.rules.length == 1 && sheet.usesStructural
+    assert sheet.rules[0].matcher.contains("kind: .lastChild")
+    assert sheet.rules[0].matcher.contains("hasId: true, id: \"main\"")
+    assert sheet.rules[0].matcher.contains("notClasses: [\"quiet\"]")
+    assert sheet.ids.length == 1 && sheet.ids[0] == "main"
+    assert sheet.classSens.length == 1 && sheet.classSens[0].name == "quiet"
+}
+
+test "R7 property names are case-insensitive, custom property names are not" {
+    assert cssEmitReport(".a { COLOR: red; Inline-Size: 10px; }") == ""
+    assert cssEmitReport(":root { --X: 1px; } .a { inline-size: var(--X); }") == ""
+    assert cssEmitReport(":root { --X: 1px; } .a { inline-size: var(--x); }").contains("`--x` is not defined here")
+}
+
+test "R3 :not(type) and :not(#id) are written and one problem of an expanded rule is reported once" {
+    var files = CssEmitFiles.make()
+    files.add("st/app.css", as: "button:not(list-item):not(#x) { color: #fff; }\n")
+    var diags = Diagnostics.make()
+    let sheet = Compiler.compile("st/app.css", from: files, to: ref diags) ?? return
+    assert diags.count() == 0 && sheet.rules.length == 1
+    assert sheet.rules[0].matcher.contains("notRoles: [Role.listItem], notIds: [\"x\"]")
+    assert sheet.ids.length == 1 && sheet.ids[0] == "x"
+    assert cssEmitReport(":is(.a, .b):not(#x) { inline-size: red; }\n")== "st/app.css:1:36: error: `red` is not a value of `inline-size`.\nfailed\n"
+    assert cssEmitReport(".a, .b { inline-size: red; }\n") == "st/app.css:1:23: error: `red` is not a value of `inline-size`.\nfailed\n"
+    let two = cssEmitReport(".a, .b, .c { inline-size: red; block-size: blue; }\n")
+    assert two == "st/app.css:1:27: error: `red` is not a value of `inline-size`.\nst/app.css:1:44: error: `blue` is not a value of `block-size`.\nfailed\n"
+}
+
+test "R12 a value that reads custom properties set under different @media conditions is an error" {
+    let both = ":root{--a:1px;--b:2px} @media (prefers-color-scheme: dark){:root{--a:10px}} @media (min-width:600px){:root{--b:20px}} .x{margin-block: var(--a) var(--b)}"
+    let want = "st/app.css:1:122: error: `margin-block` depends on custom properties set under different @media conditions that can hold together; not supported yet.\n  fix: Set those custom properties under one @media block, or under conditions that cannot hold together, such as light and dark.\nfailed\n"
+    assert cssEmitReport(both) == want
+    let nested = ":root{--a:1px;--c:var(--a);--b:2px} @media (prefers-color-scheme: dark){:root{--a:10px}} @media (min-width:600px){:root{--b:20px}} .x{margin-block: var(--c) var(--b)}"
+    assert cssEmitReport(nested).contains("depends on custom properties set under different @media conditions")
+    let one = ":root{--a:1px;--b:2px} @media (prefers-color-scheme: dark){:root{--a:10px;--b:20px}} .x{margin-block: var(--a) var(--b)}"
+    assert cssEmitReport(one) == ""
+    let apart = ":root{--a:1px;--b:2px} @media (prefers-color-scheme: dark){:root{--a:10px}} @media (min-width:600px){:root{--b:20px}} .x{margin-block: var(--a)} .y{margin-block: var(--b)}"
+    assert cssEmitReport(apart) == ""
+}
+
+/// Every rule of `css` as `guards => deltas`, one per line, in cascade order.
+string cssEmitRules(string css) uses alloc {
+    var files = CssEmitFiles.make()
+    files.add("st/app.css", as: css)
+    var diags = Diagnostics.make()
+    let sheet = Compiler.compile("st/app.css", from: files, to: ref diags) ?? return diags.format()
+    var text = StrBuf(capacity: 64)
+    for r in sheet.rules {
+        text.append($"[{r.guards}] => {r.deltas}\n")
+    }
+    return text.finish().copy()
+}
+
+string cssEmitMargin(string a, to string b) {
+    return $"Delta {{ prop: PropId.marginBlockStart(), value: StyleValue.points({a}) }}, Delta {{ prop: PropId.marginBlockEnd(), value: StyleValue.points({b}) }}"
+}
+
+string cssEmitTint(string c) {
+    return $"Delta {{ prop: PropId.color(), value: StyleValue.tint(Rgba {{ r: {c}, g: {c}, b: {c}, a: 255 }}) }}"
+}
+
+test "R12 guards that cannot hold together, or that nest, or that the rule implies, compile with the right value per guard" {
+    let theme = ":root{--ink:#000} @media (prefers-color-scheme: dark){:root{--ink:#fff}} @media (prefers-color-scheme: light){:root{--ink:#111}} .x{color:var(--ink)}"
+    assert cssEmitReport(theme) == ""
+    var files = CssEmitFiles.make()
+    files.add("st/app.css", as: theme)
+    var diags = Diagnostics.make()
+    let sheet = Compiler.compile("st/app.css", from: files, to: ref diags) ?? return
+    var dark = ""
+    var light = ""
+    for r in sheet.rules {
+        dark = r.deltas if r.guards.contains(".dark")
+        light = r.deltas if r.guards.contains(".light")
+    }
+    assert dark == cssEmitTint("255") && light == cssEmitTint("17")
+    let bp = "Guard { kind: .breakpoint, index: 0 }"
+    assert cssEmitRules(theme) == $"[] => {cssEmitTint("0")}\n[Guard {{ kind: .dark, index: 0 }}] => {dark}\n[Guard {{ kind: .light, index: 0 }}] => {light}\n"
+    let nested = ":root{--a:1px} @media (min-width:600px){:root{--a:2px}} @media (min-width:600px) and (prefers-color-scheme: dark){:root{--a:3px}} .x{margin-block:var(--a)}"
+    assert cssEmitRules(nested) == $"[] => {cssEmitMargin("1.0", to: "1.0")}\n[{bp}] => {cssEmitMargin("2.0", to: "2.0")}\n[{bp}, Guard {{ kind: .dark, index: 0 }}] => {cssEmitMargin("3.0", to: "3.0")}\n"
+    let inside = ":root{--a:1px;--b:2px} @media (min-width:600px){:root{--a:10px}} @media (prefers-color-scheme: dark){:root{--b:20px}} @media (min-width:600px){.x{margin-block:var(--a) var(--b)}}"
+    assert cssEmitRules(inside) == $"[{bp}] => {cssEmitMargin("10.0", to: "2.0")}\n[{bp}, Guard {{ kind: .dark, index: 0 }}] => {cssEmitMargin("10.0", to: "20.0")}\n"
+    let apartBps = ":root{--a:1px;--b:2px} @media (max-width:500px){:root{--a:10px}} @media (min-width:600px){:root{--b:20px}} .x{margin-block:var(--a) var(--b)}"
+    assert cssEmitReport(apartBps) == ""
+    let overlap = ":root{--a:1px;--b:2px} @media (min-width:600px){:root{--a:10px}} @media (max-width:900px){:root{--b:20px}} .x{margin-block:var(--a) var(--b)}"
+    assert cssEmitReport(overlap).contains("that can hold together")
+}
+
+test "R12 custom properties under nested breakpoints compile, the inner one winning where both hold" {
+    let bp0 = "Guard { kind: .breakpoint, index: 0 }"
+    let bp1 = "Guard { kind: .breakpoint, index: 1 }"
+    let same = ":root{--a:1px} @media (min-width:600px){:root{--a:2px}} @media (min-width:900px){:root{--a:3px}} .x{margin-block:var(--a)}"
+    assert cssEmitReport(same) == ""
+    assert cssEmitRules(same) == $"[] => {cssEmitMargin("1.0", to: "1.0")}\n[{bp0}] => {cssEmitMargin("2.0", to: "2.0")}\n[{bp1}] => {cssEmitMargin("3.0", to: "3.0")}\n"
+    let inner = ":root{--a:1px;--b:2px} @media (min-width:900px){:root{--a:10px}} @media (min-width:600px){:root{--b:20px}} .x{margin-block:var(--a) var(--b)}"
+    assert cssEmitRules(inner) == $"[] => {cssEmitMargin("1.0", to: "2.0")}\n[{bp0}] => {cssEmitMargin("1.0", to: "20.0")}\n[{bp1}] => {cssEmitMargin("10.0", to: "20.0")}\n"
+    let below = ":root{--a:1px;--b:2px} @media (max-width:500px){:root{--a:10px}} @media (max-width:800px){:root{--b:20px}} .x{margin-block:var(--a) var(--b)}"
+    assert cssEmitRules(below) == $"[] => {cssEmitMargin("1.0", to: "2.0")}\n[{bp1}] => {cssEmitMargin("1.0", to: "20.0")}\n[{bp0}] => {cssEmitMargin("10.0", to: "20.0")}\n"
+    let ruleInside = ":root{--a:1px} @media (min-width:600px){:root{--a:2px}} @media (min-width:900px){.x{margin-block:var(--a)}}"
+    assert cssEmitRules(ruleInside) == $"[{bp1}] => {cssEmitMargin("2.0", to: "2.0")}\n"
+    let crossing = ":root{--a:1px} @media (min-width:600px){:root{--a:2px}} @media (max-width:900px){:root{--a:3px}} .x{margin-block:var(--a)}"
+    assert cssEmitReport(crossing).contains("that can hold together")
+    let mixed = ":root{--a:1px} @media (min-width:600px){:root{--a:2px}} @media (min-width:60em){:root{--a:3px}} .x{margin-block:var(--a)}"
+    assert cssEmitReport(mixed).contains("must be a length in px")
+}
+
+string cssEmitManyBreakpoints(i64 count) uses alloc {
+    var css = StrBuf(capacity: count * 48)
+    for i in 0..count {
+        css.append($"@media (min-width: {i + 1}px) {{ .x {{ inline-size: 1px; }} }}\n")
+    }
+    return css.finish().copy()
+}
+
+test "R13 more distinct inline-size conditions than the run-time mask holds is an error" {
+    assert cssEmitReport(cssEmitManyBreakpoints(62)) == ""
+    let report = cssEmitReport(cssEmitManyBreakpoints(64))
+    assert report.contains("st/app.css:63:28: error: More than 62 distinct inline-size @media conditions; the run-time mask holds 62.\n")
+    assert !report.contains("st/app.css:64:")
+}
+
+i64 cssEmitCount(string text, for string needle) {
+    var i64 n = 0
+    for i in 0..(text.length - needle.length + 1) {
+        n += 1 if text[i..(i + needle.length)] == needle
+    }
+    return n
+}
+
+test "R13 the too-many-conditions error is told once however many later rules repeat a breakpoint" {
+    let again = ".y { inline-size: 1px; }\n@media (min-width: 1px) { .y { inline-size: 2px; } }\n@media (min-width: 2px) { .y { inline-size: 2px; } }\n"
+    let exact = cssEmitReport($"{cssEmitManyBreakpoints(63)}{again}")
+    assert cssEmitCount(exact, for: "More than 62") == 1
+    let over = cssEmitReport($"{cssEmitManyBreakpoints(66)}{again}")
+    assert cssEmitCount(over, for: "More than 62") == 1
+}
+
+test "R2 a length too large to emit is an error at its declaration" {
+    let fix = "  fix: Write a value between -1000000000 and 1000000000.\nfailed\n"
+    assert cssEmitReport(".a {\n  inline-size: 1e300px;\n}\n") == $"st/app.css:2:16: error: The value of `inline-size` is too large; the largest supported magnitude is 1000000000.\n{fix}"
+    assert cssEmitReport(".a { inline-size: -1e300px; }\n") == $"st/app.css:1:19: error: The value of `inline-size` is too large; the largest supported magnitude is 1000000000.\n{fix}"
+    assert cssEmitReport("@media (min-width: 1e300px) { .a { inline-size: 1px; } }\n") == $"st/app.css:1:20: error: The value of min-width is too large; the largest supported magnitude is 1000000000.\n{fix}"
+}
+
+test "R2 the largest supported length compiles unchanged" {
+    var files = CssEmitFiles.make()
+    files.add("st/app.css", as: ".a { inline-size: 1000000000px; } .b { inline-size: -1000000000px; } @media (max-width: 1000000000px) { .c { order: 1000000000; } }\n")
+    var diags = Diagnostics.make()
+    let sheet = Compiler.compile("st/app.css", from: files, to: ref diags) ?? return
+    assert diags.format() == ""
+    assert sheet.rules[0].deltas == "Delta { prop: PropId.inlineSize(), value: StyleValue.points(1000000000.0) }"
+    assert sheet.rules[1].deltas == "Delta { prop: PropId.inlineSize(), value: StyleValue.points(-1000000000.0) }"
+    assert sheet.rules[2].deltas == "Delta { prop: PropId.order(), value: StyleValue.integer(1000000000) }"
+    assert sheet.breakpoints.length == 1 && sheet.breakpoints[0].max == 1000000000.0
+}

@@ -1,0 +1,201 @@
+// kit.ui.present: a back end that draws the display list through the platform's calls
+// (docs/architecture/001-platform-boundary.md, docs/plans/2026-12-10-003-first-window.md). The host keeps only the
+// last presented frame, so a frame is sent whole (the clear colour, then each chunk in draw order) or not at all: a
+// frame with no damage at the size last sent is skipped, since the host already shows it. A box with a corner
+// radius inside its chunk's clip is one rounded-rect fill (radius and border as `RectPrim` says); any other box is its
+// border ring as four fills and its inside as one, each cut by the clip, so a rounded box the clip cuts is drawn with
+// square corners (the platform clip could cut one rounded fill instead; see work/todo.md). A chunk's further rects
+// are sent as its box is.
+// A chunk whose clip is not the whole frame is drawn between `Platform.clip` calls, so the platform cuts what
+// straddles the clip edge; an image or a path is sent when its bounds meet the clip, and a glyph when the clip is set
+// or its origin pixel lies inside the clip. A chunk with an empty clip is skipped.
+// Imports only kit.platform and kit.ui.render.contract, so it never reaches kit.ui.node.
+import kit.platform
+import kit.ui.render.contract
+
+public struct HostPresenter {
+    /// Device pixels per point: the display list is in device pixels, the platform in points.
+    public f64 scale = 1.0
+    /// The draw order of the last frame that had one; a frame with no damage at a new size redraws it.
+    List<i32> order = List<i32>()
+    /// The size of the last frame sent, and whether one was.
+    i32 sentWidth = 0
+    i32 sentHeight = 0
+    bool sentAny = false
+    /// Frames sent to the platform, and frames skipped because nothing changed.
+    public i64 sent = 0
+    public i64 skipped = 0
+    /// The platform clip set by the frame being sent, in device pixels; meaningful only while `clipOn`.
+    Rect clipSet = Rect { x: 0, y: 0, w: 0, h: 0 }
+    bool clipOn = false
+
+    /// Forgets the last frame sent, so the next one is sent whole (the host's pixels were lost, as on a scale change).
+    public void invalidate(ref this) {
+        sentAny = false
+    }
+
+    /// Call with each event the loop reads: a `resize` that is a `rescale` invalidates the last frame sent.
+    public void observe(ref this, PlatformEvent e) {
+        invalidate() if e.kind == .resize && e.rescale
+    }
+
+    public static HostPresenter make(f64 scale = 1.0) uses alloc => HostPresenter { scale: scale }
+
+    /// Sends `frame` to `p`: every chunk of `chunks` in the frame's order (the last order when the frame has none),
+    /// glyph run font `i` drawn with host handle `fonts[i]` (`FontTable.handles`), image primitives from `store`
+    /// (none drawn without one), then `present`. Sends nothing when the frame has no damage and the size of the last
+    /// frame sent, and tells `p` so (`Platform.keepFrame`).
+    public void present(ref this, Frame frame, from ReadOnlySpan<Chunk> chunks, by ReadOnlySpan<i64> fonts,
+                        to ref Platform p, ImageStore? store = null) uses alloc, console {
+        let sameSize = sentAny && frame.width == sentWidth && frame.height == sentHeight
+        if frame.damage.length == 0 && frame.order.length == 0 && sameSize {
+            skipped += 1
+            p.keepFrame()
+            return
+        }
+        sentAny = true
+        sentWidth = frame.width
+        sentHeight = frame.height
+        sent += 1
+        if frame.order.length > 0 || frame.damage.length > 0 {
+            order.clear()
+            for s in frame.order {
+                order.append(s)
+            }
+        }
+        fill(Rect { x: 0, y: 0, w: frame.width, h: frame.height }, as: frame.clear, to: ref p)
+        for s in order {
+            continue if i64(s) >= chunks.length
+            let clip = chunks[i64(s)].clip
+            continue if clip.isEmpty
+            let full = clip.x <= 0 && clip.y <= 0 && clip.x + clip.w >= frame.width && clip.y + clip.h >= frame.height
+            if full {
+                if clipOn {
+                    p.clip(null)
+                    clipOn = false
+                }
+            } else if !clipOn || clipSet != clip {
+                p.clip(points(clip))
+                clipSet = clip
+                clipOn = true
+            }
+            drawChunk(chunks[i64(s)], by: fonts, to: ref p, for: store)
+        }
+        if clipOn {
+            p.clip(null)
+            clipOn = false
+        }
+        p.present()
+    }
+
+    void drawChunk(ref this, Chunk c, by ReadOnlySpan<i64> fonts, to ref Platform p, for ImageStore? store) uses alloc, console {
+        let clipped = clipOn
+        let b = c.box
+        if b is not null {
+            drawBox(b, at: c.clip, to: ref p)
+        }
+        for rp in c.rects {
+            drawBox(rp, at: c.clip, to: ref p)
+        }
+        if store is not null {
+            for im in c.images {
+                continue if im.alpha == 0 || !store.holds(im.image) || !im.rect.intersects(c.clip)
+                let i = i64(im.image)
+                p.drawImage(store.images[i].pixels.span, at: store.images[i].width, by: store.images[i].height,
+                            to: points(im.rect), as: im.alpha)
+            }
+        }
+        for path in c.paths {
+            continue if path.fill.a == 0 || !path.bounds().intersects(c.clip)
+            p.fillPath(steps(path.commands.span), as: packed(path.fill), evenOdd: path.rule == .evenOdd)
+        }
+        for run in c.runs {
+            continue if run.color.a == 0
+            continue if i64(run.font) >= fonts.length
+            let font = fonts[i64(run.font)]
+            var glyphs = List<u32>()
+            var points = List<PlatformPoint>()
+            for g in run.glyphs {
+                continue if !clipped && !c.clip.contains((g.x + 32) >> 6, at: (g.y + 32) >> 6)
+                glyphs.append(g.glyph)
+                points.append(PlatformPoint { x: f64(g.x) / 64.0 / scale, y: f64(g.y) / 64.0 / scale })
+            }
+            p.drawGlyphs(glyphs, from: font, at: points, as: packed(run.color)) if glyphs.length > 0
+        }
+    }
+
+    /// Sends box `b` inside `clip`: one rounded-rect fill when it has a corner radius and lies inside the clip, else
+    /// its ring as four fills and its inside as one, each cut by the clip.
+    void drawBox(ref this, RectPrim b, at Rect clip, to ref Platform p) uses alloc, console {
+        if b.radius > 0 && b.rect.intersection(clip) == b.rect {
+            // The raster back end's limits: the radius at most half the shorter side, the border at least 0.
+            let half = (b.rect.w < b.rect.h ? b.rect.w : b.rect.h) / 2
+            let radius = b.radius < half ? (b.radius > 0 ? b.radius : 0) : half
+            let w = b.borderWidth > 0 ? b.borderWidth : 0
+            p.fillRoundedRect(points(b.rect), at: f64(radius) / scale, by: f64(w) / scale, as: packed(b.fill),
+                              for: packed(b.border))
+            return
+        }
+        let r = b.rect
+        let w = b.borderWidth
+        if w > 0 && b.border.a > 0 {
+            fill(Rect { x: r.x, y: r.y, w: r.w, h: w }.intersection(clip), as: b.border, to: ref p)
+            fill(Rect { x: r.x, y: r.bottom - w, w: r.w, h: w }.intersection(clip), as: b.border, to: ref p)
+            fill(Rect { x: r.x, y: r.y + w, w: w, h: r.h - 2 * w }.intersection(clip), as: b.border, to: ref p)
+            fill(Rect { x: r.right - w, y: r.y + w, w: w, h: r.h - 2 * w }.intersection(clip), as: b.border, to: ref p)
+        }
+        let inset = w > 0 ? w : 0
+        fill(Rect { x: r.x + inset, y: r.y + inset, w: r.w - 2 * inset, h: r.h - 2 * inset }.intersection(clip),
+             as: b.fill, to: ref p)
+    }
+
+    /// `r` (device pixels) in points.
+    PlatformRect points(Rect r) => PlatformRect { x: f64(r.x) / scale, y: f64(r.y) / scale, w: f64(r.w) / scale,
+                                                  h: f64(r.h) / scale }
+
+    /// `commands` (26.6 device pixels) as platform steps in points; a quadratic curve becomes the cubic that
+    /// traces it.
+    List<PlatformPathStep> steps(ReadOnlySpan<PathCommand> commands) uses alloc {
+        var list = List<PlatformPathStep>()
+        let k = 64.0 * scale
+        let zero = PlatformPoint { x: 0.0, y: 0.0 }
+        var current = zero
+        var start = zero
+        for c in commands {
+            let end = PlatformPoint { x: f64(c.x) / k, y: f64(c.y) / k }
+            if c.verb == .close {
+                list.append(PlatformPathStep { verb: .close, point: start, control1: zero, control2: zero })
+                current = start
+                continue
+            }
+            if c.verb == .moveTo {
+                list.append(PlatformPathStep { verb: .moveTo, point: end, control1: zero, control2: zero })
+                start = end
+            } else if c.verb == .lineTo {
+                list.append(PlatformPathStep { verb: .lineTo, point: end, control1: zero, control2: zero })
+            } else if c.verb == .quadTo {
+                let q = PlatformPoint { x: f64(c.cx1) / k, y: f64(c.cy1) / k }
+                list.append(PlatformPathStep { verb: .cubicTo, point: end,
+                                               control1: PlatformPoint { x: current.x + (q.x - current.x) * 2.0 / 3.0,
+                                                                         y: current.y + (q.y - current.y) * 2.0 / 3.0 },
+                                               control2: PlatformPoint { x: end.x + (q.x - end.x) * 2.0 / 3.0,
+                                                                         y: end.y + (q.y - end.y) * 2.0 / 3.0 } })
+            } else {
+                list.append(PlatformPathStep { verb: .cubicTo, point: end,
+                                               control1: PlatformPoint { x: f64(c.cx1) / k, y: f64(c.cy1) / k },
+                                               control2: PlatformPoint { x: f64(c.cx2) / k, y: f64(c.cy2) / k } })
+            }
+            current = end
+        }
+        return list
+    }
+
+    /// Fills `r` (device pixels) unless it is empty or `c` is transparent.
+    void fill(ref this, Rect r, as Rgba c, to ref Platform p) uses alloc, console {
+        return if r.isEmpty || c.a == 0
+        p.fillRect(points(r), as: packed(c))
+    }
+}
+
+/// `c` as 0xRRGGBBAA.
+u32 packed(Rgba c) => u32(c.r) << 24 | u32(c.g) << 16 | u32(c.b) << 8 | u32(c.a)

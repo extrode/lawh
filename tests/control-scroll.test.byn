@@ -1,0 +1,478 @@
+// Tests of the scroll view and the standalone scroll bar (spec 011 R6, R11, plan step 8): wheel, thumb drag, page click
+// and keys move a view and ask a standalone bar; offsets clamp; the bar shows the offset the app sets, in the next
+// frame and with no frame between; the range capability is published for both.
+import kit.locale
+import kit.platform
+import kit.ui.access
+import kit.ui.control
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.style
+import kit.ui.testkit
+
+/// A rule giving the nodes `role` (or, with `part`, those parts) `deltas`.
+StyleRule ssRule(Role? role, for string part, as move List<Delta> deltas, at i32 order) uses alloc {
+    let subject = Compound { role: role, classes: List<Symbol>(), notClasses: List<Symbol>(), hasId: false, id: "",
+                             flags: 0, notFlags: 0, structural: List<StructTest>(), part: part }
+    return StyleRule { matcher: Matcher { subject: move subject, steps: List<Step>() }, specificity: 1, order: order,
+                       target: .own, guards: List<Guard>(), deltas: move deltas }
+}
+
+/// `prop` as points.
+Delta ssPoints(i32 prop, to f64 v) => Delta { prop: prop, value: StyleValue.points(v) }
+
+/// A bar rule: absolute, `size` by `cross`, its start at `x`, `y`.
+List<Delta> ssBar(f64 width, by f64 height, at f64 x, to f64 y) uses alloc {
+    var d = List<Delta>()
+    d.append(Delta { prop: PropId.position(), value: StyleValue.keyword(2) })
+    d.append(ssPoints(PropId.inlineSize(), to: width))
+    d.append(ssPoints(PropId.blockSize(), to: height))
+    d.append(ssPoints(PropId.insetInlineStart(), to: x))
+    d.append(ssPoints(PropId.insetBlockStart(), to: y))
+    return d
+}
+
+/// A sheet for a 100 by 100 view over 400 by 300 content, its block bar at x 90 (10 wide, 100 tall) and its inline bar
+/// at y 90 (100 wide, 10 tall); a thumb is filled 0x123456.
+Sheet ssSheet() uses alloc => ssSheetOf(400.0, by: 300.0)
+
+/// `ssSheet` with content `cw` by `ch`.
+Sheet ssSheetOf(f64 cw, by f64 ch) uses alloc {
+    var flagSens = List<List<SensEntry>>()
+    for _ in StateFlag.values {
+        flagSens.append(List<SensEntry>())
+    }
+    var rules = List<StyleRule>()
+    var view = List<Delta>()
+    view.append(ssPoints(PropId.inlineSize(), to: 100.0))
+    view.append(ssPoints(PropId.blockSize(), to: 100.0))
+    rules.append(ssRule(Role.scrollView, for: "", as: move view, at: 0))
+    var content = List<Delta>()
+    content.append(ssPoints(PropId.inlineSize(), to: cw))
+    content.append(ssPoints(PropId.blockSize(), to: ch))
+    rules.append(ssRule(null, for: "content", as: move content, at: 1))
+    rules.append(ssRule(null, for: "bar-block", as: ssBar(10.0, by: 100.0, at: 90.0, to: 0.0), at: 2))
+    rules.append(ssRule(null, for: "bar-inline", as: ssBar(100.0, by: 10.0, at: 0.0, to: 90.0), at: 3))
+    var thumb = List<Delta>()
+    thumb.append(Delta { prop: PropId.backgroundColor(), value: StyleValue.tint(Rgba { r: 18, g: 52, b: 86, a: 255 }) })
+    rules.append(ssRule(null, for: "thumb", as: move thumb, at: 4))
+    return Sheet { classes: List<Symbol>(), ids: List<Symbol>(), breakpoints: List<Breakpoint>(), rules: move rules,
+                   flagSens: move flagSens, classSens: List<ClassSens>(), usesStructural: false }
+}
+
+/// The control events of `p` still queued, as `key source x y`.
+List<string> ssPosted(ref Platform p) uses alloc, console, suspend {
+    var got = List<string>()
+    while true {
+        let e = p.nextEvent()
+        break if e.kind == .quit
+        got.append($"{e.key} {e.source} {e.x} {e.y}") if e.kind == .control
+    }
+    return got
+}
+
+/// A ready window 200 by 200.
+Platform ssPlatform(ref Ui ui) uses alloc, console, suspend {
+    var p = UiTest.fake("", at: 200.0, by: 200.0)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    ui.frame(to: ref p)
+    return p
+}
+
+/// Gives `e` to `ui` and draws the frame after it.
+bool ssSend(ref Ui ui, from PlatformEvent e, to ref Platform p) uses alloc, console, suspend {
+    let used = ui.handle(e, to: ref p)
+    ui.frame(to: ref p)
+    return used
+}
+
+PlatformEvent ssWheel(f64 dx, by f64 dy, at f64 x, to f64 y) => PlatformEvent { kind: .scroll, dx: dx, dy: dy, x: x, y: y, precise: true }
+
+PlatformEvent ssKey(string key) => PlatformEvent { kind: .key, key: key }
+
+bool ssNear(f64 a, to f64 b) => a - b < 1.0 && b - a < 1.0
+
+/// Where the thumb (the 0x123456 fill) is in the last frame drawn: its top, its height, its left and its width; all -1
+/// when none is drawn.
+PlatformRect ssThumb(ref Platform p) uses alloc {
+    let frames = UiTest.frames(p.calls.span)
+    let r = frames[frames.length - 1].rects(0x123456ff)
+    return r.length > 0 ? r[0] : PlatformRect { x: -1.0, y: -1.0, w: -1.0, h: -1.0 }
+}
+
+/// Every top of the thumb across all the frames drawn, in order, repeats dropped.
+List<f64> ssTops(ref Platform p) uses alloc {
+    var tops = List<f64>()
+    for f in UiTest.frames(p.calls.span) {
+        let r = f.rects(0x123456ff)
+        continue if r.length == 0
+        tops.append(r[0].y) if tops.length == 0 || !ssNear(tops[tops.length - 1], to: r[0].y)
+    }
+    return tops
+}
+
+/// Every node has a box at the origin.
+struct SsBoxes : IAxBoxes {
+    public AxFrame? frame(ref this, NodeId id) => AxFrame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }
+}
+
+/// The range capability `ui`'s accessibility tree reports for `node`, or null.
+AxRange? ssRange(ref Ui ui, for NodeId node) uses alloc {
+    var boxes = SsBoxes {}
+    for n in ui.table.axTree(through: boxes, for: List<AxText>()) {
+        return n.caps.range if n.id == node
+    }
+    return null
+}
+
+test "scroll view: a scrollView node with a content part and two bars, a tab stop; the thumb is 1/3 the track at the start" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let view = ui.scrollView(to: ui.root)
+    assert (ui.table.role(view) catch Role.generic) == .scrollView
+    assert ui.behaviour(view) == .scroll
+    let content = ui.part(view, as: "content") ?? panic("no content")
+    let bar = ui.part(view, as: "bar-block") ?? panic("no bar")
+    assert (ui.table.role(bar) catch Role.generic) == .scrollBar
+    assert ui.behaviour(bar) == .none
+    assert (ui.part(bar, as: "thumb") is not null)
+    var p = ssPlatform(ref ui)
+    let t = ssThumb(ref p)
+    assert t.x == 90.0 && t.y == 0.0 && t.w == 10.0
+    assert ssNear(t.h, to: 100.0 / 3.0)
+    assert ui.scrollOffset(view) == 0.0
+    assert ssRange(ref ui, for: bar) is not null
+    assert ui.box(content).y == 0
+}
+
+test "scroll view: the wheel scrolls by the delta, moving the content and the thumb, and posts one scroll" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let view = ui.scrollView(to: ui.root)
+    let content = ui.part(view, as: "content") ?? panic("no content")
+    var p = ssPlatform(ref ui)
+    assert ssSend(ref ui, from: ssWheel(0.0, by: -30.0, at: 50.0, to: 50.0), to: ref p)
+    assert ui.scrollOffset(view) == 30.0
+    assert ui.scrollOffset(view, horizontal: true) == 0.0
+    assert ui.box(content).y == -30
+    // Room 66.67 of 200: 30 is 10 down the track.
+    assert ssNear(ssThumb(ref p).y, to: 10.0)
+    let got = ssPosted(ref p)
+    assert got.length == 1
+    assert got[0] == $"scroll {Access.key(view)} 0 30"
+    // Sideways: dx -50 scrolls the inline bar.
+    assert ssSend(ref ui, from: ssWheel(-50.0, by: 0.0, at: 50.0, to: 50.0), to: ref p)
+    assert ui.scrollOffset(view, horizontal: true) == 50.0
+    assert ui.scrollOffset(view) == 30.0
+}
+
+test "scroll view: the offset clamps to 0 through content less viewport, and a wheel at the end is not used" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let view = ui.scrollView(to: ui.root)
+    var p = ssPlatform(ref ui)
+    assert !ssSend(ref ui, from: ssWheel(0.0, by: 25.0, at: 50.0, to: 50.0), to: ref p)
+    assert ssSend(ref ui, from: ssWheel(0.0, by: -500.0, at: 50.0, to: 50.0), to: ref p)
+    assert ui.scrollOffset(view) == 200.0
+    assert !ssSend(ref ui, from: ssWheel(0.0, by: -10.0, at: 50.0, to: 50.0), to: ref p)
+    assert ssNear(ssThumb(ref p).y + ssThumb(ref p).h, to: 100.0)
+    assert ssSend(ref ui, from: ssWheel(0.0, by: 900.0, at: 50.0, to: 50.0), to: ref p)
+    assert ui.scrollOffset(view) == 0.0
+    ui.scrollTo(view, at: -5.0, by: 999.0)
+    assert ui.scrollOffset(view, horizontal: true) == 0.0
+    assert ui.scrollOffset(view) == 200.0
+    assert !ssSend(ref ui, from: ssWheel(0.0, by: -5.0, at: 150.0, to: 150.0), to: ref p)
+}
+
+test "scroll view: dragging the thumb maps linearly to the offset, and letting go ends the drag" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let view = ui.scrollView(to: ui.root)
+    var p = ssPlatform(ref ui)
+    // The thumb is 33.33 long from 0; take hold 10 down it.
+    assert ssSend(ref ui, from: PlatformEvent { kind: .mouseDown, x: 95.0, y: 10.0 }, to: ref p)
+    assert ui.scrollOffset(view) == 0.0
+    assert ssSend(ref ui, from: PlatformEvent { kind: .mouseMove, x: 95.0, y: 43.33 }, to: ref p)
+    assert ssNear(ui.scrollOffset(view), to: 100.0 / 1.0) || (ui.scrollOffset(view) > 99.0 && ui.scrollOffset(view) < 101.0)
+    assert ssSend(ref ui, from: PlatformEvent { kind: .mouseMove, x: 95.0, y: 76.67 }, to: ref p)
+    assert ui.scrollOffset(view) > 199.0
+    // Past the end holds at the end; back to the start.
+    assert ssSend(ref ui, from: PlatformEvent { kind: .mouseMove, x: 95.0, y: 150.0 }, to: ref p)
+    assert ui.scrollOffset(view) == 200.0
+    assert ssSend(ref ui, from: PlatformEvent { kind: .mouseMove, x: 95.0, y: -20.0 }, to: ref p)
+    assert ui.scrollOffset(view) == 0.0
+    let _ = ssSend(ref ui, from: PlatformEvent { kind: .mouseUp, x: 95.0, y: 40.0 }, to: ref p)
+    assert ui.table.flag(.focused, for: view) catch false
+    let _ = ssSend(ref ui, from: PlatformEvent { kind: .mouseMove, x: 95.0, y: 60.0 }, to: ref p)
+    assert ui.scrollOffset(view) == 0.0
+}
+
+test "scroll view: a click in the track pages one viewport towards it" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let view = ui.scrollView(to: ui.root)
+    var p = ssPlatform(ref ui)
+    assert ssSend(ref ui, from: PlatformEvent { kind: .mouseDown, x: 95.0, y: 80.0 }, to: ref p)
+    let _ = ssSend(ref ui, from: PlatformEvent { kind: .mouseUp, x: 95.0, y: 80.0 }, to: ref p)
+    assert ui.scrollOffset(view) == 100.0
+    // The thumb now spans 33.3 to 66.7: below it pages down again, above it pages up.
+    assert ssSend(ref ui, from: PlatformEvent { kind: .mouseDown, x: 95.0, y: 85.0 }, to: ref p)
+    let _ = ssSend(ref ui, from: PlatformEvent { kind: .mouseUp, x: 95.0, y: 85.0 }, to: ref p)
+    assert ui.scrollOffset(view) == 200.0
+    assert ssSend(ref ui, from: PlatformEvent { kind: .mouseDown, x: 95.0, y: 5.0 }, to: ref p)
+    let _ = ssSend(ref ui, from: PlatformEvent { kind: .mouseUp, x: 95.0, y: 5.0 }, to: ref p)
+    assert ui.scrollOffset(view) == 100.0
+    assert ssPosted(ref p).length == 3
+}
+
+test "scroll view: focused, arrows move a line, Page Up and Down a viewport, Home and End the ends; others pass on" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let view = ui.scrollView(to: ui.root)
+    var p = ssPlatform(ref ui)
+    assert !ssSend(ref ui, from: ssKey("down"), to: ref p)
+    assert ssSend(ref ui, from: ssKey("tab"), to: ref p)
+    assert ui.table.flag(.focusVisible, for: view) catch false
+    assert ssSend(ref ui, from: ssKey("down"), to: ref p)
+    assert ui.scrollOffset(view) == 40.0
+    assert ssSend(ref ui, from: ssKey("pagedown"), to: ref p)
+    assert ui.scrollOffset(view) == 140.0
+    assert ssSend(ref ui, from: ssKey("end"), to: ref p)
+    assert ui.scrollOffset(view) == 200.0
+    assert !ssSend(ref ui, from: ssKey("down"), to: ref p)
+    assert ssSend(ref ui, from: ssKey("up"), to: ref p)
+    assert ui.scrollOffset(view) == 160.0
+    assert ssSend(ref ui, from: ssKey("pageup"), to: ref p)
+    assert ui.scrollOffset(view) == 60.0
+    assert ssSend(ref ui, from: ssKey("home"), to: ref p)
+    assert ui.scrollOffset(view) == 0.0
+    assert ssSend(ref ui, from: ssKey("right"), to: ref p)
+    assert ui.scrollOffset(view, horizontal: true) == 40.0
+    assert ui.scrollOffset(view) == 0.0
+    assert ssSend(ref ui, from: ssKey("left"), to: ref p)
+    assert ui.scrollOffset(view, horizontal: true) == 0.0
+    assert !ssSend(ref ui, from: ssKey("a"), to: ref p)
+    assert !ssSend(ref ui, from: PlatformEvent { kind: .text, text: " " }, to: ref p)
+}
+
+test "scroll bar: a user action posts the offset asked and the bar stays; the offset the app sets is shown in the next frame, none between" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let bar = ui.scrollBar(to: ui.root)
+    assert ui.behaviour(bar) == .range
+    ui.setScrollRange(bar, for: 1000.0, by: 100.0)
+    var p = ssPlatform(ref ui)
+    // Track 100, thumb 24 (the least), room 76.
+    assert ssNear(ssThumb(ref p).h, to: 24.0)
+    assert ssNear(ssThumb(ref p).y, to: 0.0)
+    assert ssSend(ref ui, from: ssWheel(0.0, by: -50.0, at: 95.0, to: 50.0), to: ref p)
+    assert ui.scrollOffset(bar) == 0.0
+    assert ssNear(ssThumb(ref p).y, to: 0.0)
+    var got = ssPosted(ref p)
+    assert got.length == 1
+    assert got[0] == $"scroll {Access.key(bar)} 0 50"
+    // The app takes 40 of the 50 asked.
+    ui.setScrollOffset(bar, to: 40.0)
+    ui.frame(to: ref p)
+    assert ssNear(ssThumb(ref p).y, to: 76.0 * 40.0 / 900.0)
+    assert ui.scrollOffset(bar) == 40.0
+    // Never at the asked place, nor anywhere but the old and the adjusted ones.
+    let tops = ssTops(ref p)
+    assert tops.length == 2
+    assert ssNear(tops[0], to: 0.0) && ssNear(tops[1], to: 76.0 * 40.0 / 900.0)
+    assert ssPosted(ref p).length == 0
+    // Asking is relative to what the app set.
+    assert ssSend(ref ui, from: ssWheel(0.0, by: -10.0, at: 95.0, to: 50.0), to: ref p)
+    got = ssPosted(ref p)
+    assert got.length == 1 && got[0] == $"scroll {Access.key(bar)} 0 50"
+}
+
+test "scroll bar: thumb drag and track click ask, linear and by one viewport, and never move the bar; keys when focused" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let bar = ui.scrollBar(to: ui.root)
+    ui.setScrollRange(bar, for: 1000.0, by: 100.0)
+    var p = ssPlatform(ref ui)
+    // Take hold of the thumb 10 down, then drag to 48: start 38 of room 76 is half of 900.
+    assert ssSend(ref ui, from: PlatformEvent { kind: .mouseDown, x: 95.0, y: 10.0 }, to: ref p)
+    assert ui.table.flag(.focused, for: bar) catch false
+    assert ssSend(ref ui, from: PlatformEvent { kind: .mouseMove, x: 95.0, y: 48.0 }, to: ref p)
+    let _ = ssSend(ref ui, from: PlatformEvent { kind: .mouseUp, x: 95.0, y: 48.0 }, to: ref p)
+    var got = ssPosted(ref p)
+    assert got.length == 1
+    assert got[0] == $"scroll {Access.key(bar)} 0 450"
+    assert ssNear(ssThumb(ref p).y, to: 0.0)
+    // A click in the track below the thumb asks one viewport on.
+    assert ssSend(ref ui, from: PlatformEvent { kind: .mouseDown, x: 95.0, y: 60.0 }, to: ref p)
+    let _ = ssSend(ref ui, from: PlatformEvent { kind: .mouseUp, x: 95.0, y: 60.0 }, to: ref p)
+    got = ssPosted(ref p)
+    assert got.length == 1 && got[0] == $"scroll {Access.key(bar)} 0 100"
+    // Keys, the bar being focused: the app has taken 100.
+    ui.setScrollOffset(bar, to: 100.0)
+    assert ssSend(ref ui, from: ssKey("down"), to: ref p)
+    assert ssSend(ref ui, from: ssKey("pagedown"), to: ref p)
+    assert ssSend(ref ui, from: ssKey("end"), to: ref p)
+    assert ssSend(ref ui, from: ssKey("pageup"), to: ref p)
+    assert !ssSend(ref ui, from: ssKey("right"), to: ref p)
+    got = ssPosted(ref p)
+    assert got.length == 4
+    assert got[0] == $"scroll {Access.key(bar)} 0 140"
+    assert got[1] == $"scroll {Access.key(bar)} 0 200"
+    assert got[2] == $"scroll {Access.key(bar)} 0 900"
+    assert got[3] == $"scroll {Access.key(bar)} 0 0"
+    assert ui.scrollOffset(bar) == 100.0
+}
+
+test "scroll bar: a horizontal bar asks in x; the offset clamps to the model; a disabled bar is not used" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let bar = ui.scrollBar(to: ui.root, horizontal: true)
+    ui.setScrollRange(bar, for: 300.0, by: 100.0)
+    var p = ssPlatform(ref ui)
+    ui.setScrollOffset(bar, to: 999.0)
+    assert ui.scrollOffset(bar) == 200.0
+    assert ssSend(ref ui, from: ssWheel(60.0, by: 0.0, at: 50.0, to: 95.0), to: ref p)
+    let got = ssPosted(ref p)
+    assert got.length == 1 && got[0] == $"scroll {Access.key(bar)} 140 0"
+    ui.setEnabled(bar, to: false)
+    assert !ssSend(ref ui, from: ssWheel(60.0, by: 0.0, at: 50.0, to: 95.0), to: ref p)
+    assert !ssSend(ref ui, from: PlatformEvent { kind: .mouseDown, x: 50.0, y: 95.0 }, to: ref p)
+    assert ssPosted(ref p).length == 0
+    ui.setEnabled(bar, to: true)
+    ui.setScrollRange(bar, for: 120.0, by: 100.0)
+    assert ui.scrollOffset(bar) == 20.0
+}
+
+test "scroll bar: content that fits shows no thumb and takes no scroll" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let bar = ui.scrollBar(to: ui.root)
+    ui.setScrollRange(bar, for: 80.0, by: 100.0)
+    var p = ssPlatform(ref ui)
+    assert ssThumb(ref p).x == -1.0
+    assert !ssSend(ref ui, from: ssWheel(0.0, by: -50.0, at: 95.0, to: 50.0), to: ref p)
+    assert ssPosted(ref p).length == 0
+}
+
+test "scroll bar: a thumb never shrinks below the minimum length" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let bar = ui.scrollBar(to: ui.root)
+    ui.setScrollRange(bar, for: 100000.0, by: 100.0)
+    var p = ssPlatform(ref ui)
+    assert ssNear(ssThumb(ref p).h, to: 24.0)
+}
+
+test "scroll: the range capability holds min 0, max content less viewport and the offset, for a standalone bar and a view's bars" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let bar = ui.scrollBar(to: ui.root)
+    let view = ui.scrollView(to: ui.root)
+    let block = ui.part(view, as: "bar-block") ?? panic("no bar")
+    let inline = ui.part(view, as: "bar-inline") ?? panic("no bar")
+    ui.setScrollRange(bar, for: 1000.0, by: 100.0)
+    ui.setScrollOffset(bar, to: 40.0)
+    var p = ssPlatform(ref ui)
+    var r = ssRange(ref ui, for: bar) ?? panic("no range")
+    assert r.low == 0.0 && r.high == 900.0 && r.now == 40.0
+    r = ssRange(ref ui, for: block) ?? panic("no range")
+    assert r.low == 0.0 && r.high == 200.0 && r.now == 0.0
+    r = ssRange(ref ui, for: inline) ?? panic("no range")
+    assert r.high == 300.0
+    ui.scrollTo(view, at: 70.0, by: 120.0)
+    ui.frame(to: ref p)
+    r = ssRange(ref ui, for: block) ?? panic("no range")
+    assert r.now == 120.0
+    r = ssRange(ref ui, for: inline) ?? panic("no range")
+    assert r.now == 70.0
+    // The same, as the publisher takes it.
+    var boxes = SsBoxes {}
+    var found = 0
+    for n in Access.nodes(ui.table.axTree(through: boxes, for: List<AxText>())) {
+        continue unless n.key == Access.key(bar)
+        found += 1
+        assert n.hasRange && n.rangeLow == 0.0 && n.rangeHigh == 900.0 && n.rangeNow == 40.0
+    }
+    assert found == 1
+    assert ssRange(ref ui, for: view) is null
+}
+
+/// A sink recording each range set as `range <handle> <low> <high> <now>` and each value note.
+struct SsSink : IAxSink {
+    List<string> log
+    i64 next = 0
+
+    public i64 make(ref this, PlatformAxNode node, for i64 parent) uses alloc {
+        next += 1
+        return next
+    }
+
+    public void set(ref this, AxField field, for i64 handle, from PlatformAxNode node, at PlatformRect local) uses alloc {
+        log.append($"range {handle} {node.rangeLow} {node.rangeHigh} {node.rangeNow}") if field == .range
+    }
+
+    public void attach(ref this, List<i64> children, to i64 parent) uses alloc {}
+
+    public void drop(ref this, i64 handle) uses alloc {}
+
+    public void post(ref this, AxNote note, to i64 handle) uses alloc {
+        log.append($"value {handle}") if note == .value
+    }
+}
+
+test "scroll: the publisher sets a range element's bounds and value when made and when the value changes, not otherwise" {
+    var nodes = List<PlatformAxNode>()
+    nodes.append(PlatformAxNode { key: 0, parent: -1, role: "AXWindow", frame: PlatformRect { x: 0.0, y: 0.0, w: 200.0, h: 100.0 } })
+    nodes.append(PlatformAxNode { key: 1, parent: 0, role: "AXScrollBar", frame: PlatformRect { x: 0.0, y: 0.0, w: 10.0, h: 100.0 },
+                                  hasRange: true, rangeLow: 0.0, rangeHigh: 900.0, rangeNow: 40.0 })
+    var order = List<i64>()
+    order.append(0)
+    order.append(1)
+    var sink = SsSink { log: List<string>() }
+    var pub = AxPublisher.make()
+    pub.publish(nodes, by: order.span, through: sink)
+    assert sink.log.length == 1
+    assert sink.log[0] == "range 1 0 900 40"
+    pub.publish(nodes, by: order.span, through: sink)
+    assert sink.log.length == 1
+    nodes[1].rangeNow = 60.0
+    pub.publish(nodes, by: order.span, through: sink)
+    assert sink.log.length == 3
+    assert sink.log[1] == "range 1 0 900 60"
+    assert sink.log[2] == "value 1"
+}
+
+test "scroll view: a key a focused button inside it does not use goes to the view; the button's own keys stay its" {
+    var ui = Ui.make(ssSheet(), by: GlyphSource.synthetic())
+    let view = ui.scrollView(to: ui.root)
+    let content = ui.part(view, as: "content") ?? panic("no content")
+    let b = ui.button(Text.verbatim("B"), to: content)
+    var p = ssPlatform(ref ui)
+    ui.focus(b, by: true)
+    assert ssSend(ref ui, from: ssKey("down"), to: ref p)
+    assert ui.scrollOffset(view) == 40.0
+    assert !ssSend(ref ui, from: ssKey("a"), to: ref p)
+    assert ssSend(ref ui, from: PlatformEvent { kind: .text, text: " " }, to: ref p)
+    assert ui.scrollOffset(view) == 40.0
+    assert ssPosted(ref p).length >= 1
+}
+
+test "scroll view: content that fits shows no thumb, its bars are disabled and the wheel and keys scroll nothing" {
+    var ui = Ui.make(ssSheetOf(80.0, by: 60.0), by: GlyphSource.synthetic())
+    let view = ui.scrollView(to: ui.root)
+    let block = ui.part(view, as: "bar-block") ?? panic("no bar")
+    let inline = ui.part(view, as: "bar-inline") ?? panic("no bar")
+    var p = ssPlatform(ref ui)
+    assert ssThumb(ref p).x == -1.0
+    assert ui.table.flag(.disabled, for: block) catch false
+    assert ui.table.flag(.disabled, for: inline) catch false
+    assert !ssSend(ref ui, from: ssWheel(-30.0, by: -30.0, at: 50.0, to: 50.0), to: ref p)
+    assert ssSend(ref ui, from: ssKey("tab"), to: ref p)
+    assert !ssSend(ref ui, from: ssKey("down"), to: ref p)
+    assert !ssSend(ref ui, from: ssKey("end"), to: ref p)
+    assert ui.scrollOffset(view) == 0.0 && ui.scrollOffset(view, horizontal: true) == 0.0
+    assert ssPosted(ref p).length == 0
+    let r = ssRange(ref ui, for: block) ?? panic("no range")
+    assert r.high == 0.0 && r.now == 0.0
+}
+
+test "scroll view: content that overflows one way only enables that bar" {
+    var ui = Ui.make(ssSheetOf(80.0, by: 300.0), by: GlyphSource.synthetic())
+    let view = ui.scrollView(to: ui.root)
+    let block = ui.part(view, as: "bar-block") ?? panic("no bar")
+    let inline = ui.part(view, as: "bar-inline") ?? panic("no bar")
+    var p = ssPlatform(ref ui)
+    assert !(ui.table.flag(.disabled, for: block) catch true)
+    assert ui.table.flag(.disabled, for: inline) catch false
+    assert !ssSend(ref ui, from: ssWheel(-30.0, by: 0.0, at: 50.0, to: 50.0), to: ref p)
+    assert ssSend(ref ui, from: ssWheel(0.0, by: -30.0, at: 50.0, to: 50.0), to: ref p)
+    assert ui.scrollOffset(view) == 30.0
+}

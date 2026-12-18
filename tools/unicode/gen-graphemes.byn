@@ -1,0 +1,335 @@
+#!/usr/bin/env bayan
+// Generates the Unicode tables of kit.ui.text (spec 002, R7) from the vendored Unicode data files.
+//
+//   bayan run tools/unicode/gen-graphemes.byn [--ucd <dir>] [--out <dir>] [--tests <dir>] [--golden <file>]
+//
+// --ucd     the Unicode data directory (default testdata/unicode/18.0.0): auxiliary/GraphemeBreakProperty.txt,
+//           auxiliary/GraphemeBreakTest.txt, emoji/emoji-data.txt, EastAsianWidth.txt, DerivedCoreProperties.txt
+// --out     where the module's tables go (default src/kit/ui/text): grapheme-tables.byn, width-tables.byn
+// --tests   where the test data goes (default tests): grapheme-break-cases.test.byn, width-golden.test.byn
+// --golden  the width golden table (default testdata/width/width-golden.txt)
+//
+// The output depends only on the input bytes: same inputs, byte-identical files. The Unicode version is read from the
+// first line of GraphemeBreakProperty.txt (`# GraphemeBreakProperty-18.0.0.txt`) and recorded in the tables.
+// Exit 0 on success, 1 when an input cannot be read or parsed or an output cannot be written, 2 on bad usage.
+
+/// One past the last code point.
+const i64 codeSpace = 0x110000
+
+/// Grapheme_Cluster_Break values, in the numbering graphemes.byn uses.
+const string[14] gcbNames = [
+    "Other", "CR", "LF", "Control", "Extend", "ZWJ", "Regional_Indicator", "Prepend", "SpacingMark", "L", "V", "T",
+    "LV", "LVT",
+]
+
+/// The data part of a UCD line, comment removed and trimmed; "" for a comment (`# @missing:` included) or blank line.
+string dataOf(string line) {
+    let t = line.trimmed()
+    let hash = t.position("#") ?? t.length
+    return t[0..hash].trimmed()
+}
+
+/// The data part of a `# @missing:` line (a default value for a range), "" for any other line.
+string missingOf(string line) {
+    let t = line.trimmed()
+    return t.startsWith("# @missing:") ? t[11..t.length].trimmed() : ""
+}
+
+/// The fields of a data part split on `;`, each trimmed, at most four.
+struct Fields {
+    string a = ""
+    string b = ""
+    string c = ""
+    i64 count = 0
+}
+
+Fields fieldsOf(string data) {
+    var f = Fields {}
+    for part in data.parts(by: ';') {
+        let p = part.trimmed()
+        if f.count == 0 {
+            f.a = p
+        } else if f.count == 1 {
+            f.b = p
+        } else if f.count == 2 {
+            f.c = p
+        }
+        f.count += 1
+    }
+    return f
+}
+
+/// A code point range `XXXX` or `XXXX..YYYY`, inclusive; `first` is -1 when the text is not one.
+struct Range {
+    i64 first
+    i64 last
+}
+
+Range rangeOf(string text) {
+    let at = text.position("..") ?? -1
+    if at < 0 {
+        let v = i64.tryParse(text, as: .hex) ?? return Range { first: -1, last: -1 }
+        return Range { first: v, last: v }
+    }
+    let a = i64.tryParse(text[0..at], as: .hex) ?? return Range { first: -1, last: -1 }
+    let b = i64.tryParse(text[at + 2..text.length], as: .hex) ?? return Range { first: -1, last: -1 }
+    return Range { first: a, last: b }
+}
+
+/// The text of `path`, or null when it cannot be read or is not UTF-8.
+string? readText(string path) uses fs, alloc {
+    let bytes = Io.readFile(path) catch return null
+    let text = Utf8.tryDecode(bytes.span) ?? return null
+    return text.copy()
+}
+
+/// A per-code-point byte table, all `fill`.
+List<u8> table(u8 fill) uses alloc {
+    var t = List<u8>()
+    for i in 0..codeSpace {
+        t.append(fill)
+    }
+    return t
+}
+
+/// A field of a packed table value: the bits under `mask` become `value`.
+struct Bits {
+    u8 value
+    u8 mask
+}
+
+/// Sets field `b` on every code point of `r`.
+void put(ref List<u8> t, at Range r, by Bits b) {
+    for cp in r.first..=r.last {
+        t[cp] = (t[cp] & ~b.mask) | b.value
+    }
+}
+
+/// The index of `name` in `gcbNames`, -1 when absent.
+i64 gcbIndex(string name) {
+    for i in 0..gcbNames.length {
+        return i if gcbNames[i] == name
+    }
+    return -1
+}
+
+/// The range table of `t` as two consts, `<name>Starts` (every code point where the value changes) and `<name>Values`
+/// (the value from there on).
+string rangeTable(List<u8> t, as string name) uses alloc {
+    var firsts = StrBuf()
+    var vals = StrBuf()
+    var n = 0
+    var i64 prev = -1
+    for cp in 0..codeSpace {
+        let v = i64(t[cp])
+        if v != prev {
+            let sep = n % 8 == 0 ? "\n   " : ""
+            firsts.append($"{sep} 0x{string(cp, as: .hex)},")
+            let vsep = n % 16 == 0 ? "\n   " : ""
+            vals.append($"{vsep} {v},")
+            n += 1
+            prev = v
+        }
+    }
+    var text = StrBuf()
+    text.append($"const i32[{n}] {name}Starts = [{firsts.view}\n]\n\n")
+    text.append($"const u8[{n}] {name}Values = [{vals.view}\n]\n")
+    return text.finish().copy()
+}
+
+/// The Unicode version named on the first line of a UCD file (`# Name-18.0.0.txt`), "" when there is none.
+string versionOf(string text) {
+    for line in text.lines {
+        let dash = line.lastPosition("-") ?? return ""
+        let dot = line.lastPosition(".txt") ?? return ""
+        return dot > dash ? line[dash + 1..dot] : ""
+    }
+    return ""
+}
+
+/// A string literal for `s`, which holds no `"` or `\`.
+string quoted(string s) uses alloc {
+    return $"\"{s}\""
+}
+
+i32 failed(string message) {
+    print($"gen-graphemes: {message}")
+    return 1
+}
+
+i32 main(ReadOnlySpan<string> argv) uses fs, alloc {
+    var ucd = "testdata/unicode/18.0.0"
+    var outDir = "src/kit/ui/text"
+    var tests = "tests"
+    var golden = "testdata/width/width-golden.txt"
+    var i = 0
+    while i < argv.length {
+        let flag = argv[i]
+        if i + 1 >= argv.length {
+            print($"gen-graphemes: {flag} needs a value")
+            return 2
+        }
+        let value = argv[i + 1]
+        if flag == "--ucd" {
+            ucd = value
+        } else if flag == "--out" {
+            outDir = value
+        } else if flag == "--tests" {
+            tests = value
+        } else if flag == "--golden" {
+            golden = value
+        } else {
+            print($"gen-graphemes: unknown flag {flag}")
+            return 2
+        }
+        i += 2
+    }
+
+    let gbpPath = $"{ucd}/auxiliary/GraphemeBreakProperty.txt"
+    let gbtPath = $"{ucd}/auxiliary/GraphemeBreakTest.txt"
+    let emojiPath = $"{ucd}/emoji/emoji-data.txt"
+    let eawPath = $"{ucd}/EastAsianWidth.txt"
+    let dcpPath = $"{ucd}/DerivedCoreProperties.txt"
+    let gbp = readText(gbpPath) ?? return failed($"cannot read {gbpPath}")
+    let gbt = readText(gbtPath) ?? return failed($"cannot read {gbtPath}")
+    let emoji = readText(emojiPath) ?? return failed($"cannot read {emojiPath}")
+    let eaw = readText(eawPath) ?? return failed($"cannot read {eawPath}")
+    let dcp = readText(dcpPath) ?? return failed($"cannot read {dcpPath}")
+    let gold = readText(golden) ?? return failed($"cannot read {golden}")
+    let version = versionOf(gbp)
+    return failed($"no version on the first line of {gbpPath}") if version == ""
+
+    // Grapheme properties: bits 0-3 Grapheme_Cluster_Break, bit 4 Extended_Pictographic, bits 5-6 InCB.
+    var props = table(0)
+    for line in gbp.lines {
+        let d = dataOf(line)
+        continue if d == ""
+        let f = fieldsOf(d)
+        let r = rangeOf(f.a)
+        let g = gcbIndex(f.b)
+        return failed($"bad line in {gbpPath}: {line}") if r.first < 0 || g < 0
+        put(ref props, at: r, by: Bits { value: u8(g), mask: 0x0F })
+    }
+    for line in emoji.lines {
+        let d = dataOf(line)
+        continue if d == ""
+        let f = fieldsOf(d)
+        continue if f.b != "Extended_Pictographic"
+        let r = rangeOf(f.a)
+        return failed($"bad line in {emojiPath}: {line}") if r.first < 0
+        put(ref props, at: r, by: Bits { value: 0x10, mask: 0x10 })
+    }
+    for line in dcp.lines {
+        let d = dataOf(line)
+        continue if d == ""
+        let f = fieldsOf(d)
+        continue if f.b != "InCB"
+        let r = rangeOf(f.a)
+        return failed($"bad line in {dcpPath}: {line}") if r.first < 0
+        var u8 v = 0
+        if f.c == "Linker" {
+            v = 0x20
+        } else if f.c == "Consonant" {
+            v = 0x40
+        } else if f.c == "Extend" {
+            v = 0x60
+        } else {
+            return failed($"unknown InCB value in {dcpPath}: {line}")
+        }
+        put(ref props, at: r, by: Bits { value: v, mask: 0x60 })
+    }
+
+    // Width properties: bits 0-1 East_Asian_Width (0 N/Na/H, 1 W/F, 2 A), bit 2 Emoji, bit 3 Emoji_Presentation,
+    // bit 4 Default_Ignorable_Code_Point. `@missing` lines set the defaults, in file order, before the data lines.
+    var widths = table(0)
+    for line in eaw.lines {
+        let m = missingOf(line)
+        let d = m == "" ? dataOf(line) : m
+        continue if d == ""
+        let f = fieldsOf(d)
+        let r = rangeOf(f.a)
+        return failed($"bad line in {eawPath}: {line}") if r.first < 0
+        var u8 v = 0
+        if f.b == "W" || f.b == "F" {
+            v = 1
+        } else if f.b == "A" {
+            v = 2
+        } else if f.b != "N" && f.b != "Na" && f.b != "H" {
+            return failed($"unknown East_Asian_Width value in {eawPath}: {line}")
+        }
+        put(ref widths, at: r, by: Bits { value: v, mask: 0x03 })
+    }
+    for line in emoji.lines {
+        let d = dataOf(line)
+        continue if d == ""
+        let f = fieldsOf(d)
+        var u8 bit = 0
+        if f.b == "Emoji" {
+            bit = 0x04
+        } else if f.b == "Emoji_Presentation" {
+            bit = 0x08
+        } else {
+            continue
+        }
+        let r = rangeOf(f.a)
+        return failed($"bad line in {emojiPath}: {line}") if r.first < 0
+        put(ref widths, at: r, by: Bits { value: bit, mask: bit })
+    }
+    for line in dcp.lines {
+        let d = dataOf(line)
+        continue if d == ""
+        let f = fieldsOf(d)
+        continue if f.b != "Default_Ignorable_Code_Point"
+        let r = rangeOf(f.a)
+        return failed($"bad line in {dcpPath}: {line}") if r.first < 0
+        put(ref widths, at: r, by: Bits { value: 0x10, mask: 0x10 })
+    }
+
+    let header = $"// Generated by tools/unicode/gen-graphemes.byn from Unicode {version}. Do not edit.\n"
+
+    var gt = StrBuf()
+    gt.append(header)
+    gt.append("// Bits 0-3 Grapheme_Cluster_Break (graphemes.byn numbering), bit 4 Extended_Pictographic, bits 5-6 InCB\n")
+    gt.append("// (1 Linker, 2 Consonant, 3 Extend). propStarts[i] starts the range that has propValues[i].\n\n")
+    gt.append($"/// The Unicode version the tables are generated from.\nconst string tablesVersion = {quoted(version)}\n\n")
+    gt.append(rangeTable(props, as: "prop"))
+
+    var wt = StrBuf()
+    wt.append(header)
+    wt.append("// Bits 0-1 East_Asian_Width (0 N/Na/H, 1 W/F, 2 A), bit 2 Emoji, bit 3 Emoji_Presentation,\n")
+    wt.append("// bit 4 Default_Ignorable_Code_Point. widthStarts[i] starts the range that has widthValues[i].\n\n")
+    wt.append(rangeTable(widths, as: "width"))
+
+    // Conformance lines, comments removed: `÷ 0020 × 0308 ÷ …`.
+    var cases = StrBuf()
+    var caseCount = 0
+    for line in gbt.lines {
+        let d = dataOf(line)
+        continue if d == ""
+        cases.append($"\n    {quoted(d)},")
+        caseCount += 1
+    }
+    var ct = StrBuf()
+    ct.append($"// Generated by tools/unicode/gen-graphemes.byn from Unicode {version} GraphemeBreakTest.txt. Do not edit.\n\n")
+    ct.append($"const string[{caseCount}] graphemeBreakCases = [{cases.view}\n]\n")
+
+    // Width golden lines: `XXXX[ XXXX…] ; width ; rule`, comments removed.
+    var golds = StrBuf()
+    var goldCount = 0
+    for line in gold.lines {
+        let d = dataOf(line)
+        continue if d == ""
+        golds.append($"\n    {quoted(d)},")
+        goldCount += 1
+    }
+    var wg = StrBuf()
+    wg.append("// Generated by tools/unicode/gen-graphemes.byn from testdata/width/width-golden.txt. Do not edit.\n\n")
+    wg.append($"const string[{goldCount}] widthGolden = [{golds.view}\n]\n")
+
+    Io.writeFile($"{outDir}/grapheme-tables.byn", gt.finish().bytes) catch return failed($"cannot write {outDir}/grapheme-tables.byn")
+    Io.writeFile($"{outDir}/width-tables.byn", wt.finish().bytes) catch return failed($"cannot write {outDir}/width-tables.byn")
+    Io.writeFile($"{tests}/grapheme-break-cases.test.byn", ct.finish().bytes) catch return failed($"cannot write {tests}/grapheme-break-cases.test.byn")
+    Io.writeFile($"{tests}/width-golden.test.byn", wg.finish().bytes) catch return failed($"cannot write {tests}/width-golden.test.byn")
+    print($"gen-graphemes: Unicode {version}, {caseCount} conformance lines, {goldCount} golden widths")
+    return 0
+}

@@ -1,0 +1,260 @@
+// Tests of the live language change (spec 012 R2, R7; task T18): the `locale` event line and driver request, the fake
+// platform's languages and region, and `Ui.changeLocale`/`applyLocale` with a loader fiber like an app's, reading its
+// catalogs from memory (tests read no files). Uses `tfSheet` and `tfPlatform` from control-field.test.byn (one test
+// module).
+import kit
+import kit.locale
+import kit.platform
+import kit.ui.control
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.style
+
+bool llHas(ref List<string> lines, for string line) {
+    for l in lines {
+        return true if l == line
+    }
+    return false
+}
+
+/// The app's catalogs, by tag; null for a tag with no file (or, with `arMissing`, for `ar`).
+string? llText(string tag, bool arMissing) uses alloc {
+    return "title = Settings\nsave = Save\n" if tag == "en"
+    return "title = Réglages\nsave = Enregistrer\n" if tag == "fr"
+    return "title = الإعدادات\nsave = حفظ\n" if tag == "ar" && !arMissing
+    return null
+}
+
+List<string> llLocalizations() uses alloc => ["en", "fr", "ar"]
+
+/// A loader fiber as an app's run loop owns one: per plan, the files of its chain added to fresh catalogs one at a
+/// time, yielding between files; the catalogs, then the plan, sent back. A plan of generation 0 ends it.
+void llServe(move (Sender<LocaleLoad> sender, Receiver<LocaleLoad> receiver) requests, to move Sender<LocaleLoad> done, as move Sender<Catalogs> results, bool arMissing) uses alloc, suspend {
+    while let plan = requests.receiver.receive() {
+        return if plan.generation == 0
+        var c = Ui.sourceCatalogs()
+        for tag in plan.tags {
+            c.addSource($"{tag}.ftl", as: llText(tag, arMissing: arMissing), for: tag, at: "")
+            Fiber.yieldNow()
+        }
+        results.send(move c) catch return
+        done.send(plan) catch return
+    }
+}
+
+LocaleLoad llStop() uses alloc => LocaleLoad { generation: 0, languages: List<string>(), region: "", source: "", localizations: List<string>(), tags: List<string>() }
+
+string llHex(string text) uses alloc {
+    let digits = "0123456789abcdef".bytes
+    var hex = List<u8>()
+    for b in text.bytes {
+        hex.append(digits[i64(b >> 4)])
+        hex.append(digits[i64(b & 15)])
+    }
+    return Utf8.tryDecode(hex.span) ?? ""
+}
+
+Direction llDir(ref Ui ui, for NodeId n) => ui.pipeline.styler.computed(n).layout.direction
+
+string llName(ref Ui ui, for NodeId n) => ui.table.name(n) catch "?"
+
+/// A window in English with a heading and a button, the button focused, one frame drawn. Returns heading, button.
+List<NodeId> llBuild(ref Ui ui, to ref Platform p) uses alloc, console, suspend {
+    var en = Ui.sourceCatalogs()
+    en.addSource("en.ftl", as: llText("en", arMissing: false), for: "en", at: "")
+    ui.setCatalogs(move en)
+    var ids = List<NodeId>()
+    ids.append(ui.label(Text.message("title", as: List<Arg>()), to: ui.root))
+    ids.append(ui.button(Text.message("save", as: List<Arg>()), to: ui.root))
+    ui.focus(ids[1], by: true)
+    ui.frame(to: ref p)
+    return ids
+}
+
+/// Runs one `changeLocale` per entry of `languages` (region `SA` for `ar`, else none) on a loader fiber, applying each
+/// load as it comes back and drawing a frame after each; what each `applyLocale` returned.
+List<bool> llChange(ref Ui ui, to ref Platform p, for List<string> languages, bool arMissing) uses alloc, console, suspend {
+    let reqs = Channel<LocaleLoad>.open(capacity: 4)
+    let done = Channel<LocaleLoad>.open(capacity: 4)
+    let results = Channel<Catalogs>.open(capacity: 4)
+    let send = reqs.sender.share()
+    var applied = List<bool>()
+    scope {
+        spawn llServe(move reqs, to: done.sender.share(), as: results.sender.share(), arMissing: arMissing)
+        for tag in languages {
+            p.setLanguages([tag], at: tag == "ar" ? "SA" : "")
+            send.send(ui.changeLocale(ref p, to: "en", for: llLocalizations())) catch {}
+        }
+        for _ in 0..languages.length {
+            let c = results.receiver.receive() ?? break
+            let plan = done.receiver.receive() ?? break
+            applied.append(ui.applyLocale(move c, for: plan, to: ref p))
+            ui.frame(to: ref p)
+        }
+        send.send(llStop()) catch {}
+    }
+    return applied
+}
+
+test "T18: locale event lines and driver requests read back" {
+    let e = PlatformEvent.parse("locale ar,en SA") ?? panic("no event")
+    assert e.kind == .locale
+    assert e.key == "ar,en"
+    assert e.text == "SA"
+    assert e.line() == "locale ar,en SA"
+    let bare = PlatformEvent.parse("locale") ?? panic("no event")
+    assert bare.kind == .locale
+    assert bare.line() == "locale"
+    let tags = PlatformEvent.parse("locale de") ?? panic("no event")
+    assert tags.line() == "locale de"
+    assert PlatformEvent.parse("locale ar,,en") is null
+    assert PlatformEvent.parse("locale ar SA extra") is null
+    let r = DriverRequest.parse("locale ar SA")
+    assert r.kind == .locale
+    assert r.text == "ar"
+    assert r.region == "SA"
+    assert DriverRequest.parse("locale ar,en").region == ""
+    assert DriverRequest.parse("locale").kind == .malformed
+    assert DriverRequest.parse("locale ,").kind == .malformed
+}
+
+test "T18: the fake platform's languages and region come from setLanguages and locale event lines" {
+    var p = Platform.fake(["locale ar,en SA"])
+    let first = p.languages()
+    assert first.length == 1
+    assert first[0] == "en"
+    assert p.region() == "US"
+    let e = p.nextEvent()
+    assert e.kind == .locale
+    let now = p.languages()
+    assert now.length == 2
+    assert now[0] == "ar"
+    assert now[1] == "en"
+    assert p.region() == "SA"
+    p.setLanguages(["de-DE"], at: "DE")
+    assert p.languages()[0] == "de-DE"
+    assert p.region() == "DE"
+    assert llHas(ref p.calls, for: "languages")
+    assert llHas(ref p.calls, for: "region")
+    assert p.languageName("ar") == "ar"
+}
+
+test "T18: Locale.system keeps the localized tags and takes the region for formats" {
+    let l = Locale.system(["ar-SA", "fr"], at: "SA", to: "en", for: llLocalizations())
+    assert l.tags.length == 3
+    assert l.tags[0] == "ar"
+    assert l.tags[1] == "fr"
+    assert l.tags[2] == "en"
+    assert l.isRightToLeft
+    assert l.format == "ar-SA"
+    let plain = Locale.system(["ar"], at: "SA", to: "en", for: llLocalizations())
+    assert plain.format == "ar-SA"
+    let none = Locale.system(["de"], at: "DE", to: "en", for: llLocalizations())
+    assert none.tags.length == 1
+    assert none.tags[0] == "en"
+    assert !none.isRightToLeft
+}
+
+test "T18: changeLocale swaps text and direction in one frame, keeps the focused node, and announces it" {
+    var ui = Ui.make(tfSheet(), by: GlyphSource.synthetic())
+    var p = tfPlatform(ref ui)
+    let ids = llBuild(ref ui, to: ref p)
+    assert llName(ref ui, for: ids[0]) == "Settings"
+    assert llName(ref ui, for: ids[1]) == "Save"
+    assert llDir(ref ui, for: ui.root) == Direction.ltr
+    let applied = llChange(ref ui, to: ref p, for: ["ar"], arMissing: false)
+    assert applied.length == 1
+    assert applied[0]
+    assert llName(ref ui, for: ids[0]) == "الإعدادات"
+    assert llName(ref ui, for: ids[1]) == "حفظ"
+    assert llDir(ref ui, for: ui.root) == Direction.rtl
+    assert ui.table.flag(.focused, for: ids[1]) catch false
+    assert !(ui.table.flag(.focused, for: ids[0]) catch true)
+    // The kit has only en.ftl: under ar its message falls back to English (R5), naming the tag on the fake.
+    let said = ui.catalogs.resolve(Msg.languageChanged("ar"), for: ui.locale).text
+    assert said.contains("Language changed to")
+    assert said.contains("ar")
+    assert llHas(ref p.calls, for: $"announce {llHex(said)}")
+}
+
+test "T18: a stale load is dropped, so en to fr to ar ends on ar" {
+    var ui = Ui.make(tfSheet(), by: GlyphSource.synthetic())
+    var p = tfPlatform(ref ui)
+    let ids = llBuild(ref ui, to: ref p)
+    let applied = llChange(ref ui, to: ref p, for: ["fr", "ar"], arMissing: false)
+    assert applied.length == 2
+    assert !applied[0]
+    assert applied[1]
+    assert ui.localeGeneration == 2
+    assert ui.locale.tags[0] == "ar"
+    assert llName(ref ui, for: ids[1]) == "حفظ"
+    assert llDir(ref ui, for: ui.root) == Direction.rtl
+    var announced = 0
+    for line in p.calls {
+        announced += 1 if line.startsWith("announce ")
+    }
+    assert announced == 1
+}
+
+test "T18: a missing ar catalog falls back to English and is reported once (R11)" {
+    var ui = Ui.make(tfSheet(), by: GlyphSource.synthetic())
+    var p = tfPlatform(ref ui)
+    let ids = llBuild(ref ui, to: ref p)
+    let applied = llChange(ref ui, to: ref p, for: ["ar"], arMissing: true)
+    assert applied[0]
+    assert ui.locale.tags[0] == "ar"
+    assert llName(ref ui, for: ids[0]) == "Settings"
+    assert llName(ref ui, for: ids[1]) == "Save"
+    let reports = ui.catalogs.takeReports()
+    assert reports.length == 1
+    assert reports[0].contains("ar.ftl")
+    assert ui.table.flag(.focused, for: ids[1]) catch false
+}
+
+/// The catalogs for `plan`'s chain, read at once from `llText`.
+Catalogs llLoad(LocaleLoad plan) uses alloc {
+    var c = Ui.sourceCatalogs()
+    for tag in plan.tags {
+        c.addSource($"{tag}.ftl", as: llText(tag, arMissing: false), for: tag, at: "")
+    }
+    return move c
+}
+
+test "P5e: chooseLocale plans the languages the app picked, not the platform's" {
+    var ui = Ui.make(tfSheet(), by: GlyphSource.synthetic())
+    var p = tfPlatform(ref ui)
+    let ids = llBuild(ref ui, to: ref p)
+    let plan = ui.chooseLocale(ref p, as: ["ar"], to: "en", for: llLocalizations())
+    assert plan.tags.length == 2
+    assert plan.tags[0] == "ar" && plan.tags[1] == "en"
+    assert ui.applyLocale(llLoad(plan), for: plan, to: ref p)
+    ui.frame(to: ref p)
+    assert llName(ref ui, for: ids[0]) == "الإعدادات"
+    assert llDir(ref ui, for: ui.root) == Direction.rtl
+}
+
+test "P5e: a second chooseLocale makes the first plan stale" {
+    var ui = Ui.make(tfSheet(), by: GlyphSource.synthetic())
+    var p = tfPlatform(ref ui)
+    let ids = llBuild(ref ui, to: ref p)
+    let first = ui.chooseLocale(ref p, as: ["ar"], to: "en", for: llLocalizations())
+    let second = ui.chooseLocale(ref p, as: ["fr"], to: "en", for: llLocalizations())
+    assert !ui.applyLocale(llLoad(first), for: first, to: ref p)
+    ui.frame(to: ref p)
+    assert llName(ref ui, for: ids[0]) == "Settings"
+    assert ui.applyLocale(llLoad(second), for: second, to: ref p)
+    ui.frame(to: ref p)
+    assert llName(ref ui, for: ids[0]) == "Réglages"
+}
+
+test "P5e: chooseLocale to en-XA shows the accent pseudo-locale" {
+    var ui = Ui.make(tfSheet(), by: GlyphSource.synthetic())
+    var p = tfPlatform(ref ui)
+    let ids = llBuild(ref ui, to: ref p)
+    let plan = ui.chooseLocale(ref p, as: ["en-XA"], to: "en", for: llLocalizations())
+    assert ui.applyLocale(llLoad(plan), for: plan, to: ref p)
+    ui.frame(to: ref p)
+    assert llName(ref ui, for: ids[0]) == "[Šéťťíñĝš········]"
+    assert llDir(ref ui, for: ui.root) == Direction.ltr
+}

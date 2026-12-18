@@ -1,0 +1,187 @@
+// The input bench (spec 013 T14, `tools/budget/main.byn input`): a `Ui` on the fake platform holding the gallery's
+// controls, a virtualized list and a 1 MB text area, and the cost of one input of each kind through the real `Ui`:
+// `handle` is `Ui.handle` alone (R2), `commit` is `Ui.handle` and the frame that shows its response, through `endFrame`
+// (the headless stand-in for R1's input-to-commit).
+import kit.locale
+import kit.platform
+import kit.ui.control
+import kit.ui.control.look
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.style
+import kit.ui.run
+
+/// The samples of one kind of input, in milliseconds, one of each per run.
+public struct InputSamples {
+    public string kind
+    public List<f64> handle = List<f64>()
+    public List<f64> commit = List<f64>()
+}
+
+/// The rows of both lists: the gallery's list shows the gallery's items, the bench's list `count` generated rows.
+struct InputRows : IRows {
+    UiGallery gallery
+    NodeId list
+    i64 total
+
+    public i64 count(NodeId l) => l == list ? total : gallery.count(l)
+
+    public void bind(ref Ui ui, for NodeId row, at i64 index) uses alloc {
+        let c = ui.table.firstChild(row) catch null
+        if (ui.rowAt(gallery.list, at: index) ?? ui.root) == row {
+            gallery.bind(ref ui, for: row, at: index)
+            return
+        }
+        if c is null {
+            let _ = ui.label(Text.verbatim($"row {index}"), to: row)
+            return
+        }
+        ui.setText(c, to: Text.verbatim($"row {index}"))
+    }
+}
+
+/// A finished bench: what it measured and the window it left behind, for a test to read back.
+public struct InputBench {
+    public Ui ui
+    public NodeId field
+    /// The gallery's own area, the control after the field in tab order.
+    public NodeId galleryArea
+    /// The bench's list and 1 MB area.
+    public NodeId list
+    public NodeId area
+    /// The six kinds, in order: click, key, focus, scroll, area-key, resize.
+    public List<InputSamples> kinds
+    /// The focused node right after each run's Tab sample.
+    public List<NodeId?> tabbed
+    public i64 firstBound
+    /// The bench list's rows on screen in the first frame.
+    public i64 firstVisible
+    public f64 firstMs
+
+    /// Builds the window at 900 by 640, draws its first frame, then runs `runs` rounds of one input of each kind.
+    public static InputBench run(i64 runs, for i64 rows) uses alloc, console, suspend {
+        var ui = Ui.make(InputBench.benchLook(), by: GlyphSource.synthetic())
+        let gallery = UiGallery.build(ref ui)
+        let list = ui.list(to: ui.root, by: 20.0)
+        ui.table.addClass(list, to: Symbol.intern("bench")) catch {}
+        let line = "0123456789012345678901234567890123456789012345678\n"
+        var half = StrBuf(capacity: 500000)
+        for _ in 0..10000 {
+            half.append(line)
+        }
+        let text = half.finish()
+        let area = ui.textArea(Text.verbatim("Big"), to: ui.root, text: text)
+        ui.table.addClass(area, to: Symbol.intern("bench")) catch {}
+        let field = gallery.field
+        let galleryArea = gallery.area
+        let button = gallery.button
+        var all = List<NodeId>()
+        for n in [gallery.button, gallery.checkbox, gallery.field, gallery.area, gallery.list, gallery.view, gallery.split, gallery.scrollBar, gallery.command, gallery.anchor, list, area] {
+            all.append(n)
+        }
+        var rowsApp = InputRows { gallery: move gallery, list: list, total: rows }
+        var p = UiTest.fake("", at: 900.0, by: 640.0)
+        let _ = ui.handle(p.nextEvent(), to: ref p)
+        // The area holds its second half with the caret at its end: the first half pasted at its start leaves the caret
+        // at the start of line 10,000 of 20,000.
+        ui.focus(area, by: true)
+        let _ = ui.handle(PlatformEvent { kind: .key, key: "cmd-up" }, to: ref p)
+        p.setClipboard(text, primary: false)
+        let _ = ui.handle(PlatformEvent { kind: .key, key: "cmd-v" }, to: ref p)
+        let t0 = HandlerBudget.now()
+        control.uiFrame(ref ui, to: ref p, through: ref rowsApp)
+        let firstMs = f64(HandlerBudget.now() - t0) / 1000000.0
+        let firstBound = ui.bound
+        let firstListBox = ui.box(list)
+        var firstVisible = 0
+        for x in 0..rows {
+            let r = ui.rowAt(list, at: x) ?? continue
+            let rb = ui.box(r)
+            firstVisible += 1 if rb.y >= firstListBox.y and rb.y < firstListBox.y + firstListBox.h
+        }
+        p.calls.clear()
+        var kinds = List<InputSamples>()
+        for k in ["click", "key", "focus", "scroll", "area-key", "resize"] {
+            kinds.append(InputSamples { kind: k })
+        }
+        var tabbed = List<NodeId?>()
+        let listBox = ui.box(list)
+        let buttonBox = ui.box(button)
+        for i in 0..runs {
+            // click: the press is setup, the release the timed input.
+            let bx = f64(buttonBox.x) + f64(buttonBox.w) / 2.0
+            let by = f64(buttonBox.y) + f64(buttonBox.h) / 2.0
+            InputBench.step(ref ui, from: PlatformEvent { kind: .mouseDown, x: bx, y: by }, to: ref p, through: ref rowsApp)
+            InputBench.sample(ref ui, from: PlatformEvent { kind: .mouseUp, x: bx, y: by }, to: ref p, through: ref rowsApp, as: ref kinds[0])
+            // key: one character into the focused field.
+            InputBench.focus(ref ui, at: field, to: ref p, through: ref rowsApp)
+            InputBench.sample(ref ui, from: PlatformEvent { kind: .text, text: "x" }, to: ref p, through: ref rowsApp, as: ref kinds[1])
+            // focus: Tab from the field.
+            InputBench.focus(ref ui, at: field, to: ref p, through: ref rowsApp)
+            InputBench.sample(ref ui, from: PlatformEvent { kind: .key, key: "tab" }, to: ref p, through: ref rowsApp, as: ref kinds[2])
+            tabbed.append(InputBench.focusedNode(ref ui, from: all))
+            // scroll: the list by 3 rows of 20 points.
+            let sx = f64(listBox.x) + f64(listBox.w) / 2.0
+            let sy = f64(listBox.y) + f64(listBox.h) / 2.0
+            InputBench.sample(ref ui, from: PlatformEvent { kind: .scroll, dx: 0.0, dy: -60.0, x: sx, y: sy, precise: true }, to: ref p, through: ref rowsApp, as: ref kinds[3])
+            // area-key: one character at the start of line 10,000.
+            InputBench.focus(ref ui, at: area, to: ref p, through: ref rowsApp)
+            InputBench.step(ref ui, from: PlatformEvent { kind: .key, key: "cmd-left" }, to: ref p, through: ref rowsApp)
+            InputBench.sample(ref ui, from: PlatformEvent { kind: .text, text: "y" }, to: ref p, through: ref rowsApp, as: ref kinds[4])
+            // resize: a width the window did not have.
+            InputBench.sample(ref ui, from: PlatformEvent { kind: .resize, x: f64(901 + i), y: 640.0 }, to: ref p, through: ref rowsApp, as: ref kinds[5])
+        }
+        return InputBench { ui: move ui, field: field, galleryArea: galleryArea, list: list, area: area, kinds: move kinds, tabbed: move tabbed,
+                            firstBound: firstBound, firstVisible: firstVisible, firstMs: firstMs }
+    }
+
+    /// The default look and a rule giving class `bench` a block size of 160 points, so the list and the area both show in a 640 point window.
+    static Sheet benchLook() uses alloc {
+        var sheet = look.defaultLook()
+        sheet.classes.append(Symbol.intern("bench"))
+        var classes = List<Symbol>()
+        classes.append(Symbol.intern("bench"))
+        let subject = Compound { role: null, classes: move classes, notClasses: List<Symbol>(), hasId: false, id: "",
+                                 flags: 0, notFlags: 0, structural: List<StructTest>(), part: "" }
+        var deltas = List<Delta>()
+        deltas.append(Delta { prop: PropId.blockSize(), value: StyleValue.points(160.0) })
+        sheet.rules.append(StyleRule { matcher: Matcher { subject: move subject, steps: List<Step>() }, specificity: 10,
+                                       order: 100000, target: .own, guards: List<Guard>(), deltas: move deltas })
+        return sheet
+    }
+
+    /// Gives `e` to `ui` and draws the frame after it, untimed.
+    static void step(ref Ui ui, from PlatformEvent e, to ref Platform p, through ref InputRows rows) uses alloc, console, suspend {
+        let _ = ui.handle(e, to: ref p)
+        control.uiFrame(ref ui, to: ref p, through: ref rows)
+        p.calls.clear()
+    }
+
+    /// Focuses `node` and draws the frame that shows it, untimed.
+    static void focus(ref Ui ui, at NodeId node, to ref Platform p, through ref InputRows rows) uses alloc, console, suspend {
+        ui.focus(node, by: true)
+        control.uiFrame(ref ui, to: ref p, through: ref rows)
+        p.calls.clear()
+    }
+
+    /// One sample: `ui.handle(e)`, then the frame, timed.
+    static void sample(ref Ui ui, from PlatformEvent e, to ref Platform p, through ref InputRows rows, as ref InputSamples s) uses alloc, console, suspend {
+        let t0 = HandlerBudget.now()
+        let _ = ui.handle(e, to: ref p)
+        let t1 = HandlerBudget.now()
+        control.uiFrame(ref ui, to: ref p, through: ref rows)
+        let t2 = HandlerBudget.now()
+        s.handle.append(f64(t1 - t0) / 1000000.0)
+        s.commit.append(f64(t2 - t0) / 1000000.0)
+        p.calls.clear()
+    }
+
+    /// The node of `all` that holds focus, null for none.
+    static NodeId? focusedNode(ref Ui ui, from List<NodeId> all) {
+        for n in all {
+            let on = ui.table.flag(.focused, for: n) catch false
+            return n if on
+        }
+        return null
+    }
+}

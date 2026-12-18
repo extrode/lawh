@@ -1,0 +1,949 @@
+/// kit.locale XLIFF 2.0 exchange (spec 012, R13): a Fluent file to XLIFF and back, so translation tools can read it.
+///
+/// `Xliff.write(source, as: file, for: language)` turns one `.ftl` file into an XLIFF 2.0 document; `Xliff.read(xml,
+/// as: file)` turns a document back into Fluent text that `FluentParser.parse` accepts. Both return the text and the
+/// diagnostics; an error leaves `text` empty.
+///
+/// - One `<unit>` per message or term (`id`, `-id`) and one per attribute (`id.attr`). Each segment has a `<source>`
+///   and a `<target>` that start equal; import reads the `<target>` and falls back to the `<source>`.
+/// - A value that is one select expression has one `<segment id="<variant key>">` per variant. The selector and the
+///   default key are a note of category `l10n-select`, written `$count|other`.
+/// - A placeable or a span tag is `<ph id="1" dataRef="d1" disp="{ $count }"/>`; the Fluent source is in
+///   `<originalData>`. A `<ph>` in a target must name a `<ph>` of the source of the same unit.
+/// - The `#` comment of an entry is a note of category `developer`. A note of any other category, or none, is a
+///   translator note and is written back as a `# translator: ` comment line (a `##` comment is not kept by the Fluent
+///   parser, so it cannot carry a note). Developer lines come first.
+/// - A select inside text or inside a variant is one `<ph>` whose data is the whole select as Fluent. A selector's
+///   options are in the `l10n-select` note, as in `NUMBER($n, type: "ordinal")|other`.
+/// - The other comments before an entry (`##`, `###`, a standalone `#`) are a note of category `l10n-comment` on the
+///   entry's unit, as raw lines; those after the last entry are a `l10n-comment` note of the `<file>`.
+/// - Not kept: a note on an attribute unit (import reports it).
+/// - The XML reader takes elements, attributes, text, the five predefined entities and numeric character references.
+///   A DOCTYPE, an ENTITY, a CDATA section, an unknown entity or malformed markup is an error with line and column. A
+///   document over `xmlMaxBytes` is not read.
+
+const i64 xmlMaxBytes = 4194304
+const string translatorPrefix = "translator: "
+
+enum XmlKind {
+    start
+    end
+    text
+}
+
+struct XmlAttr {
+    string name
+    string value
+}
+
+/// `text` is the element name for `start` and `end`, the decoded text for `text`; a `start` has `count` attributes from `first`.
+struct XmlEvent {
+    XmlKind kind
+    string text
+    i64 first
+    i64 count
+    i64 line
+    i64 column
+}
+
+struct unique XmlDoc {
+    List<XmlEvent> events
+    List<XmlAttr> attrs
+    List<FluentDiagnostic> diagnostics
+}
+
+struct unique XmlReader {
+    string src
+    string file
+    i64 pos
+    i64 line
+    i64 col
+    bool bad
+    List<string> open
+    bool sawRoot
+    XmlDoc doc
+
+    i32 byteAt(i64 i) {
+        return -1 if i < 0 || i >= src.length
+        return i32(src.bytes[i])
+    }
+
+    i32 peek(i64 ahead) => byteAt(pos + ahead)
+
+    bool looking(string lit) {
+        return false if pos + lit.length > src.length
+        for k in 0..lit.length {
+            return false if src.bytes[pos + k] != lit.bytes[k]
+        }
+        return true
+    }
+
+    void advance(ref this) {
+        let b = peek(0)
+        let n = peek(1)
+        pos += 1
+        if b == 13 && n == 10 {
+            return
+        }
+        if b == 10 || b == 13 {
+            line += 1
+            col = 1
+        } else if (b & 0xC0) != 0x80 {
+            col += 1
+        }
+    }
+
+    void advanceBy(ref this, i64 n) {
+        for _ in 0..n {
+            advance()
+        }
+    }
+
+    void reject(ref this, i64 atLine, by i64 atCol, as string message) uses alloc {
+        return if bad
+        bad = true
+        doc.diagnostics.append(FluentDiagnostic { file: file, line: atLine, column: atCol, severity: .error, message: message })
+    }
+
+    void rejectHere(ref this, string message) uses alloc {
+        reject(line, by: col, as: message)
+    }
+
+    void skipSpaces(ref this) {
+        while peek(0) == 32 || peek(0) == 9 || peek(0) == 10 || peek(0) == 13 {
+            advance()
+        }
+    }
+
+    /// Moves past the next `marker`; false when there is none.
+    bool skipPast(ref this, string marker) {
+        while pos < src.length {
+            if looking(marker) {
+                advanceBy(marker.length)
+                return true
+            }
+            advance()
+        }
+        return false
+    }
+
+    string readName(ref this) {
+        let begin = pos
+        while true {
+            let b = peek(0)
+            let isName = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 45 || b == 58 || b == 46 || b >= 128
+            break if !isName
+            advance()
+        }
+        return src[begin..pos]
+    }
+
+    /// At `&`: appends what the entity or character reference stands for to `b`.
+    void readEntity(ref this, ref StrBuf b) uses alloc {
+        let startLine = line
+        let startCol = col
+        advance()
+        let begin = pos
+        while peek(0) >= 0 && peek(0) != 59 && peek(0) != 60 && peek(0) != 38 && pos - begin < 12 {
+            advance()
+        }
+        if peek(0) != 59 {
+            reject(startLine, by: startCol, as: "An `&` must start an entity such as `&amp;`.")
+            return
+        }
+        let name = src[begin..pos]
+        advance()
+        if name == "amp" {
+            b.append("&")
+        } else if name == "lt" {
+            b.append("<")
+        } else if name == "gt" {
+            b.append(">")
+        } else if name == "quot" {
+            b.append("\"")
+        } else if name == "apos" {
+            b.append("'")
+        } else if name.length > 1 && name.bytes[0] == 35 {
+            let hex = name.bytes[1] == 120
+            let i64 from = hex ? 2 : 1
+            var ok = from < name.length
+            var i64 v = 0
+            for k in from..name.length {
+                let c = i64(name.bytes[k])
+                var i64 d = -1
+                if c >= 48 && c <= 57 {
+                    d = c - 48
+                } else if hex && c >= 97 && c <= 102 {
+                    d = c - 87
+                } else if hex && c >= 65 && c <= 70 {
+                    d = c - 55
+                }
+                if d < 0 {
+                    ok = false
+                    break
+                }
+                v = v * (hex ? 16 : 10) + d
+            }
+            if !ok || v == 0 || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF) {
+                reject(startLine, by: startCol, as: $"`&{name};` is not a valid character reference.")
+            } else {
+                b.append(rune(v))
+            }
+        } else {
+            reject(startLine, by: startCol, as: $"The entity `&{name};` is not supported; only amp, lt, gt, quot and apos are.")
+        }
+    }
+
+    void readAll(ref this) uses alloc {
+        if src.length > xmlMaxBytes {
+            reject(1, by: 1, as: $"The document is {src.length} bytes; the limit is {xmlMaxBytes}. It was not read.")
+            return
+        }
+        while pos < src.length && !bad {
+            if peek(0) == 60 {
+                readMarkup()
+            } else {
+                readText()
+            }
+        }
+        return if bad
+        if open.length > 0 {
+            let last = open[open.length - 1]
+            rejectHere($"The element `<{last}>` is never closed.")
+        } else if !sawRoot {
+            rejectHere("The document has no root element.")
+        }
+    }
+
+    void readText(ref this) uses alloc {
+        let startLine = line
+        let startCol = col
+        var b = StrBuf(capacity: 64)
+        while peek(0) >= 0 && peek(0) != 60 && !bad {
+            if peek(0) == 38 {
+                readEntity(ref b)
+            } else {
+                let begin = pos
+                advance()
+                while peek(0) >= 0 && (peek(0) & 0xC0) == 0x80 {
+                    advance()
+                }
+                b.append(src[begin..pos])
+            }
+        }
+        return if bad
+        let text = b.finish().copy()
+        if open.length == 0 {
+            for c in text.bytes {
+                if c != 32 && c != 9 && c != 10 && c != 13 {
+                    reject(startLine, by: startCol, as: "Text outside the root element.")
+                    return
+                }
+            }
+            return
+        }
+        doc.events.append(XmlEvent { kind: .text, text: text, first: 0, count: 0, line: startLine, column: startCol })
+    }
+
+    void readMarkup(ref this) uses alloc {
+        let startLine = line
+        let startCol = col
+        if looking("<?") {
+            reject(startLine, by: startCol, as: "A processing instruction is not closed with `?>`.") if !skipPast("?>")
+        } else if looking("<!--") {
+            reject(startLine, by: startCol, as: "A comment is not closed with `-->`.") if !skipPast("-->")
+        } else if looking("<!DOCTYPE") {
+            reject(startLine, by: startCol, as: "A DOCTYPE is not allowed; it can declare entities and read other files.")
+        } else if looking("<!ENTITY") {
+            reject(startLine, by: startCol, as: "An ENTITY declaration is not allowed.")
+        } else if looking("<![CDATA[") {
+            reject(startLine, by: startCol, as: "A CDATA section is not supported; write the text with `&lt;` and `&amp;`.")
+        } else if looking("<!") {
+            reject(startLine, by: startCol, as: "A markup declaration (`<!...>`) is not allowed.")
+        } else if looking("</") {
+            readEnd(at: startLine, by: startCol)
+        } else {
+            readStart(at: startLine, by: startCol)
+        }
+    }
+
+    void readEnd(ref this, at i64 startLine, by i64 startCol) uses alloc {
+        advanceBy(2)
+        let name = readName()
+        skipSpaces()
+        if name.length == 0 || peek(0) != 62 {
+            reject(startLine, by: startCol, as: "A closing tag is `</name>`.")
+            return
+        }
+        advance()
+        if open.length == 0 {
+            reject(startLine, by: startCol, as: $"`</{name}>` closes an element that is not open.")
+            return
+        }
+        let top = open[open.length - 1]
+        if top != name {
+            reject(startLine, by: startCol, as: $"Expected `</{top}>` but found `</{name}>`.")
+            return
+        }
+        let _ = open.removeLast()
+        doc.events.append(XmlEvent { kind: .end, text: name, first: 0, count: 0, line: startLine, column: startCol })
+    }
+
+    void readStart(ref this, at i64 startLine, by i64 startCol) uses alloc {
+        advance()
+        let name = readName()
+        if name.length == 0 {
+            reject(startLine, by: startCol, as: "Expected an element name after `<`.")
+            return
+        }
+        if open.length == 0 && sawRoot {
+            reject(startLine, by: startCol, as: "A second root element.")
+            return
+        }
+        sawRoot = true
+        let first = doc.attrs.length
+        var i64 count = 0
+        var selfClosed = false
+        while !bad {
+            skipSpaces()
+            if peek(0) == 62 {
+                advance()
+                break
+            }
+            if peek(0) == 47 && peek(1) == 62 {
+                advanceBy(2)
+                selfClosed = true
+                break
+            }
+            let attrLine = line
+            let attrCol = col
+            let attr = readName()
+            if attr.length == 0 {
+                reject(attrLine, by: attrCol, as: $"The tag `<{name}>` is not closed with `>`.")
+                return
+            }
+            skipSpaces()
+            if peek(0) != 61 {
+                reject(attrLine, by: attrCol, as: $"The attribute `{attr}` needs `=` and a quoted value.")
+                return
+            }
+            advance()
+            skipSpaces()
+            let quote = peek(0)
+            if quote != 34 && quote != 39 {
+                reject(attrLine, by: attrCol, as: $"The value of `{attr}` must be in quotes.")
+                return
+            }
+            advance()
+            var b = StrBuf(capacity: 32)
+            while peek(0) != quote && !bad {
+                if peek(0) < 0 || peek(0) == 60 {
+                    reject(attrLine, by: attrCol, as: $"The value of `{attr}` is never closed.")
+                    return
+                }
+                if peek(0) == 38 {
+                    readEntity(ref b)
+                } else {
+                    let begin = pos
+                    advance()
+                    while peek(0) >= 0 && (peek(0) & 0xC0) == 0x80 {
+                        advance()
+                    }
+                    b.append(src[begin..pos])
+                }
+            }
+            return if bad
+            advance()
+            doc.attrs.append(XmlAttr { name: attr, value: b.finish().copy() })
+            count += 1
+        }
+        return if bad
+        doc.events.append(XmlEvent { kind: .start, text: name, first: first, count: count, line: startLine, column: startCol })
+        if selfClosed {
+            doc.events.append(XmlEvent { kind: .end, text: name, first: 0, count: 0, line: startLine, column: startCol })
+        } else {
+            open.append(name)
+        }
+    }
+}
+
+/// `s` as XML text; `"` is escaped too so the result is also an attribute value.
+void xmlAppendEscaped(ref StrBuf b, from string s) uses alloc {
+    for r in s.runes {
+        if r == '&' {
+            b.append("&amp;")
+        } else if r == '<' {
+            b.append("&lt;")
+        } else if r == '>' {
+            b.append("&gt;")
+        } else if r == '"' {
+            b.append("&quot;")
+        } else {
+            b.append(r)
+        }
+    }
+}
+
+/// `s` as XML text, see `xmlAppendEscaped`.
+string xmlEscaped(string s) uses alloc {
+    var b = StrBuf(capacity: s.length + 16)
+    xmlAppendEscaped(ref b, from: s)
+    return b.finish().copy()
+}
+
+/// `s` with each line after the first indented by `spaces`.
+string xlIndented(string s, by i64 spaces) uses alloc {
+    var b = StrBuf(capacity: s.length + 16)
+    for r in s.runes {
+        b.append(r)
+        b.appendRepeated(' ', by: spaces) if r == '\n'
+    }
+    return b.finish().copy()
+}
+
+/// `NUMBER($n, minimumFractionDigits: 2)` for the call or select `e`; `$n` for a select on a variable.
+string xlCall(ref Resource res, for Element e, from i64 first, by i64 count) uses alloc {
+    var b = StrBuf(capacity: 32)
+    b.append($"{e.callee}(${e.text}")
+    for k in 0..count {
+        let o = res.options[first + k]
+        b.append(o.isNumber ? $", {o.name}: {o.value}" : $", {o.name}: \"{o.value}\"")
+    }
+    b.append(")")
+    return b.finish().copy()
+}
+
+/// Plain text as Fluent: a brace or a `<` is written as a string literal, and so is a `.`, `[` or `*` that starts a
+/// line. `lineStart` carries across the text parts of one pattern and starts true.
+void xlAppendText(ref StrBuf b, from string s, at ref bool lineStart) uses alloc {
+    for r in s.runes {
+        if r == '{' {
+            b.append("{ \"{\" }")
+        } else if r == '}' {
+            b.append("{ \"}\" }")
+        } else if r == '<' {
+            b.append("{ \"<\" }")
+        } else if lineStart && (r == '.' || r == '[' || r == '*') {
+            b.append($"{{ \"{r}\" }}")
+        } else {
+            b.append(r)
+        }
+        lineStart = r == '\n' || (lineStart && r == ' ')
+    }
+}
+
+/// The pattern `index` as Fluent.
+string xlPattern(ref Resource res, at i64 index) uses alloc {
+    var b = StrBuf(capacity: 64)
+    var lineStart = true
+    for k in 0..res.patterns[index].items.length {
+        let e = res.patterns[index].items[k]
+        if e.kind == .text {
+            xlAppendText(ref b, from: e.text, at: ref lineStart)
+        } else {
+            lineStart = false
+            b.append(xlSource(ref res, for: e))
+        }
+    }
+    return b.finish().copy()
+}
+
+/// The Fluent source of one non-text element; a select is written over several lines.
+string xlSource(ref Resource res, for Element e) uses alloc {
+    var b = StrBuf(capacity: 32)
+    switch e.kind {
+        case .variable: b.append($"{{ ${e.text} }}")
+        case .termRef: b.append($"{{ -{e.text} }}")
+        case .stringLiteral: b.append($"{{ \"{e.text}\" }}")
+        case .numberLiteral: b.append($"{{ {e.text} }}")
+        case .spanOpen: b.append($"<{e.text}>")
+        case .spanClose: b.append($"</{e.text}>")
+        case .call:
+            b.append($"{{ {xlCall(ref res, for: e, from: e.first, by: e.count)} }}")
+        case .choice:
+            let name = e.callee.length > 0 ? xlCall(ref res, for: e, from: e.optionFirst, by: e.optionCount) : $"${e.text}"
+            b.append($"{{ {name} ->\n")
+            for k in 0..e.count {
+                let v = res.variants[e.first + k]
+                b.append(v.isDefault ? "   *" : "    ")
+                b.append($"[{v.key}] ")
+                b.append(xlIndented(xlPattern(ref res, at: v.pattern), by: 12))
+                b.append("\n")
+            }
+            b.append("}")
+        default: return ""
+    }
+    return b.finish().copy()
+}
+
+struct unique XliffWriter {
+    string file
+    Resource res
+    List<string> pieces
+    List<FluentDiagnostic> diagnostics
+
+    void put(ref this, string s) uses alloc {
+        pieces.append(s)
+    }
+
+    void refuse(ref this, i64 atLine, by i64 atCol, as string message) uses alloc {
+        diagnostics.append(FluentDiagnostic { file: file, line: atLine, column: atCol, severity: .error, message: message })
+    }
+
+    /// One pattern as XML content; each placeable becomes a `<ph>` and its Fluent source is appended to `data`.
+    void content(ref this, i64 index, to ref StrBuf b, by ref List<string> data) uses alloc {
+        for k in 0..res.patterns[index].items.length {
+            let e = res.patterns[index].items[k]
+            if e.kind == .text {
+                xmlAppendEscaped(ref b, from: e.text)
+                continue
+            }
+            let source = xlSource(ref res, for: e)
+            data.append(source)
+            let n = data.length
+            b.append($"<ph id=\"{n}\" dataRef=\"d{n}\" disp=\"")
+            xmlAppendEscaped(ref b, from: source)
+            b.append("\"/>")
+        }
+    }
+
+    void segment(ref this, string id, at i64 index, to ref StrBuf segs, by ref List<string> data) uses alloc {
+        var inner = StrBuf(capacity: 64)
+        content(index, to: ref inner, by: ref data)
+        let text = inner.finish().copy()
+        segs.append(id.length > 0 ? $"      <segment id=\"{id}\">\n" : "      <segment>\n")
+        segs.append($"        <source>{text}</source>\n        <target>{text}</target>\n      </segment>\n")
+    }
+
+    void note(ref this, string category, as string text) uses alloc {
+        put($"        <note category=\"{category}\">")
+        put(xmlEscaped(text))
+        put("</note>\n")
+    }
+
+    /// One unit: `value` indexes the pattern (-1 for none); `entryNote` is the entry's comment ("" for none); `before` is
+    /// the other comments above it.
+    void unit(ref this, string id, at i64 value, as string entryNote, from string before) uses alloc {
+        var segs = StrBuf(capacity: 256)
+        var data = List<string>()
+        var selector = ""
+        if value >= 0 {
+            if res.patterns[value].items.length == 1 && res.patterns[value].items[0].kind == .choice {
+                let c = res.patterns[value].items[0]
+                var defaultKey = ""
+                for k in 0..c.count {
+                    let v = res.variants[c.first + k]
+                    defaultKey = v.key if v.isDefault
+                    segment(v.key, at: v.pattern, to: ref segs, by: ref data)
+                }
+                let name = c.callee.length > 0 ? xlCall(ref res, for: c, from: c.optionFirst, by: c.optionCount) : $"${c.text}"
+                selector = $"{name}|{defaultKey}"
+            } else {
+                segment("", at: value, to: ref segs, by: ref data)
+            }
+        }
+        put($"    <unit id=\"{id}\">\n")
+        var developer = StrBuf(capacity: 64)
+        var translators = List<string>()
+        if entryNote.length > 0 {
+            for line in entryNote.lines {
+                if line.startsWith(translatorPrefix) {
+                    translators.append(line[translatorPrefix.length..line.length])
+                } else {
+                    developer.append("\n") if developer.view.length > 0
+                    developer.append(line)
+                }
+            }
+        }
+        if developer.view.length > 0 || translators.length > 0 || selector.length > 0 || before.length > 0 {
+            put("      <notes>\n")
+            note("l10n-comment", as: before) if before.length > 0
+            if developer.view.length > 0 {
+                note("developer", as: developer.finish().copy())
+            }
+            for t in translators {
+                note("translator", as: t)
+            }
+            note("l10n-select", as: selector) if selector.length > 0
+            put("      </notes>\n")
+        }
+        if data.length > 0 {
+            put("      <originalData>\n")
+            for k in 0..data.length {
+                put($"        <data id=\"d{k + 1}\">")
+                put(xmlEscaped(data[k]))
+                put("</data>\n")
+            }
+            put("      </originalData>\n")
+        }
+        put(segs.finish().copy())
+        put("    </unit>\n")
+    }
+}
+
+/// One piece of a segment's content: text, or a `<ph>` (its id in `text`, its `dataRef` in `data`).
+struct XlPart {
+    i64 seg
+    bool isTarget
+    bool isPh
+    string text
+    string data
+    i64 line
+    i64 column
+}
+
+/// What one `<unit>` holds.
+struct unique XlUnit {
+    string id
+    i64 line
+    i64 column
+    List<string> noteCats
+    List<string> noteTexts
+    List<string> dataIds
+    List<string> dataTexts
+    List<string> segIds
+    List<bool> segTargets
+    List<XlPart> parts
+}
+
+struct unique XliffReader {
+    string file
+    XmlDoc doc
+    List<string> pieces
+    List<FluentDiagnostic> diagnostics
+    string lastMain
+    string trailing
+    bool failed
+
+    void put(ref this, string s) uses alloc {
+        pieces.append(s)
+    }
+
+    void refuse(ref this, i64 atLine, by i64 atCol, as string message) uses alloc {
+        failed = true
+        diagnostics.append(FluentDiagnostic { file: file, line: atLine, column: atCol, severity: .error, message: message })
+    }
+
+    string attribute(ref this, i64 index, as string name) {
+        let e = doc.events[index]
+        for k in 0..e.count {
+            return doc.attrs[e.first + k].value if doc.attrs[e.first + k].name == name
+        }
+        return ""
+    }
+
+    /// Appends the text under the element that starts at `index` to `b`; the index of its end event.
+    i64 textOf(ref this, i64 index, to ref StrBuf b) uses alloc {
+        var i64 depth = 0
+        var i = index + 1
+        while i < doc.events.length {
+            let e = doc.events[i]
+            if e.kind == .start {
+                depth += 1
+            } else if e.kind == .end {
+                return i if depth == 0
+                depth -= 1
+            } else {
+                b.append(e.text)
+            }
+            i += 1
+        }
+        return i
+    }
+
+    /// Appends the content of the `<source>` or `<target>` at `index` to `u.parts` as segment `seg`; the index of its end event.
+    i64 readParts(ref this, i64 index, to ref XlUnit u, for i64 seg, as bool isTarget) uses alloc {
+        var i = index + 1
+        while i < doc.events.length {
+            let e = doc.events[i]
+            if e.kind == .end {
+                return i
+            }
+            if e.kind == .text {
+                u.parts.append(XlPart { seg: seg, isTarget: isTarget, isPh: false, text: e.text, data: "", line: e.line, column: e.column })
+            } else if e.text == "ph" {
+                u.parts.append(XlPart { seg: seg, isTarget: isTarget, isPh: true, text: attribute(i, as: "id"), data: attribute(i, as: "dataRef"), line: e.line, column: e.column })
+                i += 1
+            } else {
+                refuse(e.line, by: e.column, as: $"The element `<{e.text}>` is not supported inside a segment; only `<ph>` is.")
+                return doc.events.length
+            }
+            i += 1
+        }
+        return i
+    }
+
+    /// Reads the unit that starts at `index`; the index of its end event.
+    i64 readUnit(ref this, i64 index) uses alloc {
+        var u = XlUnit { id: attribute(index, as: "id"), line: doc.events[index].line, column: doc.events[index].column, noteCats: List<string>(), noteTexts: List<string>(), dataIds: List<string>(), dataTexts: List<string>(), segIds: List<string>(), segTargets: List<bool>(), parts: List<XlPart>() }
+        var i = index + 1
+        while i < doc.events.length && !failed {
+            let e = doc.events[i]
+            if e.kind == .end && e.text == "unit" {
+                break
+            }
+            if e.kind == .start && e.text == "note" {
+                var b = StrBuf(capacity: 64)
+                let stop = textOf(i, to: ref b)
+                u.noteCats.append(attribute(i, as: "category"))
+                u.noteTexts.append(b.finish().copy())
+                i = stop
+            } else if e.kind == .start && e.text == "data" {
+                var b = StrBuf(capacity: 64)
+                let stop = textOf(i, to: ref b)
+                u.dataIds.append(attribute(i, as: "id"))
+                u.dataTexts.append(b.finish().copy())
+                i = stop
+            } else if e.kind == .start && e.text == "segment" {
+                let seg = u.segIds.length
+                u.segIds.append(attribute(i, as: "id"))
+                u.segTargets.append(false)
+                i += 1
+                while i < doc.events.length && !failed && !(doc.events[i].kind == .end && doc.events[i].text == "segment") {
+                    let inner = doc.events[i]
+                    if inner.kind == .start && (inner.text == "source" || inner.text == "target") {
+                        let isTarget = inner.text == "target"
+                        u.segTargets[seg] = true if isTarget
+                        i = readParts(i, to: ref u, for: seg, as: isTarget)
+                    }
+                    i += 1
+                }
+            }
+            i += 1
+        }
+        return i if failed
+        finishUnit(ref u)
+        return i
+    }
+
+    /// The Fluent source of the `<ph>` named `id` in the source of `u`; null when there is none or its data is missing.
+    string? lookUp(ref this, string id, from ref XlUnit u) {
+        for p in u.parts {
+            if p.isPh && !p.isTarget && p.text == id {
+                for k in 0..u.dataIds.length {
+                    return u.dataTexts[k] if u.dataIds[k] == p.data
+                }
+                return null
+            }
+        }
+        return null
+    }
+
+    void finishUnit(ref this, ref XlUnit u) uses alloc {
+        let id = u.id
+        // Each segment as Fluent text.
+        var texts = List<string>()
+        for seg in 0..u.segIds.length {
+            var b = StrBuf(capacity: 64)
+            var lineStart = true
+            for pi in 0..u.parts.length {
+                let p = u.parts[pi]
+                if p.seg != seg || p.isTarget != u.segTargets[seg] {
+                    continue
+                }
+                if !p.isPh {
+                    xlAppendText(ref b, from: p.text, at: ref lineStart)
+                    continue
+                }
+                lineStart = false
+                let source = lookUp(p.text, from: ref u)
+                if source is null {
+                    let word = p.isTarget ? "target" : "source"
+                    refuse(p.line, by: p.column, as: $"The placeholder `{p.text}` in the {word} of `{id}` is not in the source or has no data.")
+                    return
+                }
+                b.append(source)
+            }
+            texts.append(b.finish().copy())
+        }
+        var selector = ""
+        var developer = List<string>()
+        var translator = List<string>()
+        var before = ""
+        for k in 0..u.noteCats.length {
+            if u.noteCats[k] == "l10n-comment" {
+                before = u.noteTexts[k]
+            } else if u.noteCats[k] == "l10n-select" {
+                selector = u.noteTexts[k]
+            } else if u.noteCats[k] == "developer" {
+                developer.append(u.noteTexts[k])
+            } else {
+                translator.append(u.noteTexts[k])
+            }
+        }
+        let dot = id.position(".")
+        let isAttribute = dot is not null
+        let cut = dot ?? 0
+        let name = isAttribute ? id[0..cut] : id
+        if isAttribute {
+            if name != lastMain {
+                refuse(u.line, by: u.column, as: $"The unit `{id}` is an attribute but follows the unit `{lastMain}`.")
+                return
+            }
+            if developer.length > 0 || translator.length > 0 {
+                diagnostics.append(FluentDiagnostic { file: file, line: u.line, column: u.column, severity: .report, message: $"The notes of the attribute unit `{id}` are not kept." })
+            }
+        } else {
+            lastMain = name
+            if before.length > 0 {
+                put($"{before}\n\n")
+            }
+            for text in developer {
+                for line in text.lines {
+                    put(line.length > 0 ? $"# {line}\n" : "#\n")
+                }
+            }
+            for text in translator {
+                for line in text.lines {
+                    put($"# {translatorPrefix}{line}\n")
+                }
+            }
+        }
+        let i64 indent = isAttribute ? 4 : 0
+        let head = isAttribute ? $"    .{id[cut + 1..id.length]} =" : $"{name} ="
+        if texts.length == 0 {
+            put($"{head}\n")
+        } else if selector.length == 0 {
+            if texts.length > 1 {
+                refuse(u.line, by: u.column, as: $"The unit `{id}` has {texts.length} segments but no `l10n-select` note.")
+                return
+            }
+            if texts[0].contains("\n") {
+                put($"{head}\n")
+                put(" ".repeated(indent + 4))
+                put(xlIndented(texts[0], by: indent + 4))
+                put("\n")
+            } else {
+                put($"{head} {texts[0]}\n")
+            }
+        } else {
+            let bar = selector.lastPosition("|")
+            if bar is null {
+                refuse(u.line, by: u.column, as: $"The `l10n-select` note of `{id}` must be like `$count|other`.")
+                return
+            }
+            let at = bar
+            let defaultKey = selector[at + 1..selector.length]
+            put($"{head}\n")
+            put(" ".repeated(indent + 4))
+            put($"{{ {selector[0..at]} ->\n")
+            var found = false
+            for seg in 0..u.segIds.length {
+                let isDefault = u.segIds[seg] == defaultKey
+                found = true if isDefault
+                put(" ".repeated(indent + (isDefault ? 7 : 8)))
+                put(isDefault ? "*" : "")
+                put($"[{u.segIds[seg]}] ")
+                put(xlIndented(texts[seg], by: indent + 12))
+                put("\n")
+            }
+            if !found {
+                refuse(u.line, by: u.column, as: $"The default variant `{defaultKey}` of `{id}` has no segment.")
+                return
+            }
+            put(" ".repeated(indent + 4))
+            put("}\n")
+        }
+    }
+
+    void readAll(ref this) uses alloc {
+        var i64 i = 0
+        while i < doc.events.length && !failed {
+            let e = doc.events[i]
+            if e.kind == .start && e.text == "unit" {
+                i = readUnit(i)
+            } else if e.kind == .start && e.text == "file" {
+                lastMain = ""
+            } else if e.kind == .start && e.text == "note" && attribute(i, as: "category") == "l10n-comment" {
+                var b = StrBuf(capacity: 64)
+                i = textOf(i, to: ref b)
+                trailing = b.finish().copy()
+            }
+            i += 1
+        }
+        put($"\n{trailing}\n") if trailing.length > 0 && !failed
+    }
+}
+
+public struct unique XliffResult {
+    public string text
+    public List<FluentDiagnostic> diagnostics
+
+    public i64 errorCount() {
+        var i64 n = 0
+        for d in diagnostics {
+            n += 1 if d.severity == .error
+        }
+        return n
+    }
+
+    /// `<file>:<line>:<column>: error|report: <message>` per diagnostic, in the order found.
+    public string format() uses alloc {
+        var buf = StrBuf(capacity: 256)
+        for d in diagnostics {
+            let word = (d.severity == .error) ? "error" : "report"
+            buf.append($"{d.file}:{d.line}:{d.column}: {word}: {d.message}\n")
+        }
+        return buf.finish().copy()
+    }
+}
+
+public struct Xliff {
+    /// The XLIFF 2.0 document for the Fluent `source` of the file named `file`, in `language`.
+    public static XliffResult write(string source, as string file, for string language) uses alloc {
+        var res = FluentParser.parse(source, as: file)
+        if res.errorCount() > 0 {
+            return XliffResult { text: "", diagnostics: res.diagnostics.take() }
+        }
+        var w = XliffWriter { file: file, res: move res, pieces: List<string>(), diagnostics: List<FluentDiagnostic>() }
+        w.put("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+        w.put($"<xliff xmlns=\"urn:oasis:names:tc:xliff:document:2.0\" version=\"2.0\" srcLang=\"{language}\" trgLang=\"{language}\">\n")
+        w.put("  <file id=\"f1\" original=\"")
+        w.put(xmlEscaped(file))
+        w.put("\">\n")
+        if w.res.trailing.length > 0 {
+            w.put("      <notes>\n")
+            w.note("l10n-comment", as: w.res.trailing)
+            w.put("      </notes>\n")
+        }
+        for k in 0..w.res.entries.length {
+            let id = w.res.entries[k].isTerm ? $"-{w.res.entries[k].id}" : w.res.entries[k].id
+            let value = w.res.entries[k].value
+            let note = w.res.entries[k].note
+            let before = w.res.entries[k].before
+            w.unit(id, at: value, as: note, from: before)
+            for m in 0..w.res.entries[k].attributes.length {
+                let a = w.res.entries[k].attributes[m]
+                w.unit($"{id}.{a.name}", at: a.pattern, as: "", from: "")
+            }
+        }
+        w.put("  </file>\n</xliff>\n")
+        if w.diagnostics.length > 0 {
+            return XliffResult { text: "", diagnostics: w.diagnostics.take() }
+        }
+        return XliffResult { text: w.pieces.joined(by: ""), diagnostics: List<FluentDiagnostic>() }
+    }
+
+    /// The Fluent text for the XLIFF 2.0 document `xml` read from the file named `file`.
+    public static XliffResult read(string xml, as string file) uses alloc {
+        var rd = XmlReader { src: xml, file: file, pos: 0, line: 1, col: 1, bad: false, open: List<string>(), sawRoot: false, doc: XmlDoc { events: List<XmlEvent>(), attrs: List<XmlAttr>(), diagnostics: List<FluentDiagnostic>() } }
+        rd.readAll()
+        if rd.bad {
+            return XliffResult { text: "", diagnostics: rd.doc.diagnostics.take() }
+        }
+        var r = XliffReader { file: file, doc: XmlDoc { events: rd.doc.events.take(), attrs: rd.doc.attrs.take(), diagnostics: rd.doc.diagnostics.take() }, pieces: List<string>(), diagnostics: List<FluentDiagnostic>(), lastMain: "", trailing: "", failed: false }
+        r.readAll()
+        if r.failed {
+            return XliffResult { text: "", diagnostics: r.diagnostics.take() }
+        }
+        let text = r.pieces.joined(by: "")
+        let check = FluentParser.parse(text, as: file)
+        if check.errorCount() > 0 {
+            for d in check.diagnostics {
+                r.diagnostics.append(FluentDiagnostic { file: file, line: d.line, column: d.column, severity: d.severity, message: $"In the Fluent text made from the document: {d.message}" })
+            }
+            return XliffResult { text: "", diagnostics: r.diagnostics.take() }
+        }
+        return XliffResult { text: text, diagnostics: r.diagnostics.take() }
+    }
+}

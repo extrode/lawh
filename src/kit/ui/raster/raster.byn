@@ -1,0 +1,594 @@
+import kit.ui.render.contract
+
+/// One cached mask and when it was last used.
+struct CachedMask {
+    i64 key
+    i64 lastUse
+    GlyphMask mask
+}
+
+/// The software back end (R9–R16a): draws a frame's chunks into a `PixelBuffer`, inside the damage only.
+public struct Software {
+    public GlyphSource source
+    /// Pixels written since construction (R16 test hook, not part of the back-end contract).
+    public i64 pixelsWritten
+    /// The most bytes of coverage the glyph cache holds (R16a).
+    public i64 cacheLimit
+    i64 cacheBytes
+    i64 clock
+    List<CachedMask> cache
+    /// Reused by `drawPath` so filling allocates nothing per pixel or scanline: the flattened edges, one scanline's
+    /// crossings, and one pixel row's coverage.
+    List<PathEdge> edges = List<PathEdge>()
+    List<PathCrossing> crossings = List<PathCrossing>()
+    List<f64> row = List<f64>()
+
+    public static Software make(GlyphSource source, by i64 cacheLimit) uses alloc {
+        return Software { source: source, pixelsWritten: 0, cacheLimit: cacheLimit, cacheBytes: 0, clock: 0,
+                          cache: List<CachedMask>() }
+    }
+
+    /// Masks held and their bytes, for tests of R16a.
+    public i64 cachedCount => cache.length
+    public i64 cachedBytes => cacheBytes
+
+    /// Whether the mask for (font, glyph, size) is in the cache, for tests of R16a.
+    public bool hasMask(u16 font, for u32 glyph, at u16 size) {
+        let key = (i64(font) << 48) | (i64(size) << 32) | i64(glyph)
+        for c in cache {
+            return true if c.key == key
+        }
+        return false
+    }
+
+    /// R9: for each damage rectangle, clear it to the frame's colour, then draw every chunk that meets it, clipped
+    /// to its clip and the damage; a chunk's `rects` draw as its box does. Nothing outside the damage is touched (R10). Image primitives take their pixels
+    /// from `store` (spec 011 step 10); an id it does not hold draws nothing.
+    /// Which chunks meet which damage rectangle is found in one pass over `frame.order` (`DamageGrid`), not one per
+    /// rectangle; the drawing itself is unchanged.
+    public void draw(ref this, Frame frame, from ReadOnlySpan<Chunk> chunks, to ref PixelBuffer buffer,
+                     ImageStore? store = null) uses alloc {
+        let window = Rect { x: 0, y: 0, w: buffer.width, h: buffer.height }
+        let clear = Blend.premultiplied(frame.clear)
+        let grid = DamageGrid.make(frame.damage.span, for: window)
+        let hits = grid.hits(frame.order.span, from: chunks)
+        var i64 i = 0
+        while i < frame.damage.length {
+            let d = grid.rects[i]
+            let bit = i < 64 ? u64(1) << u64(i) : ~u64(0)
+            i += 1
+            continue if d.isEmpty
+            var y = d.y
+            while y < d.bottom {
+                var x = d.x
+                while x < d.right {
+                    buffer.put(clear, at: x, by: y)
+                    x += 1
+                }
+                y += 1
+            }
+            pixelsWritten += d.area
+            var i64 h = 0
+            while h < hits.length {
+                let k = hits[h].chunk
+                let met = (hits[h].rects & bit) != 0
+                h += 1
+                continue unless met
+                let area = chunks[k].clip.intersection(d)
+                continue unless chunks[k].extent.intersects(area)
+                let box = chunks[k].box
+                if box is not null {
+                    drawBox(box, at: area, to: ref buffer)
+                }
+                for rp in chunks[k].rects {
+                    drawBox(rp, at: area, to: ref buffer)
+                }
+                if store is not null {
+                    for im in chunks[k].images {
+                        continue unless store.holds(im.image)
+                        drawImage(im, from: store.images[i64(im.image)], at: area, to: ref buffer)
+                    }
+                }
+                for path in chunks[k].paths {
+                    drawPath(path, at: area, to: ref buffer)
+                }
+                for run in chunks[k].runs {
+                    drawRun(run, at: area, to: ref buffer)
+                }
+            }
+        }
+    }
+
+    /// R2, R14: fill and border as one source per pixel, so no pixel blends twice. Coverage comes from an 8 by 8
+    /// grid of samples; a sample counts for the fill inside the inner edge and for the border between the edges.
+    void drawBox(ref this, RectPrim box, at Rect area, to ref PixelBuffer buffer) {
+        let r = box.rect
+        let region = r.intersection(area)
+        return if region.isEmpty
+        let half = (r.w < r.h ? r.w : r.h) / 2
+        let radius = box.radius < half ? box.radius : half
+        let bw = box.borderWidth > 0 ? box.borderWidth : 0
+        let inner = Rect { x: r.x + bw, y: r.y + bw, w: r.w - 2 * bw, h: r.h - 2 * bw }
+        let innerHalf = (inner.w < inner.h ? inner.w : inner.h) / 2
+        var innerRadius = radius - bw > 0 ? radius - bw : 0
+        innerRadius = innerRadius < innerHalf ? innerRadius : (innerHalf > 0 ? innerHalf : 0)
+        let fill = Blend.premultiplied(box.fill)
+        let ring = Blend.premultiplied(box.border)
+        var y = region.y
+        while y < region.bottom {
+            var x = region.x
+            while x < region.right {
+                let nOut = samplesInside(r, by: radius, at: x, for: y)
+                let nIn = inner.isEmpty ? 0 : samplesInside(inner, by: innerRadius, at: x, for: y)
+                let covIn = i32((nIn * 255 + 32) / 64)
+                let covRing = i32((nOut * 255 + 32) / 64) - covIn
+                if covIn + covRing > 0 {
+                    let a = Blend.scaled(fill, by: covIn)
+                    let b = Blend.scaled(ring, by: covRing)
+                    let src = Premul { r: clamped(a.r + b.r), g: clamped(a.g + b.g), b: clamped(a.b + b.b),
+                                       a: clamped(a.a + b.a) }
+                    buffer.put(Blend.over(src, to: buffer.pixel(x, at: y)), at: x, by: y)
+                    pixelsWritten += 1
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    /// Spec 011 step 10: `image` scaled into `im.rect`, cut by `area`, premultiplied source-over. Each pixel takes
+    /// the image at its centre: nearest when the rect is the image's size, else bilinear between the four nearest
+    /// image pixels, edges clamped.
+    void drawImage(ref this, ImagePrim im, from Image image, at Rect area, to ref PixelBuffer buffer) {
+        let r = im.rect
+        let region = r.intersection(area)
+        return if region.isEmpty || image.width <= 0 || image.height <= 0 || im.alpha == 0
+        let alpha = i32(im.alpha)
+        let exact = r.w == image.width && r.h == image.height
+        let sx = f64(image.width) / f64(r.w)
+        let sy = f64(image.height) / f64(r.h)
+        var y = region.y
+        while y < region.bottom {
+            var x = region.x
+            while x < region.right {
+                var p = Premul { r: 0, g: 0, b: 0, a: 0 }
+                if exact {
+                    p = imagePixel(image, at: x - r.x, by: y - r.y)
+                } else {
+                    p = sampled(image, at: (f64(x - r.x) + 0.5) * sx - 0.5, by: (f64(y - r.y) + 0.5) * sy - 0.5)
+                }
+                if alpha < 255 {
+                    p = Blend.scaled(p, by: alpha)
+                }
+                if p.a > 0 || p.r > 0 || p.g > 0 || p.b > 0 {
+                    buffer.put(Blend.over(p, to: buffer.pixel(x, at: y)), at: x, by: y)
+                    pixelsWritten += 1
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    /// Spec 011 step 10: fills `path` inside `area` by its fill rule, anti-aliased. Curves become lines within
+    /// `flatness` px; each pixel row is sampled on `pathRows` scanlines, and each scanline's spans add their exact
+    /// horizontal cover to the row, so coverage is (area inside) to 1/`pathRows` vertically.
+    void drawPath(ref this, PathPrim path, at Rect area, to ref PixelBuffer buffer) uses alloc {
+        let region = path.bounds().intersection(area)
+        return if region.isEmpty || path.fill.a == 0
+        flatten(path.commands.span)
+        return if edges.length == 0
+        while row.length < i64(region.w) {
+            row.append(0.0)
+        }
+        let color = Blend.premultiplied(path.fill)
+        let left = f64(region.x)
+        let right = f64(region.right)
+        var y = region.y
+        while y < region.bottom {
+            var sub = 0
+            while sub < pathRows {
+                let sy = f64(y) + (f64(sub) + 0.5) / f64(pathRows)
+                crossings.clear()
+                for e in edges {
+                    continue if (sy < e.y0 || sy >= e.y1) && (sy < e.y1 || sy >= e.y0)
+                    let x = e.x0 + (sy - e.y0) * (e.x1 - e.x0) / (e.y1 - e.y0)
+                    insert(PathCrossing { x: x, winding: e.y1 > e.y0 ? 1 : -1 })
+                }
+                var winding = 0
+                var i64 i = 0
+                while i + 1 < crossings.length {
+                    winding += crossings[i].winding
+                    let inside = path.rule == .evenOdd ? (i % 2 == 0) : winding != 0
+                    if inside {
+                        let a = crossings[i].x < left ? left : crossings[i].x
+                        let b = crossings[i + 1].x > right ? right : crossings[i + 1].x
+                        addSpan(a - left, to: b - left)
+                    }
+                    i += 1
+                }
+                sub += 1
+            }
+            var i64 x = 0
+            while x < i64(region.w) {
+                let cov = i32(row[x] * 255.0 / f64(pathRows) + 0.5)
+                row[x] = 0.0
+                if cov > 0 {
+                    let px = region.x + i32(x)
+                    let src = Blend.scaled(color, by: cov > 255 ? 255 : cov)
+                    buffer.put(Blend.over(src, to: buffer.pixel(px, at: y)), at: px, by: y)
+                    pixelsWritten += 1
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    /// Adds to `row` the part of each pixel the span from `a` to `b` (pixels from the row's left) covers.
+    void addSpan(ref this, f64 a, to f64 b) {
+        return if b <= a
+        let ia = i64(floorOf(a))
+        let ib = i64(floorOf(b))
+        if ia == ib {
+            row[ia] = row[ia] + (b - a)
+            return
+        }
+        row[ia] = row[ia] + (f64(ia + 1) - a)
+        var k = ia + 1
+        while k < ib {
+            row[k] = row[k] + 1.0
+            k += 1
+        }
+        row[ib] = row[ib] + (b - f64(ib)) if ib < row.length
+    }
+
+    /// Adds `c` to `crossings`, keeping them sorted by x (insertion: a scanline meets few edges).
+    void insert(ref this, PathCrossing c) uses alloc {
+        crossings.append(c)
+        var i = crossings.length - 1
+        while i > 0 && crossings[i - 1].x > c.x {
+            crossings[i] = crossings[i - 1]
+            i -= 1
+        }
+        crossings[i] = c
+    }
+
+    /// Turns `commands` (26.6) into `edges` (pixels): lines as they are, curves as chords close enough that no point
+    /// of the curve is more than `flatness` px from them, every subpath closed. Horizontal edges are dropped.
+    void flatten(ref this, ReadOnlySpan<PathCommand> commands) uses alloc {
+        edges.clear()
+        var sx = 0.0
+        var sy = 0.0
+        var cx = 0.0
+        var cy = 0.0
+        for c in commands {
+            let x = f64(c.x) / 64.0
+            let y = f64(c.y) / 64.0
+            if c.verb == .moveTo {
+                addEdge(cx, at: cy, to: sx, by: sy)
+                sx = x
+                sy = y
+            } else if c.verb == .lineTo {
+                addEdge(cx, at: cy, to: x, by: y)
+            } else if c.verb == .quadTo {
+                let x1 = f64(c.cx1) / 64.0
+                let y1 = f64(c.cy1) / 64.0
+                // Chord error of n equal steps is |p0 − 2p1 + p2| / (4n²).
+                let n = steps(absOf(cx - 2.0 * x1 + x) + absOf(cy - 2.0 * y1 + y), by: 4.0)
+                var px = cx
+                var py = cy
+                var k = 1
+                while k <= n {
+                    let t = f64(k) / f64(n)
+                    let u = 1.0 - t
+                    let qx = u * u * cx + 2.0 * u * t * x1 + t * t * x
+                    let qy = u * u * cy + 2.0 * u * t * y1 + t * t * y
+                    addEdge(px, at: py, to: qx, by: qy)
+                    px = qx
+                    py = qy
+                    k += 1
+                }
+            } else if c.verb == .cubicTo {
+                let x1 = f64(c.cx1) / 64.0
+                let y1 = f64(c.cy1) / 64.0
+                let x2 = f64(c.cx2) / 64.0
+                let y2 = f64(c.cy2) / 64.0
+                // The second derivative is at most 6·m, m the larger of |p0 − 2p1 + p2| and |p1 − 2p2 + p3|, so the
+                // chord error of n equal steps is at most 6m / (8n²).
+                let ma = absOf(cx - 2.0 * x1 + x2) + absOf(cy - 2.0 * y1 + y2)
+                let mb = absOf(x1 - 2.0 * x2 + x) + absOf(y1 - 2.0 * y2 + y)
+                let n = steps(ma > mb ? ma : mb, by: 8.0 / 6.0)
+                var px = cx
+                var py = cy
+                var k = 1
+                while k <= n {
+                    let t = f64(k) / f64(n)
+                    let u = 1.0 - t
+                    let qx = u * u * u * cx + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x
+                    let qy = u * u * u * cy + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y
+                    addEdge(px, at: py, to: qx, by: qy)
+                    px = qx
+                    py = qy
+                    k += 1
+                }
+            } else {
+                addEdge(cx, at: cy, to: sx, by: sy)
+                cx = sx
+                cy = sy
+                continue
+            }
+            cx = x
+            cy = y
+        }
+        addEdge(cx, at: cy, to: sx, by: sy)
+    }
+
+    void addEdge(ref this, f64 x0, at f64 y0, to f64 x1, by f64 y1) uses alloc {
+        edges.append(PathEdge { x0: x0, y0: y0, x1: x1, y1: y1 }) if y0 != y1
+    }
+
+    /// R3, R12, R14: each glyph's mask at its own origin, rounded to the nearest pixel (phase 0), scaled by coverage.
+    void drawRun(ref this, GlyphRun run, at Rect area, to ref PixelBuffer buffer) uses alloc {
+        let color = Blend.premultiplied(run.color)
+        for g in run.glyphs {
+            let i = maskIndex(run.font, for: g.glyph, at: run.size)
+            continue if i < 0
+            let ox = (g.x + 32) >> 6
+            let oy = (g.y + 32) >> 6
+            let box = Rect { x: ox + cache[i].mask.left, y: oy + cache[i].mask.top, w: cache[i].mask.w,
+                             h: cache[i].mask.h }
+            let region = box.intersection(area)
+            var y = region.isEmpty ? region.bottom : region.y
+            while y < region.bottom {
+                var x = region.x
+                while x < region.right {
+                    let cov = i32(cache[i].mask.coverage[i64(y - box.y) * i64(box.w) + i64(x - box.x)])
+                    if cov > 0 {
+                        buffer.put(Blend.over(Blend.scaled(color, by: cov), to: buffer.pixel(x, at: y)), at: x, by: y)
+                        pixelsWritten += 1
+                    }
+                    x += 1
+                }
+                y += 1
+            }
+            // A mask larger than the whole cache is used for this glyph only, so the cache never ends a draw over
+            // its limit (R16a).
+            if cacheBytes > cacheLimit {
+                cacheBytes -= cache[i].mask.coverage.length
+                cache.remove(from: i, until: i + 1)
+            }
+        }
+    }
+
+    /// The cache index of the mask for (font, glyph, size, phase 0), loading it and evicting the least recently
+    /// used masks while the cache would exceed `cacheLimit` (R16a). -1 when the source refuses it.
+    i64 maskIndex(ref this, u16 font, for u32 glyph, at u16 size) uses alloc {
+        clock += 1
+        let key = (i64(font) << 48) | (i64(size) << 32) | i64(glyph)
+        var i64 i = 0
+        while i < cache.length {
+            if cache[i].key == key {
+                cache[i].lastUse = clock
+                return i
+            }
+            i += 1
+        }
+        let m = source.mask(font, for: glyph, at: size, by: 0) catch return -1
+        let bytes = m.coverage.length
+        // An oversized mask evicts nothing: drawRun drops it after its one glyph.
+        while bytes <= cacheLimit && cache.length > 0 && cacheBytes + bytes > cacheLimit {
+            evictOldest()
+        }
+        cacheBytes += bytes
+        cache.append(CachedMask { key: key, lastUse: clock, mask: move m })
+        return cache.length - 1
+    }
+
+    /// Drops the least recently used mask.
+    void evictOldest(ref this) {
+        var i64 oldest = 0
+        var i64 i = 1
+        while i < cache.length {
+            oldest = i if cache[i].lastUse < cache[oldest].lastUse
+            i += 1
+        }
+        cacheBytes -= cache[oldest].mask.coverage.length
+        cache.remove(from: oldest, until: oldest + 1)
+    }
+}
+
+i32 clamped(i32 v) => v > 255 ? 255 : v
+
+/// One line of a flattened path, in pixels.
+struct PathEdge {
+    f64 x0
+    f64 y0
+    f64 x1
+    f64 y1
+}
+
+/// Where a scanline crosses an edge, and the edge's direction (1 down, −1 up).
+struct PathCrossing {
+    f64 x
+    i32 winding
+}
+
+/// The most a flattened curve strays from the true curve, in pixels.
+const f64 flatness = 0.25
+
+/// Scanlines sampled per pixel row when filling a path.
+const i32 pathRows = 16
+
+/// The fewest equal steps that keep the chord error `size / (scale·n²)` within `flatness`; at most 256.
+i32 steps(f64 size, by f64 scale) {
+    var n = 1
+    while n < 256 && size > flatness * scale * f64(n) * f64(n) {
+        n += 1
+    }
+    return n
+}
+
+f64 floorOf(f64 v) {
+    let t = f64(i64(v))
+    return t > v ? t - 1.0 : t
+}
+
+f64 absOf(f64 v) => v < 0.0 ? 0.0 - v : v
+
+/// The premultiplied pixel at (`x`, `y`) of `image`, the coordinates clamped to its edges.
+Premul imagePixel(Image image, at i32 x, by i32 y) {
+    let cx = x < 0 ? 0 : (x >= image.width ? image.width - 1 : x)
+    let cy = y < 0 ? 0 : (y >= image.height ? image.height - 1 : y)
+    let i = (i64(cy) * i64(image.width) + i64(cx)) * 4
+    return Premul { r: i32(image.pixels[i]), g: i32(image.pixels[i + 1]), b: i32(image.pixels[i + 2]), a: i32(image.pixels[i + 3]) }
+}
+
+/// `image` at (`fx`, `fy`), in pixels with pixel centres on whole numbers: bilinear between the four nearest
+/// pixels, edges clamped. Weights are in 1/256, so the blend is integer and the same on every machine.
+Premul sampled(Image image, at f64 fx, by f64 fy) {
+    let x0 = floorOf(fx)
+    let y0 = floorOf(fy)
+    let wx = i32((fx - x0) * 256.0 + 0.5)
+    let wy = i32((fy - y0) * 256.0 + 0.5)
+    let a = imagePixel(image, at: i32(x0), by: i32(y0))
+    let b = imagePixel(image, at: i32(x0) + 1, by: i32(y0))
+    let c = imagePixel(image, at: i32(x0), by: i32(y0) + 1)
+    let d = imagePixel(image, at: i32(x0) + 1, by: i32(y0) + 1)
+    return Premul { r: mixed(mixed(a.r, to: b.r, by: wx), to: mixed(c.r, to: d.r, by: wx), by: wy),
+                    g: mixed(mixed(a.g, to: b.g, by: wx), to: mixed(c.g, to: d.g, by: wx), by: wy),
+                    b: mixed(mixed(a.b, to: b.b, by: wx), to: mixed(c.b, to: d.b, by: wx), by: wy),
+                    a: mixed(mixed(a.a, to: b.a, by: wx), to: mixed(c.a, to: d.a, by: wx), by: wy) }
+}
+
+/// `a` moved toward `b` by `w` (0 to 256), rounded.
+i32 mixed(i32 a, to i32 b, by i32 w) => (a * (256 - w) + b * w + 128) >> 8
+
+/// How many of the pixel's 8 by 8 samples fall inside the rectangle `r` with corner radius `radius`. Samples sit at
+/// (2i + 1)/16 px inside the pixel; the corner test is exact integer arithmetic in 1/16 px.
+i64 samplesInside(Rect r, by i32 radius, at i32 px, for i32 py) {
+    let x0 = i64(r.x) * 16
+    let y0 = i64(r.y) * 16
+    let x1 = i64(r.right) * 16
+    let y1 = i64(r.bottom) * 16
+    let rr = i64(radius) * 16
+    // Whole pixel away from every corner: inside if the pixel is inside the rectangle.
+    let cx0 = i64(px) * 16
+    let cy0 = i64(py) * 16
+    let nearX = cx0 < x0 + rr || cx0 + 16 > x1 - rr
+    let nearY = cy0 < y0 + rr || cy0 + 16 > y1 - rr
+    if rr == 0 || !(nearX && nearY) {
+        return (cx0 >= x0 && cx0 + 16 <= x1 && cy0 >= y0 && cy0 + 16 <= y1) ? 64 : 0
+    }
+    var i64 n = 0
+    var i64 j = 0
+    while j < 8 {
+        let sy = cy0 + 2 * j + 1
+        var i64 i = 0
+        while i < 8 {
+            let sx = cx0 + 2 * i + 1
+            if sx >= x0 && sx < x1 && sy >= y0 && sy < y1 {
+                let ccx = sx < x0 + rr ? x0 + rr : (sx > x1 - rr ? x1 - rr : sx)
+                let ccy = sy < y0 + rr ? y0 + rr : (sy > y1 - rr ? y1 - rr : sy)
+                let dx = sx - ccx
+                let dy = sy - ccy
+                n += 1 if dx * dx + dy * dy <= rr * rr
+            }
+            i += 1
+        }
+        j += 1
+    }
+    return n
+}
+
+/// One chunk that may meet the damage, and the damage rectangles it may meet (bit i: rectangle i; rectangles past
+/// the 64th all share every bit).
+struct DamageHit {
+    i32 chunk
+    u64 rects
+}
+
+/// The side of a damage-grid cell in pixels.
+const i32 gridCell = 32
+
+/// A chunk whose box spans more cells than this is matched against every damage rectangle instead.
+const i64 gridSpan = 16
+
+/// R9, R16: a coarse grid over the window whose cells hold a bit per damage rectangle that touches them, so a chunk
+/// away from all damage is dropped by a few cell reads instead of a test per rectangle. A superset only: `draw`
+/// still tests each candidate exactly, so the chunks drawn are the ones a full scan draws.
+struct DamageGrid {
+    /// `damage` cut by the window, index for index.
+    List<Rect> rects
+    i32 columns
+    i32 rows
+    List<u64> cells
+    u64 all
+    /// The bounding rectangle of the damage; a chunk outside it is dropped before the grid is read.
+    Rect bounds
+
+    static DamageGrid make(ReadOnlySpan<Rect> damage, for Rect window) uses alloc {
+        let columns = (window.w + gridCell - 1) / gridCell
+        let rows = (window.h + gridCell - 1) / gridCell
+        var g = DamageGrid { rects: List<Rect>(), columns: columns > 0 ? columns : 0, rows: rows > 0 ? rows : 0,
+                             cells: List<u64>(), all: 0, bounds: Rect { x: 0, y: 0, w: 0, h: 0 } }
+        var i64 c = 0
+        // One rectangle needs no grid: the bounds test is exact.
+        while damage.length > 1 && c < i64(g.columns) * i64(g.rows) {
+            g.cells.append(0)
+            c += 1
+        }
+        var i64 i = 0
+        for raw in damage {
+            let d = raw.intersection(window)
+            g.rects.append(d)
+            let bit = i < 64 ? u64(1) << u64(i) : ~u64(0)
+            i += 1
+            continue if d.isEmpty
+            g.all = g.all | bit
+            g.bounds = g.bounds.join(d)
+            continue if damage.length == 1
+            var y = d.y / gridCell
+            while y <= (d.bottom - 1) / gridCell {
+                var x = d.x / gridCell
+                while x <= (d.right - 1) / gridCell {
+                    let at = i64(y) * i64(g.columns) + i64(x)
+                    g.cells[at] = g.cells[at] | bit
+                    x += 1
+                }
+                y += 1
+            }
+        }
+        return g
+    }
+
+    /// The chunks of `order`, in order, whose extent inside their clip and the window may meet a damage rectangle.
+    List<DamageHit> hits(ReadOnlySpan<i32> order, from ReadOnlySpan<Chunk> chunks) uses alloc {
+        var found = List<DamageHit>()
+        return found if all == 0
+        for k in order {
+            let e = chunks[k].extent.intersection(chunks[k].clip).intersection(bounds)
+            continue if e.isEmpty
+            let x0 = e.x / gridCell
+            let x1 = (e.right - 1) / gridCell
+            let y0 = e.y / gridCell
+            let y1 = (e.bottom - 1) / gridCell
+            var u64 m = 0
+            if cells.length == 0 || i64(x1 - x0 + 1) * i64(y1 - y0 + 1) > gridSpan {
+                m = all
+            } else {
+                var y = y0
+                while y <= y1 {
+                    var x = x0
+                    while x <= x1 {
+                        m = m | cells[i64(y) * i64(columns) + i64(x)]
+                        x += 1
+                    }
+                    y += 1
+                }
+            }
+            found.append(DamageHit { chunk: k, rects: m }) if m != 0
+        }
+        return found
+    }
+}

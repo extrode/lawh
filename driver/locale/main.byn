@@ -1,0 +1,153 @@
+#!/usr/bin/env bayan
+// The live language change app (spec 012 T18, R7): a start-aligned heading, a button and a text field, every text an
+// app message from locales/<tag>.ftl under the directory `--locales` names, read at run time. On a `locale` event
+// (the OS languages changed, or the driver's `locale <tags>` override) it plans a load with `Ui.changeLocale` and hands
+// it to its loader fiber, which reads one catalog file per frame and yields between files; when the catalogs come back
+// `Ui.applyLocale` swaps them in before the next frame, or drops them when a later change has started.
+//
+// use: main.byn --locales <dir>      a window; --size WxH, --title, --driver, --log-events as kit.platform's
+//                                    PlatformOptions; -AppleLanguages and -AppleLocale go to the OS (argument domain)
+//      main.byn --print-locale       prints `languages=<tags> region=<region>` as the platform reads them, and exits
+// Bad arguments exit 2 with a message on stderr.
+//
+// kit/ beside this file is a symlink to ../../src/kit.
+import kit.locale
+import kit.platform
+import kit.platform.macos
+import kit.ui.control
+import kit.ui.render.contract
+
+/// The tags the app has a catalog for; `en` is the source.
+List<string> localizations() uses alloc => ["en", "ar"]
+
+/// The text of the catalog file `path`, or null when it cannot be read or is not UTF-8 (R11: the chain falls back).
+string? readCatalog(string path) uses fs, alloc {
+    let bytes = Io.readFile(path) catch return null
+    let text = Utf8.tryDecode(bytes.span) ?? return null
+    return text.copy()
+}
+
+/// The kit's catalogs plus the app's file for each tag of `plan`'s chain, read at once (the first locale, before any
+/// frame).
+Catalogs loadNow(LocaleLoad plan, from string dir) uses fs, alloc {
+    var c = Ui.sourceCatalogs()
+    for tag in plan.tags {
+        c.addSource($"{tag}.ftl", as: readCatalog($"{dir}/{tag}.ftl"), for: tag, at: "")
+    }
+    return move c
+}
+
+/// The loader fiber. Per plan: the kit's catalogs, then the app's file for each tag of the chain, a step (0) sent and
+/// a yield after each file; then the catalogs and the plan, and a step of the plan's generation. A plan of
+/// generation 0 ends it.
+void serve(move (Sender<LocaleLoad> sender, Receiver<LocaleLoad> receiver) requests, from string dir, to move Sender<i64> steps, as move Sender<Catalogs> results, for move Sender<LocaleLoad> done) uses fs, alloc, suspend {
+    while let plan = requests.receiver.receive() {
+        return if plan.generation == 0
+        var c = Ui.sourceCatalogs()
+        for tag in plan.tags {
+            c.addSource($"{tag}.ftl", as: readCatalog($"{dir}/{tag}.ftl"), for: tag, at: "")
+            steps.send(0) catch return
+            Fiber.yieldNow()
+        }
+        results.send(move c) catch return
+        done.send(plan) catch return
+        steps.send(plan.generation) catch return
+    }
+}
+
+LocaleLoad stopPlan() uses alloc => LocaleLoad { generation: 0, languages: List<string>(), region: "", source: "", localizations: List<string>(), tags: List<string>() }
+
+/// The heading in a row of its own, so it sits at the start edge (left in English, right in Arabic); then the field
+/// and the button.
+void build(ref Ui ui) uses alloc {
+    let col = ui.column(to: ui.root)
+    let top = ui.row(to: col)
+    let _ = ui.label(Text.message("heading", as: List<Arg>()), to: top)
+    let fields = ui.row(to: col)
+    let _ = ui.textField(Text.message("name", as: List<Arg>()), to: fields)
+    let _ = ui.button(Text.message("save", as: List<Arg>()), to: fields)
+}
+
+/// Prints the catalog reports (a missing or broken file) on stderr.
+void report(ref Ui ui) uses alloc, console {
+    for line in ui.catalogs.takeReports() {
+        print($"main.byn: {line}", to: .stderr)
+    }
+}
+
+i32 main(ReadOnlySpan<string> args) uses alloc, console, fs, suspend {
+    var options = PlatformOptions.parse(args, for: "Lawh — locale", at: 480.0, by: 200.0)
+    if options.error != "" {
+        print($"main.byn: {options.error}", to: .stderr)
+        return 2
+    }
+    var dir = ""
+    var printing = false
+    var i64 i = 0
+    while i < options.rest.length {
+        let a = options.rest[i]
+        if a == "--print-locale" {
+            printing = true
+        } else if a == "--locales" && i + 1 < options.rest.length {
+            dir = options.rest[i + 1]
+            i += 1
+        } else {
+            print($"main.byn: unknown argument `{a}`", to: .stderr)
+            return 2
+        }
+        i += 1
+    }
+    if printing {
+        var q = NativePlatform.preferences()
+        var tags = ""
+        for t in q.languages() {
+            tags = tags == "" ? t : $"{tags},{t}"
+        }
+        print($"languages={tags} region={q.region()}")
+        return 0
+    }
+    if dir == "" {
+        print("main.byn: --locales <dir> is required", to: .stderr)
+        return 2
+    }
+    var p = NativePlatform.open(ref options)
+    var ui = Ui.makeDefault(by: GlyphSource.synthetic())
+    let first = ui.changeLocale(ref p, to: "en", for: localizations())
+    ui.setCatalogs(loadNow(first, from: dir))
+    ui.setLocale(first.locale())
+    report(ref ui)
+    build(ref ui)
+    let requests = Channel<LocaleLoad>.open(capacity: 8)
+    let steps = Channel<i64>.open(capacity: 64)
+    let results = Channel<Catalogs>.open(capacity: 8)
+    let done = Channel<LocaleLoad>.open(capacity: 8)
+    let ask = requests.sender.share()
+    var loading = 0
+    scope {
+        spawn serve(move requests, from: dir, to: steps.sender.share(), as: results.sender.share(), for: done.sender.share())
+        while true {
+            // While a load runs, wake at once so each frame takes one file.
+            p.wakeIn(1) if loading > 0
+            let e = p.nextEvent()
+            break if e.kind == .quit
+            let _ = ui.handle(e, to: ref p)
+            if e.kind == .locale {
+                ask.send(ui.changeLocale(ref p, to: "en", for: localizations())) catch break
+                loading += 1
+            }
+            if loading > 0 {
+                let step = steps.receiver.receive() ?? break
+                if step > 0 {
+                    let c = results.receiver.receive() ?? break
+                    let plan = done.receiver.receive() ?? break
+                    let _ = ui.applyLocale(move c, for: plan, to: ref p)
+                    report(ref ui)
+                    loading -= 1
+                }
+            }
+            ui.frame(to: ref p)
+        }
+        ask.send(stopPlan()) catch {}
+    }
+    return 0
+}

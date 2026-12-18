@@ -1,0 +1,132 @@
+/// The hang watchdog (spec 013 R10, T11): a thread reads the heartbeat the UI loop writes (`LoopWatch`) and, in a
+/// development build, reports where the UI thread is stuck. The report is a breadcrumb (the event kind and the frame
+/// phase), not a stack. It is diagnostic only: nothing here signals, kills or unwinds the UI thread, and the thread
+/// reads atomics only. It pauses while the OS runs its own modal loop (`LoopWatch.modal`) and while a debugger is
+/// attached. Nothing starts it on its own: an app starts it, in development builds only.
+import kit.platform
+
+extern c {
+    @cName("usleep") c_int hangSleep(c_uint microseconds)
+}
+
+/// How long the UI thread may stay out of its event loop before it is reported, in milliseconds. Provisional until
+/// T14 measures; it must stay above `handlerBudgetMs`.
+const i64 hangThresholdMs = 2000
+
+/// proc.h `P_TRACED`: a debugger is attached.
+const i32 pTraced = 0x800
+
+/// The UI thread stuck in the event `name`, for `ms` whole milliseconds, in `phase`.
+public struct HangReport {
+    public string name
+    public i64 ms
+    public LoopPhase phase
+
+    /// `hang <name> <ms>ms <phase>`, the line `Platform.report` is given.
+    public string line() uses alloc => $"hang {name} {ms}ms {LoopPhase.word(phase)}"
+}
+
+/// Decides, from readings of the loop's heartbeat, when it is stuck. It has no clock: the caller gives the time.
+public struct HangCheck {
+    public i64 limitMs = hangThresholdMs
+    /// When the loop was last seen making progress (the caller's `nowNs`), -1 before the first check.
+    i64 since = -1
+    i64 lastTurns = 0
+    bool reported = false
+
+    /// One reading: `turns`, `phase` (`LoopPhase.code`) and the current event's `kind` (`HandlerBudget.kindCode`) at
+    /// `nowNs`. The first check only anchors. The stuck clock restarts when `turns` moved, the loop waits or
+    /// `paused` (paused time never counts). A report comes once `limitMs` has passed, once per stuck turn.
+    public HangReport? check(ref this, i64 nowNs, at i64 turns, as i64 phase, by i64 kind, for bool paused) uses alloc {
+        if since < 0 || turns != lastTurns || phase == LoopPhase.code(.waiting) || paused {
+            since = nowNs
+            lastTurns = turns
+            reported = false
+            return null
+        }
+        return null if reported || nowNs - since < limitMs * 1000000
+        reported = true
+        return HangReport { name: HandlerBudget.kindWordOf(kind), ms: (nowNs - since) / 1000000, phase: LoopPhase.fromCode(phase) }
+    }
+
+    /// Whether `pflag` (`kp_proc.p_flag`) has `P_TRACED` set.
+    public static bool tracedFlag(i32 pflag) => (pflag & pTraced) != 0
+
+}
+
+/// The loop's heartbeat cells as the watchdog reads them, one load per call (`LoopBeat` reads a `LoopWatch`).
+public interface IBeat {
+    i64 turns(ref this)
+    i64 phase(ref this)
+    i64 kind(ref this)
+}
+
+/// A `LoopWatch` read through `IBeat`.
+struct LoopBeat : IBeat {
+    LoopWatch watch
+
+    public i64 turns(ref this) => watch.turns.value.load()
+    public i64 phase(ref this) => watch.phase.value.load()
+    public i64 kind(ref this) => watch.kind.value.load()
+}
+
+/// One reading of the heartbeat: `turns`, `phase` and `kind` of one turn.
+public struct BeatReading {
+    public i64 turns
+    public i64 phase
+    public i64 kind
+}
+
+/// Reads the beat as a seqlock: `turns` is odd while the loop writes `phase` and `kind` and even between updates, so
+/// a reading is taken when `turns` is even and the same before and after `phase` and `kind` are read. It tries 3
+/// times at most, then gives null and the watchdog skips that tick.
+public BeatReading? readBeat<B>(ref B beat) where B : IBeat {
+    for _ in 0..3 {
+        let before = beat.turns()
+        continue if before % 2 != 0
+        let phase = beat.phase()
+        let kind = beat.kind()
+        let after = beat.turns()
+        return BeatReading { turns: before, phase: phase, kind: kind } if after == before
+    }
+    return null
+}
+
+/// Whether a debugger is attached to this process, for the watchdog to pause while one is.
+public interface IDebugger {
+    bool attached() uses alloc
+}
+
+/// A debugger check for platforms with none: never attached.
+public struct NoDebugger : IDebugger {
+    public bool attached() => false
+}
+
+/// The watchdog: runs on a compute worker until `stop` is set, looking at `watch` every `everyMs` milliseconds and
+/// printing `hang … (stuck)` on stderr when the UI thread has been out of its loop `limitMs` milliseconds. `debugger`
+/// says whether a debugger is attached (macOS: `MacDebugger`).
+public void watchdog<D>(move LoopWatch watch, by Arc<Atomic<i64>> stop, at i64 everyMs, as i64 limitMs, through move D debugger) where D : IDebugger uses alloc, console, suspend {
+    scope(workers: .compute) {
+        let c = spawn watchLoop(move watch, by: stop, at: everyMs, as: limitMs, through: move debugger)
+        c.join()
+    }
+}
+
+void watchLoop<D>(move LoopWatch watch, by Arc<Atomic<i64>> stop, at i64 everyMs, as i64 limitMs, through move D debugger) where D : IDebugger uses alloc, console, suspend {
+    var check = HangCheck { limitMs: limitMs }
+    var beat = LoopBeat { watch: watch.share() }
+    while stop.value.load() == 0 {
+        unsafe because "a sleep" {
+            let _ = hangSleep(c_uint(everyMs * 1000))
+        }
+        let read = readBeat(ref beat)
+        continue if read is null
+        let b = read
+        // The debugger check allocates, so it runs only when a hang can be counted: same turn, not waiting, no OS modal loop.
+        let stuck = b.turns == check.lastTurns && b.phase != LoopPhase.code(.waiting)
+        let paused = watch.modal.value.load() > 0 || (stuck && debugger.attached())
+        if let r = check.check(HandlerBudget.now(), at: b.turns, as: b.phase, by: b.kind, for: paused) {
+            print($"{r.line()} (stuck)", to: .stderr)
+        }
+    }
+}

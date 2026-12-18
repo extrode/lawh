@@ -1,0 +1,600 @@
+/// kit.ui.style resolver (spec 005 R15-R19): turns the node table's style marks into computed groups and into layout
+/// and paint marks. Call `Styler.run` before the table's servicing walk; the walk clears the marks `run` reads.
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.render
+
+/// What matching one node produced: its computed style and the conditions its matching considered (R15).
+struct Resolved {
+    Computed computed
+    u64 mask
+}
+
+/// The mask bit of breakpoint `i`: bit 2 + i up to bit 63; the breakpoints from 61 on share bit 63, so a flip of any of
+/// them still marks every node that considered one of them (conservative; the compiler rejects more than 62).
+u64 breakpointBit(i64 i) => u64(1) << (i < 61 ? 2 + i : 63)
+
+/// The mask bit of a condition: bit 0 colour scheme and contrast (shared, so a flip of either marks both; conservative),
+/// bit 1 reduced motion, bit 2 + i breakpoint i, bit 63 the accent (shared with the breakpoints from 61 on, conservative).
+u64 guardBit(Guard g) {
+    switch g.kind {
+        case .dark: return u64(1)
+        case .light: return u64(1)
+        case .reducedMotion: return u64(2)
+        case .noMotion: return u64(2)
+        case .contrast: return u64(1)
+        case .breakpoint: return breakpointBit(i64(g.index))
+        case .accent: return accentBit()
+    }
+}
+
+u64 accentBit() => u64(1) << 63
+
+bool guardHolds(Guard g, by Conditions now) {
+    switch g.kind {
+        case .dark: return now.dark
+        case .light: return !now.dark
+        case .reducedMotion: return now.reducedMotion
+        case .noMotion: return !now.reducedMotion
+        case .contrast: return now.contrast
+        case .breakpoint: return g.index < now.breakpoints.length && now.breakpoints[g.index]
+        case .accent: return i64(now.accent.ordinal) == i64(g.index)
+    }
+}
+
+/// The condition bits that differ between two frames' conditions.
+u64 flippedBits(Conditions a, to Conditions b) {
+    var u64 bits = 0
+    bits |= 1 if a.dark != b.dark || a.contrast != b.contrast
+    bits |= 2 if a.reducedMotion != b.reducedMotion
+    bits |= accentBit() if a.accent != b.accent
+    var i64 i = 0
+    while i < a.breakpoints.length || i < b.breakpoints.length {
+        let x = i < a.breakpoints.length && a.breakpoints[i]
+        let y = i < b.breakpoints.length && b.breakpoints[i]
+        bits |= breakpointBit(i) if x != y
+        i += 1
+    }
+    return bits
+}
+
+/// Each node's place among its parent's children, recorded per slot as `run` walks the tree, so a structural test reads
+/// it instead of walking the siblings. An entry counts only in the run that wrote it: `epoch` moves at the start and end
+/// of every run, so a test outside one walks.
+struct Positions {
+    List<i64> index
+    List<bool> last
+    List<i64> stamp
+    i64 epoch = 1
+    /// Structural tests that walked the siblings because no entry counted.
+    i64 walks = 0
+
+    static Positions make() uses alloc => Positions { index: List<i64>(), last: List<bool>(), stamp: List<i64>() }
+
+    void record(ref this, NodeId id, at i64 position, as bool isLast) uses alloc {
+        let s = i64(id.slot)
+        while index.length <= s {
+            index.append(0)
+            last.append(false)
+            stamp.append(0)
+        }
+        index[s] = position
+        last[s] = isLast
+        stamp[s] = epoch
+    }
+
+    bool holds(NodeId id) {
+        let s = i64(id.slot)
+        return s < stamp.length && stamp[s] == epoch
+    }
+}
+
+/// Whether the structural test holds for the node at its place among its parent's children.
+bool structuralHolds(ref Table t, for NodeId id, at StructTest k, by ref Positions p) {
+    var i64 index = 1
+    var last = true
+    let parent = t.parent(id) catch null
+    if parent is not null && p.holds(id) {
+        index = p.index[i64(id.slot)]
+        last = p.last[i64(id.slot)]
+    } else if parent is not null {
+        p.walks += 1
+        index = 0
+        var i64 pos = 0
+        var c = t.firstChild(parent) catch null
+        while true {
+            let n = c ?? break
+            pos += 1
+            index = pos if n == id
+            c = t.nextSibling(n) catch null
+            last = false if n == id && c is not null
+        }
+    }
+    var ok = false
+    switch k.kind {
+        case .firstChild: ok = index == 1
+        case .lastChild: ok = last
+        case .nthChild:
+            if k.a == 0 {
+                ok = index == i64(k.b)
+            } else {
+                let d = index - i64(k.b)
+                ok = d % i64(k.a) == 0 && d / i64(k.a) >= 0
+            }
+    }
+    return ok != k.negated
+}
+
+/// Whether the node matches the compound. The flags in `ignored` and the class `skip` are not tested, so the answer holds
+/// for the node with each of them present or absent (R17); `skip` is the empty symbol for none. With `structure` false the
+/// structural tests are not tested either, so the answer holds for the node at any place among its siblings.
+bool compoundMatches(ref Table t, for NodeId id, at Compound k, as u32 ignored, by Symbol skip, from ref Positions p, bool structure = true) {
+    if k.role is not null {
+        let r = t.role(id) catch Role.generic
+        return false unless k.role == r
+    }
+    for r in k.notRoles {
+        return false if r == (t.role(id) catch Role.generic)
+    }
+    for n in k.notIds {
+        return false if (t.name(id) catch "") == n.text
+    }
+    let state = t.stateWord(id) catch 0
+    let need = k.flags & ~ignored
+    return false if (state & need) != need || (state & k.notFlags & ~ignored) != 0
+    for c in k.classes {
+        return false if !(c == skip || (t.hasClass(id, for: c) catch false))
+    }
+    for c in k.notClasses {
+        return false if c != skip && (t.hasClass(id, for: c) catch false)
+    }
+    if k.hasId {
+        return false unless (t.name(id) catch "") == k.id.text
+    }
+    if k.part.length > 0 {
+        return false unless (t.part(id) catch "") == k.part
+    }
+    for s in k.structural {
+        break unless structure
+        return false unless structuralHolds(ref t, for: id, at: s, by: ref p)
+    }
+    return true
+}
+
+/// Whether the ancestors of `id` satisfy steps `i` onwards (nearest first), backtracking over descendant steps.
+bool stepsMatch(ref Table t, for NodeId id, at List<Step> steps, by i64 i, from ref Positions p) {
+    return true if i >= steps.length
+    var cur = t.parent(id) catch null
+    while true {
+        let a = cur ?? break
+        if compoundMatches(ref t, for: a, at: steps[i].compound, as: 0, by: "", from: ref p) && stepsMatch(ref t, for: a, at: steps, by: i + 1, from: ref p) {
+            return true
+        }
+        return false if steps[i].relation == .child
+        cur = t.parent(a) catch null
+    }
+    return false
+}
+
+bool matcherMatches(ref Table t, for NodeId id, at Matcher m, from ref Positions p) {
+    return false unless compoundMatches(ref t, for: id, at: m.subject, as: 0, by: "", from: ref p)
+    return stepsMatch(ref t, for: id, at: m.steps, by: 0, from: ref p)
+}
+
+/// The rules grouped by the one key of their subject a node must have to match: its id, else its first class, else
+/// its role; the rest are universal. A node is matched only against the buckets of its own id, classes and role and
+/// the universal one, so the cost follows the rules that can match rather than the sheet's size.
+struct RuleIndex {
+    Map<string, i32> byId
+    Map<Symbol, i32> byClass
+    /// Per `Role` ordinal: the bucket, or -1.
+    List<i32> byRole
+    List<List<i32>> buckets
+    List<i32> universal
+
+    static RuleIndex make(Sheet sheet) uses alloc {
+        var x = RuleIndex { byId: [], byClass: [], byRole: List<i32>(), buckets: List<List<i32>>(), universal: List<i32>() }
+        for _ in Role.values {
+            x.byRole.append(-1)
+        }
+        var i32 i = 0
+        for rule in sheet.rules {
+            x.place(i, by: rule.matcher.subject)
+            i += 1
+        }
+        return move x
+    }
+
+    /// Puts rule `i` in the bucket of its subject `k`'s key.
+    void place(ref this, i32 i, by Compound k) uses alloc {
+        if k.hasId {
+            let b = byId.tryGet(at: k.id.text) ?? fresh()
+            byId[k.id.text] = b
+            buckets[i64(b)].append(i)
+        } else if k.classes.length > 0 {
+            let b = byClass.tryGet(at: k.classes[0]) ?? fresh()
+            byClass[k.classes[0]] = b
+            buckets[i64(b)].append(i)
+        } else if k.role is not null {
+            let o = i64((k.role).ordinal)
+            byRole[o] = fresh() if byRole[o] < 0
+            buckets[i64(byRole[o])].append(i)
+        } else {
+            universal.append(i)
+        }
+    }
+
+    i32 fresh(ref this) uses alloc {
+        buckets.append(List<i32>())
+        return i32(buckets.length - 1)
+    }
+
+    /// Fills `found` with the rules that can match `id`, in cascade (sheet) order. Each rule sits in one bucket, so none
+    /// repeats. `found` is cleared first and reused across nodes, so a resolve allocates only when it outgrows it.
+    void candidates(ref this, ref Table t, for NodeId id, to ref List<i32> found) uses alloc {
+        found.clear()
+        for r in universal {
+            found.append(r)
+        }
+        let role = t.role(id) catch Role.generic
+        let rb = byRole[i64(role.ordinal)]
+        if rb >= 0 {
+            for r in buckets[i64(rb)] {
+                found.append(r)
+            }
+        }
+        if byId.length > 0 {
+            let name = t.name(id) catch ""
+            let ib = byId.tryGet(at: name) ?? -1
+            if ib >= 0 {
+                for r in buckets[i64(ib)] {
+                    found.append(r)
+                }
+            }
+        }
+        if byClass.length > 0 {
+            let count = t.classCount(id) catch 0
+            var i64 ci = 0
+            while ci < count {
+                let c = t.classAt(id, at: ci) catch ""
+                ci += 1
+                let cb = byClass.tryGet(at: c) ?? -1
+                continue if cb < 0
+                for r in buckets[i64(cb)] {
+                    found.append(r)
+                }
+            }
+        }
+        found.sort()
+    }
+}
+
+/// Computes the style of one node: inherited values first, then every matching rule in cascade order, so a rule
+/// wins over inheritance and the later rule wins over the earlier (R5). `candidates` are the indices of the rules
+/// that can match, ascending.
+Resolved resolveOne(ref Table t, for NodeId id, at Sheet sheet, by Conditions now, from Computed parent,
+                    through ReadOnlySpan<i32> candidates, as ref Positions p) {
+    var c = Computed.initial()
+    StyleProps.inherit(ref c, from: parent)
+    var u64 mask = 0
+    for ri in candidates {
+        mask |= applied(ref t, for: id, at: sheet.rules[i64(ri)], by: now, to: ref c, from: ref p)
+    }
+    c.layout.direction = c.text.direction == .rtl ? Direction.rtl : Direction.ltr
+    c.layout.clips = c.paint.clips != .visible
+    return Resolved { computed: c, mask: mask }
+}
+
+/// Applies `rule` to `c` when it matches `id` and its guards hold; returns the condition bits its guards considered
+/// (none when the selector does not match).
+u64 applied(ref Table t, for NodeId id, at StyleRule rule, by Conditions now, to ref Computed c, from ref Positions p) {
+    return 0 unless matcherMatches(ref t, for: id, at: rule.matcher, from: ref p)
+    var u64 mask = 0
+    var holds = true
+    for g in rule.guards {
+        mask |= guardBit(g)
+        holds = false unless guardHolds(g, by: now)
+    }
+    return mask unless holds
+    for d in rule.deltas {
+        StyleProps.applySub(ref c, at: d.prop, as: d.value, for: rule.target)
+    }
+    return mask
+}
+
+/// The resolver of one window: the sheet, each node's computed style and variant-sensitivity mask (per slot), the
+/// conditions of the last run and the counters.
+public struct Styler {
+    Sheet sheet
+    RuleIndex index
+    Positions positions
+    /// The candidate rules of the node being resolved, reused across nodes.
+    List<i32> scratch
+    List<Computed> computeds
+    List<u64> masks
+    List<u32> gens
+    List<bool> known
+    Conditions current
+    bool seen = false
+    /// The ancestor steps that have a structural test.
+    List<SensEntry> structSteps
+    /// Nodes resolved by the last `run`.
+    public i64 resolved = 0
+    /// Rules whose selector the last `run` tested, summed over its nodes.
+    public i64 tested = 0
+    /// Structural tests that walked a parent's children since the styler was made, instead of reading the place the
+    /// run recorded.
+    public i64 siblingWalks => positions.walks
+    /// Nodes style-marked by `flagChanged`, `classChanged`, `childrenChanged`, condition flips and changed
+    /// inherited text, since the styler was made.
+    public i64 marked = 0
+    /// Runs that resolved at least one node.
+    public i64 runs = 0
+    /// Nodes whose paint group or border widths the last `run` changed, a first resolve counting from the initial
+    /// style: the ones a host copies into the renderer's paint input. A node no rule has styled is not listed, so paint
+    /// the host set itself stays; one that stops matching every rule is listed with the initial paint.
+    public List<NodeId> paintChanged
+    /// Nodes whose text colour or font size the last `run` changed, a first resolve counting from the initial style:
+    /// the ones whose glyph runs a host restyles (`Pipeline` does it).
+    public List<NodeId> inkChanged
+    /// The window's base direction (spec 012 R9), `ltr` or `rtl`: what the root inherits (`setBase`).
+    public Direction base = Direction.ltr
+    /// Per slot, the direction of the node's own text from its first strong character, `inherit` when it has none
+    /// (`setOwnDirection`), and whether the node's last resolve met `direction: auto`.
+    List<Direction> owns = List<Direction>()
+    List<u32> ownGens = List<u32>()
+    List<bool> autos = List<bool>()
+
+    public static Styler make(move Sheet sheet) uses alloc {
+        var anc = List<SensEntry>()
+        var i32 ri = 0
+        for rule in sheet.rules {
+            var i32 si = 0
+            for st in rule.matcher.steps {
+                anc.append(SensEntry { rule: ri, step: si }) if st.compound.structural.length > 0
+                si += 1
+            }
+            ri += 1
+        }
+        let index = RuleIndex.make(sheet)
+        return Styler { structSteps: move anc, index: move index, positions: Positions.make(), scratch: List<i32>(), sheet: move sheet, computeds: List<Computed>(), masks: List<u64>(), gens: List<u32>(),
+                        known: List<bool>(), paintChanged: List<NodeId>(), inkChanged: List<NodeId>(),
+                        current: Conditions { dark: false, reducedMotion: false, breakpoints: List<bool>() } }
+    }
+
+    /// The node's computed style as last resolved, or the initial style.
+    public Computed computed(NodeId id) {
+        let s = i64(id.slot)
+        return Computed.initial() if !(s < known.length && known[s] && gens[s] == id.generation)
+        return computeds[s]
+    }
+
+    /// The sheet's conditions for a window `inlineSize` CSS pixels wide.
+    public Conditions conditions(f64 inlineSize, by bool dark, as bool reducedMotion, bool contrast = false, Accent? accent = null) uses alloc {
+        return sheet.conditionsFor(inlineSize, by: dark, as: reducedMotion, contrast: contrast, accent: accent)
+    }
+
+    /// The node's variant-sensitivity mask as last resolved (R15): bit 0 colour scheme and contrast, bit 1 reduced motion,
+    /// bit 2 + i breakpoint i, bit 63 the accent.
+    public u64 mask(NodeId id) {
+        let s = i64(id.slot)
+        return 0 if !(s < known.length && known[s] && gens[s] == id.generation)
+        return masks[s]
+    }
+
+    /// Resolves every style-marked node in tree order, feeds `layout` and marks the table (R15-R19). A frame with no
+    /// style mark and unchanged conditions returns at once and resolves nothing.
+    public void run(ref this, ref Table t, by Conditions now, through ref Layout layout) uses alloc {
+        resolved = 0
+        tested = 0
+        paintChanged.clear()
+        inkChanged.clear()
+        positions.epoch += 1
+        let flipped = seen ? flippedBits(current, to: now) : 0
+        current = Conditions { dark: now.dark, reducedMotion: now.reducedMotion, breakpoints: now.breakpoints.copy(), contrast: now.contrast, accent: now.accent }
+        seen = true
+        markMasked(ref t, by: flipped) if flipped != 0
+        let root = t.root
+        let pending = (t.mark(.style, for: root) catch false) || (t.mark(.descendant, for: root) catch false)
+        return unless pending
+        var stack = List<NodeId>()
+        stack.append(root)
+        while stack.length > 0 {
+            let id = stack.removeLast()
+            resolveNode(ref t, for: id, by: now, through: ref layout) if t.mark(.style, for: id) catch false
+            continue unless t.mark(.descendant, for: id) catch false
+            var c = t.firstChild(id) catch null
+            var i64 place = 0
+            while true {
+                let k = c ?? break
+                stack.append(k)
+                place += 1
+                c = t.nextSibling(k) catch null
+                positions.record(k, at: place, as: c is null) if sheet.usesStructural
+            }
+        }
+        positions.epoch += 1
+        runs += 1 if resolved > 0
+    }
+
+    /// Makes `d` (`ltr` or `rtl`) the window's base direction (spec 012 R9): a change style-marks the root, and every
+    /// node inheriting its direction follows in the next `run`; the same direction marks nothing.
+    public void setBase(ref this, ref Table t, to Direction d) {
+        return if d == base
+        base = d
+        t.invalidate(t.root, by: .styleInputs) catch { return }
+        marked += 1
+    }
+
+    /// Records `d`, the direction of the first strong character of `id`'s own shown text (`inherit` for none), which
+    /// `direction: auto` takes (spec 012 R9). A change restyles the node only when its last resolve met `auto`.
+    public void setOwnDirection(ref this, ref Table t, for NodeId id, to Direction d) uses alloc {
+        let s = i64(id.slot)
+        while owns.length <= s {
+            owns.append(Direction.inherit)
+            ownGens.append(0)
+            autos.append(false)
+        }
+        return if owns[s] == d && ownGens[s] == id.generation
+        owns[s] = d
+        ownGens[s] = id.generation
+        return if !(autos[s] && s < known.length && known[s] && gens[s] == id.generation)
+        t.invalidate(id, by: .styleInputs) catch { return }
+        marked += 1
+    }
+
+    /// Marks style on every node whose mask holds a flipped condition (R18).
+    void markMasked(ref this, ref Table t, by u64 flipped) {
+        var i64 s = 0
+        while s < known.length {
+            if known[s] && (masks[s] & flipped) != 0 {
+                let id = NodeId { slot: i32(s), generation: gens[s], tag: t.tag }
+                if t.contains(id) {
+                    t.invalidate(id, by: .styleInputs) catch {}
+                    marked += 1
+                }
+            }
+            s += 1
+        }
+    }
+
+    void resolveNode(ref this, ref Table t, for NodeId id, by Conditions now, through ref Layout layout) uses alloc {
+        let p = t.parent(id) catch null
+        var parent = Computed.initial()
+        if p is not null {
+            parent = computed(p)
+        }
+        index.candidates(ref t, for: id, to: ref scratch)
+        tested += scratch.length
+        if p is null {
+            parent.text.direction = base
+        }
+        let r = resolveOne(ref t, for: id, at: sheet, by: now, from: parent, through: scratch.span, as: ref positions)
+        var c = r.computed
+        let auto = c.text.direction == .auto
+        if auto {
+            c.text.direction = ownDirection(id) ?? parent.text.direction
+            c.layout.direction = c.text.direction
+        }
+        let prev = computed(id)
+        let s = i64(id.slot)
+        while computeds.length <= s {
+            computeds.append(Computed.initial())
+            masks.append(0)
+            gens.append(0)
+            known.append(false)
+        }
+        while autos.length <= s {
+            owns.append(Direction.inherit)
+            ownGens.append(0)
+            autos.append(false)
+        }
+        autos[s] = auto
+        computeds[s] = c
+        masks[s] = r.mask
+        gens[s] = id.generation
+        known[s] = true
+        resolved += 1
+        t.settleStyle(id) catch {}
+        paintChanged.append(id) if !(c.paint == prev.paint) || !(c.layout.border == prev.layout.border)
+        let textChanged = !(c.text == prev.text)
+        inkChanged.append(id) if !(c.text.color == prev.text.color) || c.text.fontSize != prev.text.fontSize
+        let scrollFlip = (c.paint.clips == .scroll) != (prev.paint.clips == .scroll)
+        if !(c.layout == prev.layout) {
+            layout.setStyle(ref t, for: id, to: c.layout) catch {}
+        } else if textChanged || scrollFlip || !(c.placeholder == prev.placeholder) {
+            t.invalidate(id, by: .content) catch {}
+        } else if !(c.paint == prev.paint) || !(c.selection == prev.selection) {
+            t.invalidate(id, by: .paint) catch {}
+        }
+        markChildren(ref t, for: id) if textChanged
+    }
+
+    /// The direction of `id`'s own text as last recorded (`setOwnDirection`); null when it has no strong character.
+    Direction? ownDirection(NodeId id) {
+        let s = i64(id.slot)
+        return null if !(s < owns.length && ownGens[s] == id.generation && owns[s] != .inherit)
+        return owns[s]
+    }
+
+    /// Style-marks the children of `id`.
+    void markChildren(ref this, ref Table t, for NodeId id) {
+        var c = t.firstChild(id) catch null
+        while true {
+            let k = c ?? break
+            t.invalidate(k, by: .styleInputs) catch {}
+            marked += 1
+            c = t.nextSibling(k) catch null
+        }
+    }
+
+    /// Style-marks every descendant of `id`.
+    void markBelow(ref this, ref Table t, for NodeId id) uses alloc {
+        var stack = List<NodeId>()
+        stack.append(id)
+        while stack.length > 0 {
+            let n = stack.removeLast()
+            var c = t.firstChild(n) catch null
+            while true {
+                let k = c ?? break
+                t.invalidate(k, by: .styleInputs) catch {}
+                marked += 1
+                stack.append(k)
+                c = t.nextSibling(k) catch null
+            }
+        }
+    }
+
+    /// Tells the styler that a state flag of `id` changed (R17): marks the node, and its subtree only when an
+    /// ancestor step that tests the flag matches the node with the flag either present or absent.
+    public void flagChanged(ref this, ref Table t, for NodeId id, at StateFlag f) uses alloc {
+        t.invalidate(id, by: .styleInputs) catch { return }
+        for e in sheet.flagSens[f.ordinal] {
+            if compoundMatches(ref t, for: id, at: sheet.rules[e.rule].matcher.steps[e.step].compound, as: u32(1) << f.ordinal, by: "", from: ref positions, structure: false) {
+                markBelow(ref t, for: id)
+                return
+            }
+        }
+    }
+
+    /// Tells the styler that class `name` was added to or removed from `id` (R17), as `flagChanged` does for flags.
+    public void classChanged(ref this, ref Table t, for NodeId id, at Symbol name) uses alloc {
+        t.invalidate(id, by: .styleInputs) catch { return }
+        for cs in sheet.classSens {
+            continue unless cs.name == name
+            for e in cs.entries {
+                if compoundMatches(ref t, for: id, at: sheet.rules[e.rule].matcher.steps[e.step].compound, as: 0, by: name, from: ref positions, structure: false) {
+                    markBelow(ref t, for: id)
+                    return
+                }
+            }
+        }
+    }
+
+    /// Tells the styler that the children of `parent` were inserted, removed or moved (R17): when some selector uses a
+    /// structural pseudo-class, marks every child of `parent`, and the subtree of each child that matches some ancestor
+    /// step with a structural test once its structural tests are set aside. Only the children changed place, so only
+    /// their structural tests can flip; a child that fails the rest of every such step matches none of them before or
+    /// after the edit, and no selector below it changes.
+    /// Sound in any call order with `classChanged`/`flagChanged`: those set structural tests aside too, so a child whose
+    /// class or flag changed since the last run was already marked, and any other child's state is the one last resolved.
+    public void childrenChanged(ref this, ref Table t, for NodeId parent) uses alloc {
+        return unless sheet.usesStructural
+        markChildren(ref t, for: parent)
+        return if structSteps.length == 0
+        var c = t.firstChild(parent) catch null
+        while true {
+            let k = c ?? break
+            markBelow(ref t, for: k) if placeMatches(ref t, for: k)
+            c = t.nextSibling(k) catch null
+        }
+    }
+
+    /// Whether `id` matches some ancestor step with a structural test, the structural tests set aside.
+    bool placeMatches(ref this, ref Table t, for NodeId id) {
+        for e in structSteps {
+            return true if compoundMatches(ref t, for: id, at: sheet.rules[e.rule].matcher.steps[e.step].compound, as: 0, by: "", from: ref positions, structure: false)
+        }
+        return false
+    }
+}

@@ -1,0 +1,1011 @@
+/// kit.css emit: the compiler pipeline and the source writer (spec 005, R7, R8, R9, R11, R12, R13, R14, R17).
+///
+/// `Compiler.compile(entry, source, diags)` parses the entry and its imports, checks every selector and declaration
+/// (all problems go to `diags`, none stops the run), resolves `var()` per `@media` guard and returns a
+/// `CompiledSheet`, or null when any error was reported. Warnings alone do not fail.
+///
+/// - Rules are in cascade order: specificity, then source order across the imported files (R5).
+/// - A custom property declared under a `@media` guard is one boolean, never a combination (R12). A rule that reads
+///   such a property gets, after it, one variant rule per distinct custom guard, guarded by the rule's own guards plus
+///   that one, holding only the declarations whose value changed. Variants go in order of active guards, so where
+///   several hold the one with more wins (light < dark < hc-light < hc-dark). Two custom guards that can hold together
+///   are allowed only when a third guard is exactly both (`(prefers-color-scheme: dark) and (prefers-contrast: more)`
+///   for dark and contrast), for the declaration and for each custom property it reads.
+/// - The sensitivity index (R17) lists, per state flag and per class, the ancestor steps that test it.
+///
+/// `Emitter.write` turns the result into a `.byn` source with `public Sheet styleSheet()`, byte for byte a function
+/// of the sheet.
+import kit.ui.node
+
+/// One rule in cascade order, already as source text for the generated file.
+public struct CompiledRule {
+    public i32 specificity
+    public i32 order
+    public string matcher
+    public string target
+    public string guards
+    public string deltas
+}
+
+public struct CompiledBreakpoint {
+    public f64 min
+    public f64 max
+}
+
+/// A place in the rule list: rule `rule`, ancestor step `step`.
+public struct CompiledSens {
+    public i32 rule
+    public i32 step
+}
+
+public struct unique CompiledClassSens {
+    public string name
+    public List<CompiledSens> entries
+}
+
+public struct unique CompiledSheet {
+    public List<string> classes
+    public List<string> ids
+    public List<CompiledBreakpoint> breakpoints
+    public List<CompiledRule> rules
+    public List<List<CompiledSens>> flagSens
+    public List<CompiledClassSens> classSens
+    public bool usesStructural
+}
+
+/// One media condition: `key` names it (`dark`, `light`, `reduce`, `calm`, `contrast`, `accent:<name>`, `bp:<min>:<max>`).
+struct EmitCond {
+    string key
+    string kind
+    f64 min
+    f64 max
+}
+
+/// A rule before the final sort; `sensFrom..sensTo` is its range in the sensitivity list.
+struct EmitPending {
+    i32 specificity
+    i32 order
+    string matcher
+    string target
+    string guards
+    string deltas
+    i64 sensFrom
+    i64 sensTo
+}
+
+/// One sensitivity item of one rule: a state flag ordinal (`cls` empty) or a class.
+struct EmitSens {
+    i32 flag
+    string cls
+    i32 step
+}
+
+/// The texts of one declaration under one condition set.
+struct EmitDecl {
+    string name
+    bool ok
+    string joined
+    List<string> texts
+}
+
+public struct Compiler {
+    /// Compiles `entry` and what it imports. Null when any error was reported.
+    public static CompiledSheet? compile(string entry, from dyn ref ISheetSource source, to ref Diagnostics diags) uses alloc {
+        let before = diags.errorCount()
+        var parsed = SheetParser.parse(entry, from: source, to: ref diags)
+        var build = EmitBuild {
+            customs: List<CustomDef>(), customGuards: List<string>(), breakpoints: List<EmitCond>(),
+            pending: List<EmitPending>(), sens: List<EmitSens>(), classNames: List<string>(), idNames: List<string>(),
+            structural: false, counter: 0, told: [],
+        }
+        build.collect(ref parsed, to: ref diags)
+        build.rules(ref parsed, to: ref diags)
+        return null if diags.errorCount() > before
+        return build.finish()
+    }
+}
+
+struct unique EmitBuild {
+    List<CustomDef> customs
+    List<string> customGuards
+    List<EmitCond> breakpoints
+    List<EmitPending> pending
+    List<EmitSens> sens
+    List<string> classNames
+    List<string> idNames
+    bool structural
+    i32 counter
+    /// The diagnostics `flush` has passed on, as `file:line:column:severity:message:fix`.
+    Map<string, bool> told
+
+    /// Moves a rule's diagnostics to `diags`, each (file, line, column, severity, text) once, so a rule that expands to
+    /// several selectors, or a comma list, reports a problem once.
+    void flush(ref this, ref Diagnostics local, to ref Diagnostics diags) uses alloc {
+        for d in local.sorted() {
+            let key = $"{d.file}:{d.line}:{d.column}:{d.severity}:{d.message}:{d.fix}"
+            continue if told.tryGet(at: key) ?? false
+            told[key] = true
+            diags.add(d)
+        }
+    }
+
+    /// The custom properties of every `:root` rule and the breakpoints of every guard.
+    void collect(ref this, ref ParsedSheet parsed, to ref Diagnostics diags) uses alloc {
+        for r in parsed.rules {
+            let conds = emitConds(r.guards)
+            for c in conds {
+                let before = breakpoints.length
+                addBreakpoint(c) if c.kind == "breakpoint"
+                // 62 is what the run-time condition mask holds (`guardBit` in kit.ui.style); told once, when the 63rd is added
+                if before == 62 && breakpoints.length == 63 {
+                    diags.error(r.file, at: r.line, by: r.column, as: "More than 62 distinct inline-size @media conditions; the run-time mask holds 62.", for: "Use fewer distinct min-width and max-width values.")
+                }
+            }
+            continue if !emitIsRoot(r.selector)
+            let keys = emitKeys(conds)
+            if emitContradicts(keys) {
+                emitNeverHolds(r, by: keys, to: ref diags)
+                continue
+            }
+            let guard = emitJoin(keys, by: " ")
+            for d in r.decls {
+                if !d.name.startsWith("--") {
+                    diags.error(r.file, at: d.line, by: d.column, as: $"`{d.name}` is declared in :root, which takes only custom properties.", for: "Move it into a rule with a selector.")
+                    continue
+                }
+                var tokens = List<Token>()
+                for t in d.values {
+                    tokens.append(Token { kind: t.kind, text: t.text.copy(), value: t.value, unit: t.unit.copy(), file: t.file, line: t.line, column: t.column, start: t.start, end: t.end })
+                }
+                customs.append(CustomDef { name: d.name, tokens: move tokens, guard: guard })
+                addUnique(ref customGuards, to: guard) if guard.length > 0
+            }
+        }
+        sortBreakpoints()
+    }
+
+    void addBreakpoint(ref this, EmitCond c) uses alloc {
+        for b in breakpoints {
+            return if b.key == c.key
+        }
+        breakpoints.append(c)
+    }
+
+    void sortBreakpoints(ref this) uses alloc {
+        var result = List<EmitCond>()
+        for b in breakpoints {
+            result.append(b)
+            var pos = result.length - 1
+            while pos > 0 && (b.min < result[pos - 1].min || (b.min == result[pos - 1].min && b.max < result[pos - 1].max)) {
+                result[pos] = result[pos - 1]
+                result[pos - 1] = b
+                pos -= 1
+            }
+        }
+        breakpoints = move result
+    }
+
+    /// True when condition `outer` holds wherever `inner` does: the same key, or an inline-size range inside
+    /// another (`min-width: 900px` inside `min-width: 600px`, `max-width: 500px` inside `max-width: 800px`).
+    bool implies(string inner, to string outer) {
+        return true if inner == outer
+        var found = 0
+        var aMin = 0.0
+        var aMax = -1.0
+        var bMin = 0.0
+        var bMax = -1.0
+        for b in breakpoints {
+            if b.key == inner {
+                aMin = b.min
+                aMax = b.max
+                found += 1
+            }
+            if b.key == outer {
+                bMin = b.min
+                bMax = b.max
+                found += 2
+            }
+        }
+        return found == 3 && aMin >= bMin && (bMax < 0.0 || (aMax >= 0.0 && aMax <= bMax))
+    }
+
+    /// True when one of `keys` implies `outer`.
+    bool impliedBy(List<string> keys, for string outer) {
+        for k in keys {
+            return true if implies(k, to: outer)
+        }
+        return false
+    }
+
+    /// True when every condition of `outer` is implied by one of `inner`: a guard on `inner` nests inside one on `outer`.
+    bool contains(List<string> outer, through List<string> inner) {
+        for k in outer {
+            return false if !impliedBy(inner, for: k)
+        }
+        return true
+    }
+
+    /// True when two of the custom guards `behind` can hold together under `keys`, neither implying the other, and no
+    /// third guard of `behind` holds exactly where both do.
+    bool overlapping(List<string> behind, by List<string> keys) uses alloc {
+        var residues = List<List<string>>()
+        for g in behind {
+            var rest = List<string>()
+            for k in emitWords(g) {
+                rest.append(k) if !impliedBy(keys, for: k)
+            }
+            residues.append(move rest) if rest.length > 0
+        }
+        for i in 0..residues.length {
+            for j in (i + 1)..residues.length {
+                continue if contains(residues[j], through: residues[i]) || contains(residues[i], through: residues[j])
+                var all = List<string>()
+                for k in keys {
+                    all.append(k)
+                }
+                for k in residues[i] {
+                    all.append(k)
+                }
+                for k in residues[j] {
+                    all.append(k)
+                }
+                continue if emitContradicts(all) || apart(all)
+                return true if !covered(residues, by: i, as: j)
+            }
+        }
+        return false
+    }
+
+    /// True when one of `residues` holds exactly where residues `i` and `j` both do: it nests inside each, and the two
+    /// together imply it. Its variant has more active guards than either, so it wins where both hold.
+    bool covered(List<List<string>> residues, by i64 i, as i64 j) uses alloc {
+        var both = List<string>()
+        for k in residues[i] {
+            both.append(k)
+        }
+        for k in residues[j] {
+            both.append(k)
+        }
+        for r in residues {
+            return true if contains(residues[i], through: r) && contains(residues[j], through: r) && contains(r, through: both)
+        }
+        return false
+    }
+
+    /// True when, for one custom property in `names`, two of its guards overlap under `keys` (`overlapping`): which
+    /// value wins where both hold would be source order.
+    bool overlappingEach(List<string> names, by List<string> keys) uses alloc {
+        for n in names {
+            var guards = List<string>()
+            for c in customs {
+                addUnique(ref guards, to: c.guard) if c.name == n && c.guard.length > 0
+            }
+            return true if overlapping(guards, by: keys)
+        }
+        return false
+    }
+
+    /// True when the inline-size conditions among `keys` leave no width that satisfies them all.
+    bool apart(List<string> keys) {
+        var lo = 0.0
+        var hi = -1.0
+        for k in keys {
+            for b in breakpoints {
+                continue if b.key != k
+                lo = b.min if b.min > lo
+                hi = b.max if b.max >= 0.0 && (hi < 0.0 || b.max < hi)
+            }
+        }
+        return hi >= 0.0 && lo > hi
+    }
+
+    i64 breakpointIndex(string key) {
+        for i in 0..breakpoints.length {
+            return i if breakpoints[i].key == key
+        }
+        return 0
+    }
+
+    /// The custom guards whose conditions all hold under `keys`.
+    List<string> activeFor(List<string> keys) uses alloc {
+        var active = List<string>()
+        for g in customGuards {
+            var all = true
+            for k in emitWords(g) {
+                all = false if !impliedBy(keys, for: k)
+            }
+            active.append(g) if all
+        }
+        return move active
+    }
+
+    /// Every non-root rule: selectors, declarations, deltas and the variants for guarded custom properties.
+    void rules(ref this, ref ParsedSheet parsed, to ref Diagnostics diags) uses alloc {
+        for r in parsed.rules {
+            var local = Diagnostics.make()
+            rule(r, to: ref local)
+            flush(ref local, to: ref diags)
+        }
+    }
+
+    /// One non-root rule; its diagnostics go to `diags`.
+    void rule(ref this, RawRule r, to ref Diagnostics diags) uses alloc {
+        return if emitIsRoot(r.selector)
+        let conds = emitConds(r.guards)
+        let keys = emitKeys(conds)
+        if emitContradicts(keys) {
+            emitNeverHolds(r, by: keys, to: ref diags)
+            return
+        }
+        let sels = Selectors.compile(r.selector, as: r.file, to: ref diags)
+        var sub = SubGroup.none
+        if sels.length > 0 {
+            sub = sels[0].target
+        }
+        var matchers = List<string>()
+        for s in sels {
+            matchers.append(emitUnsupported(s, at: r, to: ref diags) ? "" : emitMatcher(s))
+        }
+        let chosen = Values.choose(customs, by: activeFor(keys))
+        var base = List<EmitDecl>()
+        for d in r.decls {
+            let name = emitName(d, as: r.file, to: ref diags)
+            if name is null {
+                base.append(EmitDecl { name: "", ok: false, joined: "", texts: List<string>() })
+                continue
+            }
+            let mark = diags.errorCount()
+            let texts = declTexts(d, as: name, by: chosen, for: sub, at: r.file, to: ref diags)
+            var ok = diags.errorCount() == mark
+            if ok && emitReadsVar(d.values) {
+                var seen = List<string>()
+                var behind = List<string>()
+                emitGuardsBehind(d.values, through: customs, as: ref seen, to: ref behind)
+                if overlapping(behind, by: keys) || overlappingEach(seen, by: keys) {
+                    diags.error(r.file, at: d.line, by: d.column, as: $"`{d.name}` depends on custom properties set under different @media conditions that can hold together; not supported yet.", for: "Set those custom properties under one @media block, or under conditions that cannot hold together, such as light and dark.")
+                    ok = false
+                }
+            }
+            base.append(EmitDecl { name: name, ok: ok, joined: emitJoin(texts, by: ", "), texts: move texts })
+        }
+        var all = List<string>()
+        for b in base {
+            for t in b.texts {
+                all.append(t)
+            }
+        }
+        emitAll(sels, through: matchers, by: keys, as: emitJoin(all, by: ", "))
+        // A variant whose guard nests inside another's has more active guards; it goes after, so it wins where both hold.
+        var variants = List<List<string>>()
+        var counts = List<i64>()
+        for g in customGuards {
+            let extra = emitWords(g)
+            var more = List<string>()
+            for k in keys {
+                more.append(k)
+            }
+            var added = false
+            for k in extra {
+                if !impliedBy(more, for: k) {
+                    more.append(k)
+                    added = true
+                }
+            }
+            continue if !added || emitContradicts(more)
+            counts.append(activeFor(more).length)
+            variants.append(move more)
+        }
+        var order = List<i64>()
+        for i in 0..variants.length {
+            order.append(i)
+            var pos = order.length - 1
+            while pos > 0 && counts[order[pos - 1]] > counts[i] {
+                order[pos] = order[pos - 1]
+                order[pos - 1] = i
+                pos -= 1
+            }
+        }
+        // A declaration goes into a variant when it differs from the value in force without it, so dark and contrast
+        // setting back the base value that dark changed is written, and dark with an accent that changes nothing is not.
+        var doneKeys = List<List<string>>()
+        var doneTexts = List<List<string>>()
+        for v in order {
+            let more = variants[v].copy()
+            let variant = Values.choose(customs, by: activeFor(more))
+            var changed = List<string>()
+            var written = List<string>()
+            for i in 0..r.decls.length {
+                if !base[i].ok || !emitReadsVar(r.decls[i].values) {
+                    written.append("")
+                    continue
+                }
+                let texts = declTexts(r.decls[i], as: base[i].name, by: variant, for: sub, at: r.file, to: ref diags)
+                let joined = emitJoin(texts, by: ", ")
+                // the value in force where this variant holds without it: the last earlier variant that holds wherever
+                // this one does, else the base
+                var before = base[i].joined
+                for d in 0..doneKeys.length {
+                    before = doneTexts[d][i] if doneTexts[d][i] != "" && contains(doneKeys[d], through: more)
+                }
+                let differs = joined != before
+                written.append(differs ? joined : "")
+                if differs {
+                    for t in texts {
+                        changed.append(t)
+                    }
+                }
+            }
+            emitAll(sels, through: matchers, by: more, as: emitJoin(changed, by: ", ")) if changed.length > 0
+            doneKeys.append(more.copy())
+            doneTexts.append(move written)
+        }
+    }
+
+    /// The delta texts of one declaration; reports sub-group and value errors.
+    List<string> declTexts(ref this, RawDecl d, as string name, by List<CustomDef> chosen, for SubGroup sub, at i32 file, to ref Diagnostics diags) uses alloc {
+        var texts = List<string>()
+        var reported = false
+        for c in Values.expand(name, from: d.values, by: chosen, to: ref diags) {
+            let p = Properties.entry(c.name)
+            if p is not null && sub != .none {
+                let allowed = sub == .placeholder ? p.inPlaceholder : p.inSelection
+                if !allowed {
+                    if !reported {
+                        let legal = sub == .placeholder ? "color, font-family, font-size, font-weight, letter-spacing" : "color, background-color"
+                        diags.error(file, at: d.line, by: d.column, as: $"`{name}` does not apply in {sub == .placeholder ? "::placeholder" : "::selection"}.", for: $"Only {legal} apply here; move `{name}` to a rule for the node itself.")
+                        reported = true
+                    }
+                    continue
+                }
+            }
+            texts.append($"Delta {{ prop: PropId.{emitCamel(c.name)}(), value: {emitValue(c.value)} }}")
+        }
+        return move texts
+    }
+
+    /// One pending rule per selector.
+    void emitAll(ref this, List<CompiledSelector> sels, through List<string> matchers, by List<string> keys, as string deltas) uses alloc {
+        for i in 0..sels.length {
+            continue if matchers[i].length == 0
+            var guards = List<string>()
+            for k in keys {
+                guards.append(guardText(k))
+            }
+            let from = sens.length
+            addSens(sels[i])
+            for c in compoundsOf(sels[i]) {
+                for n in c.classes {
+                    addUnique(ref classNames, to: n)
+                }
+                for n in c.notClasses {
+                    addUnique(ref classNames, to: n)
+                }
+                for n in c.notIds {
+                    addUnique(ref idNames, to: n)
+                }
+                addUnique(ref idNames, to: c.id) if c.id.length > 0
+            }
+            structural = true if sels[i].usesStructural
+            let target = sels[i].target == .placeholder ? ".placeholder" : (sels[i].target == .selection ? ".selection" : ".own")
+            pending.append(EmitPending {
+                specificity: sels[i].specA * 65536 + sels[i].specB * 256 + sels[i].specC, order: counter, matcher: matchers[i], target: target,
+                guards: emitJoin(guards, by: ", "), deltas: deltas, sensFrom: from, sensTo: sens.length,
+            })
+            counter += 1
+        }
+    }
+
+    void addSens(ref this, CompiledSelector sel) uses alloc {
+        var i32 step = 0
+        for st in sel.ancestors {
+            let masks = st.compound.flags | st.compound.notFlags
+            for f in StateFlag.values {
+                sens.append(EmitSens { flag: i32(f.ordinal), cls: "", step: step }) if (masks & (u32(1) << f.ordinal)) != 0
+            }
+            var seen = List<string>()
+            for n in st.compound.classes {
+                addUnique(ref seen, to: n)
+            }
+            for n in st.compound.notClasses {
+                addUnique(ref seen, to: n)
+            }
+            for n in seen {
+                sens.append(EmitSens { flag: -1, cls: n.copy(), step: step })
+            }
+            step += 1
+        }
+    }
+
+    string guardText(string key) {
+        return "Guard { kind: .dark, index: 0 }" if key == "dark"
+        return "Guard { kind: .light, index: 0 }" if key == "light"
+        return "Guard { kind: .reducedMotion, index: 0 }" if key == "reduce"
+        return "Guard { kind: .noMotion, index: 0 }" if key == "calm"
+        return "Guard { kind: .contrast, index: 0 }" if key == "contrast"
+        return $"Guard {{ kind: .accent, index: {cssAccentIndex(key[7..key.length])} }}" if key.startsWith("accent:")
+        return $"Guard {{ kind: .breakpoint, index: {breakpointIndex(key)} }}"
+    }
+
+    /// Sorts the rules into cascade order and builds the sheet with the sensitivity index.
+    CompiledSheet finish(ref this) uses alloc {
+        var sorted = List<EmitPending>()
+        for p in pending {
+            sorted.append(p)
+            var pos = sorted.length - 1
+            while pos > 0 && (p.specificity < sorted[pos - 1].specificity || (p.specificity == sorted[pos - 1].specificity && p.order < sorted[pos - 1].order)) {
+                sorted[pos] = sorted[pos - 1]
+                sorted[pos - 1] = p
+                pos -= 1
+            }
+        }
+        var clsNames = List<string>()
+        for s in sens {
+            addUnique(ref clsNames, to: s.cls) if s.flag < 0
+        }
+        let sortedCls = emitSortStrings(clsNames)
+        var clsEntries = List<List<CompiledSens>>()
+        for _ in sortedCls {
+            clsEntries.append(List<CompiledSens>())
+        }
+        var flagLists = List<List<CompiledSens>>()
+        for _ in StateFlag.values {
+            flagLists.append(List<CompiledSens>())
+        }
+        var rules = List<CompiledRule>()
+        for i in 0..sorted.length {
+            let p = sorted[i]
+            rules.append(CompiledRule { specificity: p.specificity, order: p.order, matcher: p.matcher, target: p.target, guards: p.guards, deltas: p.deltas })
+            for k in p.sensFrom..p.sensTo {
+                let s = sens[k]
+                let entry = CompiledSens { rule: i32(i), step: s.step }
+                if s.flag >= 0 {
+                    flagLists[i64(s.flag)].append(entry)
+                } else {
+                    for c in 0..sortedCls.length {
+                        clsEntries[c].append(entry) if sortedCls[c] == s.cls
+                    }
+                }
+            }
+        }
+        var classSens = List<CompiledClassSens>()
+        for c in 0..sortedCls.length {
+            classSens.append(CompiledClassSens { name: sortedCls[c], entries: clsEntries[c].take() })
+        }
+        var marks = List<CompiledBreakpoint>()
+        for b in breakpoints {
+            marks.append(CompiledBreakpoint { min: b.min, max: b.max })
+        }
+        return CompiledSheet {
+            classes: emitSortStrings(classNames), ids: emitSortStrings(idNames), breakpoints: move marks, rules: move rules,
+            flagSens: move flagLists, classSens: move classSens, usesStructural: structural,
+        }
+    }
+}
+
+// ---- conditions ----
+
+/// The conditions of a guard list, each once, in source order.
+List<EmitCond> emitConds(List<MediaFeature> features) uses alloc {
+    var result = List<EmitCond>()
+    for f in features {
+        var c = EmitCond { key: "", kind: "", min: 0.0, max: -1.0 }
+        if f.name == "inline-size" {
+            c.kind = "breakpoint"
+            if f.comparison == "min" {
+                c.min = f.value
+            } else {
+                c.max = f.value
+            }
+            c.key = $"bp:{emitFloat(c.min)}:{emitFloat(c.max)}"
+        } else if f.name == "prefers-color-scheme" {
+            c.kind = f.keyword
+            c.key = f.keyword == "dark" ? "dark" : "light"
+        } else if f.name == "prefers-contrast" {
+            c.kind = f.keyword
+            c.key = "contrast"
+        } else if f.name == "-lawh-accent" {
+            c.kind = f.keyword
+            c.key = $"accent:{f.keyword}"
+        } else {
+            c.kind = f.keyword
+            c.key = f.keyword == "reduce" ? "reduce" : "calm"
+        }
+        var seen = false
+        for r in result {
+            seen = true if r.key == c.key
+        }
+        result.append(c) if !seen
+    }
+    return move result
+}
+
+List<string> emitKeys(List<EmitCond> conds) uses alloc {
+    var keys = List<string>()
+    for c in conds {
+        keys.append(c.key)
+    }
+    return move keys
+}
+
+/// True when the conjunction can never hold.
+bool emitContradicts(List<string> keys) {
+    return (emitHas(keys, for: "dark") && emitHas(keys, for: "light")) || (emitHas(keys, for: "reduce") && emitHas(keys, for: "calm")) || emitTwoAccents(keys)
+}
+
+/// True when `keys` holds two different accents.
+bool emitTwoAccents(List<string> keys) {
+    for a in keys {
+        for b in keys {
+            return true if a != b && a.startsWith("accent:") && b.startsWith("accent:")
+        }
+    }
+    return false
+}
+
+/// One error per declaration of a rule whose @media conditions can never hold together (law L012: nothing is dropped
+/// silently).
+void emitNeverHolds(RawRule r, by List<string> keys, to ref Diagnostics diags) uses alloc {
+    var pair = emitHas(keys, for: "dark") && emitHas(keys, for: "light") ? "dark and light" : "reduce and calm"
+    pair = "of two different accents" if emitTwoAccents(keys)
+    for d in r.decls {
+        diags.error(r.file, at: d.line, by: d.column, as: $"`{d.name}` never applies: its @media conditions {pair} cannot hold together.", for: "Remove one of the two @media blocks around it.")
+    }
+}
+
+/// True when every word of `xs` is in `ys`.
+bool emitSubset(List<string> xs, through List<string> ys) {
+    for x in xs {
+        return false if !emitHas(ys, for: x)
+    }
+    return true
+}
+
+bool emitHas(List<string> xs, for string x) {
+    for s in xs {
+        return true if s == x
+    }
+    return false
+}
+
+void addUnique(ref List<string> xs, to string x) uses alloc {
+    xs.append(x.copy()) if !emitHas(xs, for: x)
+}
+
+/// A rule whose selector is exactly `:root`.
+bool emitIsRoot(List<Token> selector) {
+    return selector.length == 2 && selector[0].kind == .colon && selector[1].kind == .ident && selector[1].text == "root"
+}
+
+/// The distinct guards of every custom property that `tokens` reads through `var()`, directly or through the values of
+/// those properties. `seen` holds the names already followed.
+void emitGuardsBehind(List<Token> tokens, through List<CustomDef> customs, as ref List<string> seen, to ref List<string> guards) uses alloc {
+    for t in tokens {
+        continue if t.kind != .ident || !t.text.startsWith("--") || emitHas(seen, for: t.text)
+        seen.append(t.text.copy())
+        for c in customs {
+            continue if c.name != t.text
+            addUnique(ref guards, to: c.guard) if c.guard.length > 0
+            emitGuardsBehind(c.tokens, through: customs, as: ref seen, to: ref guards)
+        }
+    }
+}
+
+bool emitReadsVar(List<Token> tokens) {
+    for t in tokens {
+        return true if t.kind == .function && t.text.lowercased() == "var"
+    }
+    return false
+}
+
+// ---- declarations ----
+
+/// The property a declaration names, after the name checks (R7, R8, R9, R14); null when it was reported or is skipped.
+string? emitName(RawDecl d, as i32 file, to ref Diagnostics diags) uses alloc {
+    let name = d.name
+    return null if name.startsWith("--")
+    return name if Properties.entry(name) is not null || Properties.shorthand(name) is not null
+    let logical = Properties.logicalFor(name)
+    if logical is not null {
+        diags.error(file, at: d.line, by: d.column, as: $"`{name}` is a physical property.", for: $"Use `{logical}`.")
+        return null
+    }
+    let rewritten = Properties.rewrite(name)
+    if rewritten is not null {
+        diags.warning(file, at: d.line, by: d.column, as: $"`{name}` is rewritten to `{rewritten}`.", for: $"Write `{rewritten}`.")
+        return rewritten
+    }
+    let alt = Properties.alternative(name)
+    if alt is not null {
+        diags.error(file, at: d.line, by: d.column, as: $"`{name}` is not supported.", for: alt)
+        return null
+    }
+    if Properties.isNotSupportedYet(name) {
+        diags.error(file, at: d.line, by: d.column, as: $"`{name}` is not supported yet.")
+        return null
+    }
+    var known = List<string>()
+    for p in Properties.all() {
+        known.append(p.name)
+    }
+    for s in Properties.shorthands() {
+        known.append(s.name)
+    }
+    let near = Suggest.nearest(name, from: known.span)
+    if near is not null {
+        diags.error(file, at: d.line, by: d.column, as: $"`{name}` is not a property Lawh knows.", for: $"Did you mean `{near}`?")
+    } else {
+        diags.error(file, at: d.line, by: d.column, as: $"`{name}` is not a property Lawh knows.", for: "Check the spelling.")
+    }
+    return null
+}
+
+/// `inline-size` as `inlineSize`.
+string emitCamel(string name) uses alloc {
+    var res = List<u8>()
+    var up = false
+    for b in name.bytes {
+        if b == 45 {
+            up = true
+            continue
+        }
+        res.append(up && b >= 97 && b <= 122 ? b - 32 : b)
+        up = false
+    }
+    return Utf8.tryDecode(res.span) ?? ""
+}
+
+/// The `StyleValue` constructor for a parsed value.
+string emitValue(CssValue v) uses alloc {
+    switch v.tag {
+        case .points: return $"StyleValue.points({emitFloat(v.number)})"
+        case .percent: return $"StyleValue.percent({emitFloat(v.number)})"
+        case .calc: return $"StyleValue.calc({emitFloat(v.number)}, by: {emitFloat(v.offset)})"
+        case .number: return $"StyleValue.number({emitFloat(v.number)})"
+        case .integer: return $"StyleValue.integer({i64(v.number)})"
+        case .colour:
+            let c = v.colour
+            return $"StyleValue.tint(Rgba {{ r: {(c >> 24) & 255}, g: {(c >> 16) & 255}, b: {(c >> 8) & 255}, a: {c & 255} }})"
+        case .keyword: return $"StyleValue.keyword({v.index})"
+        case .auto: return "StyleValue.auto()"
+        case .family: return $"StyleValue.family({emitQuote(v.word)})"
+        case .invalid: return "StyleValue.auto()"
+    }
+}
+
+/// A fixed notation: sign, whole part, at most 6 decimals, at least one.
+string emitFloat(f64 v) uses alloc {
+    let neg = v < 0.0
+    let scaled = i64((neg ? -v : v) * 1000000.0 + 0.5)
+    let rawFrac = $"{scaled % 1000000}"
+    var fracBuf = StrBuf(capacity: 6)
+    fracBuf.appendRepeated('0', by: 6 - rawFrac.length) if rawFrac.length < 6
+    fracBuf.append(rawFrac)
+    let frac = fracBuf.finish().copy()
+    var end = frac.length
+    while end > 1 && frac.bytes[end - 1] == 48 {
+        end -= 1
+    }
+    return $"{neg && scaled != 0 ? "-" : ""}{scaled / 1000000}.{frac[0..end]}"
+}
+
+string emitQuote(string s) uses alloc {
+    var buf = StrBuf(capacity: 16)
+    buf.append("\"")
+    var i64 from = 0
+    var i64 i = 0
+    for b in s.bytes {
+        if b == 34 || b == 92 {
+            buf.append(s[from..i])
+            buf.append("\\")
+            from = i
+        }
+        i += 1
+    }
+    buf.append(s[from..s.length])
+    buf.append("\"")
+    return buf.finish().copy()
+}
+
+// ---- selectors ----
+
+/// All compounds of a selector: the subject, then the ancestors.
+List<Compound> compoundsOf(CompiledSelector sel) uses alloc {
+    var all = List<Compound>()
+    all.append(sel.subject.copy())
+    for s in sel.ancestors {
+        all.append(s.compound.copy())
+    }
+    return move all
+}
+
+/// Reports a selector the run-time sheet cannot hold; true when it did.
+bool emitUnsupported(CompiledSelector sel, at RawRule r, to ref Diagnostics diags) uses alloc {
+    var bad = false
+    for c in compoundsOf(sel) {
+        for s in c.structural {
+            if s.fromEnd && !(s.a == 0 && s.b == 1) {
+                diags.error(r.file, at: r.line, by: r.column, as: "Counting from the end is supported only as `:last-child`.", for: "Use `:last-child` or `:nth-child()`.")
+                bad = true
+            }
+        }
+    }
+    return bad
+}
+
+string emitCompound(Compound c) uses alloc {
+    var buf = StrBuf(capacity: 128)
+    buf.append($"Compound {{ role: {c.hasRole ? $"Role.{c.role}" : "null"}, classes: {emitStrings(c.classes)}, notClasses: {emitStrings(c.notClasses)}, ")
+    buf.append($"hasId: {c.id.length > 0}, id: {emitQuote(c.id)}, flags: {c.flags}, notFlags: {c.notFlags}, structural: [")
+    var first = true
+    for s in c.structural {
+        buf.append(", ") if !first
+        first = false
+        var kind = "nthChild"
+        kind = "firstChild" if !s.fromEnd && s.a == 0 && s.b == 1
+        kind = "lastChild" if s.fromEnd && s.a == 0 && s.b == 1
+        buf.append($"StructTest {{ kind: .{kind}, a: {s.a}, b: {s.b}, negated: {s.negated} }}")
+    }
+    buf.append("]")
+    if c.notRoles != 0 {
+        var roles = List<string>()
+        for r in Role.values {
+            roles.append($"Role.{r}") if (c.notRoles & (u64(1) << r.ordinal)) != 0
+        }
+        buf.append($", notRoles: [{emitJoin(roles, by: ", ")}]")
+    }
+    buf.append($", notIds: {emitStrings(c.notIds)}") if c.notIds.length > 0
+    buf.append($", part: {emitQuote(c.part)}") if c.part.length > 0
+    buf.append(" }")
+    return buf.finish().copy()
+}
+
+string emitMatcher(CompiledSelector sel) uses alloc {
+    var buf = StrBuf(capacity: 256)
+    buf.append($"Matcher {{ subject: {emitCompound(sel.subject)}, steps: [")
+    var first = true
+    for s in sel.ancestors {
+        buf.append(", ") if !first
+        first = false
+        buf.append($"Step {{ relation: {s.relation == .child ? ".child" : ".descendant"}, compound: {emitCompound(s.compound)} }}")
+    }
+    buf.append("] }")
+    return buf.finish().copy()
+}
+
+string emitStrings(List<string> xs) uses alloc {
+    var parts = List<string>()
+    for x in xs {
+        parts.append(emitQuote(x))
+    }
+    return $"[{emitJoin(parts, by: ", ")}]"
+}
+
+// ---- strings ----
+
+string emitJoin(List<string> xs, by string sep) uses alloc {
+    var buf = StrBuf(capacity: 64)
+    var first = true
+    for x in xs {
+        buf.append(sep) if !first
+        first = false
+        buf.append(x)
+    }
+    return buf.finish().copy()
+}
+
+/// Space separated words.
+List<string> emitWords(string s) uses alloc {
+    var res = List<string>()
+    var i64 start = 0
+    var i64 i = 0
+    while i <= s.length {
+        if i == s.length || s.bytes[i] == 32 {
+            res.append(s[start..i]) if i > start
+            start = i + 1
+        }
+        i += 1
+    }
+    return move res
+}
+
+bool emitLess(string a, to string b) {
+    let x = a.bytes
+    let y = b.bytes
+    var i64 i = 0
+    while i < x.length && i < y.length {
+        return x[i] < y[i] if x[i] != y[i]
+        i += 1
+    }
+    return x.length < y.length
+}
+
+List<string> emitSortStrings(List<string> xs) uses alloc {
+    var result = List<string>()
+    for x in xs {
+        result.append(x)
+        var pos = result.length - 1
+        while pos > 0 && emitLess(x, to: result[pos - 1]) {
+            result[pos] = result[pos - 1]
+            result[pos - 1] = x
+            pos -= 1
+        }
+    }
+    return move result
+}
+
+// ---- writing ----
+
+public struct Emitter {
+    /// The generated source for `sheet`. `module` is named in the header when it is not empty.
+    public static string write(CompiledSheet sheet, as string module) uses alloc {
+        var sb = StrBuf(capacity: 1024)
+        sb.append("// generated by tools/style/compile.byn — do not edit\n")
+        sb.append($"// module: {module}\n") if module.length > 0
+        sb.append("import kit.ui.layout\nimport kit.ui.node\nimport kit.ui.render\nimport kit.ui.render.contract\nimport kit.ui.style\n\n")
+        sb.append("public Sheet styleSheet() uses alloc {\n")
+        sb.append($"    {binding(sheet.classes.length)} classes = List<Symbol>()\n")
+        for c in sheet.classes {
+            sb.append($"    classes.append({emitQuote(c)})\n")
+        }
+        sb.append($"    {binding(sheet.ids.length)} ids = List<Symbol>()\n")
+        for c in sheet.ids {
+            sb.append($"    ids.append({emitQuote(c)})\n")
+        }
+        sb.append($"    {binding(sheet.breakpoints.length)} breakpoints = List<Breakpoint>()\n")
+        for b in sheet.breakpoints {
+            sb.append($"    breakpoints.append(Breakpoint {{ min: {emitFloat(b.min)}, max: {emitFloat(b.max)} }})\n")
+        }
+        sb.append($"    {binding(sheet.rules.length)} rules = List<StyleRule>()\n")
+        // A large sheet's rules go in functions of `emitPart` rules each, so no one function is too big for the C compiler.
+        let parts = sheet.rules.length > emitPart ? (sheet.rules.length + emitPart - 1) / emitPart : 0
+        if parts == 0 {
+            for r in sheet.rules {
+                sb.append($"    rules.append({emitRule(r)})\n")
+            }
+        }
+        for k in 0..parts {
+            sb.append($"    styleSheetPart{k}(ref rules)\n")
+        }
+        sb.append($"    {binding(sheet.flagSens.length)} flagSens = List<List<SensEntry>>()\n")
+        var n = 0
+        for list in sheet.flagSens {
+            sb.append($"    {binding(list.length)} flag{n} = List<SensEntry>()\n")
+            for e in list {
+                sb.append($"    flag{n}.append(SensEntry {{ rule: {e.rule}, step: {e.step} }})\n")
+            }
+            sb.append($"    flagSens.append(move flag{n})\n")
+            n += 1
+        }
+        sb.append($"    {binding(sheet.classSens.length)} classSens = List<ClassSens>()\n")
+        n = 0
+        for cs in sheet.classSens {
+            sb.append($"    {binding(cs.entries.length)} cls{n} = List<SensEntry>()\n")
+            for e in cs.entries {
+                sb.append($"    cls{n}.append(SensEntry {{ rule: {e.rule}, step: {e.step} }})\n")
+            }
+            sb.append($"    classSens.append(ClassSens {{ name: {emitQuote(cs.name)}, entries: move cls{n} }})\n")
+            n += 1
+        }
+        sb.append($"    return Sheet {{ classes: move classes, ids: move ids, breakpoints: move breakpoints, rules: move rules, flagSens: move flagSens, classSens: move classSens, usesStructural: {sheet.usesStructural} }}\n}}\n")
+        for k in 0..parts {
+            sb.append($"\nvoid styleSheetPart{k}(ref List<StyleRule> rules) uses alloc {{\n")
+            var i = k * emitPart
+            while i < sheet.rules.length && i < (k + 1) * emitPart {
+                sb.append($"    rules.append({emitRule(sheet.rules[i])})\n")
+                i += 1
+            }
+            sb.append("}\n")
+        }
+        return sb.finish().copy()
+    }
+}
+
+/// The most rules `Emitter.write` puts in `styleSheet` itself; a sheet with more gets them in functions of this many.
+const i64 emitPart = 64
+
+/// One emitted rule.
+string emitRule(CompiledRule r) uses alloc => $"StyleRule {{ matcher: {r.matcher}, specificity: {r.specificity}, order: {r.order}, target: {r.target}, guards: [{r.guards}], deltas: [{r.deltas}] }}"
+
+/// The keyword that declares an emitted list `count` appends will fill: `let` when none will, so the generated code
+/// compiles without BYN2311.
+string binding(i64 count) => count > 0 ? "var" : "let"

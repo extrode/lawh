@@ -1,0 +1,404 @@
+// Tests of docs/plans/2026-12-10-002-style-frame-wiring.md: style, paint input, layout and render in one frame.
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.render
+import kit.ui.render.contract
+import kit.ui.style
+import kit.ui.testkit
+
+Rgba ppTint(i32 r, by i32 g, as i32 b) => Rgba { r: u8(r), g: u8(g), b: u8(b), a: 255 }
+
+Compound ppClass(string cls) uses alloc {
+    var classes = List<Symbol>()
+    classes.append(Symbol.intern(cls))
+    return Compound { role: null, classes: move classes, notClasses: List<Symbol>(), hasId: false, id: "",
+                      flags: 0, notFlags: 0, structural: List<StructTest>() }
+}
+
+StyleRule ppRule(string cls, by i32 order, as move List<Delta> deltas) uses alloc {
+    return StyleRule { matcher: Matcher { subject: ppClass(cls), steps: List<Step>() }, specificity: 256, order: order,
+                       target: .own, guards: List<Guard>(), deltas: move deltas }
+}
+
+Delta ppFill(Rgba c) => Delta { prop: PropId.backgroundColor(), value: StyleValue.tint(c) }
+
+/// `.card` 40 by 20, red, 2px block-start border, radius 3, opacity `opacity`; `.hot` green (order 1); `.card` blue
+/// from 600px wide (order 2); `.text` grey.
+Sheet ppSheet(f64 opacity) uses alloc {
+    var card = List<Delta>()
+    card.append(Delta { prop: PropId.inlineSize(), value: StyleValue.points(40.0) })
+    card.append(Delta { prop: PropId.blockSize(), value: StyleValue.points(20.0) })
+    card.append(ppFill(ppTint(200, by: 0, as: 0)))
+    card.append(Delta { prop: PropId.borderBlockStartWidth(), value: StyleValue.points(2.0) })
+    card.append(Delta { prop: PropId.borderBlockEndWidth(), value: StyleValue.points(2.0) })
+    card.append(Delta { prop: PropId.borderInlineStartWidth(), value: StyleValue.points(2.0) })
+    card.append(Delta { prop: PropId.borderInlineEndWidth(), value: StyleValue.points(2.0) })
+    card.append(Delta { prop: PropId.borderRadius(), value: StyleValue.points(3.0) })
+    card.append(Delta { prop: PropId.opacity(), value: StyleValue.number(opacity) })
+    var hot = List<Delta>()
+    hot.append(ppFill(ppTint(0, by: 200, as: 0)))
+    var wide = List<Delta>()
+    wide.append(ppFill(ppTint(0, by: 0, as: 200)))
+    var text = List<Delta>()
+    text.append(ppFill(ppTint(90, by: 90, as: 90)))
+    text.append(Delta { prop: PropId.blockSize(), value: StyleValue.points(10.0) })
+    var rules = List<StyleRule>()
+    rules.append(ppRule("card", by: 0, as: move card))
+    rules.append(ppRule("hot", by: 1, as: move hot))
+    var guarded = ppRule("card", by: 2, as: move wide)
+    guarded.guards.append(Guard { kind: .breakpoint, index: 0 })
+    rules.append(move guarded)
+    rules.append(ppRule("text", by: 3, as: move text))
+    var flagSens = List<List<SensEntry>>()
+    for _ in StateFlag.values {
+        flagSens.append(List<SensEntry>())
+    }
+    var breakpoints = List<Breakpoint>()
+    breakpoints.append(Breakpoint { min: 600.0, max: -1.0 })
+    return Sheet { classes: List<Symbol>(), ids: List<Symbol>(), breakpoints: move breakpoints, rules: move rules,
+                   flagSens: move flagSens, classSens: List<ClassSens>(), usesStructural: false }
+}
+
+NodeId ppAdd(ref Table t, by string cls) uses alloc {
+    let n = t.append(.generic, to: t.root) catch return t.root
+    t.addClass(n, to: Symbol.intern(cls)) catch {}
+    return n
+}
+
+RectPrim? ppBox(ref Pipeline p, for NodeId id) => p.renderer.chunks[i64(id.slot)].box
+
+Rgba ppWhite() => Rgba { r: 255, g: 255, b: 255, a: 255 }
+
+test "pipeline: the first frame paints the styled fields at the laid-out rect" {
+    var t = Table.make()
+    var p = Pipeline.make(ppSheet(0.5), by: GlyphSource.synthetic())
+    let card = ppAdd(ref t, by: "card")
+    var m = FakeMeasurer.make()
+    let f = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    assert f.recorded >= 1 && f.damage.length > 0
+    let b = ppBox(ref p, for: card) ?? panic("no box")
+    assert b.rect.w == 40 && b.rect.h == 20 && b.borderWidth == 2 && b.radius == 3
+    assert b.fill.r == 200 && b.fill.g == 0 && b.fill.a == 128
+}
+
+test "pipeline: an idle frame resolves, lays out and records nothing" {
+    var t = Table.make()
+    var p = Pipeline.make(ppSheet(1.0), by: GlyphSource.synthetic())
+    let _ = ppAdd(ref t, by: "card")
+    var m = FakeMeasurer.make()
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    let f = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    assert f.recorded == 0 && f.damage.length == 0 && p.styler.resolved == 0 && p.styler.paintChanged.length == 0
+}
+
+test "pipeline: a class change re-records only that node, in its new colour" {
+    var t = Table.make()
+    var p = Pipeline.make(ppSheet(1.0), by: GlyphSource.synthetic())
+    let a = ppAdd(ref t, by: "card")
+    let b = ppAdd(ref t, by: "card")
+    // `inner` holds paint input, so a `.geometry` invalidation of `b` would re-record it too and `recorded` would be 2.
+    let inner = t.append(.generic, to: b) catch return
+    var m = FakeMeasurer.make()
+    let look = Scene.inputOf(Look { rect: Rect { x: 0, y: 0, w: 0, h: 0 }, fill: ppTint(9, by: 9, as: 9) })
+    try p.renderer.setPaint(ref t, for: inner, to: move look)
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    t.addClass(b, to: Symbol.intern("hot")) catch {}
+    p.styler.classChanged(ref t, for: b, at: Symbol.intern("hot"))
+    let f = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    assert f.recorded == 1 && p.styler.paintChanged.length == 1
+    let bb = ppBox(ref p, for: b) ?? panic("no box")
+    let ab = ppBox(ref p, for: a) ?? panic("no box")
+    assert bb.fill.g == 200 && bb.fill.r == 0 && ab.fill.r == 200
+}
+
+test "pipeline: crossing a breakpoint restyles, measured in CSS pixels under a scale" {
+    var t = Table.make()
+    var p = Pipeline.make(ppSheet(1.0), by: GlyphSource.synthetic())
+    let card = ppAdd(ref t, by: "card")
+    var m = FakeMeasurer.make()
+    let _ = p.frame(ref t, at: 800, by: 100, for: ppWhite(), through: m)
+    let wide = ppBox(ref p, for: card) ?? panic("no box")
+    assert wide.fill.b == 200
+    p.layout.setScale(ref t, to: 2.0) catch {}
+    let _ = p.frame(ref t, at: 800, by: 100, for: ppWhite(), through: m)
+    let scaled = ppBox(ref p, for: card) ?? panic("no box")
+    assert scaled.fill.r == 200 && scaled.fill.b == 0
+    assert scaled.rect.w == 80 && scaled.borderWidth == 4 && scaled.radius == 6
+}
+
+test "pipeline: styling keeps the glyph runs the caller set" {
+    var t = Table.make()
+    var p = Pipeline.make(ppSheet(1.0), by: GlyphSource.synthetic())
+    let n = ppAdd(ref t, by: "text")
+    var glyphs = List<PlacedGlyph>()
+    glyphs.append(PlacedGlyph { glyph: 1, x: 64, y: 640 })
+    var runs = List<GlyphRun>()
+    runs.append(GlyphRun { font: 0, size: 12, color: ppTint(0, by: 0, as: 0), glyphs: move glyphs })
+    var input = Scene.inputOf(Look { rect: Rect { x: 0, y: 0, w: 0, h: 0 }, fill: ppWhite() })
+    input.runs = move runs
+    try p.renderer.setPaint(ref t, for: n, to: move input)
+    var m = FakeMeasurer.make()
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    let b = ppBox(ref p, for: n) ?? panic("no box")
+    assert p.renderer.chunks[i64(n.slot)].runs.length == 1 && b.fill.r == 90 && b.rect.h == 10
+}
+
+test "pipeline: a node no rule styles keeps the paint the caller set" {
+    var t = Table.make()
+    var p = Pipeline.make(ppSheet(1.0), by: GlyphSource.synthetic())
+    let n = ppAdd(ref t, by: "plain")
+    let look = Scene.inputOf(Look { rect: Rect { x: 0, y: 0, w: 0, h: 0 }, fill: ppTint(7, by: 70, as: 7) })
+    try p.renderer.setPaint(ref t, for: n, to: move look)
+    let kid = t.append(.generic, to: n) catch return
+    t.addClass(kid, to: Symbol.intern("card")) catch {}
+    var m = FakeMeasurer.make()
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    assert p.styler.paintChanged.length == 1
+    let b = ppBox(ref p, for: n) ?? panic("no box")
+    assert b.fill.g == 70 && b.rect.w == 400 && b.rect.h == 20
+}
+
+test "pipeline: a scale change that flips no breakpoint rescales border and radius" {
+    var t = Table.make()
+    var p = Pipeline.make(ppSheet(1.0), by: GlyphSource.synthetic())
+    let card = ppAdd(ref t, by: "card")
+    var m = FakeMeasurer.make()
+    let _ = p.frame(ref t, at: 2000, by: 100, for: ppWhite(), through: m)
+    p.layout.setScale(ref t, to: 2.0) catch {}
+    let _ = p.frame(ref t, at: 2000, by: 100, for: ppWhite(), through: m)
+    assert p.styler.paintChanged.length == 0
+    let b = ppBox(ref p, for: card) ?? panic("no box")
+    assert b.fill.b == 200 && b.rect.w == 80 && b.borderWidth == 4 && b.radius == 6
+}
+
+/// `.gap` `gap` points tall, `.gap2` 0.7 points tall (order 1); `.ring` 40 by 20 with a `border` points block-start
+/// border; `.veil` is `display: none` (order 3).
+Sheet ppRingSheet(f64 gap, by f64 border) uses alloc {
+    var g = List<Delta>()
+    g.append(Delta { prop: PropId.blockSize(), value: StyleValue.points(gap) })
+    var g2 = List<Delta>()
+    g2.append(Delta { prop: PropId.blockSize(), value: StyleValue.points(0.7) })
+    var ring = List<Delta>()
+    ring.append(Delta { prop: PropId.inlineSize(), value: StyleValue.points(40.0) })
+    ring.append(Delta { prop: PropId.blockSize(), value: StyleValue.points(20.0) })
+    ring.append(ppFill(ppTint(200, by: 0, as: 0)))
+    ring.append(Delta { prop: PropId.borderBlockStartWidth(), value: StyleValue.points(border) })
+    ring.append(Delta { prop: PropId.borderBlockEndWidth(), value: StyleValue.points(border) })
+    ring.append(Delta { prop: PropId.borderInlineStartWidth(), value: StyleValue.points(border) })
+    ring.append(Delta { prop: PropId.borderInlineEndWidth(), value: StyleValue.points(border) })
+    var rules = List<StyleRule>()
+    rules.append(ppRule("gap", by: 0, as: move g))
+    rules.append(ppRule("gap2", by: 1, as: move g2))
+    rules.append(ppRule("ring", by: 2, as: move ring))
+    var veil = List<Delta>()
+    veil.append(Delta { prop: PropId.display(), value: StyleValue.keyword(2) })
+    rules.append(ppRule("veil", by: 3, as: move veil))
+    var flagSens = List<List<SensEntry>>()
+    for _ in StateFlag.values {
+        flagSens.append(List<SensEntry>())
+    }
+    return Sheet { classes: List<Symbol>(), ids: List<Symbol>(), breakpoints: List<Breakpoint>(), rules: move rules,
+                   flagSens: move flagSens, classSens: List<ClassSens>(), usesStructural: false }
+}
+
+test "pipeline: the drawn ring's inner edge is layout's padding edge at every scale and a fractional origin" {
+    let scales = [1.0, 1.25, 1.5, 1.75]
+    let borders = [1.0, 3.0]
+    let gaps = [0.3, 0.7]
+    var offByRounding = 0
+    for f in scales {
+        for bw in borders {
+            for gap in gaps {
+                var t = Table.make()
+                var p = Pipeline.make(ppRingSheet(gap, by: bw), by: GlyphSource.synthetic())
+                let _ = ppAdd(ref t, by: "gap")
+                let card = ppAdd(ref t, by: "ring")
+                p.layout.setScale(ref t, to: f) catch {}
+                var m = FakeMeasurer.make()
+                let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+                let b = ppBox(ref p, for: card) ?? panic("no box")
+                let pad = p.layout.paddingBox(ref t, for: card)
+                let content = p.layout.contentBox(ref t, for: card)
+                assert b.rect == p.layout.borderBox(ref t, for: card)
+                assert b.rect.y + b.borderWidth == pad.y && b.rect.y + b.borderWidth == content.y
+                offByRounding += 1 if b.borderWidth != i32(bw * f + 0.5)
+            }
+        }
+    }
+    // Rounding the width alone would miss the padding edge in some of these cases.
+    assert offByRounding > 0
+}
+
+test "pipeline: a box moved to a new fractional origin redraws its ring to the new padding edge" {
+    var t = Table.make()
+    var p = Pipeline.make(ppRingSheet(0.3, by: 1.0), by: GlyphSource.synthetic())
+    let gap = ppAdd(ref t, by: "gap")
+    let card = ppAdd(ref t, by: "ring")
+    p.layout.setScale(ref t, to: 1.25) catch {}
+    var m = FakeMeasurer.make()
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    let before = ppBox(ref p, for: card) ?? panic("no box")
+    t.addClass(gap, to: Symbol.intern("gap2")) catch {}
+    p.styler.classChanged(ref t, for: gap, at: Symbol.intern("gap2"))
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    for id in p.styler.paintChanged {
+        assert !(id == card)
+    }
+    let b = ppBox(ref p, for: card) ?? panic("no box")
+    assert b.borderWidth != before.borderWidth
+    assert b.rect.y + b.borderWidth == p.layout.paddingBox(ref t, for: card).y
+}
+
+test "pipeline: a bordered box hidden and then shown draws its ring at the snapped width" {
+    var t = Table.make()
+    var p = Pipeline.make(ppRingSheet(0.3, by: 1.0), by: GlyphSource.synthetic())
+    let _ = ppAdd(ref t, by: "gap")
+    let card = ppAdd(ref t, by: "ring")
+    let veil = Symbol.intern("veil")
+    t.addClass(card, to: veil) catch {}
+    p.layout.setScale(ref t, to: 1.25) catch {}
+    var m = FakeMeasurer.make()
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    t.removeClass(card, for: veil) catch {}
+    p.styler.classChanged(ref t, for: card, at: veil)
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    let b = ppBox(ref p, for: card) ?? panic("no box")
+    let pad = p.layout.paddingBox(ref t, for: card)
+    assert b.rect == p.layout.borderBox(ref t, for: card)
+    assert b.borderWidth > 0 && b.rect.y + b.borderWidth == pad.y
+}
+
+test "pipeline: a box moved on two frames in a row redraws its ring on each" {
+    var t = Table.make()
+    var p = Pipeline.make(ppRingSheet(0.3, by: 1.0), by: GlyphSource.synthetic())
+    let gap = ppAdd(ref t, by: "gap")
+    let card = ppAdd(ref t, by: "ring")
+    let gap2 = Symbol.intern("gap2")
+    p.layout.setScale(ref t, to: 1.25) catch {}
+    var m = FakeMeasurer.make()
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    let first = ppBox(ref p, for: card) ?? panic("no box")
+    t.addClass(gap, to: gap2) catch {}
+    p.styler.classChanged(ref t, for: gap, at: gap2)
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    let second = ppBox(ref p, for: card) ?? panic("no box")
+    assert second.borderWidth != first.borderWidth
+    assert second.rect.y + second.borderWidth == p.layout.paddingBox(ref t, for: card).y
+    t.removeClass(gap, for: gap2) catch {}
+    p.styler.classChanged(ref t, for: gap, at: gap2)
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    let third = ppBox(ref p, for: card) ?? panic("no box")
+    assert third.borderWidth == first.borderWidth
+    assert third.rect.y + third.borderWidth == p.layout.paddingBox(ref t, for: card).y
+}
+
+test "pipeline: layoutPass then record gives the frame `frame` gives, and names the laid-out nodes" {
+    var t1 = Table.make()
+    var t2 = Table.make()
+    var p1 = Pipeline.make(ppSheet(1.0), by: GlyphSource.synthetic())
+    var p2 = Pipeline.make(ppSheet(1.0), by: GlyphSource.synthetic())
+    let a = ppAdd(ref t1, by: "card")
+    let _ = ppAdd(ref t2, by: "card")
+    var m = FakeMeasurer.make()
+    let whole = p1.frame(ref t1, at: 400, by: 100, for: ppWhite(), through: m)
+    p2.layoutPass(ref t2, at: 400, by: 100, through: m)
+    assert p2.laidOut.length > 0
+    var named = false
+    for id in p2.laidOut {
+        named = true if id == a
+    }
+    assert named
+    let split = p2.record(ref t2, at: 400, by: 100, for: ppWhite())
+    assert whole.recorded == split.recorded && whole.order.length == split.order.length
+    assert whole.damage.length == split.damage.length
+    for i in 0..whole.order.length {
+        assert whole.order[i] == split.order[i]
+    }
+    for i in 0..whole.damage.length {
+        let w = whole.damage[i]
+        let s = split.damage[i]
+        assert w.x == s.x && w.y == s.y && w.w == s.w && w.h == s.h
+    }
+    p2.layoutPass(ref t2, at: 400, by: 100, through: m)
+    assert p2.laidOut.length == 0
+}
+
+/// `.side` 40 by 20, red, a 0x123456 border `w` wide on the block-start side, or with `inline` on the inline-start side;
+/// `.rtl` sets direction RTL; `.all` borders all four sides `w` wide (spec 011 T3k).
+Sheet ppSideSheet(f64 w, by bool inline) uses alloc {
+    var side = List<Delta>()
+    side.append(Delta { prop: PropId.inlineSize(), value: StyleValue.points(40.0) })
+    side.append(Delta { prop: PropId.blockSize(), value: StyleValue.points(20.0) })
+    side.append(ppFill(ppTint(200, by: 0, as: 0)))
+    side.append(Delta { prop: PropId.borderColor(), value: StyleValue.tint(ppTint(18, by: 52, as: 86)) })
+    let prop = inline ? PropId.borderInlineStartWidth() : PropId.borderBlockStartWidth()
+    side.append(Delta { prop: prop, value: StyleValue.points(w) })
+    var rtl = List<Delta>()
+    rtl.append(Delta { prop: PropId.direction(), value: StyleValue.keyword(1) })
+    var all = List<Delta>()
+    all.append(Delta { prop: PropId.borderBlockEndWidth(), value: StyleValue.points(w) })
+    all.append(Delta { prop: PropId.borderInlineStartWidth(), value: StyleValue.points(w) })
+    all.append(Delta { prop: PropId.borderInlineEndWidth(), value: StyleValue.points(w) })
+    all.append(Delta { prop: PropId.borderBlockStartWidth(), value: StyleValue.points(w) })
+    var rules = List<StyleRule>()
+    rules.append(ppRule("side", by: 0, as: move side))
+    rules.append(ppRule("rtl", by: 1, as: move rtl))
+    rules.append(ppRule("all", by: 2, as: move all))
+    var flagSens = List<List<SensEntry>>()
+    for _ in StateFlag.values {
+        flagSens.append(List<SensEntry>())
+    }
+    return Sheet { classes: List<Symbol>(), ids: List<Symbol>(), breakpoints: List<Breakpoint>(), rules: move rules,
+                   flagSens: move flagSens, classSens: List<ClassSens>(), usesStructural: false }
+}
+
+/// The border strips recorded for `id`: its rects in the border colour 0x123456.
+List<Rect> ppStrips(ref Pipeline p, for NodeId id) uses alloc {
+    var strips = List<Rect>()
+    for r in p.renderer.chunks[i64(id.slot)].rects {
+        strips.append(r.rect) if r.fill.r == 18 && r.fill.g == 52 && r.fill.b == 86
+    }
+    return strips
+}
+
+test "pipeline: a block-start border alone draws one strip along the top and no ring" {
+    var t = Table.make()
+    var p = Pipeline.make(ppSideSheet(2.0, by: false), by: GlyphSource.synthetic())
+    let n = ppAdd(ref t, by: "side")
+    var m = FakeMeasurer.make()
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    let b = ppBox(ref p, for: n) ?? panic("no box")
+    assert b.borderWidth == 0
+    let s = ppStrips(ref p, for: n)
+    assert s.length == 1
+    assert s[0].x == b.rect.x && s[0].y == b.rect.y && s[0].w == b.rect.w && s[0].h == 2
+    assert p.layout.paddingBox(ref t, for: n).y == b.rect.y + 2
+}
+
+test "pipeline: an inline-start border is on the left in LTR and on the right in RTL" {
+    for rtl in [false, true] {
+        var t = Table.make()
+        var p = Pipeline.make(ppSideSheet(3.0, by: true), by: GlyphSource.synthetic())
+        let n = ppAdd(ref t, by: "side")
+        t.addClass(n, to: Symbol.intern("rtl")) catch {} if rtl
+        var m = FakeMeasurer.make()
+        let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+        let b = ppBox(ref p, for: n) ?? panic("no box")
+        let s = ppStrips(ref p, for: n)
+        assert s.length == 1
+        assert s[0].w == 3 && s[0].h == b.rect.h && s[0].y == b.rect.y
+        assert s[0].x == (rtl ? b.rect.x + b.rect.w - 3 : b.rect.x)
+    }
+}
+
+test "pipeline: a uniform border stays one ring with no strips" {
+    var t = Table.make()
+    var p = Pipeline.make(ppSideSheet(2.0, by: false), by: GlyphSource.synthetic())
+    let n = ppAdd(ref t, by: "side")
+    t.addClass(n, to: Symbol.intern("all")) catch {}
+    var m = FakeMeasurer.make()
+    let _ = p.frame(ref t, at: 400, by: 100, for: ppWhite(), through: m)
+    let b = ppBox(ref p, for: n) ?? panic("no box")
+    assert b.borderWidth == 2
+    assert ppStrips(ref p, for: n).length == 0
+}

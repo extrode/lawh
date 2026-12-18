@@ -1,0 +1,377 @@
+// UI tests (docs/architecture/004-ui-testing.md): a script of events drives a demo's run loop on the fake platform,
+// and the calls it made are read back as frames, one per `present`, that a test asserts on or rasterises against a
+// golden. Scripts are the `--keys` names of kit.platform's PlatformOptions: left right … text:<hex>, click:XxY,
+// resize:WxH, close.
+import kit.platform
+import kit.ui.render.contract
+import kit.ui.raster
+
+/// A `fill` call: `rect` in `color` (0xRRGGBBAA).
+public struct UiFill {
+    public PlatformRect rect
+    public u32 color
+}
+
+/// A `draw` call: `glyphs[i]` of `font` at `points[i]` (baselines), in `color`. On the fake platform a glyph id is
+/// the first UTF-8 byte of its character and every advance is 10.
+public struct UiRun {
+    public i64 font
+    public u32 color
+    public List<u32> glyphs
+    public List<PlatformPoint> points
+
+    /// The glyphs as text, ASCII only: a glyph past 127 (the start of a wider character) is `?`.
+    public string ascii() uses alloc {
+        var b = List<u8>()
+        for g in glyphs {
+            b.append(g < 128 ? u8(g) : 63)
+        }
+        return Utf8.tryDecode(b.span) ?? ""
+    }
+}
+
+/// A `shape` call: `text` at `size` points, right to left when `rtl`.
+public struct UiShape {
+    public f64 size
+    public bool rtl
+    public string text
+}
+
+/// A `path` call: `steps` (points) filled in `color` by `rule`, drawn after the frame's first `after` fills.
+public struct UiPath {
+    public i64 after
+    public u32 color
+    public FillRule rule
+    public List<PlatformPathStep> steps
+}
+
+/// What one frame drew: every call from the frame before's `present` to its own.
+public struct UiFrame {
+    public List<UiFill> fills
+    public List<UiRun> runs
+    public List<UiShape> shaped
+    public List<UiPath> paths = List<UiPath>()
+
+    /// The fills in `color`, in call order.
+    public List<PlatformRect> rects(u32 color) uses alloc {
+        var found = List<PlatformRect>()
+        for f in fills {
+            found.append(f.rect) if f.color == color
+        }
+        return found
+    }
+
+    /// Whether some text this frame shaped contains `part`.
+    public bool shows(string part) {
+        for s in shaped {
+            return true if s.text.contains(part)
+        }
+        return false
+    }
+
+    /// The first shaped text that starts with `prefix`, or null.
+    public string? line(string prefix) {
+        for s in shaped {
+            return s.text if s.text.startsWith(prefix)
+        }
+        return null
+    }
+
+    /// The frame drawn into a `width` by `height` point buffer scaled down by `scale` (whole points per pixel), for
+    /// a golden within 256 by 256: fills and paths (anti-aliased by kit.ui.raster) source-over in call order, then
+    /// each glyph a box 6 points wide and 7/10 of the size of the frame's first shaped text (10 points when the frame
+    /// shaped none), standing on its baseline; every run gets that one height, so a wrong font size does not show. Not
+    /// a picture of the text; a picture of where everything went.
+    public PixelBuffer raster(i32 width, by i32 height, for i32 scale) uses alloc {
+        var buffer = PixelBuffer.make(width / scale, by: height / scale)
+        var software = Software.make(GlyphSource.synthetic(), by: 0)
+        var i64 next = 0
+        for i in 0..fills.length {
+            while next < paths.length && paths[next].after <= i {
+                UiFrame.fill(paths[next], to: ref buffer, by: scale, through: ref software)
+                next += 1
+            }
+            UiFrame.paint(fills[i].rect, as: fills[i].color, to: ref buffer, by: scale)
+        }
+        while next < paths.length {
+            UiFrame.fill(paths[next], to: ref buffer, by: scale, through: ref software)
+            next += 1
+        }
+        let size = shaped.length > 0 ? shaped[0].size : 10.0
+        for r in runs {
+            for i in 0..r.glyphs.length {
+                let h = size * 0.7
+                let box = PlatformRect { x: r.points[i].x + 2.0, y: r.points[i].y - h, w: 6.0, h: h }
+                UiFrame.paint(box, as: r.color, to: ref buffer, by: scale)
+            }
+        }
+        return buffer
+    }
+
+    static void paint(PlatformRect rect, as u32 color, to ref PixelBuffer buffer, by i32 scale) {
+        let c = Blend.premultiplied(Rgba { r: u8((color >> 24) & 255), g: u8((color >> 16) & 255),
+                                           b: u8((color >> 8) & 255), a: u8(color & 255) })
+        let s = f64(scale)
+        var y = UiFrame.clamp(rect.y / s, until: buffer.height)
+        let bottom = UiFrame.clamp((rect.y + rect.h) / s, until: buffer.height)
+        let left = UiFrame.clamp(rect.x / s, until: buffer.width)
+        let right = UiFrame.clamp((rect.x + rect.w) / s, until: buffer.width)
+        while y < bottom {
+            var x = left
+            while x < right {
+                buffer.put(Blend.over(c, to: buffer.pixel(x, at: y)), at: x, by: y)
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    /// Fills `path` source-over into `buffer` at 1/`scale`: drawn by `software` into a clear buffer, then composited.
+    static void fill(UiPath path, to ref PixelBuffer buffer, by i32 scale, through ref Software software) uses alloc {
+        let s = f64(scale) / 64.0
+        var commands = List<PathCommand>()
+        for st in path.steps {
+            let PathVerb verb = st.verb == .moveTo ? .moveTo : st.verb == .lineTo ? .lineTo
+                                 : st.verb == .cubicTo ? .cubicTo : .close
+            commands.append(PathCommand { verb: verb, x: i32(st.point.x / s + 0.5), y: i32(st.point.y / s + 0.5),
+                                          cx1: i32(st.control1.x / s + 0.5), cy1: i32(st.control1.y / s + 0.5),
+                                          cx2: i32(st.control2.x / s + 0.5), cy2: i32(st.control2.y / s + 0.5) })
+        }
+        let c = path.color
+        let prim = PathPrim { commands: move commands, rule: path.rule,
+                              fill: Rgba { r: u8((c >> 24) & 255), g: u8((c >> 16) & 255), b: u8((c >> 8) & 255),
+                                           a: u8(c & 255) } }
+        let b = prim.bounds().intersection(Rect { x: 0, y: 0, w: buffer.width, h: buffer.height })
+        return if b.isEmpty
+        var scratch = PixelBuffer.make(buffer.width, by: buffer.height)
+        var damage = List<Rect>()
+        damage.append(b)
+        var order = List<i32>()
+        order.append(0)
+        var prims = List<PathPrim>()
+        prims.append(move prim)
+        var chunks = List<Chunk>()
+        chunks.append(Chunk { extent: b, clip: b, box: null, runs: List<GlyphRun>(), paths: move prims })
+        software.draw(Frame { width: buffer.width, height: buffer.height, clear: Rgba { r: 0, g: 0, b: 0, a: 0 },
+                              damage: move damage, order: move order, recorded: 1 }, from: chunks.span, to: ref scratch)
+        var y = b.y
+        while y < b.bottom {
+            var x = b.x
+            while x < b.right {
+                buffer.put(Blend.over(scratch.pixel(x, at: y), to: buffer.pixel(x, at: y)), at: x, by: y)
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    static i32 clamp(f64 v, until i32 limit) {
+        return 0 if v < 0.0
+        return limit if v > f64(limit)
+        return i32(v + 0.5)
+    }
+}
+
+public struct UiTest {
+    /// A fake platform whose events are `resize <width> <height>`, then `script` (comma-separated names). Panics
+    /// on a name that is not one: a test's script is fixed text.
+    public static Platform fake(string script, at f64 width, by f64 height) uses alloc {
+        var events = List<string>()
+        events.append($"resize {i64(width)} {i64(height)}")
+        if script != "" {
+            for key in PlatformOptions.split(script, at: 44) {
+                panic($"UiTest: {PlatformOptions.badKey(key)}") if !PlatformOptions.appendEvents(key, to: ref events)
+            }
+        }
+        return Platform.fake(move events)
+    }
+
+    /// Runs the app's own loop `app` on a live fake platform of `start`'s size, and the test `body` with its session
+    /// (spec 014): `UiTest.live(UiStart { width: 900.0, height: 640.0 }, by: (ref p) => gallery.run(ref p, from: source),
+    /// for: (ref ui) => { ui.press("tab") … })`. The body starts after the first frame; when it returns the app gets
+    /// `quit`. A `budget` or `hang` line in the app's calls, at any step or after its loop returns, fails the test.
+    public static void live(UiStart start, by (ref Platform) -> void uses alloc, console, suspend app,
+                            for (ref UiSession) -> void uses alloc, console, suspend body) uses alloc, console, suspend {
+        uiLive(start, by: app, for: body)
+    }
+
+    /// The presented frames in `calls` (a fake platform's), in order. Calls after the last `present` are dropped.
+    /// Panics on a `budget` line (`Platform.report`): a handler ran past its budget, which fails the test (spec 013 R2),
+    /// and on a `hang ` line: a turn ran past the hang threshold (R10).
+    public static List<UiFrame> frames(ReadOnlySpan<string> calls) uses alloc {
+        for r in UiTest.budgetReports(calls) {
+            panic($"UiTest: over budget: `{r}`")
+        }
+        for r in UiTest.hangReports(calls) {
+            panic($"UiTest: hang: `{r}`")
+        }
+        var frames = List<UiFrame>()
+        var f = UiTest.empty()
+        var i64 i = 0
+        while i < calls.length {
+            let line = calls[i]
+            i += 1
+            if line == "present" {
+                frames.append(move f)
+                f = UiTest.empty()
+            } else if line.startsWith("fill ") {
+                let p = PlatformOptions.split(line, at: 32)
+                panic($"UiTest: bad call `{line}`") if p.length != 6
+                f.fills.append(UiFill { rect: PlatformRect { x: UiTest.number(p[1]), y: UiTest.number(p[2]),
+                                                             w: UiTest.number(p[3]), h: UiTest.number(p[4]) },
+                                        color: UiTest.color(p[5]) })
+            } else if line.startsWith("rrect ") {
+                // A rounded rect as the fills it covers with square corners: the ring as four, the inside as one.
+                let p = PlatformOptions.split(line, at: 32)
+                panic($"UiTest: bad call `{line}`") if p.length != 9
+                let r = PlatformRect { x: UiTest.number(p[1]), y: UiTest.number(p[2]), w: UiTest.number(p[3]),
+                                       h: UiTest.number(p[4]) }
+                let w = UiTest.number(p[6])
+                let fill = UiTest.color(p[7])
+                let ring = UiTest.color(p[8])
+                if w > 0.0 && (ring & 0xff) != 0 {
+                    f.fills.append(UiFill { rect: PlatformRect { x: r.x, y: r.y, w: r.w, h: w }, color: ring })
+                    f.fills.append(UiFill { rect: PlatformRect { x: r.x, y: r.y + r.h - w, w: r.w, h: w }, color: ring })
+                    f.fills.append(UiFill { rect: PlatformRect { x: r.x, y: r.y + w, w: w, h: r.h - 2.0 * w }, color: ring })
+                    f.fills.append(UiFill { rect: PlatformRect { x: r.x + r.w - w, y: r.y + w, w: w, h: r.h - 2.0 * w },
+                                            color: ring })
+                }
+                if (fill & 0xff) != 0 {
+                    f.fills.append(UiFill { rect: PlatformRect { x: r.x + w, y: r.y + w, w: r.w - 2.0 * w, h: r.h - 2.0 * w },
+                                            color: fill })
+                }
+            } else if line.startsWith("path ") {
+                let p = PlatformOptions.split(line, at: 32)
+                panic($"UiTest: bad call `{line}`") if p.length != 4
+                let n = i64.tryParse(p[3]) ?? panic($"UiTest: bad call `{line}`")
+                var path = UiPath { after: f.fills.length, color: UiTest.color(p[2]),
+                                    rule: p[1] == "evenodd" ? .evenOdd : .nonzero, steps: List<PlatformPathStep>() }
+                let zero = PlatformPoint { x: 0.0, y: 0.0 }
+                for _ in 0..n {
+                    let g = PlatformOptions.split(calls[i], at: 32)
+                    i += 1
+                    if g[0] == "M" || g[0] == "L" {
+                        panic($"UiTest: bad step `{calls[i - 1]}`") if g.length != 3
+                        path.steps.append(PlatformPathStep { verb: g[0] == "M" ? .moveTo : .lineTo,
+                                                             point: PlatformPoint { x: UiTest.number(g[1]), y: UiTest.number(g[2]) },
+                                                             control1: zero, control2: zero })
+                    } else if g[0] == "C" {
+                        panic($"UiTest: bad step `{calls[i - 1]}`") if g.length != 7
+                        path.steps.append(PlatformPathStep { verb: .cubicTo,
+                                                             point: PlatformPoint { x: UiTest.number(g[5]), y: UiTest.number(g[6]) },
+                                                             control1: PlatformPoint { x: UiTest.number(g[1]), y: UiTest.number(g[2]) },
+                                                             control2: PlatformPoint { x: UiTest.number(g[3]), y: UiTest.number(g[4]) } })
+                    } else {
+                        path.steps.append(PlatformPathStep { verb: .close, point: zero, control1: zero, control2: zero })
+                    }
+                }
+                f.paths.append(move path)
+            } else if line.startsWith("shape ") {
+                let p = PlatformOptions.split(line, at: 32)
+                panic($"UiTest: bad call `{line}`") if p.length < 3
+                let skip = p[0].bytes.length + p[1].bytes.length + p[2].bytes.length + 3
+                let text = skip <= line.bytes.length ? (Utf8.tryDecode(line.bytes[skip..]) ?? "") : ""
+                f.shaped.append(UiShape { size: UiTest.number(p[1]), rtl: p[2] == "1", text: text })
+            } else if line.startsWith("draw ") {
+                let p = PlatformOptions.split(line, at: 32)
+                panic($"UiTest: bad call `{line}`") if p.length != 4
+                let n = i64.tryParse(p[3]) ?? panic($"UiTest: bad call `{line}`")
+                var run = UiRun { font: i64.tryParse(p[1]) ?? 0, color: UiTest.color(p[2]), glyphs: List<u32>(),
+                                  points: List<PlatformPoint>() }
+                for _ in 0..n {
+                    let g = PlatformOptions.split(calls[i], at: 32)
+                    panic($"UiTest: bad glyph `{calls[i]}`") if g.length != 3
+                    run.glyphs.append(u32(i64.tryParse(g[0]) ?? 0))
+                    run.points.append(PlatformPoint { x: UiTest.number(g[1]), y: UiTest.number(g[2]) })
+                    i += 1
+                }
+                f.runs.append(move run)
+            }
+        }
+        return frames
+    }
+
+    /// The handler budget reports in `calls` (a fake platform's `Platform.report` lines, `budget <name> <ms>ms
+    /// <phase>`), in order.
+    public static List<string> budgetReports(ReadOnlySpan<string> calls) uses alloc {
+        var found = List<string>()
+        for line in calls {
+            found.append(line) if line.startsWith("budget ")
+        }
+        return found
+    }
+
+    /// The `trace <n> ` lines in `calls` (`Platform.trace`, spec 013 T12) grouped by frame number: element `n - 1` is
+    /// frame `n`'s lines in order (empty when it has none), each as the text after `trace <n> ` without its duration
+    /// word (`<digits>us`), so `handler handle key 31us` reads `handler handle key`.
+    public static List<List<string>> traceFrames(ReadOnlySpan<string> calls) uses alloc {
+        var frames = List<List<string>>()
+        for line in calls {
+            continue unless line.startsWith("trace ")
+            let p = PlatformOptions.split(line, at: 32)
+            panic($"UiTest: bad trace `{line}`") if p.length < 3
+            let n = i64.tryParse(p[1]) ?? panic($"UiTest: bad trace `{line}`")
+            while frames.length < n {
+                frames.append(List<string>())
+            }
+            var words = List<string>()
+            for i in 2..p.length {
+                let w = p[i]
+                if i == p.length - 1 && UiTest.isDuration(w) {
+                    break
+                }
+                words.append(w)
+            }
+            frames[n - 1].append(words.joined(by: " "))
+        }
+        return frames
+    }
+
+    /// Whether `w` is `<digits>us`.
+    static bool isDuration(string w) {
+        return false if !w.endsWith("us") || w.bytes.length <= 2
+        return (i64.tryParse(Utf8.tryDecode(w.bytes[0..(w.bytes.length - 2)]) ?? "") ?? -1) >= 0
+    }
+
+    /// The hang reports in `calls` (`hang <name> <ms>ms <phase>`), in order.
+    public static List<string> hangReports(ReadOnlySpan<string> calls) uses alloc {
+        var found = List<string>()
+        for line in calls {
+            found.append(line) if line.startsWith("hang ")
+        }
+        return found
+    }
+
+    /// The pointer shapes set in `calls` (a fake platform's, `Platform.setPointer`), in order: `arrow`, `text` or
+    /// `hidden` each.
+    public static List<string> pointers(ReadOnlySpan<string> calls) uses alloc {
+        var shapes = List<string>()
+        for line in calls {
+            shapes.append(Utf8.tryDecode(line.bytes[8..]) ?? "") if line.startsWith("pointer ")
+        }
+        return shapes
+    }
+
+    static UiFrame empty() uses alloc {
+        return UiFrame { fills: List<UiFill>(), runs: List<UiRun>(), shaped: List<UiShape>() }
+    }
+
+    static f64 number(string s) {
+        return f64.tryParse(s) ?? panic($"UiTest: `{s}` is not a number")
+    }
+
+    static u32 color(string hex) {
+        var u32 v = 0
+        for c in hex.bytes {
+            let d = UiTest.digit(c) ?? panic($"UiTest: `{hex}` is not a colour")
+            v = v * 16 + d
+        }
+        return v
+    }
+
+    static u32? digit(u8 c) {
+        return u32(c) - 48 if c >= 48 && c <= 57
+        return u32(c) - 87 if c >= 97 && c <= 102
+        return null
+    }
+}

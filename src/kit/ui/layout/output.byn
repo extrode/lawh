@@ -1,0 +1,189 @@
+import kit.ui.node
+import kit.ui.render
+import kit.ui.render.contract
+
+/// R16: how far a node's children extend past its padding box, per physical side, in device pixels.
+public struct Overflow {
+    public i32 top
+    public i32 right
+    public i32 bottom
+    public i32 left
+
+    public static Overflow none() => Overflow { top: 0, right: 0, bottom: 0, left: 0 }
+}
+
+/// R16a: rounds half up to a whole pixel.
+i64 snapEdge(f64 x) {
+    let y = x + 0.5
+    var r = i64(y)
+    r -= 1 if f64(r) > y
+    return r
+}
+
+Rect emptyRect() => Rect { x: 0, y: 0, w: 0, h: 0 }
+
+/// Whether `id` has a box this frame: from the table the layout last ran on, live, laid acc, shown, and no tree
+/// ancestor with `display: none`.
+bool hasBox(ref Layout l, for NodeId id, from ref Table table) {
+    return false if id.tag != l.tag
+    let s = i64(id.slot)
+    return false if !(s < l.known.length && l.known[s] && l.gens[s] == id.generation && l.laid[s] && l.shown[s])
+    return false unless table.contains(id)
+    if table.shape != l.boxShape {
+        l.boxShape = table.shape
+        l.boxEpoch += 1
+    }
+    return !veilOf(ref l, for: id, from: ref table)
+}
+
+/// Whether a tree ancestor of live `id` has `display: none`, found once per slot per `boxEpoch`.
+bool veilOf(ref Layout l, for NodeId id, from ref Table table) {
+    let s = i64(id.slot)
+    let held = s < l.veilStamps.length
+    return l.veiled[s] if held && l.veilStamps[s] == l.boxEpoch
+    l.anchorWalks += 1
+    var v = false
+    let p = table.parent(id) catch null
+    if p is not null {
+        let ps = i64(p.slot)
+        v = (ps < l.known.length && l.styles[ps].display == .none) || veilOf(ref l, for: p, from: ref table)
+    }
+    if held {
+        l.veilStamps[s] = l.boxEpoch
+        l.veiled[s] = v
+    }
+    return v
+}
+
+/// R16: the node's inline-start edge measured from the root's inline-start edge along the root's inline axis
+/// (`starts`), and its top (`tops`), as sums of stored offsets up the anchor chain, found once per slot per
+/// `boxEpoch`.
+void fillOrigin(ref Layout l, for i32 s) {
+    return if l.originStamps[s] == l.boxEpoch
+    l.anchorWalks += 1
+    let a = l.anchors[s]
+    var start = 0.0
+    var top = 0.0
+    if a >= 0 {
+        fillOrigin(ref l, for: a)
+        start = l.starts[a] + (l.rtls[a] == l.rtls[0] ? l.us[s] : l.ws[a] - l.us[s] - l.ws[s])
+        top = l.tops[a] + l.vs[s]
+    }
+    l.starts[s] = start
+    l.tops[s] = top
+    l.originStamps[s] = l.boxEpoch
+}
+
+/// R16, R16a: the node's border box less `inset` (on its own logical sides) in window coordinates, each edge
+/// snapped on its own and mirrored for an RTL root.
+Rect edgesOf(ref Layout l, for NodeId id, from ref Table table, by Sides inset) {
+    return emptyRect() unless hasBox(ref l, for: id, from: ref table)
+    let s = id.slot
+    fillOrigin(ref l, for: s)
+    let start = l.starts[s]
+    let top = l.tops[s]
+    let same = l.rtls[s] == l.rtls[0]
+    let a = start + (same ? inset.inlineStart : inset.inlineEnd)
+    let b = start + l.ws[s] - (same ? inset.inlineEnd : inset.inlineStart)
+    let s1 = snapEdge(a)
+    let s2 = bigger64(snapEdge(b), to: s1)
+    let t1 = snapEdge(top + inset.blockStart)
+    let t2 = bigger64(snapEdge(top + l.hs[s] - inset.blockEnd), to: t1)
+    let wi = snapEdge(l.width)
+    let x = l.rtls[0] ? wi - s2 : s1
+    return Rect { x: i32(x), y: i32(t1), w: i32(s2 - s1), h: i32(t2 - t1) }
+}
+
+i64 bigger64(i64 a, to i64 b) => a > b ? a : b
+
+/// The extent a node contributes to its container's overflow: its border box, joined with what its own
+/// contributors reach unless it clips.
+Rect extentOf(ref Layout l, for NodeId id, from ref Table table) uses alloc {
+    var r = edgesOf(ref l, for: id, from: ref table, by: Sides.zero())
+    return r if l.styles[id.slot].clips
+    for c in contributors(ref l, for: id, from: ref table) {
+        r = r.join(extentOf(ref l, for: c, from: ref table))
+    }
+    return r
+}
+
+/// The boxes laid acc against `id`: its in-flow children and the absolute descendants it is the containing block of.
+List<NodeId> contributors(ref Layout l, for NodeId id, from ref Table table) uses alloc {
+    var acc = List<NodeId>()
+    var c = table.firstChild(id) catch null
+    while true {
+        let k = c ?? break
+        c = table.nextSibling(k) catch null
+        let ks = i64(k.slot)
+        continue unless ks < l.known.length
+        continue if l.styles[ks].position == .absolute
+        acc.append(k) if hasBox(ref l, for: k, from: ref table)
+    }
+    var a = l.absHeads[id.slot]
+    while a >= 0 {
+        let k = l.idOf(a)
+        acc.append(k) if hasBox(ref l, for: k, from: ref table)
+        a = l.absNexts[a]
+    }
+    return acc
+}
+
+Overflow overflowOf(ref Layout l, for NodeId id, from ref Table table) uses alloc {
+    return Overflow.none() unless hasBox(ref l, for: id, from: ref table)
+    let p = edgesOf(ref l, for: id, from: ref table, by: l.styles[id.slot].border)
+    var o = Overflow.none()
+    for c in contributors(ref l, for: id, from: ref table) {
+        let e = extentOf(ref l, for: c, from: ref table)
+        continue if e.isEmpty
+        o.top = p.y - e.y if p.y - e.y > o.top
+        o.left = p.x - e.x if p.x - e.x > o.left
+        o.bottom = e.bottom - p.bottom if e.bottom - p.bottom > o.bottom
+        o.right = e.right - p.right if e.right - p.right > o.right
+    }
+    return o
+}
+
+/// R19: `#slot.gen role bx,by,bw,bh cx,cy,cw,ch ot,or,ob,ol` per live node in table order; `none` for a node with no
+/// box.
+string dumpOf(ref Layout l, from ref Table table) uses alloc {
+    var sb = StrBuf(capacity: 256)
+    for id in table.nodes() {
+        let role = table.role(id) catch Role.generic
+        sb.append($"#{id.slot}.{id.generation} {role}")
+        if !hasBox(ref l, for: id, from: ref table) {
+            sb.append(" none\n")
+            continue
+        }
+        let b = l.borderBox(ref table, for: id)
+        let c = l.contentBox(ref table, for: id)
+        let o = overflowOf(ref l, for: id, from: ref table)
+        sb.append($" {b.x},{b.y},{b.w},{b.h} {c.x},{c.y},{c.w},{c.h} {o.top},{o.right},{o.bottom},{o.left}\n")
+    }
+    return sb.finish()
+}
+
+/// `Layout.place`: each changed node's subtree, once per node, gets its border box as its paint rect.
+void placeAll(ref Layout l, from ref Table table, to ref Renderer r, for ReadOnlySpan<NodeId> changed) uses alloc {
+    return if changed.length == 0
+    var seen = List<bool>()
+    while seen.length < table.slotCount {
+        seen.append(false)
+    }
+    var stack = List<NodeId>()
+    for id in changed {
+        stack.append(id)
+        while stack.length > 0 {
+            let n = stack.removeLast()
+            let s = i64(n.slot)
+            continue if seen[s]
+            seen[s] = true
+            r.setRect(ref table, for: n, to: l.borderBox(ref table, for: n)) catch continue
+            var k = table.firstChild(n) catch null
+            while true {
+                let c = k ?? break
+                stack.append(c)
+                k = table.nextSibling(c) catch null
+            }
+        }
+    }
+}

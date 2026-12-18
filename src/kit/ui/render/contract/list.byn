@@ -1,0 +1,211 @@
+/// kit.ui.render.contract: the back-end contract (spec 003, R25): the display list and the glyph source. Imports nothing
+/// from kit.ui.node, so a back end (kit.ui.raster) that imports only this module never reaches the node table.
+///
+/// A chunk holds one node's primitives in draw order: its rectangle (fill and border), its further rectangles, its
+/// images, its paths, then its glyph runs. A
+/// chunk's bounds and clip are already clipped by its ancestors and the window, so a back end draws a chunk
+/// without knowing the tree (plan: clips are resolved per chunk).
+
+/// A rectangle in whole device pixels. Empty when its width or height is not positive.
+public struct Rect {
+    public i32 x
+    public i32 y
+    public i32 w
+    public i32 h
+
+    public bool isEmpty => w <= 0 || h <= 0
+    public i64 area => isEmpty ? 0 : i64(w) * i64(h)
+    public i32 right => x + w
+    public i32 bottom => y + h
+
+    /// The intersection; empty when the two do not meet.
+    public Rect intersection(Rect other) {
+        let l = x > other.x ? x : other.x
+        let t = y > other.y ? y : other.y
+        let r = right < other.right ? right : other.right
+        let b = bottom < other.bottom ? bottom : other.bottom
+        return Rect { x: l, y: t, w: r > l ? r - l : 0, h: b > t ? b - t : 0 }
+    }
+
+    /// The bounding rectangle of both; an empty side is ignored.
+    public Rect join(Rect other) {
+        return other if isEmpty
+        return this if other.isEmpty
+        let l = x < other.x ? x : other.x
+        let t = y < other.y ? y : other.y
+        let r = right > other.right ? right : other.right
+        let b = bottom > other.bottom ? bottom : other.bottom
+        return Rect { x: l, y: t, w: r - l, h: b - t }
+    }
+
+    /// True when the two share at least one pixel.
+    public bool intersects(Rect other) => !intersection(other).isEmpty
+
+    public bool contains(i32 px, at i32 py) => px >= x && px < right && py >= y && py < bottom
+}
+
+/// A colour in 8-bit sRGB-encoded channels with straight (not premultiplied) alpha, as the list holds it (R2).
+public struct Rgba {
+    public u8 r
+    public u8 g
+    public u8 b
+    public u8 a
+}
+
+/// A filled rectangle with an optional corner radius and an optional border (R2). The border is the ring between
+/// the outer edge and the edge inset by `borderWidth`, whose radius is `max(0, radius − borderWidth)`; the fill
+/// covers only the inside of that inner edge.
+public struct RectPrim {
+    public Rect rect
+    public Rgba fill
+    public i32 radius
+    public i32 borderWidth
+    public Rgba border
+}
+
+/// One glyph of a run: its id and its origin in 26.6 fixed point (1/64 device pixel), window coordinates (R3).
+public struct PlacedGlyph {
+    public u32 glyph
+    public i32 x
+    public i32 y
+}
+
+/// Glyphs of one font, size and colour in visual order (R3). Holds glyph ids only, never text.
+public struct GlyphRun {
+    public u16 font
+    public u16 size
+    public Rgba color
+    public List<PlacedGlyph> glyphs
+}
+
+/// An image's pixels (spec 011 step 10): `width` by `height`, rows top to bottom, 4 bytes per pixel in R, G, B, A
+/// order, alpha premultiplied.
+public struct Image {
+    public i32 width
+    public i32 height
+    public List<u8> pixels
+}
+
+/// The images that image primitives name, by id (law 005): a back end receives the store beside the chunks and
+/// never sees a node. Ids are indices and an image never changes once added, so a node shows a new picture through
+/// a new id and the recorder sees the change.
+public struct ImageStore {
+    public List<Image> images = List<Image>()
+
+    public static ImageStore make() uses alloc => ImageStore {}
+
+    /// Adds `image` and returns its id. Panics when the pixel count is not `width` by `height` by 4.
+    public u32 add(ref this, move Image image) uses alloc {
+        let w = image.width > 0 ? i64(image.width) : 0
+        let h = image.height > 0 ? i64(image.height) : 0
+        panic("kit.ui.render.contract: image pixels are not width by height by 4") if image.pixels.length != w * h * 4
+        images.append(move image)
+        return u32(images.length - 1)
+    }
+
+    /// Whether `id` names an image in the store.
+    public bool holds(u32 id) => i64(id) < images.length
+}
+
+/// An image drawn scaled into `rect` (spec 011 step 10). `alpha` (0 to 255) multiplies every pixel: the node's
+/// opacity.
+public struct ImagePrim {
+    public Rect rect
+    public u32 image
+    public u8 alpha = 255
+}
+
+/// A path command. `quadTo` has one control point, `cubicTo` two; `close` draws back to the last `moveTo`.
+public enum PathVerb {
+    moveTo
+    lineTo
+    quadTo
+    cubicTo
+    close
+}
+
+/// One path command; points in 26.6 fixed point (1/64 device pixel), window coordinates, as `PlacedGlyph`. `x`, `y`
+/// is the end point; `quadTo` uses (`cx1`, `cy1`), `cubicTo` both control points.
+public struct PathCommand {
+    public PathVerb verb
+    public i32 x = 0
+    public i32 y = 0
+    public i32 cx1 = 0
+    public i32 cy1 = 0
+    public i32 cx2 = 0
+    public i32 cy2 = 0
+}
+
+/// Which points a path fills: winding number not zero, or an odd number of crossings.
+public enum FillRule {
+    nonzero
+    evenOdd
+}
+
+/// A filled vector path (spec 011 step 10). Every subpath is closed for filling. Stroke is not drawn yet.
+public struct PathPrim {
+    public List<PathCommand> commands
+    public Rgba fill
+    public FillRule rule = .nonzero
+
+    /// The whole pixels the path's points and control points span; the curve lies inside. Empty with no points.
+    public Rect bounds() {
+        var first = true
+        var i32 l = 0
+        var i32 t = 0
+        var i32 r = 0
+        var i32 b = 0
+        for c in commands {
+            continue if c.verb == .close
+            var n = c.verb == .cubicTo ? 3 : (c.verb == .quadTo ? 2 : 1)
+            while n > 0 {
+                let px = n == 1 ? c.x : (n == 2 ? c.cx1 : c.cx2)
+                let py = n == 1 ? c.y : (n == 2 ? c.cy1 : c.cy2)
+                n -= 1
+                if first || px < l {
+                    l = px
+                }
+                if first || px > r {
+                    r = px
+                }
+                if first || py < t {
+                    t = py
+                }
+                if first || py > b {
+                    b = py
+                }
+                first = false
+            }
+        }
+        return Rect { x: 0, y: 0, w: 0, h: 0 } if first
+        let x0 = l >> 6
+        let y0 = t >> 6
+        let x1 = (r + 63) >> 6
+        let y1 = (b + 63) >> 6
+        return Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
+}
+
+/// One node's primitives (R1). `box` draws first, then `rects`, then `images`, then `paths`, then `runs`, each in
+/// order. `extent` is every pixel they can touch, within `clip`. `rects` holds a node's many rectangles (a canvas,
+/// spec 011 step 14) in one chunk, so no node needs child chunks.
+public struct Chunk {
+    public Rect extent
+    public Rect clip
+    public RectPrim? box
+    public List<GlyphRun> runs
+    public List<RectPrim> rects = List<RectPrim>()
+    public List<ImagePrim> images = List<ImagePrim>()
+    public List<PathPrim> paths = List<PathPrim>()
+}
+
+/// What a back end receives for one frame besides the chunks (R9): the window size, the colour damage is cleared
+/// to, the damage, and the chunk indices in paint order. `recorded` counts the chunks recorded this frame (R1).
+public struct Frame {
+    public i32 width
+    public i32 height
+    public Rgba clear
+    public List<Rect> damage
+    public List<i32> order
+    public i64 recorded
+}

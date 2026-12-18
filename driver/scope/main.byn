@@ -1,0 +1,129 @@
+#!/usr/bin/env bayan
+// The close and quit check (spec 013 T7): a window with a critical task of about 600 ms, then a close request made
+// the way the close button makes one (`performClose:`). The window's delegate refuses, the loop shows the progress
+// sheet, and the window closes only after the task's result is taken. Prints `window <number>` once, then
+// `busy-shown <ms>`, `task-done <ms>`, `closed <ms>`, each in milliseconds from the start. With --quit the request is
+// `terminate:` instead: it prints `quit-held <ms>` while the task runs, then `task-done <ms>` and `quit-replied <ms>`,
+// and exits 0. scripts/driver-scope-macos.sh reads the lines.
+//
+// use: main.byn [--quit]             a window; --size WxH, --title as kit.platform's PlatformOptions
+// Bad arguments exit 2 with a message on stderr.
+//
+// kit/ beside this file is a symlink to ../../src/kit.
+import kit
+import kit.locale
+import kit.platform
+import kit.platform.macos
+import kit.ui.run
+
+// AppKit is linked by kit.platform.macos (a second `@link` of it puts it twice in the binary, which dyld refuses).
+extern c {
+    @cName("clock_gettime_nsec_np") u64 clockNanos(c_int clock)
+    @cName("objc_getClass") c_void* lookClass(cstr name)
+    @cName("sel_registerName") c_void* selector(cstr name)
+    @cName("objc_msgSend") c_void* ask0(c_void* receiver, c_void* selector)
+    @cName("objc_msgSend") c_void* askIndex(c_void* receiver, c_void* selector, c_ulong index)
+    @cName("objc_msgSend") c_long askLong(c_void* receiver, c_void* selector)
+    @cName("objc_msgSend") void tell(c_void* receiver, c_void* selector, c_void*? sender)
+}
+
+/// time.h `CLOCK_UPTIME_RAW`: a monotonic clock that stops while the machine sleeps.
+const i32 clockUptimeRaw = 8
+const i64 saveMs = 600
+
+type SaveTask = run.Task<i64, string>
+
+/// The monotonic clock, in milliseconds.
+i64 nowMs() {
+    unsafe because "a clock read" {
+        return i64(clockNanos(c_int(clockUptimeRaw))) / 1000000
+    }
+}
+
+/// Waits `ms` milliseconds on the fiber, as a save would wait on its file.
+string? save(i64 ms, at TaskProgress progress) uses alloc, suspend {
+    Fiber.sleep(for: ms * 1ms)
+    return "saved"
+}
+
+/// The app's first window, the one the platform opened, as an address.
+i64 firstWindow() {
+    unsafe because "NSApp and its window list are live while the platform is open" {
+        let app = ask0(lookClass(c"NSApplication"), selector(c"sharedApplication"))
+        return bitcast<i64>(askIndex(ask0(app, selector(c"windows")), selector(c"objectAtIndex:"), c_ulong(0)))
+    }
+}
+
+/// Asks to close the window as its close button does, or to quit the app as the Dock's Quit does.
+void request(bool quit) {
+    unsafe because "the window and NSApp are live; both calls run their delegate's question and return" {
+        if quit {
+            let app = ask0(lookClass(c"NSApplication"), selector(c"sharedApplication"))
+            tell(app, selector(c"terminate:"), null)
+        } else {
+            tell(bitcast<c_void*>(firstWindow()), selector(c"performClose:"), null)
+        }
+    }
+}
+
+i32 main(ReadOnlySpan<string> args) uses alloc, console, suspend {
+    var options = PlatformOptions.parse(args, for: "Lawh — scope check", at: 240.0, by: 120.0)
+    if options.error != "" {
+        print($"main.byn: {options.error}", to: .stderr)
+        return 2
+    }
+    var quit = false
+    for a in options.rest {
+        if a == "--quit" {
+            quit = true
+        } else {
+            print($"main.byn: unknown argument `{a}`", to: .stderr)
+            return 2
+        }
+    }
+    let start = nowMs()
+    var p = NativePlatform.open(ref options)
+    p.wantCloseRequests(on: true)
+    unsafe because "the window is live" {
+        print($"window {i64(askLong(bitcast<c_void*>(firstWindow()), selector(c"windowNumber")))}")
+    }
+    var catalogs = Catalogs.create(development: false)
+    catalogs.addCompiled(Msg.sourceCatalog())
+    let message = catalogs.resolve(Msg.busyFinishing(), for: Locale.of(["en"], to: "en", as: "en")).text
+    var app = run.TaskScope.make()
+    var window = app.child()
+    var task = SaveTask.make(.concurrent)
+    task.bind(to: ref window, critical: true)
+    var guard = run.CloseGuard.make(window.share(), as: app.share(), for: message)
+    var loop = run.UiLoop.make()
+    var asked = false
+    var replied = false
+    scope {
+        spawn run.serve(task.server(), by: save, at: macos.macWaker(ref p))
+        let _ = task.start(saveMs)
+        while true {
+            let e = loop.next(ref p, busy: !guard.done)
+            break if e.kind == .quit
+            if !asked {
+                asked = true
+                request(quit: quit)
+            }
+            if e.kind == .closeRequest || e.kind == .quitRequest {
+                guard.request(ref p, for: e.kind)
+                if guard.busy {
+                    print(quit ? $"quit-held {nowMs() - start}" : $"busy-shown {nowMs() - start}")
+                }
+            }
+            if e.kind == .wake && task.take().length > 0 {
+                print($"task-done {nowMs() - start}")
+                guard.check(ref p)
+            }
+            if guard.done && !replied {
+                replied = true
+                print(quit ? $"quit-replied {nowMs() - start}" : $"closed {nowMs() - start}")
+            }
+        }
+        task.stop()
+    }
+    return replied ? 0 : 1
+}
