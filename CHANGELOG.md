@@ -37,6 +37,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Fixed
+- macOS: an idle window no longer wakes. CPU over 5 idle seconds fell from 13.3 ms to 0.4 ms (AppKit: 0.5 ms). The accessibility tree now matches AppKit's: one `AXTextArea` for a text area, no title child under a button, labeled scroll bars. Items only Lawh exposed fell from 19 to 2.
 - A fast live resize no longer shows the window ahead of its contents: the new frame now waits in one Core Animation
   transaction for the program's frame at that size, as AppKit's own resize does. A fast drag on Midad showed undrawn
   strips up to 149 pt wide in 1–7 frames per drag; now none. A drag past the screen's edge now stops there.
