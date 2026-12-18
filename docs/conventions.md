@@ -94,6 +94,30 @@ Before a merge that touches localization catalogs or `src/kit/locale/`, run `bas
 a stale generated file (`cldr-gen.byn`, `l10n-gen.byn`) and any catalog error. `tools/l10n/watch.byn` regenerates
 `l10n-gen.byn` on save.
 
+## Native runs while the owner works
+
+`bash scripts/with-screen.sh --watching <cmd>` runs a native gate without touching the owner's screen: it exports
+`LAWH_OFFSCREEN=1` (a demo's `--offscreen` does the same), so every Lawh window opens 20,000 pt right of all screens,
+the app never activates, App Nap is held off, and no NSAlert or file panel is shown (an alert answers its first
+button, a panel cancels). The busy sheet is a borderless child window there, since `beginSheet:` moves its parent onto
+a screen. It refuses a script that posts global input (fling, an axprobe drag, `CGEventPost`, `CGWarpMouse`); a script
+whose global input is opt-in names the flag in a `# watching-global: <flag>` line.
+
+Stop a run, its children and caffeinate with `bash scripts/screen-stop.sh` (the job's pid is in
+`/tmp/screen-runner.lock/pid`).
+
+| Gate | Valid off-screen | Why |
+|---|---|---|
+| `ui-check-macos.sh` | yes | events go to the app's own queue; frames come from its bitmap |
+| `driver-check-macos.sh` | partly | the ui-check scripts agree, but each run 1 or 2 random rows (of 86 edit rows and the scripts) time out on `receives` with no line from the app; recheck a failed row on-screen |
+| `driver-{smoke,accept,button,checkbox,list,locale,look,scroll,split,trace,wake,hang}-macos.sh` | yes | `CGEventPostToPid` keys and clicks reach an inactive, off-screen window; the driver's `receives` check hit-tests AX frames off-screen (`Checks.hitByFrames`) |
+| `driver-scope-macos.sh` | yes, but no sheet capture | `screencapture -l` cannot take an off-screen window |
+| `driver-latency-macos.sh` | yes | it times event to bitmap, with no display wait |
+| `driver-field-macos.sh` | fails on- and off-screen | its script expects 2 changes from one `text:6869` and uses `return`, which is no chord |
+| `look-check-macos.sh` | no | the Tab walk needs the app frontmost, and `screencapture -l` fails off-screen |
+| `driver-resize-macos.sh`, `parity-check-macos.sh`, `look-check --live-drag` | no (refused) | global pointer input |
+| Screen-timed perf (fling, screen recordings, vsync) | no | nothing off-screen reaches the display |
+
 ## READMEs
 
 `README.md` at the repo root, always: what this is, how to run it, how to build it, and the
