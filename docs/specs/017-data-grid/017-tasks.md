@@ -31,7 +31,7 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   same span in the band above). Tests `tests/grid-select.test.byn`; L038 fuzzes 400 seeds with `rangeMax` 4 so the
   bitset path runs. No `Ui` wiring yet (the grid control comes with T5/T9).
 - [x] T7 `grid-tsv.byn`: encode and parse. Proves R16 (format, bounding box, `copyTooLarge` threshold), R17, L037.
-- [ ] T8 `grid-order.byn` inline: the three reused `i32` buffers; stable radix sort on numeric keys over `base`,
+- [x] T8 `grid-order.byn` inline: the three reused `i32` buffers; stable radix sort on numeric keys over `base`,
   merge sort on collation keys, chained two-key sort; filter by data predicate; `remap` through the bitset.
   Tests:
   - **remap fragmentation:** ⌘A on 1M then a 50% filter (every other row) gives one range; the first half
@@ -159,12 +159,14 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
 - [ ] T3a Streaming CSV reader for the demo (RFC 4180, UTF-8, batches of ≥ 1 screen of rows into `rowsChanged`), and
   a fixture writer for the file-browser columns (name, size, kind, modified, 1M and 10M rows; names with digit
   runs, case, Arabic). Check: Flat's 255 MB sample reads to 1,004,894 rows × 28.
-- [ ] T8a `grid-keys.byn`: first check that a frozen list can cross to the compute pool on Bayān 0.5.6 (else fixed
+- [x] T8a `grid-keys.byn`: first check that a frozen list can cross to the compute pool on Bayān 0.5.6 (else fixed
   shared buffers); `GridKeyChunk` (freeze when full and per tick, block table, coalescing), `GridTextKeys` on ICU
   (`libicucore` FFI: `ucol_open`, `ucol_setAttribute`, `ucol_getSortKey`, `ucol_strcoll`), number and code keys,
   f64 mapping. A Swift tool sorts the corpus with `localizedStandardCompare:` and the differences go to
   `benchmarks/reports/`. Proves R45, L054; records key µs and key bytes per name.
-- [ ] T8b Orders in `grid-order.byn`: the slab pool (fixed, recycled, never dropped; allocation count flat over 1,000
+  Done: ICU via own `libicucore` declarations (links on 0.5.6); an `Arc` of a frozen chunk crosses to the compute
+  pool (test); other OSes use a byte-key fallback (TODO in the file). Not done: the Swift parity tool and its report.
+- [x] T8b Orders in `grid-order.byn`: the slab pool (fixed, recycled, never dropped; allocation count flat over 1,000
   sorts with evictions), `tieRank`, the packed build (group partition in the pack, narrow and wide with the rank
   lane in the slab, in-place MSD, in-cache LSD, text run fix-up with the common-prefix skip and in-place recursion
   on later arena bytes; tests that grouping survives every key including a full-range `i64` and `f64` under groups,
@@ -173,6 +175,9 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   path with binary-searched selection, the one-pass arrange (filter, group headers, selection and identity remap),
   `GridOrderView`. Proves R46, R47, R49, L055 (against a reference sort, and Dalil's `arranged()` on ASCII names);
   records `perm_build_ms`, `sort_cached_ms`, `sort_reverse_ms` headless at 1M and 10M, which re-set R44's numbers.
+  Done: one `i32` arena for shown/next/scratch and the slabs, slab pool (at least 2 slabs: the tie column's and the
+  shown one's), tieRank, packed build, runs bits by full key equality, reversal, fast path, one-pass arrange, view
+  calls on `GridOrder` (no separate `GridOrderView` type). Not done: builds on the compute pool (T9a), 10M numbers.
 - [ ] T8c Upkeep: pending runs per frozen chunk, tick merges (tie column first, `tieRank` rewritten, then the shown
   column), key change by chunk copy, compaction and merge, stale columns rebuilt in place. Proves R48, L055 under
   random append and rename scripts; records the memory abandoned per rename on 0.5.6.
