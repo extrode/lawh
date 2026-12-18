@@ -156,6 +156,11 @@ expected, what it found and a `replay:` line you can run against a real window.
 
 ## Documentation
 
+**[lawh.extrode.com](https://lawh.extrode.com)**: getting started, guides, every control, releases. Its source is
+[site/](site/); `bash scripts/site-preview.sh` serves it locally.
+
+Design notes, in more depth:
+
 - [Using Lawh from your app](docs/architecture/010-using-lawh.md): dependency, imports, the loop, documents, testing
 - [Localization](docs/architecture/008-localization.md)
 - [Responsive UI](docs/architecture/009-responsive-ui.md): budgets, watchdog, tasks
