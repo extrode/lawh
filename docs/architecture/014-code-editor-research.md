@@ -36,8 +36,10 @@ run. The round stopped at its time box with only the open bench done.
 
 **Does "grow Midad" still hold?** On what round 2 measured, yes: Midad opens fastest and smallest and sits idle at
 0%. But that is the cheap half of an editor. Midad does no highlighting, LSP or folding, so its open times are not
-like for like with Zed, Lapce, rhun or VS Code, and the metrics where an editor is felt (typing to glass, scroll,
-big-file search, multi-cursor, IME) are still unmeasured. rhun is the closest real code editor (336 ms window,
+like for like with Zed, Lapce, rhun or VS Code, and of the
+metrics where an editor is felt, typing to glass and scrolling are now measured: Midad is tied best on typing
+(32.8 ms, no highlighting) and on scrollbar drag (0 dropped frames), and close on fling (5 / 2 dropped against
+Zed's 0 / 1). Big-file search, multi-cursor, undo and IME are still unmeasured. rhun is the closest real code editor (336 ms window,
 677 ms settled, 152 MB, with LSP and extensions) and should be the bar Midad is measured against next. The call is
 not yet objective: it stands on open time and memory alone until round 3 measures typing, scroll and correctness.
 
