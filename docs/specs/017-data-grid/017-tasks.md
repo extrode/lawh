@@ -73,9 +73,13 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   `tests/control-grid-paint.test.byn`, dumps `testdata/golden/control/grid-paint-{ltr,rtl}.txt`.
 
 ## Phase 2 — Native draw
-- [ ] T12a The node: `ui.grid(...)`; the `table` node, five clipping band nodes, each with its text child (contained);
+- [x] T12a The node: `ui.grid(...)`; the `table` node, five clipping band nodes, each with its text child (contained);
   the two scroll bars; the `uiFrame` overload for `ICells`; wheel and trackpad scroll; record. Proves R1, R2, R4,
   L034 (node count and per-frame work equal at 1k and 1M).
+  Built in `grid.byn` (`uiFrame(ref ui, to:, for: ref cells)`: Bayān 0.5.6 can't tell it from the `IRows` overload
+  by constraint, so the label is `for:`), the builder and `setFrozen` in `ui.byn`. The kit sets the parts' layout
+  styles until T13's CSS; cells shape through a stand-in `UiGridShaper` until T14. Tests
+  `tests/control-grid-node.test.byn`.
 - [ ] T12b Setters and damage: `setColumns`, `setFrozen`, `cellsChanged`, `rowsChanged` (insert, remove, append),
   `gridReset`, `scrollToCell`; damage rects per change. Tests:
   - every setter under `LAWH_DAMAGE_CHECK=1`;
