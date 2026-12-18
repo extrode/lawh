@@ -22,6 +22,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `UiFuzz.shrink` cuts a failing list down by delta debugging, and the session's replay line goes to `--ui-script`
   (`scripts/ui-fuzz-replay-macos.sh` checks it on a real window). A seeded gallery fuzz runs 3 seeds by default and A6's
   200 under `--nightly`. A click on an element scrolled out of the window now fails with `notFound`, not a panic.
+- Release gates `perf` and `perf-native` (`scripts/perf-check.sh`): memory and speed against the ceilings in
+  `testdata/perf/budgets.txt`. Headless: 30 gallery runs of 500 typed frames on `UiTest.fake` (peak memory, time),
+  `Pipeline.frame` of 1,000 nodes and the input bench. Native: a driven gallery window of 3,103 events (peak
+  footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
+
 ### Fixed
 
 - The native back end leaks much less per event. The gallery driven through 3,103 events leaked 23.8 MB (7.7 KB an
