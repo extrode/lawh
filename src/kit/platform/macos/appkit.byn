@@ -505,6 +505,9 @@ struct NativeHost : IPlatformHost {
     /// into `scratch` and compared with it (`checkDamage`, `endCheck`); `damageBad` counts the frames that differed,
     /// and a quit then exits 3. `kept` holds the window's bitmap context while the scratch one is drawn.
     i64 damageMode = 0
+    /// When typing last hid the pointer until it moves (`obscure`), in `nativeUptime` seconds; 0 when a mouse event
+    /// came since.
+    f64 obscuredAt = 0.0
     i64 scratch = 0
     i64 kept = 0
     i64 damageBad = 0
@@ -723,6 +726,8 @@ struct NativeHost : IPlatformHost {
                 callBool(field, sel_registerName(c"setAutomaticSpellingCorrectionEnabled:"), flag: false)
                 callBool(field, sel_registerName(c"setContinuousSpellCheckingEnabled:"), flag: false)
                 callBool(field, sel_registerName(c"setDrawsBackground:"), flag: false)
+                // Its size never follows its text: the view is never shown, and growing it is a layout pass per key.
+                callBool(field, sel_registerName(c"setVerticallyResizable:"), flag: false)
                 callDouble(field, sel_registerName(c"setAlphaValue:"), c_double(0.0))
                 // The driver leaves this view out of its tree by this identifier (the focused node has its own element).
                 setText(bitcast<i64>(field), for: c"setAccessibilityIdentifier:", to: AxPublisher.inputId())
@@ -1796,8 +1801,12 @@ struct NativeHost : IPlatformHost {
                     }
                     let typedNs = i64(f64(sendForDouble(event, sel_registerName(c"timestamp"))) * 1e9)
                     if input != 0 && Native.composes(key, marked: marked) {
-                        // Straight to the view, not through the window: a driven window is not key.
-                        callObj(bitcast<c_void*>(input), sel_registerName(c"keyDown:"), event)
+                        // Straight to the view, not through the window: a driven window is not key. Not `keyDown:`,
+                        // which hides the pointer with a WindowServer round trip on every key (a fifth of a scripted
+                        // run): `obscure` hides it once per burst of typing.
+                        obscure()
+                        let keys = sendForObj(objc_getClass(c"NSArray"), sel_registerName(c"arrayWithObject:"), event) ?? panic("kit.platform: no NSArray")
+                        callObj(bitcast<c_void*>(input), sel_registerName(c"interpretKeyEvents:"), keys)
                         return collect(at: typedNs)
                     }
                     if key.command && key.control && key.code == 49 {
@@ -1981,6 +1990,7 @@ struct NativeHost : IPlatformHost {
             let scroll = type == eventScrollWheel
             let mouse = down || up || type == eventMouseMoved || drag is not null || scroll
             return null if !mouse
+            obscuredAt = 0.0
             unsafe because "object is a live NSEvent of this call" {
                 let event = bitcast<c_void*>(object)
                 var p = sendForPoint(event, sel_registerName(c"locationInWindow"))
@@ -2580,12 +2590,30 @@ struct NativeHost : IPlatformHost {
         }
     }
 
+    /// Hides the pointer until the mouse moves, as AppKit's text views do on a typed key, but at most once a second
+    /// while typing goes on and no mouse event came: the call is a WindowServer round trip. A move this window does
+    /// not see shows the pointer again for up to that second.
+    void obscure(ref this) {
+        comptime if Target.os is .macos {
+            let now = nativeUptime()
+            return if obscuredAt > 0.0 && now - obscuredAt < 1.0
+            obscuredAt = now
+            unsafe because "NSCursor's class method acts on this app's pointer" {
+                callBool(objc_getClass(c"NSCursor"), sel_registerName(c"setHiddenUntilMouseMoves:"), flag: true)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
     /// Empties the input view, ending any marked text in it: the program's own key ended a pending dead key.
     void resetInput(ref this) uses alloc {
         comptime if Target.os is .macos {
             return if input == 0
             unsafe because "input is this host's live NSTextView; the empty string is released after setString: copies it" {
                 let field = bitcast<c_void*>(input)
+                // Nothing to end or empty: a plain arrow key changes nothing in AppKit.
+                return if mirror == "" && !sendForBool(field, sel_registerName(c"hasMarkedText"))
                 call0(field, sel_registerName(c"unmarkText"))
                 let empty = bitcast<c_void*>(nativeString(""))
                 callObj(field, sel_registerName(c"setString:"), empty)
