@@ -143,6 +143,9 @@ comptime if Target.os is .macos {
         void CGContextSetRGBFillColor(c_void* ctx, c_double r, c_double g, c_double b, c_double a)
         void CGContextFillRect(c_void* ctx, CGRect rect)
         void CGContextClearRect(c_void* ctx, CGRect rect)
+        c_void*? CGBitmapContextGetData(c_void* ctx)
+        c_size CGBitmapContextGetBytesPerRow(c_void* ctx)
+        c_size CGBitmapContextGetHeight(c_void* ctx)
         c_void*? CGEventCreateKeyboardEvent(c_void*? source, c_ushort code, bool down)
         void CGEventKeyboardSetUnicodeString(c_void* event, c_ulong count, u16* chars)
         void CGEventSetFlags(c_void* event, u64 flags)
@@ -245,6 +248,9 @@ extern c {
     // stdlib.h, unistd.h: the test aids `LAWH_UNDRAWN` and `LAWH_SLOW_FRAME`, read once per window.
     c_void*? getenv(cstr name)
     c_int usleep(c_uint microseconds)
+    // string.h, stdlib.h: `LAWH_DAMAGE_CHECK` compares bitmaps row by row and exits non-zero at quit.
+    c_int memcmp(c_void* a, c_void* b, c_size count)
+    @cName("exit") void exitProcess(c_int code)
 }
 
 /// Bytes read from stdin at a time (kit.platform's `platformChunk`, which a module can't export).
@@ -495,6 +501,13 @@ struct NativeHost : IPlatformHost {
     bool liveOpen = false
     /// `LAWH_SLOW_FRAME` set: `show` waits 30 ms first (a test aid).
     bool slowFrame = false
+    /// `LAWH_DAMAGE_CHECK` (a test aid): 0 not read yet, 1 off, 2 on. On, each damage-only frame is drawn whole again
+    /// into `scratch` and compared with it (`checkDamage`, `endCheck`); `damageBad` counts the frames that differed,
+    /// and a quit then exits 3. `kept` holds the window's bitmap context while the scratch one is drawn.
+    i64 damageMode = 0
+    i64 scratch = 0
+    i64 kept = 0
+    i64 damageBad = 0
     /// When `liveOpen` began (`nativeUptime`): a program that draws nothing for 0.2 s no longer holds the window back.
     f64 liveSince = 0.0
     /// The bounds of the screens' visible frames at the grab: the grabbed edges stop there (`Native.keptOnScreen`).
@@ -824,6 +837,89 @@ struct NativeHost : IPlatformHost {
         return false if !holding || !fresh
         fresh = false
         return true
+    }
+
+    /// `Platform.checkDamage`: with `LAWH_DAMAGE_CHECK` set, ends the frame's clip and sends the draws that follow to a
+    /// scratch bitmap of the window's size, cleared, until `endCheck`; true then. False, doing nothing, when unset.
+    public bool checkDamage(ref this) {
+        comptime if Target.os is .macos {
+            if damageMode == 0 {
+                unsafe because "getenv reads the environment" {
+                    damageMode = getenv(c"LAWH_DAMAGE_CHECK") is not null ? 2 : 1
+                }
+            }
+            return false if damageMode != 2 || ctx == 0
+            unsafe because "ctx is this host's live bitmap context; scratch is owned here and remade at a new size" {
+                let g = bitcast<c_void*>(ctx)
+                if clipped {
+                    CGContextRestoreGState(g)
+                    clipped = false
+                }
+                let rows = CGBitmapContextGetHeight(g)
+                let row = CGBitmapContextGetBytesPerRow(g)
+                if scratch != 0 {
+                    let old = bitcast<c_void*>(scratch)
+                    if u64(CGBitmapContextGetHeight(old)) != u64(rows) || u64(CGBitmapContextGetBytesPerRow(old)) != u64(row) {
+                        CGContextRelease(old)
+                        scratch = 0
+                    }
+                }
+                if scratch == 0 {
+                    let pw = c_size(u64(width * scale + 0.5 < 1.0 ? 1.0 : width * scale + 0.5))
+                    let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) ?? panic("kit.platform: no sRGB colour space")
+                    let made = CGBitmapContextCreate(null, pw, rows, c_size(8), row, space, c_uint(bitmapNative)) ?? panic("kit.platform: no scratch bitmap")
+                    CGColorSpaceRelease(space)
+                    CGContextTranslateCTM(made, c_double(0.0), c_double(height * scale))
+                    CGContextScaleCTM(made, c_double(scale), c_double(0.0 - scale))
+                    scratch = bitcast<i64>(made)
+                }
+            }
+            kept = ctx
+            ctx = scratch
+            fresh = true
+            return true
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// `Platform.endCheck`: back to the window's bitmap, then compares it with the scratch one row by row; a difference
+    /// prints the rows on stderr and counts the frame in `damageBad`.
+    public void endCheck(ref this) uses alloc, console {
+        comptime if Target.os is .macos {
+            return if kept == 0
+            unsafe because "both contexts are live bitmaps of one size, owned by this host" {
+                let s = bitcast<c_void*>(ctx)
+                if clipped {
+                    CGContextRestoreGState(s)
+                    clipped = false
+                }
+                ctx = kept
+                kept = 0
+                fresh = false
+                let g = bitcast<c_void*>(ctx)
+                let a = bitcast<i64>(CGBitmapContextGetData(g) ?? panic("kit.platform: no bitmap data"))
+                let b = bitcast<i64>(CGBitmapContextGetData(s) ?? panic("kit.platform: no bitmap data"))
+                let row = i64(u64(CGBitmapContextGetBytesPerRow(g)))
+                let rows = i64(u64(CGBitmapContextGetHeight(g)))
+                var i64 first = -1
+                var i64 last = -1
+                var i64 count = 0
+                for y in 0..rows {
+                    if i32(memcmp(bitcast<c_void*>(a + y * row), bitcast<c_void*>(b + y * row), c_size(u64(row)))) != 0 {
+                        first = y if first < 0
+                        last = y
+                        count += 1
+                    }
+                }
+                if count > 0 {
+                    damageBad += 1
+                    print($"kit.platform: LAWH_DAMAGE_CHECK: frame {frames + 1}: {count} pixel rows differ from a whole redraw, {first} to {last}", to: .stderr)
+                }
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
     }
 
     public void fill(ref this, PlatformRect rect, as u32 color) uses alloc {
@@ -1273,6 +1369,10 @@ struct NativeHost : IPlatformHost {
                     }
                     if let found = e {
                         putOff = true
+                        if found.kind == .quit && damageBad > 0 {
+                            print($"kit.platform: LAWH_DAMAGE_CHECK: {damageBad} damage-only frames differed from a whole redraw", to: .stderr)
+                            exitProcess(c_int(3))
+                        }
                         return found
                     }
                 }
