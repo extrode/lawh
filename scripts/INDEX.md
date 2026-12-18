@@ -71,6 +71,9 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/research/editor-bench/gen-files.sh` | generate the editor-research test files (outside the repo): 100 KB TypeScript, 10 MB log, 200 MB text, |
 | `scripts/research/editor-bench/open-bench.sh` | cold-open benchmark of the native/installed editors on the research test files. Per (editor, file): quits the |
 | `scripts/research/editor-bench/play.sh` | the side-by-side launcher: opens one test file in each editor candidate so they can be tried by hand. |
+| `scripts/research/editor-bench/r2-bench.sh` | round-2 editor bench, one editor x one case per call (so it can be wrapped in scripts/with-screen.sh and others |
+| `scripts/research/editor-bench/r2-ledger.py` | turn r2-bench.sh "open" TSV rows into benchmarks/runs ledger rows: per (editor, file) the cold run (run 0, |
+| `scripts/research/editor-bench/r2-table.py` | markdown tables (one per file) from r2-bench.sh "open" TSV rows: cold run, warm median (p95), footprint, idle. |
 | `scripts/research/editor-bench/rope-bench.sh` | build and run the headless buffer benchmark (rope-bench/) on the research files: ropey (Helix) and xi-rope |
 | `scripts/research/editor-bench/web-bench.mjs` | drive the CodeMirror 6 harness in Playwright's Chromium (headed, so frames are real): per file, open time, |
 | `scripts/research/editor-bench/web-build.sh` | bundle the CodeMirror 6 harness (web/cm6-entry.js) with esbuild into $R/codemirror/app/, linking $R/files. |
