@@ -17,6 +17,7 @@ branch=$(git rev-parse --abbrev-ref HEAD)
 ! git rev-parse -q --verify "refs/tags/v$v" >/dev/null || die "tag v$v already exists"
 grep -Eq "^## \[$v\] — [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md || die "CHANGELOG.md has no '## [$v] — YYYY-MM-DD' (run cut.sh $v)"
 [[ $(lawh_version .) == "$v" ]] || die "package.byn says '$(lawh_version .)', not $v"
+[[ $(lawh_source_version .) == "$v" ]] || die "src/kit/version/version.byn says '$(lawh_source_version .)', not $v"
 [[ $(lawh_readme_version .) == "$v" ]] || die "README.md says '$(lawh_readme_version .)', not $v"
 echo "preflight: $v checks pass (branch, clean, changelog, versions; Bayān $(lawh_bayan_version .))"
 

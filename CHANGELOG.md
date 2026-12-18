@@ -12,6 +12,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Version 0.2.0-dev and `Lawh.version()`/`Lawh.buildId()` (`kit.version`, git short SHA, `-dirty`, `unknown` unstamped); dev
+  builds suffix the demos' window title, print one stderr line at startup (or with `LAWH_DEBUG`), and every demo takes
+  `--version`. `scripts/stamp-build.sh`; a release (`cut.sh`) strips `-dev`.
 - Parity scrolling is now timed per event inside each app (`scroll <µs>` with `--log-events`, Lawh and both twins),
   replacing (run − launch) / events.
 - `LAWH_DAMAGE_CHECK=1` (macOS): each damage-only frame is also drawn whole and compared; a difference is reported on

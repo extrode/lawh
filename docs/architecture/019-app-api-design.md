@@ -1,6 +1,7 @@
 # 019 — The app API: today, and three ways forward
 
-For the owner, to choose Lawh's core app-facing API. Input: Neon's review (diagnosis and options a/b/c). Every
+For the owner, to choose Lawh's core app-facing API. The shapes side by side, with full sources and real output, are in
+[021](021-app-api-shapes.md). Input: Neon's review (diagnosis and options a/b/c). Every
 claim about Bayān below was checked against the 0.5.6 compiler; the BYN codes are the ones it printed. Neon's code
 was not compiled, and parts of it do not compile (noted where they matter).
 

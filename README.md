@@ -28,6 +28,8 @@ file browser are built on it.
 
 ## Status
 
+The version in this tree is 0.2.0-dev, the next release in development; dev builds print it and a build id (`--version`).
+
 > [!WARNING]
 > 0.1.0 is a **macOS developer preview**. The API can change in any 0.x release. The UI test kit in particular is
 > new, and its names may change in 0.2.

@@ -1,7 +1,10 @@
 ---
 id: L043
 title: Declared damage covers the change
-status: proposed
+status: enacted
+enacted: 2026-12-18
+proof: tests/render-damage.test.byn
+check: bash scripts/check-law.sh L043
 kind: property
 scope: src/kit/ui/render/
 ---

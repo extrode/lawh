@@ -88,12 +88,36 @@ not move them without being asked, because the paths are referenced elsewhere.
 **Check the layout after every task, not at the end of the body of work.** A file left in the
 wrong place for six tasks is a file nobody will move.
 
+## Test layout
+Decision 008 (`docs/decisions/2026-12-18-008-test-layout.md`) is the rule; in short:
+- `tests/` holds only top-level `<area>-<topic>.test.byn` (Bayān compiles nothing else there). `<area>` is the last
+  segment of the module under test (`text-`, `layout-`, `control-`, …); cross-cutting suites are `laws-`, `ui-`,
+  `look-`, `torture-`, `budget-`, `golden-`; generated case files end `-cases.test.byn`; Lawh-only helpers go in
+  `tests/support-<topic>.test.byn`.
+- A test that reads private names sits beside its source (`src/<module>/<file>.test.byn`) and says why on line 1.
+- Code apps reuse in their tests or benches (fakes, harnesses, fuzz, datasets) goes in `src/kit/ui/testkit/`, `public`.
+- Data in `testdata/<area>/`; picture goldens in `testdata/golden/<suite>/` (`tests/golden/` until the 008 moves).
+
 ## Generated-file checks
 
 Before a merge that touches localization catalogs or `src/kit/locale/`, run `bash scripts/l10n-check.sh`: it fails
 a stale generated file (`cldr-gen.byn`, `l10n-gen.byn`) and any catalog error. `tools/l10n/watch.byn` regenerates
 `l10n-gen.byn` on save.
 
+## Version
+
+`package.byn`'s `version` is the source: `X.Y.Z-dev` on `dev`, `X.Y.Z` on a release (`scripts/release/cut.sh` strips
+`-dev`; it also rewrites the README mirror and the run-time mirror `Lawh.version()` in `src/kit/version/version.byn`,
+and `preflight.sh` checks all three). `kit.version`'s `Lawh.version()` and `Lawh.buildId()` are what an app calls to
+show Lawh's version beside its own (Midad, Dalil).
+
+The build id is the git short SHA, with `-dirty` on a changed tree. Bayān has no build-time defines, and a SHA is stale
+the moment a commit lands, so it cannot be a committed generated file. `src/kit/version/build-gen.byn` is committed as an
+unstamped placeholder (`unknown`): a fresh clone and `bayan test` build as they are. `scripts/stamp-build.sh` writes the
+SHA into it; `scripts/demo-macos.sh` and `scripts/gallery-macos.sh` stamp, build, and reset it, so the tree stays clean.
+A script that builds a demo you will run should do the same. Dev builds (a `-` in the version) put
+` — Lawh 0.2.0-dev (abc1234)` on the default window title (not on `--title`), print one `lawh: …` line on stderr at
+startup (`LAWH_DEBUG=1` does so on a release too), and every demo takes `--version`. A release shows no suffix.
 ## Native runs while the owner works
 
 `bash scripts/with-screen.sh --watching <cmd>` runs a native gate without touching the owner's screen: it exports
