@@ -1,0 +1,171 @@
+import kit.platform
+import kit.ui.access
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.text
+
+// Spec 018 T12b: input routing for `ui.textView`. `uiHandle(ref ui, e, to:, through:, by:, as:)` gives an event to the
+// text view it is for (the focused one for keys, text and the input method; the one under the pointer for a press,
+// scroll or context press; the pressed one for a drag and the release) and passes the rest, and what the view does
+// not use, to `Ui.handle` (tab moves, the app's command chords). Keys go to the app's `ITextViewCommands.command`
+// first, then the view's 006 defaults (T7); the input method's events to `TextIme` (T10); presses and drags to
+// `TextSelections` (T6). Control events from the view (spec 018 "Events"): `selection` (the user changed it),
+// `command` (text: the name, a key neither the app nor the view took), `scrolled` (x first visible line, y last),
+// `contextMenu` (x offset), `imeState` (x 1 composing, 0 not), and in `.singleLine` `submit` and `change`.
+//
+// Decisions: a key the view does not take falls through to `Ui.handle`, so ⇥ in a single-line view moves focus and
+// an app's command chord still posts; `command` is posted only when no `Ui` command has the chord. A copy-only chord
+// (`copiesOnly`: nothing moved, nothing asked) does not reveal (R29). Pointer y maps to lines by the row height from
+// the anchor; with wrap on, rows above the anchor line in its own line are counted, earlier lines as one row (T13
+// owns scroll by rows).
+
+/// An app that takes no commands: every key goes to the view's defaults.
+public struct TextNoCommands : ITextViewCommands {}
+
+/// Gives `e` to the text view it is for, then to `Ui.handle` when the view did not use it. True when used.
+public bool uiHandle<S, H, C>(ref Ui ui, from PlatformEvent e, to ref Platform p, through ref S source, by ref H shaper, as ref C app) where S : ITextViewSource where H : ITextShaper where C : ITextViewCommands uses alloc, console {
+    let k = uiTextTarget(ref ui, for: e)
+    if k >= 0 {
+        return true if uiTextInput(ref ui, at: k, from: e, to: ref p, through: source, by: shaper, as: app)
+    }
+    return ui.handle(e, to: ref p)
+}
+
+/// The slot in `ui.textViews` of the view `e` is for, -1 for none.
+i64 uiTextTarget(ref Ui ui, for PlatformEvent e) uses alloc {
+    for k in 0..ui.textViews.length {
+        return k if ui.textViews[k].ed.selections.pressed && (e.kind == .mouseMove || e.kind == .mouseUp)
+    }
+    if e.kind == .key || e.kind == .text || e.kind == .marked || e.kind == .unmark || e.kind == .commit || e.kind == .cancel || e.kind == .focus {
+        let n = ui.focused ?? return -1
+        return ui.textViewAt(n)
+    }
+    return -1 if !(e.kind == .mouseDown || e.kind == .scroll)
+    let n = ui.controlAt(e.x, by: e.y) ?? return -1
+    return -1 if ui.table.flag(.disabled, for: n) catch true
+    return ui.textViewAt(n)
+}
+
+/// Event `e` for text view `k`: true when the view used it.
+bool uiTextInput(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper, as dyn ref ITextViewCommands app) uses alloc {
+    let n = ui.textViews[k].id
+    let before = ui.textViews[k].ed.selections.items.copy()
+    let primary = ui.textViews[k].ed.selections.primary
+    let requests = ui.textViews[k].ed.requests
+    let composing = ui.textViews[k].ime.composing
+    var used = false
+    var reveal = false
+    if ui.textViews[k].mode == TextViewMode.singleLine && uiSubmitKey(e) && !composing {
+        Ui.post("submit", from: n, to: ref p)
+        return true
+    }
+    switch e.kind {
+        case .focus: {
+            let _ = uiTextIme(ref ui, at: k, from: e, through: source)
+            used = false
+        }
+        case .key: {
+            if uiTextIme(ref ui, at: k, from: e, through: source) {
+                used = true
+            } else {
+                used = ui.textViews[k].ed.key(e.key, through: source, by: shaper, as: app)
+                let _ = ui.textViews[k].ed.follow(through: source, by: shaper)
+                let name = ui.textViews[k].ed.lastCommand
+                if !used && uiTextAppOwns(e.key, for: ui.textViews[k].ed.selections.convention) && ui.commands.forChord(e.key) is null {
+                    // A 006 command the view leaves to the app (undo, redo).
+                    p.post(PlatformEvent { kind: .control, key: "command", text: name, source: Access.key(n) })
+                    used = true
+                }
+                reveal = used
+            }
+        }
+        case .text or .marked or .unmark or .commit or .cancel: {
+            used = uiTextIme(ref ui, at: k, from: e, through: source)
+            reveal = e.kind != .cancel
+        }
+        case .mouseDown: {
+            let _ = uiTextIme(ref ui, at: k, from: e, through: source)
+            ui.focus(n, by: false)
+            let at = uiTextPoint(ref ui, at: k, from: e)
+            if e.button == 1 {
+                let stop = ui.textViews[k].ed.selections.hit(at.x, at: at.y, through: source, as: shaper)
+                p.post(PlatformEvent { kind: .control, key: "contextMenu", x: f64(stop.offset), source: Access.key(n) })
+            } else if e.button == 0 {
+                ui.textViews[k].ed.dropPending()
+                let _ = ui.textViews[k].ed.selections.press(at.x, at: at.y, by: e.clicks, shift: e.shift, alt: e.alt, through: source, as: shaper)
+            }
+            used = true
+        }
+        case .mouseMove: {
+            let at = uiTextPoint(ref ui, at: k, from: e)
+            let _ = ui.textViews[k].ed.selections.drag(at.x, at: at.y, through: source, as: shaper)
+            used = true
+        }
+        case .mouseUp: {
+            ui.textViews[k].ed.selections.release()
+            used = true
+        }
+        case .scroll: {
+            let was = ui.textViews[k].port.anchor
+            ui.textViews[k].port.scroll(by: -e.dy, through: source)
+            let now = ui.textViews[k].port.anchor
+            if now.line != was.line || now.row != was.row || now.offset != was.offset {
+                let last = now.line + ui.textViews[k].port.visibleLines - 1
+                p.post(PlatformEvent { kind: .control, key: "scrolled", x: f64(now.line), y: f64(last), source: Access.key(n) })
+                ui.textViews[k].dirty = true
+            }
+            used = true
+        }
+        default: used = false
+    }
+    let moved = !TextSelections.same(before, as: ui.textViews[k].ed.selections.items) || primary != ui.textViews[k].ed.selections.primary
+    let asked = ui.textViews[k].ed.requests != requests
+    if moved {
+        Ui.post("selection", from: n, to: ref p)
+    }
+    if asked && ui.textViews[k].mode == TextViewMode.singleLine {
+        Ui.post("change", from: n, to: ref p)
+    }
+    if ui.textViews[k].ime.composing != composing {
+        p.post(PlatformEvent { kind: .control, key: "imeState", x: ui.textViews[k].ime.composing ? 1.0 : 0.0, source: Access.key(n) })
+    }
+    if moved || asked || ui.textViews[k].ime.composing || composing {
+        ui.textViews[k].dirty = true
+        // copiesOnly: a chord that neither moved nor asked (a copy) does not scroll (R29).
+        ui.textViews[k].revealMain() if reveal && (moved || asked)
+    }
+    return used
+}
+
+/// Whether `chord` is a 006 command the view leaves to the app: undo or redo.
+bool uiTextAppOwns(string chord, for Convention convention) uses alloc {
+    for c in Bindings.lookup(chord, for: convention, singleLine: false) {
+        return true if c == .undo || c == .redo
+    }
+    return false
+}
+
+/// `e` for view `k`'s input method (T10): true when it was the input method's.
+bool uiTextIme(ref Ui ui, at i64 k, from PlatformEvent e, through dyn ref ITextViewSource source) uses alloc {
+    var ime = ui.textViews[k].ime
+    let r = ime.handle(e, for: ref ui.textViews[k].ed, through: source)
+    ui.textViews[k].ime = ime
+    return r
+}
+
+/// Pointer `e` in text coordinates of view `k`: from the band's top left, plus the scroll.
+TextPoint uiTextPoint(ref Ui ui, at i64 k, from PlatformEvent e) uses alloc {
+    let f = ui.pipeline.layout.factor
+    let part = ui.textViews[k].textBand
+    let band = ui.box(part)
+    let rh = ui.textViews[k].port.rowHeight
+    let a = ui.textViews[k].port.anchor
+    let top = f64(a.line) * rh + f64(a.row) * rh + a.offset
+    return TextPoint { x: e.x - f64(band.x) / f + ui.textViews[k].offsetInline, y: e.y - f64(band.y) / f + top }
+}
+
+/// A point in a text view's text coordinates.
+struct TextPoint {
+    f64 x
+    f64 y
+}
