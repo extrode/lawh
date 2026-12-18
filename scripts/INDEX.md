@@ -68,19 +68,24 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/release/ship.sh` | ships release X.Y.Z from branch release/X.Y.Z (docs/releasing.md): preflight, merge to main --no-ff, annotated |
 | `scripts/release/version.sh` | sourced by scripts/release/*: where Lawh states its version. package.byn's `version: "X.Y.Z"` is the source; |
 | `scripts/research/editor-bench/bidi-shots.sh` | bidi/emoji visual check: opens a file in each editor through play.sh, waits, and screenshots the editor's |
+| `scripts/research/editor-bench/bidi-strip.py` | one frame strip per editor from r2-act.sh bidi-walk shots: each row an editor, each column a → press (0-13), |
 | `scripts/research/editor-bench/gen-files.sh` | generate the editor-research test files (outside the repo): 100 KB TypeScript, 10 MB log, 200 MB text, |
+| `scripts/research/editor-bench/imeprobe-app.sh` | build imeprobe.swift as a minimal LSUIElement app bundle, $R/bench/bin/imeprobe.app, so `open` starts it |
 | `scripts/research/editor-bench/open-bench.sh` | cold-open benchmark of the native/installed editors on the research test files. Per (editor, file): quits the |
 | `scripts/research/editor-bench/play.sh` | the side-by-side launcher: opens one test file in each editor candidate so they can be tried by hand. |
+| `scripts/research/editor-bench/r2-act.sh` | round-2 editor actions and correctness checks, one editor x one case per call (wrap in with-screen.sh). |
 | `scripts/research/editor-bench/r2-bench.sh` | round-2 editor bench, one editor x one case per call (so it can be wrapped in scripts/with-screen.sh and others |
-| `scripts/research/editor-bench/r2-ledger.py` | turn r2-bench.sh "open" TSV rows into benchmarks/runs ledger rows: per (editor, file) the cold run (run 0, |
-| `scripts/research/editor-bench/r2-table.py` | markdown tables (one per file) from r2-bench.sh "open" TSV rows: cold run, warm median (p95), footprint, idle. |
+| `scripts/research/editor-bench/r2-ledger.py` | turn round-2 TSV rows into benchmarks/runs ledger rows (JSON lines on stdout; append them to |
+| `scripts/research/editor-bench/r2-lib.sh` | shared by r2-bench.sh and r2-act.sh: paths, the per-editor launch/quit table, isolated profiles, and the |
+| `scripts/research/editor-bench/r2-table.py` | markdown tables from r2-bench.sh TSV rows: per file the "open" runs (cold, warm median (p95), footprint, idle), |
+| `scripts/research/editor-bench/r2-verify-type.sh` | check a typing-latency number by eye. Opens a scratch copy of the file in the editor, waits for loading to |
 | `scripts/research/editor-bench/rope-bench.sh` | build and run the headless buffer benchmark (rope-bench/) on the research files: ropey (Helix) and xi-rope |
 | `scripts/research/editor-bench/web-bench.mjs` | drive the CodeMirror 6 harness in Playwright's Chromium (headed, so frames are real): per file, open time, |
 | `scripts/research/editor-bench/web-build.sh` | bundle the CodeMirror 6 harness (web/cm6-entry.js) with esbuild into $R/codemirror/app/, linking $R/files. |
 | `scripts/research/editor-bench/web/cm6-entry.js` | CodeMirror 6 harness: opens ?file=<name> from ./files, exposes window.bench() for web-bench.mjs. |
 | `scripts/research/grid-bench/native-bench.sh` | data grid research (docs/architecture/015): builds and benches the native candidates in |
 | `scripts/research/grid-bench/web-bench.mjs` | data grid research (docs/architecture/015): benches each web grid under ~/Developer/research/grids/<name>/ in |
-| `scripts/research/grid-bench/web-serve.sh` | data grid research (docs/architecture/015): serves every web candidate in ~/Developer/research/grids with vite |
+| `scripts/research/grid-bench/web-serve.sh` | data grid research (docs/architecture/015): builds every web candidate in ~/Developer/research/grids for |
 | `scripts/site-build.mjs` | build the website (lawh.extrode.com) from site/content/ into an output directory, default dist/site/. |
 | `scripts/site-build.sh` | build the website (lawh.extrode.com) from site/ into dist/site/, then check every internal link. |
 | `scripts/site-check-examples.sh` | compile the whole-file Bayān examples on the website (site/content) against this Lawh. |

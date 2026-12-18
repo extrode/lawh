@@ -31,3 +31,10 @@ and more as they come.
 
 `node scripts/bench-compare.mjs <suite> [run-a] [run-b]`: per app and metric, the two values and the change. Without
 run ids it compares the two latest runs.
+
+## Known contamination
+
+- **2026-12-18, about 17:00–22:00:** the owner was using the machine while screen benchmarks ran. Their apps took the
+  front and their keys reached test editors. This affects runs `2026-12-18-r2` (editor) and the parity and resize runs
+  of that evening. Medians stand. Treat p95 and max as upper bounds, and re-run on an idle machine before quoting.
+  Details: `docs/handoffs/2026-12-18-session-report.md`, section 2.
