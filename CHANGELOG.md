@@ -18,6 +18,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   included. `PlatformClock` holds the wall and thread CPU clocks `HandlerBudget` used.
 - UI test kit (spec 014 T9): `ui.tree()` gives the whole published tree. The checkbox scene's loop is importable
   (`demos.checkbox`'s `run`), and the gallery T2 and checkbox tests run on `UiTest.live`.
+- UI test kit (spec 014 T10): `UiFuzz.run` runs generated steps through a fresh live session with a check after each,
+  `UiFuzz.shrink` cuts a failing list down by delta debugging, and the session's replay line goes to `--ui-script`
+  (`scripts/ui-fuzz-replay-macos.sh` checks it on a real window). A seeded gallery fuzz runs 3 seeds by default and A6's
+  200 under `--nightly`. A click on an element scrolled out of the window now fails with `notFound`, not a panic.
 
 ## [0.1.0] — 2026-12-18
 
