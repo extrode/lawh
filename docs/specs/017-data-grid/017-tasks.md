@@ -1,12 +1,14 @@
 # 017 tasks — Data grid
 Spec `017-spec.md`, plan `017-plan.md`. One worker per task; each ends with its tests green, the tasklist ticked and
 the window rolled (AGENTS.md "Finishing a task"). "Proves" names the spec requirements and laws a task's tests cover.
-Tasks marked **screen** need an awake screen through `scripts/with-screen.sh` and the owner's go-ahead.
+Tasks marked **screen** need an awake screen through `scripts/with-screen.sh` and the owner's go-ahead. Tasks added
+in review keep their neighbors' numbers with a letter (T10a, T12a, …).
 
 ## Phase 0 — Documents
-- [x] T1 Spec, plan, tasks.
-- [ ] T2 Laws L034–L042 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
-  `src/kit/ui/control/grid*.byn`. The owner enacts them; `/prove` writes the proofs in the tasks below.
+- [x] T1 Spec, plan, tasks; revised after review.
+- [ ] T2 Laws L034–L043 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
+  `src/kit/ui/control/grid*.byn` (L043: `src/kit/ui/render/`). The owner enacts them; `/prove` writes the proofs in
+  the tasks below.
 
 ## Phase 1 — Headless core
 - [ ] T3 Bench fixture: port `grids/common/Data.swift`'s `cell(r, c)` (1M and 10M × 30, ints, floats, dates, bools,
@@ -15,67 +17,120 @@ Tasks marked **screen** need an awake screen through `scripts/with-screen.sh` an
 - [ ] T4 `grid.byn` types only: `ICells`, `CellStyle`, `GridColumn`, `ColumnKind`, `SortMark`, `RowKind`,
   `GridSelection`, `UiGrid`; a counting fake `ICells` in `tests/`. No behavior.
 - [ ] T5 `grid-geometry.byn`: row range (reusing `uiListVisible`, `uiListStart`), column prefix sums, binary search,
-  frozen bands, RTL mirror, hit test (cell, header, divider, gutter). Proves R2, R3, R4, R30 (geometry), L036 (rects).
-- [ ] T6 `grid-select.byn`: click, ⇧, ⌘ (both modes), drag, ⌘A, keys of R13 (reusing `uiListKey`, `uiListPage`,
-  `uiListReveal`), RTL arrow swap, clamp after `rowsChanged` / `gridReset` / column changes, type-select prefix.
-  Proves R11–R15, L038 (fuzz).
+  the five band rects, RTL mirror, hit test (band, cell, header, divider, gutter), RTL-mirrored drag directions for
+  resize and reorder. Proves R2, R3, R4, R30 (geometry and drags), L036 (rects).
+- [ ] T6 `grid-select.byn`: click, ⇧, ⌘ (both modes), drag, ⌘A, right click (R39's select-first rule), keys of R13
+  (reusing `uiListKey`, `uiListPage`, `uiListReveal`), RTL arrow swap, clamp after `rowsChanged` / `gridReset` /
+  column changes, type-select prefix; normalization after every change; the row bitset past `gridRangeMax` and back.
+  Tests: ⌘-clicking every row of a block back in gives one range; 70k toggled rows switch to the bitset and back.
+  Proves R11–R15, R39 (selection side), L038 (fuzz against a reference set).
 - [ ] T7 `grid-tsv.byn`: encode and parse. Proves R16 (format, bounding box, `copyTooLarge` threshold), R17, L037.
-- [ ] T8 `grid-order.byn` inline: stable radix sort on numeric keys, merge sort on collation keys, filter by data
-  predicate, `remap`. Proves L041, R20. Records `sort_ms` and `filter_ms` at 1M and 10M headless (not yet the gate).
+- [ ] T8 `grid-order.byn` inline: the three reused `i32` buffers; stable radix sort on numeric keys over `base`,
+  merge sort on collation keys, chained two-key sort; filter by data predicate; `remap` through the bitset.
+  Tests:
+  - **remap fragmentation:** ⌘A on 1M then a 50% filter (every other row) gives one range; the first half
+    selected then a sort by an unrelated key gives a bitset of 500k rows, not ranges; each ≤ 50 ms;
+  - **buffers:** 100 sorts and filters in a row grow no buffer (allocation count).
+  Proves L041, R19 (stable, chained, buffers), R20. Records `sort_ms`, `filter_ms`, `remap_ms` at 1M and 10M
+  headless (not yet the gate).
 - [ ] T9 `GridOrder` on the compute pool: `ITaskWork` types, `serveCompute`, 100k inline threshold, stale result
   dropped. Proves R19 (≤ 200 ms sort, ≤ 20 ms filter at 1M; UI handler ≤ 12 ms meanwhile), L032 for grid tasks.
-- [ ] T10 `grid-window.byn` and `GridRunCache` over a fake shaper: window shift, fill only new cells, LRU bound,
-  collision check. Proves R5, L040, L034 (text calls and shapes equal at 1k and 1M).
+- [ ] T10 `grid-window.byn` and `GridRunCache` over a fake shaper: window shift on scroll and on append, fill only new
+  cells, LRU bound, collision check. Proves R5, R41 (cache side), L040, L034 (text calls and shapes equal at 1k and
+  1M).
+- [ ] T10a Renderer damage rects: `PaintInput.damage: List<Rect>?` (`render/paint.byn`). On a paint-only change with
+  `damage` set, `Renderer.render` appends the rects, cut by the node's clip, instead of the old and new extents
+  (`recorder.byn:244-250`); geometry changes, first records and removals keep extents. Tests: a headless
+  whole-versus-damage-only compare over random rect edits; a too-small rect is caught. Wire `LAWH_DAMAGE_CHECK=1`
+  into the grid tests. Proves L043.
+- [ ] T10b Record and present fast paths, with micro-benchmarks first:
+  - `tools/budget` cases `grid_record_us` (`Renderer.render` of a 1,500-cell band after a scroll) and
+    `grid_present_us` (`drawChunk` with a counting platform: calls and µs), recorded before any change;
+  - `PaintInput.contained`: extent is `rect ∩ clip`, with no `source.mask` per glyph (`recorder.byn:301-307`), and
+    the chunk's clip is cut to `rect`;
+  - a `grid-paint` helper that batches glyphs into one `GlyphRun` per (font, size, color) per band;
+  - numbers after the change, appended to `benchmarks/runs/<date>-perf.jsonl`.
+  Tests: contained and uncontained chunks of in-rect content draw the same pixels; an overflowing glyph is clipped.
+- [ ] T11 `grid-paint.byn`: per band, the band node's rects (fills, alt rows, selection, hover, active ring, grid
+  lines) and the text node's batched runs; alignment (start, end, RTL), ellipsis; the damage rects of R6. Golden
+  display-list dumps LTR and RTL, and a golden comparison against an unbatched paint. Proves R6 (rect sets), R7,
+  R26 (alignment), R30.
 
 ## Phase 2 — Native draw
-- [ ] T11 `grid-paint.byn`: bands, background rects, grid lines, selection and active ring, one run per cell,
-  alignment (start, end, RTL), ellipsis, clip per band. Golden display-list dumps LTR and RTL. Proves R7, R26 (align),
-  R30.
-- [ ] T12 The node: `ui.grid(...)`, scroll bars, `uiFrame` overload for `ICells`, record, damage per plan step 4,
-  wheel and trackpad scroll, setters (`setColumns`, `setFrozen`, `cellsChanged`, `rowsChanged`, `gridReset`).
-  Proves R1, R4, R6, L034 (nodes), L035, L002 with `LAWH_DAMAGE_CHECK=1`.
-- [ ] T13 Theming: `look/controls.css` section 5.12, style probe nodes (excluded from layout, record and AX),
-  `GridLook` table; part lists in `css/selectors.byn` (`::part(cell negative)`) or the `cell-negative` fallback;
-  `ui.cellLook`. Proves R24, R25, L012 for grid parts, L011 (idle does no style work).
+- [ ] T12a The node: `ui.grid(...)`; the `table` node, five clipping band nodes, each with its text child (contained);
+  the two scroll bars; the `uiFrame` overload for `ICells`; wheel and trackpad scroll; record. Proves R1, R2, R4,
+  L034 (node count and per-frame work equal at 1k and 1M).
+- [ ] T12b Setters and damage: `setColumns`, `setFrozen`, `cellsChanged`, `rowsChanged` (insert, remove, append),
+  `gridReset`, `scrollToCell`; damage rects per change. Tests:
+  - every setter under `LAWH_DAMAGE_CHECK=1`;
+  - **hover damage:** a pointer move from row 5 to row 6 damages exactly those two rows' rects, and a move within a
+    row damages nothing;
+  - **append:** 1,000 rows appended with the window at the top damage nothing but the scroll bar; at the bottom,
+    only the entered rows.
+  Proves R6, R41, L035, L002 and L043 for the grid.
+- [ ] T13 Theming: `look/controls.css` section 5.12; style probe nodes (excluded from layout, record and AX);
+  `GridLook` table; hyphenated look parts (`::part(cell-negative)`) and `ui.cellLook`. Proves R24, R25, L012 for
+  grid parts, L011 (idle does no style work).
 - [ ] T14 Bidi and fonts in cells through `kit.ui.shape`: base direction, Arabic joining, `notes_ar` visual order,
   fallback fonts, `shapeChunk` on long cells. Goldens LTR and RTL with the research dataset. Proves R26, R28, R29.
-- [ ] T15 Grid demo `src/demos/grid` on the fixture (`--rows N`, `--rtl`, `--bench fling|drag|sort|filter|edit|
-  resize|move`, `live` frame lines as the gallery prints). Headless snapshot only in this task.
-- [ ] T16 **screen** `scripts/grid-bench-macos.sh`: the research fling and drag scripts against the demo, frame times,
-  dropped vsyncs, drag work per frame, first paint, peak and grid memory, idle CPU; appends `benchmarks/runs/
-  <date>-grid.jsonl` (`app: lawh-grid`). Gate: R34, R35, R36 (first paint), R37, R38. If R35 misses: profile
-  (`sample`), then decide on the scroll blit in a new plan.
+- [ ] T14a Hover: `mouseMove` hit test, hovered row, cell and header column, the resize cursor over a divider, cleared
+  on exit; `:hover` through the probes. Proves R40 (≤ 1 ms frame work in a headless count).
+- [ ] T15 Grid demo `src/demos/grid` on the fixture (`--rows N`, `--rtl`, `--append N/s`, `--bench fling|drag|sort|
+  filter|edit|resize|move|hover|append`, `live` frame lines as the gallery prints). Headless snapshot only here.
+- [ ] T16 **screen** `scripts/grid-bench-macos.sh`: the research fling and drag scripts against the demo: frame
+  times, dropped vsyncs, drag work per frame, first paint, `grid_mem_mb`, `order_mem_mb`, idle CPU, hover work,
+  append drops. Appends `benchmarks/runs/<date>-grid.jsonl` (`app: lawh-grid`). Gate: R34, R35, R36 (first paint),
+  R37, R38, R40, R41. If R35 misses: profile (`sample`), then decide on the scroll blit in a new plan.
 
 ## Phase 3 — Columns, copy, editing
 - [ ] T17 Column resize by header drag and divider double-click (fit to window), `minWidth`, `columnResize` event.
-  Proves R8; records `resize_ms`.
-- [ ] T18 Column reorder by header drag, frozen boundary, `columnMove` event; hidden columns. Proves R9, R10; records
-  `move_ms`.
+  Tests in LTR and **RTL** (the divider on the left edge, dragging left widens). Proves R8, R30 (drag); records
+  `resize_ms`.
+- [ ] T18 Column reorder by header drag, frozen boundary, `columnMove` event; hidden columns. Tests in LTR and **RTL**
+  (dragging left moves later, frozen boundary on the right). Proves R9, R10, R30 (drag); records `move_ms`.
 - [ ] T19 Header click: `sort` event (`.rows`) or column select (`.cells`), sort mark drawn from `GridColumn.sort`.
   Proves R11, R18.
 - [ ] T20 Keys and mouse wired from `grid-select` into `Ui.handle`; events `select`, `activate`, `find`; reveal on
   move; held-arrow repeat drawn every repeat. UiTest scripts for R13 in both modes and in RTL.
+- [ ] T20a Context menu: right click and ⌃-click, ⇧F10 and the context-menu key; select-first rule; `contextMenu`
+  event with row and column (−1 off the cells). UiTest: right click on an unselected row selects it alone, on a
+  selected row of three keeps all three. Proves R39.
 - [ ] T21 ⌘C and ⌘V through the platform clipboard (`copyTooLarge` over 1M cells, `paste` event). Proves R16, R17
   natively; records `copy_100k_ms`.
-- [ ] T22 `grid-edit.byn`: overlaid `textField`, begin rules per mode, `editBegin` / `editCommit` / `editCancel`,
-  Return, Tab, Esc, click away, follow on scroll, refuse by `beginEdit`. Proves R21–R23, L042; records `edit_ms`.
+- [ ] T22 `grid-edit.byn` on `UiField` as it is: overlaid field, begin rules per mode, `editBegin` / `editCommit` /
+  `editCancel`, Return, Tab, Esc, click away, refuse by `beginEdit`. Tests:
+  - **while scrolling:** the field's rect follows the cell over a scripted scroll each frame, is clipped to the body
+    band, and keeps text, caret and marked text after it scrolls out and back;
+  - **row deleted:** `rowsChanged` over the edited row cancels (`editCancel`, data unchanged, focus on the grid); an
+    insert above shifts the field to the moved row; `gridReset` without the row cancels.
+  Proves R21–R23, L042; records `edit_ms`.
 
 ## Phase 4 — Accessibility
-- [ ] T23 `grid-access.byn`: AXTable, AXRow, AXCell records for the window, column headers, counts and index ranges in
-  the macOS publisher; selection and focus notifications. Decide with the owner: amend L019 or L039 alone. Proves
-  R31, R32, L039 (AX dump vs the counting fake).
-- [ ] T24 **screen** VoiceOver hands-on (person): R33 script from the spec's "Hands-on" item 5, notes in
-  `benchmarks/reports/`.
+- [ ] T23a Platform publisher (R43):
+  - `PlatformAxNode` and `Access.axTree` get the table capability: AXColumnCount, AXColumns,
+    AXColumnHeaderUIElements, AXVisibleRows, AXSelectedRows, AXSelectedCells, AXHeader, AXRowIndexRange and
+    AXColumnIndexRange;
+  - `AxNote` gets AXSelectedRowsChanged, AXSelectedCellsChanged and AXRowCountChanged;
+  - the macOS sink sets them;
+  - an element subclass (`objc_allocateClassPair`, `class_addMethod`, as in `close.byn`) turns
+    AXScrollToVisible, AXFocused and AXSelected sets into platform events.
+  Tests: a recording `IAxSink`; one axprobe read and set against a demo.
+- [ ] T23b `grid-access.byn`: AXTable, AXRow, AXCell records for the window plus overscan, column headers, counts =
+  N; the AX events of T23a handled as focus and selection moves that scroll; notes posted after the window moved.
+  Decide with the owner: amend L019 or L039 alone. Proves R31, R32, R33 (headless: a scripted VO-↓ from the last
+  window row reaches row N−1 of a 1M grid), R42 notes, L039 (AX dump vs the counting fake).
+- [ ] T24 **screen** VoiceOver hands-on (person): the spec's "Hands-on" item 5, notes in `benchmarks/reports/`.
 
 ## Phase 5 — Parity and Dalil
 - [ ] T25 AppKit twin `native-twins/macos/appkit-grid/` (view-based NSTableView, plus the frame-based variant behind a
   flag), fair settings of the spec's "Parity" table in its README, twin flags of 016 R3 plus `--rows`, `--rtl`,
   `--bench`.
 - [ ] T26 **screen** `scripts/parity-check-macos.sh grid`: Lawh grid, AppKit twin, CoreText prototype and Glide
-  (`web-bench.mjs`) in one run; AX diff against the twin; behavior scripts (keys, selection, copy, edit) end states.
-  Appends rows; writes `benchmarks/reports/<date>-grid-1.md` with settings and the hands-on notes (spec "Hands-on").
-- [ ] T27 Handoff to Dalil on the board: the API, a details-list example over `folder.arranged`, how to keep the
-  selection across a sort with `GridOrder.remap`, inline rename with `editBegin`. Dalil wires it in its own repo.
+  (`web-bench.mjs`) in one run; AX diff against the twin; behavior scripts (keys, selection, context menu, copy,
+  edit) end states. Appends rows; writes `benchmarks/reports/<date>-grid-1.md` with settings and hands-on notes.
+- [ ] T27 Handoff to Dalil on the board: the API, a details-list example over `folder.arranged`, keeping the
+  selection across a sort with `GridOrder.remap`, inline rename with `editBegin`, the context menu, streaming search
+  results with appends. Dalil wires it in its own repo.
 
 ## Phase 6 — Groups and other OSes
 - [ ] T28 Group rows (`RowKind.group`): spanning paint, skipped by navigation and copy, AX as a row with one cell.

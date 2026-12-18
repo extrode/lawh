@@ -111,8 +111,8 @@ Notes on the numbers:
   - **Frozen column on the right:** the prototype keeps `id` pinned at the right edge while columns scroll under
     it. NSTableView has no frozen columns, so `id` scrolls away.
   - **Faults found.** The prototype's header titles were left-aligned in RTL; fixed (they now start at the right
-    edge, shot retaken). It aligns numbers to the left edge in RTL, a deliberate choice, so `id` values sit left of
-    a right-aligned title. NSTableView has three faults:
+    edge, shot retaken). It aligns numbers to the left (end) edge in RTL, a deliberate choice, so `id` values sit
+    left of a right-aligned title. NSTableView has three faults:
     a mirrored table opens at x = 0, which is its last column (`m29`), so the app has to call
     `scrollColumnToVisible(0)` after the first layout; its headers stay left-aligned; and `.natural` alignment
     follows each string's own direction, so `Nora Saleh` sits left and `نور الشمري` right in neighboring cells.
@@ -164,7 +164,8 @@ has a pooled virtual `UiList`, and already has a `canvas` control. Take these te
    frame is already cheap at 1M (see `budget/`); measure before adding tiles.
 7. **Frozen columns and RTL as layout, not special cases.** Frozen columns are drawn last at a fixed x. RTL mirrors
    the x of every column (`x' = width − x − w`), and the frozen column moves to the right edge. Number cells align to
-   the trailing edge in LTR and to the leading edge in RTL.
+   the end edge in both directions: the right in LTR, the left in RTL, as Excel and Numbers do and as the
+   prototype does (spec 017 R26).
 8. **AX table from the visible range.** Expose `NSAccessibilityTable` with `accessibilityRowCount` = count and
    row/cell elements made on demand for the visible range, the way NSTableView does. Lawh's `kit.ui.access` already
    builds an AX tree; the grid adds the table, row, cell and column-header roles.
