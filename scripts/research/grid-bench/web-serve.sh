@@ -1,9 +1,11 @@
 #!/bin/bash
-# what: data grid research (docs/architecture/015): serves every web candidate in ~/Developer/research/grids with vite
-#       on port 5199 (/ag-grid/, /glide/, ...). Installs the workspace first when node_modules is missing.
+# what: data grid research (docs/architecture/015): builds every web candidate in ~/Developer/research/grids for
+#       production (vite build, multi-page) and serves dist/ on port 5199 (/ag-grid/, /glide/, ...) with vite preview.
+#       Installs with --ignore-scripts first when node_modules is missing (esbuild's postinstall needs no network then).
 # use:  scripts/research/grid-bench/web-serve.sh   (foreground; Ctrl-C stops)
 set -euo pipefail
 GRIDS="${GRIDS:-$HOME/Developer/research/grids}"
 cd "$GRIDS"
-[ -d node_modules ] || PUPPETEER_SKIP_DOWNLOAD=1 pnpm install
-exec pnpm exec vite --port "${PORT:-5199}" --strictPort
+[ -d node_modules ] || PUPPETEER_SKIP_DOWNLOAD=1 pnpm install --ignore-scripts --prefer-offline
+./node_modules/.bin/vite build --logLevel warn
+exec ./node_modules/.bin/vite preview --port "${PORT:-5199}" --strictPort

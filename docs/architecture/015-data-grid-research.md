@@ -30,7 +30,9 @@ owner set 1M × 30 as the test, with 10M where a candidate can take it.
 
 ## Numbers (1M rows × 30, 60 Hz)
 
-"Dropped" counts vsyncs missed during the run: fling has 150 frames, drag has 120.
+"Dropped" counts vsyncs missed during the run, measured by each app: a frame of d ms misses round(d / 16.7) − 1
+vsyncs. Fling lasts 150 vsyncs and drag 120 (the drag count can pass 120 when the last frame runs long). The
+AppKit and SwiftUI rows are from the second run (2026-12-18, `native-bench.sh` with this counting).
 
 | Candidate | First paint | Fling p50 / p99, dropped | Drag p50 / p99, dropped | Sort | Filter | Edit | Resize | Move | Peak memory |
 |---|---|---|---|---|---|---|---|---|---|
@@ -38,11 +40,16 @@ owner set 1M × 30 as the test, with 10M where a candidate can take it.
 | CoreText prototype, **10M** rows | 0.35 s | 16.7 / 16.7 ms, 0 | 16.7 / 16.7 ms, 0 | 1.8 s | 38 ms | 9 ms | 8 ms | 8 ms | 241 MB |
 | egui `TableBuilder` (Rust) | 0.17 s | 10 / 17 ms, 3 | 10 / 14 ms, 0 | – | – | – | – | – | 109 MB |
 | egui, 10M | 0.16 s | 10 / 16 ms, 4 | 12 / 14 ms, 0 | – | – | – | – | – | – |
-| NSTableView, view-based (NSTableCellView, Auto Layout) | 1.1 s | 16.7 / 102 ms, 36 | 101 / 142 ms, **99** | 594 ms | 459 ms | 1.5 ms | 54 ms | 32 ms | 282 MB |
-| NSTableView, frame-based NSTextField cells | 0.9 s | 16.7 / 79 ms, 29 | 77 / 91 ms, **93** | 354 ms | 208 ms | 2.2 ms | 49 ms | 27 ms | 146 MB |
-| NSTableView, frame-based cells, 10M | 1.0 s | 16.7 / 75 ms, 23 | 73 / 106 ms, **92** | 1.8 s | 214 ms | 1.8 ms | 44 ms | 26 ms | 273 MB |
-| SwiftUI `Table`, **100k** rows (1M did not finish in 5 min) | 1.1–1.7 s | 16.7 / 223–258 ms, 63–69 | 216–230 / 335–347 ms, **110** | 32–33 s | 9.5–9.7 s | 97–101 ms | – | 28–31 ms | 476–479 MB |
-| Web: AG Grid, Glide, SlickGrid, RevoGrid, TanStack, Handsontable, Perspective | not measured | | | | | | | | |
+| NSTableView, view-based (NSTableCellView, Auto Layout) | 0.8 s | 16.7 / 107 ms, 41 | 105 / 117 ms, **101** | 571 ms | 444 ms | 1.5 ms | 50 ms | 30 ms | 283 MB |
+| NSTableView, frame-based NSTextField cells | 0.7 s | 16.7 / 78 ms, 30 | 74 / 93 ms, **94** | 350 ms | 202 ms | 1.9 ms | 46 ms | 26 ms | 148 MB |
+| NSTableView, frame-based cells, 10M | 0.8 s | 16.7 / 82 ms, 27 | 76 / 92 ms, **96** | 1.9 s | 231 ms | 1.9 ms | 56 ms | 29 ms | 275 MB |
+| SwiftUI `Table`, **100k** rows (1M did not finish in 5 min) | 1.4 s | 16.7 / 229 ms, 60 | 235 / 301 ms, **123** | 35 s | 10 s | 100 ms | – | 31 ms | 477 MB |
+| Web: **Glide Data Grid** 6 (canvas, computed cells) | 0.15 s | 16.7 / 16.8 ms, **0** | 16.7 / 16.8 ms, **0** | 398 ms | 32 ms | 31 ms | 32 ms | 32 ms | 234 MB (heap 14 MB) |
+| Web: RevoGrid 4.35 | 2.1 s | 16.7 / 16.8 ms, 0 | 16.7 / 16.8 ms, 0 | 1.39 s | invalid (0 rows) | 22 ms | 34 ms | 32 ms | 1.79 GB |
+| Web: Perspective 3.8 (WASM) | 10.7 s | 16.7 / 16.8 ms, 0 | 16.7 / 16.8 ms, 0 | 1.32 s | 248 ms | 30 ms | – | 1.40 s | 2.72 GB |
+| Web: SlickGrid 5 | 2.2 s | 16.7 / 16.8 ms, 0 | 16.7 / 33 ms, 8 | 1.73 s | 111 ms | 176 ms | 33 ms | 32 ms | 2.32 GB |
+| Web: AG Grid Community 33 | 2.8 s | 16.7 / 33 ms, 6 | 33 / 83 ms, **65** | 6.4 s | 905 ms | 27 ms | 32 ms | 33 ms | 2.30 GB |
+| Web: Handsontable 15, TanStack Table 8 | did not finish at 1M (see below) | | | | | | | | |
 
 Notes on the numbers:
 
@@ -61,12 +68,29 @@ Notes on the numbers:
 
 ### Not measured, and why
 
-- **The seven web grids.** Their pages are written (`ag-grid/`, `glide/`, `slickgrid/`, `revogrid/`, `tanstack/`,
-  `handsontable/`, `perspective/`, all on the shared `common/bench.js` protocol), and `web-bench.mjs` measures them in
-  Playwright's Chromium. The npm registry crawled at 14–21 KiB/s with dropped requests during the session, and
-  `pnpm install` did not finish in 40 minutes. Run `web-serve.sh`, then `node web-bench.mjs`, and add the rows.
-  Their ranking is not likely to change the recommendation. None of them can run inside Lawh: each is a
-  JavaScript/DOM or JavaScript/canvas program, so only its techniques can be ported.
+- **Web grids, how they ran.** Production build (`vite build`, served by `vite preview`), Chrome for Testing,
+  headed, run 2026-12-18T17:05-web in `benchmarks/runs/2026-12-18-grid.jsonl`. Each grid is set up the way its docs
+  advise for large data (AG Grid: `rowBuffer` 10, `animateRows` off; SlickGrid: DataView `inlineFilters`; Glide:
+  cells computed on demand, no row objects). Every row records a probe after sort and filter (rows shown, amount of
+  the first row), so an operation that silently did nothing is visible. Each run was taken once (n = 1).
+  - Frame times are main-thread `requestAnimationFrame` intervals, and the page's renderer RSS is reported as its
+    memory. The compositor can still show blank tiles while rAF holds 60 fps; that was not measured.
+  - At 1M rows every grid hits Chrome's maximum element height of about 16.7M px and scales its scrollbar. The drag
+    still reached the bottom (`drag_reach` 1).
+  - Operations are timed from the API call to two frames later, which is about 32 ms at minimum. Times near 32 ms
+    therefore mean "next frame".
+  - **RevoGrid's filter at 1M is invalid.** The same filter gave 772 rows at 10k but 0 rows at 1M, so its 12 ms is
+    not a filter time.
+  - **Handsontable** did not reach its first paint within the 15-minute cap at 1M (it took 0.27 s at 10k).
+  - **TanStack Table** had not finished after more than 10 minutes in the earlier 1M run, and was not retried. Its
+    `getCoreRowModel` builds a Row object for each of the 1M rows. At 10k both ran (smoke run, not kept): TanStack painted first in 0.13 s, dropped 0 frames
+    and sorted in 60 ms; Handsontable painted first in 0.27 s and dropped 33 frames on the drag.
+  - Install: the npm registry ran at 3–40 KiB/s and timed pnpm out on esbuild's binary, Handsontable and
+    Perspective. Those three tarballs were fetched with resumable curl, their shasums checked against the registry,
+    and installed through `pnpm-workspace.yaml` overrides (`grids/vendor/`).
+  - Glide is the only web grid that matches the native prototype on every scroll number while staying small (14 MB
+    JS heap). It does so with the prototype's design: a canvas, cells from a `(col, row)` callback, and no row objects.
+    Its AX tree has a hidden ARIA grid (28 rows). It has no RTL mode.
 - **Zed `uniform_list` (gpui).** Not built: gpui needs Zed's Metal shader build. Its technique is fully
   represented by egui and the prototype: uniform row height, so offset → visible range is O(1), and only that range
   is built each frame.
@@ -76,13 +100,25 @@ Notes on the numbers:
   tables. The prototype and egui expose nothing per cell (egui has AccessKit, but its table cells come out as loose
   labels). On the web, AG Grid, SlickGrid and Handsontable emit ARIA grid roles; Glide keeps a hidden ARIA table
   beside its canvas.
-- **RTL and Arabic: not checked by eye in this pass.** Every candidate has an `RTL=1` / `--rtl` switch, but no RTL
-  run was screenshotted or timed. What is known: the AppKit candidates and the prototype shape text with CoreText,
-  so Arabic joins and BiDi runs are ordered. NSTableView mirrors with `userInterfaceLayoutDirection`. The prototype
-  mirrors its column x and keeps the frozen column on the trailing side. egui has no complex-script shaping or BiDi
-  (known upstream limitation), so its Arabic comes out unjoined. Web, from the libraries' docs: AG Grid
-  (`enableRtl`), Handsontable (`layoutDirection`) and RevoGrid (`rtl`) mirror; Glide and Perspective have no RTL
-  mode.
+- **RTL and Arabic, native: checked by eye** (`RTL=1`, the right edge of a 1400 × 900 window, row 0 at the top):
+
+  | CoreText prototype | NSTableView |
+  |---|---|
+  | ![CoreText prototype, RTL](../assets/research/grid-rtl-coretext.png) | ![NSTableView, RTL](../assets/research/grid-rtl-nstableview.png) |
+
+  - **Arabic is joined** in both, because both shape with CoreText: الدار البيضاء, عائشة الكعبي.
+  - **Columns are mirrored** in both: `id` is the rightmost column, then `name_ar`, `name_en`, `city_ar`.
+  - **Frozen column on the right:** the prototype keeps `id` pinned at the right edge while columns scroll under
+    it. NSTableView has no frozen columns, so `id` scrolls away.
+  - **Faults found.** The prototype's header titles were left-aligned in RTL; fixed (they now start at the right
+    edge, shot retaken). It aligns numbers to the left edge in RTL, a deliberate choice, so `id` values sit left of
+    a right-aligned title. NSTableView has three faults:
+    a mirrored table opens at x = 0, which is its last column (`m29`), so the app has to call
+    `scrollColumnToVisible(0)` after the first layout; its headers stay left-aligned; and `.natural` alignment
+    follows each string's own direction, so `Nora Saleh` sits left and `نور الشمري` right in neighboring cells.
+  - egui has no complex-script shaping or BiDi (a known upstream limitation), so its Arabic comes out unjoined. It
+    was not screenshotted.
+- **RTL, web:** see the web rows below.
 
 ## Candidates
 
@@ -104,7 +140,9 @@ Notes on the numbers:
 ## Recommendation: build it on Lawh
 
 A port is not possible, because no candidate is in Bayān and the useful ones are JavaScript or Rust. It is also not
-needed: the fastest grid measured was the simplest one. It draws the visible cells straight into one surface each
+needed: the fastest grids measured were the simplest ones. On the web, Glide (a canvas fed by a cell callback) held
+every frame at 1M with a 14 MB heap, while the row-object grids (AG Grid, SlickGrid, RevoGrid, Perspective) took
+2–11 s to first paint and 1.8–2.7 GB. Natively, the CoreText prototype did the same. It draws the visible cells straight into one surface each
 frame, with no per-cell objects. Lawh already draws its own text with CoreText (Linux: its own shaping), already
 has a pooled virtual `UiList`, and already has a `canvas` control. Take these techniques:
 
@@ -151,7 +189,8 @@ Set by the best native numbers above (CoreText prototype, egui), on an M1 Max at
 
 ## Plan
 
-1. **Spec 015 (the first concrete step):** write `docs/specs/015-table/015-spec.md` from this note. The API extends
+1. **Spec 017 (the first concrete step):** write `docs/specs/017-data-grid/017-spec.md` from this note (015 is
+   taken by bidi-input). The API extends
    `IRows` to `ICells`: `count`, `text(row, col)`, an optional `kind(col)` for alignment, and a column model (width,
    order, frozen, sort indicator). List Dalil's behaviours as requirements, and the budgets above as the acceptance
    numbers. Then port `grids/common/Data.swift`'s `cell(r, c)` to a Bayān bench fixture under `tests/`, so the
