@@ -30,7 +30,9 @@ owner set 1M × 30 as the test, with 10M where a candidate can take it.
 
 ## Numbers (1M rows × 30, 60 Hz)
 
-"Dropped" counts vsyncs missed during the run: fling has 150 frames, drag has 120.
+"Dropped" counts vsyncs missed during the run, measured by each app: a frame of d ms misses round(d / 16.7) − 1
+vsyncs. Fling lasts 150 vsyncs and drag 120 (the drag count can pass 120 when the last frame runs long). The
+AppKit and SwiftUI rows are from the second run (2026-12-18, `native-bench.sh` with this counting).
 
 | Candidate | First paint | Fling p50 / p99, dropped | Drag p50 / p99, dropped | Sort | Filter | Edit | Resize | Move | Peak memory |
 |---|---|---|---|---|---|---|---|---|---|
@@ -38,10 +40,10 @@ owner set 1M × 30 as the test, with 10M where a candidate can take it.
 | CoreText prototype, **10M** rows | 0.35 s | 16.7 / 16.7 ms, 0 | 16.7 / 16.7 ms, 0 | 1.8 s | 38 ms | 9 ms | 8 ms | 8 ms | 241 MB |
 | egui `TableBuilder` (Rust) | 0.17 s | 10 / 17 ms, 3 | 10 / 14 ms, 0 | – | – | – | – | – | 109 MB |
 | egui, 10M | 0.16 s | 10 / 16 ms, 4 | 12 / 14 ms, 0 | – | – | – | – | – | – |
-| NSTableView, view-based (NSTableCellView, Auto Layout) | 1.1 s | 16.7 / 102 ms, 36 | 101 / 142 ms, **99** | 594 ms | 459 ms | 1.5 ms | 54 ms | 32 ms | 282 MB |
-| NSTableView, frame-based NSTextField cells | 0.9 s | 16.7 / 79 ms, 29 | 77 / 91 ms, **93** | 354 ms | 208 ms | 2.2 ms | 49 ms | 27 ms | 146 MB |
-| NSTableView, frame-based cells, 10M | 1.0 s | 16.7 / 75 ms, 23 | 73 / 106 ms, **92** | 1.8 s | 214 ms | 1.8 ms | 44 ms | 26 ms | 273 MB |
-| SwiftUI `Table`, **100k** rows (1M did not finish in 5 min) | 1.1–1.7 s | 16.7 / 223–258 ms, 63–69 | 216–230 / 335–347 ms, **110** | 32–33 s | 9.5–9.7 s | 97–101 ms | – | 28–31 ms | 476–479 MB |
+| NSTableView, view-based (NSTableCellView, Auto Layout) | 0.8 s | 16.7 / 107 ms, 41 | 105 / 117 ms, **101** | 571 ms | 444 ms | 1.5 ms | 50 ms | 30 ms | 283 MB |
+| NSTableView, frame-based NSTextField cells | 0.7 s | 16.7 / 78 ms, 30 | 74 / 93 ms, **94** | 350 ms | 202 ms | 1.9 ms | 46 ms | 26 ms | 148 MB |
+| NSTableView, frame-based cells, 10M | 0.8 s | 16.7 / 82 ms, 27 | 76 / 92 ms, **96** | 1.9 s | 231 ms | 1.9 ms | 56 ms | 29 ms | 275 MB |
+| SwiftUI `Table`, **100k** rows (1M did not finish in 5 min) | 1.4 s | 16.7 / 229 ms, 60 | 235 / 301 ms, **123** | 35 s | 10 s | 100 ms | – | 31 ms | 477 MB |
 | Web: AG Grid, Glide, SlickGrid, RevoGrid, TanStack, Handsontable, Perspective | not measured | | | | | | | | |
 
 Notes on the numbers:
@@ -76,13 +78,24 @@ Notes on the numbers:
   tables. The prototype and egui expose nothing per cell (egui has AccessKit, but its table cells come out as loose
   labels). On the web, AG Grid, SlickGrid and Handsontable emit ARIA grid roles; Glide keeps a hidden ARIA table
   beside its canvas.
-- **RTL and Arabic: not checked by eye in this pass.** Every candidate has an `RTL=1` / `--rtl` switch, but no RTL
-  run was screenshotted or timed. What is known: the AppKit candidates and the prototype shape text with CoreText,
-  so Arabic joins and BiDi runs are ordered. NSTableView mirrors with `userInterfaceLayoutDirection`. The prototype
-  mirrors its column x and keeps the frozen column on the trailing side. egui has no complex-script shaping or BiDi
-  (known upstream limitation), so its Arabic comes out unjoined. Web, from the libraries' docs: AG Grid
-  (`enableRtl`), Handsontable (`layoutDirection`) and RevoGrid (`rtl`) mirror; Glide and Perspective have no RTL
-  mode.
+- **RTL and Arabic, native: checked by eye** (`RTL=1`, the right edge of a 1400 × 900 window, row 0 at the top):
+
+  | CoreText prototype | NSTableView |
+  |---|---|
+  | ![CoreText prototype, RTL](../assets/research/grid-rtl-coretext.png) | ![NSTableView, RTL](../assets/research/grid-rtl-nstableview.png) |
+
+  - **Arabic is joined** in both, because both shape with CoreText: الدار البيضاء, عائشة الكعبي.
+  - **Columns are mirrored** in both: `id` is the rightmost column, then `name_ar`, `name_en`, `city_ar`.
+  - **Frozen column on the right:** the prototype keeps `id` pinned at the right edge while columns scroll under
+    it. NSTableView has no frozen columns, so `id` scrolls away.
+  - **Faults found.** In the prototype, header titles stay left-aligned in their cells (they should start at the
+    right). It aligns numbers to the left edge in RTL, which is a deliberate choice. NSTableView has three faults:
+    a mirrored table opens at x = 0, which is its last column (`m29`), so the app has to call
+    `scrollColumnToVisible(0)` after the first layout; its headers stay left-aligned; and `.natural` alignment
+    follows each string's own direction, so `Nora Saleh` sits left and `نور الشمري` right in neighboring cells.
+  - egui has no complex-script shaping or BiDi (a known upstream limitation), so its Arabic comes out unjoined. It
+    was not screenshotted.
+- **RTL, web:** see the web rows below.
 
 ## Candidates
 
@@ -151,7 +164,8 @@ Set by the best native numbers above (CoreText prototype, egui), on an M1 Max at
 
 ## Plan
 
-1. **Spec 015 (the first concrete step):** write `docs/specs/015-table/015-spec.md` from this note. The API extends
+1. **Spec 017 (the first concrete step):** write `docs/specs/017-data-grid/017-spec.md` from this note (015 is
+   taken by bidi-input). The API extends
    `IRows` to `ICells`: `count`, `text(row, col)`, an optional `kind(col)` for alignment, and a column model (width,
    order, frozen, sort indicator). List Dalil's behaviours as requirements, and the budgets above as the acceptance
    numbers. Then port `grids/common/Data.swift`'s `cell(r, c)` to a Bayān bench fixture under `tests/`, so the
