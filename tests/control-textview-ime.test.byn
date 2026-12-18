@@ -1,0 +1,240 @@
+// Spec 018 T10: the input method headless (`textview-ime.byn`): marked text at every caret with its underlines (R15),
+// R16's commit, unmark and cancel transitions with the named cases, the `commit` and `cancel` script words, and L047
+// by generated IME scripts against the recording source.
+import kit.platform
+import kit.ui.control
+import kit.ui.node
+import kit.ui.testkit
+
+u64 tviNext(u64 x) {
+    var y = x
+    y ^= y << 13
+    y ^= y >> 7
+    y ^= y << 17
+    return y
+}
+
+/// `s`'s UTF-8 bytes in lowercase hex, as script lines write text.
+string tviHex(string s) uses alloc {
+    let digits = "0123456789abcdef"
+    var b = StrBuf(capacity: 2 * s.bytes.length)
+    for x in s.bytes {
+        b.append(digits[i64(x >> 4)..i64(x >> 4) + 1])
+        b.append(digits[i64(x & 15)..i64(x & 15) + 1])
+    }
+    return b.finish()
+}
+
+/// One script line through `ime`, the app applying what the source gets and reporting it back.
+bool tviFeed(string line, to ref TextIme ime, for ref TextEditing e, through ref RecordingTextSource src) uses alloc {
+    let ev = PlatformEvent.parse(line) ?? panic($"no event for `{line}`")
+    let calls = src.requests.length
+    let took = ime.handle(ev, for: ref e, through: src)
+    if src.requests.length > calls && src.applies {
+        let _ = e.textChanged(src.inner.changes.span, as: null, through: src)
+    }
+    return took
+}
+
+/// A view with carets at `a`, `b` and `c` (the last two skipped when negative).
+TextEditing tviCarets(i64 a, to i64 b, at i64 c) uses alloc {
+    var e = TextEditing.caret(at: a)
+    e.selections.items.append(Selection { anchor: b, head: b }) if b >= 0
+    e.selections.items.append(Selection { anchor: c, head: c }) if c >= 0
+    return e
+}
+
+test "T10 R15: marked text is an inline run at every caret, thin with the converted clause thick, never in the source" {
+    var src = RecordingTextSource.of("one two three")
+    var e = tviCarets(0, to: 4, at: 13)
+    var ime = TextIme {}
+    // "かんじ" with its last two kana (UTF-16 1..3) being converted.
+    assert tviFeed($"marked {tviHex("\u{304b}\u{3093}\u{3058}")} sel 1 2", to: ref ime, for: ref e, through: ref src)
+    assert ime.composing && ime.states == 1
+    assert src.requests.length == 0 && src.inner.text() == "one two three"
+    let runs = ime.runs(e.selections)
+    assert runs.length == 3
+    assert runs[0].at == 0 && runs[1].at == 4 && runs[2].at == 13 && runs[2].owner == 2
+    assert runs[1].text == "\u{304b}\u{3093}\u{3058}" && runs[1].caret == 3 && runs[1].selected == 6
+    let segs = ime.segments()
+    assert segs.length == 2
+    assert segs[0].start == 0 && segs[0].until == 3 && segs[0].underline == ImeUnderline.thin
+    assert segs[1].start == 3 && segs[1].until == 9 && segs[1].underline == ImeUnderline.thick
+    // No selection inside: one thin underline; a surrogate pair counts two UTF-16 units.
+    assert tviFeed($"marked {tviHex("a\u{1f600}b")} sel 3 0", to: ref ime, for: ref e, through: ref src)
+    assert ime.states == 1
+    let one = ime.segments()
+    assert one.length == 1 && one[0].until == 6 && one[0].underline == ImeUnderline.thin
+    assert ime.runs(e.selections)[0].caret == 5
+    assert src.requests.length == 0
+}
+
+test "T10 R16: `commit` then `unmark` at once commits once" {
+    var src = RecordingTextSource.of("ab")
+    var e = tviCarets(1, to: -1, at: -1)
+    var ime = TextIme {}
+    assert tviFeed($"marked {tviHex("\u{304b}")} sel 1 0", to: ref ime, for: ref e, through: ref src)
+    assert tviFeed($"commit {tviHex("\u{6f22}")}", to: ref ime, for: ref e, through: ref src)
+    assert tviFeed("unmark", to: ref ime, for: ref e, through: ref src)
+    assert src.requests.length == 1 && ime.commits == 1
+    assert src.requests[0].cause == EditCause.imeCommit
+    assert src.inner.text() == "a\u{6f22}b" && !ime.composing
+    assert e.selections.items[0].head == 4
+}
+
+test "T10 R16: the commit is the inserted text, not the marked text, at every caret in one request" {
+    var src = RecordingTextSource.of("x y z")
+    var e = tviCarets(0, to: 2, at: 4)
+    var ime = TextIme {}
+    assert tviFeed($"marked {tviHex("kanji")} sel 0 5", to: ref ime, for: ref e, through: ref src)
+    // Plain `text` while composing is `insertText:` too.
+    assert tviFeed($"text {tviHex("\u{6f22}\u{5b57}")}", to: ref ime, for: ref e, through: ref src)
+    assert src.requests.length == 1
+    assert src.requests[0].cause == EditCause.imeCommit && src.requests[0].edits.length == 3
+    for x in src.requests[0].edits {
+        assert x.text == "\u{6f22}\u{5b57}" && x.start == x.until
+    }
+    assert src.inner.text() == "\u{6f22}\u{5b57}x \u{6f22}\u{5b57}y \u{6f22}\u{5b57}z"
+    assert !ime.composing && ime.states == 2
+    // Nothing marked: `text` is plain typing.
+    assert tviFeed($"text {tviHex("q")}", to: ref ime, for: ref e, through: ref src)
+    assert src.requests.length == 2 && src.requests[1].cause == EditCause.typing
+}
+
+test "T10 R16: `cancel` then `unmark` commits nothing" {
+    var src = RecordingTextSource.of("ab")
+    var e = tviCarets(1, to: -1, at: -1)
+    var ime = TextIme {}
+    assert tviFeed($"marked {tviHex("\u{304b}")} sel 1 0", to: ref ime, for: ref e, through: ref src)
+    assert tviFeed("cancel", to: ref ime, for: ref e, through: ref src)
+    assert ime.discards == 1 && !ime.composing
+    assert tviFeed("unmark", to: ref ime, for: ref e, through: ref src)
+    assert src.requests.length == 0 && src.inner.text() == "ab" && ime.commits == 0
+    // Esc, a press and focus loss cancel the same way; with nothing marked they are not the input method's.
+    for line in ["key escape", "mouse down 1 1", "focus out"] {
+        assert tviFeed($"marked {tviHex("\u{304b}")} sel 1 0", to: ref ime, for: ref e, through: ref src)
+        assert tviFeed(line, to: ref ime, for: ref e, through: ref src)
+        assert !tviFeed(line, to: ref ime, for: ref e, through: ref src)
+        assert tviFeed("unmark", to: ref ime, for: ref e, through: ref src)
+    }
+    assert src.requests.length == 0 && ime.discards == 4
+}
+
+test "T10 R15: `marked \"\"` clears with no edit; `unmark` commits the marked text" {
+    var src = RecordingTextSource.of("ab")
+    var e = tviCarets(2, to: -1, at: -1)
+    var ime = TextIme {}
+    assert tviFeed($"marked {tviHex("\u{304b}")} sel 1 0", to: ref ime, for: ref e, through: ref src)
+    assert tviFeed("marked", to: ref ime, for: ref e, through: ref src)
+    assert !ime.composing && ime.states == 2 && ime.discards == 0
+    assert src.requests.length == 0 && src.inner.text() == "ab"
+    assert tviFeed($"marked {tviHex("\u{304b}")} sel 1 0", to: ref ime, for: ref e, through: ref src)
+    assert tviFeed("unmark", to: ref ime, for: ref e, through: ref src)
+    assert src.requests.length == 1 && src.inner.text() == "ab\u{304b}"
+    assert tviFeed("unmark", to: ref ime, for: ref e, through: ref src)
+    assert src.requests.length == 1
+}
+
+test "T10 script words: `commit`, `cancel` and `unmark` lines round-trip, and `commit:` and `cancel` expand" {
+    for l in ["commit e6bca2", "cancel", "unmark"] {
+        let ev = PlatformEvent.parse(l) ?? panic($"no event for {l}")
+        assert ev.line() == l
+    }
+    let c = PlatformEvent.parse("commit e6bca2") ?? panic("commit")
+    assert c.kind == .commit && c.text == "\u{6f22}"
+    assert PlatformEvent.parse("commit") is null
+    assert PlatformEvent.parse("cancel now") is null
+    var events = List<string>()
+    assert PlatformOptions.appendEvents("commit:e6bca2", to: ref events)
+    assert PlatformOptions.appendEvents("cancel", to: ref events)
+    assert !PlatformOptions.appendEvents("commit:zz", to: ref events)
+    assert events.length == 2 && events[0] == "commit e6bca2" && events[1] == "cancel"
+}
+
+const string[4] tviMarks = ["\u{304b}", "\u{304b}\u{3093}", "k", "\u{1f600}x"]
+const string[3] tviCommits = ["\u{6f22}", "\u{6f22}\u{5b57}", "z"]
+
+test "L047: IME commits reach the source once (generated IME scripts against the recording source, 300 seeds)" {
+    var bad = 0
+    var u64 seed = 1
+    while seed <= 300 {
+        var g = tviNext(seed + 0x9E3779B97F4A7C15)
+        var src = RecordingTextSource.of("alpha beta gamma delta")
+        let n = i64(g % 3)
+        var e = tviCarets(2, to: n >= 1 ? 9 : -1, at: n >= 2 ? 20 : -1)
+        let carets = e.selections.items.length
+        var ime = TextIme {}
+        // The want: what is marked, and the strings the source must receive, in order.
+        var want = ""
+        var expected = List<string>()
+        var causes = List<EditCause>()
+        for step in 0..40 {
+            g = tviNext(g)
+            let pick = i64((g >> 8) % 9)
+            let m = tviMarks[i64((g >> 20) % 4)]
+            let t = tviCommits[i64((g >> 28) % 3)]
+            var line = ""
+            if pick <= 2 {
+                line = $"marked {tviHex(m)} sel 0 1"
+                want = m
+            } else if pick == 3 {
+                line = "marked"
+                want = ""
+            } else if pick == 4 {
+                line = "unmark"
+                if want != "" {
+                    expected.append(want)
+                    causes.append(EditCause.imeCommit)
+                }
+                want = ""
+            } else if pick == 5 {
+                line = $"commit {tviHex(t)}"
+                expected.append(t)
+                causes.append(want != "" ? EditCause.imeCommit : EditCause.typing)
+                want = ""
+            } else if pick == 6 {
+                line = $"text {tviHex(t)}"
+                expected.append(t)
+                causes.append(want != "" ? EditCause.imeCommit : EditCause.typing)
+                want = ""
+            } else if pick == 7 {
+                line = "cancel"
+                want = ""
+            } else {
+                line = (g >> 40) % 2 == 0 ? "focus out" : "focus in"
+                want = "" if line == "focus out"
+            }
+            let _ = tviFeed(line, to: ref ime, for: ref e, through: ref src)
+            if ime.marked != want {
+                bad += 1
+                print($"L047: seed {seed} step {step}: marked differs after `{line}`") if bad < 5
+            }
+        }
+        // `insertText:` then `unmarkText` at once, ending every script.
+        if ime.composing {
+            expected.append("z")
+            causes.append(EditCause.imeCommit)
+            let _ = tviFeed($"commit {tviHex("z")}", to: ref ime, for: ref e, through: ref src)
+        }
+        let _ = tviFeed("unmark", to: ref ime, for: ref e, through: ref src)
+        if src.requests.length != expected.length {
+            bad += 1
+            print($"L047: seed {seed}: {src.requests.length} requests, {expected.length} commits") if bad < 5
+        } else {
+            for i in 0..expected.length {
+                bad += 1 if src.requests[i].cause != causes[i] || src.requests[i].edits.length != carets
+                for x in src.requests[i].edits {
+                    bad += 1 if x.text != expected[i]
+                }
+            }
+        }
+        // Marked text never reaches the source: replaying the commits alone gives its text.
+        var shadow = FakeTextSource.of("alpha beta gamma delta")
+        for i in 0..src.requests.length {
+            shadow.applyEdits(from: src.requests[i].edits)
+        }
+        bad += 1 if shadow.text() != src.inner.text()
+        seed += 1
+    }
+    assert bad == 0
+}

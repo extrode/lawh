@@ -72,12 +72,14 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
     cache, wrap by chunks), edits inside a long line (re-cut and reshape the touched chunk), word moves across
     chunks, the R41 key ≤ 3.5 ms timing and ≤ 64 MB memory measure at 10 MB. Open reads the whole line once
     (windows not kept) to place cuts and count characters.
-- [ ] T10 IME, headless: marked text state, inline run at every caret, underline styles; R16's transitions
+- [x] T10 IME, headless: marked text state, inline run at every caret, underline styles; R16's transitions
   (`insertText` commits and clears in one step; `unmarkText` commits only non-empty marked text; cancel clears
   before `discardMarkedText`); script words `commit <hex>` and `cancel` beside P8 step 1's `marked` and `unmark`.
   Named cases: **`commit` then `unmark` at once commits once**; commit text differing from the marked text;
   `cancel` then `unmark` commits nothing; `marked ""` clears with no edit. Proves R15, R16, L047 (those cases plus
-  generated IME scripts against the recording source).
+  generated IME scripts against the recording source). **Done** (`textview-ime.byn`,
+  `tests/control-textview-ime.test.byn`; event lines `unmark`, `commit <hex>`, `cancel` and script keys `commit:<hex>`,
+  `cancel`; the script key `unmark` still sends `marked`, which clears with no edit).
 - [x] T11 `textview-paint.byn`: rects, squiggle paths and batched runs per band, the caret part node, current
   line, selection focused/unfocused, damage rects per change. Goldens LTR and RTL. **Blink test:** 20 blink ticks
   on a still view damage only the caret rects and call `read`, `styles` and `marks` 0 times (counting source,
