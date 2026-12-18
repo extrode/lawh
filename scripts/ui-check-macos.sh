@@ -34,13 +34,15 @@ log=$dir/build.log
 # (`--pasteboard`), not the general one.
 board="lawh-ui-check-$$"
 trap 'exit 130' INT TERM
-build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "ui-check: cannot build $1" >&2; exit 1; }; }
+build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { bash scripts/stamp-build.sh --reset; tail -30 "$log" >&2; echo "ui-check: cannot build $1" >&2; exit 1; }; }
+bash scripts/stamp-build.sh
 build tools/native/pixel-parity.byn "$dir/pixel-parity"
 build tools/native/clipboard.byn "$dir/clipboard"
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 build demo/gallery/main.byn "$dir/gallery"
 build tools/native/close-ask.byn "$dir/close-ask"
+bash scripts/stamp-build.sh --reset
 swiftc -O scripts/ax/axprobe.swift -o "$dir/axprobe" >>"$log" 2>&1 \
   || { tail -30 "$log" >&2; echo "ui-check: cannot build scripts/ax/axprobe.swift" >&2; exit 1; }
 

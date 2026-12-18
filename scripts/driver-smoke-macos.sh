@@ -21,8 +21,10 @@ dir=tmp/driver-smoke
 mkdir -p "$dir"
 log=$dir/build.log
 : >"$log"
-build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "driver-smoke: cannot build $1" >&2; exit 1; }; }
+build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { bash scripts/stamp-build.sh --reset; tail -30 "$log" >&2; echo "driver-smoke: cannot build $1" >&2; exit 1; }; }
+bash scripts/stamp-build.sh
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
+bash scripts/stamp-build.sh --reset
 driver=$(bash scripts/build-driver.sh "$dir/lawh-driver")
 build driver/smoke/main.byn "$dir/smoke"
 trace=$dir/trace.html

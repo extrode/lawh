@@ -26,8 +26,10 @@ esac
 
 dir=tmp/ui-fuzz-replay
 mkdir -p "$dir"
+bash scripts/stamp-build.sh
 "$bayan" build demo/gallery/main.byn -o "$dir/gallery" >"$dir/build.log" 2>&1 \
-  || { tail -30 "$dir/build.log" >&2; echo "ui-fuzz-replay: cannot build demo/gallery/main.byn" >&2; exit 1; }
+  || { bash scripts/stamp-build.sh --reset; tail -30 "$dir/build.log" >&2; echo "ui-fuzz-replay: cannot build demo/gallery/main.byn" >&2; exit 1; }
+bash scripts/stamp-build.sh --reset
 for how in window snap; do
   flag=--keys
   [[ $how == window ]] && flag=--ui-script

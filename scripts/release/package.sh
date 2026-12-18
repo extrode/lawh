@@ -31,8 +31,10 @@ git -C "$tree" archive --format=tar.gz --prefix="lawh-$v-docs/" -o "$out/$docs" 
   docs/architecture README.md CHANGELOG.md LICENSE.md
 
 g=$stage/$gname; mkdir -p "$g/locales"
+bash "$tree/scripts/stamp-build.sh"
 (cd "$tree" && "$bayan" build demo/gallery/main.byn -o "$g/lawh-gallery") > "$stage/build.log" 2>&1 \
-  || { tail -30 "$stage/build.log" >&2; die "gallery build failed"; }
+  || { bash "$tree/scripts/stamp-build.sh" --reset; tail -30 "$stage/build.log" >&2; die "gallery build failed"; }
+bash "$tree/scripts/stamp-build.sh" --reset
 cp "$tree"/src/demos/gallery/locales/*.ftl "$g/locales/"
 cp "$tree/LICENSE.md" "$g/"
 cat > "$g/run.sh" <<'SH'
