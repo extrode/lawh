@@ -38,6 +38,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   controls inside one, so a section no longer runs into the next heading. Golden `gallery-en` re-recorded.
 - The gallery asks for ticks only while its progress bar shows (now-public `Ui.onScreen`) and motion is allowed, so
   it no longer lays out and paints at the tick rate while idle with the bar out of view.
+- A text area asks no caret-blink wakes while its caret line is scrolled out of the area's own view (it tested the
+  area's box, not the caret line's row).
 
 ## [0.1.0] — 2026-12-18
 
