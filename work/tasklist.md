@@ -96,4 +96,4 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   2026-12-16 (`feat/p12-window-calls`): tests/platform-window-calls.test.byn; natively, the title, the alert and its reply,
   and the save panel were seen on screen; accepting or cancelling a panel was not driven (the display was asleep)
 
-- [ ] P13 UI tests, one way (spec `docs/specs/014-ui-test-kit/`, owner 2026-12-17): `UiTest.live` over the app's own `run`, `el` finder, auto-waiting checks, one failure report, replay steps; headless first, native checks stay — done when: `014-tasks.md` T1–T11 are ticked and A1–A9 hold
+- [x] P13 UI tests, one way (spec `docs/specs/014-ui-test-kit/`, owner 2026-12-17): `UiTest.live` over the app's own `run`, `el` finder, auto-waiting checks, one failure report, replay steps; headless first, native checks stay — done when: `014-tasks.md` T1–T11 are ticked and A1–A9 hold
