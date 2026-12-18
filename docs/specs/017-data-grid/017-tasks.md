@@ -151,6 +151,8 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   L054–L056; response in the plan.
 - [x] T1c Third review fixes (NO-GO, four points): R46's build (group as a partition, the wide rank lane in the
   slab, equal-prefix runs), R45 and R37 key memory, R58 current state at apply; response in the plan.
+- [x] T1d Visible-first sort: decision 009, R44, R46, R58, plan "Visible-first sort", tasks T8d, T9b, T10d, T23c
+  (the owner's direction; **pending review** by Neon).
 - [ ] T2a Laws L054–L056 as `docs/laws/<NNN>-<slug>.md`, `status: proposed` (scope `src/kit/ui/control/grid-keys.byn`,
   `grid-order.byn`).
 - [ ] T3a Streaming CSV reader for the demo (RFC 4180, UTF-8, batches of ≥ 1 screen of rows into `rowsChanged`), and
@@ -173,8 +175,18 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
 - [ ] T8c Upkeep: pending runs per frozen chunk, tick merges (tie column first, `tieRank` rewritten, then the shown
   column), key change by chunk copy, compaction and merge, stale columns rebuilt in place. Proves R48, L055 under
   random append and rename scripts; records the memory abandoned per rename on 0.5.6.
+- [ ] T8d (pending review) `GridOrder.firstScreen` and `sortState` (decision 009), after T8 (and T8a for chunk
+  skipping): one pass with one or two bounded heaps (≤ 128) and a before-count, filter bits and group counts in the
+  pass, chunks visited by bound; `gridSyncSortRows`. No change to T8's `sort`, `filter`, `remap`. Tests: against a
+  full reference sort, the first screen's ids, `before` and `count` are exact for 1k random scripts (ascending,
+  descending, groups, filter, ties, text with shared prefixes, active row anywhere); chunks in arrival order are
+  mostly skipped (visit count); no allocation per call. Records `first_screen_ms` at 1M and 10M per key type.
 - [ ] T9a Pool jobs for builds and merges (one per column, latest generation wins), background build of name,
   modified and size after a load, inline threshold for cached arranges. Proves R44 (UI handler ≤ 12 ms meanwhile).
+- [ ] T9b (pending review) Cancellable visible-first builds: the shared sort generation checked every 64k rows and
+  per bucket, progress through `TaskProgress`, the first-screen job ahead of the build at 10M, a reversal not
+  cancelling. Tests: a newer click stops a running 10M build within 2 ms (pool idle measured); no stale result
+  taken (L032); progress monotone to n.
 - [ ] T10c Reorders and streaming in the grid: `ui.gridReorder`, `ICells.rowId` keying the window cache, the
   generation check with inline re-remap, the top-row anchor, sorting during a stream. Tests: R58's test (1M rows in
   100 shuffled batches into a name-sorted view; selected, anchor, active and editor model ids, editor text and caret
@@ -182,6 +194,17 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   its application is kept; a scroll, an editor opened and an edit cancelled in that gap are kept, with hover under
   the pointer (R58, third review); the first frame after the first batch. Proves R50, R58, L056 (fuzz); records
   `reorder_ms`.
+- [ ] T10d (pending review) The provisional view in the grid: `RowKind.pending`, placeholder paint and the
+  "Sorting…" run, the scroll range and offset from the first reorder (active row kept or a third from the top, else
+  the top), held moves and selections on pending rows, queued type-select, copy and drag, the busy mark after
+  300 ms, the final landing. Tests: no `ICells` call for a pending row; no pixel change at the final landing when
+  not scrolled (golden); Page Down onto placeholders then landing selects the right model row; a ⇧-click across
+  the boundary resolves to the reference range; sync path under 50,000 rows shows no provisional frame. Proves
+  R44's first-screen row (`first_screen_ms`, click to drawn frame); hands-on 12.
+- [ ] T23c (pending review) After T23a and T23b: placeholder rows published with cells reading "Sorting"
+  (catalog), the row count unchanged during a build; `AxNote` gets an announcement (`AXAnnouncementRequested`), and
+  the grid posts "Sorted by <column>" at the final landing of a visible-first sort only. Tests: recording `IAxSink`
+  (one announcement per async sort, none for a sync one); hands-on 12's VoiceOver line.
 - [ ] T11a Cell decorations (`marks`: icon, bar, dots) in `grid-paint` and the window cache, LTR and RTL goldens, R7
   cut with decorations. Proves R54.
 - [ ] T12c Growing column and density: leftover width, `grow` cleared by a drag, row-height and font changes keeping
