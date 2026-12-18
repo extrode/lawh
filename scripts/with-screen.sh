@@ -1,8 +1,35 @@
 #!/usr/bin/env bash
 # what: run a command that needs the screen (native gates, GUI benches, real mouse or keys) while holding a machine-wide
 #       lock, so two such runs never spoil each other. Waits for the lock; refuses an asleep or locked screen.
-# use:  bash scripts/with-screen.sh <command> [args...]        e.g. bash scripts/with-screen.sh bash scripts/ui-check-macos.sh
+#       --watching: for runs while the owner uses the machine. Exports LAWH_OFFSCREEN=1 (every Lawh window outside all
+#       screens, the app never active; kit.platform.macos offscreen.byn) and refuses a command whose script posts global
+#       input (scripts/ax/fling.swift, an axprobe drag, CGEventPost or CGWarpMouse). Which gates hold off-screen:
+#       docs/conventions.md, "Native runs while the owner works". Stop a run with scripts/screen-stop.sh.
+# use:  bash scripts/with-screen.sh [--watching] <command> [args...]   e.g. bash scripts/with-screen.sh bash scripts/ui-check-macos.sh
 set -euo pipefail
+watching=0
+if [[ "${1:-}" == "--watching" ]]; then watching=1; shift; fi
+[[ $# -gt 0 ]] || { echo "use: with-screen.sh [--watching] <command> [args...]" >&2; exit 2; }
+if [[ $watching == 1 ]]; then
+  # Global input moves the owner's pointer or types into their app. Look at the command's words and any file it names.
+  global='fling|(axprobe|probe)"? drag|CGEventPost\(|\.post\(tap|CGWarpMouse|cghidEventTap'
+  # A script whose global input is opt-in names the flag in a `# watching-global: <flag>` line; it is refused only
+  # with that flag.
+  for a in "$@"; do
+    hit=""
+    if [[ "$a" =~ $global ]]; then hit="$a"
+    elif [[ -f "$a" ]]; then
+      flag=$(sed -n 's/^# watching-global: *//p' "$a" | head -1)
+      if [[ -n "$flag" ]]; then
+        for b in "$@"; do [[ "$b" != "$flag" ]] || hit="$flag"; done
+      else
+        hit=$(grep -nE "$global" "$a" | head -1 || true)
+      fi
+    fi
+    [[ -z "$hit" ]] || { echo "with-screen --watching: refused, $a posts global input ($hit)" >&2; exit 3; }
+  done
+  export LAWH_OFFSCREEN=1
+fi
 lock=/tmp/screen-runner.lock
 while ! mkdir "$lock" 2>/dev/null; do
   holder=$(cat "$lock/pid" 2>/dev/null || true)
@@ -13,4 +40,7 @@ echo $$ > "$lock/pid"
 trap 'rm -rf "$lock"' EXIT
 state=$(osascript -l JavaScript -e 'ObjC.import("CoreGraphics");$.CGDisplayIsAsleep($.CGMainDisplayID())+" "+(ObjC.deepUnwrap($.CGSessionCopyCurrentDictionary())["CGSSessionScreenIsLocked"]||0)')
 if [[ "$state" != "0 0" ]]; then echo "with-screen: screen asleep or locked ($state)" >&2; exit 4; fi
+if [[ $watching == 1 ]]; then
+  echo "with-screen: watching mode (pid $$): windows off-screen, no focus taken; stop with bash scripts/screen-stop.sh: $*" >&2
+fi
 caffeinate -dimsu "$@"

@@ -1,7 +1,7 @@
 # 009 — Visible-first sort: the right first screen at once, the full order in the background
 
 Date: 2026-12-18. Status: accepted (owner's direction). Neon's review (NO-GO, five points) and second
-re-review (NO-GO, two points) are answered at the end; the fixes are **pending re-review**. Spec 017 R44, R46, R48, R58; plan "Visible-first sort";
+re-review (NO-GO, two points) are answered at the end; the fixes are **reviewed: GO (2026-12-19)**. Spec 017 R44, R46, R48, R58; plan "Visible-first sort";
 tasks T8d, T9b, T9c, T10d, T23c.
 
 ## Context
@@ -165,3 +165,10 @@ Each point was checked against this record and the plan's "Visible-first sort" a
 |---|---|---|---|---|
 | 1 | The pack reads `tieRank` while a tie merge rewrites it in place; pinning the slab protects only the gather | **Valid** (High) | Option "hold": no tie merge (tick or rename) starts while a first-screen pass or a pack reads `tieRank`, and those wait for a tie merge in flight; n₀ is fixed when the pack starts. Memory: none (the double buffer would cost 4 B a row, 40 MB at 10M). Time: only while streaming, ≤ one tie merge or one pack (≈ 10 ms at 1M, ≈ 0.1 s at 10M). Decision 2, R46, R48, plan, T9c | Nothing on the race. It is wider than the pack, though: the first-screen pass compares tie ranks too, inline on the UI thread at 1M, so it is held the same way |
 | 2 | A mid-build reversal leaves view-row holds from the old direction | **Valid** (Low) | View-row holds dropped on a mid-build reversal; model-id and hidden-id selections kept; provisional viewport recomputed from the anchor, else the top. Decision 2, R58, plan, T10d | Nothing. The holds can't be mirrored instead: groups and the tie key keep their order under reversal (R47) |
+
+## Final review (Neon, 2026-12-19): GO, with two conditions
+
+- **Never block-wait on the UI thread.** "Waits for that merge to land" is a deferral: the waiting first-screen pass
+  runs in the tie merge's landing callback. A blocking wait would deadlock, because the merge lands on the UI thread.
+- **No starvation.** When a tie merge lands, `GridOrder` runs a waiting first-screen pass or pack before the next
+  tick's tie merge. Both are finite, so neither starves the other. T9c's job trace checks this order.
