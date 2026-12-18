@@ -19,6 +19,7 @@
 #       bottom-right corner through 3 sizes; each capture taken mid drag keeps the controls top left, unstretched.
 #
 #   BAYAN=<bayan with extern c> scripts/look-check-macos.sh [--live-drag]   # 0 = all hold, 1 = a check failed, 2 = cannot run
+# watching-global: --live-drag
 #
 # Needs an unlocked screen, and Accessibility and Screen Recording permission for the terminal; without them it exits
 # 2 and says which. The Tab walk's window is a plain one: it comes to the front for its few seconds, and typing then
