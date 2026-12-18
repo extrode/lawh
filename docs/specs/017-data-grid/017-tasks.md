@@ -41,9 +41,14 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   headless (not yet the gate).
 - [ ] T9 `GridOrder` on the compute pool: `ITaskWork` types, `serveCompute`, 100k inline threshold, stale result
   dropped. Proves R19 (≤ 200 ms sort, ≤ 20 ms filter at 1M; UI handler ≤ 12 ms meanwhile), L032 for grid tasks.
-- [ ] T10 `grid-window.byn` and `GridRunCache` over a fake shaper: window shift on scroll and on append, fill only new
+- [x] T10 `grid-window.byn` and `GridRunCache` over a fake shaper: window shift on scroll and on append, fill only new
   cells, LRU bound, collision check. Proves R5, R41 (cache side), L040, L034 (text calls and shapes equal at 1k and
   1M).
+  Built as `GridWindow.frame(ref geo, by: order, through: cells, as: shaper)` over `FakeTextShaper`: rings of rows
+  (sized by the viewport, so appends never regrow it) and columns; a slot is held while its row key and model column
+  match (`rowKey` is the seam for T10c's `ICells.rowId`); `entered` lists the filled cells for T11/T12b damage. The
+  run cache never evicts a run used this `epoch` (the cells on screen). The per-width ellipsis cut is left to T11.
+  Tests `tests/control-grid-window.test.byn`.
 - [x] T10a (with T10b, built once as spec 018 T2b, which also reuses the presenter's run lists and stops
   copying unchanged primitives; tick both specs; T10a's part done, T10b and the rest of 018 T2b open) Renderer damage
   rects: `PaintInput.damage: List<Rect>?` (`render/paint.byn`). On a paint-only change with
