@@ -25,6 +25,7 @@ Edit this file; never edit the shim.
 | `work/todo.md` | Unscheduled backlog. Out-of-scope findings land here | Repo |
 | `work/milestones.md` | Where the project is going. Coarse, rarely edited | Repo |
 | `budget/` | Perf baselines written by `scripts/budget-macos.sh` | Repo |
+| `native-twins/` | Native twins of the gallery per OS (AppKit, SwiftUI; GTK 4, WinUI later) for `scripts/parity-check-<os>.sh`, spec 016 | Repo |
 | `work/archive/` | Completed tasklists, `YYYY-MM-DD-<slug>.md`, one per shipped body of work | Repo |
 | `docs/specs/<NNN>-<slug>/` | `<NNN>-{spec,plan,tasks}.md` for durable work | Per spec |
 | `docs/plans/2026-12-09-<NNN>-<slug>.md` | Approved plans with no spec | Per plan |

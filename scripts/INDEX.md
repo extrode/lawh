@@ -57,6 +57,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/look-check-macos.sh` | real-window checks of driver/look from outside the process (docs/architecture/004-ui-testing.md, "Outside |
 | `scripts/native-check.sh` | checks kit.platform's native backend (Bayān FFI, src/kit/platform/macos/appkit.byn) against the Swift stand-in host: |
 | `scripts/native-rounded-macos.sh` | spec 011 T10 native rounded corners: builds driver/rounded (one fillRoundedRect through the AppKit host: a |
+| `scripts/parity-check-macos.sh` | native parity, spec 016 (macOS slice): Lawh's controls gallery against its AppKit and SwiftUI twins |
 | `scripts/perf-check.sh` | memory and speed release gate: measures each metric in testdata/perf/budgets.txt and fails any over its |
 | `scripts/release-check.sh` | every release gate on the checked-out commit (plan docs/plans/2026-12-18-010-release-0-1-0.md): the full |
 | `scripts/release/cut.sh` | prepares release X.Y.Z in the working tree (docs/releasing.md): CHANGELOG.md's `## [Unreleased]` body becomes |

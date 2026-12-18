@@ -1,0 +1,90 @@
+// The SwiftUI twin of Lawh's controls gallery (demo/gallery, src/demos/gallery/gallery.byn): the same controls, sizes
+// and texts in SwiftUI views, hosted in an NSWindow (NSHostingView) so the shared flags and scripted run of
+// shared/twin.swift apply as they do to the AppKit twin. SwiftUI has no stand-alone scroll bar; that control is
+// missing here, and the AX comparison shows it. Build: native-twins/macos/build.sh.
+import AppKit
+import SwiftUI
+
+final class Model: ObservableObject {
+    @Published var status: String
+    @Published var name = "hello"
+    @Published var notes = "line one\nline two"
+    @Published var wrap = false
+    init(_ ready: String) { status = ready }
+}
+
+struct GalleryView: View {
+    let c: Catalog
+    @ObservedObject var m: Model
+
+    func press() { m.status = c.t("status-event", ["event": "press"]) }
+
+    func section<V: View>(_ key: String, @ViewBuilder _ body: () -> V) -> some View {
+        VStack(alignment: .leading, spacing: 8) { Text(c.t(key)); body() }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(c.t("heading"))
+                ForEach(["switch-english", "switch-arabic", "switch-pseudo-long", "switch-pseudo-rtl"], id: \.self) { k in
+                    Button(c.t(k), action: press)
+                }
+            }
+            .padding(.horizontal, 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    section("section-text") {
+                        Text(c.t("sample-label")).fixedSize(horizontal: false, vertical: true)
+                        TextField(c.t("field-name"), text: $m.name).accessibilityLabel(c.t("field-name"))
+                        TextEditor(text: $m.notes).frame(height: 70).border(Color.secondary)
+                            .accessibilityLabel(c.t("area-notes"))
+                    }
+                    section("section-choices") {
+                        Button(c.t("button-press"), action: press)
+                        Toggle(c.t("checkbox-wrap"), isOn: $m.wrap).toggleStyle(.checkbox)
+                        Button(kitWords[c.rtl ? "ar" : "en"]!["undo"]!, action: press)
+                    }
+                    section("section-media") {
+                        HStack(spacing: 8) {
+                            Rectangle().fill(Color.primary).frame(width: 12, height: 12).padding(2)
+                                .accessibilityElement().accessibilityAddTraits(.isImage).accessibilityLabel(c.t("icon-name"))
+                            Image(nsImage: checkerboard()).accessibilityLabel(c.t("image-name"))
+                            Rectangle().fill(Color(nsColor: canvasFill)).border(Color(nsColor: canvasBorder))
+                                .frame(width: 64, height: 32)
+                                .accessibilityElement().accessibilityAddTraits(.isImage).accessibilityLabel(c.t("canvas-name"))
+                        }
+                    }
+                    section("section-collections") {
+                        List(1...20, id: \.self) { n in Text(c.t("list-row", ["number": String(n)])) }
+                            .frame(height: 130)
+                        HSplitView { Text(c.t("pane-first")).frame(maxWidth: .infinity); Text(c.t("pane-second")).frame(maxWidth: .infinity) }
+                            .frame(height: 60)
+                    }
+                    section("section-feedback") {
+                        ProgressView(value: 0.0).frame(width: 200)
+                        ProgressView().controlSize(.small)
+                    }
+                    section("section-overlays") {
+                        Button(c.t("open-menu"), action: press)
+                        Button(c.t("open-tip"), action: press)
+                        Button(c.t("open-dialog"), action: press)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
+            }
+            Text(m.status).padding(.horizontal, 12).padding(.vertical, 2)
+        }
+        .padding(.top, 12)
+        .environment(\.layoutDirection, c.rtl ? .rightToLeft : .leftToRight)
+    }
+}
+
+let options = TwinOptions.parse(CommandLine.arguments)
+let catalog = Catalog(options)
+let model = Model(catalog.t("status-ready"))
+let view = NSHostingView(rootView: GalleryView(c: catalog, m: model))
+let host = TwinHost(options, title: catalog.t("window-title"), content: view)
+host.run()
