@@ -53,7 +53,7 @@ launch() { local f=$1; case $e in   # echoes the window owner for winwait: a nam
               -e "$A/helix/helix-25.07.1-aarch64-macos/hx" "$f" >/dev/null 2>&1 & echo pid=$! ;;
   esac; }
 quit() { case $e in
-  midad) pkill -x midad ;; zed) pkill -f "$A/Zed.app" ;; vscode) pkill -f "$P/vscode" ;;
+  midad) pkill -x midad ;; zed) pkill -f "$A/Zed.app" ;; vscode) pkill -9 -f "MacOS/Code --user-data-dir $P/vscode"; pkill -9 -f "user-data-dir=$P/vscode" ;;
   sublime) pkill -x sublime_text; pkill -f plugin_host ;; textedit) pkill -x TextEdit ;; coteditor) pkill -x CotEditor ;;
   lapce) pkill -f "Lapce.app" ;; xcode) pkill -x Xcode ;; rhun) pkill -f rhun.app ;;
   helix) pkill -f "helix-25.07.1-aarch64-macos/hx"; pkill -f "Ghostty.app/Contents/MacOS/ghostty --config-default-files=false" ;; esac; sleep 1.5; }
