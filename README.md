@@ -92,3 +92,11 @@ default. It remains only for `scripts/demo-macos.sh --stdio-host`, `scripts/host
 
 Agent instructions are in `AGENTS.md`. Current work is in `work/status/current.md`. Shipped changes are in
 `CHANGELOG.md`.
+
+## License
+
+Lawh is under the Islamic Software License, NonCommercial (ISL-NC) 1.2. Personal use, study, teaching, non-profit
+research and registered charities' non-commercial work are free. Any commercial use, including use inside a
+for-profit business and shipping an app built on Lawh that is sold or monetized, needs a separate commercial license
+from Extrode. This is a source-available license with ethical restrictions, not OSI-approved open source. See
+[LICENSE.md](LICENSE.md).
