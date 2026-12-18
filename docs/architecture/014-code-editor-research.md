@@ -18,7 +18,7 @@ syntax, LSP, folding, IME, a minimap and diff. All of it can be built from MIT/A
 Report: `benchmarks/reports/2026-12-18-editor-r2.md`. New this round: the official Zed 1.33 release, Lapce 0.4.6,
 CotEditor 7.2.1, Helix 25.07.1 (all release binaries), rhun 0.20.1 and Xcode, and Midad on Lawh's dev. Cold run
 kept, then 3 warm runs (median, p95). Monaco on its own (npm at ~6 KB/s) and xi-editor (no front end built) did not
-run. The round stopped at its time box with only the open bench done.
+run. Six sessions measured open, typing, scrolling, find and replace, cursors, undo, memory and part of the correctness checks.
 
 | Metric (ts-100k unless said) | Best product, number | Midad | Midad vs best |
 |---|---|---|---|
@@ -31,20 +31,26 @@ run. The round stopped at its time box with only the open bench done.
 | Typing to screen, large file | Midad 32.6 ms in ts-10m (highlighted rivals: rhun 37.9, VS Code 34.7 with a 996 ms max, CotEditor 63.0, Lapce 89.1); big-200m (plain text): Midad 32.8, TextEdit 33.1, rhun 38.0, Zed 39.6, Sublime 43.9, CotEditor 411.8; VS Code's 765 is likely a probe error (report) | 32.6–32.8 ms | best; Midad doesn't highlight, so this favors it |
 | Scroll fling, dropped frames in ~1.8 s at 60 Hz (ts-100k / big-200m) | Zed 0 / 1, rhun 0 / 0, CotEditor 1 / 0 (Sublime 12 / 1, VS Code 30 / 0) | 5 / 2 | close; behind Zed and rhun on the small file |
 | Scrollbar drag, dropped frames | Midad and Sublime 0 / 0 (rhun 2 / 3, VS Code 35 / 8, TextEdit 88 / 87; Zed and CotEditor not measured, probe missed the thumb) | 0 / 0 | tied best |
-| 904 cursors (all `items` in ts-100k), type one key: first frame | rhun 59.8 ms (512 cursors, its cap), Midad 66.7 ms (904), Sublime 72.3 ms (904; last frame 1372 ms) | 66.7 ms, last frame the same | close to best; Zed aborted (window never still), VS Code and CotEditor keys stayed in the find widget (flow fixed, not re-run) |
-| Undo ~10k edits (904 cursors × 11 keys) to the original | Midad 1 press, 76 ms; Sublime 2 presses, 248 ms; CotEditor 285 ms | 76 ms | best measured |
-| Find `WARN` in 200 MB (Return to last frame) and replace all | Midad: find 30 ms, replace shown in the next frame, file verified. Others partial: Sublime replace 978 ms and CotEditor 1544 ms to last frame (counts unverified); Zed busy for the 60 s cap; VS Code 316 ms; TextEdit no effect seen | find 30 ms, replace within 1 frame | best measured; rivals' counts still unverified |
-| Memory after 2 min of scripted editing (2-minute version), ts-100k | Midad 19 → 22 MB (Zed 815 → 915 MB; others not run yet) | 19 → 22 MB | best measured |
-| Bidi caret, ZWJ, CRLF, IME, VoiceOver | round 1 only (bidi by eye) | bidi visual; no IME | IME missing |
+| 904 cursors (all `items` in ts-100k), type one key: first frame | Zed 52.8 ms (904), rhun 59.8 ms (512 cursors, its cap), Midad 66.7 ms (904), Sublime 72.3 ms (904; last frame 1372 ms), VS Code 78.3 ms (904; last 862 ms), CotEditor 341.9 ms (904) | 66.7 ms, last frame the same | behind Zed by 14 ms on the first frame; Midad is the only one whose last frame is also its first (Zed and rhun repaint, so their last frame is unknown) |
+| Undo ~10k edits (904 cursors × 11 keys) to the original | Midad 1 press, 76 ms; Sublime 2 presses, 248 ms (Zed and CotEditor not restored in 4 presses; VS Code interrupted) | 76 ms | best measured |
+| Find `WARN` in 200 MB (Return to last frame) and replace all | Midad: find 30 ms, replace shown in the next frame, file verified. No rival verified: Sublime 978 ms and CotEditor 1544 ms to last frame, VS Code 316 ms, Zed 510 ms to first frame, all with 0 `WRN` in the saved file; TextEdit no effect seen | find 30 ms, replace within 1 frame | best measured; rivals' replace counts unverified |
+| Memory after 2 min of scripted editing (ts-100k), before → after | Midad 19 → 22 MB (rhun 151 → 154, TextEdit 146 → 141, Sublime 165 → 195, CotEditor 1602 → 703, Zed 815 → 915, VS Code 3136 → 3493) | 19 → 22 MB | best, by 6× or more |
+| Bidi caret, ZWJ, CRLF, IME, VoiceOver (Midad, Zed, Sublime; VS Code bidi only) | Logical bidi walk: Zed, Sublime, VS Code. ZWJ one cluster: Midad, Zed (Sublime ⌫ splits it). CRLF kept: all three. IME: probe failed for all (no verdict). AX text: none of the three | bidi walk off by one char (not logical), ZWJ ok, CRLF ok, AX text area with empty value | behind on bidi caret and AX; ZWJ and CRLF tied best |
 
-**Does "grow Midad" still hold?** On what round 2 measured, yes: Midad opens fastest and smallest and sits idle at
-0%. But that is the cheap half of an editor. Midad does no highlighting, LSP or folding, so its open times are not
-like for like with Zed, Lapce, rhun or VS Code, and of the
-metrics where an editor is felt, typing to glass and scrolling are now measured: Midad is tied best on typing
-(32.8 ms, no highlighting) and on scrollbar drag (0 dropped frames), and close on fling (5 / 2 dropped against
-Zed's 0 / 1). Big-file search, multi-cursor, undo and IME are still unmeasured. rhun is the closest real code editor (336 ms window,
-677 ms settled, 152 MB, with LSP and extensions) and should be the bar Midad is measured against next. The call is
-not yet objective: it stands on open time and memory alone until round 3 measures typing, scroll and correctness.
+**Does "grow Midad" still hold?** Yes, on everything measured so far, with two exceptions that are work to do,
+not reasons to switch. Midad is best or tied best on open time, footprint, idle CPU, typing to the screen, scrollbar
+drag, 200 MB find and replace (the only one whose replace is verified in the saved file), undo of 10k edits, and
+memory after 2 minutes of editing (19 → 22 MB against 141–3493 MB for the rest). It is close on fling scrolling and
+on the first frame with 904 cursors (66.7 ms against Zed's 52.8 ms). It is behind on two: its bidi caret walk isn't
+the logical one Zed, Sublime and VS Code use (off by one character after an RTL run), and VoiceOver gets an empty
+text area. Both are Midad bugs to fix, and no rival does AX well either. The caveat stays: Midad does no
+highlighting, LSP or folding, so open, typing and memory are not like for like with Zed, rhun or VS Code.
+
+**Still unmeasured:** Japanese IME on every editor (the probe doesn't drive Kotoeri); the correctness checks on
+CotEditor, TextEdit, rhun, Lapce, Xcode and most of VS Code; whether Midad's bidi walk is a correct visual walk;
+replace-all counts for every rival (Zed, Sublime, CotEditor, VS Code and TextEdit saved files show no `WRN`);
+undo to the original for Zed, CotEditor and VS Code; memory after 10 minutes; Monaco alone and xi-editor; a
+highlighted Midad against highlighted rivals. rhun stays the bar for round 3.
 
 ## Test files (`gen-files.sh`)
 
