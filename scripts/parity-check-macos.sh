@@ -30,7 +30,9 @@ lawh=${LAWH_GALLERY:-}
 if [[ -z $lawh ]]; then
   bayan=${BAYAN:-$(command -v bayan || true)}
   [[ -n $bayan ]] || { echo "parity-check: no bayan; set BAYAN" >&2; exit 2; }
-  "$bayan" build demo/gallery/main.byn -o "$dir/gallery" >>"$log" 2>&1 || { tail -20 "$log" >&2; echo "parity-check: cannot build the gallery" >&2; exit 1; }
+  bash scripts/stamp-build.sh
+  "$bayan" build demo/gallery/main.byn -o "$dir/gallery" >>"$log" 2>&1 || { bash scripts/stamp-build.sh --reset; tail -20 "$log" >&2; echo "parity-check: cannot build the gallery" >&2; exit 1; }
+  bash scripts/stamp-build.sh --reset
   lawh=$dir/gallery
 fi
 bash native-twins/macos/build.sh "$dir" || exit 1

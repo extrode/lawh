@@ -53,7 +53,9 @@ log=$dir/build.log
 for d in button field; do
   "$bayan" build "driver/$d/main.byn" -o "$dir/$d" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "driver-latency: cannot build driver/$d" >&2; exit 1; }
 done
-"$bayan" build demo/gallery/main.byn -o "$dir/gallery" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "driver-latency: cannot build demo/gallery" >&2; exit 1; }
+bash scripts/stamp-build.sh
+"$bayan" build demo/gallery/main.byn -o "$dir/gallery" >>"$log" 2>&1 || { bash scripts/stamp-build.sh --reset; tail -30 "$log" >&2; echo "driver-latency: cannot build demo/gallery" >&2; exit 1; }
+bash scripts/stamp-build.sh --reset
 [[ $build_only -eq 0 ]] || { echo "built $dir/button $dir/field $dir/gallery"; exit 0; }
 
 # script <step> <count> [<setup>]: the steps joined by wait:30, after the setup

@@ -34,7 +34,9 @@ app=${LAWH_GALLERY:-}
 if [[ -z "$app" ]]; then
   bayan=${BAYAN:-$(command -v bayan || true)}
   [[ -n "$bayan" ]] || { echo "driver-resize-macos.sh: set BAYAN to a bayan with extern c" >&2; exit 2; }
-  "$bayan" build demo/gallery/main.byn -o "$dir/gallery" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "driver-resize: cannot build the gallery" >&2; exit 1; }
+  bash scripts/stamp-build.sh
+  "$bayan" build demo/gallery/main.byn -o "$dir/gallery" >>"$log" 2>&1 || { bash scripts/stamp-build.sh --reset; tail -30 "$log" >&2; echo "driver-resize: cannot build the gallery" >&2; exit 1; }
+  bash scripts/stamp-build.sh --reset
   app=$dir/gallery
 fi
 swiftc -O scripts/ax/axprobe.swift -o "$dir/axprobe" >>"$log" 2>&1 \
