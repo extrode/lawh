@@ -12,7 +12,8 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   check` of a probe, no window); post the "lend a borrow to callbacks" ask (plan "AX and IME callbacks", draft
   line) to the board and `~/Developer/ikhbat.org/handoff/`. The owner enacts the laws.
 - [ ] T2b Renderer prerequisites, **shared with spec 017** (this is 017 T10a and T10b; tick them there too):
-  - 017 T10a: `PaintInput.damage` rects, the headless whole-versus-damage compare, `LAWH_DAMAGE_CHECK` in tests;
+  - 017 T10a: `PaintInput.damage` rects, the headless whole-versus-damage compare, `LAWH_DAMAGE_CHECK` in tests; **done**
+    (`tests/render-damage.test.byn`; grid wiring waits for grid paint);
   - 017 T10b: `grid_record_us` and `grid_present_us` recorded first, `PaintInput.contained`, batched runs, numbers
     after;
   - `present.byn:164-180`: the `glyphs` and `points` lists become presenter fields cleared per run (no list made

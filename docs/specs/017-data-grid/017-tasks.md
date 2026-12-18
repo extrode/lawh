@@ -18,7 +18,7 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   apps need it too; checked by `tests/grid-data.test.byn` (23 cells).
 - [x] T4 `grid.byn` types only: `ICells`, `CellStyle`, `GridColumn`, `ColumnKind`, `SortMark`, `RowKind`,
   `GridSelection`, `UiGrid`; a counting fake `ICells` in `tests/`. No behavior.
-- [ ] T5 `grid-geometry.byn`: row range (reusing `uiListVisible`, `uiListStart`), column prefix sums, binary search,
+- [x] T5 `grid-geometry.byn`: row range (reusing `uiListVisible`, `uiListStart`), column prefix sums, binary search,
   the five band rects, RTL mirror, hit test (band, cell, header, divider, gutter), RTL-mirrored drag directions for
   resize and reorder. Proves R2, R3, R4, R30 (geometry and drags), L036 (rects).
 - [ ] T6 `grid-select.byn`: click, ⇧, ⌘ (both modes), drag, ⌘A, right click (R39's select-first rule), keys of R13
@@ -40,8 +40,9 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
 - [ ] T10 `grid-window.byn` and `GridRunCache` over a fake shaper: window shift on scroll and on append, fill only new
   cells, LRU bound, collision check. Proves R5, R41 (cache side), L040, L034 (text calls and shapes equal at 1k and
   1M).
-- [ ] T10a (with T10b, built once as spec 018 T2b, which also reuses the presenter's run lists and stops
-  copying unchanged primitives; tick both specs) Renderer damage rects: `PaintInput.damage: List<Rect>?` (`render/paint.byn`). On a paint-only change with
+- [x] T10a (with T10b, built once as spec 018 T2b, which also reuses the presenter's run lists and stops
+  copying unchanged primitives; tick both specs; T10a's part done, T10b and the rest of 018 T2b open) Renderer damage
+  rects: `PaintInput.damage: List<Rect>?` (`render/paint.byn`). On a paint-only change with
   `damage` set, `Renderer.render` appends the rects, cut by the node's clip, instead of the old and new extents
   (`recorder.byn:244-250`); geometry changes, first records and removals keep extents. Tests: a headless
   whole-versus-damage-only compare over random rect edits; a too-small rect is caught. Wire `LAWH_DAMAGE_CHECK=1`
