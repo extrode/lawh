@@ -74,8 +74,11 @@ case $case in
         dump=$("$B/actprobe" menus $pid Find); printf '== %s coteditor Find menu\n%s\n' "$(date +%T)" "$dump" >> "$R/bench/results/r2-ax-dumps.log"
         item=$(printf '%s\n' "$dump" | awk '/^[^ ]/{top=$0} /Select All/{ if ($0 ~ /^ /) { sub(/^ +/, ""); print top ">" $0 } else print; exit }')
         [ -z "$item" ] && { out "select-all item not in the Find menu (dump in r2-ax-dumps.log)"; exit 0; }
-        k cmd+f sleep:600 text:items sleep:300 "menu:Find>$item" sleep:800 >/dev/null ;;
-      vscode) k cmd+f sleep:600 text:items enter sleep:300 cmd+shift+l sleep:1500 >/dev/null ;;   # no Escape first
+        # Escape closes the find panel and gives the keys back to the document; the selections stay
+        k cmd+f sleep:600 text:items sleep:300 "menu:Find>$item" sleep:800 esc sleep:400 >/dev/null ;;
+      vscode) # ⌥Return in the find widget: "Select All Occurrences of Find Match", which also moves the keys to the editor
+              # (⇧⌘L from the widget selected them but left the keys in the widget: the typed x went there)
+              k cmd+f sleep:600 text:items sleep:300 alt+enter sleep:1500 >/dev/null ;;
       sublime|midad) k cmd+f sleep:600 text:items enter sleep:300 esc sleep:300 ctrl+cmd+g sleep:1500 >/dev/null ;;
       *) k cmd+f sleep:600 text:items enter sleep:300 esc sleep:300 cmd+shift+l sleep:1500 >/dev/null ;;
     esac
