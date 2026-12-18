@@ -26,5 +26,5 @@ echo "verify	$e	$fn	settle_wait=${waited}ms	rect=$rect	$keys"
 for k in 1 2 3; do
   at=$(echo "$keys" | sed -E "s/.*k$k@([0-9]+)ms.*/\1/")
   ss=$(python3 -c "print(max(0,$at/1000))")
-  ffmpeg -loglevel error -y -ss "$ss" -i "$mov" -t 2.4 -vf "fps=10,crop=iw/2:ih:0:0,scale=700:-1,drawtext=text='%{pts\:hms}':x=5:y=5:fontcolor=red:fontsize=18,tile=2x12" -frames:v 1 "$out/verify-$e-$fn-k$k.png"
+  ffmpeg -loglevel error -y -ss "$ss" -i "$mov" -t 2.4 -vf "fps=10,crop=iw/2:ih:0:0,scale=700:-1,tile=2x12" -frames:v 1 "$out/verify-$e-$fn-k$k.png"
 done
