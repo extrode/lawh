@@ -99,6 +99,13 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   defaults), `copiesOnly`, events `selection`, `command`, `scrolled`, `contextMenu`, `imeState`, `submit`,
   `change`; the spec 006 catalogue as UiTest scripts through the view in `.document` mode, every convention.
   Proves R10–R12 end to end.
+  - Partly done: `textview-input.byn` `uiHandle(ref ui, from:, to:, through:, by:, as:)` (focused view for keys, text and
+    IME; view under the pointer for press, scroll, secondary press; pressed view for drag and release; the rest and
+    unused keys to `Ui.handle`); ⌃O's move runs after its `textChanged` (`TextEditing.follow`); up/down walk wrapped
+    rows (`TextSelections.wrapWidth`); `tests/control-textview-input.test.byn`. Left: the full 006 catalogue per
+    convention as UiTest scripts through the view (covered per caret by T6/T7 tests, here by samples only); pointer y
+    with wrap counts earlier lines as one row; `Ui.textChanged` takes any change as the pending request's (no source
+    revision check).
 - [ ] T12c Platform text transfer: clipboard writes and reads of large text without a Bayān `string` per copy
   (bytes from the source in slices into the pasteboard), a 200 MB copy and paste in the fake host; then
   **screen**: drag and drop between apps (NSDraggingSource from a selection, NSDraggingDestination for text
