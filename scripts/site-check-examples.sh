@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# what: compile the whole-file Bayān examples on the website (site/content) against this Lawh.
+# use:  bash scripts/site-check-examples.sh
+#
 # Compiles the whole-file Bayān examples in site/content: every ```swift block whose first line is a path comment
 # (`// src/hello/hello.byn`, `// tests/hello.test.byn`) becomes that file in tmp/site-examples-auto/, a throwaway
 # package that depends on Lawh by path. Then `bayan build` and `bayan test`. Takes a minute or more (a cold build of
