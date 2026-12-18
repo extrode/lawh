@@ -8,6 +8,7 @@ now_ms() { python3 -c 'import time;print(int(time.time()*1000))'; }
 tree() { local p=$1; echo $p; for c in $(pgrep -P $p); do tree $c; done; }
 cpu_ms() { ps -o time= -p "$(tree $1 | paste -sd, -)" 2>/dev/null | awk -F'[:.]' '{ if (NF==3) t+=($1*60+$2)*1000+$3*10; else t+=(($1*60+$2)*60+$3)*1000+$4*10 } END { print t+0 }'; }
 SUB="$HOME/Library/Application Support/Sublime Text/Packages/User/Preferences.sublime-settings"
+SUBSAFE="$HOME/Library/Application Support/Sublime Text (Safe Mode)/Packages/User"
 RHUN="$HOME/.config/rhun/config"; LAPCE="$HOME/Library/Application Support/dev.lapce.Lapce-Stable/settings.toml"
 BK="$R/settings-backup"
 profiles() {
@@ -21,8 +22,8 @@ J
   echo "$z" > $P/zed/config/settings.json; echo "$z" > $P/zed/settings.json
 }
 fair_on() { mkdir -p "$BK"; case $e in   # back up the user's settings once (never overwrite a backup), then set Menlo 13
-  sublime) [ -f "$BK/sublime.json" ] || cp "$SUB" "$BK/sublime.json"
-           printf '{\n\t"font_face": "Menlo",\n\t"font_size": 13,\n\t"hot_exit": "disabled",\n\t"remember_open_files": false,\n}\n' > "$SUB" ;;
+  sublime) # --safe-mode: Sublime's own clean profile (no session, no packages); the user's settings are not touched
+           mkdir -p "$SUBSAFE"; printf '{\n\t"font_face": "Menlo",\n\t"font_size": 13,\n\t"hot_exit": "disabled",\n\t"remember_open_files": false,\n}\n' > "$SUBSAFE/Preferences.sublime-settings" ;;
   coteditor) [ -f "$BK/coteditor.plist" ] || defaults export com.coteditor.CotEditor "$BK/coteditor.plist"
            defaults write com.coteditor.CotEditor monospacedFont -data "$($B/cotfont)"; defaults write com.coteditor.CotEditor fontType -int 1
            defaults write com.coteditor.CotEditor font -data "$($B/cotfont)" ;;
@@ -32,7 +33,7 @@ fair_on() { mkdir -p "$BK"; case $e in   # back up the user's settings once (nev
            printf '[editor]\nfont-family = "Menlo"\nfont-size = 13\n' > "$LAPCE" ;;
   esac; }
 fair_off() { case $e in
-  sublime) [ -f "$BK/sublime.json" ] && cp "$BK/sublime.json" "$SUB" ;;
+  sublime) [ -f "$BK/sublime.json" ] && cp "$BK/sublime.json" "$SUB" ;;   # only for a backup an earlier version made
   coteditor) [ -f "$BK/coteditor.plist" ] && { defaults delete com.coteditor.CotEditor monospacedFont 2>/dev/null; defaults delete com.coteditor.CotEditor fontType 2>/dev/null; defaults delete com.coteditor.CotEditor font 2>/dev/null; defaults import com.coteditor.CotEditor "$BK/coteditor.plist"; } ;;
   rhun)    [ -f "$BK/rhun.config" ] && cp "$BK/rhun.config" "$RHUN" ;;
   lapce)   [ -f "$BK/lapce.toml" ] && cp "$BK/lapce.toml" "$LAPCE" ;;
@@ -42,7 +43,7 @@ launch() { local f=$1; case $e in   # echoes the window owner for winwait: a nam
   zed)      "$A/Zed.app/Contents/MacOS/zed" --user-data-dir $P/zed "$f" >/dev/null 2>&1 & echo pid=$! ;;
   vscode)   "/Applications/Visual Studio Code.app/Contents/MacOS/Code" --user-data-dir $P/vscode --extensions-dir $P/vscode-ext \
               --disable-extensions --new-window "$f" >/dev/null 2>&1 & echo pid=$! ;;
-  sublime)  open -na "Sublime Text" --args "$f"; echo "Sublime Text" ;;
+  sublime)  "/Applications/Sublime Text.app/Contents/MacOS/sublime_text" --safe-mode "$f" >/dev/null 2>&1; echo "Sublime Text" ;;
   textedit) open -na TextEdit "$f"; echo TextEdit ;;
   coteditor) open -na "$A/CotEditor.app" "$f"; echo CotEditor ;;
   lapce)    "$A/Lapce.app/Contents/MacOS/lapce" "$f" >/dev/null 2>&1 & echo Lapce ;;   # it re-launches itself: match by name
