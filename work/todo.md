@@ -63,6 +63,7 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 - torture gap: not planned (spec 008 B103, B116, B177): dictionary line breaking for Thai, Lao and Khmer, kashida justification, tab stops. No spec or plan yet; each needs a design call first.
 - torture gap: CSS text properties not in the style compiler (spec 008 B127 hanging-punctuation, B128 line-break, B131 word-break keep-all, B134 CJK justification, B151/B152 line-height below 1, B166 mark clipping under overflow, B198 letter-spacing, B199 word-spacing); each row stays a gap until its property exists.
 - torture gap: not applicable (spec 008 B209, B210): WPT reftest viewport and HarfBuzz hb-shape input rows test other engines' harnesses; permanent, kept so the taxonomy stays whole.
+- 2026-12-18 (008 port): spec 008 files carry Bayān 0.5.6 warnings dev had cleared elsewhere: BYN2248 (`?? ` on a non-optional, text-fuzz.byn, laws-text.test.byn), BYN3224 (string rebuilt in a loop, torture-b1-linebreak, torture-edit, laws-text tests), BYN2405 (torture-fuzz.test.byn:13), and BYN5014 grammar words.
 
 ## Dropped
 
