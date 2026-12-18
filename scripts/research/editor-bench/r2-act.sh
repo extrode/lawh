@@ -40,7 +40,11 @@ read -r win pid < <("$B/winwait" "$owner" "$t0" 60) || true
 waited=$(settle_wait $pid); dismiss $pid
 k() { "$B/actprobe" keys $pid "$@"; }
 sel_all() { case $e in sublime|midad) echo ctrl+cmd+g ;; *) echo cmd+shift+l ;; esac; }
-save() { k cmd+s sleep:800 >/dev/null; sleep 0.5; }
+save() { # ⌘S, then wait until the save has finished: the file's mtime changed and mtime and size held for 2 s (60 s cap)
+  local m0 st prev="" same=0; m0=$(stat -f %m:%z "$f"); k cmd+s >/dev/null
+  for i in $(seq 1 120); do sleep 0.5; st=$(stat -f %m:%z "$f" 2>/dev/null)
+    if [ "$st" = "$prev" ] && [ "$st" != "$m0" ]; then same=$((same+1)); else same=0; fi; prev=$st; [ $same -ge 4 ] && break; done
+  sleep 0.3; }
 out() { printf 'act\t%s\t%s\tload=%s\t%s\tfile=%s settle_wait=%sms\n' $e $case $load "$*" $fn $waited; }
 case $case in
   search-200m) out "$(k cmd+f sleep:500 mark text:NEEDLE-AT-THE-END enter)" ;;
@@ -53,16 +57,25 @@ case $case in
       zed)       r=$(k esc sleep:300 cmd+alt+f sleep:600 tab text:WRN mark cmd+enter) ;;
       rhun)      r=$(k esc sleep:300 cmd+h sleep:600 tab text:WRN mark cmd+alt+enter) ;;
       coteditor) r=$(k tab text:WRN sleep:300 mark menu:Find\>Replace\ All) ;;
-      textedit)  r=$(k cmd+alt+f sleep:600 tab text:WRN sleep:300 mark button:All) ;;
+      textedit)  k cmd+alt+f sleep:600 tab text:WRN sleep:300 >/dev/null
+                 dump=$("$B/actprobe" buttons $pid); printf '== %s textedit buttons\n%s\n' "$(date +%T)" "$dump" >> "$R/bench/results/r2-ax-dumps.log"
+                 b=$(printf '%s\n' "$dump" | awk -F' [|] ' '$1=="All"||$2=="All"||$1=="Replace All"||$2=="Replace All"{print ($1!="" ? $1 : $2); exit}')
+                 [ -z "$b" ] && { out "find=[$s1]	no All button (dump in r2-ax-dumps.log)"; exit 0; }
+                 r=$(k mark "button:$b") ;;
       *)         out "n/a"; exit 0 ;;
     esac
-    k esc sleep:300 >/dev/null; k cmd+s sleep:8000 >/dev/null
+    k esc sleep:300 >/dev/null; save
     out "find=[$s1]	replace=[$r]	WRN_lines_in_first_1MB=$(head -c 1000000 $f | grep -c WRN) of $(head -c 1000000 "$F/$fn" | grep -c WARN)" ;;
   cursors-1000)   # select every "items" in ts-100k (904), type x: ms to the last frame; then 10 more keys (~10k edits)
     total=$(grep -o '\bitems\b' $f | wc -l | tr -d ' ')
     case $e in
       textedit) out "n/a: no select-all-occurrences"; exit 0 ;;
-      coteditor) k cmd+f sleep:600 text:items sleep:300 menu:Find\>Select\ All sleep:800 >/dev/null ;;
+      coteditor) # the item's exact name from the AX menu dump (logged), a submenu item as Parent>Item
+        dump=$("$B/actprobe" menus $pid Find); printf '== %s coteditor Find menu\n%s\n' "$(date +%T)" "$dump" >> "$R/bench/results/r2-ax-dumps.log"
+        item=$(printf '%s\n' "$dump" | awk '/^[^ ]/{top=$0} /Select All/{ if ($0 ~ /^ /) { sub(/^ +/, ""); print top ">" $0 } else print; exit }')
+        [ -z "$item" ] && { out "select-all item not in the Find menu (dump in r2-ax-dumps.log)"; exit 0; }
+        k cmd+f sleep:600 text:items sleep:300 "menu:Find>$item" sleep:800 >/dev/null ;;
+      vscode) k cmd+f sleep:600 text:items enter sleep:300 cmd+shift+l sleep:1500 >/dev/null ;;   # no Escape first
       sublime|midad) k cmd+f sleep:600 text:items enter sleep:300 esc sleep:300 ctrl+cmd+g sleep:1500 >/dev/null ;;
       *) k cmd+f sleep:600 text:items enter sleep:300 esc sleep:300 cmd+shift+l sleep:1500 >/dev/null ;;
     esac
