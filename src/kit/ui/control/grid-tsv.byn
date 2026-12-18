@@ -1,0 +1,209 @@
+import kit.ui.node
+
+// Spec 017 T7: the grid's clipboard text (R16, R17). Pure: `encode` and `parse` know nothing of the grid, and `copy`
+// reads the cells through `ICells` only for a selection small enough to copy.
+
+/// Most cells one copy takes (R16); a larger selection posts `copyTooLarge` and copies nothing.
+const i64 gridCopyMax = 1000000
+
+/// What a copy gave: the TSV text, or `tooLarge` (and no text) when the selection's box holds more than 1M cells.
+public struct GridCopy {
+    public bool tooLarge = false
+    public i64 cells = 0
+    public string text = ""
+}
+
+/// The grid's TSV (R16, R17): UTF-8, cells split by tabs, every row ended by an LF. A cell holding a tab, LF, CR or
+/// `"` is quoted with `"`, its quotes doubled, as Excel and Numbers read it. `parse` is the exact inverse of `encode`
+/// for every matrix whose rows each have at least one cell (L037); it also reads text from other apps: a last row
+/// with no LF, CRLF or lone CR row ends, and a quoted cell with text after its closing quote.
+public struct GridTsv {
+    /// Most cells one copy takes.
+    public static i64 copyMax() => gridCopyMax
+
+    /// Whether `s` must be quoted: it holds a tab, LF, CR or `"`.
+    static bool needsQuotes(string s) {
+        for b in s.bytes {
+            return true if b == 9 || b == 10 || b == 13 || b == 34
+        }
+        return false
+    }
+
+    /// Appends cell `s` to `buf`, quoted when it must be.
+    static void putCell(string s, to ref StrBuf buf) uses alloc {
+        if !GridTsv.needsQuotes(s) {
+            buf.append(s)
+            return
+        }
+        buf.append("\"")
+        var i64 from = 0
+        var i64 i = 0
+        for b in s.bytes {
+            if b == 34 {
+                buf.append(s[from..i + 1])
+                buf.append("\"")
+                from = i + 1
+            }
+            i += 1
+        }
+        buf.append(s[from..s.length])
+        buf.append("\"")
+    }
+
+    /// The TSV of `m`, row by row: cells joined by tabs, each row ended by an LF.
+    public static string encode(ref List<List<string>> m) uses alloc {
+        var buf = StrBuf(capacity: 256)
+        for row in m {
+            var i64 c = 0
+            for cell in row {
+                buf.append("\t") if c > 0
+                GridTsv.putCell(cell, to: ref buf)
+                c += 1
+            }
+            buf.append("\n")
+        }
+        return buf.finish()
+    }
+
+    /// The cells of TSV `text`, the inverse of `encode`. Empty text is no rows.
+    public static List<List<string>> parse(string text) uses alloc {
+        var rows = List<List<string>>()
+        var row = List<string>()
+        let b = text.bytes
+        let n = b.length
+        var i64 i = 0
+        var open = false              // a row has been started and not ended
+        while i < n {
+            open = true
+            var cell = StrBuf(capacity: 16)
+            if b[i] == 34 {
+                // A quoted cell: up to the quote not doubled; text after it, up to the cell's end, is kept as is.
+                i += 1
+                var i64 from = i
+                while i < n {
+                    if b[i] == 34 {
+                        cell.append(text[from..i])
+                        if i + 1 < n && b[i + 1] == 34 {
+                            cell.append("\"")
+                            i += 2
+                            from = i
+                        } else {
+                            i += 1
+                            from = -1
+                            break
+                        }
+                    } else {
+                        i += 1
+                    }
+                }
+                cell.append(text[from..n]) if from >= 0
+            }
+            let start = i
+            while i < n && b[i] != 9 && b[i] != 10 && b[i] != 13 {
+                i += 1
+            }
+            cell.append(text[start..i])
+            row.append(cell.finish())
+            if i >= n {
+                break
+            }
+            if b[i] == 9 {
+                i += 1
+                if i >= n {
+                    row.append("")    // a tab at the very end: one more, empty, cell
+                }
+                continue
+            }
+            // A row end: LF, CRLF or a lone CR.
+            i += b[i] == 13 && i + 1 < n && b[i + 1] == 10 ? 2 : 1
+            rows.append(move row)
+            row = List<string>()
+            open = false
+        }
+        if open {
+            rows.append(move row)
+        }
+        return rows
+    }
+
+    /// Whether display column `d` of a `.cells` selection is inside range `r`, and row `row` too.
+    static bool inRange(GridRange r, at i64 row, for i64 d) => row >= r.row0 && row < r.row1 && d >= r.col0 && d < r.col1
+
+    /// Whether the cell at view row `row`, display column `d` is selected.
+    static bool selected(ref GridSelection sel, at i64 row, for i64 d) {
+        if sel.bitset {
+            let w = row / 64
+            return w < sel.bits.length && ((sel.bits[w] >> u64(row % 64)) & 1) == 1
+        }
+        for r in sel.ranges {
+            return true if GridTsv.inRange(r, at: row, for: d)
+        }
+        return false
+    }
+
+    /// The bounding box of the selection (R16), in view rows and display columns: every range, or, for a row bitset,
+    /// its first to last set row across `columns` display columns. An empty selection gives an empty box.
+    public static GridRange box(ref GridSelection sel, for i64 columns) {
+        if sel.bitset {
+            var i64 first = -1
+            var i64 last = -1
+            var i64 w = 0
+            while w < sel.bits.length {
+                if sel.bits[w] != 0 {
+                    var i64 k = 0
+                    while k < 64 {
+                        if ((sel.bits[w] >> u64(k)) & 1) == 1 {
+                            first = w * 64 + k if first < 0
+                            last = w * 64 + k
+                        }
+                        k += 1
+                    }
+                }
+                w += 1
+            }
+            return GridRange { row0: 0, row1: 0, col0: 0, col1: 0 } if first < 0
+            return GridRange { row0: first, row1: last + 1, col0: 0, col1: columns }
+        }
+        return GridRange { row0: 0, row1: 0, col0: 0, col1: 0 } if sel.ranges.length == 0
+        var b = sel.ranges[0]
+        for r in sel.ranges {
+            b.row0 = r.row0 if r.row0 < b.row0
+            b.row1 = r.row1 if r.row1 > b.row1
+            b.col0 = r.col0 if r.col0 < b.col0
+            b.col1 = r.col1 if r.col1 > b.col1
+        }
+        return b
+    }
+
+}
+
+/// The selection's TSV (R16): its bounding box, in display column order (`order`: model columns, left to right),
+/// hidden columns out, unselected cells empty. Over `GridTsv.copyMax` cells it asks `cells` nothing and gives
+/// `tooLarge`. A free function: Bayān 0.5.6 has no generic methods.
+public GridCopy gridTsvCopy<C>(ref C cells, for NodeId grid, at ref GridSelection sel, by ref List<GridColumn> columns, as ref List<i64> order) where C : ICells uses alloc {
+    let b = GridTsv.box(ref sel, for: order.length)
+    var shown = List<i64>()          // display columns of the box that are visible
+    var i64 d = b.col0
+    while d < b.col1 && d < order.length {
+        shown.append(d) if columns[order[d]].visible
+        d += 1
+    }
+    let count = (b.row1 - b.row0) * shown.length
+    return GridCopy { tooLarge: true, cells: count } if count > gridCopyMax
+    var buf = StrBuf(capacity: 256)
+    var i64 row = b.row0
+    while row < b.row1 {
+        var i64 k = 0
+        while k < shown.length {
+            buf.append("\t") if k > 0
+            if GridTsv.selected(ref sel, at: row, for: shown[k]) {
+                let t = cells.text(grid, at: row, for: order[shown[k]])
+                GridTsv.putCell(t, to: ref buf)
+            }
+            k += 1
+        }
+        buf.append("\n")
+        row += 1
+    }
+    return GridCopy { cells: count, text: buf.finish() }
+}

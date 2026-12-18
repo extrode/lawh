@@ -6,15 +6,17 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
 
 ## Phase 0 — Documents
 - [x] T1 Spec, plan, tasks; revised after review.
-- [ ] T2 Laws L034–L043 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
+- [x] T2 Laws L034–L043 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
   `src/kit/ui/control/grid*.byn` (L043: `src/kit/ui/render/`). The owner enacts them; `/prove` writes the proofs in
   the tasks below.
 
 ## Phase 1 — Headless core
-- [ ] T3 Bench fixture: port `grids/common/Data.swift`'s `cell(r, c)` (1M and 10M × 30, ints, floats, dates, bools,
+- [x] T3 Bench fixture: port `grids/common/Data.swift`'s `cell(r, c)` (1M and 10M × 30, ints, floats, dates, bools,
   Latin, Arabic, `notes_ar`) to `tests/fixtures/grid-data.byn`, plus columnar key arrays for `amount` and `city_ar`.
   Check: 20 sampled cells equal the Swift output byte for byte.
-- [ ] T4 `grid.byn` types only: `ICells`, `CellStyle`, `GridColumn`, `ColumnKind`, `SortMark`, `RowKind`,
+  Built as `src/kit/ui/testkit/grid-data.byn` (`GridData`): only `tests/*.test.byn` join the test build, and bench
+  apps need it too; checked by `tests/grid-data.test.byn` (23 cells).
+- [x] T4 `grid.byn` types only: `ICells`, `CellStyle`, `GridColumn`, `ColumnKind`, `SortMark`, `RowKind`,
   `GridSelection`, `UiGrid`; a counting fake `ICells` in `tests/`. No behavior.
 - [ ] T5 `grid-geometry.byn`: row range (reusing `uiListVisible`, `uiListStart`), column prefix sums, binary search,
   the five band rects, RTL mirror, hit test (band, cell, header, divider, gutter), RTL-mirrored drag directions for
@@ -24,7 +26,7 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   column changes, type-select prefix; normalization after every change; the row bitset past `gridRangeMax` and back.
   Tests: ⌘-clicking every row of a block back in gives one range; 70k toggled rows switch to the bitset and back.
   Proves R11–R15, R39 (selection side), L038 (fuzz against a reference set).
-- [ ] T7 `grid-tsv.byn`: encode and parse. Proves R16 (format, bounding box, `copyTooLarge` threshold), R17, L037.
+- [x] T7 `grid-tsv.byn`: encode and parse. Proves R16 (format, bounding box, `copyTooLarge` threshold), R17, L037.
 - [ ] T8 `grid-order.byn` inline: the three reused `i32` buffers; stable radix sort on numeric keys over `base`,
   merge sort on collation keys, chained two-key sort; filter by data predicate; `remap` through the bitset.
   Tests:
