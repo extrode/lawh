@@ -14,6 +14,8 @@ Edit this file; never edit the shim.
 | `README.md` | What this project is, how to run it, how to build it | Repo |
 | `AGENTS.md` | This file. Rules an agent must follow here | Repo |
 | `CHANGELOG.md` | What shipped, written at release, not per commit | Repo |
+| `CONTRIBUTING.md` | How an outside contributor builds, tests and branches | Repo |
+| `docs/assets/screens/` | README screenshots, from the off-screen `--snapshot` path | Repo |
 | `work/tasklist.md` | **Every task for the body of work underway.** Start here | Body of work |
 | `work/status/current.md` | The one task being worked on right now | One task |
 | `work/status/next.md` | The one task to start next, pulled from the tasklist | One task |
@@ -102,3 +104,6 @@ When the whole tasklist is done: summarise it into `CHANGELOG.md` under `## [Unr
   to run. Dry run is the default; `--execute` / `-e` is the only way to act.
 - New files and directories are `kebab-case`, except names someone else's tooling reads.
 - Touch only what the task requires.
+- Writing (docs, README, board, handoffs): brevity with clarity. Fewest words that keep the meaning; human voice.
+- Git remotes: `origin` (github.com/extrode/lawh, public) is the home: push `main`, `dev` and tags there.
+  Never push to `boomerang` (boomerang-org/lawh) unless the owner asks or the session runs in Claude Code cloud.

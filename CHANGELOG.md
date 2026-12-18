@@ -22,12 +22,34 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `UiFuzz.shrink` cuts a failing list down by delta debugging, and the session's replay line goes to `--ui-script`
   (`scripts/ui-fuzz-replay-macos.sh` checks it on a real window). A seeded gallery fuzz runs 3 seeds by default and A6's
   200 under `--nightly`. A click on an element scrolled out of the window now fails with `notFound`, not a panic.
+- Release gates `perf` and `perf-native` (`scripts/perf-check.sh`): memory and speed against the ceilings in
+  `testdata/perf/budgets.txt`. Headless: 30 gallery runs of 500 typed frames on `UiTest.fake` (peak memory, time),
+  `Pipeline.frame` of 1,000 nodes and the input bench. Native: a driven gallery window of 3,103 events (peak
+  footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Fixed
+
+- The native back end leaks much less per event. The gallery driven through 3,103 events leaked 23.8 MB (7.7 KB an
+  event), now 0.56 MB (179 bytes), and peaks at 27 MB, down from 43 MB: the accessibility publisher compares children
+  as handles, not a string built per publish; `shapeRun` checks UTF-8 without a decoded copy; a key or `Ui.handle`
+  turn builds no name string; window setup drains its autorelease pool (5,000 objects); and the text field's bidi
+  and glyph temporaries are bound before use. Midad on the same 6,200-event script leaks 11.2 MB, down from 15.1 MB.
 
 - Headless frames no longer leak about 90 KB each: layout's per-frame scratch arena is freed at the end of the pass,
   and the accessibility tree built for `publish` is freed once published. 30 gallery runs of 500 frames on
   `UiTest.fake` peak at 20 MB, down from 1.39 GB; the nightly gallery fuzz runs 50 seeds a case, up from 20.
+- `kit.io` save test S11 expects an `F_FULLFSYNC` flush only on APFS or HFS+, so it passes with tmp/ on another
+  file system. New `io.fileSystem(at:)` names the file system holding a directory.
+- Kit strings (Edit menu, OK/Cancel, the status bar name, announcements, the progress sheet) are Arabic under `ar`:
+  new `src/kit/locales/ar.ftl`, compiled into the kit (`--space` packages now get `Msg.addOverlays`, which
+  `Ui.sourceCatalogs()` calls). A pseudo-locale resolves only the source catalog, so `ar-XB` keeps transforming
+  English.
+- Gallery sections stand 24 pt apart (new `.sections` class in the default look), wider than the 8 pt between
+  controls inside one, so a section no longer runs into the next heading. Golden `gallery-en` re-recorded.
+- The gallery asks for ticks only while its progress bar shows (now-public `Ui.onScreen`) and motion is allowed, so
+  it no longer lays out and paints at the tick rate while idle with the bar out of view.
+- A text area asks no caret-blink wakes while its caret line is scrolled out of the area's own view (it tested the
+  area's box, not the caret line's row).
 
 ## [0.1.0] — 2026-12-18
 
