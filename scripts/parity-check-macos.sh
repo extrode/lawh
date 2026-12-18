@@ -5,7 +5,8 @@
 #       (a real held drag, as driver-resize-macos.sh), CPU at idle. Look: a window capture of each, English and
 #       Arabic, against Lawh's (parity-probe diff). Accessibility: the AX tree's `role|label` lines, diffed against
 #       Lawh's. Prints one side-by-side table (Lawh, AppKit, SwiftUI, Lawh÷AppKit, Lawh÷SwiftUI) and keeps every
-#       capture, dump and log in tmp/parity/. Reports only: no pass rule yet (spec 016 R7). About 2 minutes.
+#       capture, dump and log in tmp/parity/. Each metric runs the three apps in turn, PARITY_ROUNDS times (default
+#       3; launch 5), and reports the median. Reports only: no pass rule yet (spec 016 R7). About 5 minutes.
 # use:  caffeinate -dimsu bash scripts/parity-check-macos.sh            # everything
 #       bash scripts/parity-check-macos.sh --no-drag                    # without the real-pointer drag
 #       BAYAN=<bayan> picks the compiler; LAWH_GALLERY=<binary> skips building the gallery. Needs an awake, unlocked
@@ -85,30 +86,58 @@ scrolling=${scrolling%,}
 resizing=$(for ((i = 0; i < 100; i++)); do printf 'resize:%dx%d,' $((700 + i % 20 * 10)) $((500 + i % 10 * 10)); done)
 resizing=${resizing%,}
 
+# Each metric runs the apps in turn (Lawh, AppKit, SwiftUI), then again, `rounds` times, and takes the median, so a
+# burst of load from elsewhere lands on all three alike rather than on one app's whole block (spec 016 phase 2, T11).
+rounds=${PARITY_ROUNDS:-3}
+declare -A runs
+# keep <key> <value>: one more run of a metric (space separated in runs[key]).
+keep() { [[ -n ${2:-} ]] && runs[$1]+="$2 "; }
+# settle <key>: the median of the runs into val[key].
+settle() { [[ -n ${runs[$1]:-} ]] && val[$1]=$(median ${runs[$1]}); }
+
+echo "parity-check: launch (5 rounds)" >&2
+for _ in 1 2 3 4 5; do
+  for app in "${apps[@]}"; do
+    timed "$app" launch wait:1; keep "$app.launch.ms" "${val[$app.launch.ms]:-}"; keep "$app.launch.mb" "${val[$app.launch.mb]:-}"
+  done
+done
+for app in "${apps[@]}"; do settle "$app.launch.ms"; settle "$app.launch.mb"; done
+
+for name in long typing scrolling resizing; do
+  echo "parity-check: $name ($rounds rounds)" >&2
+  for ((r = 0; r < rounds; r++)); do
+    for app in "${apps[@]}"; do
+      unset "val[$app.$name.ms]" "val[$app.$name.mb]"
+      timed "$app" "$name" "${!name}"
+      keep "$app.$name.ms" "${val[$app.$name.ms]:-}"; keep "$app.$name.mb" "${val[$app.$name.mb]:-}"
+    done
+  done
+  for app in "${apps[@]}"; do settle "$app.$name.ms"; settle "$app.$name.mb"; done
+done
 for app in "${apps[@]}"; do
-  echo "parity-check: $app" >&2
-  runs=()
-  for _ in 1 2 3 4 5; do timed "$app" launch wait:1; runs+=("${val[$app.launch.ms]:-}"); done
-  val[$app.launch.ms]=$(median "${runs[@]}")
-  timed "$app" long "$long"
-  timed "$app" typing "$typing"
-  timed "$app" scrolling "$scrolling"
-  timed "$app" resizing "$resizing"
   base=${val[$app.launch.ms]:-0}
   for m in typing:501 scrolling:1000 resizing:100; do
     n=${m%:*} k=${m#*:}
     [[ -n ${val[$app.$n.ms]:-} ]] && val[$app.$n.per]=$(awk -v t="${val[$app.$n.ms]}" -v b="$base" -v k="$k" 'BEGIN { printf "%.2f", (t - b) / k }')
   done
+done
 
-  # Idle CPU and the AX tree: a window left alone (no script), English.
-  # shellcheck disable=SC2046
-  $(cmd "$app") --size 900x640 >"$dir/$app-idle.out" 2>&1 &
-  pid=$!
-  sleep 2
-  val[$app.idle]=$("$probe" idle "$pid" 5 | sed 's/cpu_ms=//')
-  "$probe" ax "$pid" >"$dir/$app-ax.txt" || failed=1
-  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+# Idle CPU and the AX tree: a window left alone (no script), English; the tree from the first round.
+echo "parity-check: idle ($rounds rounds)" >&2
+for ((r = 0; r < rounds; r++)); do
+  for app in "${apps[@]}"; do
+    # shellcheck disable=SC2046
+    $(cmd "$app") --size 900x640 >"$dir/$app-idle.out" 2>&1 &
+    pid=$!
+    sleep 2
+    keep "$app.idle" "$("$probe" idle "$pid" 5 | sed 's/cpu_ms=//')"
+    ((r == 0)) && { "$probe" ax "$pid" >"$dir/$app-ax.txt" || failed=1; }
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  done
+done
+for app in "${apps[@]}"; do settle "$app.idle"; done
 
+for app in "${apps[@]}"; do
   # Look: a window capture, English and Arabic.
   for loc in en ar; do
     # shellcheck disable=SC2046
@@ -135,17 +164,17 @@ for app in "${apps[@]}"; do
     ((frames > 0)) && val[$app.drag]=$(median $(awk '/^live / { print $3 / 1000 }' "$dir/$app-drag.out"))
   fi
 done
-
 for app in appkit swiftui; do
   for loc in en ar; do
     val[$app.look.$loc]=$("$probe" diff "$dir/look-lawh-$loc.png" "$dir/look-$app-$loc.png" | sed 's/mean=\([0-9.]*\).*/\1/')
   done
-  # AX: `role|label` lines as multisets; matched, only in Lawh, only in the twin.
-  sort "$dir/lawh-ax.txt" >"$dir/ax-lawh.sorted"
-  sort "$dir/$app-ax.txt" >"$dir/ax-$app.sorted"
-  comm -23 "$dir/ax-lawh.sorted" "$dir/ax-$app.sorted" >"$dir/ax-only-lawh-vs-$app.txt"
-  comm -13 "$dir/ax-lawh.sorted" "$dir/ax-$app.sorted" >"$dir/ax-only-$app.txt"
-  val[$app.ax]="$(comm -12 "$dir/ax-lawh.sorted" "$dir/ax-$app.sorted" | wc -l | tr -d ' ') same, $(wc -l <"$dir/ax-only-lawh-vs-$app.txt" | tr -d ' ') Lawh only, $(wc -l <"$dir/ax-only-$app.txt" | tr -d ' ') twin only"
+  # AX: `role|label` lines as multisets; matched, only in Lawh, only in the twin. Byte order: a UTF-8 collation
+  # ignores marks such as the bidi isolates and pairs lines that differ, so `comm` misreads the multisets.
+  LC_ALL=C sort "$dir/lawh-ax.txt" >"$dir/ax-lawh.sorted"
+  LC_ALL=C sort "$dir/$app-ax.txt" >"$dir/ax-$app.sorted"
+  LC_ALL=C comm -23 "$dir/ax-lawh.sorted" "$dir/ax-$app.sorted" >"$dir/ax-only-lawh-vs-$app.txt"
+  LC_ALL=C comm -13 "$dir/ax-lawh.sorted" "$dir/ax-$app.sorted" >"$dir/ax-only-$app.txt"
+  val[$app.ax]="$(LC_ALL=C comm -12 "$dir/ax-lawh.sorted" "$dir/ax-$app.sorted" | wc -l | tr -d ' ') same, $(wc -l <"$dir/ax-only-lawh-vs-$app.txt" | tr -d ' ') Lawh only, $(wc -l <"$dir/ax-only-$app.txt" | tr -d ' ') twin only"
 done
 
 # row <label> <key>: Lawh, AppKit, SwiftUI and the ratios.
@@ -159,13 +188,13 @@ printf '| %-42s | %9s | %9s | %9s | %7s | %7s |\n' metric Lawh AppKit SwiftUI "L
 echo "|--------------------------------------------|-----------|-----------|-----------|---------|---------|"
 row "launch, first frame, quit (ms, median 5)" launch.ms
 row "peak footprint at launch (MB)" launch.mb
-row "3,103-event run (ms)" long.ms
+row "3,103-event run (ms, median)" long.ms
 row "3,103-event run peak footprint (MB)" long.mb
 row "typing, per key (ms)" typing.per
 row "scrolling, per scroll (ms)" scrolling.per
 row "scripted resize, per size (ms)" resizing.per
 row "live resize, drag to frame (ms, median)" drag
-row "CPU at idle over 5 s (ms)" idle
+row "CPU at idle over 5 s (ms, median)" idle
 echo
 echo "look, mean channel difference from Lawh (%): AppKit en ${val[appkit.look.en]:-?}, ar ${val[appkit.look.ar]:-?}; SwiftUI en ${val[swiftui.look.en]:-?}, ar ${val[swiftui.look.ar]:-?}"
 echo "AX role|label against Lawh: AppKit ${val[appkit.ax]:-?}; SwiftUI ${val[swiftui.ax]:-?} ($dir/ax-only-*.txt)"
