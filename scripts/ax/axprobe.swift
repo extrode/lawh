@@ -107,6 +107,15 @@ case "tabs" where args.count == 4:
     AXObserverAddNotification(obs!, app, kAXFocusedUIElementChangedNotification as CFString, p)
     CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(obs!), .defaultMode)
     spin(0.5)
+    // Posted keys reach only the active app's key window: wait (at most 5 s) until the app is frontmost, or a launch
+    // that activates late (another app was activating) loses the first Tabs and the walk starts on the window.
+    var waitedFront = 0.0
+    func front() -> Bool {
+      var v: CFTypeRef?
+      return AXUIElementCopyAttributeValue(app, kAXFrontmostAttribute as CFString, &v) == .success && (v as? Bool) == true
+    }
+    while !front() && waitedFront < 5.0 { spin(0.05); waitedFront += 0.05 }
+    if !front() { FileHandle.standardError.write("axprobe tabs: pid \(pid) is not frontmost after 5 s\n".data(using: .utf8)!) }
     for _ in 0..<n {
       p.pointee = false
       CGEvent(keyboardEventSource: nil, virtualKey: 48, keyDown: true)!.postToPid(pid)

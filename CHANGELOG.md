@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Parity scrolling is now timed per event inside each app (`scroll <µs>` with `--log-events`, Lawh and both twins),
+  replacing (run − launch) / events.
 - `LAWH_DAMAGE_CHECK=1` (macOS): each damage-only frame is also drawn whole and compared; a difference is reported on
   stderr and exits 3 at quit. `scripts/ui-check-macos.sh` runs with it.
 - Native parity (spec 016, macOS slice): AppKit and SwiftUI twins of the gallery in `native-twins/macos/`, and
@@ -39,6 +41,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Fixed
+- macOS typing hides the pointer once per burst instead of a WindowServer call per key, and a plain arrow key no
+  longer resets the input view: the 3,103-event run fell from 2,113 to 1,589 ms (A/B, 5 rounds).
 - Typing and event handling: a window redraws only the frame's damage over the pixels it kept (the whole window
   before), and the hidden input view keeps one letter instead of up to 256 bytes. Gallery typing per key and the
   3,103-event run, against AppKit's twin, in `benchmarks/runs/2026-12-18-parity.jsonl`.

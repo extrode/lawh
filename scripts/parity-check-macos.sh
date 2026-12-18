@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # what: native parity, spec 016 (macOS slice): Lawh's controls gallery against its AppKit and SwiftUI twins
 #       (native-twins/macos/), on the same flags and scripts. Perf: launch to first frame to quit, peak footprint, the
-#       perf-check 3,103-event driven run, typing, scrolling and scripted resize per event, live-resize frame time
+#       perf-check 3,103-event driven run, typing and scripted resize per event, scrolling event to frame (`scroll <µs>` lines), live-resize frame time
 #       (a real held drag, as driver-resize-macos.sh), CPU at idle. Look: a window capture of each, English and
 #       Arabic, against Lawh's (parity-probe diff). Accessibility: the AX tree's `role|label` lines, diffed against
 #       Lawh's. Prints one side-by-side table (Lawh, AppKit, SwiftUI, Lawh÷AppKit, Lawh÷SwiftUI) and keeps every
@@ -60,7 +60,7 @@ timed() {
   local app=$1 name=$2 steps=$3 t0 t1 rc
   t0=$(now)
   # shellcheck disable=SC2046
-  /usr/bin/time -l $(cmd "$app") $(flags "$app") --size 900x640 --ui-script "$(lead "$app")$steps" \
+  /usr/bin/time -l $(cmd "$app") $(flags "$app") ${LOGFLAG:-} --size 900x640 --ui-script "$(lead "$app")$steps" \
     >"$dir/$app-$name.out" 2>"$dir/$app-$name.time"
   rc=$?
   t1=$(now)
@@ -108,15 +108,22 @@ for name in long typing scrolling resizing; do
   for ((r = 0; r < rounds; r++)); do
     for app in "${apps[@]}"; do
       unset "val[$app.$name.ms]" "val[$app.$name.mb]"
+      # Scrolling is timed per event inside each app: `scroll <µs>` from the event to its frame (--log-events).
+      if [[ $name == scrolling ]]; then LOGFLAG=--log-events; else LOGFLAG=; fi
       timed "$app" "$name" "${!name}"
       keep "$app.$name.ms" "${val[$app.$name.ms]:-}"; keep "$app.$name.mb" "${val[$app.$name.mb]:-}"
+      if [[ $name == scrolling && -f $dir/$app-scrolling.out ]] && grep -q '^scroll ' "$dir/$app-scrolling.out"; then
+        keep "$app.scroll" "$(median $(awk '/^scroll / { print $2 / 1000 }' "$dir/$app-scrolling.out"))"
+      fi
     done
   done
   for app in "${apps[@]}"; do settle "$app.$name.ms"; settle "$app.$name.mb"; done
 done
+LOGFLAG=
+for app in "${apps[@]}"; do settle "$app.scroll"; done
 for app in "${apps[@]}"; do
   base=${val[$app.launch.ms]:-0}
-  for m in typing:501 scrolling:1000 resizing:100; do
+  for m in typing:501 resizing:100; do
     n=${m%:*} k=${m#*:}
     [[ -n ${val[$app.$n.ms]:-} ]] && val[$app.$n.per]=$(awk -v t="${val[$app.$n.ms]}" -v b="$base" -v k="$k" 'BEGIN { printf "%.2f", (t - b) / k }')
   done
@@ -191,7 +198,7 @@ row "peak footprint at launch (MB)" launch.mb
 row "3,103-event run (ms, median)" long.ms
 row "3,103-event run peak footprint (MB)" long.mb
 row "typing, per key (ms)" typing.per
-row "scrolling, per scroll (ms)" scrolling.per
+row "scrolling, event to frame (ms, median)" scroll
 row "scripted resize, per size (ms)" resizing.per
 row "live resize, drag to frame (ms, median)" drag
 row "CPU at idle over 5 s (ms, median)" idle
