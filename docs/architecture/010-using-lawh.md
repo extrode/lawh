@@ -35,7 +35,7 @@ Every Lawh module is imported under the prefix `lawh`: inside Lawh the module is
 | `lawh.kit.ui.render.contract` | `GlyphSource.synthetic()` for `Ui.makeDefault` |
 | `lawh.kit.locale` | `Text` (`Text.verbatim(s)` or a catalog message), `Catalogs`, locale switching |
 | `lawh.kit.ui.run` | `UiLoop` (budget and hang watchdog, 009), tasks off the UI thread |
-| `lawh.kit.ui.testkit` | `UiTest.fake(script, at: w, by: h)`: a scripted fake platform for tests |
+| `lawh.kit.ui.testkit`, `lawh.kit.ui.testkit.el` | `UiTest.live`, `UiSession`, `UiFuzz`, `UiTest.fake`, the `el` finder (preview; see "Testing your app") |
 | `lawh.kit.ui.text`, `lawh.kit.ui.edit` | Text shaping, BiDi and editing commands without the control layer (what Midad uses today) |
 
 ## The loop
