@@ -166,7 +166,7 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   R58, plan, tasks T8d, T9c, T10d, T23c (pending re-review).
 - [x] T1f Decision 009 after Neon's second re-review (NO-GO, two points): `tieRank` readers and writers kept apart,
   view-row holds dropped on a mid-build reversal; tests in T9c and T10d (pending re-review).
-- [ ] T2a Laws L054–L056 as `docs/laws/<NNN>-<slug>.md`, `status: proposed` (scope `src/kit/ui/control/grid-keys.byn`,
+- [x] T2a Laws L054–L056 as `docs/laws/<NNN>-<slug>.md`, `status: proposed` (scope `src/kit/ui/control/grid-keys.byn`,
   `grid-order.byn`).
 - [x] T3a Streaming CSV reader for the demo (RFC 4180, UTF-8, batches of ≥ 1 screen of rows into `rowsChanged`), and
   a fixture writer for the file-browser columns (name, size, kind, modified, 1M and 10M rows; names with digit
