@@ -27,6 +27,8 @@ import ScreenCaptureKit
 let a = CommandLine.arguments
 var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb)
 func ms(_ t: UInt64) -> Double { Double(t) * Double(tb.numer) / Double(tb.denom) / 1e6 }
+// a - b in ms without UInt64 underflow: a frame's displayTime can lie a little in the future of "now" (a trap before)
+func msd(_ a: UInt64, _ b: UInt64) -> Double { (Double(a) - Double(b)) * Double(tb.numer) / Double(tb.denom) / 1e6 }
 func fail(_ s: String) -> Never { print("actprobe: \(s)"); exit(3) }
 
 if a[1] == "ime" {
@@ -248,11 +250,11 @@ func run() async {
         while mach_absolute_time() < deadline {
             try? await Task.sleep(nanoseconds: 100_000_000)
             sink.lock.lock(); let lc = sink.changes.last ?? 0; sink.lock.unlock()
-            if ms(mach_absolute_time() - max(lc, t0)) > 1500 { break }
+            if msd(mach_absolute_time(), max(lc, t0)) > 1500 { break }
         }
         sink.lock.lock(); let ch = sink.changes.filter { $0 > t0 }; sink.lock.unlock()
         try? await stream.stopCapture()
-        print(String(format: "%.1f\t%.1f\t%d", ch.first.map { ms($0 - t0) } ?? -1, ch.last.map { ms($0 - t0) } ?? -1, ch.count))
+        print(String(format: "%.1f\t%.1f\t%d", ch.first.map { msd($0, t0) } ?? -1, ch.last.map { msd($0, t0) } ?? -1, ch.count))
     } else {
         let start = mach_absolute_time(); var end: UInt64 = 0
         let pt = CGPoint(x: win.midX, y: win.midY)
@@ -292,7 +294,7 @@ func run() async {
         CGWarpMouseCursorPosition(saved)
         sink.lock.lock(); let ch = sink.changes.filter { $0 > start }; sink.lock.unlock()
         try? await stream.stopCapture()
-        var iv: [Double] = []; for i in 1..<max(1, ch.count) { iv.append(ms(ch[i] - ch[i - 1])) }
+        var iv: [Double] = []; for i in 1..<max(1, ch.count) { iv.append(msd(ch[i], ch[i - 1])) }
         let moving = ch.filter { $0 <= end + UInt64(200 * 1e6 * Double(tb.denom) / Double(tb.numer)) }.count
         let s = iv.sorted(); let period = 1000 / hz
         func p(_ q: Double) -> Double { s.isEmpty ? -1 : s[min(s.count - 1, Int((Double(s.count - 1) * q).rounded()))] }
@@ -300,7 +302,7 @@ func run() async {
         let hitches = mv.filter { $0 > 1.5 * period }.count
         // display frames that passed without a new picture while the view was moving
         let dropped = mv.reduce(0) { $0 + max(0, Int(($1 / period).rounded()) - 1) }
-        let span = moving > 1 ? ms(ch[moving - 1] - ch[0]) : 0
+        let span = moving > 1 ? msd(ch[moving - 1], ch[0]) : 0
         print(String(format: "%.1f\t%.1f\t%.1f\t%d\t%d\t%.0f\tdropped=%d\tmoving_frames=%d\tspan_ms=%.0f", p(0.5), p(0.95), s.last ?? -1, ch.count, hitches, hz, dropped, moving, span))
     }
     exit(0)
