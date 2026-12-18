@@ -1,0 +1,15 @@
+---
+id: L037
+title: Copy then paste is identity
+status: proposed
+kind: property
+scope: src/kit/ui/control/grid*.byn
+---
+
+## Statement
+For every rectangular matrix of strings, including cells holding tabs, LFs, CRs, quotes, empty strings and Arabic,
+`GridTsv.parse(GridTsv.encode(m))` equals m, cell for cell (spec 017 R16, R17).
+
+## Counterexample looks like
+A cell holding `a\tb` or a quote comes back split into two cells or with its quotes doubled, or a trailing empty
+row or cell is lost.

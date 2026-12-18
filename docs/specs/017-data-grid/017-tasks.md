@@ -6,7 +6,7 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
 
 ## Phase 0 — Documents
 - [x] T1 Spec, plan, tasks; revised after review.
-- [ ] T2 Laws L034–L043 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
+- [x] T2 Laws L034–L043 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
   `src/kit/ui/control/grid*.byn` (L043: `src/kit/ui/render/`). The owner enacts them; `/prove` writes the proofs in
   the tasks below.
 
