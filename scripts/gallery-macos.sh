@@ -17,6 +17,8 @@ fi
 
 mkdir -p out/demo
 log=out/demo/gallery-build.log
+bash scripts/stamp-build.sh                      # the build id Lawh.buildId() reports; reset after the build
 "$bayan" build demo/gallery/main.byn -o out/demo/lawh-gallery >"$log" 2>&1 \
-  || { tail -30 "$log" >&2; echo "gallery-macos.sh: bayan build failed (full log: $log)" >&2; exit 1; }
+  || { bash scripts/stamp-build.sh --reset; tail -30 "$log" >&2; echo "gallery-macos.sh: bayan build failed (full log: $log)" >&2; exit 1; }
+bash scripts/stamp-build.sh --reset
 exec out/demo/lawh-gallery --locales src/demos/gallery/locales "$@"
