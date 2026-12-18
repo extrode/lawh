@@ -378,10 +378,15 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     first-screen pass (inline or the first pool job by measured rate). It sorts the frozen rows at the click (n₀);
     while a listing streams, R48's ticks do not cancel it and do not reorder that column, the tie column's slab its
     ranks were packed against stays pinned until its gather, and key changes are queued; when it ends, one R48
-    merge adds the chunks frozen since n₀ and the queued changes, then the final reorder lands (L055). The build job shares `GridOrder`'s sort generation
+    merge adds the chunks frozen since n₀ and the queued changes, then the final reorder lands (L055). `tieRank`
+    is never rewritten while it is read: no tie merge (tick or rename) starts while a first-screen pass or a pack
+    runs, those wait for a tie merge in flight, and n₀ (the rows in the tie column's order) is fixed when the pack
+    starts; no memory, at most ≈ 10 ms at 1M and ≈ 0.1 s at 10M of delay while streaming (decision 009, second
+    re-review). The build job shares `GridOrder`'s sort generation
     (`Arc<Atomic<i64>>`, as `TaskProgress` is shared) and returns null when it changed, checked every 64k rows and
     per bucket, so a newer sort waits ≤ ~1 ms for the pool; it reports rows placed through `TaskProgress`. A
-    reversal of the column being built does not cancel it (one `asc` serves both directions, R47).
+    reversal of the column being built does not cancel it (one `asc` serves both directions, R47); its view-row
+    holds are dropped (R58).
 - R47 **Groups and a stable secondary key.** The order is (group code, key, tie rank). The group code is the app's
   (`u8` per row: folders before files under "folders first", or the group-by bucket, R27), kept in its order under
   either direction, as Dalil's `comesBefore` does (`entry.byn:22-32`). The tie key (Dalil: the name; rows from
@@ -397,7 +402,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     shown column is a **reorder** of the view (R58), never `rowsChanged`.
     While the shown column is being built (visible-first, R46; decision 009, pending re-review), its merges wait
     and its pending run grows; the build's end merges it once, before the final reorder. The tie column still
-    merges on its ticks; the slab it replaces stays pinned for the running build.
+    merges on its ticks, except while a first-screen pass or the build's pack reads `tieRank` (R46); the slab it
+    replaces stays pinned for the running build.
   - **Key change** (a rename, a size change from file watching): the k rows are dropped in one compaction pass,
     sorted alone and merged: O(n + k log k), ≤ 10 ms for k ≤ 10,000 at 1M on the shown column; other columns are
     marked stale and rebuilt in the background (their slabs kept). A rename changes the tie rank: `tieRank` is
@@ -447,7 +453,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     model id as above; a top row (with its offset), active row or anchor on a pending row has no model id and is
     kept by view row; selections and key moves made on pending rows are held as view rows and resolved to model
     ids at the final landing; pre-sort selected rows outside the first screen are held as hidden model ids, cleared
-    by a plain click and kept by ⌘-click (R12).
+    by a plain click and kept by ⌘-click (R12). A reversal during the build drops every view-row hold (they name
+    old-direction positions), keeps model-id and hidden-id selections, and recomputes the first screen from the
+    anchor row, else the top.
   Test (T10c): 1M rows streamed in 100 shuffled batches into a name-sorted view; three files selected, one being
   renamed in the editor with typed text, the anchor on a fourth; after every merge the selected, anchor, active and
   editor **model ids** are unchanged, the editor's text and caret are unchanged, and a ⇧-click selects exactly the

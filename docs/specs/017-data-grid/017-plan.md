@@ -412,7 +412,8 @@ click on a header
       by the estimates), else the first pool job
    3. provisional gridReorder: known rows [v0, v0 + k), others RowKind.pending
    4. full build on the pool (R46) over the n₀ rows frozen at the click, progress through TaskProgress;
-      ticks don't cancel it or reorder its column; the tie slab it packed against stays pinned
+      ticks don't cancel it or reorder its column; the tie slab it packed against stays pinned;
+      no tie merge runs during a first-screen pass or the pack, and neither starts during one
    5. catch-up: one R48 merge of the chunks frozen since n₀ and the queued key changes
    6. final gridReorder (R58 mapping; view rows for rows reached on placeholders); announcement if the
       busy mark showed or AX focus touched a pending row
@@ -449,7 +450,15 @@ click on a header
 - **Streaming (R46, R48).** The build's input is the chunk-handle snapshot at the click; it is cancelled only by
   the sort generation. Meanwhile ticks still merge the tie column (a new slab and `tieRank`), so the build pins
   the old tie slab and releases it after its gather; the shown column's pending run grows and key changes are
-  queued; the build's job then chains one R48 merge (O(n + k)) before the final reorder. The provisional view
+  queued; the build's job then chains one R48 merge (O(n + k)) before the final reorder. **`tieRank` readers and
+  writers never overlap** (second re-review): `GridOrder` starts every job, so it starts no tie merge (tick or
+  rename) while a first-screen pass or a pack runs (`sortState` `.firstScreen` or `.building` before its pack
+  ends), and starts neither while a tie merge is in flight; n₀ is the tie column's row count when the pack starts.
+  No memory (a double-buffered `tieRank` was rejected: 4 B a row, 40 MB at 10M); while streaming, at most one tie
+  merge's wait or one tick's delay (≈ 10 ms at 1M, ≈ 0.1 s at 10M).
+- **Reversal mid-build.** The first screen is recomputed for the new direction; every view-row hold (top, active
+  or anchor row on a placeholder, selections and moves on pending rows) is dropped, model-id and hidden-id
+  selections stay, and the viewport comes from the anchor row, else the top. The provisional view
   stays at n₀ rows until then (≤ R44's full-order time).
 - **Cost.** One extra pass (≈ 4–5 ms at 1M, ≈ 25 ms at 10M in Bayān; ≈ 25 ms and ≈ 0.15 s for text whose prefix
   lane ties), two reorders instead of one, ≈ 25 KB of reused buffers; nothing per row.
