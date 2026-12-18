@@ -60,3 +60,11 @@ quit() { case $e in
   helix) pkill -f "helix-25.07.1-aarch64-macos/hx"; pkill -f "Ghostty.app/Contents/MacOS/ghostty --config-default-files=false" ;; esac; sleep 1.5; }
 shots() { # screenshots of every display after a run, to see where the keys went: $R/bench/shots/r2/<tag>-<n>.png
   local dir="$R/bench/shots/r2"; mkdir -p "$dir"; screencapture -x "$dir/$1-1.png" "$dir/$1-2.png" "$dir/$1-3.png" 2>/dev/null; }
+settle_wait() { # wait until the editor finished loading: at least 4 s, then the process tree under 40 ms CPU per
+  # 250 ms for 2 s in a row and the window title unchanged over that time; 90 s cap. Echoes the ms waited.
+  local pid=$1 t0 quiet=0 last c title prev=""; t0=$(now_ms); sleep 4; last=$(cpu_ms $pid)
+  for i in $(seq 1 344); do sleep 0.25; c=$(cpu_ms $pid)
+    title=$(osascript -e "tell application \"System Events\" to get name of windows of (first process whose unix id is $pid)" 2>/dev/null)
+    if [ $((c-last)) -lt 40 ] && [ "$title" = "$prev" ]; then quiet=$((quiet+1)); else quiet=0; fi
+    last=$c; prev=$title; [ $quiet -ge 8 ] && break; done
+  echo $(( $(now_ms) - t0 )); }

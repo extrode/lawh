@@ -4,7 +4,7 @@
 #         open <editor> <file> [reps=5]  quit, launch on the file, time window (winwait) and settled (tree CPU < 40 ms
 #                                        per 250 ms, 3 in a row, 20 s cap), footprint, idle CPU over 5 s once settled.
 #                                        Run 0 is the cold run, kept with run=0; runs 1..reps are warm.
-#         type <editor> <file> [n=20]    open a scratch copy, wait 3 s, typeprobe (screen-side latency), quit.
+#         type <editor> <file> [n=20]    open a scratch copy, wait until loaded (settle_wait), typeprobe, quit.
 #       Prints TSV rows: mode editor file run window_ms settled_ms footprint_mb idle_cpu_pct title | type rows.
 #       Fairness: every editor is set to Menlo 13 where it can be. VS Code and Zed run on isolated profiles under
 #       /tmp/r2-prof; Sublime, CotEditor, rhun and Lapce read the user's own settings, so those are backed up to
@@ -38,7 +38,8 @@ type)
   quit; t0=$(now_ms); owner=$(launch "$d/$fn")
   read -r win pid < <("$B/winwait" "$owner" "$t0" 60) || true
   [ "$e" = helix ] && pid=$(pgrep -f "Ghostty.app/Contents/MacOS/ghostty --config-default-files=false" | head -1)
-  sleep 4
+  [ -z "${pid:-}" ] && { printf 'type\t%s\t%s\tload=%s\tno window within 60 s\n' $e $fn "$load"; exit 0; }
+  waited=$(settle_wait $pid)
   [ "$e" = helix ] && "$B/actprobe" keys $pid i >/dev/null && sleep 0.5   # insert mode
-  printf 'type\t%s\t%s\tload=%s\t' $e $fn "$load"; { echo "== $e $fn $(date +%T)"; "$B/typeprobe" $pid ${reps:-20}; } | tee -a "$R/bench/results/r2-type-samples.log" | tail -1; shots "type-$e-$fn" ;;
+  printf 'type\t%s\t%s\tload=%s\t' $e $fn "$load"; { echo "== $e $fn $(date +%T) settle_wait=${waited}ms"; "$B/typeprobe" $pid ${reps:-20}; } | tee -a "$R/bench/results/r2-type-samples.log" | tail -1; shots "type-$e-$fn" ;;
 esac
