@@ -57,14 +57,14 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
 - [x] T8 `textview-wrap.byn`: UAX #14 wrap with the whole line's levels, display rows, anchor with wrap, scroll bar
   estimate, resize without reshape; Home/End/arrows on wrapped rows as Midad's spec 013. Proves R4 (wrap), R5,
   R10 (wrapped), L051 with wrap.
-- [ ] T9 Long lines: chunks of 16 KB at grapheme boundaries, a **lazy** width sum (estimates from the font's
+- [x] T9 Long lines: chunks of 16 KB at grapheme boundaries, a **lazy** width sum (estimates from the font's
   average advance, exact on shaping, a Fenwick tree), the (chunk, x) horizontal anchor, horizontal window,
   per-chunk bidi over 64 KB, caret and hit test across chunk edges. Tests: opening the 1 MB line shapes ≤ 3
   chunks; replacing estimates during a horizontal fling keeps the visible glyphs still; all chunks shaped give
   the eager sum. Tests: 1 MB and 10 MB generated lines, mixed Arabic, a ZWJ
   family across a chunk edge. Proves R13, R14, R41 headless (key on the 1 MB line ≤ 3.5 ms, layout memory ≤ 64 MB
   at 10 MB), L044 on the long line, L049 across chunks.
-  - Done (not ticked): `textview-chunks.byn` `TextLongLine` (lines over 64 KB; 16 KB cuts at grapheme boundaries,
+  - Done: `textview-chunks.byn` `TextLongLine` (lines over 64 KB; 16 KB cuts at grapheme boundaries,
     after a space when near; Fenwick `TextWidthSum` with char count × `averageAdvance` estimates; (chunk, x) anchor;
     window ±1 chunk; per-chunk bidi at the first chunk's level; caret/hit across cuts) and
     `tests/control-textview-chunks.test.byn` (≤ 3 chunks on open, still glyphs in a fling, eager sum, 1 MB/10 MB, mixed
@@ -73,9 +73,10 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
     kept chunks rewrap from their bytes), applies changes inside it in place (`relong` → `TextLongLine.edit`: re-cuts
     the touched chunks plus a small neighbor, drops only their layout); word moves on a long line scan 16 KB windows
     (`wordAfterLong`/`wordBeforeLong`). Measured (`benchmarks/runs/2026-12-19-textview.jsonl`, run t9-a): layout
-    6.8 MB at 10 MB (≤ 64 MB met); one key on the 1 MB line 5.4 ms median, safe build, fake shaper. Left: the key
-    ≤ 3.5 ms (profile re-cut + `TextLayout.plan` of a 16 KB chunk); `run`'s `snap` and grapheme moves still read
-    the whole long line once per revision (`need`). Open reads the whole line once (windows not kept).
+    6.8 MB at 10 MB (≤ 64 MB met); one key on the 1 MB line 5.4 ms median, safe build, fake shaper. Then (2026-12-19, run t9-b):
+    chunks are **8 KB** (`textChunkBytes`), not 16: a key reshapes one chunk, so its cost follows the chunk size
+    (16 KB 5.3 ms, 8 KB 2.5 ms, 4 KB 1.3 ms; layout 3.4 MB at 10 MB). `snap` and grapheme moves read small windows,
+    and same-count edits update the cuts and Fenwick sums in place, so a key, a snap and a move read ≤ 64 KB. Open reads the whole line once (windows not kept).
 - [x] T10 IME, headless: marked text state, inline run at every caret, underline styles; R16's transitions
   (`insertText` commits and clears in one step; `unmarkText` commits only non-empty marked text; cancel clears
   before `discardMarkedText`); script words `commit <hex>` and `cancel` beside P8 step 1's `marked` and `unmark`.
