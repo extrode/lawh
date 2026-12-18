@@ -8,7 +8,7 @@
 #       after, read only; nothing here writes it), and driver input reaches only the app under test (R9): a second
 #       demo, a sentinel on its own channel, must log no input event during the run, and no app of this run may
 #       become the frontmost app. What cannot be checked here is printed as a manual step.
-#       Spec 007 R11 (T13): every reachable spec 006 macOS case of tests/driver/edit-mac-cases.json (written by
+#       Spec 007 R11 (T13): every reachable spec 006 macOS case of testdata/driver/edit-mac-cases.json (written by
 #       tools/edit/gen-catalogue.byn, checked fresh here) runs through lawh-driver (driver/edit/main.byn) on a fresh caret
 #       demo; the field's text and selection (AX value and AXSelectedTextRange) must be the case's start after its setup
 #       and its expected state after its input. Prints pass or fail per row and the totals; a case marked expectedFail
@@ -181,10 +181,10 @@ fi
 
 # R11: the spec 006 mac cases. The cases file must be what gen-catalogue writes now.
 mkdir -p "$dir/gen/driver"
-"$bayan" run tools/edit/gen-catalogue.byn -- --tests "$dir/gen" >>"$log" 2>&1 || { tail -5 "$log" >&2; echo "driver-check: gen-catalogue failed" >&2; exit 1; }
-for f in edit-catalogue-cases.test.byn driver/edit-mac-cases.json; do
-  if ! cmp -s "$dir/gen/$f" "tests/$f"; then
-    echo "driver-check: tests/$f is not what tools/edit/gen-catalogue.byn writes; regenerate it" >&2
+"$bayan" run tools/edit/gen-catalogue.byn -- --tests "$dir/gen" --data "$dir/gen" >>"$log" 2>&1 || { tail -5 "$log" >&2; echo "driver-check: gen-catalogue failed" >&2; exit 1; }
+for f in tests/edit-catalogue-cases.test.byn testdata/driver/edit-mac-cases.json; do
+  if ! cmp -s "$dir/gen/${f#*/}" "$f"; then
+    echo "driver-check: $f is not what tools/edit/gen-catalogue.byn writes; regenerate it" >&2
     failed+=("fresh:$f")
     fail=1
   fi
@@ -192,7 +192,7 @@ done
 if ! python3 -I -u -c '
 import json, subprocess, sys
 edit, driver, demo, board, times = sys.argv[1:6]
-d = json.load(open("tests/driver/edit-mac-cases.json", encoding="utf-8"))
+d = json.load(open("testdata/driver/edit-mac-cases.json", encoding="utf-8"))
 cases, unreachable, rows = d["cases"], d["unreachable"], d["rows"]
 if len(cases) + len(unreachable) != rows:
     sys.exit(print(f"driver-check: edit: {len(cases)} cases and {len(unreachable)} unreachable rows are not the {rows} macOS rows"))

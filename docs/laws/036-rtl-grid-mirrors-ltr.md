@@ -3,7 +3,7 @@ id: L036
 title: An RTL grid mirrors the LTR grid
 status: enacted
 enacted: 2026-12-18
-proof: tests/grid-geometry.test.byn
+proof: tests/control-grid-geometry.test.byn
 check: bash scripts/check-law.sh L036
 kind: property
 scope: src/kit/ui/control/grid*.byn

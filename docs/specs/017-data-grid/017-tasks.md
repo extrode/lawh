@@ -15,7 +15,7 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   Latin, Arabic, `notes_ar`) to `tests/fixtures/grid-data.byn`, plus columnar key arrays for `amount` and `city_ar`.
   Check: 20 sampled cells equal the Swift output byte for byte.
   Built as `src/kit/ui/testkit/grid-data.byn` (`GridData`): only `tests/*.test.byn` join the test build, and bench
-  apps need it too; checked by `tests/grid-data.test.byn` (23 cells).
+  apps need it too; checked by `tests/control-grid-data.test.byn` (23 cells).
 - [x] T4 `grid.byn` types only: `ICells`, `CellStyle`, `GridColumn`, `ColumnKind`, `SortMark`, `RowKind`,
   `GridSelection`, `UiGrid`; a counting fake `ICells` in `tests/`. No behavior.
 - [x] T5 `grid-geometry.byn`: row range (reusing `uiListVisible`, `uiListStart`), column prefix sums, binary search,
@@ -28,7 +28,7 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   Proves R11–R15, R39 (selection side), L038 (fuzz against a reference set).
   Built as the pure `GridSelect` calls over `GridSelection` and a `GridShape` (mode, counts, RTL, page); active and
   anchor columns are display columns like the ranges. Cell ranges take one form by bands (a column span joins the
-  same span in the band above). Tests `tests/grid-select.test.byn`; L038 fuzzes 400 seeds with `rangeMax` 4 so the
+  same span in the band above). Tests `tests/control-grid-select.test.byn`; L038 fuzzes 400 seeds with `rangeMax` 4 so the
   bitset path runs. No `Ui` wiring yet (the grid control comes with T5/T9).
 - [x] T7 `grid-tsv.byn`: encode and parse. Proves R16 (format, bounding box, `copyTooLarge` threshold), R17, L037.
 - [x] T8 `grid-order.byn` inline: the three reused `i32` buffers; stable radix sort on numeric keys over `base`,
@@ -203,7 +203,7 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   Done: `firstScreen(by: GridScreenAsk, through: keep)` (results in `screenAt`, headers as `-1 - g`), `sortState`,
   `sortsInline`, `screenInline`, the tie-merge gate (`startTieMerge`, `tieMergeLanded`: a pass asked during a merge
   is deferred, never waited for, and runs at the landing before any next merge), text chunk bounds at freeze;
-  tests in `tests/grid-first-screen.test.byn` against the arranged order. `.building` is set by T9a. Text whose
+  tests in `tests/control-grid-first-screen.test.byn` against the arranged order. `.building` is set by T9a. Text whose
   prefix lane ties (shared 24 bytes) is over 33 ms at 1M (numbers in `benchmarks/runs/2026-12-18-grid.jsonl`).
 - [ ] T9a Pool jobs for builds and merges (one per column, latest generation wins), background build of name,
   modified and size after a load, inline threshold for cached arranges. Proves R44 (UI handler ≤ 12 ms meanwhile).

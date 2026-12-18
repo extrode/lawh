@@ -67,7 +67,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   - Done (not ticked): `textview-chunks.byn` `TextLongLine` (lines over 64 KB; 16 KB cuts at grapheme boundaries,
     after a space when near; Fenwick `TextWidthSum` with char count × `averageAdvance` estimates; (chunk, x) anchor;
     window ±1 chunk; per-chunk bidi at the first chunk's level; caret/hit across cuts) and
-    `tests/textview-chunks.test.byn` (≤ 3 chunks on open, still glyphs in a fling, eager sum, 1 MB/10 MB, mixed
+    `tests/control-textview-chunks.test.byn` (≤ 3 chunks on open, still glyphs in a fling, eager sum, 1 MB/10 MB, mixed
     Arabic, ZWJ edge, L044 per frame, L049 across chunks). Left: wire `TextLongLine` into `TextViewport` (frame,
     cache, wrap by chunks), edits inside a long line (re-cut and reshape the touched chunk), word moves across
     chunks, the R41 key ≤ 3.5 ms timing and ≤ 64 MB memory measure at 10 MB. Open reads the whole line once

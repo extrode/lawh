@@ -3,7 +3,7 @@
 #       twice on one script: as a driven window (`--ui-script`: real NSEvents posted to the app's own queue, resize
 #       and close done to the window) and as a snapshot (`--keys`: the same event lines, no window). The two event
 #       logs must be equal (the key table, `characters` and the mouse flip give back what the script said), the two
-#       PNGs byte-equal, and the snapshot must match its golden testdata/native/<name>.png within pixel-parity's
+#       PNGs byte-equal, and the snapshot must match its golden testdata/golden/native/<name>.png within pixel-parity's
 #       measured tolerance. A snapshot one key short must fail that check, or it proves nothing. Runs with
 #       LAWH_DAMAGE_CHECK=1: a damage-only frame unlike a whole redraw fails its case. macOS only.
 #
@@ -27,7 +27,7 @@ dir=tmp/ui-check
 # Every frame drawn from its damage alone is drawn whole again and compared (kit.platform's LAWH_DAMAGE_CHECK): a
 # draw that spills past its chunk's extent fails the case.
 export LAWH_DAMAGE_CHECK=1
-mkdir -p "$dir" testdata/native
+mkdir -p "$dir" testdata/golden/native
 log=$dir/build.log
 : >"$log"
 # The user's pasteboard is never touched: `edit-copy-paste` copies and pastes through a private named pasteboard
@@ -133,13 +133,13 @@ for c in "${cases[@]}"; do
     fail=1
   fi
   # A golden is only written from a case whose window and snapshot agree.
-  [[ $write == 1 && $fail == 0 ]] && cp "$dir/$name-snap.png" "testdata/native/$name.png"
+  [[ $write == 1 && $fail == 0 ]] && cp "$dir/$name-snap.png" "testdata/golden/native/$name.png"
   [[ $before == 1 ]] && fail=1
-  [[ -f "testdata/native/$name.png" ]] || { echo "ui-check: $name: no golden testdata/native/$name.png (run with --write)" >&2; fail=1; continue; }
+  [[ -f "testdata/golden/native/$name.png" ]] || { echo "ui-check: $name: no golden testdata/golden/native/$name.png (run with --write)" >&2; fail=1; continue; }
   bmp "$dir/$name-snap.png" "$dir/$name-snap.bmp"
-  bmp "testdata/native/$name.png" "$dir/$name-golden.bmp"
+  bmp "testdata/golden/native/$name.png" "$dir/$name-golden.bmp"
   "$dir/pixel-parity" "$dir/$name-snap.bmp" "$dir/$name-golden.bmp" >"$dir/$name-parity.txt" \
-    || { echo "ui-check: $name: the frame differs from testdata/native/$name.png" >&2; cat "$dir/$name-parity.txt" >&2; fail=1; }
+    || { echo "ui-check: $name: the frame differs from testdata/golden/native/$name.png" >&2; cat "$dir/$name-parity.txt" >&2; fail=1; }
 done
 
 # Composed input: raw key presses that compose in the window's input view (dead keys, ⌥ letters) against the text
@@ -224,5 +224,5 @@ if "$dir/pixel-parity" "$dir/gallery-en.bmp" "$dir/gallery-switch-golden.bmp" >/
   fail=1
 fi
 
-[[ $fail == 0 ]] && echo "ui-check: ${#cases[@]} scripts: window events and frames equal the snapshot's, frames match testdata/native/; composed key presses equal their text; a driven window drops plain moves"
+[[ $fail == 0 ]] && echo "ui-check: ${#cases[@]} scripts: window events and frames equal the snapshot's, frames match testdata/golden/native/; composed key presses equal their text; a driven window drops plain moves"
 exit $fail

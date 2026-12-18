@@ -12,7 +12,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/catalog-load-check.sh` | check run-time catalog loading through tools/l10n/load.byn (spec 012, R11): a truncated, a bad-UTF-8 and a missing |
 | `scripts/check-ahem.sh` | spec 008 T4. testdata/fonts/ahem/Ahem.ttf matches its SHA256SUMS, and a fresh run of tools/fonts/gen-ahem.byn |
 | `scripts/check-budget-fail.sh` | spec 013 R2 negative test: a UI test with a handler over budget fails. Stages under tmp/budget-fail/ beside a |
-| `scripts/check-goldens.sh` | check the render and UI goldens (spec 003 R20, R21, R25; laws L-e, L-f): a fresh `embed` of tests/golden/render/ |
+| `scripts/check-goldens.sh` | check the render and UI goldens (spec 003 R20, R21, R25; laws L-e, L-f): a fresh `embed` of testdata/golden/render/ |
 | `scripts/check-hang-fail.sh` | spec 013 R10 negative test: a UI test with a turn past the hang threshold fails. Stages under tmp/hang-fail/ |
 | `scripts/check-law.sh` | Runs the proof of one law: the tests whose names start with "<id>:" (docs/laws/). Exits non-zero when none ran. |
 | `scripts/check-look.sh` | check the compiled default look (spec 011 T3): a fresh scripts/style-compile.sh run on |
@@ -83,6 +83,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/research/editor-bench/web-bench.mjs` | drive the CodeMirror 6 harness in Playwright's Chromium (headed, so frames are real): per file, open time, |
 | `scripts/research/editor-bench/web-build.sh` | bundle the CodeMirror 6 harness (web/cm6-entry.js) with esbuild into $R/codemirror/app/, linking $R/files. |
 | `scripts/research/editor-bench/web/cm6-entry.js` | CodeMirror 6 harness: opens ?file=<name> from ./files, exposes window.bench() for web-bench.mjs. |
+| `scripts/research/editor-bench/word-index.sh` | build and run the word-index bench (word-index/word-index.c, docs/architecture/017) on the research files. |
 | `scripts/research/grid-bench/native-bench.sh` | data grid research (docs/architecture/015): builds and benches the native candidates in |
 | `scripts/research/grid-bench/web-bench.mjs` | data grid research (docs/architecture/015): benches each web grid under ~/Developer/research/grids/<name>/ in |
 | `scripts/research/grid-bench/web-serve.sh` | data grid research (docs/architecture/015): builds every web candidate in ~/Developer/research/grids for |
@@ -93,6 +94,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/site-check-links.mjs` | check every internal link in the built site: each href and src that is not external names a file in the |
 | `scripts/site-crops.sh` | cut the per-control pictures in site/assets/controls/ out of the gallery screenshot |
 | `scripts/site-preview.sh` | build the website and serve it at http://localhost:8000 (or the port given) until Ctrl-C. |
+| `scripts/stamp-build.sh` | writes the build id (git short SHA, plus `-dirty` when the tree has changes) into src/kit/version/build-gen.byn, |
 | `scripts/style-compile.sh` | run tools/style/compile.byn (spec 005 R12a). Bayān 0.4.4 scripts find modules only next to the entry file, |
 | `scripts/torture-golden.sh` | spec 008 R4 (T12) native goldens: one picture per script area, the area's `line` corpus text as Lawh lays it |
 | `scripts/torture.sh` | spec 008 R10. Runs scripts/check-torture.sh, then the row tests (`bayan test --json`, tests whose |

@@ -34,15 +34,15 @@ mkdir -p "$fresh/out" "$fresh/tests"
 "$bayan" run tools/unicode/gen-linebreak.byn -- --out "$fresh/out" --tests "$fresh/tests" >/dev/null
 "$bayan" run tools/unicode/gen-decomposition.byn -- --out "$fresh/out" >/dev/null
 "$bayan" run tools/unicode/gen-bidi.byn -- testdata/unicode/18.0.0 "$fresh/out/bidi-tables.byn" \
-  "$fresh/tests/bidi-conformance-cases.test.byn" >/dev/null
+  "$fresh/tests/text-bidi-conformance-cases.test.byn" >/dev/null
 "$bayan" run tools/hyphenation/gen-hyphenation.byn -- --out "$fresh/out" --tests "$fresh/tests" >/dev/null
 "$bayan" run tools/node/gen-goldens.byn -- testdata/node "$fresh/tests/node-goldens-cases.test.byn" >/dev/null
 for f in grapheme-tables.byn width-tables.byn word-tables.byn line-break-tables.byn decomposition-tables.byn bidi-tables.byn \
   hyphenation-tables.byn; do
   cmp -s "$fresh/out/$f" "src/kit/ui/text/$f" || { echo "src/kit/ui/text/$f differs from a fresh run"; status=1; }
 done
-for f in grapheme-break-cases.test.byn width-golden.test.byn word-break-cases.test.byn line-break-cases.test.byn \
-  bidi-conformance-cases.test.byn node-goldens-cases.test.byn hyphenation-cases.test.byn; do
+for f in text-grapheme-break-cases.test.byn text-width-golden.test.byn text-word-break-cases.test.byn \
+  text-line-break-cases.test.byn text-bidi-conformance-cases.test.byn node-goldens-cases.test.byn text-hyphenation-cases.test.byn; do
   cmp -s "$fresh/tests/$f" "tests/$f" || { echo "tests/$f differs from a fresh run"; status=1; }
 done
 

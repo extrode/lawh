@@ -96,7 +96,7 @@ Decision 008 (`docs/decisions/2026-12-18-008-test-layout.md`) is the rule; in sh
   `tests/support-<topic>.test.byn`.
 - A test that reads private names sits beside its source (`src/<module>/<file>.test.byn`) and says why on line 1.
 - Code apps reuse in their tests or benches (fakes, harnesses, fuzz, datasets) goes in `src/kit/ui/testkit/`, `public`.
-- Data in `testdata/<area>/`; picture goldens in `testdata/golden/<suite>/` (`tests/golden/` until the 008 moves).
+- Data in `testdata/<area>/`; picture goldens in `testdata/golden/<suite>/` (`testdata/golden/` until the 008 moves).
 
 ## Generated-file checks
 
