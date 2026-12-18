@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # what: spec 007 T12: every ui-check script (scripts/ui-check-macos.sh's cases and its composed-input case) replayed
-#       through lawh-driver (driver/check/main.byn) against the same script run headless (--keys --snapshot). For
-#       each script the app's event log and last frame must be the same; a difference fails the script and names
+#       through lawh-driver (driver/check/main.byn) against the same script run headless (--keys --snapshot), but the
+#       ones `skipped` names, with why. For each script the app's event log and last frame must be the same; a difference fails the script and names
 #       it, with the first differing log line or the differing pixel region. Prints the per-action overhead (action
 #       start to settled frame, as the driver's answers time it) as median and p95 per demo app.
 #       Also checks: the user's general pasteboard is unchanged (tools/driver/pasteboard.byn reads it before and
@@ -33,15 +33,35 @@ board=lawh.driver-check.$$
 build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "driver-check: cannot build $1" >&2; exit 1; }; }
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
+build demo/gallery/main.byn "$dir/gallery"
 build driver/check/main.byn "$dir/check"
 build tools/driver/pasteboard.byn "$dir/pasteboard"
 build driver/edit/main.byn "$dir/edit"
 driver=$(bash scripts/build-driver.sh "$dir/lawh-driver")
 
-# The cases are ui-check's, read from it, so the two never drift apart.
+# The cases are ui-check's, read from it, so the two never drift apart: its block from `alternate=""` to the end of
+# `cases=(…)` runs here, so the scripts it builds in shell variables (drive-alternate, drive-resize-edges) are expanded.
 cases=()
-while IFS= read -r line; do cases+=("$line"); done < <(sed -n '/^cases=(/,/^)/p' scripts/ui-check-macos.sh | sed -n 's/^  "\(.*\)"$/\1/p')
+source <(sed -n '/^alternate=""$/,/^)$/p' scripts/ui-check-macos.sh)
 [[ ${#cases[@]} -gt 0 ]] || { echo "driver-check: no cases found in scripts/ui-check-macos.sh" >&2; exit 1; }
+for c in "${cases[@]}"; do
+  [[ $c != *'$'* ]] || { echo "driver-check: a ui-check case was not expanded: ${c:0:80}" >&2; exit 1; }
+done
+# The ui-check cases lawh-driver cannot give the snapshot's events, by name, and why. Its input is real: events posted
+# to the app as a user's would be, and a window resized through Accessibility. ui-check keeps them for the --ui-script
+# window, whose script points are content points.
+skipped() { # skipped <name>: why the driver does not replay case <name>, or nothing
+  case $1 in
+    caret-edge-clicks | caret-corner-drags | drive-resize-edges)
+      echo "it presses in the window's resize zones (3 pt inside an edge, a 12 pt bottom corner: Native.resizeEdges), where real input resizes the window (appkit.byn grab), not clicks" ;;
+    caret-tiny-window)
+      echo "a window resized through Accessibility keeps its title bar's minimum width (40x40 gives 87x40), and its presses are in the resize zones" ;;
+    caret-control-text)
+      echo "a keyboard types a tab or a newline as a key (Tab, Return), not as text; the driver's type cannot give \`text 09\`" ;;
+    drive-two-moves | drive-alternate)
+      echo "its mouse-down, mouse-move and mouse-up steps have no driver request (a pointer act is a click, drag or scroll); it checks the --ui-script window's one event in flight" ;;
+  esac
+}
 compose_keys=$(sed -n 's/^compose_keys="\(.*\)"$/\1/p' scripts/ui-check-macos.sh)
 compose_text=$(sed -n 's/^compose_text="\(.*\)"$/\1/p' scripts/ui-check-macos.sh)
 
@@ -138,9 +158,16 @@ check_case() { # check_case <name> <demo> <size> <driver script> <headless scrip
   fi
 }
 
+skips=0
 : >"$dir/times.txt"
 for c in "${cases[@]}"; do
   IFS='|' read -r name demo size script <<<"$c"
+  why=$(skipped "$name")
+  if [[ -n $why ]]; then
+    echo "driver-check: $name: skipped: $why"
+    skips=$((skips + 1))
+    continue
+  fi
   check_case "$name" "$demo" "$size" "$script" "$script"
 done
 # Composed input: the key presses through the driver against the text they compose, typed headless. Key codes are
@@ -278,7 +305,7 @@ driver-check: manual step (not checked here): keep a text editor frontmost and t
 EOF
 
 if [[ $fail == 0 ]]; then
-  echo "driver-check: PASS (${#cases[@]} ui-check scripts, compose and the spec 006 mac cases)"
+  echo "driver-check: PASS ($((${#cases[@]} - skips)) ui-check scripts ($skips skipped), compose and the spec 006 mac cases)"
 else
   echo "driver-check: FAIL: ${failed[*]:-}" >&2
   exit 1
