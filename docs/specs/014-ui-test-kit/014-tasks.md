@@ -36,7 +36,15 @@ Spec `014-spec.md`, plan `014-plan.md`. Tick each task here and in `work/tasklis
   `el/target.byn`, `ui.run`/`ui.tryRun`/`ui.tape()` in `session.byn`; the word-only actions run through `tryRun`.
   `tests/ui-step.test.byn` (A8, every kind, Arabic, quotes, commas, `cmd-,`); `failure.test.byn` checks that
   `tryRun` on a missing element fails with `notFound`. `tryExpect` and `tryExpectWindow` were public from T6.
-- [ ] T8 `overBudget` and `hang` from report calls and the tail. `appHung`, as the plan says. A9.
+- [x] T8 `overBudget` and `hang` from report calls and the tail. `appHung`, as the plan says. A9. Done: the live
+  platform times the app's thread CPU from each line it hands out (`PlatformClock.cpuNow`, moved out of
+  `HandlerBudget`); `nextEvent` giving a posted event or a wake past `UiLink.hangMs` (`UiStart.hangMs`, 5000) sends a
+  last report marked `hung`, closes the link and gives the app `quit`. The session fails that step with `appHung`
+  and sends no more lines (`gone`): later steps fail with `appExited`. `uiTryLive` is the `fails` twin of the tail
+  check. `UiTest.frames` panics on budget and hang lines as before; the session reads frames with
+  `UiTest.framesOf`, which does not, so a caught `overBudget` or `hang` stays caught. Tests in `failure.test.byn`:
+  over budget and hang from a real `UiLoop`, a budget line after the loop returned (tail), and a busy `post` loop
+  that fails with `appHung` in 50 ms (replacing T6's hand-built one).
 - [ ] T9 Port `tests/ui-gallery.test.byn` T2 (A2, plus the broken-handler report). Move the checkbox scene's `run`
   into an importable module and test it (A3). Parity: 10 gallery scripts, live vs fake frames and trees (A4).
 - [ ] T10 Headless gallery fuzz through `ui.run`, shrink, `--ui-script` replay (A6).

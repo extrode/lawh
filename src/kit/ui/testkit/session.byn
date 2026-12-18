@@ -18,6 +18,9 @@ public struct UiStart {
     public i64 ticks = 30
     /// The test's name, a failure report's first word (`ui-gallery T2 — not found at step 3`).
     public string name = "UiTest"
+    /// How many milliseconds of thread CPU time the app may take posted events and wakes after a step's event before
+    /// it asks for the next one; past it the step fails with `appHung` and the app gets `quit` (spec 014 T8).
+    public i64 hangMs = 5000
 }
 
 /// The test's end of a live session: one call per user action, each waiting until the app has handled it.
@@ -48,6 +51,8 @@ public struct UiSession {
     public i64 ticks = 30
     /// `UiStart.name`, a report's first word.
     string name = "UiTest"
+    /// `UiStart.hangMs`, for an `appHung` report.
+    i64 hangMs = 5000
     /// The window's content size in points: the start size, then each `resize`.
     f64 windowWidth = 0.0
     f64 windowHeight = 0.0
@@ -55,6 +60,9 @@ public struct UiSession {
     string doing = ""
     /// The last event line sent, for an `appExited` report.
     string sent = ""
+    /// The app's loop has returned, or the platform gave up on it (`appHung`): no line is sent any more, as none
+    /// would be read.
+    bool gone = false
 
     /// Presses `chord`, a key chord in the script's words (`tab`, `cmd-2`, `shift-cmd-z`); modifiers in any order are
     /// sent in the canonical one. Text goes through `type`. Fails with `badChord` on a word that is no chord.
@@ -282,7 +290,7 @@ public struct UiSession {
 
     /// The last presented frame (`UiTest.frames` on `calls`). Panics when none was presented yet.
     public UiFrame frame() uses alloc {
-        var frames = UiTest.frames(made.span)
+        var frames = UiTest.framesOf(made.span)
         panic($"UiTest: no frame presented yet; replay: {script()}") if frames.length == 0
         return frames.removeLast()
     }
@@ -444,7 +452,7 @@ public struct UiSession {
 
     /// The last presented frame rasterised at the window's size and `scale` (an empty frame when none was presented).
     PixelBuffer shot(i32 scale) uses alloc {
-        let all = UiTest.frames(made.span)
+        let all = UiTest.framesOf(made.span)
         return UiTest.empty().raster(i32(windowWidth), by: i32(windowHeight), for: scale) if all.length == 0
         return all[all.length - 1].raster(i32(windowWidth), by: i32(windowHeight), for: scale)
     }
@@ -502,18 +510,34 @@ public struct UiSession {
     /// returned.
     void send(ref this, string line) uses alloc, console, suspend fails UiFailure {
         sent = line
-        stepOut.send(line) catch {}
+        stepOut.send(line) catch {} if !gone
         try take()
     }
 
-    /// Waits for the next report and keeps it. Fails with `appExited` when the app's loop has returned, and with
-    /// `overBudget` or `hang` on such a line in the report's calls.
+    /// Waits for the next report and keeps it. Fails with `appExited` when the app's loop has returned, `appHung`
+    /// when the platform gave up on it, and `overBudget` or `hang` on such a line in the report's calls.
     void take(ref this) uses alloc, console, suspend fails UiFailure {
-        let r = reportIn.receive() ?? fail .appExited(note(doing, as: [$"app:     its loop returned; the last event sent was `{sent}`"]))
+        if !gone {
+            if let r = reportIn.receive() {
+                try keep(r)
+                return
+            }
+            gone = true
+        }
+        fail .appExited(note(doing, as: [$"app:     its loop returned; the last event sent was `{sent}`"]))
+    }
+
+    /// Keeps report `r`'s calls and tree. Fails with `appHung` on a report marked `hung` (the platform has given the
+    /// app `quit` and closed the link), then with `overBudget` or `hang` on such a line in its calls.
+    void keep(ref this, UiReport r) uses alloc fails UiFailure {
         for c in r.calls {
             made.append(c)
         }
         shown = r.published.copy()
+        if r.hung {
+            gone = true
+            fail .appHung(note(doing, as: [$"app:     no next event within {hangMs} ms of CPU time after `{sent}`; it was given `quit`"]))
+        }
         try screen(r.calls.span)
     }
 
@@ -553,13 +577,11 @@ public struct UiSession {
     void end(ref this) uses alloc, console, suspend fails UiFailure {
         doing = "UiTest.live: the end (quit)"
         for _ in 0..100 {
+            return if gone
+            sent = "quit"
             stepOut.send("quit") catch {}
             let r = reportIn.receive() ?? return
-            for c in r.calls {
-                made.append(c)
-            }
-            shown = r.published.copy()
-            try screen(r.calls.span)
+            try keep(r)
         }
         panic($"UiTest: the app kept asking for events after 100 quits; replay: {script()}")
     }
@@ -574,16 +596,24 @@ void uiRunApp(by (ref Platform) -> void uses alloc, console, suspend app, for re
 /// `UiTest.live`'s body.
 void uiLive(UiStart start, by (ref Platform) -> void uses alloc, console, suspend app,
             for (ref UiSession) -> void uses alloc, console, suspend body) uses alloc, console, suspend {
+    uiTryLive(start, by: app, for: body) catch switch { UiFailure f => UiFailures.stop(f) }
+}
+
+/// `uiLive` that fails with the `UiFailure` of a `budget` or `hang` line the app wrote after its loop returned (the
+/// start, the steps and the end still end the test).
+void uiTryLive(UiStart start, by (ref Platform) -> void uses alloc, console, suspend app,
+               for (ref UiSession) -> void uses alloc, console, suspend body) uses alloc, console, suspend fails UiFailure {
     let reports = Channel<UiReport>.open(capacity: 1)
     let steps = Channel<string>.open(capacity: 1)
     switch move reports {
         case (let reportOut, let reportIn):
             switch move steps {
                 case (let stepOut, let stepIn):
-                    var p = Platform.live(UiLink { report: move reportOut, step: move stepIn })
+                    var p = Platform.live(UiLink { report: move reportOut, step: move stepIn, hangMs: start.hangMs })
                     p.setSettings(start.settings)
                     p.setLanguages(start.languages, at: "US")
-                    var ui = UiSession { stepOut: move stepOut, reportIn: move reportIn, ticks: start.ticks, name: start.name }
+                    var ui = UiSession { stepOut: move stepOut, reportIn: move reportIn, ticks: start.ticks, name: start.name,
+                                         hangMs: start.hangMs }
                     scope {
                         spawn uiRunApp(by: app, for: ref p)
                         ui.begin(start.width, by: start.height) catch switch { UiFailure f => UiFailures.stop(f) }
@@ -597,7 +627,7 @@ void uiLive(UiStart start, by (ref Platform) -> void uses alloc, console, suspen
                         tail.append(p.calls[i])
                     }
                     ui.doing = "UiTest.live: after the app's loop returned"
-                    ui.screen(tail.span) catch switch { UiFailure f => UiFailures.stop(f) }
+                    try ui.screen(tail.span)
             }
     }
 }
