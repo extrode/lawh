@@ -95,17 +95,14 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   overload, record, `textChanged`, `setSelections`, `selections`, `scrollTo`, reveal. Proves R1, R29 (reveal),
   L044 and L050 end to end, L051. (`tests/control-textview-node.test.byn`; the frame takes the shaper,
   `uiFrame(ref ui, to:, through: ref source, by: ref shaper)`; style probes with T15, horizontal reveal with T13.)
-- [ ] T12b Input routing and events: focus, keys and mouse wired to T6–T10 (`command` first, then the view's
+- [x] T12b Input routing and events: focus, keys and mouse wired to T6–T10 (`command` first, then the view's
   defaults), `copiesOnly`, events `selection`, `command`, `scrolled`, `contextMenu`, `imeState`, `submit`,
   `change`; the spec 006 catalogue as UiTest scripts through the view in `.document` mode, every convention.
   Proves R10–R12 end to end.
-  - Partly done: `textview-input.byn` `uiHandle(ref ui, from:, to:, through:, by:, as:)` (focused view for keys, text and
-    IME; view under the pointer for press, scroll, secondary press; pressed view for drag and release; the rest and
-    unused keys to `Ui.handle`); ⌃O's move runs after its `textChanged` (`TextEditing.follow`); up/down walk wrapped
-    rows (`TextSelections.wrapWidth`); `tests/control-textview-input.test.byn`. Left: the full 006 catalogue per
-    convention as UiTest scripts through the view (covered per caret by T6/T7 tests, here by samples only); pointer y
-    with wrap counts earlier lines as one row; `Ui.textChanged` takes any change as the pending request's (no source
-    revision check).
+  - **Done:** `textview-input.byn` `uiHandle(ref ui, from:, to:, through:, by:, as:)`, `tests/control-textview-input.test.byn`,
+    and `tests/control-textview-catalogue.test.byn` (all 174 rows of `editCatalogue` across `mac`, `windows`, and `gtk`
+    through `ui.textView` in `.document` mode via `UiTest.fake` and `uiHandle`, compared against `TextField`). Fixed
+    `ui.textView` to inherit `ui.convention`.
 - [ ] T12c Platform text transfer: clipboard writes and reads of large text without a Bayān `string` per copy
   (bytes from the source in slices into the pasteboard), a 200 MB copy and paste in the fake host; then
   **screen**: drag and drop between apps (NSDraggingSource from a selection, NSDraggingDestination for text
