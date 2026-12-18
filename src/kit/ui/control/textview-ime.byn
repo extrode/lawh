@@ -1,0 +1,188 @@
+import kit.platform
+import kit.ui.node
+
+// Spec 018 T10: the input method's marked text, headless. The composition lives in the view, never in the source
+// (R15): it is shown as an inline run at every caret, underlined thin with the input method's selection (the clause
+// being converted) thick. It reaches the source only through R16's transitions, in this order:
+// - `insertText:` (`commit`, or `text` while composing) commits the inserted text, not the marked text, as one
+//   `.imeCommit` request over every caret, and the marked text is cleared in the same step; with nothing marked it is
+//   plain typing;
+// - `unmarkText` (`unmark`) commits the marked text only while it is non-empty, then clears it, so an `insertText:`
+//   followed at once by `unmarkText` commits once;
+// - cancel (`cancel`, Esc, a press, focus loss) clears the marked text before the host's `discardMarkedText`, so the
+//   `unmarkText` that call may trigger finds nothing; no edit;
+// - `setMarkedText` with "" (`marked`) clears with no edit.
+// L047: for any sequence the source receives exactly the committed strings, each once, at the carets.
+//
+// Decisions: the run sits at each selection's low end and stands for its selected bytes, which the commit replaces.
+// Focus loss cancels (R16 lists it), so does a key the view gets while composing that is Esc. `discards` counts the
+// `discardMarkedText` calls the host owes after a cancel (T19 makes them); `states` counts the `imeState` posts, one
+// at each start and end of a composition.
+
+/// How a piece of marked text is underlined (R15).
+public enum ImeUnderline {
+    /// The clauses not being converted.
+    thin
+    /// The clause being converted: the input method's selection.
+    thick
+}
+
+/// Bytes `[start, until)` of the marked text and their underline.
+public struct ImeSegment {
+    public i64 start
+    public i64 until
+    public ImeUnderline underline
+}
+
+/// The marked text drawn at one selection: an inline insertion at byte `at` of the source standing for `[at, until)`
+/// (the selected bytes a commit replaces). `caret` and `selected` are the input method's selection inside `text`, in
+/// bytes; `owner` is the selection's index.
+public struct ImeRun {
+    public i64 at
+    public i64 until
+    public i64 owner
+    public string text
+    public i64 caret
+    public i64 selected
+}
+
+/// The view's input method state.
+public struct TextIme {
+    /// The marked text, "" when not composing.
+    public string marked = ""
+    /// The input method's selection inside it, in UTF-16 units as the platform gives it.
+    public i64 markStart = 0
+    public i64 markLength = 0
+    /// Commit requests sent (`.imeCommit`).
+    public i64 commits = 0
+    /// `discardMarkedText` calls owed to the host, one per cancel that cleared something.
+    public i64 discards = 0
+    /// `imeState` posts: one when a composition starts, one when it ends.
+    public i64 states = 0
+
+    /// Whether an input method composes.
+    public bool composing => marked != ""
+
+    /// `setMarkedText` (R15): shows `text` with the input method's selection `[start, start + length)` (UTF-16 units);
+    /// "" clears it with no edit. True when the state changed.
+    public bool mark(ref this, string text, at i64 start, by i64 length) {
+        if text == "" {
+            return clear()
+        }
+        let was = composing
+        let same = marked == text && markStart == start && markLength == length
+        marked = text
+        markStart = start < 0 ? 0 : start
+        markLength = length < 0 ? 0 : length
+        states += 1 if !was
+        return !same
+    }
+
+    /// `insertText:` (R16): with marked text, commits `text` over every caret and clears in the same step; without,
+    /// plain typing. True when a request was sent.
+    public bool insert(ref this, string text, for ref TextEditing editing, through dyn ref ITextViewSource source) uses alloc {
+        if !composing {
+            return editing.type(text, through: source)
+        }
+        let _ = clear()
+        return send(text, for: ref editing, through: source)
+    }
+
+    /// `unmarkText` (R16): commits the marked text only while non-empty, then clears it. True when a request was sent.
+    public bool unmark(ref this, for ref TextEditing editing, through dyn ref ITextViewSource source) uses alloc {
+        return false if !composing
+        let text = marked
+        let _ = clear()
+        return send(text, for: ref editing, through: source)
+    }
+
+    /// Cancel (R16): clears the marked text, then the host may call `discardMarkedText`; no edit. True when it
+    /// cleared something.
+    public bool cancel(ref this) {
+        return false if !clear()
+        discards += 1
+        return true
+    }
+
+    /// One platform event: `marked`, `unmark`, `commit`, `cancel`, `text` (`insertText:`), and the cancels a focus
+    /// loss, a press or Esc while composing make. True when the event was the input method's (or a cancel cleared).
+    public bool handle(ref this, PlatformEvent e, for ref TextEditing editing, through dyn ref ITextViewSource source) uses alloc {
+        switch e.kind {
+            case .marked: {
+                let _ = mark(e.text, at: e.markStart, by: e.markLength)
+                return true
+            }
+            case .unmark: {
+                let _ = unmark(for: ref editing, through: source)
+                return true
+            }
+            case .commit or .text: {
+                let _ = insert(e.text, for: ref editing, through: source)
+                return true
+            }
+            case .cancel: {
+                let _ = cancel()
+                return true
+            }
+            case .focus: return e.key == "out" ? cancel() : false
+            case .mouseDown: return cancel()
+            case .key: return e.key == "escape" ? cancel() : false
+            default: return false
+        }
+    }
+
+    /// The inline runs: the marked text at every selection, in selection order (R15). None when not composing.
+    public List<ImeRun> runs(TextSelections s) uses alloc {
+        var made = List<ImeRun>()
+        return made if !composing
+        let caret = byteAt(markStart)
+        let end = byteAt(markStart + markLength)
+        for i in 0..s.items.length {
+            let x = s.items[i]
+            made.append(ImeRun { at: TextSelections.low(x), until: TextSelections.high(x), owner: i, text: marked, caret: caret, selected: end - caret })
+        }
+        return made
+    }
+
+    /// The underlines of the marked text (R15): thin, with the input method's selection thick when it has one.
+    public List<ImeSegment> segments() uses alloc {
+        var made = List<ImeSegment>()
+        let n = marked.bytes.length
+        return made if n == 0
+        let a = byteAt(markStart)
+        let b = byteAt(markStart + markLength)
+        if a == b {
+            made.append(ImeSegment { start: 0, until: n, underline: ImeUnderline.thin })
+            return made
+        }
+        made.append(ImeSegment { start: 0, until: a, underline: ImeUnderline.thin }) if a > 0
+        made.append(ImeSegment { start: a, until: b, underline: ImeUnderline.thick })
+        made.append(ImeSegment { start: b, until: n, underline: ImeUnderline.thin }) if b < n
+        return made
+    }
+
+    /// The byte offset in the marked text of UTF-16 unit `units`, clamped to it.
+    i64 byteAt(i64 units) uses alloc {
+        let table = Utf16Map.byteOffsets(marked.bytes)
+        return 0 if units <= 0
+        return table[table.length - 1] if units >= table.length
+        return table[units]
+    }
+
+    /// Clears the marked text; true when there was some.
+    bool clear(ref this) {
+        return false if !composing
+        marked = ""
+        markStart = 0
+        markLength = 0
+        states += 1
+        return true
+    }
+
+    /// The commit request: `text` over every caret, cause `.imeCommit`.
+    bool send(ref this, string text, for ref TextEditing editing, through dyn ref ITextViewSource source) uses alloc {
+        let sent = editing.commit(text, through: source)
+        commits += 1 if sent
+        return sent
+    }
+}
