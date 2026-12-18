@@ -80,7 +80,7 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   by constraint, so the label is `for:`), the builder and `setFrozen` in `ui.byn`. The kit sets the parts' layout
   styles until T13's CSS; cells shape through a stand-in `UiGridShaper` until T14. Tests
   `tests/control-grid-node.test.byn`.
-- [ ] T12b Setters and damage: `setColumns`, `setFrozen`, `cellsChanged`, `rowsChanged` (insert, remove, append),
+- [x] T12b Setters and damage: `setColumns`, `setFrozen`, `cellsChanged`, `rowsChanged` (insert, remove, append),
   `gridReset`, `scrollToCell`; damage rects per change. Tests:
   - every setter under `LAWH_DAMAGE_CHECK=1`;
   - **hover damage:** a pointer move from row 5 to row 6 damages exactly those two rows' rects, and a move within a
@@ -88,6 +88,11 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   - **append:** 1,000 rows appended with the window at the top damage nothing but the scroll bar; at the bottom,
     only the entered rows.
   Proves R6, R41, L035, L002 and L043 for the grid.
+  Done: `Ui.setColumns`, `cellsChanged(grid, at: GridRange)` (model columns, O(window)), `rowsChanged` (grid
+  branch), `gridReset`, `scrollToCell` (applied after the place pass); `uiGridHover` (point → hovered row/cell; T14a
+  wires `mouseMove`). Same-geometry paints declare damage = prim diff (a prim that only grew damages its end) ∪
+  entered cells; geometry or column changes damage bands whole. Grid content is a `hollow` paint input so growing
+  rows damage nothing; removed grids are pruned in `uiFrame`. Tests `tests/control-grid-setters.test.byn`.
 - [ ] T13 Theming: `look/controls.css` section 5.12; style probe nodes (excluded from layout, record and AX);
   `GridLook` table; hyphenated look parts (`::part(cell-negative)`) and `ui.cellLook`. Proves R24, R25, L012 for
   grid parts, L011 (idle does no style work).
