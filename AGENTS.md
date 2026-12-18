@@ -14,8 +14,10 @@ Edit this file; never edit the shim.
 | `README.md` | What this project is, how to run it, how to build it | Repo |
 | `AGENTS.md` | This file. Rules an agent must follow here | Repo |
 | `CHANGELOG.md` | What shipped, written at release, not per commit | Repo |
-| `CONTRIBUTING.md` | How an outside contributor builds, tests and branches | Repo |
+| `CONTRIBUTING.md` | For outside readers: contributions not accepted yet, how to report issues, how to build | Repo |
 | `docs/assets/screens/` | README screenshots, from the off-screen `--snapshot` path | Repo |
+| `site/` | The website (lawh.extrode.com): pages, theme, CNAME. Built by `scripts/site-build.sh` into `dist/site/` | Repo |
+| `.github/workflows/pages.yml` | Builds `site/` and deploys it to GitHub Pages on pushes to `main` | Repo |
 | `work/tasklist.md` | **Every task for the body of work underway.** Start here | Body of work |
 | `work/status/current.md` | The one task being worked on right now | One task |
 | `work/status/next.md` | The one task to start next, pulled from the tasklist | One task |
