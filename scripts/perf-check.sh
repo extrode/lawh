@@ -71,7 +71,9 @@ if [[ $mode != --native ]]; then
 fi
 
 if [[ $mode != --headless && $(uname) == Darwin ]]; then
+  bash scripts/stamp-build.sh
   build demo/gallery/main.byn "$dir/gallery"
+  bash scripts/stamp-build.sh --reset
   # 3 Tabs, then 3,100 events: text, right, left, with a resize after every tenth triple.
   script=tab,tab,tab
   for ((i = 0; i < 1000; i++)); do

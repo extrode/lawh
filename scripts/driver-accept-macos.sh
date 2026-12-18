@@ -31,9 +31,11 @@ dir=tmp/driver-accept
 mkdir -p "$dir"
 log=$dir/build.log
 : >"$log"
-build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "driver-accept: cannot build $1" >&2; exit 1; }; }
+build() { "$bayan" build "$1" -o "$2" >>"$log" 2>&1 || { bash scripts/stamp-build.sh --reset; tail -30 "$log" >&2; echo "driver-accept: cannot build $1" >&2; exit 1; }; }
+bash scripts/stamp-build.sh
 build demo/driver-accept/main.byn "$dir/scene"
 build driver/accept/main.byn "$dir/accept"
+bash scripts/stamp-build.sh --reset
 trace=$dir/trace.html
 rm -f "$trace"
 status=0

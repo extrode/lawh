@@ -30,6 +30,8 @@ if [ "${1:-}" = "--linux" ]; then
   exit 0
 fi
 mkdir -p tmp/demo
+trap 'bash scripts/stamp-build.sh --reset' EXIT
+bash scripts/stamp-build.sh
 bin=tmp/demo/bidi-caret
 "$bayan" build demo/bidi-caret/main.byn -o "$bin" >tmp/demo/build.log 2>&1 || { cat tmp/demo/build.log >&2; exit 1; }
 
