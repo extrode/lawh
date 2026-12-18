@@ -88,6 +88,16 @@ not move them without being asked, because the paths are referenced elsewhere.
 **Check the layout after every task, not at the end of the body of work.** A file left in the
 wrong place for six tasks is a file nobody will move.
 
+## Test layout
+Decision 008 (`docs/decisions/2026-12-18-008-test-layout.md`) is the rule; in short:
+- `tests/` holds only top-level `<area>-<topic>.test.byn` (Bayān compiles nothing else there). `<area>` is the last
+  segment of the module under test (`text-`, `layout-`, `control-`, …); cross-cutting suites are `laws-`, `ui-`,
+  `look-`, `torture-`, `budget-`, `golden-`; generated case files end `-cases.test.byn`; Lawh-only helpers go in
+  `tests/support-<topic>.test.byn`.
+- A test that reads private names sits beside its source (`src/<module>/<file>.test.byn`) and says why on line 1.
+- Code apps reuse in their tests or benches (fakes, harnesses, fuzz, datasets) goes in `src/kit/ui/testkit/`, `public`.
+- Data in `testdata/<area>/`; picture goldens in `testdata/golden/<suite>/` (`tests/golden/` until the 008 moves).
+
 ## Generated-file checks
 
 Before a merge that touches localization catalogs or `src/kit/locale/`, run `bash scripts/l10n-check.sh`: it fails
