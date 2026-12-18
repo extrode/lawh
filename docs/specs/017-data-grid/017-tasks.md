@@ -188,7 +188,7 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
 - [ ] T8c Upkeep: pending runs per frozen chunk, tick merges (tie column first, `tieRank` rewritten, then the shown
   column), key change by chunk copy, compaction and merge, stale columns rebuilt in place. Proves R48, L055 under
   random append and rename scripts; records the memory abandoned per rename on 0.5.6.
-- [ ] T8d (pending re-review) `GridOrder.firstScreen` and `sortState` (decision 009), after T8 (and T8a for chunk
+- [x] T8d `GridOrder.firstScreen` and `sortState` (decision 009), after T8 (and T8a for chunk
   order): one pass over every row with one or two bounded heaps (≤ 128) compared by (group ASC, key in direction,
   tie rank ASC) and a before-count, filter bits and group counts in the pass, chunks visited by bound and skipped
   only with no filter, no grouping and no anchor; the anchor is the editor's row, else the active row;
@@ -200,6 +200,11 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   the unfiltered, ungrouped, anchorless case (visit count); chunks in arrival order are mostly skipped there; no
   allocation per call. Records `first_screen_ms` and the ns-a-row rates (number, code, text by prefix, text by
   arena) at 1M and 10M, which set the inline cutoff.
+  Done: `firstScreen(by: GridScreenAsk, through: keep)` (results in `screenAt`, headers as `-1 - g`), `sortState`,
+  `sortsInline`, `screenInline`, the tie-merge gate (`startTieMerge`, `tieMergeLanded`: a pass asked during a merge
+  is deferred, never waited for, and runs at the landing before any next merge), text chunk bounds at freeze;
+  tests in `tests/grid-first-screen.test.byn` against the arranged order. `.building` is set by T9a. Text whose
+  prefix lane ties (shared 24 bytes) is over 33 ms at 1M (numbers in `benchmarks/runs/2026-12-18-grid.jsonl`).
 - [ ] T9a Pool jobs for builds and merges (one per column, latest generation wins), background build of name,
   modified and size after a load, inline threshold for cached arranges. Proves R44 (UI handler ≤ 12 ms meanwhile).
 - [ ] T9b (pending review) Cancellable visible-first builds: the shared sort generation checked every 64k rows and
