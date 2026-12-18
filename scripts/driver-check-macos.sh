@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # what: spec 007 T12: every ui-check script (scripts/ui-check-macos.sh's cases and its composed-input case) replayed
-#       through lawh-driver (driver/check/main.byn) against the same script run headless (--keys --snapshot). For
-#       each script the app's event log and last frame must be the same; a difference fails the script and names
+#       through lawh-driver (driver/check/main.byn) against the same script run headless (--keys --snapshot), but the
+#       ones `skipped` names, with why. For each script the app's event log and last frame must be the same; a difference fails the script and names
 #       it, with the first differing log line or the differing pixel region. Prints the per-action overhead (action
 #       start to settled frame, as the driver's answers time it) as median and p95 per demo app.
 #       Also checks: the user's general pasteboard is unchanged (tools/driver/pasteboard.byn reads it before and
