@@ -90,9 +90,10 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   `LAWH_DAMAGE_CHECK` logic headless). Proves R25, L050 (blink), L053, L002 and L043 for the view.
 
 ## Phase 2 — The control
-- [ ] T12a The control: `ui.textView`, its parts (bands, text, caret, scroll bars, probes), the `uiFrame`
+- [x] T12a The control: `ui.textView`, its parts (bands, text, caret, scroll bars, probes), the `uiFrame`
   overload, record, `textChanged`, `setSelections`, `selections`, `scrollTo`, reveal. Proves R1, R29 (reveal),
-  L044 and L050 end to end, L051.
+  L044 and L050 end to end, L051. (`tests/control-textview-node.test.byn`; the frame takes the shaper,
+  `uiFrame(ref ui, to:, through: ref source, by: ref shaper)`; style probes with T15, horizontal reveal with T13.)
 - [ ] T12b Input routing and events: focus, keys and mouse wired to T6–T10 (`command` first, then the view's
   defaults), `copiesOnly`, events `selection`, `command`, `scrolled`, `contextMenu`, `imeState`, `submit`,
   `change`; the spec 006 catalogue as UiTest scripts through the view in `.document` mode, every convention.
