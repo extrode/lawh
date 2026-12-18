@@ -19,6 +19,9 @@ thread, and test it headless or through a driven real window. Linux and Windows 
 but open no window. Built and tested on Bayān v0.5.6. The UI test kit (spec 014, T1–T6) is a preview; its names may
 change in 0.2.0.
 
+Licensed under the Islamic Software License, NonCommercial (ISL-NC) 1.2 (`LICENSE.md`): free for personal and
+non-profit use; commercial use needs a license from Extrode.
+
 ### Added
 - UI test kit, preview (spec `docs/specs/014-ui-test-kit/`, T1–T6): `UiTest.live` runs an app on the fake platform
   in the test's thread; `UiSession` finds elements (`el.button("Go")`, `inside`, `nth`), acts (`type click drag
