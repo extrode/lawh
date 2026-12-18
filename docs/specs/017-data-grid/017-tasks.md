@@ -16,7 +16,7 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   Check: 20 sampled cells equal the Swift output byte for byte.
   Built as `src/kit/ui/testkit/grid-data.byn` (`GridData`): only `tests/*.test.byn` join the test build, and bench
   apps need it too; checked by `tests/grid-data.test.byn` (23 cells).
-- [ ] T4 `grid.byn` types only: `ICells`, `CellStyle`, `GridColumn`, `ColumnKind`, `SortMark`, `RowKind`,
+- [x] T4 `grid.byn` types only: `ICells`, `CellStyle`, `GridColumn`, `ColumnKind`, `SortMark`, `RowKind`,
   `GridSelection`, `UiGrid`; a counting fake `ICells` in `tests/`. No behavior.
 - [ ] T5 `grid-geometry.byn`: row range (reusing `uiListVisible`, `uiListStart`), column prefix sums, binary search,
   the five band rects, RTL mirror, hit test (band, cell, header, divider, gutter), RTL-mirrored drag directions for
