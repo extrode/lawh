@@ -4,8 +4,6 @@ title: The kept order is a fresh sort
 status: proposed
 kind: invariant
 scope: src/kit/ui/control/grid-order.byn
-proof: tests/control-grid-order.test.byn
-check: bash scripts/check-law.sh L055
 ---
 
 ## Statement

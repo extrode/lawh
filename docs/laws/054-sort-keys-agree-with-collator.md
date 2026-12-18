@@ -4,8 +4,6 @@ title: Sort keys agree with the collator
 status: proposed
 kind: property
 scope: src/kit/ui/control/grid-keys.byn
-proof: tests/control-grid-keys.test.byn
-check: bash scripts/check-law.sh L054
 ---
 
 ## Statement
