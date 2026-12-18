@@ -7,7 +7,7 @@ A picture from pixels you supply.
 The checkerboard above is an image.
 
 ```swift
-let id = ui.addImage(at: 16, by: 16, from: pixels)   // RGBA bytes, rows top to bottom
+let id = ui.addImage(at: 16, by: 16, from: move pixels)   // RGBA bytes, rows top to bottom
 let picture = ui.image(to: row, id: id, name: Msg.imageName())
 ```
 

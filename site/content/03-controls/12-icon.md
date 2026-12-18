@@ -15,7 +15,7 @@ c.append(IconCommand { verb: .lineTo, x: 2.0, y: 14.0 })
 c.append(IconCommand { verb: .close })
 let square = IconPath { width: 16.0, height: 16.0, commands: move c }
 
-let icon = ui.icon(to: row, path: square, name: Msg.iconName())
+let icon = ui.icon(to: row, path: move square, name: Msg.iconName())
 ```
 
 The path is drawn in its view box (`width` by `height`), scaled to the node's box with its shape kept. The stylesheet sets the size.

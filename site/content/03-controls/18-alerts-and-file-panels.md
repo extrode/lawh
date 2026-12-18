@@ -16,21 +16,25 @@ The first alert button is the default; one named Cancel also takes Escape. Pass 
 ## Closing with unsaved changes
 
 ```swift
+// words() resolves a catalog message to the user's language
+string words(Text t, for ref Ui ui) uses alloc => ui.catalogs.resolve(t, for: ui.locale).text
+
 if e.kind == .closeRequest {
     if edited {
-        p.alert(words(Msg.saveChanges()), as: words(Msg.saveChangesDetail()),
-                for: [words(Msg.save()), words(Msg.dontSave()), words(Msg.cancel())])
+        p.alert(words(Msg.saveChanges(), for: ref ui), as: words(Msg.saveChangesDetail(), for: ref ui),
+                for: [words(Msg.save(), for: ref ui), words(Msg.dontSave(), for: ref ui), words(Msg.cancel(), for: ref ui)])
     } else {
         p.closeWindow()
     }
 }
 if e.kind == .alertReply {
-    if e.x == 0 { save(); p.closeWindow() }   // Save
+    if e.x == 0 {                                 // Save
+        save()
+        p.closeWindow()
+    }
     if e.x == 1 { p.closeWindow() }           // Don't Save
 }                                             // Cancel: nothing
 ```
-
-Here `words` resolves a message to a string with `ui.catalogs.resolve(text, for: ui.locale).text`.
 
 While a save runs in a task, let `CloseGuard` hold the window open; see [Responsiveness](../02-guides/05-responsiveness.md).
 
