@@ -1,35 +1,36 @@
 # Contributing to Lawh
 
-Thanks for helping. Bug reports, failing tests and small focused fixes are the most useful.
+Thank you for your interest. Two things to know before you write any code.
 
-## Set up
+## Contributions are not accepted yet
+
+Pull requests are not being accepted for now, and one opened anyway will be closed. This will change; when it
+does, this file will say how.
+
+Lawh is **source-available, not open source**. It is published under the
+[Islamic Software License, NonCommercial (ISL-NC) 1.2](LICENSE.md): you may read, use, change and share it for
+non-commercial purposes, and commercial use needs a license from Extrode.
+
+## Issues are welcome
+
+A clear bug report helps more than a patch would. Open an
+[issue](https://github.com/extrode/lawh/issues) with:
+
+- what you did, what you expected, and what happened;
+- your OS and the Lawh and Bayān versions (`v0.1.0`, Bayān `v0.5.6`);
+- the smallest code that shows it, or a UI test's failure report with its `replay:` line.
+
+Questions and design suggestions are welcome as issues too.
+
+## Building and testing
+
+To build and test Lawh yourself:
 
 ```sh
 export BAYAN=$(bash scripts/install-bayan.sh)   # the pinned Bayān (v0.5.6), in tmp/bayan/
+"$BAYAN" test                                    # the test suite, on any OS
+bash scripts/gallery-macos.sh                    # every control in one window (macOS)
+bash scripts/site-preview.sh                     # the website, at http://localhost:8000
 ```
 
-## Build and test
-
-```sh
-"$BAYAN" test                        # the test suite (any OS)
-bash scripts/l10n-check.sh           # generated localization files and catalogs are current
-bash scripts/build-check.sh          # every demo, driver and tool builds
-bash scripts/release-check.sh        # every release gate; macOS gates need an awake, unlocked screen
-```
-
-The Linux gate runs the suite over ssh on the host named by `LAWH_LINUX_HOST`.
-
-`scripts/INDEX.md` lists the other checks. Run the ones near your change.
-
-## Branches and commits
-
-- Branch off `dev`, named `feat/…`, `fix/…`, `docs/…`, `refactor/…`, `test/…` or `chore/…`. Open the pull request
-  against `dev`. `main` holds releases only.
-- Conventional commit subjects: `fix: caret skips a mark in RTL runs`.
-- New files and directories are `kebab-case`.
-- A behavior change comes with a test.
-
-## More
-
-[docs/conventions.md](docs/conventions.md) has the full conventions, and [AGENTS.md](AGENTS.md) the rules for
-AI-assisted work in this repo.
+[scripts/INDEX.md](scripts/INDEX.md) lists the other checks.
