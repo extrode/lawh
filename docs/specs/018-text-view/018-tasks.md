@@ -54,7 +54,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
     (carets between), at 3 carets; the app reads `selections` after `textChanged` and finds them so;
   - **no-request change** at a caret (a reload inserting there) leaves the caret before the insertion.
   Proves R9, R11 (logic), R12, L046 (recording source fuzz).
-- [ ] T8 `textview-wrap.byn`: UAX #14 wrap with the whole line's levels, display rows, anchor with wrap, scroll bar
+- [x] T8 `textview-wrap.byn`: UAX #14 wrap with the whole line's levels, display rows, anchor with wrap, scroll bar
   estimate, resize without reshape; Home/End/arrows on wrapped rows as Midad's spec 013. Proves R4 (wrap), R5,
   R10 (wrapped), L051 with wrap.
 - [ ] T9 Long lines: chunks of 16 KB at grapheme boundaries, a **lazy** width sum (estimates from the font's
