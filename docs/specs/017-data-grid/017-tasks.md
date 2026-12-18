@@ -21,11 +21,15 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
 - [ ] T5 `grid-geometry.byn`: row range (reusing `uiListVisible`, `uiListStart`), column prefix sums, binary search,
   the five band rects, RTL mirror, hit test (band, cell, header, divider, gutter), RTL-mirrored drag directions for
   resize and reorder. Proves R2, R3, R4, R30 (geometry and drags), L036 (rects).
-- [ ] T6 `grid-select.byn`: click, ⇧, ⌘ (both modes), drag, ⌘A, right click (R39's select-first rule), keys of R13
+- [x] T6 `grid-select.byn`: click, ⇧, ⌘ (both modes), drag, ⌘A, right click (R39's select-first rule), keys of R13
   (reusing `uiListKey`, `uiListPage`, `uiListReveal`), RTL arrow swap, clamp after `rowsChanged` / `gridReset` /
   column changes, type-select prefix; normalization after every change; the row bitset past `gridRangeMax` and back.
   Tests: ⌘-clicking every row of a block back in gives one range; 70k toggled rows switch to the bitset and back.
   Proves R11–R15, R39 (selection side), L038 (fuzz against a reference set).
+  Built as the pure `GridSelect` calls over `GridSelection` and a `GridShape` (mode, counts, RTL, page); active and
+  anchor columns are display columns like the ranges. Cell ranges take one form by bands (a column span joins the
+  same span in the band above). Tests `tests/grid-select.test.byn`; L038 fuzzes 400 seeds with `rangeMax` 4 so the
+  bitset path runs. No `Ui` wiring yet (the grid control comes with T5/T9).
 - [x] T7 `grid-tsv.byn`: encode and parse. Proves R16 (format, bounding box, `copyTooLarge` threshold), R17, L037.
 - [ ] T8 `grid-order.byn` inline: the three reused `i32` buffers; stable radix sort on numeric keys over `base`,
   merge sort on collation keys, chained two-key sort; filter by data predicate; `remap` through the bitset.
