@@ -88,8 +88,9 @@ Notes on the numbers:
   - **Columns are mirrored** in both: `id` is the rightmost column, then `name_ar`, `name_en`, `city_ar`.
   - **Frozen column on the right:** the prototype keeps `id` pinned at the right edge while columns scroll under
     it. NSTableView has no frozen columns, so `id` scrolls away.
-  - **Faults found.** In the prototype, header titles stay left-aligned in their cells (they should start at the
-    right). It aligns numbers to the left edge in RTL, which is a deliberate choice. NSTableView has three faults:
+  - **Faults found.** The prototype's header titles were left-aligned in RTL; fixed (they now start at the right
+    edge, shot retaken). It aligns numbers to the left edge in RTL, a deliberate choice, so `id` values sit left of
+    a right-aligned title. NSTableView has three faults:
     a mirrored table opens at x = 0, which is its last column (`m29`), so the app has to call
     `scrollColumnToVisible(0)` after the first layout; its headers stay left-aligned; and `.natural` alignment
     follows each string's own direction, so `Nora Saleh` sits left and `نور الشمري` right in neighboring cells.
