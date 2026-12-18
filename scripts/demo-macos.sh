@@ -34,8 +34,10 @@ fi
 
 mkdir -p out/demo
 log=out/demo/build.log
+bash scripts/stamp-build.sh                      # the build id Lawh.buildId() reports; reset after the build
 "$bayan" build "demo/$demo/main.byn" -o out/demo/lawh-bidi-caret-core >"$log" 2>&1 \
-  || { tail -30 "$log" >&2; echo "demo-macos.sh: bayan build failed (full log: $log)" >&2; exit 1; }
+  || { bash scripts/stamp-build.sh --reset; tail -30 "$log" >&2; echo "demo-macos.sh: bayan build failed (full log: $log)" >&2; exit 1; }
+bash scripts/stamp-build.sh --reset
 [[ $stdio == 1 ]] || exec out/demo/lawh-bidi-caret-core "$@"
 xcrun swiftc -O -o out/demo/lawh-bidi-caret demo/bidi-caret/macos/main.swift >>"$log" 2>&1 \
   || { tail -30 "$log" >&2; echo "demo-macos.sh: swiftc failed (full log: $log)" >&2; exit 1; }
