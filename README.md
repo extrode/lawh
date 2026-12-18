@@ -174,9 +174,14 @@ decisions are under [docs/](docs/).
 
 ## License
 
-[Islamic Software License, NonCommercial (ISL-NC) 1.2](LICENSE.md). Personal use, study, teaching, non-profit
-research and registered charities' non-commercial work are free. Any commercial use, including inside a for-profit
-business or in an app that is sold or monetized, needs a commercial license from Extrode.
+Lawh is source-available under the [Islamic Software License, NonCommercial (ISL-NC) 1.2](LICENSE.md).
+
+- **Free:** personal use, study, teaching, non-profit research, and the non-commercial work of registered charities.
+- **Commercial license from Extrode:** any commercial use, such as inside a for-profit business or in an app that is
+  sold or earns money. Extrode is the licensor and sells these licenses on terms rooted in the same Islamic ethics.
+  Write to **hello@extrode.com**.
+- **Never allowed:** the uses the license forbids for everyone, such as interest-based finance, gambling and weapons
+  (sections 4 and 5).
 
 > [!NOTE]
 > This is a source-available license with ethical restrictions. It is not OSI-approved open source.
