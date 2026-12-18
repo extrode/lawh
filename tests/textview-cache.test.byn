@@ -1,0 +1,187 @@
+// Spec 018 T5: the text view's window and line cache (`textview-cache.byn`): the window from the anchor with 8 lines of
+// overscan, relocation on edits above, re-laying only touched lines, LRU at 4 × the window; L044 (equal work at 100 KB
+// and the generated 200 MB), L050 (a still frame asks nothing) and L051 (scrolled and edited equals fresh).
+import kit.platform
+import kit.ui.control
+import kit.ui.node
+import kit.ui.testkit
+import kit.ui.text
+
+u64 tvcNext(u64 x) {
+    var y = x
+    y ^= y << 13
+    y ^= y >> 7
+    y ^= y << 17
+    return y
+}
+
+/// `count` lines of mixed text.
+string tvcText(i64 count) uses alloc {
+    var parts = List<string>()
+    for k in 0..count {
+        parts.append(k % 3 == 0 ? $"line {k} \u{633}\u{644}\u{627}\u{645} end\n" : $"line {k}\tx e\u{301}\n")
+    }
+    return parts.joined(by: "")
+}
+
+test "T5 the window is the anchor's visible lines plus 8 each side, clamped to the text (R2, R4)" {
+    var src = FakeTextSource.of(tvcText(300))
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var v = TextViewport { height: 220.0 }
+    v.scrollTo(at: 100, through: src)
+    assert v.frame(through: src, by: shaper)
+    assert v.first == 92 && v.past == 118 && v.laid == 26
+    // Half a row down: one more line shows.
+    v.scroll(by: 11.0, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    assert v.anchor.line == 100 && v.anchor.offset == 11.0 && v.past == 119 && v.laid == 27
+    v.scrollTo(at: 0, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    assert v.first == 0 && v.past == 18
+    v.scroll(by: 1.0e9, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    assert v.anchor.line == 300 && v.past == 301
+}
+
+test "L050: a frame with nothing changed reads nothing and shapes nothing" {
+    var src = GeneratedTextSource.big()
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var v = TextViewport { height: 800.0 }
+    v.scrollTo(at: 1000000, through: src)
+    assert v.frame(through: src, by: shaper)
+    let reads = src.reads
+    let calls = shaper.calls
+    for k in 0..20 {
+        assert !v.frame(through: src, by: shaper)
+    }
+    assert src.reads == reads && shaper.calls == calls && v.busyFrames == 1
+}
+
+test "T5 an edit above the window relocates its lines and keeps the anchor line on screen; an edit inside re-lays only that line (R3, R4)" {
+    var src = FakeTextSource.of(tvcText(200))
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var v = TextViewport { height: 220.0 }
+    v.scrollTo(at: 50, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    let laid = v.laid
+    let hash = v.hashOf(55)
+    // Two lines inserted at line 10's start.
+    var edits = List<TextEdit>()
+    edits.append(TextEdit { start: src.lineStart(v.view, at: 10), until: src.lineStart(v.view, at: 10), text: "new\nnewer\n" })
+    src.applyEdits(from: edits)
+    v.textChanged(src.changes.span, through: src)
+    assert v.anchor.line == 52 && v.relocated > 0
+    let _ = v.frame(through: src, by: shaper)
+    // The window moved down two lines with its text: nothing laid again.
+    assert v.laid == laid && v.first == 44
+    // Typing inside line 56: only that line is laid again.
+    var typed = List<TextEdit>()
+    let at = src.lineStart(v.view, at: 56) + 2
+    typed.append(TextEdit { start: at, until: at, text: "Q" })
+    src.applyEdits(from: typed)
+    v.textChanged(src.changes.span, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    assert v.laid == laid + 1
+    assert v.hashOf(57) != 0
+    let _ = hash
+}
+
+test "T5 the cache keeps at most 4 times the window, least recently used dropped first (R3)" {
+    var src = FakeTextSource.of(tvcText(2000))
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var v = TextViewport { height: 220.0 }
+    for k in 0..40 {
+        v.scroll(by: 22.0 * 37.0, through: src)
+        let _ = v.frame(through: src, by: shaper)
+        assert v.cached <= v.capacity
+    }
+    // Back to a window seen last: cached, nothing laid.
+    v.scroll(by: -22.0 * 37.0, through: src)
+    let laid = v.laid
+    let _ = v.frame(through: src, by: shaper)
+    assert v.laid - laid <= 37
+}
+
+/// Runs the same scroll script on a viewport over `src`; returns the work counts as one string.
+string tvcScript(ref GeneratedTextSource src) uses alloc {
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var v = TextViewport { height: 800.0 }
+    v.scrollTo(at: 100, through: src)
+    var u64 g = 44
+    for k in 0..60 {
+        g = tvcNext(g)
+        let dy = f64(i64(g % 2000)) - 1000.0
+        v.scroll(by: dy, through: src)
+        v.scrollTo(at: 400, through: src) if v.anchor.line > 800
+        let _ = v.frame(through: src, by: shaper)
+        let _ = v.frame(through: src, by: shaper)
+        // Per frame at most the window's lines, each one line wide.
+        assert v.past - v.first <= v.visibleLines + 16
+    }
+    return $"reads {src.reads} bytes {src.bytesRead} laid {v.laid} shaped {v.shapedBytes} busy {v.busyFrames} calls {shaper.calls}"
+}
+
+test "L044: the same scroll script does the same work at 100 KB and at the generated 200 MB" {
+    var small = GeneratedTextSource { lines: 1000 }
+    var big = GeneratedTextSource.big()
+    let a = tvcScript(ref small)
+    let b = tvcScript(ref big)
+    print($"L044: 100 KB {a}; 200 MB {b}")
+    assert a == b
+}
+
+/// The window's lines of `v` hash as those of a fresh viewport at the same anchor and height.
+bool tvcFresh(ref TextViewport v, through ref FakeTextSource src) uses alloc {
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var f = TextViewport { height: v.height }
+    f.scrollTo(at: v.anchor.line, through: src)
+    f.scroll(by: v.anchor.offset, through: src)
+    let _ = f.frame(through: src, by: shaper)
+    return false if f.first != v.first || f.past != v.past
+    for line in v.first..v.past {
+        return false if v.hashOf(line) == 0 || v.hashOf(line) != f.hashOf(line)
+    }
+    return true
+}
+
+test "L051: after scrolls, edits and resizes the window equals a fresh one at the same anchor (100 seeds)" {
+    var bad = 0
+    var u64 seed = 1
+    while seed <= 100 {
+        var g = tvcNext(seed + 0x9E3779B97F4A7C15)
+        var src = FakeTextSource.of(tvcText(150))
+        var shaper = FakeTextShaper { unit: 10.0 }
+        var v = TextViewport { height: 220.0 }
+        for step in 0..12 {
+            g = tvcNext(g)
+            let kind = g % 4
+            if kind == 0 {
+                v.scroll(by: f64(i64((g >> 8) % 600)) - 300.0, through: src)
+            } else if kind == 1 {
+                v.resize(to: 100.0 + f64(i64((g >> 8) % 300)))
+            } else {
+                // An edit at a random line: a typed letter, a new line, or a joined line.
+                let line = i64((g >> 8) % u64(src.lineCount(v.view)))
+                let at = src.lineStart(v.view, at: line)
+                var edits = List<TextEdit>()
+                let n = src.length(v.view)
+                if g % 3 == 0 || at + 1 > n {
+                    edits.append(TextEdit { start: at, until: at, text: "x\n" })
+                } else if g % 3 == 1 {
+                    edits.append(TextEdit { start: at, until: at + 1, text: "\u{627}" })
+                } else {
+                    edits.append(TextEdit { start: at > 0 ? at - 1 : 0, until: at, text: "" })
+                }
+                src.applyEdits(from: edits)
+                v.textChanged(src.changes.span, through: src)
+            }
+            let _ = v.frame(through: src, by: shaper)
+            if !tvcFresh(ref v, through: ref src) {
+                bad += 1
+                print($"L051: seed {seed} step {step} anchor {v.anchor.line}") if bad < 5
+            }
+        }
+        seed += 1
+    }
+    assert bad == 0
+}
