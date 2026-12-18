@@ -155,6 +155,8 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   (the owner's direction; **pending review** by Neon).
 - [x] T1e Decision 009 after Neon's review (NO-GO, five points): response table in the decision; R44, R46, R48,
   R58, plan, tasks T8d, T9c, T10d, T23c (pending re-review).
+- [x] T1f Decision 009 after Neon's second re-review (NO-GO, two points): `tieRank` readers and writers kept apart,
+  view-row holds dropped on a mid-build reversal; tests in T9c and T10d (pending re-review).
 - [ ] T2a Laws L054–L056 as `docs/laws/<NNN>-<slug>.md`, `status: proposed` (scope `src/kit/ui/control/grid-keys.byn`,
   `grid-order.byn`).
 - [ ] T3a Streaming CSV reader for the demo (RFC 4180, UTF-8, batches of ≥ 1 screen of rows into `rowsChanged`), and
@@ -201,7 +203,10 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   while rows stream in 100 ms ticks finishes (no starvation: one build start per click) and its landed order
   equals a reference sort of every row frozen at the landing (L055), none of n₀..n₁ missing; a tie-column merge
   and a rename landing mid-build give the same reference order; the pinned tie slab is never handed out by the
-  pool before the gather (pool trace).
+  pool before the gather (pool trace). **Second re-review, point 1:** a job trace over 1,000 random streaming
+  scripts (ticks, renames of tie-column rows, clicks, reversals) never shows a tie merge overlapping a
+  first-screen pass or a pack; a pack's every `tieRank` read is < n₀; a tie merge due during a pack runs after it
+  and its tick's rows still land; a click while a tie merge is in flight takes its first screen after that merge.
 - [ ] T10c Reorders and streaming in the grid: `ui.gridReorder`, `ICells.rowId` keying the window cache, the
   generation check with inline re-remap, the top-row anchor, sorting during a stream. Tests: R58's test (1M rows in
   100 shuffled batches into a name-sorted view; selected, anchor, active and editor model ids, editor text and caret
@@ -219,7 +224,10 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   landing keeps the same top view row and offset (no jump); with pre-sort selected rows outside the first screen, a
   plain click leaves exactly the clicked row selected after the landing, and a ⌘-click leaves the hidden rows
   plus the clicked one; with the editor open on row r and a different active row, the first screen shows r at its
-  screen position and the editor's text and caret survive both landings. Proves
+  screen position and the editor's text and caret survive both landings. **Second re-review, point 2:** with the
+  top row, the active row and a ⇧-range on placeholders, a reversal mid-build drops all three holds (no row
+  selected or scrolled to from the old direction after the landing), keeps pre-sort hidden ids and model-id
+  selections, and shows the first screen of the new direction at the anchor row, else the top. Proves
   R44's first-screen row (`first_screen_ms`, click to drawn frame); hands-on 12.
 - [ ] T23c (pending re-review) After T23a and T23b: a pending row's primary cell reads "Sorting" (catalog), its
   other cells empty, the row count unchanged during a build; `AxNote` gets an announcement

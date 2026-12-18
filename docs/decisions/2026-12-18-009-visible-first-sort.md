@@ -1,7 +1,7 @@
 # 009 — Visible-first sort: the right first screen at once, the full order in the background
 
-Date: 2026-12-18. Status: accepted (owner's direction). Neon's review (NO-GO, five points) is answered in
-"Review" at the end; the fixes are **pending re-review**. Spec 017 R44, R46, R48, R58; plan "Visible-first sort";
+Date: 2026-12-18. Status: accepted (owner's direction). Neon's review (NO-GO, five points) and second
+re-review (NO-GO, two points) are answered at the end; the fixes are **pending re-review**. Spec 017 R44, R46, R48, R58; plan "Visible-first sort";
 tasks T8d, T9b, T9c, T10d, T23c.
 
 ## Context
@@ -54,7 +54,16 @@ Visible-first is the **default** for a fresh key above the sync threshold, not a
    While a listing streams: R48's 100 ms ticks never cancel it (only a newer sort does); the tick reorders of the
    column being built are suppressed (it has no order yet, and the provisional view stays at n₀ rows); the tie
    column's slab the build packed its ranks against is pinned until its gather (a tie merge writes a new slab and
-   rewrites `tieRank`, so the old slab must not be reused under it); key changes to rows < n₀ are queued. When the
+   rewrites `tieRank`, so the old slab must not be reused under it); key changes to rows < n₀ are queued.
+   **`tieRank` is never rewritten while a pass reads it** (second re-review, point 1): `tieRank` is one buffer, and
+   the first-screen pass and the build's pack read it, while a tie merge (a tick or a rename) rewrites it in place.
+   `GridOrder`, which starts every job from the UI thread, keeps them apart: no tie merge starts while a
+   first-screen pass or a pack runs, and neither starts while a tie merge is in flight (it waits for that merge to
+   land). n₀ is the rows in the tie column's order when the pack starts, so every rank it reads is < n₀ and
+   indexes the pinned slab; rows frozen after that join through the catch-up merge. Chosen over a second,
+   immutable `tieRank` (4 B a row, 4 MB at 1M and 40 MB at 10M, plus a full copy per tie merge): it costs no
+   memory, only time while a listing streams, at most one tie merge's wait before a first screen (≈ 10 ms at 1M,
+   ≈ 0.1 s at 10M) and one pack's delay of a tick (≈ 10 ms at 1M, ≈ 0.1 s at 10M), never with a settled listing. When the
    build ends, one chained R48 merge adds the chunks frozen since n₀ (their pending run) and applies the queued key
    changes, and only then does the final `gridReorder` land, so the landed order is a fresh sort of the current
    frozen keys (L055). Tie merges keep existing rows' relative order (R48), so ranks packed at n₀ stay valid.
@@ -63,7 +72,12 @@ Visible-first is the **default** for a fresh key above the sync threshold, not a
    64k rows and per bucket and returns null when it changed, so a newer click waits ≤ ~1 ms for the pool, and the
    `Task`'s `.replace` policy drops a stale result anyway (L032). The job reports its progress (rows placed) through
    `TaskProgress`. A click on the same header to **reverse** while the build runs does not cancel it (the `asc`
-   slab serves both directions, R47); only the first screen is recomputed for the new direction.
+   slab serves both directions, R47); only the first screen is recomputed for the new direction. Holds by view row
+   (a top, active or anchor row on a placeholder, selections and key moves on pending rows) name positions in the
+   old direction, and groups and ties keep their order under reversal, so the new positions are not a mirror:
+   on a mid-build reversal they are **dropped** (second re-review, point 2). Model-id and hidden-id selections
+   stay; the provisional viewport is recomputed from the anchor row (editor's, else active, if it has a model id),
+   else the top.
 3. **Results land as one atomic `gridReorder`** (R58): the first screen lands as one provisional reorder, the full
    order as one final reorder. At each landing the anchor, active, editor and top rows are mapped from their
    current model ids (R58), so nothing the user did in between is undone. A row the user reached on a placeholder
@@ -144,3 +158,10 @@ Each point was checked against this record and the plan's "Visible-first sort" a
 | 3 | Races in the provisional view | **Valid** (High), all three | Top, active and anchor rows on a placeholder are kept by view row; hidden ids follow R12 (plain click clears, ⌘-click keeps); the anchor is the editor's row when the editor is open. Decision 1, 3, 4, R58, plan, T10d | One more fix in the same place: the plan said a pre-sort selected row outside the first screen "keeps the view row", which would show the old view row selected; it is now a hidden id |
 | 4 | Inline cutoff "≤ 6 ms (≈ 2M rows)" | **Valid** (Medium). 6 ms at 4–5 ms a million is ≈ 1.2–1.5M, and shared-prefix text costs ≈ 25 ms at 1M inline, over spec 013's 12 ms | Cutoff from T8d's measured rate per key type; text rated by its arena rate (≈ 250k by the estimate); R44's 1M first-screen row for text becomes ≤ 33 ms. Decision 1, 6, R44, plan, T8d | Nothing |
 | 5 | AX noise | **Valid** (Medium) | "Sorting" on the primary cell only; the announcement only after the busy mark or when AX focus touched a pending row. Decision 4, plan, T23c | Nothing |
+
+## Second re-review (Neon, 2026-12-18): NO-GO, one high and one low point; response
+
+| # | Point | Verdict | Fix | Where Neon is wrong |
+|---|---|---|---|---|
+| 1 | The pack reads `tieRank` while a tie merge rewrites it in place; pinning the slab protects only the gather | **Valid** (High) | Option "hold": no tie merge (tick or rename) starts while a first-screen pass or a pack reads `tieRank`, and those wait for a tie merge in flight; n₀ is fixed when the pack starts. Memory: none (the double buffer would cost 4 B a row, 40 MB at 10M). Time: only while streaming, ≤ one tie merge or one pack (≈ 10 ms at 1M, ≈ 0.1 s at 10M). Decision 2, R46, R48, plan, T9c | Nothing on the race. It is wider than the pack, though: the first-screen pass compares tie ranks too, inline on the UI thread at 1M, so it is held the same way |
+| 2 | A mid-build reversal leaves view-row holds from the old direction | **Valid** (Low) | View-row holds dropped on a mid-build reversal; model-id and hidden-id selections kept; provisional viewport recomputed from the anchor, else the top. Decision 2, R58, plan, T10d | Nothing. The holds can't be mirrored instead: groups and the tie key keep their order under reversal (R47) |
