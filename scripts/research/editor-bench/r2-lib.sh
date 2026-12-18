@@ -16,7 +16,7 @@ profiles() {
   cat > $P/vscode/User/settings.json <<'J'
 {"editor.fontFamily":"Menlo","editor.fontSize":13,"workbench.colorTheme":"Default Light Modern","telemetry.telemetryLevel":"off",
  "workbench.startupEditor":"none","security.workspace.trust.enabled":false,"update.mode":"none","extensions.autoCheckUpdates":false,
- "workbench.enableExperiments":false,"window.restoreWindows":"none","files.hotExit":"off","editor.minimap.enabled":true}
+ "workbench.enableExperiments":false,"window.restoreWindows":"none","files.hotExit":"off","editor.minimap.enabled":true,"editor.cursorBlinking":"solid"}
 J
   local z='{"buffer_font_family":"Menlo","buffer_font_size":13,"theme":"One Light","telemetry":{"diagnostics":false,"metrics":false},"auto_update":false,"restore_on_startup":"none","session":{"restore_unsaved_buffers":false,"trust_all_worktrees":true}}'
   echo "$z" > $P/zed/config/settings.json; echo "$z" > $P/zed/settings.json

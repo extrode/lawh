@@ -6,7 +6,8 @@
 //                                    pgdn, tab, space, a-z, 0-9, f), text:<ascii> (typed key by key), sleep:<ms>,
 //                                    mark (t0 = the next key's post time; default: the last key). Prints
 //                                    "first_ms settle_ms frames": first changed frame after t0, and the last changed
-//                                    frame before the window holds still for 1.5 s (60 s cap).
+//                                    frame before the window holds still for 1.5 s (60 s cap; env
+//                                    ACT_CAP_MS caps it, ACT_FIRST=1 ends at the first changed frame).
 //   actprobe scroll <pid> fling|drag fling: 1.5 s of pixel scroll-wheel events at 120 Hz (40 px each, then momentum
 //                                    phase); drag: mouse down on the vertical scrollbar's thumb (AXValueIndicator; else a pixel scan of the window's
 //                                    right 16 pt; else 6 pt in, 90 pt down; stderr says which), drag to the
@@ -269,13 +270,19 @@ func run() async {
             usleep(30_000)
         }
         if t0 == 0 { t0 = last }
-        let deadline = mach_absolute_time() + UInt64(60_000 * 1e6 * Double(tb.denom) / Double(tb.numer))
+        // ACT_CAP_MS (default 60000) caps the wait; ACT_FIRST=1 ends at the first changed frame after t0, for editors
+        // that keep repainting (Zed, rhun): "last" is then that first frame too
+        let env = ProcessInfo.processInfo.environment
+        let capMs = Double(env["ACT_CAP_MS"] ?? "") ?? 60_000, firstOnly = env["ACT_FIRST"] == "1"
+        let deadline = mach_absolute_time() + UInt64(capMs * 1e6 * Double(tb.denom) / Double(tb.numer))
         while mach_absolute_time() < deadline {
             try? await Task.sleep(nanoseconds: 100_000_000)
             sink.lock.lock(); let lc = sink.changes.last ?? 0; sink.lock.unlock()
+            if firstOnly && lc > t0 { break }
             if msd(mach_absolute_time(), max(lc, t0)) > 1500 { break }
         }
-        sink.lock.lock(); let ch = sink.changes.filter { $0 > t0 }; sink.lock.unlock()
+        sink.lock.lock(); var ch = sink.changes.filter { $0 > t0 }; sink.lock.unlock()
+        if firstOnly { ch = Array(ch.prefix(1)) }
         try? await stream.stopCapture()
         print(String(format: "%.1f\t%.1f\t%d", ch.first.map { msd($0, t0) } ?? -1, ch.last.map { msd($0, t0) } ?? -1, ch.count))
     } else {

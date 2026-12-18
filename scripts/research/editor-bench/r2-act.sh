@@ -16,7 +16,9 @@
 #         zwj            zwj.txt: → → | on line 1 and ⌫ after the family on line 2; prints both lines as saved
 #         bidi           bidi-caret.txt: 6 × → then |, and 6 × ⇧→ then #; prints the two lines as saved
 #         crlf           crlf-100k.ts: type x⏎ at the start, save; prints bare-LF and CRLF counts
-#         ime            Japanese Romaji: type nihongo, Space, Return at the start, save; prints line 1
+#         ime            Japanese Romaji through imeprobe: nihon, Return at the start (AX before/after, marked range), save; line 1
+#         bidi-walk      bidi-caret.txt: a screenshot of the window's top left after each of 13 → presses from the line
+#                        start, to $R/bench/shots/r3/bidi-walk-<editor>-<n>.png (judged by eye; bidi-strip.py)
 #         ax             actprobe axdump of the window (VoiceOver's view)
 # use:  bash scripts/with-screen.sh scripts/research/editor-bench/r2-act.sh zed search-200m
 set -uo pipefail
@@ -26,7 +28,7 @@ load=$(sysctl -n vm.loadavg | awk '{print $2}')
 case $case in
   search-200m|replace-200m) fn=big-200m.txt ;; cursors-1000) fn=ts-100k.ts ;; scroll-*) fn=${file:-log-10m.log} ;;
   memory-edit) fn=ts-100k.ts ;; zwj) fn=zwj.txt ;; bidi) fn=bidi-caret.txt ;; crlf) fn=crlf-100k.ts ;;
-  ime) fn=ts-100k.ts ;; ax) fn=bidi-ar-en.txt ;; *) echo "unknown case $case" >&2; exit 2 ;;
+  ime) fn=ts-100k.ts ;; ax) fn=bidi-ar-en.txt ;; bidi-walk) fn=bidi-caret.txt ;; *) echo "unknown case $case" >&2; exit 2 ;;
 esac
 d=/tmp/r2-act/$e; rm -rf $d; mkdir -p $d
 case $fn in log-10m.log) ln -s "$F/$fn" $d/$fn ;; *) cp "$F/$fn" $d/ ;; esac
@@ -64,8 +66,13 @@ case $case in
                  r=$(k mark "button:$b") ;;
       *)         out "n/a"; exit 0 ;;
     esac
+    # the editor's own count: its find bar / status texts through AX, 3 s and 15 s after the replace (full dump logged)
+    fb=""; for w in 3 12; do sleep $w; d=$("$B/axtexts" $pid '[0-9]|[Nn]o result|[Rr]eplac|[Mm]atch|[Ff]ound|[Oo]ccurr')
+      printf '== %s %s replace find bar +%ss\n%s\n' "$(date +%T)" $e $w "$d" >> "$R/bench/results/r2-ax-dumps.log"
+      rc=$("$B/actprobe" rect $pid); mkdir -p "$R/bench/shots/r3"; screencapture -x -R"$rc" "$R/bench/shots/r3/replace-$e-${w}s.png"   # the status bar, by eye
+      fb="$fb +${w}s: $(printf '%s\n' "$d" | grep -v '…(' | grep -iE 'result|replac|match|found|occurr|[0-9] of [0-9]|^AXStaticText: [0-9,./ ]+$' | head -4 | paste -sd'|' -)"; done
     k esc sleep:300 >/dev/null; save
-    out "find=[$s1]	replace=[$r]	WRN_lines_in_first_1MB=$(head -c 1000000 $f | grep -c WRN) of $(head -c 1000000 "$F/$fn" | grep -c WARN)" ;;
+    out "find=[$s1]	replace=[$r]	find_bar=[${fb# }]	WRN_lines_in_first_1MB=$(head -c 1000000 $f | grep -c WRN) of $(head -c 1000000 "$F/$fn" | grep -c WARN)" ;;
   cursors-1000)   # select every "items" in ts-100k (904), type x: ms to the last frame; then 10 more keys (~10k edits)
     total=$(grep -o '\bitems\b' $f | wc -l | tr -d ' ')
     case $e in
@@ -107,8 +114,14 @@ case $case in
     k cmd+up text:x enter >/dev/null; save
     out "$(python3 -I -c 'import sys;b=open(sys.argv[1],"rb").read();print("crlf=%d bare_lf=%d first=%r" % (b.count(b"\r\n"), b.count(b"\n")-b.count(b"\r\n"), b[:12]))' $f)" ;;
   ime)
-    k cmd+up >/dev/null; "$B/actprobe" ime on >/dev/null; sleep 0.5
-    k text:nihongo sleep:400 space sleep:600 enter sleep:400 >/dev/null; "$B/actprobe" ime off >/dev/null; save
-    out "$(head -1 $f | cut -c1-40)" ;;
+    # imeprobe selects Kotoeri, waits until it is current, types nihon, reads AX, Return, restores U.S. (one process)
+    k cmd+up >/dev/null; r=$("$B/imeprobe" $pid nihon); save
+    out "$r	line1=$(head -1 $f | cut -c1-24)" ;;
+  bidi-walk)
+    sd="$R/bench/shots/r3"; mkdir -p "$sd"; rm -f "$sd/bidi-walk-$e-"*.png
+    read -r x y w h < <("$B/actprobe" rect $pid | tr , ' '); k cmd+up home >/dev/null
+    for i in $(seq 0 13); do [ $i -gt 0 ] && ACT_FIRST=1 ACT_CAP_MS=1000 "$B/actprobe" keys $pid right >/dev/null 2>&1 || true; sleep 0.08
+      screencapture -x -R"$x,$y,$(( w < 640 ? w : 640 )),$(( h < 220 ? h : 220 ))" "$sd/bidi-walk-$e-$(printf %02d $i).png"; done
+    out "frames=$(ls "$sd/bidi-walk-$e-"*.png | wc -l | tr -d ' ') in $sd" ;;
   ax) k cmd+up >/dev/null; out "$("$B/actprobe" axdump $pid | paste -sd' ' -)" ;;
 esac
