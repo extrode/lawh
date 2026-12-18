@@ -5,6 +5,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 
 | Script | What it does, key params |
 |---|---|
+| `scripts/bench-compare.mjs` | compare two runs of one benchmark suite from benchmarks/runs/*-<suite>.jsonl. Per case, a table of app, |
 | `scripts/budget-macos.sh` | spec 011 T1 (R15): the budget measurement run, on what exists today. Measures, on this Mac: |
 | `scripts/build-check.sh` | build every main.byn tracked by git outside tests/ (the drivers, demos and tools that `bayan test` never builds) |
 | `scripts/build-driver.sh` | builds lawh-driver (driver/main.byn, spec 007 T11), the protocol v1 server on stdin and stdout, into |
@@ -66,6 +67,20 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/release/preflight.sh` | refuses to ship X.Y.Z unless the tree is clean, on branch release/X.Y.Z, tag vX.Y.Z is free, CHANGELOG.md has |
 | `scripts/release/ship.sh` | ships release X.Y.Z from branch release/X.Y.Z (docs/releasing.md): preflight, merge to main --no-ff, annotated |
 | `scripts/release/version.sh` | sourced by scripts/release/*: where Lawh states its version. package.byn's `version: "X.Y.Z"` is the source; |
+| `scripts/research/editor-bench/bidi-shots.sh` | bidi/emoji visual check: opens a file in each editor through play.sh, waits, and screenshots the editor's |
+| `scripts/research/editor-bench/gen-files.sh` | generate the editor-research test files (outside the repo): 100 KB TypeScript, 10 MB log, 200 MB text, |
+| `scripts/research/editor-bench/open-bench.sh` | cold-open benchmark of the native/installed editors on the research test files. Per (editor, file): quits the |
+| `scripts/research/editor-bench/play.sh` | the side-by-side launcher: opens one test file in each editor candidate so they can be tried by hand. |
+| `scripts/research/editor-bench/r2-bench.sh` | round-2 editor bench, one editor x one case per call (so it can be wrapped in scripts/with-screen.sh and others |
+| `scripts/research/editor-bench/r2-ledger.py` | turn r2-bench.sh "open" TSV rows into benchmarks/runs ledger rows: per (editor, file) the cold run (run 0, |
+| `scripts/research/editor-bench/r2-table.py` | markdown tables (one per file) from r2-bench.sh "open" TSV rows: cold run, warm median (p95), footprint, idle. |
+| `scripts/research/editor-bench/rope-bench.sh` | build and run the headless buffer benchmark (rope-bench/) on the research files: ropey (Helix) and xi-rope |
+| `scripts/research/editor-bench/web-bench.mjs` | drive the CodeMirror 6 harness in Playwright's Chromium (headed, so frames are real): per file, open time, |
+| `scripts/research/editor-bench/web-build.sh` | bundle the CodeMirror 6 harness (web/cm6-entry.js) with esbuild into $R/codemirror/app/, linking $R/files. |
+| `scripts/research/editor-bench/web/cm6-entry.js` | CodeMirror 6 harness: opens ?file=<name> from ./files, exposes window.bench() for web-bench.mjs. |
+| `scripts/research/grid-bench/native-bench.sh` | data grid research (docs/architecture/015): builds and benches the native candidates in |
+| `scripts/research/grid-bench/web-bench.mjs` | data grid research (docs/architecture/015): benches each web grid under ~/Developer/research/grids/<name>/ in |
+| `scripts/research/grid-bench/web-serve.sh` | data grid research (docs/architecture/015): serves every web candidate in ~/Developer/research/grids with vite |
 | `scripts/site-build.mjs` | build the website (lawh.extrode.com) from site/content/ into an output directory, default dist/site/. |
 | `scripts/site-build.sh` | build the website (lawh.extrode.com) from site/ into dist/site/, then check every internal link. |
 | `scripts/site-check-examples.sh` | compile the whole-file Bayān examples on the website (site/content) against this Lawh. |
@@ -78,3 +93,4 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/ui-check-macos.sh` | UI checks on the real macOS event path (docs/architecture/004-ui-testing.md, layer 3). Each case runs a demo |
 | `scripts/ui-fuzz-macos.py` | ui-fuzz-macos.py [runs] (default 50): drives the caret demo's real window with seeded random scripts (keys and typed text, |
 | `scripts/ui-fuzz-replay-macos.sh` | spec 014 A6, the native half: replays a gallery fuzz line (the `replay:` tests/ui-fuzz.test.byn prints; by |
+| `scripts/with-screen.sh` | run a command that needs the screen (native gates, GUI benches, real mouse or keys) while holding a machine-wide |
