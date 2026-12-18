@@ -1,18 +1,40 @@
-// what: Japanese IME check for one editor window, in one process: select Kotoeri Romaji with TISSelectInputSource and
-//       wait until it is the current source, post the romaji keys (HID tap, the editor in front), read the focused
-//       element's AX value (and AXMarkedTextRange where the app exposes it) after the keys and after Return, then
-//       select the previous source (U.S.), disable Kotoeri, and print the source that is current at the end.
-// use:  imeprobe <pid> nihon     prints: source_on=<id> marked=<AX marked range or -> before=<value excerpt>
-//                                after_keys=<excerpt> after_return=<excerpt> source_end=<id>
+// what: Japanese IME check, in two halves.
+//       select (run inside imeprobe.app, a minimal LSUIElement bundle started with `open`, so it isn't a child of the
+//       terminal: selecting a source from a terminal child brought the terminal to the front): enable the Kotoeri
+//       Romaji input method, then its Japanese mode, select it and wait until it is current; or select U.S. back and
+//       disable what was enabled. Writes the current source id to <out-file>.
+//       type (run from the terminal, which has the Accessibility grant): post the romaji keys through the HID tap
+//       while the editor owns the front window, read the focused element's AX value (and AXMarkedTextRange where
+//       exposed) after the keys and after Return.
+// use:  open -W -n imeprobe.app --args select jp|us <out-file>     (imeprobe-app.sh builds the bundle)
+//       imeprobe type <pid> nihon     prints: marked=<range or -> before=<value> after_keys=<value> after_return=<value>
 import AppKit
 import Carbon
-let a = CommandLine.arguments; let pid = pid_t(a[1])!; let romaji = a.count > 2 ? a[2] : "nihon"
-let jp = "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese", us = "com.apple.keylayout.US"
+let a = CommandLine.arguments
+let jp = "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese", parentID = "com.apple.inputmethod.Kotoeri.RomajiTyping", us = "com.apple.keylayout.US"
 func find(_ id: String) -> TISInputSource? {
     (TISCreateInputSourceList([kTISPropertyInputSourceID as String: id] as CFDictionary, true)?.takeRetainedValue() as? [TISInputSource])?.first }
 func curID() -> String { let c = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
     guard let p = TISGetInputSourceProperty(c, kTISPropertyInputSourceID) else { return "?" }
     return Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String }
+if a[1] == "select" {
+    NSApplication.shared.setActivationPolicy(.accessory)
+    let out = a[3]; let mark = "/tmp/imeprobe-enabled-parent"
+    if a[2] == "jp" {
+        guard let s = find(jp) else { try? "no \(jp)\n".write(toFile: out, atomically: true, encoding: .utf8); exit(3) }
+        if let p = find(parentID) { if TISGetInputSourceProperty(p, kTISPropertyInputSourceIsEnabled).map({ CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque($0).takeUnretainedValue()) }) != true {
+            FileManager.default.createFile(atPath: mark, contents: nil) }; TISEnableInputSource(p) }
+        TISEnableInputSource(s); usleep(300_000); TISSelectInputSource(s)
+        for _ in 0..<30 where curID() != jp { usleep(100_000); TISSelectInputSource(s) }
+    } else {
+        if let u = find(us) { TISSelectInputSource(u) }; usleep(300_000)
+        if let s = find(jp) { TISDisableInputSource(s) }
+        if FileManager.default.fileExists(atPath: mark), let p = find(parentID) { TISDisableInputSource(p); try? FileManager.default.removeItem(atPath: mark) }
+        for _ in 0..<20 where curID() != us { usleep(100_000); if let u = find(us) { TISSelectInputSource(u) } }
+    }
+    try? (curID() + "\n").write(toFile: out, atomically: true, encoding: .utf8); exit(0)
+}
+let pid = pid_t(a[2])!; let romaji = a.count > 3 ? a[3] : "nihon"
 func attr(_ e: AXUIElement, _ n: String) -> CFTypeRef? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, n as CFString, &v) == .success ? v : nil }
 let app = AXUIElementCreateApplication(pid)
 func focusValue() -> String {
@@ -35,19 +57,17 @@ func frontPid() -> Int { let l = CGWindowListCopyWindowInfo([.optionOnScreenOnly
 // a terminal-launched tool brings the terminal forward, which stopped the HID-tap version
 var frontAtKeys = -1
 func key(_ c: CGKeyCode) { if frontAtKeys < 0 { frontAtKeys = frontPid() }
+    if frontPid() != Int(pid) { let fp = frontPid(); print("imeprobe: pid \(pid) lost the front to \(fp) (\(NSRunningApplication(processIdentifier: pid_t(fp))?.bundleURL?.path ?? "?")); stopped source=\(curID())"); exit(5) }
     let d = CGEvent(keyboardEventSource: src, virtualKey: c, keyDown: true)!, u = CGEvent(keyboardEventSource: src, virtualKey: c, keyDown: false)!
-    d.postToPid(pid); usleep(3000); u.postToPid(pid); usleep(60_000) }
-let prev = curID()
-func restore() { if let u = find(prev == jp ? us : prev) ?? find(us) { TISSelectInputSource(u) }
-    usleep(300_000); if let s = find(jp) { TISDisableInputSource(s) } }
-guard let s = find(jp) else { print("imeprobe: no \(jp)"); exit(3) }
-TISEnableInputSource(s); usleep(300_000); TISSelectInputSource(s)
-var on = curID(); for _ in 0..<30 where on != jp { usleep(100_000); TISSelectInputSource(s); on = curID() }
-// selecting a source from a terminal-launched tool can bring the terminal forward: put the editor back in front via AX
-AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue); usleep(700_000)
-let before = focusValue()
+    d.post(tap: .cghidEventTap); usleep(3000); u.post(tap: .cghidEventTap); usleep(80_000) }
+// bring the editor to the front and wait until it owns the front window (2 s), else stop without typing
+for _ in 0..<20 where frontPid() != Int(pid) { AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    NSRunningApplication(processIdentifier: pid)?.activate(); usleep(100_000) }
+let on = curID(); let before = focusValue()
 for ch in romaji { if let c = codes[ch] { key(c) } }
-usleep(600_000); let mk = marked(); let afterKeys = focusValue()
-key(36); usleep(600_000); let afterRet = focusValue()
-restore(); usleep(300_000)
-print("front_at_keys=\(frontAtKeys == Int(pid) ? "editor" : String(frontAtKeys)) source_on=\(on) marked=\(mk) before=\(before) after_keys=\(afterKeys) after_return=\(afterRet) source_end=\(curID())")
+usleep(700_000); let mk = marked(); let afterKeys = focusValue()
+// a screenshot with the marked text showing, for the eye: IMESHOT=<png>
+if let shot = ProcessInfo.processInfo.environment["IMESHOT"] { let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    p.arguments = ["-x", "-R", ProcessInfo.processInfo.environment["IMERECT"] ?? "0,0,800,400", shot]; try? p.run(); p.waitUntilExit() }
+key(36); usleep(700_000); let afterRet = focusValue()
+print("source_at_keys=\(on) marked=\(mk) before=\(before) after_keys=\(afterKeys) after_return=\(afterRet)")

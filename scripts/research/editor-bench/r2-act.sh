@@ -55,8 +55,11 @@ case $case in
     case $e in
       midad)     r=$(k esc sleep:300 cmd+alt+f sleep:400 text:WRN mark cmd+enter) ;;
       sublime)   r=$(k esc sleep:300 cmd+alt+f sleep:400 tab text:WRN mark ctrl+alt+enter) ;;
-      vscode)    r=$(k esc sleep:300 cmd+alt+f sleep:600 tab text:WRN mark cmd+alt+enter) ;;
-      zed)       r=$(k esc sleep:300 cmd+alt+f sleep:600 tab text:WRN mark cmd+enter) ;;
+      vscode)    r=$(k esc sleep:300 cmd+alt+f sleep:600 text:WRN mark cmd+alt+enter) ;;   # ⌥⌘F focuses the replace field (Tab went to Match Case)
+      zed)       # the bar from the find step stays open (Tab in it focuses the editor, Escape closes it): screenshot it,
+                 # then ⌘⇧H (search::ToggleReplace), WRN into the replace field, ⌘⏎ (search::ReplaceAll)
+                 mkdir -p "$R/bench/shots/r3"; screencapture -x -R"$("$B/actprobe" rect $pid)" "$R/bench/shots/r3/replace-zed-bar.png"
+                 r=$(k cmd+shift+h sleep:600 text:WRN mark cmd+enter) ;;
       rhun)      r=$(k esc sleep:300 cmd+h sleep:600 tab text:WRN mark cmd+alt+enter) ;;
       coteditor) r=$(k tab text:WRN sleep:300 mark menu:Find\>Replace\ All) ;;
       textedit)  k cmd+alt+f sleep:600 tab text:WRN sleep:300 >/dev/null
@@ -114,14 +117,12 @@ case $case in
     k cmd+up text:x enter >/dev/null; save
     out "$(python3 -I -c 'import sys;b=open(sys.argv[1],"rb").read();print("crlf=%d bare_lf=%d first=%r" % (b.count(b"\r\n"), b.count(b"\n")-b.count(b"\r\n"), b[:12]))' $f)" ;;
   ime)
-    # imeprobe selects Kotoeri, waits until it is current, types nihon, reads AX, Return, restores U.S. (one process)
-    k cmd+up >/dev/null; r=$("$B/imeprobe" $pid nihon); save
-    out "$r	line1=$(head -1 $f | cut -c1-24)" ;;
-  bidi-walk)
-    sd="$R/bench/shots/r3"; mkdir -p "$sd"; rm -f "$sd/bidi-walk-$e-"*.png
-    read -r x y w h < <("$B/actprobe" rect $pid | tr , ' '); k cmd+up home >/dev/null
-    for i in $(seq 0 13); do [ $i -gt 0 ] && ACT_FIRST=1 ACT_CAP_MS=1000 "$B/actprobe" keys $pid right >/dev/null 2>&1 || true; sleep 0.08
-      screencapture -x -R"$x,$y,$(( w < 640 ? w : 640 )),$(( h < 220 ? h : 220 ))" "$sd/bidi-walk-$e-$(printf %02d $i).png"; done
-    out "frames=$(ls "$sd/bidi-walk-$e-"*.png | wc -l | tr -d ' ') in $sd" ;;
+    # Kotoeri is selected from imeprobe.app (outside the terminal's tree, so the terminal doesn't come forward), the keys
+    # and AX reads come from the terminal side; U.S. is selected back the same way and read back
+    sel() { rm -f /tmp/imeprobe-sel; open -W -n "$B/imeprobe.app" --args select $1 /tmp/imeprobe-sel; cat /tmp/imeprobe-sel 2>/dev/null | tr -d '\n'; }
+    k cmd+up >/dev/null; s_on=$(sel jp); k sleep:300 >/dev/null
+    mkdir -p "$R/bench/shots/r3"; r=$(IMESHOT="$R/bench/shots/r3/ime-$e.png" IMERECT=$("$B/actprobe" rect $pid) "$B/imeprobe" type $pid nihon)
+    s_end=$(sel us); save
+    out "selected=$s_on	$r	source_end=$s_end	line1=$(head -1 $f | cut -c1-24)" ;;
   ax) k cmd+up >/dev/null; out "$("$B/actprobe" axdump $pid | paste -sd' ' -)" ;;
 esac
