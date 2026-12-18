@@ -61,6 +61,54 @@ public struct GridArranged {
     public bool fast = false
 }
 
+/// What a first screen is asked for (decision 009): the column, the direction, whether group header rows are shown,
+/// the anchor model row (the editor's row when the editor is open, else the active row; -1 for none) and the rows a
+/// screen needs (visible rows plus overscan, 1..128).
+public struct GridScreenAsk {
+    public i64 col = 0
+    public bool descending = false
+    public bool headers = false
+    public i64 anchor = -1
+    public i64 rows = 64
+}
+
+/// A first screen (decision 009): its view rows `start..<start + length` are `GridOrder.screenAt(i)` (a model row,
+/// or `-1 - g` for group `g`'s header row); `before` is the anchor's exact view row (-1 for none or filtered out),
+/// `count` the view's rows (kept rows plus header rows). `visited` counts the key chunks the pass read. `deferred`:
+/// a tie merge was in flight, so nothing ran; the pass waits and runs when the merge lands (`tieMergeLanded`).
+/// `ran`: this result holds a computed screen.
+public struct GridFirstScreen {
+    public i64 start = 0
+    public i64 length = 0
+    public i64 before = -1
+    public i64 count = 0
+    public i64 visited = 0
+    public bool deferred = false
+    public bool ran = false
+}
+
+/// Where a column's sort is (decision 009): no order, a first-screen pass waiting or running, a full build running
+/// (set by the pool builds, T9a), or a cached order.
+public enum GridSortState {
+    idle
+    firstScreen
+    building
+    done
+}
+
+/// Rows at or under which a fresh sort runs inline in the click's frame, with no provisional view (decision 009).
+const i64 gridSyncSortRows = 50000
+
+/// Measured first-screen rates in ps a row (T8d, `tools/gridbench`, 1M rows): numbers and codes, and text by its
+/// arena (every prefix lane tied), anchored passes (every row compared); the inline cutoff is rows × rate ≤ 6 ms
+/// (≈ 500k rows of numbers, ≈ 63k of text).
+const i64 gridScreenNumberPs = 12000
+const i64 gridScreenTextPs = 95000
+
+/// Heap entries of the first-screen pass: the after-anchor heap at 0, the before-anchor heap at 128, a candidate at
+/// 256 and the anchor at 257.
+const i64 gridScreenMax = 128
+
 /// Most selected rows the fast path maps by binary search (R49).
 const i64 gridFastPicks = 4096
 
@@ -141,6 +189,39 @@ public struct GridOrder {
     List<i64> headers = List<i64>()
     List<i64> headerGroup = List<i64>()
     List<i64> groupKept = List<i64>()
+
+    /// The first-screen pass (decision 009): heap entries (row, group, key in the direction, tie rank or -1 until
+    /// read), the screen's view rows, kept rows per group, the chunk visit order with its bounds, and the compare
+    /// context of the pass.
+    List<i64> hRow = List<i64>()
+    List<u64> hGrp = List<u64>()
+    List<u64> hKey = List<u64>()
+    List<i64> hRank = List<i64>()
+    List<i64> screen = List<i64>()
+    List<i64> screenKept = List<i64>()
+    List<i64> visit = List<i64>()
+    List<u64> visitBound = List<u64>()
+    List<i64> outRow = List<i64>()
+    List<i64> outGrp = List<i64>()
+    i64 fsAn = 0
+    i64 fsBn = 0
+    i64 fsBefore = 0
+    i64 fsKept = 0
+    i64 fsK = 0
+    i64 fsAnchor = -1
+    i64 fsGk = 0
+    i64 fsGFirst = 0
+    i64 fsGEnd = 0
+    i64 fsKey = 0
+    bool fsText = false
+    bool fsDesc = false
+    i64 fsSkip = 0
+    bool fsIsTie = true
+    /// The tie-merge gate (decision 009, final review): a tie merge in flight, and a first-screen pass waiting for
+    /// it to land. Nothing ever blocks: a waiting pass runs in `tieMergeLanded`, before any next tie merge starts.
+    bool tieMerging = false
+    bool waiting = false
+    GridScreenAsk waitAsk = GridScreenAsk {}
 
     /// An order over `rows` model rows, with room for `expect` (no regrowth up to it; R46).
     public static GridOrder over(i64 rows, for i64 expect) uses alloc {
@@ -477,6 +558,363 @@ public struct GridOrder {
         return s + (e - 1 - lo)
     }
 
+    // ---- decision 009: the first screen and the sort state ----
+
+    /// Whether a sort by column `col` runs whole in the click's frame (decision 009 point 5): a cached order, or at
+    /// most `gridSyncSortRows` rows.
+    public bool sortsInline(ref this, i64 col) => this.cached(col) || rows <= gridSyncSortRows
+
+    /// Whether column `col`'s first-screen pass runs inline on the UI thread (rows × the measured rate ≤ 6 ms),
+    /// else as the first pool job.
+    public bool screenInline(ref this, i64 col) {
+        let ps = col < cols.length && cols[col].text ? gridScreenTextPs : gridScreenNumberPs
+        return rows * ps <= 6000000000
+    }
+
+    /// Where column `col`'s sort is (decision 009).
+    public GridSortState sortState(ref this, i64 col) {
+        return GridSortState.firstScreen if waiting && waitAsk.col == col
+        return GridSortState.done if this.cached(col)
+        return GridSortState.idle
+    }
+
+    /// Starts a tie merge (R48) unless a first-screen pass waits (it runs first) or a merge is in flight; never
+    /// waits. True: the merge may run, and `tieMergeLanded` must be called when it lands.
+    public bool startTieMerge(ref this) {
+        return false if waiting || tieMerging
+        tieMerging = true
+        return true
+    }
+
+    /// The tie merge landed (on the UI thread): runs a waiting first-screen pass now, before any next tie merge, and
+    /// returns it (`ran` false when none waited).
+    public GridFirstScreen tieMergeLanded(ref this, through ref List<u64> keep) uses alloc {
+        tieMerging = false
+        return GridFirstScreen {} if !waiting
+        waiting = false
+        return this.firstScreen(by: waitAsk, through: ref keep)
+    }
+
+    /// The first screen of the view arranged by `how` over the rows whose bit is set in `keep` (empty: all), without
+    /// sorting (decision 009): one pass over every row against one or two bounded heaps by (group, key in the
+    /// direction, tie rank), kept rows and groups counted in the same pass. Chunks are visited best bound first and
+    /// skipped only with no filter, no grouping and no anchor. While a tie merge is in flight it does not wait: the
+    /// result is `deferred` and the pass runs when the merge lands. Allocates nothing after the first call (unless
+    /// the key column gains chunks past the visit buffer).
+    public GridFirstScreen firstScreen(ref this, by GridScreenAsk how, through ref List<u64> keep) uses alloc {
+        if tieMerging {
+            waiting = true
+            waitAsk = how
+            return GridFirstScreen { deferred: true }
+        }
+        let col = how.col
+        this.column(col)
+        if tie >= 0 && col != tie && (!tieValid || cols[tie].slab < 0 || cols[tie].stale) {
+            this.build(tie)
+        }
+        let k = how.rows < 1 ? i64(1) : how.rows > gridScreenMax ? gridScreenMax : how.rows
+        let filtered = keep.length > 0
+        let desc = how.descending
+        fsKey = cols[col].key
+        fsText = cols[col].text
+        fsDesc = desc
+        fsSkip = fsText ? texts[fsKey].common : 0
+        fsIsTie = col == tie || tie < 0
+        for g in 0..257 {
+            screenKept[g] = 0
+        }
+        // The anchor, if it is a kept row.
+        var anchor = how.anchor
+        anchor = -1 if anchor >= rows
+        anchor = -1 if anchor >= 0 && filtered && ((keep[anchor >> 6] >> u64(anchor & 63)) & 1) == 0
+        if anchor >= 0 {
+            let a = 2 * gridScreenMax + 1
+            hRow[a] = anchor
+            hGrp[a] = grouped ? groups.key(at: anchor) & 255 : 0
+            let v = fsText ? texts[fsKey].bytesAt(at: anchor, from: fsSkip) : numbers[fsKey].key(at: anchor)
+            hKey[a] = desc ? ~v : v
+            hRank[a] = -1
+        }
+        let skips = !filtered && !grouped && anchor < 0
+        // The visit order: chunks by their best bound in the direction.
+        let nc = fsText ? texts[fsKey].chunks.length : numbers[fsKey].chunks.length
+        if visit.length < nc {
+            grows += 1
+            visit = List<i64>()
+            visitBound = List<u64>()
+            visit.reserve(2 * nc)
+            visitBound.reserve(2 * nc)
+            for _ in 0..2 * nc {
+                visit.append(0)
+                visitBound.append(0)
+            }
+        }
+        for c in 0..nc {
+            visit[c] = c
+            if fsText {
+                visitBound[c] = desc ? ~texts[fsKey].chunks[c].value.high : texts[fsKey].chunks[c].value.low
+            } else {
+                visitBound[c] = desc ? ~numbers[fsKey].chunks[c].value.high : numbers[fsKey].chunks[c].value.low
+            }
+        }
+        gridSortVisit(ref visit, by: ref visitBound, until: nc)
+        fsAn = 0
+        fsBn = 0
+        fsBefore = 0
+        fsKept = 0
+        fsK = k
+        fsAnchor = anchor
+        var i64 visited = 0
+        for vi in 0..nc {
+            let c = visit[vi]
+            if skips && fsBn == k {
+                // The bound can't beat the worst kept row: neither can any later chunk.
+                var worst = hKey[0]
+                if fsText && fsSkip > 0 {
+                    let w = texts[fsKey].bytesAt(at: hRow[0], from: 0)
+                    worst = desc ? ~w : w
+                }
+                break if visitBound[c] > worst
+            }
+            visited += 1
+            this.scanChunk(c, through: ref keep)
+        }
+        let an = fsAn
+        let bn = fsBn
+        let beforeN = fsBefore
+        // Skipped chunks were not counted: with no filter every row is kept.
+        let kept = skips ? rows : fsKept
+        // The heaps in view order: the before-anchor rows ascending (a min-heap), then the rest (a max-heap).
+        var size = an
+        var i64 j = 0
+        while size > 0 {
+            size -= 1
+            outRow[j] = hRow[gridScreenMax]
+            outGrp[j] = i64(hGrp[gridScreenMax])
+            this.copySlot(gridScreenMax + size, to: gridScreenMax)
+            this.heapDown(gridScreenMax, until: size, by: -1)
+            j += 1
+        }
+        size = bn
+        while size > 0 {
+            size -= 1
+            outRow[an + size] = hRow[0]
+            outGrp[an + size] = i64(hGrp[0])
+            this.copySlot(size, to: 0)
+            this.heapDown(0, until: size, by: 1)
+        }
+        // Data rows before each group, and header rows up to each group.
+        let showHeaders = how.headers && grouped
+        var i64 run = 0
+        var i64 nonEmpty = 0
+        for g in 0..256 {
+            let n = screenKept[g]
+            screenKept[g] = run
+            run += n
+            nonEmpty += 1 if n > 0
+        }
+        screenKept[256] = run
+        var res = GridFirstScreen { ran: true, visited: visited, count: kept + (showHeaders ? nonEmpty : 0), start: -1 }
+        let d0 = anchor >= 0 ? beforeN - an : i64(0)
+        var i64 len = 0
+        for t in 0..an + bn {
+            let r = outRow[t]
+            let g = outGrp[t]
+            let d = d0 + t
+            let h = showHeaders ? this.headersThrough(g) : i64(0)
+            if showHeaders && d == screenKept[g] {
+                res.start = d + h - 1 if res.start < 0
+                screen[len] = -1 - g
+                len += 1
+            }
+            res.start = d + h if res.start < 0
+            screen[len] = r
+            len += 1
+        }
+        res.start = 0 if res.start < 0
+        res.length = len
+        if anchor >= 0 {
+            let ga = i64(hGrp[2 * gridScreenMax + 1])
+            res.before = beforeN + (showHeaders ? this.headersThrough(ga) : i64(0))
+        }
+        return res
+    }
+
+    /// View row `i` of the last first screen: a model row, or `-1 - g` for group `g`'s header row.
+    public i64 screenAt(ref this, i64 i) => screen[i]
+
+    /// The first-screen pass over chunk `c` of the key column: filter, group, counts, then the heaps.
+    void scanChunk(ref this, i64 c, through ref List<u64> keep) uses alloc {
+        let filtered = keep.length > 0
+        if fsText {
+            let ch = texts[fsKey].chunks[c].share()
+            let first = ch.value.first
+            var cnt = ch.value.prefix.length
+            cnt = rows - first if first + cnt > rows
+            this.groupCursor(first) if grouped
+            for i in 0..cnt {
+                let r = first + i
+                continue if filtered && ((keep[r >> 6] >> u64(r & 63)) & 1) == 0
+                let v = fsSkip == 0 ? ch.value.prefix[i] : ch.value.bytesAt(at: i, from: fsSkip)
+                this.screenRow(r, by: fsDesc ? ~v : v)
+            }
+        } else {
+            let ch = numbers[fsKey].chunks[c].share()
+            let first = ch.value.first
+            var cnt = ch.value.keys.length
+            cnt = rows - first if first + cnt > rows
+            this.groupCursor(first) if grouped
+            for i in 0..cnt {
+                let r = first + i
+                continue if filtered && ((keep[r >> 6] >> u64(r & 63)) & 1) == 0
+                let v = ch.value.keys[i]
+                this.screenRow(r, by: fsDesc ? ~v : v)
+            }
+        }
+    }
+
+    /// Points the group cursor at row `r`'s group chunk.
+    void groupCursor(ref this, i64 r) {
+        fsGk = groups.chunkOf(at: r)
+        fsGFirst = groups.chunks[fsGk].value.first
+        fsGEnd = fsGFirst + groups.chunks[fsGk].value.keys.length
+    }
+
+    /// One kept row `r` with key `kk` (in the direction) in the first-screen pass.
+    void screenRow(ref this, i64 r, by u64 kk) {
+        var u64 g = 0
+        if grouped {
+            while r >= fsGEnd {
+                fsGk += 1
+                fsGFirst = groups.chunks[fsGk].value.first
+                fsGEnd = fsGFirst + groups.chunks[fsGk].value.keys.length
+            }
+            g = groups.chunks[fsGk].value.keys[r - fsGFirst] & 255
+        }
+        fsKept += 1
+        screenKept[i64(g)] += 1
+        let k = fsK
+        if fsAnchor >= 0 {
+            let a = 2 * gridScreenMax + 1
+            let ag = hGrp[a]
+            let ak = hKey[a]
+            var lower = g < ag || (g == ag && kk < ak)
+            if g == ag && kk == ak {
+                this.candidate(r, at: g, by: kk)
+                lower = this.slotCmp(2 * gridScreenMax, to: a) < 0
+            }
+            if lower {
+                fsBefore += 1
+                // Keeps the k greatest rows before the anchor.
+                let w = gridScreenMax
+                return if fsAn == k && (g < hGrp[w] || (g == hGrp[w] && kk < hKey[w]))
+                this.candidate(r, at: g, by: kk)
+                fsAn = this.offer(w, until: fsAn, by: -1)
+                return
+            }
+        }
+        return if fsBn == k && (g > hGrp[0] || (g == hGrp[0] && kk > hKey[0]))
+        this.candidate(r, at: g, by: kk)
+        fsBn = this.offer(0, until: fsBn, by: 1)
+    }
+
+    /// Writes row `r` as the candidate entry (its tie rank read only if a compare needs it).
+    void candidate(ref this, i64 r, at u64 g, by u64 kk) {
+        let s = 2 * gridScreenMax
+        hRow[s] = r
+        hGrp[s] = g
+        hKey[s] = kk
+        hRank[s] = -1
+    }
+
+    /// The sign of entry `i` against entry `j` by (group, key in the direction, tie rank).
+    i64 slotCmp(ref this, i64 i, to i64 j) {
+        let gi = hGrp[i]
+        let gj = hGrp[j]
+        return gi < gj ? -1 : 1 if gi != gj
+        let ki = hKey[i]
+        let kj = hKey[j]
+        return ki < kj ? -1 : 1 if ki != kj
+        if fsText {
+            let c = texts[fsKey].compare(at: hRow[i], to: hRow[j], from: fsSkip)
+            if c != 0 {
+                return fsDesc ? -c : c
+            }
+        }
+        let ri = this.rankAt(i)
+        let rj = this.rankAt(j)
+        return ri < rj ? -1 : ri > rj ? 1 : 0
+    }
+
+    /// Entry `s`'s tie rank, read on first use.
+    i64 rankAt(ref this, i64 s) {
+        if hRank[s] < 0 {
+            let r = hRow[s]
+            hRank[s] = fsIsTie ? r : i64(tieRank[r])
+        }
+        return hRank[s]
+    }
+
+    void copySlot(ref this, i64 i, to i64 j) {
+        hRow[j] = hRow[i]
+        hGrp[j] = hGrp[i]
+        hKey[j] = hKey[i]
+        hRank[j] = hRank[i]
+    }
+
+    void swapSlots(ref this, i64 i, to i64 j) {
+        let r = hRow[i]
+        let g = hGrp[i]
+        let k = hKey[i]
+        let t = hRank[i]
+        this.copySlot(j, to: i)
+        hRow[j] = r
+        hGrp[j] = g
+        hKey[j] = k
+        hRank[j] = t
+    }
+
+    /// Offers the candidate to the heap at `b` of `n` entries (at most `fsK`), its worst at the root: `s` 1 keeps
+    /// the least entries (a max-heap), -1 the greatest. Returns the new size.
+    i64 offer(ref this, i64 b, until i64 n, by i64 s) {
+        let cand = 2 * gridScreenMax
+        if n < fsK {
+            this.copySlot(cand, to: b + n)
+            var c = n
+            while c > 0 {
+                let p = (c - 1) / 2
+                break if s * this.slotCmp(b + c, to: b + p) <= 0
+                this.swapSlots(b + c, to: b + p)
+                c = p
+            }
+            return n + 1
+        }
+        return n if s * this.slotCmp(cand, to: b) >= 0
+        this.copySlot(cand, to: b)
+        this.heapDown(b, until: n, by: s)
+        return n
+    }
+
+    void heapDown(ref this, i64 b, until i64 n, by i64 s) {
+        var r = 0
+        while 2 * r + 1 < n {
+            var c = 2 * r + 1
+            c += 1 if c + 1 < n && s * this.slotCmp(b + c + 1, to: b + c) > 0
+            return if s * this.slotCmp(b + r, to: b + c) >= 0
+            this.swapSlots(b + r, to: b + c)
+            r = c
+        }
+    }
+
+    /// Header rows up to and including group `g` (groups with kept rows; `screenKept` holds the group starts).
+    i64 headersThrough(ref this, i64 g) {
+        var i64 h = 0
+        for x in 0..g + 1 {
+            h += 1 if screenKept[x + 1] > screenKept[x]
+        }
+        return h
+    }
+
     /// Whether column `col` has a cached ascending order.
     public bool cached(ref this, i64 col) => col < cols.length && cols[col].slab >= 0 && !cols[col].stale
 
@@ -514,6 +952,28 @@ public struct GridOrder {
             picks = List<i64>()
             for _ in 0..gridFastPicks {
                 picks.append(0)
+            }
+            hRow = List<i64>()
+            hGrp = gridZeros64(2 * gridScreenMax + 2)
+            hKey = gridZeros64(2 * gridScreenMax + 2)
+            hRank = List<i64>()
+            screen = List<i64>()
+            screenKept = List<i64>()
+            for _ in 0..2 * gridScreenMax + 2 {
+                hRow.append(0)
+                hRank.append(0)
+            }
+            for _ in 0..4 * gridScreenMax {
+                screen.append(0)
+            }
+            outRow = List<i64>()
+            outGrp = List<i64>()
+            for _ in 0..2 * gridScreenMax {
+                outRow.append(0)
+                outGrp.append(0)
+            }
+            for _ in 0..257 {
+                screenKept.append(0)
             }
         }
         slabCount = 0
@@ -1371,6 +1831,23 @@ public struct GridOrder {
 }
 
 // ---- free helpers ----
+
+/// Sorts the first `n` of `xs` by `keys[xs[i]]` ascending (a shell sort over at most a few thousand chunks).
+void gridSortVisit(ref List<i64> xs, by ref List<u64> keys, until i64 n) {
+    var gap = n / 2
+    while gap > 0 {
+        for i in gap..n {
+            let x = xs[i]
+            var j = i
+            while j >= gap && keys[xs[j - gap]] > keys[x] {
+                xs[j] = xs[j - gap]
+                j -= gap
+            }
+            xs[j] = x
+        }
+        gap /= 2
+    }
+}
 
 /// Bits needed to write `x` (0 for 0).
 i64 gridBitsFor(u64 x) {
