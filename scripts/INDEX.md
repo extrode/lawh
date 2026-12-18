@@ -35,6 +35,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/driver-list-macos.sh` | spec 011 T13 driver case on a real window: builds driver/list (a list of 1000 rows, 20 points each, in a 400 |
 | `scripts/driver-locale-macos.sh` | spec 012 T18 on a real window. 1. The OS path: driver/locale run with `--print-locale -AppleLanguages "(ar)" |
 | `scripts/driver-look-macos.sh` | spec 011 T7 driver case on a real window: builds driver/look (the look scene) and driver/look-drive, which |
+| `scripts/driver-resize-macos.sh` | live resize on a real window, the owner's gesture: the gallery (demo/gallery/main.byn, 900x640, --log-events) |
 | `scripts/driver-scope-macos.sh` | spec 013 T7 real-window close and quit check: builds driver/scope (a window with a critical task of about |
 | `scripts/driver-scroll-macos.sh` | spec 011 T8 driver case on a real window: builds driver/scroll (one standalone vertical scroll bar, 20 by 200 |
 | `scripts/driver-smoke-macos.sh` | spec 007 acceptance 1 through lawh-driver (T11): builds the caret demo, lawh-driver (scripts/build-driver.sh) |
