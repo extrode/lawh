@@ -14,8 +14,8 @@ Spec `016-spec.md`, tasks `016-tasks.md`.
    only.
 2. **macOS rules**: behavior scripts (keys, mouse, editing, IME, menus) with end-state checks; AX per-node attributes;
    steady numbers (repeated runs, quiet machine); set R7's ratios; the `parity` gate in release-check (R8).
-3. **Linux**: GTK 4 twin, `parity-check-linux.sh` (Xvfb or a real session, AT-SPI dump, `perf` and `/proc` numbers).
-4. **Windows**: WinUI 3 or Win32 twin, UI Automation dump, ETW or `GetProcessTimes` numbers.
+3. **Linux**: GTK 4 and Qt 6 twins, `parity-check-linux.sh` (Xvfb or a real session, AT-SPI dump, `perf` and `/proc` numbers).
+4. **Windows**: Win32 + Direct2D/DirectWrite/DirectComposition twin (C++), UI Automation dump, ETW or `GetProcessTimes` numbers.
 
 ## Risks
 - Twins drift from the gallery. Mitigation: shared catalogs, the AX diff in every run (spec R6).
