@@ -94,6 +94,21 @@ Before a merge that touches localization catalogs or `src/kit/locale/`, run `bas
 a stale generated file (`cldr-gen.byn`, `l10n-gen.byn`) and any catalog error. `tools/l10n/watch.byn` regenerates
 `l10n-gen.byn` on save.
 
+## Version
+
+`package.byn`'s `version` is the source: `X.Y.Z-dev` on `dev`, `X.Y.Z` on a release (`scripts/release/cut.sh` strips
+`-dev`; it also rewrites the README mirror and the run-time mirror `Lawh.version()` in `src/kit/version/version.byn`,
+and `preflight.sh` checks all three). `kit.version`'s `Lawh.version()` and `Lawh.buildId()` are what an app calls to
+show Lawh's version beside its own (Midad, Dalil).
+
+The build id is the git short SHA, with `-dirty` on a changed tree. Bayān has no build-time defines, and a SHA is stale
+the moment a commit lands, so it cannot be a committed generated file. `src/kit/version/build-gen.byn` is committed as an
+unstamped placeholder (`unknown`): a fresh clone and `bayan test` build as they are. `scripts/stamp-build.sh` writes the
+SHA into it; `scripts/demo-macos.sh` and `scripts/gallery-macos.sh` stamp, build, and reset it, so the tree stays clean.
+A script that builds a demo you will run should do the same. Dev builds (a `-` in the version) put
+` — Lawh 0.2.0-dev (abc1234)` on the default window title (not on `--title`), print one `lawh: …` line on stderr at
+startup (`LAWH_DEBUG=1` does so on a release too), and every demo takes `--version`. A release shows no suffix.
+
 ## READMEs
 
 `README.md` at the repo root, always: what this is, how to run it, how to build it, and the
