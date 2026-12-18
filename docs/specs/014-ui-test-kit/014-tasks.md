@@ -54,6 +54,16 @@ Spec `014-spec.md`, plan `014-plan.md`. Tick each task here and in `work/tasklis
   `tests/ui-parity.test.byn` runs 10 gallery scripts as `UiSteps.parse` steps through `ui.run` and with `UiTest.fake`,
   then compares every frame (fills, runs, shaped texts, paths) and every field of the tree as text. The live tree
   comes from the new look `ui.tree()`. A test fails when one side gets an extra `tab` (checked by hand).
-- [ ] T10 Headless gallery fuzz through `ui.run`, shrink, `--ui-script` replay (A6).
+- [x] T10 Headless gallery fuzz through `ui.run`, shrink, `--ui-script` replay (A6). Done: `UiFuzz.run` and
+  `UiFuzz.shrink` (`src/kit/ui/testkit/fuzz.byn`; spec "Steps, replay, fuzz", As built). `tests/ui-fuzz.test.byn`
+  generates gallery steps from a seed (`EditRng`): chords, text, clicks by test id and on points, double and right
+  clicks, scrolls, drags, waits, resizes, focus. After each step: no more than one element focused, and the heading,
+  five controls and the status bar there once unless a modal dialog is open (it then holds the tree alone). 3 seeds of
+  40 steps by default; `--nightly` runs A6's 200 of 100 (10 cases of 20; all hold, 2026-12-18). The planted rule (Wrap
+  never ticked in Arabic) fails seed 11's 100 steps; they shrink to 3 steps, and its replay line
+  `click:444x296,cmd-2,end` fails the same way through `UiTest.fake` and live. The fuzz found a panic on a click at an
+  element scrolled out of the window; `spot` now fails it with `notFound`. Native replay:
+  `scripts/ui-fuzz-replay-macos.sh` (window against snapshot); not run, the display was asleep and the screen locked.
+  Fuzz runs use `ticks: 2`: memory the gallery uses per frame is not given back between runs (work/todo.md).
 - [ ] T11 `docs/architecture/010-using-lawh.md` section "Testing your app", a lesson line, and a board line to
   Midad and Dalil. A7: the native checks still run and pass.

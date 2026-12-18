@@ -1,0 +1,174 @@
+// Fuzzing a live UI test (spec 014 "Steps, replay, fuzz", A6): `UiFuzz.run` runs a generated `List<UiStep>` through a
+// fresh live session with a check after each step, and `UiFuzz.shrink` cuts a failing list down by delta debugging,
+// re-running a fresh session for each try. A run keeps the session's own replay line (`ui.script()`): a step with an
+// element target has no `--ui-script` word, so the line holds the points the session clicked.
+import kit.platform
+import kit.ui.testkit.el
+
+/// What one `UiFuzz.run` gave: its first failure, if any, and the line that replays the session up to it.
+public struct UiFuzzRun {
+    /// The report of the first failure (`UiFailures.text`, or the text the check gave), or "" when none.
+    public string report = ""
+    /// The failure as `UiFuzz.shrink` compares two: the report's first line without its step number, then its `step:`
+    /// line (`gallery — timeout\n  step:    ui.expect(el.id("checkbox-wrap"), to: .ticked(false), now: true)`).
+    public string failure = ""
+    /// The replay line of the session up to the failure (`ui.script()`): the words `--ui-script` and `UiTest.fake` take.
+    public string replay = ""
+    /// The steps run, the failing one included (`ui.tape()`).
+    public List<UiStep> steps = List<UiStep>()
+
+    /// Whether a step, a check or the end failed.
+    public bool hasFailure() => report != ""
+}
+
+/// Runs and shrinks generated step lists against an app's live loop.
+public struct UiFuzz {
+    /// Runs `steps` through a fresh live session of `app` (as `UiTest.live`), calling `check` after each step; it
+    /// gives a failure report (a `tryExpect`'s `UiFailures.text`) or "" when the app still holds what it must. Checks
+    /// should look at the latest frame only (`now: true`), so they add no ticks to the replay line. A step whose
+    /// target finds no element (`notFound`) is skipped, as the generator cannot know what is on screen; every other
+    /// failure of a step (`appExited`, `appHung`, `overBudget`, `hang`, `ambiguous`, `badChord`), of a check, or of the
+    /// session's start or end ends the run.
+    public static UiFuzzRun run(UiStart start, by (ref Platform) -> void uses alloc, console, suspend app,
+                                for ReadOnlySpan<UiStep> steps,
+                                as (ref UiSession) -> string uses alloc, console, suspend check) uses alloc, console, suspend {
+        var got = UiFuzzRun {}
+        let reports = Channel<UiReport>.open(capacity: 1)
+        let lines = Channel<string>.open(capacity: 1)
+        switch move reports {
+            case (let reportOut, let reportIn):
+                switch move lines {
+                    case (let stepOut, let stepIn):
+                        var p = Platform.live(UiLink { report: move reportOut, step: move stepIn, hangMs: start.hangMs })
+                        p.setSettings(start.settings)
+                        p.setLanguages(start.languages, at: "US")
+                        var ui = UiSession { stepOut: move stepOut, reportIn: move reportIn, ticks: start.ticks,
+                                             name: start.name, hangMs: start.hangMs }
+                        scope {
+                            spawn uiRunApp(by: app, for: ref p)
+                            var report = uiFuzzBegin(ref ui, at: start)
+                            for step in steps {
+                                break if report != ""
+                                report = uiFuzzStep(ref ui, for: step)
+                                report = check(ref ui) if report == ""
+                            }
+                            got.replay = ui.script()
+                            got.steps = ui.tape()
+                            let ending = uiFuzzEnd(ref ui)
+                            got.report = report == "" ? ending : report
+                        }
+                        if !got.hasFailure() {
+                            var tail = List<string>()
+                            for i in ui.made.length..p.calls.length {
+                                tail.append(p.calls[i])
+                            }
+                            got.report = uiFuzzScreen(ref ui, from: tail.span)
+                        }
+                }
+        }
+        got.failure = UiFuzz.failureOf(got.report)
+        return got
+    }
+
+    /// The shortest list `UiFuzz.run` gives `failure` with (a `UiFuzzRun.failure`) that delta debugging finds from
+    /// `steps`: it tries `steps` without each of n chunks, n from 2 up to one step a chunk, keeping a shorter list that
+    /// still fails the same way, and the list up to its failing step. No single step of the result can be dropped.
+    /// Panics when `steps` does not fail that way.
+    public static List<UiStep> shrink(UiStart start, by (ref Platform) -> void uses alloc, console, suspend app,
+                                      for ReadOnlySpan<UiStep> steps, to string failure,
+                                      as (ref UiSession) -> string uses alloc, console, suspend check) uses alloc, console, suspend {
+        let first = UiFuzz.run(start, by: app, for: steps, as: check)
+        if first.failure != failure {
+            panic($"UiFuzz.shrink: the steps do not fail with `{failure}`; they give `{first.failure}`")
+        }
+        var now = first.steps.copy()
+        var i64 chunks = 2
+        while now.length > 1 {
+            let size = (now.length + chunks - 1) / chunks
+            var cut = false
+            var i64 at = 0
+            while at < now.length && !cut {
+                var fewer = List<UiStep>()
+                for k in 0..now.length {
+                    fewer.append(now[k]) if k < at || k >= at + size
+                }
+                let r = UiFuzz.run(start, by: app, for: fewer.span, as: check)
+                if r.failure == failure {
+                    now = r.steps.copy()
+                    cut = true
+                }
+                at += size
+            }
+            if cut {
+                chunks = chunks > 2 ? chunks - 1 : 2
+            } else {
+                break if size == 1
+                chunks = chunks * 2 > now.length ? now.length : chunks * 2
+            }
+        }
+        return now
+    }
+
+    /// The failure of `report` as `UiFuzzRun.failure` holds it: its first line without ` at step N`, then its second
+    /// line; "" for "".
+    public static string failureOf(string report) uses alloc {
+        return "" if report == ""
+        let lines = PlatformOptions.split(report, at: 10)
+        var head = lines[0]
+        let bytes = head.bytes
+        var i = bytes.length - 1
+        while i > 0 && bytes[i] != 32 {
+            i -= 1
+        }
+        if i > 8 && head[..i].endsWith(" at step") {
+            head = head[..(i - 8)]
+        }
+        return lines.length > 1 ? $"{head}\n{lines[1]}" : head
+    }
+}
+
+/// The report of `ui`'s start handshake at `start`'s size, or "".
+string uiFuzzBegin(ref UiSession ui, at UiStart start) uses alloc, console, suspend {
+    ui.begin(start.width, by: start.height) catch switch { UiFailure f => return UiFailures.text(f) }
+    return ""
+}
+
+/// The report of `step`, or "" when it passed or `uiFuzzSkips` its failure.
+string uiFuzzStep(ref UiSession ui, for UiStep step) uses alloc, console, suspend {
+    ui.tryRun(step) catch switch { UiFailure f => return uiFuzzReport(f) }
+    return ""
+}
+
+/// The report of `ui`'s end (`quit` until the app's loop returns), or "".
+string uiFuzzEnd(ref UiSession ui) uses alloc, console, suspend {
+    ui.end() catch switch { UiFailure f => return UiFailures.text(f) }
+    return ""
+}
+
+/// The report of a `budget` or `hang` line in `tail`, the calls after the app's loop returned, or "".
+string uiFuzzScreen(ref UiSession ui, from ReadOnlySpan<string> tail) uses alloc {
+    ui.doing = "UiTest.live: after the app's loop returned"
+    ui.screen(tail) catch switch { UiFailure f => return UiFailures.text(f) }
+    return ""
+}
+
+/// The report of a step that failed with `f`, or "" when `UiFuzz.run` skips it.
+string uiFuzzReport(UiFailure f) uses alloc {
+    return "" if uiFuzzSkips(f)
+    return UiFailures.text(f)
+}
+
+/// Whether `UiFuzz.run` skips a step that failed with `f`: its target found nothing.
+bool uiFuzzSkips(UiFailure f) {
+    switch f {
+        case .notFound(let _): return true
+        case .ambiguous(let _): return false
+        case .timeout(let _): return false
+        case .badChord(let _): return false
+        case .appExited(let _): return false
+        case .appHung(let _): return false
+        case .overBudget(let _): return false
+        case .hang(let _): return false
+        case .goldenMismatch(let _): return false
+    }
+}

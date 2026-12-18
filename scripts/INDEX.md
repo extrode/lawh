@@ -56,3 +56,4 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/style-compile.sh` | run tools/style/compile.byn (spec 005 R12a). Bayān 0.4.4 scripts find modules only next to the entry file, |
 | `scripts/ui-check-macos.sh` | UI checks on the real macOS event path (docs/architecture/004-ui-testing.md, layer 3). Each case runs a demo |
 | `scripts/ui-fuzz-macos.py` | ui-fuzz-macos.py [runs] (default 50): drives the caret demo's real window with seeded random scripts (keys and typed text, |
+| `scripts/ui-fuzz-replay-macos.sh` | spec 014 A6, the native half: replays a gallery fuzz line (the `replay:` tests/ui-fuzz.test.byn prints; by |
