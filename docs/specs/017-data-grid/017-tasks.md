@@ -18,7 +18,7 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   apps need it too; checked by `tests/grid-data.test.byn` (23 cells).
 - [x] T4 `grid.byn` types only: `ICells`, `CellStyle`, `GridColumn`, `ColumnKind`, `SortMark`, `RowKind`,
   `GridSelection`, `UiGrid`; a counting fake `ICells` in `tests/`. No behavior.
-- [ ] T5 `grid-geometry.byn`: row range (reusing `uiListVisible`, `uiListStart`), column prefix sums, binary search,
+- [x] T5 `grid-geometry.byn`: row range (reusing `uiListVisible`, `uiListStart`), column prefix sums, binary search,
   the five band rects, RTL mirror, hit test (band, cell, header, divider, gutter), RTL-mirrored drag directions for
   resize and reorder. Proves R2, R3, R4, R30 (geometry and drags), L036 (rects).
 - [ ] T6 `grid-select.byn`: click, ⇧, ⌘ (both modes), drag, ⌘A, right click (R39's select-first rule), keys of R13
