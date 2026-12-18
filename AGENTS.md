@@ -41,6 +41,7 @@ Edit this file; never edit the shim.
 | `docs/conventions.md` | Naming, git flow, cleanup interface | Repo |
 | `docs/lessons/for-ai.md` | **Read first. Append when you learn a gotcha** | Repo |
 | `docs/lessons/for-humans.md` | Same, for people | Repo |
+| `docs/samples/` | Large local data files for benchmarks (git-ignored; README lists them) | Repo |
 | `benchmarks/` | Every bench and comparison run's numbers (`runs/*.jsonl`) and reports. Append-only | Repo |
 | `scripts/cleanup/<work>.ps1` \| `.sh` | Cleanup scripts, written for the user to run, never run | Per work |
 
