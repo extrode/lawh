@@ -31,7 +31,11 @@ Spec `014-spec.md`, plan `014-plan.md`. Tick each task here and in `work/tasklis
   at the window size scaled to fit 256, and writes expected, actual and diff images to `tmp/ui-failures/`. Golden:
   `testdata/ui/failure-toy.png`. `appHung` is formatted and tested on a built value; T8 raises it. `UiStart.name`
   heads a report. `ui.fail` is not built (`fail` is a keyword).
-- [ ] T7 `UiStep` with `script`/`parse`, `ui.run`/`ui.tryRun`/`ui.tryExpect`. A8: a 1,000-step round trip.
+- [x] T7 `UiStep` with `script`/`parse`, `ui.run`/`ui.tryRun`/`ui.tryExpect`. A8: a 1,000-step round trip. Done:
+  `step.byn` (`UiStep`, `UiSteps.script`/`parse`/`word`/`read`), `Target.script`/`el.Target.parse` in
+  `el/target.byn`, `ui.run`/`ui.tryRun`/`ui.tape()` in `session.byn`; the word-only actions run through `tryRun`.
+  `tests/ui-step.test.byn` (A8, every kind, Arabic, quotes, commas, `cmd-,`); `failure.test.byn` checks that
+  `tryRun` on a missing element fails with `notFound`. `tryExpect` and `tryExpectWindow` were public from T6.
 - [ ] T8 `overBudget` and `hang` from report calls and the tail. `appHung`, as the plan says. A9.
 - [ ] T9 Port `tests/ui-gallery.test.byn` T2 (A2, plus the broken-handler report). Move the checkbox scene's `run`
   into an importable module and test it (A3). Parity: 10 gallery scripts, live vs fake frames and trees (A4).

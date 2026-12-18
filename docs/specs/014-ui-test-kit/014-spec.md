@@ -143,7 +143,7 @@ ui.replyFile("/tmp/a.txt")                    // or ui.cancelFile()
 ui.mark("か")                                 // input method: marked text
 ui.commit("漢")                               // unmark and insert; recorded as `text:<hex>`
 ui.wait(48)                                    // advance the fake clock 48 ms, in 16 ms frames (animations, debounce)
-ui.run(step)                                   // a `UiStep` value (fuzzers, replays)
+ui.run(step)                                   // a `UiStep` value (fuzzers, replays); ui.tryRun(step) fails instead
 ```
 
 **Keys are strings, on purpose.** The proposal had a `Key` union and `Mods`. On 0.5.x:
@@ -280,11 +280,21 @@ Fuzzers want to keep going. They use `ui.tryRun(step)` (T7), `ui.tryExpect(...)`
 `fail UiFailure` instead of panicking.
 
 ### Steps, replay, fuzz
-`UiStep` is a union of every action (`press(string)`, `text(string)`, `click(Target, string mods)`, …). Every action
-records one.
+`UiStep` is a union of every action (`press(string)`, `text(string)`, `click(Target, string mods)`, `doubleClick`,
+`rightClick`, `drag`, `scroll(Target, i64 dx, i64 dy)`, `fill`, `resize(i64, i64)`, `focusWindow`, `requestClose`,
+`replyAlert`, `replyFile`, `cancelFile`, `mark`, `wait`). `commit` records `text` (or `mark("")` for ""), as its
+events are those. Every action records one; `ui.tape()` gives them, a failed one included.
 
-- `UiStep.script(steps)` gives the replay line.
-- `UiStep.parse(line)` reads one back.
+Unions take no members on 0.5 (BYN1001), so the functions sit on a struct, as `UiFailures.text` does:
+- `UiSteps.script(steps)` gives the step line.
+- `UiSteps.parse(line)` reads one back, or null on a word that is no step.
+
+A step with no target writes the replay line's own script word (`cmd-2`, `text:<hex>`, `wait:16`, `resize:640x480`).
+A replay word has a point where a step has a target, so a step with one writes the target there: `click:<t>`,
+`shift-click:<t>`, `click:<t>*2`, `right-click:<t>`, `drag:<t>-<t>`, `scroll:DXxDY@<t>`, and `fill:<hex>@<t>`. A
+point target is `XxY`, the replay word itself. Another target is its levels from the outermost in, joined by `/`,
+each its fields joined by `.` with strings in hex (`role=row.name=612e747874/role=button.name=44656c657465`). A chord
+holding `,` or `:`, or one that reads as another word (`unmark`), is written `press:<hex>`.
 
 So a fuzzer generates `List<UiStep>`, runs it with `ui.run`, and on failure shrinks it by re-running fresh sessions.
 It prints the shrunk line for `--ui-script`.
@@ -341,7 +351,7 @@ So a headless live test and a `UiTest.fake` test with the same script see the sa
 - A5. Each failure kind has a test that triggers it and compares the report text.
 - A6. A 200-seed × 100-step headless fuzz of the gallery runs through `ui.run`, shrinks a planted failure to at most 3
   steps, and prints a line `--ui-script` replays to the same failure.
-- A8. `UiStep.parse(UiStep.script(steps))` gives back `steps` for a 1,000-step generated list.
+- A8. `UiSteps.parse(UiSteps.script(steps))` gives back `steps` for a 1,000-step generated list.
 - A9. A planted over-budget handler fails a live test with `overBudget`. A planted endless handler fails with
   `appHung` within the limit. An app that returns early fails with `appExited`. None of the three hangs the test run.
 - A7. No headless test is cited as covering a real-window behaviour. The native checks listed under Non-goals still
@@ -410,3 +420,9 @@ Each is written into the sections above:
 - `ui.fail(reason)` is not built (`fail` is a keyword).
 - `tryExpectWindow` joins `tryExpect`.
 - `goldenMismatch` adds a `first:` line.
+
+## Changes while building (T7, 2026-12-18)
+- `UiSteps.script` and `UiSteps.parse` sit on a struct, not on `UiStep` (union members are BYN1001 on 0.5).
+- A step with a target writes the target, not the point it hit, so its words are not all `--ui-script` words.
+- `UiStep` has no `commit`: it records `text` or `mark("")`.
+- `ui.tape()` gives the steps a session ran.
