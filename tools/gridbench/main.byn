@@ -1,0 +1,147 @@
+#!/usr/bin/env bayan
+// Headless micro-benches of spec 017 R44's sort budgets at 1M rows, over the bench dataset (`GridData`).
+//
+//   bayan build tools/gridbench/main.byn --mode fast -o tmp/gridbench && tmp/gridbench [rows]
+//
+// Prints one `metric=<name> value=<ms or µs> unit=<unit>` line per measurement (median of 5 where repeatable).
+import kit.platform
+import kit.ui.control
+import kit.ui.testkit
+
+f64 ms(i64 ns) => f64(ns) / 1000000.0
+
+f64 median(ref List<f64> xs) {
+    var i = 1
+    while i < xs.length {
+        let x = xs[i]
+        var j = i - 1
+        while j >= 0 && xs[j] > x {
+            xs[j + 1] = xs[j]
+            j -= 1
+        }
+        xs[j + 1] = x
+        i += 1
+    }
+    return xs[xs.length / 2]
+}
+
+i32 main(ReadOnlySpan<string> args) uses alloc, console {
+    let i64 n = args.length > 0 ? (i64.tryParse(args[0]) ?? 1000000) : 1000000
+    // Keys: amount (f64), city (code), name_en (text, ICU).
+    let amounts = GridData.amountKeys(n)
+    var amount = GridNumberColumn {}
+    var city = GridNumberColumn {}
+    var ca = GridNumberChunk { first: 0 }
+    var cc = GridNumberChunk { first: 0 }
+    let cities = GridData.cityKeys(n)
+    for r in 0..n {
+        if ca.full() {
+            amount.freeze(move ca)
+            city.freeze(move cc)
+            ca = GridNumberChunk { first: r }
+            cc = GridNumberChunk { first: r }
+        }
+        ca.add(GridKeyBits.real(amounts[r]))
+        cc.add(u64(cities[r]))
+    }
+    amount.freeze(move ca)
+    city.freeze(move cc)
+    var coll = GridCollator.open("en") ?? panic("no ICU collator")
+    var names = GridTextColumn {}
+    var ct = GridTextChunk { first: 0 }
+    var i64 keyBytes = 0
+    let t0 = PlatformClock.now()
+    for r in 0..n {
+        if ct.full() {
+            names.freeze(move ct)
+            ct = GridTextChunk { first: r }
+        }
+        let s = GridData.cell(r, at: 2)
+        let before = ct.arena.length
+        ct.add(s, by: ref coll)
+        keyBytes += ct.arena.length - before
+    }
+    names.freeze(move ct)
+    let keyNs = PlatformClock.now() - t0
+    print($"metric=text_key_us value={f64(keyNs) / 1000.0 / f64(n)} unit=us")
+    print($"metric=text_key_bytes value={f64(keyBytes) / f64(n)} unit=B")
+
+    var o = GridOrder.over(n, for: n)
+    o.setNumber(0, from: ref amount)
+    o.setNumber(1, from: ref city)
+    o.setText(2, from: ref names)
+    let shape = GridShape { rows: n, cols: 3 }
+    var keep = List<u64>()
+    var sel = GridSelection {}
+    // Fresh builds (each column's first arrange), the text column the tie.
+    var t = PlatformClock.now()
+    let _ = o.arrange(by: GridArrange { col: 0 }, from: ref sel, through: ref keep, for: shape)
+    print($"metric=perm_build_ms case=number value={ms(PlatformClock.now() - t)} unit=ms")
+    t = PlatformClock.now()
+    let _ = o.arrange(by: GridArrange { col: 1 }, from: ref sel, through: ref keep, for: shape)
+    print($"metric=perm_build_ms case=code value={ms(PlatformClock.now() - t)} unit=ms")
+    o.setTie(2)
+    t = PlatformClock.now()
+    let _ = o.arrange(by: GridArrange { col: 2 }, from: ref sel, through: ref keep, for: shape)
+    print($"metric=perm_build_ms case=text value={ms(PlatformClock.now() - t)} unit=ms")
+    // Rebuild number and code now with the tie rank (fresh, as after a load).
+    t = PlatformClock.now()
+    let _ = o.arrange(by: GridArrange { col: 0 }, from: ref sel, through: ref keep, for: shape)
+    print($"metric=perm_build_ms case=number-tied value={ms(PlatformClock.now() - t)} unit=ms")
+    // Cached: fast path both directions, with a selection of 1,000 rows.
+    for i in 0..1000 {
+        sel.ranges.append(GridRange { row0: i * 997, row1: i * 997 + 1, col0: 0, col1: 3 })
+    }
+    var fast = List<f64>()
+    var rev = List<f64>()
+    var passed = List<f64>()
+    var bigSel = List<f64>()
+    for k in 0..5 {
+        t = PlatformClock.now()
+        var a = o.arrange(by: GridArrange { col: 2 }, from: ref sel, through: ref keep, for: shape)
+        fast.append(ms(PlatformClock.now() - t))
+        t = PlatformClock.now()
+        a = o.arrange(by: GridArrange { col: 0, descending: true }, from: ref sel, through: ref keep, for: shape)
+        rev.append(ms(PlatformClock.now() - t))
+        let _ = k
+    }
+    print($"metric=sort_cached_ms value={median(ref fast)} unit=ms")
+    print($"metric=sort_reverse_ms value={median(ref rev)} unit=ms")
+    // One O(n) pass: a 50% filter.
+    for _ in 0..(n + 63) / 64 {
+        keep.append(0x5555555555555555)
+    }
+    for _ in 0..5 {
+        t = PlatformClock.now()
+        let _ = o.arrange(by: GridArrange { col: 2, descending: true }, from: ref sel, through: ref keep, for: shape)
+        passed.append(ms(PlatformClock.now() - t))
+    }
+    print($"metric=sort_cached_pass_ms case=filter-50 value={median(ref passed)} unit=ms")
+    // A larger selection (half the rows): the pass carries it.
+    var half = GridSelection {}
+    half.ranges.append(GridRange { row0: 0, row1: n / 2, col0: 0, col1: 3 })
+    var none = List<u64>()
+    for _ in 0..5 {
+        t = PlatformClock.now()
+        let _ = o.arrange(by: GridArrange { col: 1 }, from: ref half, through: ref none, for: shape)
+        bigSel.append(ms(PlatformClock.now() - t))
+    }
+    print($"metric=sort_cached_pass_ms case=select-half value={median(ref bigSel)} unit=ms")
+    // R19's plain calls: a stable sort over shown, a filter and a remap.
+    o.reset()
+    t = PlatformClock.now()
+    o.sort(by: 0, as: false)
+    print($"metric=sort_ms case=number-stable value={ms(PlatformClock.now() - t)} unit=ms")
+    o.reset()
+    t = PlatformClock.now()
+    o.filter(by: 1, as: GridOp.equal, to: 3)
+    print($"metric=filter_ms value={ms(PlatformClock.now() - t)} unit=ms")
+    o.reset()
+    var h2 = GridSelection {}
+    h2.ranges.append(GridRange { row0: 0, row1: n / 2, col0: 0, col1: 3 })
+    o.sort(by: 0, as: false)
+    t = PlatformClock.now()
+    o.remap(ref h2, for: shape)
+    print($"metric=remap_ms value={ms(PlatformClock.now() - t)} unit=ms")
+    return 0
+}
