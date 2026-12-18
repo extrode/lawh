@@ -98,6 +98,8 @@ Two fake languages find bugs before a translator does:
 Try them in the [gallery](../01-get-started/03-gallery.md) with <kbd>⌘3</kbd> and <kbd>⌘4</kbd>. In a test, `UiPseudoAudit` runs your window under one and lists every text that was not transformed (a plain string got through) and every label that overflows its box:
 
 ```swift
+import lawh.kit.ui.testkit
+
 var audit = UiPseudoAudit.start(ref ui, as: .accent)   // or .rightToLeft
 // after each frame:
 audit.after(ref ui, through: ref platform)
