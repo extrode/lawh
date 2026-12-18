@@ -6,7 +6,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
 
 ## Phase 0 — Documents and prerequisites
 - [x] T1 Spec, plan, tasks; revised after Neon's review (plan "Review").
-- [ ] T2 Laws L044–L053 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
+- [x] T2 Laws L044–L053 as `docs/laws/<NNN>-<slug>.md`, `status: proposed`, statements from the spec's table, scope
   `src/kit/ui/control/textview*.byn`, `string-source.byn`, `popover.byn`. Also: confirm P8's Bayān dependency 1
   (`c_void*?` parameters in an `@exportC` IMP, shipped in Bayān 0.5.3) compiles on the pinned 0.5.6 (`bayan
   check` of a probe, no window); post the "lend a borrow to callbacks" ask (plan "AX and IME callbacks", draft
@@ -27,11 +27,11 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   10 s with no focused text, the blink at the system rate with one.
 
 ## Phase 1 — Headless core
-- [ ] T3 `textview.byn` types only: `ITextViewSource`, `ITextDecorations`, `TextEdit`, `TextEditRequest`,
+- [x] T3 `textview.byn` types only: `ITextViewSource`, `ITextDecorations`, `TextEdit`, `TextEditRequest`,
   `EditCause`, `Selection`, `StyleSpan`, `TextMark`, `MarkKind`, `GutterMark`, `FoldRange`, `UiTextView`; in
   `tests/`: a string fake source, a recording source (every `edit` call kept), and a counting generated source
   ("200 MB": lines made from their index, nothing stored). No behavior.
-- [ ] T4 `textview-layout.byn` over a fake shaper: a line → runs → clusters → caret stops (merging Midad's
+- [x] T4 `textview-layout.byn` over a fake shaper: a line → runs → clusters → caret stops (merging Midad's
   `RowLayout` with `CaretLayout`), hit test, tabs, control and invalid-UTF-8 stand-ins, inline boxes (for later
   ghost, inlay, placeholder, marked text). Tests ported from Midad's `display` tests and spec 008's corpus.
   Proves R6, L049 (no wrap, no chunks).
