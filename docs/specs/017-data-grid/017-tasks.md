@@ -96,8 +96,16 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
 - [ ] T13 Theming: `look/controls.css` section 5.12; style probe nodes (excluded from layout, record and AX);
   `GridLook` table; hyphenated look parts (`::part(cell-negative)`) and `ui.cellLook`. Proves R24, R25, L012 for
   grid parts, L011 (idle does no style work).
-- [ ] T14 Bidi and fonts in cells through `kit.ui.shape`: base direction, Arabic joining, `notes_ar` visual order,
+- [x] T14 Bidi and fonts in cells through `kit.ui.shape`: base direction, Arabic joining, `notes_ar` visual order,
   fallback fonts, `shapeChunk` on long cells. Goldens LTR and RTL with the research dataset. Proves R26, R28, R29.
+  Done: `GridRunCache.shapeLine` makes each cell and title one `kit.ui.text` bidi paragraph (base from
+  `Bidi.firstStrong`, else the grid's) and shapes each level run through the grid's `ITextShaper`
+  (`PlatformTextShaper` natively, as the text view), so CoreText joins and picks fallback fonts per run. Alignment
+  stays the grid's (R26); a cut cell keeps the longest logical prefix of whole graphemes (`GridRun.stops`, `widths`)
+  with the ellipsis on its own end edge, and sits on its own start edge. R28: a cell shapes at most
+  `GridRunCache.cellLimit()` (4096) bytes and a longer one always ends in the ellipsis. Tests
+  `tests/control-grid-bidi.test.byn` (Dalil's `صورة الغلاف.jpeg`, the eight `notes_ar` cases, goldens LTR and RTL,
+  native joining and fallback on macOS, cached scrolls shape nothing). Cost: `benchmarks/runs/2026-12-20-grid.jsonl`.
 - [ ] T14a Hover: `mouseMove` hit test, hovered row, cell and header column, the resize cursor over a divider, cleared
   on exit; `:hover` through the probes. Proves R40 (≤ 1 ms frame work in a headless count).
 - [ ] T15 Grid demo `src/demos/grid` on the fixture (`--rows N`, `--rtl`, `--append N/s`, `--bench fling|drag|sort|
