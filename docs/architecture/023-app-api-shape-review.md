@@ -1,6 +1,6 @@
 # Lawh app API: the recommended shape (review of 019, 021, 022)
 
-Status: **proposal**, 2026-12-19, rev 5 (rev 4 + round 3: D10 amended, owner agrees with the push-back). Nothing here is decided until the owner answers D1–D10 (§11). Additive
+Status: **answered** by the owner (decision 013: D2–D10 yes, D1 waits on the gate with the criterion fixed), 2026-12-19, rev 5 (rev 4 + round 3: D10 amended, owner agrees with the push-back). Nothing here is decided until the owner answers D1–D10 (§11). Additive
 only: it does not change in-flight work, today's `Ui`/`NodeId` calls, or the `examples/api-*` gates.
 
 Revisions: rev 1 first review; rev 2 particles of 0.5.8 (§5) and testing (§8); rev 3 Lawh's round 1 notes; rev 4
