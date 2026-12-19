@@ -212,7 +212,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
 - R14 **Bounds.** After any input and any `rowsChanged`, `gridReset` or column change, the active cell and every range
   are inside the counts, and removed rows leave the selection (L038).
 - R15 **Type select.** In `.rows` mode, printable keys within 1 s of each other post `find` with the prefix so far;
-  the app answers with `focusCell`. The grid does not search the data.
+  the app answers with `focusCell`. The grid does not search the data. A Space starts no prefix (R57) but extends a
+  running one (within the 1 s), so "my file" can be typed.
 
 ### Copy and paste
 - R16 **Copy.** ⌘C puts the selection on the clipboard as TSV (UTF-8, LF rows, tab cells) in display column order,
