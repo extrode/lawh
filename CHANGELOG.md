@@ -12,6 +12,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Files on the clipboard (Dalil's ask): `p.copyFiles(paths)` puts one `public.file-url` item per path on the
+  pasteboard (and the paths, one per line, as text), so Finder pastes them; `p.pastedFiles()` reads the file URLs
+  back (Finder's ⌘C included), `p.clipboardHasFiles()` tells cheaply whether there are any (menu enabling), and
+  `p.clipboardChanges()` is the pasteboard's `changeCount`. The pasteboard has no cut flag (Finder has none): an app
+  that moves on paste keeps its own. Fake, scripted and stdio backends keep the files in memory.
 - Split view collapse (asked by Dalil and Midad): `ui.setCollapsed(split, pane: 1, to: true)` collapses pane 0 (first)
   or 1 (second) and `ui.collapsed(split, pane: 1)` reads it. A collapsed pane takes no room and no focus (focus in it
   moves to the divider), the divider sits at that edge, and the pane keeps its share of the room, which restoring
