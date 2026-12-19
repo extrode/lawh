@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- `CaretWalk` in the test kit: the mixed-direction texts and the check that one held arrow visits every caret
+  position once and reaches an end (decision 010), for an app's own editor to run on the carets it gives.
 - Grid context menu from the pointer: a right click or ⌃-click posts `contextMenu` (x view row, y model column, −1 off
   the cells), first selecting an unselected row or cell alone; a drag held past the top or bottom edge extends the
   selection one row per timed wake.
