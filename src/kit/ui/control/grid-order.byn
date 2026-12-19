@@ -681,6 +681,8 @@ public struct GridOrder {
         let col = how.col
         this.column(col)
         if tie >= 0 && col != tie && (!tieValid || !this.current(tie)) {
+            // The tie column's order changes under a view that may read it (R58: kept readable).
+            this.holdView() if viewCol == tie
             this.build(tie)
         }
         let k = how.rows < 1 ? i64(1) : how.rows > gridScreenMax ? gridScreenMax : how.rows
@@ -1681,14 +1683,14 @@ public struct GridOrder {
 
     /// Builds column `col`'s ascending order into a slab unless it is cached: the tie column first (its rank is the
     /// tie of every other column), then the group partition, the pack, the sort per segment, the text fix-up, the
-    /// gather and the runs bits.
+    /// gather and the runs bits. A cached order with rows appended or changed is merged instead (R48). It may
+    /// rewrite the slab the view reads: callers read the view first (`arrange`) or hold it (`holdView`).
     void build(ref this, i64 col) uses alloc {
         this.column(col)
         if tie >= 0 && col != tie && (!tieValid || !this.current(tie)) {
             this.build(tie)
         }
         return if this.current(col)
-        this.holdView() if viewCol == col
         if this.cached(col) {
             return if this.merge(col)
         }
@@ -1881,13 +1883,24 @@ public struct GridOrder {
             }
             return false
         }
-        // 1. Compaction.
+        // 1. Compaction, the runs bits carried: a kept row whose old neighbour before it stayed keeps its bit, else
+        //    its bit is its key against its new neighbour's.
+        let rbase = slabRunsAt(cols[col].slab)
         var i64 w = 0
+        var prevKept = true
         for i in 0..n0 {
             let m = i64(lanes[lb + i])
             if ((viewBits[m >> 6] >> u64(m & 63)) & 1) == 0 {
+                var bit = this.isRun(rbase, at: i)
+                if !prevKept {
+                    bit = w == 0 || !this.sameRun(col, at: i64(lanes[lb + w - 1]), to: m)
+                }
                 lanes[lb + w] = i32(m)
+                this.putRun(rbase, at: w, as: bit)
                 w += 1
+                prevKept = true
+            } else {
+                prevKept = false
             }
         }
         // 2. The joining rows in `work[0..<k]`, sorted alone (`work[k..<2k]` is the merge sort's other half).
@@ -1906,20 +1919,66 @@ public struct GridOrder {
             j += 1
         }
         this.sortJoining(col, until: k)
-        // 3. Merge from the back into the slab (the slab holds `capacity` rows).
+        // 3. Merge from the back into the slab (it holds `capacity` rows): each joining row's place among the kept
+        //    rows by binary search, the kept rows after it moved up whole. A moved row keeps its carried bit when its
+        //    neighbour before it is still its old one; the bits around a joining row are its key compared.
         var i = kept - 1
         var q = k - 1
         var o = rows - 1
+        var i64 after = -1
+        var afterOld = false
+        var afterBit = false
+        var anyTie = false
         while q >= 0 {
-            if i >= 0 && this.compareRows(col, at: i64(lanes[lb + i]), to: i64(work[q]), as: false) > 0 {
-                lanes[lb + o] = lanes[lb + i]
-                i -= 1
-            } else {
-                lanes[lb + o] = i32(work[q])
-                q -= 1
+            let x = i64(work[q])
+            // Kept rows at or past `lo` sort after `x`.
+            var i64 lo = 0
+            var hi = i + 1
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if this.compareRows(col, at: i64(lanes[lb + mid]), to: x, as: false) < 0 {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
             }
+            while i >= lo {
+                let m = i64(lanes[lb + i])
+                let bit = this.isRun(rbase, at: i)
+                if after >= 0 {
+                    let b = afterOld ? afterBit : !this.sameRun(col, at: m, to: after)
+                    this.putRun(rbase, at: o + 1, as: b)
+                    anyTie = anyTie || !b
+                }
+                lanes[lb + o] = i32(m)
+                after = m
+                afterOld = true
+                afterBit = bit
+                i -= 1
+                o -= 1
+            }
+            if after >= 0 {
+                let b = !this.sameRun(col, at: x, to: after)
+                this.putRun(rbase, at: o + 1, as: b)
+                anyTie = anyTie || !b
+            }
+            lanes[lb + o] = i32(x)
+            after = x
+            afterOld = false
+            q -= 1
             o -= 1
         }
+        // The kept rows before every joining row stayed in place with their bits; the row after them is compared.
+        if after >= 0 {
+            let b = o < 0 || !this.sameRun(col, at: i64(lanes[lb + o]), to: after)
+            this.putRun(rbase, at: o + 1, as: b)
+            anyTie = anyTie || !b
+        }
+        for p in 1..o + 1 {
+            anyTie = anyTie || !this.isRun(rbase, at: p)
+            break if anyTie
+        }
+        this.putRun(rbase, at: 0, as: true) if rows > 0
         // 4. Segments: appended rows widen their groups (a changed row keeps its group).
         if grouped {
             for g in 0..257 {
@@ -1936,25 +1995,6 @@ public struct GridOrder {
         } else {
             for g in 1..257 {
                 cols[col].seg[g] = rows
-            }
-        }
-        // 5. Runs bits and ties, by whole-key equality.
-        let rbase = slabRunsAt(cols[col].slab)
-        for x in 0..runWords {
-            runs[rbase + x] = 0
-        }
-        var anyTie = false
-        for g in 0..256 {
-            let s = cols[col].seg[g]
-            let e = cols[col].seg[g + 1]
-            continue if e <= s
-            this.setRun(rbase, at: s)
-            for p in s + 1..e {
-                if this.sameKey(col, at: i64(lanes[lb + p]), to: i64(lanes[lb + p - 1])) {
-                    anyTie = true
-                } else {
-                    this.setRun(rbase, at: p)
-                }
             }
         }
         cols[col].ties = anyTie
@@ -2027,8 +2067,11 @@ public struct GridOrder {
         }
     }
 
-    /// Whether model rows `a` and `b` have the same group and the same whole key in column `col`.
-    bool sameKey(ref this, i64 col, at i64 a, to i64 b) {
+    /// Whether model rows `a` and `b` are in one run of column `col`: the same group and the same whole key.
+    bool sameRun(ref this, i64 col, at i64 a, to i64 b) {
+        if grouped && (groups.key(at: a) & 255) != (groups.key(at: b) & 255) {
+            return false
+        }
         let ckey = cols[col].key
         if cols[col].text {
             return texts[ckey].same(at: a, to: b, from: 0)
@@ -2049,6 +2092,11 @@ public struct GridOrder {
 
     void setRun(ref this, i64 base, at i64 i) {
         runs[base + (i >> 6)] = runs[base + (i >> 6)] | (u64(1) << u64(i & 63))
+    }
+
+    void putRun(ref this, i64 base, at i64 i, as bool on) {
+        let b = u64(1) << u64(i & 63)
+        runs[base + (i >> 6)] = on ? runs[base + (i >> 6)] | b : runs[base + (i >> 6)] & ~b
     }
 
     bool isRun(ref this, i64 base, at i64 i) => ((runs[base + (i >> 6)] >> u64(i & 63)) & 1) == 1
