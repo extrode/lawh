@@ -101,8 +101,8 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 - [x] P13 UI tests, one way (spec `docs/specs/014-ui-test-kit/`, owner 2026-12-17): `UiTest.live` over the app's own `run`, `el` finder, auto-waiting checks, one failure report, replay steps; headless first, native checks stay — done when: `014-tasks.md` T1–T11 are ticked and A1–A9 hold
 ## Dalil asks (2026-12-19, `~/Developer/ikhbat.org/handoff/dalil-lawh-2026-12-19/`)
 
-- [ ] D1 Grid takes an app's cells (`ICells` holding a `List`; BYN3004/3005) — blocks Dalil M2 — lead-b4h4
-- [ ] D2 Grid header click → `sort` (017 T19); keys, mouse, `activate`, active row, multi-select wired (T20); T20b — lead-b4h4
+- [x] D1 Grid takes an app's cells (`ICells` holding a `List`; BYN3004/3005) — blocks Dalil M2 — lead-b4h4
+- [x] D2 Grid header click → `sort` (017 T19); keys, mouse, `activate`, active row, multi-select wired (T20); T20b — lead-b4h4
 - [x] D3 F1–F12 chords; `ui.selectRange`/`selectAll` on a field; `ui.setPlaceholder`; `Chord.display` — builder-6ws9
 - [ ] D4 P2 after doc 022's API choice: grid tree rows, styled spans in cells and labels, label ellipsis + middle
   truncation, image decode off the UI thread + file icons, multi-row inline edit, command registry (chords, about,
