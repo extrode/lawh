@@ -12,6 +12,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Grid cells and header titles in bidi (spec 017 T14): each cell is one paragraph whose direction comes from its first
+  strong character (else the grid's), shaped natively run by run, so Arabic joins and mixed text (`صورة الغلاف.jpeg`,
+  digits, Latin inside Arabic) is in visual order; Latin and numbers in an RTL grid no longer draw reversed. A cut cell
+  keeps its logical start and ends in the ellipsis on its own end edge. A cell shapes at most 4,096 bytes.
 - Bidi arrow styles (decision 012): `ArrowStyle.visual` (→ moves right on screen, as macOS's NSTextView) and
   `.logical` (one grapheme in memory order by the text's direction, decision 010). Default per OS, visual on macOS
   (`Conventions.arrowStyle(for:)`); one app-wide preference, `ui.setArrowStyle(to:)` and `ui.arrowStyle`, followed by
