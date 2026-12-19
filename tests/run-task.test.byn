@@ -573,3 +573,227 @@ test "T6: a bound task's scope book keeps only the live jobs" {
     assert(taken == 50)
     assert(count == 1)
 }
+
+/// 40 steps of 10 ms, each reported of 40; it looks at its cancel before each step and stops there, saying how far it
+/// got (where real work would undo its steps).
+string? stepping(Query q, at TaskProgress progress) uses alloc, suspend {
+    var k = 0
+    while k < 40 {
+        return $"stopped after {k}" if progress.isCancelled
+        Fiber.sleep(for: 10ms)
+        k += 1
+        progress.report(k, total: 40)
+    }
+    return "done 40"
+}
+
+/// Compute work in two steps, each reported of 2; it looks at its cancel between them.
+struct TwoSteps : run.ITaskWork<Query, string> {
+    public string? run(Query q, at TaskProgress progress) uses alloc, fs {
+        progress.report(1, total: 2)
+        return "rolled back after 1" if progress.isCancelled
+        progress.report(2, total: 2)
+        return "done 2"
+    }
+}
+
+test "TC: a fiber work loop sees its cancel and its result is delivered, marked cancelled" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.concurrent)
+    t.deliverCancelled = true
+    let commits = Arc(Atomic(i64(0)))
+    var count = -1
+    var value = ""
+    var cancelled = false
+    scope {
+        spawn run.serve(t.server(), by: stepping, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        run.advance(125)
+        t.cancel()
+        run.advance(100)
+        let r = t.take()
+        count = r.length
+        value = r[0].value ?? "" if r.length > 0
+        cancelled = r[0].cancelled if r.length > 0
+        t.stop()
+    }
+    assert(count == 1)
+    assert(value == "stopped after 13")
+    assert(cancelled)
+    assert(t.status == .cancelled)
+    assert(t.dropped == 0)
+}
+
+test "TC: without deliverCancelled a cancelled job gives nothing" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.concurrent)
+    let commits = Arc(Atomic(i64(0)))
+    var count = -1
+    scope {
+        spawn run.serve(t.server(), by: stepping, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        run.advance(125)
+        t.cancel()
+        run.advance(500)
+        count = t.take().length
+        t.stop()
+    }
+    assert(count == 0)
+    assert(t.status == .cancelled)
+    assert(t.dropped == 1)
+}
+
+test "TC: a delivering job that finishes uncancelled is not marked" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.concurrent)
+    t.deliverCancelled = true
+    let commits = Arc(Atomic(i64(0)))
+    var value = ""
+    var cancelled = true
+    scope {
+        spawn run.serve(t.server(), by: stepping, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        run.advance(500)
+        let r = t.take()
+        value = r[0].value ?? "" if r.length > 0
+        cancelled = r[0].cancelled if r.length > 0
+        t.stop()
+    }
+    assert(value == "done 40")
+    assert(!cancelled)
+    assert(t.status == .succeeded)
+}
+
+test "TC: replace hands out the replaced delivering job, marked, then the newest" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.replace)
+    t.deliverCancelled = true
+    let commits = Arc(Atomic(i64(0)))
+    var count = -1
+    var first = ""
+    var firstCancelled = false
+    var last = ""
+    var lastCancelled = true
+    scope {
+        spawn run.serve(t.server(), by: stepping, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        run.advance(25)
+        let _ = t.start(query("b", at: 0, by: commits))
+        run.advance(500)
+        let r = t.take()
+        count = r.length
+        if r.length == 2 {
+            first = r[0].value ?? ""
+            firstCancelled = r[0].cancelled
+            last = r[1].value ?? ""
+            lastCancelled = r[1].cancelled
+        }
+        t.stop()
+    }
+    assert(count == 2)
+    assert(first == "stopped after 3")
+    assert(firstCancelled)
+    assert(last == "done 40")
+    assert(!lastCancelled)
+    assert(t.status == .succeeded)
+}
+
+// Under `bayan test` (Io.Simulated) compute work runs inline, so the UI side cannot cancel it mid-run: the cancel comes
+// after the launch, before the executor runs the job, and the work finds it after its first step.
+test "TC: compute work sees its job's cancel and its result is delivered, marked cancelled" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.concurrent)
+    t.deliverCancelled = true
+    let commits = Arc(Atomic(i64(0)))
+    var count = -1
+    var value = ""
+    var cancelled = false
+    scope {
+        spawn run.serveCompute(t.server(), by: TwoSteps {}, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        t.cancel()
+        run.advance(10)
+        let r = t.take()
+        count = r.length
+        value = r[0].value ?? "" if r.length > 0
+        cancelled = r[0].cancelled if r.length > 0
+        t.stop()
+    }
+    assert(count == 1)
+    assert(value == "rolled back after 1")
+    assert(cancelled)
+    assert(t.status == .cancelled)
+    assert(t.progress() == 1)
+    assert(t.progressTotal == 2)
+}
+
+test "TC: compute work not cancelled runs every step and is not marked" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.concurrent)
+    t.deliverCancelled = true
+    let commits = Arc(Atomic(i64(0)))
+    var value = ""
+    var cancelled = true
+    scope {
+        spawn run.serveCompute(t.server(), by: TwoSteps {}, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        run.advance(10)
+        let r = t.take()
+        value = r[0].value ?? "" if r.length > 0
+        cancelled = r[0].cancelled if r.length > 0
+        t.stop()
+    }
+    assert(value == "done 2")
+    assert(!cancelled)
+    assert(t.status == .succeeded)
+    assert(t.progress() == 2)
+    assert(t.progressTotal == 2)
+}
+
+test "TC: compute work cancelled without deliverCancelled gives nothing" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.concurrent)
+    let commits = Arc(Atomic(i64(0)))
+    var count = -1
+    scope {
+        spawn run.serveCompute(t.server(), by: TwoSteps {}, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        t.cancel()
+        run.advance(10)
+        count = t.take().length
+        t.stop()
+    }
+    assert(count == 0)
+    assert(t.dropped == 1)
+    assert(t.status == .cancelled)
+}
+
+test "TC: progress carries its total to the UI side" {
+    var t = QueryTask.make(.replace)
+    t.cell.report(12, total: 40)
+    assert(t.progress() == 12)
+    assert(t.progressTotal == 40)
+    t.cell.report(13)
+    assert(t.progress() == 13)
+    assert(t.progressTotal == 0)
+    assert(!t.cell.isCancelled)
+}
+
+test "TC: a fiber job's cancel flag reads true only after the cancel" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.concurrent)
+    t.deliverCancelled = true
+    let commits = Arc(Atomic(i64(0)))
+    var value = ""
+    scope {
+        spawn run.serve(t.server(), by: stepping, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        run.advance(5)
+        t.cancel()
+        run.advance(100)
+        let r = t.take()
+        value = r[0].value ?? "" if r.length > 0
+        t.stop()
+    }
+    assert(value == "stopped after 1")
+}
