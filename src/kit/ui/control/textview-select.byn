@@ -15,8 +15,8 @@ import kit.ui.text
 //   text instead; a `.drop` selects the new text. Changes with no request pending cover nothing. Then every end is
 //   clamped and rounded down to a grapheme boundary of the new text, and the set normalized.
 // - Moves (R10): the spec 006 catalogue's moves, per caret, for each convention, as `TextField` runs them
-//   (`edit/field.byn`): left and right logical, mapped by the caret line's direction and drawn at Chromium's spot (owner
-//   decision 2026-12-19, decision 010); backward and forward by grapheme; words by UAX #29 (Windows:
+//   (`edit/field.byn`): left and right by `arrowStyle` (decision 012): visual, one screen spot at a time, sweeping
+//   lines one way; or logical, by the text's direction and drawn at Chromium's spot (decision 010); backward and forward by grapheme; words by UAX #29 (Windows:
 //   forward to the next word's start); up, down and pages at a goal x kept per caret until another command; Home and
 //   End logical, ⌘←/⌘→ to the line's visual edges. No wrap yet (T8): a line is a paragraph.
 // - Mouse (R11): a click places the primary caret (all others dropped), ⇧-click extends the primary, double and triple
@@ -62,6 +62,8 @@ public struct TextSelections {
     public i64 primary = 0
     public NodeId view = NodeId { slot: 0, generation: 0 }
     public Convention convention = Convention.mac
+    /// How ← and → move in mixed-direction text (decision 012); the kit's `Ui` sets it from its preference.
+    public ArrowStyle arrowStyle = ArrowStyle.visual
     public f64 size = 15.0
     public i64 tabWidth = 4
     public f64 lineHeight = 22.0
@@ -103,7 +105,7 @@ public struct TextSelections {
 
     /// A copy: the selections and the settings, no press or kept line.
     public TextSelections copy() uses alloc {
-        return TextSelections { items: items.copy(), primary: primary, view: view, convention: convention, size: size, tabWidth: tabWidth, lineHeight: lineHeight, width: width, pageLines: pageLines, refused: refused }
+        return TextSelections { items: items.copy(), primary: primary, view: view, convention: convention, arrowStyle: arrowStyle, size: size, tabWidth: tabWidth, lineHeight: lineHeight, width: width, pageLines: pageLines, refused: refused }
     }
 
     /// The selection's first and last byte.
@@ -849,12 +851,68 @@ public struct TextSelections {
         return inset() + laidKept.caretX(TextStop { offset: s.head, affinity: s.affinity })
     }
 
+    /// One ← (`left`) or → press, by the arrow style (decision 012): `logicalStep`, or `screenStep` on a line short
+    /// enough to lay out whole (a long line steps logically).
+    Selection visual(ref this, Selection s, bool left, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        return logicalStep(s, left: left, extend: extend, through: source, as: shaper) if arrowStyle == ArrowStyle.logical
+        let i = source.lineOf(view, at: s.head)
+        let count = source.lineCount(view)
+        let length = (i + 1 < count ? source.lineStart(view, at: i + 1) : source.length(view)) - source.lineStart(view, at: i)
+        return logicalStep(s, left: left, extend: extend, through: source, as: shaper) if length > TextLongLine.threshold()
+        return screenStep(s, left: left, extend: extend, through: source, as: shaper)
+    }
+
+    /// One cluster to the left (or right) on screen (decision 012: arrows move visually, as NSTextView's). Not
+    /// extending, a selection on one line collapses to its edge on that side, one across lines to its end in the
+    /// text's reading direction (`textRtl`). At a line's edge the caret goes on to the next line in the text's reading
+    /// direction when the key points that way on screen (→ in left-to-right text), to the line before otherwise, and
+    /// lands on that line's near screen edge (slot 0 going right, the last slot going left): one held arrow sweeps
+    /// every slot of every line once, one way, and stops at the text's first or last line.
+    Selection screenStep(ref this, Selection s, bool left, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let lo = TextSelections.low(s)
+        let hi = TextSelections.high(s)
+        let i = source.lineOf(view, at: s.head)
+        let rtl = textRtl(through: source)
+        if lo != hi && !extend {
+            return TextSelections.placed(left != rtl ? lo : hi) if source.lineOf(view, at: s.anchor) != i
+            needLayout(i, through: source, as: shaper)
+            let a = laidKept.slotOf(TextStop { offset: s.head, affinity: s.affinity })
+            let o = laidKept.slotOf(TextStop { offset: s.anchor })
+            let stop = ownStop(left ? (a < o ? a : o) : (a < o ? o : a))
+            return Selection { anchor: stop.offset, head: stop.offset, affinity: stop.affinity }
+        }
+        needLayout(i, through: source, as: shaper)
+        let slot = laidKept.slotOf(TextStop { offset: s.head, affinity: s.affinity })
+        var target = TextStop { offset: s.head, affinity: s.affinity }
+        if slot != (left ? 0 : laidKept.clusters.length) {
+            target = ownStop(left ? slot - 1 : slot + 1)
+        } else {
+            // At the screen edge the key points to: on to the next line when the key points the text's way, else back.
+            let next = left == rtl ? i + 1 : i - 1
+            if next >= 0 && next < source.lineCount(view) {
+                needLayout(next, through: source, as: shaper)
+                target = ownStop(left ? laidKept.clusters.length : 0)
+            }
+        }
+        return Selection { anchor: extend ? s.anchor : target.offset, head: target.offset, affinity: target.affinity }
+    }
+
+    /// The stop of slot `k` of the kept line when arrows move visually: the edge of the cluster beside it with the
+    /// higher level, the left one's at a tie, so every logical boundary has one slot (`CaretStops.offset`) and a byte
+    /// is drawn where TextField and NSTextView draw it (`ab |سلام` is byte 11, `سلام| cd` byte 3).
+    TextStop ownStop(ref this, i64 k) {
+        let n = laidKept.clusters.length
+        return laidKept.rightStop(k) if k == 0
+        return laidKept.leftStop(k) if k >= n
+        return laidKept.clusters[k].level > laidKept.clusters[k - 1].level ? laidKept.rightStop(k) : laidKept.leftStop(k)
+    }
+
     /// One grapheme cluster on in memory order (decision 010: arrows move logically): ← and → step backward and
     /// forward in left-to-right text and the other way in right-to-left text, by the text's first strong character
     /// (`textRtl`), never the caret line's (amended 2026-12-19). A line break is one cluster, so the caret crosses
     /// lines. Not extending, a selection collapses to its end on the move's side. The caret lands
     /// with the affinity that draws it where Chromium does: the leftmost of the byte's two spots.
-    Selection visual(ref this, Selection s, bool left, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+    Selection logicalStep(ref this, Selection s, bool left, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
         let lo = TextSelections.low(s)
         let hi = TextSelections.high(s)
         let forward = left == textRtl(through: source)

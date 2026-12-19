@@ -12,6 +12,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Bidi arrow styles (decision 012): `ArrowStyle.visual` (→ moves right on screen, as macOS's NSTextView) and
+  `.logical` (one grapheme in memory order by the text's direction, decision 010). Default per OS, visual on macOS
+  (`Conventions.arrowStyle(for:)`); one app-wide preference, `ui.setArrowStyle(to:)` and `ui.arrowStyle`, followed by
+  text fields, areas and text views. A held visual arrow sweeps every screen position once and never loops between
+  paragraphs of different directions. `CaretWalk.checkVisual` checks such a walk; the editor playground has a
+  "Logical arrows" checkbox.
 - `uiFrame(ref ui, to:, through: ref rows, for: ref cells)`: one frame for a window holding lists and grids, instead
   of one frame per overload.
 - `ui.cellSelected(grid, at: GridCell)`: whether a cell (view row, model column) is selected.
@@ -70,6 +76,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Changed
+- Text view (decision 014): a tab on a soft-wrapped row reaches the next stop counted from that row's start edge
+  (left for LTR, right for RTL), as NSTextView, not from the line's start.
 - The grid's public API takes and gives model columns, as its events do: `focusCell`, `scrollToCell`, and a
   `GridSelection`'s active cell and anchor (`gridSelection`, `setSelection`); its ranges stay display columns. The
   display order is identity until column reorder (017 T18) lands, so no caller sees a different number today.
@@ -77,6 +85,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
+- Text view ⌃⌫ deletes only the last scalar of the canonical decomposition (é gives e), as the text field,
+  instead of the whole character.
 - Grid reveal (`focusCell`, arrows, PageDown, `scrollToCell`) brings the row whole above the horizontal scroll bar,
   and the rows are cut above the bar instead of painting under and below it.
 - A focused text view has its caret at byte 0 from focus, so the first arrow moves it instead of only placing it.

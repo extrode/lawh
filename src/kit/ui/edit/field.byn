@@ -154,7 +154,19 @@ public struct TextField {
 
     /// A field holding `content`, the caret at its start.
     public static TextField make(string content, for Convention convention, bool singleLine = false) uses alloc {
-        return TextField { content: content, convention: convention, singleLine: singleLine, layout: FieldLayout.uniform(content, by: 20.0, for: uniformAdvance), undos: List<FieldEdit>(), redos: List<FieldEdit>() }
+        var f = TextField { content: content, convention: convention, singleLine: singleLine, layout: FieldLayout.uniform(content, by: 20.0, for: uniformAdvance), undos: List<FieldEdit>(), redos: List<FieldEdit>() }
+        f.layout.arrowStyle = Conventions.arrowStyle(for: convention)
+        return f
+    }
+
+    /// How ← and → move in mixed-direction text (decision 012); the convention's default (`Conventions.arrowStyle`)
+    /// until `setArrowStyle`.
+    public ArrowStyle arrowStyle => layout.arrowStyle
+
+    /// Makes ← and → (and their ⇧ forms) move by `style` from the next key on; the caret is drawn where that style
+    /// draws it.
+    public void setArrowStyle(ref this, to ArrowStyle style) {
+        layout.arrowStyle = style
     }
 
     /// The text, for an accessibility value.
@@ -199,7 +211,9 @@ public struct TextField {
 
     /// Uses `l`, the layout of the content as it is now, until the next edit.
     public void setLayout(ref this, move FieldLayout l) {
+        let style = layout.arrowStyle
         layout = move l
+        layout.arrowStyle = style
     }
 
     /// Applies `e`: a key chord runs its bound commands in order (stopping at one that changes nothing), text types,
@@ -495,13 +509,13 @@ public struct TextField {
         return layout.line(i)
     }
 
-    /// The slot of line `l` whose byte is `pos`; 0 when none is.
-    i64 slotOf(FieldLine l, at i64 pos) {
-        let rel = pos - l.start
-        for s in 0..l.stops.count + 1 {
-            return s if l.stops.offset(s) == rel
-        }
-        return 0
+    /// The slot of line `l` that is byte `pos`'s own (`CaretStops.ownSlot`).
+    i64 slotOf(FieldLine l, at i64 pos) => CaretStops.ownSlot(l.stops, at: pos - l.start)
+
+    /// The byte one ← (`left`) or → press takes the caret to, by the arrow style (decision 012): `logicalStep` or
+    /// `screenStep`.
+    i64 visualStep(ref this, bool left, bool extend) uses alloc {
+        return layout.arrowStyle == ArrowStyle.visual ? screenStep(left: left, extend: extend) : logicalStep(left: left, extend: extend)
     }
 
     /// The byte one grapheme cluster on in memory order (decision 010: arrows move logically): ← and → step
@@ -509,7 +523,7 @@ public struct TextField {
     /// text's first strong character (`textRtl`), never by the caret's line, so one held arrow visits every position
     /// once and stops at an end (amended 2026-12-19). "\n" is one cluster, so the caret crosses lines. Not
     /// extending, a selection collapses to its end on the move's side.
-    i64 visualStep(ref this, bool left, bool extend) uses alloc {
+    i64 logicalStep(ref this, bool left, bool extend) uses alloc {
         let forward = left == textRtl()
         if hasSelection && !extend {
             return forward ? selectionEnd : selectionStart
@@ -520,6 +534,38 @@ public struct TextField {
         }
         return caret if caret <= 0
         return text.previousBoundary(content.bytes, at: caret)
+    }
+
+    /// The byte one cluster to the left (or right) of the caret on screen (decision 012: arrows move visually, as
+    /// NSTextView's): the next slot of the caret's line. Not extending, a selection on one line collapses to its edge
+    /// on that side, one across lines to its end in the text's reading direction (`textRtl`). At a line's edge the
+    /// caret goes on to the next line in the text's reading direction when the key points that way on screen (→ in
+    /// left-to-right text), to the line before otherwise, and lands on that line's near screen edge (slot 0 going
+    /// right, the last slot going left): one held arrow sweeps every slot of every line once, one way, and stops at
+    /// the text's first or last line, whatever the lines' own directions.
+    i64 screenStep(ref this, bool left, bool extend) uses alloc {
+        let i = layout.lineOf(caret)
+        let start = layout.lineStart(i)
+        let rtl = textRtl()
+        if hasSelection && !extend {
+            return left != rtl ? selectionStart : selectionEnd if layout.lineOf(anchor) != i
+            let l = laid(i)
+            let a = slotOf(l, at: caret)
+            let o = slotOf(l, at: anchor)
+            let low = a < o ? a : o
+            let high = a < o ? o : a
+            return start + l.stops.offset(left ? low : high)
+        }
+        let l = laid(i)
+        let s = slotOf(l, at: caret)
+        if s != (left ? 0 : l.stops.count) {
+            return start + l.stops.offset(left ? s - 1 : s + 1)
+        }
+        // At the screen edge the key points to: on to the next line when the key points the text's way, else back.
+        let next = left == rtl ? i + 1 : i - 1
+        return caret if next < 0 || next >= layout.lineCount
+        let n = laid(next)
+        return n.start + n.stops.offset(left ? n.stops.count : 0)
     }
 
     /// The byte at the left (or right) end of the caret's line on screen.
@@ -629,17 +675,6 @@ public struct TextField {
         return caret < end || caret == content.bytes.length ? end : caret + 1
     }
 
-    /// The start of the last scalar of the cluster before the caret.
-    i64 lastScalarStart() {
-        return caret if caret == 0
-        let b = content.bytes
-        var o = caret - 1
-        while o > 0 && b[o] >= 0x80 && b[o] < 0xc0 {
-            o -= 1
-        }
-        return o
-    }
-
     /// Deletes the selection, or with none the last scalar of the decomposition of the scalar before the caret; one
     /// undo step.
     void deleteDecomposing(ref this) uses alloc {
@@ -647,12 +682,8 @@ public struct TextField {
             remove(caret, until: caret)
             return
         }
-        let start = lastScalarStart()
-        var i64 last = 0
-        for r in content[start..caret].runes {
-            last = i64(r)
-        }
-        replace(start, until: caret, as: Decomposition.withoutLast(last))
+        let d = Decomposition.before(content.bytes, at: caret)
+        replace(d.start, until: caret, as: d.text)
     }
 
     /// Deletes the selection, or with none the bytes `[start, until)`; one undo step.
