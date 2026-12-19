@@ -12,6 +12,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Split view collapse (asked by Dalil and Midad): `ui.setCollapsed(split, pane: 1, to: true)` collapses pane 0 (first)
+  or 1 (second) and `ui.collapsed(split, pane: 1)` reads it. A collapsed pane takes no room and no focus (focus in it
+  moves to the divider), the divider sits at that edge, and the pane keeps its share of the room, which restoring
+  gives back. Dragging the divider (or its keys) from the collapsed edge restores the pane, as NSSplitView does.
 - Grid cells and header titles in bidi (spec 017 T14): each cell is one paragraph whose direction comes from its first
   strong character (else the grid's), shaped natively run by run, so Arabic joins and mixed text (`صورة الغلاف.jpeg`,
   digits, Latin inside Arabic) is in visual order; Latin and numbers in an RTL grid no longer draw reversed. A cut cell
