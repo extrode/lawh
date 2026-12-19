@@ -286,3 +286,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-20 Placeholder hints in text areas and text views are not placed at the text baseline (only single-line fields are, fix/dalil-return-placeholder).
 - 2026-12-20 017 T14 follow-ups: no native screenshot of Arabic grid cells yet (ui-check-macos.sh); bracket mirroring untested (fake shaper); a cut Arabic letter keeps its joined form; spec 017 plan still names kit.ui.shape/TextOptions.ellipsis; grid bench (tmp/grid-bench) uncommitted and perf-check.sh doesn't cover grids; first screen +10% (10.6→11.6 ms at 1M).
 - 2026-12-20 laws-check failed once (1 of 35, law not named in the tail) right after a full test run, then passed on rerun: find which law is flaky under load (L031 budget?).
+- 2026-12-20 Menu items are `button` nodes (AX role button, not menuItem); `menuItem` could take Role.menuItem once press routing and the look's `menu button` rules follow.
