@@ -17,6 +17,16 @@ One page. Each decision has a default I'll use if you say nothing.
 - **Not in 0.2.0:** Dalil's P2/P3 controls and theming go to 0.3.0. GPU and the VoiceOver pass go to 0.4.0.
 - **My suggestion:** put Dalil's P1 (cells, sort, keys) in 0.2.0, because Dalil is blocked on it.
 
+## Answered (owner, 2026-12-19 evening)
+
+- Dalil's grid blockers are in 0.2.0; themes and the other controls in 0.3.0 (plan 011 updated).
+- Looks: **(B), further:** native theme and native controls by default on each OS, so users can't tell; separate
+  themes per OS; unified Lawh themes maybe later. Recorded as decision 011.
+- Laws: enact all three. L055 enacted; L054 enacted for Lawh order (system order split out as L057, proven per
+  platform); L056 gets its proof tests next, then is enacted.
+- Linux host: already done (ghosthive); bt01 and WSL on two Windows machines also exist.
+- API (d)/(a): owner needs more time.
+
 ## Decisions waiting on you
 
 1. **→ in Arabic text.** Should → move backward (Lawh now, so the caret moves right on screen) or always forward, as in Firefox's logical mode? See `docs/research/caret-engines-2026-12-19.md`. *Default: backward.*
