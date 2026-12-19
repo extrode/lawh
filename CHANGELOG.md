@@ -12,6 +12,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Tasks (spec 013 R13): work reads its job's cancel as `progress.isCancelled` (one atomic load, fiber or compute
+  pool); `Task.deliverCancelled = true` lets a cancelled job run to its end and hands its result out with
+  `TaskDone.cancelled` set, instead of dropping it, and holds a bound scope until taken; `progress.report(done,
+  total: n)` with the total read as `Task.progressTotal`. Existing calls are unchanged.
 - Bidi arrow styles (decision 012): `ArrowStyle.visual` (→ moves right on screen, as macOS's NSTextView) and
   `.logical` (one grapheme in memory order by the text's direction, decision 010). Default per OS, visual on macOS
   (`Conventions.arrowStyle(for:)`); one app-wide preference, `ui.setArrowStyle(to:)` and `ui.arrowStyle`, followed by
