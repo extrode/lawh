@@ -58,6 +58,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Fixed
+- A focused text view has its caret at byte 0 from focus, so the first arrow moves it instead of only placing it.
+- Text view: ⌃⇥ and ⌃⇧⇥ move focus to the next and previous control (as in NSTextView), so the keyboard can leave a view
+  whose ⇥ types a tab; `Ui.focusStep(by:)` is the traversal Tab already used.
+- Text view ⌘→ and ⌘← go to the line's end and start in memory by its base direction: on `x\tسلام` ⌘→ stayed at the
+  Arabic run's start (its visual right end) instead of the line end.
+- Text view ↑/↓ on wrapped text use the caret's x in view coordinates, so they land under the caret on right-aligned
+  (RTL) lines, both ways, and keep the goal x across several moves.
 - macOS typing hides the pointer once per burst instead of a WindowServer call per key, and a plain arrow key no
   longer resets the input view: the 3,103-event run fell from 2,113 to 1,589 ms (A/B, 5 rounds).
 - Typing and event handling: a window redraws only the frame's damage over the pixels it kept (the whole window
