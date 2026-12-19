@@ -512,8 +512,11 @@ inline-end in `text-secondary`, a 16 px leading slot for a check.
 | checked (`ticked`) | `check` icon visible in the leading slot (`text`; highlighted: `on-accent`) |
 | destructive | label `danger`; highlighted: `danger` fill, `on-accent` text |
 
-Separator: 1 px `border-subtle`, margin-block `space-2`. Opens at the pointer, flipped and shifted to stay in the
-window. A menu is dismissed by Escape or an outside press, with no animation. RTL: slots mirror: check slot and
+Separator: 1 px `border-subtle`, margin-block `space-2`. Opens at the pointer (`overlayAt`), or under a row from
+the keyboard (`rowRect`), flipped and shifted to stay in the window. A menu is dismissed by Escape or an outside
+press, with no animation; focus goes back where it was. Keys as NSMenu: ↑/↓ move the highlight over enabled items,
+skipping separators, without wrapping; Return and Space activate; typing selects by title prefix (1 s reset). A
+`menuItem` shortcut (`Chord.display`) is `space-6` past the label, at the inline end. RTL: slots mirror: check slot and
 label at the visual right, shortcut at the left, a submenu glyph is `chevron-end` mirrored. A submenu opens toward
 inline-end (visual right in LTR, left in RTL) and flips to inline-start when it would leave the window.
 
