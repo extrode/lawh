@@ -4,7 +4,9 @@
 # scripts/ui-check-macos.sh does: no crash, the window got the script's events, its frame equals the snapshot's.
 # Needs BAYAN set to a bayan with extern c. Builds into tmp/ui-fuzz/; a failing script is kept there as fail-<n>.txt.
 # Exit 1 when any run fails.
-import random, subprocess, sys, filecmp, os
+import random, subprocess, sys, filecmp, os, re
+# The `event` lines of a run, a key line's ` code <n>` dropped: a window's key lines carry it, a script's don't.
+def events(out): return [re.sub(r"^(event key .*) code [0-9]+$", r"\1", l) for l in out.splitlines() if l.startswith("event ")]
 pieces = ["a","Z","7","é","é","́","ً","ا","لا","א","١","中","가","ᄀ","ᅡ","ᆨ","กำ","क्ष",
  "\U0001F469‍\U0001F4BB","\U0001F44D\U0001F3FB","\U0001F1F8","\U0001F1E6","#️⃣","\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F",
  "‍","‌","​","⁠","­","﻿","‎","‏","؜","‪","‫","‭","‮","‬","⁦","⁧","⁨","⁩",
@@ -30,8 +32,8 @@ for run in range(runs):
     w, s = res["window"], res["snap"]
     problem = None
     if w.returncode or s.returncode: problem = f"exit window {w.returncode} snap {s.returncode}: {(w.stderr + s.stderr).strip()[-300:]}"
-    elif [l for l in w.stdout.splitlines() if l.startswith("event ")] != [l for l in s.stdout.splitlines() if l.startswith("event ")]:
-        we=[l for l in w.stdout.splitlines() if l.startswith("event ")]; se=[l for l in s.stdout.splitlines() if l.startswith("event ")]
+    elif events(w.stdout) != events(s.stdout):
+        we=events(w.stdout); se=events(s.stdout)
         i=next((k for k in range(min(len(we),len(se))) if we[k]!=se[k]), min(len(we),len(se)))
         problem = f"event logs differ at {i}: window {we[i] if i<len(we) else '-'} snap {se[i] if i<len(se) else '-'}"
     elif not filecmp.cmp(f"{d}/window.png", f"{d}/snap.png", shallow=False): problem = "window and snapshot PNGs differ"

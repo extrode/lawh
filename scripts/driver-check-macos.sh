@@ -138,8 +138,8 @@ check_case() { # check_case <name> <demo> <size> <driver script> <headless scrip
   fi
   grep '^event ' "$dir/$name-snap.out" >"$dir/$name-snap.log" || true
   # The driven window blinks its caret (`tick` lines) and reports `focus in` once on its own; the headless run has
-  # neither (ui-check's events() drops the same `focus in`).
-  grep '^event ' "$dir/$name-driver.out" | grep -v '^event tick ' \
+  # neither (ui-check's events() drops the same `focus in`). Its key lines carry the key's `code`; a script's don't.
+  grep '^event ' "$dir/$name-driver.out" | grep -v '^event tick ' | sed -E 's/^(event key .*) code [0-9]+$/\1/' \
     | awk '!d && $0 == "event focus in" { d = 1; next } { print }' >"$dir/$name-driver.log" || true
   if [[ $ok == 1 ]] && ! cmp -s "$dir/$name-snap.log" "$dir/$name-driver.log"; then
     echo "driver-check: $name: the event logs differ at $(first_diff "$dir/$name-snap.log" "$dir/$name-driver.log")" >&2
