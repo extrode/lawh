@@ -455,8 +455,9 @@ it, don't add a second API:
 - Add: hang detection (`UiStart.hangMs`, `appHung`) and `LAWH_DAMAGE_CHECK`; both caught real bugs.
 - Query by catalog key: `el` matches the shown (translated) name today. Matching by key needs the AX node to carry its
   key; a small kit change, worth it so one test runs under every locale.
-- Fake clock: `PlatformClock` is injectable and the fake platform takes time from its script; `t.advance(by:)` and
-  `t.settle()` map onto that.
+- Fake clock: not there yet. `PlatformClock` is static; events carry their own time (`inputNs`, which the grid's
+  find timeout reads) and fake scripts have `wait <ms>`. `t.advance(by:)` and `t.settle()` need a provided clock in
+  the kit: a real gap, worth adding with L1.
 
 **Q2, tasks and elements.** Yes, with one rule. The kit already has scopes (`src/kit/ui/run/scope.byn`): closing a
 scope cancels its jobs and its children's, except `critical` ones. Give each `@element` instance a scope opened when
