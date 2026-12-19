@@ -12,6 +12,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Bidi arrow styles (decision 012): `ArrowStyle.visual` (→ moves right on screen, as macOS's NSTextView) and
+  `.logical` (one grapheme in memory order by the text's direction, decision 010). Default per OS, visual on macOS
+  (`Conventions.arrowStyle(for:)`); one app-wide preference, `ui.setArrowStyle(to:)` and `ui.arrowStyle`, followed by
+  text fields, areas and text views. A held visual arrow sweeps every screen position once and never loops between
+  paragraphs of different directions. `CaretWalk.checkVisual` checks such a walk; the editor playground has a
+  "Logical arrows" checkbox.
 - `uiFrame(ref ui, to:, through: ref rows, for: ref cells)`: one frame for a window holding lists and grids, instead
   of one frame per overload.
 - `ui.cellSelected(grid, at: GridCell)`: whether a cell (view row, model column) is selected.
