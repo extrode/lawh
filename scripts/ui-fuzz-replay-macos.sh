@@ -37,7 +37,8 @@ for how in window snap; do
   perl -e 'alarm shift; exec @ARGV' 60 "$dir/gallery" --size 900x640 "$flag" "$line" --snapshot "$root/$dir/$how.png" \
     --log-events >"$dir/$how.out" 2>&1 || { tail -5 "$dir/$how.out" >&2; echo "ui-fuzz-replay: the $how run failed" >&2; exit 1; }
   # A driven window reports `focus in` once on its own (ui-check-macos.sh's `events`); the snapshot has no window.
-  grep '^event ' "$dir/$how.out" | awk -v w="$how" 'w == "window" && !d && $0 == "event focus in" { d = 1; next } { print }' \
+  # Its key lines carry the key's `code`; a script's don't.
+  grep '^event ' "$dir/$how.out" | sed -E 's/^(event key .*) code [0-9]+$/\1/' | awk -v w="$how" 'w == "window" && !d && $0 == "event focus in" { d = 1; next } { print }' \
     >"$dir/$how.log" || true
 done
 diff -q "$dir/snap.log" "$dir/window.log" >/dev/null \

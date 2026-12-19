@@ -30,6 +30,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Grid context menu from the pointer: a right click or ⌃-click posts `contextMenu` (x view row, y model column, −1 off
   the cells), first selecting an unselected row or cell alone; a drag held past the top or bottom edge extends the
   selection one row per timed wake.
+- macOS: a ⌘ or ⌃ chord whose typed character is not ASCII (Arabic, Russian, Hebrew, Greek layouts) is named by the
+  key's character on the current ASCII-capable layout, as AppKit's key equivalents and Chrome do: ⌘S on Arabic is
+  `cmd-s`, not `cmd-س`. Plain typing and ⌥ keys are unchanged.
+- `PlatformEvent.code`: a key chord's physical key, the platform's virtual key code (macOS `keyCode`), -1 when not
+  known; its event line part is `key cmd-s code 1`, written only when known.
 - Function keys F1 to F12 on macOS: key events and command chords named `f1`…`f12` (`shift-f2`, `cmd-f5`), by hardware
   code, so they register as `ui.commands` shortcuts and press in UI scripts; one table (`Native.namedCodes`) serves the
   key map, `keyFor`, the driver and the script chord names.

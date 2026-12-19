@@ -86,6 +86,22 @@ comptime if Target.os is .macos {
     }
 }
 
+// A ⌘/⌃ chord's character on the ASCII-capable layout (`NativeKey.ascii`): TextInputSources.h, UnicodeUtilities.h,
+// LowMem.h (HIToolbox, CoreServices, through Carbon) and CFData.h.
+comptime if Target.os is .macos {
+    @link(framework: "Carbon")
+    extern c {
+        c_void* kTISPropertyUnicodeKeyLayoutData
+        c_void* kTISPropertyInputSourceID
+        c_void*? TISCopyCurrentASCIICapableKeyboardLayoutInputSource()
+        c_void*? TISCreateInputSourceList(c_void*? properties, bool includeAllInstalled)
+        c_void*? TISGetInputSourceProperty(c_void* source, c_void* key)
+        c_int UCKeyTranslate(c_void* layout, c_ushort code, c_ushort action, c_uint modifiers, c_uint keyboardType, c_uint options, c_uint* deadKeyState, c_ulong maxLength, c_ulong* actualLength, u16* chars)
+        c_uchar LMGetKbdType()
+        c_void* CFDataGetBytePtr(c_void* data)
+    }
+}
+
 // dlfcn.h: the address of a C data symbol, for the two callback structs CFDictionaryCreate takes by pointer (an
 // `extern` data declaration reads the symbol's value, not its address).
 extern c {
@@ -329,6 +345,11 @@ const i64 postedOpen = 6
 const i16 pollIn = 1
 /// dlfcn.h `RTLD_DEFAULT`: `dlsym` searches every loaded image.
 const i64 rtldDefault = -2
+/// UnicodeUtilities.h `kUCKeyActionDown` and `kUCKeyTranslateNoDeadKeysMask`; Events.h `shiftKey >> 8`, the shift
+/// bit of UCKeyTranslate's modifier state.
+const i64 ucKeyDown = 0
+const i64 ucNoDeadKeys = 1
+const i64 ucShift = 2
 /// CFNumber.h `kCFNumberLongType`.
 const i64 cfNumberLong = 10
 /// NSAccessibilityConstants.h `NSAccessibilityPriorityHigh`.
@@ -531,9 +552,33 @@ struct NativeHost : IPlatformHost {
     PlatformRect grabScreen = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     /// Watching mode (`LAWH_OFFSCREEN`, offscreen.byn): the window is off every screen and shows no alert or panel.
     bool offscreen = false
+    /// The ASCII-capable input source `asciiOf` last read (retained) and its layout data; 0 before the first ⌘ chord
+    /// on a non-Latin layout.
+    i64 asciiSource = 0
+    i64 asciiLayout = 0
 
     static NativeHost none() uses alloc {
         return NativeHost { fonts: List<i64>(), uiSizes: List<f64>(), uiFonts: List<i64>(), replies: List<PlatformEvent>(), script: List<string>(), said: List<string>(), overLanguages: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
+    }
+
+    /// `key`'s character on the current ASCII-capable layout (`NativeKey.ascii`), shifted when `key` is. The source's
+    /// layout data is kept and read again only when the user switched to another ASCII-capable source.
+    string asciiOf(ref this, NativeKey key) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the copied source is released or kept in asciiSource, which keeps asciiLayout alive" {
+                let now = TISCopyCurrentASCIICapableKeyboardLayoutInputSource() ?? return ""
+                if asciiSource != 0 && CFEqual(now, bitcast<c_void*>(asciiSource)) {
+                    CFRelease(now)
+                } else {
+                    CFRelease(bitcast<c_void*>(asciiSource)) if asciiSource != 0
+                    asciiSource = bitcast<i64>(now)
+                    asciiLayout = nativeLayoutData(asciiSource)
+                }
+                return nativeAsciiOn(asciiLayout, for: key.code, by: key.shift)
+            }
+        } else {
+            return ""
+        }
     }
 
     /// A window for the `--driver` test channel: shown but never active, as a driven one, with `ready <pid>
@@ -1853,7 +1898,7 @@ struct NativeHost : IPlatformHost {
                     // key composing), but it was handled.
                     delivered = true if driven && posted != 0 && postedKind == postedKey
                     let flags = u64(sendForUlong(event, sel_registerName(c"modifierFlags")))
-                    let key = NativeKey {
+                    var key = NativeKey {
                         code: u16(sendForUshort(event, sel_registerName(c"keyCode"))),
                         shift: (flags & flagShift) != 0,
                         command: (flags & flagCommand) != 0,
@@ -1862,6 +1907,8 @@ struct NativeHost : IPlatformHost {
                         characters: nativeText(bitcast<i64>(send0(event, sel_registerName(c"characters")))),
                         plain: nativeText(bitcast<i64>(send0(event, sel_registerName(c"charactersIgnoringModifiers"))))
                     }
+                    // ⌘S on an Arabic or Russian layout is named `cmd-s`, by the key's U.S. (or ABC, French…) character.
+                    key.ascii = asciiOf(key) if Native.wantsAscii(key)
                     var marked = input != 0 && sendForBool(bitcast<c_void*>(input), sel_registerName(c"hasMarkedText"))
                     if marked {
                         // A keyboard layout's marked text is a dead key pending: the program's keys still go to it.
@@ -2859,6 +2906,75 @@ i64 nativeStringOf(ReadOnlySpan<u8> b) uses alloc {
         }
     } else {
         panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// The `UCKeyboardLayout*` of input source `source` (a `TISInputSourceRef`), which lives as long as the source; 0 for
+/// none (an input method).
+i64 nativeLayoutData(i64 source) {
+    comptime if Target.os is .macos {
+        return 0 if source == 0
+        unsafe because "source is a live TISInputSourceRef; the property is a CFData it owns" {
+            let data = TISGetInputSourceProperty(bitcast<c_void*>(source), kTISPropertyUnicodeKeyLayoutData) ?? return 0
+            return bitcast<i64>(CFDataGetBytePtr(data))
+        }
+    } else {
+        return 0
+    }
+}
+
+/// The input source with ID `id` (`com.apple.keylayout.US`), retained; 0 when it is not installed.
+i64 nativeInputSource(string id) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the dictionary, string and list are made, read and released here; the source is retained" {
+            let name = nativeString(id)
+            let keyCalls = dlsym(bitcast<c_void*>(rtldDefault), c"kCFTypeDictionaryKeyCallBacks") ?? panic("kit.platform: no kCFTypeDictionaryKeyCallBacks")
+            let valueCalls = dlsym(bitcast<c_void*>(rtldDefault), c"kCFTypeDictionaryValueCallBacks") ?? panic("kit.platform: no kCFTypeDictionaryValueCallBacks")
+            var keys = List<i64>()
+            keys.append(bitcast<i64>(kTISPropertyInputSourceID))
+            var values = List<i64>()
+            values.append(name)
+            let filter = CFDictionaryCreate(null, keys.span.pointer, values.span.pointer, c_long(1), keyCalls, valueCalls) ?? panic("kit.platform: no CFDictionary")
+            var i64 found = 0
+            if let list = TISCreateInputSourceList(filter, includeAllInstalled: true) {
+                if i64(CFArrayGetCount(list)) > 0 {
+                    found = bitcast<i64>(CFRetain(CFArrayGetValueAtIndex(list, c_long(0))))
+                }
+                CFRelease(list)
+            }
+            CFRelease(filter)
+            CFRelease(bitcast<c_void*>(name))
+            return found
+        }
+    } else {
+        return 0
+    }
+}
+
+/// The printable ASCII character key `code` types on keyboard layout `layout` (`nativeLayoutData`) with no modifier
+/// but ⇧ when `shift`, dead keys off; "" when it types anything else or `layout` is 0.
+string nativeAsciiOn(i64 layout, for u16 code, by bool shift) uses alloc {
+    comptime if Target.os is .macos {
+        return "" if layout == 0
+        unsafe because "layout is live UCKeyboardLayout data; each buffer holds what UCKeyTranslate is told" {
+            var dead = List<c_uint>()
+            dead.append(c_uint(0))
+            var length = List<c_ulong>()
+            length.append(c_ulong(0))
+            var chars = List<u16>()
+            for _ in 0..4 {
+                chars.append(0)
+            }
+            let status = UCKeyTranslate(bitcast<c_void*>(layout), c_ushort(code), c_ushort(ucKeyDown), c_uint(shift ? ucShift : 0),
+                                        c_uint(LMGetKbdType()), c_uint(ucNoDeadKeys), dead.mutableSpan().pointer, c_ulong(4),
+                                        length.mutableSpan().pointer, chars.mutableSpan().pointer)
+            return "" if i64(status) != 0 || i64(length[0]) != 1 || chars[0] < 33 || chars[0] > 126
+            var b = List<u8>()
+            b.append(u8(chars[0]))
+            return Utf8.tryDecode(b.span) ?? ""
+        }
+    } else {
+        return ""
     }
 }
 
