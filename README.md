@@ -57,7 +57,8 @@ In the gallery, <kbd>⌘1</kbd> is English, <kbd>⌘2</kbd> Arabic, <kbd>⌘3</k
 
 > [!TIP]
 > `bash scripts/demo-macos.sh` opens the BiDi caret demo. Add `--snapshot out.png --keys right,right` to render it
-> to a PNG without a window.
+> to a PNG without a window. `bash scripts/demo-macos.sh --demo editor` opens the bidi editor playground: a wrapped
+> text view and a field of mixed English and Arabic, with the caret's byte and paragraph direction below.
 
 ## Your first window
 
