@@ -94,3 +94,67 @@ To confirm: unions with payloads already exist (spec §3.12, "a payload-free uni
 2. Fold in Bayān's and Dalil's answers.
 3. The owner picks (d), (a) or a mix. Adoption stays additive: today's calls keep working, and (d) moves into
    `src/kit/ui/view/` in phases (handles, then cells, then keyed lists, then tasks).
+
+## (d) as built
+
+`examples/api-d/` (2026-12-19, Bayān 0.5.6): `main.byn` over the prototype layer `plus.byn`, outside `src/`. The
+two-screen app prints `testdata/demo/api-today.txt` for the shared script, and its off-screen `--snapshot` PNG is
+byte-identical to api-a's after every one of the script's 26 steps (`cmp`). The old apps have no list or async part,
+so `main.byn --items` adds a third app in (d) only: an editable keyed list (add, rename, remove; a renamed row keeps
+its node) and a Load task (the kit's `run.Task` + `serve`) whose progress and busy state feed cells bound to a bar
+and the Load button (`testdata/demo/api-d-items.txt`). `scripts/demo-check.sh` checks both.
+
+**Lines** (`wc -l`, comments included):
+
+| | today | (a) | (d) |
+|---|---|---|---|
+| Two-screen app | 189 | 111 | 158 |
+| Items app (list + task) | — | — | 103 |
+| Layer | — | 236 | 568 |
+
+(d) is longer than (a) for the same app: two handle structs for the screens (`Hello`, `Prefs`), `begin`/`end` in
+place of builder lambdas, and `let _ =` on every unused handle. The handles and cells pay off where state changes
+(Settings' Save, the list), not on this app's size.
+
+**Fallbacks used**, and what would remove each:
+
+| Fallback | Bayān feature that removes it |
+|---|---|
+| `TextCell`, `BoolCell`, `F64Cell`, each a slot in the View's store, not `Cell<T>` | Generic structs usable from the kit with generic methods (asks 2, 3) |
+| `cell.set(ref v, to: x)` and `field.text(v)`: cells and handles live in the View, so every read/write names it | `ref` fields or capturing `ref` app state (ask 1) |
+| `v.begin()`/`v.end()` when the body assigns handles (`app.hello = helloPage(ref v)`) | Capturing `ref` app state in builder lambdas (ask 1, BYN3002) |
+| `each` takes a non-capturing `RowFn = (ref View, i64, TextCell) -> void` over string titles, not `each(from: items, key:, by: (ref r, item) => …)` | Generic methods (ask 3) and stored capturing lambdas (BYN3223) |
+| One `Job` over `run.Task<i64, i64>` per app; its work is a free function | Generic methods with many instances (ask 3) |
+| `label(text = "", from: TextCell? = null)`, `button(…, enabledBy:, disabledBy:)` as optional parameters | Overloading by parameter type (`get` twice is BYN2006) |
+| `let _ = v.button(…)` | `@discardable` (ask 5) |
+| `View` names the app's `Action` union directly | `View<A>` (ask 2) |
+| `type CountTask = run.Task<i64, i64>`: `run.Task<i64, i64>.make(…)` in an expression is BYN1001, and bare `Task` is Bayān's own | — (parser; an alias is fine) |
+
+Confirmed: unions with payloads work on 0.5.6 (`union Action { … remove(i64 key) }`, `for: .remove(key)`,
+`case .remove(let key):`), so that row of the table is not an ask.
+
+**Bug classes the typed handles now catch at compile time** (each seen from `bayan build`):
+- Calling a control's method on another kind: `h.name.ticked(v)` on a `Field`, `h.name.set(…)` on a `Field` →
+  `error BYN2003: \`ticked\` is not a member of \`Field\``.
+- Reading a screen that isn't shown: its handles sit in `Hello?`/`Prefs?`, so `hello.name` →
+  `error BYN2211: \`name\` is not a member of \`Hello?\`; the value may be null` (api-a's stale `node("page")`
+  found only by pixels).
+- Binding the wrong kind of state: `v.label(from: dirty)` with a `BoolCell` → `error BYN2202: expected
+  \`TextCell?\`, found \`BoolCell\``; `greeting.text(v)` on a cell → BYN2003.
+- An action without the row it acts on: `for: .remove` → `error BYN2705: variant \`remove\` carries a payload`.
+- Typos in ids: there are none to type (api-a's `v.node("nmae")` returned the root silently).
+
+```
+error BYN2003: `ticked` is not a member of `Field`
+  --> examples/api-d/main.byn:81:32
+  81 │                 let w = h.name.ticked(v)
+```
+
+Still caught only at run time: a handle used after its screen was swapped out while the app kept a copy (a cell's
+binding to a removed node is dropped by `sync`, but a direct handle call on one is not checked); and a handle built from a raw
+`NodeId` (`Check { id: … }`), which the kit would close by making the constructor private.
+
+What `sync` buys, from the items transcript: a rename patches 1 node and the row keeps its node (`rename kept the
+row's node: true`); a remove takes 1 row and patches only the status label; a finished load adds 3 rows and patches 3
+nodes (bar, Load button, status). Two limits of the prototype: new keys are appended (no insert or move), and on the
+fake host the counting job finishes within one UI turn, so the bar goes 0 → 100% in one frame there.
