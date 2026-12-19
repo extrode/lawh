@@ -610,6 +610,9 @@ unconfirmed that one styler input can do that for sizes written as px; if not, t
 declared as values the styler can scale. Open with the owner's accent choice.
 
 ### 7.2 Per-OS tuning (owner decision 2026-12-12)
+**Superseded 2026-12-19 by decision 011** (`docs/decisions/2026-12-19-011-native-look-by-default.md`): native
+theme and controls by default on each OS; this Lawh theme becomes an option.
+
 The default on every OS is this Lawh theme, tuned per OS (option A). It does not imitate native widgets.
 - **Varies per OS, as one token override set per OS:** system font resolution, the OS accent mapped to the
   compiled accents (7.1 (b)), scroll bar style (5.6), `size-*` heights, `radius-*`, and focus ring colour.
