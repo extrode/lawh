@@ -16,6 +16,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
   or 1 (second) and `ui.collapsed(split, pane: 1)` reads it. A collapsed pane takes no room and no focus (focus in it
   moves to the divider), the divider sits at that edge, and the pane keeps its share of the room, which restoring
   gives back. Dragging the divider (or its keys) from the collapsed edge restores the pane, as NSSplitView does.
+- Menus at a point (Dalil's ask): `ui.overlayAt(area, as: .menu)` places an overlay from a rect in window points
+  (a point is 0 by 0) as an AppKit context menu goes, flipped left and above at the window's edges, then shifted,
+  mirrored in RTL; `ui.rowRect(grid, at: row)` is a grid view row's rect in window points, for a menu under the
+  cursor row. Menu keys in the kit, as NSMenu: ↑/↓ move the highlight over enabled items without wrapping, Return and
+  Space activate, typing selects by title prefix (1 s reset), and Escape (or any close while an item has focus) gives
+  focus back to where it was. `ui.menuItem(text, to: menu, for: command, by: chord)` shows its shortcut
+  (`Chord.display`, else the command's) at the item's end edge.
 - Grid cells and header titles in bidi (spec 017 T14): each cell is one paragraph whose direction comes from its first
   strong character (else the grid's), shaped natively run by run, so Arabic joins and mixed text (`صورة الغلاف.jpeg`,
   digits, Latin inside Arabic) is in visual order; Latin and numbers in an RTL grid no longer draw reversed. A cut cell

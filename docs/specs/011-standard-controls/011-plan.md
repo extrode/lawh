@@ -316,6 +316,14 @@ Needed in M2 by the context menu and the dialog (spec R6), then by every M3 popu
   content under it with the same builder calls.
 - Placement: below or beside the anchor's border box (`Layout.borderBox`, `layout.byn:812`), flipped and shifted
   to stay inside the window. Positioned layout exists (`Position.absolute`, `src/kit/ui/layout/style.byn:12–16`).
+- `ui.overlayAt(area, as: kind)` places one from a rect in window points instead of an anchor node (a point is a
+  0 by 0 rect): as an AppKit context menu, top left at the area's bottom left, flipped to end at its left edge and
+  above it at the window's edges, then shifted; mirrored in RTL. `ui.rowRect(grid, at: row)` gives a grid view row's
+  rect for a menu under the cursor row.
+- Menu keys (`.menu` on top, NSMenu's): ↑/↓ move the highlight (focus) over enabled items without wrapping, Return
+  and Space press it (none highlighted: dismiss), typed text selects by caseless title prefix (1 s reset), Escape
+  dismisses and focus goes back to the node focused when the menu opened. `ui.menuItem(text, to: menu, for:
+  command, by: chord)` is a button with a `shortcut` label (`Chord.display`) at its inline end.
 - Dismissal: Escape, a press outside, window focus out (`.menu`, `.tip`); `.modal` closes only through its own
   controls and Escape. Each posts a `dismiss` control event.
 - A `.modal` overlay pushes a focus scope and blocks hit tests below it.
