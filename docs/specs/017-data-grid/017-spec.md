@@ -207,7 +207,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
 - R13 **Keys** (LTR; RTL in R30). ↑↓←→ move the active cell (`.rows`: ↑↓ move the row, ←→ scroll); ⇧ extends;
   ⌘↑ ⌘↓ first and last row; ⌘← ⌘→ first and last column; Home End PageUp PageDown as `UiList`; ⌘A all; Esc collapses
   to the active cell; Return posts `activate` or begins an edit (R21); Tab and ⇧Tab move focus out of the grid,
-  except while editing. Moving reveals the active cell with the least scroll. Held arrows repeat at the system rate
+  except while editing. Moving reveals the active cell with the least scroll, whole above the horizontal bar (the
+  rows end above the bar's room when the columns scroll sideways). Held arrows repeat at the system rate
   with every repeat drawn (no dropped frame).
 - R14 **Bounds.** After any input and any `rowsChanged`, `gridReset` or column change, the active cell and every range
   are inside the counts, and removed rows leave the selection (L038).
