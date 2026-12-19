@@ -12,6 +12,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Grid drag and drop (spec 017 R60, asked by Dalil): `ui.setGridDrags(grid, to: true)`; rows drag out after a
+  3-point move (`dragStart`, answered with `ui.beginDrag(paths, as: payload, for: ops, to: ref p)`, native on macOS
+  with file URLs for Finder); drops post `dragOver`, `dragExit` and `drop` with the row, the offered ops and ⌥/⌘,
+  answered with `ui.acceptDrop(grid, at: row, as: op, to: ref p)`, which draws the drop ring and autoscrolls at the
+  edges. New platform events `dragEnter`, `dragOver`, `dragExit`, `drop`, `dragEnd` and script steps `drag-enter:`,
+  `drag-over:`, `drop:`, `drag-exit`, `drag-end:`. Drops on a native window wait for Bayān callbacks.
 - Grid row looks and styled spans (spec 017 T13a, asked by Dalil): `ICells.rowLook(grid, at: row) -> i32` (default 0)
   takes an id from `ui.rowLook(grid, as: "cut")`. The kit looks are `proposed` (accent text), `unchanged` (dim),
   `conflict` (danger text), `cut` (opacity 0.42, as Finder's cut items) and `hidden` (0.45, as Finder's hidden files).
