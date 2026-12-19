@@ -113,10 +113,22 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   `resize_ms`.
 - [ ] T18 Column reorder by header drag, frozen boundary, `columnMove` event; hidden columns. Tests in LTR and **RTL**
   (dragging left moves later, frozen boundary on the right). Proves R9, R10, R30 (drag); records `move_ms`.
-- [ ] T19 Header click: `sort` event (`.rows`) or column select (`.cells`), sort mark drawn from `GridColumn.sort`.
+- [x] T19 Header click: `sort` event (`.rows`) or column select (`.cells`), sort mark drawn from `GridColumn.sort`.
   Proves R11, R18.
-- [ ] T20 Keys and mouse wired from `grid-select` into `Ui.handle`; events `select`, `activate`, `find`; reveal on
+  Done in `grid-input.byn` (`uiGridPress`): `sort` x the model column; `.cells` header and gutter clicks select with
+  ⇧ and ⌘. The mark is a triangle of 1-pixel rects on the header cell's end edge (`GridPainter.sortMark`, a fifth of
+  the header's height), the title cut short of it; `GridPaintState.marks` refills with the titles on `setColumns`.
+  Tests `tests/control-grid-input.test.byn`.
+- [x] T20 Keys and mouse wired from `grid-select` into `Ui.handle`; events `select`, `activate`, `find`; reveal on
   move; held-arrow repeat drawn every repeat. UiTest scripts for R13 in both modes and in RTL.
+  Done in `grid-input.byn`, hooked from `Ui.keyFor`, `pointerDown`, `pointerUp` and the move route: click, ⇧-click,
+  ⌘-click, drag, ⌘A, Esc, arrows, Home/End/Page, ⌘↑↓; `select` (x active row, y anchor row, as a list's),
+  `activate` (x row, y model column: Return, plain double click), `find` (text the prefix, `.text` events in `.rows`
+  mode, 1 s by `inputNs` else the clock), `contextMenu` for ⇧F10 and the menu key (pointer side is T20a). A move sets
+  `UiGrid.reveal` for the next frame. New `Ui` calls: `gridSelection`, `setSelection`, `focusCell`, `toggleRow`;
+  `activeRow`, `rowSelected` and `focusRow` (now with `takeFocus = true`) take a grid. The selection draws in the
+  focused colour only while focus is in the grid, and is clamped when the row count changes (R14). Held-arrow repeat
+  is drawn because each key dirties the bands; no frame-drop test (that is a screen check).
 - [ ] T20a Context menu: right click and ⌃-click, ⇧F10 and the context-menu key; select-first rule; `contextMenu`
   event with row and column (−1 off the cells). UiTest: right click on an unselected row selects it alone, on a
   selected row of three keeps all three. Proves R39.
@@ -275,7 +287,9 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
 - [ ] T13a Row looks (`rowLook`, `::part(row-<look>)`), `opacity`, `border-radius`, `margin-inline` on rows, the
   kit looks `proposed`, `unchanged`, `conflict`, `cut`, `hidden`, and `::part(editor):invalid`. Proves R24 (rev. 2),
   R52 (looks).
-- [ ] T20b `setArrowsSelect(false)`; Space, ⌫ and ⌘⌫ left to the app. Proves R57.
+- [x] T20b `setArrowsSelect(false)`; Space, ⌫ and ⌘⌫ left to the app. Proves R57.
+  Done as `ui.setArrowsSelect(grid, to: false)`; the app maps Space to `ui.toggleRow(grid, at: ui.activeRow(grid),
+  to: ref p)` (posts `select`). A lone space is never a type-select key.
 - [ ] T22a Inline rename keys: F2, the second-click rule, Tab and ⇧Tab posting `editNext`, `setEditColumn`,
   `setEditInvalid`; commit re-sorted by name through `GridOrder.changed` and one reorder (R58). Proves R51; records `rename_commit_ms`.
 - [ ] T22b Preview column APIs: column-wide `cellsChanged` in O(window), hand edits in the preview column, filter
