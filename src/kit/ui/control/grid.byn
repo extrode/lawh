@@ -137,7 +137,6 @@ struct UiGrid {
     GridWindow window = GridWindow {}
     GridLook look = GridLook {}
     GridPaintState state = GridPaintState {}
-    UiGridShaper shaper = UiGridShaper {}
     GridGeometry geo = GridGeometry {}
     Rect box = Rect { x: 0, y: 0, w: 0, h: 0 }
     /// The bands must be painted again: a setter, the selection or the look changed.
@@ -163,16 +162,23 @@ struct UiGrid {
     /// Brings the window to `now` (device pixels, the content box at `at`), shaping the titles and the ellipsis
     /// first when `names` (the resolved titles) are given; marks the bands for paint when the window or the geometry
     /// moved.
-    void fill(ref this, move GridGeometry now, through dyn ref ICells cells, at Rect at, by f64 scale, from ReadOnlySpan<string> names) uses alloc {
-        var sh = UiGridShaper {}
+    void fill(ref this, move GridGeometry now, through dyn ref ICells cells, at Rect at, by f64 scale, from ReadOnlySpan<string> names,
+              as dyn ref ITextShaper sh) uses alloc, console, suspend {
         window.grid = id
         window.font.size = 13.0 * scale
         window.font.rtl = now.rtl
         if names.length > 0 || state.titles.length != columns.length {
-            state.titles = GridPaint.titles(ref window, from: names, by: sh)
-            var e = List<ShapedGlyph>()
-            sh.shape("\u{2026}".bytes, at: window.font.size, rtl: window.font.rtl, to: ref e)
-            state.ellipsis = move e
+            state.titles.clear()
+            for n in names {
+                state.titles.append(window.runs.run(n.bytes, as: window.font, by: sh))
+            }
+            // Copied glyph by glyph: a list a `dyn ref` shaper call returns reads as a borrow of the shaper.
+            let e = GridPaint.ellipsis(window.font, by: sh)
+            state.ellipsis.clear()
+            for g in e {
+                state.ellipsis.append(ShapedGlyph { font: g.font, glyph: g.glyph, advance: g.advance, dx: g.dx, dy: g.dy,
+                                                    cluster: g.cluster })
+            }
             state.order.clear()
             state.kinds.clear()
             for d in order {
@@ -297,26 +303,6 @@ struct UiGrid {
     }
 }
 
-/// The shaper the grid shapes cells with until spec 017 T14 brings in `kit.ui.shape` (an `ITextShaper` must not
-/// talk to the host): one glyph per character, its lead byte, `advance` times the size wide, font 0.
-struct UiGridShaper : ITextShaper {
-    f64 advance = 0.6
-    public i64 calls = 0
-
-    public void shape(ref this, ReadOnlySpan<u8> text, at f64 size, bool rtl, to ref List<ShapedGlyph> glyphs) uses alloc {
-        calls += 1
-        var logical = List<ShapedGlyph>()
-        for i in 0..text.length {
-            let b = text[i]
-            continue if b >= 128 && b < 192
-            logical.append(ShapedGlyph { font: 0, glyph: u32(b), advance: advance * size, cluster: i })
-        }
-        for j in 0..logical.length {
-            glyphs.append(logical[rtl ? logical.length - 1 - j : j])
-        }
-    }
-}
-
 /// The band order of `UiGrid.bands`: header, corner, frozen rows, frozen columns, body.
 GridBand uiGridBand(i64 k) {
     return GridBand.header if k == 0
@@ -366,9 +352,17 @@ public void uiFrame<C>(ref Ui ui, to ref Platform p, for ref C cells) where C : 
     }
     let ran = ui.budget.pause()
     ui.budget.begin("bind", at: .handler)
+    var sh = uiShaperFrom(ref ui, through: ref p)
     for k in 0..ui.grids.length {
-        uiGridFill(ref ui, at: k, through: ref cells)
+        // Brings grid `k`'s window to this frame's geometry (device pixels), asking `cells` only for entered cells
+        // (R5). Inline, not a free function taking `ref ui` and the shaper: the checker would take `ui` to keep it.
+        let f = ui.pipeline.layout.factor
+        let geo = uiGridGeometry(ref ui, at: k, by: f)
+        let box = ui.box(ui.grids[k].id)
+        let names = uiGridNames(ref ui, at: k)
+        ui.grids[k].fill(move geo, through: cells, at: box, by: f, from: names.span, as: sh)
     }
+    uiShaperBack(move sh, to: ref ui, through: ref p)
     ui.reportBudget(to: ref p)
     ui.budget.resume("frame", at: .layout, by: ran)
     for k in 0..ui.grids.length {
@@ -523,18 +517,15 @@ GridGeometry uiGridGeometry(ref Ui ui, at i64 k, by f64 scale) uses alloc {
                           edges: GridGeometry.prefixSums(ref cols, by: ref order) }
 }
 
-/// Brings grid `k`'s window to this frame's geometry (device pixels), asking `cells` only for entered cells (R5).
-void uiGridFill<C>(ref Ui ui, at i64 k, through ref C cells) where C : ICells uses alloc {
-    let f = ui.pipeline.layout.factor
-    let geo = uiGridGeometry(ref ui, at: k, by: f)
-    let box = ui.box(ui.grids[k].id)
+/// Grid `k`'s resolved column titles when its titles must be shaped again, else none.
+List<string> uiGridNames(ref Ui ui, at i64 k) uses alloc {
     var names = List<string>()
     if ui.grids[k].state.titles.length != ui.grids[k].columns.length {
         for c in ui.grids[k].columns {
             names.append(ui.catalogs.resolve(c.title, for: ui.locale).text)
         }
     }
-    ui.grids[k].fill(move geo, through: cells, at: box, by: f, from: names.span)
+    return names
 }
 
 /// Paints grid `k`'s five bands and their text children when anything they show changed; a still frame paints
