@@ -12,6 +12,15 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Function keys F1 to F12 on macOS: key events and command chords named `f1`…`f12` (`shift-f2`, `cmd-f5`), by hardware
+  code, so they register as `ui.commands` shortcuts and press in UI scripts; one table (`Native.namedCodes`) serves the
+  key map, `keyFor`, the driver and the script chord names.
+- `ui.selectRange(field, from:, until:)` (UTF-8 byte offsets, clamped to the text and out to grapheme boundaries, caret
+  at `until`) and `ui.selectAll(field)` select a text field's or area's text from code, for rename-in-place.
+- `ui.setPlaceholder(field, to: Text)`: a hint drawn in the field's `::placeholder` colour while it is empty; it takes
+  no room and the AX tree reads it as a child label (no placeholder-value slot yet).
+- `Chord.display(chord, mac:)` (`kit.platform`): a chord name as menus show it, "⇧⌘P", "⌘⌫", "⇥", "F2", "⌥←"
+  (⌃⌥⇧⌘ order), or "Ctrl+Shift+P" with `mac: false`.
 - Version 0.2.0-dev and `Lawh.version()`/`Lawh.buildId()` (`kit.version`, git short SHA, `-dirty`, `unknown` unstamped); dev
   builds suffix the demos' window title, print one stderr line at startup (or with `LAWH_DEBUG`), and every demo takes
   `--version`. `scripts/stamp-build.sh`; a release (`cut.sh`) strips `-dev`.
