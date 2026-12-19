@@ -97,6 +97,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
+- macOS: pasting text that starts with U+FEFF kept the BOM: `clipboard()` reads the pasteboard's UTF-8 bytes
+  (`dataForType:`), since `stringForType:` drops a leading BOM (Midad). A native test round-trips it through a private
+  pasteboard.
 - A focused grid or list acts on Return from a real Mac: the native platform sends plain Return (and ⇧Return) as the
   text `"\n"`, which the grid dropped and the list ignored, so `activate` and `open` never fired.
 - `ui.setPlaceholder` draws inside its field wherever the field sits: text inputs are their own containing block (no
