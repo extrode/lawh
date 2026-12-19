@@ -3,11 +3,12 @@
 #       to ~/lawh-linux there with rsync, runs the suite with one bayan capped at 4G, prints the tail of its output.
 #       Exit status is the remote `bayan test` status.
 # use:  bash scripts/linux-check.sh
-#       env: LAWH_LINUX_HOST (required: an ssh host name), LAWH_LINUX_BAYAN (default ~/opt/bayan-0.5.6/bayan),
+#       env: LAWH_LINUX_HOST (an ssh host name; else ~/.config/lawh/linux-host, kept out of the repo), LAWH_LINUX_BAYAN (default ~/opt/bayan-0.5.6/bayan),
 #            LAWH_LINUX_ZIG (dir holding zig, put first on PATH; default ~/opt/zig-x86_64-linux-0.17.0 on the host)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-host=${LAWH_LINUX_HOST:?linux-check.sh: set LAWH_LINUX_HOST to the ssh name of a Linux x64 host}
+host=${LAWH_LINUX_HOST:-$(cat "$HOME/.config/lawh/linux-host" 2>/dev/null || true)}
+[ -n "$host" ] || { echo "linux-check.sh: set LAWH_LINUX_HOST or write the ssh name of a Linux x64 host to ~/.config/lawh/linux-host" >&2; exit 1; }
 bayan=${LAWH_LINUX_BAYAN:-'~/opt/bayan-0.5.6/bayan'}
 zig=${LAWH_LINUX_ZIG:-'~/opt/zig-x86_64-linux-0.17.0'}
 rsync -a --delete --exclude=.git --exclude=/tmp --exclude=/out --exclude=/dist --exclude=/gen \

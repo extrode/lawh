@@ -1,7 +1,10 @@
 ---
 id: L041
 title: GridOrder is a stable permutation
-status: proposed
+status: enacted
+enacted: 2026-12-19
+proof: tests/control-grid-order.test.byn
+check: bash scripts/check-law.sh L041
 kind: property
 scope: src/kit/ui/control/grid*.byn
 ---

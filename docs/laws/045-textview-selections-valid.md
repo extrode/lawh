@@ -1,7 +1,10 @@
 ---
 id: L045
 title: Selections stay valid
-status: proposed
+status: enacted
+enacted: 2026-12-19
+proof: tests/control-textview-select.test.byn
+check: bash scripts/check-law.sh L045
 kind: invariant
 scope: src/kit/ui/control/textview*.byn
 ---
