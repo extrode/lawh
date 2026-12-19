@@ -12,6 +12,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Image files and file icons (Dalil's ask, spec 011 R6a, R6b): `ImageFiles.decode(path, at: w, by: h)` decodes a
+  JPEG, PNG, HEIC, GIF, TIFF or RAW down-sampled to fit, upright by EXIF, through ImageIO's thumbnail call (safe on
+  the compute pool, at most 4096 px a side); `ImageLoader` runs it as a task per image node, replaced by a newer load
+  and cancelled with its view's `TaskScope`, and sets the picture when `apply` takes it. `ImageFiles.icon` and the
+  `FileIcons` cache give NSWorkspace's icon for a path or a type (UTI or extension). Other OSes get a stand-in.
 - Split view collapse (asked by Dalil and Midad): `ui.setCollapsed(split, pane: 1, to: true)` collapses pane 0 (first)
   or 1 (second) and `ui.collapsed(split, pane: 1)` reads it. A collapsed pane takes no room and no focus (focus in it
   moves to the divider), the divider sits at that edge, and the pane keeps its share of the room, which restoring
