@@ -347,6 +347,12 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 - R26 **Gutter.** On the start side (right in RTL): line numbers (width by digits, Midad's rule), the app's
   `GutterMark`s, the fold column. Clicks post `gutterClick`; a click on a number selects the line (drag selects
   lines).
+  Line numbers are a view option, off by default: `ui.setLineNumbers(view, on: true)` (`ui.hasLineNumbers`,
+  `ui.gutterWidth`). The gutter is the `gutter` part, at the start edge (mirrored in an RTL view); its width is the
+  digits of the last line's number (at least two) in cells as wide as the font's widest digit, plus 8 points each
+  side. Each logical line's number is drawn on its first wrapped row, flush to the gutter's inner edge less the
+  padding, only for the lines in the window, in the gutter part's `color` (the look: `--text-secondary`, the
+  secondary label colour). The digits are shaped once per font.
 - R27 **Fold gutter.** From `folds`: a chevron on each foldable range's first line (down when open, side when
   folded), shown on hover or always (CSS). A click posts `foldToggle`; the app changes its state and calls
   `decorationsChanged`. A folded range's lines are not drawn: its first line ends in a fold placeholder box
