@@ -45,6 +45,9 @@ public struct GridLook {
     public Rgba hover = Rgba { r: 228, g: 236, b: 250, a: 255 }
     public Rgba ring = Rgba { r: 0, g: 70, b: 180, a: 255 }
     public Rgba line = Rgba { r: 210, g: 210, b: 210, a: 255 }
+    /// Span colours (T13a): `::part(span-match)` and `::part(span-danger)`; `strong` keeps the cell's colour.
+    public Rgba accent = Rgba { r: 36, g: 87, b: 214, a: 255 }
+    public Rgba danger = Rgba { r: 196, g: 43, b: 43, a: 255 }
     /// Inline padding each side of a cell's text, points.
     public f64 padding = 6.0
     /// The baseline's depth in a row, as a fraction of the row's height.
@@ -68,6 +71,8 @@ public struct GridPaintState {
     public List<SortMark> marks = List<SortMark>()
     /// The ellipsis, shaped once (`GridPaint.ellipsis`).
     public List<ShapedGlyph> ellipsis = List<ShapedGlyph>()
+    /// The row looks by id (`ui.rowLook`, T13a); empty paints every row plain.
+    public List<GridRowLook> rowLooks = List<GridRowLook>()
     /// One run per cell instead of the batch: the reference the batched paint is compared against.
     public bool unbatched = false
 }
@@ -253,6 +258,10 @@ struct GridPainter {
         for r in r0..r1 {
             let strip = stripOf(geo, at: r)
             add(strip, as: look.altRow) if r % 2 == 1
+            let rl = GridPainter.rowLookOf(w, at: r, from: c0, until: c1, by: st)
+            if rl > 0 && st.rowLooks[rl].background.a > 0 {
+                add(strip, as: GridPainter.faded(st.rowLooks[rl].background, by: st.rowLooks[rl].opacity))
+            }
             if st.mode == .rows {
                 add(strip, as: look.hover) if r == st.hoverRow
                 add(strip, as: st.focused ? look.selection : look.selectionUnfocused) if GridSelect.rowSelected(ref sel, at: r)
@@ -304,7 +313,19 @@ struct GridPainter {
                 let kind = d < st.kinds.length ? st.kinds[d] : ColumnKind.text
                 let end = GridPainter.endAligned(w.style(r, at: d).align, as: kind)
                 let center = w.style(r, at: d).align == .center
-                text(w.runs.entries[k], at: GridPaint.pixels(geo.cell(r, at: d), at: box), end: end, center: center, as: selected ? look.selectedText : look.text, through: geo, from: st)
+                // the row's look (T13a): its colour unless selected, its opacity always
+                let rl = w.rowLook(r, at: d)
+                let has = rl > 0 && rl < st.rowLooks.length
+                var color = selected ? look.selectedText : look.text
+                color = st.rowLooks[rl].color if has && !selected && st.rowLooks[rl].color.a > 0
+                let o = has ? st.rowLooks[rl].opacity : 1.0
+                // the cell's spans, copied only for a cell that has some (no allocation otherwise)
+                var spans = List<CellSpan>()
+                for j in 0..w.spanCount(r, at: d) {
+                    spans.append(w.span(r, at: d, for: j))
+                }
+                text(w.runs.entries[k], at: GridPaint.pixels(geo.cell(r, at: d), at: box), end: end, center: center, as: GridPainter.faded(color, by: o), through: geo, from: st,
+                     by: spans.span, selected: selected, opacity: o)
             }
         }
     }
@@ -331,7 +352,8 @@ struct GridPainter {
             continue if d >= st.titles.length
             let k = st.titles[d]
             continue if k < 0 || !w.runs.entries[k].live
-            text(w.runs.entries[k], at: c, end: false, center: false, as: look.headerText, through: geo, from: st)
+            let none = List<CellSpan>()
+            text(w.runs.entries[k], at: c, end: false, center: false, as: look.headerText, through: geo, from: st, by: none.span)
         }
     }
 
@@ -353,6 +375,32 @@ struct GridPainter {
         return w + pad
     }
 
+    /// The look of view row `r` as held by its first cell in display columns `c0..<c1`; 0 for none or unknown.
+    static i32 rowLookOf(GridWindow w, at i64 r, from i64 c0, until i64 c1, by GridPaintState st) {
+        return 0 if st.rowLooks.length <= 1
+        for d in c0..c1 {
+            continue if d >= st.order.length || !w.has(r, at: d, for: st.order[d])
+            let l = w.rowLook(r, at: d)
+            return l > 0 && i64(l) < st.rowLooks.length ? l : 0
+        }
+        return 0
+    }
+
+    /// Colour `c` at opacity `o` (its alpha scaled).
+    static Rgba faded(Rgba c, by f64 o) {
+        return c if o >= 1.0
+        let k = o <= 0.0 ? 0.0 : o
+        return Rgba { r: c.r, g: c.g, b: c.b, a: u8(f64(c.a) * k + 0.5) }
+    }
+
+    /// The index of the first span holding byte `at`; -1 for none.
+    static i64 spanOf(ReadOnlySpan<CellSpan> spans, at i64 b) {
+        for k in 0..spans.length {
+            return k if b >= spans[k].start && b < spans[k].end
+        }
+        return -1
+    }
+
     /// Whether alignment `a` in a `kind` column puts the text on the end edge (R26).
     static bool endAligned(CellAlign a, as ColumnKind kind) {
         return kind == .number if a == .column
@@ -372,7 +420,10 @@ struct GridPainter {
 
     /// Run `run` placed in cell `cell` (R7, R26): `end` and `center` say where a fitting run sits, in the grid's
     /// direction; a run too wide is cut at a cluster boundary and ends in the ellipsis.
-    void text(ref this, GridRun run, at Rect cell, bool end, bool center, as Rgba color, through GridGeometry geo, from GridPaintState st) uses alloc {
+    /// `spans` (T13a) colour and embolden the glyphs whose source bytes they hold, in whatever visual order and cut;
+    /// the ellipsis takes `color`. Bold is synthetic: each glyph drawn again a hair to the right, so no width changes.
+    void text(ref this, GridRun run, at Rect cell, bool end, bool center, as Rgba color, through GridGeometry geo, from GridPaintState st,
+              by ReadOnlySpan<CellSpan> spans, bool selected = false, f64 opacity = 1.0) uses alloc {
         let pad = look.padding
         let avail = f64(cell.w) - 2.0 * pad
         return if avail <= 0.0 || run.glyphs.length == 0
@@ -380,6 +431,9 @@ struct GridPainter {
         var f64 width = 0.0
         var atEnd = end
         var centered = center
+        // the ellipsis's glyphs in `placed`: `e0..<e1`
+        var i64 e0 = 0
+        var i64 e1 = 0
         if run.width <= avail && !run.cut {
             for g in run.glyphs {
                 placed.append(g)
@@ -402,14 +456,17 @@ struct GridPainter {
                 for g in st.ellipsis {
                     placed.append(g)
                 }
+                e1 = placed.length
             }
             for g in run.glyphs {
                 placed.append(g) if g.cluster < last
             }
             if !run.rtl {
+                e0 = placed.length
                 for g in st.ellipsis {
                     placed.append(g)
                 }
+                e1 = placed.length
             }
             width = (run.stops.length > 0 ? run.widths[keep] : 0.0) + ell
             // a cut run sits on its own start edge, the ellipsis on its end edge (its logical end)
@@ -422,18 +479,35 @@ struct GridPainter {
         let base = (f64(cell.y) + f64(cell.h) * look.baseline) * 64.0
         let size = u16(run.style.size + 0.5)
         var glyphs = List<PlacedGlyph>()
+        // synthetic bold's second strike: a twenty-sixth of the size (half a pixel at 13 points), at least a 64th
+        var bolden = i32(run.style.size * 64.0 / 26.0)
+        bolden = 1 if bolden < 1
         var i64 font = -1
+        var cur = color
         var f64 pen = left
-        for g in placed {
-            if font >= 0 && g.font != font {
-                runs.append(GlyphRun { font: u16(font), size: size, color: color, glyphs: glyphs.take() })
+        for j in 0..placed.length {
+            let g = placed[j]
+            var c = color
+            var bold = false
+            let k = spans.length > 0 && (j < e0 || j >= e1) ? GridPainter.spanOf(spans, at: g.cluster) : i64(-1)
+            if k >= 0 {
+                let sl = spans[k].look
+                bold = sl != .danger
+                if sl != .strong && !selected {
+                    c = GridPainter.faded(sl == .match ? look.accent : look.danger, by: opacity)
+                }
+            }
+            if font >= 0 && (g.font != font || !(c == cur)) {
+                runs.append(GlyphRun { font: u16(font), size: size, color: cur, glyphs: glyphs.take() })
             }
             font = g.font
+            cur = c
             glyphs.append(PlacedGlyph { glyph: g.glyph, x: i32((pen + g.dx) * 64.0), y: i32(base - g.dy * 64.0) })
+            glyphs.append(PlacedGlyph { glyph: g.glyph, x: i32((pen + g.dx) * 64.0) + bolden, y: i32(base - g.dy * 64.0) }) if bold
             pen += g.advance
         }
         if glyphs.length > 0 {
-            runs.append(GlyphRun { font: u16(font), size: size, color: color, glyphs: glyphs.take() })
+            runs.append(GlyphRun { font: u16(font), size: size, color: cur, glyphs: glyphs.take() })
         }
     }
 }

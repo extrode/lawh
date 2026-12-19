@@ -12,6 +12,15 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Grid row looks and styled spans (spec 017 T13a, asked by Dalil): `ICells.rowLook(grid, at: row) -> i32` (default 0)
+  takes an id from `ui.rowLook(grid, as: "cut")`. The kit looks are `proposed` (accent text), `unchanged` (dim),
+  `conflict` (danger text), `cut` (opacity 0.42, as Finder's cut items) and `hidden` (0.45, as Finder's hidden files).
+  A row's opacity fades its text and fill but not its selection. `ui.setRowLook(grid, at: id, to: GridRowLook { … })`
+  styles an app look (text colour, fill, opacity). `ICells.spans(grid, at: row, for: col, to: ref found)` (default
+  none) marks byte ranges of a cell's text as `CellSpan { start, end, look: .match | .strong | .danger }`. A match is
+  accent and bold, strong is bold, danger takes the danger colour. Spans follow each glyph's source bytes, so they
+  stay right through bidi reordering and an ellipsis cut. Both hooks are asked only for cells entering the window,
+  as `text` is; tell the grid about a change with `cellsChanged` over the row's columns.
 - Text view line numbers (spec 018 R26, asked by Midad): `ui.setLineNumbers(view, on: true)`, with
   `ui.hasLineNumbers(view)` and `ui.gutterWidth(view)`. The gutter sits at the start edge (the right in an RTL view)
   and is as wide as the last line number's digits (at least two) plus 8 points each side. Each logical line's

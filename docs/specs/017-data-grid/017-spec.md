@@ -104,6 +104,8 @@ public struct GridColumn {                     // the column model, set by the a
 // Added in revision 2 (R52, R54). Both optional, asked only for rows and cells entering the window (R5).
 i32 rowLook(NodeId grid, i64 row)                // in ICells; default 0; an id from ui.rowLook(grid, "proposed")
 CellMarks marks(NodeId grid, i64 row, i64 col)   // in ICells; default CellMarks.none
+void spans(ref this, NodeId grid, i64 row, i64 col, to ref List<CellSpan> found)  // in ICells (T13a); default none
+public struct CellSpan { i64 start; i64 end; SpanLook look }   // bytes of the text; .match | .strong | .danger
 public struct CellMarks {
     i32 icon = -1          // a glyph id from ui.gridIcon(grid, font:, glyph:), drawn before the text (R54)
     f64 bar = -1.0         // 0..1: a fill behind the cell from the end edge, as wide as that share (R54)
@@ -538,6 +540,11 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     as `::part(row-proposed)` (one part name, as R24's cell looks), and cell looks style one cell
     (`::part(cell-conflict)`). The kit sheet defines `proposed` (the new name in the accent colour), `unchanged`
     (dim), `conflict` (error colour) and `cut` and `hidden` (opacity 0.42 and 0.45).
+    A row look's opacity fades the row's text and fill, not its selection or grid lines (Finder's cut items).
+  - **Styled spans** (T13a, Dalil's ask): the optional `ICells.spans` marks byte ranges of a cell's text `match`
+    (bold, accent: a find or filter hit), `strong` (bold) or `danger`, styled as `::part(span-<look>)`. The style goes
+    by each glyph's source bytes, so a span holds through bidi reordering and an ellipsis cut. On a selected row a
+    span keeps its weight and takes the selection's text colour.
   - **Hand edits** in the preview column are ordinary edits (R21, `editable` true there); the app keeps them as
     overrides.
   - **Only the affected rows**, when the app asks: a filter by the selection's bitset through `GridOrder` (R49),
