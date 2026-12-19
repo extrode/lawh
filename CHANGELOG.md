@@ -12,6 +12,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Grid tree rows (spec 017 R59, asked by Dalil): two `ICells` hooks with defaults, `depth(grid, at: row)` and
+  `treeState(grid, at: row)` (`TreeState.leaf`, `collapsed`, `expanded`). The grid indents the first visible column
+  16 pt a level (`GridLook.indent`), draws a disclosure triangle (mirrored in RTL) and cuts the text after it. → / ←
+  post `expand` / `collapse` (x row, y 0) or move to the first child / parent as NSOutlineView; ⌥→ / ⌥← post them with
+  y 1 (all below); RTL swaps the arrows. A click on the triangle posts them without changing the selection. AX reads
+  a row's level and disclosing through `ui.gridRowPlace` and `ui.gridRowExpanded`.
 - Text view line numbers (spec 018 R26, asked by Midad): `ui.setLineNumbers(view, on: true)`, with
   `ui.hasLineNumbers(view)` and `ui.gutterWidth(view)`. The gutter sits at the start edge (the right in an RTL view)
   and is as wide as the last line number's digits (at least two) plus 8 points each side. Each logical line's

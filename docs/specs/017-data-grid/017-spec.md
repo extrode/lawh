@@ -625,6 +625,21 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   PageDown) move only the active row; ⇧ still extends from the anchor, and the app toggles the active row in the
   selection (the prototype's `x`) with `setSelection`. Default `true` (Finder and NSTableView). Space, ⌫ and ⌘⌫ are
   never taken by the grid outside an edit, so the app can map them (inspector, up, trash).
+- R59 **Tree rows (Dalil's tree view).** `ICells.depth(grid, at: row)` (default 0) and `ICells.treeState(grid, at:
+  row)` (`leaf`, the default, `collapsed`, `expanded`) make a row a tree row; the app keeps the flat visible order,
+  as with sort (R18), and answers `expand` / `collapse` by inserting or removing the rows under it (`rowsChanged`).
+  Once a row asked has a depth or a disclosure the grid draws as a tree for the window's life: in the first visible
+  column every row gets `depth × indent` from the start edge, then a disclosure box one indent wide (`GridLook.indent`,
+  16 pt as NSOutlineView), a triangle in it unless a leaf (pointing in the reading direction collapsed, down
+  expanded, mirrored in RTL), and the cell text after it, cut with the ellipsis to the room left (R7). In `.rows`
+  mode → on a collapsed row posts `expand` (x row, y 0), on an expanded one moves to its first child; ← on an
+  expanded row posts `collapse`, on a collapsed row or a leaf moves to its parent; ⌥→ and ⌥← post `expand` and
+  `collapse` with y 1 (all below); RTL swaps the arrows (decision 012, the Mac convention). The keys are read on the
+  next frame, through the frame's `ICells` (a walk up to the parent, only on the key). A click on the triangle posts
+  `expand` or `collapse` (⌥ for all below) and leaves the selection. AX: `ui.gridRowPlace` gives a row's depth as
+  AXDisclosureLevel and `ui.gridRowExpanded` its AXDisclosing, from the window cache (the AXRow records of T23b
+  publish them). A flat grid asks the two hooks only for the first visible column's entered cells and keeps its
+  paint, its ← → (scroll) and its frame budget.
 
 ### Text, RTL and bidi
 - R26 **Bidi cell text.** Each cell is one bidi paragraph (kit `text/bidi`), base direction from its first strong

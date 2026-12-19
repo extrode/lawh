@@ -190,6 +190,10 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
 ## Phase 6 — Groups and other OSes
 - [ ] T28 Group rows (`RowKind.group`): spanning paint, skipped by navigation and copy, AX as a row with one cell.
   Proves R27.
+- [x] T28a Tree rows (R59, Dalil's ask #2): `ICells.depth` and `treeState`, indent and triangle in the first visible
+  column, `expand` / `collapse` on → ← ⌥→ ⌥← and the triangle, parent and first-child moves, `gridRowPlace` /
+  `gridRowExpanded` for AX; `tests/control-grid-tree.test.byn` (keys both directions, triangle click, RTL, cut text,
+  AX, display-list goldens LTR and RTL).
 - [ ] T29 Linux: the same paint path through Lawh's Linux text backend; goldens; GTK 4 `GtkColumnView` and Qt 6
   `QTableView` twins (spec 016 phase 3).
 - [ ] T30 Windows: Win32 ListView (`LVS_OWNERDATA`) twin and UIA Grid and Table patterns (spec 016 phase 4).
