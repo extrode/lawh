@@ -12,6 +12,19 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Text view line numbers (spec 018 R26, asked by Midad): `ui.setLineNumbers(view, on: true)`, with
+  `ui.hasLineNumbers(view)` and `ui.gutterWidth(view)`. The gutter sits at the start edge (the right in an RTL view)
+  and is as wide as the last line number's digits (at least two) plus 8 points each side. Each logical line's
+  number goes on its first wrapped row, is drawn only for visible lines, and uses the secondary label colour
+  (`::part(gutter) { color }`).
+- Text view fonts (spec 018 R7, asked by Midad): a text view takes its font family, size and line height from its
+  `::part(text)` style, so `textInput.textview::part(text) { font-family: ui-monospace; font-size: 12px }` works.
+  `ui-monospace` (and `monospace`) is the system monospaced font (SF Mono on macOS), `system-ui`/`sans-serif` the
+  system UI font, anything else a family by name. The default look keeps 15 px system text on 22 px rows. A font change
+  drops the view's line cache. **Breaking for custom shapers:** `ITextShaper.shape` takes the family
+  (`shape(text, at: size, for: family, rtl:, to:)`), as does `IPlatformHost.shape`; `Platform.shapeRun` takes an
+  optional `family:`. The fake backend logs a non-system family as `shape-in <family> <size> <rtl> <text>`; the
+  `shape` line is unchanged.
 - Split view collapse (asked by Dalil and Midad): `ui.setCollapsed(split, pane: 1, to: true)` collapses pane 0 (first)
   or 1 (second) and `ui.collapsed(split, pane: 1)` reads it. A collapsed pane takes no room and no focus (focus in it
   moves to the divider), the divider sits at that edge, and the pane keeps its share of the room, which restoring
