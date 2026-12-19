@@ -129,6 +129,13 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   `activeRow`, `rowSelected` and `focusRow` (now with `takeFocus = true`) take a grid. The selection draws in the
   focused colour only while focus is in the grid, and is clamped when the row count changes (R14). Held-arrow repeat
   is drawn because each key dirties the bands; no frame-drop test (that is a screen check).
+- [x] T20c Dalil's grid asks (2026-12-19): a Space inside a running `find` prefix extends it (R15); a focused `.rows`
+  grid rings its active row while that row is not selected (the cursor look, design language 5.11); a reveal brings
+  the row whole above the horizontal bar and the rows are cut above it (R13); a registered command's chord beats the
+  grid's own binding (R13a); `focusCell`, `scrollToCell`, `setSelection`, `gridSelection` and the new
+  `ui.cellSelected` take and give model columns; `uiFrame(ref ui, to:, through: ref rows, for: ref cells)` draws lists
+  and grids in one frame. Tests in `tests/control-grid-input.test.byn`, `tests/control-grid-paint.test.byn`,
+  `src/kit/ui/control/grid-columns.test.byn`.
 - [x] T20a Context menu: right click and ⌃-click, ⇧F10 and the context-menu key; select-first rule; `contextMenu`
   event with row and column (−1 off the cells). UiTest: right click on an unselected row selects it alone, on a
   selected row of three keeps all three. Proves R39.
