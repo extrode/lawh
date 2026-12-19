@@ -94,8 +94,10 @@ cases=(
 
 fail=0
 events() { # events <out> <how>: the `event` lines of a run's output. A driven window with ticks on reports `focus in`
-  # once on its own (never key; kit.platform wantTicks); the snapshot has no window, so that line is dropped.
-  grep '^event ' "$1" | awk -v w="$2" 'w == "window" && !d && $0 == "event focus in" { d = 1; next } { print }' || true
+  # once on its own (never key; kit.platform wantTicks); the snapshot has no window, so that line is dropped. A
+  # window's key lines carry the key's `code`, a script's don't: it is dropped too.
+  grep '^event ' "$1" | sed -E 's/^(event key .*) code [0-9]+$/\1/' \
+    | awk -v w="$2" 'w == "window" && !d && $0 == "event focus in" { d = 1; next } { print }' || true
 }
 run() { # run <name> <demo> <size> <script>: driven and snapshot, logs and PNGs in $dir
   local name=$1 demo=$2 size=$3 script=$4 how
