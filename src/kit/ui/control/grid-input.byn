@@ -1,0 +1,172 @@
+import kit.platform
+import kit.ui.access
+import kit.ui.node
+import kit.ui.run
+
+// Spec 017 T19, T20, T20b: the grid's keys and pointer, wired from `grid-select` into `Ui.handle`. Every call works on
+// grid `k` of `ui.grids` with the geometry of its last frame (device pixels), and posts `control` events with the
+// grid as `source`:
+//
+// - `select` (x the active view row, y the anchor row, as a list's): the selection or the active row changed;
+// - `activate` (x view row, y model column): Return, or a plain double click on a cell;
+// - `sort` (x model column): a header click in `.rows` mode (R18); in `.cells` mode it selects the column (R11);
+// - `find` (text the type-select prefix): printable text in `.rows` mode, keys within 1 s extending it (R15);
+// - `contextMenu` (x row, y model column): ⇧F10 or the menu key (the pointer's side is T20a).
+//
+// A move reveals the active cell on the next frame (`UiGrid.reveal`). Space, ⌫ and ⌘⌫ are never the grid's (R57).
+
+/// Grid `k`'s selection shape: its mode, the counts of the last frame, its direction and the rows a page moves.
+GridShape uiGridShape(ref Ui ui, at i64 k) {
+    let page = uiListPage(ui.grids[k].geo.height - ui.grids[k].geo.frozenHeight(), by: ui.grids[k].geo.rowHeight)
+    return GridShape { mode: ui.grids[k].mode, rows: ui.grids[k].rowCount, cols: ui.grids[k].order.length,
+                       rtl: ui.grids[k].geo.rtl, page: page }
+}
+
+/// Grid `k`'s model column at display column `d`; -1 off the columns.
+i64 uiGridModel(ref Ui ui, at i64 k, for i64 d) {
+    return -1 if d < 0 || d >= ui.grids[k].order.length
+    return ui.grids[k].order[d]
+}
+
+/// Posts `key` from grid `k` with `x` and `y`.
+void uiGridPost(ref Ui ui, at i64 k, for string key, to ref Platform p, by f64 x, as f64 y) uses alloc {
+    p.post(PlatformEvent { kind: .control, key: key, source: Access.key(ui.grids[k].id), x: x, y: y })
+}
+
+/// After a selection change of grid `k`: repaint, reveal the active cell on the next frame and post `select`.
+void uiGridSelected(ref Ui ui, at i64 k, to ref Platform p) uses alloc {
+    let s = ui.grids[k].selection.active
+    let a = ui.grids[k].selection.anchor
+    ui.grids[k].dirty = true
+    ui.grids[k].reveal = GridCell { row: s.row, col: ui.grids[k].mode == .rows ? i64(-1) : s.col }
+    uiGridPost(ref ui, at: k, for: "select", to: ref p, by: f64(s.row), as: f64(a.row))
+}
+
+/// Posts `activate` for grid `k`'s cell at view row `row`, display column `d`.
+void uiGridActivate(ref Ui ui, at i64 k, for i64 row, by i64 d, to ref Platform p) uses alloc {
+    uiGridPost(ref ui, at: k, for: "activate", to: ref p, by: f64(row), as: f64(uiGridModel(ref ui, at: k, for: d)))
+}
+
+/// A key or text event for focused grid `k` (R13, R15, R57): true when the grid used it. Keys that are not the grid's
+/// (Tab, Space, ⌫, ⌘⌫, a command's chord) pass on.
+bool uiGridKey(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p) uses alloc {
+    let g = uiGridShape(ref ui, at: k)
+    if e.kind == .text {
+        return false if g.mode != .rows || e.cmd || e.ctrl || !uiGridFindText(e.text)
+        let ns = e.inputNs > 0 ? e.inputNs : HandlerBudget.now()
+        let now = ns / 1000000
+        let prefix = GridSelect.typed(e.text, to: ui.grids[k].findPrefix, from: ui.grids[k].findAt, at: now)
+        ui.grids[k].findPrefix = prefix
+        ui.grids[k].findAt = now
+        p.post(PlatformEvent { kind: .control, key: "find", text: prefix, source: Access.key(ui.grids[k].id) })
+        return true
+    }
+    return false if e.kind != .key
+    if !ui.grids[k].arrowsSelect && g.mode == .rows && g.rows > 0 {
+        if let t = uiGridCursorKey(e.key, at: ui.grids[k].selection.active.row, for: g) {
+            return false if t == ui.grids[k].selection.active.row
+            ui.grids[k].selection.active = GridCell { row: t, col: 0 }
+            ui.grids[k].selection.anchor = GridCell { row: t, col: 0 }
+            uiGridSelected(ref ui, at: k, to: ref p)
+            return true
+        }
+    }
+    let res = GridSelect.key(ref ui.grids[k].selection, by: e.key, for: g)
+    return false unless res.handled
+    if res.scroll != 0 {
+        let _ = ui.scrollKey(ui.grids[k].id, from: e, to: ref p)
+        return true
+    }
+    let a = ui.grids[k].selection.active
+    if res.post == .activate {
+        uiGridActivate(ref ui, at: k, for: a.row, by: a.col, to: ref p)
+    } else if res.post == .contextMenu {
+        uiGridPost(ref ui, at: k, for: "contextMenu", to: ref p, by: f64(a.row), as: f64(uiGridModel(ref ui, at: k, for: a.col)))
+    }
+    uiGridSelected(ref ui, at: k, to: ref p) if res.changed
+    return true
+}
+
+/// Whether `text` starts or extends a type-select prefix: printable, and not a lone space (R57 leaves Space to the
+/// app).
+bool uiGridFindText(string text) {
+    return false if text.length == 0 || text == " "
+    for b in text.bytes {
+        return false if b < 32 || b == 127
+    }
+    return true
+}
+
+/// With `setArrowsSelect(false)` (R57): the row ↑ ↓ Home End PageUp PageDown (and ⌘↑ ⌘↓) move the active row to, the
+/// selection kept; null for any other key (⇧ with them extends as usual).
+i64? uiGridCursorKey(string key, at i64 active, for GridShape g) {
+    var chord = key
+    chord = "home" if key == "cmd-up"
+    chord = "end" if key == "cmd-down"
+    let moves = chord == "up" || chord == "down" || chord == "home" || chord == "end" || chord == "pageup"
+        || chord == "pagedown"
+    return null unless moves
+    return uiListKey(chord, at: active, for: g.rows, by: g.page)
+}
+
+/// Where window point (`x`, `y`, points) falls in grid `k`, by the last frame's geometry.
+GridHit uiGridHit(ref Ui ui, at i64 k, from f64 x, by f64 y) {
+    let f = ui.pipeline.layout.factor
+    let b = ui.grids[k].box
+    return ui.grids[k].geo.hit(x * f - f64(b.x), at: y * f - f64(b.y))
+}
+
+/// A primary press in grid `k` (R11, R12, R18): on a cell a click, ⇧-click (extends), ⌘-click (toggles a row or adds a
+/// cell), and a plain double click posts `activate`; a press on a cell starts a drag that extends. On a header a sort
+/// (`.rows`) or a column select (`.cells`); on the gutter a row select (`.cells`). A divider is left to the resize.
+void uiGridPress(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p) uses alloc {
+    let h = uiGridHit(ref ui, at: k, from: e.x, by: e.y)
+    let g = uiGridShape(ref ui, at: k)
+    let how = e.shift ? GridPress.shift : (e.cmd ? GridPress.cmd : GridPress.plain)
+    if h.kind == .header {
+        if g.mode == .rows {
+            let m = uiGridModel(ref ui, at: k, for: h.col)
+            uiGridPost(ref ui, at: k, for: "sort", to: ref p, by: f64(m), as: 0.0) if m >= 0
+            return
+        }
+        uiGridSelected(ref ui, at: k, to: ref p) if GridSelect.column(ref ui.grids[k].selection, at: h.col, by: how, for: g)
+        return
+    }
+    if h.kind == .gutter {
+        uiGridSelected(ref ui, at: k, to: ref p) if GridSelect.row(ref ui.grids[k].selection, at: h.row, by: how, for: g)
+        return
+    }
+    return if h.kind != .cell
+    let c = GridCell { row: h.row, col: h.col }
+    var changed = false
+    if e.shift {
+        changed = GridSelect.extend(ref ui.grids[k].selection, to: c, for: g)
+    } else if e.cmd {
+        changed = GridSelect.toggle(ref ui.grids[k].selection, at: c, for: g)
+    } else {
+        changed = GridSelect.click(ref ui.grids[k].selection, at: c, for: g)
+        ui.gridDrag = k
+    }
+    uiGridSelected(ref ui, at: k, to: ref p) if changed
+    if e.clicks == 2 && !e.shift && !e.cmd {
+        ui.gridDrag = -1
+        uiGridActivate(ref ui, at: k, for: h.row, by: h.col, to: ref p)
+    }
+}
+
+/// The pointer dragged with the button held after a press on grid `k`'s cell: the selection extends to the cell
+/// under it (R12), held to the rows and columns at the edges.
+void uiGridDrag(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p) uses alloc {
+    let h = uiGridHit(ref ui, at: k, from: e.x, by: e.y)
+    return if h.kind != .cell
+    let g = uiGridShape(ref ui, at: k)
+    if GridSelect.extend(ref ui.grids[k].selection, to: GridCell { row: h.row, col: h.col }, for: g) {
+        uiGridSelected(ref ui, at: k, to: ref p)
+    }
+}
+
+/// A copy of `s`, its lists too.
+GridSelection uiGridSelectionCopy(ref GridSelection s) uses alloc {
+    return GridSelection { active: s.active, anchor: s.anchor, ranges: s.ranges.copy(), bits: s.bits.copy(),
+                           bitset: s.bitset, rangeMax: s.rangeMax }
+}

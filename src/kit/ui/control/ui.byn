@@ -125,6 +125,8 @@ public struct Ui {
     f64 splitGrab = 0.0
     /// The bar whose thumb the primary pointer is dragging, -1 for none, and where in the thumb it took hold.
     i64 dragging = -1
+    /// The grid (slot in `grids`) a primary press on a cell is dragging a selection in; -1 for none (spec 017 R12).
+    i64 gridDrag = -1
     f64 grab = 0.0
     /// A scroll model changed since the bars were last laid out.
     bool scrollDirty = true
@@ -394,6 +396,63 @@ public struct Ui {
         let k = gridAt(grid)
         return if k < 0
         grids[k].reveal = cell
+    }
+
+    /// Grid `grid`'s selection (R12), a copy: its active cell, anchor and ranges (or row bitset) over view rows and
+    /// display columns. Read it with `GridSelect.rowSelected`, `cellSelected` and `count`.
+    public GridSelection gridSelection(ref this, NodeId grid) uses alloc {
+        let k = gridAt(grid)
+        return GridSelection {} if k < 0
+        return uiGridSelectionCopy(ref grids[k].selection)
+    }
+
+    /// Sets grid `grid`'s selection to `sel`, normalized and held to the counts of the last frame (R12, R14); posts
+    /// nothing (the app did it) and scrolls nothing.
+    public void setSelection(ref this, NodeId grid, to move GridSelection sel) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0
+        grids[k].selection = move sel
+        let g = uiGridShape(ref this, at: k)
+        GridSelect.clamp(ref grids[k].selection, for: g)
+        grids[k].dirty = true
+    }
+
+    /// Makes cell `cell` (view row, display column) grid `grid`'s active cell and only selection, scrolling the least
+    /// that shows it on the next frame; gives the grid keyboard focus unless `takeFocus` is false. Posts nothing (the
+    /// app did it: the answer to `find`, R15). A row below 0 clears the selection.
+    public void focusCell(ref this, NodeId grid, at GridCell cell, bool takeFocus = true) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0
+        focus(grid, by: true) if takeFocus
+        let g = uiGridShape(ref this, at: k)
+        var s = GridSelection { rangeMax: grids[k].selection.rangeMax }
+        if cell.row >= 0 && g.rows > 0 {
+            let _ = GridSelect.click(ref s, at: cell, for: g)
+        }
+        grids[k].selection = move s
+        grids[k].dirty = true
+        let a = grids[k].selection.active
+        grids[k].reveal = GridCell { row: a.row, col: grids[k].mode == .rows ? i64(-1) : a.col } if a.row >= 0
+    }
+
+    /// Toggles view row `row` of `.rows` grid `grid` in its selection, making it the active row (R57: the app maps
+    /// Space, as the prototype's `x`, to this). Posts `select`; false when `row` is outside the rows.
+    public bool toggleRow(ref this, NodeId grid, at i64 row, to ref Platform p) uses alloc {
+        let k = gridAt(grid)
+        return false if k < 0 || row < 0
+        let g = uiGridShape(ref this, at: k)
+        return false if row >= g.rows
+        let changed = GridSelect.toggle(ref grids[k].selection, at: GridCell { row: row, col: 0 }, for: g)
+        uiGridSelected(ref this, at: k, to: ref p) if changed
+        return changed
+    }
+
+    /// Whether ↑ ↓ Home End PageUp PageDown move the selection with the active row (the default, as Finder and
+    /// NSTableView) or, `false`, only the active row (R57); ⇧ still extends from the anchor.
+    public void setArrowsSelect(ref this, NodeId grid, to bool on) {
+        let k = gridAt(grid)
+        return if k < 0
+        grids[k].arrowsSelect = on
     }
 
     /// The slot in `grids` of `node`; -1 when it is not a grid.
@@ -697,8 +756,10 @@ public struct Ui {
         return k >= 0 ? fields[k].field.revision : 0
     }
 
-    /// The focused row of list `list`; -1 for none.
+    /// The focused row of list `list` (or the active view row of grid `list`); -1 for none.
     public i64 activeRow(NodeId list) {
+        let gk = gridAt(list)
+        return grids[gk].selection.active.row if gk >= 0
         let k = listAt(list)
         return k < 0 ? -1 : lists[k].active
     }
@@ -707,10 +768,15 @@ public struct Ui {
     /// rows the last frame counted; below 0 clears the selection), scrolling the least that shows it. Posts nothing
     /// (the app did it). While the list has focus, the focused row's node carries the focused flag, so the published
     /// accessibility tree names the row as the focused element. The scroll is held to the range of the last layout.
-    public void focusRow(ref this, NodeId list, at i64 index) uses alloc {
+    /// On a grid it is `focusCell` at the row (spec 017); `takeFocus` false moves the row without taking focus.
+    public void focusRow(ref this, NodeId list, at i64 index, bool takeFocus = true) uses alloc {
+        if gridAt(list) >= 0 {
+            focusCell(list, at: GridCell { row: index, col: 0 }, takeFocus: takeFocus)
+            return
+        }
         let k = listAt(list)
         return if k < 0
-        focus(list, by: true)
+        focus(list, by: true) if takeFocus
         var x = index
         x = lists[k].count - 1 if lists[k].count > 0 && x >= lists[k].count
         x = -1 if x < 0
@@ -736,7 +802,9 @@ public struct Ui {
     }
 
     /// Whether row `index` of list `list` is selected.
-    public bool rowSelected(NodeId list, at i64 index) {
+    public bool rowSelected(ref this, NodeId list, at i64 index) {
+        let gk = gridAt(list)
+        return GridSelect.rowSelected(ref grids[gk].selection, at: index) if gk >= 0
         let k = listAt(list)
         return k >= 0 && inSelection(k, at: index)
     }
@@ -1926,6 +1994,10 @@ public struct Ui {
                 dragTo(e, to: ref p)
                 return true
             }
+            if gridDrag >= 0 && gridDrag < grids.length {
+                uiGridDrag(ref this, at: gridDrag, from: e, to: ref p)
+                return true
+            }
             if splitDrag >= 0 {
                 dragSplit(e, to: ref p)
                 return true
@@ -1985,6 +2057,8 @@ public struct Ui {
     /// behaviour used it. An ancestor gives only the keys of a scroll view, bar, divider or list.
     bool keyFor(ref this, NodeId n, from PlatformEvent e, to ref Platform p, by bool own = true) uses alloc {
         let kind = behaviour(n)
+        let gk = own ? gridAt(n) : i64(-1)
+        return true if gk >= 0 && !(table.flag(.disabled, for: n) catch true) && uiGridKey(ref this, at: gk, from: e, to: ref p)
         return scrollKey(n, from: e, to: ref p) if kind == .scroll || kind == .range
         return splitKey(n, from: e, to: ref p) if kind == .split
         return listKey(n, from: e, to: ref p) if kind == .list
@@ -2768,6 +2842,10 @@ public struct Ui {
             pressList(n, at: e, to: ref p)
             return true
         }
+        if gridAt(n) >= 0 {
+            uiGridPress(ref this, at: gridAt(n), from: e, to: ref p)
+            return true
+        }
         if behaviour(n) == .press || behaviour(n) == .toggle {
             armed = n
             setFlag(.pressed, for: n, to: true)
@@ -2777,6 +2855,10 @@ public struct Ui {
 
     /// Letting go over the control the press armed performs it; anywhere else cancels it.
     bool pointerUp(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        if gridDrag >= 0 {
+            gridDrag = -1
+            return true
+        }
         if dragging >= 0 {
             setFlag(.pressed, for: bars[dragging].id, to: false)
             dragging = -1
