@@ -66,9 +66,12 @@ Inputs:
 ### Caret, affinity, split caret, and navigation (Phase 1)
 
 - **2026-12-19, owner decision (decision 010):** R3's split caret is dropped. R4 is replaced by "logical moves,
-  browser placement; per-paragraph direction": ←/→ pass one grapheme in memory order (mapped by the caret line's
-  direction, as Chromium does), the caret is drawn at Chromium's spot (the leftmost of the byte's two edges), and each
-  paragraph takes its direction from its first strong character. A3 and A4 below are superseded by this.
+  browser placement; per-paragraph direction": ←/→ pass one grapheme in memory order (mapped by the text's
+  direction, its first strong character; amended the same day: Chromium maps by the caret line's, which loops at a
+  paragraph of the other direction), the caret is drawn at Chromium's spot (the leftmost of the byte's two edges), and
+  each paragraph takes its direction from its first strong character. A paragraph with no strong character (an empty
+  one too) is LTR and left-aligned, as in Chromium; it does not follow the paragraph before. A3 and A4 below are
+  superseded by this.
 - **R3 — Caret affinity and split caret at direction boundaries.**
   `TextField` tracks `CaretAffinity` (`upstream` or `downstream`) alongside `caret`.
   - When `caret` sits at a logical byte shared by two adjacent runs of different embedding levels (a run boundary), it has two visual positions: the **primary caret** (at the edge of the run matching the current affinity / typing direction) and the **secondary caret** (at the edge of the opposite run).
