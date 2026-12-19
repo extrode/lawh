@@ -25,6 +25,17 @@ sections that apply; drop the empty ones rather than leaving them blank.
   (`shape(text, at: size, for: family, rtl:, to:)`), as does `IPlatformHost.shape`; `Platform.shapeRun` takes an
   optional `family:`. The fake backend logs a non-system family as `shape-in <family> <size> <rtl> <text>`; the
   `shape` line is unchanged.
+- Modals at the top (Dalil's ask): `ui.setOverlayPlacement(box, to: .top, by: 8.0)` puts an overlay a fixed offset
+  below the window's top edge (8 points by default, as VS Code's quick open), centred across and growing down, the
+  same in RTL; `.anchored` is the old placement. A command palette no longer has to sit mid-window.
+- List context menus (Dalil's ask): a right press, ⌃-press, ⇧F10 or the menu key on `ui.list` posts `contextMenu`
+  as the grid does (x the row, -1 below the rows; y 0, or -1 below the rows); a press on an unselected row selects it
+  alone first. `ui.rowRect(list, at: row)` gives a list row's rect in window points, scroll counted.
+- Files on the clipboard (Dalil's ask): `p.copyFiles(paths)` puts one `public.file-url` item per path on the
+  pasteboard (and the paths, one per line, as text), so Finder pastes them; `p.pastedFiles()` reads the file URLs
+  back (Finder's ⌘C included), `p.clipboardHasFiles()` tells cheaply whether there are any (menu enabling), and
+  `p.clipboardChanges()` is the pasteboard's `changeCount`. The pasteboard has no cut flag (Finder has none): an app
+  that moves on paste keeps its own. Fake, scripted and stdio backends keep the files in memory.
 - Split view collapse (asked by Dalil and Midad): `ui.setCollapsed(split, pane: 1, to: true)` collapses pane 0 (first)
   or 1 (second) and `ui.collapsed(split, pane: 1)` reads it. A collapsed pane takes no room and no focus (focus in it
   moves to the divider), the divider sits at that edge, and the pane keeps its share of the room, which restoring

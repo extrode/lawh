@@ -53,6 +53,10 @@ scripted backends record each as a line in `calls`:
 | `wantTicks(on)` | `ticks on`, `ticks off` | idle wakes (every 0.1 s) give `tick`; a change of `isKeyWindow` gives `focus`. A driven window is never key: it sends `focus in` once |
 | `clipboard(primary)` → string | `clipboard general\|primary` | `NSPasteboard generalPasteboard` `stringForType:` `public.utf8-plain-text`; `primary` gives "" (macOS has no primary selection) |
 | `setClipboard(s, primary)` | `set-clipboard general\|primary[ <hex UTF-8>]` | `clearContents`, `setString:forType:` `public.utf8-plain-text`; `primary` does nothing |
+| `copyFiles(paths)` | `copy-files[ <hex UTF-8 path>…]` | `clearContents`, `writeObjects:` one `NSPasteboardItem` per path holding `public.file-url` (`NSURL fileURLWithPath:` `absoluteString`), the first also the paths, one per line, as `public.utf8-plain-text`. No cut flag: Finder has none; an app that moves on paste keeps its own marker |
+| `pastedFiles()` → paths | `pasted-files` | `readObjectsForClasses: @[NSURL] options: @{NSPasteboardURLReadingFileURLsOnlyKey: @YES}`, each URL's `path` |
+| `clipboardHasFiles()` → bool | (not recorded) | `canReadObjectForClasses:options:` as above; reads no item |
+| `clipboardChanges()` → count | (not recorded) | `changeCount`; the fake counts its own general-clipboard writes |
 | `setPointer(shape)` | `pointer arrow\|text\|hidden` | `NSCursor arrowCursor`/`IBeamCursor` `set`; `hidden` is `setHiddenUntilMouseMoves:YES` |
 | `settings()` → `PlatformSettings` | `settings` | `doubleClickInterval` from `+[NSEvent doubleClickInterval]`; `doubleClickDistance`, `blinkOn`, `blinkOff`, `blinkTimeout` 0 (not read yet). With no window, what `setSettings` gave (all 0 by default) |
 
