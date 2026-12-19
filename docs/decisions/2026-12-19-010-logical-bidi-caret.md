@@ -1,7 +1,7 @@
 # 010 — Logical bidi caret, browser placement (2026-12-19)
 
 **Decision (owner):** in `TextField` and the text view, on every platform and convention, caret moves in mixed
-Arabic/Latin text follow modern browsers (Chromium, measured: `testdata/caret/*.json`, `tools/caret-compare/chromium-probe.py`).
+Arabic/Latin text follow modern browsers (Chromium, measured: `testdata/caret/*.json`, `tools/caret-compare/browser-probe.py`).
 
 - ←/→ pass one grapheme in memory order. The arrow's direction comes from the caret line's paragraph: → is forward in
   an LTR paragraph, backward in an RTL one (a "\n" is one grapheme, so the caret crosses lines). ⌥←/⌥→ and ⇧-moves

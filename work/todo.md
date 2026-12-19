@@ -274,3 +274,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Text view ⇥ inserts a tab; no way to move focus out by keyboard (⌃⇥ as in AppKit?).
 - Text view ⌘→ on `x\tسلام` stays at byte 17 instead of the line end.
 - Text view starts with no caret; the first arrow only places it at byte 0.
+- Caret in RTL text: → is backward now (decision 010 amended); Firefox logical (`bidi.edit.caret_movement_style` 0) makes → forward always. Owner to choose (docs/research/caret-engines-2026-12-19.md, fix/bidi-arrow-loop)
+- Playwright's WebKit hangs inside a key press on `ab سلام cd\nسلام` (← from byte 14, and ⌥→ from 0); check Safari with `tools/caret-compare/caret-test.html` and report to WebKit if it hangs too (fix/bidi-arrow-loop)
+- Text view `textRtl` reads up to 64 KB on every arrow press when the text has no strong character in its first chunks; cache it by revision if it shows in a profile (fix/bidi-arrow-loop)
