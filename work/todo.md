@@ -268,3 +268,5 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Grid: hover (`uiGridHover`) not called from mouseMove yet (017 T14a); cells shaped by `UiGridShaper` stand-in until the native shaper lands.
 - 10M first screen still misses (decision 009); the shared-prefix tails (`domTail`) could also serve `GridOrder.build` and chunk min/max skips.
 - Wrapped reveal fixed (175dd1e), two gaps left: inside a long line's chunk the caret's row is the chunk's first row (later rows unshaped); a caret over a viewport away is counted out of view, so reveal skips the row walk.
+- Grid text sort on Windows and Linux is byte order (no collator): "Zoe" before "apple", "file10" before "file2". Use ICU there too (Windows 10 1903+ ships `icu.dll`; Linux `libicuuc`), or the platform's own compare (L054 evidence, 2026-12-19).
+- Grid ties on macOS differ from Finder: "Apple" before "apple", "file02" before "file2". Break ICU ties at tertiary strength, lowercase first, and shorter digits first, to match `localizedStandardCompare` (L054 evidence).
