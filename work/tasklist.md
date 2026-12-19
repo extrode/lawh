@@ -115,3 +115,6 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 - [ ] C1 Bidi arrow style: OS default (macOS visual) + user setting for logical; one preference for fields, text view
   and grid editors; caret-walk test in both styles (visual: screen positions once, one way, no loop) — done when: the
   native field tests pass unchanged, both styles walk every `CaretWalk.texts()` text, and the playground has the toggle
+- [ ] C2 Text view per decision 014: tabs on wrapped rows measure from the row's start edge (LTR and RTL); multi-copy in
+  document order, empty skipped; M ≠ N paste puts the whole clipboard at each caret; ⌃⌫ deletes only the last mark
+  (as the field and NSTextView, todo line) — done when: tests for each, goldens updated, `bayan test` green
