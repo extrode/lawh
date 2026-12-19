@@ -203,6 +203,14 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   one byte → `?` or a control picture) without moving any offset.
 - R7 **Fonts.** One family and size per view with fallback (Arabic, CJK, emoji) as Lawh labels; styles change
   weight and italics only when the family has them at the same advance width, or the line is re-laid (R20).
+  The family, size and line height are the computed style of the view's `text` part (`textInput.textview::part(text)
+  { font-family: ui-monospace; font-size: 12px; line-height: 1.5 }`); the default look gives the system font at
+  15 px, line height 1.4667 (22 px rows). Rows are the line height rounded to whole points. The first name of the
+  family list is used: `system-ui`, `sans-serif` and `-apple-system` are the system UI font, `ui-monospace` and
+  `monospace` the system monospaced font (`NSFont.monospacedSystemFont` on macOS), any other name the family by name.
+  The family reaches the platform through `ITextShaper.shape(…, at: size, for: family, …)` and
+  `Platform.shapeRun(…, family:)`; the host keeps one font per family and size. A new font drops the line cache, so
+  every visible line shapes again with it.
 
 ### Carets and selections
 - R8 **Selection set.** The view holds the live selections: a list of `Selection`, a primary index, kept sorted,
