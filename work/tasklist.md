@@ -103,7 +103,7 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 
 - [ ] D1 Grid takes an app's cells (`ICells` holding a `List`; BYN3004/3005) — blocks Dalil M2 — lead-b4h4
 - [ ] D2 Grid header click → `sort` (017 T19); keys, mouse, `activate`, active row, multi-select wired (T20); T20b — lead-b4h4
-- [ ] D3 F1–F12 chords; `ui.selectRange`/`selectAll` on a field; `ui.setPlaceholder`; `Chord.display` — builder-6ws9
+- [x] D3 F1–F12 chords; `ui.selectRange`/`selectAll` on a field; `ui.setPlaceholder`; `Chord.display` — builder-6ws9
 - [ ] D4 P2 after doc 022's API choice: grid tree rows, styled spans in cells and labels, label ellipsis + middle
   truncation, image decode off the UI thread + file icons, multi-row inline edit, command registry (chords, about,
   group, enumeration), context menu at the pointer + native menu bar, list in a modal taking height, per-row look (T13a), tile view
