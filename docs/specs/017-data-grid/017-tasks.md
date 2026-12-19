@@ -129,9 +129,12 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   `activeRow`, `rowSelected` and `focusRow` (now with `takeFocus = true`) take a grid. The selection draws in the
   focused colour only while focus is in the grid, and is clamped when the row count changes (R14). Held-arrow repeat
   is drawn because each key dirties the bands; no frame-drop test (that is a screen check).
-- [ ] T20a Context menu: right click and ⌃-click, ⇧F10 and the context-menu key; select-first rule; `contextMenu`
+- [x] T20a Context menu: right click and ⌃-click, ⇧F10 and the context-menu key; select-first rule; `contextMenu`
   event with row and column (−1 off the cells). UiTest: right click on an unselected row selects it alone, on a
   selected row of three keeps all three. Proves R39.
+  Done: `Ui.gridContext` → `uiGridContext` (button 1 or ⌃ with button 0); `select` first when unselected, then
+  `contextMenu` (x view row, y model column; −1, −1 off the cells). A drag held past the top or bottom edge extends one
+  row per `wakeIn(60)` tick (`uiGridDragStep`), no tick loop.
 - [ ] T21 ⌘C and ⌘V through the platform clipboard (`copyTooLarge` over 1M cells, `paste` event). Proves R16, R17
   natively; records `copy_100k_ms`.
 - [ ] T22 `grid-edit.byn` on `UiField` as it is: overlaid field, begin rules per mode, `editBegin` / `editCommit` /
@@ -216,9 +219,21 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   Done: one `i32` arena for shown/next/scratch and the slabs, slab pool (at least 2 slabs: the tie column's and the
   shown one's), tieRank, packed build, runs bits by full key equality, reversal, fast path, one-pass arrange, view
   calls on `GridOrder` (no separate `GridOrderView` type). Not done: builds on the compute pool (T9a), 10M numbers.
-- [ ] T8c Upkeep: pending runs per frozen chunk, tick merges (tie column first, `tieRank` rewritten, then the shown
+- [x] T8c Upkeep: pending runs per frozen chunk, tick merges (tie column first, `tieRank` rewritten, then the shown
   column), key change by chunk copy, compaction and merge, stale columns rebuilt in place. Proves R48, L055 under
   random append and rename scripts; records the memory abandoned per rename on 0.5.6.
+  Done: `grow` keeps the view and leaves rows `built..<rows` pending per column; `renewNumber`/`renewText`/
+  `renewGroup` take chunks frozen since (and chunks a key change replaced) without dropping the order; `change(col,
+  at: ids)` queues key changes (a tie-column change re-places the rows in every cached column; past n/8 the column
+  is rebuilt in its slab); `GridNumberColumn.set`/`setRows` and `GridTextColumn.set` change keys by chunk copy. The
+  merge (in `build`, at the column's next arrange: the tie column first, `tieRank` rewritten) compacts, sorts the k
+  rows alone, places them by binary search from the back, and carries the runs bits; a `desc` slab is given back.
+  The view is held in `shown` (`holdView`) whenever its slab is dropped, rebuilt or the arena grows, so L056 holds
+  across appends and key changes. A tie column set anew now drops every order (stale ranks). Tests: L055 under
+  80 random append/rename scripts over three number columns (with evictions) and a text column; L056 with ops 3
+  and 4 on. Memory abandoned per rename on 0.5.6: the whole touched chunk (numbers ≤ 512 KB, text ≈ 2.9 MB at
+  24-byte keys). Not done: merge time at 1M with k = 10,000 is 22–27 ms headless (`merge_ms`, R48's ≤ 10 ms is for
+  the pool, T9a); pending rows are sorted at the merge, not per chunk at freeze; no n/8 eager merge of hidden columns.
 - [x] T8d `GridOrder.firstScreen` and `sortState` (decision 009), after T8 (and T8a for chunk
   order): one pass over every row with one or two bounded heaps (≤ 128) compared by (group ASC, key in direction,
   tie rank ASC) and a before-count, filter bits and group counts in the pass, chunks visited by bound and skipped
