@@ -718,6 +718,25 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   data.
 - R38 **Idle.** A still grid does nothing per frame (L003, L008, L011 hold) and uses no CPU between events.
 
+- R60 **Drag and drop** (Dalil ask #3). Off until `ui.setGridDrags(grid, to: true)`.
+  - *Source* (`.rows` mode): a plain press on a row and a move of 3 points (AppKit's threshold) posts `dragStart` (x the
+    pressed view row, y the selected count); the app answers `ui.beginDrag(paths, as: payload, for: ops, to: ref p)`.
+    A press on an unselected row selects it alone first; on a selected row the selection is kept, and a release with no
+    drag selects that row alone (Finder). ⇧/⌘ presses, presses off the rows and grids with drags off keep R12's range
+    drag and its past-edge autoscroll.
+  - *Target*: a drag over the grid posts `dragOver` (x the view row, -1 off the rows; y and `ops` the offered
+    operations; `alt`, `cmd` the modifiers), leaving posts `dragExit`, a drop posts `drop` (x the row, y the accepted
+    operation, `text` the paths one per line, `alt`, `cmd`). The app picks the operation (same volume → move, ⌥ copy,
+    ⌘ move: the app's call) and answers each `dragOver` with `ui.acceptDrop(grid, at: row, as: op, to: ref p)`: a ring
+    round that row (a folder) or, row -1, round the whole body; op 0 refuses and shows none. Over the first or last
+    whole row in view the grid reveals the next row each `dragOver`. `ui.draggedFiles()` and `ui.draggedPayload()` give
+    the drag's files and in-app payload from its enter. Operations are `PlatformDrag` bits: copy 1, move 2, link 4.
+  - *Platform*: `dragEnter`, `dragOver`, `dragExit`, `drop`, `dragEnd` events; `Platform.beginDrag`/`acceptDrag`;
+    script steps `drag-enter:XxY[@hex+hex]`, `[alt-|cmd-]drag-over:XxY`, `[alt-|cmd-]drop:XxY`, `drag-exit`,
+    `drag-end:<op>`. Headless, an enter with no files carries the drag `beginDrag` started (an in-app drag).
+    On macOS the drag out is native; drops on the window wait for Bayān callbacks (doc 001, "Drag and drop").
+    `ui.list` does not take drags yet.
+
 ## Laws (proposed, for `docs/laws/`)
 Created as `status: proposed`; the owner enacts them. Numbers follow L033.
 

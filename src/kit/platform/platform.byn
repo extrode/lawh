@@ -74,6 +74,41 @@ public enum EventKind {
     /// The view cancels the composition (Esc, a click, focus loss; spec 018 R16): the marked text is dropped, nothing
     /// is committed. Headless only.
     cancel
+    /// A drag from this app or another entered the window (spec 017 R60): `x`, `y` the pointer, `ops` the operations
+    /// the source offers (`PlatformDrag`), `alt`, `cmd` the modifiers held, `text` the dragged files' paths one per
+    /// line, `key` the in-app payload (`Platform.beginDrag`'s), "" from another app.
+    dragEnter
+    /// The drag moved over the window, or a modifier changed: as `dragEnter`.
+    dragOver
+    /// The drag left the window, or was cancelled over it.
+    dragExit
+    /// The drag was dropped on the window: as `dragEnter`, after `Platform.acceptDrag` accepted an operation.
+    drop
+    /// The drag this app started (`Platform.beginDrag`) ended: `ops` the operation done, 0 when it was refused.
+    dragEnd
+}
+
+/// The drag operation bits of `PlatformEvent.ops`, `Platform.beginDrag` and `Platform.acceptDrag`: copy 1, move 2,
+/// link 4 (`NSDragOperationCopy`, `Move`, `Link`).
+public struct PlatformDrag {
+    public static i64 copy() => 1
+    public static i64 relocate() => 2
+    public static i64 link() => 4
+    public static i64 all() => 7
+
+    /// The word of one operation `op` in event and call lines: `none copy move link`.
+    public static string word(i64 op) uses alloc {
+        return op == 1 ? "copy" : (op == 2 ? "move" : (op == 4 ? "link" : (op == 0 ? "none" : $"{op}")))
+    }
+
+    /// The operation of word `w`, the inverse of `word`; null for none.
+    public static i64? parse(string w) {
+        return 0 if w == "none"
+        return 1 if w == "copy"
+        return 2 if w == "move"
+        return 4 if w == "link"
+        return null
+    }
 }
 
 /// An input event. `key` names a key chord, `[ctrl-][alt-][shift-][cmd-]<key>` in that order: `<key>` is one of
@@ -120,6 +155,15 @@ public struct PlatformEvent {
     /// For `key`: the physical key, as the platform's virtual key code (macOS `keyCode`, kVK_ANSI_S is 1); -1 when not
     /// known (a script line, an event the kit made). Its line part is `code <n>`, last, written only when known.
     public i64       code = -1
+    /// For a drag event: the operations offered (`dragEnter`, `dragOver`, `drop`) or done (`dragEnd`), `PlatformDrag`
+    /// bits.
+    public i64       ops = 0
+
+    /// A drag event's files: `text` split at its newlines; none when empty.
+    public List<string> files() uses alloc {
+        return List<string>() if text == ""
+        return PlatformOptions.split(text, at: 10)
+    }
 
     /// The event as the event line that gives it (`key left`, `text 61`, `mouse down 40 60`, `mouse down 40 60 shift`,
     /// `mouse down 40 60 clicks 2 button 1`, `scroll 0 -12.5 at 40 60 precise cmd`, `resize 900 240`, `resize 900 240 rescale`, `tick 1.5`, `focus in`, `locale ar,en SA`, `quit`,
@@ -159,6 +203,15 @@ public struct PlatformEvent {
             case .unmark: return "unmark"
             case .commit: return $"commit {platformHex(text)}"
             case .cancel: return "cancel"
+            case .dragEnter or .dragOver or .drop: {
+                let word = kind == .dragEnter ? "enter" : (kind == .dragOver ? "over" : "drop")
+                let dragMods = $"{alt ? " alt" : ""}{cmd ? " cmd" : ""}"
+                let files = text != "" ? $" files {platformHex(text)}" : ""
+                let payload = key != "" ? $" payload {platformHex(key)}" : ""
+                return $"drag {word} {platformNumber(x)} {platformNumber(y)} ops {ops}{dragMods}{files}{payload}"
+            }
+            case .dragExit: return "drag exit"
+            case .dragEnd: return $"drag end {PlatformDrag.word(ops)}"
         }
     }
 
@@ -292,6 +345,9 @@ public interface IPlatformHost {
     /// `Platform.copyFiles`, `Platform.pastedFiles`, `Platform.clipboardHasFiles` and `Platform.clipboardChanges`.
     void copyFiles(ref this, List<string> paths) uses alloc
     List<string> pastedFiles(ref this) uses alloc
+    /// `Platform.beginDrag` and `Platform.acceptDrag`.
+    void beginDrag(ref this, List<string> paths, as string payload, for i64 ops) uses alloc
+    void acceptDrag(ref this, i64 op) uses alloc
     bool clipboardHasFiles(ref this) uses alloc
     i64 clipboardChanges(ref this) uses alloc
     void setPointer(ref this, PointerShape shape) uses alloc
@@ -390,6 +446,13 @@ public struct Platform {
     /// The file paths on the clipboard when there is no window (`copyFiles`), and how many times it changed.
     List<string> boardFiles = List<string>()
     i64 boardChanges = 0
+    /// Without a window: the drag `beginDrag` started (paths one per line, payload), the files and payload of the
+    /// last `dragEnter`, and the operation `acceptDrag` last accepted.
+    string dragFiles = ""
+    string dragPayload = ""
+    string enteredFiles = ""
+    string enteredPayload = ""
+    i64 dragAccepted = 0
     /// What `settings` gives when there is no window (`setSettings`).
     PlatformSettings given
     /// What `languages` and `region` give when there is no native host (`setLanguages`, a `locale` event line).
@@ -1041,6 +1104,68 @@ public struct Platform {
         boardChanges += 1
     }
 
+    /// Starts dragging the files at `paths` (absolute) out of the window, as a drag of Finder's (spec 017 R60): one
+    /// `public.file-url` item each, so Finder and other apps take them, the first also carrying `payload` (an in-app
+    /// string, "" for none) for a drop on this app; `ops` the operations offered (`PlatformDrag` bits). Call only while
+    /// the primary button is down, after the press that starts it (a grid's `dragStart`). The drag image is the files'
+    /// icons with AppKit's count badge. When it ends a `dragEnd` event gives the operation done. Without a window (fake,
+    /// scripted) the drag is kept: a later `drag enter` line with no files carries these paths and payload, so a test
+    /// drags between two controls of one window. Call `begin-drag <ops> <hex payload or -> [<hex path>…]`.
+    public void beginDrag(ref this, List<string> paths, as string payload, for i64 ops) uses alloc {
+        var line = StrBuf()
+        line.append($"begin-drag {ops} {payload == "" ? "-" : platformHex(payload)}")
+        for path in paths {
+            line.append($" {platformHex(path)}")
+        }
+        note(line.finish().copy())
+        if hostWindow() {
+            if let h = host {
+                h.beginDrag(paths, as: payload, for: ops)
+            }
+            return
+        }
+        dragFiles = paths.joined(by: "\n")
+        dragPayload = payload.copy()
+    }
+
+    /// Answers the last `dragEnter` or `dragOver`: the operation a drop there would do (one `PlatformDrag` bit), 0 to
+    /// refuse it. The pointer shows it (a plus for copy, an arrow for link); a refused drop slides back. Call
+    /// `accept-drag <op>`.
+    public void acceptDrag(ref this, i64 op) uses alloc {
+        note($"accept-drag {PlatformDrag.word(op)}")
+        dragAccepted = op
+        if hostWindow() {
+            if let h = host {
+                h.acceptDrag(op)
+            }
+        }
+    }
+
+    /// The operation `acceptDrag` last accepted, 0 for none.
+    public i64 acceptedDrag() => dragAccepted
+
+    /// A scripted drag event's files and payload: an enter with no files takes the drag `beginDrag` started here (an
+    /// in-app drag), a move or a drop the files and payload of its enter. A native host fills them itself.
+    void fillDrag(ref this, ref PlatformEvent e) uses alloc {
+        if e.kind == .dragEnter {
+            dragAccepted = 0
+            if e.text == "" && e.key == "" {
+                e.text = dragFiles.copy()
+                e.key = dragPayload.copy()
+            }
+            enteredFiles = e.text.copy()
+            enteredPayload = e.key.copy()
+        } else if e.kind == .dragOver || e.kind == .drop {
+            if e.text == "" && e.key == "" {
+                e.text = enteredFiles.copy()
+                e.key = enteredPayload.copy()
+            }
+        } else if e.kind == .dragEnd {
+            dragFiles = ""
+            dragPayload = ""
+        }
+    }
+
     /// The paths of the files on the clipboard (Finder's ⌘C, `copyFiles`), in order; empty when it holds none. Only
     /// file URLs count: a web link is not a file. Call `pasted-files`.
     public List<string> pastedFiles(ref this) uses alloc {
@@ -1312,7 +1437,8 @@ public struct Platform {
             emit("next")
             line = readLine() ?? return PlatformEvent { kind: .quit }
         }
-        let e = platformEvent(line) ?? panic($"kit.platform.nextEvent: unknown event `{line}`")
+        var e = platformEvent(line) ?? panic($"kit.platform.nextEvent: unknown event `{line}`")
+        fillDrag(ref e)
         if e.kind == .locale && e.key != "" && host is null {
             givenLanguages = platformTags(e.key)
             givenRegion = e.text
@@ -1395,6 +1521,33 @@ public PlatformEvent? platformEvent(string line) uses alloc {
         if i + 1 < f.length && f[i] == "button" {
             e.button = platformInt(f[i + 1], for: "button")
             panic($"kit.platform.nextEvent: button below 0 in `{line}`") if e.button < 0
+            i += 2
+        }
+        return e if i == f.length
+    }
+    return PlatformEvent { kind: .dragExit } if f.length == 2 && f[0] == "drag" && f[1] == "exit"
+    if f.length == 3 && f[0] == "drag" && f[1] == "end" {
+        return PlatformEvent { kind: .dragEnd, ops: PlatformDrag.parse(f[2]) ?? return null }
+    }
+    if f.length >= 6 && f[0] == "drag" && (f[1] == "enter" || f[1] == "over" || f[1] == "drop") && f[4] == "ops" {
+        let EventKind kind = f[1] == "enter" ? .dragEnter : (f[1] == "over" ? .dragOver : .drop)
+        var e = PlatformEvent { kind: kind, x: platformFloat(f[2], for: "x"), y: platformFloat(f[3], for: "y"),
+                                ops: platformInt(f[5], for: "operations") }
+        var i64 i = 6
+        if i < f.length && f[i] == "alt" {
+            e.alt = true
+            i += 1
+        }
+        if i < f.length && f[i] == "cmd" {
+            e.cmd = true
+            i += 1
+        }
+        if i + 1 < f.length && f[i] == "files" {
+            e.text = platformHexText(f[i + 1])
+            i += 2
+        }
+        if i + 1 < f.length && f[i] == "payload" {
+            e.key = platformHexText(f[i + 1])
             i += 2
         }
         return e if i == f.length

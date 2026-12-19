@@ -1,0 +1,130 @@
+import kit.platform
+import kit.ui.access
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.run
+
+// Spec 017 R60: a grid as a drag source and a drop target. Off until `Ui.setGridDrags(grid, true)`.
+//
+// Source: in `.rows` mode a plain press on a row arms a drag; a move past `gridDragThreshold` points posts `dragStart`
+// (x the pressed view row, y the selected row count), which the app answers with `Ui.beginDrag`. A press on an
+// unselected row selects it alone first (Finder); a press on a selected row keeps the selection, and selects the row
+// alone at the release when no drag started. ⇧ and ⌘ presses, and presses off the rows, select as before (R12).
+//
+// Target: the platform's `dragEnter`/`dragOver` over the grid post `dragOver` (x the view row under the pointer, -1
+// off the rows; y the operations the source offers; `alt`, `cmd` the modifiers); leaving it posts `dragExit`; a drop
+// posts `drop` (x the row, y the operation the app accepted, `text` the files one per line). The app answers each
+// `dragOver` with `Ui.acceptDrop`, which sets the drop highlight (a ring round the row, or round the whole grid for
+// row -1) and the operation. Over the first or last visible row the grid scrolls a row per `dragOver`.
+
+/// Points the pointer must move from a press before a drag starts (AppKit's drag threshold is about 3).
+const f64 gridDragThreshold = 3.0
+
+/// A plain press at view row `row` of grid `k`, `.rows` mode, drags on: arms the drag-out (true) or leaves the press
+/// to the range selection (false).
+bool uiGridArmOut(ref Ui ui, at i64 k, from PlatformEvent e, for i64 row, to ref Platform p) uses alloc {
+    return false if !ui.grids[k].drags || ui.grids[k].mode != .rows || e.shift || e.cmd || e.clicks != 1
+    let g = uiGridShape(ref ui, at: k)
+    let picked = GridSelect.rowSelected(ref ui.grids[k].selection, at: row)
+    if !picked && GridSelect.click(ref ui.grids[k].selection, at: GridCell { row: row, col: 0 }, for: g) {
+        uiGridSelected(ref ui, at: k, to: ref p)
+    }
+    ui.gridOut = k
+    ui.gridOutRow = row
+    ui.gridOutX = e.x
+    ui.gridOutY = e.y
+    ui.gridOutClick = picked
+    return true
+}
+
+/// A move with the button held after `uiGridArmOut`: past the threshold posts `dragStart` and ends the press.
+void uiGridMoveOut(ref Ui ui, from PlatformEvent e, to ref Platform p) uses alloc {
+    let k = ui.gridOut
+    let dx = e.x - ui.gridOutX
+    let dy = e.y - ui.gridOutY
+    return if dx * dx + dy * dy < gridDragThreshold * gridDragThreshold
+    ui.gridOut = -1
+    let g = uiGridShape(ref ui, at: k)
+    let count = GridSelect.count(ref ui.grids[k].selection, for: g)
+    uiGridPost(ref ui, at: k, for: "dragStart", to: ref p, by: f64(ui.gridOutRow), as: f64(count))
+}
+
+/// The release of an armed press that never dragged: a press on a selected row selects it alone now.
+void uiGridReleaseOut(ref Ui ui, to ref Platform p) uses alloc {
+    let k = ui.gridOut
+    ui.gridOut = -1
+    return unless ui.gridOutClick
+    let g = uiGridShape(ref ui, at: k)
+    if GridSelect.click(ref ui.grids[k].selection, at: GridCell { row: ui.gridOutRow, col: 0 }, for: g) {
+        uiGridSelected(ref ui, at: k, to: ref p)
+    }
+}
+
+/// A platform drag event (`dragEnter`, `dragOver`, `dragExit`, `drop`) at grid `k` (-1 when the pointer is over no
+/// grid taking drops): posts the grid's events and moves the drop highlight. True when a grid used it.
+bool uiGridDragEvent(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p) uses alloc {
+    if e.kind == .dragEnter {
+        ui.dragFiles = e.text.copy()
+        ui.dragPayload = e.key.copy()
+    }
+    let leaving = ui.dropGrid >= 0 && (ui.dropGrid != k || e.kind == .dragExit)
+    if leaving && ui.dropGrid < ui.grids.length {
+        let old = ui.dropGrid
+        uiGridSetDrop(ref ui, at: old, to: -2)
+        uiGridPost(ref ui, at: old, for: "dragExit", to: ref p, by: -1.0, as: 0.0)
+        ui.dropGrid = -1
+    }
+    return false if k < 0 || e.kind == .dragExit
+    ui.dropGrid = k
+    let h = uiGridHit(ref ui, at: k, from: e.x, by: e.y)
+    let row = h.kind == .cell ? h.row : i64(-1)
+    if e.kind == .drop {
+        let op = p.acceptedDrag()
+        uiGridSetDrop(ref ui, at: k, to: -2)
+        ui.dropGrid = -1
+        p.post(PlatformEvent { kind: .control, key: "drop", source: Access.key(ui.grids[k].id), x: f64(row),
+                               y: f64(op), text: e.text.copy(), alt: e.alt, cmd: e.cmd, ops: e.ops })
+        return true
+    }
+    p.post(PlatformEvent { kind: .control, key: "dragOver", source: Access.key(ui.grids[k].id), x: f64(row),
+                           y: f64(e.ops), alt: e.alt, cmd: e.cmd, ops: e.ops })
+    uiGridDropScroll(ref ui, at: k, for: row)
+    return true
+}
+
+/// Over the first or last whole row in view, reveals the row past it on the next frame (one row per `dragOver`).
+void uiGridDropScroll(ref Ui ui, at i64 k, for i64 row) {
+    return if row < 0
+    let h = ui.grids[k].geo.rowHeight
+    return if h <= 0.0
+    let frozen = ui.grids[k].geo.frozenRows
+    let top = ui.grids[k].geo.offsetBlock
+    let view = ui.grids[k].geo.height - ui.grids[k].geo.frozenHeight()
+    let first = frozen + i64((top + h - 1.0) / h)
+    let last = frozen + i64((top + view) / h) - 1
+    if row <= first && row > frozen {
+        ui.grids[k].reveal = GridCell { row: row - 1, col: -1 }
+    } else if row >= last && row + 1 < ui.grids[k].rowCount {
+        ui.grids[k].reveal = GridCell { row: row + 1, col: -1 }
+    }
+}
+
+/// Sets grid `k`'s drop highlight: a view row, -1 the whole grid, -2 none.
+void uiGridSetDrop(ref Ui ui, at i64 k, to i64 row) {
+    return if ui.grids[k].dropRow == row
+    ui.grids[k].dropRow = row
+    ui.grids[k].dirty = true
+}
+
+/// The drop highlight's ring for band `band` of a grid whose drop row is `row` (-1 the whole body, -2 none), the grid's
+/// content box at `box`; appended to the band's rects so the damage (R6) covers it.
+void uiGridDropRing(ref GridBandPaint bp, for GridBand band, through GridGeometry geo, at Rect box, by i64 row, as GridLook look) uses alloc {
+    return if row < -1 || band != .body
+    let body = GridPaint.pixels(geo.band(.body), at: box)
+    var r = body
+    if row >= 0 {
+        let c = GridPaint.pixels(geo.cell(row, at: 0), at: box)
+        r = Rect { x: body.x, y: c.y, w: body.w, h: c.h }
+    }
+    bp.band.rects.append(RectPrim { rect: r, fill: GridPaint.clear(), radius: 4, borderWidth: look.ringWidth, border: look.selection })
+}
