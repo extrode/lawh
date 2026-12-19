@@ -1,0 +1,568 @@
+// A prototype of design (d) in docs/architecture/022-app-api-we-love.md: an additive layer over today's Ui, kept beside
+// the example and out of src/kit, on Bayān 0.5.6. What it shows:
+//   - typed handles returned by builders (`Field`, `Label`, `Button`, `Check`, `Choice`, `Bar`), each wrapping a
+//     NodeId and offering only what its control can do;
+//   - change-tracked cells (`TextCell`, `BoolCell`, `F64Cell`) held in the View; a builder binds a node to a cell, and
+//     `sync`, once per frame, patches only the nodes of cells set since the last frame;
+//   - a keyed list (`Rows` + `each`): add, remove and rename patch only the rows they touch, and a row keeps its node;
+//   - a task (`Job`) whose progress and state feed cells;
+//   - typed actions with payloads (`.remove(key)`, a Bayān `union`).
+// Fallbacks for 0.5.6 (doc 022, "(d) as built"): monomorphic cells and one row type (no generic structs over the app
+// or generic methods), handles passed `ref v` (no capturing `ref` lambdas), `let _ =` (no `@discardable`), and one
+// app `Action` named directly (no `View<A>`).
+import lawh.kit.ui.access
+import lawh.kit.locale
+import lawh.kit.platform
+import lawh.kit.ui.control
+import lawh.kit.ui.node
+import lawh.kit.ui.render.contract
+import lawh.kit.ui.run
+
+/// User data shown as is (L027's verbatim). In the kit: `Text.raw`.
+Text raw(string s) uses alloc => Text.verbatim(s)
+
+/// A literal label. In the kit: a catalog key that falls back to the literal.
+Text literal(string s) uses alloc => Text.verbatim(s)
+
+// ---- Typed handles ----
+
+/// A text field: its text can be read.
+struct Field {
+    NodeId id
+    string text(View v) => v.ui.text(id)
+}
+
+/// A label: its text can be set.
+struct Label {
+    NodeId id
+    void set(ref View v, to string s) uses alloc => v.ui.setText(id, to: raw(s))
+}
+
+/// A button: it can be enabled or not.
+struct Button {
+    NodeId id
+    void enable(ref View v, to bool on) => v.ui.setEnabled(id, to: on)
+}
+
+/// A checkbox: its tick can be read.
+struct Check {
+    NodeId id
+    bool ticked(View v) => v.ui.ticked(id)
+}
+
+/// A one-choice list (Lawh has no picker).
+struct Choice {
+    NodeId id
+}
+
+/// A progress bar.
+struct Bar {
+    NodeId id
+}
+
+// ---- Cells ----
+
+/// A string cell: a slot in the View's store.
+struct TextCell {
+    i64 slot
+    string get(View v) => v.cells.texts[slot]
+    void set(ref View v, to string s) {
+        return if v.cells.texts[slot] == s
+        v.cells.texts[slot] = s
+        v.cells.textSet[slot] = true
+    }
+}
+
+/// A bool cell.
+struct BoolCell {
+    i64 slot
+    bool get(View v) => v.cells.bools[slot]
+    void set(ref View v, to bool b) {
+        return if v.cells.bools[slot] == b
+        v.cells.bools[slot] = b
+        v.cells.boolSet[slot] = true
+    }
+}
+
+/// A number cell.
+struct F64Cell {
+    i64 slot
+    f64 get(View v) => v.cells.nums[slot]
+    void set(ref View v, to f64 x) {
+        return if v.cells.nums[slot] == x
+        v.cells.nums[slot] = x
+        v.cells.numSet[slot] = true
+    }
+}
+
+/// What a binding writes into its node.
+enum Prop {
+    text
+    enabled
+    disabled
+    ticked
+    progress
+}
+
+struct Binding {
+    NodeId node
+    Prop prop
+    i64 slot
+}
+
+/// Every cell's value, whether it was set since the last sync, and the nodes bound to them.
+struct Cells {
+    List<string> texts = List<string>()
+    List<bool> textSet = List<bool>()
+    List<bool> bools = List<bool>()
+    List<bool> boolSet = List<bool>()
+    List<f64> nums = List<f64>()
+    List<bool> numSet = List<bool>()
+    List<Binding> bindings = List<Binding>()
+}
+
+// ---- Keyed rows ----
+
+/// Builds one row of a keyed list: `r` adds under the row's node; `title` is the row's own cell.
+type RowFn = (ref View, i64, TextCell) -> void uses alloc
+
+/// A keyed list of titled items: a handle into the View's store.
+struct Rows {
+    i64 slot
+
+    /// Appends an item; `sync` builds its row.
+    void add(ref View v, for i64 key, as string title) uses alloc {
+        v.lists[slot].keys.append(key)
+        v.lists[slot].titles.append(title)
+    }
+
+    /// Drops the item `key`; `sync` removes its row.
+    void remove(ref View v, for i64 key) uses alloc {
+        let i = v.lists[slot].find(key)
+        return if i < 0
+        v.lists[slot].keys.remove(from: i, until: i + 1)
+        v.lists[slot].titles.remove(from: i, until: i + 1)
+    }
+
+    /// Renames the item `key`; `sync` patches its row's title, the row keeps its node.
+    void rename(ref View v, for i64 key, to string title) uses alloc {
+        let i = v.lists[slot].find(key)
+        return if i < 0
+        v.lists[slot].titles[i] = title
+    }
+
+    i64 length(View v) => v.lists[slot].keys.length
+
+    /// The row node built for `key`, if any.
+    NodeId? node(View v, for i64 key) {
+        let l = v.lists[slot].built.length
+        for i in 0..l {
+            return v.lists[slot].nodes[i] if v.lists[slot].built[i] == key
+        }
+        return null
+    }
+}
+
+struct KeyedList {
+    NodeId box
+    RowFn row
+    List<i64> keys = List<i64>()
+    List<string> titles = List<string>()
+    /// What is on screen: a key, its row node and its title cell.
+    List<i64> built = List<i64>()
+    List<NodeId> nodes = List<NodeId>()
+    List<TextCell> cells = List<TextCell>()
+
+    i64 find(i64 key) {
+        for i in 0..keys.length {
+            return i if keys[i] == key
+        }
+        return -1
+    }
+}
+
+/// What one sync changed.
+struct Synced {
+    i64 patched = 0
+    i64 added = 0
+    i64 removed = 0
+}
+
+// ---- Choice rows (as api-a) ----
+
+struct Choices : IRows {
+    List<NodeId> lists = List<NodeId>()
+    List<string> items = List<string>()
+    List<i64> firsts = List<i64>()
+    List<i64> counts = List<i64>()
+
+    i64 slot(NodeId list) {
+        for i in 0..lists.length {
+            return i if lists[i] == list
+        }
+        return -1
+    }
+
+    public i64 count(NodeId list) {
+        let k = slot(list)
+        return k < 0 ? 0 : counts[k]
+    }
+
+    public void bind(ref Ui ui, for NodeId row, at i64 index) uses alloc {
+        let list = ui.table.parent(row) catch null
+        let content = list ?? ui.root
+        let owner = ui.table.parent(content) catch null
+        let k = slot(owner ?? ui.root)
+        return if k < 0
+        let words = items[firsts[k] + index]
+        let c = ui.table.firstChild(row) catch null
+        if c is null {
+            let _ = ui.label(literal(words), to: row)
+            return
+        }
+        ui.setText(c, to: literal(words))
+    }
+}
+
+// ---- The View ----
+
+/// A Ui with a current parent, an action per control, the cells and the keyed lists.
+struct View {
+    Ui ui
+    Choices choices = Choices {}
+    NodeId at
+    List<NodeId> acted = List<NodeId>()
+    List<Action> actions = List<Action>()
+    List<string> events = List<string>()
+    Cells cells = Cells {}
+    List<KeyedList> lists = List<KeyedList>()
+    List<NodeId> stack = List<NodeId>()
+
+    static View open() uses alloc {
+        let ui = Ui.makeDefault(by: GlyphSource.synthetic())
+        let root = ui.root
+        return View { ui: move ui, at: root }
+    }
+
+    NodeId keep(ref this, NodeId n, as string cls) uses alloc {
+        ui.table.addClass(n, to: Symbol.intern(cls)) catch {} if cls != ""
+        return n
+    }
+
+    NodeId act(ref this, NodeId n, for Action a, as string key) uses alloc {
+        acted.append(n)
+        actions.append(a)
+        events.append(key)
+        return n
+    }
+
+    void bind(ref this, NodeId n, as Prop prop, at i64 slot) uses alloc {
+        cells.bindings.append(Binding { node: n, prop: prop, slot: slot })
+        patch(cells.bindings[cells.bindings.length - 1])
+    }
+
+    // Cells
+
+    TextCell textCell(ref this, string value = "") uses alloc {
+        cells.texts.append(value)
+        cells.textSet.append(false)
+        return TextCell { slot: cells.texts.length - 1 }
+    }
+
+    BoolCell boolCell(ref this, bool value = false) uses alloc {
+        cells.bools.append(value)
+        cells.boolSet.append(false)
+        return BoolCell { slot: cells.bools.length - 1 }
+    }
+
+    F64Cell f64Cell(ref this, f64 value = 0.0) uses alloc {
+        cells.nums.append(value)
+        cells.numSet.append(false)
+        return F64Cell { slot: cells.nums.length - 1 }
+    }
+
+    // Builders
+
+    /// A box (`row` or `column`) holding what `body` adds.
+    NodeId box(ref this, NodeId n, by ((ref View) -> void) body) uses alloc {
+        let was = at
+        at = n
+        body(ref this)
+        at = was
+        return n
+    }
+
+    NodeId column(ref this, string cls = "", by ((ref View) -> void) body) uses alloc {
+        let n = keep(ui.column(to: at), as: cls)
+        return box(n, by: body)
+    }
+
+    NodeId row(ref this, string cls = "", by ((ref View) -> void) body) uses alloc {
+        let n = keep(ui.row(to: at), as: cls)
+        return box(n, by: body)
+    }
+
+    /// A label of `text`, or bound to `cell` (patched by `sync` when the cell changes).
+    Label label(ref this, string text = "", from TextCell? cell = null, string cls = "") uses alloc {
+        let n = keep(ui.label(literal(text), to: at), as: cls)
+        if let c = cell {
+            bind(n, as: .text, at: c.slot)
+        }
+        return Label { id: n }
+    }
+
+    Button button(ref this, string text, for Action action, string cls = "", bool enabled = true, BoolCell? enabledBy = null,
+                  BoolCell? disabledBy = null) uses alloc {
+        let t = literal(text)
+        let n = keep(ui.button(t, to: at), as: cls)
+        ui.setEnabled(n, to: enabled)
+        if let c = enabledBy {
+            bind(n, as: .enabled, at: c.slot)
+        }
+        if let c = disabledBy {
+            bind(n, as: .disabled, at: c.slot)
+        }
+        let _ = act(n, for: action, as: "press")
+        return Button { id: n }
+    }
+
+    Check checkbox(ref this, string text, for Action action, bool ticked = false, string cls = "") uses alloc {
+        let t = literal(text)
+        let n = keep(ui.checkbox(t, to: at), as: cls)
+        ui.setTicked(n, to: ticked)
+        let _ = act(n, for: action, as: "change")
+        return Check { id: n }
+    }
+
+    Field textField(ref this, string name, for Action submit, string text = "", string cls = "") uses alloc {
+        let t = literal(name)
+        let n = keep(ui.textField(t, to: at, text: text), as: cls)
+        let _ = act(n, for: submit, as: "submit")
+        return Field { id: n }
+    }
+
+    /// A one-choice list of `items`: its action comes with the chosen row as the index.
+    Choice choice(ref this, List<string> items, for Action action, i64 selected = -1, string cls = "") uses alloc {
+        let n = keep(ui.list(to: at, by: 24.0), as: cls)
+        choices.lists.append(n)
+        choices.firsts.append(choices.items.length)
+        choices.counts.append(items.length)
+        for s in items {
+            choices.items.append(s)
+        }
+        ui.focusRow(n, at: selected) if selected >= 0
+        let _ = act(n, for: action, as: "select")
+        return Choice { id: n }
+    }
+
+    /// A progress bar showing `cell` (0 through 1).
+    Bar progress(ref this, from F64Cell cell, string cls = "") uses alloc {
+        let n = keep(ui.progress(to: at), as: cls)
+        bind(n, as: .progress, at: cell.slot)
+        return Bar { id: n }
+    }
+
+    /// A keyed list in a new column: `row` builds each item's row, once; `sync` adds and removes rows by key and
+    /// patches titles, so the other rows keep their nodes (and focus).
+    Rows each(ref this, string cls = "", by RowFn row) uses alloc {
+        let n = keep(ui.column(to: at), as: cls)
+        lists.append(KeyedList { box: n, row: row })
+        return Rows { slot: lists.length - 1 }
+    }
+
+    // Swapping screens
+
+    /// Replaces `box` with a fresh, empty column in its place (as the last child of its parent), and makes it the parent
+    /// of what is added next, until `close()`; returns it. Bindings to the removed nodes go at the next sync.
+    NodeId refill(ref this, NodeId box) uses alloc {
+        let parent = ui.table.parent(box) catch null
+        ui.table.remove(box) catch {}
+        at = ui.column(to: parent ?? ui.root)
+        return at
+    }
+
+    void close(ref this) {
+        at = ui.root
+    }
+
+    /// Opens a column (or a row) that what is added next goes into, until `end()`: the builder-lambda form without a
+    /// lambda, for a body that assigns the app's handles (a lambda capturing them is BYN3002 on 0.5.6).
+    void begin(ref this, bool row = false, string cls = "") uses alloc {
+        stack.append(at)
+        at = keep(row ? ui.row(to: at) : ui.column(to: at), as: cls)
+    }
+
+    void end(ref this) uses alloc {
+        at = stack.removeLast()
+    }
+
+    // The frame
+
+    void patch(ref this, Binding b) uses alloc {
+        switch b.prop {
+            case .text: ui.setText(b.node, to: raw(cells.texts[b.slot]))
+            case .enabled: ui.setEnabled(b.node, to: cells.bools[b.slot])
+            case .disabled: ui.setEnabled(b.node, to: !cells.bools[b.slot])
+            case .ticked: ui.setTicked(b.node, to: cells.bools[b.slot])
+            case .progress: ui.setProgress(b.node, to: cells.nums[b.slot])
+        }
+    }
+
+    bool changed(Binding b) {
+        switch b.prop {
+            case .text: return cells.textSet[b.slot]
+            case .progress: return cells.numSet[b.slot]
+            default: return cells.boolSet[b.slot]
+        }
+    }
+
+    /// Once per frame: reconciles keyed lists, then patches the nodes of every cell set since the last sync.
+    Synced sync(ref this) uses alloc {
+        var s = Synced {}
+        for k in 0..lists.length {
+            reconcile(k, to: ref s)
+        }
+        var kept = List<Binding>()
+        for b in cells.bindings {
+            continue unless ui.table.contains(b.node)
+            if changed(b) {
+                patch(b)
+                s.patched += 1
+            }
+            kept.append(b)
+        }
+        cells.bindings = move kept
+        for i in 0..cells.textSet.length {
+            cells.textSet[i] = false
+        }
+        for i in 0..cells.boolSet.length {
+            cells.boolSet[i] = false
+        }
+        for i in 0..cells.numSet.length {
+            cells.numSet[i] = false
+        }
+        return s
+    }
+
+    void reconcile(ref this, i64 k, to ref Synced s) uses alloc {
+        // Rows whose key is gone.
+        var i = 0
+        while i < lists[k].built.length {
+            if lists[k].find(lists[k].built[i]) >= 0 {
+                i += 1
+                continue
+            }
+            ui.table.remove(lists[k].nodes[i]) catch {}
+            lists[k].built.remove(from: i, until: i + 1)
+            lists[k].nodes.remove(from: i, until: i + 1)
+            lists[k].cells.remove(from: i, until: i + 1)
+            s.removed += 1
+        }
+        // New keys get a row (appended: this prototype keeps insertion order); old keys get their title.
+        for j in 0..lists[k].keys.length {
+            let key = lists[k].keys[j]
+            let title = lists[k].titles[j]
+            var at = -1
+            for b in 0..lists[k].built.length {
+                at = b if lists[k].built[b] == key
+            }
+            if at >= 0 {
+                lists[k].cells[at].set(ref this, to: title)
+                continue
+            }
+            let cell = textCell(title)
+            let n = ui.row(to: lists[k].box)
+            lists[k].built.append(key)
+            lists[k].nodes.append(n)
+            lists[k].cells.append(cell)
+            let f = lists[k].row
+            let was = this.at
+            this.at = n
+            f(ref this, key, cell)
+            this.at = was
+            s.added += 1
+        }
+    }
+
+    /// The action a control event stands for.
+    Action? action(PlatformEvent e) {
+        return null if e.kind != .control
+        for i in 0..acted.length {
+            return actions[i] if Access.key(acted[i]) == e.source && events[i] == e.key
+        }
+        return null
+    }
+}
+
+// ---- Tasks ----
+
+/// A counting job on the kit's `Task`, whose state feeds cells: `progress` (0 through 1) and `busy`. Monomorphic:
+/// one task type per app (no generic methods with more than one instance, doc 022 ask 3).
+type CountTask = run.Task<i64, i64>
+
+struct Job {
+    CountTask task
+    i64 total = 0
+    F64Cell progress
+    BoolCell busy
+
+    static Job make(ref View v) uses alloc {
+        return Job { task: CountTask.make(.replace), progress: v.f64Cell(), busy: v.boolCell() }
+    }
+
+    bool start(ref this, ref View v, for i64 n) uses alloc, suspend {
+        total = n
+        progress.set(ref v, to: 0.0)
+        busy.set(ref v, to: true)
+        return task.start(n)
+    }
+
+    /// Once per turn: moves the cells; the result when the job finished.
+    i64? poll(ref this, ref View v) uses alloc, suspend {
+        if let p = task.progress() {
+            progress.set(ref v, to: total > 0 ? f64(p) / f64(total) : 0.0)
+        }
+        var got = task.take()
+        return null if got.length == 0
+        busy.set(ref v, to: false)
+        return got[got.length - 1].value
+    }
+
+    bool running(View v) => busy.get(v)
+}
+
+/// What an app gives `runView`: it reacts to its own actions, looks at its jobs each turn, and hears what `sync` did.
+interface IApp {
+    void act(ref this, ref View v, for Action a, at i64 index) uses alloc, suspend
+    void turn(ref this, ref View v) uses alloc, suspend
+    void review(ref this, View v, as Synced s) uses alloc
+}
+
+/// The loop every app writes today, calling `app.act` for each action, `app.turn` each turn, then `sync` before the
+/// frame. `busy` keeps the loop turning (a running job).
+void runView<T>(ref Platform p, for ref View v, by ref T app, as BoolCell? busy = null) where T : IApp uses alloc, console, suspend {
+    var loop = UiLoop.make()
+    while true {
+        loop.endTurn()
+        var running = false
+        if let b = busy {
+            running = b.get(v)
+        }
+        let e = loop.next(ref p, busy: running)
+        break if e.kind == .quit
+        let _ = v.ui.handle(e, to: ref p)
+        let a = v.action(e)
+        if a is not null {
+            app.act(ref v, for: a, at: i64(e.x))
+        }
+        app.turn(ref v)
+        let s = v.sync()
+        app.review(v, as: s)
+        loop.frame()
+        // `uiFrame(ref v.ui, …, through: ref v.choices)` is BYN3005 (two refs into `v`): lend the rows out and back.
+        var rows = Choices { lists: v.choices.lists.take(), items: v.choices.items.take(), firsts: v.choices.firsts.take(), counts: v.choices.counts.take() }
+        control.uiFrame(ref v.ui, to: ref p, through: ref rows)
+        v.choices = Choices { lists: rows.lists.take(), items: rows.items.take(), firsts: rows.firsts.take(), counts: rows.counts.take() }
+    }
+    loop.flush(ref p)
+}
