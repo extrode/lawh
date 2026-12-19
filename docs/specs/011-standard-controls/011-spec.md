@@ -79,6 +79,10 @@ Standard set
   and checked state and its shortcut label.
 - R10 Focus: tab order, arrow-key movement inside groups (toolbars, tabs, menus, radio groups), focus trapped in a
   modal dialog and restored when it closes.
+- R10a (Dalil, 2026-12-20) An overlay is placed from its anchor (a modal on the window root in the middle of the
+  window) or, with `ui.setOverlayPlacement(box, to: .top, by: points)`, a fixed offset (8 points by default) below
+  the window's top edge, centred across it and growing down, the same in RTL: a command palette drops from the top as
+  VS Code's quick open does.
 
 Accessibility
 - R11 Accessibility data is modelled as capabilities (toggle, value, range, expand/collapse, selection, position in a

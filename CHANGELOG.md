@@ -12,6 +12,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Modals at the top (Dalil's ask): `ui.setOverlayPlacement(box, to: .top, by: 8.0)` puts an overlay a fixed offset
+  below the window's top edge (8 points by default, as VS Code's quick open), centred across and growing down, the
+  same in RTL; `.anchored` is the old placement. A command palette no longer has to sit mid-window.
 - List context menus (Dalil's ask): a right press, ⌃-press, ⇧F10 or the menu key on `ui.list` posts `contextMenu`
   as the grid does (x the row, -1 below the rows; y 0, or -1 below the rows); a press on an unselected row selects it
   alone first. `ui.rowRect(list, at: row)` gives a list row's rect in window points, scroll counted.
