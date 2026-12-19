@@ -82,6 +82,24 @@ Limits, each a line in `work/todo.md`: no IME composition (no `interpretKeyEvent
 resize (AppKit runs its own loop while the edge is dragged; needs Bayān callbacks). `scripts/native-check.sh`
 checks the backend against the stand-in host: equal shaping, and snapshot pixels equal away from glyph edges.
 
+### Drag and drop (spec 017 R60)
+
+- **Out**: `Platform.beginDrag(paths, as: payload, for: ops)` builds one `NSPasteboardItem` per file
+  (`public.file-url`, the first also `org.extrode.lawh.drag-payload`) in an `NSDraggingItem` framed with the file's
+  Finder icon (AppKit adds the count badge), and calls `beginDraggingSessionWithItems:event:source:` on the content
+  view with `NSApp.currentEvent`. Bayān 0.5.6 has no C callbacks, so the `NSDraggingSource` is an `NSTableView` made
+  for it and never shown: it answers the operation mask set with `setDraggingSourceOperationMask:forLocal:`. No
+  `dragEnd` comes from AppKit yet (it needs `draggingSession:endedAtPoint:operation:`).
+- **In**: needs `NSDraggingDestination` on the view (`draggingEntered:`, `draggingUpdated:`, `draggingExited:`,
+  `performDragOperation:`) and `registerForDraggedTypes: @[public.file-url]`: callbacks Bayān does not have. Until then
+  drops are headless only. The plan once callbacks land: each callback queues the event with the point, the
+  modifier flags, `draggingSourceOperationMask` and the file URLs read from `draggingPasteboard` (the `pastedFiles`
+  code on another pasteboard); `draggingUpdated:` returns the op `acceptDrag` last set (the app answers a turn late,
+  as AppKit polls again).
+- **Headless**: drag event lines `drag enter|over|drop X Y ops N [alt] [cmd] [files <hex>] [payload <hex>]`,
+  `drag exit`, `drag end <op>`; calls `begin-drag <ops> <hex payload or -> <hex path>…` and `accept-drag <op>`.
+  Needs a screen to check: the drag image, Finder taking the files, the session's operation.
+
 ## The stand-in transport (until P4)
 
 Lawh runs as a child of the host: Lawh's stdout carries calls, its stdin carries replies and events. Every
