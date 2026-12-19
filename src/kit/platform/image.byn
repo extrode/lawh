@@ -1,0 +1,283 @@
+// Image files and file icons as pixels (spec 011 R6a, R6b): ImageIO and NSWorkspace on macOS, a stand-in elsewhere.
+// Both are plain functions, not host calls, so a task's work can decode on the compute pool. The macOS externs sit in
+// `comptime if Target.os is .macos` blocks (as kit.io's save does), so Linux and Windows builds link.
+
+/// A decoded picture: `width` by `height` pixels, rows top to bottom, R, G, B, A bytes, alpha premultiplied (what
+/// `Ui.addImage` takes). `error` is "" when it decoded; else it names why not: `size` (an empty box asked), `open`
+/// (no such file, or not an image ImageIO reads), `decode`, `unsupported` (the stand-in reads PNG only).
+public struct DecodedImage {
+    public i32 width = 0
+    public i32 height = 0
+    public List<u8> pixels
+    public string error = ""
+
+    public static DecodedImage failed(string why) uses alloc => DecodedImage { pixels: List<u8>(), error: why }
+}
+
+/// The ImageIO decode with a stand-in. The stand-in (`stub`, and every OS but macOS) reads only a PNG's header and
+/// gives a flat grey picture of its size fitted to the box: deterministic, for tests and headless builds.
+public struct ImageFiles {
+    /// The largest side a decode or an icon gets, whatever is asked: 4096 pixels, 64 MB of RGBA.
+    public static i32 maxSide() => 4096
+
+    /// The picture in file `path` down-sampled (never up) to fit `width` by `height` pixels, aspect ratio kept, turned
+    /// upright by its EXIF orientation. JPEG, PNG, HEIC, GIF (first frame), TIFF and RAW (through ImageIO) on macOS.
+    /// ImageIO decodes straight to the thumbnail size, so a huge file is never decoded at full size. Safe off the UI
+    /// thread.
+    public static DecodedImage decode(string path, at i32 width, by i32 height, bool stub = false) uses alloc, fs {
+        let w = width > ImageFiles.maxSide() ? ImageFiles.maxSide() : width
+        let h = height > ImageFiles.maxSide() ? ImageFiles.maxSide() : height
+        return DecodedImage.failed("size") if w <= 0 || h <= 0
+        comptime if Target.os is .macos {
+            return imageDecodeNative(path, at: w, by: h) unless stub
+        }
+        return imageDecodeStub(path, at: w, by: h)
+    }
+
+    /// The system icon of the file, folder or app at `path` (`byType` false), or of a type (`byType` true: a UTI such
+    /// as `public.folder` or `public.jpeg`, or a filename extension such as `pdf`), `size` by `size` pixels. On macOS
+    /// NSWorkspace's `iconForFile:` / `iconForContentType:`, drawn from the representation that best fits `size`; the
+    /// stand-in (`stub`, other OSes) is a flat rounded-square placeholder. Call it on the UI thread.
+    public static DecodedImage icon(string of, at i32 size, bool byType = false, bool stub = false) uses alloc {
+        let s = size > ImageFiles.maxSide() ? ImageFiles.maxSide() : size
+        return DecodedImage.failed("size") if s <= 0
+        comptime if Target.os is .macos {
+            return imageIconNative(of, at: s, byType: byType) unless stub
+        }
+        return imageIconStub(at: s, byType: byType)
+    }
+
+    /// Where an `iw` by `ih` picture lands when down-sampled to fit `w` by `h`: never larger, at least 1 by 1.
+    public static (i32 width, i32 height) fitted(i32 iw, by i32 ih, at i32 w, as i32 h) {
+        return (width: 0, height: 0) if iw <= 0 || ih <= 0
+        return (width: iw, height: ih) if iw <= w && ih <= h
+        let sx = f64(w) / f64(iw)
+        let sy = f64(h) / f64(ih)
+        let s = sx < sy ? sx : sy
+        var fw = i32(f64(iw) * s + 0.5)
+        var fh = i32(f64(ih) * s + 0.5)
+        fw = 1 if fw < 1
+        fh = 1 if fh < 1
+        return (width: fw, height: fh)
+    }
+}
+
+/// A flat picture: every pixel `rgba` (0xRRGGBBAA, already premultiplied).
+DecodedImage imageFlat(i32 w, by i32 h, as u32 rgba) uses alloc {
+    var px = List<u8>()
+    for _ in 0..(i64(w) * i64(h)) {
+        px.append(u8((rgba >> 24) & 0xFF))
+        px.append(u8((rgba >> 16) & 0xFF))
+        px.append(u8((rgba >> 8) & 0xFF))
+        px.append(u8(rgba & 0xFF))
+    }
+    return DecodedImage { width: w, height: h, pixels: move px }
+}
+
+/// The stand-in decode: a PNG's IHDR size, fitted, as flat grey.
+DecodedImage imageDecodeStub(string path, at i32 w, by i32 h) uses alloc, fs {
+    let bytes = Io.readFile(path) catch return DecodedImage.failed("open")
+    return DecodedImage.failed("unsupported") if bytes.length < 24
+    let png = bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A
+    return DecodedImage.failed("unsupported") unless png
+    let iw = i32((i64(bytes[16]) << 24) | (i64(bytes[17]) << 16) | (i64(bytes[18]) << 8) | i64(bytes[19]))
+    let ih = i32((i64(bytes[20]) << 24) | (i64(bytes[21]) << 16) | (i64(bytes[22]) << 8) | i64(bytes[23]))
+    return DecodedImage.failed("decode") if iw <= 0 || ih <= 0
+    let f = ImageFiles.fitted(iw, by: ih, at: w, as: h)
+    return imageFlat(f.width, by: f.height, as: 0x808080FF)
+}
+
+/// The stand-in icon: a flat square, blue-grey for a type, grey for a path.
+DecodedImage imageIconStub(at i32 s, bool byType) uses alloc {
+    return byType ? imageFlat(s, by: s, as: 0x607090FF) : imageFlat(s, by: s, as: 0x909090FF)
+}
+
+/// CGGeometry.h `CGRect`, flat: four doubles, the same layout.
+@cLayout
+struct ImageCgRect {
+    f64 x
+    f64 y
+    f64 w
+    f64 h
+}
+
+comptime if Target.os is .macos {
+    @link(framework: "ImageIO")
+    extern c {
+        // CGImageSource.h
+        c_void*? CGImageSourceCreateWithURL(c_void* url, c_void*? options)
+        c_void*? CGImageSourceCreateThumbnailAtIndex(c_void* source, c_size index, c_void*? options)
+        c_void* kCGImageSourceCreateThumbnailFromImageAlways
+        c_void* kCGImageSourceCreateThumbnailWithTransform
+        c_void* kCGImageSourceThumbnailMaxPixelSize
+        c_void* kCGImageSourceShouldCacheImmediately
+    }
+    @link(framework: "CoreGraphics")
+    extern c {
+        @cName("CGImageGetWidth") c_size imageWidthOf(c_void* image)
+        @cName("CGImageGetHeight") c_size imageHeightOf(c_void* image)
+        @cName("CGContextDrawImage") void imageDraw(c_void* ctx, ImageCgRect rect, c_void* image)
+        @cName("CGContextSetInterpolationQuality") void imageInterpolation(c_void* ctx, c_int quality)
+        @cName("CGColorSpaceCreateWithName") c_void*? imageSpaceNamed(c_void* name)
+        c_void* kCGColorSpaceSRGB
+        @cName("CGColorSpaceRelease") void imageSpaceRelease(c_void* space)
+        @cName("CGBitmapContextCreate") c_void*? imageBitmap(u8* data, c_size width, c_size height, c_size bits, c_size row, c_void* space, c_uint info)
+        @cName("CGContextRelease") void imageContextRelease(c_void* ctx)
+        @cName("CGImageRelease") void imageRelease(c_void* image)
+    }
+    @link(framework: "CoreFoundation")
+    extern c {
+        @cName("CFURLCreateFromFileSystemRepresentation") c_void*? imageUrl(c_void*? alloc, readonly u8* path, c_long length, bool directory)
+        @cName("CFStringCreateWithBytes") c_void*? imageString(c_void*? alloc, readonly u8* bytes, c_long count, c_uint encoding, bool external)
+        @cName("CFNumberCreate") c_void*? imageNumber(c_void*? alloc, c_long type, readonly c_long* value)
+        @cName("CFDictionaryCreate") c_void*? imageDictionary(c_void*? alloc, readonly i64* keys, readonly i64* values, c_long count, c_void* keyCallBacks, c_void* valueCallBacks)
+        @cName("CFRelease") void imageCfRelease(c_void* object)
+        c_void* kCFBooleanTrue
+    }
+    @link(framework: "AppKit")
+    extern c {
+        @cName("objc_getClass") c_void* imageClass(cstr name)
+        @cName("sel_registerName") c_void* imageSelector(cstr name)
+        @cName("objc_autoreleasePoolPush") c_void* imagePoolPush()
+        @cName("objc_autoreleasePoolPop") void imagePoolPop(c_void* pool)
+        @cName("objc_msgSend") c_void* imageSend(c_void* receiver, c_void* selector)
+        @cName("objc_msgSend") c_void*? imageSendObj(c_void* receiver, c_void* selector, c_void* obj)
+        @cName("objc_msgSend") c_void*? imageSendRect(c_void* receiver, c_void* selector, ImageCgRect* rect, c_void*? ctx, c_void*? hints)
+    }
+    @link(framework: "UniformTypeIdentifiers")
+    extern c {
+        @cName("dlsym") c_void*? imageSymbol(c_void* handle, cstr name)
+    }
+}
+
+/// CFString.h `kCFStringEncodingUTF8`; CFNumber.h `kCFNumberLongType`; CGImage.h `kCGImageAlphaPremultipliedLast`
+/// (R, G, B, A bytes); CGContext.h `kCGInterpolationHigh`; dlfcn.h `RTLD_DEFAULT`.
+const u32 imageUtf8 = 0x08000100
+const i64 imageNumberLong = 10
+const u32 imagePremultipliedLast = 1
+const i32 imageInterpolationHigh = 3
+const i64 imageRtldDefault = -2
+
+/// Draws CGImage `image` into a new `w` by `h` RGBA bitmap: its pixels, or "" pixels when no bitmap could be made.
+DecodedImage imageRender(i64 image, at i32 w, by i32 h) uses alloc {
+    comptime if Target.os is .macos {
+        var px = List<u8>()
+        for _ in 0..(i64(w) * i64(h) * 4) {
+            px.append(0)
+        }
+        unsafe because "the bitmap writes w*h*4 bytes into px, which outlives it; image is a live CGImage" {
+            let space = imageSpaceNamed(kCGColorSpaceSRGB) ?? panic("kit.platform: no sRGB space")
+            let ctx = imageBitmap(px.mutableSpan().pointer, c_size(u64(w)), c_size(u64(h)), c_size(8), c_size(u64(w) * 4), space, c_uint(imagePremultipliedLast))
+            imageSpaceRelease(space)
+            let c = ctx ?? panic("kit.platform: no bitmap")
+            imageInterpolation(c, c_int(imageInterpolationHigh))
+            imageDraw(c, ImageCgRect { x: 0.0, y: 0.0, w: f64(w), h: f64(h) }, bitcast<c_void*>(image))
+            imageContextRelease(c)
+        }
+        return DecodedImage { width: w, height: h, pixels: move px }
+    } else {
+        panic("kit.platform: imageRender is macOS only")
+    }
+}
+
+/// ImageIO: a thumbnail of at most the box's longer side (EXIF orientation applied), drawn at the fitted size.
+DecodedImage imageDecodeNative(string path, at i32 w, by i32 h) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "every CF object made here is released here; the key and callback symbols are ImageIO's and CoreFoundation's" {
+            let pool = imagePoolPush()
+            let made = imageUrl(null, path.bytes.pointer, c_long(path.bytes.length), directory: false)
+            if made is null {
+                imagePoolPop(pool)
+                return DecodedImage.failed("open")
+            }
+            let url = made ?? panic("kit.platform: no CFURL")
+            let source = CGImageSourceCreateWithURL(url, null)
+            imageCfRelease(url)
+            if source is null {
+                imagePoolPop(pool)
+                return DecodedImage.failed("open")
+            }
+            let src = source ?? panic("kit.platform: no image source")
+            var side = List<c_long>()
+            side.append(c_long(i64(w > h ? w : h)))
+            let number = imageNumber(null, c_long(imageNumberLong), side.span.pointer) ?? panic("kit.platform: no CFNumber")
+            let keyCalls = imageSymbol(bitcast<c_void*>(imageRtldDefault), c"kCFTypeDictionaryKeyCallBacks") ?? panic("kit.platform: no kCFTypeDictionaryKeyCallBacks")
+            let valueCalls = imageSymbol(bitcast<c_void*>(imageRtldDefault), c"kCFTypeDictionaryValueCallBacks") ?? panic("kit.platform: no kCFTypeDictionaryValueCallBacks")
+            var keys = List<i64>()
+            keys.append(bitcast<i64>(kCGImageSourceCreateThumbnailFromImageAlways))
+            keys.append(bitcast<i64>(kCGImageSourceCreateThumbnailWithTransform))
+            keys.append(bitcast<i64>(kCGImageSourceShouldCacheImmediately))
+            keys.append(bitcast<i64>(kCGImageSourceThumbnailMaxPixelSize))
+            var values = List<i64>()
+            values.append(bitcast<i64>(kCFBooleanTrue))
+            values.append(bitcast<i64>(kCFBooleanTrue))
+            values.append(bitcast<i64>(kCFBooleanTrue))
+            values.append(bitcast<i64>(number))
+            let options = imageDictionary(null, keys.span.pointer, values.span.pointer, c_long(4), keyCalls, valueCalls) ?? panic("kit.platform: no CFDictionary")
+            let thumb = CGImageSourceCreateThumbnailAtIndex(src, c_size(0), options)
+            imageCfRelease(options)
+            imageCfRelease(number)
+            imageCfRelease(src)
+            if thumb is null {
+                imagePoolPop(pool)
+                return DecodedImage.failed("decode")
+            }
+            let image = thumb ?? panic("kit.platform: no thumbnail")
+            let f = ImageFiles.fitted(i32(i64(u64(imageWidthOf(image)))), by: i32(i64(u64(imageHeightOf(image)))), at: w, as: h)
+            let got = f.width > 0 ? imageRender(bitcast<i64>(image), at: f.width, by: f.height) : DecodedImage.failed("decode")
+            imageRelease(image)
+            imagePoolPop(pool)
+            return got
+        }
+    } else {
+        panic("kit.platform: imageDecodeNative is macOS only")
+    }
+}
+
+/// NSWorkspace's icon, drawn from its best representation for `s` pixels.
+DecodedImage imageIconNative(string of, at i32 s, bool byType) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the string is created and released here; the rest is autoreleased into the pool popped here" {
+            let pool = imagePoolPush()
+            let made = imageString(null, of.bytes.pointer, c_long(of.bytes.length), c_uint(imageUtf8), external: false)
+            if made is null {
+                imagePoolPop(pool)
+                return DecodedImage.failed("open")
+            }
+            let text = made ?? panic("kit.platform: no CFString")
+            let ws = imageSend(imageClass(c"NSWorkspace"), imageSelector(c"sharedWorkspace"))
+            var c_void*? icon = null
+            if byType {
+                let types = imageClass(c"UTType")
+                var kind = imageSendObj(types, imageSelector(c"typeWithIdentifier:"), text)
+                if kind is null {
+                    kind = imageSendObj(types, imageSelector(c"typeWithFilenameExtension:"), text)
+                }
+                if let k = kind {
+                    icon = imageSendObj(ws, imageSelector(c"iconForContentType:"), k)
+                }
+            } else {
+                icon = imageSendObj(ws, imageSelector(c"iconForFile:"), text)
+            }
+            imageCfRelease(text)
+            if icon is null {
+                imagePoolPop(pool)
+                return DecodedImage.failed("open")
+            }
+            let image = icon ?? panic("kit.platform: no icon")
+            var rect = List<ImageCgRect>()
+            rect.append(ImageCgRect { x: 0.0, y: 0.0, w: f64(s), h: f64(s) })
+            let proposed = imageSendRect(image, imageSelector(c"CGImageForProposedRect:context:hints:"), rect.mutableSpan().pointer, null, null)
+            if proposed is null {
+                imagePoolPop(pool)
+                return DecodedImage.failed("decode")
+            }
+            let cg = proposed ?? panic("kit.platform: no CGImage")
+            let got = imageRender(bitcast<i64>(cg), at: s, by: s)
+            imagePoolPop(pool)
+            return got
+        }
+    } else {
+        panic("kit.platform: imageIconNative is macOS only")
+    }
+}

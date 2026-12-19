@@ -67,6 +67,18 @@ Standard set
   the user asks for and accepts an app-adjusted offset back without visible jitter). Also in M2, with the shared
   overlay/popup facility they need (owner, 2026-12-11, for Midad's single-file editor): menu bar (native on macOS),
   context menu, dialog/alert, native open/save panels.
+- R6a Image files (2026-12-20, Dalil's ask): `ImageFiles.decode(path, at: w, by: h)` (kit.platform) gives RGBA8
+  premultiplied pixels of a file down-sampled (never up) to fit `w` by `h`, upright by its EXIF orientation, or an
+  error (`size`, `open`, `decode`, `unsupported`). macOS decodes with ImageIO's thumbnail call straight at that size
+  (JPEG, PNG, HEIC, GIF first frame, TIFF, RAW); no side exceeds `ImageFiles.maxSide()` (4096), so a huge file is
+  never decoded whole. It is a plain function, safe on the compute pool. Elsewhere, and with `stub`, a stand-in reads a
+  PNG's size and gives flat grey. `ImageLoader` (kit.ui.control) runs it as a task (`ImageDecodeWork` on
+  `serveCompute`), one load per image node (a new one cancels the old), bound to a view's `TaskScope` (closing it
+  drops the loads), and `apply` adds each picture and sets it on its node.
+- R6b File icons: `ImageFiles.icon(pathOrType, at: px, byType:)` is NSWorkspace's `iconForFile:` or
+  `iconForContentType:` (a UTI, else a filename extension) drawn at `px` pixels from the best representation; the
+  stand-in is a flat square. `FileIcons` (kit.ui.control) stores each (key, size) once in the window's image store.
+  QuickLook thumbnails (PDF, video) are not built: `QLThumbnailGenerator` answers through an ObjC block.
 - R7 M3 set: menu (non-native), dropdown/combo, tooltip, radio, toggle, slider, link, tabs, toolbar, virtualized
   tree, virtualized table, filterable list popup.
 - R7a Every control passes a key chord it does not use on to the focused owner, and control events reach the app
