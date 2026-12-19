@@ -1,6 +1,8 @@
 # what: Chromium reference for the caret (decision 010): headless Chromium, a pre-wrap contenteditable with
 #       unicode-bidi: plaintext; per case the glyph boxes and each step (byte, x, line, visual slot) for arrows and
-#       option-arrows. use: python3 tools/caret-compare/chromium-probe.py > out.json (Playwright, headless shell).
+#       option-arrows. use: python3 tools/caret-compare/chromium-probe.py [--out testdata/caret] [<css>] (Playwright,
+#       headless shell); --out writes <dir>/<case>.json, else one JSON object goes to stdout. A text ending in "\n" gets
+#       the <br> Chromium's own editing puts there, so its empty last line is drawn and reachable, as in a field.
 import json, sys
 from playwright.sync_api import sync_playwright
 EXE = "/Users/sy/Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell"
@@ -24,7 +26,7 @@ const s=getSelection();s.removeAllRanges();s.addRange(r)}"""
 def b(s, k): return len(s[:k].encode())
 
 def run(pg, text, start, keys):
-    pg.evaluate("(t)=>{document.getElementById('e').textContent=t}", text)
+    pg.evaluate("(t)=>{const e=document.getElementById('e');e.textContent=t;if(t.endsWith('\\n'))e.appendChild(document.createElement('br'))}", text)
     pg.focus("#e"); pg.evaluate(SET, start)
     g = pg.evaluate(GLYPHS)
     lines = {}
@@ -48,14 +50,21 @@ def run(pg, text, start, keys):
         pg.keyboard.press({"right": "ArrowRight", "left": "ArrowLeft", "aright": "Alt+ArrowRight", "aleft": "Alt+ArrowLeft"}[k]); rec(k)
     return {"glyphs": [[b(text, i), round(l, 1), round(r, 1), y] for i, l, r, y in g], "steps": steps}
 
+args = sys.argv[1:]
+outdir = None
+if args[:1] == ["--out"]: outdir, args = args[1], args[2:]
 out = {}
 with sync_playwright() as p:
     br = p.chromium.launch(executable_path=EXE)
-    pg = br.new_page(); pg.set_content(PAGE.replace("mode", sys.argv[1] if len(sys.argv) > 1 else ""))
+    pg = br.new_page(); pg.set_content(PAGE.replace("mode", args[0] if args else ""))
     for name, text in CASES:
         n = len(text)
         out[name] = {"text": text, "right": run(pg, text, 0, ["right"] * (n + 1) + ["left"] * (n + 1)),
                      "words": run(pg, text, 0, ["aright"] * 5 + ["aleft"] * 5)}
         out[name]["fromEnd"] = run(pg, text, n, ["left"] * (n + 1) + ["right"] * (n + 1))
     br.close()
-print(json.dumps(out, ensure_ascii=False))
+if outdir:
+    for name, case in out.items():
+        with open(f"{outdir}/{name}.json", "w") as f: f.write(json.dumps(case, ensure_ascii=False, indent=1))
+else:
+    print(json.dumps(out, ensure_ascii=False))
