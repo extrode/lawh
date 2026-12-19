@@ -121,7 +121,7 @@ o.setTie(col: 0)                    // the secondary key, ascending under either
 o.arrange(by: 1, descending: true, keep: filterBits, from: snapshot)   // snapshot: selection, anchor, active,
                                     //   edit, hover and top rows as model ids; -> a ticket, lands as an event
 o.frozen(chunk)                     // a key chunk froze (R45): its rows join the order at the next tick (R48)
-o.changed(rows: ids)                // keys of k rows changed: a rename (R48)
+o.change(col, at: ids)              // keys of k rows changed: a rename (R48); `changed` is BYN5001
 let v = o.view()                    // GridOrderView: rowKind, modelAt (data rows), groupAt, groupCount, viewOf
 let f = o.firstScreen(by: 1, descending: true, keep: filterBits, from: snapshot, rows: k)  // decision 009,
                                     //   pending re-review: the provisional first screen (ids, its view row, count)
