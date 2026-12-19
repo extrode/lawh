@@ -270,7 +270,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Wrapped reveal fixed (175dd1e), two gaps left: inside a long line's chunk the caret's row is the chunk's first row (later rows unshaped); a caret over a viewport away is counted out of view, so reveal skips the row walk.
 - Grid text sort on Windows and Linux is byte order (no collator): "Zoe" before "apple", "file10" before "file2". Use ICU there too (Windows 10 1903+ ships `icu.dll`; Linux `libicuuc`), or the platform's own compare (L054 evidence, 2026-12-19).
 - Grid ties on macOS differ from Finder: "Apple" before "apple", "file02" before "file2". Break ICU ties at tertiary strength, lowercase first, and shorter digits first, to match `localizedStandardCompare` (L054 evidence).
-- Text view ↓ ignores the right-edge offset of RTL lines: from byte 5 on line 0 it lands at the RTL line's start (byte 15), not under the caret (editor playground, 2026-12-19).
 - Text view ⇥ inserts a tab; no way to move focus out by keyboard (⌃⇥ as in AppKit?).
 - Text view ⌘→ on `x\tسلام` stays at byte 17 instead of the line end.
 - Text view starts with no caret; the first arrow only places it at byte 0.

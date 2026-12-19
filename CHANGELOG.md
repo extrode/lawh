@@ -56,6 +56,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Fixed
+- Text view ↑/↓ on wrapped text use the caret's x in view coordinates, so they land under the caret on right-aligned
+  (RTL) lines, both ways, and keep the goal x across several moves.
 - macOS typing hides the pointer once per burst instead of a WindowServer call per key, and a plain arrow key no
   longer resets the input view: the 3,103-event run fell from 2,113 to 1,589 ms (A/B, 5 rounds).
 - Typing and event handling: a window redraws only the frame's damage over the pixels it kept (the whole window
