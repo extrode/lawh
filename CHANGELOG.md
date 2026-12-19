@@ -85,6 +85,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
+- A focused grid or list acts on Return from a real Mac: the native platform sends plain Return (and ⇧Return) as the
+  text `"\n"`, which the grid dropped and the list ignored, so `activate` and `open` never fired.
+- `ui.setPlaceholder` draws inside its field wherever the field sits: text inputs are their own containing block (no
+  `position: relative` needed in the app), and the hint starts at the text's left edge on the text's baseline instead
+  of at the field's top-left corner.
 - Text view ⌃⌫ deletes only the last scalar of the canonical decomposition (é gives e), as the text field,
   instead of the whole character.
 - Grid reveal (`focusCell`, arrows, PageDown, `scrollToCell`) brings the row whole above the horizontal scroll bar,
