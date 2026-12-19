@@ -210,6 +210,11 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   except while editing. Moving reveals the active cell with the least scroll, whole above the horizontal bar (the
   rows end above the bar's room when the columns scroll sideways). Held arrows repeat at the system rate
   with every repeat drawn (no dropped frame).
+- R13a **Commands first.** A key chord bound to a command registered in `ui.commands` (enabled or not) is the
+  command's, not the focused grid's built-in binding: ⌘↑ bound to "enclosing folder" or ⌘A to the app's select-all
+  reach the app as a `command` event (or pass on, disabled) and the grid does not move. Unbound chords stay the
+  grid's (R13). This narrows spec 011 R7a (a control passes on only the chords it does not use) for grids, as
+  AppKit's menu key equivalents beat the table's keys.
 - R14 **Bounds.** After any input and any `rowsChanged`, `gridReset` or column change, the active cell and every range
   are inside the counts, and removed rows leave the selection (L038).
 - R15 **Type select.** In `.rows` mode, printable keys within 1 s of each other post `find` with the prefix so far;
