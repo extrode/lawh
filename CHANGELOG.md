@@ -12,6 +12,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Split view collapse (asked by Dalil and Midad): `ui.setCollapsed(split, pane: 1, to: true)` collapses pane 0 (first)
+  or 1 (second) and `ui.collapsed(split, pane: 1)` reads it. A collapsed pane takes no room and no focus (focus in it
+  moves to the divider), the divider sits at that edge, and the pane keeps its share of the room, which restoring
+  gives back. Dragging the divider (or its keys) from the collapsed edge restores the pane, as NSSplitView does.
 - Grid cells and header titles in bidi (spec 017 T14): each cell is one paragraph whose direction comes from its first
   strong character (else the grid's), shaped natively run by run, so Arabic joins and mixed text (`صورة الغلاف.jpeg`,
   digits, Latin inside Arabic) is in visual order; Latin and numbers in an RTL grid no longer draw reversed. A cut cell
@@ -93,6 +97,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
+- macOS: pasting text that starts with U+FEFF kept the BOM: `clipboard()` reads the pasteboard's UTF-8 bytes
+  (`dataForType:`), since `stringForType:` drops a leading BOM (Midad). A native test round-trips it through a private
+  pasteboard.
 - A focused grid or list acts on Return from a real Mac: the native platform sends plain Return (and ⇧Return) as the
   text `"\n"`, which the grid dropped and the list ignored, so `activate` and `open` never fired.
 - `ui.setPlaceholder` draws inside its field wherever the field sits: text inputs are their own containing block (no
