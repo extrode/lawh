@@ -112,7 +112,7 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 
 ## Caret (decision 012)
 
-- [ ] C1 Bidi arrow style: OS default (macOS visual) + user setting for logical; one preference for fields, text view
+- [x] C1 Bidi arrow style: OS default (macOS visual) + user setting for logical; one preference for fields, text view
   and grid editors; caret-walk test in both styles (visual: screen positions once, one way, no loop) — done when: the
   native field tests pass unchanged, both styles walk every `CaretWalk.texts()` text, and the playground has the toggle
 - [x] C2 Text view per decision 014: tabs on wrapped rows measure from the row's start edge (LTR and RTL); multi-copy in
