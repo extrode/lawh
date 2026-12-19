@@ -198,7 +198,8 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   at the text width; a wrapped line's rows are laid out with the whole line's bidi levels (Midad's `wrapLine`); a
   resize re-wraps without reshaping (009 R9's two tiers). Lines over 64 KB wrap by chunks (R13).
 - R6 **Tabs and controls.** Tab stops every `tabWidth` spaces from the row's start edge (Midad's tab cluster
-  widths, R5 of its plan); control characters and invalid UTF-8 draw as a visible stand-in (Midad's `shapeable`:
+  widths, R5 of its plan); a soft-wrapped row counts from its own start edge (left for LTR, right for RTL), not the
+  line's, as NSTextView does (decision 014); control characters and invalid UTF-8 draw as a visible stand-in (Midad's `shapeable`:
   one byte → `?` or a control picture) without moving any offset.
 - R7 **Fonts.** One family and size per view with fallback (Arabic, CJK, emoji) as Lawh labels; styles change
   weight and italics only when the family has them at the same advance width, or the line is re-laid (R20).
