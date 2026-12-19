@@ -72,6 +72,9 @@ Standard set
 - R7a Every control passes a key chord it does not use on to the focused owner, and control events reach the app
   through the platform's one event queue, tagged with the control they came from.
 - R8 Lists, trees and tables are virtualized: memory and per-frame work grow with the visible rows, not the total.
+- R8a (Dalil, 2026-12-20) A list row takes a context menu as a grid row does (017 R39): a right press, ⌃-press, ⇧F10
+  or the menu key posts `contextMenu` from the list (x the row, -1 below the rows; y 0, -1 below the rows), a press on
+  an unselected row selecting it alone first; `ui.rowRect(list, at: row)` places a menu under the row.
 - R9 A command registry shared by menus, toolbars, buttons and key bindings: one place holds a command's enabled
   and checked state and its shortcut label.
 - R10 Focus: tab order, arrow-key movement inside groups (toolbars, tabs, menus, radio groups), focus trapped in a
