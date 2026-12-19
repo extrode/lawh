@@ -56,6 +56,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Fixed
+- A focused text view has its caret at byte 0 from focus, so the first arrow moves it instead of only placing it.
 - Text view: ⌃⇥ and ⌃⇧⇥ move focus to the next and previous control (as in NSTextView), so the keyboard can leave a view
   whose ⇥ types a tab; `Ui.focusStep(by:)` is the traversal Tab already used.
 - Text view ⌘→ and ⌘← go to the line's end and start in memory by its base direction: on `x\tسلام` ⌘→ stayed at the
