@@ -1,6 +1,6 @@
 # Lawh app API: the recommended shape (review of 019, 021, 022)
 
-Status: **proposal**, 2026-12-19, rev 4. Nothing here is decided until the owner answers D1–D10 (§11). Additive
+Status: **proposal**, 2026-12-19, rev 5 (rev 4 + round 3: D10 amended, owner agrees with the push-back). Nothing here is decided until the owner answers D1–D10 (§11). Additive
 only: it does not change in-flight work, today's `Ui`/`NodeId` calls, or the `examples/api-*` gates.
 
 Revisions: rev 1 first review; rev 2 particles of 0.5.8 (§5) and testing (§8); rev 3 Lawh's round 1 notes; rev 4
@@ -270,10 +270,21 @@ markup v {
   go in the 0.5.8 rename pass. Shown with `Chord.display`. A `keys:` literal is parsed at compile time through ask 2
   (a literal converts to `Shortcut`), so an unknown key name is a compile error in L1 and L2 alike.
 - **Key routing (D10), one rule for grids, lists and fields:**
-  1. A chord bound to a command always wins over the focused control (extends 017 R13a beyond grids).
-  2. Copy, cut, paste, undo, redo and select-all are built-in commands that **act on the focused control** (AppKit's
-     first-responder model). A field keeps its editing behaviour without a second rule.
-  3. Anything not bound to a command (arrows, typing, Enter, Tab) goes to the focused control.
+  1. **Modifier tier: commands first.** ⌘ chords on macOS; Ctrl chords on Windows and Linux; F-keys everywhere. A
+     command bound to one wins over the focused control (extends 017 R13a beyond grids).
+     - Exception: on Windows and Linux, a Ctrl+Alt chord that produces a character on the current layout (AltGr)
+       goes to the control first. A `keys:` literal of `mod+alt+<letter or digit>` warns at compile time.
+     - On macOS `mod` is ⌘ only; Ctrl chords stay with the control (Emacs-style editing: ⌃A, ⌃E).
+     - A `keys:` literal that equals one of the OS's standard editing chords (⌘←, Ctrl+←, ⌥⌫…) warns at compile time:
+       binding it takes that edit away from every field.
+  2. **Everything else: control first, then bubble.** Plain keys, ⇧, ⌥ on macOS, Ctrl on macOS, Escape, Enter
+     and Tab go to the focused control. If it doesn't use the key, the key goes to its parents, then to commands.
+     A plain-key command (Dalil's Space for Quick Look) is a fallback: it fires on a list and never takes typing
+     from a field.
+  3. **Editing keys are commands.** Copy, cut, paste, undo, redo and select-all are built-in commands in the
+     modifier tier that act on the focused control (AppKit's first responder). Each control implements them
+     once, instead of keeping its own key table; the native Edit menu needs this anyway. New kit work: fields
+     move off their per-OS key tables, and the grid gains ⌘C.
 
 This covers Dalil's command registry ask.
 
@@ -381,6 +392,8 @@ BYN3004/3005 was a Lawh bug, fixed on dev 2026-12-19).
       allocates (L1 has no bindings). Unknown shortcut keys (ask 2) and missing accessible names (`requires`) do
       **not** count; L1 gets them too.
 
+   Lines are counted after running `bayan format` on both versions, without blank lines and comments.
+
    **Parity rule:** the L1 port updates in the same places L2's `sync` would (compare, then set). Allocations per
    keystroke and per idle frame must then be equal. If they differ, check first what the L1 code does differently,
    then the lowering. Neither side scores on it. If either criterion fails, L1 is the API and markup waits.
@@ -409,7 +422,7 @@ BYN3004/3005 was a Lawh bug, fixed on dev 2026-12-19).
 | D7 native look vs `class:` | (a) §7.4: layout on native controls (clamped), visuals on lookless only; (b) any property, falling back to drawn look; (c) `class:` on lookless only | **(a)** |
 | D8 translator context | (a) `context:` (gettext `msgctxt`); (b) dotted keys; (c) extracted comments | **(a)** |
 | D9 shortcut spelling | (a) `mod+s`, `cmd-s` as an alias for one release; (b) keep `cmd-s`; (c) both forever | **(a)** |
-| D10 key routing | (a) commands first; editing keys are commands that act on the focused control; (b) control first, then commands; (c) per-control rules (today) | **(a)** |
+| D10 key routing | (a) modifier chords (⌘ / Ctrl, F-keys) go to commands first, except AltGr; other keys go to the control, then bubble to commands; editing keys are commands acting on the focused control; (b) commands always first; (c) per-control rules (today) | **(a)** |
 
 ## 12. Replies to Lawh
 
@@ -443,7 +456,16 @@ BYN3004/3005 was a Lawh bug, fixed on dev 2026-12-19).
 | Command chord beats focused control (017 R13a) for one rule | Commands first; editing keys become commands acting on the focused control | §7.3, D10 |
 | D8 agreed | No change | |
 
-Open questions back to Lawh:
+### Round 3 (on rev 4)
+
+| Note | Answer | Where |
+|---|---|---|
+| Q1: mapping chain needs a kit change; plain data, built at launch, no allocation on landing | Agreed | §4.3, §10 step 2 |
+| Q2: editing keys are per-control today (field key tables, grid ⌘A, no ⌘C) | New kit work; the Edit menu needs it anyway | §7.3, §10 step 2 |
+| Q3: narrowed criterion and parity accepted; count lines after one formatter, without blank lines or comments | Adopted | §10 step 0 |
+| D10: only ⌘ chords beat the control (Space for Quick Look) | Adopted, plus AltGr exception and plain-key commands as bubbling fallback | §7.3, D10 |
+
+Open questions back to Lawh (round 2):
 
 1. §4.3: can `scope.byn` carry the captured mapping chain for a `critical` task (a list of maps, no allocation after
    launch), or does it need a kit change?
