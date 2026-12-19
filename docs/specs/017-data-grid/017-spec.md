@@ -137,6 +137,9 @@ Building and changing (on `Ui`, like `list`):
 field, for its existing setters). The frame call is `uiFrame(ref ui, to:, through: ref cells)` as for lists.
 Revision 2 adds `ICells.rowId` and `ui.gridReorder` (R58), `ui.rowLook(grid, name) -> i32`, `ui.gridIcon`, `ui.gridDotColors` (R52, R54),
 `ui.setArrowsSelect(grid, on)` (R57), and `ui.setEditColumn(grid, col)` and `ui.setEditInvalid(grid, on)` (R51).
+Columns in the API are model columns, as in the events: `focusCell`, `scrollToCell`, `ui.cellSelected(grid, at:)`
+and a `GridSelection`'s active cell and anchor (`gridSelection`, `setSelection`); only its ranges are display columns
+(a block of what the user sees). The kit converts at the boundary.
 
 What the user did comes back as `control` events (spec 011 R7a), `source` the grid: `select`, `activate` (x row,
 y col), `sort` (x model column), `columnResize`, `columnMove`, `editBegin`, `editCommit` (text, x, y), `editCancel`,
