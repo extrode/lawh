@@ -12,6 +12,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- `uiFrame(ref ui, to:, through: ref rows, for: ref cells)`: one frame for a window holding lists and grids, instead
+  of one frame per overload.
+- `ui.cellSelected(grid, at: GridCell)`: whether a cell (view row, model column) is selected.
+- Grid cursor look: a focused `.rows` grid rings its active row while that row is not selected (nothing selected, or
+  the cursor moved off the selection with `setArrowsSelect(false)`).
+- Grid type-select: a Space within 1 s of a running `find` prefix extends it ("my file"); a Space with no prefix
+  running stays the app's.
 - `CaretWalk` in the test kit: the mixed-direction texts and the check that one held arrow visits every caret
   position once and reaches an end (decision 010), for an app's own editor to run on the carets it gives.
 - Grid context menu from the pointer: a right click or ⌃-click posts `contextMenu` (x view row, y model column, −1 off
@@ -57,7 +64,16 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `Pipeline.frame` of 1,000 nodes and the input bench. Native: a driven gallery window of 3,103 events (peak
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
+### Changed
+- The grid's public API takes and gives model columns, as its events do: `focusCell`, `scrollToCell`, and a
+  `GridSelection`'s active cell and anchor (`gridSelection`, `setSelection`); its ranges stay display columns. The
+  display order is identity until column reorder (017 T18) lands, so no caller sees a different number today.
+- A key chord bound to a registered command (enabled or not) is the command's, not a focused grid's built-in binding:
+  ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
+
 ### Fixed
+- Grid reveal (`focusCell`, arrows, PageDown, `scrollToCell`) brings the row whole above the horizontal scroll bar,
+  and the rows are cut above the bar instead of painting under and below it.
 - A focused text view has its caret at byte 0 from focus, so the first arrow moves it instead of only placing it.
 - Text view: ⌃⇥ and ⌃⇧⇥ move focus to the next and previous control (as in NSTextView), so the keyboard can leave a view
   whose ⇥ types a tab; `Ui.focusStep(by:)` is the traversal Tab already used.

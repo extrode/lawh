@@ -137,6 +137,9 @@ Building and changing (on `Ui`, like `list`):
 field, for its existing setters). The frame call is `uiFrame(ref ui, to:, through: ref cells)` as for lists.
 Revision 2 adds `ICells.rowId` and `ui.gridReorder` (R58), `ui.rowLook(grid, name) -> i32`, `ui.gridIcon`, `ui.gridDotColors` (R52, R54),
 `ui.setArrowsSelect(grid, on)` (R57), and `ui.setEditColumn(grid, col)` and `ui.setEditInvalid(grid, on)` (R51).
+Columns in the API are model columns, as in the events: `focusCell`, `scrollToCell`, `ui.cellSelected(grid, at:)`
+and a `GridSelection`'s active cell and anchor (`gridSelection`, `setSelection`); only its ranges are display columns
+(a block of what the user sees). The kit converts at the boundary.
 
 What the user did comes back as `control` events (spec 011 R7a), `source` the grid: `select`, `activate` (x row,
 y col), `sort` (x model column), `columnResize`, `columnMove`, `editBegin`, `editCommit` (text, x, y), `editCancel`,
@@ -207,12 +210,19 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
 - R13 **Keys** (LTR; RTL in R30). ↑↓←→ move the active cell (`.rows`: ↑↓ move the row, ←→ scroll); ⇧ extends;
   ⌘↑ ⌘↓ first and last row; ⌘← ⌘→ first and last column; Home End PageUp PageDown as `UiList`; ⌘A all; Esc collapses
   to the active cell; Return posts `activate` or begins an edit (R21); Tab and ⇧Tab move focus out of the grid,
-  except while editing. Moving reveals the active cell with the least scroll. Held arrows repeat at the system rate
+  except while editing. Moving reveals the active cell with the least scroll, whole above the horizontal bar (the
+  rows end above the bar's room when the columns scroll sideways). Held arrows repeat at the system rate
   with every repeat drawn (no dropped frame).
+- R13a **Commands first.** A key chord bound to a command registered in `ui.commands` (enabled or not) is the
+  command's, not the focused grid's built-in binding: ⌘↑ bound to "enclosing folder" or ⌘A to the app's select-all
+  reach the app as a `command` event (or pass on, disabled) and the grid does not move. Unbound chords stay the
+  grid's (R13). This narrows spec 011 R7a (a control passes on only the chords it does not use) for grids, as
+  AppKit's menu key equivalents beat the table's keys.
 - R14 **Bounds.** After any input and any `rowsChanged`, `gridReset` or column change, the active cell and every range
   are inside the counts, and removed rows leave the selection (L038).
 - R15 **Type select.** In `.rows` mode, printable keys within 1 s of each other post `find` with the prefix so far;
-  the app answers with `focusCell`. The grid does not search the data.
+  the app answers with `focusCell`. The grid does not search the data. A Space starts no prefix (R57) but extends a
+  running one (within the 1 s), so "my file" can be typed.
 
 ### Copy and paste
 - R16 **Copy.** ⌘C puts the selection on the clipboard as TSV (UTF-8, LF rows, tab cells) in display column order,
