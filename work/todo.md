@@ -267,3 +267,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Text view catalogue test (`control-textview-catalogue`) compares against TextField on one start text, not the catalogue's own expected results.
 - Grid: hover (`uiGridHover`) not called from mouseMove yet (017 T14a); cells shaped by `UiGridShaper` stand-in until the native shaper lands.
 - 10M first screen still misses (decision 009); the shared-prefix tails (`domTail`) could also serve `GridOrder.build` and chunk min/max skips.
+- Wrapped reveal fixed (175dd1e), two gaps left: inside a long line's chunk the caret's row is the chunk's first row (later rows unshaped); a caret over a viewport away is counted out of view, so reveal skips the row walk.
