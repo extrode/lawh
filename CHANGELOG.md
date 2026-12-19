@@ -12,6 +12,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Grid context menu from the pointer: a right click or ⌃-click posts `contextMenu` (x view row, y model column, −1 off
+  the cells), first selecting an unselected row or cell alone; a drag held past the top or bottom edge extends the
+  selection one row per timed wake.
 - Function keys F1 to F12 on macOS: key events and command chords named `f1`…`f12` (`shift-f2`, `cmd-f5`), by hardware
   code, so they register as `ui.commands` shortcuts and press in UI scripts; one table (`Native.namedCodes`) serves the
   key map, `keyFor`, the driver and the script chord names.

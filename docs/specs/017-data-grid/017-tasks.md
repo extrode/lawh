@@ -129,9 +129,12 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   `activeRow`, `rowSelected` and `focusRow` (now with `takeFocus = true`) take a grid. The selection draws in the
   focused colour only while focus is in the grid, and is clamped when the row count changes (R14). Held-arrow repeat
   is drawn because each key dirties the bands; no frame-drop test (that is a screen check).
-- [ ] T20a Context menu: right click and ⌃-click, ⇧F10 and the context-menu key; select-first rule; `contextMenu`
+- [x] T20a Context menu: right click and ⌃-click, ⇧F10 and the context-menu key; select-first rule; `contextMenu`
   event with row and column (−1 off the cells). UiTest: right click on an unselected row selects it alone, on a
   selected row of three keeps all three. Proves R39.
+  Done: `Ui.gridContext` → `uiGridContext` (button 1 or ⌃ with button 0); `select` first when unselected, then
+  `contextMenu` (x view row, y model column; −1, −1 off the cells). A drag held past the top or bottom edge extends one
+  row per `wakeIn(60)` tick (`uiGridDragStep`), no tick loop.
 - [ ] T21 ⌘C and ⌘V through the platform clipboard (`copyTooLarge` over 1M cells, `paste` event). Proves R16, R17
   natively; records `copy_100k_ms`.
 - [ ] T22 `grid-edit.byn` on `UiField` as it is: overlaid field, begin rules per mode, `editBegin` / `editCommit` /
