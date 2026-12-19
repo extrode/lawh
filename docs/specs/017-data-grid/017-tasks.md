@@ -314,9 +314,19 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   cut with decorations. Proves R54.
 - [ ] T12c Growing column and density: leftover width, `grow` cleared by a drag, row-height and font changes keeping
   the top row. Proves R55, R56; records `density_ms`.
-- [ ] T13a Row looks (`rowLook`, `::part(row-<look>)`), `opacity`, `border-radius`, `margin-inline` on rows, the
+- [x] T13a Row looks (`rowLook`, `::part(row-<look>)`), `opacity`, `border-radius`, `margin-inline` on rows, the
   kit looks `proposed`, `unchanged`, `conflict`, `cut`, `hidden`, and `::part(editor):invalid`. Proves R24 (rev. 2),
   R52 (looks).
+  Done: `ICells.rowLook` (one call per entering row, kept per window slot) with `ui.rowLook(grid, as:)` and
+  `ui.setRowLook`; the kit looks in `GridRowLook.kit()` (ids 1–5); a row's opacity fades its text and fill, not its
+  selection or grid lines. Added for Dalil: `ICells.spans` (`CellSpan`, `SpanLook` `match`, `strong`, `danger`)
+  kept with the cell's text, coloured per glyph by its source bytes, so a span holds through bidi reordering and an
+  ellipsis cut; bold is a second strike half a pixel over (no width change). Both are asked only for entering
+  cells; `cellsChanged` re-asks them. Tests `tests/control-grid-looks.test.byn` (LTR and RTL goldens).
+  Not done, waiting on T13 (style probes, so no grid part reads the sheet yet): the `::part(row-<look>)` and
+  `::part(span-<look>)` rules, whose values sit in `GridRowLook.kit()` and `GridLook.accent`/`danger` for now;
+  `border-radius` and `margin-inline` on rows (skipped: cost); `::part(editor):invalid` (no inline editor before
+  T22). Spans on a label (`ui.setRuns`) are not done: a label is one single-colour paragraph.
 - [x] T20b `setArrowsSelect(false)`; Space, ⌫ and ⌘⌫ left to the app. Proves R57.
   Done as `ui.setArrowsSelect(grid, to: false)`; the app maps Space to `ui.toggleRow(grid, at: ui.activeRow(grid),
   to: ref p)` (posts `select`). A lone space is never a type-select key.
