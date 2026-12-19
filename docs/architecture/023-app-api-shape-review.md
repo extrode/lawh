@@ -543,7 +543,7 @@ the child up, skips dropped instances, and calls the generated map function by i
 
 **Q2, editing keys today.** Each control handles them itself. A field maps chords to `EditCommand`s through per-OS
 binding tables (`src/kit/ui/edit/bindings.byn`: `cmd-c|copy`, `cmd-v|paste`, `cmd-z|undo`, `cmd-a|selectAll`; Ctrl on
-Windows/GTK), the text view runs the same commands, and the grid takes ⌘A and ⌘C itself. There is no
+Windows/GTK), the text view runs the same commands, and the grid takes ⌘A itself (its ⌘C is 017 T21, not done). There is no
 first-responder command path yet, and the macOS menu bar (when it lands) has none to send `copy:` to. So D10 point 2
 is new kit work: built-in commands whose target is "the focused control", which each control answers through the
 `EditCommand` it already has. Small, and it is also what the native Edit menu needs.
