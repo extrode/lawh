@@ -1,7 +1,10 @@
 ---
 id: L055
 title: The kept order is a fresh sort
-status: proposed
+status: enacted
+enacted: 2026-12-19
+proof: tests/control-grid-order.test.byn
+check: bash scripts/check-law.sh L055
 kind: invariant
 scope: src/kit/ui/control/grid-order.byn
 ---

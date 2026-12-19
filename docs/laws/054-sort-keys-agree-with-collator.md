@@ -1,25 +1,25 @@
 ---
 id: L054
-title: Names sort like the system's file manager
-status: proposed
+title: Names sort in Lawh order
+status: enacted
+enacted: 2026-12-19
+proof: tests/control-grid-keys.test.byn
+check: bash scripts/check-law.sh L054
 kind: property
 scope: src/kit/ui/control/grid-keys.byn
 ---
 
 ## Statement
-There are two name orders, chosen by a setting (owner, 2026-12-19). **Lawh order** (default) is the same on every
-OS: ICU collation, numbers by value, ties lowercase first and shorter digit runs first. **System order** puts names
-in the order the platform's own file manager shows them for the same names and language: Finder on macOS, Explorer
-on Windows, Files on Linux, including their case, accent and punctuation rules. In both orders numbers go by value
-("file2" before "file10"), and ties break the same way every time, so the order never shuffles (spec 017 R45).
+In **Lawh order**, the default of the two name orders (owner, 2026-12-19; spec 017 R45), names sort the same way on
+every OS: ICU collation for the language, numbers by value ("file2" before "file10"), ties lowercase first and shorter
+digit runs first, and equal keys only for equal NFC texts, so the order never shuffles between refreshes.
 
-Proof oracles: Lawh order against `ucol_strcoll` plus the tie rules, on every OS; system order, on each platform's
-own machine, against `localizedStandardCompare:` (macOS), `StrCmpLogicalW` (Windows),
-`g_utf8_collate_key_for_filename` (GTK). Today's proof covers only `ucol_strcoll` on macOS (spec 017 T45a adds the rest).
+Proof oracle: `ucol_strcoll` plus the tie rules, over generated names (digit runs in several scripts, leading zeros,
+case, NFC and NFD accents). The **system order** (the platform's file manager's) is its own law, L057 (proposed),
+split from this one at enactment (owner: enact, 2026-12-19) because its proof needs each platform's machine (T45a).
 
 ## Counterexample looks like
-"file10" above "file2"; "Apple" above "apple" where Finder puts "apple" first; two names swapping places on every
-refresh; on Windows, "file-6.txt" before "file1.txt" where Explorer ignores the hyphen.
+"file10" above "file2"; "é" sorting apart from "é" (NFD); two names swapping places on every refresh.
 
 ## Evidence (2026-12-19)
 Real outputs from the three file managers and Lawh, on 33 names:

@@ -1,5 +1,10 @@
 # Decisions waiting on you (2026-12-19)
 
+**Answered 2026-12-19 evening (owner):** §1 is settled by decision 010 (logical caret, no split caret; in the build).
+§3: L055 enacted; L054 enacted for Lawh order, its system-order half split into L057 (proposed, needs each
+platform's machine); L056 needs its proof tests first (`/prove`), then it is enacted. §4: done, the Linux gate runs
+on ghosthive; bt01 and WSL on the two Windows machines are spare Linux hosts. §5: the owner needs more time on the API.
+
 The analysis is Neon's, checked against the code. Each item ends with the default I'll use if you say nothing.
 
 ## 1. TextField split caret (spec 015 R3/R4)
