@@ -286,6 +286,9 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
   table): `sort_cached_ms`, `sort_reverse_ms`, `sort_fresh_ms`, `first_rows_ms`, `full_load_ms`,
   `sort_after_load_ms`, `stream_dropped_frames`, cold and warm; Flat's own load and sort recorded as `app: flat`.
   Gate: R44, R50. Hands-on items 7 and 8.
+- [ ] T45a Two sort orders (R45, owner 2026-12-19): ICU on Windows (`icu.dll`) and Linux (`libicuuc`) instead of
+  the byte fallback; Lawh order's tie rules (lowercase first, shorter digits first); `GridSortOrder.system` via each
+  OS's file-manager compare; L054 proof against the evidence names on each OS.
 - [ ] T27a Handoff to Dalil on the board: key chunks beside `entries`, frozen as the listing streams (R45);
   `Arrangement` → `GridOrder` calls (R44's split) and `rowId` = `modelAt`; selection as grid rows instead of a
   `List<string>` of names, kept across reorders by R58; `RenamePlan` asked per visible row for the preview column;

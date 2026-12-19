@@ -336,6 +336,12 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     apps through their own declarations; Bayān's FFI does the same). Fallback: CFString ranks built on the pool
     after the load, slower to first sort (plan, Risks).
   - Keys agree with `ucol_strcoll` under the same attributes and are total (L054).
+  - **Two orders (owner, 2026-12-19).** `GridSortOrder.lawh` (default) is the ICU order above, the same on every
+    OS, with ties broken lowercase first and shorter digit runs first so it agrees with Finder where Finder is sane.
+    `GridSortOrder.system` matches the platform's file manager instead: `localizedStandardCompare:` (macOS),
+    `StrCmpLogicalW` (Windows), `g_utf8_collate_key_for_filename` (GTK). Keys for `.system` are ranks from one
+    comparison sort per frozen chunk, merged (slower; R46 still holds). The app exposes the choice as a setting.
+    Evidence: `docs/assets/research/sort-order-2026-12-19/`.
 - R46 **Column cache in a fixed buffer pool.**
   - **What a cached column holds.** `asc`: its ascending order (`i32` per row) by (group, key, tie rank); `runs`: one
     bit per row, set where a new (group, key) starts; optionally `desc`, the descending order, when that column
