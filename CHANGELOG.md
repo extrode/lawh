@@ -12,6 +12,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- A single-line field scrolls horizontally to its caret (spec 011 R6, asked by Dalil), as NSTextField: the caret stays
+  in view, 4 points from the edge, when typing, arrowing, after `ui.selectRange`/`ui.selectAll` and dragging a
+  selection past the edge; a field without focus shows its start (the right edge of right-to-left text). Clicks map
+  through the scroll. Look goldens `field-scroll-ltr`/`field-scroll-ar`.
 - Label truncation follow-ups (spec 011 R6b): `white-space: nowrap` alone keeps a label on one line, its overflow
   clipped at its box (no `text-overflow` needed); `Truncation.auto` (`ui.setTruncate(label, to: .auto)`) follows the
   sheet again (a grid column cuts it at the end); look goldens `label-cut-ltr`/`label-cut-ar` (end and middle cuts).
@@ -303,6 +307,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
+- `overflow: hidden` clips at the padding box (inside the border), not the border box; a text field clips its text.
+  The fake host's `UiFrame.raster` honours `clip` calls, so look goldens show clipped text (`accents-*` redrawn).
 - Grid with drags on: a ⇧- or ⌘-press on a row no longer starts a sweep that undoes its extend or toggle. In the drag
   zone it drags the selection; outside it a press-and-sweep adds the rows crossed (Finder).
 - macOS: after entering or leaving full screen the window makes its input view first responder again (and itself

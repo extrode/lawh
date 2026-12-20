@@ -67,6 +67,11 @@ Standard set
   the user asks for and accepts an app-adjusted offset back without visible jitter). Also in M2, with the shared
   overlay/popup facility they need (owner, 2026-12-11, for Midad's single-file editor): menu bar (native on macOS),
   context menu, dialog/alert, native open/save panels.
+- R6c Field scrolling (2026-12-21, Dalil's ask): a single-line field scrolls horizontally to keep its caret in its
+  content box (4 points from the edge, never past either end of the line) when typing, arrowing, after
+  `selectRange`/`selectAll` and on a drag past the edge (the caret follows the pointer; no timed autoscroll); without
+  focus it shows its start, the right edge for right-to-left text. Hit testing maps through the scroll; the field
+  clips at its padding box (`overflow: hidden`).
 - R6b Label truncation (2026-12-21, Dalil's ask): `white-space: nowrap` with `text-overflow: ellipsis` keeps a label
   on one line cut with "…" at its end; `ui.setTruncate(label, to: .end|.middle|.none)` overrides the CSS, `.middle`
   keeping the start and the end, the extension whole when it fits (grid's `Truncation.middle` cut).
