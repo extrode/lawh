@@ -12,6 +12,15 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Drops on `ui.list` rows (spec 017 R60, asked by Dalil): `ui.setListDrops(list, to: true)`; the list posts
+  `dragOver`/`dragExit`/`drop` with `x` the row (-1 off the rows), `ui.acceptDrop(list, at: row, …)` gives the row (or the
+  whole list, -1) the `drop-target` class the look rings, `ui.dropOperation` answers it. Native and headless drops
+  (`drag-over:`, `drop:`) reach the list under the pointer.
+- A registered command's chord wins over a focused list's built-in key, as a grid's (Return, also the native host's
+  text "\n"). A focused field keeps its keys.
+- More than one chord per command: `ui.commands.addChord(id, by: chord)` (`Command.alternates`, `Command.shortcuts()`;
+  the menu shows the shortcut), `setGroup(id, to:)` and `ui.commands.all()` for a command list.
+- `EventKind.swipe` (`key` `left`/`right`): a trackpad swipe (`NSEventTypeSwipe`), headless step `swipe:left|right`.
 - File context-menu actions on `Platform` (spec 011 R23–R26, asked by Dalil): `appsToOpen(path)` (`AppRef`: name,
   path, bundle id, `isDefault`; default first) and `openWith(paths, as: app)`; `share(paths, at: rect)`
   (`NSSharingServicePicker`); `services()` and `performService(name, for: paths)`; Finder tags `tags(path)` /
