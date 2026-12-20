@@ -12,6 +12,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Menus lay out in their titles' direction (decision 015, 6e): mostly right-to-left titles (first strong character
+  per title, majority by count, a tie as the UI locale; `Bidi.menuRtl`) give a fully right-to-left menu, mostly
+  left-to-right ones a left-to-right menu under an Arabic UI too, its Arabic titles starting at the left.
+  `Ui.setMenuDirection(menu, to: .auto|.ltr|.rtl)` forces it per drawn menu; each native NSMenu sets its
+  `userInterfaceLayoutDirection` by the same rule.
+- Arabic menu names match macOS's own (6f): Edit is تعديل, Hide Others إخفاء الأخرى
+  (docs/research/macos-arabic-menu-names-2026-12-20.md).
 - macOS: AppKit's automatic window tabbing is off (`NSWindow.allowsAutomaticWindowTabbing` NO, set by
   `NativePlatform.open`), so the Window menu has no Show Tab Bar, Show All Tabs or Merge All Windows;
   `PlatformOptions.windowTabbing = true` keeps them (asked by Dalil).
