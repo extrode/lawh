@@ -11,314 +11,176 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
-### Added
-- macOS: AppKit's automatic window tabbing is off (`NSWindow.allowsAutomaticWindowTabbing` NO, set by
-  `NativePlatform.open`), so the Window menu has no Show Tab Bar, Show All Tabs or Merge All Windows;
-  `PlatformOptions.windowTabbing = true` keeps them (asked by Dalil).
-- Window calls (asked by Dalil): `Platform.windowFrame()` / `setWindowFrame(rect)` (content area, top-left screen
-  points, kept on a visible screen) and `PlatformOptions.origin` to reopen a window where it was;
-  `setAppearance(.system|.light|.dark)` (a change comes as `settings`); `notify(title, as: body)`,
-  `requestAttention()`, `setBadge(label)`; `setFloating(on:, allSpaces:)` and `setOpacity(a)`. Fake backends record
-  `window-frame`, `appearance`, `notify <title>|<body>`, `attention`, `badge`, `floating`, `opacity`.
-- Grid look from the sheet (spec 017 T13 part 1, asked by Dalil): row fill and text, stripes, row and column lines,
-  header fill, titles and dividers, selection (focused and not) and hover come from `table::part(row | row-alt |
-  cell | header | selection | selection-inactive | hover)`, so dark mode, high contrast and an app's
-  `table.files::part(…)` rules apply, live; a width of 0 or a transparent fill turns a line, stripe or header fill
-  off. `ui.setRowHeight(grid, to:)` (keeps the top row) and `ui.setGridFont(grid, size:)` zoom a grid live.
-  `ui.setClass(node, as:, to:)` changes a class live (restyles); a focused grid's focus ring has class `on-grid`.
-- Grid cell tooltips (asked by Dalil): `ICells.tooltip(grid, at: row, for: col)` ("" by default) is asked once when
-  the pointer comes onto a cell, shown after the rest delay as other tooltips and published as the grid's AXHelp. A
-  right click on the header posts `headerMenu` (x the model column). A grid's focus ring no longer covers the last
-  row (2 points of room past it). Lawh CSS takes `border` and its logical side shorthands (`border-block-end: none`).
-  Look goldens now include a grid in light, dark and high contrast.
-- Text view gutter (spec 018 R26, asked by Dalil): a press on a line number selects the line with its break, a drag
-  selects by lines, ⇧-click extends by lines, and each press posts `gutterClick` (x the 0-based line, the press's
-  modifiers and clicks). `ui.setLineMarks(view, to: List<LineMark>)` draws info, warning and error dots and breakpoint
-  tags (or the mark's own colour) beside the numbers and keeps each mark on its line through edits (`ui.lineMarks`
-  reads them back); marks without numbers get a 16-point gutter. `ui.setFont(view, family:, size:)` sets the view's
-  font from code over the `text` part's style.
-- Grid drag zone (spec 017 R60, Dalil): `ui.setGridDragZone(grid, to: .anywhere | .selected | .selectedOrName(col))`,
-  default `.selectedOrName(0)`: only a press on a selected row or the first column's name arms a drag out; a press
-  elsewhere, below the rows or past the columns sweeps a range with Finder's marquee and edge autoscroll. Fixes the
-  press-and-sweep selection lost with `setGridDrags` on.
-- Tab bar (spec 011 R22, asked by Dalil): `ui.tabBar(to:)`, `addTab`, `setActiveTab`, `removeTab`, `tabs`; tabs with a
-  title and a close × (shown on the active and hovered tab), shrink then scroll on overflow, drag to reorder; posts
-  `tabSelect`, `tabClose` (× or middle click) and `tabMove`. Mirrored right to left. Look goldens `tabs-*`, `tooltip-*`.
-- Grid: `ui.setGridHeader(grid, shown: false)` hides the header row, and `GridColumn.fill` widens or narrows the last
-  shown column (not under its `minWidth`) to fit the grid's width: together a palette's (or source list's) list, headerless and fit to its width, with no
-  horizontal bar (visual pass 2026-12-20). A grid, not `ui.list`, since a palette row has match spans and a shortcut
-  column.
-- Grid columns (spec 017 T17, T18): drag a header divider to resize a column live (the resize pointer over it,
-  `GridColumn.minWidth` and the new `maxWidth`), double-click it to fit the column to its widest title or cell in the
-  window, `columnResize` (x model column, y width) at the release; drag a header to reorder (its cell follows the
-  pointer, the others make room, never across the frozen boundary), `columnMove` (x the moved model column, y the one
-  whose slot it took). A plain header click sorts at the release now. `ui.setColumnHidden(grid, at:, hidden:)`,
-  `ui.columnOrder(grid)`, `ui.columnWidth(grid, at:)`. Mirrored right to left: the divider on the left edge.
-- Testkit: `ui.middleClick(target)` and the `middle-click:` step.
-- Tooltips (spec 011 R21, asked by Dalil): `ui.setTooltip(node, to: text)` shows a tip after about 1 s at rest (at
-  once within 0.5 s of the last), below the pointer, kept in the window and mirrored right to left; a press, key,
-  scroll, move-out or focus loss hides it. The text is published as the node's AXHelp (`Table.help`). `Platform.seconds()`
-  gives the tick clock.
-- Hover is cleared when the pointer leaves the window's content (macOS sends one `mouse move -1 -1`).
-- Native menu bar (spec 011 R20, asked by Dalil and Midad): an app describes it with `MenuBar` (`open(as: title)`,
-  `add(for: command)`, `addSeparator()`, `close()`, submenus by nesting) and `ui.setMenuBar(as: move bar)`; items take
-  their title, chord and enabled/ticked state from `ui.commands`. The kit gives the HIG's App menu (`addAppMenu(for:
-  name, as: settingsCommand)`: About, Settings… ⌘,, Services, Hide ⌘H, Hide Others ⌥⌘H, Show All, Quit ⌘Q), Edit
-  items (`addEditMenu`, `addEditItems`: Undo, Redo, Cut, Copy, Paste, Select All, run as their chords in the focused
-  control) and Window menu (`addWindowMenu`: Minimize ⌘M, Zoom, Bring All to Front), titled from the kit catalogs
-  (English, Arabic). On macOS it is an `NSMenu` whose key equivalents run before the window: a chord an item owns
-  comes as one `menu` event, never also as a key, and runs its command once (`control command <id>`).
-  `validateMenuItem:` answers the command's state as last synced. Headless: `Platform.setMenuBar`, call lines
-  `menu-bar ltr|rtl | <entry> | …` and `menu-state <id> on|off[ ticked]`, event line `menu <id>`, script step
-  `menu:<id>` (`ui.pickMenu(id)` in a UI test). Windows and GTK: not yet.
-- `Platform.backingScale()`: device pixels per point of the window's display (1.0 headless and on the fake backend), to
-  turn a node's points into pixels for `ImageFiles.decode` and `ImageFiles.icon`; documented beside `decode`.
-- Freeing window images (spec 011 R6a, asked by Dalil): `ui.removeImage(id)` frees a picture's pixels; its id is never
-  reused and a node still showing it draws nothing. `ui.imageCount()`, `ui.imageBytes()` and `ui.imageOf(node)` read the
-  store. `ImageLoader` frees a node's previous picture when a new one lands, those of nodes gone from the tree
-  (`sweep`, run by `apply`) and all of them on `release(to: ref ui)`. `FileIcons` keeps at most `limit` icons (512),
-  evicts the least recently used and frees its picture; `clear(to: ref ui)` and `count()` added.
-- Grid drag and drop (spec 017 R60, asked by Dalil): `ui.setGridDrags(grid, to: true)`; rows drag out after a
-  3-point move (`dragStart`, answered with `ui.beginDrag(paths, as: payload, for: ops, to: ref p)`, native on macOS
-  with file URLs for Finder); drops post `dragOver`, `dragExit` and `drop` with the row, the offered ops and ⌥/⌘,
-  answered with `ui.acceptDrop(grid, at: row, as: op, to: ref p)`, which draws the drop ring and autoscrolls at the
-  edges. New platform events `dragEnter`, `dragOver`, `dragExit`, `drop`, `dragEnd` and script steps `drag-enter:`,
-  `drag-over:`, `drop:`, `drag-exit`, `drag-end:`.
-- Native drops on a macOS window (spec 017 R60, Bayān 0.5.7 callbacks): the content view takes Finder's files and
-  the app's own drags (`dragEnter`, `dragOver`, `dragExit`, `drop` with the point, ⌥/⌘, the offered ops, the files and
-  the in-app payload) and answers AppKit with the op `acceptDrag` last set; a drag the app began ends with `dragEnd`
-  and the operation done. The hidden `NSTableView` drag source is gone: the content view is the source.
-- Grid middle truncation: `GridColumn { truncate: .middle }` cuts a too-wide cell in the middle, keeping the start and
-  the end with the extension whole when it fits (`quarte…al.pdf`, Finder's name column); the ellipsis sits where the
-  dropped glyphs did in visual order, so Arabic names cut the same way. The default stays `.end`.
-- Grid row looks and styled spans (spec 017 T13a, asked by Dalil): `ICells.rowLook(grid, at: row) -> i32` (default 0)
-  takes an id from `ui.rowLook(grid, as: "cut")`. The kit looks are `proposed` (accent text), `unchanged` (dim),
-  `conflict` (danger text), `hidden` (opacity 0.5, as Finder's hidden files) and `cut` (0.3, a fainter ghost, so a
-  pending move never reads as a hidden file).
-  A row's opacity fades its text and fill but not its selection. `ui.setRowLook(grid, at: id, to: GridRowLook { … })`
-  styles an app look (text colour, fill, opacity). `ICells.spans(grid, at: row, for: col, to: ref found)` (default
-  none) marks byte ranges of a cell's text as `CellSpan { start, end, look: .match | .strong | .danger }`. A match is
-  accent and bold, strong is bold, danger takes the danger colour. Spans follow each glyph's source bytes, so they
-  stay right through bidi reordering and an ellipsis cut. Both hooks are asked only for cells entering the window,
-  as `text` is; tell the grid about a change with `cellsChanged` over the row's columns.
-- Grid tree rows (spec 017 R59, asked by Dalil): two `ICells` hooks with defaults, `depth(grid, at: row)` and
-  `treeState(grid, at: row)` (`TreeState.leaf`, `collapsed`, `expanded`). The grid indents the first visible column
-  16 pt a level (`GridLook.indent`), draws NSOutlineView's grey disclosure chevron (› ⌄, ‹ in RTL; `GridLook.disclosure`) and cuts the text after it. → / ←
-  post `expand` / `collapse` (x row, y 0) or move to the first child / parent as NSOutlineView; ⌥→ / ⌥← post them with
-  y 1 (all below); RTL swaps the arrows. A click on the triangle posts them without changing the selection. AX reads
-  a row's level and disclosing through `ui.gridRowPlace` and `ui.gridRowExpanded`.
-- Text view line numbers (spec 018 R26, asked by Midad): `ui.setLineNumbers(view, on: true)`, with
-  `ui.hasLineNumbers(view)` and `ui.gutterWidth(view)`. The gutter sits at the start edge (the right in an RTL view)
-  and is as wide as the last line number's digits (at least two) plus 8 points each side. Each logical line's
-  number goes on its first wrapped row, is drawn only for visible lines, and uses the secondary label colour
-  (`::part(gutter) { color }`).
-- Text view fonts (spec 018 R7, asked by Midad): a text view takes its font family, size and line height from its
-  `::part(text)` style, so `textInput.textview::part(text) { font-family: ui-monospace; font-size: 12px }` works.
-  `ui-monospace` (and `monospace`) is the system monospaced font (SF Mono on macOS), `system-ui`/`sans-serif` the
-  system UI font, anything else a family by name. The default look keeps 15 px system text on 22 px rows. A font change
-  drops the view's line cache. **Breaking for custom shapers:** `ITextShaper.shape` takes the family
-  (`shape(text, at: size, for: family, rtl:, to:)`), as does `IPlatformHost.shape`; `Platform.shapeRun` takes an
-  optional `family:`. The fake backend logs a non-system family as `shape-in <family> <size> <rtl> <text>`; the
-  `shape` line is unchanged.
-- Modals at the top (Dalil's ask): `ui.setOverlayPlacement(box, to: .top, by: 8.0)` puts an overlay a fixed offset
-  below the window's top edge (8 points by default, as VS Code's quick open), centred across and growing down, the
-  same in RTL; `.anchored` is the old placement. A command palette no longer has to sit mid-window.
-- List context menus (Dalil's ask): a right press, ⌃-press, ⇧F10 or the menu key on `ui.list` posts `contextMenu`
-  as the grid does (x the row, -1 below the rows; y 0, or -1 below the rows); a press on an unselected row selects it
-  alone first. `ui.rowRect(list, at: row)` gives a list row's rect in window points, scroll counted.
-- Files on the clipboard (Dalil's ask): `p.copyFiles(paths)` puts one `public.file-url` item per path on the
-  pasteboard (and the paths, one per line, as text), so Finder pastes them; `p.pastedFiles()` reads the file URLs
-  back (Finder's ⌘C included), `p.clipboardHasFiles()` tells cheaply whether there are any (menu enabling), and
-  `p.clipboardChanges()` is the pasteboard's `changeCount`. The pasteboard has no cut flag (Finder has none): an app
-  that moves on paste keeps its own. Fake, scripted and stdio backends keep the files in memory.
-- Image files and file icons (Dalil's ask, spec 011 R6a, R6b): `ImageFiles.decode(path, at: w, by: h)` decodes a
-  JPEG, PNG, HEIC, GIF, TIFF or RAW down-sampled to fit, upright by EXIF, through ImageIO's thumbnail call (safe on
-  the compute pool, at most 4096 px a side); `ImageLoader` runs it as a task per image node, replaced by a newer load
-  and cancelled with its view's `TaskScope`, and sets the picture when `apply` takes it. `ImageFiles.icon` and the
-  `FileIcons` cache give NSWorkspace's icon for a path or a type (UTI or extension). Other OSes get a stand-in.
-- Split view collapse (asked by Dalil and Midad): `ui.setCollapsed(split, pane: 1, to: true)` collapses pane 0 (first)
-  or 1 (second) and `ui.collapsed(split, pane: 1)` reads it. A collapsed pane takes no room and no focus (focus in it
-  moves to the divider), the divider sits at that edge, and the pane keeps its share of the room, which restoring
-  gives back. Dragging the divider (or its keys) from the collapsed edge restores the pane, as NSSplitView does.
-- Menus at a point (Dalil's ask): `ui.overlayAt(area, as: .menu)` places an overlay from a rect in window points
-  (a point is 0 by 0) as an AppKit context menu goes, flipped left and above at the window's edges, then shifted,
-  mirrored in RTL; `ui.rowRect(grid, at: row)` is a grid view row's rect in window points, for a menu under the
-  cursor row. Menu keys in the kit, as NSMenu: ↑/↓ move the highlight over enabled items without wrapping, Return and
-  Space activate, typing selects by title prefix (1 s reset), and Escape (or any close while an item has focus) gives
-  focus back to where it was. `ui.menuItem(text, to: menu, for: command, by: chord)` shows its shortcut
-  (`Chord.display`, else the command's) at the item's end edge.
-- Grid cells and header titles in bidi (spec 017 T14): each cell is one paragraph whose direction comes from its first
-  strong character (else the grid's), shaped natively run by run, so Arabic joins and mixed text (`صورة الغلاف.jpeg`,
-  digits, Latin inside Arabic) is in visual order; Latin and numbers in an RTL grid no longer draw reversed. A cut cell
-  keeps its logical start and ends in the ellipsis on its own end edge. A cell shapes at most 4,096 bytes.
-- Tasks (spec 013 R13): work reads its job's cancel as `progress.isCancelled` (one atomic load, fiber or compute
-  pool); `Task.deliverCancelled = true` lets a cancelled job run to its end instead of dropping its result, and
-  holds a bound scope until that is taken; `progress.report(done, total: n)` with the total read as
-  `Task.progressTotal`. API change since the first R13 build: a cancelled job's report now comes from
-  `Task.takeCancelled()` (all `cancelled == true`), never from `take()`, which returns only live results (law L032).
-  Existing calls are unchanged.
-- Bidi arrow styles (decision 012): `ArrowStyle.visual` (→ moves right on screen, as macOS's NSTextView) and
-  `.logical` (one grapheme in memory order by the text's direction, decision 010). Default per OS, visual on macOS
-  (`Conventions.arrowStyle(for:)`); one app-wide preference, `ui.setArrowStyle(to:)` and `ui.arrowStyle`, followed by
-  text fields, areas and text views. A held visual arrow sweeps every screen position once and never loops between
-  paragraphs of different directions. `CaretWalk.checkVisual` checks such a walk; the editor playground has a
-  "Logical arrows" checkbox.
-- `uiFrame(ref ui, to:, through: ref rows, for: ref cells)`: one frame for a window holding lists and grids, instead
-  of one frame per overload.
-- `ui.cellSelected(grid, at: GridCell)`: whether a cell (view row, model column) is selected.
-- Grid cursor look: a focused `.rows` grid rings its active row while that row is not selected (nothing selected, or
-  the cursor moved off the selection with `setArrowsSelect(false)`).
-- Grid type-select: a Space within 1 s of a running `find` prefix extends it ("my file"); a Space with no prefix
-  running stays the app's.
-- `CaretWalk` in the test kit: the mixed-direction texts and the check that one held arrow visits every caret
-  position once and reaches an end (decision 010), for an app's own editor to run on the carets it gives.
-- Grid context menu from the pointer: a right click or ⌃-click posts `contextMenu` (x view row, y model column, −1 off
-  the cells), first selecting an unselected row or cell alone; a drag held past the top or bottom edge extends the
-  selection one row per timed wake.
-- macOS: a ⌘ or ⌃ chord whose typed character is not ASCII (Arabic, Russian, Hebrew, Greek layouts) is named by the
-  key's character on the current ASCII-capable layout, as AppKit's key equivalents and Chrome do: ⌘S on Arabic is
+## [0.2.0] — 2026-12-20
+
+0.2.0 is the release Lawh's first real apps run on: Dalil, the file browser, and Midad, the editor. Most of it is
+what they asked for: a data grid that draws only the visible cells over an app's data, a text view an editor can
+sit on, drag and drop with Finder, a native menu bar and menus at a point, tabs, tooltips, window modes (frame,
+appearance, floating, notifications), a grid styled from the sheet so it follows dark mode, and tasks that report
+progress and cancel cleanly. The UI test kit gets the parts 0.1.0 left for 0.2.0 (steps, replay, hang checks,
+fuzz), and memory, idle CPU and live resize are measured against AppKit's own twin of the gallery. Still a macOS
+developer preview: the API can change in any 0.x release. Needs Bayān v0.5.7.
+
+### Breaking and behavior changes
+
+- **Tasks:** a cancelled job's report comes only from `Task.takeCancelled()` (all `cancelled == true`); `take()`
+  returns only live results (law L032). Calls written for 0.1.0 are unchanged; code written against a 0.2.0-dev
+  build that read cancelled reports from `take()` must move to `takeCancelled()`.
+- **Custom shapers:** `ITextShaper.shape` and `IPlatformHost.shape` take a font family
+  (`shape(text, at: size, for: family, rtl:, to:)`); `Platform.shapeRun` takes an optional `family:`.
+- **Grid header sort:** a plain header click sorts at the release, not the press, so a press can start a column drag.
+- **In-app drags default to move:** a drag the app has not answered yet is offered move (no "+"), not copy, as Finder.
+- **Window tabbing off:** macOS automatic window tabbing is off, so the Window menu has no Show Tab Bar, Show All Tabs
+  or Merge All Windows. `PlatformOptions.windowTabbing = true` brings them back.
+- **Grid focus ring room:** a focused grid leaves 2 points past its last row, so its ring no longer covers that row.
+- **`.rows` grids look like Finder's list view:** no grid lines in the body, an inset rounded selection, and columns
+  that start 10 pt in (`GridGeometry.lead`).
+- **Command chords win over the grid:** a chord bound in `ui.commands` (enabled or not) goes to the app, not to a
+  focused grid's built-in binding (⌘↑, ⌘↓, ⌘A).
+- **⌘ and ⌃ chords on non-Latin layouts** are named by the key on the current ASCII-capable layout: ⌘S on Arabic is
   `cmd-s`, not `cmd-س`. Plain typing and ⌥ keys are unchanged.
-- `PlatformEvent.code`: a key chord's physical key, the platform's virtual key code (macOS `keyCode`), -1 when not
-  known; its event line part is `key cmd-s code 1`, written only when known.
-- Function keys F1 to F12 on macOS: key events and command chords named `f1`…`f12` (`shift-f2`, `cmd-f5`), by hardware
-  code, so they register as `ui.commands` shortcuts and press in UI scripts; one table (`Native.namedCodes`) serves the
-  key map, `keyFor`, the driver and the script chord names.
-- `ui.selectRange(field, from:, until:)` (UTF-8 byte offsets, clamped to the text and out to grapheme boundaries, caret
-  at `until`) and `ui.selectAll(field)` select a text field's or area's text from code, for rename-in-place.
-- `ui.setPlaceholder(field, to: Text)`: a hint drawn in the field's `::placeholder` colour while it is empty; it takes
-  no room and the AX tree reads it as a child label (no placeholder-value slot yet).
-- `Chord.display(chord, mac:)` (`kit.platform`): a chord name as menus show it, "⇧⌘P", "⌘⌫", "⇥", "F2", "⌥←"
-  (⌃⌥⇧⌘ order), or "Ctrl+Shift+P" with `mac: false`.
-- Version 0.2.0-dev and `Lawh.version()`/`Lawh.buildId()` (`kit.version`, git short SHA, `-dirty`, `unknown` unstamped); dev
-  builds suffix the demos' window title, print one stderr line at startup (or with `LAWH_DEBUG`), and every demo takes
-  `--version`. `scripts/stamp-build.sh`; a release (`cut.sh`) strips `-dev`.
-- Parity scrolling is now timed per event inside each app (`scroll <µs>` with `--log-events`, Lawh and both twins),
-  replacing (run − launch) / events.
-- `LAWH_DAMAGE_CHECK=1` (macOS): each damage-only frame is also drawn whole and compared; a difference is reported on
-  stderr and exits 3 at quit. `scripts/ui-check-macos.sh` runs with it.
-- Native parity (spec 016, macOS slice): AppKit and SwiftUI twins of the gallery in `native-twins/macos/`, and
-  `scripts/parity-check-macos.sh`, a side-by-side table of perf, look and AX against them. Reports only, no gate yet.
-- Text torture suite (spec 008): UAX #14 line breaking (`LineBreaks.find`, LineBreakTest.txt 19,346/19,346 on
-  Unicode 18.0.0), en-US hyphenation (`Hyphenation.mark`, soft hyphen, hyphen glyph), `LineFill` with emergency
-  breaks, and `PlatformMeasurer` `TextOptions` (align, hyphenate, ellipsis). Failure taxonomy rows B001–B223 each
-  have a test or a gap line (`scripts/check-torture.sh`); corpus, geometry goldens, Ahem metrics, a seeded text fuzz
-  (`TextFuzz`), the CoreText reference compare (`scripts/coretext-compare.sh`) and `scripts/torture.sh`.
-- Laws L020 (text entry points are total), L021 (edits keep the text valid), L022 (layout is linear time), each
-  proven by tagged tests.
-- UI test kit (spec 014 T7): `UiStep` values, `UiSteps.script`/`parse` step lines, and `ui.run`/`ui.tryRun`/`ui.tape()`.
-- UI test kit (spec 014 T8): a live test fails with `appHung` when the app spins on posted events or wakes past
-  `UiStart.hangMs` (5 s of CPU time) and is given `quit`; `overBudget`/`hang` tested on real `UiLoop` lines, the tail
-  included. `PlatformClock` holds the wall and thread CPU clocks `HandlerBudget` used.
-- UI test kit (spec 014 T9): `ui.tree()` gives the whole published tree. The checkbox scene's loop is importable
-  (`demos.checkbox`'s `run`), and the gallery T2 and checkbox tests run on `UiTest.live`.
-- UI test kit (spec 014 T10): `UiFuzz.run` runs generated steps through a fresh live session with a check after each,
-  `UiFuzz.shrink` cuts a failing list down by delta debugging, and the session's replay line goes to `--ui-script`
-  (`scripts/ui-fuzz-replay-macos.sh` checks it on a real window). A seeded gallery fuzz runs 3 seeds by default and A6's
-  200 under `--nightly`. A click on an element scrolled out of the window now fails with `notFound`, not a panic.
-- Release gates `perf` and `perf-native` (`scripts/perf-check.sh`): memory and speed against the ceilings in
-  `testdata/perf/budgets.txt`. Headless: 30 gallery runs of 500 typed frames on `UiTest.fake` (peak memory, time),
-  `Pipeline.frame` of 1,000 nodes and the input bench. Native: a driven gallery window of 3,103 events (peak
-  footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
+- **Pseudo-locales** resolve only the source catalog, so `ar-XB` keeps transforming English now that the kit has an
+  Arabic catalog.
+
+### Added
+
+#### Data grid (spec 017)
+
+- `ui.grid(to:, from: columns, by: rowHeight, as: .rows | .cells)` over an app's `ICells` source; it draws only the
+  visible cells. Sort header, keys, mouse, activate and multiple selection; `ui.cellSelected(grid, at:)`; the grid's
+  API takes and gives model columns, as its events do. One `uiFrame(ref ui, to:, through: ref rows, for: ref cells)`
+  serves a window holding lists and grids.
+- Columns (T17, T18): drag a header divider to resize (`GridColumn.minWidth`, `maxWidth`), double-click it to fit,
+  drag a header to reorder (never across the frozen boundary); `columnResize` and `columnMove` events;
+  `ui.setColumnHidden`, `ui.columnOrder`, `ui.columnWidth`. `ui.setGridHeader(grid, shown: false)` hides the header
+  and `GridColumn.fill` fits the last column to the width, for a headerless palette or source list. All mirrored
+  right to left.
+- Look from the sheet (T13): row fill and text, stripes, lines, header, selection (focused and not) and hover come from
+  `table::part(row | row-alt | cell | header | selection | selection-inactive | hover)`, so dark mode, high contrast
+  and an app's own rules apply live. `ui.setRowHeight` and `ui.setGridFont` zoom a grid live; `ui.setClass(node, as:,
+  to:)` changes a class live. Lawh CSS takes `border` and its logical side shorthands (`border-block-end: none`).
+  Look goldens include a grid in light, dark and high contrast.
+- Row looks and styled spans (T13a): `ICells.rowLook` with the kit looks `proposed`, `unchanged`, `conflict`,
+  `hidden` (opacity 0.5) and `cut` (0.3), app looks through `ui.setRowLook`, and `ICells.spans` marking `.match`,
+  `.strong` or `.danger` byte ranges that stay right through bidi and an ellipsis cut.
+- Tree rows (R59): `ICells.depth` and `treeState`, an indent and NSOutlineView's disclosure chevron; → / ← and
+  ⌥→ / ⌥← post `expand` / `collapse` or move to child and parent; mirrored in RTL; AX reads level and disclosure.
+- Cells in bidi (T14): each cell is its own paragraph, shaped natively run by run, so Arabic joins and mixed text is in
+  visual order. Middle truncation (`GridColumn { truncate: .middle }`) keeps a file's start and extension, as Finder.
+- Context menu: a right click, ⌃-click, ⇧F10 or the menu key posts `contextMenu`, selecting an unselected row first;
+  a right click on the header posts `headerMenu`. `ui.rowRect(grid, at:)` places a menu under the row.
+- Cell tooltips (`ICells.tooltip`, also the cell's AXHelp), a cursor ring on an unselected active row, type-select that
+  takes a Space within 1 s, and edge autoscroll while a drag selection is held past the top or bottom.
+
+#### Text view (spec 018)
+
+- `ui.textView(to:, as: .document | .area | .singleLine)` over an app's `ITextViewSource`: a line cache over a window
+  of lines, selections, editing requests, UAX #14 wrap, long lines in chunks, marked text (IME), and its painted parts.
+- Font from the style (R7): `::part(text) { font-family: ui-monospace; font-size: 12px }`, with `ui-monospace`,
+  `system-ui` and named families; `ui.setFont(view, family:, size:)` sets it from code.
+- Line numbers and gutter (R26): `ui.setLineNumbers(view, on: true)`, `ui.gutterWidth`; a press on a number selects
+  the line, a drag selects by lines, and `gutterClick` is posted. `ui.setLineMarks` draws info, warning and error dots
+  and breakpoint tags that stay on their lines through edits.
+
+#### Drag and drop (spec 017 R60)
+
+- Grid rows drag out after a 3-point move (`ui.setGridDrags`, `dragStart`, `ui.beginDrag`), native on macOS with file
+  URLs for Finder. `ui.setGridDragZone(grid, to: .anywhere | .selected | .selectedOrName(col))` (default
+  `.selectedOrName(0)`) says where a press arms a drag; elsewhere it sweeps a Finder-style marquee.
+- Drops: the macOS content view takes Finder's files and the app's own drags (`dragEnter`, `dragOver`, `dragExit`,
+  `drop`, `dragEnd`), answered with `ui.acceptDrop`, which draws a drop ring and autoscrolls at the edges. Script steps
+  `drag-enter:`, `drag-over:`, `drop:`, `drag-exit`, `drag-end:` drive it headless.
+
+#### Menus, tabs, tooltips, overlays
+
+- Native menu bar (spec 011 R20): `MenuBar` and `ui.setMenuBar`, items from `ui.commands`, the HIG's App, Edit and
+  Window menus from the kit in English and Arabic. On macOS an `NSMenu` whose key equivalents run each command once.
+  Headless lines `menu-bar`, `menu-state`, `menu <id>` and step `menu:<id>`. Windows and GTK: not yet.
+- Menus at a point: `ui.overlayAt(area, as: .menu)` places a menu as AppKit's context menus go, flipped at the edges
+  and mirrored in RTL; NSMenu's keys (arrows, Return, Space, type to select, Escape); `ui.menuItem(…, by: chord)`
+  shows its shortcut. Lists post `contextMenu` as grids do, and `ui.rowRect(list, at:)` gives a row's rect.
+- Tab bar (spec 011 R22): `ui.tabBar`, `addTab`, `setActiveTab`, `removeTab`, `tabs`; close ×, overflow by shrink then
+  scroll, drag to reorder; `tabSelect`, `tabClose` (× or middle click), `tabMove`; mirrored right to left.
+- Tooltips (spec 011 R21): `ui.setTooltip(node, to:)` after about 1 s at rest, published as AXHelp. Hover clears when
+  the pointer leaves the window. `Platform.seconds()` gives the tick clock.
+- `ui.setOverlayPlacement(box, to: .top, by: 8.0)` puts a palette a fixed offset below the window's top, as VS Code's
+  quick open; `.anchored` is the old placement.
+
+#### Window, platform and files
+
+- Window calls (spec 010 R6a): `Platform.windowFrame()` / `setWindowFrame` and `PlatformOptions.origin` to reopen a
+  window where it was; `setAppearance(.system | .light | .dark)`; `notify`, `requestAttention`, `setBadge`;
+  `setFloating(on:, allSpaces:)` and `setOpacity`. Fake backends record each.
+- Split view collapse: `ui.setCollapsed(split, pane:, to:)` and `ui.collapsed`, restored by dragging the divider, as
+  NSSplitView.
+- Files on the clipboard: `p.copyFiles(paths)`, `p.pastedFiles()`, `p.clipboardHasFiles()`, `p.clipboardChanges()`,
+  so Finder's ⌘C and ⌘V work both ways.
+- Images off the UI thread (spec 011 R6a, R6b): `ImageFiles.decode` down-samples JPEG, PNG, HEIC, GIF, TIFF and RAW
+  through ImageIO (embedded preview first), `ImageLoader` runs it as a cancellable task per node, `ImageFiles.icon` and
+  the `FileIcons` LRU cache (512) give NSWorkspace icons. `ui.removeImage(id)` frees a picture; `ui.imageCount`,
+  `imageBytes`, `imageOf`. `Platform.backingScale()` turns points into pixels.
+- Keys: F1 to F12 as `f1`…`f12` chords; `PlatformEvent.code`, the physical key code; `Chord.display` ("⇧⌘P", or
+  "Ctrl+Shift+P" with `mac: false`).
+- Fields: `ui.selectRange(field, from:, until:)`, `ui.selectAll(field)` and `ui.setPlaceholder(field, to:)`.
+- Kit strings in Arabic under `ar` (`src/kit/locales/ar.ftl`): Edit menu, OK/Cancel, announcements, the progress
+  sheet.
+- `io.fileSystem(at:)` names the file system holding a directory.
+
+#### Tasks and text
+
+- Tasks (spec 013 R13): `progress.isCancelled` (one atomic load), `Task.deliverCancelled = true` to let a cancelled job
+  finish and hand its result to `takeCancelled()`, and `progress.report(done, total: n)` read as `Task.progressTotal`.
+- Bidi arrow styles (decision 012): `ArrowStyle.visual` (default on macOS, as NSTextView) and `.logical`, one app-wide
+  `ui.setArrowStyle`, followed by fields, areas and text views; a held arrow never loops between paragraphs.
+  `CaretWalk` in the test kit checks that one held arrow visits every caret position once.
+- Text torture suite (spec 008): UAX #14 line breaking (19,346/19,346 on Unicode 18.0.0), en-US hyphenation,
+  `LineFill` with emergency breaks, `TextOptions` (align, hyphenate, ellipsis), a seeded text fuzz and a CoreText
+  compare. Laws L020 (text entry points are total), L021 (edits keep the text valid) and L022 (layout is linear time).
+
+#### Testing, versions and gates
+
+- UI test kit (spec 014 T7–T10): `UiStep` values and `UiSteps.script`/`parse`, `ui.run`/`tryRun`/`tape()`; `appHung`
+  when an app spins or wakes past `UiStart.hangMs`; `ui.tree()`; `UiFuzz.run` and `shrink` with a replay line for
+  `--ui-script`; `ui.middleClick` and the `middle-click:` step. A click on an element scrolled out of the window
+  fails with `notFound`, not a panic.
+- `Lawh.version()` and `Lawh.buildId()` (`kit.version`); dev builds show the version in the demos' titles and every
+  demo takes `--version`.
+- `LAWH_DAMAGE_CHECK=1` draws each damage-only frame whole too and reports a difference (`ui-check-macos.sh` sets it).
+- Release gates `perf` and `perf-native` (`scripts/perf-check.sh`): peak memory, time and leaked bytes per event under
+  the ceilings in `testdata/perf/budgets.txt`.
+- Native parity (spec 016): AppKit and SwiftUI twins of the gallery and `scripts/parity-check-macos.sh`, timed per
+  event inside each app. Reports only, no gate yet.
 
 ### Changed
-- Zoom, Window ▸ Fill/Center and other animated frame changes now relayout and present every step, instead of
-  showing the old content for ~0.25 s and then jumping (`LawhWindow`, docs/architecture/001-platform-boundary.md).
-- A `.rows` grid looks like Finder's list view (visual pass 2026-12-20): no grid lines in the body (alternating rows
-  part the rows, the header keeps its dividers) and the selection, and the cursor ring, an inset rounded rect
-  (`GridLook.selectionInset` 10 pt, `selectionRadius` 5 pt), one per run of adjacent selected rows. `.cells` grids keep
-  their lines. Display-list goldens (grid paint LTR, tree, row looks) updated for it. A `.rows` grid's columns start
-  10 pt in and end 10 pt before the content's end (NSTableView's inset style, `GridGeometry.lead`), so the first
-  column's text stays on the inset selection; a press in that room takes the first column's row.
-- Menus look like NSMenu (visual pass 2026-12-20): rows 22 pt; a `menuItem`'s shortcut is two columns, modifiers
-  (class `modifiers`) ending at a fixed-width key column (class `key`), so ⌘O and ⇧⌘R line up by key
-  (`Chord.parts` splits a chord); the title sits at the menu's start edge whatever its own direction (an Arabic title
-  starts at the left of a left-to-right menu); in a right-to-left menu titles are at the right and shortcuts, read
-  left to right, at the left.
-- `ImageFiles.decode` on macOS asks ImageIO for the embedded preview first (RAW, some JPEGs) and decodes the image itself
-  only when the preview is smaller than the asked size.
-- Bayān pin moved to v0.5.7 (same tests, goldens, laws and perf budgets; no source change). Unblocks C callbacks (§18.1) for native drops.
-- Text view (decision 014): a tab on a soft-wrapped row reaches the next stop counted from that row's start edge
-  (left for LTR, right for RTL), as NSTextView, not from the line's start.
-- The grid's public API takes and gives model columns, as its events do: `focusCell`, `scrollToCell`, and a
-  `GridSelection`'s active cell and anchor (`gridSelection`, `setSelection`); its ranges stay display columns. The
-  display order is identity until column reorder (017 T18) lands, so no caller sees a different number today.
-- A key chord bound to a registered command (enabled or not) is the command's, not a focused grid's built-in binding:
-  ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
+
+- Menus look like NSMenu: 22 pt rows, shortcuts in two columns lined up by key (`Chord.parts`), titles at the menu's
+  start edge whatever their own direction.
+- Zoom, Window ▸ Fill/Center and other animated frame changes relayout every step instead of jumping after ~0.25 s.
+- Text view tabs on a soft-wrapped row count from that row's start edge, as NSTextView (decision 014).
+- Gallery sections stand 24 pt apart (`.sections`); golden `gallery-en` re-recorded.
+- Bayān pin moved to v0.5.7 (C callbacks for native drops).
 
 ### Fixed
-- macOS: after entering or leaving full screen the window makes its input view first responder again (and itself
-  key while the app is active), so a grid or list takes keys without a click first (asked by Dalil).
-- Grid scroll bars are overlay bars: no track shows when the rows and columns fit (a palette's list showed both
-  bars and cut its last row and shortcut column); the parts demo's palette no longer fills the grid behind it.
-- Grid and list: a quick press on another row after a click (or more than 4 points away) is a single click, not a
-  double click: no `activate`/`open` on the second row.
-- macOS: an in-app drag the app has not answered yet is offered **move** (no "+"), not copy, as Finder.
-- Text view in `ui-monospace` on macOS: text SF Mono lacks (Arabic, CJK) falls back as in the system font (SF Arabic,
-  PingFang) at its own advances, as Xcode sets it; SF Mono's own fallback (Courier New) spaced Arabic out letter by
-  letter. While the view has focus, the caret line's gutter number takes the label colour (visual pass 2026-12-20).
-- Grid drop ring (spec 017 R60): inset 2 pt inside the body, clear of the scroll bars and rounded as the selection,
-  so the bars and the window edge no longer hide its end side (Finder's).
-- A split view in the window root or a column fills the room left (class `split`); it was content-height, its divider
-  a short stub.
-- macOS: pasting text that starts with U+FEFF kept the BOM: `clipboard()` reads the pasteboard's UTF-8 bytes
-  (`dataForType:`), since `stringForType:` drops a leading BOM (Midad). A native test round-trips it through a private
-  pasteboard.
-- A focused grid or list acts on Return from a real Mac: the native platform sends plain Return (and ⇧Return) as the
-  text `"\n"`, which the grid dropped and the list ignored, so `activate` and `open` never fired.
-- `ui.setPlaceholder` draws inside its field wherever the field sits: text inputs are their own containing block (no
-  `position: relative` needed in the app), and the hint starts at the text's left edge on the text's baseline instead
-  of at the field's top-left corner.
-- Text view ⌃⌫ deletes only the last scalar of the canonical decomposition (é gives e), as the text field,
-  instead of the whole character.
-- Grid reveal (`focusCell`, arrows, PageDown, `scrollToCell`) brings the row whole above the horizontal scroll bar,
-  and the rows are cut above the bar instead of painting under and below it.
-- A focused text view has its caret at byte 0 from focus, so the first arrow moves it instead of only placing it.
-- Text view: ⌃⇥ and ⌃⇧⇥ move focus to the next and previous control (as in NSTextView), so the keyboard can leave a view
-  whose ⇥ types a tab; `Ui.focusStep(by:)` is the traversal Tab already used.
-- Text view ⌘→ and ⌘← go to the line's end and start in memory by its base direction: on `x\tسلام` ⌘→ stayed at the
-  Arabic run's start (its visual right end) instead of the line end.
-- Text view ↑/↓ on wrapped text use the caret's x in view coordinates, so they land under the caret on right-aligned
-  (RTL) lines, both ways, and keep the goal x across several moves.
-- macOS typing hides the pointer once per burst instead of a WindowServer call per key, and a plain arrow key no
-  longer resets the input view: the 3,103-event run fell from 2,113 to 1,589 ms (A/B, 5 rounds).
-- Typing and event handling: a window redraws only the frame's damage over the pixels it kept (the whole window
-  before), and the hidden input view keeps one letter instead of up to 256 bytes. Gallery typing per key and the
-  3,103-event run, against AppKit's twin, in `benchmarks/runs/2026-12-18-parity.jsonl`.
-- macOS: an idle window no longer wakes. CPU over 5 idle seconds fell from 13.3 ms to 0.4 ms (AppKit: 0.5 ms). The accessibility tree now matches AppKit's: one `AXTextArea` for a text area, no title child under a button, labeled scroll bars. Items only Lawh exposed fell from 19 to 2.
-- A fast live resize no longer shows the window ahead of its contents: the new frame now waits in one Core Animation
-  transaction for the program's frame at that size, as AppKit's own resize does. A fast drag on Midad showed undrawn
-  strips up to 149 pt wide in 1–7 frames per drag; now none. A drag past the screen's edge now stops there.
-- `shapeRun` on macOS no longer panics `no typesetter` for a very long run (an editor's 860 KB single line): CoreText makes no typesetter past about 10 000 UTF-16 units, so the native host shapes text in pieces of at most 4096 bytes.
 
-- A live resize reflows while dragging: grabbing a window's edge or corner and holding the button no longer shows
-  the old frame until release. The macOS back end tracks the resize in its own loop instead of AppKit's nested one,
-  so each size comes through `Platform.nextEvent` as a `resize` and is drawn during the drag (gallery: 30 frames
-  in a 1 s drag, median 5 ms from the drag event to the frame shown). Apps with their own loop, such as Midad, get
-  it with no change. Gate `scripts/driver-resize-macos.sh` drags the gallery's corner with the real pointer.
-
-- A clipped chunk no longer sends glyphs more than two sizes outside its clip, so long scrolled text stays cheap; the output is unchanged.
-
-- The native back end leaks much less per event. The gallery driven through 3,103 events leaked 23.8 MB (7.7 KB an
-  event), now 0.56 MB (179 bytes), and peaks at 27 MB, down from 43 MB: the accessibility publisher compares children
-  as handles, not a string built per publish; `shapeRun` checks UTF-8 without a decoded copy; a key or `Ui.handle`
-  turn builds no name string; window setup drains its autorelease pool (5,000 objects); and the text field's bidi
-  and glyph temporaries are bound before use. Midad on the same 6,200-event script leaks 11.2 MB, down from 15.1 MB.
-
-- Headless frames no longer leak about 90 KB each: layout's per-frame scratch arena is freed at the end of the pass,
-  and the accessibility tree built for `publish` is freed once published. 30 gallery runs of 500 frames on
-  `UiTest.fake` peak at 20 MB, down from 1.39 GB; the nightly gallery fuzz runs 50 seeds a case, up from 20.
-- `kit.io` save test S11 expects an `F_FULLFSYNC` flush only on APFS or HFS+, so it passes with tmp/ on another
-  file system. New `io.fileSystem(at:)` names the file system holding a directory.
-- Kit strings (Edit menu, OK/Cancel, the status bar name, announcements, the progress sheet) are Arabic under `ar`:
-  new `src/kit/locales/ar.ftl`, compiled into the kit (`--space` packages now get `Msg.addOverlays`, which
-  `Ui.sourceCatalogs()` calls). A pseudo-locale resolves only the source catalog, so `ar-XB` keeps transforming
-  English.
-- Gallery sections stand 24 pt apart (new `.sections` class in the default look), wider than the 8 pt between
-  controls inside one, so a section no longer runs into the next heading. Golden `gallery-en` re-recorded.
-- The gallery asks for ticks only while its progress bar shows (now-public `Ui.onScreen`) and motion is allowed, so
-  it no longer lays out and paints at the tick rate while idle with the bar out of view.
-- A text area asks no caret-blink wakes while its caret line is scrolled out of the area's own view (it tested the
-  area's box, not the caret line's row).
+- **Grid:** overlay scroll bars (no track when everything fits); a quick press on another row is not a double click;
+  Return activates a focused grid or list on a real Mac; reveal brings a row whole above the horizontal bar; the drop
+  ring is inset clear of the bars; press-and-sweep selection works with drags on.
+- **Text view:** ⌃⌫ deletes one scalar of the decomposition; ⌃⇥ and ⌃⇧⇥ leave the view; ⌘→ / ⌘← go to the line's end
+  and start in memory; ↑/↓ keep the caret's x on RTL and wrapped lines; the caret is at byte 0 from focus; text SF
+  Mono lacks (Arabic, CJK) falls back to the system fonts at their own advances; the current line's gutter number is
+  tinted while focused.
+- **macOS window:** after full screen the window takes keys again without a click; an idle window no longer wakes (5 s
+  idle CPU 13.3 ms → 0.4 ms; AppKit 0.5 ms); the accessibility tree matches AppKit's (Lawh-only items 19 → 2); live
+  resize reflows during the drag, waits for the program's frame at each size (no undrawn strips) and stops at the
+  screen's edge; pasted text keeps a leading U+FEFF; `shapeRun` no longer panics on runs past about 10,000 UTF-16
+  units.
+- **Speed and memory:** a window redraws only the frame's damage; typing hides the pointer once per burst (3,103-event
+  run 2,113 → 1,589 ms); the native back end leaks 179 bytes an event, down from 7.7 KB (peak 43 → 27 MB); headless
+  frames no longer leak about 90 KB each (30 gallery runs peak 20 MB, down from 1.39 GB); a clipped chunk stays cheap
+  on long scrolled text; the gallery ticks only while its progress bar shows (now-public `Ui.onScreen`), and a text
+  area stops caret-blink wakes while its caret line is scrolled out.
+- `ui.setPlaceholder` draws inside its field on the text's baseline; a split view in the window root or a column fills
+  the room left; `kit.io` save test S11 expects `F_FULLFSYNC` only on APFS or HFS+.
 
 ## [0.1.0] — 2026-12-18
 
