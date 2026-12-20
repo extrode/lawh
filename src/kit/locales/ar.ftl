@@ -24,3 +24,18 @@ language-changed = تغيّرت اللغة إلى { $name }
 ## Progress sheet
 
 busy-finishing = جارٍ الإنهاء قبل الإغلاق…
+
+## Menu bar
+
+menu-about = حول { $app }
+menu-settings = الإعدادات…
+menu-services = الخدمات
+menu-hide = إخفاء { $app }
+menu-hide-others = إخفاء الآخرين
+menu-show-all = إظهار الكل
+menu-quit = إنهاء { $app }
+menu-edit = تحرير
+menu-window = نافذة
+menu-minimize = تصغير
+menu-zoom = تكبير/تصغير
+menu-bring-all-to-front = إحضار الكل إلى الأمام
