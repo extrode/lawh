@@ -726,8 +726,15 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   - *Source* (`.rows` mode): a plain press on a row and a move of 3 points (AppKit's threshold) posts `dragStart` (x the
     pressed view row, y the selected count); the app answers `ui.beginDrag(paths, as: payload, for: ops, to: ref p)`.
     A press on an unselected row selects it alone first; on a selected row the selection is kept, and a release with no
-    drag selects that row alone (Finder). ⇧/⌘ presses, presses off the rows and grids with drags off keep R12's range
-    drag and its past-edge autoscroll.
+    drag selects that row alone (Finder). Only a press in the *drag zone* arms it, `ui.setGridDragZone(grid, to:)`:
+    `.anywhere`, `.selected` (a selected row), or `.selectedOrName(column)` (also the model column's painted icon and
+    text, not the whole cell, on any row; the default, column 0). A plain press outside the zone, below the last row or
+    past the columns *sweeps* (Finder): a plain press clears the selection (⌘ and ⇧ keep it), the rows the pointer
+    crosses from the press are selected, the past-edge autoscroll steps it, and a marquee (the selection colour at a
+    quarter opacity, a 1-point border) shows until the release; RTL mirrors the name's extent. A press below the rows
+    sweeps with drags off too. ⇧/⌘ presses on rows and grids with drags off keep R12's range drag.
+  - *Double click*: a second press counts as one only on the same row and within 4 points of the first; a press on
+    another row is a fresh single click (no `activate`; it arms or sweeps as a first press). `ui.list` likewise.
   - *Target*: a drag over the grid posts `dragOver` (x the view row, -1 off the rows; y and `ops` the offered
     operations; `alt`, `cmd` the modifiers), leaving posts `dragExit`, a drop posts `drop` (x the row, y the accepted
     operation, `text` the paths one per line, `alt`, `cmd`). The app picks the operation (same volume → move, ⌥ copy,
