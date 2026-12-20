@@ -1,5 +1,7 @@
 # Decisions for the owner, 2026-12-20
 
+**Answered 2026-12-20: decision 015 (`docs/decisions/2026-12-20-015-owner-answers-memo.md`).**
+
 Each item: the question in plain words, an example, the options, and the recommendation (mine, then Neon's).
 Answer by number, e.g. "1: A, 3: now, 6b: tint". Code in sections 1, 2 and 5 is proposed syntax, not
 compiled; the runnable versions of today's and the planned API are `examples/api-today` and `examples/api-d`.
