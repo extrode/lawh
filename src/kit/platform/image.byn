@@ -23,7 +23,8 @@ public struct ImageFiles {
     /// The picture in file `path` down-sampled (never up) to fit `width` by `height` pixels, aspect ratio kept, turned
     /// upright by its EXIF orientation. JPEG, PNG, HEIC, GIF (first frame), TIFF and RAW (through ImageIO) on macOS.
     /// ImageIO decodes straight to the thumbnail size, so a huge file is never decoded at full size. Safe off the UI
-    /// thread.
+    /// thread. The sizes are device pixels: for a node of `p` points ask `p` times `Platform.backingScale()` (1.0
+    /// headless, 2.0 on Retina), as for `icon`, or the picture is soft on a Retina screen. RAW and other files with an embedded preview use it when it is at least the asked size.
     public static DecodedImage decode(string path, at i32 width, by i32 height, bool stub = false) uses alloc, fs {
         let w = width > ImageFiles.maxSide() ? ImageFiles.maxSide() : width
         let h = height > ImageFiles.maxSide() ? ImageFiles.maxSide() : height
@@ -108,6 +109,7 @@ comptime if Target.os is .macos {
         c_void*? CGImageSourceCreateWithURL(c_void* url, c_void*? options)
         c_void*? CGImageSourceCreateThumbnailAtIndex(c_void* source, c_size index, c_void*? options)
         c_void* kCGImageSourceCreateThumbnailFromImageAlways
+        c_void* kCGImageSourceCreateThumbnailFromImageIfAbsent
         c_void* kCGImageSourceCreateThumbnailWithTransform
         c_void* kCGImageSourceThumbnailMaxPixelSize
         c_void* kCGImageSourceShouldCacheImmediately
@@ -180,6 +182,36 @@ DecodedImage imageRender(i64 image, at i32 w, by i32 h) uses alloc {
     }
 }
 
+/// ImageIO's thumbnail of `src` (a CGImageSource) made as `createKey` says (`...FromImageAlways` or `...IfAbsent`),
+/// upright, at most `number` (a CFNumber) pixels on its longer side: a CGImage as an i64, 0 when none.
+i64 imageThumbnail(i64 src, as i64 createKey, by i64 number) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the dictionary made here is released here; src and number are live CF objects of the caller" {
+            let keyCalls = imageSymbol(bitcast<c_void*>(imageRtldDefault), c"kCFTypeDictionaryKeyCallBacks") ?? panic("kit.platform: no kCFTypeDictionaryKeyCallBacks")
+            let valueCalls = imageSymbol(bitcast<c_void*>(imageRtldDefault), c"kCFTypeDictionaryValueCallBacks") ?? panic("kit.platform: no kCFTypeDictionaryValueCallBacks")
+            var keys = List<i64>()
+            keys.append(createKey)
+            keys.append(bitcast<i64>(kCGImageSourceCreateThumbnailWithTransform))
+            keys.append(bitcast<i64>(kCGImageSourceShouldCacheImmediately))
+            keys.append(bitcast<i64>(kCGImageSourceThumbnailMaxPixelSize))
+            var values = List<i64>()
+            values.append(bitcast<i64>(kCFBooleanTrue))
+            values.append(bitcast<i64>(kCFBooleanTrue))
+            values.append(bitcast<i64>(kCFBooleanTrue))
+            values.append(number)
+            let options = imageDictionary(null, keys.span.pointer, values.span.pointer, c_long(4), keyCalls, valueCalls) ?? panic("kit.platform: no CFDictionary")
+            let thumb = CGImageSourceCreateThumbnailAtIndex(bitcast<c_void*>(src), c_size(0), options)
+            imageCfRelease(options)
+            if let t = thumb {
+                return bitcast<i64>(t)
+            }
+            return 0
+        }
+    } else {
+        panic("kit.platform: imageThumbnail is macOS only")
+    }
+}
+
 /// ImageIO: a thumbnail of at most the box's longer side (EXIF orientation applied), drawn at the fitted size.
 DecodedImage imageDecodeNative(string path, at i32 w, by i32 h) uses alloc {
     comptime if Target.os is .macos {
@@ -199,30 +231,26 @@ DecodedImage imageDecodeNative(string path, at i32 w, by i32 h) uses alloc {
             }
             let src = source ?? panic("kit.platform: no image source")
             var side = List<c_long>()
-            side.append(c_long(i64(w > h ? w : h)))
+            let asked = w > h ? w : h
+            side.append(c_long(i64(asked)))
             let number = imageNumber(null, c_long(imageNumberLong), side.span.pointer) ?? panic("kit.platform: no CFNumber")
-            let keyCalls = imageSymbol(bitcast<c_void*>(imageRtldDefault), c"kCFTypeDictionaryKeyCallBacks") ?? panic("kit.platform: no kCFTypeDictionaryKeyCallBacks")
-            let valueCalls = imageSymbol(bitcast<c_void*>(imageRtldDefault), c"kCFTypeDictionaryValueCallBacks") ?? panic("kit.platform: no kCFTypeDictionaryValueCallBacks")
-            var keys = List<i64>()
-            keys.append(bitcast<i64>(kCGImageSourceCreateThumbnailFromImageAlways))
-            keys.append(bitcast<i64>(kCGImageSourceCreateThumbnailWithTransform))
-            keys.append(bitcast<i64>(kCGImageSourceShouldCacheImmediately))
-            keys.append(bitcast<i64>(kCGImageSourceThumbnailMaxPixelSize))
-            var values = List<i64>()
-            values.append(bitcast<i64>(kCFBooleanTrue))
-            values.append(bitcast<i64>(kCFBooleanTrue))
-            values.append(bitcast<i64>(kCFBooleanTrue))
-            values.append(bitcast<i64>(number))
-            let options = imageDictionary(null, keys.span.pointer, values.span.pointer, c_long(4), keyCalls, valueCalls) ?? panic("kit.platform: no CFDictionary")
-            let thumb = CGImageSourceCreateThumbnailAtIndex(src, c_size(0), options)
-            imageCfRelease(options)
+            // The embedded preview (RAW, some JPEGs) when it is at least the asked size: far cheaper than a full decode.
+            // A preview or a source smaller than asked gives a smaller picture, so decode again from the image itself.
+            var thumb = imageThumbnail(bitcast<i64>(src), as: bitcast<i64>(kCGImageSourceCreateThumbnailFromImageIfAbsent), by: bitcast<i64>(number))
+            if thumb != 0 && i64(u64(imageWidthOf(bitcast<c_void*>(thumb)))) < i64(asked) && i64(u64(imageHeightOf(bitcast<c_void*>(thumb)))) < i64(asked) {
+                imageRelease(bitcast<c_void*>(thumb))
+                thumb = 0
+            }
+            if thumb == 0 {
+                thumb = imageThumbnail(bitcast<i64>(src), as: bitcast<i64>(kCGImageSourceCreateThumbnailFromImageAlways), by: bitcast<i64>(number))
+            }
             imageCfRelease(number)
             imageCfRelease(src)
-            if thumb is null {
+            if thumb == 0 {
                 imagePoolPop(pool)
                 return DecodedImage.failed("decode")
             }
-            let image = thumb ?? panic("kit.platform: no thumbnail")
+            let image = bitcast<c_void*>(thumb)
             let f = ImageFiles.fitted(i32(i64(u64(imageWidthOf(image)))), by: i32(i64(u64(imageHeightOf(image)))), at: w, as: h)
             let got = f.width > 0 ? imageRender(bitcast<i64>(image), at: f.width, by: f.height) : DecodedImage.failed("decode")
             imageRelease(image)
