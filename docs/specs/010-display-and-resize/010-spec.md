@@ -96,6 +96,10 @@ logical unit. Device pixel size of a window is logical size times scale, rounded
 - R6 Other size changes. Programmatic resize, zoom or maximize, fullscreen enter and exit, and tiling (macOS tiling,
   Windows snap, Wayland and X11 tiled or maximized states) each give a size change and a redraw at the new size.
   A fullscreen exit returns to the logical size before entry unless the OS decides otherwise.
+- R6a Animated size changes (added 2026-12-20, asked by Dalil). When the OS animates a frame change (zoom, macOS
+  Window ▸ Fill and Center, tiling), the program lays out and presents at each animation step, the content moving
+  with the frame, never shown at the old size and then jumping. The window frame can be read and set in top-left
+  screen points (`Platform.windowFrame`, `setWindowFrame`, `PlatformOptions.origin`), kept on a visible screen.
 - R7 Minimize, restore, occlusion and expose. A minimized or fully covered window draws nothing and runs no
   per-frame work (no timers that redraw, no animation steps); a window that is shown again, or exposed in part,
   redraws once, and only the exposed part if the OS reports it. Zero frames are presented while hidden.
