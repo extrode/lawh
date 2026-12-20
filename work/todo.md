@@ -300,3 +300,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 
 - 2026-12-20 Full-screen key fix (`lawhRestoreInput:`, window.byn) not seen on screen: entering full screen from a watching-mode window would show a Space, so the cause (first responder left on the window) is inferred, not observed. Check on an active session with Dalil.
 - 2026-12-20 Smooth maximize: Window ▸ Fill/Center (`_zoomFill:`/`_zoomCenter:`) not seen to go through `LawhWindow`'s `setFrame:display:animate:` hook; checked only on a hidden window (no frame change at all). Rerun `tmp/zoom-probe/h.m` with `PROBE_SHOW=1` under with-screen --watching (doc 001, "Smooth-maximize check").
+- 2026-12-20 `Files.sameVolume` (kit.platform) on Windows returns true: compare volume serials (GetVolumeInformationByHandleW) (decision 015 7b).
