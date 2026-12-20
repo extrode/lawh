@@ -39,3 +39,14 @@ menu-window = نافذة
 menu-minimize = تصغير
 menu-zoom = تكبير/تصغير
 menu-bring-all-to-front = إحضار الكل إلى الأمام
+
+## Tag colours
+
+tag-red = أحمر
+tag-orange = برتقالي
+tag-yellow = أصفر
+tag-green = أخضر
+tag-blue = أزرق
+tag-purple = أرجواني
+tag-gray = رمادي
+tag-colors = الوسوم
