@@ -100,6 +100,14 @@ Standard set
   the window's top edge, centred across it and growing down, the same in RTL: a command palette drops from the top as
   VS Code's quick open does.
 
+Menu bar
+- R20 The app's menu bar is built from its commands (R9): menus holding items that name a command (title, chord,
+  enabled and ticked state from the command), separators and submenus, plus the kit's App, Edit and Window menus
+  (macOS HIG) titled in the user's language. A pick runs its command once; a chord an item owns runs it once and never
+  also reaches the window as a key (AppKit's key equivalents come first; a disabled item still owns its chord and does
+  nothing). Edit items with no app command run as their chord in the focused control. The menus take the window's
+  language direction. Native on macOS (`NSMenu`); headless as call lines and a `menu:<id>` step; Windows and GTK later.
+
 Accessibility
 - R11 Accessibility data is modelled as capabilities (toggle, value, range, expand/collapse, selection, position in a
   list or tree, labelled-by), not per-role special cases; every built-in control exposes the ones its role needs.

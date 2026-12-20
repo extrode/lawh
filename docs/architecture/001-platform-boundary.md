@@ -111,6 +111,30 @@ checks the backend against the stand-in host: equal shaping, and snapshot pixels
   Needs a screen to check: the drag image, Finder taking the files, the session's operation, a drop from Finder and
   an in-app drag between two grids (whether the app gets turns during its own session).
 
+### Menu bar (spec 011 R20)
+
+- **Calls**: `Platform.setMenuBar(items, rtl)` takes the bar flattened (`PlatformMenuItem`: `menu` … `end`, `item`
+  naming a command, `separator`, `standard` for an item the OS performs: about, hide, hide-others, show-all, quit,
+  minimize, zoom, front); `setMenuState(id, enabled, ticked)` syncs a command's items. `Ui` makes both from `MenuBar`
+  and `ui.commands` at the start of a frame (`syncMenus`): the whole bar after a new bar, a change of language or a
+  retitle, else one `menu-state` per changed command.
+- **macOS** (`src/kit/platform/macos/menu.byn`): an `NSMenu` tree made NSApp's main menu; menus marked `services`,
+  `window`, `help` go to `setServicesMenu:`, `setWindowsMenu:`, `setHelpMenu:`. Command items target one
+  `LawhMenuTarget` (a class made at run time): its `lawhMenuPick:` queues `menu <id>` on the target as the drag
+  callbacks do (`queueDrop`, `dropMark`), and `poll` takes it; `validateMenuItem:` answers the item's `tag`, the
+  command's enabled state as last synced (state on the item; no program code in a callback). Standard items have
+  AppKit's own actions (`terminate:` asks the app as the Dock's Quit: `quitRequest`). Key equivalents: Lawh reads key
+  downs itself in `poll`, so before turning a ⌘ or ⌃ key down into a `key` event it asks the main menu's
+  `performKeyEquivalent:`, as `sendEvent:` would; when the menu takes it, the key is not given. AppKit takes a
+  disabled item's chord too and performs nothing (checked in `menu.test.byn`), so the fake backend does the same.
+- **RTL**: every `NSMenu` gets `userInterfaceLayoutDirection` from the app's locale (`ui.locale`), so the dropdowns
+  lay out right to left in Arabic. The bar itself (the order of the menus across the screen) follows
+  `NSApp.userInterfaceLayoutDirection`, which comes from the OS language (or `AppleLanguages`), not from the app's
+  in-app language: an app switched to Arabic on an English Mac gets RTL menus in a left-to-right bar.
+- **Headless**: calls `menu-bar ltr|rtl | <entry> | …` (`PlatformMenuItem.line`) and `menu-state <id> on|off[ ticked]`;
+  event line `menu <id>`; script step `menu:<id>`. A `key` line whose chord an item owns comes as `menu <id>`, as on
+  macOS. Needs a screen to check: the bar shown, a pick by pointer, Services filled, the Window menu's window list.
+
 ## The stand-in transport (until P4)
 
 Lawh runs as a child of the host: Lawh's stdout carries calls, its stdin carries replies and events. Every
