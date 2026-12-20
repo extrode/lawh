@@ -26,15 +26,33 @@
 //       commit_median_ms=<x> commit_p95_ms=<x> commit_max_ms=<x>` (`handle` is `Ui.handle` alone; `commit` is the
 //       handler and the frame that shows its response, through `endFrame`), then `first_ms=<x>`. The area numbers are the
 //       pre-T17b baseline: the area is not row-virtualized yet.
+//   bayan run tools/budget/main.byn -- gallery <runs> <frames> [typing]
+//       runs the controls gallery's own loop <runs> times on a fresh `UiTest.fake` platform at 900x640, each on a script
+//       of <frames> events, one frame each: `wait:16` ticks (the spinner animates), or with `typing` Tab, typed text,
+//       arrows and a resize every tenth event. Prints `runs=<n> frames=<n> typing=<0|1> ms=<total>`.
+//       scripts/perf-check.sh reads the process's peak memory: frames that leak grow it.
+//   bayan run tools/budget/main.byn -- render-grid <runs> [contained|batched]
+//       the render micro-benchmarks (spec 017 T10b, spec 018 T2b) on `SyntheticGridFrame`, a synthetic grid frame (no grid
+//       paint exists yet) of 50 bands by 30 cells, 1,500 glyph runs, at 1200x800. Per run: a 3 px scroll (every band and
+//       cell moved, every glyph placed again), `Renderer.render` timed as `grid_record_us`, then `HostPresenter.present`
+//       through `CountingHost` (draws nothing, counts calls) timed as `grid_present_us`; then a hover (one highlight rect,
+//       its cell declared as damage), rendered and presented as `grid_hover_present_us`. Prints
+//       `case=synthetic-grid-1500 runs=<n> chunk_runs=<n> grid_record_us=<median> grid_present_us=<median>
+//       grid_present_calls=<n> grid_present_glyphs=<n> grid_hover_present_us=<median> grid_hover_calls=<n>
+//       grid_hover_glyphs=<n>` (calls and glyphs of the last run). `contained` sets `PaintInput.contained` on bands and
+//       cells (case `synthetic-grid-1500-contained`); `batched` also merges each band's runs into one text node per band
+//       (`GlyphBatch.merged`, case `synthetic-grid-1500-batched`).
 // Exit 0; 2 on a usage error.
 import kit.locale
 import kit.platform
 import kit.ui.layout
 import kit.ui.node
+import kit.ui.present
 import kit.ui.render.contract
 import kit.ui.run
 import kit.ui.style
 import kit.ui.testkit
+import demos.gallery
 import demos.window
 import stats
 
@@ -42,7 +60,7 @@ i64 now() => run.HandlerBudget.now()
 
 i32 usage(string why) uses console {
     print($"budget: {why}", to: .stderr)
-    print("usage: main.byn frame <nodes> <runs> | lookup <messages> <runs> [<distinct>] | input <runs> [<rows>] | stat <value>… | slope <x>:<y>…", to: .stderr)
+    print("usage: main.byn frame <nodes> <runs> | lookup <messages> <runs> [<distinct>] | input <runs> [<rows>] | gallery <runs> <frames> [typing] | render-grid <runs> [contained|batched] | stat <value>… | slope <x>:<y>…", to: .stderr)
     return 2
 }
 
@@ -151,8 +169,82 @@ i32 inputs(i64 runs, for i64 rows) uses alloc, console, suspend {
     return 0
 }
 
+/// The gallery's Arabic catalog (as tests/ui-gallery.test.byn's `glArabic`).
+string galleryArabic() => "heading = كل عناصر التحكم\nbutton-press = اضغطني\nswitch-english = English\nswitch-arabic = العربية\nswitch-pseudo-long = تجريبي طويل\nswitch-pseudo-rtl = تجريبي معكوس\n"
+
+i32 galleries(i64 runs, by i64 count, bool typing) uses alloc, console, suspend {
+    let steps = ["tab", "text:61", "right", "left", "text:62", "left", "right", "backspace", "tab", "text:63"]
+    var script = StrBuf()
+    for i in 0..count {
+        script.append(",") if i > 0
+        if !typing {
+            script.append("wait:16")
+        } else if i % 10 == 9 {
+            script.append($"resize:{800 + (i / 10) % 20 * 5}x{600 + (i / 10) % 10 * 4}")
+        } else {
+            script.append(steps[i % steps.length])
+        }
+    }
+    let line = script.finish()
+    let t0 = now()
+    for _ in 0..runs {
+        var p = UiTest.fake(line, at: 900.0, by: 640.0)
+        gallery.run(ref p, from: GallerySource { arabic: galleryArabic() })
+    }
+    print($"runs={runs} frames={count} typing={typing ? 1 : 0} ms={one(f64(now() - t0) / 1000000.0)}")
+    return 0
+}
+
+i32 renderGrid(i64 runs, as string mode) uses alloc, console {
+    var g = SyntheticGridFrame.make(contained: mode != "", batched: mode == "batched")
+    let counts = CountingHost.make()
+    var p = CountingHost.platform(counts)
+    var presenter = HostPresenter.make()
+    let fonts = [i64(0)]
+    let first = g.render()
+    presenter.present(first, from: g.renderer.chunks.span, by: fonts.span, to: ref p)
+    var record = List<f64>()
+    var present = List<f64>()
+    var hover = List<f64>()
+    var i64 calls = 0
+    var i64 glyphs = 0
+    var i64 hoverCalls = 0
+    var i64 hoverGlyphs = 0
+    for i in 0..runs {
+        g.scroll(by: 3)
+        let t0 = now()
+        let f = g.render()
+        let t1 = now()
+        let c0 = counts.calls.value.load()
+        let g0 = counts.glyphs.value.load()
+        presenter.present(f, from: g.renderer.chunks.span, by: fonts.span, to: ref p)
+        let t2 = now()
+        calls = counts.calls.value.load() - c0
+        glyphs = counts.glyphs.value.load() - g0
+        record.append(f64(t1 - t0) / 1000.0)
+        present.append(f64(t2 - t1) / 1000.0)
+        g.hover(i % 40 + 5, at: i32(i % 30))
+        let h = g.render()
+        let c1 = counts.calls.value.load()
+        let g1 = counts.glyphs.value.load()
+        let t3 = now()
+        presenter.present(h, from: g.renderer.chunks.span, by: fonts.span, to: ref p)
+        let t4 = now()
+        hoverCalls = counts.calls.value.load() - c1
+        hoverGlyphs = counts.glyphs.value.load() - g1
+        hover.append(f64(t4 - t3) / 1000.0)
+    }
+    let suffix = mode == "" ? "" : $"-{mode}"
+    print($"case=synthetic-grid-1500{suffix} runs={runs} chunk_runs={g.runCount()} grid_record_us={one(Stats.median(record.span))} grid_present_us={one(Stats.median(present.span))} grid_present_calls={calls} grid_present_glyphs={glyphs} grid_hover_present_us={one(Stats.median(hover.span))} grid_hover_calls={hoverCalls} grid_hover_glyphs={hoverGlyphs}")
+    return 0
+}
+
 i32 main(ReadOnlySpan<string> args) uses alloc, console, suspend {
     return usage("no command") if args.length == 0
+    if args[0] == "render-grid" && (args.length == 2 || (args.length == 3 && (args[2] == "contained" || args[2] == "batched"))) {
+        let runs = i64.tryParse(args[1]) ?? return usage("`render-grid` takes an integer")
+        return renderGrid(runs, as: args.length == 3 ? args[2] : "")
+    }
     if args[0] == "frame" && args.length == 3 {
         let count = i64.tryParse(args[1]) ?? return usage("`frame` takes two integers")
         let runs = i64.tryParse(args[2]) ?? return usage("`frame` takes two integers")
@@ -176,6 +268,12 @@ i32 main(ReadOnlySpan<string> args) uses alloc, console, suspend {
         let rows = args.length == 3 ? (i64.tryParse(args[2]) ?? return usage("`input` takes integers")) : 100000
         return usage("`input` takes <runs> at least 1 and <rows> at least 0") if runs < 1 || rows < 0
         return inputs(runs, for: rows)
+    }
+    if args[0] == "gallery" && (args.length == 3 || (args.length == 4 && args[3] == "typing")) {
+        let runs = i64.tryParse(args[1]) ?? return usage("`gallery` takes two integers")
+        let count = i64.tryParse(args[2]) ?? return usage("`gallery` takes two integers")
+        return usage("`gallery` takes positive integers") if runs < 1 || count < 1
+        return galleries(runs, by: count, typing: args.length == 4)
     }
     if args[0] == "stat" {
         let v = numbers(args[1..])

@@ -9,7 +9,9 @@
 #       shift-selection, backspace/delete, cmd-z/shift-cmd-z and a `text` insert), one frame each, diffed with
 #       testdata/demo/edit-keys.txt. The window demo (demo/window/) draws a wide, a narrow and a recoloured frame, diffed with
 #       testdata/demo/window.txt, after its compiled sheet is checked against window.css. The hello app (demo/hello/)
-#       greets on Return and on a click, diffed with testdata/demo/hello.txt. Writes only under tmp/.
+#       greets on Return and on a click, diffed with testdata/demo/hello.txt. The API examples (examples/api-today/,
+#       examples/api-a/, examples/api-d/) run one script each, diffed with testdata/demo/api-today.txt; api-d's --items
+#       app is diffed with testdata/demo/api-d-items.txt. Writes only under tmp/.
 #       Exit 0 on a match, 1 otherwise. With --linux it only builds demo/platform-fake (kit.platform without
 #       kit.platform.macos) for linux-x64 to tmp/p3/platform-fake: exit 0 when it links.
 # use:  bash scripts/demo-check.sh [--linux]
@@ -29,6 +31,8 @@ if [ "${1:-}" = "--linux" ]; then
   exit 0
 fi
 mkdir -p tmp/demo
+trap 'bash scripts/stamp-build.sh --reset' EXIT
+bash scripts/stamp-build.sh
 bin=tmp/demo/bidi-caret
 "$bayan" build demo/bidi-caret/main.byn -o "$bin" >tmp/demo/build.log 2>&1 || { cat tmp/demo/build.log >&2; exit 1; }
 
@@ -80,7 +84,7 @@ cmp -s tmp/demo/window-sheet.byn src/demos/window/sheet-gen.byn \
 # The window draws through kit.ui.present, which must stay clear of the node table (plan 2026-12-10-003 step 4).
 # kit.platform imports kit.locale for its format tables (spec 012 T7); kit.locale is walked too, so a later
 # import from it that reaches kit.ui.node still fails.
-bash scripts/check-raster-imports.sh --module kit.ui.present --allow 'kit\.platform|kit\.locale' >tmp/demo/present-imports.log 2>&1 \
+bash scripts/check-raster-imports.sh --module kit.ui.present --allow 'kit\.platform|kit\.locale|kit\.version' >tmp/demo/present-imports.log 2>&1 \
   || { cat tmp/demo/present-imports.log >&2; exit 1; }
 win=tmp/demo/window
 "$bayan" build demo/window/main.byn -o "$win" >tmp/demo/window-build.log 2>&1 || { cat tmp/demo/window-build.log >&2; exit 1; }
@@ -111,5 +115,34 @@ if diff -u testdata/demo/hello.txt tmp/demo/hello.txt; then
   echo "demo-check: hello demo, Return and a click greet, match testdata/demo/hello.txt"
 else
   echo "demo-check: hello demo output differs from testdata/demo/hello.txt" >&2
+  exit 1
+fi
+
+# The API examples (docs/architecture/019-app-api-design.md): one two-screen app written against today's API
+# (examples/api-today/) and against the option (a) prototype (examples/api-a/), both driven by one keyboard script
+# (greet by Return and by Space, open Settings, pick Dark, tick Autosave, Save, pick System, back to Hello) and both
+# diffed with testdata/demo/api-today.txt: the same UI behaves the same.
+script=tab,tab,tab,end,text:21,text:0a,tab,text:20,shift-tab,shift-tab,text:20,up,shift-tab,text:20,tab,tab,text:20,shift-tab,down
+script=$script,shift-tab,shift-tab,shift-tab,shift-tab,shift-tab,shift-tab,text:20
+for ex in api-today api-a api-d; do
+  "$bayan" build "examples/$ex/main.byn" -o "tmp/demo/$ex" >"tmp/demo/$ex-build.log" 2>&1 || { cat "tmp/demo/$ex-build.log" >&2; exit 1; }
+  "tmp/demo/$ex" --fake-host "$script" > "tmp/demo/$ex.txt"
+  if diff -u testdata/demo/api-today.txt "tmp/demo/$ex.txt"; then
+    echo "demo-check: examples/$ex matches testdata/demo/api-today.txt"
+  else
+    echo "demo-check: examples/$ex output differs from testdata/demo/api-today.txt" >&2
+    exit 1
+  fi
+done
+# Design (d) (docs/architecture/022-app-api-we-love.md) also has a third app, `--items`: a keyed list (add, rename,
+# remove; a renamed row keeps its node) and a load task whose progress feeds cells, diffed with
+# testdata/demo/api-d-items.txt.
+items=tab,end,tab,text:20,shift-tab,end,text:73,tab,text:20,shift-tab,end,text:21,tab,tab,tab,text:20,shift-tab,text:20
+items=$items,wait:16,wait:16,wait:16,wait:16,wait:16,tab,tab,tab,tab,text:20,wait:16
+tmp/demo/api-d --items --fake-host "$items" > tmp/demo/api-d-items.txt
+if diff -u testdata/demo/api-d-items.txt tmp/demo/api-d-items.txt; then
+  echo "demo-check: examples/api-d --items matches testdata/demo/api-d-items.txt"
+else
+  echo "demo-check: examples/api-d --items output differs from testdata/demo/api-d-items.txt" >&2
   exit 1
 fi

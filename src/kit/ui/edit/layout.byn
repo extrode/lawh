@@ -7,7 +7,9 @@
 // search over them) and lays out lines only when asked: a line not laid out is laid out with the uniform advance,
 // kept by `lay` and not kept by the read-only accessors. `FieldLayout.make` shapes each bidi run with the platform;
 // `FieldLayout.uniform` is the pure constructor, giving every grapheme cluster the same advance. A byte at a "\n"
-// belongs to the line it ends; a byte inside a cluster takes the nearest slot.
+// belongs to the line it ends; a byte inside a cluster takes the nearest slot. With a `width`, a line whose paragraph
+// is right to left (its first strong character, UAX #9 P2/P3) is right-aligned in it, and x is from the field's left
+// edge; a line with no strong character is left to right, left-aligned, as in Chromium (decision 010).
 import kit.platform
 import kit.ui.text
 
@@ -16,6 +18,8 @@ public struct FieldLine {
     public i64 start
     public i64 until
     public f64 top
+    /// Where the line starts on x, from the field's left edge: the width left over by a right-to-left line, else 0.
+    public f64 left
     public CaretStops stops
     public LineGeometry geometry
 }
@@ -23,6 +27,8 @@ public struct FieldLine {
 /// A line laid out and kept: line `index`'s stops and widths.
 struct FieldCached {
     i64 index
+    /// The line's paragraph is right to left.
+    bool rtl
     CaretStops stops
     LineGeometry geometry
 }
@@ -38,6 +44,10 @@ public struct FieldLayout {
     public f64 lineHeight
     /// The width of every cluster of a line laid out here rather than shaped.
     f64 advance
+    /// The field's width, which right-to-left lines are right-aligned in; 0 aligns every line left.
+    public f64 width = 0.0
+    /// How arrows move (decision 012), which sets where a byte's caret is drawn (`CaretStops.caretSlot`).
+    public ArrowStyle arrowStyle = ArrowStyle.visual
 
     /// The number of lines: at least 1, and one more than the number of "\n".
     public i64 lineCount => starts.length
@@ -48,8 +58,13 @@ public struct FieldLayout {
     /// The first byte of `line`.
     public i64 lineStart(i64 line) => starts[line]
 
-    /// The last byte of `line`, where its "\n" is or the content ends.
-    public i64 lineEnd(i64 line) => line + 1 < starts.length ? starts[line + 1] - 1 : content.bytes.length
+    /// The last byte of `line`, where its "\n" is (or a "\r" just before it, one grapheme cluster with it) or the
+    /// content ends.
+    public i64 lineEnd(i64 line) {
+        return content.bytes.length if line + 1 >= starts.length
+        let nl = starts[line + 1] - 1
+        return nl > starts[line] && content.bytes[nl - 1] == 13 ? nl - 1 : nl
+    }
 
     /// The line holding `pos`: the last that starts at or before it; the last line for a byte past the content, the
     /// first for a negative one.
@@ -88,12 +103,13 @@ public struct FieldLayout {
         if k >= 0 {
             let stops = CaretStops { clusters: cache[k].stops.clusters.copy(), lineStart: cache[k].stops.lineStart }
             let geometry = LineGeometry { widths: cache[k].geometry.widths.copy() }
-            return FieldLine { start: starts[i], until: lineEnd(i), top: lineHeight * f64(i), stops: move stops, geometry: move geometry }
+            let left = leftOf(cache[k])
+            return FieldLine { start: starts[i], until: lineEnd(i), top: lineHeight * f64(i), left: left, stops: move stops, geometry: move geometry }
         }
         let fresh = laidOutLine(i)
         let stops = CaretStops { clusters: fresh.stops.clusters.copy(), lineStart: fresh.stops.lineStart }
         let geometry = LineGeometry { widths: fresh.geometry.widths.copy() }
-        return FieldLine { start: starts[i], until: lineEnd(i), top: lineHeight * f64(i), stops: move stops, geometry: move geometry }
+        return FieldLine { start: starts[i], until: lineEnd(i), top: lineHeight * f64(i), left: leftOf(fresh), stops: move stops, geometry: move geometry }
     }
 
     /// Lays out line `i` with the uniform advance and keeps it, unless it is kept already.
@@ -102,22 +118,35 @@ public struct FieldLayout {
         cache.append(laidOutLine(i))
     }
 
-    /// The x of the caret slot for `pos` on its line.
+    /// Where line `i` starts on x, from the field's left edge (`FieldLine.left`).
+    public f64 lineLeft(i64 i) uses alloc {
+        let k = cached(i)
+        return leftOf(cache[k]) if k >= 0
+        return leftOf(laidOutLine(i))
+    }
+
+    /// The x of the caret slot for `pos`, from the field's left edge.
     public f64 caretX(i64 pos) uses alloc {
         let i = lineOf(pos)
         let rel = pos - starts[i]
         let k = cached(i)
-        return slotX(cache[k].stops, by: cache[k].geometry, at: rel) if k >= 0
+        return leftOf(cache[k]) + slotX(cache[k].stops, by: cache[k].geometry, at: rel, as: arrowStyle) if k >= 0
         let fresh = laidOutLine(i)
-        return slotX(fresh.stops, by: fresh.geometry, at: rel)
+        return leftOf(fresh) + slotX(fresh.stops, by: fresh.geometry, at: rel, as: arrowStyle)
     }
 
-    /// The byte at the slot of `line` nearest `x`.
+    /// The byte at the slot of `line` nearest `x` (from the field's left edge).
     public i64 byteAt(i64 line, at f64 x) uses alloc {
         let k = cached(line)
-        return starts[line] + cache[k].stops.offset(cache[k].geometry.nearestSlot(x)) if k >= 0
+        return starts[line] + cache[k].stops.offset(cache[k].geometry.nearestSlot(x - leftOf(cache[k]))) if k >= 0
         let fresh = laidOutLine(line)
-        return starts[line] + fresh.stops.offset(fresh.geometry.nearestSlot(x))
+        return starts[line] + fresh.stops.offset(fresh.geometry.nearestSlot(x - leftOf(fresh)))
+    }
+
+    /// Where the laid-out line `c` starts on x: right-aligned in `width` when its paragraph is right to left.
+    f64 leftOf(FieldCached c) {
+        return 0.0 if !c.rtl || width <= c.geometry.width
+        return width - c.geometry.width
     }
 
     /// The byte at the slot nearest (`x`, `y`): the line under `y`, the first above the field and the last below.
@@ -178,10 +207,11 @@ public struct FieldLayout {
         let k = cached(i)
         cache.remove(from: k, until: k + 1) if k >= 0
         let text = content.bytes[starts[i]..lineEnd(i)]
-        let line = Bidi.resolve(text, as: .detect).line(from: 0, until: text.length)
+        let resolved = Bidi.resolve(text, as: .detect)
+        let line = resolved.line(from: 0, until: text.length)
         let stops = CaretLayout.stops(text, for: line)
         let geometry = LineMeasure.measure(stops, from: glyphs)
-        cache.append(FieldCached { index: i, stops: move stops, geometry: move geometry })
+        cache.append(FieldCached { index: i, rtl: resolved.baseLevel % 2 == 1, stops: move stops, geometry: move geometry })
     }
 
     /// Drops every kept line but those in `lines`; a line in `lines` that is not kept stays not kept.
@@ -211,14 +241,15 @@ public struct FieldLayout {
     /// Line `i` laid out with the uniform advance.
     FieldCached laidOutLine(i64 i) uses alloc {
         let text = content.bytes[starts[i]..lineEnd(i)]
-        let line = Bidi.resolve(text, as: .detect).line(from: 0, until: text.length)
+        let resolved = Bidi.resolve(text, as: .detect)
+        let line = resolved.line(from: 0, until: text.length)
         let stops = CaretLayout.stops(text, for: line)
         var spans = List<GlyphSpan>()
         for c in 0..stops.count {
             spans.append(GlyphSpan { cluster: stops.clusters[c].start, advance: advance })
         }
         let geometry = LineMeasure.measure(stops, from: spans)
-        return FieldCached { index: i, stops: move stops, geometry: move geometry }
+        return FieldCached { index: i, rtl: resolved.baseLevel % 2 == 1, stops: move stops, geometry: move geometry }
     }
 
     /// The layout of `content` with no line laid out: only where each line starts. A line laid out on demand gives
@@ -239,7 +270,8 @@ public struct FieldLayout {
         var l = FieldLayout.indexed(content, by: lineHeight, for: uniformAdvance)
         for i in 0..l.lineCount {
             let text = content.bytes[l.lineStart(i)..l.lineEnd(i)]
-            let line = Bidi.resolve(text, as: .detect).line(from: 0, until: text.length)
+            let resolved = Bidi.resolve(text, as: .detect)
+            let line = resolved.line(from: 0, until: text.length)
             var spans = List<GlyphSpan>()
             for k in 0..line.runs.length {
                 let run = line.runs[k]
@@ -274,19 +306,12 @@ public struct FieldLayout {
     }
 }
 
-/// The x of the slot of a line (`stops`, `geometry`) nearest its byte `rel`.
-f64 slotX(CaretStops stops, by LineGeometry geometry, at i64 rel) {
-    var i64 best = 0
-    var i64 bestGap = -1
-    for k in 0..stops.count + 1 {
-        let o = stops.offset(k)
-        let gap = o > rel ? o - rel : rel - o
-        if bestGap < 0 || gap < bestGap {
-            best = k
-            bestGap = gap
-        }
-    }
-    return geometry.x(best)
+/// The x of the caret for byte `rel` of a line (`stops`, `geometry`) under arrow style `style`: with logical arrows
+/// where Chromium draws it (decision 010: the leftmost of the trailing edge of the cluster ending there and the leading
+/// edge of the one starting there), with visual arrows at the byte's own slot (decision 012). A byte inside a cluster
+/// takes the nearest slot.
+f64 slotX(CaretStops stops, by LineGeometry geometry, at i64 rel, as ArrowStyle style) {
+    return geometry.x(CaretStops.caretSlot(stops, at: rel, as: style))
 }
 
 /// A byte range of the content.

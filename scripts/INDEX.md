@@ -5,12 +5,14 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 
 | Script | What it does, key params |
 |---|---|
+| `scripts/bench-compare.mjs` | compare two runs of one benchmark suite from benchmarks/runs/*-<suite>.jsonl. Per case, a table of app, |
 | `scripts/budget-macos.sh` | spec 011 T1 (R15): the budget measurement run, on what exists today. Measures, on this Mac: |
 | `scripts/build-check.sh` | build every main.byn tracked by git outside tests/ (the drivers, demos and tools that `bayan test` never builds) |
 | `scripts/build-driver.sh` | builds lawh-driver (driver/main.byn, spec 007 T11), the protocol v1 server on stdin and stdout, into |
 | `scripts/catalog-load-check.sh` | check run-time catalog loading through tools/l10n/load.byn (spec 012, R11): a truncated, a bad-UTF-8 and a missing |
+| `scripts/check-ahem.sh` | spec 008 T4. testdata/fonts/ahem/Ahem.ttf matches its SHA256SUMS, and a fresh run of tools/fonts/gen-ahem.byn |
 | `scripts/check-budget-fail.sh` | spec 013 R2 negative test: a UI test with a handler over budget fails. Stages under tmp/budget-fail/ beside a |
-| `scripts/check-goldens.sh` | check the render and UI goldens (spec 003 R20, R21, R25; laws L-e, L-f): a fresh `embed` of tests/golden/render/ |
+| `scripts/check-goldens.sh` | check the render and UI goldens (spec 003 R20, R21, R25; laws L-e, L-f): a fresh `embed` of testdata/golden/render/ |
 | `scripts/check-hang-fail.sh` | spec 013 R10 negative test: a UI test with a turn past the hang threshold fails. Stages under tmp/hang-fail/ |
 | `scripts/check-law.sh` | Runs the proof of one law: the tests whose names start with "<id>:" (docs/laws/). Exits non-zero when none ran. |
 | `scripts/check-look.sh` | check the compiled default look (spec 011 T3): a fresh scripts/style-compile.sh run on |
@@ -21,8 +23,10 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/check-style-goldens.sh` | check the style goldens (spec 005 T14, A1, A2): a fresh run of tools/style/gen-goldens.byn on testdata/style/ |
 | `scripts/check-style.sh` | check the generated style code (spec 005 R6, R12a, A8): a fresh run of tools/style/gen-properties.byn gives |
 | `scripts/check-text-params.sh` | spec 012 R1 negative compile test. Stages a control program under tmp/text-params/ beside a link to src/kit that |
+| `scripts/check-torture.sh` | spec 008 R1. Every row id of the failure taxonomy has exactly one test (a `test "B0NN ..."` in |
 | `scripts/check-ui-send.sh` | spec 013 R5 negative compile test. Stages a control program under tmp/ui-send/ beside a link to src/kit that |
 | `scripts/check-unicode-tables.sh` | check the generated files (spec 002, R7, R8; spec 001 R10): the vendored Unicode files match SHA256SUMS, |
+| `scripts/coretext-compare.sh` | spec 008 R6 (T12). Lays every corpus text (testdata/torture/corpus/*/*.txt) out with CoreText and with Lawh |
 | `scripts/demo-check.sh` | build the BiDi caret demo (demo/bidi-caret/main.byn) to tmp/demo/bidi-caret and run its event loop on the |
 | `scripts/demo-macos.sh` | Lawh demos on macOS: builds the demo and opens its window. The window, text and input go through Bayān FFI |
 | `scripts/driver-accept-macos.sh` | spec 007 acceptance 2 to 4 (T14): builds the acceptance scene (demo/driver-accept/main.byn) and |
@@ -35,6 +39,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/driver-list-macos.sh` | spec 011 T13 driver case on a real window: builds driver/list (a list of 1000 rows, 20 points each, in a 400 |
 | `scripts/driver-locale-macos.sh` | spec 012 T18 on a real window. 1. The OS path: driver/locale run with `--print-locale -AppleLanguages "(ar)" |
 | `scripts/driver-look-macos.sh` | spec 011 T7 driver case on a real window: builds driver/look (the look scene) and driver/look-drive, which |
+| `scripts/driver-resize-macos.sh` | live resize on a real window, the owner's gesture: the gallery (demo/gallery/main.byn, 900x640, --log-events) |
 | `scripts/driver-scope-macos.sh` | spec 013 T7 real-window close and quit check: builds driver/scope (a window with a critical task of about |
 | `scripts/driver-scroll-macos.sh` | spec 011 T8 driver case on a real window: builds driver/scroll (one standalone vertical scroll bar, 20 by 200 |
 | `scripts/driver-smoke-macos.sh` | spec 007 acceptance 1 through lawh-driver (T11): builds the caret demo, lawh-driver (scripts/build-driver.sh) |
@@ -43,8 +48,11 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/driver-wake-macos.sh` | spec 013 T4 real-window wake check: builds driver/wake (a 200 by 100 window, a compute task served with |
 | `scripts/fetch-cldr.sh` | download the CLDR 49.0.0 JSON files kit.locale needs (plural and ordinal rules, parent locales, likely |
 | `scripts/fetch-unicode.sh` | download the Unicode 18.0.0 data files kit.ui.text needs into testdata/unicode/18.0.0/ and write SHA256SUMS |
+| `scripts/bundle-dev.sh` | Wrap a built binary in an ad-hoc signed `.app` with a bundle id (dev builds that need one, e.g. notifications) |
+| `scripts/bundle-dev.test.sh` | Tests `bundle-dev.sh`: Info.plist keys, `codesign -v` |
 | `scripts/gallery-macos.sh` | The controls gallery on macOS: builds demo/gallery/main.byn and opens its window, every kit control with a live |
 | `scripts/gen-goldens.sh` | run tools/golden/gen-goldens.byn (spec 003 R21). Bayān 0.4.4 scripts find modules only next to the entry |
+| `scripts/gen-torture.sh` | run tools/torture/gen-corpus.byn (spec 008 T9): the torture corpus under testdata/torture/corpus/, its geometry |
 | `scripts/host-check.sh` | checks the macOS stand-in host's CoreText shaping replies (glyph order and offsets) without opening a window. |
 | `scripts/install-bayan.sh` | download the pinned Bayān release for this host (Linux or macOS, x64 or arm64) into tmp/bayan/, verify its |
 | `scripts/l10n-check.sh` | check the generated localization data (spec 012, R2, R3, R4, R12): the vendored CLDR files match |
@@ -52,7 +60,47 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/look-check-macos.sh` | real-window checks of driver/look from outside the process (docs/architecture/004-ui-testing.md, "Outside |
 | `scripts/native-check.sh` | checks kit.platform's native backend (Bayān FFI, src/kit/platform/macos/appkit.byn) against the Swift stand-in host: |
 | `scripts/native-rounded-macos.sh` | spec 011 T10 native rounded corners: builds driver/rounded (one fillRoundedRect through the AppKit host: a |
+| `scripts/parity-check-macos.sh` | native parity, spec 016 (macOS slice): Lawh's controls gallery against its AppKit and SwiftUI twins |
+| `scripts/perf-check.sh` | memory and speed release gate: measures each metric in testdata/perf/budgets.txt and fails any over its |
 | `scripts/release-check.sh` | every release gate on the checked-out commit (plan docs/plans/2026-12-18-010-release-0-1-0.md): the full |
+| `scripts/release/cut.sh` | prepares release X.Y.Z in the working tree (docs/releasing.md): CHANGELOG.md's `## [Unreleased]` body becomes |
+| `scripts/release/notes.sh` | prints release X.Y.Z's GitHub notes: a short header (what Lawh is, how to pin vX.Y.Z, the Bayān it needs, the |
+| `scripts/release/package.sh` | builds release X.Y.Z's assets into dist/ from a checkout at tag vX.Y.Z: lawh-X.Y.Z-src.tar.gz (git archive of |
+| `scripts/release/preflight.sh` | refuses to ship X.Y.Z unless the tree is clean, on branch release/X.Y.Z, tag vX.Y.Z is free, CHANGELOG.md has |
+| `scripts/release/ship.sh` | ships release X.Y.Z from branch release/X.Y.Z (docs/releasing.md): preflight, merge to main --no-ff, annotated |
+| `scripts/release/version.sh` | sourced by scripts/release/*: where Lawh states its version. package.byn's `version: "X.Y.Z"` is the source; |
+| `scripts/research/editor-bench/bidi-shots.sh` | bidi/emoji visual check: opens a file in each editor through play.sh, waits, and screenshots the editor's |
+| `scripts/research/editor-bench/bidi-strip.py` | one frame strip per editor from r2-act.sh bidi-walk shots: each row an editor, each column a → press (0-13), |
+| `scripts/research/editor-bench/gen-files.sh` | generate the editor-research test files (outside the repo): 100 KB TypeScript, 10 MB log, 200 MB text, |
+| `scripts/research/editor-bench/imeprobe-app.sh` | build imeprobe.swift as a minimal LSUIElement app bundle, $R/bench/bin/imeprobe.app, so `open` starts it |
+| `scripts/research/editor-bench/open-bench.sh` | cold-open benchmark of the native/installed editors on the research test files. Per (editor, file): quits the |
+| `scripts/research/editor-bench/play.sh` | the side-by-side launcher: opens one test file in each editor candidate so they can be tried by hand. |
+| `scripts/research/editor-bench/r2-act.sh` | round-2 editor actions and correctness checks, one editor x one case per call (wrap in with-screen.sh). |
+| `scripts/research/editor-bench/r2-bench.sh` | round-2 editor bench, one editor x one case per call (so it can be wrapped in scripts/with-screen.sh and others |
+| `scripts/research/editor-bench/r2-ledger.py` | turn round-2 TSV rows into benchmarks/runs ledger rows (JSON lines on stdout; append them to |
+| `scripts/research/editor-bench/r2-lib.sh` | shared by r2-bench.sh and r2-act.sh: paths, the per-editor launch/quit table, isolated profiles, and the |
+| `scripts/research/editor-bench/r2-table.py` | markdown tables from r2-bench.sh TSV rows: per file the "open" runs (cold, warm median (p95), footprint, idle), |
+| `scripts/research/editor-bench/r2-verify-type.sh` | check a typing-latency number by eye. Opens a scratch copy of the file in the editor, waits for loading to |
+| `scripts/research/editor-bench/rope-bench.sh` | build and run the headless buffer benchmark (rope-bench/) on the research files: ropey (Helix) and xi-rope |
+| `scripts/research/editor-bench/web-bench.mjs` | drive the CodeMirror 6 harness in Playwright's Chromium (headed, so frames are real): per file, open time, |
+| `scripts/research/editor-bench/web-build.sh` | bundle the CodeMirror 6 harness (web/cm6-entry.js) with esbuild into $R/codemirror/app/, linking $R/files. |
+| `scripts/research/editor-bench/web/cm6-entry.js` | CodeMirror 6 harness: opens ?file=<name> from ./files, exposes window.bench() for web-bench.mjs. |
+| `scripts/research/editor-bench/word-index.sh` | build and run the word-index bench (word-index/word-index.c, docs/architecture/017) on the research files. |
+| `scripts/research/grid-bench/native-bench.sh` | data grid research (docs/architecture/015): builds and benches the native candidates in |
+| `scripts/research/grid-bench/web-bench.mjs` | data grid research (docs/architecture/015): benches each web grid under ~/Developer/research/grids/<name>/ in |
+| `scripts/research/grid-bench/web-serve.sh` | data grid research (docs/architecture/015): builds every web candidate in ~/Developer/research/grids for |
+| `scripts/screen-stop.sh` | stop a screen run: the with-screen.sh job holding /tmp/screen-runner.lock, any other with-screen.sh, every |
+| `scripts/site-build.mjs` | build the website (lawh.extrode.com) from site/content/ into an output directory, default dist/site/. |
+| `scripts/site-build.sh` | build the website (lawh.extrode.com) from site/ into dist/site/, then check every internal link. |
+| `scripts/site-check-examples.sh` | compile the whole-file Bayān examples on the website (site/content) against this Lawh. |
+| `scripts/site-check-links.mjs` | check every internal link in the built site: each href and src that is not external names a file in the |
+| `scripts/site-crops.sh` | cut the per-control pictures in site/assets/controls/ out of the gallery screenshot |
+| `scripts/site-preview.sh` | build the website and serve it at http://localhost:8000 (or the port given) until Ctrl-C. |
+| `scripts/stamp-build.sh` | writes the build id (git short SHA, plus `-dirty` when the tree has changes) into src/kit/version/build-gen.byn, |
 | `scripts/style-compile.sh` | run tools/style/compile.byn (spec 005 R12a). Bayān 0.4.4 scripts find modules only next to the entry file, |
+| `scripts/torture-golden.sh` | spec 008 R4 (T12) native goldens: one picture per script area, the area's `line` corpus text as Lawh lays it |
+| `scripts/torture.sh` | spec 008 R10. Runs scripts/check-torture.sh, then the row tests (`bayan test --json`, tests whose |
 | `scripts/ui-check-macos.sh` | UI checks on the real macOS event path (docs/architecture/004-ui-testing.md, layer 3). Each case runs a demo |
 | `scripts/ui-fuzz-macos.py` | ui-fuzz-macos.py [runs] (default 50): drives the caret demo's real window with seeded random scripts (keys and typed text, |
+| `scripts/ui-fuzz-replay-macos.sh` | spec 014 A6, the native half: replays a gallery fuzz line (the `replay:` tests/ui-fuzz.test.byn prints; by |
+| `scripts/with-screen.sh` | run a command that needs the screen (native gates, GUI benches, real mouse or keys) while holding a machine-wide |

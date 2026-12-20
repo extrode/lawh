@@ -143,7 +143,7 @@ ui.replyFile("/tmp/a.txt")                    // or ui.cancelFile()
 ui.mark("か")                                 // input method: marked text
 ui.commit("漢")                               // unmark and insert; recorded as `text:<hex>`
 ui.wait(48)                                    // advance the fake clock 48 ms, in 16 ms frames (animations, debounce)
-ui.run(step)                                   // a `UiStep` value (fuzzers, replays)
+ui.run(step)                                   // a `UiStep` value (fuzzers, replays); ui.tryRun(step) fails instead
 ```
 
 **Keys are strings, on purpose.** The proposal had a `Key` union and `Mods`. On 0.5.x:
@@ -224,6 +224,7 @@ let rows = ui.nodes(el.role(.row))      // List<PlatformAxNode>, may be empty
 let frame = ui.frame()                   // the last presented UiFrame (fills, glyphs, caret) for glyph-level checks
 let calls = ui.calls()                   // the platform calls since the start (title, edited, alerts, pointer)
 let script = ui.script()                 // the replay line of every step so far
+let tree = ui.tree()                     // the whole published tree, as a fake platform's `published` (T9)
 ```
 
 Looks never wait: `node` and `nodes` read the latest report as it is. A noun can't take `ref this` (BYN5101), and a
@@ -254,7 +255,7 @@ call, the detail lines and the replay line). `UiFailures.text` is the one format
 | `timeout` | `expect`, `expectWindow` | `sought:` (element checks), `expected:`, `actual:  … after N frames` (or `on this frame` with `now: true`) |
 | `badChord` | `press`, a click's modifier | `chord:` and, for a key chord, `nearest:` |
 | `appExited` | any step whose events the app's loop returned before handling | `app:`, naming the last event line sent |
-| `appHung` | no `readEvent` within the step's limit (T8) | `app:` |
+| `appHung` | posted events or wakes past `UiStart.hangMs` of CPU time with no `readEvent` (T8) | `app:` |
 | `overBudget`, `hang` | a spec 013 `budget` or `hang` line in a report's calls, at every step, at the end and once more after the app returns | `report:` and the line |
 | `goldenMismatch` | `expectWindow(to: .golden(…))` | `golden:`, `differ:` (count and box), `first:` (the first differing pixel's BGRA), then the paths of `expected:`, `actual:` and `diff:` images under `tmp/ui-failures/` |
 
@@ -280,14 +281,44 @@ Fuzzers want to keep going. They use `ui.tryRun(step)` (T7), `ui.tryExpect(...)`
 `fail UiFailure` instead of panicking.
 
 ### Steps, replay, fuzz
-`UiStep` is a union of every action (`press(string)`, `text(string)`, `click(Target, string mods)`, …). Every action
-records one.
+`UiStep` is a union of every action (`press(string)`, `text(string)`, `click(Target, string mods)`, `doubleClick`,
+`rightClick`, `drag`, `scroll(Target, i64 dx, i64 dy)`, `fill`, `resize(i64, i64)`, `focusWindow`, `requestClose`,
+`replyAlert`, `replyFile`, `cancelFile`, `mark`, `wait`). `commit` records `text` (or `mark("")` for ""), as its
+events are those. Every action records one; `ui.tape()` gives them, a failed one included.
 
-- `UiStep.script(steps)` gives the replay line.
-- `UiStep.parse(line)` reads one back.
+Unions take no members on 0.5 (BYN1001), so the functions sit on a struct, as `UiFailures.text` does:
+- `UiSteps.script(steps)` gives the step line.
+- `UiSteps.parse(line)` reads one back, or null on a word that is no step.
+
+A step with no target writes the replay line's own script word (`cmd-2`, `text:<hex>`, `wait:16`, `resize:640x480`).
+A replay word has a point where a step has a target, so a step with one writes the target there: `click:<t>`,
+`shift-click:<t>`, `click:<t>*2`, `right-click:<t>`, `drag:<t>-<t>`, `scroll:DXxDY@<t>`, and `fill:<hex>@<t>`. A
+point target is `XxY`, the replay word itself. Another target is its levels from the outermost in, joined by `/`,
+each its fields joined by `.` with strings in hex (`role=row.name=612e747874/role=button.name=44656c657465`). A chord
+holding `,` or `:`, or one that reads as another word (`unmark`), is written `press:<hex>`.
 
 So a fuzzer generates `List<UiStep>`, runs it with `ui.run`, and on failure shrinks it by re-running fresh sessions.
 It prints the shrunk line for `--ui-script`.
+
+**As built (T10).** A lambda cannot assign a captured `var` and a lambda type cannot `fail` on 0.5.6, so a test body
+cannot hand a failure or a line back out of `UiTest.live`. The fuzz loop lives in the kit instead (`fuzz.byn`):
+- `UiFuzz.run(start, by: app, for: steps, as: check)` runs the steps through a fresh live session with `tryRun`, calls
+  `check(ref ui)` after each one, and gives a `UiFuzzRun`: the first failure's `report`, the `failure` two runs are
+  compared by (the report's kind and step line, without the step number), the `replay` line and the `steps` run.
+  `check` returns a `tryExpect` report or ""; it should use `now: true`, so it adds no ticks to the line. A step whose
+  target finds nothing (`notFound`) is skipped, as the generator cannot know what is on screen; any other failure
+  ends the run.
+- `UiFuzz.shrink(…, to: failure, …)` is delta debugging over the list: it drops each of n chunks, n from 2 up to one
+  step a chunk, keeps a shorter list that still gives the same `failure` (cut after its failing step), and stops when
+  no single step can go.
+
+The replay line is `UiFuzzRun.replay`, the session's own `ui.script()`, not `UiSteps.script` of the steps: a step
+with an element target has no `--ui-script` word, and the session's line holds the point it clicked. The line takes
+the start size as `--size` (`scripts/gallery-macos.sh --size 900x640 --ui-script <line>`).
+
+The fuzz found that a click on an element scrolled out of the window made a script word with a negative point, which
+ends the test with a panic (`is no script word`). An action now finds such an element as `notFound`, with the line
+`found:   <element>, its centre outside the W×H window; scroll it into view`.
 
 ## The headless backend: `Backend.live`
 `Platform` has a `stdio` backend: `readEvent` emits `next` and reads one event line per call, and calls go to stdout.
@@ -308,9 +339,12 @@ starts.
 after its last `readEvent`, such as `loop.flush` on the way out (`demo/hello/main.byn` ~54). It checks those for
 budget and hang lines.
 
-**A hung app.** The session waits for each report on a timer fiber, 5 s of thread CPU time by default, as decision
-005 measures handlers. When the timer wins, it cancels the scope and fails with `appHung`, naming the step and the
-last report. A handler that loops forever, or a busy `post` loop, ends the test instead of hanging it.
+**A hung app.** The live platform times the app's thread CPU from each line it hands out, 5 s by default
+(`UiStart.hangMs`), as decision 005 measures handlers. When `nextEvent` would give a posted event or a wake past
+it, the platform sends a last report marked `hung`, closes the link and gives the app `quit`. The session fails
+that step with `appHung`, naming the step and the last event sent. A busy `post` loop ends the test instead of
+hanging it. A handler that never returns to `nextEvent` still hangs it: fibers share one thread on 0.5.x, so no
+timer fiber can run, and spec 013's hang watchdog thread only writes to stderr.
 
 So a headless live test and a `UiTest.fake` test with the same script see the same frames. That is tested (A4).
 
@@ -340,8 +374,10 @@ So a headless live test and a `UiTest.fake` test with the same script see the sa
   `published` trees.
 - A5. Each failure kind has a test that triggers it and compares the report text.
 - A6. A 200-seed × 100-step headless fuzz of the gallery runs through `ui.run`, shrinks a planted failure to at most 3
-  steps, and prints a line `--ui-script` replays to the same failure.
-- A8. `UiStep.parse(UiStep.script(steps))` gives back `steps` for a 1,000-step generated list.
+  steps, and prints a line `--ui-script` replays to the same failure. (T10: the 200 seeds run under
+  `bayan test --nightly`, 20 seeds a case, as one process of 200 runs passes the 2 GB memory limit; the default run
+  takes 3 seeds of 40 steps.)
+- A8. `UiSteps.parse(UiSteps.script(steps))` gives back `steps` for a 1,000-step generated list.
 - A9. A planted over-budget handler fails a live test with `overBudget`. A planted endless handler fails with
   `appHung` within the limit. An app that returns early fails with `appExited`. None of the three hangs the test run.
 - A7. No headless test is cited as covering a real-window behaviour. The native checks listed under Non-goals still
@@ -410,3 +446,31 @@ Each is written into the sections above:
 - `ui.fail(reason)` is not built (`fail` is a keyword).
 - `tryExpectWindow` joins `tryExpect`.
 - `goldenMismatch` adds a `first:` line.
+
+## Changes while building (T7, 2026-12-18)
+- `UiSteps.script` and `UiSteps.parse` sit on a struct, not on `UiStep` (union members are BYN1001 on 0.5).
+- A step with a target writes the target, not the point it hit, so its words are not all `--ui-script` words.
+- `UiStep` has no `commit`: it records `text` or `mark("")`.
+- `ui.tape()` gives the steps a session ran.
+
+## Changes while building (T8, 2026-12-18)
+- `appHung` comes from the platform, not a timer fiber: one thread runs every fiber on 0.5.x, so nothing runs while
+  the app spins. The platform checks its CPU deadline where `nextEvent` gives a posted event or a wake, reports
+  `hung`, closes the link and gives the app `quit`, so no scope is canceled. One limit for the whole run
+  (`UiStart.hangMs`, `UiLink.hangMs`), not a deadline sent with each step. A handler that never comes back to
+  `nextEvent` still hangs the test; spec 013's watchdog thread writes `hang … (stuck)` to stderr and does not exit
+  (the plan said it exits).
+- After `appExited` or `appHung` the session sends no more lines; each later step fails with `appExited`.
+- The clocks moved to `kit.platform` (`PlatformClock.now`, `cpuNow`); `HandlerBudget.now` and `cpuNow` call them.
+- `UiTest.frames` still panics on budget and hang lines; a session reads frames with `UiTest.framesOf`, which does
+  not, so a caught `overBudget` or `hang` does not come back as a panic.
+
+## Changes while building (T9, 2026-12-18)
+- A2's broken case is not a deleted handler in the test, because a test can't edit the app. It runs the gallery with
+  an empty Arabic catalog: cmd-2 then shows no Arabic text, and the test compares the whole `timeout at step 3`
+  report. Deleting the cmd-2 line by hand gives the same report.
+- A new look, `ui.tree()`: the whole published tree of the latest report. A4 compares it with the fake's
+  `published`.
+- A lambda can't capture a `List` (an implicit copy, BYN2780). A4's body parses its script line inside the lambda.
+- The checkbox scene's loop is `demos.checkbox`'s `run` (`src/demos/checkbox/`). driver/checkbox reaches it through a
+  `demos` symlink, as tools/budget does.

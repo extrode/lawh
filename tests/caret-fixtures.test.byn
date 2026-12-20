@@ -1,0 +1,205 @@
+// Decision 010: Lawh's carets against Chromium's. Every `testdata/caret/*.json` (written by
+// `tools/caret-compare/browser-probe.py`) holds a text and three key runs (`right`, `words`, `fromEnd`); per step,
+// Chromium's byte and its visual slot (how many glyphs of the caret's line have their centre left of the caret). A
+// mac-convention `TextField` and the text view's `TextSelections` take the same keys and must reach the same byte, and
+// their caret, measured from the line's own left edge, must have as many clusters left of it as Chromium's has glyphs.
+import kit.platform
+import kit.ui.control
+import kit.ui.edit
+import kit.ui.testkit
+import kit.ui.text
+import std.json
+
+/// One step of a Chromium run: the key (`start` for the first), the byte reached and the visual slot (-1 when
+/// Chromium's caret was on no line with glyphs, as on an empty line).
+struct CfStep {
+    string key
+    i64 offset
+    i64 slot
+}
+
+/// The number `v` holds, or `none` for anything else (`null`).
+i64 cfInt(JsonValue v, as i64 none) {
+    switch v {
+        case .number(let value, let text): return i64(value)
+        default: return none
+    }
+}
+
+/// The text `v` holds, or "".
+string cfText(JsonValue v) uses alloc {
+    switch v {
+        case .text(let value): return value.copy()
+        default: return ""
+    }
+}
+
+/// The step object `v`.
+CfStep cfStep(JsonValue v) uses alloc {
+    var step = CfStep { key: "", offset: -1, slot: -1 }
+    switch v {
+        case .object(let ms):
+            for m in ms {
+                step.key = cfText(m.value) if m.key == "key"
+                step.offset = cfInt(m.value, as: -1) if m.key == "byte"
+                step.slot = cfInt(m.value, as: -1) if m.key == "slot"
+            }
+        default: return step
+    }
+    return step
+}
+
+/// The steps of run `run` (`right`, `words`, `fromEnd`) of a case object.
+List<CfStep> cfSteps(JsonValue root, at string run) uses alloc {
+    var found = List<CfStep>()
+    switch root {
+        case .object(let ms):
+            for m in ms {
+                if m.key == run {
+                    switch m.value {
+                        case .object(let rs):
+                            for r in rs {
+                                if r.key == "steps" {
+                                    switch r.value {
+                                        case .list(let items):
+                                            for item in items {
+                                                found.append(cfStep(item))
+                                            }
+                                        default: return found
+                                    }
+                                }
+                            }
+                        default: return found
+                    }
+                }
+            }
+        default: return found
+    }
+    return found
+}
+
+/// The case's text.
+string cfCaseText(JsonValue root) uses alloc {
+    switch root {
+        case .object(let ms):
+            for m in ms {
+                return cfText(m.value) if m.key == "text"
+            }
+            return ""
+        default: return ""
+    }
+}
+
+/// The mac key for a probe key.
+string cfKey(string k) uses alloc {
+    return "alt-right" if k == "aright"
+    return "alt-left" if k == "aleft"
+    return k.copy()
+}
+
+/// The text view command for a probe key.
+EditCommand cfCommand(string k) {
+    return EditCommand.moveWordRight if k == "aright"
+    return EditCommand.moveWordLeft if k == "aleft"
+    return EditCommand.moveRight if k == "right"
+    return EditCommand.moveLeft
+}
+
+/// How many clusters of the field's caret line have their centre left of its caret, from the line's left edge.
+i64 cfFieldSlot(ref TextField f) uses alloc {
+    let i = f.layout.lineOf(f.caret)
+    let l = f.layout.line(i)
+    let x = f.layout.caretX(f.caret) - f.layout.lineLeft(i)
+    var i64 n = 0
+    for k in 0..l.stops.count {
+        n += 1 if l.geometry.x(k) + l.geometry.widths[k] / 2.0 < x
+    }
+    return n
+}
+
+/// The mismatches of one run, one `<case> <run> step <i> <key>: …` line each, for the field and the text view.
+/// Whether the paragraph holding byte `offset` has a direction other than the text's (decision 010, amended).
+bool cfAgainstText(string text, at i64 offset) uses alloc {
+    let b = text.bytes
+    var s = offset
+    while s > 0 && b[s - 1] != 10 {
+        s -= 1
+    }
+    var e = offset
+    while e < b.length && b[e] != 10 {
+        e += 1
+    }
+    let para = Bidi.resolve(b[s..e], as: .detect).baseLevel % 2 == 1
+    return para != (Bidi.firstStrong(b[0..b.length]) == 1)
+}
+
+string cfRun(string name, from string text, at string run, by List<CfStep> steps) uses alloc, console, suspend {
+    var bad = List<string>()
+    return $"{name} {run}: no steps\n" if steps.length == 0
+    let start = steps[0].offset
+    // Chromium's arrows are logical (decision 012: the setting's other value; macOS's default is visual).
+    var f = TextField.make(text, for: .mac)
+    f.setArrowStyle(to: .logical)
+    f.caret = start
+    f.anchor = start
+    var p = Platform.fake(List<string>())
+    var src = FakeTextSource.of(text)
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var s = TextSelections.caret(at: start)
+    s.arrowStyle = .logical
+    for i in 0..steps.length {
+        let st = steps[i]
+        // Decision 010 as amended: arrows follow the text's direction, Chromium the caret paragraph's. Steps that
+        // start in a paragraph against the text's direction are where Lawh leaves Chromium on purpose (Chromium
+        // loops there); the walk is checked by the property test instead.
+        break if i > 0 && cfAgainstText(text, at: steps[i - 1].offset)
+        if i > 0 {
+            let _ = f.handle(PlatformEvent { kind: .key, key: cfKey(st.key) }, to: ref p)
+            let _ = s.run(cfCommand(st.key), through: src, by: shaper)
+        }
+        let at = $"{name} {run} step {i} {st.key}"
+        bad.append($"{at}: field byte {f.caret}, Chromium {st.offset}") if f.caret != st.offset
+        bad.append($"{at}: view byte {s.items[0].head}, Chromium {st.offset}") if s.items[0].head != st.offset
+        if st.slot >= 0 && f.caret == st.offset {
+            let slot = cfFieldSlot(ref f)
+            bad.append($"{at}: field slot {slot}, Chromium {st.slot}") if slot != st.slot
+        }
+        if st.slot >= 0 && s.items[0].head == st.offset {
+            // The view is 0 wide, so no line is inset: x is from the line's left edge; every cluster is 10 wide.
+            let x = s.caretX(s.items[0], through: src, as: shaper)
+            var i64 slot = 0
+            while f64(slot) * 10.0 + 5.0 < x {
+                slot += 1
+            }
+            bad.append($"{at}: view slot {slot}, Chromium {st.slot}") if slot != st.slot
+        }
+    }
+    return bad.joined(by: "\n")
+}
+
+test "decision 010: TextField and the text view reach Chromium's byte and side at every probed step (testdata/caret)" {
+    let names = Io.listDir("testdata/caret") catch {
+        assert false
+        return
+    }
+    var problems = List<string>()
+    var i64 cases = 0
+    for file in names {
+        continue unless file.endsWith(".json")
+        let json = Io.readText($"testdata/caret/{file}") catch ""
+        let parsed = Json.parse(json) catch {
+            problems.append($"{file}: not JSON")
+            continue
+        }
+        let root = (move parsed).trustUnchecked() because "the fixtures are this repo's own probe output"
+        let name = file[0..file.length - 5]
+        let text = cfCaseText(root)
+        for run in ["right", "words", "fromEnd"] {
+            let r = cfRun(name, from: text, at: run, by: cfSteps(root, at: run))
+            problems.append(r) if r.length > 0
+        }
+        cases += 1
+    }
+    assert cases >= 11
+    assert problems.joined(by: "\n") == ""
+}

@@ -35,7 +35,7 @@ Every Lawh module is imported under the prefix `lawh`: inside Lawh the module is
 | `lawh.kit.ui.render.contract` | `GlyphSource.synthetic()` for `Ui.makeDefault` |
 | `lawh.kit.locale` | `Text` (`Text.verbatim(s)` or a catalog message), `Catalogs`, locale switching |
 | `lawh.kit.ui.run` | `UiLoop` (budget and hang watchdog, 009), tasks off the UI thread |
-| `lawh.kit.ui.testkit` | `UiTest.fake(script, at: w, by: h)`: a scripted fake platform for tests |
+| `lawh.kit.ui.testkit`, `lawh.kit.ui.testkit.el` | `UiTest.live`, `UiSession`, `UiFuzz`, `UiTest.fake`, the `el` finder (preview; see "Testing your app") |
 | `lawh.kit.ui.text`, `lawh.kit.ui.edit` | Text shaping, BiDi and editing commands without the control layer (what Midad uses today) |
 
 ## The loop
@@ -101,12 +101,130 @@ that shows it; the focused row's node is the focused one in the accessibility tr
 the getters `activeRow(list)`, `topRow(list)`, `scrollOffset(list)`. The setters post nothing and hold the scroll to
 the range of the last layout, so call them after the frame that sized the list.
 
-## Testing an app
+## Testing your app
 
-Write `run(ref Platform p)` once and give it either `NativePlatform.open` or `UiTest.fake("tab,end,text:21,…", …)`.
-The fake prints every platform call (`shape`, `rrect`, glyph runs, `present`), so a test diffs those against a golden.
-Script words are listed in the panic of a bad one; plain Return is `text:0a`, not a key chord.
-`closeRequest` and `quitRequest` have no script word; give `Platform.fake(["close-request", …])` the event lines.
+**Preview.** The UI test kit (`lawh.kit.ui.testkit`, `lawh.kit.ui.testkit.el`) is new in v0.1.0 and its API may change
+in 0.2.0. It is headless only: it drives your `run` on a fake platform, not a real window.
+
+### Write a test
+
+Import the kit, the finder and your own `run` module. The examples are copied from `tests/ui-gallery.test.byn` and
+`tests/ui-checkbox.test.byn` (inside Lawh the prefix is `kit.`, in your package it is `lawh.kit.`):
+
+```bayan
+import lawh.kit.platform
+import lawh.kit.ui.testkit
+import lawh.kit.ui.testkit.el
+import myapp.main
+
+test "a click ticks Wrap, Space unticks it" {
+    UiTest.live(UiStart { width: 400.0, height: 200.0, name: "wrap" }, by: (ref p) => main.run(ref p), for: (ref ui) => {
+        ui.expect(el.checkbox("Wrap"), to: .ticked(false), now: true)
+        ui.click(el.checkbox("Wrap"))
+        ui.expect(el.checkbox("Wrap"), to: .ticked(true), now: true)
+        ui.type(" ")
+        ui.expect(el.checkbox("Wrap"), to: .ticked(false), now: true)
+        assert ui.script() == "click:200x10,text:20"
+    })
+}
+```
+
+`UiTest.live(start, by: app, for: body)` runs `app` (your `run(ref Platform p)`) on a headless platform and gives
+`body` a `UiSession`. It sends `quit` when the body ends. `UiStart` has `width`, `height`, `languages` (default
+`["en"]`), `settings`, `ticks` (auto-wait frames, 30), `name` (first words of a failure report) and `hangMs` (5000).
+A lambda cannot assign a captured `var`, so assert inside the body.
+
+**Find** with `el`: `el.button("Save")`, `el.checkbox`, `el.textField`, `el.label`, `el.list`, `el.row`,
+`el.menuItem`, `el.role(.slider).named("Volume")`, `el.text("Hello")`, `el.id("heading")` (the test id),
+`el.key(k)`, `el.focused()`, `el.point(150.0, by: 80.0)`. Refine with `.inside(target)`, `.nth(1)` (from 0) and
+`.named(…)`. A target resolves on the latest tree when used. No match is `notFound`; two or more is `ambiguous`.
+
+**Act:** `ui.press("shift-cmd-z")` (chord words), `ui.type("مرحبا")`, `ui.click(t)`, `ui.click(t, as: "shift")`,
+`ui.doubleClick(t)`, `ui.rightClick(t)`, `ui.drag(a, to: b)`, `ui.scrollDown(t, by: 120)` (also `scrollUp`,
+`scrollLeft`, `scrollRight`), `ui.fill(t, to: "Aisha")`, `ui.resize(1200.0, by: 500.0)`,
+`ui.focusWindow(focused: false)`, `ui.requestClose()`, `ui.replyAlert(1)`, `ui.replyFile(path)`, `ui.cancelFile()`,
+`ui.mark(text)`, `ui.commit(text)`, `ui.wait(48)` (fake milliseconds, in 16 ms frames). A bad chord fails at once
+and names the nearest valid word.
+
+**Check:** `ui.expect(target, to: check)` with `check` one of `.named(s)`, `.value(s)`, `.ticked(b)`, `.mixed`,
+`.enabled(b)`, `.focused(b)`, `.selected(b)`, `.expanded(b)`, `.selection(start, stop)`, `.range(f)`, `.count(n)`,
+`.gone`, `.leftEdge(x)`, `.rightEdge(x)`, `.top(y)`, `.bottom(y)`, `.size(w, h)`, `.frame(x, y, w, h)`. Actions and
+checks wait: a target or check that is not true yet is retried for up to `ticks` frames of fake time. Add
+`now: true` to check the action's own frame without ticking. `ui.tryExpect(…)` is the same but `fails UiFailure`
+instead of ending the test (for loops that keep going; see `glExpect` in `tests/ui-gallery.test.byn`).
+
+**Look** (never waits): `ui.node(target)` (one `PlatformAxNode`), `ui.nodes(target)` (a list, maybe empty),
+`ui.frame()` (the last presented frame: fills, glyph runs, caret), `ui.tree()` (the whole published tree),
+`ui.calls()` (title, edited mark, alerts), `ui.script()` (the replay line so far).
+
+### A failure report
+
+A failing step ends the test with a report. This one is copied from "ui-gallery T2, broken":
+
+```text
+ui-gallery T2 — timeout at step 3
+  step:    ui.expect(el.id("heading"), to: .named("كل عناصر التحكم"))
+  sought:  id heading
+  expected: name "كل عناصر التحكم"
+  actual:  name "Every control" after 30 frames
+  replay:  tab,cmd-2,wait:16,wait:16,…
+```
+
+The first line is `<UiStart.name> — <kind> at step <n>` (step 0 is the start). The kinds:
+
+| Kind | Meaning |
+|---|---|
+| `notFound`, `ambiguous` | a target matched none or several (nearest or all matches are listed) |
+| `timeout` | an `expect` was still false after the frames |
+| `badChord` | `press` or a click modifier is not a chord |
+| `appExited` | your `run` returned before it handled the step |
+| `appHung` | the app took posted events or wakes past `hangMs` of CPU time without asking for input |
+| `overBudget`, `hang` | a `budget` or `hang` line from the loop watchdog (decision 005) showed in the app's calls |
+| `goldenMismatch` | `ui.expectWindow(to: .golden(path))` differed; expected, actual and diff PNGs go to `tmp/ui-failures/` |
+
+The `replay:` line is every step the session sent, as script words. Run it in a real window:
+
+```
+./myapp --size 400x200 --ui-script "click:200x10,text:20"
+```
+
+or headless with `UiTest.fake("click:200x10,text:20", at: 400.0, by: 200.0)`. A click on an element is written as
+the point it hit.
+
+### Fuzz it headless
+
+`UiStep` is a union with one case per action (`.press(chord)`, `.text(s)`, `.click(target, mods)`, `.wait(ms)`,
+`.resize(w, h)`, `.focusWindow(on)`, `.scroll`, `.drag`, …). `ui.run(step)` runs one, `ui.tryRun(step)` fails instead
+of ending the test, and `ui.tape()` lists those run. `UiSteps.script(steps)` writes a list as one line and
+`UiSteps.parse(line)` reads it back (null on a word that is no step).
+
+`UiFuzz.run(start, by: app, for: steps, as: check)` runs the steps in a fresh session and calls `check(ref ui)` after
+each one. `check` returns a `tryExpect` report or `""`; use `now: true` in it. It gives a `UiFuzzRun` with `report`,
+`failure`, `replay`, `steps` and `hasFailure()`. A step whose target finds nothing is skipped; any other failure ends
+the run. `UiFuzz.shrink(start, by: app, for: steps, to: run.failure, as: check)` drops steps until the shortest
+list that fails the same way is left. Copied from `tests/ui-fuzz.test.byn` (`gfFuzz`):
+
+```bayan
+let r = UiFuzz.run(gfStart(), by: (ref p) => gfGallery(ref p), for: steps.span, as: (ref ui) => gfHolds(ref ui))
+if r.hasFailure() {
+    let few = UiFuzz.shrink(gfStart(), by: (ref p) => gfGallery(ref p), for: steps.span, to: r.failure,
+                            as: (ref ui) => gfHolds(ref ui))
+    let again = UiFuzz.run(gfStart(), by: (ref p) => gfGallery(ref p), for: few.span, as: (ref ui) => gfHolds(ref ui))
+    print($"replay: --size 900x640 --ui-script {again.replay}")
+}
+```
+
+Generate the steps from a seed (the test uses `EditRng.seeded(seed)`) so a failing seed can be rerun. Set
+`UiStart.ticks` low (2) in fuzz runs: the app's per-frame memory is not freed between runs. Print `again.replay`,
+not `UiSteps.script(few)`: the session's line holds the point a click hit, which `--ui-script` can read.
+
+### The fake platform
+
+`UiTest.fake(script, at: w, by: h)` is the platform without a session: it runs the script words you give it. Pass
+it to `run`, then read `p.published` (the accessibility tree) or the printed calls (`shape`, `rrect`, glyph runs,
+`present`) and diff them against a golden. Use it for a fixed script and for replaying a report's `replay:` line. A
+bad script word panics with the list of valid ones; plain Return is `text:0a`. `closeRequest` and `quitRequest`
+have no script word: give `Platform.fake(["close-request", …])` the event lines.
 
 ## Known gaps
 

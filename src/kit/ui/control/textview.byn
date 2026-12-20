@@ -1,0 +1,458 @@
+import kit.platform
+import kit.ui.node
+import kit.ui.render.contract
+
+// Spec 018 T3: the text view's types. No behavior yet: layout, wrap, cache, selections, edits, paint, AX and the `Ui`
+// calls come in the tasks after (018-tasks.md). Offsets are bytes of UTF-8 (the app's unit); UTF-16 only at the AX and
+// IME boundary, through the source.
+
+/// The text a view shows (spec 018 "Contract"). `view` lets one app object serve several views. Lines end at "\n"; a
+/// "\r\n" pair is one break of two bytes (`breakLength`). The view asks only for lines it lays out, on the UI thread.
+public interface ITextViewSource {
+    /// Bumps on every change; the view compares it, never diffs text.
+    u64 revision(NodeId view)
+    /// The text's length in bytes.
+    i64 length(NodeId view)
+    i64 lineCount(NodeId view)
+    /// The first byte of `line`; O(log n) in the app's index.
+    i64 lineStart(NodeId view, at i64 line)
+    /// The line holding byte `offset`.
+    i64 lineOf(NodeId view, at i64 offset)
+    /// The line's break: 0 (the last line), 1 ("\n") or 2 ("\r\n").
+    i32 breakLength(NodeId view, at i64 line)
+    /// Appends the bytes `[from, until)` to `to`; no string is made (Bayān 0.5.6 never frees one).
+    void read(ref this, NodeId view, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc
+
+    /// The UTF-16 units before byte `offset`, for AX and IME only. A source without UTF-16 sums answers -1 and the
+    /// view counts itself (fine up to 1 MB); a source over 1 MB must answer in O(log n).
+    i64 utf16Of(NodeId view, at i64 offset) => -1
+    /// The byte at UTF-16 unit `units`, or -1 as `utf16Of`.
+    i64 offsetOfUtf16(NodeId view, at i64 units) => -1
+    /// False for a read-only view (D3).
+    bool editable(NodeId view) => true
+
+    /// The view asks for an edit; the app applies what it decides (it may change, merge or refuse it) and reports
+    /// back with `ui.textChanged`, inside this call or later. `request.after` is only the view's proposal (R9).
+    void edit(ref this, NodeId view, as ref TextEditRequest request) uses alloc
+}
+
+/// What the view draws on, under and between the text (R20–R24, R26, R27). All optional; asked per visible line
+/// range; cached per `decorationRevision` and shifted through text changes until the app answers again (R21).
+public interface ITextDecorations {
+    u64 decorationRevision(NodeId view) => 0
+    /// Syntax and semantic spans over `[from, until)`.
+    void styles(ref this, NodeId view, from i64 start, until i64 end, to ref List<StyleSpan> spans) uses alloc {}
+    /// Highlights, squiggles, ghost text and inlays over `[from, until)`.
+    void marks(ref this, NodeId view, from i64 start, until i64 end, to ref List<TextMark> found) uses alloc {}
+    /// Gutter marks for lines `[from, until)`.
+    void gutter(ref this, NodeId view, from i64 first, until i64 past, to ref List<GutterMark> found) uses alloc {}
+    /// Foldable and folded line ranges (R27).
+    void folds(ref this, NodeId view, to ref List<FoldRange> found) uses alloc {}
+}
+
+/// Replace the bytes `[start, until)` with `text`.
+public struct TextEdit {
+    public i64 start
+    public i64 until
+    public string text
+}
+
+/// Why the view asks for an edit.
+public enum EditCause {
+    typing
+    delete
+    paste
+    cut
+    drop
+    imeCommit
+    kill
+    yank
+    transpose
+}
+
+/// Which side of an offset a caret sits on where two visual places share one byte (a bidi run edge, a wrapped row's
+/// end): `downstream` with the text after it, `upstream` with the text before it.
+public enum Affinity {
+    downstream
+    upstream
+}
+
+/// One caret or selection: `anchor` stays, `head` moves (the caret); `goalX` is the pixel x up and down keep, -1 for
+/// none.
+public struct Selection {
+    public i64 anchor
+    public i64 head
+    public Affinity affinity = Affinity.downstream
+    public f64 goalX = -1.0
+}
+
+/// One user action as an edit request (R12): one `TextEdit` per caret, sorted and non-overlapping, with the
+/// selections before it and the view's proposal for after it.
+public struct TextEditRequest {
+    public List<TextEdit> edits = List<TextEdit>()
+    public EditCause cause = EditCause.typing
+    public List<Selection> before = List<Selection>()
+    public List<Selection> after = List<Selection>()
+}
+
+/// What changed, in the old text's coordinates: `[start, oldUntil)` became `newLength` bytes (R9). A change list is
+/// sorted by `start` and non-overlapping.
+public struct TextChange {
+    public i64 start
+    public i64 oldUntil
+    public i64 newLength
+}
+
+/// A syntax or semantic span; `look` is `ui.textLook(view, "keyword")`'s id.
+public struct StyleSpan {
+    public i64 start
+    public i64 until
+    public i32 look
+}
+
+/// What a `TextMark` draws (R22–R24).
+public enum MarkKind {
+    /// A background fill.
+    highlight
+    /// A wavy underline; error, warning, info or hint by its look.
+    squiggle
+    underline
+    box
+    /// Text drawn after `start`, not in the text.
+    ghost
+    /// An inline box holding `text`.
+    inlay
+}
+
+/// A decoration over `[start, until)`; `text` only for `.ghost` and `.inlay`.
+public struct TextMark {
+    public i64 start
+    public i64 until
+    public MarkKind kind
+    public i32 look
+    public string text = ""
+}
+
+/// A gutter mark on `line`: a diagnostic, breakpoint or diff bar.
+public struct GutterMark {
+    public i64 line
+    public i32 look
+    public string glyph = ""
+}
+
+/// What a line mark in the gutter means (`ui.setLineMarks`); its colour, unless the mark gives one.
+public enum LineMarkKind {
+    /// A blue dot.
+    info
+    /// A yellow dot.
+    warning
+    /// A red dot.
+    error
+    /// A blue tag behind the line number, which turns white (Xcode's breakpoint).
+    breakpoint
+}
+
+/// An app's mark on a line of a text view's gutter (`ui.setLineMarks`, spec 018 R26): a dot at the gutter's start
+/// edge, or a breakpoint tag behind the number. `color` (alpha above 0) replaces the kind's colour. `tooltip` is kept
+/// for the app (`ui.lineMarks`); the view does not show it yet. The view keeps the mark on its line through edits:
+/// text inserted or removed above moves it.
+public struct LineMark {
+    public i64 line
+    public LineMarkKind kind = LineMarkKind.info
+    public Rgba color = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    public string tooltip = ""
+}
+
+/// A line mark kind's colour: the macOS system blue, yellow and red (light appearance); breakpoints Xcode's blue.
+Rgba uiLineMarkColor(LineMarkKind kind) {
+    switch kind {
+        case .info: return Rgba { r: 0, g: 122, b: 255, a: 255 }
+        case .warning: return Rgba { r: 255, g: 204, b: 0, a: 255 }
+        case .error: return Rgba { r: 255, g: 59, b: 48, a: 255 }
+        case .breakpoint: return Rgba { r: 52, g: 120, b: 246, a: 255 }
+    }
+}
+
+/// A foldable line range `[start, until)`, folded or not.
+public struct FoldRange {
+    public i64 start
+    public i64 until
+    public bool folded
+}
+
+/// What the view is: a code or document editor, a multi-line area, or a single-line field (R30).
+public enum TextViewMode {
+    document
+    area
+    singleLine
+}
+
+/// The scroll position as Midad's spec 013 R3 anchor (R4): a line, a display row in it, and a pixel offset into
+/// that row. No index of every line's height is kept.
+public struct TextScrollAnchor {
+    public i64 line = 0
+    public i64 row = 0
+    public f64 offset = 0.0
+}
+
+/// Where `ui.scrollTo` puts an offset's line: with the least scroll (and the reveal margin), centred, or at the top.
+public enum TextScrollAlign {
+    nearest
+    center
+    top
+}
+
+/// What a text view's last frames did (`ui.textWork`): the window's lines `[first, past)`, the source's `read` calls
+/// and bytes, lines laid, bytes shaped, lines cached, and frames that painted the parts (L044, L050).
+public struct TextViewWork {
+    public i64 first = 0
+    public i64 past = 0
+    public i64 reads = 0
+    public i64 bytesRead = 0
+    public i64 laid = 0
+    public i64 shapedBytes = 0
+    public i64 cached = 0
+    public i64 painted = 0
+}
+
+/// Draws a frame of `ui` on `p` with every text view's text from `source`, shaped by `shaper` (spec 018 plan
+/// "Frame"): style and layout, then each view brings its window up to the source and its band (reading and shaping
+/// only lines not cached; nothing when nothing changed, L050) and paints its parts if anything moved, then record and
+/// present. A free function as the `IRows` overload is.
+public void uiFrame<S, H>(ref Ui ui, to ref Platform p, through ref S source, by ref H shaper) where S : ITextViewSource where H : ITextShaper uses alloc, console, suspend {
+    ui.budget.begin("frame", at: .layout)
+    if !ui.beginFrame(through: ref p) {
+        ui.reportBudget(to: ref p)
+        return
+    }
+    ui.syncTextViews(through: source, by: shaper)
+    ui.reportBudget(to: ref p)
+    ui.traceLayout(to: ref p)
+    ui.endFrame(to: ref p)
+}
+
+/// `uiFrame(ref ui, to:, through:, by:)` with the native shaper (`PlatformTextShaper`). `from:`, not `through:`: that
+/// is the `IRows` overload, and Bayān 0.5.6 does not tell generic overloads apart by constraint.
+public void uiFrame<S>(ref Ui ui, to ref Platform p, from ref S source) where S : ITextViewSource uses alloc, console, suspend {
+    ui.budget.begin("frame", at: .layout)
+    if !ui.beginFrame(through: ref p) {
+        ui.reportBudget(to: ref p)
+        return
+    }
+    var sh = uiShaperFrom(ref ui, through: ref p)
+    ui.syncTextViews(through: source, by: sh)
+    uiShaperBack(move sh, to: ref ui, through: ref p)
+    ui.reportBudget(to: ref p)
+    ui.traceLayout(to: ref p)
+    ui.endFrame(to: ref p)
+}
+
+/// The shaper's family for a computed `font-family`: its first name, unquoted; "" (the system UI font) for
+/// `system-ui`, `sans-serif` and `-apple-system`.
+string uiFontFamily(string list) uses alloc {
+    var a = 0
+    var z = list.bytes.length
+    for i in 0..list.bytes.length {
+        if list.bytes[i] == 0x2C {
+            z = i
+            break
+        }
+    }
+    while a < z && (list.bytes[a] == 0x20 || list.bytes[a] == 0x22 || list.bytes[a] == 0x27) {
+        a += 1
+    }
+    while z > a && (list.bytes[z - 1] == 0x20 || list.bytes[z - 1] == 0x22 || list.bytes[z - 1] == 0x27) {
+        z -= 1
+    }
+    let name = list[a..z]
+    return "" if name == "system-ui" || name == "sans-serif" || name == "-apple-system"
+    return name
+}
+
+/// The gutter's padding on each side of the line numbers, in points.
+const f64 textGutterPad = 8.0
+
+/// The colour halfway between `a` and `b`, channel by channel: the unfocused current line number (decision 015 6c).
+Rgba uiMidColor(Rgba a, to Rgba b) {
+    return Rgba { r: u8((i64(a.r) + i64(b.r)) / 2), g: u8((i64(a.g) + i64(b.g)) / 2), b: u8((i64(a.b) + i64(b.b)) / 2),
+                  a: u8((i64(a.a) + i64(b.a)) / 2) }
+}
+
+/// The gutter width for `lines` lines with digits `advance` points wide: the digits of the largest number (at least
+/// two) and the padding on both sides, rounded up to a whole point.
+f64 uiGutterWidth(i64 lines, by f64 advance) {
+    var d = 1
+    var n = lines < 1 ? i64(1) : lines
+    while n >= 10 {
+        n /= 10
+        d += 1
+    }
+    d = 2 if d < 2
+    let w = f64(d) * advance + 2.0 * textGutterPad
+    let whole = f64(i64(w))
+    return whole < w ? whole + 1.0 : whole
+}
+
+/// Line start `at` through `changes` (sorted, in the old text's coordinates): moved by what was inserted or removed
+/// before it, text inserted right at it included (a line typed above pushes the mark down); a start removed with the
+/// text around it lands where the removal began.
+i64 uiShiftMark(i64 at, by ReadOnlySpan<TextChange> changes) {
+    var delta = i64(0)
+    for c in changes {
+        if c.oldUntil <= at {
+            delta += c.newLength - (c.oldUntil - c.start)
+        } else if c.start < at {
+            return c.start + delta
+        } else {
+            break
+        }
+    }
+    return at + delta
+}
+
+/// The rows the reveal keeps around the primary caret (R29, the convention's 3).
+const i64 textRevealMargin = 3
+
+/// The text view's state, kept by the kit as `UiGrid` is (spec 018 plan "Shape"): the node and its fixed parts, the
+/// live selections and the window over the source (its line cache, scroll anchor and wrap), the revisions last seen,
+/// the marked text (IME), and what the next frame owes: changes not yet given to the window, a snap of selections the
+/// app set, and a reveal.
+struct UiTextView {
+    NodeId id
+    TextViewMode mode = TextViewMode.document
+    NodeId gutterBand
+    NodeId gutterText
+    NodeId textBand
+    NodeId text
+    NodeId caret
+    NodeId blockBar
+    NodeId inlineBar
+    /// The selections (sorted, merged, every end on a grapheme boundary, L045) and the pending edit request (T7).
+    TextEditing ed = TextEditing {}
+    /// The input method's composition (T10).
+    TextIme ime = TextIme {}
+    /// The window, its cache and the scroll anchor (R2–R4).
+    TextViewport port = TextViewport {}
+    f64 offsetInline = 0.0
+    u64 revision = 0
+    u64 decorationRevision = 0
+    /// The IME composition shown at every caret, not in the source (R15); empty when not composing.
+    string marked = ""
+    i64 markedSelStart = 0
+    i64 markedSelEnd = 0
+    /// Changes `textChanged` reported since the last frame, and in how many calls; one call's are relocated through
+    /// the window, more drop its cache (their coordinates are not the source's any more).
+    List<TextChange> pending = List<TextChange>()
+    i64 batches = 0
+    /// The app set the selections: the next frame snaps them to the source (L045).
+    bool snapping = false
+    /// The offset the next frame reveals (-1 for none) and how.
+    i64 reveal = -1
+    TextScrollAlign align = TextScrollAlign.nearest
+    /// The paint is stale: selections, focus or the band's box changed.
+    bool dirty = true
+    Rect box = Rect { x: 0, y: 0, w: 0, h: 0 }
+    bool focused = false
+    /// Frames that set the parts' paint.
+    i64 painted = 0
+    /// Line numbers in the gutter (R26, `setLineNumbers`); the gutter's width (0 when off), whether its styles were
+    /// ever set, and the digits 0–9 shaped in the view's font (empty until shaped; dropped when the font changes).
+    bool numbered = false
+    f64 gutterWidth = 0.0
+    bool gutterPlaced = false
+    List<ShapedGlyph> digits = List<ShapedGlyph>()
+    f64 digitAdvance = 0.0
+    /// The app's line marks (`setLineMarks`) and each one's line start in the text, -1 until the next frame resolves
+    /// it; `textChanged` shifts the offsets, the frame maps them back to lines.
+    List<LineMark> marks = List<LineMark>()
+    List<i64> markAt = List<i64>()
+    /// A press in the gutter selects lines (R26): the line pressed, -1 when no gutter drag is on.
+    i64 gutterLine = -1
+    /// The app's font (`setFont`): a family ("" the style's) and a size (0 the style's).
+    string fontFamily = ""
+    f64 fontSize = 0.0
+
+    /// Brings the window up to the source and the band `box` (window points): owed changes, a snap, a reveal, a
+    /// resize, then the frame (only lines not cached are read and shaped, L044; nothing when nothing changed, L050).
+    /// True when the parts must be painted again.
+    bool sync(ref this, Rect band, bool focus, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        if batches == 1 {
+            port.textChanged(pending.span, through: source)
+        }
+        batches = 0
+        pending.clear()
+        if snapping {
+            ed.selections.snap(through: source)
+            snapping = false
+            dirty = true
+        }
+        if ed.follow(through: source, by: shaper) {
+            dirty = true
+            revealMain()
+        }
+        if !(band == box) {
+            box = band
+            port.resize(to: f64(band.h))
+            port.setWidth(to: f64(band.w)) if port.wrap
+            ed.selections.width = f64(band.w)
+            ed.selections.pageLines = port.visibleLines > 1 ? port.visibleLines - 1 : 1
+            dirty = true
+        }
+        port.setWidth(to: f64(box.w)) if port.wrap && port.width != f64(box.w)
+        ed.selections.wrapWidth = port.wrap ? f64(box.w) : 0.0
+        ed.selections.lineHeight = port.rowHeight if port.rowHeight > 0.0
+        if focus != focused {
+            focused = focus
+            dirty = true
+        }
+        if reveal >= 0 {
+            revealNow(reveal, as: align, through: source, by: shaper)
+            reveal = -1
+        }
+        if port.frame(through: source, by: shaper) {
+            dirty = true
+        }
+        let paint = dirty
+        dirty = false
+        painted += 1 if paint
+        return paint
+    }
+
+    /// Scrolls so `offset`'s line shows as `how` says (R29): `.nearest` with the least scroll keeping
+    /// `textRevealMargin` rows around it (fewer in a short view), `.center` in the middle, `.top` at the top. Without
+    /// wrap rows are lines; with wrap the viewport reveals the caret's display row.
+    void revealNow(ref this, i64 offset, as TextScrollAlign how, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let line = source.lineOf(view(), at: offset)
+        var rows = port.rowHeight > 0.0 ? i64(port.height / port.rowHeight) : i64(1)
+        rows = 1 if rows < 1
+        let margin = rows > 2 * textRevealMargin + 1 ? textRevealMargin : (rows - 1) / 2
+        if port.wrap {
+            port.revealRow(line, at: offset, to: how, by: rows, for: margin, through: source, as: shaper)
+            return
+        }
+        let top = port.anchor.line
+        var t = top
+        if how == TextScrollAlign.top {
+            t = line
+        } else if how == TextScrollAlign.center {
+            t = line - rows / 2
+        } else if line < top + margin || (line == top && port.anchor.offset > 0.0) {
+            t = line - margin
+        } else if line > top + rows - 1 - margin {
+            t = line - rows + 1 + margin
+        }
+        t = 0 if t < 0
+        return if t == top && (port.anchor.offset == 0.0 || t != line)
+        port.scrollTo(at: t, through: source)
+    }
+
+    NodeId view() => port.view
+
+    /// Owes the next frame a reveal of the primary caret (R29).
+    void revealMain(ref this) {
+        let p = ed.selections.primary
+        return if p < 0 || p >= ed.selections.items.length
+        reveal = ed.selections.items[p].head
+        align = TextScrollAlign.nearest
+    }
+}

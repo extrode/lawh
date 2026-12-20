@@ -1,0 +1,2455 @@
+// Spec 017 T8 and T8b: `GridOrder`, the kit's headless order helper (R19, R20, R44–R49; L041, L055). It holds no
+// value: only `i32` positions, `u64` work lanes, bitsets, and read-only handles to the app's frozen key chunks
+// (`grid-keys.byn`).
+//
+// Memory is made once and reused (Bayān 0.5.6 never frees a dropped list): every `i32` order — R19's shown, next and
+// scratch, and the column cache's slabs (R46) — lives in one arena, `lanes`, at fixed offsets, so swapping shown
+// and next swaps two numbers; the `u64` work lane, `tieRank`, the 1 MB bucket scratch and the bitsets are made at
+// the first call and grown only when the row count passes the capacity (by doubling; `over(…, for: expect)` avoids
+// it).
+//
+// Two ways to use it:
+// - R19's plain calls over the order `shown`: `sort(by:)` (stable over the current order, so a multi-key sort is one
+//   call per key, least significant first), `filter(by:)` and `remap` (R20) right after either;
+// - R46–R49's cached columns: `arrange(by:)` builds the column's ascending order once into a slab (group partition,
+//   packed (key, tie rank), MSD then in-cache LSD, the text run fix-up), then serves either direction in O(1) when
+//   it can (the fast path) or in one pass, and the view calls (`viewRows`, `rowKind`, `modelAt`, `groupAt`,
+//   `groupCount`, `viewOf`) answer for the arranged view.
+
+/// A data predicate for `filter` (R19): the key compared with a value, both as order-preserving bits (`GridKeyBits`).
+public enum GridOp {
+    equal
+    notEqual
+    less
+    lessOrEqual
+    greater
+    greaterOrEqual
+}
+
+/// What kind a view row is in an arranged view (R49): a model row's data, or a group's header.
+public enum GridViewRow {
+    data
+    group
+}
+
+/// Model rows that must keep their identity across an arrange (R49): -1 for none.
+public struct GridIdentity {
+    public i64 anchor = -1
+    public i64 active = -1
+    public i64 edit = -1
+    public i64 hover = -1
+    public i64 top = -1
+}
+
+/// What to arrange by (R49): the column, the direction, whether group header rows are shown, and the model rows
+/// whose view rows the result gives.
+public struct GridArrange {
+    public i64 col = 0
+    public bool descending = false
+    public bool headers = false
+    public GridIdentity ids = GridIdentity {}
+}
+
+/// What an arrange gave (R49): the view's row count, the selection in view rows, and the identity rows mapped to
+/// view rows (-1 where the filter removed them). `editCancelled` is set when the editor's row was filtered out: the
+/// grid cancels the edit (R23). `fast` says the O(1) path served it.
+public struct GridArranged {
+    public i64 rows = 0
+    public GridSelection selection = GridSelection {}
+    public GridIdentity view = GridIdentity {}
+    public bool editCancelled = false
+    public bool fast = false
+}
+
+/// What a first screen is asked for (decision 009): the column, the direction, whether group header rows are shown,
+/// the anchor model row (the editor's row when the editor is open, else the active row; -1 for none) and the rows a
+/// screen needs (visible rows plus overscan, 1..128).
+public struct GridScreenAsk {
+    public i64 col = 0
+    public bool descending = false
+    public bool headers = false
+    public i64 anchor = -1
+    public i64 rows = 64
+}
+
+/// A first screen (decision 009): its view rows `start..<start + length` are `GridOrder.screenAt(i)` (a model row,
+/// or `-1 - g` for group `g`'s header row); `before` is the anchor's exact view row (-1 for none or filtered out),
+/// `count` the view's rows (kept rows plus header rows). `visited` counts the key chunks the pass read. `deferred`:
+/// a tie merge was in flight, so nothing ran; the pass waits and runs when the merge lands (`tieMergeLanded`).
+/// `ran`: this result holds a computed screen.
+public struct GridFirstScreen {
+    public i64 start = 0
+    public i64 length = 0
+    public i64 before = -1
+    public i64 count = 0
+    public i64 visited = 0
+    public bool deferred = false
+    public bool ran = false
+}
+
+/// Where a column's sort is (decision 009): no order, a first-screen pass waiting or running, a full build running
+/// (set by the pool builds, T9a), or a cached order.
+public enum GridSortState {
+    idle
+    firstScreen
+    building
+    done
+}
+
+/// Rows at or under which a fresh sort runs inline in the click's frame, with no provisional view (decision 009).
+const i64 gridSyncSortRows = 50000
+
+/// Measured first-screen rates in ps a row (T8d, `tools/gridbench`, 1M rows): numbers and codes, and text by its
+/// arena (every prefix lane tied), anchored passes (every row compared); the inline cutoff is rows × rate ≤ 6 ms
+/// (≈ 500k rows of numbers, ≈ 63k of text).
+const i64 gridScreenNumberPs = 12000
+const i64 gridScreenTextPs = 95000
+
+/// Heap entries of the first-screen pass: the after-anchor heap at 0, the before-anchor heap at 128, a candidate at
+/// 256 and the anchor at 257.
+const i64 gridScreenMax = 128
+
+/// Most selected rows the fast path maps by binary search (R49).
+const i64 gridFastPicks = 4096
+
+/// Rows the in-cache LSD sorts at once (R46): the bucket scratch holds 64k `u64` and 64k `i32`.
+const i64 gridBucketRows = 65536
+
+/// Default column cache size in MB (R46).
+const i64 gridOrderCacheMb = 64
+
+/// One key column's cached order (R46): its kind and key, the slab of its ascending order (and of the descending one,
+/// when it has ties and a slab was free), whether any two rows of a group share a key, the group segments, and the
+/// last time it was used (LRU).
+struct GridColumnOrder {
+    bool text = false
+    i64 key = -1
+    i64 slab = -1
+    i64 desc = -1
+    bool ties = false
+    bool stale = true
+    i64 used = 0
+    /// Rows in the slab's order (R48): rows `built..<rows` were appended since and join it at the next merge.
+    i64 built = 0
+    /// Rows whose key (or tie rank) changed since the order was built, not yet merged again (R48).
+    List<i64> dirty = List<i64>()
+    /// Group `g`'s rows are `seg[g]..<seg[g + 1]` in the ascending order (257 entries once built).
+    List<i64> seg = List<i64>()
+}
+
+/// The order helper (spec 017 R19, R20, R44–R49).
+public struct GridOrder {
+    /// Rows of the model (`rows`) and what the buffers hold (`capacity`).
+    public i64 rows = 0
+    i64 capacity = 0
+    /// MB of slabs for the column cache (R46); read when the pool is first made.
+    public i64 cacheMb = gridOrderCacheMb
+
+    /// All `i32` orders: shown, next and scratch, then the slabs, each `capacity` long.
+    List<i32> lanes = List<i32>()
+    i64 shownAt = 0
+    i64 nextAt = 0
+    i64 scratchAt = 0
+    /// Rows in `shown` (after a filter, fewer than `rows`).
+    i64 shownRows = 0
+    List<u64> work = List<u64>()
+    List<i32> tieRank = List<i32>()
+    List<u64> bucketKeys = List<u64>()
+    List<i32> bucketLane = List<i32>()
+    List<i64> counts = List<i64>()
+    List<u64> modelBits = List<u64>()
+    List<u64> viewBits = List<u64>()
+    List<i64> picks = List<i64>()
+    i64 pickTotal = 0
+    /// Times a buffer was made or grown (the "allocates nothing per call" check).
+    i64 grows = 0
+
+    /// Keys, by the app's column number.
+    List<GridNumberColumn> numbers = List<GridNumberColumn>()
+    List<GridTextColumn> texts = List<GridTextColumn>()
+    List<GridColumnOrder> cols = List<GridColumnOrder>()
+    GridNumberColumn groups = GridNumberColumn {}
+    bool grouped = false
+    i64 tie = -1
+    bool tieValid = false
+
+    /// The slab pool (R46): `slabCount` slabs after the three buffers, a free list, runs bits per slab, and owners.
+    i64 slabCount = 0
+    List<i64> free = List<i64>()
+    List<i64> owner = List<i64>()
+    List<u64> runs = List<u64>()
+    i64 runWords = 0
+    i64 tick = 0
+    /// Times the pool was made (stays 1 unless the capacity grows).
+    i64 pools = 0
+    /// Orders kept by an R48 merge instead of a rebuild (appends and key changes).
+    public i64 merges = 0
+
+    /// The arranged view (R49): its column and direction, how it reads (0 the list `shown`, 1 a slab forward, 2 a
+    /// slab backward within each group), its slab, its rows, and its group header rows.
+    i64 viewCol = -1
+    bool viewDesc = false
+    i64 viewMode = 0
+    i64 viewSlab = -1
+    i64 viewRowCount = 0
+    List<i64> headers = List<i64>()
+    List<i64> headerGroup = List<i64>()
+    List<i64> groupKept = List<i64>()
+
+    /// The first-screen pass (decision 009): heap entries (row, group, key in the direction, tie rank or -1 until
+    /// read), the screen's view rows, kept rows per group, the chunk visit order with its bounds, and the compare
+    /// context of the pass.
+    List<i64> hRow = List<i64>()
+    List<u64> hGrp = List<u64>()
+    List<u64> hKey = List<u64>()
+    List<i64> hRank = List<i64>()
+    List<i64> screen = List<i64>()
+    List<i64> screenKept = List<i64>()
+    List<i64> visit = List<i64>()
+    List<u64> visitBound = List<u64>()
+    List<i64> outRow = List<i64>()
+    List<i64> outGrp = List<i64>()
+    i64 fsAn = 0
+    i64 fsBn = 0
+    i64 fsBefore = 0
+    i64 fsKept = 0
+    i64 fsK = 0
+    i64 fsAnchor = -1
+    i64 fsGk = 0
+    i64 fsGFirst = 0
+    i64 fsGEnd = 0
+    i64 fsKey = 0
+    bool fsText = false
+    bool fsDesc = false
+    i64 fsSkip = 0
+    bool fsIsTie = true
+    /// The tie-merge gate (decision 009, final review): a tie merge in flight, and a first-screen pass waiting for
+    /// it to land. Nothing ever blocks: a waiting pass runs in `tieMergeLanded`, before any next tie merge starts.
+    bool tieMerging = false
+    bool waiting = false
+    GridScreenAsk waitAsk = GridScreenAsk {}
+
+    /// An order over `rows` model rows, with room for `expect` (no regrowth up to it; R46).
+    public static GridOrder over(i64 rows, for i64 expect) uses alloc {
+        var o = GridOrder { rows: rows }
+        o.ensure(rows > expect ? rows : expect)
+        o.reset()
+        return o
+    }
+
+    /// The model now has `n` rows (rows appended, R48). The view stays as it was (its rows keep their identity until
+    /// the next `arrange`, R58); the new rows are pending in every cached column and join it by a merge when it is
+    /// next arranged (the tie column first, `tieRank` rewritten). Their keys come with `renewNumber` / `renewText` /
+    /// `renewGroup`. Buffers grow by doubling if needed (then the cached orders are rebuilt once). Fewer rows than
+    /// before start over: every order dropped, `shown` the model order.
+    public void grow(ref this, to i64 n) uses alloc {
+        if n < rows {
+            this.holdView()
+            rows = n
+            for c in 0..cols.length {
+                this.dropColumn(c)
+            }
+            tieValid = false
+            this.reset()
+            return
+        }
+        this.ensure(n)
+        if viewMode == 0 {
+            for m in rows..n {
+                lanes[scratchAt + m] = -1
+            }
+        }
+        rows = n
+    }
+
+    // ---- keys ----
+
+    /// Column `col`'s key is a number column (another handle to its frozen chunks).
+    public void setNumber(ref this, i64 col, from ref GridNumberColumn keys) uses alloc {
+        this.column(col)
+        if !cols[col].text && cols[col].key >= 0 {
+            numbers[cols[col].key] = keys.share()
+        } else {
+            numbers.append(keys.share())
+            cols[col].key = numbers.length - 1
+        }
+        cols[col].text = false
+        this.dropKey(col)
+    }
+
+    /// Column `col`'s key is a text column (another handle to its frozen chunks).
+    public void setText(ref this, i64 col, from ref GridTextColumn keys) uses alloc {
+        this.column(col)
+        if cols[col].text && cols[col].key >= 0 {
+            texts[cols[col].key] = keys.share()
+        } else {
+            texts.append(keys.share())
+            cols[col].key = texts.length - 1
+        }
+        cols[col].text = true
+        this.dropKey(col)
+    }
+
+    /// The group code of each row (R47), a number column of values 0..<256, kept in its order under either direction.
+    public void setGroup(ref this, from ref GridNumberColumn codes) uses alloc {
+        groups = codes.share()
+        grouped = true
+        for c in 0..cols.length {
+            this.dropColumn(c)
+        }
+    }
+
+    /// Column `col`'s key handle again, for the same column (R48): chunks frozen since (rows past the order, after
+    /// `grow`) and chunks replaced by a key change (`GridNumberColumn.set`, rows named with `change`) are taken;
+    /// every other row's key must be as before. The cached order is kept and merged at its next arrange. A column
+    /// with no number key yet is set as by `setNumber`. Allocates nothing past new chunks.
+    public void renewNumber(ref this, i64 col, from ref GridNumberColumn keys) uses alloc {
+        this.column(col)
+        if cols[col].text || cols[col].key < 0 {
+            this.setNumber(col, from: ref keys)
+            return
+        }
+        numbers[cols[col].key].adopt(from: ref keys)
+    }
+
+    /// `renewNumber` for a text column (`GridTextColumn.set` for a key change).
+    public void renewText(ref this, i64 col, from ref GridTextColumn keys) uses alloc {
+        this.column(col)
+        if !cols[col].text || cols[col].key < 0 {
+            this.setText(col, from: ref keys)
+            return
+        }
+        texts[cols[col].key].adopt(from: ref keys)
+    }
+
+    /// `renewNumber` for the group codes: rows appended only (a row's group code does not change in place).
+    public void renewGroup(ref this, from ref GridNumberColumn codes) uses alloc {
+        if !grouped {
+            this.setGroup(from: ref codes)
+            return
+        }
+        groups.adopt(from: ref codes)
+    }
+
+    /// The keys of model rows `ids` in column `col` changed (a rename, a size change from file watching; R48), their
+    /// new keys given with `renewNumber` / `renewText`. At the column's next arrange they are compacted out of its
+    /// order, sorted alone and merged back; a change of the tie column re-places them in every other cached column
+    /// too (their tie rank moved). The view stays readable meanwhile (R58). Past `rows / 8` pending changes a column
+    /// is rebuilt instead.
+    public void change(ref this, i64 col, at ref List<i64> ids) uses alloc {
+        this.column(col)
+        this.holdView() if viewCol == col || col == tie
+        for c in 0..cols.length {
+            continue if c != col && col != tie
+            continue if cols[c].slab < 0 || cols[c].stale
+            if cols[c].dirty.length + ids.length > rows / 8 + 64 {
+                this.dropColumn(c)
+                continue
+            }
+            for i in 0..ids.length {
+                cols[c].dirty.append(ids[i])
+            }
+        }
+    }
+
+    /// The tie column (R47): the secondary key, ascending under either direction; its own tie is the row id.
+    public void setTie(ref this, i64 col) uses alloc {
+        this.column(col)
+        tie = col
+        tieValid = false
+        for c in 0..cols.length {
+            this.dropColumn(c)
+        }
+    }
+
+    /// Times a buffer was made or grown, and times the slab pool was made (both flat after the first call, R19, R46).
+    public i64 allocations(ref this) => grows + pools
+
+    // ---- R19: the plain calls over `shown` ----
+
+    /// `shown` back to the model order, all rows.
+    public void reset(ref this) {
+        for i in 0..rows {
+            lanes[shownAt + i] = i32(i)
+        }
+        shownRows = rows
+        viewMode = 0
+        viewRowCount = rows
+        headers.remove(from: 0, until: headers.length)
+        headerGroup.remove(from: 0, until: headerGroup.length)
+    }
+
+    /// Rows in `shown`.
+    public i64 count(ref this) => shownRows
+
+    /// The model row at position `i` of `shown`.
+    public i64 shown(ref this, at i64 i) => i64(lanes[shownAt + i])
+
+    /// Sorts `shown` by column `col`, stable over its current order (R19): equal keys keep their order, so a chained
+    /// sort is one call per key, least significant first. Descending reverses the keys only. Text keys sort by their
+    /// bytes. Allocates nothing.
+    public void sort(ref this, by i64 col, as bool descending) uses alloc {
+        let m = shownRows
+        return if m < 2
+        let ckey = cols[col].key
+        let rb = gridBitsFor(u64(m - 1))
+        if cols[col].text {
+            let skip = texts[ckey].common
+            for p in 0..m {
+                let r = i64(lanes[shownAt + p])
+                let v = texts[ckey].bytesAt(at: r, from: skip)
+                work[p] = descending ? ~v : v
+                lanes[scratchAt + p] = i32(p)
+            }
+            this.sortSpan(from: 0, until: m, at: scratchAt, by: true, for: 0)
+            this.fixRuns(from: 0, until: m, at: scratchAt, for: ckey, by: skip, as: descending, through: shownAt, to: -1)
+            for i in 0..m {
+                lanes[nextAt + i] = lanes[shownAt + i64(lanes[scratchAt + i])]
+            }
+        } else {
+            var lo = 0xFFFFFFFFFFFFFFFF
+            var u64 hi = 0
+            for p in 0..m {
+                let v = numbers[ckey].key(at: i64(lanes[shownAt + p]))
+                lo = v if v < lo
+                hi = v if v > hi
+            }
+            let kb = gridBitsFor(hi - lo)
+            if kb + rb <= 64 {
+                let top = kb == 0 ? u64(0) : (u64(1) << u64(kb)) - 1
+                for p in 0..m {
+                    let v = numbers[ckey].key(at: i64(lanes[shownAt + p])) - lo
+                    let k = descending ? top - v : v
+                    work[p] = rb == 0 ? u64(p) : (kb == 0 ? u64(p) : (k << u64(rb)) | u64(p))
+                }
+                this.sortSpan(from: 0, until: m, at: scratchAt, by: false, for: 0)
+                let mask = rb == 0 ? u64(0) : (u64(1) << u64(rb)) - 1
+                for i in 0..m {
+                    lanes[nextAt + i] = lanes[shownAt + i64(work[i] & mask)]
+                }
+            } else {
+                for p in 0..m {
+                    let v = numbers[ckey].key(at: i64(lanes[shownAt + p]))
+                    work[p] = descending ? ~v : v
+                    lanes[scratchAt + p] = i32(p)
+                }
+                this.sortSpan(from: 0, until: m, at: scratchAt, by: true, for: 0)
+                for i in 0..m {
+                    lanes[nextAt + i] = lanes[shownAt + i64(lanes[scratchAt + i])]
+                }
+            }
+        }
+        this.swapShown(m)
+    }
+
+    /// Keeps the rows of `shown` whose column `col` key compares to `value` by `op` (R19), in their order.
+    public void filter(ref this, by i64 col, as GridOp op, to u64 value) {
+        let ckey = cols[col].key
+        var i64 k = 0
+        for p in 0..shownRows {
+            let r = i64(lanes[shownAt + p])
+            let v = numbers[ckey].key(at: r)
+            if gridMatches(v, as: op, to: value) {
+                lanes[nextAt + k] = i32(r)
+                k += 1
+            }
+        }
+        this.swapShown(k)
+    }
+
+    /// Maps `sel` (view rows of the order before the last `sort` or `filter`) to the current `shown` (R20): rows the
+    /// filter removed leave it; the result is normalized ranges, or a row bitset when that would pass `rangeMax`
+    /// ranges. The active cell and anchor follow their rows. O(n), allocating nothing past `sel`'s own lists.
+    public void remap(ref this, ref GridSelection sel, for GridShape g) uses alloc {
+        // The inverse of the new order in `scratch`; -1 for rows not shown.
+        for i in 0..rows {
+            lanes[scratchAt + i] = -1
+        }
+        for p in 0..shownRows {
+            lanes[scratchAt + i64(lanes[shownAt + p])] = i32(p)
+        }
+        let words = (shownRows + 63) >> 6
+        for w in 0..words {
+            viewBits[w] = 0
+        }
+        if sel.bitset {
+            for w in 0..sel.bits.length {
+                var x = sel.bits[w]
+                while x != 0 {
+                    let b = gridLowBit(x)
+                    x = x & (x - 1)
+                    this.markOld(w * 64 + b)
+                }
+            }
+        } else {
+            for i in 0..sel.ranges.length {
+                let r = sel.ranges[i]
+                for v in r.row0..r.row1 {
+                    this.markOld(v)
+                }
+            }
+        }
+        sel.active = this.oldCell(sel.active)
+        sel.anchor = this.oldCell(sel.anchor)
+        this.selectionFrom(ref sel, until: shownRows, for: g)
+    }
+
+    // ---- R46–R49: cached columns and the arranged view ----
+
+    /// Arranges the view by column `col` (R49): its cached order (built now if it has none, R46), `descending` with
+    /// groups kept in their order and the tie ascending (R47), only model rows whose bit is set in `keep` (empty: all),
+    /// with a header row before each group when `headers`. `sel` is the selection in the current view's rows; `ids`
+    /// are model rows whose view rows the result gives. The fast path copies nothing; otherwise one pass fills `shown`.
+    public GridArranged arrange(ref this, by GridArrange how, from ref GridSelection sel, through ref List<u64> keep, for GridShape g) uses alloc {
+        let col = how.col
+        let descending = how.descending
+        let ids = how.ids
+        // The selection as model rows: a short list, or the model bitset.
+        let picked = this.pickModel(ref sel)
+        this.build(col)
+        tick += 1
+        cols[col].used = tick
+        let filtered = keep.length > 0
+        let showHeaders = how.headers && grouped
+        var res = GridArranged {}
+        if !filtered && !showHeaders && picked <= gridFastPicks && (!descending || !cols[col].ties || this.descSlab(col)) {
+            viewCol = col
+            viewDesc = descending
+            viewSlab = descending && cols[col].ties ? cols[col].desc : cols[col].slab
+            viewMode = descending && !cols[col].ties ? 2 : 1
+            viewRowCount = rows
+            headers.remove(from: 0, until: headers.length)
+            headerGroup.remove(from: 0, until: headerGroup.length)
+            res.fast = true
+            res.rows = rows
+            res.selection = GridSelection { rangeMax: sel.rangeMax }
+            if picked < 0 {
+                if rows > 0 {
+                    res.selection.ranges.append(GridRange { row0: 0, row1: rows, col0: 0, col1: g.cols })
+                }
+            } else {
+                for i in 0..picked {
+                    picks[i] = this.viewOf(at: picks[i])
+                }
+                gridSortPicks(ref picks, until: picked)
+                var i64 i = 0
+                while i < picked {
+                    var j = i + 1
+                    while j < picked && picks[j] == picks[j - 1] + 1 {
+                        j += 1
+                    }
+                    res.selection.ranges.append(GridRange { row0: picks[i], row1: picks[j - 1] + 1, col0: 0, col1: g.cols })
+                    i = j
+                }
+            }
+        } else {
+            this.pass(col, as: descending, through: ref keep, by: showHeaders)
+            res.rows = viewRowCount
+            var s = GridSelection { rangeMax: sel.rangeMax }
+            this.selectionFrom(ref s, until: viewRowCount, for: g)
+            res.selection = move s
+        }
+        res.view.anchor = this.viewOf(at: ids.anchor)
+        res.view.active = this.viewOf(at: ids.active)
+        res.view.edit = this.viewOf(at: ids.edit)
+        res.view.hover = this.viewOf(at: ids.hover)
+        res.view.top = this.viewOf(at: ids.top)
+        res.editCancelled = ids.edit >= 0 && res.view.edit < 0
+        res.selection.active = GridCell { row: res.view.active, col: res.view.active < 0 ? -1 : 0 }
+        res.selection.anchor = GridCell { row: res.view.anchor, col: res.view.anchor < 0 ? -1 : 0 }
+        return res
+    }
+
+    /// Rows in the arranged view, header rows included.
+    public i64 viewRows(ref this) => viewRowCount
+
+    /// Whether view row `v` is data or a group header (the value `ICells.rowKind` returns).
+    public GridViewRow rowKind(ref this, at i64 v) {
+        return GridViewRow.data if headers.length == 0
+        let k = gridUpTo(ref headers, at: v)
+        return k > 0 && headers[k - 1] == v ? GridViewRow.group : GridViewRow.data
+    }
+
+    /// The model row at data view row `v` (-1 for a header row).
+    public i64 modelAt(ref this, at i64 v) {
+        if viewMode == 0 {
+            if headers.length == 0 {
+                return i64(lanes[shownAt + v])
+            }
+            let k = gridUpTo(ref headers, at: v)
+            return -1 if k > 0 && headers[k - 1] == v
+            return i64(lanes[shownAt + v - k])
+        }
+        let base = slabAt(viewSlab)
+        if viewMode == 1 {
+            return i64(lanes[base + v])
+        }
+        let gi = this.segmentOf(viewCol, at: v)
+        let s = cols[viewCol].seg[gi]
+        let e = cols[viewCol].seg[gi + 1]
+        return i64(lanes[base + s + (e - 1 - v)])
+    }
+
+    /// The group of header row `v` (-1 for a data row).
+    public i64 groupAt(ref this, at i64 v) {
+        let k = gridUpTo(ref headers, at: v)
+        return k > 0 && headers[k - 1] == v ? headerGroup[k - 1] : -1
+    }
+
+    /// Model rows of group `g` in the view (after the filter).
+    public i64 groupCount(ref this, i64 g) => g >= 0 && g < groupKept.length ? groupKept[g] : 0
+
+    /// The view row of model row `m`, -1 for none or a row the filter removed (R49): a binary search in the slab on
+    /// the fast path, the inverse the pass left in `scratch` otherwise.
+    public i64 viewOf(ref this, at i64 m) {
+        return -1 if m < 0 || m >= rows
+        if viewMode == 0 {
+            return i64(lanes[scratchAt + m])
+        }
+        let c = viewCol
+        let base = slabAt(viewSlab)
+        let descSlab = viewMode == 1 && viewDesc
+        // First position whose row sorts at or after `m` (the slab's order holds `viewRowCount` rows; rows appended
+        // since are not in this view).
+        var i64 lo = 0
+        var hi = viewRowCount
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if this.compareRows(c, at: i64(lanes[base + mid]), to: m, as: descSlab) < 0 {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return -1 if lo >= viewRowCount || i64(lanes[base + lo]) != m
+        return lo if viewMode == 1
+        let gi = this.segmentOf(c, at: lo)
+        let s = cols[c].seg[gi]
+        let e = cols[c].seg[gi + 1]
+        return s + (e - 1 - lo)
+    }
+
+    // ---- decision 009: the first screen and the sort state ----
+
+    /// Whether a sort by column `col` runs whole in the click's frame (decision 009 point 5): a cached order, or at
+    /// most `gridSyncSortRows` rows.
+    public bool sortsInline(ref this, i64 col) => this.cached(col) || rows <= gridSyncSortRows
+
+    /// Whether column `col`'s first-screen pass runs inline on the UI thread (rows × the measured rate ≤ 6 ms),
+    /// else as the first pool job.
+    public bool screenInline(ref this, i64 col) {
+        let ps = col >= 0 && col < cols.length && cols[col].text ? gridScreenTextPs : gridScreenNumberPs
+        return rows * ps <= 6000000000
+    }
+
+    /// Where column `col`'s sort is (decision 009).
+    public GridSortState sortState(ref this, i64 col) {
+        return GridSortState.firstScreen if waiting && waitAsk.col == col
+        return GridSortState.done if this.cached(col)
+        return GridSortState.idle
+    }
+
+    /// Starts a tie merge (R48) unless a first-screen pass waits (it runs first) or a merge is in flight; never
+    /// waits. True: the merge may run, and `tieMergeLanded` must be called when it lands.
+    public bool startTieMerge(ref this) {
+        return false if waiting || tieMerging
+        tieMerging = true
+        return true
+    }
+
+    /// The tie merge landed (on the UI thread): runs a waiting first-screen pass now, before any next tie merge, and
+    /// returns it (`ran` false when none waited).
+    public GridFirstScreen tieMergeLanded(ref this, through ref List<u64> keep) uses alloc {
+        tieMerging = false
+        return GridFirstScreen {} if !waiting
+        waiting = false
+        return this.firstScreen(by: waitAsk, through: ref keep)
+    }
+
+    /// The first screen of the view arranged by `how` over the rows whose bit is set in `keep` (empty: all), without
+    /// sorting (decision 009): one pass over every row against one or two bounded heaps by (group, key in the
+    /// direction, tie rank), kept rows and groups counted in the same pass. Chunks are visited best bound first and
+    /// skipped only with no filter, no grouping and no anchor. While a tie merge is in flight it does not wait: the
+    /// result is `deferred` and the pass runs when the merge lands. Allocates nothing after the first call (unless
+    /// the key column gains chunks past the visit buffer).
+    public GridFirstScreen firstScreen(ref this, by GridScreenAsk how, through ref List<u64> keep) uses alloc {
+        if tieMerging {
+            waiting = true
+            waitAsk = how
+            return GridFirstScreen { deferred: true }
+        }
+        let col = how.col
+        this.column(col)
+        if tie >= 0 && col != tie && (!tieValid || !this.current(tie)) {
+            // The tie column's order changes under a view that may read it (R58: kept readable).
+            this.holdView() if viewCol == tie
+            this.build(tie)
+        }
+        let k = how.rows < 1 ? i64(1) : how.rows > gridScreenMax ? gridScreenMax : how.rows
+        let filtered = keep.length > 0
+        let desc = how.descending
+        fsKey = cols[col].key
+        fsText = cols[col].text
+        fsDesc = desc
+        fsSkip = fsText ? texts[fsKey].common : 0
+        fsIsTie = col == tie || tie < 0
+        for g in 0..257 {
+            screenKept[g] = 0
+        }
+        // The anchor, if it is a kept row.
+        var anchor = how.anchor
+        anchor = -1 if anchor >= rows
+        anchor = -1 if anchor >= 0 && filtered && ((keep[anchor >> 6] >> u64(anchor & 63)) & 1) == 0
+        if anchor >= 0 {
+            let a = 2 * gridScreenMax + 1
+            hRow[a] = anchor
+            hGrp[a] = grouped ? groups.key(at: anchor) & 255 : 0
+            let v = fsText ? texts[fsKey].bytesAt(at: anchor, from: fsSkip) : numbers[fsKey].key(at: anchor)
+            hKey[a] = desc ? ~v : v
+            hRank[a] = -1
+        }
+        let skips = !filtered && !grouped && anchor < 0
+        // The visit order: chunks by their best bound in the direction.
+        let nc = fsText ? texts[fsKey].chunks.length : numbers[fsKey].chunks.length
+        if visit.length < nc {
+            grows += 1
+            visit = List<i64>()
+            visitBound = List<u64>()
+            visit.reserve(2 * nc)
+            visitBound.reserve(2 * nc)
+            for _ in 0..2 * nc {
+                visit.append(0)
+                visitBound.append(0)
+            }
+        }
+        for c in 0..nc {
+            visit[c] = c
+            if fsText {
+                visitBound[c] = desc ? ~texts[fsKey].chunks[c].value.high : texts[fsKey].chunks[c].value.low
+            } else {
+                visitBound[c] = desc ? ~numbers[fsKey].chunks[c].value.high : numbers[fsKey].chunks[c].value.low
+            }
+        }
+        gridSortVisit(ref visit, by: ref visitBound, until: nc)
+        fsAn = 0
+        fsBn = 0
+        fsBefore = 0
+        fsKept = 0
+        fsK = k
+        fsAnchor = anchor
+        var i64 visited = 0
+        for vi in 0..nc {
+            let c = visit[vi]
+            if skips && fsBn == k {
+                // The bound can't beat the worst kept row: neither can any later chunk.
+                var worst = hKey[0]
+                if fsText && fsSkip > 0 {
+                    let w = texts[fsKey].bytesAt(at: hRow[0], from: 0)
+                    worst = desc ? ~w : w
+                }
+                break if visitBound[c] > worst
+            }
+            visited += 1
+            this.scanChunk(c, through: ref keep)
+        }
+        let an = fsAn
+        let bn = fsBn
+        let beforeN = fsBefore
+        // Skipped chunks were not counted: with no filter every row is kept.
+        let kept = skips ? rows : fsKept
+        // The heaps in view order: the before-anchor rows ascending (a min-heap), then the rest (a max-heap).
+        var size = an
+        var i64 j = 0
+        while size > 0 {
+            size -= 1
+            outRow[j] = hRow[gridScreenMax]
+            outGrp[j] = i64(hGrp[gridScreenMax])
+            this.copySlot(gridScreenMax + size, to: gridScreenMax)
+            this.heapDown(gridScreenMax, until: size, by: -1)
+            j += 1
+        }
+        size = bn
+        while size > 0 {
+            size -= 1
+            outRow[an + size] = hRow[0]
+            outGrp[an + size] = i64(hGrp[0])
+            this.copySlot(size, to: 0)
+            this.heapDown(0, until: size, by: 1)
+        }
+        // Data rows before each group, and header rows up to each group.
+        let showHeaders = how.headers && grouped
+        var i64 run = 0
+        var i64 nonEmpty = 0
+        for g in 0..256 {
+            let n = screenKept[g]
+            screenKept[g] = run
+            run += n
+            nonEmpty += 1 if n > 0
+        }
+        screenKept[256] = run
+        var res = GridFirstScreen { ran: true, visited: visited, count: kept + (showHeaders ? nonEmpty : 0), start: -1 }
+        let d0 = anchor >= 0 ? beforeN - an : i64(0)
+        var i64 len = 0
+        for t in 0..an + bn {
+            let r = outRow[t]
+            let g = outGrp[t]
+            let d = d0 + t
+            let h = showHeaders ? this.headersThrough(g) : i64(0)
+            if showHeaders && d == screenKept[g] {
+                res.start = d + h - 1 if res.start < 0
+                screen[len] = -1 - g
+                len += 1
+            }
+            res.start = d + h if res.start < 0
+            screen[len] = r
+            len += 1
+        }
+        res.start = 0 if res.start < 0
+        res.length = len
+        if anchor >= 0 {
+            let ga = i64(hGrp[2 * gridScreenMax + 1])
+            res.before = beforeN + (showHeaders ? this.headersThrough(ga) : i64(0))
+        }
+        return res
+    }
+
+    /// View row `i` of the last first screen: a model row, or `-1 - g` for group `g`'s header row.
+    public i64 screenAt(ref this, i64 i) => screen[i]
+
+    /// The first-screen pass over chunk `c` of the key column: filter, group, counts, then the heaps.
+    void scanChunk(ref this, i64 c, through ref List<u64> keep) uses alloc {
+        let filtered = keep.length > 0
+        if fsText {
+            let ch = texts[fsKey].chunks[c].share()
+            let first = ch.value.first
+            var cnt = ch.value.prefix.length
+            cnt = rows - first if first + cnt > rows
+            this.groupCursor(first) if grouped
+            if fsSkip == 0 && ch.value.domRef >= 0 {
+                let domPfx = ch.value.domPfx
+                let domSkip = ch.value.domSkip
+                let domRefFrom = i64(ch.value.offsets[ch.value.domRef])
+                let domK = fsDesc ? ~domPfx : domPfx
+                let k = fsK
+                let a = 2 * gridScreenMax + 1
+                let w = gridScreenMax
+                var i64 ancCmp = 0
+                var u64 ancTail = 0
+                if fsAnchor >= 0 && hKey[a] == domK {
+                    let raw = texts[fsKey].comparePrefix(at: fsAnchor, to: ch.value.arena, from: domRefFrom, until: domSkip)
+                    ancCmp = fsDesc ? -raw : raw
+                    if ancCmp == 0 {
+                        let t = texts[fsKey].bytesAt(at: fsAnchor, from: domSkip)
+                        ancTail = fsDesc ? ~t : t
+                    }
+                }
+                var i64 r0Row = -1
+                var i64 r0Cmp = 0
+                var u64 r0Tail = 0
+                var i64 rwRow = -1
+                var i64 rwCmp = 0
+                var u64 rwTail = 0
+                for i in 0..cnt {
+                    let r = first + i
+                    continue if filtered && ((keep[r >> 6] >> u64(r & 63)) & 1) == 0
+                    let pfx = ch.value.prefix[i]
+                    if pfx != domPfx {
+                        this.screenRow(r, by: fsDesc ? ~pfx : pfx)
+                        continue
+                    }
+                    var u64 g = 0
+                    if grouped {
+                        while r >= fsGEnd {
+                            fsGk += 1
+                            fsGFirst = groups.chunks[fsGk].value.first
+                            fsGEnd = fsGFirst + groups.chunks[fsGk].value.keys.length
+                        }
+                        g = groups.chunks[fsGk].value.keys[r - fsGFirst] & 255
+                    }
+                    fsKept += 1
+                    screenKept[i64(g)] += 1
+                    let tv = ch.value.domTail[i]
+                    let tailK = fsDesc ? ~tv : tv
+                    if fsAnchor >= 0 {
+                        let ag = hGrp[a]
+                        let ak = hKey[a]
+                        var lower = g < ag || (g == ag && domK < ak)
+                        if g == ag && domK == ak {
+                            if ancCmp != 0 {
+                                lower = ancCmp > 0
+                            } else if tailK != ancTail {
+                                lower = tailK < ancTail
+                            } else {
+                                this.candidate(r, at: g, by: domK)
+                                lower = this.slotCmp(2 * gridScreenMax, to: a) < 0
+                            }
+                        }
+                        if lower {
+                            fsBefore += 1
+                            if fsAn == k {
+                                let wg = hGrp[w]
+                                let wk = hKey[w]
+                                continue if g < wg || (g == wg && domK < wk)
+                                if g == wg && domK == wk {
+                                    if hRow[w] != rwRow {
+                                        rwRow = hRow[w]
+                                        let raw = texts[fsKey].comparePrefix(at: rwRow, to: ch.value.arena, from: domRefFrom, until: domSkip)
+                                        rwCmp = fsDesc ? -raw : raw
+                                        if rwCmp == 0 {
+                                            let t = texts[fsKey].bytesAt(at: rwRow, from: domSkip)
+                                            rwTail = fsDesc ? ~t : t
+                                        }
+                                    }
+                                    continue if rwCmp > 0 || (rwCmp == 0 && tailK < rwTail)
+                                }
+                            }
+                            this.candidate(r, at: g, by: domK)
+                            fsAn = this.offer(w, until: fsAn, by: -1)
+                            continue
+                        }
+                    }
+                    if fsBn == k {
+                        let bg = hGrp[0]
+                        let bk = hKey[0]
+                        continue if g > bg || (g == bg && domK > bk)
+                        if g == bg && domK == bk {
+                            if hRow[0] != r0Row {
+                                r0Row = hRow[0]
+                                let raw = texts[fsKey].comparePrefix(at: r0Row, to: ch.value.arena, from: domRefFrom, until: domSkip)
+                                r0Cmp = fsDesc ? -raw : raw
+                                if r0Cmp == 0 {
+                                    let t = texts[fsKey].bytesAt(at: r0Row, from: domSkip)
+                                    r0Tail = fsDesc ? ~t : t
+                                }
+                            }
+                            continue if r0Cmp < 0 || (r0Cmp == 0 && tailK > r0Tail)
+                        }
+                    }
+                    this.candidate(r, at: g, by: domK)
+                    fsBn = this.offer(0, until: fsBn, by: 1)
+                }
+            } else if fsSkip > 0 && fsSkip == ch.value.domSkip && ch.value.domRef >= 0 {
+                for i in 0..cnt {
+                    let r = first + i
+                    continue if filtered && ((keep[r >> 6] >> u64(r & 63)) & 1) == 0
+                    let v = ch.value.domTail[i]
+                    this.screenRow(r, by: fsDesc ? ~v : v)
+                }
+            } else {
+                for i in 0..cnt {
+                    let r = first + i
+                    continue if filtered && ((keep[r >> 6] >> u64(r & 63)) & 1) == 0
+                    let v = fsSkip == 0 ? ch.value.prefix[i] : ch.value.bytesAt(at: i, from: fsSkip)
+                    this.screenRow(r, by: fsDesc ? ~v : v)
+                }
+            }
+        } else {
+            let ch = numbers[fsKey].chunks[c].share()
+            let first = ch.value.first
+            var cnt = ch.value.keys.length
+            cnt = rows - first if first + cnt > rows
+            this.groupCursor(first) if grouped
+            for i in 0..cnt {
+                let r = first + i
+                continue if filtered && ((keep[r >> 6] >> u64(r & 63)) & 1) == 0
+                let v = ch.value.keys[i]
+                this.screenRow(r, by: fsDesc ? ~v : v)
+            }
+        }
+    }
+
+    /// Points the group cursor at row `r`'s group chunk.
+    void groupCursor(ref this, i64 r) {
+        fsGk = groups.chunkOf(at: r)
+        fsGFirst = groups.chunks[fsGk].value.first
+        fsGEnd = fsGFirst + groups.chunks[fsGk].value.keys.length
+    }
+
+    /// One kept row `r` with key `kk` (in the direction) in the first-screen pass.
+    void screenRow(ref this, i64 r, by u64 kk) {
+        var u64 g = 0
+        if grouped {
+            while r >= fsGEnd {
+                fsGk += 1
+                fsGFirst = groups.chunks[fsGk].value.first
+                fsGEnd = fsGFirst + groups.chunks[fsGk].value.keys.length
+            }
+            g = groups.chunks[fsGk].value.keys[r - fsGFirst] & 255
+        }
+        fsKept += 1
+        screenKept[i64(g)] += 1
+        let k = fsK
+        if fsAnchor >= 0 {
+            let a = 2 * gridScreenMax + 1
+            let ag = hGrp[a]
+            let ak = hKey[a]
+            var lower = g < ag || (g == ag && kk < ak)
+            if g == ag && kk == ak {
+                this.candidate(r, at: g, by: kk)
+                lower = this.slotCmp(2 * gridScreenMax, to: a) < 0
+            }
+            if lower {
+                fsBefore += 1
+                // Keeps the k greatest rows before the anchor.
+                let w = gridScreenMax
+                return if fsAn == k && (g < hGrp[w] || (g == hGrp[w] && kk < hKey[w]))
+                this.candidate(r, at: g, by: kk)
+                fsAn = this.offer(w, until: fsAn, by: -1)
+                return
+            }
+        }
+        return if fsBn == k && (g > hGrp[0] || (g == hGrp[0] && kk > hKey[0]))
+        this.candidate(r, at: g, by: kk)
+        fsBn = this.offer(0, until: fsBn, by: 1)
+    }
+
+    /// Writes row `r` as the candidate entry (its tie rank read only if a compare needs it).
+    void candidate(ref this, i64 r, at u64 g, by u64 kk) {
+        let s = 2 * gridScreenMax
+        hRow[s] = r
+        hGrp[s] = g
+        hKey[s] = kk
+        hRank[s] = -1
+    }
+
+    /// The sign of entry `i` against entry `j` by (group, key in the direction, tie rank).
+    i64 slotCmp(ref this, i64 i, to i64 j) {
+        let gi = hGrp[i]
+        let gj = hGrp[j]
+        return gi < gj ? -1 : 1 if gi != gj
+        let ki = hKey[i]
+        let kj = hKey[j]
+        return ki < kj ? -1 : 1 if ki != kj
+        if fsText {
+            let c = texts[fsKey].compare(at: hRow[i], to: hRow[j], from: fsSkip)
+            if c != 0 {
+                return fsDesc ? -c : c
+            }
+        }
+        let ri = this.rankAt(i)
+        let rj = this.rankAt(j)
+        return ri < rj ? -1 : ri > rj ? 1 : 0
+    }
+
+    /// Entry `s`'s tie rank, read on first use.
+    i64 rankAt(ref this, i64 s) {
+        if hRank[s] < 0 {
+            let r = hRow[s]
+            hRank[s] = fsIsTie ? r : i64(tieRank[r])
+        }
+        return hRank[s]
+    }
+
+    void copySlot(ref this, i64 i, to i64 j) {
+        hRow[j] = hRow[i]
+        hGrp[j] = hGrp[i]
+        hKey[j] = hKey[i]
+        hRank[j] = hRank[i]
+    }
+
+    void swapSlots(ref this, i64 i, to i64 j) {
+        let r = hRow[i]
+        let g = hGrp[i]
+        let k = hKey[i]
+        let t = hRank[i]
+        this.copySlot(j, to: i)
+        hRow[j] = r
+        hGrp[j] = g
+        hKey[j] = k
+        hRank[j] = t
+    }
+
+    /// Offers the candidate to the heap at `b` of `n` entries (at most `fsK`), its worst at the root: `s` 1 keeps
+    /// the least entries (a max-heap), -1 the greatest. Returns the new size.
+    i64 offer(ref this, i64 b, until i64 n, by i64 s) {
+        let cand = 2 * gridScreenMax
+        if n < fsK {
+            this.copySlot(cand, to: b + n)
+            var c = n
+            while c > 0 {
+                let p = (c - 1) / 2
+                break if s * this.slotCmp(b + c, to: b + p) <= 0
+                this.swapSlots(b + c, to: b + p)
+                c = p
+            }
+            return n + 1
+        }
+        return n if s * this.slotCmp(cand, to: b) >= 0
+        this.copySlot(cand, to: b)
+        this.heapDown(b, until: n, by: s)
+        return n
+    }
+
+    void heapDown(ref this, i64 b, until i64 n, by i64 s) {
+        var r = 0
+        while 2 * r + 1 < n {
+            var c = 2 * r + 1
+            c += 1 if c + 1 < n && s * this.slotCmp(b + c + 1, to: b + c) > 0
+            return if s * this.slotCmp(b + r, to: b + c) >= 0
+            this.swapSlots(b + r, to: b + c)
+            r = c
+        }
+    }
+
+    /// Header rows up to and including group `g` (groups with kept rows; `screenKept` holds the group starts).
+    i64 headersThrough(ref this, i64 g) {
+        var i64 h = 0
+        for x in 0..g + 1 {
+            h += 1 if screenKept[x + 1] > screenKept[x]
+        }
+        return h
+    }
+
+    /// Whether column `col` has a cached ascending order (rows appended or changed since join it by a merge).
+    public bool cached(ref this, i64 col) => col >= 0 && col < cols.length && cols[col].slab >= 0 && !cols[col].stale
+
+    /// Whether column `col`'s cached order holds every row with its current key (nothing to merge, R48).
+    bool current(ref this, i64 col) => this.cached(col) && cols[col].built == rows && cols[col].dirty.length == 0
+
+    // ---- inside: buffers ----
+
+    /// Makes or grows every buffer for `n` rows; grows by doubling, remaking the slab pool (R46).
+    void ensure(ref this, i64 n) uses alloc {
+        return if n <= capacity && capacity > 0
+        var cap = capacity == 0 ? (n < 1024 ? i64(1024) : n) : capacity
+        while cap < n {
+            cap *= 2
+        }
+        // The view and its inverse are carried into the new arena (R58: it is read at the next arrange).
+        var heldShown = List<i32>()
+        var heldInverse = List<i32>()
+        if capacity > 0 {
+            this.holdView()
+            heldShown.reserve(shownRows)
+            for i in 0..shownRows {
+                heldShown.append(lanes[shownAt + i])
+            }
+            heldInverse.reserve(rows)
+            for i in 0..rows {
+                heldInverse.append(lanes[scratchAt + i])
+            }
+        }
+        capacity = cap
+        grows += 1
+        lanes = List<i32>()
+        lanes.reserve(3 * cap)
+        for _ in 0..3 * cap {
+            lanes.append(0)
+        }
+        shownAt = 0
+        nextAt = cap
+        scratchAt = 2 * cap
+        for i in 0..heldShown.length {
+            lanes[shownAt + i] = heldShown[i]
+        }
+        for i in 0..heldInverse.length {
+            lanes[scratchAt + i] = heldInverse[i]
+        }
+        viewSlab = -1
+        work = gridZeros64(cap)
+        tieRank = gridZeros32(cap)
+        let words = (cap + 63) / 64 + 8
+        modelBits = gridZeros64(words)
+        viewBits = gridZeros64(words + 8)
+        if bucketKeys.length == 0 {
+            bucketKeys = gridZeros64(gridBucketRows)
+            bucketLane = gridZeros32(gridBucketRows)
+            counts = List<i64>()
+            for _ in 0..12 * 512 + 512 {
+                counts.append(0)
+            }
+            picks = List<i64>()
+            for _ in 0..gridFastPicks {
+                picks.append(0)
+            }
+            hRow = List<i64>()
+            hGrp = gridZeros64(2 * gridScreenMax + 2)
+            hKey = gridZeros64(2 * gridScreenMax + 2)
+            hRank = List<i64>()
+            screen = List<i64>()
+            screenKept = List<i64>()
+            for _ in 0..2 * gridScreenMax + 2 {
+                hRow.append(0)
+                hRank.append(0)
+            }
+            for _ in 0..4 * gridScreenMax {
+                screen.append(0)
+            }
+            outRow = List<i64>()
+            outGrp = List<i64>()
+            for _ in 0..2 * gridScreenMax {
+                outRow.append(0)
+                outGrp.append(0)
+            }
+            for _ in 0..257 {
+                screenKept.append(0)
+            }
+        }
+        slabCount = 0
+        tieValid = false
+        for c in 0..cols.length {
+            cols[c].slab = -1
+            cols[c].desc = -1
+            cols[c].stale = true
+            cols[c].built = 0
+            cols[c].dirty.remove(from: 0, until: cols[c].dirty.length)
+        }
+    }
+
+    /// Writes the arranged view, when it reads a slab, into `shown` and its inverse into `scratch`, so it stays
+    /// readable while that slab is merged, rebuilt or given back (R58: the next arrange reads its selection from it).
+    /// O(n); nothing to do when the view is `shown` already.
+    void holdView(ref this) {
+        return if viewMode == 0
+        let n = viewRowCount
+        for v in 0..n {
+            lanes[nextAt + v] = i32(this.modelAt(at: v))
+        }
+        for m in 0..rows {
+            lanes[scratchAt + m] = -1
+        }
+        for v in 0..n {
+            let m = lanes[nextAt + v]
+            lanes[shownAt + v] = m
+            lanes[scratchAt + i64(m)] = i32(v)
+        }
+        shownRows = n
+        viewMode = 0
+        viewSlab = -1
+    }
+
+    /// The slab pool, made at the first build (R46): `cacheMb / (4.125 B × capacity)` slabs, at least 2 (the tie
+    /// column's and the shown one's).
+    void pool(ref this) uses alloc {
+        return if slabCount > 0
+        let per = capacity * 4 + capacity / 8
+        var count = cacheMb * 1048576 / (per > 0 ? per : 1)
+        count = count < 2 ? 2 : count
+        slabCount = count
+        pools += 1
+        lanes.reserve(count * capacity)
+        for _ in 0..count * capacity {
+            lanes.append(0)
+        }
+        runWords = (capacity + 63) / 64
+        runs = gridZeros64(count * runWords)
+        free.remove(from: 0, until: free.length)
+        owner.remove(from: 0, until: owner.length)
+        var k = count - 1
+        while k >= 0 {
+            free.append(k)
+            k -= 1
+        }
+        for _ in 0..count {
+            owner.append(-1)
+        }
+    }
+
+    /// Where slab `s` starts in `lanes`.
+    i64 slabAt(i64 s) => 3 * capacity + s * capacity
+
+    /// A free slab for column `col`, evicting the least recently used column that is neither the tie column nor
+    /// `keep`; -1 when none can be had.
+    i64 takeSlab(ref this, for i64 col, by bool evict) uses alloc {
+        let keep = viewCol
+        this.pool()
+        if free.length == 0 && evict {
+            var i64 best = -1
+            for c in 0..cols.length {
+                continue if c == tie || c == keep || c == col || cols[c].slab < 0
+                best = c if best < 0 || cols[c].used < cols[best].used
+            }
+            if best < 0 {
+                for c in 0..cols.length {
+                    continue if c == tie || c == col || (cols[c].slab < 0 && cols[c].desc < 0)
+                    best = c if best < 0 || cols[c].used < cols[best].used
+                }
+            }
+            this.dropColumn(best) if best >= 0
+            // Last, a `desc` slab is given back (the tie column's, or the column's own): it is only a cache.
+            for c in 0..cols.length {
+                break if free.length > 0
+                continue if cols[c].desc < 0
+                this.holdView() if viewCol == c
+                owner[cols[c].desc] = -1
+                free.append(cols[c].desc)
+                cols[c].desc = -1
+            }
+        }
+        return -1 if free.length == 0
+        let s = free[free.length - 1]
+        let _ = free.removeLast()
+        owner[s] = col
+        return s
+    }
+
+    /// Column `col`'s key was set anew: its order is dropped, and every column's when it is the tie column (their tie
+    /// ranks change).
+    void dropKey(ref this, i64 col) uses alloc {
+        if col != tie {
+            this.dropColumn(col)
+            return
+        }
+        for c in 0..cols.length {
+            this.dropColumn(c)
+        }
+    }
+
+    /// Returns column `col`'s slabs to the pool and marks it stale.
+    void dropColumn(ref this, i64 col) uses alloc {
+        return if col < 0 || col >= cols.length
+        if cols[col].slab >= 0 {
+            owner[cols[col].slab] = -1
+            free.append(cols[col].slab)
+        }
+        if cols[col].desc >= 0 {
+            owner[cols[col].desc] = -1
+            free.append(cols[col].desc)
+        }
+        this.holdView() if viewCol == col
+        cols[col].slab = -1
+        cols[col].desc = -1
+        cols[col].stale = true
+        cols[col].built = 0
+        cols[col].dirty.remove(from: 0, until: cols[col].dirty.length)
+        tieValid = false if col == tie
+    }
+
+    /// Makes room for column `col` in `cols`.
+    void column(ref this, i64 col) uses alloc {
+        while cols.length <= col {
+            var c = GridColumnOrder {}
+            for _ in 0..257 {
+                c.seg.append(0)
+            }
+            cols.append(move c)
+        }
+    }
+
+    /// Swaps `shown` and `next` after a pass that wrote `m` rows into `next`.
+    void swapShown(ref this, i64 m) {
+        let t = shownAt
+        shownAt = nextAt
+        nextAt = t
+        shownRows = m
+        viewMode = 0
+        viewRowCount = m
+        headers.remove(from: 0, until: headers.length)
+        headerGroup.remove(from: 0, until: headerGroup.length)
+    }
+
+    /// Sets the new view bit of old view row `v` (through `next`, the old order, and the inverse in `scratch`).
+    void markOld(ref this, i64 v) {
+        return if v < 0 || v >= rows
+        let m = i64(lanes[nextAt + v])
+        let nv = i64(lanes[scratchAt + m])
+        return if nv < 0
+        viewBits[nv >> 6] = viewBits[nv >> 6] | (u64(1) << u64(nv & 63))
+    }
+
+    /// Old view cell `c` in the new order.
+    GridCell oldCell(ref this, GridCell c) {
+        return c if c.row < 0 || c.row >= rows
+        let nv = i64(lanes[scratchAt + i64(lanes[nextAt + c.row])])
+        return nv < 0 ? GridCell {} : c with { row: nv }
+    }
+
+    /// `sel` made from `viewBits` (view rows `0..<n`): ranges, or a bitset past `rangeMax` runs (R20).
+    void selectionFrom(ref this, ref GridSelection sel, until i64 n, for GridShape g) uses alloc {
+        sel.ranges.remove(from: 0, until: sel.ranges.length)
+        sel.bits.remove(from: 0, until: sel.bits.length)
+        let words = (n + 63) >> 6
+        var i64 runCount = 0
+        var u64 carry = 0
+        for w in 0..words {
+            let x = viewBits[w]
+            runCount += gridPop(x & ~((x << 1) | carry))
+            carry = x >> 63
+        }
+        if runCount > sel.rangeMax {
+            sel.bits.reserve(words)
+            for w in 0..words {
+                sel.bits.append(viewBits[w])
+            }
+            sel.bitset = true
+            return
+        }
+        sel.bitset = false
+        var i64 start = -1
+        for w in 0..words {
+            let x = viewBits[w]
+            if (start < 0 && x == 0) || (start >= 0 && x == ~u64(0)) {
+                continue
+            }
+            for b in 0..64 {
+                let on = ((x >> u64(b)) & 1) == 1
+                if on && start < 0 {
+                    start = w * 64 + b
+                } else if !on && start >= 0 {
+                    sel.ranges.append(GridRange { row0: start, row1: w * 64 + b, col0: 0, col1: g.cols })
+                    start = -1
+                }
+            }
+        }
+        if start >= 0 {
+            sel.ranges.append(GridRange { row0: start, row1: words * 64 < n ? words * 64 : n, col0: 0, col1: g.cols })
+        }
+    }
+
+    // ---- inside: the sort engine (R46 steps 3 and 4) ----
+
+    /// Sorts `work[lo..<hi]` (narrow: unique values) or the pairs (`work`, `lanes[at + i]`) by work then lane (wide),
+    /// in place: insertion under 33 rows, LSD in the bucket scratch up to 64k rows, else an American-flag MSD pass on
+    /// the top varying digit (8 work bytes, then 4 lane bytes) and each bucket again. Digits before `d0` are equal.
+    void sortSpan(ref this, from i64 lo, until i64 hi, at i64 lb, by bool wide, for i64 d0) {
+        let n = hi - lo
+        return if n < 2
+        if n <= 32 {
+            this.insertion(from: lo, until: hi, at: lb, by: wide)
+            return
+        }
+        var u64 xw = 0
+        var u64 xl = 0
+        let w0 = work[lo]
+        for i in lo..hi {
+            xw = xw | (work[i] ^ w0)
+        }
+        if wide {
+            let l0 = lanes[lb + lo]
+            for i in lo..hi {
+                xl = xl | (u64(lanes[lb + i] ^ l0) & 0xFFFFFFFF)
+            }
+        }
+        let last = wide ? i64(11) : 7
+        var d = d0
+        while d <= last && !gridVaries(xw, by: xl, at: d) {
+            d += 1
+        }
+        return if d > last
+        if n <= gridBucketRows {
+            this.lsd(from: lo, until: hi, at: lb, by: wide, for: d)
+            return
+        }
+        // American flag on digit d: counts at counts[d*512..], ends at counts[d*512 + 256..].
+        let cb = d * 512
+        let eb = cb + 256
+        for b in 0..256 {
+            counts[cb + b] = 0
+        }
+        if d < 8 {
+            let sh = u64(56 - 8 * d)
+            for i in lo..hi {
+                let b = i64((work[i] >> sh) & 255)
+                counts[cb + b] += 1
+            }
+        } else {
+            let sh = 24 - 8 * (d - 8)
+            for i in lo..hi {
+                let b = i64((u64(lanes[lb + i]) >> u64(sh)) & 255)
+                counts[cb + b] += 1
+            }
+        }
+        var pos = lo
+        for b in 0..256 {
+            let c = counts[cb + b]
+            counts[cb + b] = pos
+            pos += c
+            counts[eb + b] = pos
+        }
+        // counts[cb + b] is now bucket b's next free slot, counts[eb + b] its end.
+        for b in 0..256 {
+            while counts[cb + b] < counts[eb + b] {
+                let at = counts[cb + b]
+                var v = this.digit(at, by: d, at: lb)
+                while v != b {
+                    let to = counts[cb + v]
+                    counts[cb + v] = to + 1
+                    this.swap(at, to: to, at: lb, by: wide)
+                    v = this.digit(at, by: d, at: lb)
+                }
+                counts[cb + b] = at + 1
+            }
+        }
+        var s = lo
+        for b in 0..256 {
+            let e = counts[eb + b]
+            if e - s > 1 && d < last {
+                this.sortSpan(from: s, until: e, at: lb, by: wide, for: d + 1)
+            }
+            s = e
+        }
+    }
+
+    /// Digit `d` of position `i`: work bytes 0..7 from the top, then lane bytes 8..11.
+    i64 digit(ref this, i64 i, by i64 d, at i64 lb) {
+        return i64((work[i] >> u64(56 - 8 * d)) & 255) if d < 8
+        return i64((u64(lanes[lb + i]) >> u64(24 - 8 * (d - 8))) & 255)
+    }
+
+    void swap(ref this, i64 a, to i64 b, at i64 lb, by bool wide) {
+        let t = work[a]
+        work[a] = work[b]
+        work[b] = t
+        if wide {
+            let u = lanes[lb + a]
+            lanes[lb + a] = lanes[lb + b]
+            lanes[lb + b] = u
+        }
+    }
+
+    void insertion(ref this, from i64 lo, until i64 hi, at i64 lb, by bool wide) {
+        var i = lo + 1
+        while i < hi {
+            let w = work[i]
+            let l = wide ? lanes[lb + i] : 0
+            var j = i - 1
+            while j >= lo && (work[j] > w || (wide && work[j] == w && lanes[lb + j] > l)) {
+                work[j + 1] = work[j]
+                lanes[lb + j + 1] = lanes[lb + j] if wide
+                j -= 1
+            }
+            work[j + 1] = w
+            lanes[lb + j + 1] = l if wide
+            i += 1
+        }
+    }
+
+    /// LSD on the varying digits `d..last`, lowest first, ping-ponging with the bucket scratch.
+    void lsd(ref this, from i64 lo, until i64 hi, at i64 lb, by bool wide, for i64 d) {
+        let n = hi - lo
+        var u64 xw = 0
+        var u64 xl = 0
+        let w0 = work[lo]
+        for i in lo..hi {
+            xw = xw | (work[i] ^ w0)
+        }
+        if wide {
+            let l0 = lanes[lb + lo]
+            for i in lo..hi {
+                xl = xl | (u64(lanes[lb + i] ^ l0) & 0xFFFFFFFF)
+            }
+        }
+        var inScratch = false
+        let last = wide ? i64(11) : 7
+        let cb = 12 * 512
+        var k = last
+        while k >= d {
+            if !gridVaries(xw, by: xl, at: k) {
+                k -= 1
+                continue
+            }
+            for b in 0..256 {
+                counts[cb + b] = 0
+            }
+            let lane = k >= 8
+            let sh = lane ? u64(24 - 8 * (k - 8)) : u64(56 - 8 * k)
+            if !inScratch {
+                for i in lo..hi {
+                    let b = lane ? i64((u64(lanes[lb + i]) >> sh) & 255) : i64((work[i] >> sh) & 255)
+                    counts[cb + b] += 1
+                }
+            } else {
+                for i in 0..n {
+                    let b = lane ? i64((u64(bucketLane[i]) >> sh) & 255) : i64((bucketKeys[i] >> sh) & 255)
+                    counts[cb + b] += 1
+                }
+            }
+            var pos = 0
+            for b in 0..256 {
+                let c = counts[cb + b]
+                counts[cb + b] = pos
+                pos += c
+            }
+            if !inScratch {
+                for i in lo..hi {
+                    let b = lane ? i64((u64(lanes[lb + i]) >> sh) & 255) : i64((work[i] >> sh) & 255)
+                    let to = counts[cb + b]
+                    counts[cb + b] = to + 1
+                    bucketKeys[to] = work[i]
+                    bucketLane[to] = lanes[lb + i] if wide
+                }
+            } else {
+                for i in 0..n {
+                    let b = lane ? i64((u64(bucketLane[i]) >> sh) & 255) : i64((bucketKeys[i] >> sh) & 255)
+                    let to = lo + counts[cb + b]
+                    counts[cb + b] = counts[cb + b] + 1
+                    work[to] = bucketKeys[i]
+                    lanes[lb + to] = bucketLane[i] if wide
+                }
+            }
+            inScratch = !inScratch
+            k -= 1
+        }
+        if inScratch {
+            for i in 0..n {
+                work[lo + i] = bucketKeys[i]
+                lanes[lb + lo + i] = bucketLane[i] if wide
+            }
+        }
+    }
+
+    /// Text: orders each run of equal `work` values in `lo..<hi` (they share key bytes `skip..<skip + 8`) by its later
+    /// key bytes, then rank (R46 step 5): `work` reloaded with the next 8 bytes and sorted again in place, until each
+    /// run's keys have ended. Ranks are `lanes[lb + i]`; a rank's row is itself (`rowsAt` < 0) or `lanes[rowsAt +
+    /// rank]`. `descending` inverts the key bytes (the T8 sort).
+    void fixRuns(ref this, from i64 lo, until i64 hi, at i64 lb, for i64 key, by i64 skip, as bool descending, through i64 rowsAt, to i64 marks) {
+        var i = lo
+        while i < hi {
+            var j = i + 1
+            while j < hi && work[j] == work[i] {
+                j += 1
+            }
+            if j - i > 1 {
+                this.fixRun(from: i, until: j, at: lb, for: key, by: skip, as: descending, through: rowsAt, to: marks)
+            }
+            this.setRun(marks, at: j) if marks >= 0 && j < hi
+            i = j
+        }
+    }
+
+    void fixRun(ref this, from i64 lo, until i64 hi, at i64 lb, for i64 key, by i64 skip, as bool descending, through i64 rowsAt, to i64 marks) {
+        let next = skip + 8
+        // Equal names (R46's worst case): when every key in the run equals the first, the run is already in rank
+        // order (the sort included the rank lane), so it stays one run.
+        let r0 = rowsAt < 0 ? i64(lanes[lb + lo]) : i64(lanes[rowsAt + i64(lanes[lb + lo])])
+        var allSame = true
+        for t in lo + 1..hi {
+            let r = rowsAt < 0 ? i64(lanes[lb + t]) : i64(lanes[rowsAt + i64(lanes[lb + t])])
+            if !texts[key].same(at: r, to: r0, from: next) {
+                allSame = false
+                break
+            }
+        }
+        return if allSame
+        var longer = false
+        var lengthsDiffer = false
+        var i64 first = -1
+        for t in lo..hi {
+            let r = rowsAt < 0 ? i64(lanes[lb + t]) : i64(lanes[rowsAt + i64(lanes[lb + t])])
+            let len = texts[key].length(at: r)
+            longer = true if len > next
+            if first < 0 {
+                first = len
+            } else if len != first {
+                lengthsDiffer = true
+            }
+        }
+        if !longer {
+            // Keys equal up to their ends: a shorter key (a prefix padded with zeros) sorts first, then rank.
+            return if !lengthsDiffer
+            var i = lo + 1
+            while i < hi {
+                let w = work[i]
+                let l = lanes[lb + i]
+                let rl = rowsAt < 0 ? i64(l) : i64(lanes[rowsAt + i64(l)])
+                let len = texts[key].length(at: rl)
+                var j = i - 1
+                while j >= lo {
+                    let rj = rowsAt < 0 ? i64(lanes[lb + j]) : i64(lanes[rowsAt + i64(lanes[lb + j])])
+                    let lj = texts[key].length(at: rj)
+                    let after = descending ? lj < len : lj > len
+                    let moveUp = after || (lj == len && lanes[lb + j] > l)
+                    break if !moveUp
+                    work[j + 1] = work[j]
+                    lanes[lb + j + 1] = lanes[lb + j]
+                    j -= 1
+                }
+                work[j + 1] = w
+                lanes[lb + j + 1] = l
+                i += 1
+            }
+            // Runs bits where the length (so the key) changes.
+            if marks >= 0 {
+                var prev = -1
+                for t in lo..hi {
+                    let r = rowsAt < 0 ? i64(lanes[lb + t]) : i64(lanes[rowsAt + i64(lanes[lb + t])])
+                    let len = texts[key].length(at: r)
+                    this.setRun(marks, at: t) if t > lo && len != prev
+                    prev = len
+                }
+            }
+            return
+        }
+        for t in lo..hi {
+            let r = rowsAt < 0 ? i64(lanes[lb + t]) : i64(lanes[rowsAt + i64(lanes[lb + t])])
+            let v = texts[key].bytesAt(at: r, from: next)
+            work[t] = descending ? ~v : v
+        }
+        this.sortSpan(from: lo, until: hi, at: lb, by: true, for: 0)
+        this.fixRuns(from: lo, until: hi, at: lb, for: key, by: next, as: descending, through: rowsAt, to: marks)
+    }
+
+    // ---- inside: building a column (R46) ----
+
+    /// Builds column `col`'s ascending order into a slab unless it is cached: the tie column first (its rank is the
+    /// tie of every other column), then the group partition, the pack, the sort per segment, the text fix-up, the
+    /// gather and the runs bits. A cached order with rows appended or changed is merged instead (R48). It may
+    /// rewrite the slab the view reads: callers read the view first (`arrange`) or hold it (`holdView`).
+    void build(ref this, i64 col) uses alloc {
+        this.column(col)
+        if tie >= 0 && col != tie && (!tieValid || !this.current(tie)) {
+            this.build(tie)
+        }
+        return if this.current(col)
+        if this.cached(col) {
+            return if this.merge(col)
+        }
+        cols[col].built = 0
+        cols[col].dirty.remove(from: 0, until: cols[col].dirty.length)
+        if cols[col].slab < 0 {
+            let s = this.takeSlab(for: col, by: true)
+            if s < 0 {
+                panic("GridOrder: no slab for a column (the pool holds at least 2)")
+            }
+            cols[col].slab = s
+        }
+        if cols[col].desc >= 0 {
+            owner[cols[col].desc] = -1
+            free.append(cols[col].desc)
+            cols[col].desc = -1
+        }
+        let n = rows
+        let lb = slabAt(cols[col].slab)
+        let rbase = slabRunsAt(cols[col].slab)
+        let isTie = col == tie || tie < 0
+        let rowsAt = isTie ? i64(-1) : slabAt(cols[tie].slab)
+        let rb = gridBitsFor(u64(n > 0 ? n - 1 : 0))
+        let isText = cols[col].text
+        let ckey = cols[col].key
+        // 1. Group counts and segment starts.
+        for g in 0..257 {
+            cols[col].seg[g] = 0
+        }
+        if grouped {
+            for r in 0..n {
+                let g = i64(groups.key(at: r) & 255)
+                cols[col].seg[g + 1] += 1
+            }
+            for g in 0..256 {
+                cols[col].seg[g + 1] += cols[col].seg[g]
+            }
+        } else {
+            for g in 1..257 {
+                cols[col].seg[g] = n
+            }
+        }
+        for g in 0..256 {
+            counts[12 * 512 + 256 + g] = cols[col].seg[g]
+        }
+        // 2. Pack, sequential over rows.
+        var wide = true
+        var u64 low = 0
+        var kb = 0
+        var skip = 0
+        if isText {
+            skip = texts[ckey].common
+            var r = 0
+            for k in 0..texts[ckey].chunks.length {
+                break if r >= n
+                var rowsIn = texts[ckey].chunks[k].value.prefix.length
+                rowsIn = n - r if rowsIn > n - r
+                for i in 0..rowsIn {
+                    let p = this.slot(r)
+                    work[p] = skip == 0 ? texts[ckey].chunks[k].value.prefix[i] : texts[ckey].chunks[k].value.bytesAt(at: i, from: skip)
+                    lanes[lb + p] = isTie ? i32(r) : tieRank[r]
+                    r += 1
+                }
+            }
+        } else {
+            low = numbers[ckey].low
+            kb = gridBitsFor(numbers[ckey].high - low)
+            wide = kb + rb > 64
+            var r = 0
+            for k in 0..numbers[ckey].chunks.length {
+                break if r >= n
+                var rowsIn = numbers[ckey].chunks[k].value.keys.length
+                rowsIn = n - r if rowsIn > n - r
+                for i in 0..rowsIn {
+                    let p = this.slot(r)
+                    let v = numbers[ckey].chunks[k].value.keys[i]
+                    let rank = isTie ? i64(r) : i64(tieRank[r])
+                    if wide {
+                        work[p] = v
+                        lanes[lb + p] = i32(rank)
+                    } else {
+                        work[p] = rb == 0 ? u64(0) : ((v - low) << u64(rb)) | u64(rank)
+                    }
+                    r += 1
+                }
+            }
+        }
+        // 3–4. Sort each group segment.
+        for g in 0..256 {
+            let s = cols[col].seg[g]
+            let e = cols[col].seg[g + 1]
+            this.sortSpan(from: s, until: e, at: lb, by: wide, for: 0) if e - s > 1
+        }
+        // Runs bits from the packed values, before the text fix-up rewrites `work` inside runs.
+        let words = runWords
+        for w in 0..words {
+            runs[rbase + w] = 0
+        }
+        var anyTie = false
+        for g in 0..256 {
+            let s = cols[col].seg[g]
+            let e = cols[col].seg[g + 1]
+            continue if e <= s
+            this.setRun(rbase, at: s)
+            for i in s + 1..e {
+                let differs = wide ? work[i] != work[i - 1] : (rb >= 64 ? false : (work[i] >> u64(rb)) != (work[i - 1] >> u64(rb)))
+                if differs {
+                    this.setRun(rbase, at: i)
+                } else {
+                    anyTie = true
+                }
+            }
+        }
+        // 5. Text runs.
+        if isText && anyTie {
+            for g in 0..256 {
+                let s = cols[col].seg[g]
+                let e = cols[col].seg[g + 1]
+                this.fixRuns(from: s, until: e, at: lb, for: ckey, by: skip, as: false, through: rowsAt, to: rbase) if e - s > 1
+            }
+        }
+        // 6. Gather ranks to rows.
+        if wide {
+            if !isTie {
+                for i in 0..n {
+                    lanes[lb + i] = lanes[rowsAt + i64(lanes[lb + i])]
+                }
+            }
+        } else {
+            let mask = rb == 0 ? u64(0) : (u64(1) << u64(rb)) - 1
+            for i in 0..n {
+                let rank = i64(work[i] & mask)
+                lanes[lb + i] = isTie ? i32(rank) : lanes[rowsAt + rank]
+            }
+        }
+        // Text: the fix-up marked where whole keys differ inside its runs; a tie is a position it left unmarked.
+        if isText && anyTie {
+            anyTie = false
+            for g in 0..256 {
+                let s = cols[col].seg[g]
+                let e = cols[col].seg[g + 1]
+                for i in s + 1..e {
+                    if !this.isRun(rbase, at: i) {
+                        anyTie = true
+                        break
+                    }
+                }
+                break if anyTie
+            }
+        }
+        cols[col].ties = anyTie
+        cols[col].stale = false
+        cols[col].built = n
+        if col == tie {
+            for i in 0..n {
+                tieRank[i64(lanes[lb + i])] = i32(i)
+            }
+            tieValid = true
+        }
+    }
+
+    /// R48's upkeep of column `col`'s cached order: rows whose key changed are compacted out of it in one pass, they
+    /// and the rows appended since (`built..<rows`) are sorted alone by (group, key, tie rank) and merged in from
+    /// the back, then the segments, the runs bits and (for the tie column) `tieRank` are redone; a cached `desc` is
+    /// given back. Rows already in the order keep their relative order, so other columns' ranks stay consistent.
+    /// O(n + k log k) compares; allocates nothing. False, doing nothing, when the k joining rows pass the kept rows
+    /// (a rebuild is cheaper then).
+    bool merge(ref this, i64 col) uses alloc {
+        let n0 = cols[col].built
+        let lb = slabAt(cols[col].slab)
+        // Changed rows already in the order, marked once in `viewBits` (free outside `pass` and `remap`).
+        let words = (n0 + 63) >> 6
+        for w in 0..words {
+            viewBits[w] = 0
+        }
+        var i64 d = 0
+        for i in 0..cols[col].dirty.length {
+            let m = cols[col].dirty[i]
+            continue if m < 0 || m >= n0
+            let bit = u64(1) << u64(m & 63)
+            continue if (viewBits[m >> 6] & bit) != 0
+            viewBits[m >> 6] = viewBits[m >> 6] | bit
+            d += 1
+        }
+        let k = d + (rows - n0)
+        let kept = n0 - d
+        if k > kept {
+            for w in 0..words {
+                viewBits[w] = 0
+            }
+            return false
+        }
+        // 1. Compaction, the runs bits carried: a kept row whose old neighbour before it stayed keeps its bit, else
+        //    its bit is its key against its new neighbour's.
+        let rbase = slabRunsAt(cols[col].slab)
+        var i64 w = 0
+        var prevKept = true
+        for i in 0..n0 {
+            let m = i64(lanes[lb + i])
+            if ((viewBits[m >> 6] >> u64(m & 63)) & 1) == 0 {
+                var bit = this.isRun(rbase, at: i)
+                if !prevKept {
+                    bit = w == 0 || !this.sameRun(col, at: i64(lanes[lb + w - 1]), to: m)
+                }
+                lanes[lb + w] = i32(m)
+                this.putRun(rbase, at: w, as: bit)
+                w += 1
+                prevKept = true
+            } else {
+                prevKept = false
+            }
+        }
+        // 2. The joining rows in `work[0..<k]`, sorted alone (`work[k..<2k]` is the merge sort's other half).
+        var i64 j = 0
+        for i in 0..cols[col].dirty.length {
+            let m = cols[col].dirty[i]
+            continue if m < 0 || m >= n0
+            let bit = u64(1) << u64(m & 63)
+            continue if (viewBits[m >> 6] & bit) == 0
+            viewBits[m >> 6] = viewBits[m >> 6] & ~bit
+            work[j] = u64(m)
+            j += 1
+        }
+        for m in n0..rows {
+            work[j] = u64(m)
+            j += 1
+        }
+        this.sortJoining(col, until: k)
+        // 3. Merge from the back into the slab (it holds `capacity` rows): each joining row's place among the kept
+        //    rows by binary search, the kept rows after it moved up whole. A moved row keeps its carried bit when its
+        //    neighbour before it is still its old one; the bits around a joining row are its key compared.
+        var i = kept - 1
+        var q = k - 1
+        var o = rows - 1
+        var i64 after = -1
+        var afterOld = false
+        var afterBit = false
+        var anyTie = false
+        while q >= 0 {
+            let x = i64(work[q])
+            // Kept rows at or past `lo` sort after `x`.
+            var i64 lo = 0
+            var hi = i + 1
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if this.compareRows(col, at: i64(lanes[lb + mid]), to: x, as: false) < 0 {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            while i >= lo {
+                let m = i64(lanes[lb + i])
+                let bit = this.isRun(rbase, at: i)
+                if after >= 0 {
+                    let b = afterOld ? afterBit : !this.sameRun(col, at: m, to: after)
+                    this.putRun(rbase, at: o + 1, as: b)
+                    anyTie = anyTie || !b
+                }
+                lanes[lb + o] = i32(m)
+                after = m
+                afterOld = true
+                afterBit = bit
+                i -= 1
+                o -= 1
+            }
+            if after >= 0 {
+                let b = !this.sameRun(col, at: x, to: after)
+                this.putRun(rbase, at: o + 1, as: b)
+                anyTie = anyTie || !b
+            }
+            lanes[lb + o] = i32(x)
+            after = x
+            afterOld = false
+            q -= 1
+            o -= 1
+        }
+        // The kept rows before every joining row stayed in place with their bits; the row after them is compared.
+        if after >= 0 {
+            let b = o < 0 || !this.sameRun(col, at: i64(lanes[lb + o]), to: after)
+            this.putRun(rbase, at: o + 1, as: b)
+            anyTie = anyTie || !b
+        }
+        for p in 1..o + 1 {
+            anyTie = anyTie || !this.isRun(rbase, at: p)
+            break if anyTie
+        }
+        this.putRun(rbase, at: 0, as: true) if rows > 0
+        // 4. Segments: appended rows widen their groups (a changed row keeps its group).
+        if grouped {
+            for g in 0..257 {
+                counts[g] = 0
+            }
+            for m in n0..rows {
+                counts[i64(groups.key(at: m) & 255) + 1] += 1
+            }
+            var i64 add = 0
+            for g in 0..257 {
+                add += counts[g]
+                cols[col].seg[g] += add
+            }
+        } else {
+            for g in 1..257 {
+                cols[col].seg[g] = rows
+            }
+        }
+        cols[col].ties = anyTie
+        if cols[col].desc >= 0 {
+            owner[cols[col].desc] = -1
+            free.append(cols[col].desc)
+            cols[col].desc = -1
+        }
+        cols[col].built = rows
+        cols[col].dirty.remove(from: 0, until: cols[col].dirty.length)
+        merges += 1
+        if col == tie {
+            for p in 0..rows {
+                tieRank[i64(lanes[lb + p])] = i32(p)
+            }
+            tieValid = true
+        }
+        return true
+    }
+
+    /// Sorts the model rows in `work[0..<n]` by (group, key, tie rank) of column `col`: insertion runs of 16, then a
+    /// bottom-up merge through `work[n..<2n]` (stable; the order is total anyway).
+    void sortJoining(ref this, i64 col, until i64 n) {
+        var i64 s = 0
+        while s < n {
+            let e = s + 16 < n ? s + 16 : n
+            for a in s + 1..e {
+                let x = work[a]
+                var b = a
+                while b > s && this.compareRows(col, at: i64(work[b - 1]), to: i64(x), as: false) > 0 {
+                    work[b] = work[b - 1]
+                    b -= 1
+                }
+                work[b] = x
+            }
+            s = e
+        }
+        var src = i64(0)
+        var dst = n
+        var width = i64(16)
+        while width < n {
+            var lo = i64(0)
+            while lo < n {
+                let mid = lo + width < n ? lo + width : n
+                let hi = lo + 2 * width < n ? lo + 2 * width : n
+                var a = lo
+                var b = mid
+                var t = lo
+                while t < hi {
+                    if b >= hi || (a < mid && this.compareRows(col, at: i64(work[src + a]), to: i64(work[src + b]), as: false) <= 0) {
+                        work[dst + t] = work[src + a]
+                        a += 1
+                    } else {
+                        work[dst + t] = work[src + b]
+                        b += 1
+                    }
+                    t += 1
+                }
+                lo = hi
+            }
+            let f = src
+            src = dst
+            dst = f
+            width *= 2
+        }
+        if src != 0 {
+            for p in 0..n {
+                work[p] = work[src + p]
+            }
+        }
+    }
+
+    /// Whether model rows `a` and `b` are in one run of column `col`: the same group and the same whole key.
+    bool sameRun(ref this, i64 col, at i64 a, to i64 b) {
+        if grouped && (groups.key(at: a) & 255) != (groups.key(at: b) & 255) {
+            return false
+        }
+        let ckey = cols[col].key
+        if cols[col].text {
+            return texts[ckey].same(at: a, to: b, from: 0)
+        }
+        return numbers[ckey].key(at: a) == numbers[ckey].key(at: b)
+    }
+
+    /// The next slot of row `r`'s group segment in the pack (cursors in `counts`).
+    i64 slot(ref this, i64 r) {
+        let g = grouped ? i64(groups.key(at: r) & 255) : 0
+        let at = 12 * 512 + 256 + g
+        let p = counts[at]
+        counts[at] = p + 1
+        return p
+    }
+
+    i64 slabRunsAt(i64 s) => s * runWords
+
+    void setRun(ref this, i64 base, at i64 i) {
+        runs[base + (i >> 6)] = runs[base + (i >> 6)] | (u64(1) << u64(i & 63))
+    }
+
+    void putRun(ref this, i64 base, at i64 i, as bool on) {
+        let b = u64(1) << u64(i & 63)
+        runs[base + (i >> 6)] = on ? runs[base + (i >> 6)] | b : runs[base + (i >> 6)] & ~b
+    }
+
+    bool isRun(ref this, i64 base, at i64 i) => ((runs[base + (i >> 6)] >> u64(i & 63)) & 1) == 1
+
+    /// The segment (group) holding ascending position `i` of column `col`.
+    i64 segmentOf(ref this, i64 col, at i64 i) {
+        var i64 lo = 0
+        var i64 hi = 256
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cols[col].seg[mid + 1] <= i {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// Makes column `col`'s descending order in a free slab (no eviction) when it has ties: its runs in reverse
+    /// within each group, each run forward (R47). False when no slab is free.
+    bool descSlab(ref this, i64 col) uses alloc {
+        return true if cols[col].desc >= 0
+        let s = this.takeSlab(for: col, by: false)
+        return false if s < 0
+        cols[col].desc = s
+        let src = slabAt(cols[col].slab)
+        let dst = slabAt(s)
+        let rbase = slabRunsAt(cols[col].slab)
+        var p = 0
+        for g in 0..256 {
+            let st = cols[col].seg[g]
+            var e = cols[col].seg[g + 1]
+            while e > st {
+                var b = e - 1
+                while b > st && !this.isRun(rbase, at: b) {
+                    b -= 1
+                }
+                for i in b..e {
+                    lanes[dst + p] = lanes[src + i]
+                    p += 1
+                }
+                e = b
+            }
+        }
+        return true
+    }
+
+    /// The sign of (group, key, tie rank) of model row `a` against `b` in column `col`; `descending` inverts the key
+    /// part only (R47).
+    i64 compareRows(ref this, i64 col, at i64 a, to i64 b, as bool descending) {
+        return 0 if a == b
+        if grouped {
+            let ga = groups.key(at: a) & 255
+            let gb = groups.key(at: b) & 255
+            return ga < gb ? -1 : 1 if ga != gb
+        }
+        let ckey = cols[col].key
+        var i64 k = 0
+        if cols[col].text {
+            k = texts[ckey].compare(at: a, to: b, from: 0)
+        } else {
+            let ka = numbers[ckey].key(at: a)
+            let kb = numbers[ckey].key(at: b)
+            k = ka < kb ? -1 : ka > kb ? 1 : 0
+        }
+        if k != 0 {
+            return descending ? -k : k
+        }
+        let isTie = col == tie || tie < 0
+        let ra = isTie ? a : i64(tieRank[a])
+        let rb = isTie ? b : i64(tieRank[b])
+        return ra < rb ? -1 : ra > rb ? 1 : 0
+    }
+
+    /// The selection as model rows: the count picked into `picks` (≤ 4,096), -1 for all rows, or past 4,096 the
+    /// model bitset `modelBits` (and a count above 4,096).
+    i64 pickModel(ref this, ref GridSelection sel) {
+        let words = (rows + 63) >> 6
+        var i64 n = 0
+        if sel.bitset {
+            for w in sel.bits {
+                n += gridPop(w)
+            }
+        } else {
+            for i in 0..sel.ranges.length {
+                n += sel.ranges[i].row1 - sel.ranges[i].row0
+            }
+        }
+        if n >= viewRowCount && viewRowCount > 0 && viewRowCount == rows && headers.length == 0 {
+            for w in 0..words {
+                modelBits[w] = ~u64(0)
+            }
+            return -1
+        }
+        for w in 0..words {
+            modelBits[w] = 0
+        }
+        pickTotal = n
+        var i64 k = 0
+        if sel.bitset {
+            for w in 0..sel.bits.length {
+                var x = sel.bits[w]
+                while x != 0 {
+                    let b = gridLowBit(x)
+                    x = x & (x - 1)
+                    k = this.pickRow(w * 64 + b, at: k)
+                }
+            }
+        } else {
+            for i in 0..sel.ranges.length {
+                let r = sel.ranges[i]
+                for v in r.row0..r.row1 {
+                    k = this.pickRow(v, at: k)
+                }
+            }
+        }
+        return n <= gridFastPicks ? k : n
+    }
+
+    i64 pickRow(ref this, i64 v, at i64 k) {
+        let n = pickTotal
+        return k if v < 0 || v >= viewRowCount
+        let m = this.modelAt(at: v)
+        return k if m < 0
+        modelBits[m >> 6] = modelBits[m >> 6] | (u64(1) << u64(m & 63))
+        if n <= gridFastPicks {
+            picks[k] = m
+            return k + 1
+        }
+        return k
+    }
+
+    /// R49's one pass over column `col`'s slab into `shown`: forward, backward or runs reversed per group; the filter
+    /// tested, header rows written, the selection carried from `modelBits` into `viewBits`, and the inverse of the
+    /// view into `scratch`.
+    void pass(ref this, i64 col, as bool descending, through ref List<u64> keep, by bool showHeaders) uses alloc {
+        let src = slabAt(cols[col].slab)
+        let rbase = slabRunsAt(cols[col].slab)
+        let filtered = keep.length > 0
+        let ties = cols[col].ties
+        for w in 0..viewBits.length {
+            viewBits[w] = 0
+        }
+        headers.remove(from: 0, until: headers.length)
+        headerGroup.remove(from: 0, until: headerGroup.length)
+        groupKept.remove(from: 0, until: groupKept.length)
+        for _ in 0..256 {
+            groupKept.append(0)
+        }
+        var i64 view = 0
+        var i64 data = 0
+        for g in 0..256 {
+            let st = cols[col].seg[g]
+            let en = cols[col].seg[g + 1]
+            continue if en <= st
+            var headerAt = -1
+            if showHeaders {
+                headerAt = view
+                view += 1
+            }
+            var i64 kept = 0
+            if !descending || !ties {
+                var i64 t = 0
+                while t < en - st {
+                    let i = descending ? en - 1 - t : st + t
+                    let m = i64(lanes[src + i])
+                    if !filtered || ((keep[m >> 6] >> u64(m & 63)) & 1) == 1 {
+                        this.emit(m, at: view, as: data)
+                        view += 1
+                        data += 1
+                        kept += 1
+                    } else {
+                        lanes[scratchAt + m] = -1
+                    }
+                    t += 1
+                }
+            } else {
+                var e = en
+                while e > st {
+                    var b = e - 1
+                    while b > st && !this.isRun(rbase, at: b) {
+                        b -= 1
+                    }
+                    for i in b..e {
+                        let m = i64(lanes[src + i])
+                        if !filtered || ((keep[m >> 6] >> u64(m & 63)) & 1) == 1 {
+                            this.emit(m, at: view, as: data)
+                            view += 1
+                            data += 1
+                            kept += 1
+                        } else {
+                            lanes[scratchAt + m] = -1
+                        }
+                    }
+                    e = b
+                }
+            }
+            groupKept[g] = kept
+            if showHeaders {
+                if kept == 0 {
+                    view -= 1
+                } else {
+                    headers.append(headerAt)
+                    headerGroup.append(g)
+                }
+            }
+        }
+        shownRows = data
+        viewRowCount = view
+        viewMode = 0
+        viewCol = col
+        viewDesc = descending
+        viewSlab = -1
+        let t = shownAt
+        shownAt = nextAt
+        nextAt = t
+    }
+
+    /// Writes model row `m` as data row `d` at view row `v` of the pass.
+    void emit(ref this, i64 m, at i64 v, as i64 d) {
+        lanes[nextAt + d] = i32(m)
+        lanes[scratchAt + m] = i32(v)
+        if ((modelBits[m >> 6] >> u64(m & 63)) & 1) == 1 {
+            viewBits[v >> 6] = viewBits[v >> 6] | (u64(1) << u64(v & 63))
+        }
+    }
+}
+
+// ---- free helpers ----
+
+/// Sorts the first `n` of `xs` by `keys[xs[i]]` ascending (a shell sort over at most a few thousand chunks).
+void gridSortVisit(ref List<i64> xs, by ref List<u64> keys, until i64 n) {
+    var gap = n / 2
+    while gap > 0 {
+        for i in gap..n {
+            let x = xs[i]
+            var j = i
+            while j >= gap && keys[xs[j - gap]] > keys[x] {
+                xs[j] = xs[j - gap]
+                j -= gap
+            }
+            xs[j] = x
+        }
+        gap /= 2
+    }
+}
+
+/// Bits needed to write `x` (0 for 0).
+i64 gridBitsFor(u64 x) {
+    var i64 n = 0
+    var v = x
+    while v != 0 {
+        n += 1
+        v = v >> 1
+    }
+    return n
+}
+
+/// The index of `x`'s lowest set bit (`x` not 0).
+i64 gridLowBit(u64 x) => gridPop((x & (~x + 1)) - 1)
+
+/// Whether digit `d` (work bytes 0..7 from the top, lane bytes 8..11) varies, given the XOR-ORs of a span.
+bool gridVaries(u64 xw, by u64 xl, at i64 d) {
+    return ((xw >> u64(56 - 8 * d)) & 255) != 0 if d < 8
+    return ((xl >> u64(24 - 8 * (d - 8))) & 255) != 0
+}
+
+/// Whether key bits `v` compare to `value` by `op`.
+bool gridMatches(u64 v, as GridOp op, to u64 value) {
+    switch op {
+    case .equal: return v == value
+    case .notEqual: return v != value
+    case .less: return v < value
+    case .lessOrEqual: return v <= value
+    case .greater: return v > value
+    case .greaterOrEqual: return v >= value
+    }
+}
+
+/// How many of the sorted `xs` are at most `v`.
+i64 gridUpTo(ref List<i64> xs, at i64 v) {
+    var i64 lo = 0
+    var hi = xs.length
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if xs[mid] <= v {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+/// Sorts `xs[0..<n]` (the fast path's ≤ 4,096 view rows; insertion for short, else a heap sort, both in place).
+void gridSortPicks(ref List<i64> xs, until i64 n) {
+    if n <= 32 {
+        var i = 1
+        while i < n {
+            let x = xs[i]
+            var j = i - 1
+            while j >= 0 && xs[j] > x {
+                xs[j + 1] = xs[j]
+                j -= 1
+            }
+            xs[j + 1] = x
+            i += 1
+        }
+        return
+    }
+    var start = n / 2 - 1
+    while start >= 0 {
+        gridSift(ref xs, from: start, until: n)
+        start -= 1
+    }
+    var end = n - 1
+    while end > 0 {
+        let t = xs[0]
+        xs[0] = xs[end]
+        xs[end] = t
+        gridSift(ref xs, from: 0, until: end)
+        end -= 1
+    }
+}
+
+void gridSift(ref List<i64> xs, from i64 root, until i64 n) {
+    var r = root
+    while 2 * r + 1 < n {
+        var c = 2 * r + 1
+        c += 1 if c + 1 < n && xs[c + 1] > xs[c]
+        return if xs[r] >= xs[c]
+        let t = xs[r]
+        xs[r] = xs[c]
+        xs[c] = t
+        r = c
+    }
+}
+
+List<u64> gridZeros64(i64 n) uses alloc {
+    var xs = List<u64>()
+    xs.reserve(n)
+    for _ in 0..n {
+        xs.append(0)
+    }
+    return xs
+}
+
+List<i32> gridZeros32(i64 n) uses alloc {
+    var xs = List<i32>()
+    xs.reserve(n)
+    for _ in 0..n {
+        xs.append(0)
+    }
+    return xs
+}

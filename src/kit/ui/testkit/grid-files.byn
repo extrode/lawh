@@ -1,0 +1,306 @@
+// Spec 017 T3a: deterministic file-browser fixture generator and streaming RFC 4180 CSV writer.
+// Columns: name, size (i64 bytes), kind (small code set), modified (i64 unix seconds).
+
+extern c {
+    @cName("creat") c_int filesCreat(readonly u8* path, c_ushort mode)
+    @cName("write") c_long filesWrite(c_int fd, readonly u8* buf, c_size count)
+    @cName("close") c_int filesClose(c_int fd)
+}
+
+/// Flush threshold for streaming CSV writes (~1 MB).
+const i64 filesFlushBytes = 1048576
+
+/// 2021-01-01 00:00:00 UTC in unix seconds.
+const i64 filesBaseTime = 1609459200
+
+/// Deterministic file-browser dataset seeded by `seed` (xorshift64* mix per row and column).
+public struct GridFiles {
+    public u64 seed = 0x9e3779b97f4a7c15
+
+    /// Deterministic 64-bit xorshift mix for `(seed, row, salt)`.
+    public u64 mix(i64 row, at u64 salt) {
+        var x = seed ^ (u64(row) *% 0x9e3779b97f4a7c15) ^ (salt *% 0xbf58476d1ce4e5b9)
+        if x == 0 { x = 0x94d049bb133111eb }
+        x = x ^ (x >> 12)
+        x = x ^ (x << 25)
+        x = x ^ (x >> 27)
+        return x *% 0x2545f4914f6cdd1d
+    }
+
+    /// Small code set of file kinds for row `i`.
+    public string kind(i64 i) {
+        let h = mix(i, at: 1)
+        switch h % 6 {
+        case 0: return "folder"
+        case 1: return "txt"
+        case 2: return "png"
+        case 3: return "pdf"
+        case 4: return "byn"
+        default: return "mp4"
+        }
+    }
+
+    /// File size in bytes for row `i`: log-spread distribution with many duplicates.
+    public i64 size(i64 i) {
+        let h = mix(i, at: 2)
+        if mix(i, at: 1) % 6 == 0 {
+            return 0
+        }
+        let exp = i64(h % 8)
+        let mantissa = i64((h >> 8) % 32) + 1
+        var scale = i64(1)
+        var k = 0
+        while k < exp {
+            scale = scale * 16
+            k += 1
+        }
+        return mantissa * scale
+    }
+
+    /// Modification time in unix seconds for row `i`: spread over 5 years, with ties.
+    public i64 modified(i64 i) {
+        let h = mix(i, at: 3)
+        // 5 years ≈ 43,800 hours; hourly granularity creates natural ties.
+        let hours = i64(h % 43800)
+        return filesBaseTime + hours * 3600
+    }
+
+    /// File name for row `i`:
+    /// - ~40% digit runs (`IMG_####.jpg`, `file2.txt` vs `file10.txt`)
+    /// - ~20% mixed case with the same letters (`Readme`, `README`, `readme`)
+    /// - ~15% Arabic (Arabic-Indic digits and Latin-digit variants)
+    /// - ~25% words with spaces, dots, and leading dots
+    public string name(i64 i) uses alloc {
+        let h = mix(i, at: 0)
+        let bucket = h % 100
+        let h2 = mix(i, at: 4)
+        if bucket < 40 {
+            return GridFiles.digitRunName(h, by: h2)
+        }
+        if bucket < 60 {
+            return GridFiles.mixedCaseName(h, by: h2)
+        }
+        if bucket < 75 {
+            return GridFiles.arabicName(h, by: h2)
+        }
+        return GridFiles.dottedSpaceName(h, by: h2)
+    }
+
+    static string digitRunName(u64 h, by u64 h2) uses alloc {
+        let style = (h >> 8) % 4
+        let n = i64(h2 % 2000)
+        if style == 0 {
+            var buf = StrBuf(capacity: 24)
+            buf.append("IMG_")
+            GridFiles.appendPadded(n, at: 4, to: ref buf)
+            buf.append(".jpg")
+            return buf.finish()
+        }
+        if style == 1 {
+            return $"file{n % 200}.txt"
+        }
+        if style == 2 {
+            return $"DSC_{n}.png"
+        }
+        return $"scan{n % 500}.pdf"
+    }
+
+    static string mixedCaseName(u64 h, by u64 h2) uses alloc {
+        let stem = (h >> 8) % 4
+        let variant = h2 % 3
+        let suffix = (h2 >> 8) % 5
+        var base = ""
+        if stem == 0 {
+            base = variant == 0 ? "Readme" : (variant == 1 ? "README" : "readme")
+        } else if stem == 1 {
+            base = variant == 0 ? "Notes" : (variant == 1 ? "NOTES" : "notes")
+        } else if stem == 2 {
+            base = variant == 0 ? "Index" : (variant == 1 ? "INDEX" : "index")
+        } else {
+            base = variant == 0 ? "Config" : (variant == 1 ? "CONFIG" : "config")
+        }
+        if suffix == 0 { return base }
+        if suffix == 1 { return $"{base}.md" }
+        if suffix == 2 { return $"{base}.txt" }
+        if suffix == 3 { return $"{base}.byn" }
+        return $"{base}.json"
+    }
+
+    static string arabicName(u64 h, by u64 h2) uses alloc {
+        let stem = (h >> 8) % 4
+        let arabicDigits = ((h >> 16) & 1) == 0
+        let num = i64(2020 + (h2 % 25))
+        var buf = StrBuf(capacity: 48)
+        if stem == 0 {
+            buf.append("تقرير ")
+        } else if stem == 1 {
+            buf.append("فاتورة ")
+        } else if stem == 2 {
+            buf.append("ملف ")
+        } else {
+            buf.append("ملاحظات ")
+        }
+        if arabicDigits {
+            GridFiles.appendArabicDigits(num, to: ref buf)
+        } else {
+            buf.append($"{num}")
+        }
+        let ext = (h2 >> 8) % 3
+        if ext == 0 {
+            buf.append(".pdf")
+        } else if ext == 1 {
+            buf.append(".txt")
+        } else {
+            buf.append(".byn")
+        }
+        return buf.finish()
+    }
+
+    static string dottedSpaceName(u64 h, by u64 h2) uses alloc {
+        let kind = (h >> 8) % 6
+        let n = i64(h2 % 100)
+        switch kind {
+        case 0: return $".env.local.{n}"
+        case 1: return ".gitignore"
+        case 2: return $"my report v{n}.pdf"
+        case 3: return $"project.notes.{n}.txt"
+        case 4: return $"archive.2025.{n}.tar.gz"
+        default: return $"draft, final {n}.txt"
+        }
+    }
+
+    static void appendPadded(i64 n, at i64 width, to ref StrBuf buf) uses alloc {
+        var digits = 1
+        var t = n
+        while t >= 10 {
+            t = t / 10
+            digits += 1
+        }
+        var i = digits
+        while i < width {
+            buf.append("0")
+            i += 1
+        }
+        buf.append($"{n}")
+    }
+
+    static void appendArabicDigits(i64 n, to ref StrBuf buf) uses alloc {
+        if n == 0 {
+            buf.append("٠")
+            return
+        }
+        var rev = List<i64>()
+        var v = n
+        while v > 0 {
+            rev.append(v % 10)
+            v = v / 10
+        }
+        var i = rev.length - 1
+        while i >= 0 {
+            buf.append(GridFiles.arabicDigit(rev[i]))
+            i -= 1
+        }
+    }
+
+    static string arabicDigit(i64 d) {
+        switch d {
+        case 0: return "٠"
+        case 1: return "١"
+        case 2: return "٢"
+        case 3: return "٣"
+        case 4: return "٤"
+        case 5: return "٥"
+        case 6: return "٦"
+        case 7: return "٧"
+        case 8: return "٨"
+        default: return "٩"
+        }
+    }
+
+    /// Appends `s` as an RFC 4180 CSV field, quoting and escaping `"` when needed.
+    static void appendCsvField(string s, to ref StrBuf buf) uses alloc {
+        var quote = false
+        for b in s.bytes {
+            if b == 44 || b == 34 || b == 10 || b == 13 {
+                quote = true
+                break
+            }
+        }
+        if !quote {
+            buf.append(s)
+            return
+        }
+        buf.append("\"")
+        var i64 from = 0
+        var i64 i = 0
+        for b in s.bytes {
+            if b == 34 {
+                buf.append(s[from..i + 1])
+                buf.append("\"")
+                from = i + 1
+            }
+            i += 1
+        }
+        buf.append(s[from..s.length])
+        buf.append("\"")
+    }
+
+    static bool writeAll(c_int fd, from ReadOnlySpan<u8> data) {
+        var i64 off = 0
+        while off < data.length {
+            var i64 wrote = 0
+            unsafe because "data[off..] is live for the call and fd is open" {
+                wrote = i64(filesWrite(fd, data[off..].pointer, c_size(u64(data.length - off))))
+            }
+            return false if wrote <= 0
+            off += wrote
+        }
+        return true
+    }
+
+    /// Streams `rows` rows as RFC 4180 CSV with header `name,size,kind,modified` to `path`,
+    /// flushing a `StrBuf` roughly every 1 MB. Returns true on success.
+    public bool writeCsv(i64 rows, to string path) uses alloc {
+        var p = List<u8>()
+        for b in path.bytes {
+            p.append(b)
+        }
+        p.append(0)
+        var fd = c_int(-1)
+        unsafe because "p is NUL-terminated and live for the call" {
+            fd = filesCreat(p.span.pointer, c_ushort(420))
+        }
+        return false if i32(fd) < 0
+
+        var buf = StrBuf(capacity: filesFlushBytes + 4096)
+        buf.append("name,size,kind,modified\n")
+        var i64 approx = 24
+        var ok = true
+        for i in 0..rows {
+            let n = name(i)
+            let sz = size(i)
+            let k = kind(i)
+            let m = modified(i)
+            GridFiles.appendCsvField(n, to: ref buf)
+            buf.append($",{sz},")
+            GridFiles.appendCsvField(k, to: ref buf)
+            buf.append($",{m}\n")
+            approx += n.length + k.length + 32
+            if approx >= filesFlushBytes {
+                let chunk = buf.finish()
+                ok = GridFiles.writeAll(fd, from: chunk.bytes)
+                break unless ok
+                buf = StrBuf(capacity: filesFlushBytes + 4096)
+                approx = 0
+            }
+        }
+        if ok && approx > 0 {
+            let chunk = buf.finish()
+            ok = GridFiles.writeAll(fd, from: chunk.bytes)
+        }
+        unsafe because "fd is an open file descriptor owned here" {
+            let _ = filesClose(fd)
+        }
+        return ok
+    }
+}

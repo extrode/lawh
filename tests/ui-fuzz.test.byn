@@ -1,0 +1,191 @@
+// Spec 014 A6: a seeded fuzz of the controls gallery through `ui.run` (`UiFuzz.run`), checking what the gallery must
+// always hold after each step; a failure is shrunk (`UiFuzz.shrink`) and printed as the line `--ui-script` replays. A
+// planted check shows the shrink and the replay: it fails within a few steps, shrinks to at most 3, and its line fails
+// the same way headless (`UiTest.fake`) and live. The default run takes a few seeds; `bayan test --nightly` takes A6's
+// 200 seeds of 100 steps.
+import kit.platform
+import kit.ui.render.contract
+import kit.ui.testkit
+import kit.ui.testkit.el
+import demos.gallery
+
+/// The Arabic catalog the gallery gets (as tests/ui-gallery.test.byn's `glArabic`).
+string gfArabic() => "heading = كل عناصر التحكم\nbutton-press = اضغطني\nswitch-english = English\nswitch-arabic = العربية\nswitch-pseudo-long = تجريبي طويل\nswitch-pseudo-rtl = تجريبي معكوس\n"
+
+/// The session's start: the gallery's window. A target that finds nothing is tried for 2 frames, not 30: the fuzz
+/// skips it, and on Bayān 0.5.6 each live frame's call lines are never freed (strings in a dropped list, work/todo.md).
+UiStart gfStart() uses alloc => UiStart { width: 900.0, height: 640.0, name: "ui-fuzz", ticks: 2 }
+
+/// The gallery's loop on `p`.
+void gfGallery(ref Platform p) uses alloc, console, suspend {
+    gallery.run(ref p, from: GallerySource { arabic: gfArabic() })
+}
+
+/// `words[rng.draw(words.length)]`.
+string gfPick(ReadOnlySpan<string> words, by ref EditRng rng) uses alloc => words[i64(rng.draw(i32(words.length)))]
+
+/// A point in the 900 by 640 window.
+Target gfPoint(ref EditRng rng) => el.point(f64(rng.draw(900)), by: f64(rng.draw(640)))
+
+/// One gallery step from `rng`: a chord, typed text, a click on a control by its test id or on a point, a double or
+/// right click, a scroll, a drag, a wait, a resize or a window focus change.
+UiStep gfStep(ref EditRng rng) uses alloc {
+    let ids = ["button-press", "checkbox-wrap", "open-menu", "open-tip", "open-dialog", "field-name", "area-notes",
+               "pane-first", "progress", "canvas-name", "status-text"]
+    let pick = rng.draw(20)
+    if pick < 4 {
+        let chords = ["tab", "shift-tab", "escape", "left", "right", "up", "down", "home", "end", "backspace", "delete",
+                      "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-z", "shift-cmd-z", "cmd-a"]
+        return .press(gfPick(chords.span, by: ref rng).copy())
+    }
+    if pick < 6 {
+        let texts = ["a", "Hi", "مرحبا", " ", "x1", "\n"]
+        return .text(gfPick(texts.span, by: ref rng).copy())
+    }
+    return .click(el.id(gfPick(ids.span, by: ref rng).copy()), "") if pick < 10
+    return .click(gfPoint(ref rng), "") if pick < 12
+    return .scroll(gfPoint(ref rng), 0, i64(rng.draw(5) - 2) * 60) if pick == 12
+    return .doubleClick(el.id(rng.draw(2) == 0 ? "field-name" : "area-notes")) if pick == 13
+    return .rightClick(gfPoint(ref rng)) if pick == 14
+    return .drag(gfPoint(ref rng), gfPoint(ref rng)) if pick == 15
+    if pick < 18 {
+        let ms = [16, 50, 200]
+        return .wait(ms[i64(rng.draw(3))])
+    }
+    if pick == 18 {
+        let widths = [900, 640, 480, 900]
+        let heights = [640, 640, 640, 480]
+        let k = i64(rng.draw(4))
+        return .resize(widths[k], heights[k])
+    }
+    return .focusWindow(rng.draw(2) == 0)
+}
+
+/// `count` gallery steps from `seed`: the same seed gives the same steps.
+List<UiStep> gfSteps(u32 seed, for i64 count) uses alloc {
+    var rng = EditRng.seeded(seed)
+    var steps = List<UiStep>()
+    for _ in 0..count {
+        steps.append(gfStep(ref rng))
+    }
+    return steps
+}
+
+/// The report of `check` of `target` on the latest frame, or "".
+string gfExpect(Target target, to UiExpect check, by ref UiSession ui) uses alloc, console, suspend {
+    ui.tryExpect(target, to: check, now: true) catch switch { UiFailure f => return UiFailures.text(f) }
+    return ""
+}
+
+/// What the gallery must hold after every step: no more than one element has the focus, and the heading, each control
+/// and the status bar are there once, unless a modal dialog is open (the tree then holds only the dialog).
+string gfHolds(ref UiSession ui) uses alloc, console, suspend {
+    if ui.nodes(el.focused()).length > 1 {
+        return gfExpect(el.focused(), to: .count(1), by: ref ui)
+    }
+    return "" if ui.nodes(el.role(.dialog)).length > 0
+    for id in ["heading", "button-press", "checkbox-wrap", "open-menu", "open-dialog", "field-name", "status-text"] {
+        let broken = gfExpect(el.id(id), to: .count(1), by: ref ui)
+        return broken if broken != ""
+    }
+    return ""
+}
+
+/// `gfHolds` plus a planted rule the gallery does not keep: the Wrap checkbox is never ticked while the window shows
+/// Arabic.
+string gfPlanted(ref UiSession ui) uses alloc, console, suspend {
+    let broken = gfHolds(ref ui)
+    return broken if broken != ""
+    let heading = ui.nodes(el.id("heading"))
+    return "" if heading.length != 1 || heading[0].name != "كل عناصر التحكم"
+    return gfExpect(el.id("checkbox-wrap"), to: .ticked(false), by: ref ui)
+}
+
+/// Runs seeds `first` to `last` of `count` steps each through the gallery with `gfHolds`. A failing seed's report is
+/// printed, then it is shrunk and its shortest steps and the line `--ui-script` replays are printed; the test fails.
+void gfFuzz(u32 first, to u32 last, for i64 count) uses alloc, console, suspend {
+    var failed = 0
+    for seed in first..(last + 1) {
+        let steps = gfSteps(seed, for: count)
+        let r = UiFuzz.run(gfStart(), by: (ref p) => gfGallery(ref p), for: steps.span, as: (ref ui) => gfHolds(ref ui))
+        continue if !r.hasFailure()
+        failed += 1
+        print($"ui-fuzz: seed {seed} failed at step {r.steps.length} of {count}:\n{r.report}")
+        let few = UiFuzz.shrink(gfStart(), by: (ref p) => gfGallery(ref p), for: steps.span, to: r.failure,
+                                as: (ref ui) => gfHolds(ref ui))
+        let again = UiFuzz.run(gfStart(), by: (ref p) => gfGallery(ref p), for: few.span, as: (ref ui) => gfHolds(ref ui))
+        print($"ui-fuzz: seed {seed} shrunk to {few.length} steps: {UiSteps.script(few.span)}")
+        print($"ui-fuzz: seed {seed} replay: scripts/gallery-macos.sh --size 900x640 --ui-script {again.replay}")
+    }
+    assert failed == 0
+}
+
+/// Whether the gallery after `line` (headless, `UiTest.fake`) shows Arabic with Wrap ticked: the planted failure.
+bool gfPlantedFake(string line) uses alloc, console, suspend {
+    var p = UiTest.fake(line, at: 900.0, by: 640.0)
+    gfGallery(ref p)
+    var arabic = false
+    var ticked = false
+    for n in p.published {
+        arabic = true if n.testId == "heading" && n.name == "كل عناصر التحكم"
+        ticked = true if n.testId == "checkbox-wrap" && n.tick == 1
+    }
+    return arabic && ticked
+}
+
+test "ui-fuzz: the step generator gives the same steps for a seed, and other steps for another" {
+    let a = UiSteps.script(gfSteps(7, for: 200).span)
+    assert a == UiSteps.script(gfSteps(7, for: 200).span)
+    assert a != UiSteps.script(gfSteps(8, for: 200).span)
+    assert UiSteps.script((UiSteps.parse(a) ?? panic("no steps")).span) == a
+}
+
+test "ui-fuzz: a few seeds of the gallery hold every rule" {
+    gfFuzz(1, to: 3, for: 40)
+}
+
+// A6's 200 seeds of 100 steps, 50 seeds a case (about 1 GB): each case is its own process, and one process of 200
+// runs would pass the memory limit (see `gfStart`).
+@nightly
+@cases(1, 51, 101, 151)
+test "ui-fuzz: A6, 50 of 200 seeds of 100 steps of the gallery hold every rule" (i64 first) {
+    gfFuzz(u32(first), to: u32(first + 49), for: 100)
+}
+
+test "ui-fuzz: A6, a planted failure shrinks to at most 3 steps and its replay line fails the same way" {
+    let steps = gfSteps(4, for: 100)
+    let r = UiFuzz.run(gfStart(), by: (ref p) => gfGallery(ref p), for: steps.span, as: (ref ui) => gfPlanted(ref ui))
+    assert r.hasFailure()
+    assert r.failure == "ui-fuzz — timeout\n  step:    ui.expect(el.id(\"checkbox-wrap\"), to: .ticked(false), now: true)"
+    let few = UiFuzz.shrink(gfStart(), by: (ref p) => gfGallery(ref p), for: steps.span, to: r.failure,
+                            as: (ref ui) => gfPlanted(ref ui))
+    assert few.length <= 3
+    let again = UiFuzz.run(gfStart(), by: (ref p) => gfGallery(ref p), for: few.span, as: (ref ui) => gfPlanted(ref ui))
+    assert again.failure == r.failure
+    print($"ui-fuzz: planted, {steps.length} steps shrunk to {few.length}: {UiSteps.script(few.span)}")
+    print($"ui-fuzz: planted, replay: scripts/gallery-macos.sh --size 900x640 --ui-script {again.replay}")
+    // The line holds only `--ui-script` words: it fails headless as a fake platform's script, and live as steps.
+    assert gfPlantedFake(again.replay)
+    assert !gfPlantedFake("")
+    let replayed = UiSteps.parse(again.replay) ?? panic($"not a step line: {again.replay}")
+    let live = UiFuzz.run(gfStart(), by: (ref p) => gfGallery(ref p), for: replayed.span, as: (ref ui) => gfPlanted(ref ui))
+    assert live.failure == r.failure
+    assert live.replay == again.replay
+}
+
+/// The report of `ui.run(step)`, or "no failure".
+string gfRun(UiStep step, by ref UiSession ui) uses alloc, console, suspend {
+    ui.tryRun(step) catch switch { UiFailure f => return UiFailures.text(f) }
+    return "no failure"
+}
+
+test "ui-fuzz: a click on a control scrolled out of the window fails with notFound, not a panic" {
+    var start = gfStart()
+    start.ticks = 2
+    UiTest.live(start, by: (ref p) => gfGallery(ref p), for: (ref ui) => {
+        ui.run(.scroll(el.point(450.0, by: 300.0), 0, -600))
+        let report = gfRun(.click(el.id("area-notes"), ""), by: ref ui)
+        assert report.startsWith("ui-fuzz — not found at step 2\n  step:    ui.click(el.id(\"area-notes\"))\n  sought:  id area-notes\n  found:   ")
+        assert report.endsWith(", its centre outside the 900×640 window; scroll it into view\n  replay:  scroll:0x-600@450x300,wait:16,wait:16")
+    })
+}

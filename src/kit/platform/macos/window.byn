@@ -1,0 +1,400 @@
+// kit.platform.macos's window frame and modes: the animated frame changes AppKit makes (zoom, Window ▸ Fill and
+// Center, tiling) played by `poll`, one program frame per step (docs/architecture/001-platform-boundary.md, "Animated
+// frame changes"); the frame in top-left screen points (`Platform.windowFrame`); appearance; notifications, the Dock
+// badge and bounce; floating and opacity.
+//
+// `-[NSWindow setFrame:display:animate:]` with animate YES runs its own loop inside `sendEvent:` for about 0.25 s,
+// during which the program draws nothing, so the content stayed at the old size and then jumped. Kit windows are of
+// `LawhWindow`, a subclass made at run time whose `setFrame:display:animate:` (`setFrameAnimated` below) keeps the
+// target on the window and returns; the host's `FrameAnimation` then moves the frame a step per pass of `next`, and
+// the program lays res and presents each size, as in a live resize (`grab`).
+
+import kit.platform
+
+comptime if Target.os is .macos {
+    @link(framework: "AppKit")
+    extern c {
+        @cName("class_addMethod") bool addSetFrame(c_void* cls, c_void* sel, (c_void*, c_void*, CGRect, bool, bool) -> void imp, cstr types)
+        @cName("objc_msgSend") c_double sendDoubleForRect(c_void* receiver, c_void* selector, CGRect rect)
+        @cName("objc_msgSend") c_long sendLongForLong(c_void* receiver, c_void* selector, c_long n)
+        @cName("objc_msgSend") c_void*? sendObjMaybe(c_void* receiver, c_void* selector, c_void*? obj)
+        @cName("class_addMethod") bool addNoteMethod(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*) -> void imp, cstr types)
+        @cName("objc_msgSend") void callObserve(c_void* receiver, c_void* selector, c_void* observer, c_void* action, c_void* name, c_void*? object)
+    }
+}
+
+/// NSWindow.h `NSFloatingWindowLevel` and `NSNormalWindowLevel`.
+const i64 levelFloating = 3
+const i64 levelNormal = 0
+/// NSWindow.h `NSWindowCollectionBehaviorCanJoinAllSpaces`.
+const i64 behaviorAllSpaces = 1
+/// NSApplication.h `NSInformationalRequest`.
+const i64 requestInformational = 10
+
+/// The key a pending animated frame is kept under on the window (an NSValue of an NSRect).
+@exportC("lawh_window_set_frame_animate") void setFrameAnimated(c_void* self, c_void* cmd, CGRect rect, bool display, bool animate) {
+    comptime if Target.os is .macos {
+        unsafe because "self is a live LawhWindow; the NSValue is retained by the association" {
+            if animate && sendForBool(self, sel_registerName(c"isVisible")) {
+                let v = sendRect(objc_getClass(c"NSValue"), sel_registerName(c"valueWithRect:"), rect)
+                objc_setAssociatedObject(self, sel_registerName(c"lawhFrameTarget"), v, c_ulong(associationRetain))
+                postIdleMark()
+                return
+            }
+            callRectBool(self, sel_registerName(c"setFrame:display:"), rect, flag: display)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// `-[LawhWindow lawhRestoreInput:]`, on `NSWindowDidEnterFullScreenNotification` and its exit: the full-screen
+/// transition can leave the window, not the kit's input view, first responder (unconfirmed on screen), and the input view's `interpretKeyEvents:`
+/// then reaches no input context, so a grid or list took no keys until clicked (asked by Dalil). The input view (kept
+/// on the window by `watchFullScreen`) is made first responder again, and the window key again while the app is active.
+@exportC("lawh_window_restore_input") void restoreInput(c_void* self, c_void* cmd, c_void* note) {
+    comptime if Target.os is .macos {
+        unsafe because "self is a live LawhWindow; the input view is its content view's subview" {
+            let input = objc_getAssociatedObject(self, sel_registerName(c"lawhInput")) ?? return
+            callObj(self, sel_registerName(c"makeFirstResponder:"), input)
+            let app = send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication"))
+            if sendForBool(app, sel_registerName(c"isActive")) && !sendForBool(self, sel_registerName(c"isKeyWindow")) {
+                call0(self, sel_registerName(c"makeKeyWindow"))
+            }
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Keeps `input` on `window` (not retained: the content view holds it) and has the window restore it as first
+/// responder after entering and leaving full screen (`restoreInput`).
+void watchFullScreen(i64 window, for i64 input) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "window is a live LawhWindow; a selector observer is dropped by NSNotificationCenter when it goes" {
+            let w = bitcast<c_void*>(window)
+            objc_setAssociatedObject(w, sel_registerName(c"lawhInput"), bitcast<c_void*>(input), c_ulong(0))
+            let center = send0(objc_getClass(c"NSNotificationCenter"), sel_registerName(c"defaultCenter"))
+            for name in ["NSWindowDidEnterFullScreenNotification", "NSWindowDidExitFullScreenNotification"] {
+                let n = bitcast<c_void*>(nativeString(name))
+                callObserve(center, sel_registerName(c"addObserver:selector:name:object:"), w, sel_registerName(c"lawhRestoreInput:"), n, w)
+                CFRelease(n)
+            }
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// The class `LawhWindow` (a handle), made at the first call: NSWindow whose animated frame changes `poll` plays.
+i64 lawhWindowClass() {
+    comptime if Target.os is .macos {
+        unsafe because "the class is registered once and kept for the program's life" {
+            if let found = objc_lookUpClass(c"LawhWindow") {
+                return bitcast<i64>(found)
+            }
+            let made = objc_allocateClassPair(objc_getClass(c"NSWindow"), c"LawhWindow", c_size(0)) ?? panic("kit.platform: no window class")
+            let ok = addSetFrame(made, sel_registerName(c"setFrame:display:animate:"), setFrameAnimated, c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}cc")
+            panic("kit.platform: class_addMethod refused setFrame:display:animate:") if !ok
+            let restores = addNoteMethod(made, sel_registerName(c"lawhRestoreInput:"), restoreInput, c"v@:@")
+            panic("kit.platform: class_addMethod refused lawhRestoreInput:") if !restores
+            objc_registerClassPair(made)
+            return bitcast<i64>(made)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Takes the frame `setFrameAnimated` left on `window` (AppKit's coordinates), if any.
+PlatformRect? takeFrameTarget(i64 window) {
+    comptime if Target.os is .macos {
+        unsafe because "window is a live NSWindow" {
+            let w = bitcast<c_void*>(window)
+            let key = sel_registerName(c"lawhFrameTarget")
+            let v = objc_getAssociatedObject(w, key) ?? return null
+            let r = sendForRect(v, sel_registerName(c"rectValue"))
+            objc_setAssociatedObject(w, key, null, c_ulong(associationRetain))
+            return PlatformRect { x: r.x, y: r.y, w: r.w, h: r.h }
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// An animated frame change `poll` plays: from `from` to `to` (AppKit's coordinates) over `duration` seconds from
+/// `start` (`nativeUptime`). `duration` 0 is none.
+struct FrameAnimation {
+    PlatformRect from = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    PlatformRect to = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    f64 start = 0.0
+    f64 duration = 0.0
+
+    bool active() => duration > 0.0
+
+    /// The frame at time `now`, eased in and res (smoothstep) and in whole points; `to` itself from `duration` on.
+    PlatformRect frameAt(f64 now) {
+        var t = duration > 0.0 ? (now - start) / duration : 1.0
+        t = 0.0 if t < 0.0
+        t = 1.0 if t > 1.0
+        let e = t * t * (3.0 - 2.0 * t)
+        return PlatformRect {
+            x: FrameAnimation.mix(from.x, to: to.x, by: e), y: FrameAnimation.mix(from.y, to: to.y, by: e),
+            w: FrameAnimation.mix(from.w, to: to.w, by: e), h: FrameAnimation.mix(from.h, to: to.h, by: e)
+        }
+    }
+
+    bool done(f64 now) => now - start >= duration
+
+    static f64 mix(f64 a, to f64 b, by f64 e) => f64(i64(a + (b - a) * e + (b >= a ? 0.5 : -0.5)))
+}
+
+/// Window frames between the kit's convention (top-left origin, y down, screen points from the top-left of the main
+/// display, the content area only) and AppKit's (bottom-left origin, y up).
+struct WindowFrames {
+    /// `+[NSWindow allowsAutomaticWindowTabbing]`, a class property: off, AppKit adds no Show Tab Bar, Show All Tabs
+    /// or Merge All Windows to the Window menu. Set before the first window (`NativePlatform.open`).
+    static void setTabbing(bool on) {
+        comptime if Target.os is .macos {
+            unsafe because "a class setter of NSWindow, for the process" {
+                callBool(objc_getClass(c"NSWindow"), sel_registerName(c"setAllowsAutomaticWindowTabbing:"), flag: on)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    static bool tabbing() {
+        comptime if Target.os is .macos {
+            unsafe because "a class getter of NSWindow" {
+                return sendForBool(objc_getClass(c"NSWindow"), sel_registerName(c"allowsAutomaticWindowTabbing"))
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// `r` (AppKit's) in the kit's convention on a main display `mainHeight` points high, or back: the flip is its
+    /// own inverse.
+    static PlatformRect flip(PlatformRect r, by f64 mainHeight) {
+        return PlatformRect { x: r.x, y: mainHeight - r.y - r.h, w: r.w, h: r.h }
+    }
+
+    /// `r` moved (and shrunk when larger) into `screen`: the screen that shows most of it, else the first.
+    static PlatformRect kept(PlatformRect r, at ReadOnlySpan<PlatformRect> screens) {
+        return r if screens.length == 0
+        var best = 0
+        var f64 most = -1.0
+        for k in 0..screens.length {
+            let s = screens[k]
+            let w = WindowFrames.overlap(r.x, to: r.x + r.w, from: s.x, until: s.x + s.w)
+            let h = WindowFrames.overlap(r.y, to: r.y + r.h, from: s.y, until: s.y + s.h)
+            if w * h > most {
+                most = w * h
+                best = k
+            }
+        }
+        let s = screens[best]
+        var res = r
+        res.w = s.w if res.w > s.w
+        res.h = s.h if res.h > s.h
+        res.x = s.x + s.w - res.w if res.x + res.w > s.x + s.w
+        res.y = s.y + s.h - res.h if res.y + res.h > s.y + s.h
+        res.x = s.x if res.x < s.x
+        res.y = s.y if res.y < s.y
+        return res
+    }
+
+    static f64 overlap(f64 a0, to f64 a1, from f64 b0, until f64 b1) {
+        let lo = a0 > b0 ? a0 : b0
+        let hi = a1 < b1 ? a1 : b1
+        return hi > lo ? hi - lo : 0.0
+    }
+
+    /// The main display's height and every screen's visible frame (AppKit's coordinates).
+    static f64 mainHeight() {
+        comptime if Target.os is .macos {
+            unsafe because "the screens array is autoreleased in the caller's pool" {
+                let screens = send0(objc_getClass(c"NSScreen"), sel_registerName(c"screens"))
+                return 0.0 if i64(CFArrayGetCount(screens)) == 0
+                return f64(sendForRect(CFArrayGetValueAtIndex(screens, c_long(0)), sel_registerName(c"frame")).h)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    static List<PlatformRect> visibleFrames() uses alloc {
+        var res = List<PlatformRect>()
+        comptime if Target.os is .macos {
+            unsafe because "the screens array is autoreleased in the caller's pool" {
+                let screens = send0(objc_getClass(c"NSScreen"), sel_registerName(c"screens"))
+                for k in 0..i64(CFArrayGetCount(screens)) {
+                    let v = sendForRect(CFArrayGetValueAtIndex(screens, c_long(k)), sel_registerName(c"visibleFrame"))
+                    res.append(PlatformRect { x: v.x, y: v.y, w: v.w, h: v.h })
+                }
+            }
+        }
+        return res
+    }
+
+    /// The content area of `window` in the kit's convention.
+    static PlatformRect read(i64 window) {
+        comptime if Target.os is .macos {
+            unsafe because "window is a live NSWindow" {
+                let w = bitcast<c_void*>(window)
+                let c = sendRectForRect(w, sel_registerName(c"contentRectForFrameRect:"), sendForRect(w, sel_registerName(c"frame")))
+                return WindowFrames.flip(PlatformRect { x: c.x, y: c.y, w: c.w, h: c.h }, by: WindowFrames.mainHeight())
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Gives `window` the content area `r` (the kit's convention), its frame kept on a screen's visible frame; with
+    /// `offscreen` (watching mode) only the size changes.
+    static void write(i64 window, as PlatformRect r, bool offscreen) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "window is a live NSWindow" {
+                let w = bitcast<c_void*>(window)
+                let mine = WindowFrames.flip(r, by: WindowFrames.mainHeight())
+                let f = sendRectForRect(w, sel_registerName(c"frameRectForContentRect:"), CGRect { x: mine.x, y: mine.y, w: mine.w, h: mine.h })
+                var to = PlatformRect { x: f.x, y: f.y, w: f.w, h: f.h }
+                if offscreen {
+                    let now = sendForRect(w, sel_registerName(c"frame"))
+                    to.x = now.x
+                    to.y = now.y + now.h - to.h
+                } else {
+                    let screens = WindowFrames.visibleFrames()
+                    to = WindowFrames.kept(to, at: screens.span)
+                }
+                callRectBool(w, sel_registerName(c"setFrame:display:"), CGRect { x: to.x, y: to.y, w: to.w, h: to.h }, flag: true)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// NSApp's appearance: null (the system's) for `.system`, else Aqua or Dark Aqua.
+    static void setAppearance(i64 app, as PlatformAppearance look) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "app is the live NSApplication; the appearance is autoreleased in the caller's pool" {
+                var c_void*? named = null
+                if look != .system {
+                    let name = bitcast<c_void*>(nativeString(look == .dark ? "NSAppearanceNameDarkAqua" : "NSAppearanceNameAqua"))
+                    named = sendForObj(objc_getClass(c"NSAppearance"), sel_registerName(c"appearanceNamed:"), name)
+                    CFRelease(name)
+                }
+                callObj(bitcast<c_void*>(app), sel_registerName(c"setAppearance:"), named)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// The level (floating or normal) and, with `allSpaces`, the Spaces `window` shows on.
+    static void setFloating(i64 window, bool on, bool allSpaces) {
+        comptime if Target.os is .macos {
+            unsafe because "window is a live NSWindow" {
+                let w = bitcast<c_void*>(window)
+                callLong(w, sel_registerName(c"setLevel:"), n: c_long(on ? levelFloating : levelNormal))
+                var behavior = i64(sendForUlong(w, sel_registerName(c"collectionBehavior")))
+                behavior = allSpaces && on ? behavior | behaviorAllSpaces : behavior & ~behaviorAllSpaces
+                callLong(w, sel_registerName(c"setCollectionBehavior:"), n: c_long(behavior))
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    static void setOpacity(i64 window, as f64 alpha) {
+        comptime if Target.os is .macos {
+            unsafe because "window is a live NSWindow" {
+                var a = alpha < 0.0 ? 0.0 : alpha
+                a = 1.0 if a > 1.0
+                callDouble(bitcast<c_void*>(window), sel_registerName(c"setAlphaValue:"), c_double(a))
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// One informational Dock bounce (none while the app is active).
+    static void requestAttention(i64 app) {
+        comptime if Target.os is .macos {
+            unsafe because "app is the live NSApplication" {
+                let _ = sendLongForLong(bitcast<c_void*>(app), sel_registerName(c"requestUserAttention:"), c_long(requestInformational))
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// The Dock tile's badge: `label`, or none for "".
+    static void setBadge(i64 app, as string label) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "app is the live NSApplication; the string is released after the call copies it" {
+                let tile = send0(bitcast<c_void*>(app), sel_registerName(c"dockTile"))
+                if label == "" {
+                    callObj(tile, sel_registerName(c"setBadgeLabel:"), null)
+                    return
+                }
+                let s = bitcast<c_void*>(nativeString(label))
+                callObj(tile, sel_registerName(c"setBadgeLabel:"), s)
+                CFRelease(s)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Posts a user notification. A bundled app's goes through NSUserNotificationCenter (UNUserNotificationCenter
+    /// needs an Objective-C block for its authorization, which Bayān cannot make yet); a bare binary has no
+    /// notification center (UN throws, NSUserNotificationCenter is nil), so its notification is AppleScript's
+    /// `display notification`, shown under Script Editor's name.
+    static void notify(string title, as string body) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the objects are autoreleased in the caller's pool or released here" {
+                let bundle = send0(objc_getClass(c"NSBundle"), sel_registerName(c"mainBundle"))
+                let named = sendMaybe(bundle, sel_registerName(c"bundleIdentifier")) is not null
+                if named {
+                    if let center = sendMaybe(objc_getClass(c"NSUserNotificationCenter"), sel_registerName(c"defaultUserNotificationCenter")) {
+                        let n = send0(send0(objc_getClass(c"NSUserNotification"), sel_registerName(c"alloc")), sel_registerName(c"init"))
+                        let t = bitcast<c_void*>(nativeString(title))
+                        let b = bitcast<c_void*>(nativeString(body))
+                        callObj(n, sel_registerName(c"setTitle:"), t)
+                        callObj(n, sel_registerName(c"setInformativeText:"), b)
+                        callObj(center, sel_registerName(c"deliverNotification:"), n)
+                        CFRelease(t)
+                        CFRelease(b)
+                        CFRelease(n)
+                        return
+                    }
+                }
+                let source = bitcast<c_void*>(nativeString($"display notification \"{WindowFrames.quoted(body)}\" with title \"{WindowFrames.quoted(title)}\""))
+                let script = sendForObj(send0(objc_getClass(c"NSAppleScript"), sel_registerName(c"alloc")), sel_registerName(c"initWithSource:"), source) ?? panic("kit.platform: no NSAppleScript")
+                let _ = sendObjMaybe(script, sel_registerName(c"executeAndReturnError:"), null)
+                CFRelease(script)
+                CFRelease(source)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// `s` inside an AppleScript string literal: backslash and quote escaped.
+    static string quoted(string s) uses alloc {
+        var res = StrBuf(capacity: s.bytes.length + 8)
+        var i64 from = 0
+        for i in 0..s.bytes.length {
+            let b = s.bytes[i]
+            if b == 0x5C || b == 0x22 {
+                res.append(s[from..i])
+                res.append(b == 0x5C ? "\\\\" : "\\\"")
+                from = i + 1
+            }
+        }
+        res.append(s[from..])
+        return res.finish().copy()
+    }
+}

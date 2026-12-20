@@ -1,0 +1,580 @@
+import kit.platform
+import kit.ui.node
+import kit.ui.text
+
+// Spec 017 T10: the grid's window cache and its shaped-run cache (plan "Caching shaped cell text"). The window holds,
+// per visible cell, its text, look and run-cache index; a frame asks `ICells` and the shaper only for cells entering
+// the window (R5), and a frame where nothing moved or changed touches nothing (L040). Its size is the window, never
+// the row count (L034). `grid-paint` (T11) reads the cells back with `text`, `style` and `run`.
+
+/// What a shaped run depends on besides its bytes: the font, the size, the look and the direction.
+public struct GridRunStyle {
+    public i64 font = 0
+    public f64 size = 13.0
+    public i32 look = 0
+    public bool rtl = false
+}
+
+/// One cached shaped one-line run: its key, its bytes (for the collision check), its glyphs in visual order and its
+/// width. `prev`, `next` link the LRU list (most recent first), `chain` the hash bucket's list; -1 ends a list.
+///
+/// Spec 017 R26: the text is one bidi paragraph whose base direction is its first strong character (`Bidi.firstStrong`,
+/// decision 010 amended), else the grid's (`style.rtl`); `rtl` is that resolved direction. Each level run is shaped
+/// on its own in its direction, so Arabic joins and mixed runs (Arabic, `.jpeg`, digits) sit in visual order. R28:
+/// only the first `GridRunCache.cellLimit` bytes are shaped; `cut` says the text went on, so it always ends in the
+/// ellipsis. `stops` are the grapheme starts in logical order and the text's end, `widths` the advance of the glyphs
+/// before each: an ellipsis cut keeps the longest logical prefix that fits.
+public struct GridRun {
+    public u64 hash = 0
+    public GridRunStyle style = GridRunStyle {}
+    public List<u8> bytes = List<u8>()
+    public List<ShapedGlyph> glyphs = List<ShapedGlyph>()
+    public f64 width = 0.0
+    public bool rtl = false
+    public bool cut = false
+    public List<i64> stops = List<i64>()
+    public List<f64> widths = List<f64>()
+    public bool live = false
+    i64 prev = -1
+    i64 next = -1
+    i64 chain = -1
+    i64 used = 0
+}
+
+/// The LRU of shaped cell runs (plan "Run cache"), keyed by (text bytes hash, font, size, look, direction). At most
+/// `capacity` runs and about `byteLimit` bytes; a run used in the current `epoch` is never evicted, so the cells on
+/// screen keep theirs: the window bumps `epoch` and touches them each frame it works (a user calling `run` directly
+/// bumps it too, or nothing is evicted). A hash match compares the bytes too.
+public struct GridRunCache {
+    public i64 capacity = 4096
+    public i64 byteLimit = 8388608
+    /// Tests set it to 0 so every text hashes alike and the collision check runs.
+    public u64 hashMask = 0xFFFFFFFFFFFFFFFF
+    public List<GridRun> entries = List<GridRun>()
+    /// Shaper calls, cache hits, hash matches whose bytes differed, and runs evicted.
+    public i64 shapes = 0
+    public i64 hits = 0
+    public i64 collisions = 0
+    public i64 evictions = 0
+    public i64 epoch = 1
+    List<i64> buckets = List<i64>()
+    List<i64> free = List<i64>()
+    i64 head = -1
+    i64 tail = -1
+    i64 count = 0
+    i64 bytesUsed = 0
+
+    /// Runs held now, and their bytes as counted against `byteLimit`.
+    public i64 length() => count
+    public i64 byteCount() => bytesUsed
+
+    /// The bytes of a cell shaped at most (R28): a cell never costs more than one screen's budget, and the cut text
+    /// is wider than any column anyway. The native shaper's own piece (`shapeChunk`) is this size.
+    public static i64 cellLimit() => 4096
+
+    /// The index of the run for `text` in `style`, shaping it with `shaper` only on a miss. A line break or other
+    /// control byte shapes as a space (R7: single line). Text past `cellLimit` bytes is cut at a character boundary
+    /// before it is hashed or shaped.
+    public i64 run(ref this, ReadOnlySpan<u8> whole, as GridRunStyle style, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let cut = whole.length > GridRunCache.cellLimit()
+        let text = whole[0..GridRunCache.kept(whole)]
+        if buckets.length == 0 {
+            var i64 n = 16
+            while n < 2 * capacity {
+                n *= 2
+            }
+            for _ in 0..n {
+                buckets.append(-1)
+            }
+        }
+        let h = (GridRunCache.hashOf(text, as: style) ^ (cut ? u64(0x9E3779B97F4A7C15) : u64(0))) & hashMask
+        let b = i64(h & u64(buckets.length - 1))
+        var k = buckets[b]
+        while k >= 0 {
+            if entries[k].hash == h {
+                if entries[k].cut == cut && GridRunCache.same(ref entries[k], as: text, for: style) {
+                    hits += 1
+                    touch(k)
+                    return k
+                }
+                collisions += 1
+            }
+            k = entries[k].chain
+        }
+        // A miss: shape the single-line bytes into a fresh or recycled entry.
+        var line = List<u8>()
+        for c in text {
+            line.append(c < 0x20 || c == 0x7F ? u8(0x20) : c)
+        }
+        var shaped = List<ShapedGlyph>()
+        let rtl = GridRunCache.shapeLine(line.span, as: style, by: shaper, to: ref shaped)
+        shapes += 1
+        var f64 w = 0.0
+        for g in shaped {
+            w += g.advance
+        }
+        var i64 slot = -1
+        if free.length > 0 {
+            slot = free.removeLast()
+        } else {
+            slot = entries.length
+            entries.append(GridRun {})
+        }
+        entries[slot].hash = h
+        entries[slot].style = style
+        entries[slot].bytes.clear()
+        for c in text {
+            entries[slot].bytes.append(c)
+        }
+        entries[slot].glyphs.clear()
+        for g in shaped {
+            entries[slot].glyphs.append(g)
+        }
+        entries[slot].width = w
+        entries[slot].rtl = rtl
+        entries[slot].cut = cut
+        GridRunCache.prefixes(line.span, from: shaped.span, to: ref entries[slot])
+        entries[slot].live = true
+        entries[slot].chain = buckets[b]
+        buckets[b] = slot
+        entries[slot].prev = -1
+        entries[slot].next = head
+        entries[slot].used = epoch
+        entries[head].prev = slot if head >= 0
+        head = slot
+        tail = slot if tail < 0
+        count += 1
+        bytesUsed += GridRunCache.costOf(text.length, by: shaped.length, for: entries[slot].stops.length)
+        evict()
+        return slot
+    }
+
+    /// Marks run `k` used now: the head of the LRU list, safe from eviction this epoch.
+    public void touch(ref this, i64 k) {
+        entries[k].used = epoch
+        return if head == k
+        unlink(k)
+        entries[k].prev = -1
+        entries[k].next = head
+        entries[head].prev = k if head >= 0
+        head = k
+        tail = k if tail < 0
+    }
+
+    /// Drops every run (a font change or a reset).
+    public void clear(ref this) uses alloc {
+        entries.clear()
+        buckets.clear()
+        free.clear()
+        head = -1
+        tail = -1
+        count = 0
+        bytesUsed = 0
+    }
+
+    /// Evicts from the tail while over a bound, stopping at a run used this epoch.
+    void evict(ref this) uses alloc {
+        while (count > capacity || bytesUsed > byteLimit) && tail >= 0 && entries[tail].used != epoch {
+            let k = tail
+            unlink(k)
+            // Off its bucket's chain.
+            let b = i64(entries[k].hash & u64(buckets.length - 1))
+            if buckets[b] == k {
+                buckets[b] = entries[k].chain
+            } else {
+                var p = buckets[b]
+                while p >= 0 && entries[p].chain != k {
+                    p = entries[p].chain
+                }
+                entries[p].chain = entries[k].chain if p >= 0
+            }
+            bytesUsed -= GridRunCache.costOf(entries[k].bytes.length, by: entries[k].glyphs.length, for: entries[k].stops.length)
+            entries[k].live = false
+            entries[k].chain = -1
+            entries[k].bytes.clear()
+            entries[k].glyphs.clear()
+            entries[k].stops.clear()
+            entries[k].widths.clear()
+            free.append(k)
+            count -= 1
+            evictions += 1
+        }
+    }
+
+    void unlink(ref this, i64 k) {
+        let p = entries[k].prev
+        let n = entries[k].next
+        if p >= 0 {
+            entries[p].next = n
+        } else if head == k {
+            head = n
+        }
+        if n >= 0 {
+            entries[n].prev = p
+        } else if tail == k {
+            tail = p
+        }
+        entries[k].prev = -1
+        entries[k].next = -1
+    }
+
+    /// Shapes one line as one bidi paragraph (R26): its base direction from its first strong character, else
+    /// `style.rtl`; each level run shaped alone in its direction (as the text view shapes its pieces), the runs left
+    /// to right, clusters as byte offsets into `line`. Returns whether the paragraph is right to left. The span is a
+    /// parameter so it outlives the `dyn` calls.
+    static bool shapeLine(ReadOnlySpan<u8> line, as GridRunStyle style, by dyn ref ITextShaper shaper, to ref List<ShapedGlyph> glyphs) uses alloc, console, suspend {
+        let strong = Bidi.firstStrong(line)
+        let rtl = strong == 1 || strong < 0 && style.rtl
+        if !rtl && GridRunCache.ascii(line) {
+            // An ASCII line led by a Latin letter is all left to right: one run, no bidi pass.
+            shaper.shape(line, at: style.size, for: "", rtl: false, to: ref glyphs)
+            return false
+        }
+        let paragraph = Bidi.resolve(line, as: rtl ? BidiBase.rtl : BidiBase.ltr)
+        let visual = paragraph.line(from: 0, until: line.length)
+        var piece = List<ShapedGlyph>()
+        for r in visual.runs {
+            continue if r.until <= r.start
+            piece.clear()
+            shaper.shape(line[r.start..r.until], at: style.size, for: "", rtl: r.level % 2 == 1, to: ref piece)
+            for g in piece {
+                glyphs.append(ShapedGlyph { font: g.font, glyph: g.glyph, advance: g.advance, dx: g.dx, dy: g.dy,
+                                            cluster: g.cluster + r.start })
+            }
+        }
+        return rtl
+    }
+
+    static bool ascii(ReadOnlySpan<u8> line) {
+        for c in line {
+            return false if c >= 0x80
+        }
+        return true
+    }
+
+    /// The bytes of `whole` kept for shaping: all of it up to `cellLimit`, else `cellLimit` backed to a character start.
+    static i64 kept(ReadOnlySpan<u8> whole) {
+        var n = GridRunCache.cellLimit()
+        return whole.length if whole.length <= n
+        while n > 0 && (whole[n] & 0xC0) == 0x80 {
+            n -= 1
+        }
+        return n
+    }
+
+    /// `run`'s `stops` (the grapheme starts of `line` and its end) and `widths` (the advance of the glyphs before each).
+    static void prefixes(ReadOnlySpan<u8> line, from ReadOnlySpan<ShapedGlyph> glyphs, to ref GridRun run) uses alloc {
+        run.stops.clear()
+        run.widths.clear()
+        // Control bytes are spaces by now, so ASCII has a grapheme per byte and a stop's index is its offset.
+        let plain = GridRunCache.ascii(line)
+        var i64 i = 0
+        while i < line.length {
+            run.stops.append(i)
+            run.widths.append(0.0)
+            let e = plain ? i + 1 : text.graphemeEnd(line, from: i)
+            i = e > i ? e : i + 1
+        }
+        run.stops.append(line.length)
+        run.widths.append(0.0)
+        // Each glyph's advance goes to the grapheme holding its cluster; then a running sum moves it to the stops after.
+        for g in glyphs {
+            if plain && g.cluster >= 0 && g.cluster < line.length {
+                run.widths[g.cluster + 1] += g.advance
+                continue
+            }
+            var lo = i64(0)
+            var hi = run.stops.length - 1
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2
+                if run.stops[mid] <= g.cluster { lo = mid } else { hi = mid }
+            }
+            run.widths[lo + 1] += g.advance
+        }
+        for k in 1..run.widths.length {
+            run.widths[k] += run.widths[k - 1]
+        }
+    }
+
+    /// The bytes a run is counted at: its text, its glyphs, its stops (an `i64` and an `f64` each) and a fixed overhead.
+    static i64 costOf(i64 textBytes, by i64 glyphs, for i64 stops) => textBytes + glyphs * 40 + stops * 16 + 96
+
+    static bool same(ref GridRun e, as ReadOnlySpan<u8> text, for GridRunStyle style) {
+        return false if e.style.font != style.font || e.style.size != style.size || e.style.look != style.look
+        return false if e.style.rtl != style.rtl || e.bytes.length != text.length
+        for i in 0..text.length {
+            return false if e.bytes[i] != text[i]
+        }
+        return true
+    }
+
+    /// FNV-1a over the bytes, then the style.
+    static u64 hashOf(ReadOnlySpan<u8> text, as GridRunStyle style) {
+        var u64 h = 14695981039346656037
+        for c in text {
+            h = (h ^ u64(c)) *% 1099511628211
+        }
+        h = (h ^ u64(style.font)) *% 1099511628211
+        h = (h ^ u64(i64(style.size * 64.0))) *% 1099511628211
+        h = (h ^ u64(style.look)) *% 1099511628211
+        h = (h ^ (style.rtl ? u64(1) : u64(2))) *% 1099511628211
+        return h
+    }
+}
+
+/// The window cache (plan "Window cache"): the frozen rows and the scrolling row window, times the frozen display
+/// columns and the scrolling column window. Scrolling rows and columns sit in rings, so a shift reuses the slots of
+/// the cells that left. A slot is valid while its keys equal the cell's: the row key (today the view row; spec 017
+/// T10c makes it `ICells.rowId`, see `rowKey`) and the model column. The ring grows with the viewport and never
+/// shrinks; growing refills.
+public struct GridWindow {
+    public NodeId grid = NodeId { slot: 0, generation: 0 }
+    public GridRunStyle font = GridRunStyle {}
+    public GridRunCache runs = GridRunCache {}
+    /// The cells the last frame filled (view row, display column), for damage and the AX records; none after a still one.
+    public List<GridCell> entered = List<GridCell>()
+    /// `text` calls made, over the window's life.
+    public i64 texts = 0
+    /// Whether a row asked so far had a depth or a disclosure (R59): from then on the grid draws as a tree (an indent
+    /// and a triangle box in `treeColumn` on every row), for the window's life, so text does not shift on a scroll.
+    public bool tree = false
+    /// The first visible display column, where the tree is drawn; -1 for none.
+    public i64 treeColumn = -1
+    List<i32> depths = List<i32>()
+    List<TreeState> trees = List<TreeState>()
+    List<string> cellTexts = List<string>()
+    List<CellStyle> styles = List<CellStyle>()
+    /// Per slot: its row's look (`ICells.rowLook`, asked once per entering row) and its text's spans (`ICells.spans`;
+    /// an empty list allocates nothing, so cells without spans cost no allocation, spec 017 T13a).
+    List<i32> rowLooks = List<i32>()
+    List<List<CellSpan>> cellSpans = List<List<CellSpan>>()
+    List<i64> cellRuns = List<i64>()
+    List<i64> rowKeys = List<i64>()
+    List<i64> colKeys = List<i64>()
+    /// Frozen rows and columns held, and the rings' sizes.
+    i64 frozenRows = 0
+    i64 frozenColumns = 0
+    i64 ringRows = 0
+    i64 ringColumns = 0
+    /// What the last working frame saw, for the still-frame check.
+    GridSpan rows = GridSpan {}
+    GridSpan columns = GridSpan {}
+    i64 rowCount = -1
+    i64 columnCount = -1
+    bool dirty = true
+
+    /// Brings the window to `geo`'s rows and columns, asking `cells` and shaping only cells not already held; `order`
+    /// maps display columns to model columns. Returns whether it did any work; a still frame does none (L040).
+    public bool frame(ref this, ref GridGeometry geo, by ReadOnlySpan<i64> order, through dyn ref ICells cells, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        entered.clear()
+        let rw = geo.rowWindow()
+        let cw = geo.columnWindow()
+        let n = geo.columns()
+        let kr = geo.frozenRows < geo.rowCount ? geo.frozenRows : geo.rowCount
+        let kc = geo.frozenColumns < n ? geo.frozenColumns : n
+        let same = !dirty && rw.start == rows.start && rw.end == rows.end && cw.start == columns.start && cw.end == columns.end
+        return false if same && geo.rowCount == rowCount && n == columnCount && kr == frozenRows && kc == frozenColumns
+        // The row ring is sized by the viewport, not by the rows there are, so rows streaming into a short grid
+        // (R41) never regrow it.
+        let fh = geo.frozenHeight()
+        let nr = geo.rowHeight > 0.0 ? uiListVisible(geo.height - fh, by: geo.rowHeight) + 2 * uiListOverscan : i64(0)
+        let need = nr > rw.end - rw.start ? nr : rw.end - rw.start
+        if kr != frozenRows || kc != frozenColumns || need > ringRows || cw.end - cw.start > ringColumns {
+            reshape(kr, by: kc, at: need, for: cw.end - cw.start)
+        }
+        var first = i64(-1)
+        for d in 0..n {
+            if geo.columnWidth(d) > 0.0 {
+                first = d
+                break
+            }
+        }
+        if first != treeColumn {
+            treeColumn = first
+            reset()
+        }
+        dirty = false
+        rows = rw
+        columns = cw
+        rowCount = geo.rowCount
+        columnCount = n
+        runs.epoch += 1
+        // Pass 1 keeps the held cells' runs safe from eviction; pass 2 fills the rest.
+        for pass in 0..2 {
+            for r in 0..kr {
+                fillRow(r, by: pass, through: ref geo, for: order, at: cells, as: shaper)
+            }
+            for r in rw.start..rw.end {
+                fillRow(r, by: pass, through: ref geo, for: order, at: cells, as: shaper)
+            }
+        }
+        return true
+    }
+
+    /// Re-asks exactly the named cells (view row, model column) that are in the window on the next frame (R5).
+    public void cellsChanged(ref this, ReadOnlySpan<GridCell> changed) {
+        for c in changed {
+            continue if c.row < 0 || ringRows == 0 && frozenRows == 0
+            let rs = rowSlot(c.row)
+            continue if rowKeys.length == 0
+            let width = frozenColumns + ringColumns
+            for cs in 0..width {
+                let i = rs * width + cs
+                if rowKeys[i] == rowKey(c.row) && colKeys[i] == c.col {
+                    rowKeys[i] = -1
+                    dirty = true
+                }
+            }
+        }
+    }
+
+    /// Re-asks the held cells in view rows `row0..<row1` and model columns `col0..<col1` on the next frame (spec 017 R52:
+    /// O(window), never a walk of the row range).
+    public void cellsIn(ref this, i64 row0, until i64 row1, from i64 col0, to i64 col1) {
+        for i in 0..rowKeys.length {
+            let r = rowKeys[i]
+            continue if r < row0 || r >= row1 || colKeys[i] < col0 || colKeys[i] >= col1
+            rowKeys[i] = -1
+            dirty = true
+        }
+    }
+
+    /// Forgets the held cells of view rows `index` and after (rows inserted or removed there moved them).
+    public void rowsFrom(ref this, i64 index) {
+        for i in 0..rowKeys.length {
+            continue if rowKeys[i] < index
+            rowKeys[i] = -1
+            dirty = true
+        }
+    }
+
+    /// Forgets every held cell (`gridReset`, a column change): the next frame refills the window.
+    public void reset(ref this) {
+        for i in 0..rowKeys.length {
+            rowKeys[i] = -1
+        }
+        dirty = true
+    }
+
+    /// Whether the cell at view row `row`, display column `d` is held, under model column `m`.
+    public bool has(i64 row, at i64 d, for i64 m) {
+        return false if rowKeys.length == 0 || row < 0 || d < 0
+        return false if row >= frozenRows && (row < rows.start || row >= rows.end)
+        return false if d >= frozenColumns && (d < columns.start || d >= columns.end)
+        let i = slotOf(row, at: d)
+        return rowKeys[i] == rowKey(row) && colKeys[i] == m
+    }
+
+    /// Whether view row `row`'s cell in `treeColumn` is held, so `depth` and `treeState` can be read for it.
+    public bool holdsTree(i64 row) {
+        return false if rowKeys.length == 0 || row < 0 || treeColumn < 0
+        return false if row >= frozenRows && (row < rows.start || row >= rows.end)
+        return false if treeColumn >= frozenColumns && (treeColumn < columns.start || treeColumn >= columns.end)
+        return rowKeys[slotOf(row, at: treeColumn)] == rowKey(row)
+    }
+
+    /// A held row's depth and disclosure (R59), as `ICells` gave them; call `holdsTree` first.
+    public i32 depth(i64 row) => depths[slotOf(row, at: treeColumn)]
+    public TreeState treeState(i64 row) => trees[slotOf(row, at: treeColumn)]
+
+    /// A held cell's text, look and run-cache index; call `has` first.
+    public string text(i64 row, at i64 d) => cellTexts[slotOf(row, at: d)]
+    public CellStyle style(i64 row, at i64 d) => styles[slotOf(row, at: d)]
+    public i64 run(i64 row, at i64 d) => cellRuns[slotOf(row, at: d)]
+    public i32 rowLook(i64 row, at i64 d) => rowLooks[slotOf(row, at: d)]
+    public i64 spanCount(i64 row, at i64 d) => cellSpans[slotOf(row, at: d)].length
+    public CellSpan span(i64 row, at i64 d, for i64 k) => cellSpans[slotOf(row, at: d)][k]
+
+    /// Cells the window can hold now: its size, set by the viewport, never by the row count (L034).
+    public i64 slots() => rowKeys.length
+
+    /// Row `row`'s key in the cache. T10c: `ICells.rowId`, so a reorder refills only ids new to the window.
+    i64 rowKey(i64 row) => row
+
+    i64 rowSlot(i64 row) => row < frozenRows ? row : frozenRows + (ringRows > 0 ? row % ringRows : 0)
+    i64 columnSlot(i64 d) => d < frozenColumns ? d : frozenColumns + (ringColumns > 0 ? d % ringColumns : 0)
+    i64 slotOf(i64 row, at i64 d) => rowSlot(row) * (frozenColumns + ringColumns) + columnSlot(d)
+
+    /// Pass 0 touches the runs of row `r`'s held cells; pass 1 fills the cells not held.
+    void fillRow(ref this, i64 r, by i64 pass, through ref GridGeometry geo, for ReadOnlySpan<i64> order, at dyn ref ICells cells, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        // The row's look, asked at its first cell not held (one call per entering row, R52).
+        var i32 look = -1
+        for d in 0..frozenColumns {
+            look = fillCell(r, at: d, by: pass, through: ref geo, for: order, from: cells, as: shaper, look: look)
+        }
+        for d in columns.start..columns.end {
+            look = fillCell(r, at: d, by: pass, through: ref geo, for: order, from: cells, as: shaper, look: look)
+        }
+    }
+
+    /// Fills one cell on pass 1 when not held; returns row `r`'s look as asked so far (-1 for not yet).
+    i32 fillCell(ref this, i64 r, at i64 d, by i64 pass, through ref GridGeometry geo, for ReadOnlySpan<i64> order, from dyn ref ICells cells, as dyn ref ITextShaper shaper, i32 look = -1) uses alloc, console, suspend {
+        return look if geo.columnWidth(d) <= 0.0
+        let m = order[d]
+        let i = slotOf(r, at: d)
+        let held = rowKeys[i] == rowKey(r) && colKeys[i] == m
+        if pass == 0 {
+            runs.touch(cellRuns[i]) if held && cellRuns[i] >= 0 && runs.entries[cellRuns[i]].live
+            return look
+        }
+        return look if held
+        let rl = look >= 0 ? look : cells.rowLook(grid, at: r)
+        rowLooks[i] = rl < 0 ? 0 : rl
+        var found = List<CellSpan>()
+        cells.spans(grid, at: r, for: m, to: ref found)
+        // Copied element by element: a list filled through a `dyn ref` call reads as a borrow of the cells.
+        cellSpans[i].clear()
+        for sp in found {
+            cellSpans[i].append(CellSpan { start: sp.start, end: sp.end, look: sp.look })
+        }
+        let s = cells.text(grid, at: r, for: m)
+        texts += 1
+        let st = cells.style(grid, at: r, for: m)
+        var f = font
+        f.look = st.look
+        cellRuns[i] = runs.run(s.bytes, as: f, by: shaper)
+        // Copied: `text` returns a borrow of the cells (Bayān's rule 4: of every borrowed argument, `this` included),
+        // and keeping it would make `ui` borrow an app's cells that hold a `List` (Dalil's ask, board L27).
+        cellTexts[i] = s.copy()
+        styles[i] = st
+        if d == treeColumn {
+            depths[i] = cells.depth(grid, at: r)
+            trees[i] = cells.treeState(grid, at: r)
+            tree = tree || depths[i] > 0 || trees[i] != .leaf
+        }
+        rowKeys[i] = rowKey(r)
+        colKeys[i] = m
+        entered.append(GridCell { row: r, col: d })
+        return rowLooks[i]
+    }
+
+    /// Resizes the slots for `kr` frozen rows, `kc` frozen columns and rings of at least `nr` rows and `nc` columns;
+    /// everything held is dropped.
+    void reshape(ref this, i64 kr, by i64 kc, at i64 nr, for i64 nc) uses alloc {
+        frozenRows = kr
+        frozenColumns = kc
+        ringRows = nr > ringRows ? nr : ringRows
+        ringColumns = nc > ringColumns ? nc : ringColumns
+        let size = (kr + ringRows) * (kc + ringColumns)
+        cellTexts.clear()
+        styles.clear()
+        rowLooks.clear()
+        cellSpans.clear()
+        cellRuns.clear()
+        rowKeys.clear()
+        colKeys.clear()
+        depths.clear()
+        trees.clear()
+        for _ in 0..size {
+            depths.append(0)
+            trees.append(TreeState.leaf)
+            cellTexts.append("")
+            styles.append(CellStyle {})
+            rowLooks.append(0)
+            cellSpans.append(List<CellSpan>())
+            cellRuns.append(-1)
+            rowKeys.append(-1)
+            colKeys.append(-1)
+        }
+    }
+}

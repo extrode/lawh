@@ -1,0 +1,233 @@
+import kit.ui.control
+import kit.ui.node
+
+// Spec 018 T3: fake `ITextViewSource`s for the text view's tests (a `.byn` under `tests/<dir>/` is never compiled, so
+// they live here as `GridData` does):
+// - `FakeTextSource`: the text in memory; applies every edit and keeps the changes it made, for `ui.textChanged`;
+// - `RecordingTextSource`: a `FakeTextSource` that also keeps every `edit` call (L046, L047), applying them or not;
+// - `GeneratedTextSource`: a "200 MB" text made from the line index on demand, nothing stored, counting the calls
+//   and bytes the view asks for (L044, L050).
+
+/// The text in memory as bytes, with its line starts; `edit` applies the request's edits unchanged.
+public struct FakeTextSource : ITextViewSource {
+    public List<u8> bytes = List<u8>()
+    /// The first byte of every line; the line after a final "\n" is an empty last line.
+    public List<i64> starts = List<i64>()
+    public u64 version = 1
+    public bool readOnly = false
+    /// The changes the last `edit` made, in the old text's coordinates.
+    public List<TextChange> changes = List<TextChange>()
+    /// `read` calls and the bytes they gave.
+    public i64 reads = 0
+    public i64 bytesRead = 0
+
+    /// A source holding `text`.
+    public static FakeTextSource of(string text) uses alloc {
+        var s = FakeTextSource {}
+        let b = text.bytes
+        for i in 0..b.length {
+            s.bytes.append(b[i])
+        }
+        s.index()
+        return s
+    }
+
+    /// The text as a string (tests only).
+    public string text() uses alloc => Utf8.tryDecode(bytes.span) ?? panic("FakeTextSource: text is not UTF-8")
+
+    /// Rebuilds `starts` from `bytes`.
+    public void index(ref this) uses alloc {
+        starts.clear()
+        starts.append(0)
+        for i in 0..bytes.length {
+            starts.append(i + 1) if bytes[i] == 10
+        }
+    }
+
+    public u64 revision(NodeId view) => version
+    public i64 length(NodeId view) => bytes.length
+    public i64 lineCount(NodeId view) => starts.length
+
+    public i64 lineStart(NodeId view, at i64 line) {
+        panic($"FakeTextSource.lineStart: line {line} is outside 0..<{starts.length}") if line < 0 || line >= starts.length
+        return starts[line]
+    }
+
+    public i64 lineOf(NodeId view, at i64 offset) {
+        var i64 lo = 0
+        var hi = starts.length - 1
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2
+            if starts[mid] <= offset {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return lo
+    }
+
+    public i32 breakLength(NodeId view, at i64 line) {
+        return 0 if line + 1 >= starts.length
+        let next = starts[line + 1]
+        return next >= 2 && bytes[next - 2] == 13 ? i32(2) : i32(1)
+    }
+
+    public void read(ref this, NodeId view, from i64 start, until i64 end, to ref List<u8> sink) uses alloc {
+        reads += 1
+        for i in start..end {
+            sink.append(bytes[i])
+        }
+        bytesRead += end - start
+    }
+
+    public i64 utf16Of(NodeId view, at i64 offset) {
+        var i64 units = 0
+        for i in 0..offset {
+            let b = bytes[i]
+            units += 1 if (b & 0xC0) != 0x80
+            units += 1 if b >= 0xF0
+        }
+        return units
+    }
+
+    public i64 offsetOfUtf16(NodeId view, at i64 units) {
+        var i64 n = 0
+        var i64 i = 0
+        while i < bytes.length && n < units {
+            let b = bytes[i]
+            n += b >= 0xF0 ? 2 : 1
+            i += 1
+            while i < bytes.length && (bytes[i] & 0xC0) == 0x80 {
+                i += 1
+            }
+        }
+        return i
+    }
+
+    public bool editable(NodeId view) => !readOnly
+
+    /// Applies the request's edits (sorted, non-overlapping) and keeps one `TextChange` per edit.
+    public void edit(ref this, NodeId view, as ref TextEditRequest request) uses alloc {
+        applyEdits(from: request.edits)
+    }
+
+    /// Replaces each edit's range with its text, bumps the revision and keeps the changes.
+    public void applyEdits(ref this, from List<TextEdit> edits) uses alloc {
+        var made = List<u8>()
+        changes.clear()
+        var i64 at = 0
+        for k in 0..edits.length {
+            let e = edits[k]
+            for i in at..e.start {
+                made.append(bytes[i])
+            }
+            let t = e.text.bytes
+            for i in 0..t.length {
+                made.append(t[i])
+            }
+            changes.append(TextChange { start: e.start, oldUntil: e.until, newLength: t.length })
+            at = e.until
+        }
+        for i in at..bytes.length {
+            made.append(bytes[i])
+        }
+        bytes = move made
+        index()
+        version += 1
+    }
+}
+
+/// A `FakeTextSource` that keeps every `edit` call's request; applies them when `applies` (an app that refuses
+/// edits leaves it false).
+public struct RecordingTextSource : ITextViewSource {
+    public FakeTextSource inner
+    public List<TextEditRequest> requests = List<TextEditRequest>()
+    public bool applies = true
+
+    /// A recording source holding `text`.
+    public static RecordingTextSource of(string text) uses alloc => RecordingTextSource { inner: FakeTextSource.of(text) }
+
+    public u64 revision(NodeId view) => inner.revision(view)
+    public i64 length(NodeId view) => inner.length(view)
+    public i64 lineCount(NodeId view) => inner.lineCount(view)
+    public i64 lineStart(NodeId view, at i64 line) => inner.lineStart(view, at: line)
+    public i64 lineOf(NodeId view, at i64 offset) => inner.lineOf(view, at: offset)
+    public i32 breakLength(NodeId view, at i64 line) => inner.breakLength(view, at: line)
+
+    public void read(ref this, NodeId view, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc {
+        inner.read(view, from: start, until: end, to: ref bytes)
+    }
+
+    public i64 utf16Of(NodeId view, at i64 offset) => inner.utf16Of(view, at: offset)
+    public i64 offsetOfUtf16(NodeId view, at i64 units) => inner.offsetOfUtf16(view, at: units)
+    public bool editable(NodeId view) => inner.editable(view)
+
+    public void edit(ref this, NodeId view, as ref TextEditRequest request) uses alloc {
+        requests.append(TextEditRequest { edits: request.edits.copy(), cause: request.cause, before: request.before.copy(), after: request.after.copy() })
+        inner.applyEdits(from: request.edits) if applies
+    }
+}
+
+/// A text made from its line index, nothing stored: `lines` lines of `width` bytes each, the last byte a "\n", then
+/// an empty last line. Line i starts with i in 10 digits and a colon, then a fixed ASCII filler. 2,000,000 lines of
+/// 100 bytes is the "200 MB" source. Counts `read` calls and the bytes they gave.
+public struct GeneratedTextSource : ITextViewSource {
+    public i64 lines
+    public i64 width = 100
+    public i64 reads = 0
+    public i64 bytesRead = 0
+    public List<TextEditRequest> requests = List<TextEditRequest>()
+
+    /// The 200 MB source: 2,000,000 lines of 100 bytes.
+    public static GeneratedTextSource big() uses alloc => GeneratedTextSource { lines: 2000000 }
+
+    /// The byte at `offset`, made from its line and column.
+    public u8 byteAt(i64 offset) {
+        let line = offset / width
+        let col = offset % width
+        return 10 if col == width - 1
+        if col < 10 {
+            var d = line
+            var k = 9 - col
+            while k > 0 {
+                d = d / 10
+                k -= 1
+            }
+            return u8(48 + d % 10)
+        }
+        return 58 if col == 10
+        let filler = " the quick brown fox jumps over the lazy dog".bytes
+        return filler[(col - 11) % filler.length]
+    }
+
+    public u64 revision(NodeId view) => 1
+    public i64 length(NodeId view) => lines * width
+    public i64 lineCount(NodeId view) => lines + 1
+
+    public i64 lineStart(NodeId view, at i64 line) {
+        panic($"GeneratedTextSource.lineStart: line {line} is outside 0..{lines}") if line < 0 || line > lines
+        return line * width
+    }
+
+    public i64 lineOf(NodeId view, at i64 offset) => offset / width
+
+    public i32 breakLength(NodeId view, at i64 line) => line < lines ? i32(1) : i32(0)
+
+    public void read(ref this, NodeId view, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc {
+        reads += 1
+        for i in start..end {
+            bytes.append(byteAt(i))
+        }
+        bytesRead += end - start
+    }
+
+    /// ASCII only: a byte is a UTF-16 unit.
+    public i64 utf16Of(NodeId view, at i64 offset) => offset
+    public i64 offsetOfUtf16(NodeId view, at i64 units) => units
+
+    /// Keeps the request and applies nothing (the generated text cannot change).
+    public void edit(ref this, NodeId view, as ref TextEditRequest request) uses alloc {
+        requests.append(TextEditRequest { edits: request.edits.copy(), cause: request.cause, before: request.before.copy(), after: request.after.copy() })
+    }
+}

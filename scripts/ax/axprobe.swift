@@ -19,6 +19,8 @@
 //                                      the window (`screencapture -l`) to <prefix>-<n>.png; then releases and puts the
 //                                      pointer back. Refuses (exit 5) when the corner is not this window's, or the drag
 //                                      would reach the Dock or the menu bar: it would go to another app.
+//   axprobe pixel <in.png> <dx> <dy>  `<r> <g> <b>` (sRGB) of the pixel <dx>,<dy> pixels left of and above <in.png>'s
+//                                      bottom-right corner
 //   axprobe shrink <in.png> <x> <y> <w> <h> <f> <out.png>   pixels <x>,<y> (top left) <w>x<h> of <in.png> in sRGB,
 //                                      each <f>x<f> block averaged into one pixel (a 2x snapshot at a half-scale
 //                                      golden's size: f 4)
@@ -105,6 +107,15 @@ case "tabs" where args.count == 4:
     AXObserverAddNotification(obs!, app, kAXFocusedUIElementChangedNotification as CFString, p)
     CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(obs!), .defaultMode)
     spin(0.5)
+    // Posted keys reach only the active app's key window: wait (at most 5 s) until the app is frontmost, or a launch
+    // that activates late (another app was activating) loses the first Tabs and the walk starts on the window.
+    var waitedFront = 0.0
+    func front() -> Bool {
+      var v: CFTypeRef?
+      return AXUIElementCopyAttributeValue(app, kAXFrontmostAttribute as CFString, &v) == .success && (v as? Bool) == true
+    }
+    while !front() && waitedFront < 5.0 { spin(0.05); waitedFront += 0.05 }
+    if !front() { FileHandle.standardError.write("axprobe tabs: pid \(pid) is not frontmost after 5 s\n".data(using: .utf8)!) }
     for _ in 0..<n {
       p.pointee = false
       CGEvent(keyboardEventSource: nil, virtualKey: 48, keyDown: true)!.postToPid(pid)
@@ -200,6 +211,14 @@ case "drag" where args.count >= 5:
   post(.leftMouseUp, at)
   usleep(200_000)
   CGWarpMouseCursorPosition(home)
+case "pixel" where args.count == 5:
+  let img = readPNG(args[2])
+  let x = img.width - 1 - Int(args[3])!, y = img.height - 1 - Int(args[4])!
+  guard x >= 0, y >= 0, let c = img.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) else { fail("\(args[2]) is \(img.width)x\(img.height) px: no pixel \(args[3]),\(args[4]) from its bottom right") }
+  let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+  ctx.draw(c, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+  let o = ctx.data!.bindMemory(to: UInt8.self, capacity: 4)
+  print("\(o[0]) \(o[1]) \(o[2])")
 case "shrink" where args.count == 9:
   let img = readPNG(args[2])
   let n = args[3...7].map { Int($0)! }
@@ -228,5 +247,5 @@ case "content" where args.count == 6:
   guard ch <= img.height, ch > corner, let c = img.cropping(to: CGRect(x: 0, y: img.height - ch, width: img.width, height: ch - corner)) else { fail("\(args[2]) is \(img.width)x\(img.height) px, not a \(args[3]) points wide window with \(args[4]) of content") }
   writePNG(c, args[5])
 default:
-  fail("usage: axprobe check | tabs <pid> <n> | window <pid> | move <pid> <x>,<y> … | close <pid> | crop <in.png> <x> <y> <w> <h> <ow> <oh> <out.png> | drag <pid> <prefix> <dx>,<dy> … | shrink <in.png> <x> <y> <w> <h> <f> <out.png> | content <in.png> <w> <h> <out.png>", 2)
+  fail("usage: axprobe check | tabs <pid> <n> | window <pid> | move <pid> <x>,<y> … | close <pid> | crop <in.png> <x> <y> <w> <h> <ow> <oh> <out.png> | drag <pid> <prefix> <dx>,<dy> … | pixel <in.png> <dx> <dy> | shrink <in.png> <x> <y> <w> <h> <f> <out.png> | content <in.png> <w> <h> <out.png>", 2)
 }

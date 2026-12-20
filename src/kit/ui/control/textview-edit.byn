@@ -1,0 +1,460 @@
+import kit.platform
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.text
+
+// Spec 018 T7: keys, text, paste, cut, drop, kill and yank become one `TextEditRequest` per user action (R12), one
+// `TextEdit` per caret, sorted and non-overlapping (overlapping deletions of neighbouring carets are merged into one
+// edit owned by both), with the selections before and the view's proposal after. The view never edits: it asks the
+// source (`ITextViewSource.edit`) and keeps the request pending until the matching `textChanged`, whose changes it maps
+// with R9's insertion bias (`TextSelections.map`), or whose `after` it takes. A refused edit (no `textChanged`) leaves
+// everything as it was. Changes unsorted or overlapping are refused and counted (R9's contract). Every key goes to the
+// app first as a `command` (`ITextViewCommands`), named from the 006 table or the raw chord; the view runs its default
+// only when the app does not take it, and only for chords it owns (not undo and redo, which are the app's).
+//
+// Decisions: the proposal is the mapping of the request's own edits taken as changes, so an app that applies them
+// unchanged gets exactly it. A multi-caret copy joins the non-empty selections with "\n" in document order (the set
+// is kept sorted, L045, whatever order the carets were made in); a paste of as many lines as carets puts one line at
+// each in that order, any other count the whole text at each (decision 014). A pending request is dropped by a move or `setSelections`. Composite rows ("insert + move",
+// ⌃O) run their edit and keep the moves after it; `follow` runs them once the request's `textChanged` came (T12b).
+
+/// The app's side of keys (R12): `command` first, true when the app took it.
+public interface ITextViewCommands {
+    bool command(ref this, NodeId view, as string name) uses alloc => false
+}
+
+/// The edit side of a text view: the selections and the pending request.
+public struct TextEditing {
+    public TextSelections selections = TextSelections {}
+    public bool singleLine = false
+    /// The headless clipboard (T12c wires the platform's).
+    public string clipboard = ""
+    public string killBuffer = ""
+    /// `edit` calls made.
+    public i64 requests = 0
+    /// The `command` names sent, last first is not kept: the last one.
+    public string lastCommand = ""
+    bool pending = false
+    u64 pendingRevision = 0
+    bool selects = false
+    bool killing = false
+    List<TextOwnedEdit> owned = List<TextOwnedEdit>()
+    // The request being built.
+    List<TextEdit> edits = List<TextEdit>()
+    List<TextOwnedEdit> owners = List<TextOwnedEdit>()
+    /// The moves of a composite row that wait for its edit's `textChanged`.
+    List<EditCommand> queued = List<EditCommand>()
+
+    /// A view over one caret at `offset`.
+    public static TextEditing caret(at i64 offset) uses alloc => TextEditing { selections: TextSelections.caret(at: offset) }
+
+    /// Whether a request waits for its `textChanged`.
+    public bool isPending => pending
+
+    /// The `command` name of `chord`: its 006 commands joined with " + ", or the chord itself.
+    public string commandName(ref this, string chord) uses alloc {
+        let found = Bindings.lookup(chord, for: selections.convention, singleLine: singleLine)
+        return chord if found.length == 0
+        var names = List<string>()
+        for c in found {
+            names.append(c.name)
+        }
+        return names.joined(by: " + ")
+    }
+
+    /// A key: the app's `command` first; then, untaken, the view's default for a chord it owns. True when the app
+    /// took it or the view did something.
+    public bool key(ref this, string chord, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper, as dyn ref ITextViewCommands app) uses alloc, console, suspend {
+        let name = commandName(chord)
+        lastCommand = name
+        return true if app.command(selections.view, as: name)
+        let found = Bindings.lookup(chord, for: selections.convention, singleLine: singleLine)
+        for c in found {
+            return false if c == .undo || c == .redo
+        }
+        var did = false
+        queued.clear()
+        for k in 0..found.length {
+            let c = found[k]
+            if TextSelections.isMove(c) {
+                pending = false
+                selects = false
+                owned.clear()
+                let moved = selections.run(c, through: source, by: shaper)
+                did = did || moved
+                killing = false
+                break if !moved
+            } else {
+                let ran = run(c, through: source)
+                did = ran || did
+                if ran && pending {
+                    for j in (k + 1)..found.length {
+                        queued.append(found[j]) if TextSelections.isMove(found[j])
+                    }
+                }
+                break
+            }
+        }
+        return did
+    }
+
+    /// Runs the moves a composite row left (⌃O's move back) once its request is answered; a refused request (still
+    /// pending) keeps them until the next key drops them. True when a move ran.
+    public bool follow(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        return false if pending || queued.length == 0
+        var did = false
+        for c in queued {
+            did = selections.run(c, through: source, by: shaper) || did
+        }
+        queued.clear()
+        return did
+    }
+
+    /// Runs edit command `c` as a request. False when it asks nothing.
+    public bool run(ref this, EditCommand c, through dyn ref ITextViewSource source) uses alloc {
+        let wasKilling = killing
+        killing = false
+        switch c {
+            case .deleteBackward: return deleteBy(c, through: source)
+            case .deleteForward: return deleteBy(c, through: source)
+            case .deleteWordBackward: return deleteBy(c, through: source)
+            case .deleteWordForward: return deleteBy(c, through: source)
+            case .deleteToBeginningOfLine or .deleteToBeginningOfParagraph: return deleteBy(c, through: source)
+            case .deleteBackwardByDecomposingPreviousCharacter: return deleteDecomposing(through: source)
+            case .deleteToEndOfParagraph: return kill(through: source, joining: wasKilling)
+            case .insertNewline or .insertLineBreak or .insertNewlineIgnoringFieldEditor:
+                return singleLine ? false : type("\n", through: source)
+            case .insertTab: return singleLine ? false : type("\t", through: source)
+            case .insertTabIgnoringFieldEditor: return type("\t", through: source)
+            case .insertDoubleQuoteIgnoringSubstitution: return type("\"", through: source)
+            case .insertSingleQuoteIgnoringSubstitution: return type("'", through: source)
+            case .insertRightToLeftSlash: return type("/", through: source)
+            case .copy:
+                clipboard = copy(through: source)
+                return false
+            case .cut: return cut(through: source)
+            case .paste: return paste(clipboard, through: source)
+            case .yank: return pasted(killBuffer, through: source, as: EditCause.yank)
+            case .transpose: return transpose(through: source)
+            default: return false
+        }
+    }
+
+    /// Typed text over every selection (R12). A control character or a line or paragraph separator types nothing;
+    /// "\n" types only in a multi-line view.
+    public bool type(ref this, string s, through dyn ref ITextViewSource source) uses alloc => typed(s, through: source, as: EditCause.typing)
+
+    bool typed(ref this, string s, through dyn ref ITextViewSource source, as EditCause cause) uses alloc {
+        let b = s.bytes
+        return false if b.length == 0
+        for i in 0..b.length {
+            return false if TextEditing.rejected(b, at: i, single: singleLine)
+        }
+        begin()
+        for i in 0..selections.items.length {
+            let x = selections.items[i]
+            add(TextSelections.low(x), until: TextSelections.high(x), as: s, for: i)
+        }
+        return send(cause, through: source)
+    }
+
+    /// An IME commit (R15, T10 builds on it).
+    public bool commit(ref this, string s, through dyn ref ITextViewSource source) uses alloc => typed(s, through: source, as: EditCause.imeCommit)
+
+    /// Pastes `s` (line ends made "\n", spaces in a single-line view): one line per caret when it has as many lines
+    /// as there are carets, else the whole text at each.
+    public bool paste(ref this, string s, through dyn ref ITextViewSource source) uses alloc => pasted(s, through: source, as: EditCause.paste)
+
+    bool pasted(ref this, string s, through dyn ref ITextViewSource source, as EditCause cause) uses alloc {
+        return false if s == ""
+        let lines = s.replaced("\r\n", by: "\n").replaced("\r", by: "\n")
+        let flat = singleLine ? lines.replaced("\n", by: " ") : lines
+        var parts = List<string>()
+        for part in flat.parts(by: '\n') {
+            parts.append(part)
+        }
+        let n = selections.items.length
+        let each = n > 1 && parts.length == n
+        begin()
+        for i in 0..n {
+            let x = selections.items[i]
+            add(TextSelections.low(x), until: TextSelections.high(x), as: each ? parts[i] : flat, for: i)
+        }
+        return send(cause, through: source)
+    }
+
+    /// The selected text: every non-empty selection, in document order, joined with "\n".
+    public string copy(ref this, through dyn ref ITextViewSource source) uses alloc {
+        var parts = List<string>()
+        for x in selections.items {
+            continue if x.anchor == x.head
+            parts.append(TextEditing.text(source, for: selections.view, from: TextSelections.low(x), until: TextSelections.high(x)))
+        }
+        return parts.joined(by: "\n")
+    }
+
+    /// Copies and deletes the selections.
+    public bool cut(ref this, through dyn ref ITextViewSource source) uses alloc {
+        return false if !source.editable(selections.view)
+        let s = copy(through: source)
+        return false if s == ""
+        clipboard = s
+        begin()
+        for i in 0..selections.items.length {
+            let x = selections.items[i]
+            add(TextSelections.low(x), until: TextSelections.high(x), as: "", for: i) if x.anchor != x.head
+        }
+        return send(EditCause.cut, through: source)
+    }
+
+    /// Drops the primary selection's text at `target` (an in-view drag, R11): a move deletes it and inserts it there,
+    /// a copy only inserts; afterwards the dropped text is selected. Nothing for a target inside the selection.
+    public bool drop(ref this, at i64 target, bool copying, through dyn ref ITextViewSource source) uses alloc {
+        let m = selections.items[selections.primary]
+        let lo = TextSelections.low(m)
+        let hi = TextSelections.high(m)
+        return false if lo == hi || (target >= lo && target <= hi)
+        let s = TextEditing.text(source, for: selections.view, from: lo, until: hi)
+        begin()
+        let p = selections.primary
+        if target < lo {
+            add(target, until: target, as: s, for: p)
+            add(lo, until: hi, as: "", for: -1) if !copying
+        } else {
+            add(lo, until: hi, as: "", for: -1) if !copying
+            add(target, until: target, as: s, for: p)
+        }
+        selects = true
+        return send(EditCause.drop, through: source)
+    }
+
+    /// Deletes each selection, or for a caret the range `c` names (grapheme, word, line start).
+    bool deleteBy(ref this, EditCommand c, through dyn ref ITextViewSource source) uses alloc {
+        begin()
+        for i in 0..selections.items.length {
+            let x = selections.items[i]
+            var lo = TextSelections.low(x)
+            var hi = TextSelections.high(x)
+            if lo == hi {
+                let h = x.head
+                if c == .deleteBackward {
+                    lo = selections.clusterBefore(h, through: source)
+                } else if c == .deleteForward {
+                    hi = selections.clusterAfter(h, through: source)
+                } else if c == .deleteWordBackward {
+                    lo = selections.wordBefore(h, through: source)
+                } else if c == .deleteWordForward {
+                    hi = selections.wordAfter(h, through: source)
+                } else {
+                    let start = source.lineStart(selections.view, at: source.lineOf(selections.view, at: h))
+                    lo = h > start || h == 0 ? start : selections.clusterBefore(h, through: source)
+                }
+            }
+            add(lo, until: hi, as: "", for: i) if lo < hi
+        }
+        return send(EditCause.delete, through: source)
+    }
+
+    /// ⌃⌫: deletes each selection, or before a caret the last scalar of the canonical decomposition of the scalar
+    /// there, keeping the rest (é gives e), as the text field and NSTextView do (`Decomposition.before`).
+    bool deleteDecomposing(ref this, through dyn ref ITextViewSource source) uses alloc {
+        begin()
+        for i in 0..selections.items.length {
+            let x = selections.items[i]
+            let lo = TextSelections.low(x)
+            let hi = TextSelections.high(x)
+            if lo < hi {
+                add(lo, until: hi, as: "", for: i)
+                continue
+            }
+            let from = selections.clusterBefore(hi, through: source)
+            continue if from >= hi
+            let t = TextEditing.text(source, for: selections.view, from: from, until: hi)
+            let d = Decomposition.before(t.bytes, at: t.bytes.length)
+            add(from + d.start, until: hi, as: d.text, for: i)
+        }
+        return send(EditCause.delete, through: source)
+    }
+
+    /// Kills to each paragraph's end (or the selection) into the kill buffer, appended when the last command killed.
+    bool kill(ref this, through dyn ref ITextViewSource source, bool joining) uses alloc {
+        return false if !source.editable(selections.view)
+        begin()
+        var cut = List<string>()
+        let n = source.length(selections.view)
+        for i in 0..selections.items.length {
+            let x = selections.items[i]
+            let lo = TextSelections.low(x)
+            var hi = TextSelections.high(x)
+            if lo == hi {
+                let end = selections.endOf(source.lineOf(selections.view, at: lo), through: source)
+                hi = lo < end || lo == n ? end : selections.clusterAfter(lo, through: source)
+            }
+            continue if lo >= hi
+            cut.append(TextEditing.text(source, for: selections.view, from: lo, until: hi))
+            add(lo, until: hi, as: "", for: i)
+        }
+        return false if cut.length == 0
+        let killed = cut.joined(by: "\n")
+        killBuffer = joining ? $"{killBuffer}{killed}" : killed
+        killing = true
+        return send(EditCause.kill, through: source)
+    }
+
+    /// Swaps the clusters around each caret (at a line's end the two before it).
+    bool transpose(ref this, through dyn ref ITextViewSource source) uses alloc {
+        begin()
+        let n = source.length(selections.view)
+        var i64 last = 0
+        for i in 0..selections.items.length {
+            let x = selections.items[i]
+            continue if x.anchor != x.head
+            var mid = x.head
+            let line = source.lineOf(selections.view, at: mid)
+            let lineStart = source.lineStart(selections.view, at: line)
+            let lineEnd = selections.endOf(line, through: source)
+            if mid == n || mid == lineEnd {
+                continue if mid <= lineStart
+                mid = selections.clusterBefore(mid, through: source)
+            }
+            continue if mid <= lineStart || mid >= lineEnd
+            let start = selections.clusterBefore(mid, through: source)
+            let end = selections.clusterAfter(mid, through: source)
+            continue if start < last || start < lineStart || end > lineEnd
+            let a = TextEditing.text(source, for: selections.view, from: start, until: mid)
+            let b = TextEditing.text(source, for: selections.view, from: mid, until: end)
+            add(start, until: end, as: $"{b}{a}", for: i)
+            last = end
+        }
+        return send(EditCause.transpose, through: source)
+    }
+
+    void begin(ref this) {
+        selections.forget()
+        edits.clear()
+        owners.clear()
+        selects = false
+    }
+
+    /// Adds an edit for selection `owner` (-1: none), merging it into the edits it overlaps.
+    void add(ref this, i64 start, until i64 end, as string s, for i64 owner) uses alloc {
+        var lo = start
+        var hi = end
+        var t = s
+        while edits.length > 0 {
+            let e = edits[edits.length - 1]
+            // A non-empty range overlapping the last one (or one starting at the same place) is merged.
+            break if !(lo < e.until && e.start < hi) && !(lo == e.start && hi == e.until && lo == hi)
+            lo = e.start < lo ? e.start : lo
+            hi = e.until > hi ? e.until : hi
+            t = $"{e.text}{t}"
+            let _ = edits.removeLast()
+        }
+        edits.append(TextEdit { start: lo, until: hi, text: t })
+        var k = owners.length - 1
+        while k >= 0 && owners[k].start >= lo {
+            owners[k] = TextOwnedEdit { start: lo, until: hi, owner: owners[k].owner }
+            k -= 1
+        }
+        owners.append(TextOwnedEdit { start: lo, until: hi, owner: owner }) if owner >= 0
+    }
+
+    /// Sends the edits built as one request with the selections before and the proposal after.
+    bool send(ref this, EditCause cause, through dyn ref ITextViewSource source) uses alloc {
+        return false if edits.length == 0 || !source.editable(selections.view)
+        var changes = List<TextChange>()
+        for e in edits {
+            changes.append(TextChange { start: e.start, oldUntil: e.until, newLength: e.text.bytes.length })
+        }
+        var proposal = selections.copy()
+        proposal.shift(changes.span, by: owners.span, selects: selects)
+        var request = TextEditRequest { edits: edits.copy(), cause: cause, before: selections.items.copy(), after: proposal.items.copy() }
+        owned = owners.copy()
+        pending = true
+        pendingRevision = source.revision(selections.view)
+        requests += 1
+        source.edit(selections.view, as: ref request)
+        return true
+    }
+
+    /// The app's report (R9): `after` taken when given, else the selections mapped through `changes` with the pending
+    /// request's edits. False, and the selections only snapped, for changes unsorted or overlapping.
+    public bool textChanged(ref this, ReadOnlySpan<TextChange> changes, as List<Selection>? after, through dyn ref ITextViewSource source) uses alloc {
+        let mine = pending && source.revision(selections.view) == pendingRevision + 1
+        pending = false
+        let useSelects = mine && selects
+        selects = false
+        if !TextSelections.isOrdered(changes) {
+            owned.clear()
+            selections.refused += 1
+            selections.snap(through: source)
+            return false
+        }
+        if let a = after {
+            owned.clear()
+            selections.set(to: a, at: selections.primary, through: source)
+            return true
+        }
+        let none = List<TextOwnedEdit>()
+        let ok = selections.map(changes, by: mine ? owned.span : none.span, through: source, selects: useSelects)
+        owned.clear()
+        return ok
+    }
+
+    /// `textChanged` without the source (`Ui.textChanged`): the changes are the pending request's if one waits; the
+    /// snap to the new text waits for the frame. False for changes unsorted or overlapping (counted in `refused`).
+    public bool shifted(ref this, ReadOnlySpan<TextChange> changes, as List<Selection>? after) uses alloc {
+        let mine = pending
+        pending = false
+        let useSelects = mine && selects
+        selects = false
+        if !TextSelections.isOrdered(changes) {
+            owned.clear()
+            queued.clear()
+            selections.refused += 1
+            return false
+        }
+        if let a = after {
+            owned.clear()
+            selections.items = a.copy()
+            selections.primary = 0 if selections.primary >= a.length
+            selections.normalize()
+            return true
+        }
+        let none = List<TextOwnedEdit>()
+        selections.shift(changes, by: mine ? owned.span : none.span, selects: useSelects)
+        owned.clear()
+        return true
+    }
+
+    /// Forgets a pending request and its moves (the app set the selections).
+    public void dropPending(ref this) {
+        pending = false
+        selects = false
+        owned.clear()
+        queued.clear()
+    }
+
+    /// `setSelections` (R8): drops a pending request.
+    public void setSelections(ref this, to List<Selection> list, at i64 main, through dyn ref ITextViewSource source) uses alloc {
+        pending = false
+        selects = false
+        owned.clear()
+        selections.set(to: list, at: main, through: source)
+    }
+
+    /// Bytes `[from, until)` of `source` as text.
+    static string text(dyn ref ITextViewSource source, for NodeId view, from i64 start, until i64 end) uses alloc {
+        var got = List<u8>()
+        source.read(view, from: start, until: end, to: ref got)
+        return Utf8.tryDecode(got.span) ?? ""
+    }
+
+    /// Whether byte `i` of `b` starts a character typing refuses: a control ("\n" only in a single-line view, tab
+    /// allowed), or U+0085, U+2028, U+2029.
+    static bool rejected(ReadOnlySpan<u8> b, at i64 i, bool single) {
+        return true if (b[i] < 0x20 && b[i] != 9 && (b[i] != 10 || single)) || b[i] == 0x7f
+        return true if b[i] == 0xc2 && i + 1 < b.length && b[i + 1] == 0x85
+        return b[i] == 0xe2 && i + 2 < b.length && b[i + 1] == 0x80 && (b[i + 2] == 0xa8 || b[i + 2] == 0xa9)
+    }
+}

@@ -1,0 +1,786 @@
+// Spec 017 T8a: the sort keys `GridOrder` reads (R45, L054). Keys are typed and columnar: a number column holds one
+// order-preserving `u64` a row (`i64` with its sign bit flipped, `f64` mapped, a code as the app's rank); a text column
+// holds ICU sort-key bytes in an arena with `i32` offsets and the key's first 8 bytes as a `u64` prefix. Keys live in
+// chunks of at most 65,536 rows: the app fills its open chunk and freezes it (into an `Arc`, never written again) when
+// full, at each 100 ms tick while rows stream, and when the stream ends; `GridOrder` reads frozen chunks only. A block
+// table (one entry a 4,096-row block) finds a row's chunk in O(1).
+//
+// Text keys (R45, decision): ICU sort keys from the system's ICU (`libicucore` on macOS, through the declarations
+// below; Apple ships no ICU headers), with the given locale, numeric collation on and strength secondary, then the
+// key's own 0 terminator, a `0x01` byte and the NFC UTF-8 of the text, so equal keys mean equal NFC texts (L054).
+// TODO(017 T29/T30): Linux (`libicuuc`/`libicui18n`, versioned symbols) and Windows (`icu.dll`) are not declared
+// yet; there a text key is the UTF-8 bytes, a 0, `0x01` and the bytes again (byte order, no collation).
+
+/// Rows a key chunk holds at most (R45).
+const i64 gridChunkRows = 65536
+
+/// Rows in one block of a column's chunk table (R45).
+const i64 gridBlockRows = 4096
+
+/// ICU's attribute and value numbers (ucol.h): `UCOL_NUMERIC_COLLATION`, `UCOL_STRENGTH`, `UCOL_ON`, `UCOL_SECONDARY`.
+const i32 gridIcuNumeric = 7
+const i32 gridIcuStrength = 5
+const i32 gridIcuOn = 17
+const i32 gridIcuSecondary = 1
+
+comptime if Target.os is .macos {
+    @link("icucore")
+    extern c {
+        c_void*? ucol_open(readonly u8* loc, c_int* status)
+        void ucol_setAttribute(c_void* coll, c_int attr, c_int value, c_int* status)
+        c_int ucol_getSortKey(c_void* coll, readonly u16* source, c_int length, u8* result, c_int resultLength)
+        c_int ucol_strcoll(c_void* coll, readonly u16* a, c_int alen, readonly u16* b, c_int blen)
+        c_void*? unorm2_getNFCInstance(c_int* status)
+        c_int unorm2_normalize(c_void* norm, readonly u16* src, c_int length, u16* dest, c_int capacity, c_int* status)
+    }
+}
+
+/// The order-preserving `u64` of each key type (R45): unsigned order of the result is the key's order.
+public struct GridKeyBits {
+    /// `v` with its sign bit flipped.
+    public static u64 of(i64 v) => v >= 0 ? u64(v) | 0x8000000000000000 : u64(v + 9223372036854775807) + 1
+
+    /// `v`'s bits, negatives inverted and positives with the sign bit set: −∞ < … < −0 < +0 < … < +∞ < NaN.
+    public static u64 real(f64 v) {
+        var u64 b = 0
+        unsafe because "an f64 and a u64 are both 8 plain bytes" {
+            b = bitcast<u64>(v)
+        }
+        return (b >> 63) == 1 ? ~b : b | 0x8000000000000000
+    }
+}
+
+/// A text collator (R45): ICU opened once with the locale, numeric collation on and strength secondary, plus the
+/// reused buffers a key is built in, so a key costs no string.
+public struct GridCollator {
+    i64 handle = 0
+    i64 norm = 0
+    List<u16> units = List<u16>()
+    List<u16> nfc = List<u16>()
+    List<u8> key = List<u8>()
+    List<u16> other = List<u16>()
+
+    /// A collator for ICU locale id `locale` ("" for ICU's default, `en`, `ar`, `fr_CA`); null when ICU refuses it.
+    public static GridCollator? open(string locale) uses alloc {
+        var c = GridCollator {}
+        comptime if Target.os is .macos {
+            var st = [c_int(0)]
+            var name = List<u8>()
+            for b in locale.bytes {
+                name.append(b)
+            }
+            name.append(0)
+            unsafe because "name is NUL-terminated and st is one c_int; ICU writes only the status" {
+                let coll = ucol_open(name.span.pointer, st.mutableSpan().pointer) ?? return null
+                return null if i32(st[0]) > 0
+                ucol_setAttribute(coll, c_int(gridIcuNumeric), c_int(gridIcuOn), st.mutableSpan().pointer)
+                ucol_setAttribute(coll, c_int(gridIcuStrength), c_int(gridIcuSecondary), st.mutableSpan().pointer)
+                return null if i32(st[0]) > 0
+                let n = unorm2_getNFCInstance(st.mutableSpan().pointer) ?? return null
+                c.handle = bitcast<i64>(coll)
+                c.norm = bitcast<i64>(n)
+            }
+        }
+        return c
+    }
+
+    /// Whether the keys are ICU's (false: the byte-order fallback of other systems).
+    public bool isCollating() => handle != 0
+
+    /// Appends `s`'s text key to `arena` (ICU key with its 0, `0x01`, the NFC UTF-8) and returns its length.
+    public i64 put(ref this, string s, to ref List<u8> arena) uses alloc {
+        let start = arena.length
+        if handle == 0 {
+            arena.appendAll(s.bytes)
+            arena.append(0)
+            arena.append(1)
+            arena.appendAll(s.bytes)
+            return arena.length - start
+        }
+        gridUtf16(s, to: ref units)
+        this.normalize()
+        comptime if Target.os is .macos {
+            var cap = key.length
+            if cap < 64 {
+                gridGrowBytes(ref key, to: 64)
+                cap = key.length
+            }
+            while true {
+                var i64 n = 0
+                unsafe because "nfc holds its length in units; key holds cap bytes, ICU writes at most cap" {
+                    n = i64(ucol_getSortKey(bitcast<c_void*>(handle), nfc.span.pointer, c_int(i32(nfc.length)), key.mutableSpan().pointer, c_int(i32(cap))))
+                }
+                if n > cap {
+                    gridGrowBytes(ref key, to: n * 2)
+                    cap = key.length
+                    continue
+                }
+                for i in 0..n {
+                    arena.append(key[i])
+                }
+                break
+            }
+        }
+        arena.append(1)
+        gridUtf8(ref nfc, to: ref arena)
+        return arena.length - start
+    }
+
+    /// The sign of ICU's comparison of `a` and `b` under this collator (`ucol_strcoll`), the oracle of L054; the
+    /// fallback compares bytes.
+    public i64 compare(ref this, string a, to string b) uses alloc {
+        if handle == 0 {
+            return gridCompareBytes(a.bytes, to: b.bytes)
+        }
+        var i64 r = 0
+        gridUtf16(a, to: ref units)
+        gridUtf16(b, to: ref other)
+        comptime if Target.os is .macos {
+            unsafe because "both buffers hold their lengths in units" {
+                r = i64(ucol_strcoll(bitcast<c_void*>(handle), units.span.pointer, c_int(i32(units.length)), other.span.pointer, c_int(i32(other.length))))
+            }
+        }
+        return r < 0 ? -1 : r > 0 ? 1 : 0
+    }
+
+    /// The NFC UTF-8 bytes of `s` appended to `made` (the fallback appends `s`).
+    public void nfcBytes(ref this, string s, to ref List<u8> made) uses alloc {
+        if handle == 0 {
+            made.appendAll(s.bytes)
+            return
+        }
+        gridUtf16(s, to: ref units)
+        this.normalize()
+        gridUtf8(ref nfc, to: ref made)
+    }
+
+    /// `units` normalized to NFC into `nfc`.
+    void normalize(ref this) uses alloc {
+        comptime if Target.os is .macos {
+            var cap = units.length * 3 + 8
+            while true {
+                gridGrowUnits(ref nfc, to: cap)
+                var st = [c_int(0)]
+                var i64 n = 0
+                unsafe because "units holds its length; nfc holds cap units, ICU writes at most cap" {
+                    n = i64(unorm2_normalize(bitcast<c_void*>(norm), units.span.pointer, c_int(i32(units.length)), nfc.mutableSpan().pointer, c_int(i32(cap)), st.mutableSpan().pointer))
+                }
+                if i32(st[0]) == 15 || n > cap {
+                    // U_BUFFER_OVERFLOW_ERROR
+                    cap = n + 8
+                    continue
+                }
+                nfc.remove(from: n, until: nfc.length)
+                break
+            }
+        }
+    }
+}
+
+/// `bytes` holding at least `n` bytes.
+void gridGrowBytes(ref List<u8> bytes, to i64 n) uses alloc {
+    bytes.reserve(n - bytes.length) if n > bytes.length
+    while bytes.length < n {
+        bytes.append(0)
+    }
+}
+
+/// `units` holding exactly `n` units, reusing its storage.
+void gridGrowUnits(ref List<u16> units, to i64 n) uses alloc {
+    if units.length > n {
+        units.remove(from: n, until: units.length)
+    }
+    units.reserve(n - units.length) if n > units.length
+    while units.length < n {
+        units.append(0)
+    }
+}
+
+/// `s` as UTF-16 into `units` (emptied first).
+void gridUtf16(string s, to ref List<u16> units) uses alloc {
+    units.remove(from: 0, until: units.length)
+    let b = s.bytes
+    var i64 i = 0
+    while i < b.length {
+        let lead = u32(b[i])
+        let i64 n = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4
+        var u32 c = n == 1 ? lead : n == 2 ? lead & 0x1f : n == 3 ? lead & 0x0f : lead & 0x07
+        for k in 1..n {
+            c = (c << 6) | (u32(b[i + k]) & 0x3f)
+        }
+        if c >= 0x10000 {
+            units.append(u16(0xd800 + ((c - 0x10000) >> 10)))
+            units.append(u16(0xdc00 + ((c - 0x10000) & 0x3ff)))
+        } else {
+            units.append(u16(c))
+        }
+        i += n
+    }
+}
+
+/// UTF-16 `units` appended to `made` as UTF-8.
+void gridUtf8(ref List<u16> units, to ref List<u8> made) uses alloc {
+    var i64 i = 0
+    let n = units.length
+    while i < n {
+        var c = u32(units[i])
+        if c >= 0xd800 && c < 0xdc00 && i + 1 < n {
+            c = 0x10000 + ((c - 0xd800) << 10) + (u32(units[i + 1]) - 0xdc00)
+            i += 1
+        }
+        if c < 0x80 {
+            made.append(u8(c))
+        } else if c < 0x800 {
+            made.append(u8(0xc0 | (c >> 6)))
+            made.append(u8(0x80 | (c & 0x3f)))
+        } else if c < 0x10000 {
+            made.append(u8(0xe0 | (c >> 12)))
+            made.append(u8(0x80 | ((c >> 6) & 0x3f)))
+            made.append(u8(0x80 | (c & 0x3f)))
+        } else {
+            made.append(u8(0xf0 | (c >> 18)))
+            made.append(u8(0x80 | ((c >> 12) & 0x3f)))
+            made.append(u8(0x80 | ((c >> 6) & 0x3f)))
+            made.append(u8(0x80 | (c & 0x3f)))
+        }
+        i += 1
+    }
+}
+
+/// The sign of the byte comparison of `a` and `b` (a prefix sorts first).
+i64 gridCompareBytes(ReadOnlySpan<u8> a, to ReadOnlySpan<u8> b) {
+    let n = a.length < b.length ? a.length : b.length
+    for i in 0..n {
+        if a[i] != b[i] {
+            return a[i] < b[i] ? -1 : 1
+        }
+    }
+    return a.length < b.length ? -1 : a.length > b.length ? 1 : 0
+}
+
+/// One chunk of a number key column (R45): rows `first..<first + keys.length`, one order-preserving `u64` each
+/// (`GridKeyBits`), with the least and greatest kept as rows are added.
+public struct GridNumberChunk {
+    public i64 first = 0
+    public List<u64> keys = List<u64>()
+    public u64 low = 0xFFFFFFFFFFFFFFFF
+    public u64 high = 0
+
+    /// Rows in the chunk.
+    public i64 rows() => keys.length
+
+    /// Whether the chunk holds its most rows.
+    public bool full() => keys.length >= gridChunkRows
+
+    /// Adds a row's key (already order-preserving: `GridKeyBits.of`, `GridKeyBits.real`, or a code's rank).
+    public void add(ref this, u64 bits) uses alloc {
+        keys.append(bits)
+        low = bits if bits < low
+        high = bits if bits > high
+    }
+}
+
+/// One chunk of a text key column (R45): each row's key bytes in `arena` from `offsets[i]` to `offsets[i + 1]`, its
+/// first 8 bytes big-endian in `prefix`, and at freeze the length of the key prefix every row of the chunk shares and
+/// the least and greatest `prefix` (the chunk's key bound, decision 009).
+public struct GridTextChunk {
+    public i64 first = 0
+    public List<u8> arena = List<u8>()
+    public List<i32> offsets = List<i32>()
+    public List<u64> prefix = List<u64>()
+    public i64 common = 0
+    public u64 domPfx = 0
+    public i64 domSkip = 0
+    public i64 domRef = -1
+    public List<u64> domTail = List<u64>()
+    public u64 low = 0xFFFFFFFFFFFFFFFF
+    public u64 high = 0
+
+    /// Rows in the chunk.
+    public i64 rows() => prefix.length
+
+    /// Whether the chunk holds its most rows.
+    public bool full() => prefix.length >= gridChunkRows
+
+    /// Adds `s`'s key, made by `c`.
+    public void add(ref this, string s, by ref GridCollator c) uses alloc {
+        offsets.append(0) if offsets.length == 0
+        let from = arena.length
+        let _ = c.put(s, to: ref arena)
+        offsets.append(i32(arena.length))
+        prefix.append(gridPrefixAt(arena, from: from, until: arena.length, at: 0))
+    }
+
+    /// Sets `common`, the key bytes every row shares, the dominant shared prefix (`domPfx`, `domSkip`, `domTail`)
+    /// when a chunk's rows mostly share >= 8 bytes, and the bound `low`/`high` (done once, at freeze).
+    public void settle(ref this) uses alloc {
+        let n = this.rows()
+        low = 0xFFFFFFFFFFFFFFFF
+        high = 0
+        for i in 0..n {
+            let p = prefix[i]
+            low = p if p < low
+            high = p if p > high
+        }
+        domPfx = 0
+        domSkip = 0
+        domRef = -1
+        domTail.remove(from: 0, until: domTail.length)
+        if n == 0 {
+            common = 0
+            return
+        }
+        var i64 len = i64(offsets[1] - offsets[0])
+        var r = 1
+        while r < n && len > 0 {
+            let a = i64(offsets[r])
+            let alen = i64(offsets[r + 1]) - a
+            len = alen if alen < len
+            var k = 0
+            while k < len && arena[k] == arena[a + k] {
+                k += 1
+            }
+            len = k
+            r += 1
+        }
+        common = len
+        // Find a dominant 8-byte prefix if at least two sample rows share one (handles chunks with a few outliers).
+        if n >= 4 {
+            let p0 = prefix[0]
+            let p1 = prefix[n / 4]
+            let p2 = prefix[n / 2]
+            let p3 = prefix[(3 * n) / 4]
+            var found = false
+            var u64 cand = 0
+            if p1 == p2 || p1 == p3 {
+                cand = p1
+                found = true
+            } else if p2 == p3 || p2 == p0 {
+                cand = p2
+                found = true
+            } else if p0 == p1 || p0 == p3 {
+                cand = p0
+                found = true
+            }
+            if found {
+                var refRow = -1
+                var i64 dlen = 0
+                var i64 refFrom = 0
+                for i in 0..n {
+                    continue if prefix[i] != cand
+                    let a = i64(offsets[i])
+                    let alen = i64(offsets[i + 1]) - a
+                    if refRow < 0 {
+                        refRow = i
+                        refFrom = a
+                        dlen = alen
+                    } else {
+                        dlen = alen if alen < dlen
+                        var k = 0
+                        while k < dlen && arena[refFrom + k] == arena[a + k] {
+                            k += 1
+                        }
+                        dlen = k
+                        break if dlen < 8
+                    }
+                }
+                if refRow >= 0 && dlen >= 8 {
+                    domPfx = cand
+                    domSkip = dlen
+                    domRef = refRow
+                    domTail.reserve(n)
+                    for i in 0..n {
+                        if prefix[i] == cand {
+                            domTail.append(gridPrefixAt(arena, from: i64(offsets[i]), until: i64(offsets[i + 1]), at: dlen))
+                        } else {
+                            domTail.append(0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Row `i`'s (chunk-local) key length.
+    public i64 length(at i64 i) => i64(offsets[i + 1] - offsets[i])
+
+    /// The 8 key bytes of row `i` from byte `skip`, big-endian, zero past the key's end.
+    public u64 bytesAt(at i64 i, from i64 skip) => gridPrefixAt(arena, from: i64(offsets[i]), until: i64(offsets[i + 1]), at: skip)
+}
+
+/// The sign of the comparison of `x[fx..<ex]` with `y[fy..<ey]` (one span read a byte, no list lookups).
+i64 gridCompareSpans(ReadOnlySpan<u8> x, to ReadOnlySpan<u8> y, from i64 fx, until i64 ex, at i64 fy, by i64 ey) {
+    let la = ex - fx
+    let lb = ey - fy
+    let n = la < lb ? la : lb
+    for k in 0..n {
+        let p = x[fx + k]
+        let q = y[fy + k]
+        if p != q {
+            return p < q ? -1 : 1
+        }
+    }
+    return la < lb ? -1 : la > lb ? 1 : 0
+}
+
+/// Whether `x[from..<from + n]` equals `y[at..<at + n]`.
+bool gridSame(ReadOnlySpan<u8> x, to ReadOnlySpan<u8> y, from i64 fx, at i64 fy, until i64 n) {
+    for k in 0..n {
+        return false if x[fx + k] != y[fy + k]
+    }
+    return true
+}
+
+/// The 8 bytes of `arena[from..<until]` from offset `skip`, big-endian, zero past the end.
+u64 gridPrefixAt(ReadOnlySpan<u8> arena, from i64 from, until i64 until, at i64 skip) {
+    var u64 v = 0
+    var p = from + skip
+    for k in 0..8 {
+        v = v << 8
+        if p < until {
+            v = v | u64(arena[p])
+        }
+        p += 1
+        let _ = k
+    }
+    return v
+}
+
+/// A number key column as `GridOrder` holds it (R45): frozen chunks shared with the app, and the block table.
+public struct GridNumberColumn {
+    public List<Arc<GridNumberChunk>> chunks = List<Arc<GridNumberChunk>>()
+    List<i32> blocks = List<i32>()
+    public i64 rows = 0
+    public u64 low = 0xFFFFFFFFFFFFFFFF
+    public u64 high = 0
+
+    /// Freezes `chunk` (which must start at `rows`) and adds it.
+    public void freeze(ref this, move GridNumberChunk chunk) uses alloc {
+        let n = chunk.rows()
+        return if n == 0
+        low = chunk.low if chunk.low < low
+        high = chunk.high if chunk.high > high
+        chunks.append(Arc(move chunk))
+        rows += n
+        gridBlocksTo(ref blocks, to: rows, for: chunks.length - 1)
+    }
+
+    /// Another handle to the same frozen chunks (the app keeps its own).
+    public GridNumberColumn share(ref this) uses alloc {
+        var c = GridNumberColumn { rows: rows, low: low, high: high }
+        for i in 0..chunks.length {
+            c.chunks.append(chunks[i].share())
+        }
+        c.blocks.appendAll(blocks)
+        return c
+    }
+
+    /// This handle made another handle to `src`'s chunks (as `share`), reusing its own lists: chunks frozen since and
+    /// chunks a key change replaced are taken, nothing is copied (R48).
+    public void adopt(ref this, from ref GridNumberColumn src) uses alloc {
+        for i in 0..src.chunks.length {
+            if i < chunks.length {
+                chunks[i] = src.chunks[i].share()
+            } else {
+                chunks.append(src.chunks[i].share())
+            }
+        }
+        while chunks.length > src.chunks.length {
+            let _ = chunks.removeLast()
+        }
+        blocks.remove(from: 0, until: blocks.length)
+        blocks.appendAll(src.blocks)
+        rows = src.rows
+        low = src.low
+        high = src.high
+    }
+
+    /// Row `r`'s key is now `bits` (a key change, R48). Frozen chunks are shared, so its chunk is copied with the new
+    /// key and the copy replaces it; the old chunk is abandoned once no handle holds it (Bayān 0.5.6 frees nothing:
+    /// ≤ 8 B × 65,536 rows a change). The column's bound only widens.
+    public void set(ref this, at i64 r, to u64 bits) uses alloc {
+        let k = this.chunkOf(at: r)
+        let old = chunks[k].share()
+        var c = GridNumberChunk { first: old.value.first }
+        c.keys.reserve(old.value.keys.length)
+        for i in 0..old.value.keys.length {
+            c.add(i == r - old.value.first ? bits : old.value.keys[i])
+        }
+        chunks[k] = Arc(move c)
+        low = bits if bits < low
+        high = bits if bits > high
+    }
+
+    /// Rows `at[i]` get keys `to[i]` (key changes in a batch, R48): each touched chunk is copied once with all its
+    /// changes. O(touched chunks × (chunk rows + changes)).
+    public void setRows(ref this, at ref List<i64> rows, to ref List<u64> bits) uses alloc {
+        var done = List<i64>()
+        for i in 0..rows.length {
+            let k = this.chunkOf(at: rows[i])
+            var seen = false
+            for d in done {
+                seen = seen || d == k
+            }
+            continue if seen
+            done.append(k)
+            let old = chunks[k].share()
+            let first = old.value.first
+            let end = first + old.value.keys.length
+            var c = GridNumberChunk { first: first }
+            c.keys.reserve(old.value.keys.length)
+            for x in 0..old.value.keys.length {
+                c.keys.append(old.value.keys[x])
+            }
+            for j in i..rows.length {
+                let r = rows[j]
+                if r >= first && r < end {
+                    c.keys[r - first] = bits[j]
+                }
+            }
+            for x in 0..c.keys.length {
+                c.low = c.keys[x] if c.keys[x] < c.low
+                c.high = c.keys[x] if c.keys[x] > c.high
+            }
+            low = c.low if c.low < low
+            high = c.high if c.high > high
+            chunks[k] = Arc(move c)
+        }
+    }
+
+    /// The chunk holding row `r`.
+    public i64 chunkOf(at i64 r) {
+        var k = i64(blocks[r / gridBlockRows])
+        while chunks[k].value.first + chunks[k].value.keys.length <= r {
+            k += 1
+        }
+        return k
+    }
+
+    /// Row `r`'s key bits.
+    public u64 key(at i64 r) {
+        let k = this.chunkOf(at: r)
+        return chunks[k].value.keys[r - chunks[k].value.first]
+    }
+}
+
+/// A text key column as `GridOrder` holds it (R45).
+public struct GridTextColumn {
+    public List<Arc<GridTextChunk>> chunks = List<Arc<GridTextChunk>>()
+    List<i32> blocks = List<i32>()
+    public i64 rows = 0
+    /// The key bytes every row of every chunk shares.
+    public i64 common = 0
+
+    /// Freezes `chunk` (which must start at `rows`) and adds it.
+    public void freeze(ref this, move GridTextChunk fresh) uses alloc {
+        var chunk = move fresh
+        let n = chunk.rows()
+        return if n == 0
+        chunk.settle()
+        var c = chunk.common
+        if chunks.length > 0 {
+            c = c < common ? c : common
+            // Shared with the column's first key too.
+            let a = chunks[0].value.offsets[0]
+            let alen = i64(chunks[0].value.offsets[1] - a)
+            let blen = chunk.length(at: 0)
+            var k = 0
+            while k < c && k < alen && k < blen && chunks[0].value.arena[i64(a) + k] == chunk.arena[k] {
+                k += 1
+            }
+            c = k
+        }
+        common = c
+        chunks.append(Arc(move chunk))
+        rows += n
+        gridBlocksTo(ref blocks, to: rows, for: chunks.length - 1)
+    }
+
+    /// Another handle to the same frozen chunks (the app keeps its own).
+    public GridTextColumn share(ref this) uses alloc {
+        var c = GridTextColumn { rows: rows, common: common }
+        for i in 0..chunks.length {
+            c.chunks.append(chunks[i].share())
+        }
+        c.blocks.appendAll(blocks)
+        return c
+    }
+
+    /// `GridNumberColumn.adopt` for text.
+    public void adopt(ref this, from ref GridTextColumn src) uses alloc {
+        for i in 0..src.chunks.length {
+            if i < chunks.length {
+                chunks[i] = src.chunks[i].share()
+            } else {
+                chunks.append(src.chunks[i].share())
+            }
+        }
+        while chunks.length > src.chunks.length {
+            let _ = chunks.removeLast()
+        }
+        blocks.remove(from: 0, until: blocks.length)
+        blocks.appendAll(src.blocks)
+        rows = src.rows
+        common = src.common
+    }
+
+    /// Row `r`'s key is now `s`'s, made by `c` (a rename, R48): its chunk is copied with the new key, settled, and
+    /// replaces it (the old one is abandoned on Bayān 0.5.6: its arena, offsets and prefixes); `common` is redone.
+    public void set(ref this, at i64 r, to string s, by ref GridCollator c) uses alloc {
+        let k = this.chunkOf(at: r)
+        let old = chunks[k].share()
+        let local = r - old.value.first
+        var fresh = GridTextChunk { first: old.value.first }
+        let n = old.value.prefix.length
+        fresh.arena.reserve(old.value.arena.length + 64)
+        fresh.offsets.reserve(n + 1)
+        fresh.prefix.reserve(n)
+        for i in 0..n {
+            if i == local {
+                fresh.add(s, by: ref c)
+                continue
+            }
+            fresh.offsets.append(0) if fresh.offsets.length == 0
+            let from = fresh.arena.length
+            for p in i64(old.value.offsets[i])..i64(old.value.offsets[i + 1]) {
+                fresh.arena.append(old.value.arena[p])
+            }
+            fresh.offsets.append(i32(fresh.arena.length))
+            fresh.prefix.append(gridPrefixAt(fresh.arena, from: from, until: fresh.arena.length, at: 0))
+        }
+        fresh.settle()
+        chunks[k] = Arc(move fresh)
+        // The bytes every key shares: each chunk's own, cut to what its first key shares with the column's first.
+        var cm = chunks[0].value.common
+        let a = i64(chunks[0].value.offsets[0])
+        let alen = i64(chunks[0].value.offsets[1]) - a
+        for q in 1..chunks.length {
+            cm = chunks[q].value.common if chunks[q].value.common < cm
+            let b = i64(chunks[q].value.offsets[0])
+            let blen = i64(chunks[q].value.offsets[1]) - b
+            var x = 0
+            while x < cm && x < alen && x < blen && chunks[0].value.arena[a + x] == chunks[q].value.arena[b + x] {
+                x += 1
+            }
+            cm = x
+        }
+        common = cm
+    }
+
+    /// The chunk holding row `r`.
+    public i64 chunkOf(at i64 r) {
+        var k = i64(blocks[r / gridBlockRows])
+        while chunks[k].value.first + chunks[k].value.prefix.length <= r {
+            k += 1
+        }
+        return k
+    }
+
+    /// Merges runs of chunks under one block's rows into single chunks (the small chunks frozen at ticks, R45), so
+    /// a lookup probes at most one chunk past its block's entry. The small chunks are abandoned (Bayān 0.5.6 frees
+    /// nothing). Returns the chunks merged away.
+    public i64 coalesce(ref this) uses alloc {
+        var merged = List<Arc<GridTextChunk>>()
+        var i64 gone = 0
+        var i64 i = 0
+        let n = chunks.length
+        while i < n {
+            var j = i
+            var i64 total = 0
+            while j < n && chunks[j].value.prefix.length < gridBlockRows && total + chunks[j].value.prefix.length <= gridChunkRows {
+                total += chunks[j].value.prefix.length
+                j += 1
+            }
+            if j - i >= 2 {
+                var big = GridTextChunk { first: chunks[i].value.first }
+                big.offsets.append(0)
+                for k in i..j {
+                    let c = chunks[k].share()
+                    let base = big.arena.length
+                    big.arena.appendAll(c.value.arena)
+                    for r in 0..c.value.prefix.length {
+                        big.offsets.append(i32(base) + c.value.offsets[r + 1])
+                        big.prefix.append(c.value.prefix[r])
+                    }
+                }
+                big.settle()
+                merged.append(Arc(move big))
+                gone += j - i - 1
+                i = j
+            } else {
+                merged.append(chunks[i].share())
+                i += 1
+            }
+        }
+        return 0 if gone == 0
+        chunks = move merged
+        blocks.remove(from: 0, until: blocks.length)
+        var i64 r = 0
+        for k in 0..chunks.length {
+            r += chunks[k].value.prefix.length
+            gridBlocksTo(ref blocks, to: r, for: k)
+        }
+        return gone
+    }
+
+    /// The sign of the comparison of rows `a` and `b`'s keys from byte `skip`.
+    public i64 compare(at i64 a, to i64 b, from i64 skip) {
+        let ka = this.chunkOf(at: a)
+        let kb = this.chunkOf(at: b)
+        let ia = a - chunks[ka].value.first
+        let ib = b - chunks[kb].value.first
+        let fa = i64(chunks[ka].value.offsets[ia]) + skip
+        let ea = i64(chunks[ka].value.offsets[ia + 1])
+        let fb = i64(chunks[kb].value.offsets[ib]) + skip
+        let eb = i64(chunks[kb].value.offsets[ib + 1])
+        return gridCompareSpans(chunks[ka].value.arena, to: chunks[kb].value.arena, from: fa, until: ea, at: fb, by: eb)
+    }
+
+    /// Whether rows `a` and `b`'s keys are the same length and equal from byte `skip` (cheaper than `compare`: a
+    /// length mismatch answers without reading the arena).
+    public bool same(at i64 a, to i64 b, from i64 skip) {
+        let ka = this.chunkOf(at: a)
+        let kb = this.chunkOf(at: b)
+        let ia = a - chunks[ka].value.first
+        let ib = b - chunks[kb].value.first
+        let fa = i64(chunks[ka].value.offsets[ia])
+        let fb = i64(chunks[kb].value.offsets[ib])
+        let la = i64(chunks[ka].value.offsets[ia + 1]) - fa
+        return false if la != i64(chunks[kb].value.offsets[ib + 1]) - fb
+        return true if skip >= la
+        return gridSame(chunks[ka].value.arena, to: chunks[kb].value.arena, from: fa + skip, at: fb + skip, until: la - skip)
+    }
+
+    /// Compares row `r`'s first `n` key bytes against `refArena[refFrom..<refFrom + n]`: -1 if less (or shorter),
+    /// 1 if greater, 0 if equal on all `n` bytes.
+    public i64 comparePrefix(at i64 r, to ReadOnlySpan<u8> refArena, from i64 refFrom, until i64 n) {
+        let k = this.chunkOf(at: r)
+        let i = r - chunks[k].value.first
+        let fa = i64(chunks[k].value.offsets[i])
+        let ea = i64(chunks[k].value.offsets[i + 1])
+        let end = fa + n < ea ? fa + n : ea
+        return gridCompareSpans(chunks[k].value.arena, to: refArena, from: fa, until: end, at: refFrom, by: refFrom + n)
+    }
+
+    /// The 8 key bytes of row `r` from byte `skip`, big-endian, zero past the key's end.
+    public u64 bytesAt(at i64 r, from i64 skip) {
+        let k = this.chunkOf(at: r)
+        let i = r - chunks[k].value.first
+        return gridPrefixAt(chunks[k].value.arena, from: i64(chunks[k].value.offsets[i]), until: i64(chunks[k].value.offsets[i + 1]), at: skip)
+    }
+
+    /// Row `r`'s key length.
+    public i64 length(at i64 r) {
+        let k = this.chunkOf(at: r)
+        let i = r - chunks[k].value.first
+        return i64(chunks[k].value.offsets[i + 1] - chunks[k].value.offsets[i])
+    }
+}
+
+/// Extends block table `blocks` to cover `rows` rows, new blocks starting in chunk `chunk`.
+void gridBlocksTo(ref List<i32> blocks, to i64 rows, for i64 chunk) uses alloc {
+    let want = (rows + gridBlockRows - 1) / gridBlockRows
+    while blocks.length < want {
+        blocks.append(i32(chunk))
+    }
+}

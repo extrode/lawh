@@ -79,6 +79,8 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
     `Platform.setInput` as a recorded call. Steps 2-7 are native and need ui-check-macos on an active session.
   - Owner 2026-12-13: next after 013 merges. Live resize must reflow during the drag (browser-like); the
     `look-check --live-drag` test gets a mid-drag screenshot asserting content fits the current size.
+  - 2026-12-18 live-resize reflow done without callbacks: the host tracks the resize in its own loop
+    (`NativeHost.grab`/`follow`); gate `scripts/driver-resize-macos.sh`. Step 2's `drawRect:` is no longer needed for it.
 - [ ] P9 BiDi input spec 015 (owner 2026-12-13; draft `docs/specs/015-bidi-input/015-spec.md` 2026-12-17, awaiting owner review; 014 went to the UI test kit) — per-paragraph base direction and
   alignment in fields and areas (UAX #9 P2/P3 per paragraph, like `unicode-bidi: plaintext`), an "Insert Unicode
   control character" context submenu (LRM RLM ZWJ ZWNJ ZWSP LRE RLE LRO RLO PDF LRI RLI FSI PDI), the macOS Edit >
@@ -96,4 +98,23 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   2026-12-16 (`feat/p12-window-calls`): tests/platform-window-calls.test.byn; natively, the title, the alert and its reply,
   and the save panel were seen on screen; accepting or cancelling a panel was not driven (the display was asleep)
 
-- [ ] P13 UI tests, one way (spec `docs/specs/014-ui-test-kit/`, owner 2026-12-17): `UiTest.live` over the app's own `run`, `el` finder, auto-waiting checks, one failure report, replay steps; headless first, native checks stay — done when: `014-tasks.md` T1–T11 are ticked and A1–A9 hold
+- [x] P13 UI tests, one way (spec `docs/specs/014-ui-test-kit/`, owner 2026-12-17): `UiTest.live` over the app's own `run`, `el` finder, auto-waiting checks, one failure report, replay steps; headless first, native checks stay — done when: `014-tasks.md` T1–T11 are ticked and A1–A9 hold
+## Dalil asks (2026-12-19, `~/Developer/ikhbat.org/handoff/dalil-lawh-2026-12-19/`)
+
+- [x] D1 Grid takes an app's cells (`ICells` holding a `List`; BYN3004/3005) — blocks Dalil M2 — lead-b4h4
+- [x] D2 Grid header click → `sort` (017 T19); keys, mouse, `activate`, active row, multi-select wired (T20); T20b — lead-b4h4
+- [x] D3 F1–F12 chords; `ui.selectRange`/`selectAll` on a field; `ui.setPlaceholder`; `Chord.display` — builder-6ws9
+- [ ] D4 P2 after doc 022's API choice: grid tree rows, styled spans in cells and labels, label ellipsis + middle
+  truncation, image decode off the UI thread + file icons, multi-row inline edit, command registry (chords, about,
+  group, enumeration), context menu at the pointer + native menu bar, list in a modal taking height, per-row look (T13a), tile view
+- [ ] D5 P3: tooltips, slider, segmented/switch, `line-through`, `box-shadow`, `danger` label, unified title bar + drag region,
+  sidebar material, image zoom, text-view styles painted (018 T15), spinner in a grid cell, trackpad swipe, `Io.run` off the UI thread
+
+## Caret (decision 012)
+
+- [x] C1 Bidi arrow style: OS default (macOS visual) + user setting for logical; one preference for fields, text view
+  and grid editors; caret-walk test in both styles (visual: screen positions once, one way, no loop) — done when: the
+  native field tests pass unchanged, both styles walk every `CaretWalk.texts()` text, and the playground has the toggle
+- [x] C2 Text view per decision 014: tabs on wrapped rows measure from the row's start edge (LTR and RTL); multi-copy in
+  document order, empty skipped; M ≠ N paste puts the whole clipboard at each caret; ⌃⌫ deletes only the last mark
+  (as the field and NSTextView, todo line) — done when: tests for each, goldens updated, `bayan test` green

@@ -1,102 +1,208 @@
 # Lawh (لوح)
 
-A UI library written in Bayān. It aims at low idle cost (nothing runs when idle, only damaged regions redraw), small
-apps, CSS-like styling compiled at build time, and correct Arabic and Hebrew text. The version in this tree is 0.1.0,
-a macOS developer preview: the API can still change in 0.x. Midad (the editor) and Dalil (the file browser) are built
-on it. Plan and scope: `docs/plans/2026-12-18-010-release-0-1-0.md`.
+**A native UI kit for [Bayān](https://github.com/ikhbat-org/bayan), built for Arabic as much as English.**
 
-## Platforms
+[![version](https://img.shields.io/badge/version-0.2.0-blue)](CHANGELOG.md)
+[![Bayān](https://img.shields.io/badge/Bay%C4%81n-v0.5.7-6f42c1)](https://github.com/ikhbat-org/bayan)
+[![platform](https://img.shields.io/badge/platform-macOS-lightgrey)](#status)
+[![license](https://img.shields.io/badge/license-ISL--NC%201.2-orange)](LICENSE.md)
 
-- **macOS:** native back end. Window, text and input go through Bayān FFI over AppKit and CoreText
-  (`src/kit/platform/macos/`), with accessibility (AX tree, VoiceOver basics).
-- **Linux, Windows:** the headless library builds and the headless tests pass. No window opens.
+Lawh draws real AppKit windows from Bayān code. Nothing runs while the app is idle, and only damaged regions redraw.
+Right-to-left text, localization and accessibility are built in, not added later. The Midad editor and the Dalil
+file browser are built on it.
 
-## Use it from your app
+![The controls gallery in English](docs/assets/screens/gallery-en.png)
 
-Lawh is a `.lib` package named `local/lawh`. Add a path dependency to your `package.byn` and import `lawh.kit.…`:
+## Features
 
-```
-deps: [Dep { name: "local/lawh", path: "../lawh" }],
-```
+- **Native macOS window**: AppKit and CoreText through Bayān's FFI. No web view, no helper process.
+- **Arabic and Hebrew**: Unicode BiDi (UAX #9), shaping, and a caret that moves visually through mixed text.
+- **Localization**: Fluent catalogs, CLDR plurals and numbers, XLIFF, mirrored RTL layout, and pseudo-locales that
+  catch clipped or untranslated text.
+- **Accessibility**: every control is in the accessibility tree; VoiceOver basics work.
+- **Responsive UI thread**: handlers run on a time budget with a hang watchdog. Slow work goes to a task.
+- **UI testing**: drive your app headless in a unit test, or drive a real window from a script.
+- **Controls**: buttons, checkbox, text field and area, a 100k-row list, a data grid, a text view, scroll and split
+  views, tabs, menus, tooltips, progress, canvas, overlays, open and save panels, and alerts.
+- **Linux and Windows**: the library and its headless tests build and pass. No window opens there yet.
 
-The smallest app is `demo/hello/`. The guide is `docs/architecture/010-using-lawh.md`.
+## Status
 
-## Build and test
+The version in this tree is 0.2.0, released 2026-12-20; builds print it and a build id (`--version`).
 
-Lawh builds against Bayān v0.5.6, pinned in `scripts/install-bayan.sh`.
+> [!WARNING]
+> 0.2.0 is a **macOS developer preview**. The API can change in any 0.x release; the data grid and text view in
+> particular are new.
 
-```
-bayan=$(bash scripts/install-bayan.sh)   # downloads the pinned Bayān into tmp/bayan/, prints its path
-"$bayan" test                            # the test suite
-bash scripts/check-unicode-tables.sh     # generated Unicode tables and test data match a fresh run
-bash scripts/check-panics.sh             # caller errors in tools/panics/ panic with their message
-bash scripts/l10n-check.sh               # generated localization data and catalogs are current
-bash scripts/build-check.sh              # builds every main.byn (demos, drivers, tools)
-bash scripts/linux-check.sh              # the full suite on a Linux x64 host over ssh (LAWH_LINUX_HOST)
-bash scripts/demo-check.sh               # the BiDi caret demo on a fake platform, against a golden (any OS)
-```
-
-macOS only, each opens windows or drives them:
-
-```
-bash scripts/ui-check-macos.sh           # driven window vs. snapshot, against goldens
-bash scripts/driver-accept-macos.sh      # UI driver acceptance
-bash scripts/look-check-macos.sh         # look checks
-```
-
-## Run the demos (macOS)
-
-```
-bash scripts/gallery-macos.sh            # controls gallery (demo/gallery/), live English / Arabic / Pseudo switch
-bash scripts/demo-macos.sh               # BiDi caret demo (demo/bidi-caret/); arrows move the caret
-bash scripts/demo-macos.sh --demo window # the styled first window (demo/window/)
-```
-
-`demo/hello/` is the minimal app built through a path dependency. `scripts/demo-macos.sh --snapshot <png> --keys …`
-renders off-screen to a PNG. Each script's header lists its flags.
-
-The Swift host in `demo/bidi-caret/macos/` is the old stand-in from before FFI could emit calls. It is not used by
-default. It remains only for `scripts/demo-macos.sh --stdio-host`, `scripts/host-check.sh` and
-`scripts/native-check.sh`, which compare the native back end against it.
-
-## In 0.1.0
-
-- Headless core: node table, damage-tracking renderer, flex layout, style compiler, golden images.
-- Text: BiDi (UAX #9), CoreText shaping, caret, editing defaults, text field engine.
-- Controls: buttons, checkbox, text field and area, list (100k rows), scroll view, split, icon, image, progress,
-  canvas, status bar, commands, overlays.
-- Window calls: title, edited dot, alert, open/save panels, close requests (app-modal, no sheets).
-- Localization: BCP 47, CLDR plurals and numbers, Fluent catalogs, XLIFF, RTL, pseudo-locales.
-- Responsive UI: handler budgets, hang watchdog, `run.Task`, atomic `io.save`.
-- UI driver: drive a real window from a script (`--ui-script`).
-- UI test kit (`UiSession`, finders, actions, checks): preview; names may change in 0.2.
-
-## Not in 0.1.0
-
-- Rest of the UI test kit (steps, replay, fuzz), callback back end: 0.2.0.
-- Table, tabs, menus, command palette, tree, drag and drop, theming: 0.3.0.
-- Sheets, GPU back end, Windows UIA, native Linux and Windows windows: later.
-
-## Layout
-
-| Path | What |
+| | |
 |---|---|
-| `src/` | The library: `src/kit/…`, imported as `lawh.kit.…` from another package |
-| `demo/` | Apps built on Lawh through a path dependency, each with its own `package.byn` |
-| `tests/` | `<name>.test.byn` tests |
-| `testdata/` | Vendored Unicode and CLDR files, golden data |
-| `tools/` | Bayān generators and checkers |
-| `docs/` | Specs, plans, architecture, decisions, conventions, lessons |
-| `work/` | Current work: tasklist, status, backlog |
-| `scripts/` | Operational scripts; `scripts/INDEX.md` lists them |
+| Version | 0.2.0 |
+| Bayān | v0.5.7 (pinned) |
+| Native window | macOS |
+| Headless build and tests | macOS, Linux, Windows |
 
-Agent instructions are in `AGENTS.md`. Current work is in `work/status/current.md`. Shipped changes are in
-`CHANGELOG.md`.
+Shipped changes are in [CHANGELOG.md](CHANGELOG.md).
+
+### In 0.2.0
+
+- Data grid: only the visible cells drawn over the app's data; sort, resize and reorder columns, tree rows, row looks,
+  bidi cells, Finder's list look, styled from the sheet (dark mode, high contrast).
+- Text view over the app's text: wrap, long lines, line numbers, gutter marks, fonts from the style.
+- Drag and drop with Finder and inside the app; files on the clipboard.
+- Native macOS menu bar, menus at a point (laid out in their titles' direction, icons in one column), tab bar,
+  tooltips, split pane collapse.
+- File menus: Open With, Share, Services and Finder tags.
+- Window modes: frame save and restore, appearance, floating, opacity, notifications, badge.
+- Tasks with a cancel flag, delivered cancelled results and progress totals; images decoded off the UI thread.
+- UI test kit: steps, replay, hang checks, fuzz and shrink. Perf gates for memory, leaks and time.
+
+### Not in 0.2.0
+
+- Icon view, group headers (Dalil's next asks).
+- `ui.stop(reason)` in the test kit (the planned replacement for `ui.fail`).
+- Native menus on Windows and GTK, sheets, GPU back end, Windows UIA, native Linux and Windows windows: later.
+
+## Quick start
+
+```sh
+git clone https://github.com/extrode/lawh && cd lawh
+export BAYAN=$(bash scripts/install-bayan.sh)   # downloads Bayān v0.5.7 into tmp/bayan/, checks its hash
+bash scripts/gallery-macos.sh                   # every control, with a live language switch
+```
+
+In the gallery, <kbd>⌘1</kbd> is English, <kbd>⌘2</kbd> Arabic, <kbd>⌘3</kbd> the long pseudo-locale and
+<kbd>⌘4</kbd> the right-to-left one.
+
+> [!TIP]
+> `bash scripts/demo-macos.sh` opens the BiDi caret demo. Add `--snapshot out.png --keys right,right` to render it
+> to a PNG without a window. `bash scripts/demo-macos.sh --demo editor` opens the bidi editor playground: a wrapped
+> text view and a field of mixed English and Arabic, with the caret's byte and paragraph direction below.
+
+## Your first window
+
+Add Lawh to your app's `package.byn`:
+
+```swift
+Package {
+    name: "local/hello",
+    version: "0.2.0",
+    edition: 2027,
+    kind: .app,
+    deps: [Dep { name: "local/lawh", path: "../lawh" }],   // add rev: "v0.2.0" to pin a release
+}
+```
+
+Build the window in a module of its own, so tests can run it too:
+
+```swift
+// src/hello/hello.byn
+import lawh.kit.locale
+import lawh.kit.platform
+import lawh.kit.ui.access
+import lawh.kit.ui.control
+import lawh.kit.ui.render.contract
+import lawh.kit.ui.run
+
+public void run(ref Platform p) uses alloc, console, suspend {
+    var ui = Ui.makeDefault(by: GlyphSource.synthetic())
+    let page = ui.column(to: ui.root)
+    let name = ui.textField(Text.verbatim("Name"), to: page, text: "world")
+    let greet = ui.button(Text.verbatim("Greet"), to: page)
+    let answer = ui.label(Text.verbatim(""), to: page)
+
+    var loop = UiLoop.make()
+    while true {
+        loop.endTurn()
+        let e = loop.next(ref p, busy: false)
+        break if e.kind == .quit
+        let _ = ui.handle(e, to: ref p)
+        if e.kind == .control && e.key == "press" && e.source == Access.key(greet) {
+            ui.setText(answer, to: Text.verbatim($"Hello, {ui.text(name)}!"))
+        }
+        loop.frame()
+        ui.frame(to: ref p)
+    }
+    loop.flush(ref p)
+}
+```
+
+```swift
+// src/app/main.byn
+import lawh.kit.platform
+import lawh.kit.platform.macos
+import hello
+
+i32 main(ReadOnlySpan<string> args) uses alloc, console, suspend {
+    var options = PlatformOptions.parse(args, for: "Hello, Lawh", at: 400.0, by: 200.0)
+    var p = NativePlatform.open(ref options)
+    hello.run(ref p)
+    return 0
+}
+```
+
+`bayan run` opens it:
+
+![The hello window after pressing Greet](docs/assets/screens/hello.png)
+
+Your app owns the loop: take an event, hand it to `ui.handle`, act on the control events, draw. The same app ships in
+this repo as [demo/hello/](demo/hello/).
+
+## A UI test
+
+```swift
+// tests/hello.test.byn
+import lawh.kit.ui.testkit
+import lawh.kit.ui.testkit.el
+import hello
+
+test "Greet says hello to the name in the field" {
+    UiTest.live(UiStart { width: 400.0, height: 200.0 }, by: (ref p) => hello.run(ref p), for: (ref ui) => {
+        ui.expect(el.textField("Name"), to: .value("world"), now: true)
+        ui.click(el.button("Greet"))
+        ui.expect(el.text("Hello, world!"), to: .count(1))
+    })
+}
+```
+
+`bayan test` runs it headless, with no window, so it runs on Linux too. A failure prints the step, what it
+expected, what it found and a `replay:` line you can run against a real window.
+
+## Screenshots
+
+| English | Arabic (RTL) |
+|---|---|
+| ![Gallery in English](docs/assets/screens/gallery-en.png) | ![Gallery in Arabic, mirrored right to left](docs/assets/screens/gallery-ar.png) |
+| **Pseudo-locale** | **BiDi caret** |
+| ![Gallery in the long pseudo-locale](docs/assets/screens/gallery-pseudo.png) | ![Caret inside an Arabic run in English text](docs/assets/screens/bidi-caret.png) |
+
+## Documentation
+
+**[lawh.extrode.com](https://lawh.extrode.com)**: getting started, guides, every control, releases. Its source is
+[site/](site/); `bash scripts/site-preview.sh` serves it locally.
+
+Design notes, in more depth:
+
+- [Using Lawh from your app](docs/architecture/010-using-lawh.md): dependency, imports, the loop, documents, testing
+- [Localization](docs/architecture/008-localization.md)
+- [Responsive UI](docs/architecture/009-responsive-ui.md): budgets, watchdog, tasks
+- [UI driver](docs/architecture/007-ui-driver.md): drive a real window from a script
+- [Changelog](CHANGELOG.md)
+
+## Contributing
+
+Contributions are not accepted yet; issues are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Design notes and
+decisions are under [docs/](docs/).
 
 ## License
 
-Lawh is under the Islamic Software License, NonCommercial (ISL-NC) 1.2. Personal use, study, teaching, non-profit
-research and registered charities' non-commercial work are free. Any commercial use, including use inside a
-for-profit business and shipping an app built on Lawh that is sold or monetized, needs a separate commercial license
-from Extrode. This is a source-available license with ethical restrictions, not OSI-approved open source. See
-[LICENSE.md](LICENSE.md).
+Lawh is source-available under the [Islamic Software License, NonCommercial (ISL-NC) 1.2](LICENSE.md).
+
+- **Free:** personal use, study, teaching, non-profit research, and the non-commercial work of registered charities.
+- **Commercial license from Extrode:** any commercial use, such as inside a for-profit business or in an app that is
+  sold or earns money. Extrode is the licensor and sells these licenses on terms rooted in the same Islamic ethics.
+  Write to **hello@extrode.com**.
+- **Never allowed:** the uses the license forbids for everyone, such as interest-based finance, gambling and weapons
+  (sections 4 and 5).
+
+> [!NOTE]
+> This is a source-available license with ethical restrictions. It is not OSI-approved open source.

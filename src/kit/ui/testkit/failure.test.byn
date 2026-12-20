@@ -2,6 +2,7 @@
 // sibling test, so it reaches the `try` forms of the actions (`tryClick`, `tryPress`), which T7's `tryRun` takes over.
 import kit.platform
 import kit.ui.raster
+import kit.ui.run
 import kit.ui.testkit.el
 
 /// A 64 by 48 toy window: a white page with a blue box that cmd-m moves 10 points right, two buttons "OK" and a
@@ -86,27 +87,119 @@ test "ui-failure: overBudget and hang from a report's calls" {
     })
 }
 
-test "ui-failure: appHung's report (T8 raises it)" {
-    let f = UiFailure.appHung(UiFault { title: "ui-failure", step: 2, call: "ui.press(\"cmd-l\")",
-                                        details: "app:     no next event within 5000 ms of CPU time", replay: "cmd-m,cmd-l" })
-    assert UiFailures.text(f) == "ui-failure — app hung at step 2\n  step:    ui.press(\"cmd-l\")\n  app:     no next event within 5000 ms of CPU time\n  replay:  cmd-m,cmd-l"
+/// Spends `ms` milliseconds of this thread's CPU time.
+void ufSpin(i64 ms) {
+    let start = PlatformClock.cpuNow()
+    var i64 turns = 0
+    while PlatformClock.cpuNow() - start < ms * 1000000 {
+        turns += 1
+    }
+}
+
+/// A toy on the kit's `UiLoop`, so its budget and hang lines are real (spec 013): cmd-s runs a handler 20 ms over
+/// the 12 ms budget, cmd-w a 40 ms turn past a 20 ms hang threshold (the budget raised out of its way), cmd-l starts
+/// a busy `post` loop that never asks for the next line, and with `late` the `quit` handler runs over budget after
+/// the loop's last `readEvent`, so its line reaches only the tail.
+void ufLooped(ref Platform p, bool late) uses alloc, console, suspend {
+    var loop = UiLoop.make()
+    var spinning = false
+    while true {
+        loop.endTurn()
+        let e = loop.next(ref p, busy: false)
+        if e.kind == .quit {
+            ufSpin(20) if late
+            break
+        }
+        if e.kind == .key {
+            ufSpin(20) if e.key == "cmd-s"
+            if e.key == "cmd-w" {
+                loop.budget.limitMs = 1000
+                loop.hangMs = 20
+                ufSpin(40)
+            }
+            spinning = true if e.key == "cmd-l"
+        }
+        p.post(PlatformEvent { kind: .control, key: "spin" }) if spinning
+        loop.frame()
+        p.fillRect(PlatformRect { x: 0.0, y: 0.0, w: 64.0, h: 48.0 }, as: 0xffffffff)
+        p.present()
+    }
+    loop.endTurn()
+    loop.flush(ref p)
+}
+
+test "ui-failure: A9, a handler over its budget fails with overBudget, a long turn with hang, both on UiLoop" {
+    UiTest.live(ufStart(), by: (ref p) => ufLooped(ref p, late: false), for: (ref ui) => {
+        ui.press("cmd-m")
+        let over = ufPress("cmd-s", by: ref ui)
+        assert over.startsWith("ui-failure — over budget at step 2\n  step:    ui.press(\"cmd-s\")\n  report:  budget key ")
+        assert over.endsWith("ms handler\n           a handler ran past its budget (spec 013 R2)\n  replay:  cmd-m,cmd-s")
+        // A caught failure does not come back: the frames the session reads skip the line it raised.
+        assert ui.frame().fills.length == 1
+        let stuck = ufPress("cmd-w", by: ref ui)
+        assert stuck.startsWith("ui-failure — hang at step 3\n  step:    ui.press(\"cmd-w\")\n  report:  hang key ")
+        assert stuck.endsWith("ms handling\n           a turn ran past the hang threshold (spec 013 R10)\n  replay:  cmd-m,cmd-s,cmd-w")
+        assert ui.frame().fills.length == 1
+    })
+}
+
+/// The report of `UiTest.live`'s end, after the app's loop returned, or "no failure".
+string ufLive(UiStart start, by (ref Platform) -> void uses alloc, console, suspend app) uses alloc, console, suspend {
+    uiTryLive(start, by: app, for: (ref ui) => ui.press("cmd-m")) catch switch { UiFailure f => return UiFailures.text(f) }
+    return "no failure"
+}
+
+test "ui-failure: A9, a budget line written after the app's loop returned fails with overBudget" {
+    assert ufLive(ufStart(), by: (ref p) => ufLooped(ref p, late: false)) == "no failure"
+    let tail = ufLive(ufStart(), by: (ref p) => ufLooped(ref p, late: true))
+    assert tail.startsWith("ui-failure — over budget at step 1\n  step:    UiTest.live: after the app's loop returned\n  report:  budget quit ")
+    assert tail.endsWith("ms handler\n           a handler ran past its budget (spec 013 R2)\n  replay:  cmd-m")
+}
+
+test "ui-failure: A9, a busy post loop fails with appHung within the limit, and the app gets quit" {
+    var start = ufStart()
+    start.hangMs = 50
+    UiTest.live(start, by: (ref p) => ufLooped(ref p, late: false), for: (ref ui) => {
+        ui.press("cmd-m")
+        assert ufPress("cmd-l", by: ref ui) == "ui-failure — app hung at step 2\n  step:    ui.press(\"cmd-l\")\n  app:     no next event within 50 ms of CPU time after `key cmd-l`; it was given `quit`\n  replay:  cmd-m,cmd-l"
+        // The app's loop returned on that `quit`.
+        assert ufPress("cmd-m", by: ref ui) == "ui-failure — app exited at step 3\n  step:    ui.press(\"cmd-m\")\n  app:     its loop returned; the last event sent was `key cmd-m`\n  replay:  cmd-m,cmd-l,cmd-m"
+    })
 }
 
 test "ui-failure: a golden check passes, then mismatches with its images, then misses its file" {
     UiTest.live(ufStart(), by: (ref p) => ufToy(ref p), for: (ref ui) => {
-        assert ufWindow(.golden("testdata/ui/failure-toy.png"), by: ref ui) == "no failure"
+        assert ufWindow(.golden("testdata/golden/ui/failure-toy.png"), by: ref ui) == "no failure"
         ui.press("cmd-m")
-        assert ufWindow(.golden("testdata/ui/failure-toy.png"), by: ref ui) == "ui-failure — golden mismatch at step 3\n  step:    ui.expectWindow(to: .golden(\"testdata/ui/failure-toy.png\"))\n  golden:  testdata/ui/failure-toy.png, 64×48 pixels at scale 1\n  differ:  128 pixels in (4,8 18×8) after 2 frames\n  first:   (4,8): expected BGRA 204,102,51,255, actual 255,255,255,255\n  expected: tmp/ui-failures/failure-toy-expected.png\n  actual:  tmp/ui-failures/failure-toy-actual.png\n  diff:    tmp/ui-failures/failure-toy-diff.png\n  replay:  cmd-m,wait:16,wait:16"
+        assert ufWindow(.golden("testdata/golden/ui/failure-toy.png"), by: ref ui) == "ui-failure — golden mismatch at step 3\n  step:    ui.expectWindow(to: .golden(\"testdata/golden/ui/failure-toy.png\"))\n  golden:  testdata/golden/ui/failure-toy.png, 64×48 pixels at scale 1\n  differ:  128 pixels in (4,8 18×8) after 2 frames\n  first:   (4,8): expected BGRA 204,102,51,255, actual 255,255,255,255\n  expected: tmp/ui-failures/failure-toy-expected.png\n  actual:  tmp/ui-failures/failure-toy-actual.png\n  diff:    tmp/ui-failures/failure-toy-diff.png\n  replay:  cmd-m,wait:16,wait:16"
         // The images: the diff marks the moved box red on the faded golden.
         let diff = Png.decode(ufRead("tmp/ui-failures/failure-toy-diff.png").span) catch PixelBuffer.make(1, by: 1)
         assert diff.width == 64 && diff.height == 48
         assert uiSamePixel(diff.pixel(4, at: 8), to: Premul { r: 255, g: 0, b: 0, a: 255 })
         assert uiSamePixel(diff.pixel(0, at: 0), to: Premul { r: 255, g: 255, b: 255, a: 255 })
         let expected = Png.decode(ufRead("tmp/ui-failures/failure-toy-expected.png").span) catch PixelBuffer.make(1, by: 1)
-        let golden = Png.decode(ufRead("testdata/ui/failure-toy.png").span) catch PixelBuffer.make(2, by: 2)
+        let golden = Png.decode(ufRead("testdata/golden/ui/failure-toy.png").span) catch PixelBuffer.make(2, by: 2)
         assert uiPixelDiff(expected, to: golden).count == 0
         let actual = Png.decode(ufRead("tmp/ui-failures/failure-toy-actual.png").span) catch PixelBuffer.make(1, by: 1)
         assert uiPixelDiff(actual, to: golden).count == 128
         assert ufWindow(.golden("testdata/ui/failure-none.png"), by: ref ui, now: true) == "ui-failure — golden mismatch at step 4\n  step:    ui.expectWindow(to: .golden(\"testdata/ui/failure-none.png\"), now: true)\n  golden:  testdata/ui/failure-none.png cannot be read\n  actual:  tmp/ui-failures/failure-none-actual.png, 64×48 pixels at scale 1; copy it to the golden's path to accept it\n  replay:  cmd-m,wait:16,wait:16"
+    })
+}
+
+/// The report of `ui.run(step)`, or "no failure".
+string ufRun(UiStep step, by ref UiSession ui) uses alloc, console, suspend {
+    ui.tryRun(step) catch switch { UiFailure f => return UiFailures.text(f) }
+    return "no failure"
+}
+
+test "ui-failure: tryRun on a missing element fails with notFound, and the tape keeps every step" {
+    UiTest.live(ufStart(), by: (ref p) => ufToy(ref p), for: (ref ui) => {
+        assert ufRun(.click(el.button("Save"), ""), by: ref ui) == "ui-failure — not found at step 1\n  step:    ui.click(el.button(\"Save\"))\n  sought:  role button, name \"Save\"\n  found:   none in 4 elements; nearest:\n    button \"OK\"  (0,30 20×10)\n    button \"OK\"  (30,30 20×10)\n  replay:  wait:16,wait:16"
+        ui.run(.press("cmd-m"))
+        ui.run(.wait(20))
+        assert ufRun(.scroll(el.id("none"), 0, -40), by: ref ui).startsWith("ui-failure — not found at step 3\n  step:    ui.scrollDown(el.id(\"none\"), by: 40)\n")
+        assert ufRun(.click(el.button("OK").nth(1), "cmd"), by: ref ui) == "no failure"
+        assert UiSteps.script(ui.tape().span) == "click:role=button.name=53617665,cmd-m,wait:20,scroll:0x-40@id=6e6f6e65,cmd-click:role=button.name=4f4b.nth=1"
+        assert ui.script() == "wait:16,wait:16,cmd-m,wait:16,wait:4,wait:16,wait:16,cmd-click:40x35"
     })
 }

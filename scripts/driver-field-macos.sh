@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # what: spec 011 T7 driver case on a real window: builds driver/field (one text field "Name") and runs it as a driven
-#       window (`--ui-script`: real NSEvents). A click then "hi" must give 2 `control change` lines, and a click then
+#       window (`--ui-script`: real NSEvents). A click then "hi" must give 1 `control change` line, and a click then
 #       Return one `control submit` line in the `--log-events` output. Then driver/field-drive drives the same scene in
 #       process over kit.driver's MacHost: click and type "hi", toHaveValue("hi") and toHaveSelection(2, 2), then select
 #       all and toHaveSelection(0, 2), read from the OS's AX tree. Needs this process to hold the Accessibility grant.
@@ -26,8 +26,8 @@ log=$dir/build.log
 "$bayan" build driver/field-drive/main.byn -o "$dir/drive" >>"$log" 2>&1 || { tail -30 "$log" >&2; echo "driver-field: cannot build the drive" >&2; exit 1; }
 
 fail=0
-# name|script|event line|count. text:<hex> types (6869 is "hi"); Return is the `return` key.
-for c in "type|click:5x5,text:6869|control change|2" "submit|click:5x5,return|control submit|1"; do
+# name|script|event line|count. text:<hex> types (6869 is "hi", one change); Return is text:0a ("\n").
+for c in "type|click:5x5,text:6869|control change|1" "submit|click:5x5,text:0a|control submit|1"; do
   IFS='|' read -r name script want n <<<"$c"
   "$dir/field" --size 400x200 --ui-script "$script" --log-events >"$dir/$name.out" 2>&1 || { echo "driver-field: $name: the run failed" >&2; tail -5 "$dir/$name.out" >&2; fail=1; continue; }
   got=$(grep -c "^event $want " "$dir/$name.out" || true)

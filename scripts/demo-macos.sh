@@ -4,6 +4,7 @@
 #
 #   scripts/demo-macos.sh                                   # the BiDi caret demo; arrows move the caret
 #   scripts/demo-macos.sh --demo window                     # the styled first window (demo/window/)
+#   scripts/demo-macos.sh --demo editor                     # the bidi editor playground (demo/editor/)
 #   scripts/demo-macos.sh --snapshot <png> --keys right,... # render off-screen to a PNG and exit
 #   scripts/demo-macos.sh --stdio-host [--demo window] ...  # the old path: the Swift stand-in host over stdio
 #
@@ -28,14 +29,17 @@ fi
 demo=bidi-caret
 if [[ "${1:-}" == --demo ]]; then
   demo=${2:-}
-  [[ "$demo" == bidi-caret || "$demo" == window ]] || { echo "demo-macos.sh: --demo takes bidi-caret or window" >&2; exit 2; }
+  [[ "$demo" == bidi-caret || "$demo" == window || "$demo" == editor ]] \
+    || { echo "demo-macos.sh: --demo takes bidi-caret, window or editor" >&2; exit 2; }
   shift 2
 fi
 
 mkdir -p out/demo
 log=out/demo/build.log
+bash scripts/stamp-build.sh                      # the build id Lawh.buildId() reports; reset after the build
 "$bayan" build "demo/$demo/main.byn" -o out/demo/lawh-bidi-caret-core >"$log" 2>&1 \
-  || { tail -30 "$log" >&2; echo "demo-macos.sh: bayan build failed (full log: $log)" >&2; exit 1; }
+  || { bash scripts/stamp-build.sh --reset; tail -30 "$log" >&2; echo "demo-macos.sh: bayan build failed (full log: $log)" >&2; exit 1; }
+bash scripts/stamp-build.sh --reset
 [[ $stdio == 1 ]] || exec out/demo/lawh-bidi-caret-core "$@"
 xcrun swiftc -O -o out/demo/lawh-bidi-caret demo/bidi-caret/macos/main.swift >>"$log" 2>&1 \
   || { tail -30 "$log" >&2; echo "demo-macos.sh: swiftc failed (full log: $log)" >&2; exit 1; }

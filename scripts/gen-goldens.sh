@@ -1,11 +1,11 @@
 #!/bin/bash
 # what: run tools/golden/gen-goldens.byn (spec 003 R21). Bayān 0.4.4 scripts find modules only next to the entry
 #       file and packages have no path dependencies, so this stages the script beside a link to src/kit under
-#       tmp/golden-tool/ and runs it from the repository root. Writes tests/golden/render/*.png (render) or
+#       tmp/golden-tool/ and runs it from the repository root. Writes testdata/golden/render/*.png (render) or
 #       tests/render-goldens-cases.test.byn (embed), or the paths given.
 # use:  bash scripts/gen-goldens.sh render [names…]
 #       bash scripts/gen-goldens.sh embed [<goldens dir> <cases file>]
-#       bash scripts/gen-goldens.sh ui [names…]     the headless UI goldens, tests/golden/ui/*.png
+#       bash scripts/gen-goldens.sh ui [names…]     the headless UI goldens, testdata/golden/ui/*.png
 #       bash scripts/gen-goldens.sh ui-embed [<goldens dir> <cases file>]
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)

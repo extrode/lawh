@@ -1,0 +1,788 @@
+import kit.platform
+import kit.ui.node
+import kit.ui.text
+
+// Spec 018 T5: the text view's line cache and window (R2, R3, R4 without wrap; L044, L050, L051). Headless: the
+// control and its fixed parts (R1's node count) come with T12a.
+//
+// - The window: the rows a (line, row, px) anchor shows in `height`, plus `overscan` (8) lines each side. Without wrap
+//   a line is one row of `rowHeight`, so line → y is O(1) and nothing indexes every line's height (R4).
+// - The cache, two tiers: the window's lines (read and laid, pinned while visible) and the lines kept beyond them, up
+//   to `4 ×` the window, dropped least recently used first (R3). An entry is a line's bytes (its break included), its
+//   start, and its layout.
+// - Changes (`textChanged`): an entry no change touches (its bytes and break wholly before or after every change) is
+//   relocated, not redone: its start mapped and its line found again (`lineOf`, O(log n) in the app's index); a
+//   touched one is dropped. The anchor's line start is mapped the same way (an end before a change stays), so an edit
+//   never moves the anchor line on screen (R4).
+// - A frame with nothing changed (no scroll, resize, change or new revision) reads and shapes nothing (L050). A new
+//   revision with no `textChanged` drops the cache (the view cannot know what moved).
+//
+// - Long lines (T9, R13, R41): a line over `TextLongLine.threshold()` is cached as a `TextLongLine` (no bytes kept, a
+//   stub layout): each frame shapes only its window's chunks (`scrollX` moves its horizontal anchor), wrap goes by
+//   chunks (`frameRows` at the anchor's row), and a change inside it re-cuts and reshapes only the touched chunk.
+//
+// Decisions: lookups are linear over at most 4 × the window's entries; the counters (`reads`, `bytesRead`, `laid`,
+// `shapedBytes`) are what L044 compares at 100 KB and 200 MB.
+
+/// A display row in the viewport: `line` and `row` within it (0 without wrap).
+public struct TextRowPos {
+    public i64 line = 0
+    public i64 row = 0
+}
+
+/// One cached line.
+struct TextCachedLine {
+    i64 line
+    i64 start
+    i64 next
+    List<u8> bytes
+    LaidLine laid
+    /// The line wrapped at the viewport's width (T8); no rows when wrap is off.
+    TextWrappedLine rows
+    u64 stamp
+    /// The line laid by chunks when it is long (one element), else empty.
+    List<TextLongLine> chunked
+}
+
+/// The text view's window over the source and its line cache.
+/// A laid-out line's first row top (`TextViewport.lineTops`).
+struct TextLineTop {
+    i64 line
+    f64 y
+}
+
+public struct TextViewport {
+    public TextScrollAnchor anchor = TextScrollAnchor {}
+    public f64 height = 800.0
+    public f64 rowHeight = 22.0
+    public f64 size = 15.0
+    /// The font family lines are shaped with ("" the system UI font); `setFont` changes it.
+    public string family = ""
+    public i64 tabWidth = 4
+    public i64 overscan = 8
+    public NodeId view = NodeId { slot: 0, generation: 0 }
+    /// The window's lines `[first, past)` after the last frame.
+    public i64 first = 0
+    public i64 past = 0
+    /// Work done: `read` calls, bytes read, lines laid, bytes shaped; frames that did any.
+    public i64 reads = 0
+    public i64 bytesRead = 0
+    public i64 laid = 0
+    public i64 shapedBytes = 0
+    public i64 busyFrames = 0
+    /// Lines relocated by changes instead of laid again.
+    public i64 relocated = 0
+    /// Soft wrap (T8, R5) and the text width it wraps at; lines wrapped (from their layout, nothing read or shaped).
+    public bool wrap = false
+    public f64 width = 0.0
+    public i64 wrapped = 0
+    /// The font's average advance at `size` (long lines' width estimates), measured on the first long line.
+    public f64 average = 0.0
+    List<TextCachedLine> entries = List<TextCachedLine>()
+    u64 clock = 0
+    u64 revision = 0
+    bool dirty = true
+    /// The anchor line's start offset, mapped through changes.
+    i64 anchorStart = 0
+
+    /// The lines kept at most: 4 × the window.
+    public i64 capacity => 4 * (past - first > 0 ? past - first : 1)
+    /// The lines cached now.
+    public i64 cached => entries.length
+
+    /// Lines shown in the viewport from the anchor (a partly shown one counts).
+    public i64 visibleLines => i64((anchor.offset + height + rowHeight - 1.0) / rowHeight)
+
+    /// The display rows of line `line`: its wrapped rows when cached, else the estimate (1 without wrap).
+    public i64 rowsOf(i64 line) {
+        return 1 unless wrap
+        let k = indexOf(line)
+        return entries[k].chunked[0].rowCount if k >= 0 && entries[k].chunked.length > 0
+        return entries[k].rows.count if k >= 0 && entries[k].rows.count > 0
+        let e = i64(averageRows() + 0.5)
+        return e < 1 ? i64(1) : e
+    }
+
+    /// The average rows of the cached lines (1 without wrap or with none): the scroll bar's estimate (R4), corrected
+    /// as lines are laid out.
+    public f64 averageRows() {
+        return 1.0 unless wrap
+        var i64 lines = 0
+        var i64 rows = 0
+        for e in entries {
+            continue if e.rows.count == 0
+            lines += 1
+            rows += e.rows.count
+        }
+        return lines == 0 ? 1.0 : f64(rows) / f64(lines)
+    }
+
+    /// The estimated height of the whole text, for the scroll bar (R4): lines × average rows.
+    public f64 contentHeight(through dyn ref ITextViewSource source) => f64(source.lineCount(view)) * averageRows() * rowHeight
+
+    /// The estimated y of the anchor in the text, for the scroll bar (R4).
+    public f64 scrollTop() => (f64(anchor.line) * averageRows() + f64(anchor.row)) * rowHeight + anchor.offset
+
+    /// The start offset of display row `row` of line `line`, or -1 when the line is not laid (or has no such row).
+    public i64 rowStart(i64 line, at i64 row) {
+        let k = indexOf(line)
+        return -1 if k < 0
+        return entries[k].chunked[0].rowStart(row) if entries[k].chunked.length > 0 && wrap
+        return (row == 0 ? entries[k].start : i64(-1)) if entries[k].rows.count == 0
+        return -1 if row < 0 || row >= entries[k].rows.count
+        return entries[k].rows.rows[row].start
+    }
+
+    /// The font lines shape with (`name` "" the system UI font) and the row height. A change drops every cached line
+    /// (they read and shape again on the next frame: the cache holds one font's layouts) and the average advance. False
+    /// when nothing changed.
+    public bool setFont(ref this, string name, at f64 points, by f64 rows) uses alloc {
+        return false if name == family && points == size && rows == rowHeight
+        family = name
+        size = points
+        rowHeight = rows
+        entries.clear()
+        average = 0.0
+        anchor.offset = 0.0 if anchor.offset >= rowHeight
+        dirty = true
+        return true
+    }
+
+    /// The top (window y, from the band's top `top`) of the first row of each laid-out line of the window, in line
+    /// order: the gutter's line numbers go there (R26).
+    List<TextLineTop> lineTops(f64 top) uses alloc {
+        var tops = List<TextLineTop>()
+        let rh = rowHeight
+        if !wrap {
+            for line in first..past {
+                continue if indexOf(line) < 0
+                tops.append(TextLineTop { line: line, y: top + f64(line - anchor.line) * rh - anchor.offset })
+            }
+            return tops
+        }
+        var up = List<TextLineTop>()
+        var y = top - f64(anchor.row) * rh - anchor.offset
+        var line = anchor.line - 1
+        while line >= first {
+            let k = indexOf(line)
+            break if k < 0
+            let n = entries[k].rows.count > 0 ? entries[k].rows.count : i64(1)
+            y -= f64(n) * rh
+            up.append(TextLineTop { line: line, y: y })
+            line -= 1
+        }
+        var i = up.length - 1
+        while i >= 0 {
+            tops.append(up[i])
+            i -= 1
+        }
+        y = top - f64(anchor.row) * rh - anchor.offset
+        for l in anchor.line..past {
+            let k = indexOf(l)
+            continue if k < 0
+            tops.append(TextLineTop { line: l, y: y })
+            let n = entries[k].rows.count > 0 ? entries[k].rows.count : i64(1)
+            y += f64(n) * rh
+        }
+        return tops
+    }
+
+    /// Turns wrap on or off; the anchor line stays on screen (R4).
+    public void setWrap(ref this, bool on) uses alloc {
+        return if on == wrap
+        rewrap(on: on, at: width)
+    }
+
+    /// A new text width (a resize): every cached line is wrapped again from its layout, with no read and no shaping
+    /// (R5); the anchor keeps its line and the row holding its row's first byte (R4).
+    public void setWidth(ref this, to f64 w) uses alloc {
+        return if w == width
+        rewrap(on: wrap, at: w)
+    }
+
+    void rewrap(ref this, bool on, at f64 w) uses alloc {
+        let k = indexOf(anchor.line)
+        var i64 keep = -1
+        if k >= 0 && entries[k].rows.count > 0 {
+            let r = anchor.row >= entries[k].rows.count ? entries[k].rows.count - 1 : anchor.row
+            keep = entries[k].rows.rows[r].start
+        }
+        wrap = on
+        width = w
+        for j in 0..entries.length {
+            entries[j].rows = wrapOf(j)
+            if entries[j].chunked.length > 0 {
+                entries[j].chunked[0].setWrap(at: on ? w : 0.0)
+                entries[j].chunked[0].width = w if w > 0.0
+            }
+        }
+        anchor.row = 0
+        if k >= 0 && keep >= 0 && entries[k].rows.count > 0 {
+            anchor.row = entries[k].rows.rowOf(TextStop { offset: keep })
+        }
+        dirty = true
+    }
+
+    /// Entry `j`'s line wrapped at `width`; no rows when wrap is off.
+    TextWrappedLine wrapOf(ref this, i64 j) uses alloc {
+        if !wrap || entries[j].chunked.length > 0 {
+            return TextWrappedLine { start: entries[j].start, until: entries[j].laid.until, width: 0.0, rows: List<LaidLine>() }
+        }
+        wrapped += 1
+        let n = entries[j].laid.until - entries[j].start
+        return TextWrap.wrap(entries[j].laid, from: entries[j].bytes.span[0..n], at: width)
+    }
+
+    /// The cache index of line `line`, or -1.
+    i64 indexOf(i64 line) {
+        for k in 0..entries.length {
+            return k if entries[k].line == line
+        }
+        return -1
+    }
+
+    /// Scrolls by `dy` points (positive: down), clamped to the text. Only the anchor moves. With wrap, rows of lines
+    /// not laid yet are estimated (R4).
+    public void scroll(ref this, by f64 dy, through dyn ref ITextViewSource source) {
+        let count = source.lineCount(view)
+        if wrap {
+            scrollWrapped(by: dy, through: source)
+            return
+        }
+        var y = f64(anchor.line) * rowHeight + anchor.offset + dy
+        let most = f64(count - 1) * rowHeight
+        y = y < 0.0 ? 0.0 : (y > most ? most : y)
+        let line = i64(y / rowHeight)
+        anchor = TextScrollAnchor { line: line, row: 0, offset: y - f64(line) * rowHeight }
+        anchorStart = source.lineStart(view, at: line)
+        dirty = true
+    }
+
+    void scrollWrapped(ref this, by f64 dy, through dyn ref ITextViewSource source) {
+        let count = source.lineCount(view)
+        var line = anchor.line
+        var y = f64(anchor.row) * rowHeight + anchor.offset + dy
+        let per = f64(rowsOf(-1)) * rowHeight
+        while y < 0.0 && line > 0 {
+            if indexOf(line - 1) < 0 {
+                // Lines not laid: jump by the estimate.
+                let j = i64(-y / per)
+                if j >= 2 {
+                    let m = j - 1 > line ? line : j - 1
+                    line -= m
+                    y += f64(m) * per
+                    continue
+                }
+            }
+            line -= 1
+            y += f64(rowsOf(line)) * rowHeight
+        }
+        y = 0.0 if y < 0.0
+        while line < count - 1 {
+            if indexOf(line) < 0 {
+                let j = i64(y / per)
+                if j >= 2 {
+                    let m = j - 1 > count - 1 - line ? count - 1 - line : j - 1
+                    line += m
+                    y -= f64(m) * per
+                    continue
+                }
+            }
+            let h = f64(rowsOf(line)) * rowHeight
+            break if y < h
+            y -= h
+            line += 1
+        }
+        let most = f64(rowsOf(line) - 1) * rowHeight
+        y = most if line == count - 1 && y > most
+        let row = i64(y / rowHeight)
+        anchor = TextScrollAnchor { line: line, row: row, offset: y - f64(row) * rowHeight }
+        anchorStart = source.lineStart(view, at: line)
+        dirty = true
+    }
+
+    /// Puts `a` at the top as it is (a fresh view at another's anchor, L051); its row is clamped on the next frame.
+    public void place(ref this, at TextScrollAnchor a, through dyn ref ITextViewSource source) {
+        anchor = a
+        anchor.line = clampLine(a.line, through: source)
+        anchorStart = source.lineStart(view, at: anchor.line)
+        dirty = true
+    }
+
+    /// Puts line `line` at the top.
+    public void scrollTo(ref this, at i64 target, through dyn ref ITextViewSource source) {
+        let count = source.lineCount(view)
+        let l = target < 0 ? i64(0) : (target >= count ? count - 1 : target)
+        anchor = TextScrollAnchor { line: l, row: 0, offset: 0.0 }
+        anchorStart = source.lineStart(view, at: l)
+        dirty = true
+    }
+
+    /// A new viewport height; the anchor stays.
+    public void resize(ref this, to f64 h) {
+        height = h
+        dirty = true
+    }
+
+    /// The app's changes (R3, R4): untouched lines relocated, touched ones dropped, the anchor line kept on screen.
+    public void textChanged(ref this, ReadOnlySpan<TextChange> changes, through dyn ref ITextViewSource source) uses alloc {
+        dirty = true
+        revision = source.revision(view)
+        if !TextSelections.isOrdered(changes) {
+            entries.clear()
+            let l = clampLine(anchor.line, through: source)
+            anchor.line = l
+            anchorStart = source.lineStart(view, at: l)
+            return
+        }
+        var k = entries.length - 1
+        while k >= 0 {
+            var touched = false
+            var i64 d = 0
+            let n = entries[k].bytes.length
+            let broken = n > 0 && entries[k].bytes[n - 1] == 10
+            for c in changes {
+                if c.oldUntil < entries[k].start {
+                    d += c.newLength - (c.oldUntil - c.start)
+                } else if c.start > entries[k].next || (c.start == entries[k].next && broken) {
+                    break
+                } else {
+                    touched = true
+                    break
+                }
+            }
+            if touched {
+                let kept = entries[k].chunked.length > 0 && relong(k, by: changes, through: source)
+                if !kept {
+                    entries.remove(from: k, until: k + 1)
+                }
+            } else {
+                if d != 0 {
+                    let start = entries[k].start + d
+                    entries[k].laid.relocate(to: start)
+                    entries[k].rows.relocate(by: d)
+                    entries[k].start = start
+                    entries[k].next += d
+                    relocated += 1
+                    if entries[k].chunked.length > 0 {
+                        entries[k].chunked[0].relocate(by: d)
+                    }
+                }
+                let at = entries[k].start
+                entries[k].line = source.lineOf(view, at: at)
+                if entries[k].chunked.length > 0 {
+                    entries[k].chunked[0].line = entries[k].line
+                }
+            }
+            k -= 1
+        }
+        anchorStart = TextViewport.mapped(anchorStart, through: changes)
+        let n = source.length(view)
+        anchorStart = anchorStart > n ? n : anchorStart
+        anchor.line = source.lineOf(view, at: anchorStart)
+        anchorStart = source.lineStart(view, at: anchor.line)
+    }
+
+    /// Applies `changes` to long entry `k` in place when every change touching it lies inside its text (break
+    /// excluded) and it stays one long line: the touched chunks are re-cut, the rest kept (T9). False to drop it.
+    bool relong(ref this, i64 k, by ReadOnlySpan<TextChange> changes, through dyn ref ITextViewSource source) uses alloc {
+        let s0 = entries[k].start
+        let e0 = s0 + entries[k].chunked[0].length
+        var i64 before = 0
+        var i64 lo = -1
+        var i64 hi = 0
+        var i64 inside = 0
+        for c in changes {
+            let delta = c.newLength - (c.oldUntil - c.start)
+            if c.oldUntil < s0 {
+                before += delta
+                continue
+            }
+            break if c.start > e0
+            return false if c.start < s0 || c.oldUntil > e0
+            lo = c.start if lo < 0
+            hi = c.oldUntil
+            inside += delta
+        }
+        return false if lo < 0
+        let ns = s0 + before
+        let line = source.lineOf(view, at: ns)
+        return false if source.lineStart(view, at: line) != ns
+        let count = source.lineCount(view)
+        let nnext = line + 1 < count ? source.lineStart(view, at: line + 1) : source.length(view)
+        let nstop = nnext - i64(source.breakLength(view, at: line))
+        return false if nstop - ns != e0 - s0 + inside || nstop - ns <= TextLongLine.threshold()
+        entries[k].chunked[0].relocate(by: before)
+        entries[k].chunked[0].line = line
+        let merged = TextChange { start: lo + before, oldUntil: hi + before, newLength: hi - lo + inside }
+        let wasReads = entries[k].chunked[0].bytesRead
+        let _ = entries[k].chunked[0].edit(merged, by: nstop - ns, through: source)
+        reads += 1
+        bytesRead += entries[k].chunked[0].bytesRead - wasReads
+        entries[k].laid.relocate(to: ns)
+        entries[k].rows.relocate(by: before)
+        entries[k].start = ns
+        entries[k].next = nnext
+        entries[k].line = line
+        return true
+    }
+
+    /// `p` mapped as a selection end with no request: before a change it stays, inside one it goes to its start.
+    static i64 mapped(i64 p, through ReadOnlySpan<TextChange> changes) {
+        var i64 d = 0
+        for c in changes {
+            if c.oldUntil < p {
+                d += c.newLength - (c.oldUntil - c.start)
+                continue
+            }
+            return p + d if c.start >= p
+            return c.start + d
+        }
+        return p + d
+    }
+
+    i64 clampLine(ref this, i64 l, through dyn ref ITextViewSource source) {
+        let count = source.lineCount(view)
+        return l >= count ? count - 1 : (l < 0 ? i64(0) : l)
+    }
+
+    /// Lays out the window: reads and shapes only lines not cached; nothing when nothing changed (L050). True when it
+    /// did work.
+    public bool frame(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let rev = source.revision(view)
+        if rev != revision {
+            entries.clear()
+            revision = rev
+            dirty = true
+            anchor.line = clampLine(anchor.line, through: source)
+        }
+        return false unless dirty
+        dirty = false
+        let count = source.lineCount(view)
+        first = anchor.line - overscan < 0 ? i64(0) : anchor.line - overscan
+        let wasLaid = laid
+        let wasReads = reads
+        clock += 1
+        if wrap {
+            // Lines above the anchor and the anchor's, then lines down until the rows below its top fill the height
+            // and the overscan.
+            for line in first..(anchor.line + 1) {
+                let _ = ensure(line, by: count, through: source, as: shaper)
+            }
+            let k = indexOf(anchor.line)
+            let rows = k >= 0 ? rowsAt(k) : i64(1)
+            anchor.row = rows - 1 if anchor.row >= rows
+            anchor.row = 0 if anchor.row < 0
+            var below = rows - anchor.row
+            let need = visibleLines + overscan
+            var line = anchor.line + 1
+            while below < need && line < count {
+                let j = ensure(line, by: count, through: source, as: shaper)
+                below += rowsAt(j)
+                line += 1
+            }
+            past = line
+            frameLongs(through: source, by: shaper)
+        } else {
+            let end = anchor.line + visibleLines + overscan
+            past = end > count ? count : end
+            for line in first..past {
+                let _ = ensure(line, by: count, through: source, as: shaper)
+            }
+            frameLongs(through: source, by: shaper)
+        }
+        evict()
+        let did = laid != wasLaid || reads != wasReads
+        busyFrames += 1 if did
+        return did
+    }
+
+    /// With wrap: scrolls so the display row holding `offset` (in `line`) shows as `how` says, `margin` rows from the
+    /// edges at most; rows come from the cache (`rowsAt`, a long line's `rowSum`), so a wrapped line reveals the row
+    /// the caret is on, not its first. A caret already inside the margins does not scroll.
+    public void revealRow(ref this, i64 line, at i64 offset, to TextScrollAlign how, by i64 rows, for i64 margin, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let count = source.lineCount(view)
+        let j = ensure(line, by: count, through: source, as: shaper)
+        var crow = i64(0)
+        if entries[j].chunked.length > 0 {
+            let ck = entries[j].chunked[0].chunkOf(TextStop { offset: offset })
+            crow = i64(entries[j].chunked[0].rowSum.prefix(ck) + 0.5)
+        } else if entries[j].rows.count > 0 {
+            crow = entries[j].rows.rowOf(TextStop { offset: offset })
+        }
+        let jr = rowsAt(j)
+        crow = jr - 1 if crow >= jr
+        // d: the caret row's distance below the anchor row; lines far off count as out of view.
+        var d = i64(0)
+        if line - anchor.line > rows {
+            d = rows * 4
+        } else if anchor.line - line > rows {
+            d = 0 - rows * 4
+        } else if line >= anchor.line {
+            d = crow - anchor.row
+            for l in anchor.line..line {
+                let k = ensure(l, by: count, through: source, as: shaper)
+                d += rowsAt(k)
+            }
+        } else {
+            d = 0 - (jr - crow) - anchor.row
+            for l in (line + 1)..anchor.line {
+                let k = ensure(l, by: count, through: source, as: shaper)
+                d -= rowsAt(k)
+            }
+        }
+        var p = d < margin ? margin : rows - 1 - margin
+        p = 0 if how == TextScrollAlign.top
+        p = rows / 2 if how == TextScrollAlign.center
+        if how == TextScrollAlign.nearest {
+            return if d >= margin && d <= rows - 1 - margin && anchor.offset == 0.0
+        }
+        // The anchor: `p` rows above the caret row.
+        var tl = line
+        var tr = crow
+        var n = p
+        while n > 0 {
+            if tr > 0 {
+                tr -= 1
+            } else if tl > 0 {
+                tl -= 1
+                let k = ensure(tl, by: count, through: source, as: shaper)
+                tr = rowsAt(k) - 1
+            } else {
+                break
+            }
+            n -= 1
+        }
+        anchor = TextScrollAnchor { line: tl, row: tr, offset: 0.0 }
+        anchorStart = source.lineStart(view, at: tl)
+        dirty = true
+    }
+
+    /// Entry `j`'s rows (1 without wrap).
+    i64 rowsAt(i64 j) {
+        return 1 unless wrap
+        return entries[j].chunked[0].rowCount if entries[j].chunked.length > 0
+        return entries[j].rows.count > 0 ? entries[j].rows.count : i64(1)
+    }
+
+    /// The `(line, row)` under viewport y `y` (from the band's top), walking rows from `anchor` through the cache.
+    public TextRowPos rowAt(ref this, f64 y, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let count = source.lineCount(view)
+        if !wrap {
+            let ry = f64(anchor.line) * rowHeight + anchor.offset + y
+            var line = ry < 0.0 ? i64(0) : i64(ry / rowHeight)
+            line = count - 1 if line >= count
+            return TextRowPos { line: line, row: 0 }
+        }
+        var line = anchor.line
+        var ry = f64(anchor.row) * rowHeight + anchor.offset + y
+        while ry < 0.0 && line > 0 {
+            line -= 1
+            let j = ensure(line, by: count, through: source, as: shaper)
+            ry += f64(rowsAt(j)) * rowHeight
+        }
+        ry = 0.0 if ry < 0.0
+        while line < count - 1 {
+            let j = ensure(line, by: count, through: source, as: shaper)
+            let h = f64(rowsAt(j)) * rowHeight
+            break if ry < h
+            ry -= h
+            line += 1
+        }
+        let j = ensure(line, by: count, through: source, as: shaper)
+        let rcount = rowsAt(j)
+        var row = i64(ry / rowHeight)
+        row = rcount - 1 if row >= rcount
+        row = 0 if row < 0
+        return TextRowPos { line: line, row: row }
+    }
+
+    /// The stop a click at x `x` on display row `row` of `line` gives.
+    public TextStop hitRow(ref this, i64 line, at i64 row, by f64 x, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let count = source.lineCount(view)
+        let j = ensure(line, by: count, through: source, as: shaper)
+        if entries[j].chunked.length > 0 {
+            return entries[j].chunked[0].hitRow(row, at: x, through: source, as: shaper) if wrap
+            return entries[j].chunked[0].hit(x, through: source, by: shaper)
+        }
+        if wrap && entries[j].rows.count > 0 {
+            let r = row < 0 ? i64(0) : (row >= entries[j].rows.count ? entries[j].rows.count - 1 : row)
+            let ins = entries[j].rows.rows[r].baseLevel % 2 == 0 || width <= entries[j].rows.rows[r].width ? 0.0 : width - entries[j].rows.rows[r].width
+            return entries[j].rows.rows[r].hit(x - ins)
+        }
+        let ins = entries[j].laid.baseLevel % 2 == 0 || width <= entries[j].laid.width ? 0.0 : width - entries[j].laid.width
+        return entries[j].laid.hit(x - ins)
+    }
+
+    /// Frames the window's long lines: the horizontal window without wrap, else the rows on screen (the anchor's row
+    /// in the anchor line, the last rows above it, the first below). Their work joins the counters.
+    void frameLongs(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let need = visibleLines + overscan
+        for k in 0..entries.length {
+            continue if entries[k].chunked.length == 0 || entries[k].line < first || entries[k].line >= past
+            let wasShaped = entries[k].chunked[0].shaped
+            let wasBytes = entries[k].chunked[0].shapedBytes
+            let wasReads = entries[k].chunked[0].reads
+            let wasRead = entries[k].chunked[0].bytesRead
+            entries[k].chunked[0].width = width if width > 0.0
+            if !wrap {
+                let _ = entries[k].chunked[0].frame(through: source, by: shaper)
+            } else {
+                let l = entries[k].line
+                let total = entries[k].chunked[0].rowCount
+                var row = i64(0)
+                if l == anchor.line {
+                    row = anchor.row
+                } else if l < anchor.line {
+                    row = total - need > 0 ? total - need : 0
+                }
+                let _ = entries[k].chunked[0].frameRows(at: row, by: need, through: source, as: shaper)
+            }
+            laid += entries[k].chunked[0].shaped - wasShaped
+            shapedBytes += entries[k].chunked[0].shapedBytes - wasBytes
+            reads += entries[k].chunked[0].reads - wasReads
+            bytesRead += entries[k].chunked[0].bytesRead - wasRead
+        }
+    }
+
+    /// Scrolls the window's long lines by `dx` points (positive: right); the next frame shapes what comes in.
+    public void scrollX(ref this, by f64 dx) {
+        for k in 0..entries.length {
+            if entries[k].chunked.length > 0 {
+                entries[k].chunked[0].scroll(by: dx)
+                dirty = true
+            }
+        }
+    }
+
+    /// Long line `line`'s chunks, chunks kept shaped and chunks shaped so far; -1 each when it is not cached long.
+    public i64 longChunks(i64 line) {
+        let k = indexOf(line)
+        return k >= 0 && entries[k].chunked.length > 0 ? entries[k].chunked[0].count : i64(-1)
+    }
+
+    public i64 longKept(i64 line) {
+        let k = indexOf(line)
+        return k >= 0 && entries[k].chunked.length > 0 ? entries[k].chunked[0].kept : i64(-1)
+    }
+
+    public i64 longShaped(i64 line) {
+        let k = indexOf(line)
+        return k >= 0 && entries[k].chunked.length > 0 ? entries[k].chunked[0].shaped : i64(-1)
+    }
+
+    /// Long line `line`'s horizontal scroll x, or -1.
+    public f64 longScrollX(i64 line) {
+        let k = indexOf(line)
+        return k >= 0 && entries[k].chunked.length > 0 ? entries[k].chunked[0].scrollX() : -1.0
+    }
+
+    /// The bytes the cache's layouts hold (an upper estimate from list lengths, `TextLongLine.layoutBytes`), for the
+    /// R41 memory measure.
+    public i64 layoutBytes() {
+        var i64 n = 0
+        for k in 0..entries.length {
+            n += entries[k].bytes.length + TextLongLine.laidBytes(entries[k].laid)
+            for r in 0..entries[k].rows.count {
+                n += TextLongLine.laidBytes(entries[k].rows.rows[r])
+            }
+            if entries[k].chunked.length > 0 {
+                n += entries[k].chunked[0].layoutBytes()
+            }
+        }
+        return n
+    }
+
+    /// The cache index of line `line`, read, laid and wrapped when not cached; stamped as used.
+    i64 ensure(ref this, i64 line, by i64 count, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let k = indexOf(line)
+        if k >= 0 {
+            entries[k].stamp = clock
+            return k
+        }
+        let start = source.lineStart(view, at: line)
+        let next = line + 1 < count ? source.lineStart(view, at: line + 1) : source.length(view)
+        let stop = next - i64(source.breakLength(view, at: line))
+        return ensureLong(line, at: start, until: next, through: source, as: shaper) if stop - start > TextLongLine.threshold()
+        var got = List<u8>()
+        source.read(view, from: start, until: next, to: ref got)
+        reads += 1
+        bytesRead += next - start
+        let made = TextSelections.lay(got.span[0..(stop - start)], at: start, by: size, for: tabWidth, through: shaper, family: family)
+        laid += 1
+        shapedBytes += stop - start
+        // Copied: a list filled by the `dyn` source would be taken to borrow it.
+        var own = List<u8>()
+        for b in got {
+            own.append(b)
+        }
+        let none = TextWrappedLine { start: start, until: stop, width: 0.0, rows: List<LaidLine>() }
+        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: move own, laid: move made, rows: move none, stamp: clock, chunked: List<TextLongLine>() })
+        let j = entries.length - 1
+        entries[j].rows = wrapOf(j) if wrap
+        return j
+    }
+
+    /// Caches long line `line` (`[start, next)`): opened by chunks (read once, nothing shaped), framed by `frame`.
+    i64 ensureLong(ref this, i64 line, at i64 start, until i64 next, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        average = TextLongLine.averageAdvance(by: shaper, at: size, family: family) if average <= 0.0
+        var l = TextLongLine.open(line, through: source, at: view, by: average, size: size, family: family)
+        l.tabWidth = tabWidth
+        l.width = width if width > 0.0
+        l.setWrap(at: wrap ? width : 0.0)
+        reads += 1
+        bytesRead += l.length
+        let none = List<u8>()
+        let stub = TextSelections.lay(none.span, at: start, by: size, for: tabWidth, through: shaper, family: family)
+        let rows = TextWrappedLine { start: start, until: start, width: 0.0, rows: List<LaidLine>() }
+        var longs = List<TextLongLine>()
+        longs.append(move l)
+        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: List<u8>(), laid: move stub, rows: move rows, stamp: clock, chunked: move longs })
+        return entries.length - 1
+    }
+
+    /// Drops the least recently used lines outside the window beyond `capacity`.
+    void evict(ref this) uses alloc {
+        while entries.length > capacity {
+            var i64 oldest = -1
+            for k in 0..entries.length {
+                continue if entries[k].line >= first && entries[k].line < past
+                oldest = k if oldest < 0 || entries[k].stamp < entries[oldest].stamp
+            }
+            return if oldest < 0
+            entries.remove(from: oldest, until: oldest + 1)
+        }
+    }
+
+    /// A hash of line `line`'s cached start, bytes and layout (clusters' offsets, levels and x); 0 when not cached.
+    /// L051 compares it with a fresh viewport's.
+    public u64 hashOf(i64 line) {
+        for k in 0..entries.length {
+            continue if entries[k].line != line
+            var h = u64(14695981039346656037)
+            h = TextViewport.mix(h, by: u64(entries[k].start))
+            h = TextViewport.mix(h, by: u64(entries[k].next))
+            for b in entries[k].bytes {
+                h = TextViewport.mix(h, by: u64(b))
+            }
+            for c in entries[k].laid.clusters {
+                h = TextViewport.mix(h, by: u64(c.start))
+                h = TextViewport.mix(h, by: u64(c.until))
+                h = TextViewport.mix(h, by: u64(c.level))
+                h = TextViewport.mix(h, by: u64(i64(c.x * 64.0)))
+            }
+            for r in entries[k].rows.rows {
+                h = TextViewport.mix(h, by: u64(r.start))
+                for c in r.clusters {
+                    h = TextViewport.mix(h, by: u64(c.start))
+                    h = TextViewport.mix(h, by: u64(c.level))
+                    h = TextViewport.mix(h, by: u64(i64(c.x * 64.0)))
+                }
+            }
+            return h
+        }
+        return 0
+    }
+
+    static u64 mix(u64 h, by u64 v) => (h ^ v) *% 1099511628211
+}

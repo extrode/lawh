@@ -1,7 +1,7 @@
 #!/bin/bash
 # what: spec 005 A8, one table entry adds a property. Copies src (the package needs src/lawh too) and tools/style into tmp/style-a8/, appends the one
-#       entry of tests/fixtures/style-a8/table-entry.txt to the copied property table (after the last `all()` row, nothing
-#       else edited), regenerates properties-gen.byn there, compiles tests/fixtures/style-a8/app.css, and runs the fixture
+#       entry of testdata/style/a8/table-entry.txt to the copied property table (after the last `all()` row, nothing
+#       else edited), regenerates properties-gen.byn there, compiles testdata/style/a8/app.css, and runs the fixture
 #       test there with `bayan test`. The real table and tests are untouched. Exit 0 when the property compiles and
 #       cascades. SKIP_GEN=1 skips the regeneration (a break-check: the run must fail).
 # use:  bash scripts/check-style-a8.sh
@@ -12,10 +12,10 @@ bayan=${BAYAN:-}
 if [ -z "$bayan" ]; then
   bayan=$(bash scripts/install-bayan.sh 2>/dev/null) || bayan=$(command -v bayan || true)
 fi
-[ -n "$bayan" ] && [ -x "$bayan" ] || { echo "no bayan at \"$bayan\": install Bayān 0.5.6 or set BAYAN"; exit 1; }
+[ -n "$bayan" ] && [ -x "$bayan" ] || { echo "no bayan at \"$bayan\": install Bayān 0.5.7 or set BAYAN"; exit 1; }
 
 work=tmp/style-a8
-fixture=tests/fixtures/style-a8
+fixture=testdata/style/a8
 rm -rf "$work"
 mkdir -p "$work/src" "$work/tools" "$work/tests" "$work/tool"
 cp -R src/. "$work/src/"

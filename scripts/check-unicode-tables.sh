@@ -1,7 +1,8 @@
 #!/bin/bash
 # what: check the generated files (spec 002, R7, R8; spec 001 R10): the vendored Unicode files match SHA256SUMS,
-#       SHA256SUMS-bidi, SHA256SUMS-decomposition and SHA256SUMS-words; fresh runs of tools/unicode/gen-graphemes.byn, tools/unicode/gen-words.byn, tools/unicode/gen-decomposition.byn, tools/unicode/gen-bidi.byn and
-#       tools/node/gen-goldens.byn give byte-identical tables and test data; kit.ui.text imports only std (and core,
+#       SHA256SUMS-bidi, SHA256SUMS-decomposition, SHA256SUMS-words and SHA256SUMS-linebreak, and
+#       testdata/hyphenation matches its SHA256SUMS; fresh runs of tools/unicode/gen-graphemes.byn, tools/unicode/gen-words.byn, tools/unicode/gen-linebreak.byn, tools/unicode/gen-decomposition.byn, tools/unicode/gen-bidi.byn,
+#       tools/hyphenation/gen-hyphenation.byn and tools/node/gen-goldens.byn give byte-identical tables and test data; kit.ui.text imports only std (and core,
 #       which needs no import). Writes only under tmp/. Exit 0 when all hold, 1 otherwise.
 # use:  bash scripts/check-unicode-tables.sh
 set -euo pipefail
@@ -21,23 +22,27 @@ status=0
 
 sha=sha256sum
 command -v sha256sum >/dev/null || sha="shasum -a 256"
-for sums in SHA256SUMS SHA256SUMS-bidi SHA256SUMS-decomposition SHA256SUMS-words; do
+for sums in SHA256SUMS SHA256SUMS-bidi SHA256SUMS-decomposition SHA256SUMS-words SHA256SUMS-linebreak; do
   (cd testdata/unicode/18.0.0 && $sha -c --quiet "$sums") || { echo "$sums: mismatch"; status=1; }
 done
+(cd testdata/hyphenation && $sha -c --quiet SHA256SUMS) || { echo "testdata/hyphenation/SHA256SUMS: mismatch"; status=1; }
 
 fresh=tmp/unicode-check
 mkdir -p "$fresh/out" "$fresh/tests"
 "$bayan" run tools/unicode/gen-graphemes.byn -- --out "$fresh/out" --tests "$fresh/tests" >/dev/null
 "$bayan" run tools/unicode/gen-words.byn -- --out "$fresh/out" --tests "$fresh/tests" >/dev/null
+"$bayan" run tools/unicode/gen-linebreak.byn -- --out "$fresh/out" --tests "$fresh/tests" >/dev/null
 "$bayan" run tools/unicode/gen-decomposition.byn -- --out "$fresh/out" >/dev/null
 "$bayan" run tools/unicode/gen-bidi.byn -- testdata/unicode/18.0.0 "$fresh/out/bidi-tables.byn" \
-  "$fresh/tests/bidi-conformance-cases.test.byn" >/dev/null
+  "$fresh/tests/text-bidi-conformance-cases.test.byn" >/dev/null
+"$bayan" run tools/hyphenation/gen-hyphenation.byn -- --out "$fresh/out" --tests "$fresh/tests" >/dev/null
 "$bayan" run tools/node/gen-goldens.byn -- testdata/node "$fresh/tests/node-goldens-cases.test.byn" >/dev/null
-for f in grapheme-tables.byn width-tables.byn word-tables.byn decomposition-tables.byn bidi-tables.byn; do
+for f in grapheme-tables.byn width-tables.byn word-tables.byn line-break-tables.byn decomposition-tables.byn bidi-tables.byn \
+  hyphenation-tables.byn; do
   cmp -s "$fresh/out/$f" "src/kit/ui/text/$f" || { echo "src/kit/ui/text/$f differs from a fresh run"; status=1; }
 done
-for f in grapheme-break-cases.test.byn width-golden.test.byn word-break-cases.test.byn \
-  bidi-conformance-cases.test.byn node-goldens-cases.test.byn; do
+for f in text-grapheme-break-cases.test.byn text-width-golden.test.byn text-word-break-cases.test.byn \
+  text-line-break-cases.test.byn text-bidi-conformance-cases.test.byn node-goldens-cases.test.byn text-hyphenation-cases.test.byn; do
   cmp -s "$fresh/tests/$f" "tests/$f" || { echo "tests/$f differs from a fresh run"; status=1; }
 done
 

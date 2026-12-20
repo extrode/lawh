@@ -1,0 +1,675 @@
+import kit.platform
+import kit.ui.node
+import kit.ui.text
+
+// Spec 018 T9 (part): one long line of the text view laid out by chunks (R13, R41 headless, L044 and L049 across
+// chunks).
+//
+// - Chunks: a line over `TextLongLine.threshold()` (64 KB) is cut into chunks of at most `chunkBytes` (`textChunkBytes`, 8 KB) at
+//   grapheme boundaries, after a space where one lies in the chunk's last 1 KB. Opening the line reads it once, in
+//   chunk-sized windows that are not kept, to place the cuts, count each chunk's characters and find the base level.
+// - Widths: a Fenwick tree over the chunks' widths (`TextWidthSum`). An unshaped chunk counts its characters × the
+//   font's average advance (`averageAdvance`, measured once per font and size by the caller); shaping it puts its
+//   exact width in, O(log n). So opening a 1 MB line shapes only the chunks the window shows.
+// - The horizontal anchor is a chunk and an x in it (as R4's is a line and a row): an estimate replaced anywhere
+//   moves the total and the scroll x, never what is on screen.
+// - The window: the chunks under `[scrollX, scrollX + width)` plus one each side are shaped and kept; the others keep
+//   only their width.
+//
+// Decisions: bidi levels are resolved per chunk with the line's base level, the first chunk's detected paragraph
+// level (the documented deviation from UAX #9, R13a); tab stops count from each chunk's start edge; chunks run left
+// to right for an LTR line and right to left for an RTL one. A stop at a cut belongs to the chunk before when it is
+// upstream, else to the chunk after, so caret and hit test agree across edges (L049).
+//
+// - Edits (`edit`): a change inside the line re-cuts only the chunks it touches (a change on a cut takes both
+//   neighbors) and drops their layout; later chunks keep theirs, relocated. The next frame shapes the touched chunk.
+// - Wrap (`setWrap`, `frameRows`): each chunk wraps on its own (rows never cross a cut); a Fenwick tree over the
+//   chunks' row counts (estimated from the width sum, exact once shaped) maps a row to its chunk. A shaped chunk keeps
+//   its bytes, so a new wrap width rewraps it with no read and no shaping.
+
+/// A prefix sum of `f64` widths that can change one at a time: a Fenwick tree, O(log n) per change and query.
+public struct TextWidthSum {
+    List<f64> tree = List<f64>()
+    List<f64> values = List<f64>()
+    public f64 total = 0.0
+
+    public i64 count => values.length
+
+    /// `n` widths, all 0.
+    public static TextWidthSum of(i64 n) uses alloc {
+        var s = TextWidthSum {}
+        for _ in 0..(n + 1) {
+            s.tree.append(0.0)
+        }
+        for _ in 0..n {
+            s.values.append(0.0)
+        }
+        return s
+    }
+
+    /// Width `k`.
+    public f64 value(i64 k) => values[k]
+
+    /// Sets width `k` to `w`.
+    public void set(ref this, i64 k, to f64 w) {
+        let d = w - values[k]
+        values[k] = w
+        total += d
+        var i = k + 1
+        while i < tree.length {
+            tree[i] += d
+            i += i & (0 - i)
+        }
+    }
+
+    /// The sum of widths `[0, k)`.
+    public f64 prefix(i64 k) {
+        var f64 s = 0.0
+        var i = k > values.length ? values.length : k
+        while i > 0 {
+            s += tree[i]
+            i -= i & (0 - i)
+        }
+        return s
+    }
+
+    /// The `k` with `prefix(k) <= x < prefix(k + 1)`, clamped to `[0, count - 1]`.
+    public i64 find(f64 x) {
+        let n = values.length
+        return 0 if n == 0 || x < 0.0
+        var i64 bit = 1
+        while bit * 2 <= n {
+            bit *= 2
+        }
+        var i64 pos = 0
+        var rest = x
+        while bit > 0 {
+            let next = pos + bit
+            if next <= n && tree[next] <= rest {
+                pos = next
+                rest -= tree[next]
+            }
+            bit /= 2
+        }
+        return pos >= n ? n - 1 : pos
+    }
+}
+
+/// The horizontal anchor of a long line: chunk `chunk`, `x` points from its left edge.
+public struct TextChunkAnchor {
+    public i64 chunk = 0
+    public f64 x = 0.0
+}
+
+/// A shaped chunk of the window.
+struct TextLaidChunk {
+    i64 chunk
+    LaidLine laid
+    /// The chunk's bytes and its rows at `wrapWidth` (none when wrap is off).
+    List<u8> bytes
+    TextWrappedLine rows
+}
+
+/// One long line laid out by chunks (see the top of the file).
+/// A long line's chunk size. 8 KB, not the spec's 16 KB: a key reshapes one chunk, and 16 KB took 5.3 ms against R41's 3.5 ms
+/// (8 KB: 2.5 ms, 4 KB: 1.3 ms; 2026-12-19, benchmarks/runs/2026-12-19-textview.jsonl).
+const i64 textChunkBytes = 8192
+
+public struct TextLongLine {
+    /// Lines over this many bytes are laid by chunks.
+    public static i64 threshold() => 65536
+    /// The chunk size, `textChunkBytes`.
+    public static i64 chunkSize() => textChunkBytes
+
+    public NodeId view = NodeId { slot: 0, generation: 0 }
+    public i64 line = 0
+    /// The line's first byte in the source, and its length (break excluded).
+    public i64 start = 0
+    public i64 length = 0
+    public f64 size = 15.0
+    /// The font family the chunks shape with ("" the system UI font).
+    public string family = ""
+    public i64 tabWidth = 4
+    /// The font's average advance at `size`.
+    public f64 average = 8.0
+    /// 0 for an LTR line, 1 for an RTL one.
+    public u8 baseLevel = 0
+    /// The viewport's width.
+    public f64 width = 800.0
+    public TextChunkAnchor anchor = TextChunkAnchor {}
+    /// Chunk `k` is bytes `[cuts[k], cuts[k + 1])` of the line.
+    public List<i64> cuts = List<i64>()
+    /// The characters of each chunk.
+    public List<i64> chars = List<i64>()
+    public TextWidthSum widths = TextWidthSum {}
+    /// The wrap width (0: no wrap) and each chunk's rows at it.
+    public f64 wrapWidth = 0.0
+    public TextWidthSum rowSum = TextWidthSum {}
+    List<bool> exact = List<bool>()
+    List<TextLaidChunk> laid = List<TextLaidChunk>()
+    /// Counters: chunks shaped and their bytes, reads and bytes read (after `open`), frames that shaped.
+    public i64 shaped = 0
+    public i64 shapedBytes = 0
+    public i64 reads = 0
+    public i64 bytesRead = 0
+
+    public i64 count => cuts.length - 1
+    public f64 total => widths.total
+    /// The chunks kept shaped.
+    public i64 kept => laid.length
+    public bool isExact(i64 k) => exact[k]
+
+    /// The average advance of the font `shaper` shapes with at `size`: a Latin sample's advances over its characters.
+    public static f64 averageAdvance(by dyn ref ITextShaper shaper, at f64 size, string family = "") uses alloc, console, suspend {
+        let sample = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ".bytes
+        var glyphs = List<ShapedGlyph>()
+        shaper.shape(sample, at: size, for: family, rtl: false, to: ref glyphs)
+        var f64 w = 0.0
+        for g in glyphs {
+            w += g.advance
+        }
+        return w / f64(sample.length)
+    }
+
+    /// The cut of a chunk starting at `w[0]` (a boundary) with `limit` bytes at most: after a space at a boundary in
+    /// its last 1 KB, else the last boundary there, else the last boundary before `limit + 1`. `w` holds a few bytes
+    /// past `limit` so a boundary at `limit` is seen.
+    public static i64 cutIn(ReadOnlySpan<u8> w, until i64 limit) {
+        return w.length if w.length <= limit
+        let low = limit - 1024 > 1 ? limit - 1024 : 1
+        var j = limit
+        while j > low {
+            return j if w[j - 1] == 0x20 && text.isBoundary(w, at: j)
+            j -= 1
+        }
+        j = limit
+        while j > low {
+            return j if text.isBoundary(w, at: j)
+            j -= 1
+        }
+        let b = text.previousBoundary(w, at: limit + 1)
+        return b if b > 0
+        // One cluster over the whole chunk: cut at a character start.
+        j = limit
+        while j > 1 && w[j] >= 0x80 && w[j] < 0xC0 {
+            j -= 1
+        }
+        return j
+    }
+
+    /// The characters (UTF-8 lead bytes) in `w`.
+    public static i64 charsIn(ReadOnlySpan<u8> w) {
+        var i64 n = 0
+        for b in w {
+            n += 1 if b < 0x80 || b >= 0xC0
+        }
+        return n
+    }
+
+    /// Opens `line` of `source`: places the cuts, counts characters, estimates every chunk's width and finds the base
+    /// level, reading the line once in chunk-sized windows.
+    public static TextLongLine open(i64 line, through dyn ref ITextViewSource source, at NodeId view, by f64 average, f64 size = 15.0, string family = "", i64 chunkBytes = textChunkBytes) uses alloc {
+        var l = TextLongLine { view: view, line: line, size: size, family: family, average: average }
+        l.start = source.lineStart(view, at: line)
+        let n = source.lineCount(view)
+        let end = line + 1 < n ? source.lineStart(view, at: line + 1) - i64(source.breakLength(view, at: line)) : source.length(view)
+        l.length = end - l.start
+        var c = 0
+        l.cuts.append(0)
+        var first = true
+        while c < l.length {
+            let e = c + chunkBytes + 16 < l.length ? c + chunkBytes + 16 : l.length
+            var w = List<u8>()
+            source.read(view, from: l.start + c, until: l.start + e, to: ref w)
+            let cut = TextLongLine.cutIn(w.span, until: chunkBytes)
+            if first {
+                let p = Bidi.resolve(w.span[0..cut], as: BidiBase.detect)
+                l.baseLevel = p.baseLevel
+                first = false
+            }
+            l.chars.append(TextLongLine.charsIn(w.span[0..cut]))
+            c += cut
+            l.cuts.append(c)
+        }
+        l.widths = TextWidthSum.of(l.chars.length)
+        for k in 0..l.chars.length {
+            l.exact.append(false)
+            l.widths.set(k, to: f64(l.chars[k]) * average)
+        }
+        return l
+    }
+
+    /// Chunk `k`'s left x on the line.
+    public f64 left(i64 k) => baseLevel == 0 ? widths.prefix(k) : widths.total - widths.prefix(k + 1)
+
+    /// The chunk under line x `x` (clamped to the line).
+    public i64 chunkAt(f64 x) {
+        return widths.find(x) if baseLevel == 0
+        let k = widths.find(widths.total - x)
+        // On an edge `total - x` names the chunk to the right; the one starting at `x` is the next.
+        return k + 1 < count && left(k) > x ? k + 1 : k
+    }
+
+    /// The line x at the viewport's left edge.
+    public f64 scrollX() => left(anchor.chunk) + anchor.x
+
+    /// The largest scroll x.
+    public f64 maxScroll() => widths.total > width ? widths.total - width : 0.0
+
+    /// Puts the viewport's left edge at line x `x`, clamped.
+    public void scrollTo(ref this, at f64 x) {
+        var t = x > maxScroll() ? maxScroll() : x
+        t = t < 0.0 ? 0.0 : t
+        let k = chunkAt(t)
+        anchor = TextChunkAnchor { chunk: k, x: t - left(k) }
+    }
+
+    /// Scrolls by `dx` points.
+    public void scroll(ref this, by f64 dx) {
+        scrollTo(at: scrollX() + dx)
+    }
+
+    /// The chunk holding `stop`: at a cut, the chunk before when upstream, else the one after.
+    public i64 chunkOf(TextStop stop) {
+        let o = stop.offset - start
+        var i64 lo = 0
+        var hi = count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if cuts[mid] <= o {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return lo - 1 if lo > 0 && cuts[lo] == o && stop.affinity == Affinity.upstream
+        return lo
+    }
+
+    /// The index in `laid` of chunk `k`, or -1.
+    i64 laidIndex(i64 k) {
+        for i in 0..laid.length {
+            return i if laid[i].chunk == k
+        }
+        return -1
+    }
+
+    /// Shapes chunk `k` unless it is kept; returns its index in `laid`. Its exact width replaces the estimate.
+    public i64 ensure(ref this, i64 k, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let i = laidIndex(k)
+        return i if i >= 0
+        var bytes = List<u8>()
+        source.read(view, from: start + cuts[k], until: start + cuts[k + 1], to: ref bytes)
+        reads += 1
+        bytesRead += bytes.length
+        let made = TextLongLine.lay(bytes.span, at: start + cuts[k], as: baseLevel == 0 ? BidiBase.ltr : BidiBase.rtl, by: size, for: tabWidth, through: shaper, family: family)
+        shaped += 1
+        shapedBytes += bytes.length
+        widths.set(k, to: made.width)
+        exact[k] = true
+        var own = List<u8>()
+        if wrapWidth > 0.0 {
+            for b in bytes {
+                own.append(b)
+            }
+        }
+        let rows = wrapWidth > 0.0 ? TextWrap.wrap(made, from: own.span, at: wrapWidth) : TextLongLine.unwrapped(made)
+        if wrapWidth > 0.0 {
+            rowSum.set(k, to: f64(rows.count))
+        }
+        laid.append(TextLaidChunk { chunk: k, laid: move made, bytes: move own, rows: move rows })
+        return laid.length - 1
+    }
+
+    /// Lays one chunk with base `base` (TextSelections.lay with a fixed base).
+    static LaidLine lay(ReadOnlySpan<u8> bytes, at i64 start, as BidiBase base, by f64 size, for i64 tabs, through dyn ref ITextShaper shaper, string family = "") uses alloc, console, suspend {
+        let boxes = List<TextInlineBox>()
+        var plan = TextLayout.plan(bytes, at: start, as: base, through: boxes.span)
+        if plan.pieces.length == 1 && plan.pieces[0].kind == TextPieceKind.text && !plan.rtl(0) {
+            let space = TextLongLine.shapeSingle(ref plan, from: bytes, as: " ".bytes, by: size, through: shaper, family: family)
+            return TextLayout.finish(ref plan, by: space, for: tabs)
+        }
+        var all = List<u8>()
+        var cuts = List<i64>()
+        for k in 0..plan.pieces.length {
+            cuts.append(all.length)
+            let kind = plan.pieces[k].kind
+            continue if kind != TextPieceKind.text && kind != TextPieceKind.standIn
+            let shown = plan.shapeText(k)
+            for b in shown {
+                all.append(b)
+            }
+        }
+        cuts.append(all.length)
+        for c in " ".bytes {
+            all.append(c)
+        }
+        let space = TextSelections.shapeAll(ref plan, from: all.span, at: cuts.span, by: size, through: shaper, family: family)
+        return TextLayout.finish(ref plan, by: space, for: tabs)
+    }
+
+    static f64 shapeSingle(ref TextLinePlan plan, from ReadOnlySpan<u8> text, as ReadOnlySpan<u8> sp, by f64 size, through dyn ref ITextShaper shaper, string family = "") uses alloc, console, suspend {
+        var made = List<ShapedGlyph>()
+        shaper.shape(text, at: size, for: family, rtl: false, to: ref made)
+        plan.take(made.span, for: 0)
+        var glyphs = List<ShapedGlyph>()
+        shaper.shape(sp, at: size, for: family, rtl: false, to: ref glyphs)
+        var f64 space = 0.0
+        for g in glyphs {
+            space += g.advance
+        }
+        return space
+    }
+
+    /// The first and last chunk of the window: those under the viewport plus one each side.
+    public i64 windowFirst() {
+        let a = chunkAt(scrollX())
+        let b = chunkAt(scrollX() + width)
+        let lo = a < b ? a : b
+        return lo > 0 ? lo - 1 : 0
+    }
+
+    public i64 windowLast() {
+        let a = chunkAt(scrollX())
+        let b = chunkAt(scrollX() + width)
+        let hi = a > b ? a : b
+        return hi + 1 < count ? hi + 1 : count - 1
+    }
+
+    /// Shapes the window's chunks not yet shaped (until the window holds still: an exact width can move its edge),
+    /// drops the shaped chunks outside it, and keeps the anchor inside its chunk. Returns the chunks shaped.
+    public i64 frame(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        var i64 made = 0
+        var rounds = 0
+        while rounds < 8 {
+            rounds += 1
+            let lo = windowFirst()
+            let hi = windowLast()
+            var fresh = 0
+            for k in lo..(hi + 1) {
+                if laidIndex(k) < 0 {
+                    let _ = ensure(k, through: source, by: shaper)
+                    fresh += 1
+                }
+            }
+            made += fresh
+            break if fresh == 0
+        }
+        let w = widths.value(anchor.chunk)
+        anchor.x = w if anchor.x > w
+        let lo = windowFirst()
+        let hi = windowLast()
+        var i = laid.length - 1
+        while i >= 0 {
+            let k = laid[i].chunk
+            if k < lo || k > hi {
+                laid.remove(at: i)
+            }
+            i -= 1
+        }
+        return made
+    }
+
+    /// The line x where `stop` is drawn, shaping its chunk if needed.
+    public f64 caretX(ref this, TextStop stop, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let k = chunkOf(stop)
+        let i = ensure(k, through: source, by: shaper)
+        return left(k) + laid[i].laid.caretX(stop)
+    }
+
+    /// The caret's line x-interval for `stop`, `w` wide (`LaidLine.caretSpan` moved to the chunk's place).
+    public TextSpan caretSpan(ref this, TextStop stop, by f64 w, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let k = chunkOf(stop)
+        let i = ensure(k, through: source, by: shaper)
+        let s = laid[i].laid.caretSpan(stop, by: w)
+        let x0 = left(k)
+        return TextSpan { x0: x0 + s.x0, x1: x0 + s.x1 }
+    }
+
+    /// The stop a click at line x `x` gives, shaping its chunk if needed.
+    public TextStop hit(ref this, f64 x, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let k = chunkAt(x)
+        let i = ensure(k, through: source, by: shaper)
+        return laid[i].laid.hit(x - left(k))
+    }
+
+    /// The slots of kept chunk `k` (it must be kept: `ensure` first).
+    public i64 slotCount(for i64 k) => laid[keptIndex(k)].laid.slotCount
+
+    /// The stops on the left and right side of slot `slot` of kept chunk `k`.
+    public TextStop leftStop(for i64 k, at i64 slot) => laid[keptIndex(k)].laid.leftStop(slot)
+    public TextStop rightStop(for i64 k, at i64 slot) => laid[keptIndex(k)].laid.rightStop(slot)
+
+    i64 keptIndex(i64 k) {
+        let i = laidIndex(k)
+        panic($"TextLongLine: chunk {k} is not shaped") if i < 0
+        return i
+    }
+
+    static TextWrappedLine unwrapped(LaidLine l) uses alloc => TextWrappedLine { start: l.start, until: l.until, width: 0.0, rows: List<LaidLine>() }
+
+    // ---- edits ----
+
+    /// Applies `c`, a change inside this line (its start unchanged; `newLength` is the line's new length, break
+    /// excluded): re-cuts the touched chunks from the source and drops their layout; later chunks keep theirs,
+    /// relocated. Returns the chunks the touched ones became.
+    public i64 edit(ref this, TextChange c, by i64 newLength, through dyn ref ITextViewSource source, i64 chunkBytes = textChunkBytes) uses alloc {
+        let d = c.newLength - (c.oldUntil - c.start)
+        let k0 = chunkOf(TextStop { offset: c.start, affinity: Affinity.upstream })
+        var k1 = chunkOf(TextStop { offset: c.oldUntil })
+        // A small chunk after the region (or a region the change leaves small) joins it, so typing at one place does
+        // not leave a trail of small chunks: at most one small chunk follows an edited one.
+        let small = chunkBytes / 4
+        k1 += 1 if k1 + 1 < count && (cuts[k1 + 2] - cuts[k1 + 1] < small || cuts[k1 + 1] - cuts[k0] + d < small)
+        let regionEnd = cuts[k1 + 1] + d
+        var made = List<i64>()
+        var madeChars = List<i64>()
+        var p = cuts[k0]
+        while p < regionEnd {
+            let e = p + chunkBytes + 16 < newLength ? p + chunkBytes + 16 : newLength
+            var w = List<u8>()
+            source.read(view, from: start + p, until: start + e, to: ref w)
+            reads += 1
+            bytesRead += w.length
+            var cut = TextLongLine.cutIn(w.span, until: chunkBytes)
+            cut = regionEnd - p if p + cut > regionEnd
+            madeChars.append(TextLongLine.charsIn(w.span[0..cut]))
+            p += cut
+            made.append(p)
+        }
+        let grown = made.length - (k1 + 1 - k0)
+        if grown == 0 {
+            for j in 0..made.length {
+                let k = k0 + j
+                cuts[k + 1] = made[j]
+                chars[k] = madeChars[j]
+                exact[k] = false
+                widths.set(k, to: f64(madeChars[j]) * average)
+            }
+            if d != 0 {
+                for k in (k1 + 1)..count {
+                    cuts[k + 1] += d
+                }
+            }
+        } else {
+            var newCuts = List<i64>()
+            var newChars = List<i64>()
+            var values = List<f64>()
+            var flags = List<bool>()
+            for k in 0..(k0 + 1) {
+                newCuts.append(cuts[k])
+            }
+            for k in 0..k0 {
+                newChars.append(chars[k])
+                values.append(widths.value(k))
+                flags.append(exact[k])
+            }
+            for j in 0..made.length {
+                newCuts.append(made[j])
+                newChars.append(madeChars[j])
+                values.append(f64(madeChars[j]) * average)
+                flags.append(false)
+            }
+            for k in (k1 + 1)..count {
+                newCuts.append(cuts[k + 1] + d)
+                newChars.append(chars[k])
+                values.append(widths.value(k))
+                flags.append(exact[k])
+            }
+            cuts = move newCuts
+            chars = move newChars
+            exact = move flags
+            widths = TextWidthSum.of(values.length)
+            for k in 0..values.length {
+                widths.set(k, to: values[k])
+            }
+        }
+        length = newLength
+        var i = laid.length - 1
+        while i >= 0 {
+            let k = laid[i].chunk
+            if k >= k0 && k <= k1 {
+                laid.remove(at: i)
+            } else if k > k1 {
+                laid[i].chunk = k + grown
+                let at = laid[i].laid.start + d
+                laid[i].laid.relocate(to: at)
+                laid[i].rows.relocate(by: d)
+            }
+            i -= 1
+        }
+        if anchor.chunk > k1 {
+            anchor.chunk += grown
+        } else if anchor.chunk >= k0 {
+            anchor.chunk = k0 < count ? k0 : count - 1
+        }
+        anchor.chunk = 0 if anchor.chunk < 0
+        resum()
+        return made.length
+    }
+
+    /// Moves the line by `d` bytes (a change before it): its start and kept layouts.
+    public void relocate(ref this, by i64 d) {
+        return if d == 0
+        start += d
+        for i in 0..laid.length {
+            let at = laid[i].laid.start + d
+            laid[i].laid.relocate(to: at)
+            laid[i].rows.relocate(by: d)
+        }
+    }
+
+    // ---- wrap ----
+
+    /// Wraps at `w` (0: no wrap): kept chunks rewrap from their bytes, with no read and no shaping.
+    public void setWrap(ref this, at f64 w) uses alloc {
+        let was = wrapWidth
+        wrapWidth = w
+        if was <= 0.0 && w > 0.0 {
+            laid.clear()
+        } else {
+            for i in 0..laid.length {
+                laid[i].rows = wrapOf(i)
+            }
+        }
+        resum()
+    }
+
+    TextWrappedLine wrapOf(ref this, i64 i) uses alloc {
+        return TextLongLine.unwrapped(laid[i].laid) if wrapWidth <= 0.0
+        return TextWrap.wrap(laid[i].laid, from: laid[i].bytes.span, at: wrapWidth)
+    }
+
+    /// Rebuilds the row sum: exact for wrapped chunks, else the chunk's width over the wrap width, at least 1.
+    void resum(ref this) uses alloc {
+        if wrapWidth <= 0.0 {
+            rowSum = TextWidthSum {} if rowSum.count > 0
+            return
+        }
+        rowSum = TextWidthSum.of(count)
+        for k in 0..count {
+            let r = f64(i64(widths.value(k) / wrapWidth + 0.999999))
+            rowSum.set(k, to: r < 1.0 ? 1.0 : r)
+        }
+        for i in 0..laid.length {
+            rowSum.set(laid[i].chunk, to: f64(laid[i].rows.count))
+        }
+    }
+
+    /// The line's rows when wrapped (estimated for chunks not shaped).
+    public i64 rowCount => i64(rowSum.total + 0.5)
+
+    /// The chunk holding row `row`.
+    public i64 chunkAtRow(i64 row) => rowSum.find(f64(row) + 0.5)
+
+    /// Shapes and wraps the chunks holding rows `[row, row + rows)` plus one chunk each side (until they hold still:
+    /// an exact row count can move a chunk's first row), and drops the other shaped chunks. Returns the chunks shaped.
+    public i64 frameRows(ref this, at i64 row, by i64 rows, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        var i64 made = 0
+        var rounds = 0
+        var lo = i64(0)
+        var hi = i64(0)
+        while rounds < 8 {
+            rounds += 1
+            let a = chunkAtRow(row)
+            let b = chunkAtRow(row + rows)
+            lo = a > 0 ? a - 1 : 0
+            hi = b + 1 < count ? b + 1 : count - 1
+            var fresh = 0
+            for k in lo..(hi + 1) {
+                if laidIndex(k) < 0 {
+                    let _ = ensure(k, through: source, by: shaper)
+                    fresh += 1
+                }
+            }
+            made += fresh
+            break if fresh == 0
+        }
+        var i = laid.length - 1
+        while i >= 0 {
+            let k = laid[i].chunk
+            laid.remove(at: i) if k < lo || k > hi
+            i -= 1
+        }
+        return made
+    }
+
+    /// The start offset of wrapped row `row`, or -1 when its chunk is not shaped.
+    public i64 rowStart(i64 row) {
+        let k = chunkAtRow(row)
+        let i = laidIndex(k)
+        return -1 if i < 0
+        let r = row - i64(rowSum.prefix(k) + 0.5)
+        return -1 if r < 0 || r >= laid[i].rows.count
+        return laid[i].rows.rows[r].start
+    }
+
+    /// The stop a click at x `x` on wrapped row `row` gives, shaping its chunk if needed.
+    public TextStop hitRow(ref this, i64 row, at f64 x, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let k = chunkAtRow(row)
+        let i = ensure(k, through: source, by: shaper)
+        var r = row - i64(rowSum.prefix(k) + 0.5)
+        r = 0 if r < 0
+        r = laid[i].rows.count - 1 if r >= laid[i].rows.count
+        let ins = laid[i].rows.rows[r].baseLevel % 2 == 0 || wrapWidth <= laid[i].rows.rows[r].width ? 0.0 : wrapWidth - laid[i].rows.rows[r].width
+        return laid[i].rows.rows[r].hit(x - ins)
+    }
+
+    // ---- memory ----
+
+    /// The bytes this line's layout holds, counted from its lists' lengths (an upper estimate per element).
+    public i64 layoutBytes() {
+        var n = (cuts.length + chars.length) * 8 + widths.count * 16 + rowSum.count * 16 + exact.length
+        for i in 0..laid.length {
+            n += laid[i].bytes.length
+            n += TextLongLine.laidBytes(laid[i].laid)
+            for r in 0..laid[i].rows.count {
+                n += TextLongLine.laidBytes(laid[i].rows.rows[r])
+            }
+        }
+        return n
+    }
+
+    /// An upper estimate of a layout's bytes: 64 per cluster, run, piece, glyph and box, 8 per logical index.
+    public static i64 laidBytes(LaidLine l) => (l.clusters.length + l.runs.length + l.pieces.length + l.glyphs.length + l.boxes.length) * 64 + l.clusters.length * 8
+}

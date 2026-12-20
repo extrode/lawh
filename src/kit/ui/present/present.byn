@@ -1,14 +1,18 @@
 // kit.ui.present: a back end that draws the display list through the platform's calls
 // (docs/architecture/001-platform-boundary.md, docs/plans/2026-12-10-003-first-window.md). The host keeps only the
 // last presented frame, so a frame is sent whole (the clear colour, then each chunk in draw order) or not at all: a
-// frame with no damage at the size last sent is skipped, since the host already shows it. A box with a corner
+// frame with no damage at the size last sent is skipped, since the host already shows it. A host that still holds the
+// last frame's pixels (`Platform.repaint`) gets only the damage at the same size: per damage rect, the clear colour
+// and each chunk that meets it, cut to it. A box with a corner
 // radius inside its chunk's clip is one rounded-rect fill (radius and border as `RectPrim` says); any other box is its
 // border ring as four fills and its inside as one, each cut by the clip, so a rounded box the clip cuts is drawn with
 // square corners (the platform clip could cut one rounded fill instead; see work/todo.md). A chunk's further rects
 // are sent as its box is.
 // A chunk whose clip is not the whole frame is drawn between `Platform.clip` calls, so the platform cuts what
 // straddles the clip edge; an image or a path is sent when its bounds meet the clip, and a glyph when the clip is set
-// or its origin pixel lies inside the clip. A chunk with an empty clip is skipped.
+// or its origin pixel lies inside the clip. Inside a set clip a glyph whose origin is more than two sizes outside it
+// is not sent; when only the damage is drawn, images, paths and glyphs are culled against the clip cut by the damage
+// rect instead. A chunk with an empty clip is skipped.
 // Imports only kit.platform and kit.ui.render.contract, so it never reaches kit.ui.node.
 import kit.platform
 import kit.ui.render.contract
@@ -28,6 +32,12 @@ public struct HostPresenter {
     /// The platform clip set by the frame being sent, in device pixels; meaningful only while `clipOn`.
     Rect clipSet = Rect { x: 0, y: 0, w: 0, h: 0 }
     bool clipOn = false
+    /// One glyph run's ids and origins as sent to the platform: cleared, not made again, per run (spec 018 T2b), so a
+    /// frame makes no list per run (on Bayān 0.5.6 a dropped list is not freed either).
+    List<u32> runGlyphs = List<u32>()
+    List<PlatformPoint> runPoints = List<PlatformPoint>()
+    /// The lists this presenter has made while sending frames (a path's steps); none per glyph run.
+    public i64 listsMade = 0
 
     /// Forgets the last frame sent, so the next one is sent whole (the host's pixels were lost, as on a scale change).
     public void invalidate(ref this) {
@@ -63,6 +73,37 @@ public struct HostPresenter {
                 order.append(s)
             }
         }
+        // Only the damage changed, the host still shows the last frame at this size and the clear colour covers what
+        // it paints: redraw the damage alone, each rect cleared and its chunks drawn cut to it.
+        if sameSize && frame.damage.length > 0 && frame.clear.a == u8(255) && !covers(frame) && p.repaint() {
+            for d in frame.damage {
+                setClip(d, to: ref p)
+                fill(d, as: frame.clear, to: ref p)
+                for s in order {
+                    continue if i64(s) >= chunks.length
+                    let cut = chunks[i64(s)].clip.intersection(d)
+                    continue if cut.isEmpty || !chunks[i64(s)].extent.intersects(cut)
+                    setClip(cut, to: ref p)
+                    drawChunk(chunks[i64(s)], at: cut, by: fonts, to: ref p, for: store)
+                }
+            }
+            p.clip(null)
+            clipOn = false
+            if p.checkDamage() {
+                clipOn = false
+                drawWhole(frame, from: chunks, by: fonts, to: ref p, for: store)
+                p.endCheck()
+            }
+            p.present()
+            return
+        }
+        drawWhole(frame, from: chunks, by: fonts, to: ref p, for: store)
+        p.present()
+    }
+
+    /// Draws all of `frame`: the clear colour, then every chunk in `order`, each cut to its clip; no clip set after.
+    void drawWhole(ref this, Frame frame, from ReadOnlySpan<Chunk> chunks, by ReadOnlySpan<i64> fonts, to ref Platform p,
+                   for ImageStore? store) uses alloc, console {
         fill(Rect { x: 0, y: 0, w: frame.width, h: frame.height }, as: frame.clear, to: ref p)
         for s in order {
             continue if i64(s) >= chunks.length
@@ -79,16 +120,32 @@ public struct HostPresenter {
                 clipSet = clip
                 clipOn = true
             }
-            drawChunk(chunks[i64(s)], by: fonts, to: ref p, for: store)
+            drawChunk(chunks[i64(s)], at: clip, by: fonts, to: ref p, for: store)
         }
         if clipOn {
             p.clip(null)
             clipOn = false
         }
-        p.present()
     }
 
-    void drawChunk(ref this, Chunk c, by ReadOnlySpan<i64> fonts, to ref Platform p, for ImageStore? store) uses alloc, console {
+    /// Whether `frame`'s damage is a single rect over the whole frame, so a full redraw costs the same.
+    static bool covers(Frame frame) {
+        return false if frame.damage.length != 1
+        let d = frame.damage[0]
+        return d.x <= 0 && d.y <= 0 && d.x + d.w >= frame.width && d.y + d.h >= frame.height
+    }
+
+    /// Cuts later draws to `r` (device pixels) unless that clip is already set.
+    void setClip(ref this, Rect r, to ref Platform p) uses alloc, console {
+        return if clipOn && clipSet == r
+        p.clip(points(r))
+        clipSet = r
+        clipOn = true
+    }
+
+    /// Sends chunk `c`; images, paths and glyphs are culled against `cull`, the chunk's clip or, when only damage is
+    /// drawn, the clip cut by the damage rect (spec 017 T10b), so a small damage rect sends few of a big chunk's glyphs.
+    void drawChunk(ref this, Chunk c, at Rect cull, by ReadOnlySpan<i64> fonts, to ref Platform p, for ImageStore? store) uses alloc, console {
         let clipped = clipOn
         let b = c.box
         if b is not null {
@@ -99,28 +156,38 @@ public struct HostPresenter {
         }
         if store is not null {
             for im in c.images {
-                continue if im.alpha == 0 || !store.holds(im.image) || !im.rect.intersects(c.clip)
+                continue if im.alpha == 0 || !store.holds(im.image) || !im.rect.intersects(cull)
                 let i = i64(im.image)
                 p.drawImage(store.images[i].pixels.span, at: store.images[i].width, by: store.images[i].height,
                             to: points(im.rect), as: im.alpha)
             }
         }
         for path in c.paths {
-            continue if path.fill.a == 0 || !path.bounds().intersects(c.clip)
-            p.fillPath(steps(path.commands.span), as: packed(path.fill), evenOdd: path.rule == .evenOdd)
+            continue if path.fill.a == 0 || !path.bounds().intersects(cull)
+            let traced = steps(path.commands.span)
+            p.fillPath(traced, as: packed(path.fill), evenOdd: path.rule == .evenOdd)
         }
         for run in c.runs {
             continue if run.color.a == 0
             continue if i64(run.font) >= fonts.length
             let font = fonts[i64(run.font)]
-            var glyphs = List<u32>()
-            var points = List<PlatformPoint>()
+            runGlyphs.clear()
+            runPoints.clear()
+            // A glyph reaches at most two sizes from its origin, so one whose origin is further outside the clip
+            // than that draws nothing.
+            let reach = i64(f64(run.size) * 2.0 * (scale > 1.0 ? scale : 1.0)) + 1
             for g in run.glyphs {
-                continue if !clipped && !c.clip.contains((g.x + 32) >> 6, at: (g.y + 32) >> 6)
-                glyphs.append(g.glyph)
-                points.append(PlatformPoint { x: f64(g.x) / 64.0 / scale, y: f64(g.y) / 64.0 / scale })
+                continue if !clipped && !cull.contains((g.x + 32) >> 6, at: (g.y + 32) >> 6)
+                if clipped {
+                    let gx = g.x >> 6
+                    let gy = g.y >> 6
+                    continue if gx < cull.x - reach || gx > cull.right + reach
+                    continue if gy < cull.y - reach || gy > cull.bottom + reach
+                }
+                runGlyphs.append(g.glyph)
+                runPoints.append(PlatformPoint { x: f64(g.x) / 64.0 / scale, y: f64(g.y) / 64.0 / scale })
             }
-            p.drawGlyphs(glyphs, from: font, at: points, as: packed(run.color)) if glyphs.length > 0
+            p.drawGlyphs(runGlyphs, from: font, at: runPoints, as: packed(run.color)) if runGlyphs.length > 0
         }
     }
 
@@ -155,7 +222,8 @@ public struct HostPresenter {
 
     /// `commands` (26.6 device pixels) as platform steps in points; a quadratic curve becomes the cubic that
     /// traces it.
-    List<PlatformPathStep> steps(ReadOnlySpan<PathCommand> commands) uses alloc {
+    List<PlatformPathStep> steps(ref this, ReadOnlySpan<PathCommand> commands) uses alloc {
+        listsMade += 1
         var list = List<PlatformPathStep>()
         let k = 64.0 * scale
         let zero = PlatformPoint { x: 0.0, y: 0.0 }

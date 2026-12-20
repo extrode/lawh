@@ -45,3 +45,67 @@ language-changed = Language changed to { $name }
 # Progress sheet label: shown over a window that waits for a save or other unfinished work before it closes or the
 # app quits. Appears beside a spinning progress indicator; up to 40 characters.
 busy-finishing = Finishing before closing…
+
+## Menu bar
+
+# Menu bar, app menu item: opens the app's About panel; $app is the app's name. Appears in the app menu; up to 30 characters.
+menu-about = About { $app }
+
+# Menu bar, app menu item: opens the app's settings window. Appears in the app menu; up to 20 characters, ends in an ellipsis.
+menu-settings = Settings…
+
+# Menu bar, app menu submenu: other apps' services (the OS fills it). Appears in the app menu; up to 16 characters.
+menu-services = Services
+
+# Menu bar, app menu item: hides the app's windows; $app is the app's name. Appears in the app menu; up to 30 characters.
+menu-hide = Hide { $app }
+
+# Menu bar, app menu item: hides every other app's windows. Appears in the app menu; up to 20 characters.
+menu-hide-others = Hide Others
+
+# Menu bar, app menu item: shows every hidden app again. Appears in the app menu; up to 16 characters.
+menu-show-all = Show All
+
+# Menu bar, app menu item: quits the app; $app is the app's name. Appears in the app menu; up to 30 characters.
+menu-quit = Quit { $app }
+
+# Menu bar title of the menu with Undo, Cut, Copy and Paste. Appears in the menu bar; up to 12 characters.
+menu-edit = Edit
+
+# Menu bar title of the menu that lists the app's windows. Appears in the menu bar; up to 12 characters.
+menu-window = Window
+
+# Menu bar, Window menu item: shrinks the window into the Dock. Appears in the Window menu; up to 16 characters.
+menu-minimize = Minimize
+
+# Menu bar, Window menu item: toggles the window between its size and one that fits its content. Appears in the Window menu; up to 16 characters.
+menu-zoom = Zoom
+
+# Menu bar, Window menu item: brings all of the app's windows in front of other apps'. Appears in the Window menu; up to 30 characters.
+menu-bring-all-to-front = Bring All to Front
+
+## Tag colours
+
+# Accessibility name of a Finder tag colour dot in a file's context menu (a row of seven); picking it tags the file. Not drawn; one word.
+tag-red = Red
+
+# Accessibility name of a Finder tag colour dot in a file's context menu (a row of seven); picking it tags the file. Not drawn; one word.
+tag-orange = Orange
+
+# Accessibility name of a Finder tag colour dot in a file's context menu (a row of seven); picking it tags the file. Not drawn; one word.
+tag-yellow = Yellow
+
+# Accessibility name of a Finder tag colour dot in a file's context menu (a row of seven); picking it tags the file. Not drawn; one word.
+tag-green = Green
+
+# Accessibility name of a Finder tag colour dot in a file's context menu (a row of seven); picking it tags the file. Not drawn; one word.
+tag-blue = Blue
+
+# Accessibility name of a Finder tag colour dot in a file's context menu (a row of seven); picking it tags the file. Not drawn; one word.
+tag-purple = Purple
+
+# Accessibility name of a Finder tag colour dot in a file's context menu (a row of seven); picking it tags the file. Not drawn; one word.
+tag-gray = Gray
+
+# Accessibility name of the row of Finder tag colour dots in a file's context menu. Not drawn; one or two words.
+tag-colors = Tags

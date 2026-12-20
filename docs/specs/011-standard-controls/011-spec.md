@@ -67,15 +67,74 @@ Standard set
   the user asks for and accepts an app-adjusted offset back without visible jitter). Also in M2, with the shared
   overlay/popup facility they need (owner, 2026-12-11, for Midad's single-file editor): menu bar (native on macOS),
   context menu, dialog/alert, native open/save panels.
+- R6a Image files (2026-12-20, Dalil's ask): `ImageFiles.decode(path, at: w, by: h)` (kit.platform) gives RGBA8
+  premultiplied pixels of a file down-sampled (never up) to fit `w` by `h`, upright by its EXIF orientation, or an
+  error (`size`, `open`, `decode`, `unsupported`). macOS decodes with ImageIO's thumbnail call straight at that size
+  (JPEG, PNG, HEIC, GIF first frame, TIFF, RAW); no side exceeds `ImageFiles.maxSide()` (4096), so a huge file is
+  never decoded whole; a file's embedded preview (RAW) is used when it is at least that size. It is a plain function, safe on the compute pool. Elsewhere, and with `stub`, a stand-in reads a
+  PNG's size and gives flat grey. `ImageLoader` (kit.ui.control) runs it as a task (`ImageDecodeWork` on
+  `serveCompute`), one load per image node (a new one cancels the old), bound to a view's `TaskScope` (closing it
+  drops the loads), and `apply` adds each picture and sets it on its node, freeing the node's previous one. `ui.removeImage(id)`
+  frees a picture; its id is never reused and a node still showing it draws nothing.
+- R6a+ `Platform.backingScale()` gives device pixels per point (1.0 headless): apps multiply a node's points by it for the sizes they pass
+  to `decode` and `icon`.
+- R6b File icons: `ImageFiles.icon(pathOrType, at: px, byType:)` is NSWorkspace's `iconForFile:` or
+  `iconForContentType:` (a UTI, else a filename extension) drawn at `px` pixels from the best representation; the
+  stand-in is a flat square. `FileIcons` (kit.ui.control) stores each (key, size) once in the window's image store,
+  at most `limit` (512) of them: the least recently used is freed past that, and `clear` frees all.
+  QuickLook thumbnails (PDF, video) are not built: `QLThumbnailGenerator` answers through an ObjC block.
 - R7 M3 set: menu (non-native), dropdown/combo, tooltip, radio, toggle, slider, link, tabs, toolbar, virtualized
   tree, virtualized table, filterable list popup.
 - R7a Every control passes a key chord it does not use on to the focused owner, and control events reach the app
   through the platform's one event queue, tagged with the control they came from.
 - R8 Lists, trees and tables are virtualized: memory and per-frame work grow with the visible rows, not the total.
+- R8a (Dalil, 2026-12-20) A list row takes a context menu as a grid row does (017 R39): a right press, ⌃-press, ⇧F10
+  or the menu key posts `contextMenu` from the list (x the row, -1 below the rows; y 0, -1 below the rows), a press on
+  an unselected row selecting it alone first; `ui.rowRect(list, at: row)` places a menu under the row.
 - R9 A command registry shared by menus, toolbars, buttons and key bindings: one place holds a command's enabled
   and checked state and its shortcut label.
 - R10 Focus: tab order, arrow-key movement inside groups (toolbars, tabs, menus, radio groups), focus trapped in a
   modal dialog and restored when it closes.
+- R10a (Dalil, 2026-12-20) An overlay is placed from its anchor (a modal on the window root in the middle of the
+  window) or, with `ui.setOverlayPlacement(box, to: .top, by: points)`, a fixed offset (8 points by default) below
+  the window's top edge, centred across it and growing down, the same in RTL: a command palette drops from the top as
+  VS Code's quick open does.
+
+Menu bar
+- R20 The app's menu bar is built from its commands (R9): menus holding items that name a command (title, chord,
+  enabled and ticked state from the command), separators and submenus, plus the kit's App, Edit and Window menus
+  (macOS HIG) titled in the user's language. A pick runs its command once; a chord an item owns runs it once and never
+  also reaches the window as a key (AppKit's key equivalents come first; a disabled item still owns its chord and does
+  nothing). Edit items with no app command run as their chord in the focused control. The menus take the window's
+  language direction. Native on macOS (`NSMenu`); headless as call lines and a `menu:<id>` step; Windows and GTK later.
+
+- R21 Hover and tooltips (asked by Dalil, D5): `:hover` follows the pointer to the node under it and its ancestors,
+  is cleared when the pointer leaves the content, and a move that changes no hovered node draws nothing.
+  `ui.setTooltip(node, to: text)` shows a tip after the pointer rests on the node about 1 s (at once within 0.5 s of
+  the last tip closing), below the pointer, flipped and shifted to stay in the window, mirrored right to left; it
+  closes on move-out, press, key, scroll and focus loss. The text is the node's AXHelp.
+- R22 Tab bar (asked by Dalil, D5): `ui.tabBar(to: parent)`, `addTab(title, to: bar, at:)`, `setActiveTab`,
+  `removeTab`, `tabs`. A tab (role tab, AXSelected when active) holds its title and a close × the look shows on the
+  active and the hovered tab (Safari, Finder). Tabs share the bar and shrink to a minimum width, then the strip
+  scrolls (a scroll over the bar; making a tab active brings it into view). A click selects and posts `tabSelect`,
+  the × or a middle click posts `tabClose` (the app removes the tab), a drag moves it and posts `tabMove` (`x` new
+  index, `y` old). Order and hit tests are logical, so a right-to-left bar mirrors. ⌘⇧[ and ⌘⇧] are app commands.
+
+File context menus (asked by Dalil, 2026-12-20): native entries an app merges into its own drawn menu for files.
+`Platform` gives the data and does the act; the menu, its titles and "Other…"/"Tags…" are the app's. Fake and scripted
+backends write each as a call line and answer from `setFileAnswers`; Windows and GTK give empty lists (todo).
+- R23 Open With: `appsToOpen(path) -> List<AppRef>` (name: the localized display name, path, bundle id, `isDefault`),
+  the default app first, each app once (NSWorkspace `URLForApplicationToOpenURL:`, `URLsForApplicationsToOpenURL:`).
+  An app's icon is `ImageFiles.icon(app.path, …)`. `openWith(paths, as: app.path)` opens them with it
+  (`openURLs:withApplicationAtURL:configuration:completionHandler:` with no handler: asynchronous, no blocks needed).
+- R24 Share: `share(paths, at: rect)` shows `NSSharingServicePicker` below `rect` (window points) in the content view.
+- R25 Services: `services() -> List<PlatformService>` (name, file types) lists the Services that take files, as the
+  pasteboard server lists them (`pbs -dump_pboard`); `performService(name, for: paths)` runs one on a private
+  pasteboard of file URLs (`NSPerformService`). Limits: names are the English (`default`) titles, a Service turned off
+  in Keyboard settings may still be listed, and the app filters by the file's type.
+- R26 Tags: `tags(path)` and `setTags(path, as: tags)` read and write Finder tags (`NSURLTagNamesKey`); the seven
+  colours are `PlatformTags.colors()`. `ui.menuTags(to: menu)` adds Finder's row of seven colour dots to a drawn
+  menu (named, keyboard reachable as items); picking one posts `menuTag` from the row, `x` the index.
 
 Accessibility
 - R11 Accessibility data is modelled as capabilities (toggle, value, range, expand/collapse, selection, position in a

@@ -1,0 +1,52 @@
+## Edit menu
+
+edit-cut = قص
+edit-copy = نسخ
+edit-paste = لصق
+edit-undo = تراجع
+edit-redo = إعادة
+edit-select-all = تحديد الكل
+edit-delete = حذف
+
+## Status bar
+
+status-bar-name = الحالة
+
+## Dialog buttons
+
+dialog-ok = موافق
+dialog-cancel = إلغاء
+
+## Announcements
+
+language-changed = تغيّرت اللغة إلى { $name }
+
+## Progress sheet
+
+busy-finishing = جارٍ الإنهاء قبل الإغلاق…
+
+## Menu bar
+
+menu-about = حول { $app }
+menu-settings = الإعدادات…
+menu-services = الخدمات
+menu-hide = إخفاء { $app }
+menu-hide-others = إخفاء الأخرى
+menu-show-all = إظهار الكل
+menu-quit = إنهاء { $app }
+menu-edit = تعديل
+menu-window = نافذة
+menu-minimize = تصغير
+menu-zoom = تكبير/تصغير
+menu-bring-all-to-front = إحضار الكل إلى الأمام
+
+## Tag colours
+
+tag-red = أحمر
+tag-orange = برتقالي
+tag-yellow = أصفر
+tag-green = أخضر
+tag-blue = أزرق
+tag-purple = أرجواني
+tag-gray = رمادي
+tag-colors = الوسوم

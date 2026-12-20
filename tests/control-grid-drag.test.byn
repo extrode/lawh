@@ -1,0 +1,463 @@
+// Spec 017 R60: a grid as a drag source and a drop target, headless on the fake host: the drag-out threshold and its
+// selection rules, an in-app drag carried by `beginDrag`, drops with ⌥/⌘, the drop highlight and the autoscroll over
+// the edge rows; the drag event lines and script steps of kit.platform.
+import kit.locale
+import kit.platform
+
+import kit.platform.macos
+import kit.ui.access
+import kit.ui.control
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.testkit
+
+/// `rows` rows of 6 columns.
+struct GdCells : ICells {
+    i64 rows
+
+    public i64 rowCount(NodeId grid) => rows
+    public i64 columnCount(NodeId grid) => 6
+
+    public string text(ref this, NodeId grid, at i64 row, for i64 col) uses alloc => $"r{row}c{col}"
+}
+
+/// A 400 × 300 window holding one grid of six 80-point columns, column 2 sorted ascending, and 20-point rows: the
+/// header is y 0..<20 and view row r is y 20 + 20r..<40 + 20r (before a scroll).
+Ui gdUi(bool cells = false) uses alloc {
+    let mode = cells ? GridMode.cells : GridMode.rows
+    var ui = Ui.makeDefault(by: GlyphSource.synthetic())
+    let _ = ui.grid(to: ui.root, from: gdColumns(SortMark.ascending), by: 20.0, as: mode)
+    return ui
+}
+
+List<GridColumn> gdColumns(SortMark mark) uses alloc {
+    var cols = List<GridColumn>()
+    for c in 0..6 {
+        cols.append(GridColumn { title: Text.verbatim($"C{c}"), width: 80.0, sort: c == 2 ? mark : SortMark.none })
+    }
+    return cols
+}
+
+NodeId gdGrid(ref Ui ui) => ui.table.firstChild(ui.root) catch panic("no grid") ?? panic("no grid")
+
+/// The fake host, first frame drawn.
+Platform gdPlatform(ref Ui ui, for ref GdCells cells) uses alloc, console, suspend {
+    var p = UiTest.fake("", at: 400.0, by: 300.0)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    control.uiFrame(ref ui, to: ref p, for: ref cells)
+    return p
+}
+
+/// Gives `e` to `ui` and draws the frame after it; whether `ui` used it.
+bool gdSend(ref Ui ui, from PlatformEvent e, to ref Platform p, for ref GdCells cells) uses alloc, console, suspend {
+    let used = ui.handle(e, to: ref p)
+    control.uiFrame(ref ui, to: ref p, for: ref cells)
+    return used
+}
+
+PlatformEvent gdKey(string key) => PlatformEvent { kind: .key, key: key }
+
+/// A press and release at (`x`, `y`) with `clicks` and the modifiers.
+void gdClick(ref Ui ui, at f64 x, by f64 y, to ref Platform p, for ref GdCells cells, bool shift = false, bool cmd = false, i64 clicks = 1) uses alloc, console, suspend {
+    let _ = gdSend(ref ui, from: PlatformEvent { kind: .mouseDown, x: x, y: y, shift: shift, cmd: cmd, clicks: clicks }, to: ref p, for: ref cells)
+    let _ = gdSend(ref ui, from: PlatformEvent { kind: .mouseUp, x: x, y: y, shift: shift, cmd: cmd, clicks: clicks }, to: ref p, for: ref cells)
+}
+
+/// The y of view row `r`'s middle, unscrolled.
+f64 gdRow(i64 r) => 30.0 + 20.0 * f64(r)
+
+/// The control events still queued, as `key x y` (`key text` for `find`).
+List<string> gdPosted(ref Platform p) uses alloc, console, suspend {
+    var got = List<string>()
+    while true {
+        let e = p.nextEvent()
+        break if e.kind == .quit
+        continue if e.kind != .control || e.key == "scroll"
+        if e.key == "find" {
+            got.append($"find {e.text}")
+        } else {
+            got.append($"{e.key} {e.x} {e.y}{e.alt ? " alt" : ""}{e.cmd ? " cmd" : ""}")
+        }
+    }
+    return got
+}
+
+/// The selected rows among the first `n`, as a string of 0s and 1s.
+string gdRows(ref Ui ui, for NodeId g, by i64 n) uses alloc {
+    var s = StrBuf(capacity: 64)
+    for r in 0..n {
+        s.append(ui.rowSelected(g, at: r) ? "1" : "0")
+    }
+    return s.finish()
+}
+
+
+PlatformEvent gdMouse(EventKind kind, at f64 x, by f64 y) => PlatformEvent { kind: kind, x: x, y: y }
+
+test "R60: a press on an unselected row selects it, a move past the threshold posts dragStart" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    var cells = GdCells { rows: 50 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseDown, at: 40.0, by: gdRow(3)), to: ref p, for: ref cells)
+    assert gdRows(ref ui, for: g, by: 6) == "000100"
+    let _ = gdSend(ref ui, from: gdMouse(.mouseMove, at: 41.0, by: gdRow(3) + 1.0), to: ref p, for: ref cells)
+    var got = gdPosted(ref p)
+    assert got.length == 1 && got[0] == "select 3 3"
+    let _ = gdSend(ref ui, from: gdMouse(.mouseMove, at: 40.0, by: gdRow(3) + 5.0), to: ref p, for: ref cells)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseMove, at: 40.0, by: gdRow(5)), to: ref p, for: ref cells)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseUp, at: 40.0, by: gdRow(5)), to: ref p, for: ref cells)
+    got = gdPosted(ref p)
+    assert got.length == 1 && got[0] == "dragStart 3 1"
+    assert gdRows(ref ui, for: g, by: 6) == "000100"
+}
+
+test "R60: a drag from a selected row keeps the selection; a press there with no drag selects the row alone" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    var cells = GdCells { rows: 50 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    gdClick(ref ui, at: 40.0, by: gdRow(1), to: ref p, for: ref cells)
+    gdClick(ref ui, at: 40.0, by: gdRow(3), to: ref p, for: ref cells, shift: true)
+    assert gdRows(ref ui, for: g, by: 6) == "011100"
+    let _ = gdPosted(ref p)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseDown, at: 40.0, by: gdRow(2)), to: ref p, for: ref cells)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseMove, at: 60.0, by: gdRow(2)), to: ref p, for: ref cells)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseUp, at: 60.0, by: gdRow(2)), to: ref p, for: ref cells)
+    var got = gdPosted(ref p)
+    assert got.length == 1 && got[0] == "dragStart 2 3"
+    assert gdRows(ref ui, for: g, by: 6) == "011100"
+    gdClick(ref ui, at: 40.0, by: gdRow(2), to: ref p, for: ref cells)
+    assert gdRows(ref ui, for: g, by: 6) == "001000"
+}
+
+test "R60: with drags off a press-drag extends the range selection as before" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    var cells = GdCells { rows: 50 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseDown, at: 40.0, by: gdRow(1)), to: ref p, for: ref cells)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseMove, at: 40.0, by: gdRow(3)), to: ref p, for: ref cells)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseUp, at: 40.0, by: gdRow(3)), to: ref p, for: ref cells)
+    assert gdRows(ref ui, for: g, by: 6) == "011100"
+}
+
+test "R60: a drag over posts dragOver with the row and modifiers, acceptDrop rings the row, a drop posts the files" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    var cells = GdCells { rows: 50 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    let enter = PlatformEvent.parse("drag enter 40 110 ops 7 files 2f612f782e7478740a2f612f79") ?? panic("no line")
+    assert gdSend(ref ui, from: enter, to: ref p, for: ref cells)
+    var got = gdPosted(ref p)
+    assert got.length == 1 && got[0] == "dragOver 4 7"
+    assert ui.draggedFiles().length == 2 && ui.draggedFiles()[1] == "/a/y"
+    ui.acceptDrop(g, at: 4, as: PlatformDrag.relocate(), to: ref p)
+    assert ui.gridDropRow(g) == 4
+    let _ = gdSend(ref ui, from: PlatformEvent { kind: .dragOver, x: 40.0, y: gdRow(6), ops: 7, alt: true }, to: ref p, for: ref cells)
+    got = gdPosted(ref p)
+    assert got.length == 1 && got[0] == "dragOver 6 7 alt"
+    ui.acceptDrop(g, at: -1, as: PlatformDrag.copy(), to: ref p)
+    assert ui.gridDropRow(g) == -1
+    let _ = gdSend(ref ui, from: PlatformEvent { kind: .drop, x: 40.0, y: gdRow(2), ops: 7, cmd: true, text: "/a/x.txt\n/a/y" }, to: ref p, for: ref cells)
+    var drop = PlatformEvent { kind: .quit }
+    while true {
+        let e = p.nextEvent()
+        break if e.kind == .quit
+        drop = e if e.kind == .control && e.key == "drop"
+    }
+    assert drop.key == "drop" && drop.x == 2.0 && drop.y == 1.0 && drop.cmd && drop.files().length == 2
+    assert ui.gridDropRow(g) == -2
+}
+
+test "R60: a refused drop shows no highlight, and leaving the grid posts dragExit and clears it" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    var cells = GdCells { rows: 50 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    let _ = gdSend(ref ui, from: PlatformEvent { kind: .dragEnter, x: 40.0, y: gdRow(1), ops: 1 }, to: ref p, for: ref cells)
+    ui.acceptDrop(g, at: 1, as: 0, to: ref p)
+    assert ui.gridDropRow(g) == -2
+    ui.acceptDrop(g, at: 1, as: PlatformDrag.copy(), to: ref p)
+    assert ui.gridDropRow(g) == 1
+    let _ = gdPosted(ref p)
+    let _ = gdSend(ref ui, from: PlatformEvent { kind: .dragExit }, to: ref p, for: ref cells)
+    let got = gdPosted(ref p)
+    assert got.length == 1 && got[0] == "dragExit -1 0"
+    assert ui.gridDropRow(g) == -2
+}
+
+test "R60: hovering a drag over the last visible row scrolls the grid down a row" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    var cells = GdCells { rows: 50 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    // 300 points: header 20, rows 0..13 whole (y 20..300)
+    let before = ui.scrollOffset(g)
+    for _ in 0..3 {
+        let _ = gdSend(ref ui, from: PlatformEvent { kind: .dragOver, x: 40.0, y: 290.0, ops: 7 }, to: ref p, for: ref cells)
+    }
+    assert ui.scrollOffset(g) > before
+}
+
+test "R60: an in-app drag carries beginDrag's files and payload to the enter" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    var cells = GdCells { rows: 50 }
+    var p = UiTest.fake($"drag-enter:40x{i64(gdRow(2))},drop:40x{i64(gdRow(2))}", at: 400.0, by: 300.0)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    control.uiFrame(ref ui, to: ref p, for: ref cells)
+    let List<string> paths = ["/x/one", "/x/two"]
+    ui.beginDrag(paths, as: "left 1", for: PlatformDrag.all(), to: ref p)
+    assert p.calls[p.calls.length - 1].startsWith("begin-drag 7 ")
+    let enter = p.nextEvent()
+    assert enter.kind == .dragEnter && enter.key == "left 1" && enter.files().length == 2
+    let _ = gdSend(ref ui, from: enter, to: ref p, for: ref cells)
+    assert ui.draggedPayload() == "left 1"
+    let over = p.nextEvent()
+    assert over.kind == .control && over.key == "dragOver"
+    ui.acceptDrop(g, at: 2, as: PlatformDrag.copy(), to: ref p)
+    let drop = p.nextEvent()
+    assert drop.kind == .drop && drop.files()[0] == "/x/one"
+    let _ = gdSend(ref ui, from: drop, to: ref p, for: ref cells)
+    let posted = p.nextEvent()
+    assert posted.key == "drop" && posted.y == 1.0 && posted.text == "/x/one\n/x/two"
+}
+
+test "R60: drag event lines and script steps read back" {
+    var List<string> events = []
+    assert PlatformOptions.appendEvents("drag-enter:10x20@2f61+2f62", to: ref events)
+    assert PlatformOptions.appendEvents("alt-drag-over:11x21", to: ref events)
+    assert PlatformOptions.appendEvents("cmd-drop:12x22", to: ref events)
+    assert PlatformOptions.appendEvents("drag-exit", to: ref events)
+    assert PlatformOptions.appendEvents("drag-end:move", to: ref events)
+    assert !PlatformOptions.appendEvents("drag-end:sideways", to: ref events)
+    assert events[1] == "drag over 11 21 ops 7 alt"
+    assert events[2] == "drag drop 12 22 ops 7 cmd"
+    for line in events {
+        let e = PlatformEvent.parse(line) ?? panic($"no event: {line}")
+        assert e.line() == line
+    }
+    let first = PlatformEvent.parse(events[0]) ?? panic("no enter")
+    assert first.kind == .dragEnter && first.files().length == 2 && first.files()[1] == "/b"
+    let end = PlatformEvent.parse(events[4]) ?? panic("no end")
+    assert end.kind == .dragEnd && end.ops == PlatformDrag.relocate()
+}
+
+/// Presses at (`x`, `y`) with `clicks` and the modifiers, moves to (`x`, `to`) and lets go there.
+void gdSweep(ref Ui ui, at f64 x, by f64 y, to f64 to, through ref Platform p, for ref GdCells cells, bool cmd = false, i64 clicks = 1) uses alloc, console, suspend {
+    let _ = gdSend(ref ui, from: PlatformEvent { kind: .mouseDown, x: x, y: y, cmd: cmd, clicks: clicks }, to: ref p, for: ref cells)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseMove, at: x, by: to), to: ref p, for: ref cells)
+    let _ = gdSend(ref ui, from: PlatformEvent { kind: .mouseUp, x: x, y: to, cmd: cmd, clicks: clicks }, to: ref p, for: ref cells)
+}
+
+/// Whether `got` holds a `dragStart`.
+bool gdDragged(ref List<string> got) {
+    for g in got {
+        return true if g.startsWith("dragStart")
+    }
+    return false
+}
+
+// Column 0's text `rNc0` paints at x 16..<56 of its 80 points (lead 10, padding 6), mirrored in RTL.
+
+test "R60: by default a press on a row's name drags, a press on its blank area sweeps the rows crossed (R12)" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    var cells = GdCells { rows: 50 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    gdSweep(ref ui, at: 70.0, by: gdRow(1), to: gdRow(3), through: ref p, for: ref cells)
+    var got = gdPosted(ref p)
+    assert !gdDragged(ref got)
+    assert gdRows(ref ui, for: g, by: 6) == "011100"
+    // column 1 is no name either
+    gdSweep(ref ui, at: 120.0, by: gdRow(4), to: gdRow(5), through: ref p, for: ref cells)
+    got = gdPosted(ref p)
+    assert !gdDragged(ref got) && gdRows(ref ui, for: g, by: 6) == "000011"
+    // the name of an unselected row drags it; a selected row drags from anywhere
+    gdSweep(ref ui, at: 30.0, by: gdRow(1), to: gdRow(3), through: ref p, for: ref cells)
+    got = gdPosted(ref p)
+    assert gdDragged(ref got) && gdRows(ref ui, for: g, by: 6) == "010000"
+    gdSweep(ref ui, at: 200.0, by: gdRow(1), to: gdRow(3), through: ref p, for: ref cells)
+    got = gdPosted(ref p)
+    assert gdDragged(ref got) && gdRows(ref ui, for: g, by: 6) == "010000"
+}
+
+test "R60: the .selected zone sweeps from an unselected row's name; .anywhere drags from any row" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    ui.setGridDragZone(g, to: .selected)
+    var cells = GdCells { rows: 50 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    gdSweep(ref ui, at: 30.0, by: gdRow(1), to: gdRow(2), through: ref p, for: ref cells)
+    var got = gdPosted(ref p)
+    assert !gdDragged(ref got) && gdRows(ref ui, for: g, by: 6) == "011000"
+    gdSweep(ref ui, at: 200.0, by: gdRow(2), to: gdRow(4), through: ref p, for: ref cells)
+    got = gdPosted(ref p)
+    assert gdDragged(ref got) && gdRows(ref ui, for: g, by: 6) == "011000"
+    ui.setGridDragZone(g, to: .anywhere)
+    gdSweep(ref ui, at: 200.0, by: gdRow(4), to: gdRow(5), through: ref p, for: ref cells)
+    got = gdPosted(ref p)
+    assert gdDragged(ref got) && gdRows(ref ui, for: g, by: 6) == "000010"
+}
+
+test "R60: a press below the rows clears the selection and sweeps the rows crossed; ⌘ keeps the selection" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    var cells = GdCells { rows: 5 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    gdClick(ref ui, at: 30.0, by: gdRow(0), to: ref p, for: ref cells)
+    assert gdRows(ref ui, for: g, by: 5) == "10000"
+    let _ = gdPosted(ref p)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseDown, at: 200.0, by: 200.0), to: ref p, for: ref cells)
+    assert gdRows(ref ui, for: g, by: 5) == "00000"
+    let _ = gdSend(ref ui, from: gdMouse(.mouseMove, at: 150.0, by: gdRow(3)), to: ref p, for: ref cells)
+    assert gdRows(ref ui, for: g, by: 5) == "00011"
+    let _ = gdSend(ref ui, from: gdMouse(.mouseUp, at: 150.0, by: gdRow(3)), to: ref p, for: ref cells)
+    var got = gdPosted(ref p)
+    assert !gdDragged(ref got) && got.length >= 2
+    gdClick(ref ui, at: 30.0, by: gdRow(0), to: ref p, for: ref cells)
+    gdSweep(ref ui, at: 200.0, by: 200.0, to: gdRow(4), through: ref p, for: ref cells, cmd: true)
+    assert gdRows(ref ui, for: g, by: 5) == "10001"
+}
+
+test "R60: drags off, a press below the rows sweeps too" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    var cells = GdCells { rows: 5 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    gdSweep(ref ui, at: 200.0, by: 200.0, to: gdRow(2), through: ref p, for: ref cells)
+    assert gdRows(ref ui, for: g, by: 5) == "00111"
+}
+
+test "R60: a sweep held past the bottom edge autoscrolls and selects the rows it reveals" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    var cells = GdCells { rows: 50 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseDown, at: 70.0, by: gdRow(10)), to: ref p, for: ref cells)
+    let _ = gdSend(ref ui, from: gdMouse(.mouseMove, at: 70.0, by: 320.0), to: ref p, for: ref cells)
+    let before = ui.scrollOffset(g)
+    for i in 0..6 {
+        let _ = gdSend(ref ui, from: PlatformEvent { kind: .tick, x: 1.0 + 0.1 * f64(i) }, to: ref p, for: ref cells)
+    }
+    let _ = gdSend(ref ui, from: gdMouse(.mouseUp, at: 70.0, by: 320.0), to: ref p, for: ref cells)
+    assert ui.scrollOffset(g) > before
+    assert ui.rowSelected(g, at: 10) && ui.rowSelected(g, at: 16) && !ui.rowSelected(g, at: 9)
+    var got = gdPosted(ref p)
+    assert !gdDragged(ref got)
+}
+
+test "R60: in RTL the name sits on the right: a press there drags, one left of it sweeps" {
+    var ui = gdUi()
+    ui.setLocale(Locale.of(["ar"], to: "en", as: "ar"))
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    var cells = GdCells { rows: 50 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    gdSweep(ref ui, at: 330.0, by: gdRow(1), to: gdRow(2), through: ref p, for: ref cells)
+    var got = gdPosted(ref p)
+    assert !gdDragged(ref got) && gdRows(ref ui, for: g, by: 6) == "011000"
+    gdSweep(ref ui, at: 370.0, by: gdRow(4), to: gdRow(5), through: ref p, for: ref cells)
+    got = gdPosted(ref p)
+    assert gdDragged(ref got) && gdRows(ref ui, for: g, by: 6) == "000010"
+}
+
+test "R60: a press on another row after a click is a fresh click: no activate, it arms or sweeps as a first press" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    var cells = GdCells { rows: 50 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    gdClick(ref ui, at: 70.0, by: gdRow(1), to: ref p, for: ref cells)
+    let _ = gdPosted(ref p)
+    gdSweep(ref ui, at: 30.0, by: gdRow(3), to: gdRow(5), through: ref p, for: ref cells, clicks: 2)
+    var got = gdPosted(ref p)
+    assert gdDragged(ref got)
+    for q in got {
+        assert !q.startsWith("activate")
+    }
+    // the same row twice is a double click
+    gdClick(ref ui, at: 70.0, by: gdRow(7), to: ref p, for: ref cells)
+    gdClick(ref ui, at: 70.0, by: gdRow(7), to: ref p, for: ref cells, clicks: 2)
+    got = gdPosted(ref p)
+    assert got[got.length - 1].startsWith("activate 7")
+    // drags off: a second press on another row neither activates
+    ui.setGridDrags(g, to: false)
+    gdClick(ref ui, at: 70.0, by: gdRow(2), to: ref p, for: ref cells)
+    gdClick(ref ui, at: 70.0, by: gdRow(3), to: ref p, for: ref cells, clicks: 2)
+    got = gdPosted(ref p)
+    for q in got {
+        assert !q.startsWith("activate")
+    }
+    assert gdRows(ref ui, for: g, by: 6) == "000100"
+}
+
+test "015 7b: PlatformDrag.pick moves on the same volume and copies across; ⌥ forces copy and ⌘ move" {
+    let all = PlatformDrag.all()
+    assert PlatformDrag.pick(PlatformEvent { kind: .dragOver, ops: all }, as: true) == PlatformDrag.relocate()
+    assert PlatformDrag.pick(PlatformEvent { kind: .dragOver, ops: all }, as: false) == PlatformDrag.copy()
+    assert PlatformDrag.pick(PlatformEvent { kind: .dragOver, ops: all, alt: true }, as: true) == PlatformDrag.copy()
+    assert PlatformDrag.pick(PlatformEvent { kind: .dragOver, ops: all, cmd: true }, as: false) == PlatformDrag.relocate()
+    // what is not offered falls back
+    assert PlatformDrag.pick(PlatformEvent { kind: .dragOver, ops: 2, alt: true }, as: false) == PlatformDrag.relocate()
+    assert PlatformDrag.pick(PlatformEvent { kind: .dragOver, ops: 1, cmd: true }, as: true) == PlatformDrag.copy()
+    assert PlatformDrag.pick(PlatformEvent { kind: .dragOver, ops: 4 }, as: true) == PlatformDrag.link()
+    assert PlatformDrag.pick(PlatformEvent { kind: .dragOver, ops: 0 }, as: true) == 0
+}
+
+test "015 7b: Files.sameVolume compares the volumes of two paths; a missing path is on none" {
+    assert Files.sameVolume("tests", as: "src/kit")
+    assert !Files.sameVolume("tests", as: "/dev")
+    assert !Files.sameVolume("tests/no-such-file", as: "tests")
+}
+
+test "015 7b: a scripted drag over a grid: dropOperation moves into the files' volume, copies across, ⌥ and ⌘ force" {
+    var ui = gdUi()
+    let g = gdGrid(ref ui)
+    ui.setGridDrags(g, to: true)
+    var cells = GdCells { rows: 50 }
+    var p = gdPlatform(ref ui, for: ref cells)
+    // another app's drag of two files of this checkout (hex of "tests/control-grid-drag.test.byn\nsrc")
+    let enter = PlatformEvent.parse("drag enter 40 110 ops 7 files 74657374732f636f6e74726f6c2d677269642d647261672e746573742e62796e0a737263") ?? panic("no line")
+    assert gdSend(ref ui, from: enter, to: ref p, for: ref cells)
+    var over = PlatformEvent { kind: .quit }
+    while true {
+        let e = p.nextEvent()
+        break if e.kind == .quit
+        over = e if e.kind == .control && e.key == "dragOver"
+    }
+    assert over.key == "dragOver" && ui.draggedFiles().length == 2
+    assert ui.dropOperation(over, to: "docs") == PlatformDrag.relocate()
+    assert ui.dropOperation(over, to: "/dev") == PlatformDrag.copy()
+    assert ui.dropOperation(over, to: "") == PlatformDrag.copy()
+    // ⌥ and ⌘ held: the posted dragOver carries them
+    let _ = gdSend(ref ui, from: PlatformEvent { kind: .dragOver, x: 40.0, y: gdRow(3), ops: 7, alt: true }, to: ref p, for: ref cells)
+    var alt = PlatformEvent { kind: .quit }
+    while true {
+        let e = p.nextEvent()
+        break if e.kind == .quit
+        alt = e if e.kind == .control && e.key == "dragOver"
+    }
+    assert alt.alt && ui.dropOperation(alt, to: "docs") == PlatformDrag.copy()
+    let _ = gdSend(ref ui, from: PlatformEvent { kind: .dragOver, x: 40.0, y: gdRow(3), ops: 7, cmd: true }, to: ref p, for: ref cells)
+    var cmd = PlatformEvent { kind: .quit }
+    while true {
+        let e = p.nextEvent()
+        break if e.kind == .quit
+        cmd = e if e.kind == .control && e.key == "dragOver"
+    }
+    assert cmd.cmd && ui.dropOperation(cmd, to: "/dev") == PlatformDrag.relocate()
+    ui.acceptDrop(g, at: 3, as: ui.dropOperation(cmd, to: "/dev"), to: ref p)
+    assert p.acceptedDrag() == PlatformDrag.relocate()
+}

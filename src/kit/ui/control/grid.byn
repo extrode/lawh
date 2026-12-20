@@ -1,0 +1,1032 @@
+import kit.locale
+import kit.platform
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.render
+import kit.ui.render.contract
+
+// Spec 017 T4: the data grid's types. No behavior yet: geometry, selection, TSV, order, paint and the `Ui` calls come
+// in the tasks after (017-tasks.md).
+
+/// Most row ranges a `.rows` selection holds before it becomes a row bitset (spec 017 R12).
+const i64 gridRangeMax = 65536
+
+/// Where a grid's cells come from (spec 017 "Data source"). `grid` lets one app object serve several grids. Rows and
+/// columns are *view* rows and *model* columns: the app applies its own sort and filter (R18) and answers for the
+/// order it shows; the grid keeps the columns' display order (R9). The kit calls these on the UI thread only, and
+/// `text` only for a cell entering the window (R5). `text` may return a field of the cells (`names[row]`): the kit
+/// copies what it keeps, so cells holding lists go through `uiFrame` and stay writable between frames.
+public interface ICells {
+    i64 rowCount(NodeId grid)
+    i64 columnCount(NodeId grid)
+    string text(ref this, NodeId grid, at i64 row, for i64 col) uses alloc
+
+    /// The cell's look and alignment (R24); plain unless the app says otherwise.
+    CellStyle style(NodeId grid, at i64 row, for i64 col) => CellStyle {}
+
+    /// Whether the cell can be edited in place (R21); none can unless the app says so.
+    bool editable(NodeId grid, at i64 row, for i64 col) => false
+
+    /// Whether the row is data or a group header (R27).
+    RowKind rowKind(NodeId grid, at i64 row) => RowKind.data
+
+    /// The row's depth in a tree (R59): 0 at the top level. The app keeps the flat visible order, as with sort (R18).
+    i32 depth(NodeId grid, at i64 row) => 0
+
+    /// Whether the row has children and shows them (R59); a flat grid's rows are all leaves.
+    TreeState treeState(NodeId grid, at i64 row) => TreeState.leaf
+
+    /// The row's look (R52): an id from `ui.rowLook(grid, "cut")`, 0 for the plain row. Asked once per row entering
+    /// the window, with its cells; a change goes through `cellsChanged` over the row's columns.
+    i32 rowLook(NodeId grid, at i64 row) => 0
+
+    /// Styled byte ranges of the cell's text (spec 017 T13a), appended to `found`, which comes empty; none by
+    /// default. Asked with `text`, so only for cells entering the window, and kept with them.
+    void spans(ref this, NodeId grid, at i64 row, for i64 col, to ref List<CellSpan> found) uses alloc {}
+
+    /// The cell's tooltip (view row, model column), "" for none (the default). Asked once when the pointer comes onto
+    /// the cell, in the next frame; shown after the pointer rests there (`uiTipDelay`) and published as the grid's
+    /// AXHelp while the cell is hovered.
+    string tooltip(ref this, NodeId grid, at i64 row, for i64 col) uses alloc => ""
+}
+
+/// How a span of a cell's text draws (spec 017 T13a), styled as `::part(span-<look>)`: `match` (a find or filter hit:
+/// bold, accent colour), `strong` (bold), `danger` (the danger colour).
+public enum SpanLook {
+    match
+    strong
+    danger
+}
+
+/// Bytes `start..<end` of a cell's text (logical UTF-8 offsets into what `text` returned) drawn in look `look`. The
+/// style follows each glyph's source bytes, so a span survives bidi reordering (it may show in pieces) and an
+/// ellipsis cut (its kept part shows). Spans should not overlap; where they do, the first wins.
+public struct CellSpan {
+    public i64 start = 0
+    public i64 end = 0
+    public SpanLook look = SpanLook.match
+}
+
+/// A row look's paint (spec 017 R24 rev. 2, R52), `::part(row-<name>)`: text colour and row fill (alpha 0 keeps the
+/// grid's), and the opacity of the row's text and fill (the selection and grid lines stay whole, as Finder's).
+public struct GridRowLook {
+    public string name = ""
+    public Rgba color = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    public Rgba background = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    public f64 opacity = 1.0
+
+    /// The kit's row looks, ids 0 to 5: plain, `proposed` (the accent colour), `unchanged` (dim), `conflict` (the
+    /// danger colour), `hidden` (opacity 0.5, Finder's hidden files) and `cut` (0.42, decision 015 6d: a ghost fainter than
+    /// hidden, as Explorer's cut items, so a pending move must not read as a hidden file).
+    public static List<GridRowLook> kit() uses alloc {
+        var l = List<GridRowLook>()
+        l.append(GridRowLook { name: "" })
+        l.append(GridRowLook { name: "proposed", color: Rgba { r: 36, g: 87, b: 214, a: 255 } })
+        l.append(GridRowLook { name: "unchanged", color: Rgba { r: 128, g: 130, b: 136, a: 255 } })
+        l.append(GridRowLook { name: "conflict", color: Rgba { r: 196, g: 43, b: 43, a: 255 } })
+        l.append(GridRowLook { name: "cut", opacity: 0.42 })
+        l.append(GridRowLook { name: "hidden", opacity: 0.5 })
+        return l
+    }
+}
+
+/// A tree row's disclosure (R59): no children, children hidden, children shown below it.
+public enum TreeState {
+    leaf
+    collapsed
+    expanded
+}
+
+/// Where a cell's text sits in its cell: `column` takes the column's kind (`.text` start, `.number` end).
+public enum CellAlign {
+    column
+    start
+    end
+    center
+}
+
+/// How one cell draws (R24): `look` is an app look id from the grid's look table (0 is the plain cell).
+public struct CellStyle {
+    public i32 look = 0
+    public CellAlign align = CellAlign.column
+}
+
+/// What a column holds, for its default alignment: text on the start edge, numbers on the end edge.
+public enum ColumnKind {
+    text
+    number
+}
+
+/// The sort indicator a column header shows (R18). Shown only: the app sorts.
+public enum SortMark {
+    none
+    ascending
+    descending
+}
+
+/// Where a column cuts a text too wide for it (R7): at its end (the default), or in the middle keeping the start and
+/// the end, the extension whole when it fits (`name.d…` vs `long na…me.txt`, Finder's name column).
+public enum Truncation {
+    end
+    middle
+}
+
+/// A view row's kind: data, or a group header spanning the row (R27).
+public enum RowKind {
+    data
+    group
+}
+
+/// What a grid selects (R11): whole rows (Dalil's lists) or cells, ranges, rows and columns.
+public enum GridMode {
+    rows
+    cells
+}
+
+/// Where a press on a row of a grid with drags on (R60) arms a drag out; a press elsewhere sweeps a selection (R12,
+/// Finder's list view). `anywhere`: any row; `selected`: a selected row; `selectedOrName`: a selected row, or the icon
+/// and text of model column `column` (the painted extent, not the whole cell) on any row. `Ui.setGridDragZone`.
+public union GridDragZone {
+    anywhere
+    selected
+    selectedOrName(i64 column)
+}
+
+/// One column of the model, set by the app and changed by the user (R8–R10). `width` and `minWidth` are points.
+public struct GridColumn {
+    public Text title
+    public f64 width
+    public f64 minWidth = 24.0
+    /// The widest a header drag or a divider double click makes it, points; 0 for no bound (spec 017 T17).
+    public f64 maxWidth = 0.0
+    public ColumnKind kind = ColumnKind.text
+    public bool visible = true
+    public SortMark sort = SortMark.none
+    public Truncation truncate = Truncation.end
+    /// When this is the last shown column, it widens or narrows (not under `minWidth`) so the columns fit the grid's
+    /// width and no horizontal bar shows: a palette's or a source list's last column.
+    public bool fill = false
+}
+
+/// A cell position: a view row and a column. In the public API (`focusCell`, `scrollToCell`, `gridSelection`,
+/// `setSelection`, `cellSelected`, the grid's events) the column is a model column; inside the kit's `GridSelect` it
+/// is a display column, converted at the `Ui` boundary.
+public struct GridCell {
+    public i64 row = -1
+    public i64 col = -1
+}
+
+/// A selected block, half-open on both axes: view rows `row0..<row1`, display columns `col0..<col1` (R12).
+public struct GridRange {
+    public i64 row0
+    public i64 row1
+    public i64 col0
+    public i64 col1
+}
+
+/// The selection (R12): an active cell, an anchor and normalized ranges (sorted by row then column, none overlapping
+/// or adjacent). In `.rows` mode past `gridRangeMax` ranges the rows are held in `bits` instead (one bit a view row,
+/// `ranges` then empty) until they fall under a quarter of that. `rangeMax` is that count (tests lower it).
+public struct GridSelection {
+    public GridCell active = GridCell {}
+    public GridCell anchor = GridCell {}
+    public List<GridRange> ranges = List<GridRange>()
+    public List<u64> bits = List<u64>()
+    public bool bitset = false
+    public i64 rangeMax = gridRangeMax
+}
+
+/// The grid's state, kept by the kit as `UiList` is (spec 017 plan "Shape"): the `table` node and its fixed parts,
+/// the column model and display order, the frozen counts, the row height, the counts last asked, the scroll offsets,
+/// the selection, and the type-select prefix with its time (R15).
+struct UiGrid {
+    NodeId id
+    /// The five bands: header, frozen corner, frozen rows, frozen columns, body; each with its text child.
+    List<NodeId> bands = List<NodeId>()
+    List<NodeId> texts = List<NodeId>()
+    NodeId blockBar
+    NodeId inlineBar
+    GridMode mode = GridMode.rows
+    List<GridColumn> columns = List<GridColumn>()
+    /// Display order: model column indices, left to right in LTR.
+    List<i64> order = List<i64>()
+    /// Whether the header row shows (`setGridHeader`).
+    bool headerShown = true
+    i64 frozenRows = 0
+    i64 frozenColumns = 0
+    f64 rowHeight = 0.0
+    /// Whether the app gave the row height (`grid(…, by:)`, `setRowHeight`); else it follows `fontSize`.
+    bool rowHeightSet = false
+    /// The cells' and titles' text size, points (`Ui.setGridFont`).
+    f64 fontSize = 13.0
+    i64 rowCount = 0
+    i64 columnCount = 0
+    f64 offsetBlock = 0.0
+    f64 offsetInline = 0.0
+    GridSelection selection = GridSelection {}
+    string findPrefix = ""
+    i64 findAt = 0
+    /// A tree key (`right`, `left`, `alt-right`, `alt-left`, logical) waiting for the next frame's cells (R59).
+    string treeKey = ""
+    /// Whether ↑ ↓ Home End PageUp PageDown move the selection (true) or only the active row (R57).
+    bool arrowsSelect = true
+    /// Drags out and drops in (R60, `Ui.setGridDrags`), and the drop highlight: a view row, -1 the whole grid, -2 none.
+    bool drags = false
+    i64 dropRow = -2
+    /// Where a press arms a drag out (`Ui.setGridDragZone`); Finder's by default: a selected row or the first column's
+    /// name.
+    GridDragZone dragZone = GridDragZone.selectedOrName(0)
+    /// A sweep from empty space (R12): the selection before the press, kept by ⌘ and ⇧; the press and the pointer in
+    /// content pixels (x from the box's left, y from the body's top plus the scroll); whether the marquee shows.
+    GridSelection sweepBase = GridSelection {}
+    f64 sweepX0 = 0.0
+    f64 sweepY0 = 0.0
+    f64 sweepX1 = 0.0
+    f64 sweepY1 = 0.0
+    bool marquee = false
+    /// The scroll view this is (`Ui.views`) and its `content` part, sized to the rows and columns (T12a).
+    i64 view = -1
+    NodeId? content = null
+    /// The window cache, the look, the paint state, the cell shaper and the geometry of the last frame (pixels).
+    GridWindow window = GridWindow {}
+    GridLook look = GridLook {}
+    /// The cell under the pointer for its tooltip (view row, model column; -1 off the cells), the pointer in window
+    /// points, the tooltip `ICells.tooltip` gave for it and whether it was asked yet.
+    i64 tipRow = -1
+    i64 tipCol = -1
+    f64 tipX = 0.0
+    f64 tipY = 0.0
+    string tipText = ""
+    bool tipAsked = true
+    /// The look's part nodes, in `uiGridLookParts` order (T13).
+    List<NodeId> lookParts = List<NodeId>()
+    GridPaintState state = GridPaintState {}
+    GridGeometry geo = GridGeometry {}
+    Rect box = Rect { x: 0, y: 0, w: 0, h: 0 }
+    /// The bands must be painted again: a setter, the selection or the look changed.
+    bool dirty = true
+    /// The next paint damages the bands whole (a column change, `gridReset`), not just the changed prims and cells.
+    bool whole = true
+    /// Each band's rects, the geometry and the box as last painted, for the damage of the next paint (R6, L043).
+    List<List<RectPrim>> shown = List<List<RectPrim>>()
+    GridGeometry paintedGeo = GridGeometry {}
+    Rect paintedBox = Rect { x: 0, y: 0, w: 0, h: 0 }
+    /// Per band, from the last `paint`: whether it is left as it was (no damage), so its nodes are not set; whether it
+    /// declares damage, and which.
+    List<bool> kept = List<bool>()
+    List<bool> declares = List<bool>()
+    List<List<Rect>> damages = List<List<Rect>>()
+    /// The cell `scrollToCell` asked to show (view row, display column), applied on the next frame.
+    GridCell? reveal = null
+    /// The last frame's work (L034): `text` calls, glyph runs given to the bands, and whether it painted.
+    public i64 frameTexts = 0
+    public i64 frameRuns = 0
+    public bool framePainted = false
+
+    /// Brings the window to `now` (device pixels, the content box at `at`), shaping the titles and the ellipsis
+    /// first when `names` (the resolved titles) are given; marks the bands for paint when the window or the geometry
+    /// moved.
+    void fill(ref this, move GridGeometry now, through dyn ref ICells cells, at Rect at, by f64 scale, from ReadOnlySpan<string> names,
+              as dyn ref ITextShaper sh) uses alloc, console, suspend {
+        window.grid = id
+        seedLooks()
+        window.font.size = fontSize * scale
+        look.scale = scale
+        window.font.rtl = now.rtl
+        if names.length > 0 || state.titles.length != columns.length {
+            state.titles.clear()
+            for n in names {
+                state.titles.append(window.runs.run(n.bytes, as: window.font, by: sh))
+            }
+            // Copied glyph by glyph: a list a `dyn ref` shaper call returns reads as a borrow of the shaper.
+            let e = GridPaint.ellipsis(window.font, by: sh)
+            state.ellipsis.clear()
+            for g in e {
+                state.ellipsis.append(ShapedGlyph { font: g.font, glyph: g.glyph, advance: g.advance, dx: g.dx, dy: g.dy,
+                                                    cluster: g.cluster })
+            }
+            state.order.clear()
+            state.kinds.clear()
+            state.marks.clear()
+            state.truncations.clear()
+            for d in order {
+                state.truncations.append(columns[d].truncate)
+                state.order.append(d)
+                state.kinds.append(columns[d].kind)
+                state.marks.append(columns[d].sort)
+            }
+            dirty = true
+        }
+        var lanes = List<i64>()
+        for d in order {
+            lanes.append(d)
+        }
+        var g = move now
+        let before = window.texts
+        let worked = window.frame(ref g, by: lanes.span, through: cells, as: sh)
+        let moved = !(at == box) || g.offsetBlock != geo.offsetBlock || g.offsetInline != geo.offsetInline
+            || g.width != geo.width || g.height != geo.height || g.frozenRows != geo.frozenRows
+            || g.frozenColumns != geo.frozenColumns || g.rowCount != geo.rowCount || g.rtl != geo.rtl
+        dirty = dirty || worked || moved
+        box = at
+        geo = move g
+        frameTexts = window.texts - before
+    }
+
+    /// Display column `d`'s fitting width, device pixels (spec 017 T17, R8): the widest of its title (with its sort
+    /// mark) and its cells held in the window, frozen rows too, each with the cell padding both sides and, in a tree's
+    /// column, the row's indent and disclosure box.
+    f64 fitWidth(ref this, i64 d) {
+        let pad = 2.0 * look.padding
+        var best = 0.0
+        if d < state.titles.length && state.titles[d] >= 0 && window.runs.entries[state.titles[d]].live {
+            var w = window.runs.entries[state.titles[d]].width + pad
+            if d < state.marks.length && state.marks[d] != .none {
+                var h = geo.headerHeight / 5.0
+                h = 3.0 if h < 3.0
+                w += 2.0 * h - 1.0 + look.padding
+            }
+            best = w
+        }
+        let m = d < order.length ? order[d] : i64(-1)
+        let kr = window.frozenRows
+        for r in 0..rowCount {
+            if r >= kr && r < window.rows.start {
+                continue
+            }
+            break if r >= kr && r >= window.rows.end
+            continue unless window.has(r, at: d, for: m)
+            let k = window.run(r, at: d)
+            continue if k < 0 || !window.runs.entries[k].live
+            var w = window.runs.entries[k].width + pad
+            if window.tree && d == window.treeColumn && window.holdsTree(r) {
+                w += f64(window.depth(r) + 1) * look.indent
+            }
+            best = w if w > best
+        }
+        return best
+    }
+
+    /// Fills the row look table with the kit's looks the first time (T13a).
+    void seedLooks(ref this) uses alloc {
+        return if state.rowLooks.length > 0
+        state.rowLooks = GridRowLook.kit()
+    }
+
+    /// Takes new columns (`Ui.setColumns`): the display order stays when the count does, else becomes the model order;
+    /// the window refills and the bands are damaged whole (every edge may have moved).
+    void setColumns(ref this, move List<GridColumn> cols) uses alloc {
+        let same = cols.length == columns.length
+        columns = move cols
+        if !same {
+            order.clear()
+            for i in 0..columns.length {
+                order.append(i)
+            }
+        }
+        state.titles.clear()
+        window.reset()
+        whole = true
+        dirty = true
+    }
+
+    /// `delta` rows inserted (> 0) or removed (< 0) at view row `index` (`Ui.rowsChanged`, R41): the held cells from
+    /// `index` on refill (an append, at `rowCount`, refills none) and the selection follows its rows.
+    void rowsChanged(ref this, from i64 index, by i64 delta) uses alloc {
+        return if delta == 0
+        // A tree's rows come and go under a row expanded or collapsed (R59): its triangle is asked again.
+        window.rowsFrom(window.tree && index > 0 ? index - 1 : index)
+        let n = rowCount + delta
+        rowCount = n < 0 ? 0 : n
+        let g = GridShape { mode: mode, rows: rowCount, cols: order.length, rtl: geo.rtl }
+        GridSelect.rowsChanged(ref selection, from: index, by: delta, for: g)
+        state.hoverRow = -1 if state.hoverRow >= index
+        dirty = true
+    }
+
+    /// Sets the hovered row (and in `.cells` mode column) to the cell under content point (`x`, `y`), device pixels
+    /// from the grid's content box; true when it changed. The paint damages the old and new rows or cells only (R6).
+    bool hover(ref this, at f64 x, by f64 y) {
+        let h = geo.hit(x, at: y)
+        let row = h.kind == .cell ? h.row : i64(-1)
+        let tc = h.kind == .cell && h.col >= 0 && h.col < order.length ? order[h.col] : i64(-1)
+        if row != tipRow || tc != tipCol {
+            tipRow = row
+            tipCol = row < 0 ? i64(-1) : tc
+            tipText = ""
+            tipAsked = row < 0
+        }
+        let col = h.kind == .cell && mode == .cells ? h.col : i64(-1)
+        return false if row == state.hoverRow && col == state.hoverCol
+        state.hoverRow = row
+        state.hoverCol = col
+        dirty = true
+        return true
+    }
+
+    /// Band `band` as the last frame painted it (`uiGridBandDump`).
+    string dump(ref this, i64 band) uses alloc {
+        let p = GridPaint.paint(window, for: uiGridBand(band), through: geo, by: ref selection, as: look, at: box, from: state)
+        var s = StrBuf(capacity: 256)
+        s.append($"{p.band.rect.x},{p.band.rect.y} {p.band.rect.w}x{p.band.rect.h}\n")
+        for run in p.text.runs {
+            for g in run.glyphs {
+                s.append($"{g.glyph} {g.x} {g.y}\n")
+            }
+        }
+        return s.finish()
+    }
+
+    /// The five bands' paint inputs when anything they show changed; none on a still frame (L040).
+    List<GridBandPaint> paint(ref this) uses alloc {
+        var list = List<GridBandPaint>()
+        frameRuns = 0
+        framePainted = false
+        return list unless dirty
+        dirty = false
+        framePainted = true
+        let declared = !whole && shown.length == bands.length && paintedBox == box && uiGridSameGeometry(paintedGeo, as: geo)
+        kept.clear()
+        declares.clear()
+        damages.clear()
+        for n in 0..bands.length {
+            let band = uiGridBand(n)
+            var bp = GridPaint.paint(window, for: band, through: geo, by: ref selection, as: look, at: box, from: state)
+            uiGridDropRing(ref bp, for: band, through: geo, at: box, by: dropRow, as: look)
+            if marquee {
+                let x0 = sweepX0 < sweepX1 ? sweepX0 : sweepX1
+                let y0 = sweepY0 < sweepY1 ? sweepY0 : sweepY1
+                let m = GridBox { x: x0, y: y0, w: (sweepX0 < sweepX1 ? sweepX1 : sweepX0) - x0, h: (sweepY0 < sweepY1 ? sweepY1 : sweepY0) - y0 }
+                uiGridMarquee(ref bp, for: band, through: geo, at: box, from: m, as: look)
+            }
+            var keep = false
+            if declared {
+                // Same geometry: only the prims that differ and the cells that entered changed (R6).
+                var d = GridPaint.damage(from: shown[n].span, to: bp.band.rects.span)
+                for r in GridPaint.entered(window, for: band, through: geo, at: box) {
+                    d.append(r)
+                }
+                keep = d.length == 0
+                damages.append(move d)
+            } else {
+                damages.append(List<Rect>())
+            }
+            declares.append(declared)
+            if shown.length <= n {
+                shown.append(bp.band.rects.copy())
+            } else if !keep {
+                shown[n] = bp.band.rects.copy()
+            }
+            kept.append(keep)
+            frameRuns += bp.text.runs.length unless keep
+            list.append(move bp)
+        }
+        whole = false
+        paintedGeo = uiGridGeometryCopy(geo)
+        paintedBox = box
+        return list
+    }
+}
+
+/// The band order of `UiGrid.bands`: header, corner, frozen rows, frozen columns, body.
+GridBand uiGridBand(i64 k) {
+    return GridBand.header if k == 0
+    return GridBand.corner if k == 1
+    return GridBand.frozenRows if k == 2
+    return GridBand.frozenColumns if k == 3
+    return GridBand.body
+}
+
+/// Draws a frame of `ui` on `p` with every grid's cells from `cells` (spec 017 plan "Rendering path"): asks each grid
+/// its counts, lays out, sizes each grid's content to its rows and columns and its bands to their rects (laying out
+/// again when that moved a node), brings each window to the scroll offsets (asking `text` only for entered cells,
+/// timed as a `bind` span) and paints the bands that changed, then records and presents. The node count and a frame's
+/// work depend on the viewport, not on the row count (R1, R2, L034).
+public void uiFrame<C>(ref Ui ui, to ref Platform p, for ref C cells) where C : ICells uses alloc, console, suspend {
+    uiGridCounts(ref ui, for: ref cells)
+    uiGridTreeKeys(ref ui, to: ref p, for: ref cells)
+    ui.budget.begin("frame", at: .layout)
+    if !ui.beginFrame(through: ref p) {
+        ui.reportBudget(to: ref p)
+        return
+    }
+    uiGridLayout(ref ui, through: ref p)
+    uiGridBind(ref ui, to: ref p, for: ref cells)
+    ui.reportBudget(to: ref p)
+    ui.traceLayout(to: ref p)
+    ui.endFrame(to: ref p)
+}
+
+/// Draws a frame of `ui` on `p` with every list's rows from `rows` and every grid's cells from `cells`: one frame a
+/// turn for a window holding both (the two overloads above each record and present their own). Lists bind first,
+/// then the grids are placed, revealed and filled, and the lists bind again if that moved them.
+public void uiFrame<R, C>(ref Ui ui, to ref Platform p, through ref R rows, for ref C cells) where R : IRows where C : ICells uses alloc, console, suspend {
+    for k in 0..ui.lists.length {
+        ui.setRows(k, to: rows.count(ui.lists[k].id))
+    }
+    uiGridCounts(ref ui, for: ref cells)
+    uiGridTreeKeys(ref ui, to: ref p, for: ref cells)
+    ui.budget.begin("frame", at: .layout)
+    if !ui.beginFrame(through: ref p) {
+        ui.reportBudget(to: ref p)
+        return
+    }
+    uiListBinds(ref ui, to: ref p, through: ref rows)
+    uiGridLayout(ref ui, through: ref p)
+    uiListBinds(ref ui, to: ref p, through: ref rows)
+    uiGridBind(ref ui, to: ref p, for: ref cells)
+    ui.reportBudget(to: ref p)
+    ui.traceLayout(to: ref p)
+    ui.endFrame(to: ref p)
+}
+
+/// Before a frame: drops the grids whose node is gone and asks each grid its counts from `cells`, holding its
+/// selection to a new row count (R14) and noting whether focus is in it.
+void uiGridCounts<C>(ref Ui ui, for ref C cells) where C : ICells uses alloc {
+    var i64 at = 0
+    while at < ui.grids.length {
+        if ui.table.contains(ui.grids[at].id) { at += 1 } else { ui.grids.remove(from: at, until: at + 1) }
+    }
+    for k in 0..ui.grids.length {
+        let id = ui.grids[k].id
+        let rows = cells.rowCount(id)
+        let changed = rows != ui.grids[k].rowCount
+        ui.grids[k].rowCount = rows
+        ui.grids[k].columnCount = cells.columnCount(id)
+        if changed {
+            // R14: the selection is held to the new count (`gridReset`, a load).
+            let g = uiGridShape(ref ui, at: k)
+            GridSelect.clamp(ref ui.grids[k].selection, for: g)
+            ui.grids[k].dirty = true
+        }
+        // The selection draws in the focused colour only while focus is in the grid.
+        let focused = ui.contains(id, by: ui.focused)
+        if focused != ui.grids[k].state.focused {
+            ui.grids[k].state.focused = focused
+            ui.grids[k].dirty = true
+        }
+    }
+}
+
+/// Before a frame: each grid's waiting tree key (R59), read through `cells` (an `ICells` is not at hand in `handle`).
+/// → on a collapsed row posts `expand`, on an expanded one moves to its first child; ← on an expanded row posts
+/// `collapse`, on a collapsed row or a leaf moves to its parent (the nearest row above it of a smaller depth), as
+/// NSOutlineView. ⌥→ and ⌥← post `expand` and `collapse` with y 1 ("all below"). The key is logical: `uiGridKey`
+/// swapped the arrows in RTL. Costs nothing when no key waits.
+void uiGridTreeKeys<C>(ref Ui ui, to ref Platform p, for ref C cells) where C : ICells uses alloc {
+    for k in 0..ui.grids.length {
+        continue if ui.grids[k].treeKey == ""
+        let key = ui.grids[k].treeKey
+        ui.grids[k].treeKey = ""
+        let id = ui.grids[k].id
+        let row = ui.grids[k].selection.active.row
+        continue if row < 0 || row >= ui.grids[k].rowCount
+        let st = cells.treeState(id, at: row)
+        let depth = cells.depth(id, at: row)
+        if key == "alt-right" || key == "alt-left" {
+            continue if st == .leaf
+            uiGridPost(ref ui, at: k, for: key == "alt-right" ? "expand" : "collapse", to: ref p, by: f64(row), as: 1.0)
+            continue
+        }
+        var dest = i64(-1)
+        if key == "right" {
+            if st == .collapsed {
+                uiGridPost(ref ui, at: k, for: "expand", to: ref p, by: f64(row), as: 0.0)
+            } else if st == .expanded && row + 1 < ui.grids[k].rowCount && cells.depth(id, at: row + 1) > depth {
+                dest = row + 1
+            }
+        } else if st == .expanded {
+            uiGridPost(ref ui, at: k, for: "collapse", to: ref p, by: f64(row), as: 0.0)
+        } else if depth > 0 {
+            var r = row - 1
+            while r >= 0 && cells.depth(id, at: r) >= depth {
+                r -= 1
+            }
+            dest = r
+        }
+        continue if dest < 0
+        let g = uiGridShape(ref ui, at: k)
+        let _ = GridSelect.click(ref ui.grids[k].selection, at: GridCell { row: dest, col: 0 }, for: g)
+        uiGridSelected(ref ui, at: k, to: ref p)
+    }
+}
+
+/// After the frame's first layout: sizes each grid's content and bands (laying out again when that moved a node)
+/// and scrolls to the cells asked to be revealed.
+void uiGridLayout(ref Ui ui, through ref Platform p) uses alloc, console, suspend {
+    var round = 0
+    while round < 3 {
+        var moved = false
+        for k in 0..ui.grids.length {
+            moved = uiGridPlace(ref ui, at: k) || moved
+        }
+        break unless moved
+        ui.relayLists(through: ref p)
+        round += 1
+    }
+    var revealed = false
+    for k in 0..ui.grids.length {
+        revealed = uiGridReveal(ref ui, at: k) || revealed
+    }
+    if revealed {
+        ui.scrollDirty = true
+        ui.relayLists(through: ref p)
+    }
+}
+
+/// Brings each grid's window to this frame's geometry, asking `cells` only for entered cells (R5, timed as a `bind`
+/// span), then paints the bands that changed.
+void uiGridBind<C>(ref Ui ui, to ref Platform p, for ref C cells) where C : ICells uses alloc, console, suspend {
+    let ran = ui.budget.pause()
+    ui.budget.begin("bind", at: .handler)
+    var sh = uiShaperFrom(ref ui, through: ref p)
+    for k in 0..ui.grids.length {
+        uiGridLookRead(ref ui, at: k)
+        continue if ui.grids[k].tipAsked
+        ui.grids[k].tipAsked = true
+        let tip = cells.tooltip(ui.grids[k].id, at: ui.grids[k].tipRow, for: ui.grids[k].tipCol)
+        // Copied: a string a `ref this` interface method returns may borrow the cells.
+        ui.grids[k].tipText = tip.copy()
+        continue if ui.grids[k].tipText == ""
+        uiTipGridArm(ref ui, at: k, to: ref p)
+    }
+    for k in 0..ui.grids.length {
+        // Inline, not a free function taking `ref ui` and the shaper: the checker would take `ui` to keep it.
+        let f = ui.pipeline.layout.factor
+        let geo = uiGridGeometry(ref ui, at: k, by: f)
+        let box = ui.box(ui.grids[k].id)
+        let names = uiGridNames(ref ui, at: k)
+        ui.grids[k].fill(move geo, through: cells, at: box, by: f, from: names.span, as: sh)
+    }
+    uiShaperBack(move sh, to: ref ui, through: ref p)
+    ui.reportBudget(to: ref p)
+    ui.budget.resume("frame", at: .layout, by: ran)
+    for k in 0..ui.grids.length {
+        uiGridPaint(ref ui, at: k)
+    }
+}
+
+/// Sets `id`'s layout style to `s` unless it is that already; true when it set it.
+bool uiGridStyle(ref Ui ui, for NodeId id, to LayoutStyle s, as LayoutStyle was) uses alloc {
+    let same = was.position == s.position && was.display == s.display && was.clips == s.clips
+        && was.inlineSize == s.inlineSize && was.blockSize == s.blockSize && was.inset.inlineStart == s.inset.inlineStart
+        && was.inset.inlineEnd == s.inset.inlineEnd && was.inset.blockStart == s.inset.blockStart
+        && was.inset.blockEnd == s.inset.blockEnd && was.margin.inlineStart == s.margin.inlineStart
+        && was.margin.blockStart == s.margin.blockStart
+    return false if same
+    ui.setLayoutStyle(id, to: s)
+    return true
+}
+
+/// `id` placed absolutely at `x`, `y` (points from the grid's start corner, logical) and `w` by `h` points; a null
+/// size fills the parent on that axis.
+bool uiGridBox(ref Ui ui, for NodeId id, at f64 x, by f64 y, as f64? w, to f64? h) uses alloc {
+    let was = ui.pipeline.layout.style(id)
+    var s = was
+    s.position = .absolute
+    s.inset.inlineStart = Length.points(x)
+    s.inset.blockStart = Length.points(y)
+    s.inset.inlineEnd = Length.auto()
+    s.inset.blockEnd = Length.auto()
+    s.inlineSize = w is null ? Length.percent(100.0) : Length.points(w ?? 0.0)
+    s.blockSize = h is null ? Length.percent(100.0) : Length.points(h ?? 0.0)
+    return uiGridStyle(ref ui, for: id, to: s, as: was)
+}
+
+/// Scrolls grid `k` the least that shows the cell `scrollToCell` asked for, now its content is sized; true when it
+/// scrolled. A frozen row or column needs no scroll on its axis.
+bool uiGridReveal(ref Ui ui, at i64 k) uses alloc {
+    let c = ui.grids[k].reveal ?? return false
+    ui.grids[k].reveal = null
+    let v = ui.grids[k].view
+    return false if v < 0
+    let geo = uiGridGeometry(ref ui, at: k, by: 1.0)
+    let bb = ui.views[v].block
+    let ib = ui.views[v].inline
+    let ob = ui.bars[bb].offset
+    let oi = ui.bars[ib].offset
+    let kr = geo.frozenRows
+    var nb = ob
+    if c.row >= kr && c.row < geo.rowCount {
+        nb = uiListReveal(ob, by: geo.height - geo.frozenHeight() - uiGridRingRoomOf(geo), for: c.row - kr, at: geo.rowHeight)
+    }
+    var ni = oi
+    let n = geo.columns()
+    let kc = geo.frozenColumns < n ? geo.frozenColumns : n
+    if c.col >= kc && c.col < n {
+        // The column's span in the scrolling area with the lead each side, so a revealed first or last column shows
+        // its inset too.
+        let start = geo.edges[c.col] - geo.edges[kc] + (kc == 0 ? geo.lead : 0.0) - geo.lead
+        let w = geo.edges[c.col + 1] - geo.edges[c.col] + 2.0 * geo.lead
+        let vp = geo.width - geo.frozenWidth()
+        ni = start if start < oi
+        ni = start + w - vp if start + w > oi + vp && start >= oi
+    }
+    nb = uiScrollClamp(nb, by: uiScrollMax(geo.headerHeight + f64(geo.rowCount) * geo.rowHeight + uiGridRingRoomOf(geo), by: geo.height))
+    ni = uiScrollClamp(ni, by: uiScrollMax(geo.contentWidth(), by: geo.width))
+    return false if nb == ob && ni == oi
+    ui.bars[bb].offset = nb
+    ui.bars[ib].offset = ni
+    return true
+}
+
+/// Gives grid `k`'s nodes their boxes (the kit sets them until T13's `look/controls.css` section): the grid fills its
+/// parent and clips; its content is as large as the header, the rows and the columns, so the bars scroll them; the
+/// block bar runs down the end edge and the inline bar along the bottom; each band sits on its rect (R4) with its text
+/// child over it. True when a style changed.
+bool uiGridPlace(ref Ui ui, at i64 k) uses alloc {
+    let id = ui.grids[k].id
+    let content = ui.grids[k].content ?? return false
+    let f = ui.pipeline.layout.factor
+    var changed = false
+    let gw = ui.pipeline.layout.style(id)
+    var g = gw
+    g.position = gw.position == .absolute ? Position.absolute : Position.relative
+    g.clips = true
+    g.inlineSize = gw.inlineSize.unit == .auto ? Length.percent(100.0) : gw.inlineSize
+    g.blockSize = gw.blockSize.unit == .auto ? Length.percent(100.0) : gw.blockSize
+    changed = uiGridStyle(ref ui, for: id, to: g, as: gw) || changed
+    var geo = uiGridGeometry(ref ui, at: k, by: 1.0)
+    geo.rtl = false
+    let cw = ui.pipeline.layout.style(content)
+    var c = cw
+    c.position = .relative
+    c.inlineSize = Length.points(geo.contentWidth())
+    c.blockSize = Length.points(geo.headerHeight + f64(geo.rowCount) * geo.rowHeight + uiGridBarRoom(geo, by: 1.0) + uiGridRingRoomOf(geo))
+    changed = uiGridStyle(ref ui, for: content, to: c, as: cw) || changed
+    let bb = ui.grids[k].blockBar
+    let ib = ui.grids[k].inlineBar
+    let bw = ui.pipeline.layout.style(bb)
+    var b = bw
+    b.position = .absolute
+    b.inset.blockStart = Length.points(0.0)
+    b.inset.blockEnd = Length.points(0.0)
+    b.inset.inlineEnd = Length.points(2.0)
+    b.inset.inlineStart = Length.auto()
+    b.inlineSize = Length.points(6.0)
+    b.blockSize = Length.auto()
+    changed = uiGridStyle(ref ui, for: bb, to: b, as: bw) || changed
+    let iw = ui.pipeline.layout.style(ib)
+    var i = iw
+    i.position = .absolute
+    i.inset.inlineStart = Length.points(0.0)
+    i.inset.inlineEnd = Length.points(0.0)
+    i.inset.blockEnd = Length.points(2.0)
+    i.inset.blockStart = Length.auto()
+    i.inlineSize = Length.auto()
+    i.blockSize = Length.points(6.0)
+    changed = uiGridStyle(ref ui, for: ib, to: i, as: iw) || changed
+    for n in 0..ui.grids[k].bands.length {
+        let r = geo.band(uiGridBand(n))
+        changed = uiGridBox(ref ui, for: ui.grids[k].bands[n], at: r.x, by: r.y, as: r.w, to: r.h) || changed
+        changed = uiGridBox(ref ui, for: ui.grids[k].texts[n], at: 0.0, by: 0.0, as: null, to: null) || changed
+    }
+    let _ = f
+    return changed
+}
+
+/// Grid `k`'s geometry at `scale` (1 for points, the layout factor for device pixels): its padding box, the header
+/// and row heights, the frozen counts, the display order's prefix sums and the bars' offsets.
+GridGeometry uiGridGeometry(ref Ui ui, at i64 k, by f64 scale) uses alloc {
+    let f = ui.pipeline.layout.factor
+    let pad = ui.box(ui.grids[k].id)
+    var cols = List<GridColumn>()
+    for c in ui.grids[k].columns {
+        cols.append(GridColumn { title: Text.verbatim(""), width: c.width * scale, minWidth: c.minWidth * scale, kind: c.kind,
+                                 visible: c.visible })
+    }
+    var order = List<i64>()
+    for d in ui.grids[k].order {
+        order.append(d)
+    }
+    let v = ui.grids[k].view
+    let rh = ui.grids[k].rowHeight * scale
+    let rtl = ui.pipeline.styler.computed(ui.grids[k].id).layout.direction == .rtl
+    var geo = GridGeometry { width: f64(pad.w) / f * scale, height: f64(pad.h) / f * scale, headerHeight: rh, rowHeight: rh,
+                          rowCount: ui.grids[k].rowCount, frozenRows: ui.grids[k].frozenRows,
+                          frozenColumns: ui.grids[k].frozenColumns, rtl: rtl,
+                          offsetInline: v >= 0 ? ui.bars[ui.views[v].inline].offset * scale : 0.0,
+                          offsetBlock: v >= 0 ? ui.bars[ui.views[v].block].offset * scale : 0.0,
+                          edges: GridGeometry.prefixSums(ref cols, by: ref order) }
+    if !ui.grids[k].headerShown {
+        geo.headerHeight = 0.0
+    }
+    // `.rows` grids inset their columns as NSTableView's inset style does (`GridGeometry.lead`).
+    geo.lead = ui.grids[k].mode == .rows ? uiGridLead * scale : 0.0
+    // A fill column last in display order takes the room the columns leave (or gives back what they lack).
+    var i64 last = -1
+    for d in 0..order.length {
+        last = d if ui.grids[k].columns[order[d]].visible
+    }
+    let n = geo.columns()
+    if last >= 0 && ui.grids[k].columns[order[last]].fill && n > 0 && geo.contentWidth() != geo.width {
+        // Wider or narrower to fit, never under its minimum width.
+        var slack = geo.width - geo.contentWidth()
+        let least = ui.grids[k].columns[order[last]].minWidth * scale - geo.columnWidth(last)
+        slack = least if slack < least
+        for d in last + 1..n + 1 {
+            geo.edges[d] += slack
+        }
+    }
+    // The rows end above the horizontal bar's room when the columns scroll sideways, so a revealed row is whole above
+    // the bar and no row paints under or below it.
+    geo.height = geo.height - uiGridBarRoom(geo, by: scale)
+    geo.height = 0.0 if geo.height < 0.0
+    return geo
+}
+
+/// View row `row` of grid `grid` in window points (`Ui.rowRect`); null for no grid or a row out of range.
+PlatformRect? uiGridRowRect(ref Ui ui, for NodeId grid, at i64 row) uses alloc {
+    for k in 0..ui.grids.length {
+        continue unless ui.grids[k].id == grid
+        return null if row < 0 || row >= ui.grids[k].rowCount
+        let f = ui.pipeline.layout.factor
+        let geo = uiGridGeometry(ref ui, at: k, by: 1.0)
+        let pad = ui.box(grid)
+        return PlatformRect { x: f64(pad.x) / f, y: f64(pad.y) / f + geo.rowY(row), w: geo.width, h: geo.rowHeight }
+    }
+    return null
+}
+
+/// The room the horizontal bar takes at the grid's bottom (its 6 points and 2 of inset, `uiGridPlace`), at `scale`,
+/// when `geo`'s columns are wider than the grid; else 0.
+f64 uiGridBarRoom(GridGeometry geo, by f64 scale) {
+    return geo.contentWidth() > geo.width ? uiGridBarPoints * scale : 0.0
+}
+
+/// The room before a `.rows` grid's first column and after its last, points (NSTableView's inset style: Finder's
+/// selection insets 10 points, the text a cell's padding further in).
+const f64 uiGridLead = 10.0
+
+/// The room scrolled past the last row, points: the focus ring's width (`--border-width-focus`), so a focused grid's
+/// ring, drawn inside its box, never covers the last row once scrolled to the bottom or revealed (Dalil, 2026-12-20).
+const f64 uiGridRingRoom = 2.0
+
+/// `uiGridRingRoom` when `geo`'s rows overflow its height (points, scale 1), else 0: rows that fit get no room, so
+/// no bar shows for it.
+f64 uiGridRingRoomOf(GridGeometry geo) {
+    return geo.headerHeight + f64(geo.rowCount) * geo.rowHeight > geo.height ? uiGridRingRoom : 0.0
+}
+
+/// The horizontal bar's height and inset from the grid's bottom, points (`uiGridPlace`).
+const f64 uiGridBarPoints = 8.0
+
+/// Grid `k`'s resolved column titles when its titles must be shaped again, else none.
+List<string> uiGridNames(ref Ui ui, at i64 k) uses alloc {
+    var names = List<string>()
+    if ui.grids[k].state.titles.length != ui.grids[k].columns.length {
+        for c in ui.grids[k].columns {
+            names.append(ui.catalogs.resolve(c.title, for: ui.locale).text)
+        }
+    }
+    return names
+}
+
+/// Paints grid `k`'s five bands and their text children when anything they show changed; a still frame paints
+/// nothing (L040).
+void uiGridPaint(ref Ui ui, at i64 k) uses alloc {
+    var paints = ui.grids[k].paint()
+    for n in 0..paints.length {
+        continue if ui.grids[k].kept[n]
+        let b = ui.grids[k].bands[n]
+        let t = ui.grids[k].texts[n]
+        var bi = paints[n].takeBand()
+        var ti = paints[n].takeText()
+        if ui.grids[k].declares[n] {
+            bi.damage = ui.grids[k].damages[n].copy()
+            ti.damage = ui.grids[k].damages[n].copy()
+        }
+        ui.setNodePaint(b, to: move bi)
+        ui.setNodePaint(t, to: move ti)
+    }
+}
+
+/// Whether `a` and `b` place every band and cell alike: all but the row count, which moves no painted pixel by itself.
+bool uiGridSameGeometry(GridGeometry a, as GridGeometry b) {
+    return false if a.width != b.width || a.height != b.height || a.headerHeight != b.headerHeight
+        || a.rowHeight != b.rowHeight || a.gutter != b.gutter || a.lead != b.lead || a.frozenRows != b.frozenRows
+        || a.frozenColumns != b.frozenColumns || a.offsetInline != b.offsetInline || a.offsetBlock != b.offsetBlock
+        || a.rtl != b.rtl || a.edges.length != b.edges.length
+    for i in 0..a.edges.length {
+        return false if a.edges[i] != b.edges[i]
+    }
+    return true
+}
+
+/// A copy of `g`, its edges too.
+GridGeometry uiGridGeometryCopy(GridGeometry g) uses alloc {
+    return GridGeometry { width: g.width, height: g.height, headerHeight: g.headerHeight, rowHeight: g.rowHeight,
+                          gutter: g.gutter, lead: g.lead, rowCount: g.rowCount, frozenRows: g.frozenRows, frozenColumns: g.frozenColumns,
+                          offsetInline: g.offsetInline, offsetBlock: g.offsetBlock, rtl: g.rtl, edges: g.edges.copy() }
+}
+
+/// What grid `grid`'s last frame did (L034): its `text` calls, the glyph runs it gave its bands and whether it painted.
+public struct GridFrameWork {
+    public i64 texts = 0
+    public i64 runs = 0
+    public bool painted = false
+}
+
+/// Grid `grid`'s last frame's work; all zero for a node that is not a grid.
+public GridFrameWork uiGridWork(ref Ui ui, for NodeId grid) {
+    for k in 0..ui.grids.length {
+        continue unless ui.grids[k].id == grid
+        return GridFrameWork { texts: ui.grids[k].frameTexts, runs: ui.grids[k].frameRuns, painted: ui.grids[k].framePainted }
+    }
+    return GridFrameWork {}
+}
+
+/// Grid `grid`'s look as its last frame read it from the sheet (spec 017 T13); the default look for a node that is not
+/// a grid.
+public GridLook uiGridLook(ref Ui ui, for NodeId grid) {
+    for k in 0..ui.grids.length {
+        return ui.grids[k].look if ui.grids[k].id == grid
+    }
+    return GridLook {}
+}
+
+/// Band `band` of grid `grid` (`uiGridBand` order) as its last frame painted it: its rect and each glyph of its text
+/// child as `glyph x y` (1/64 pixel). For tests; empty for a node that is not a grid.
+public string uiGridBandDump(ref Ui ui, for NodeId grid, at i64 band) uses alloc {
+    for k in 0..ui.grids.length {
+        continue unless ui.grids[k].id == grid
+        return ui.grids[k].dump(band)
+    }
+    return ""
+}
+
+/// Moves grid `grid`'s hover to the cell under window point (`x`, `y`), points; a point off the cells clears it. True
+/// when the hovered row (or cell, `.cells` mode) changed: the next frame damages only the old and new ones (R6). Spec
+/// 017 T14a calls it from `mouseMove`.
+public bool uiGridHover(ref Ui ui, for NodeId grid, at f64 x, by f64 y) {
+    let f = ui.pipeline.layout.factor
+    for k in 0..ui.grids.length {
+        continue unless ui.grids[k].id == grid
+        let b = ui.grids[k].box
+        return ui.grids[k].hover(at: x * f - f64(b.x), by: y * f - f64(b.y))
+    }
+    return false
+}
+
+/// The look's part names (spec 017 T13), in the order `UiGrid.lookParts` holds their nodes.
+List<string> uiGridLookParts() uses alloc {
+    var l = List<string>()
+    l.append("row")
+    l.append("row-alt")
+    l.append("cell")
+    l.append("header")
+    l.append("selection")
+    l.append("selection-inactive")
+    l.append("hover")
+    return l
+}
+
+/// Grid `k`'s colours and lines from its parts' computed styles (spec 017 T13): `row` the row fill, text colour and
+/// (`border-block-end-width` > 0) the row line in its `border-color`; `row-alt` the alternate rows' fill; `cell`
+/// (`border-inline-end-width` > 0) the column lines; `header` its fill, title colour, dividers
+/// (`border-inline-end-width`) and bottom line (`border-block-end-width`); `selection` the selection's fill and text;
+/// `selection-inactive` the fill while the grid is not focused; `hover` the hovered row's or cell's fill. The dark and
+/// contrast guards and the grid's classes apply, so a class or appearance change shows on the next frame. Repaints
+/// the bands whole when anything changed.
+void uiGridLookRead(ref Ui ui, at i64 k) {
+    return if ui.grids[k].lookParts.length < 7
+    let none = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    let row = ui.pipeline.styler.computed(ui.grids[k].lookParts[0])
+    let stripe = ui.pipeline.styler.computed(ui.grids[k].lookParts[1])
+    let cell = ui.pipeline.styler.computed(ui.grids[k].lookParts[2])
+    let header = ui.pipeline.styler.computed(ui.grids[k].lookParts[3])
+    let sel = ui.pipeline.styler.computed(ui.grids[k].lookParts[4])
+    let inactive = ui.pipeline.styler.computed(ui.grids[k].lookParts[5])
+    let hover = ui.pipeline.styler.computed(ui.grids[k].lookParts[6])
+    var l = ui.grids[k].look
+    l.background = row.paint.background
+    l.text = row.text.color
+    l.rowLine = row.layout.border.blockEnd > 0.0 ? row.paint.borderColor : none
+    l.altRow = stripe.paint.background
+    l.columnLine = cell.layout.border.inlineEnd > 0.0 ? cell.paint.borderColor : none
+    l.header = header.paint.background
+    l.headerText = header.text.color
+    l.headerDivider = header.layout.border.inlineEnd > 0.0 ? header.paint.borderColor : none
+    l.headerLine = header.layout.border.blockEnd > 0.0 ? header.paint.borderColor : none
+    l.selection = sel.paint.background
+    l.selectedText = sel.text.color
+    l.selectionUnfocused = inactive.paint.background
+    l.hover = hover.paint.background
+    return if uiGridLookSame(ui.grids[k].look, as: l)
+    ui.grids[k].look = l
+    ui.grids[k].dirty = true
+    ui.grids[k].whole = true
+}
+
+/// Whether two looks paint the same colours and lines.
+bool uiGridLookSame(GridLook a, as GridLook b) {
+    let none = Rgba { r: 0, g: 0, b: 0, a: 1 }
+    return a.background == b.background && a.text == b.text && a.altRow == b.altRow && a.header == b.header
+        && a.headerText == b.headerText && a.headerDivider == b.headerDivider && a.headerLine == b.headerLine
+        && a.selection == b.selection && a.selectedText == b.selectedText && a.selectionUnfocused == b.selectionUnfocused
+        && a.hover == b.hover && (a.rowLine ?? none) == (b.rowLine ?? none) && (a.columnLine ?? none) == (b.columnLine ?? none)
+}
+
+/// A grid's default row height for text `size` points tall (decision 015 #5): 1.5 × the size, rounded half up, as
+/// macOS table rows grow with their font (11 → 17, 13 → 20, 16 → 24).
+public f64 uiGridRowHeight(f64 size) => f64(i64(size * 1.5 + 0.5))

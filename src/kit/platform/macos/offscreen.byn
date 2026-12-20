@@ -1,0 +1,129 @@
+// kit.platform.macos's watching mode: with `LAWH_OFFSCREEN` set (or a demo's `--offscreen`, which sets it), every
+// window the kit opens sits outside every screen and the app never activates, so native checks can run while someone
+// uses the machine (scripts/with-screen.sh --watching). `setFrameOrigin:` alone is not enough: ordering a titled
+// window front runs `constrainFrameRect:toScreen:`, which pulls it back onto the nearest screen (measured on macOS 26:
+// x 26720 came back as 6420). So the windows are of a subclass made at run time whose constrain keeps the frame.
+// A sheet cannot follow: `beginSheet:` moves its parent onto a screen (measured), and a titled child window brings a
+// 320x104 window of AppKit's onto one. The busy sheet is a borderless child window there instead (`showBusyOffscreen`).
+
+import kit.platform
+
+comptime if Target.os is .macos {
+    @link(framework: "AppKit")
+    extern c {
+        @cName("class_addMethod") bool addConstrain(c_void* cls, c_void* sel, (c_void*, c_void*, CGRect, c_void*?) -> CGRect imp, cstr types)
+        @cName("objc_msgSend") void callOrigin(c_void* receiver, c_void* selector, CGPoint origin)
+        @cName("objc_msgSend") c_void* sendActivity(c_void* receiver, c_void* selector, u64 options, c_void* reason)
+        @cName("objc_msgSend") void callChild(c_void* receiver, c_void* selector, c_void* child, c_long order)
+        c_int setenv(cstr name, cstr value, c_int overwrite)
+    }
+}
+
+/// The off-screen window class's `constrainFrameRect:toScreen:`: the frame as asked.
+@exportC("lawh_offscreen_constrain") CGRect keepFrame(c_void* self, c_void* cmd, CGRect rect, c_void*? screen) {
+    return rect
+}
+
+/// Whether windows go off-screen: `LAWH_OFFSCREEN` is set.
+bool offscreenAsked() {
+    comptime if Target.os is .macos {
+        unsafe because "getenv reads the environment" {
+            return getenv(c"LAWH_OFFSCREEN") is not null
+        }
+    } else {
+        return false
+    }
+}
+
+/// Holds off App Nap for the process's life: an app whose windows are all off-screen counts as occluded, and App
+/// Nap then delays its timers and event handling by seconds (driver steps timed out waiting for the app's line).
+/// `NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical`.
+void holdOffNap() {
+    comptime if Target.os is .macos {
+        unsafe because "the activity token is retained for the program's life" {
+            let info = send0(objc_getClass(c"NSProcessInfo"), sel_registerName(c"processInfo"))
+            let reason = sendStr(objc_getClass(c"NSString"), sel_registerName(c"stringWithUTF8String:"), c"Lawh watching mode")
+            let token = sendActivity(info, sel_registerName(c"beginActivityWithOptions:reason:"), u64(0x00EFFFFF) | u64(0xFF00000000), reason)
+            let _ = send0(token, sel_registerName(c"retain"))
+        }
+    }
+}
+
+/// Sets `LAWH_OFFSCREEN=1` for this process (and what it launches): `--offscreen`.
+void askOffscreen() {
+    comptime if Target.os is .macos {
+        unsafe because "setenv copies both strings" {
+            let _ = setenv(c"LAWH_OFFSCREEN", c"1", c_int(1))
+        }
+    }
+}
+
+/// The class a kit window is made of (a handle, as `i64`): `LawhWindow` (window.byn), or with `offscreen` its subclass `LawhOffscreenWindow` (made at the
+/// first call) whose frame no screen constrains.
+i64 windowClass(bool offscreen) {
+    comptime if Target.os is .macos {
+        unsafe because "the class is registered once and kept for the program's life" {
+            let plain = bitcast<c_void*>(lawhWindowClass())
+            return bitcast<i64>(plain) if !offscreen
+            if let found = objc_lookUpClass(c"LawhOffscreenWindow") {
+                return bitcast<i64>(found)
+            }
+            let made = objc_allocateClassPair(plain, c"LawhOffscreenWindow", c_size(0)) ?? panic("kit.platform: no off-screen window class")
+            let ok = addConstrain(made, sel_registerName(c"constrainFrameRect:toScreen:"), keepFrame, c"{CGRect={CGPoint=dd}{CGSize=dd}}@:{CGRect={CGPoint=dd}{CGSize=dd}}@")
+            panic("kit.platform: class_addMethod refused constrainFrameRect:toScreen:") if !ok
+            objc_registerClassPair(made)
+            return bitcast<i64>(made)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Moves `window` to `Native.offscreenOrigin` of the bounds of every screen's frame.
+void placeOffscreen(i64 window) {
+    comptime if Target.os is .macos {
+        unsafe because "window is a live NSWindow; the screens array is autoreleased in the caller's pool" {
+            let screens = send0(objc_getClass(c"NSScreen"), sel_registerName(c"screens"))
+            var low = PlatformPoint { x: 0.0, y: 0.0 }
+            var high = PlatformPoint { x: 0.0, y: 0.0 }
+            let count = i64(CFArrayGetCount(screens))
+            for k in 0..count {
+                let f = sendForRect(CFArrayGetValueAtIndex(screens, c_long(k)), sel_registerName(c"frame"))
+                low.x = f.x if k == 0 || f.x < low.x
+                low.y = f.y if k == 0 || f.y < low.y
+                high.x = f.x + f.w if k == 0 || f.x + f.w > high.x
+                high.y = f.y + f.h if k == 0 || f.y + f.h > high.y
+            }
+            let own = sendForRect(bitcast<c_void*>(window), sel_registerName(c"frame"))
+            let at = Native.offscreenOrigin(PlatformRect { x: low.x, y: low.y, w: high.x - low.x, h: high.y - low.y }, by: own.h)
+            callOrigin(bitcast<c_void*>(window), sel_registerName(c"setFrameOrigin:"), CGPoint { x: at.x, y: at.y })
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Watching mode's busy sheet: `sheet` (borderless, of the off-screen class) shown as a child of `window` at the top
+/// of its content, where a sheet would hang, or taken off it (`on` false).
+void showBusyOffscreen(i64 window, as i64 sheet, bool on) {
+    comptime if Target.os is .macos {
+        unsafe because "window and sheet are the host's live windows" {
+            let w = bitcast<c_void*>(window)
+            let s = bitcast<c_void*>(sheet)
+            if !on {
+                callObj(w, sel_registerName(c"removeChildWindow:"), s)
+                callObj(s, sel_registerName(c"orderOut:"), null)
+                return
+            }
+            let parent = sendForRect(w, sel_registerName(c"frame"))
+            let content = sendForRect(send0(w, sel_registerName(c"contentView")), sel_registerName(c"frame"))
+            let own = sendForRect(s, sel_registerName(c"frame"))
+            let at = CGPoint { x: parent.x + (parent.w - own.w) / 2.0, y: parent.y + content.h - own.h }
+            callOrigin(s, sel_registerName(c"setFrameOrigin:"), at)
+            // NSWindowAbove.
+            callChild(w, sel_registerName(c"addChildWindow:ordered:"), s, c_long(1))
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}

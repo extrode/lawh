@@ -1,0 +1,215 @@
+// Spec 017 T3a: streaming RFC 4180 UTF-8 CSV reader tests.
+import kit.ui.control
+import kit.ui.node
+import kit.ui.testkit
+
+/// Reads all rows from `reader` into a matrix of strings for assertion.
+List<List<string>> gcsvAll(ref GridCsvReader reader) uses alloc {
+    var rows = List<List<string>>()
+    var batch = GridCsvBatch {}
+    let grid = NodeId { slot: 0, generation: 0 }
+    while reader.next(to: ref batch) {
+        for r in 0..batch.rowCount(grid) {
+            var row = List<string>()
+            for c in 0..batch.rowCols(r) {
+                row.append(batch.text(grid, at: r, for: c))
+            }
+            rows.append(move row)
+        }
+    }
+    return rows
+}
+
+/// Encodes a matrix of strings as RFC 4180 CSV with CRLF line ends.
+string gcsvEncode(ref List<List<string>> m) uses alloc {
+    var buf = StrBuf(capacity: 256)
+    for row in m {
+        for c in 0..row.length {
+            buf.append(",") if c > 0
+            let s = row[c]
+            var quote = false
+            for b in s.bytes {
+                if b == 44 || b == 34 || b == 10 || b == 13 {
+                    quote = true
+                    break
+                }
+            }
+            if !quote {
+                buf.append(s)
+            } else {
+                buf.append("\"")
+                var i64 from = 0
+                var i64 i = 0
+                for b in s.bytes {
+                    if b == 34 {
+                        buf.append(s[from..i + 1])
+                        buf.append("\"")
+                        from = i + 1
+                    }
+                    i += 1
+                }
+                buf.append(s[from..s.length])
+                buf.append("\"")
+            }
+        }
+        buf.append("\r\n")
+    }
+    return buf.finish()
+}
+
+/// Deterministic PRNG for randomized round-trip tests.
+struct GcsvRng {
+    u64 s
+
+    i64 below(ref this, i64 n) {
+        s = s ^ (s << 13)
+        s = s ^ (s >> 7)
+        s = s ^ (s << 17)
+        return i64(s % u64(n))
+    }
+}
+
+string gcsvPiece(i64 k) {
+    switch k {
+    case 0: return "a"
+    case 1: return ","
+    case 2: return "\n"
+    case 3: return "\r"
+    case 4: return "\""
+    case 5: return "\"\""
+    case 6: return "\r\n"
+    case 7: return "القاهرة"
+    case 8: return " "
+    default: return "xyz"
+    }
+}
+
+string gcsvCell(ref GcsvRng g) uses alloc {
+    var buf = StrBuf(capacity: 16)
+    let n = g.below(4)
+    for _ in 0..n {
+        buf.append(gcsvPiece(g.below(10)))
+    }
+    return buf.finish()
+}
+
+test "T3a quotes, escaped quotes, embedded newlines and commas" {
+    let csv = "a,\"b,c\",\"d\"\"e\",\"f\ng\"\n1,2,3,4\n"
+    var r = GridCsvReader.fromText(csv)
+    let rows = gcsvAll(ref r)
+    assert rows.length == 2
+    assert rows[0].length == 4
+    assert rows[0][0] == "a"
+    assert rows[0][1] == "b,c"
+    assert rows[0][2] == "d\"e"
+    assert rows[0][3] == "f\ng"
+    assert rows[1][0] == "1" && rows[1][3] == "4"
+}
+
+test "T3a CRLF and lone CR line ends" {
+    let csv = "a,b\r\nc,d\re,f"
+    var r = GridCsvReader.fromText(csv)
+    let rows = gcsvAll(ref r)
+    assert rows.length == 3
+    assert rows[0][0] == "a" && rows[0][1] == "b"
+    assert rows[1][0] == "c" && rows[1][1] == "d"
+    assert rows[2][0] == "e" && rows[2][1] == "f"
+}
+
+test "T3a UTF-8 BOM is skipped even across tiny blocks" {
+    var bytes = List<u8>()
+    bytes.append(239)
+    bytes.append(187)
+    bytes.append(191)
+    for b in "col1,col2\nv1,v2\n".bytes {
+        bytes.append(b)
+    }
+    var r = GridCsvReader.fromBytes(bytes.span, blockSize: 2, batchRows: 1)
+    let rows = gcsvAll(ref r)
+    assert rows.length == 2
+    assert rows[0][0] == "col1" && rows[0][1] == "col2"
+    assert rows[1][0] == "v1" && rows[1][1] == "v2"
+}
+
+test "T3a empty last line and trailing comma" {
+    var r1 = GridCsvReader.fromText("a,b\n\n")
+    let rows1 = gcsvAll(ref r1)
+    assert rows1.length == 2
+    assert rows1[0].length == 2 && rows1[0][0] == "a" && rows1[0][1] == "b"
+    assert rows1[1].length == 1 && rows1[1][0] == ""
+
+    var r2 = GridCsvReader.fromText("a,")
+    let rows2 = gcsvAll(ref r2)
+    assert rows2.length == 1
+    assert rows2[0].length == 2 && rows2[0][0] == "a" && rows2[0][1] == ""
+}
+
+test "T3a row with fewer fields" {
+    let csv = "h1,h2,h3\n1,2,3\n4,5\n6\n"
+    var r = GridCsvReader.fromText(csv)
+    var batch = GridCsvBatch {}
+    let grid = NodeId { slot: 0, generation: 0 }
+    assert r.next(to: ref batch)
+    assert batch.rowCount(grid) == 4
+    assert batch.columnCount(grid) == 3
+    assert batch.rowCols(0) == 3
+    assert batch.rowCols(2) == 2
+    assert batch.text(grid, at: 2, for: 1) == "5"
+    assert batch.text(grid, at: 2, for: 2) == ""
+    assert batch.rowCols(3) == 1
+    assert batch.text(grid, at: 3, for: 0) == "6"
+}
+
+test "T3a small block boundary in the middle of a quoted field and multi-batch streaming" {
+    let csv = "id,note\r\n1,\"hello, \"\"world\"\"\r\nline2\"\r\n2,\"another\nquoted,field\"\r\n3,plain\r\n"
+    var r = GridCsvReader.fromText(csv, blockSize: 7, batchRows: 2)
+    var batch = GridCsvBatch {}
+    var batches = 0
+    var all = List<List<string>>()
+    let grid = NodeId { slot: 0, generation: 0 }
+    while r.next(to: ref batch) {
+        batches += 1
+        assert batch.firstRow == all.length
+        for row in 0..batch.rowCount(grid) {
+            var line = List<string>()
+            for c in 0..batch.rowCols(row) {
+                line.append(batch.text(grid, at: row, for: c))
+            }
+            all.append(move line)
+        }
+    }
+    assert batches == 2
+    assert all.length == 4
+    assert all[1][1] == "hello, \"world\"\r\nline2"
+    assert all[2][1] == "another\nquoted,field"
+    assert all[3][1] == "plain"
+}
+
+test "T3a randomized round-trip" {
+    var rng = GcsvRng { s: 0x123456789abcdef0 }
+    for trial in 0..30 {
+        let numRows = 1 + rng.below(12)
+        let numCols = 1 + rng.below(6)
+        var expected = List<List<string>>()
+        for _ in 0..numRows {
+            var row = List<string>()
+            for _ in 0..numCols {
+                row.append(gcsvCell(ref rng))
+            }
+            expected.append(move row)
+        }
+        let encoded = gcsvEncode(ref expected)
+        let block = 5 + rng.below(19)
+        let batchSz = 1 + rng.below(5)
+        var reader = GridCsvReader.fromText(encoded, blockSize: block, batchRows: batchSz)
+        let got = gcsvAll(ref reader)
+        assert got.length == expected.length
+        for r in 0..expected.length {
+            assert got[r].length == expected[r].length
+            for c in 0..expected[r].length {
+                assert got[r][c] == expected[r][c]
+            }
+        }
+        let _ = trial
+    }
+}

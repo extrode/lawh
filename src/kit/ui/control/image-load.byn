@@ -1,0 +1,257 @@
+// Images from files and file icons for `ui.image` nodes (spec 011 R6a, R6b): `ImageLoader` decodes on the compute pool
+// through a task and fills the node in when the result is taken; `FileIcons` caches NSWorkspace icons by key and size.
+import kit.locale
+import kit.platform
+import kit.ui.node
+import kit.ui.run
+
+/// What `ImageLoader` asks the compute pool for: file `path` fitted to `width` by `height` pixels.
+public struct ImageAsk {
+    public string path
+    public i32 width
+    public i32 height
+    public bool stub = false
+}
+
+/// The decode as task work (`run.serveCompute(loader.server(), by: ImageDecodeWork {}, at: p.waker())`). A job
+/// cancelled before it starts decodes nothing.
+public struct ImageDecodeWork : ITaskWork<ImageAsk, DecodedImage> {
+    public DecodedImage? run(ImageAsk input, at TaskProgress progress) uses alloc, fs {
+        return null if progress.isCancelled
+        return ImageFiles.decode(input.path, at: input.width, by: input.height, stub: input.stub)
+    }
+}
+
+/// A picture `ImageLoader` put in the window for a node, which it frees when the node's picture is replaced or the node goes.
+struct ImageOwn {
+    NodeId node
+    u32 image
+}
+
+type ImageTask = run.Task<ImageAsk, DecodedImage>
+
+/// A load waiting for its picture: the job's generation and the image node it fills.
+struct ImageWait {
+    i64 generation
+    NodeId node
+}
+
+/// Loads image files into image nodes off the UI thread. The app makes one per window or view, binds it to that view's
+/// `TaskScope` (closing the scope cancels its loads), spawns its executor once inside the app's `scope`
+/// (`spawn run.serveCompute(loader.server(), by: ImageDecodeWork {}, at: p.waker())`) and calls `apply` on each `wake`
+/// event; `stop` before the scope ends. A new load for a node replaces the one still running for it. It frees the
+/// pictures it added: the node's previous one when a new one lands (`apply`), those of nodes gone from `ui`
+/// (`sweep`, which `apply` runs first) and all of them on `release`.
+public struct ImageLoader {
+    ImageTask task
+    List<ImageWait> waits
+    List<ImageOwn> owned
+    /// Decode with the stand-in (`ImageFiles.decode`'s `stub`): flat grey of a PNG's size, for fake-platform tests.
+    public bool stub = false
+    /// Loads that came back with an error (no such file, not an image); their node keeps its picture.
+    public i64 failed = 0
+
+    /// The id of no picture: an image node showing it draws nothing until its load lands.
+    public static u32 none() => u32(0xFFFFFFFF)
+
+    public static ImageLoader make() uses alloc => ImageLoader { task: ImageTask.make(.concurrent), waits: List<ImageWait>(), owned: List<ImageOwn>() }
+
+    /// Cancels every load launched from now on when `scope` (a view's) closes.
+    public void bind(ref this, to ref TaskScope scope) uses alloc {
+        task.bind(to: ref scope, critical: false)
+    }
+
+    /// The executor's ends, once: pass them to `run.serveCompute` with `ImageDecodeWork {}`.
+    public TaskServer<ImageAsk, DecodedImage> server(ref this) => task.server()
+
+    /// Starts decoding `path` fitted to `width` by `height` pixels (capped at `ImageFiles.maxSide`) for image `node`;
+    /// a load still running for `node` is cancelled. Whether it started.
+    public bool load(ref this, string path, at i32 width, by i32 height, for NodeId node) uses alloc, suspend {
+        var i = 0
+        while i < waits.length {
+            if waits[i].node == node {
+                let _ = task.cancelJob(waits[i].generation)
+                waits.remove(from: i, until: i + 1)
+            } else {
+                i += 1
+            }
+        }
+        return false unless task.start(ImageAsk { path: path.copy(), width: width, height: height, stub: stub })
+        waits.append(ImageWait { generation: task.generation, node: node })
+        return true
+    }
+
+    /// An image node under `parent` (its picture `none` until loaded) and the load that fills it.
+    public NodeId image(ref this, to NodeId parent, from string path, at i32 width, by i32 height, for ref Ui ui, Text? name = null, ImageFit? fit = null) uses alloc, suspend {
+        let n = ui.image(to: parent, id: ImageLoader.none(), name: name, fit: fit)
+        let _ = load(path, at: width, by: height, for: n)
+        return n
+    }
+
+    /// Takes the finished loads (never parks) and gives each node its picture (`addImage`, `setImage`); a node gone
+    /// from `ui` is skipped, its picture not stored. How many nodes got one.
+    public i64 apply(ref this, to ref Ui ui) uses alloc, suspend {
+        var set = 0
+        let _ = sweep(to: ref ui)
+        var done = task.take()
+        while done.length > 0 {
+            var item = done.removeLast()
+            let g = item.generation
+            var NodeId? node = null
+            var i = 0
+            while i < waits.length {
+                if waits[i].generation == g {
+                    node = waits[i].node
+                    waits.remove(from: i, until: i + 1)
+                } else {
+                    i += 1
+                }
+            }
+            let n = node ?? continue
+            if let d = item.value {
+                if d.error != "" {
+                    failed += 1
+                    continue
+                }
+                continue unless ui.showsPicture(n)
+                let id = ui.addImage(at: d.width, by: d.height, from: d.pixels.copy())
+                ui.setImage(n, to: id)
+                var k = 0
+                var fresh = true
+                while k < owned.length {
+                    if owned[k].node == n {
+                        let _ = ui.removeImage(owned[k].image)
+                        owned[k].image = id
+                        fresh = false
+                    }
+                    k += 1
+                }
+                owned.append(ImageOwn { node: n, image: id }) if fresh
+                set += 1
+            }
+        }
+        // Loads a scope or `cancelJob` cancelled give nothing back: once no job runs, none is waiting.
+        waits.clear() if task.status != .running
+        return set
+    }
+
+    /// Frees the pictures of nodes no longer in `ui`. How many.
+    public i64 sweep(ref this, to ref Ui ui) uses alloc {
+        var freed = 0
+        var i = 0
+        while i < owned.length {
+            if ui.showsPicture(owned[i].node) {
+                i += 1
+            } else {
+                if ui.removeImage(owned[i].image) {
+                    freed += 1
+                }
+                owned.remove(from: i, until: i + 1)
+            }
+        }
+        return freed
+    }
+
+    /// Frees every picture this loader added (a view closing); its nodes show nothing after. How many.
+    public i64 release(ref this, to ref Ui ui) uses alloc {
+        var freed = 0
+        for o in owned {
+            if ui.removeImage(o.image) {
+                freed += 1
+            }
+        }
+        owned.clear()
+        return freed
+    }
+
+    /// Loads started and not yet applied.
+    public i64 waiting() => waits.length
+
+    /// Cancels every running load.
+    public void cancel(ref this) {
+        task.cancel()
+        waits.clear()
+    }
+
+    /// Ends the executor; call before the app's scope closes.
+    public void stop(ref this) uses alloc, suspend {
+        task.stop()
+    }
+}
+
+/// A cached icon: its key (`p:` a path, `t:` a type), size and picture.
+struct IconEntry {
+    string key
+    i32 size
+    u32 image
+}
+
+/// File icons as pictures, each key and size made once: folders and types repeat down a list. On the UI thread
+/// (NSWorkspace's icons are drawn there). `stub` gives the stand-in squares (fake-platform tests). The cache holds
+/// at most `limit` icons (512): a new one past it evicts the least recently used, whose picture is freed (a node still
+/// showing it shows nothing). `clear` frees all.
+public struct FileIcons {
+    List<IconEntry> entries
+    public bool stub = false
+    /// The most icons kept; at least 1.
+    public i64 limit = 512
+    /// Lookups answered from the cache, and icons made.
+    public i64 hits = 0
+    public i64 made = 0
+
+    public static FileIcons make() uses alloc => FileIcons { entries: List<IconEntry>() }
+
+    /// The picture of the icon of the file, folder or app at `path`, `size` by `size` pixels (the node's point size
+    /// times the backing scale); `ImageLoader.none()` when there is none.
+    public u32 forPath(ref this, string path, at i32 size, to ref Ui ui) uses alloc {
+        return lookup($"p:{path}", from: path, at: size, byType: false, to: ref ui)
+    }
+
+    /// The picture of the icon of type `kind`: a UTI (`public.folder`, `public.jpeg`) or a filename extension
+    /// (`pdf`). Cheaper to share than `forPath` for plain files and folders.
+    public u32 forType(ref this, string kind, at i32 size, to ref Ui ui) uses alloc {
+        return lookup($"t:{kind}", from: kind, at: size, byType: true, to: ref ui)
+    }
+
+    u32 lookup(ref this, string key, from string of, at i32 size, bool byType, to ref Ui ui) uses alloc {
+        var i = 0
+        while i < entries.length {
+            if entries[i].size == size && entries[i].key == key {
+                hits += 1
+                let e = IconEntry { key: entries[i].key.copy(), size: size, image: entries[i].image }
+                if i != entries.length - 1 {
+                    entries.remove(from: i, until: i + 1)
+                    entries.append(e)
+                }
+                return e.image
+            }
+            i += 1
+        }
+        let cap = limit < 1 ? 1 : limit
+        while entries.length >= cap {
+            let old = entries[0].image
+            if old != ImageLoader.none() {
+                let _ = ui.removeImage(old)
+            }
+            entries.remove(from: 0, until: 1)
+        }
+        var d = ImageFiles.icon(of, at: size, byType: byType, stub: stub)
+        let id = d.error == "" ? ui.addImage(at: d.width, by: d.height, from: d.pixels.copy()) : ImageLoader.none()
+        made += 1
+        entries.append(IconEntry { key: key.copy(), size: size, image: id })
+        return id
+    }
+
+    /// Icons in the cache.
+    public i64 count() => entries.length
+
+    /// Empties the cache and frees every icon's picture.
+    public void clear(ref this, to ref Ui ui) uses alloc {
+        for e in entries {
+            if e.image != ImageLoader.none() {
+                let _ = ui.removeImage(e.image)
+            }
+        }
+        entries.clear()
+    }
+}

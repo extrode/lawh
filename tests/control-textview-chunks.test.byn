@@ -1,0 +1,455 @@
+// Spec 018 T9 (part): long lines by chunks (`textview-chunks.byn`) over a fake shaper and generated sources: the
+// lazy width sum, the (chunk, x) anchor, the horizontal window, cuts at grapheme boundaries, per-chunk bidi, and
+// caret and hit test across chunk edges. Proves R13 and R41 headless (work, not time), L044 on the long line, L049
+// across chunks.
+import kit.platform
+import kit.ui.control
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.testkit
+import kit.ui.text
+
+// ---- helpers ----
+
+/// One line of `n` ASCII bytes (a 1 MB or 10 MB line), nothing stored.
+GeneratedTextSource tcLine(i64 n) => GeneratedTextSource { lines: 1, width: n + 1 }
+
+/// A line repeating `unit` until at least `n` bytes.
+FakeTextSource tcRepeat(string unit, until i64 n) uses alloc {
+    var s = FakeTextSource {}
+    let b = unit.bytes
+    while s.bytes.length < n {
+        for x in b {
+            s.bytes.append(x)
+        }
+    }
+    s.index()
+    return s
+}
+
+NodeId tcView() => NodeId { slot: 0, generation: 0 }
+
+/// Opens line 0 of `source` with the fake shaper's average advance.
+TextLongLine tcOpen(dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+    let avg = TextLongLine.averageAdvance(by: shaper, at: 15.0)
+    return TextLongLine.open(0, through: source, at: tcView(), by: avg)
+}
+
+// ---- width sum ----
+
+test "TextWidthSum: prefix, find and total follow every change" {
+    var s = TextWidthSum.of(10)
+    for k in 0..10 {
+        s.set(k, to: f64(k + 1))
+    }
+    assert s.total == 55.0
+    assert s.prefix(0) == 0.0
+    assert s.prefix(4) == 10.0
+    assert s.find(0.0) == 0
+    assert s.find(9.9) == 3
+    assert s.find(10.0) == 4
+    assert s.find(1000.0) == 9
+    s.set(2, to: 0.5)
+    assert s.total == 52.5
+    assert s.prefix(4) == 7.5
+    assert s.find(7.5) == 4
+}
+
+// ---- cuts ----
+
+test "TextLongLine: chunks are at most TextLongLine.chunkSize(), cut at grapheme boundaries, after a space where one is near" {
+    var source = tcLine(1000000)
+    var shaper = FakeTextShaper {}
+    let l = tcOpen(source, by: shaper)
+    assert l.length == 1000000
+    assert l.count >= 62
+    assert l.cuts[0] == 0
+    assert l.cuts[l.count] == l.length
+    for k in 0..l.count {
+        let n = l.cuts[k + 1] - l.cuts[k]
+        assert n > 0 && n <= TextLongLine.chunkSize()
+        if k + 1 < l.count {
+            // The generated filler has spaces every few bytes: every cut but the last follows one.
+            assert source.byteAt(l.cuts[k + 1] - 1) == 0x20
+        }
+    }
+    assert l.baseLevel == 0
+}
+
+test "TextLongLine: a ZWJ family across a chunk edge stays in one chunk" {
+    // 16,380 ASCII bytes then a 25-byte family: the nominal edge falls inside the family.
+    var s = FakeTextSource {}
+    for _ in 0..16380 {
+        s.bytes.append(0x61)
+    }
+    for _ in 0..8 {
+        for b in "x👨‍👩‍👧‍👦".bytes {
+            s.bytes.append(b)
+        }
+    }
+    for _ in 0..20000 {
+        s.bytes.append(0x62)
+    }
+    s.index()
+    var shaper = FakeTextShaper {}
+    let l = tcOpen(s, by: shaper)
+    assert l.count >= 3
+    for k in 1..l.count {
+        assert text.isBoundary(s.bytes.span, at: l.cuts[k])
+    }
+    assert l.cuts[1] <= TextLongLine.chunkSize()
+}
+
+// ---- the lazy sum and the window ----
+
+test "TextLongLine: opening the 1 MB line shapes at most 3 chunks" {
+    var source = tcLine(1000000)
+    var shaper = FakeTextShaper {}
+    var l = tcOpen(source, by: shaper)
+    l.width = 800.0
+    let made = l.frame(through: source, by: shaper)
+    assert made <= 3
+    assert l.shaped <= 3
+    assert l.kept <= 3
+    assert shaper.shapedBytes <= 3 * TextLongLine.chunkSize() + 128
+}
+
+test "TextLongLine: replacing estimates during a horizontal fling keeps the visible glyphs still" {
+    var source = tcRepeat("ab 字 ", until: 300000)
+    var shaper = FakeTextShaper {}
+    var l = tcOpen(source, by: shaper)
+    l.width = 800.0
+    let _ = l.frame(through: source, by: shaper)
+    var replaced = 0
+    for step in 0..400 {
+        l.scroll(by: 211.0)
+        // The anchor chunk is shaped (the window holds it) before the frame shapes new ones.
+        let k = l.anchor.chunk
+        let shown = l.left(k) - l.scrollX()
+        let before = l.shaped
+        let total = l.total
+        let _ = l.frame(through: source, by: shaper)
+        assert l.left(k) - l.scrollX() == shown
+        replaced += 1 if l.shaped > before && l.total != total
+    }
+    assert replaced > 0
+}
+
+test "TextLongLine: all chunks shaped give the eager sum" {
+    var source = tcRepeat("abc مرحبا 字字 ", until: 200000)
+    var shaper = FakeTextShaper {}
+    var l = tcOpen(source, by: shaper)
+    var f64 eager = 0.0
+    for k in 0..l.count {
+        let _ = l.ensure(k, through: source, by: shaper)
+    }
+    for k in 0..l.count {
+        assert l.isExact(k)
+        var b = List<u8>()
+        source.read(tcView(), from: l.cuts[k], until: l.cuts[k + 1], to: ref b)
+        let whole = shaper.line(from: b.span, at: l.cuts[k], as: BidiBase.ltr, for: 4, through: List<TextInlineBox>().span)
+        eager += whole.width
+    }
+    assert l.total == eager
+    assert l.left(l.count - 1) + l.widths.value(l.count - 1) == eager
+}
+
+// ---- L044 on the long line ----
+
+test "L044: horizontal scrolling on a 1 MB and a 10 MB line does the same work per frame" {
+    var a = tcLine(1000000)
+    var b = tcLine(10000000)
+    var sa = FakeTextShaper {}
+    var sb = FakeTextShaper {}
+    var la = tcOpen(a, by: sa)
+    var lb = tcOpen(b, by: sb)
+    assert lb.count > 600
+    let _ = la.frame(through: a, by: sa)
+    let _ = lb.frame(through: b, by: sb)
+    let ra = la.bytesRead
+    let rb = lb.bytesRead
+    let ha = sa.shapedBytes
+    let hb = sb.shapedBytes
+    for _ in 0..200 {
+        la.scroll(by: 97.0)
+        lb.scroll(by: 97.0)
+        let _ = la.frame(through: a, by: sa)
+        let _ = lb.frame(through: b, by: sb)
+        assert la.kept <= 4 && lb.kept <= 4
+    }
+    assert la.bytesRead - ra == lb.bytesRead - rb
+    assert sa.shapedBytes - ha == sb.shapedBytes - hb
+    assert la.shaped == lb.shaped
+}
+
+test "TextLongLine: the 10 MB line keeps only its window shaped" {
+    var source = tcLine(10000000)
+    var shaper = FakeTextShaper {}
+    var l = tcOpen(source, by: shaper)
+    l.scrollTo(at: l.total / 2.0)
+    let _ = l.frame(through: source, by: shaper)
+    assert l.kept <= 4
+    assert l.shaped <= 4
+    l.scrollTo(at: l.total)
+    let _ = l.frame(through: source, by: shaper)
+    assert l.kept <= 3
+    assert l.scrollX() == l.maxScroll()
+}
+
+// ---- bidi and L049 across chunks ----
+
+test "TextLongLine: a long Arabic line is RTL, its first chunk on the right" {
+    var source = tcRepeat("مرحبا بالعالم abc ", until: 100000)
+    var shaper = FakeTextShaper {}
+    var l = tcOpen(source, by: shaper)
+    assert l.baseLevel == 1
+    assert l.chunkAt(l.total - 1.0) == 0
+    assert l.chunkAt(0.0) == l.count - 1
+    l.scrollTo(at: l.total)
+    let _ = l.frame(through: source, by: shaper)
+    assert l.anchor.chunk <= 1
+    assert l.shaped <= 3
+}
+
+/// Every stop of every shaped chunk around the window hit-tests back from the middle of its caret span (L049).
+bool tcInverts(ref TextLongLine l, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+    let lo = l.windowFirst()
+    let hi = l.windowLast()
+    for k in lo..(hi + 1) {
+        let _ = l.ensure(k, through: source, by: shaper)
+        for slot in 0..l.slotCount(for: k) {
+            for side in 0..2 {
+                let s = side == 0 ? l.leftStop(for: k, at: slot) : l.rightStop(for: k, at: slot)
+                let span = l.caretSpan(s, by: 0.25, through: source, as: shaper)
+                let h = l.hit((span.x0 + span.x1) / 2.0, through: source, by: shaper)
+                return false if h.offset != s.offset || h.affinity != s.affinity
+            }
+        }
+    }
+    return true
+}
+
+test "L049: hit test inverts caret geometry across chunk edges (mixed Arabic, ZWJ, LTR and RTL lines)" {
+    let texts = ["ab مرحبا 12 cd ", "مرحبا abc 👨‍👩‍👧‍👦 ", "x\u{301}y עברית z "]
+    for t in texts {
+        var source = tcRepeat(t, until: 70000)
+        var shaper = FakeTextShaper {}
+        var l = tcOpen(source, by: shaper)
+        l.width = 400.0
+        let _ = l.frame(through: source, by: shaper)
+        // Put a chunk edge mid-view, then check every stop of the window.
+        l.scrollTo(at: l.left(2) - 200.0)
+        let _ = l.frame(through: source, by: shaper)
+        assert tcInverts(ref l, through: source, by: shaper)
+    }
+}
+
+test "TextLongLine: caret stops at a cut sit on the chunk edge from both sides" {
+    var source = tcLine(100000)
+    var shaper = FakeTextShaper {}
+    var l = tcOpen(source, by: shaper)
+    let cut = l.cuts[1]
+    let up = TextStop { offset: cut, affinity: Affinity.upstream }
+    let down = TextStop { offset: cut }
+    assert l.chunkOf(up) == 0
+    assert l.chunkOf(down) == 1
+    let xu = l.caretX(up, through: source, by: shaper)
+    let xd = l.caretX(down, through: source, by: shaper)
+    assert xu == xd
+    assert xu == l.left(1)
+}
+
+// ---- the viewport (T9 wiring) ----
+
+test "T9 the viewport lays a 1 MB line by chunks: ≤ 3 shaped on open, the horizontal window on scroll, nothing on a still frame (R13, L050)" {
+    var source = tcLine(1000000)
+    var shaper = FakeTextShaper {}
+    var v = TextViewport { height: 220.0, width: 800.0 }
+    assert v.frame(through: source, by: shaper)
+    assert v.longChunks(0) >= 62
+    assert v.longShaped(0) <= 3 && v.longKept(0) <= 3
+    v.scrollX(by: 200000.0)
+    assert v.frame(through: source, by: shaper)
+    assert v.longKept(0) <= 4 && v.longScrollX(0) > 190000.0
+    let shaped = v.longShaped(0)
+    let reads = source.reads
+    for k in 0..5 {
+        assert !v.frame(through: source, by: shaper)
+    }
+    assert v.longShaped(0) == shaped && source.reads == reads
+}
+
+test "T9 typing inside a long line re-cuts and reshapes only the touched chunk" {
+    var src = tcRepeat("word ", until: 200000)
+    var shaper = FakeTextShaper {}
+    var v = TextViewport { height: 220.0, width: 800.0 }
+    let _ = v.frame(through: src, by: shaper)
+    let chunks = v.longChunks(0)
+    let shaped = v.longShaped(0)
+    let read = v.bytesRead
+    for k in 0..20 {
+        var typed = List<TextEdit>()
+        typed.append(TextEdit { start: 10 + k, until: 10 + k, text: "Q" })
+        src.applyEdits(from: typed)
+        v.textChanged(src.changes.span, through: src)
+        assert v.frame(through: src, by: shaper)
+    }
+    // Each key: one chunk re-cut (read once) and shaped once; the line is never laid again whole.
+    assert v.longChunks(0) <= chunks + 1
+    assert v.longShaped(0) <= shaped + 40
+    assert (v.bytesRead - read) / 20 < 100000
+    // A key far right of the window re-cuts its chunk; the window's chunks stay shaped.
+    let near = v.longShaped(0)
+    var far = List<TextEdit>()
+    far.append(TextEdit { start: 150000, until: 150001, text: "" })
+    src.applyEdits(from: far)
+    v.textChanged(src.changes.span, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    assert v.longShaped(0) == near
+    // A break inserted splits it: the entry is dropped and the two lines laid again.
+    var split = List<TextEdit>()
+    split.append(TextEdit { start: 100000, until: 100000, text: "\n" })
+    src.applyEdits(from: split)
+    v.textChanged(src.changes.span, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    assert v.longChunks(0) > 0 && v.longChunks(0) < chunks
+}
+
+test "T9 wrap goes by chunks: rows estimated for the line, exact for the shaped chunks, rows found by row" {
+    var source = tcLine(1000000)
+    var shaper = FakeTextShaper {}
+    var v = TextViewport { height: 220.0, width: 800.0 }
+    v.setWrap(on: true)
+    let _ = v.frame(through: source, by: shaper)
+    let rows = v.rowsOf(0)
+    assert rows > 1000
+    assert v.longKept(0) <= 3
+    assert v.rowStart(0, at: 0) == 0
+    assert v.rowStart(0, at: 1) > 0
+    // A narrower view: the kept chunks rewrap from their bytes, nothing read or shaped.
+    let shaped = v.longShaped(0)
+    let reads = source.reads
+    v.setWidth(to: 400.0)
+    assert v.rowsOf(0) > rows
+    let _ = v.frame(through: source, by: shaper)
+    assert v.longShaped(0) == shaped && source.reads == reads
+}
+
+test "T9 word moves on a long line read around the caret and cross chunk cuts" {
+    var src = tcRepeat("abcd ", until: 200000)
+    var shaper = FakeTextShaper {}
+    var s = TextSelections {}
+    var list = List<Selection>()
+    list.append(Selection { anchor: 0, head: 0 })
+    s.set(to: list, at: 0, through: src)
+    for k in 0..4000 {
+        let _ = s.run(EditCommand.moveWordForward, through: src, by: shaper)
+        assert s.items[0].head == 5 * k + 4
+    }
+    for k in 0..100 {
+        let _ = s.run(EditCommand.moveWordBackward, through: src, by: shaper)
+    }
+    assert s.items[0].head == 5 * 3900
+    // One word over the whole line: the window doubles until the line's end.
+    var one = tcRepeat("abcdefghij", until: 100000)
+    var t = TextSelections {}
+    t.set(to: list, at: 0, through: one)
+    let _ = t.run(EditCommand.moveWordForward, through: one, by: shaper)
+    assert t.items[0].head == one.bytes.length
+}
+
+test "T9 R41 headless: one key on the 1 MB line and layout memory at 10 MB (prints the numbers)" {
+    tcR41()
+}
+
+void tcR41() uses alloc, console, suspend {
+    var src = tcRepeat("word ", until: 1000000)
+    var shaper = FakeTextShaper {}
+    var v = TextViewport { height: 800.0, width: 1200.0 }
+    let _ = v.frame(through: src, by: shaper)
+    var times = List<i64>()
+    for k in 0..41 {
+        var typed = List<TextEdit>()
+        typed.append(TextEdit { start: 20 + k, until: 20 + k, text: "Q" })
+        src.applyEdits(from: typed)
+        let t0 = PlatformClock.now()
+        v.textChanged(src.changes.span, through: src)
+        let _ = v.frame(through: src, by: shaper)
+        times.append(PlatformClock.now() - t0)
+    }
+    times.sort()
+    let median = times[20]
+    let worst = times[40]
+    var big = tcLine(10000000)
+    var w = TextViewport { height: 800.0, width: 1200.0 }
+    let _ = w.frame(through: big, by: shaper)
+    w.scrollX(by: 5.0e6)
+    let _ = w.frame(through: big, by: shaper)
+    let bytes = w.layoutBytes()
+    print($"R41 key_us median {median / 1000} max {worst / 1000}; layout_bytes_10mb {bytes}; chunks {w.longChunks(0)}")
+    // R41's 3.5 ms is not met yet (the T9 note); this bounds a regression.
+    assert median <= 20000000
+    assert bytes <= 64 * 1024 * 1024
+}
+
+test "T9 one key, snap and backward/forward moves on a 1 MB line read at most 64 KB" {
+    var src = tcRepeat("word ", until: 1000000)
+    var shaper = FakeTextShaper {}
+    var v = TextViewport { height: 220.0, width: 800.0 }
+    let _ = v.frame(through: src, by: shaper)
+    var s = TextSelections.caret(at: 500000)
+    let before = src.bytesRead
+    // One key edit + viewport update + frame.
+    var typed = List<TextEdit>()
+    typed.append(TextEdit { start: 20, until: 20, text: "Q" })
+    src.applyEdits(from: typed)
+    v.textChanged(src.changes.span, through: src)
+    let _ = v.frame(through: src, by: shaper)
+    // Snap + backward/forward cluster moves.
+    s.snap(through: src)
+    let _ = s.run(EditCommand.moveBackward, through: src, by: shaper)
+    assert s.items[0].head == 499999
+    let _ = s.run(EditCommand.moveForward, through: src, by: shaper)
+    assert s.items[0].head == 500000
+    assert src.bytesRead - before <= 65536
+    // Visual word moves also stay windowed on the 1 MB line.
+    let beforeWord = src.bytesRead
+    let _ = s.run(EditCommand.moveWordLeft, through: src, by: shaper)
+    assert s.items[0].head < 500000
+    assert src.bytesRead - beforeWord <= 65536
+}
+
+test "T9 randomized in-place edits match a fresh TextWidthSum rebuild" {
+    var src = tcRepeat("word ", until: 200000)
+    var shaper = FakeTextShaper {}
+    var l = tcOpen(src, by: shaper)
+    var i64 seed = 42
+    var i64 inPlace = 0
+    for step in 0..40 {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff
+        let pos = seed % (l.length - 10)
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff
+        let del = seed % 5
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff
+        let ins = seed % 5
+        let repls = ["", "x", "xx", "xxx", "xxxx"]
+        var edits = List<TextEdit>()
+        edits.append(TextEdit { start: pos, until: pos + del, text: repls[ins] })
+        src.applyEdits(from: edits)
+        let beforeCount = l.count
+        let _ = l.edit(src.changes[0], by: src.length(tcView()), through: src)
+        inPlace += 1 if l.count == beforeCount
+        if step % 4 == 0 {
+            let _ = l.ensure(l.chunkOf(TextStop { offset: pos }), through: src, by: shaper)
+        }
+        var fresh = TextWidthSum.of(l.count)
+        for k in 0..l.count {
+            fresh.set(k, to: l.widths.value(k))
+        }
+        assert l.widths.total == fresh.total
+        for k in 0..(l.count + 1) {
+            assert l.widths.prefix(k) == fresh.prefix(k)
+        }
+    }
+    assert inPlace > 20
+}

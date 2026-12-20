@@ -1,0 +1,292 @@
+// Spec 017 T10: the grid's window cache and `GridRunCache` over the fake shaper (`grid-window.byn`). Proves R5
+// (asked once), R41 (cache side: an append asks only for rows entering the window), L040 (a still grid asks nothing)
+// and L034 (text calls and shapes equal at 1k and 1M rows under the same script).
+import kit.locale
+import kit.ui.control
+import kit.ui.node
+import kit.ui.testkit
+
+/// A 1400 × 900 grid of `rows` rows of 20 points under a 24-point header, over the dataset's 30 columns of 80
+/// points, in model order; `hidden` (≥ 0) is hidden.
+GridGeometry gwGrid(i64 rows, at i64 hidden) uses alloc {
+    var cols = List<GridColumn>()
+    var order = List<i64>()
+    for c in 0..30 {
+        cols.append(GridColumn { title: Text.verbatim("c"), width: 80.0, visible: c != hidden })
+        order.append(c)
+    }
+    return GridGeometry { width: 1400.0, height: 900.0, headerHeight: 24.0, rowHeight: 20.0, rowCount: rows,
+                          edges: GridGeometry.prefixSums(ref cols, by: ref order) }
+}
+
+/// The identity display order over 30 columns.
+List<i64> gwOrder() uses alloc {
+    var order = List<i64>()
+    for c in 0..30 {
+        order.append(c)
+    }
+    return order
+}
+
+/// The visible (non-hidden) cells the window should hold for `g`.
+i64 gwCells(ref GridGeometry g) {
+    let rw = g.rowWindow()
+    let cw = g.columnWindow()
+    var i64 cols = 0
+    for d in 0..g.frozenColumns {
+        cols += 1 if g.columnWidth(d) > 0.0
+    }
+    for d in cw.start..cw.end {
+        cols += 1 if g.columnWidth(d) > 0.0
+    }
+    let kr = g.frozenRows < g.rowCount ? g.frozenRows : g.rowCount
+    return (kr + rw.end - rw.start) * cols
+}
+
+/// Every cell `g` shows is held, with the dataset's text and a run of the same bytes.
+bool gwHolds(ref GridWindow w, through ref GridGeometry g) {
+    let rw = g.rowWindow()
+    let cw = g.columnWindow()
+    for r in rw.start..rw.end {
+        for d in cw.start..cw.end {
+            continue if g.columnWidth(d) <= 0.0
+            return false unless w.has(r, at: d, for: d)
+            let t = w.text(r, at: d)
+            return false unless t == GridData.cell(r, at: d)
+            let k = w.run(r, at: d)
+            return false if !(w.runs.entries[k].live && w.runs.entries[k].bytes.length == t.bytes.length)
+        }
+    }
+    return true
+}
+
+test "T10 R5 the first frame fills the window once; each cell asked and shaped at most once" {
+    var g = gwGrid(1000000, at: 7)
+    let order = gwOrder()
+    var cells = GridCountingCells { rows: 1000000 }
+    var shaper = FakeTextShaper {}
+    var w = GridWindow {}
+    assert w.frame(ref g, by: order.span, through: cells, as: shaper)
+    let n = gwCells(ref g)
+    assert cells.texts == n && w.texts == n && w.entered.length == n
+    // A cell of mixed direction (the dataset's `notes_ar`) is one shaper call per bidi run (R26).
+    assert shaper.calls >= w.runs.shapes && w.runs.shapes + w.runs.hits == n
+    assert gwHolds(ref w, through: ref g)
+    assert !w.has(0, at: 7, for: 7) // hidden: never asked
+}
+
+test "L040: a still grid asks nothing" {
+    var g = gwGrid(1000000, at: -1)
+    let order = gwOrder()
+    var cells = GridCountingCells { rows: 1000000 }
+    var shaper = FakeTextShaper {}
+    var w = GridWindow {}
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    for step in 0..20 {
+        g.offsetBlock = f64(step) * 137.0
+        g.offsetInline = f64(step) * 31.0
+        let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+        let texts = cells.texts
+        let calls = shaper.calls
+        let bytes = shaper.shapedBytes
+        for _ in 0..5 {
+            assert !w.frame(ref g, by: order.span, through: cells, as: shaper)
+        }
+        assert cells.texts == texts && shaper.calls == calls && shaper.shapedBytes == bytes && w.entered.length == 0
+    }
+}
+
+test "T10 R5 a scroll fills only the cells that entered, by rows and by columns" {
+    var g = gwGrid(1000000, at: -1)
+    let order = gwOrder()
+    var cells = GridCountingCells { rows: 1000000 }
+    var shaper = FakeTextShaper {}
+    var w = GridWindow {}
+    g.offsetBlock = 2000.0
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    let before = g.rowWindow()
+    let cw = g.columnWindow()
+    let texts = cells.texts
+    g.offsetBlock += 60.0 // three rows down
+    assert w.frame(ref g, by: order.span, through: cells, as: shaper)
+    let after = g.rowWindow()
+    assert after.start == before.start + 3
+    assert cells.texts - texts == 3 * (cw.end - cw.start) && w.entered.length == 3 * (cw.end - cw.start)
+    for c in w.entered {
+        assert c.row >= before.end && c.row < after.end
+    }
+    assert gwHolds(ref w, through: ref g)
+    // Back up five rows: the five rows above enter, nothing else.
+    let t2 = cells.texts
+    g.offsetBlock -= 100.0
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    assert cells.texts - t2 == 5 * (cw.end - cw.start) && gwHolds(ref w, through: ref g)
+    // Inline by one column, then by one more: one column of the row window enters each time.
+    let rw = g.rowWindow()
+    g.offsetInline = 800.0
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    let cw1 = g.columnWindow()
+    let t3 = cells.texts
+    g.offsetInline += 80.0
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    let cw2 = g.columnWindow()
+    assert cw2.start == cw1.start + 1 && cw2.end == cw1.end + 1
+    assert cells.texts - t3 == rw.end - rw.start && gwHolds(ref w, through: ref g)
+    // A jump past the window refills it all, in the same slots.
+    let slots = w.slots()
+    g.offsetBlock = 1.0e7
+    let t4 = cells.texts
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    assert cells.texts - t4 == gwCells(ref g) && w.slots() == slots && gwHolds(ref w, through: ref g)
+}
+
+test "T10 R5 frozen rows and columns are held once and kept while the rest scrolls" {
+    var g = gwGrid(1000000, at: -1)
+    g.frozenRows = 2
+    g.frozenColumns = 1
+    let order = gwOrder()
+    var cells = GridCountingCells { rows: 1000000 }
+    var shaper = FakeTextShaper {}
+    var w = GridWindow {}
+    g.offsetBlock = 2000.0
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    assert cells.texts == gwCells(ref g)
+    let cw = g.columnWindow()
+    let t = cells.texts
+    g.offsetBlock += 40.0
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    assert cells.texts - t == 2 * (1 + cw.end - cw.start)
+    assert w.has(0, at: 0, for: 0) && w.has(1, at: 5, for: 5) && w.text(1, at: 5) == GridData.cell(1, at: 5)
+}
+
+test "T10 R41 an append asks only for the rows that entered the window" {
+    var g = gwGrid(10, at: -1)
+    let order = gwOrder()
+    var cells = GridCountingCells { rows: 10 }
+    var shaper = FakeTextShaper {}
+    var w = GridWindow {}
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    let cw = g.columnWindow()
+    assert cells.texts == 10 * (cw.end - cw.start)
+    // 5 rows appended under a window that reached past the old end: exactly those rows are asked.
+    let t = cells.texts
+    g.rowCount = 15
+    cells.rows = 15
+    assert w.frame(ref g, by: order.span, through: cells, as: shaper)
+    assert cells.texts - t == 5 * (cw.end - cw.start)
+    for c in w.entered {
+        assert c.row >= 10 && c.row < 15
+    }
+    // A full window at the top: 1,000 rows appended ask nothing.
+    g.rowCount = 1000
+    cells.rows = 1000
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    let t2 = cells.texts
+    let calls = shaper.calls
+    g.rowCount = 2000
+    cells.rows = 2000
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    assert cells.texts == t2 && shaper.calls == calls && w.entered.length == 0 && gwHolds(ref w, through: ref g)
+}
+
+test "T10 R5 cellsChanged re-asks exactly the named cells in the window" {
+    var g = gwGrid(1000000, at: -1)
+    let order = gwOrder()
+    var cells = GridCountingCells { rows: 1000000 }
+    var shaper = FakeTextShaper {}
+    var w = GridWindow {}
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    let t = cells.texts
+    var changed = List<GridCell>()
+    changed.append(GridCell { row: 3, col: 4 })
+    changed.append(GridCell { row: 10, col: 0 })
+    changed.append(GridCell { row: 900000, col: 2 }) // outside the window: not asked
+    changed.append(GridCell { row: 5, col: 29 })     // a column outside the window: not asked
+    w.cellsChanged(changed.span)
+    assert w.frame(ref g, by: order.span, through: cells, as: shaper)
+    assert cells.texts - t == 2 && w.entered.length == 2
+    assert w.entered[0].row == 3 && w.entered[0].col == 4 && w.entered[1].row == 10 && w.entered[1].col == 0
+    w.reset()
+    let t2 = cells.texts
+    let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    assert cells.texts - t2 == gwCells(ref g)
+}
+
+test "T10 the run cache stays within its bound and never evicts a run on screen" {
+    var g = gwGrid(1000000, at: -1)
+    let order = gwOrder()
+    var cells = GridCountingCells { rows: 1000000 }
+    var shaper = FakeTextShaper {}
+    var w = GridWindow { runs: GridRunCache { capacity: 1500 } }
+    for step in 0..60 {
+        g.offsetBlock = f64(step) * 397.0
+        g.offsetInline = f64(step % 7) * 53.0
+        let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+        assert w.runs.length() <= 1500 && gwHolds(ref w, through: ref g)
+    }
+    assert w.runs.evictions > 0
+    // A byte bound alone holds too.
+    var small = GridWindow { runs: GridRunCache { byteLimit: 200000 } }
+    var cells2 = GridCountingCells { rows: 1000000 }
+    for step in 0..30 {
+        g.offsetBlock = f64(step) * 911.0
+        let _ = small.frame(ref g, by: order.span, through: cells2, as: shaper)
+        assert gwHolds(ref small, through: ref g)
+    }
+    assert small.runs.evictions > 0 && small.runs.byteCount() <= 200000 + 300000
+}
+
+test "T10 a hash collision compares bytes: equal hashes, distinct runs" {
+    var runs = GridRunCache { hashMask: 0, capacity: 8 }
+    var shaper = FakeTextShaper {}
+    let style = GridRunStyle {}
+    let a = runs.run("alpha".bytes, as: style, by: shaper)
+    let b = runs.run("beta".bytes, as: style, by: shaper)
+    let c = runs.run("alpha".bytes, as: GridRunStyle { look: 2 }, by: shaper)
+    assert a != b && a != c && b != c && runs.shapes == 3 && runs.collisions > 0
+    assert runs.run("beta".bytes, as: style, by: shaper) == b && runs.hits == 1 && runs.shapes == 3
+    assert runs.entries[a].glyphs.length == 5 && runs.entries[b].glyphs.length == 4 && runs.entries[a].width == 5.0
+    // Ten distinct texts through 8 slots, all one bucket: the bound holds and the newest still hit.
+    for i in 0..10 {
+        runs.epoch += 1
+        let _ = runs.run($"t{i}".bytes, as: style, by: shaper)
+    }
+    assert runs.length() == 8 && runs.evictions == 5
+    let shapes = runs.shapes
+    runs.epoch += 1
+    let _ = runs.run("t9".bytes, as: style, by: shaper)
+    assert runs.shapes == shapes
+    // A line break shapes as a space (R7); the fake shaper refuses controls.
+    let k = runs.run("a\nb".bytes, as: style, by: shaper)
+    assert runs.entries[k].glyphs.length == 3 && runs.entries[k].bytes[1] == 0x0A
+}
+
+/// What a scroll script cost: text calls, shaper calls and the window's slots.
+struct GwCost {
+    i64 texts
+    i64 shapes
+    i64 slots
+}
+
+/// Runs the same scroll script over a grid of `rows` rows.
+GwCost gwScript(i64 rows) uses alloc, console, suspend {
+    var g = gwGrid(rows, at: -1)
+    let order = gwOrder()
+    var cells = GridCountingCells { rows: rows }
+    var shaper = FakeTextShaper {}
+    var w = GridWindow {}
+    for step in 0..40 {
+        g.offsetBlock = f64(step) * 431.0 % 15000.0
+        g.offsetInline = f64(step % 5) * 97.0
+        let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+        let _ = w.frame(ref g, by: order.span, through: cells, as: shaper)
+    }
+    return GwCost { texts: cells.texts, shapes: shaper.calls, slots: w.slots() }
+}
+
+test "L034: text calls and shapes are equal at 1k and 1M rows" {
+    let small = gwScript(1000)
+    let large = gwScript(1000000)
+    assert small.texts == large.texts && small.shapes == large.shapes && small.slots == large.slots
+    assert small.slots < 2000 && small.texts > 0
+}

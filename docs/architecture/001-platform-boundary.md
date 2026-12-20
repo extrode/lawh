@@ -53,6 +53,10 @@ scripted backends record each as a line in `calls`:
 | `wantTicks(on)` | `ticks on`, `ticks off` | idle wakes (every 0.1 s) give `tick`; a change of `isKeyWindow` gives `focus`. A driven window is never key: it sends `focus in` once |
 | `clipboard(primary)` → string | `clipboard general\|primary` | `NSPasteboard generalPasteboard` `stringForType:` `public.utf8-plain-text`; `primary` gives "" (macOS has no primary selection) |
 | `setClipboard(s, primary)` | `set-clipboard general\|primary[ <hex UTF-8>]` | `clearContents`, `setString:forType:` `public.utf8-plain-text`; `primary` does nothing |
+| `copyFiles(paths)` | `copy-files[ <hex UTF-8 path>…]` | `clearContents`, `writeObjects:` one `NSPasteboardItem` per path holding `public.file-url` (`NSURL fileURLWithPath:` `absoluteString`), the first also the paths, one per line, as `public.utf8-plain-text`. No cut flag: Finder has none; an app that moves on paste keeps its own marker |
+| `pastedFiles()` → paths | `pasted-files` | `readObjectsForClasses: @[NSURL] options: @{NSPasteboardURLReadingFileURLsOnlyKey: @YES}`, each URL's `path` |
+| `clipboardHasFiles()` → bool | (not recorded) | `canReadObjectForClasses:options:` as above; reads no item |
+| `clipboardChanges()` → count | (not recorded) | `changeCount`; the fake counts its own general-clipboard writes |
 | `setPointer(shape)` | `pointer arrow\|text\|hidden` | `NSCursor arrowCursor`/`IBeamCursor` `set`; `hidden` is `setHiddenUntilMouseMoves:YES` |
 | `settings()` → `PlatformSettings` | `settings` | `doubleClickInterval` from `+[NSEvent doubleClickInterval]`; `doubleClickDistance`, `blinkOn`, `blinkOff`, `blinkTimeout` 0 (not read yet). With no window, what `setSettings` gave (all 0 by default) |
 
@@ -77,6 +81,110 @@ with `NativePlatform.open` (`src/kit/platform/macos/native.byn`): no arguments o
 Limits, each a line in `work/todo.md`: no IME composition (no `interpretKeyEvents:`), and no redraw during a live
 resize (AppKit runs its own loop while the edge is dragged; needs Bayān callbacks). `scripts/native-check.sh`
 checks the backend against the stand-in host: equal shaping, and snapshot pixels equal away from glyph edges.
+
+### Drag and drop (spec 017 R60)
+
+- **Out**: `Platform.beginDrag(paths, as: payload, for: ops)` builds one `NSPasteboardItem` per file
+  (`public.file-url`, the first also `org.extrode.lawh.drag-payload`) in an `NSDraggingItem` framed with the file's
+  Finder icon (AppKit adds the count badge), and calls `beginDraggingSessionWithItems:event:source:` on the content
+  view with `NSApp.currentEvent`. The content view is the `NSDraggingSource`: its
+  `draggingSession:sourceOperationMaskForDraggingContext:` answers the mask `beginDrag` set (in and out of the app),
+  and `draggingSession:endedAtPoint:operation:` queues `dragEnd` with the operation done.
+- **In** (`src/kit/platform/macos/drop.byn`, Bayān 0.5.7 callbacks): at window creation the content view's class is
+  swapped (`object_setClass`) for `LawhContentView`, a subclass made at run time whose `draggingEntered:`,
+  `draggingUpdated:`, `draggingExited:`, `prepareForDragOperation:` (YES) and `performDragOperation:` are stateless
+  `@exportC` functions added with `class_addMethod`; the view is registered for `public.file-url` and
+  `org.extrode.lawh.drag-payload`. The callbacks run inside AppKit's wait in `poll`, so they never call the program:
+  each builds the event (point in the view, flipped to top-left as mouse events; `NSEvent.modifierFlags`;
+  `draggingSourceOperationMask`; the file URLs of `draggingPasteboard` by the `pastedFiles` code; the payload by
+  `stringForType:`), appends its event line to an `NSMutableArray` associated with the view and posts an
+  application-defined event marked `dropMark` (ASCII "lawd") to end the wait. `poll` takes the queued lines first,
+  oldest first, and parses them as script lines; `Platform` then fills them as scripted ones (`fillDrag`).
+  `acceptDrag` stores its op on the view (an associated NSNumber); `draggingEntered:` clears it, and
+  `draggingUpdated:`/`performDragOperation:` answer it when the source offers it: the app answers a turn late, as
+  AppKit asks again. Until the app answers, a drag from another app is answered none, and one of the app's own
+  (`draggingSource` not nil) is answered copy, else move, else link: AppKit may track its own session in a loop of
+  its own where the app gets no turn, and a drag answered none is never dropped. No state lives in Bayān globals:
+  a function cannot read a module `var`, so the queue and answers are the view's associated objects.
+- **Headless**: drag event lines `drag enter|over|drop X Y ops N [alt] [cmd] [files <hex>] [payload <hex>]`,
+  `drag exit`, `drag end <op>`; calls `begin-drag <ops> <hex payload or -> <hex path>…` and `accept-drag <op>`.
+  Needs a screen to check: the drag image, Finder taking the files, the session's operation, a drop from Finder and
+  an in-app drag between two grids (whether the app gets turns during its own session).
+
+### Menu bar (spec 011 R20)
+
+- **Calls**: `Platform.setMenuBar(items, rtl)` takes the bar flattened (`PlatformMenuItem`: `menu` … `end`, `item`
+  naming a command, `separator`, `standard` for an item the OS performs: about, hide, hide-others, show-all, quit,
+  minimize, zoom, front); `setMenuState(id, enabled, ticked)` syncs a command's items. `Ui` makes both from `MenuBar`
+  and `ui.commands` at the start of a frame (`syncMenus`): the whole bar after a new bar, a change of language or a
+  retitle, else one `menu-state` per changed command.
+- **macOS** (`src/kit/platform/macos/menu.byn`): an `NSMenu` tree made NSApp's main menu; menus marked `services`,
+  `window`, `help` go to `setServicesMenu:`, `setWindowsMenu:`, `setHelpMenu:`. Command items target one
+  `LawhMenuTarget` (a class made at run time): its `lawhMenuPick:` queues `menu <id>` on the target as the drag
+  callbacks do (`queueDrop`, `dropMark`), and `poll` takes it; `validateMenuItem:` answers the item's `tag`, the
+  command's enabled state as last synced (state on the item; no program code in a callback). Standard items have
+  AppKit's own actions (`terminate:` asks the app as the Dock's Quit: `quitRequest`). Key equivalents: Lawh reads key
+  downs itself in `poll`, so before turning a ⌘ or ⌃ key down into a `key` event it asks the main menu's
+  `performKeyEquivalent:`, as `sendEvent:` would; when the menu takes it, the key is not given. AppKit takes a
+  disabled item's chord too and performs nothing (checked in `menu.test.byn`), so the fake backend does the same.
+- **RTL**: every `NSMenu` gets `userInterfaceLayoutDirection` from the app's locale (`ui.locale`), so the dropdowns
+  lay out right to left in Arabic. The bar itself (the order of the menus across the screen) follows
+  `NSApp.userInterfaceLayoutDirection`, which comes from the OS language (or `AppleLanguages`), not from the app's
+  in-app language: an app switched to Arabic on an English Mac gets RTL menus in a left-to-right bar.
+- **Headless**: calls `menu-bar ltr|rtl | <entry> | …` (`PlatformMenuItem.line`) and `menu-state <id> on|off[ ticked]`;
+  event line `menu <id>`; script step `menu:<id>`. A `key` line whose chord an item owns comes as `menu <id>`, as on
+  macOS. Needs a screen to check: the bar shown, a pick by pointer, Services filled, the Window menu's window list.
+
+### Window frame, animated frame changes and window modes
+
+- **Animated frame changes** (zoom, Window ▸ Fill and Center, tiling): `-[NSWindow setFrame:display:animate:]` with
+  animate YES runs its own loop inside `sendEvent:` for about 0.25 s, so the program, which only draws between
+  `poll`s, showed the old content until the end, then jumped. Kit windows are `LawhWindow`
+  (`src/kit/platform/macos/window.byn`, a subclass made at run time; the watching-mode class derives from it), whose
+  `setFrame:display:animate:` stores the target on the window (an associated NSValue), posts the idle mark and
+  returns; a hidden window, or animate NO, gets `setFrame:display:` at once. `step` takes the target
+  (`animateFrame`) and plays a `FrameAnimation` over AppKit's own `animationResizeTime:`, eased, whole points: each
+  pass sets the frame for now inside the CATransaction the program's next frame commits (`liveOpen`, as the live
+  resize does), then gives `resize`; `poll` waits at most 8 ms while one plays. So content and frame move together,
+  one program frame per step. Live edge resizes still go through `grab`/`follow`. Unverified on a screen: whether
+  macOS 15+'s Fill/Center and tiling go through `setFrame:display:animate:` (a private path would still jump);
+  `window.test.byn` checks the method, the target hand-off and the eased steps headless.
+- **Smooth-maximize check (2026-12-20, macOS 26.6.2)**: an Objective-C probe (`tmp/zoom-probe/h.m`, gitignored) makes
+  a `NSWindow` subclass that does what `LawhWindow` does (`setFrame:display:animate:` records the target and returns)
+  and logs `setFrame:display:`, `windowDidResize` and `windowDidMove` with times, then sends each path through
+  `[NSApp sendAction:to:from:]`. AppKit's selectors for the Window menu's Fill and Center are `_zoomFill:` and
+  `_zoomCenter:` (with `_zoomLeft:`, `_zoomTopLeft:`… for the tiling items, all private). Run on a window never
+  ordered in (`tmp/zoom-probe/hidden.txt`; `with-screen.sh --watching` refused: the screen was locked):
+
+  | Path | `setFrame:display:animate:` | Other frame change |
+  |---|---|---|
+  | `zoom:` | called, animate YES | none |
+  | `performZoom:` | called, animate YES | none |
+  | `_zoomFill:` | not called | none (handled, no frame change at all) |
+  | `_zoomCenter:` | not called | none (handled, no frame change at all) |
+
+  So zoom (the green button, a title-bar double click, Window ▸ Zoom) goes through the hook, and `step` plays it with
+  a `resize` per pass as above. Fill and Center did nothing to a window on no screen, so this run cannot tell whether
+  they use the hook or a private path; no fix made. Still to check, on a session where a window may show: the probe
+  with `PROBE_SHOW=1` (ordered in off every screen, alpha 0, never active) for Fill and Center; if either moves the frame with no
+  `setFrame:display:animate:`, play it from `windowDidResize` (or a `_zoomFill:`/`_zoomCenter:` override on
+  `LawhWindow` that computes the frame and calls the hook).
+- **Frame**: `Platform.windowFrame()` is the content area in screen points, top-left origin, y down, from the top-left
+  of the main display (`NSScreen.screens[0]`); `setWindowFrame(rect)` and `PlatformOptions.origin` (at open) take the
+  same, kept on the visible frame of the screen showing most of it (shrunk to fit), so a frame saved on a gone display
+  comes back. Watching mode takes the size only. Headless: `window-frame <x> <y> <w> <h>`; `windowFrame` gives the
+  last one set.
+- **Appearance**: `setAppearance(.system|.light|.dark)` sets `NSApp.appearance` (title bar, menus, alerts follow);
+  the effective look is read at the next wakes and a change comes as the existing `settings` event. Headless:
+  `appearance <look>`.
+- **Attention**: `notify(title, body)`: a bundled app posts through NSUserNotificationCenter
+  (UNUserNotificationCenter's authorization takes an Objective-C block, which Bayān cannot make yet); a bare binary
+  has no notification center, so it runs AppleScript's `display notification` (shown under Script Editor).
+  `requestAttention()` is one informational Dock bounce; `setBadge(label)` the Dock tile's badge ("" clears).
+  Headless: `notify <title>|<body>`, `attention`, `badge <label>`.
+- **Modes**: `setFloating(on, allSpaces)` sets the floating level (and `CanJoinAllSpaces`); `setOpacity(a)` the
+  window's `alphaValue`. Headless: `floating on|off[ all-spaces]`, `opacity <a>`. No `setMaterial` yet: the content
+  layer is an opaque bitmap, so a visual-effect view behind it would not show until frames can be drawn transparent.
 
 ## The stand-in transport (until P4)
 
