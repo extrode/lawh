@@ -71,7 +71,7 @@ Standard set
   premultiplied pixels of a file down-sampled (never up) to fit `w` by `h`, upright by its EXIF orientation, or an
   error (`size`, `open`, `decode`, `unsupported`). macOS decodes with ImageIO's thumbnail call straight at that size
   (JPEG, PNG, HEIC, GIF first frame, TIFF, RAW); no side exceeds `ImageFiles.maxSide()` (4096), so a huge file is
-  never decoded whole. It is a plain function, safe on the compute pool. Elsewhere, and with `stub`, a stand-in reads a
+  never decoded whole; a file's embedded preview (RAW) is used when it is at least that size. It is a plain function, safe on the compute pool. Elsewhere, and with `stub`, a stand-in reads a
   PNG's size and gives flat grey. `ImageLoader` (kit.ui.control) runs it as a task (`ImageDecodeWork` on
   `serveCompute`), one load per image node (a new one cancels the old), bound to a view's `TaskScope` (closing it
   drops the loads), and `apply` adds each picture and sets it on its node, freeing the node's previous one. `ui.removeImage(id)`
