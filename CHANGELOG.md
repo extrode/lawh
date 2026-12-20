@@ -12,6 +12,17 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Window calls (asked by Dalil): `Platform.windowFrame()` / `setWindowFrame(rect)` (content area, top-left screen
+  points, kept on a visible screen) and `PlatformOptions.origin` to reopen a window where it was;
+  `setAppearance(.system|.light|.dark)` (a change comes as `settings`); `notify(title, as: body)`,
+  `requestAttention()`, `setBadge(label)`; `setFloating(on:, allSpaces:)` and `setOpacity(a)`. Fake backends record
+  `window-frame`, `appearance`, `notify <title>|<body>`, `attention`, `badge`, `floating`, `opacity`.
+
+### Changed
+- Zoom, Window ▸ Fill/Center and other animated frame changes now relayout and present every step, instead of
+  showing the old content for ~0.25 s and then jumping (`LawhWindow`, docs/architecture/001-platform-boundary.md).
+
+### Added
 - Text view gutter (spec 018 R26, asked by Dalil): a press on a line number selects the line with its break, a drag
   selects by lines, ⇧-click extends by lines, and each press posts `gutterClick` (x the 0-based line, the press's
   modifiers and clicks). `ui.setLineMarks(view, to: List<LineMark>)` draws info, warning and error dots and breakpoint

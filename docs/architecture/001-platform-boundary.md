@@ -135,6 +135,37 @@ checks the backend against the stand-in host: equal shaping, and snapshot pixels
   event line `menu <id>`; script step `menu:<id>`. A `key` line whose chord an item owns comes as `menu <id>`, as on
   macOS. Needs a screen to check: the bar shown, a pick by pointer, Services filled, the Window menu's window list.
 
+### Window frame, animated frame changes and window modes
+
+- **Animated frame changes** (zoom, Window ▸ Fill and Center, tiling): `-[NSWindow setFrame:display:animate:]` with
+  animate YES runs its own loop inside `sendEvent:` for about 0.25 s, so the program, which only draws between
+  `poll`s, showed the old content until the end, then jumped. Kit windows are `LawhWindow`
+  (`src/kit/platform/macos/window.byn`, a subclass made at run time; the watching-mode class derives from it), whose
+  `setFrame:display:animate:` stores the target on the window (an associated NSValue), posts the idle mark and
+  returns; a hidden window, or animate NO, gets `setFrame:display:` at once. `step` takes the target
+  (`animateFrame`) and plays a `FrameAnimation` over AppKit's own `animationResizeTime:`, eased, whole points: each
+  pass sets the frame for now inside the CATransaction the program's next frame commits (`liveOpen`, as the live
+  resize does), then gives `resize`; `poll` waits at most 8 ms while one plays. So content and frame move together,
+  one program frame per step. Live edge resizes still go through `grab`/`follow`. Unverified on a screen: whether
+  macOS 15+'s Fill/Center and tiling go through `setFrame:display:animate:` (a private path would still jump);
+  `window.test.byn` checks the method, the target hand-off and the eased steps headless.
+- **Frame**: `Platform.windowFrame()` is the content area in screen points, top-left origin, y down, from the top-left
+  of the main display (`NSScreen.screens[0]`); `setWindowFrame(rect)` and `PlatformOptions.origin` (at open) take the
+  same, kept on the visible frame of the screen showing most of it (shrunk to fit), so a frame saved on a gone display
+  comes back. Watching mode takes the size only. Headless: `window-frame <x> <y> <w> <h>`; `windowFrame` gives the
+  last one set.
+- **Appearance**: `setAppearance(.system|.light|.dark)` sets `NSApp.appearance` (title bar, menus, alerts follow);
+  the effective look is read at the next wakes and a change comes as the existing `settings` event. Headless:
+  `appearance <look>`.
+- **Attention**: `notify(title, body)`: a bundled app posts through NSUserNotificationCenter
+  (UNUserNotificationCenter's authorization takes an Objective-C block, which Bayān cannot make yet); a bare binary
+  has no notification center, so it runs AppleScript's `display notification` (shown under Script Editor).
+  `requestAttention()` is one informational Dock bounce; `setBadge(label)` the Dock tile's badge ("" clears).
+  Headless: `notify <title>|<body>`, `attention`, `badge <label>`.
+- **Modes**: `setFloating(on, allSpaces)` sets the floating level (and `CanJoinAllSpaces`); `setOpacity(a)` the
+  window's `alphaValue`. Headless: `floating on|off[ all-spaces]`, `opacity <a>`. No `setMaterial` yet: the content
+  layer is an opaque bitmap, so a visual-effect view behind it would not show until frames can be drawn transparent.
+
 ## The stand-in transport (until P4)
 
 Lawh runs as a child of the host: Lawh's stdout carries calls, its stdin carries replies and events. Every
