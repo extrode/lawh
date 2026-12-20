@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- `scripts/bundle-dev.sh` wraps a built binary in an ad-hoc signed `.app` with a bundle id (so user notifications work
+  from a dev build), and `demo/notify` posts one through `Platform.notify`.
 - macOS: AppKit's automatic window tabbing is off (`NSWindow.allowsAutomaticWindowTabbing` NO, set by
   `NativePlatform.open`), so the Window menu has no Show Tab Bar, Show All Tabs or Merge All Windows;
   `PlatformOptions.windowTabbing = true` keeps them (asked by Dalil).
