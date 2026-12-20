@@ -235,6 +235,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
+- macOS: after entering or leaving full screen the window makes its input view first responder again (and itself
+  key while the app is active), so a grid or list takes keys without a click first (asked by Dalil).
 - Grid scroll bars are overlay bars: no track shows when the rows and columns fit (a palette's list showed both
   bars and cut its last row and shortcut column); the parts demo's palette no longer fills the grid behind it.
 - Grid and list: a quick press on another row after a click (or more than 4 points away) is a single click, not a
