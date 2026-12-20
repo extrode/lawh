@@ -25,6 +25,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   left-to-right ones a left-to-right menu under an Arabic UI too, its Arabic titles starting at the left.
   `Ui.setMenuDirection(menu, to: .auto|.ltr|.rtl)` forces it per drawn menu; each native NSMenu sets its
   `userInterfaceLayoutDirection` by the same rule.
+- Drawn menus line up their icons (decision 015, 6e): `ui.menuItem(…, icon: id)` (a picture from `addImage`;
+  `Ui.setMenuItemIcon(item, to: id?)` later) and a ticked item (`setTicked`, or its bound command's ticked state)
+  show an icon or a check in one column at the start edge (left, right in a right-to-left menu). When any item has
+  one, every item makes room, so all titles line up; a menu with neither has no column, as NSMenu.
 - Arabic menu names match macOS's own (6f): Edit is تعديل, Hide Others إخفاء الأخرى
   (docs/research/macos-arabic-menu-names-2026-12-20.md).
 - macOS: AppKit's automatic window tabbing is off (`NSWindow.allowsAutomaticWindowTabbing` NO, set by
