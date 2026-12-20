@@ -221,6 +221,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Changed
+- A hovered tab gets a faint tint (`--tab-hover`, dark too), as Safari (decision 015 6b).
 - Zoom, Window ▸ Fill/Center and other animated frame changes now relayout and present every step, instead of
   showing the old content for ~0.25 s and then jumping (`LawhWindow`, docs/architecture/001-platform-boundary.md).
 - A `.rows` grid looks like Finder's list view (visual pass 2026-12-20): no grid lines in the body (alternating rows
