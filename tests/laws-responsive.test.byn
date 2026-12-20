@@ -1,4 +1,4 @@
-// Proofs of the enacted responsiveness laws L031 and L033 (docs/laws/).
+// Proofs of the enacted responsiveness laws L031, L032 and L033 (docs/laws/).
 import kit.locale
 import kit.platform
 import kit.ui.access
@@ -328,7 +328,8 @@ test "L033: a control-state change (setFlag) off the UI thread is rejected and k
 }
 
 // L032: the reference model of one task and its scopes. A job is live when nothing cancelled, replaced or closed it before
-// `take` drained it; only live jobs are committed. `need` counts the scheduler passes before a job can have come back:
+// `take` drained it; only live jobs are committed. A job launched with `deliverCancelled` (`deliver`, drawn before each
+// start) runs to its end even when dead, and a dead one comes back from `takeCancelled`, marked, never from `take`. `need` counts the scheduler passes before a job can have come back:
 // two to start its fiber (`advance(0)` is one pass, `advance(n)` all of them), one more to wake a job cancelled while
 // it sleeps.
 struct LrJob {
@@ -339,6 +340,10 @@ struct LrJob {
     bool drained
     /// Finished, then dropped only because its scope closed before `take`: no cancel or newer start also drops it.
     bool byClose
+    /// Launched with `deliverCancelled`.
+    bool deliver
+    /// Finished before it died (a newer start, a cancel or a close came later).
+    bool lateKill
 }
 
 struct LrModel {
@@ -357,6 +362,9 @@ struct LrModel {
     i64 step
     string steps
     string failure
+    /// The task's `deliverCancelled` now; the work runs on the compute pool (`serveCompute`).
+    bool deliver
+    bool compute
 }
 
 string lrPolicy(run.TaskPolicy p) {
@@ -385,8 +393,9 @@ bool lrHas(ref List<string> xs, for string s) {
     return false
 }
 
+/// A dead job comes back at once unless it delivers: that one runs to its end.
 bool lrFinished(ref LrModel m, at i64 i) {
-    return !m.jobs[i].drained && m.jobs[i].need == 0 && (m.jobs[i].dead || m.jobs[i].fin <= m.now)
+    return !m.jobs[i].drained && m.jobs[i].need == 0 && ((m.jobs[i].dead && !m.jobs[i].deliver) || m.jobs[i].fin <= m.now)
 }
 
 i64 lrUndrained(ref LrModel m) {
@@ -406,17 +415,20 @@ i64 lrKill(ref LrModel m, by bool close) {
         if lrFinished(ref m, at: i) && !m.jobs[i].dead {
             hit += 1
             m.jobs[i].byClose = close
+            m.jobs[i].lateKill = true
         }
         if !m.jobs[i].dead {
             m.jobs[i].dead = true
-            m.jobs[i].need = 1 if m.jobs[i].need == 0 && m.jobs[i].fin > m.now
+            m.jobs[i].need = 1 if m.jobs[i].need == 0 && m.jobs[i].fin > m.now && !m.jobs[i].deliver
         }
     }
     return hit
 }
 
+/// Compute work takes no time under `bayan test`: it ends as its fiber first runs.
 void lrLaunch(ref LrModel m, as string text, at i64 ms) {
-    m.jobs.append(LrJob { text: text, fin: m.now + ms, need: 2, dead: m.closed, drained: false, byClose: false })
+    let fin = m.compute ? m.now : m.now + ms
+    m.jobs.append(LrJob { text: text, fin: fin, need: 2, dead: m.closed, drained: false, byClose: false, deliver: m.deliver, lateKill: false })
 }
 
 /// Moves `ms` forward by one while a live job would finish exactly then: the tie goes to whichever timer was set first.
@@ -426,7 +438,7 @@ i64 lrClear(ref LrModel m, for i64 want) {
     while clash {
         clash = false
         for j in m.jobs {
-            clash = true if !j.drained && !j.dead && j.fin == m.now + ms
+            clash = true if !j.drained && (!j.dead || j.deliver) && j.fin == m.now + ms
         }
         ms += 1 if clash
     }
@@ -475,10 +487,14 @@ void lrAdvance(ref LrModel m, for i64 want) uses suspend {
     m.now += ms
 }
 
-/// Takes, and commits what comes back: the test asserts the batch is exactly the live jobs that finished, in finish order.
-void lrTake(ref LrModel m, by ref QueryTask t) uses alloc, suspend {
+/// Takes, and commits what comes back: the test asserts the batch is exactly the live jobs that finished, in finish order,
+/// none marked; that `takeCancelled` gives exactly the dead delivering jobs that finished, in finish order, all marked;
+/// and that `view` holds exactly while a delivering job is not taken.
+void lrTake(ref LrModel m, by ref QueryTask t, at ref run.TaskScope view) uses alloc, suspend {
     let r = t.take()
+    let c = t.takeCancelled()
     var batch = List<string>()
+    var reports = List<string>()
     while true {
         var best = -1
         for i in 0..m.jobs.length {
@@ -486,11 +502,27 @@ void lrTake(ref LrModel m, by ref QueryTask t) uses alloc, suspend {
         }
         break if best < 0
         m.jobs[best].drained = true
-        if m.jobs[best].dead {
+        if m.jobs[best].dead && m.jobs[best].deliver {
+            reports.append(m.jobs[best].text.uppercased())
+            m.cover[4] += 1
+            m.cover[5] += 1 if m.jobs[best].lateKill && !m.jobs[best].byClose
+        } else if m.jobs[best].dead {
             m.dropped += 1
             m.cover[1] += 1 if m.jobs[best].byClose
         } else {
             batch.append(m.jobs[best].text.uppercased())
+        }
+    }
+    if c.length != reports.length {
+        lrFail(ref m, for: $"takeCancelled returned {c.length} reports, the model has {reports.length}")
+    }
+    for i in 0..c.length {
+        let v = c[i].value ?? ""
+        if i < reports.length && v != reports[i] {
+            lrFail(ref m, for: $"takeCancelled returned {v}, the model has {reports[i]}")
+        }
+        if !c[i].cancelled {
+            lrFail(ref m, for: $"takeCancelled returned {v} not marked cancelled")
         }
     }
     if r.length != batch.length {
@@ -498,6 +530,9 @@ void lrTake(ref LrModel m, by ref QueryTask t) uses alloc, suspend {
     }
     for i in 0..r.length {
         let v = r[i].value ?? ""
+        if r[i].cancelled {
+            lrFail(ref m, for: $"take returned {v} marked cancelled")
+        }
         if i < batch.length && v != batch[i] {
             lrFail(ref m, for: $"take returned {v}, the model has {batch[i]}")
         }
@@ -523,10 +558,25 @@ void lrTake(ref LrModel m, by ref QueryTask t) uses alloc, suspend {
         m.waitText.remove(from: 0, until: 1)
         m.waitMs.remove(from: 0, until: 1)
     }
+    var holds = false
+    for j in m.jobs {
+        holds = true if j.deliver && !j.drained
+    }
+    if view.holding != holds {
+        lrFail(ref m, for: $"view holding {view.holding}, the model has {holds}")
+    }
 }
 
-/// One seeded run of 40 steps, then a flush; returns the first failure, "" when the model held.
-string lrRun(run.TaskPolicy policy, for u64 seed, through ref List<i64> cover) uses alloc, suspend {
+/// Upper-cases the text on the compute pool, at once.
+struct LrUpper : run.ITaskWork<Query, string> {
+    public string? run(Query q, at TaskProgress progress) uses alloc, fs {
+        return q.text.uppercased()
+    }
+}
+
+/// One seeded run of 40 steps, then a flush; returns the first failure, "" when the model held. `deliver`: each start
+/// draws `deliverCancelled`; `compute`: the work runs on `serveCompute`.
+string lrRun(run.TaskPolicy policy, for u64 seed, through ref List<i64> cover, bool deliver = false, bool compute = false) uses alloc, fs, suspend {
     var p = Platform.fake([])
     var app = run.TaskScope.make()
     var window = app.child()
@@ -539,7 +589,7 @@ string lrRun(run.TaskPolicy policy, for u64 seed, through ref List<i64> cover) u
         waitMs: List<i64>(),
         committed: List<string>(),
         expected: List<string>(),
-        cover: [0, 0, 0, 0],
+        cover: [0, 0, 0, 0, 0, 0],
         commits: Arc(Atomic(i64(0))),
         closed: false,
         now: 0,
@@ -548,11 +598,17 @@ string lrRun(run.TaskPolicy policy, for u64 seed, through ref List<i64> cover) u
         seed: seed,
         step: 0,
         steps: "",
-        failure: ""
+        failure: "",
+        deliver: false,
+        compute: compute
     }
     var state = seed ^ 0x9E3779B97F4A7C15
     scope {
-        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        if compute {
+            spawn run.serveCompute(t.server(), by: LrUpper {}, at: p.waker())
+        } else {
+            spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        }
         for k in 0..40 {
             break if m.failure != ""
             state = lrNext(state)
@@ -561,7 +617,9 @@ string lrRun(run.TaskPolicy policy, for u64 seed, through ref List<i64> cover) u
             let arg = i64((state >> 8) % 191)
             var what = ""
             if kind < 20 {
-                what = $"start s{k} {10 + arg}ms"
+                m.deliver = deliver && (state >> 20) % 2 == 0
+                t.deliverCancelled = m.deliver
+                what = $"start s{k} {10 + arg}ms{m.deliver ? " deliver" : ""}"
                 lrStart(ref m, by: ref t, as: $"s{k}", at: 10 + arg)
             } else if kind < 28 {
                 what = "cancel"
@@ -571,7 +629,7 @@ string lrRun(run.TaskPolicy policy, for u64 seed, through ref List<i64> cover) u
                 lrAdvance(ref m, for: arg % 151)
             } else if kind < 58 {
                 what = "take"
-                lrTake(ref m, by: ref t)
+                lrTake(ref m, by: ref t, at: ref view)
             } else if kind == 58 {
                 what = "close view"
                 view.close()
@@ -587,11 +645,14 @@ string lrRun(run.TaskPolicy policy, for u64 seed, through ref List<i64> cover) u
         var rounds = 0
         while rounds < 100 {
             lrAdvance(ref m, for: 1000)
-            lrTake(ref m, by: ref t)
+            lrTake(ref m, by: ref t, at: ref view)
             rounds += 1
             break if lrUndrained(ref m) == 0 && m.waitText.length == 0
         }
         t.stop()
+    }
+    if view.holding || window.holding || app.holding {
+        lrFail(ref m, for: "a scope holds after the flush")
     }
     if lrUndrained(ref m) != 0 || m.waitText.length != 0 {
         lrFail(ref m, for: "jobs left after the flush")
@@ -607,7 +668,7 @@ string lrRun(run.TaskPolicy policy, for u64 seed, through ref List<i64> cover) u
             lrFail(ref m, for: $"committed {m.committed[i]} at {i}, the model expects {m.expected[i]}")
         }
     }
-    for i in 0..4 {
+    for i in 0..6 {
         cover[i] += m.cover[i]
     }
     return m.failure
@@ -619,7 +680,7 @@ test "L032: a seeded run of starts, cancels and closes commits only the newest l
         seeds.append(u64(n))
     }
     let policies = [run.TaskPolicy.replace, run.TaskPolicy.queue, run.TaskPolicy.drop, run.TaskPolicy.concurrent]
-    var List<i64> cover = [0, 0, 0, 0]
+    var List<i64> cover = [0, 0, 0, 0, 0, 0]
     var failure = ""
     for policy in policies {
         for seed in seeds {
@@ -638,6 +699,212 @@ test "L032: a seeded run of starts, cancels and closes commits only the newest l
     assert cover[1] > 0
     assert cover[2] > 0
     assert cover[3] > 0
+}
+
+/// The seeded runs with `deliverCancelled` drawn before each start; returns the first failure and adds to `cover`.
+string lrDeliverRuns(bool compute, through ref List<i64> cover) uses alloc, fs, suspend {
+    let policies = [run.TaskPolicy.replace, run.TaskPolicy.queue, run.TaskPolicy.drop, run.TaskPolicy.concurrent]
+    var failure = ""
+    for policy in policies {
+        for n in 1..61 {
+            let f = lrRun(policy, for: u64(n), through: ref cover, deliver: true, compute: compute)
+            if f != "" && failure == "" {
+                failure = f
+            }
+        }
+    }
+    return failure
+}
+
+test "L032: a seeded run with delivering jobs commits only live results and reports every dead delivering job" {
+    var List<i64> cover = [0, 0, 0, 0, 0, 0]
+    let failure = lrDeliverRuns(compute: false, through: ref cover)
+    if failure != "" {
+        print(failure)
+    }
+    assert failure == ""
+    // Dropped and committed jobs, reports, and reports of jobs replaced or cancelled after they finished.
+    assert cover[1] > 0
+    assert cover[3] > 0
+    assert cover[4] > 0
+    assert cover[5] > 0
+}
+
+test "L032: a seeded run with delivering jobs on the compute pool commits only live results and reports every dead one" {
+    var List<i64> cover = [0, 0, 0, 0, 0, 0]
+    let failure = lrDeliverRuns(compute: true, through: ref cover)
+    if failure != "" {
+        print(failure)
+    }
+    assert failure == ""
+    assert cover[3] > 0
+    assert cover[4] > 0
+    assert cover[5] > 0
+}
+
+/// `take`'s batch, then `takeCancelled`'s, as "[generation value c=cancelled]" each, the two parts joined by "|".
+string lrShow(ref QueryTask t) uses alloc, suspend {
+    var s = ""
+    for d in t.take() {
+        s = $"{s}[{d.generation} {d.value ?? "null"} c={d.cancelled}]"
+    }
+    s = $"{s}|"
+    for d in t.takeCancelled() {
+        s = $"{s}[{d.generation} {d.value ?? "null"} c={d.cancelled}]"
+    }
+    return s
+}
+
+test "L032: a delivering job replaced after it finished is reported, not committed (fiber)" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.replace)
+    t.deliverCancelled = true
+    let commits = Arc(Atomic(i64(0)))
+    var s = ""
+    scope {
+        spawn run.serve(t.server(), by: stepping, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        run.advance(500)
+        let _ = t.start(query("b", at: 0, by: commits))
+        run.advance(500)
+        s = lrShow(ref t)
+        t.stop()
+    }
+    assert s == "[2 done 40 c=false]|[1 done 40 c=true]"
+}
+
+test "L032: a delivering job replaced after it finished is reported, not committed (compute)" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.replace)
+    t.deliverCancelled = true
+    let commits = Arc(Atomic(i64(0)))
+    var s = ""
+    scope {
+        spawn run.serveCompute(t.server(), by: TwoSteps {}, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        run.advance(10)
+        let _ = t.start(query("b", at: 0, by: commits))
+        run.advance(10)
+        s = lrShow(ref t)
+        t.stop()
+    }
+    assert s == "[2 done 2 c=false]|[1 done 2 c=true]"
+}
+
+test "L032: a delivering job cancelled after it finished is reported, not committed" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.concurrent)
+    t.deliverCancelled = true
+    let commits = Arc(Atomic(i64(0)))
+    var s = ""
+    scope {
+        spawn run.serve(t.server(), by: stepping, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        run.advance(500)
+        t.cancel()
+        s = lrShow(ref t)
+        t.stop()
+    }
+    assert s == "|[1 done 40 c=true]"
+}
+
+test "L032: delivering jobs whose window closed after one finished, or before one started, are reported and hold it" {
+    var p = Platform.fake([])
+    var app = run.TaskScope.make()
+    var window = app.child()
+    var t = QueryTask.make(.concurrent)
+    t.bind(to: ref window, critical: false)
+    t.deliverCancelled = true
+    let commits = Arc(Atomic(i64(0)))
+    var live = -1
+    var s = ""
+    var h1 = false
+    var h2 = false
+    var h3 = false
+    scope {
+        spawn run.serve(t.server(), by: stepping, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        run.advance(500)
+        window.close()
+        h1 = window.holding
+        let _ = t.start(query("b", at: 0, by: commits))
+        run.advance(500)
+        live = t.take().length
+        h2 = window.holding
+        for d in t.takeCancelled() {
+            s = $"{s}[{d.generation} {d.value ?? "null"} c={d.cancelled}]"
+        }
+        h3 = window.holding
+        t.stop()
+    }
+    assert live == 0
+    assert s == "[1 done 40 c=true][2 stopped after 0 c=true]"
+    assert h1
+    assert h2
+    assert !h3
+}
+
+test "L032: the flag is read per job at launch" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.concurrent)
+    let commits = Arc(Atomic(i64(0)))
+    var s = ""
+    scope {
+        spawn run.serve(t.server(), by: stepping, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        t.deliverCancelled = true
+        let _ = t.start(query("b", at: 0, by: commits))
+        t.deliverCancelled = false
+        run.advance(55)
+        t.cancel()
+        run.advance(500)
+        s = lrShow(ref t)
+        t.stop()
+    }
+    assert s == "|[2 stopped after 6 c=true]"
+    assert t.dropped == 1
+}
+
+test "L032: a queued input takes the flag when take launches it" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.queue)
+    let commits = Arc(Atomic(i64(0)))
+    var s = ""
+    scope {
+        spawn run.serve(t.server(), by: stepping, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        let _ = t.start(query("b", at: 0, by: commits))
+        run.advance(500)
+        t.deliverCancelled = true
+        s = lrShow(ref t)
+        run.advance(55)
+        t.cancel()
+        run.advance(500)
+        s = $"{s}{lrShow(ref t)}"
+        t.stop()
+    }
+    assert s == "[1 done 40 c=false]||[2 stopped after 6 c=true]"
+}
+
+test "L032: stop, then a failed replace start, reports the replaced delivering job" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.replace)
+    t.deliverCancelled = true
+    let commits = Arc(Atomic(i64(0)))
+    var s = ""
+    var ok = true
+    scope {
+        spawn run.serve(t.server(), by: stepping, at: p.waker())
+        let _ = t.start(query("a", at: 0, by: commits))
+        run.advance(55)
+        t.stop()
+        run.advance(10)
+        ok = t.start(query("b", at: 0, by: commits))
+        run.advance(500)
+        s = lrShow(ref t)
+    }
+    assert !ok
+    assert s == "|[1 stopped after 7 c=true]"
 }
 
 test "L032: the search-box counterexample" {

@@ -129,9 +129,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
   digits, Latin inside Arabic) is in visual order; Latin and numbers in an RTL grid no longer draw reversed. A cut cell
   keeps its logical start and ends in the ellipsis on its own end edge. A cell shapes at most 4,096 bytes.
 - Tasks (spec 013 R13): work reads its job's cancel as `progress.isCancelled` (one atomic load, fiber or compute
-  pool); `Task.deliverCancelled = true` lets a cancelled job run to its end and hands its result out with
-  `TaskDone.cancelled` set, instead of dropping it, and holds a bound scope until taken; `progress.report(done,
-  total: n)` with the total read as `Task.progressTotal`. Existing calls are unchanged.
+  pool); `Task.deliverCancelled = true` lets a cancelled job run to its end instead of dropping its result, and
+  holds a bound scope until that is taken; `progress.report(done, total: n)` with the total read as
+  `Task.progressTotal`. API change since the first R13 build: a cancelled job's report now comes from
+  `Task.takeCancelled()` (all `cancelled == true`), never from `take()`, which returns only live results (law L032).
+  Existing calls are unchanged.
 - Bidi arrow styles (decision 012): `ArrowStyle.visual` (→ moves right on screen, as macOS's NSTextView) and
   `.logical` (one grapheme in memory order by the text's direction, decision 010). Default per OS, visual on macOS
   (`Conventions.arrowStyle(for:)`); one app-wide preference, `ui.setArrowStyle(to:)` and `ui.arrowStyle`, followed by
