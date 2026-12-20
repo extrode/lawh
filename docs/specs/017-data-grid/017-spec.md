@@ -612,6 +612,19 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   (the prototypes' rounded, inset highlight). Styles are
   resolved once per (part, state, look) combination and when the sheet or theme changes, never per cell. An
   unsupported property on a grid part is a diagnostic (L012).
+  **Built (T13 part 1, 2026-12-20):** seven hidden probe parts under the `table` node (`display: none`), read
+  each frame (`uiGridLookRead`; a change repaints the bands whole): `::part(row)` (background-color: the row fill;
+  color: the cell text; `border-block-end-width` > 0: the row lines, in `border-color`), `::part(row-alt)`
+  (background-color: the stripes; transparent: none), `::part(cell)` (`border-inline-end-width` > 0: the column
+  lines, in `border-color`), `::part(header)` (background-color, transparent for no fill; color: the titles;
+  `border-inline-end-width`: the dividers; `border-block-end-width`: the bottom line; `border-color`),
+  `::part(selection)` (background-color, color: selected text), `::part(selection-inactive)` (background-color:
+  the selection while the grid is not focused), `::part(hover)` (background-color). The kit's rules turn row and
+  column lines on only for `.cells` grids (class `cells`, added by `ui.grid`). The dark and contrast guards and the
+  grid's own classes apply, live. Example: `table.files::part(row) { border-block-end-width: 0 }`,
+  `table.files::part(row-alt) { background-color: transparent }`. The `border` shorthands (`border-bottom: none`)
+  are not compiled yet; use the width longhands. Row height and text size are code: `ui.setRowHeight(grid, to:)`,
+  `ui.setGridFont(grid, size:)`.
 - R25 Light and dark themes, focus ring (spec 011 look 3.8), inactive-window selection color as `UiList`.
 - R40 **Hover.** Mouse moves are hit-tested against the grid's geometry (header cell, divider, row, cell; no node
   per cell) and set the hovered row (`.rows`) or cell (`.cells`) and the header's hovered column, for `:hover` rules
