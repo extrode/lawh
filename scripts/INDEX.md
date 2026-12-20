@@ -48,6 +48,8 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/driver-wake-macos.sh` | spec 013 T4 real-window wake check: builds driver/wake (a 200 by 100 window, a compute task served with |
 | `scripts/fetch-cldr.sh` | download the CLDR 49.0.0 JSON files kit.locale needs (plural and ordinal rules, parent locales, likely |
 | `scripts/fetch-unicode.sh` | download the Unicode 18.0.0 data files kit.ui.text needs into testdata/unicode/18.0.0/ and write SHA256SUMS |
+| `scripts/bundle-dev.sh` | Wrap a built binary in an ad-hoc signed `.app` with a bundle id (dev builds that need one, e.g. notifications) |
+| `scripts/bundle-dev.test.sh` | Tests `bundle-dev.sh`: Info.plist keys, `codesign -v` |
 | `scripts/gallery-macos.sh` | The controls gallery on macOS: builds demo/gallery/main.byn and opens its window, every kit control with a live |
 | `scripts/gen-goldens.sh` | run tools/golden/gen-goldens.byn (spec 003 R21). Bayān 0.4.4 scripts find modules only next to the entry |
 | `scripts/gen-torture.sh` | run tools/torture/gen-corpus.byn (spec 008 T9): the torture corpus under testdata/torture/corpus/, its geometry |
