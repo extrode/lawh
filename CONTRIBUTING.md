@@ -17,7 +17,7 @@ A clear bug report helps more than a patch would. Open an
 [issue](https://github.com/extrode/lawh/issues) with:
 
 - what you did, what you expected, and what happened;
-- your OS and the Lawh and Bayān versions (`v0.1.0`, Bayān `v0.5.6`);
+- your OS and the Lawh and Bayān versions (`v0.1.0`, Bayān `v0.5.7`);
 - the smallest code that shows it, or a UI test's failure report with its `replay:` line.
 
 Questions and design suggestions are welcome as issues too.
@@ -27,7 +27,7 @@ Questions and design suggestions are welcome as issues too.
 To build and test Lawh yourself:
 
 ```sh
-export BAYAN=$(bash scripts/install-bayan.sh)   # the pinned Bayān (v0.5.6), in tmp/bayan/
+export BAYAN=$(bash scripts/install-bayan.sh)   # the pinned Bayān (v0.5.7), in tmp/bayan/
 "$BAYAN" test                                    # the test suite, on any OS
 bash scripts/gallery-macos.sh                    # every control in one window (macOS)
 bash scripts/site-preview.sh                     # the website, at http://localhost:8000
