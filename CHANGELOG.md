@@ -12,6 +12,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- `Platform.backingScale()`: device pixels per point of the window's display (1.0 headless and on the fake backend), to
+  turn a node's points into pixels for `ImageFiles.decode` and `ImageFiles.icon`; documented beside `decode`.
+- Freeing window images (spec 011 R6a, asked by Dalil): `ui.removeImage(id)` frees a picture's pixels; its id is never
+  reused and a node still showing it draws nothing. `ui.imageCount()`, `ui.imageBytes()` and `ui.imageOf(node)` read the
+  store. `ImageLoader` frees a node's previous picture when a new one lands, those of nodes gone from the tree
+  (`sweep`, run by `apply`) and all of them on `release(to: ref ui)`. `FileIcons` keeps at most `limit` icons (512),
+  evicts the least recently used and frees its picture; `clear(to: ref ui)` and `count()` added.
 - Grid drag and drop (spec 017 R60, asked by Dalil): `ui.setGridDrags(grid, to: true)`; rows drag out after a
   3-point move (`dragStart`, answered with `ui.beginDrag(paths, as: payload, for: ops, to: ref p)`, native on macOS
   with file URLs for Finder); drops post `dragOver`, `dragExit` and `drop` with the row, the offered ops and ⌥/⌘,
@@ -145,6 +152,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Changed
+- `ImageFiles.decode` on macOS asks ImageIO for the embedded preview first (RAW, some JPEGs) and decodes the image itself
+  only when the preview is smaller than the asked size.
 - Bayān pin moved to v0.5.7 (same tests, goldens, laws and perf budgets; no source change). Unblocks C callbacks (§18.1) for native drops.
 - Text view (decision 014): a tab on a soft-wrapped row reaches the next stop counted from that row's start edge
   (left for LTR, right for RTL), as NSTextView, not from the line's start.
