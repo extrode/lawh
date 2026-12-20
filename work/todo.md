@@ -301,3 +301,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-20 Visual pass: a split view in the window root is content-height, so its divider is a short stub (no default fill); check the sheet's split sizing.
 
 - 2026-12-20 Grid `.rows` selection is inset 4 pt, not NSTableView's 10 pt: the columns would need the same inset (geometry, hit testing) so the first column's text stays on the selection.
+- 2026-12-20 Hover clears on leaving the window only via a plain move outside the content (appkit.byn `pointerIn`); an NSTrackingArea `mouseExited:` (class_addMethod, as drop.byn) would also catch a fast exit and a drag out (D5).

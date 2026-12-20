@@ -12,6 +12,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Tab bar (spec 011 R22, asked by Dalil): `ui.tabBar(to:)`, `addTab`, `setActiveTab`, `removeTab`, `tabs`; tabs with a
+  title and a close × (shown on the active and hovered tab), shrink then scroll on overflow, drag to reorder; posts
+  `tabSelect`, `tabClose` (× or middle click) and `tabMove`. Mirrored right to left. Look goldens `tabs-*`, `tooltip-*`.
+- Testkit: `ui.middleClick(target)` and the `middle-click:` step.
 - Tooltips (spec 011 R21, asked by Dalil): `ui.setTooltip(node, to: text)` shows a tip after about 1 s at rest (at
   once within 0.5 s of the last), below the pointer, kept in the window and mirrored right to left; a press, key,
   scroll, move-out or focus loss hides it. The text is published as the node's AXHelp (`Table.help`). `Platform.seconds()`
