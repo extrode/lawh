@@ -70,7 +70,8 @@ Standard set
 - R6b Label truncation (2026-12-21, Dalil's ask): `white-space: nowrap` with `text-overflow: ellipsis` keeps a label
   on one line cut with "…" at its end; `ui.setTruncate(label, to: .end|.middle|.none)` overrides the CSS, `.middle`
   keeping the start and the end, the extension whole when it fits (grid's `Truncation.middle` cut).
-  `ui.shownText(label)` gives the text as drawn.
+  `ui.shownText(label)` gives the text as drawn. `white-space: nowrap` alone keeps one line, uncut, its overflow
+  clipped at the label's box; `ui.setTruncate(label, to: .auto)` follows the sheet again.
 - R6a Image files (2026-12-20, Dalil's ask): `ImageFiles.decode(path, at: w, by: h)` (kit.platform) gives RGBA8
   premultiplied pixels of a file down-sampled (never up) to fit `w` by `h`, upright by its EXIF orientation, or an
   error (`size`, `open`, `decode`, `unsupported`). macOS decodes with ImageIO's thumbnail call straight at that size

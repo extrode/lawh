@@ -12,6 +12,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Label truncation follow-ups (spec 011 R6b): `white-space: nowrap` alone keeps a label on one line, its overflow
+  clipped at its box (no `text-overflow` needed); `Truncation.auto` (`ui.setTruncate(label, to: .auto)`) follows the
+  sheet again (a grid column cuts it at the end); look goldens `label-cut-ltr`/`label-cut-ar` (end and middle cuts).
 - Drops on `ui.list` rows (spec 017 R60, asked by Dalil): `ui.setListDrops(list, to: true)`; the list posts
   `dragOver`/`dragExit`/`drop` with `x` the row (-1 off the rows), `ui.acceptDrop(list, at: row, …)` gives the row (or the
   whole list, -1) the `drop-target` class the look rings, `ui.dropOperation` answers it. Native and headless drops
