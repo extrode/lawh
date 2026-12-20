@@ -93,7 +93,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   dropped glyphs did in visual order, so Arabic names cut the same way. The default stays `.end`.
 - Grid row looks and styled spans (spec 017 T13a, asked by Dalil): `ICells.rowLook(grid, at: row) -> i32` (default 0)
   takes an id from `ui.rowLook(grid, as: "cut")`. The kit looks are `proposed` (accent text), `unchanged` (dim),
-  `conflict` (danger text), `hidden` (opacity 0.5, as Finder's hidden files) and `cut` (0.3, a fainter ghost, so a
+  `conflict` (danger text), `hidden` (opacity 0.5, as Finder's hidden files) and `cut` (0.42, a fainter ghost, so a
   pending move never reads as a hidden file).
   A row's opacity fades its text and fill but not its selection. `ui.setRowLook(grid, at: id, to: GridRowLook { … })`
   styles an app look (text colour, fill, opacity). `ICells.spans(grid, at: row, for: col, to: ref found)` (default
