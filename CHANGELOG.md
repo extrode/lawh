@@ -12,6 +12,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- File context-menu actions on `Platform` (spec 011 R23–R26, asked by Dalil): `appsToOpen(path)` (`AppRef`: name,
+  path, bundle id, `isDefault`; default first) and `openWith(paths, as: app)`; `share(paths, at: rect)`
+  (`NSSharingServicePicker`); `services()` and `performService(name, for: paths)`; Finder tags `tags(path)` /
+  `setTags(path, as: tags)`. `ui.menuTags(to: menu)` adds Finder's row of seven tag colour dots to a drawn menu,
+  posting `menuTag` (`x` the index). Fake backends record `apps-to-open`, `open-with`, `share`, `services`,
+  `perform-service`, `tags`, `set-tags` and answer from `setFileAnswers`; Windows and GTK give empty lists for now.
 - `scripts/bundle-dev.sh` wraps a built binary in an ad-hoc signed `.app` with a bundle id (so user notifications work
   from a dev build), and `demo/notify` posts one through `Platform.notify`.
 - Menus lay out in their titles' direction (decision 015, 6e): mostly right-to-left titles (first strong character
