@@ -116,11 +116,23 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   R37, R38, R40, R41. If R35 misses: profile (`sample`), then decide on the scroll blit in a new plan.
 
 ## Phase 3 — Columns, copy, editing
-- [ ] T17 Column resize by header drag and divider double-click (fit to window), `minWidth`, `columnResize` event.
+- [x] T17 Column resize by header drag and divider double-click (fit to window), `minWidth`, `columnResize` event.
   Tests in LTR and **RTL** (the divider on the left edge, dragging left widens). Proves R8, R30 (drag); records
   `resize_ms`.
-- [ ] T18 Column reorder by header drag, frozen boundary, `columnMove` event; hidden columns. Tests in LTR and **RTL**
+  Done in `grid-header.byn` (`uiGridDividerPress`, `Move`, `Release`): the width follows the pointer's logical travel
+  each move (live repaint), held to `minWidth` and the new `GridColumn.maxWidth` (0 none); `columnResize` (x model
+  column, y width in points) at the release; a double click fits to `UiGrid.fitWidth` (title with its sort mark, the
+  window's cells, padding, a tree column's indent). `resizeLeftRight` over a divider and while one is held
+  (`Ui.overGridDivider`). A `fill` column absorbs. Tests `tests/control-grid-header.test.byn`; `resize_ms` 0.38 median,
+  0.62 worst (`tools/gridcols`, `benchmarks/runs/2026-12-20-grid.jsonl`).
+- [x] T18 Column reorder by header drag, frozen boundary, `columnMove` event; hidden columns. Tests in LTR and **RTL**
   (dragging left moves later, frozen boundary on the right). Proves R9, R10, R30 (drag); records `move_ms`.
+  Done in `grid-header.byn` (`uiGridHeadPress`, `Move`, `Release`, `uiGridSlot`): past 3 points the column takes the
+  place between the others nearest its dragged start (half a neighbour's width, no flip-flop), the order changing live;
+  its header cell is drawn at the pointer (`GridPaintState.dragCol`, `dragShift`). `columnMove` (x the moved model
+  column, y the model column whose slot it took) at the release; a release that never moved sorts (`.rows`). Hidden
+  columns (`visible = false`, new `ui.setColumnHidden`) take no place. `ui.columnOrder`, `ui.columnWidth` read back.
+  `move_ms` 0.37 median, 0.58 worst. No slide animation: the others jump to their new slots.
 - [x] T19 Header click: `sort` event (`.rows`) or column select (`.cells`), sort mark drawn from `GridColumn.sort`.
   Proves R11, R18.
   Done in `grid-input.byn` (`uiGridPress`): `sort` x the model column; `.cells` header and gutter clicks select with

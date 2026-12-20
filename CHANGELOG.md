@@ -19,6 +19,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
   shown column (not under its `minWidth`) to fit the grid's width: together a palette's (or source list's) list, headerless and fit to its width, with no
   horizontal bar (visual pass 2026-12-20). A grid, not `ui.list`, since a palette row has match spans and a shortcut
   column.
+- Grid columns (spec 017 T17, T18): drag a header divider to resize a column live (the resize pointer over it,
+  `GridColumn.minWidth` and the new `maxWidth`), double-click it to fit the column to its widest title or cell in the
+  window, `columnResize` (x model column, y width) at the release; drag a header to reorder (its cell follows the
+  pointer, the others make room, never across the frozen boundary), `columnMove` (x the moved model column, y the one
+  whose slot it took). A plain header click sorts at the release now. `ui.setColumnHidden(grid, at:, hidden:)`,
+  `ui.columnOrder(grid)`, `ui.columnWidth(grid, at:)`. Mirrored right to left: the divider on the left edge.
 - Testkit: `ui.middleClick(target)` and the `middle-click:` step.
 - Tooltips (spec 011 R21, asked by Dalil): `ui.setTooltip(node, to: text)` shows a tip after about 1 s at rest (at
   once within 0.5 s of the last), below the pointer, kept in the window and mirrored right to left; a press, key,
@@ -207,6 +213,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
+- Grid scroll bars are overlay bars: no track shows when the rows and columns fit (a palette's list showed both
+  bars and cut its last row and shortcut column); the parts demo's palette no longer fills the grid behind it.
 - Text view in `ui-monospace` on macOS: text SF Mono lacks (Arabic, CJK) falls back as in the system font (SF Arabic,
   PingFang) at its own advances, as Xcode sets it; SF Mono's own fallback (Courier New) spaced Arabic out letter by
   letter. While the view has focus, the caret line's gutter number takes the label colour (visual pass 2026-12-20).
