@@ -12,6 +12,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Compute tasks may run programs (asks-audit row 6, asked by Dalil): `ITaskWork.run` and `serveCompute` now `use
+  process`, so `Io.run("/usr/bin/open", …)` or `trash` runs on the compute pool and blocks a compute worker, never the
+  UI thread. A caller that declares its effects and spawns `serveCompute` adds `process` (the `local/lawh` package does
+  not take the capability; the app does). Avoid `Io.run`'s `timeout:` there (Bayān 0.5.7 keeps timed children in a
+  table with no lock). Headless check: `scripts/task-process-check.sh`.
 - A single-line field scrolls horizontally to its caret (spec 011 R6, asked by Dalil), as NSTextField: the caret stays
   in view, 4 points from the edge, when typing, arrowing, after `ui.selectRange`/`ui.selectAll` and dragging a
   selection past the edge; a field without focus shows its start (the right edge of right-to-left text). Clicks map
