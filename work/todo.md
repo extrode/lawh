@@ -295,7 +295,8 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 
 - 2026-12-20 Hover clears on leaving the window only via a plain move outside the content (appkit.byn `pointerIn`); an NSTrackingArea `mouseExited:` (class_addMethod, as drop.byn) would also catch a fast exit and a drag out (D5).
 - 2026-12-20 Visual pass palette: a grid with `setGridHeader(false)` and a `fill` column in an auto-width `.modal` still shows its Key column cut and both scroll bars (grid's 100% width against the shrink-to-fit modal?); no row selected in a palette.
-- 2026-12-20 (Dalil) Grid/list take no keys after a full-screen toggle until clicked: `makeFirstResponder:` the content view on `windowDidEnter/ExitFullScreen:`; native test via with-screen.sh --watching.
-- 2026-12-20 (Dalil) `NSWindow.allowsAutomaticWindowTabbing = NO` at app start, kept by a PlatformOptions flag; native test the property is NO.
 - 2026-12-20 (Dalil) Grid: hide the horizontal bar when the columns fit; keep the focus ring off the last row (inset, or bottom room); goldens.
 - 2026-12-20 Drag: Lawh's pre-answer default is move; ⌥ → copy and cross-volume → copy are the app's `acceptDrop` call (document in Dalil's grid), not Lawh's.
+
+- 2026-12-20 Full-screen key fix (`lawhRestoreInput:`, window.byn) not seen on screen: entering full screen from a watching-mode window would show a Space, so the cause (first responder left on the window) is inferred, not observed. Check on an active session with Dalil.
+- 2026-12-20 Smooth maximize: Window ▸ Fill/Center (`_zoomFill:`/`_zoomCenter:`) not seen to go through `LawhWindow`'s `setFrame:display:animate:` hook; checked only on a hidden window (no frame change at all). Rerun `tmp/zoom-probe/h.m` with `PROBE_SHOW=1` under with-screen --watching (doc 001, "Smooth-maximize check").
