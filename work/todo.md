@@ -299,3 +299,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-20 Drag: Lawh's pre-answer default is move; ⌥ → copy and cross-volume → copy are the app's `acceptDrop` call (document in Dalil's grid), not Lawh's.
 
 - 2026-12-20 Full-screen key fix (`lawhRestoreInput:`, window.byn) not seen on screen: entering full screen from a watching-mode window would show a Space, so the cause (first responder left on the window) is inferred, not observed. Check on an active session with Dalil.
+- 2026-12-20 Smooth maximize: Window ▸ Fill/Center (`_zoomFill:`/`_zoomCenter:`) not seen to go through `LawhWindow`'s `setFrame:display:animate:` hook; checked only on a hidden window (no frame change at all). Rerun `tmp/zoom-probe/h.m` with `PROBE_SHOW=1` under with-screen --watching (doc 001, "Smooth-maximize check").

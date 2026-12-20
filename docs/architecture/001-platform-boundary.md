@@ -149,6 +149,26 @@ checks the backend against the stand-in host: equal shaping, and snapshot pixels
   one program frame per step. Live edge resizes still go through `grab`/`follow`. Unverified on a screen: whether
   macOS 15+'s Fill/Center and tiling go through `setFrame:display:animate:` (a private path would still jump);
   `window.test.byn` checks the method, the target hand-off and the eased steps headless.
+- **Smooth-maximize check (2026-12-20, macOS 26.6.2)**: an Objective-C probe (`tmp/zoom-probe/h.m`, gitignored) makes
+  a `NSWindow` subclass that does what `LawhWindow` does (`setFrame:display:animate:` records the target and returns)
+  and logs `setFrame:display:`, `windowDidResize` and `windowDidMove` with times, then sends each path through
+  `[NSApp sendAction:to:from:]`. AppKit's selectors for the Window menu's Fill and Center are `_zoomFill:` and
+  `_zoomCenter:` (with `_zoomLeft:`, `_zoomTopLeft:`… for the tiling items, all private). Run on a window never
+  ordered in (`tmp/zoom-probe/hidden.txt`; `with-screen.sh --watching` refused: the screen was locked):
+
+  | Path | `setFrame:display:animate:` | Other frame change |
+  |---|---|---|
+  | `zoom:` | called, animate YES | none |
+  | `performZoom:` | called, animate YES | none |
+  | `_zoomFill:` | not called | none (handled, no frame change at all) |
+  | `_zoomCenter:` | not called | none (handled, no frame change at all) |
+
+  So zoom (the green button, a title-bar double click, Window ▸ Zoom) goes through the hook, and `step` plays it with
+  a `resize` per pass as above. Fill and Center did nothing to a window on no screen, so this run cannot tell whether
+  they use the hook or a private path; no fix made. Still to check, on a session where a window may show: the probe
+  with `PROBE_SHOW=1` (ordered in off every screen, alpha 0, never active) for Fill and Center; if either moves the frame with no
+  `setFrame:display:animate:`, play it from `windowDidResize` (or a `_zoomFill:`/`_zoomCenter:` override on
+  `LawhWindow` that computes the frame and calls the hook).
 - **Frame**: `Platform.windowFrame()` is the content area in screen points, top-left origin, y down, from the top-left
   of the main display (`NSScreen.screens[0]`); `setWindowFrame(rect)` and `PlatformOptions.origin` (at open) take the
   same, kept on the visible frame of the screen showing most of it (shrunk to fit), so a frame saved on a gone display
