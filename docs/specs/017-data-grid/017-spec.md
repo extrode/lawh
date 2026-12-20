@@ -734,7 +734,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   - *Platform*: `dragEnter`, `dragOver`, `dragExit`, `drop`, `dragEnd` events; `Platform.beginDrag`/`acceptDrag`;
     script steps `drag-enter:XxY[@hex+hex]`, `[alt-|cmd-]drag-over:XxY`, `[alt-|cmd-]drop:XxY`, `drag-exit`,
     `drag-end:<op>`. Headless, an enter with no files carries the drag `beginDrag` started (an in-app drag).
-    On macOS the drag out is native; drops on the window wait for Bayān callbacks (doc 001, "Drag and drop").
+    On macOS both are native: the drag out, and drops on the window through the content view's drag callbacks
+    (doc 001, "Drag and drop").
     `ui.list` does not take drags yet.
 
 ## Laws (proposed, for `docs/laws/`)
