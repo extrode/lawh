@@ -26,6 +26,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `table.files::part(…)` rules apply, live; a width of 0 or a transparent fill turns a line, stripe or header fill
   off. `ui.setRowHeight(grid, to:)` (keeps the top row) and `ui.setGridFont(grid, size:)` zoom a grid live.
   `ui.setClass(node, as:, to:)` changes a class live (restyles); a focused grid's focus ring has class `on-grid`.
+- Grid cell tooltips (asked by Dalil): `ICells.tooltip(grid, at: row, for: col)` ("" by default) is asked once when
+  the pointer comes onto a cell, shown after the rest delay as other tooltips and published as the grid's AXHelp. A
+  right click on the header posts `headerMenu` (x the model column). A grid's focus ring no longer covers the last
+  row (2 points of room past it). Lawh CSS takes `border` and its logical side shorthands (`border-block-end: none`).
+  Look goldens now include a grid in light, dark and high contrast.
 - Text view gutter (spec 018 R26, asked by Dalil): a press on a line number selects the line with its break, a drag
   selects by lines, ⇧-click extends by lines, and each press posts `gutterClick` (x the 0-based line, the press's
   modifiers and clicks). `ui.setLineMarks(view, to: List<LineMark>)` draws info, warning and error dots and breakpoint

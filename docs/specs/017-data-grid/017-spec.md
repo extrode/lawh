@@ -622,8 +622,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   the selection while the grid is not focused), `::part(hover)` (background-color). The kit's rules turn row and
   column lines on only for `.cells` grids (class `cells`, added by `ui.grid`). The dark and contrast guards and the
   grid's own classes apply, live. Example: `table.files::part(row) { border-block-end-width: 0 }`,
-  `table.files::part(row-alt) { background-color: transparent }`. The `border` shorthands (`border-bottom: none`)
-  are not compiled yet; use the width longhands. Row height and text size are code: `ui.setRowHeight(grid, to:)`,
+  `table.files::part(row-alt) { background-color: transparent }`. `border-block-end: none` (and `border`,
+  `border-block-start`, `border-inline-start`, `border-inline-end`: `none`, a width, `solid`, a colour for the one
+  `border-color`) compile too; `border-bottom` is physical and refused with the logical name (L013). Row height and text size are code: `ui.setRowHeight(grid, to:)`,
   `ui.setGridFont(grid, size:)`.
 - R25 Light and dark themes, focus ring (spec 011 look 3.8), inactive-window selection color as `UiList`.
 - R40 **Hover.** Mouse moves are hit-tested against the grid's geometry (header cell, divider, row, cell; no node
