@@ -12,6 +12,17 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Native menu bar (spec 011 R20, asked by Dalil and Midad): an app describes it with `MenuBar` (`open(as: title)`,
+  `add(for: command)`, `addSeparator()`, `close()`, submenus by nesting) and `ui.setMenuBar(as: move bar)`; items take
+  their title, chord and enabled/ticked state from `ui.commands`. The kit gives the HIG's App menu (`addAppMenu(for:
+  name, as: settingsCommand)`: About, Settings… ⌘,, Services, Hide ⌘H, Hide Others ⌥⌘H, Show All, Quit ⌘Q), Edit
+  items (`addEditMenu`, `addEditItems`: Undo, Redo, Cut, Copy, Paste, Select All, run as their chords in the focused
+  control) and Window menu (`addWindowMenu`: Minimize ⌘M, Zoom, Bring All to Front), titled from the kit catalogs
+  (English, Arabic). On macOS it is an `NSMenu` whose key equivalents run before the window: a chord an item owns
+  comes as one `menu` event, never also as a key, and runs its command once (`control command <id>`).
+  `validateMenuItem:` answers the command's state as last synced. Headless: `Platform.setMenuBar`, call lines
+  `menu-bar ltr|rtl | <entry> | …` and `menu-state <id> on|off[ ticked]`, event line `menu <id>`, script step
+  `menu:<id>` (`ui.pickMenu(id)` in a UI test). Windows and GTK: not yet.
 - `Platform.backingScale()`: device pixels per point of the window's display (1.0 headless and on the fake backend), to
   turn a node's points into pixels for `ImageFiles.decode` and `ImageFiles.icon`; documented beside `decode`.
 - Freeing window images (spec 011 R6a, asked by Dalil): `ui.removeImage(id)` frees a picture's pixels; its id is never

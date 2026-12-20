@@ -1,0 +1,260 @@
+// Spec 011 R20: the native menu bar. `NativeHost.setMenuBar` builds an NSMenu tree from `PlatformMenuItem`s and makes
+// it NSApp's main menu. An item running an app command has as target one object of a class made at run time
+// (`LawhMenuTarget`), whose `lawhMenuPick:` (an `@exportC` function below) queues `menu <command>` on the target, as the
+// drag callbacks do on the content view (`queueDrop`, drop.byn), and `poll` takes it. `validateMenuItem:` answers the
+// item's `tag`, which holds the command's enabled state as last synced (`setMenuState`): no program code runs in a
+// callback. A key down with ⌘ or ⌃ goes to the main menu's `performKeyEquivalent:` before the program: an item that
+// owns the chord picks itself, and the key is not given too. docs/architecture/001-platform-boundary.md, "Menu bar".
+
+import kit.platform
+
+comptime if Target.os is .macos {
+    @link(framework: "AppKit")
+    extern c {
+        @cName("class_addMethod") bool addMenuPick(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*?) -> void uses alloc imp, cstr types)
+        @cName("class_addMethod") bool addMenuValidate(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*?) -> bool imp, cstr types)
+        @cName("objc_msgSend") c_void* menuItemMake(c_void* receiver, c_void* selector, c_void* title, c_void*? action, c_void* key)
+        @cName("objc_msgSend") c_void*? menuItemAt(c_void* receiver, c_void* selector, c_long index)
+    }
+}
+
+/// `NSEventModifierFlags` of a chord's modifiers: Shift, Control, Option, Command.
+const u64 menuShift = 131072
+const u64 menuControl = 262144
+const u64 menuOption = 524288
+const u64 menuCommand = 1048576
+
+/// The key equivalent of chord `chord` (`PlatformEvent` key naming): the key's characters as AppKit matches them
+/// (`charactersIgnoringModifiers`, lowercase; a function key's private-use character) and the modifier mask. Key ""
+/// for no chord or a key AppKit cannot name.
+(string key, u64 mask) menuKeyEquivalent(string chord) uses alloc {
+    var rest = chord
+    var u64 mask = 0
+    while true {
+        if rest.startsWith("ctrl-") && rest.length > 5 {
+            mask = mask | menuControl
+            rest = rest[5..]
+        } else if rest.startsWith("alt-") && rest.length > 4 {
+            mask = mask | menuOption
+            rest = rest[4..]
+        } else if rest.startsWith("shift-") && rest.length > 6 {
+            mask = mask | menuShift
+            rest = rest[6..]
+        } else if rest.startsWith("cmd-") && rest.length > 4 {
+            mask = mask | menuCommand
+            rest = rest[4..]
+        } else {
+            break
+        }
+    }
+    return (key: menuKeyName(rest), mask: mask)
+}
+
+/// The characters of key `name` in a key equivalent; "" when there is none.
+string menuKeyName(string name) uses alloc {
+    return "" if name == ""
+    return "\u{f702}" if name == "left"
+    return "\u{f703}" if name == "right"
+    return "\u{f700}" if name == "up"
+    return "\u{f701}" if name == "down"
+    return "\u{f729}" if name == "home"
+    return "\u{f72b}" if name == "end"
+    return "\u{f72c}" if name == "pageup"
+    return "\u{f72d}" if name == "pagedown"
+    return "\u{8}" if name == "backspace"
+    return "\u{f728}" if name == "delete"
+    return "\r" if name == "return"
+    return "\t" if name == "tab"
+    return "\u{1b}" if name == "escape"
+    if name.startsWith("f") && name.length > 1 {
+        if let n = i64.tryParse(name[1..]) {
+            let List<string> keys = ["\u{f704}", "\u{f705}", "\u{f706}", "\u{f707}", "\u{f708}", "\u{f709}", "\u{f70a}", "\u{f70b}", "\u{f70c}", "\u{f70d}", "\u{f70e}", "\u{f70f}"]
+            return "" if n < 1 || n > 12
+            return keys[n - 1]
+        }
+    }
+    // Any other name of more than one ASCII letter is a key AppKit has no character for (`insert`, `menu`).
+    return "" if name.length > 1 && name.bytes[0] < 128
+    return name
+}
+
+/// The selector of standard item role `role` (`PlatformMenuKind.standard`); null for an unknown role.
+cstr? menuRoleAction(string role) {
+    return c"orderFrontStandardAboutPanel:" if role == "about"
+    return c"hide:" if role == "hide"
+    return c"hideOtherApplications:" if role == "hide-others"
+    return c"unhideAllApplications:" if role == "show-all"
+    return c"terminate:" if role == "quit"
+    return c"performMiniaturize:" if role == "minimize"
+    return c"performZoom:" if role == "zoom"
+    return c"arrangeInFront:" if role == "front"
+    return null
+}
+
+/// A new object of class `LawhMenuTarget`, the target of the app's command items; kept for the program's life.
+i64 menuTargetMake() uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the class is registered once and kept for the program's life; the object is retained by its owner" {
+            var found = objc_lookUpClass(c"LawhMenuTarget")
+            if found is null {
+                let made = objc_allocateClassPair(objc_getClass(c"NSObject"), c"LawhMenuTarget", c_size(0)) ?? panic("kit.platform: no menu target class")
+                var ok = addMenuPick(made, sel_registerName(c"lawhMenuPick:"), menuPick, c"v@:@")
+                ok = ok && addMenuValidate(made, sel_registerName(c"validateMenuItem:"), menuValidate, c"B@:@")
+                panic("kit.platform: class_addMethod refused a menu method") if !ok
+                objc_registerClassPair(made)
+                found = made
+            }
+            let cls = found
+            return bitcast<i64>(send0(send0(cls, sel_registerName(c"alloc")), sel_registerName(c"init")))
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// A new NSMenu (+1) holding `items`, laid out right to left when `rtl`; command items target `target`. Gives NSApp
+/// the menus marked `services`, `window` and `help`.
+i64 menuBuild(ReadOnlySpan<PlatformMenuItem> items, for i64 target, bool rtl) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the menus and items are made here; each is retained by its parent and released here" {
+            let pool = objc_autoreleasePoolPush()
+            let app = send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication"))
+            let empty = bitcast<c_void*>(nativeString(""))
+            let main = sendForObj(send0(objc_getClass(c"NSMenu"), sel_registerName(c"alloc")), sel_registerName(c"initWithTitle:"), empty) ?? panic("kit.platform: no NSMenu")
+            callLong(main, sel_registerName(c"setUserInterfaceLayoutDirection:"), c_long(rtl ? 1 : 0))
+            var open = List<i64>()
+            open.append(bitcast<i64>(main))
+            for it in items {
+                let menu = bitcast<c_void*>(open[open.length - 1])
+                switch it.kind {
+                    case .end: {
+                        if open.length > 1 {
+                            let _ = open.removeLast()
+                        }
+                    }
+                    case .separator: {
+                        callObj(menu, sel_registerName(c"addItem:"), send0(objc_getClass(c"NSMenuItem"), sel_registerName(c"separatorItem")))
+                    }
+                    case .menu: {
+                        let title = bitcast<c_void*>(nativeString(it.title))
+                        let item = menuItemMake(send0(objc_getClass(c"NSMenuItem"), sel_registerName(c"alloc")), sel_registerName(c"initWithTitle:action:keyEquivalent:"), title, null, empty)
+                        let sub = sendForObj(send0(objc_getClass(c"NSMenu"), sel_registerName(c"alloc")), sel_registerName(c"initWithTitle:"), title) ?? panic("kit.platform: no NSMenu")
+                        CFRelease(title)
+                        callLong(sub, sel_registerName(c"setUserInterfaceLayoutDirection:"), c_long(rtl ? 1 : 0))
+                        callObj(item, sel_registerName(c"setSubmenu:"), sub)
+                        callObj(menu, sel_registerName(c"addItem:"), item)
+                        call0(item, sel_registerName(c"release"))
+                        callObj(app, sel_registerName(c"setServicesMenu:"), sub) if it.command == "services"
+                        callObj(app, sel_registerName(c"setWindowsMenu:"), sub) if it.command == "window"
+                        callObj(app, sel_registerName(c"setHelpMenu:"), sub) if it.command == "help"
+                        call0(sub, sel_registerName(c"release"))
+                        open.append(bitcast<i64>(sub))
+                    }
+                    case .item or .standard: {
+                        var c_void*? action = null
+                        if it.kind == .item {
+                            action = sel_registerName(c"lawhMenuPick:")
+                        } else if let a = menuRoleAction(it.command) {
+                            action = sel_registerName(a)
+                        }
+                        let equivalent = menuKeyEquivalent(it.chord)
+                        let title = bitcast<c_void*>(nativeString(it.title))
+                        let key = bitcast<c_void*>(nativeString(equivalent.key))
+                        let item = menuItemMake(send0(objc_getClass(c"NSMenuItem"), sel_registerName(c"alloc")), sel_registerName(c"initWithTitle:action:keyEquivalent:"), title, action, key)
+                        CFRelease(title)
+                        CFRelease(key)
+                        callLong(item, sel_registerName(c"setKeyEquivalentModifierMask:"), c_long(i64(equivalent.mask)))
+                        if it.kind == .item {
+                            callObj(item, sel_registerName(c"setTarget:"), bitcast<c_void*>(target))
+                            let command = bitcast<c_void*>(nativeString(it.command))
+                            callObj(item, sel_registerName(c"setRepresentedObject:"), command)
+                            CFRelease(command)
+                            callLong(item, sel_registerName(c"setTag:"), c_long(it.enabled ? 1 : 0))
+                            callLong(item, sel_registerName(c"setState:"), c_long(it.ticked ? 1 : 0))
+                        }
+                        callObj(menu, sel_registerName(c"addItem:"), item)
+                        call0(item, sel_registerName(c"release"))
+                    }
+                }
+            }
+            CFRelease(empty)
+            objc_autoreleasePoolPop(pool)
+            return bitcast<i64>(main)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Sets every command item of `command` in `menu` and its submenus to `enabled` (its tag, which
+/// `validateMenuItem:` answers) and `ticked` (its state).
+void menuSync(i64 menu, for string command, bool enabled, bool ticked) uses alloc {
+    comptime if Target.os is .macos {
+        return if menu == 0
+        unsafe because "menu is a live NSMenu; its items and submenus live as long as it" {
+            let pool = objc_autoreleasePoolPush()
+            let pick = sel_registerName(c"lawhMenuPick:")
+            var menus = List<i64>()
+            menus.append(menu)
+            while menus.length > 0 {
+                let m = bitcast<c_void*>(menus.removeLast())
+                let n = i64(sendForLong(m, sel_registerName(c"numberOfItems")))
+                for k in 0..n {
+                    let item = menuItemAt(m, sel_registerName(c"itemAtIndex:"), c_long(k)) ?? continue
+                    if let sub = sendMaybe(item, sel_registerName(c"submenu")) {
+                        menus.append(bitcast<i64>(sub))
+                        continue
+                    }
+                    let action = sendMaybe(item, sel_registerName(c"action")) ?? continue
+                    continue if bitcast<i64>(action) != bitcast<i64>(pick)
+                    let named = sendMaybe(item, sel_registerName(c"representedObject")) ?? continue
+                    continue if nativeText(bitcast<i64>(named)) != command
+                    callLong(item, sel_registerName(c"setTag:"), c_long(enabled ? 1 : 0))
+                    callLong(item, sel_registerName(c"setState:"), c_long(ticked ? 1 : 0))
+                }
+            }
+            objc_autoreleasePoolPop(pool)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Whether `menu` took key-down `event` as an item's key equivalent (`performKeyEquivalent:`): an item owns the
+/// chord. An enabled one performed its action; a disabled one (`validateMenuItem:` false) did nothing, and the key is
+/// still the menu's.
+bool menuTakesKey(i64 menu, for i64 event) {
+    comptime if Target.os is .macos {
+        return false if menu == 0
+        unsafe because "menu is a live NSMenu and event a live NSEvent of the caller" {
+            return sendBoolObj(bitcast<c_void*>(menu), sel_registerName(c"performKeyEquivalent:"), bitcast<c_void*>(event))
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// `lawhMenuPick:`: queues `menu <command>` for `poll`, the command the sender item names.
+@exportC("lawh_menu_pick") void menuPick(c_void* self, c_void* cmd, c_void*? sender) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self and sender are the live objects of this call" {
+            let item = sender ?? return
+            let named = sendMaybe(item, sel_registerName(c"representedObject")) ?? return
+            queueDrop(bitcast<i64>(self), as: $"menu {nativeText(bitcast<i64>(named))}")
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// `validateMenuItem:`: the item's command was enabled when last synced (its tag).
+@exportC("lawh_menu_validate") bool menuValidate(c_void* self, c_void* cmd, c_void*? item) {
+    comptime if Target.os is .macos {
+        unsafe because "item is the live NSMenuItem of this call" {
+            let it = item ?? return false
+            return i64(sendForLong(it, sel_registerName(c"tag"))) != 0
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
