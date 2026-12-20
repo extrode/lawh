@@ -12,6 +12,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- AX text attributes for a text area the app draws itself (asked by Midad): `AxLines` given with `Table.setAccess`
+  (`AxCaps.lines`: UTF-16 length, line-start table `AxLines.table(starts)`, caret line, visible range, line top and
+  height) publishes AXNumberOfCharacters, AXInsertionPointLineNumber and AXVisibleCharacterRange, and the element
+  (an `NSAccessibilityElement` subclass, `LawhAxTextElement`) answers AXLineForIndex, AXRangeForLine,
+  AXStringForRange and AXBoundsForRange from the published table alone (`PlatformAxLines`). `Platform.axActive()`
+  says whether VoiceOver, Switch Control or an accessibility client is on (the fake: `fakeAxActive`).
 - A single-line field scrolls horizontally to its caret (spec 011 R6, asked by Dalil), as NSTextField: the caret stays
   in view, 4 points from the edge, when typing, arrowing, after `ui.selectRange`/`ui.selectAll` and dragging a
   selection past the edge; a field without focus shows its start (the right edge of right-to-left text). Clicks map
