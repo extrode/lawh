@@ -96,6 +96,10 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
 - [ ] T13 Theming: `look/controls.css` section 5.12; style probe nodes (excluded from layout, record and AX);
   `GridLook` table; hyphenated look parts (`::part(cell-negative)`) and `ui.cellLook`. Proves R24, R25, L012 for
   grid parts, L011 (idle does no style work).
+  Part 1 done (2026-12-20, Dalil's clean/dark file list): colours and lines from probe parts `row`, `row-alt`,
+  `cell`, `header`, `selection`, `selection-inactive`, `hover` (spec R24 "Built"), dark mode and class changes live;
+  `ui.setRowHeight`, `ui.setGridFont`. Open: `header-cell`, `group`, `gutter`, `sort-mark`, `active`, state
+  pseudo-classes on parts, `block-size`/font from the sheet, `ui.cellLook`, look goldens of a grid.
 - [x] T14 Bidi and fonts in cells through `kit.ui.shape`: base direction, Arabic joining, `notes_ar` visual order,
   fallback fonts, `shapeChunk` on long cells. Goldens LTR and RTL with the research dataset. Proves R26, R28, R29.
   Done: `GridRunCache.shapeLine` makes each cell and title one `kit.ui.text` bidi paragraph (base from
