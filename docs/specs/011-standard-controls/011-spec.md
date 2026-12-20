@@ -108,6 +108,14 @@ Menu bar
   nothing). Edit items with no app command run as their chord in the focused control. The menus take the window's
   language direction. Native on macOS (`NSMenu`); headless as call lines and a `menu:<id>` step; Windows and GTK later.
 
+- R21 Hover and tooltips (asked by Dalil, D5): `:hover` follows the pointer to the node under it and its ancestors,
+  is cleared when the pointer leaves the content, and a move that changes no hovered node draws nothing.
+  `ui.setTooltip(node, to: text)` shows a tip after the pointer rests on the node about 1 s (at once within 0.5 s of
+  the last tip closing), below the pointer, flipped and shifted to stay in the window, mirrored right to left; it
+  closes on move-out, press, key, scroll and focus loss. The text is the node's AXHelp.
+- R22 Tab bar (asked by Dalil, D5; not built yet): tabs with title, close × (on hover or the active tab), overflow,
+  drag to reorder (`tabMove`), middle click closes (`tabClose`), click selects (`tabSelect`), RTL mirrored.
+
 Accessibility
 - R11 Accessibility data is modelled as capabilities (toggle, value, range, expand/collapse, selection, position in a
   list or tree, labelled-by), not per-role special cases; every built-in control exposes the ones its role needs.
