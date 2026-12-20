@@ -768,7 +768,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     `drag-end:<op>`. Headless, an enter with no files carries the drag `beginDrag` started (an in-app drag).
     On macOS both are native: the drag out, and drops on the window through the content view's drag callbacks
     (doc 001, "Drag and drop").
-    `ui.list` does not take drags yet.
+    `ui.list` does not drag out yet.
+  - Lists (2026-12-21, Dalil): `ui.setListDrops(list, to: true)` takes drops on a `ui.list`'s rows with the same events, `x` the list row; `acceptDrop` gives the row (or the whole list, -1) the `drop-target` class the look rings. Lists do not drag out yet.
 
 ## Laws (proposed, for `docs/laws/`)
 Created as `status: proposed`; the owner enacts them. Numbers follow L033.
