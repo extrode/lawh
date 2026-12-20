@@ -12,6 +12,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- macOS: AppKit's automatic window tabbing is off (`NSWindow.allowsAutomaticWindowTabbing` NO, set by
+  `NativePlatform.open`), so the Window menu has no Show Tab Bar, Show All Tabs or Merge All Windows;
+  `PlatformOptions.windowTabbing = true` keeps them (asked by Dalil).
 - Window calls (asked by Dalil): `Platform.windowFrame()` / `setWindowFrame(rect)` (content area, top-left screen
   points, kept on a visible screen) and `PlatformOptions.origin` to reopen a window where it was;
   `setAppearance(.system|.light|.dark)` (a change comes as `settings`); `notify(title, as: body)`,
