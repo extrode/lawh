@@ -201,6 +201,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
+- Text view in `ui-monospace` on macOS: text SF Mono lacks (Arabic, CJK) falls back as in the system font (SF Arabic,
+  PingFang) at its own advances, as Xcode sets it; SF Mono's own fallback (Courier New) spaced Arabic out letter by
+  letter. While the view has focus, the caret line's gutter number takes the label colour (visual pass 2026-12-20).
 - Grid drop ring (spec 017 R60): inset 2 pt inside the body, clear of the scroll bars and rounded as the selection,
   so the bars and the window edge no longer hide its end side (Finder's).
 - A split view in the window root or a column fills the room left (class `split`); it was content-height, its divider
