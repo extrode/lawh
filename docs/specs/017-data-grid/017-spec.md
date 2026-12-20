@@ -753,8 +753,13 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     another row is a fresh single click (no `activate`; it arms or sweeps as a first press). `ui.list` likewise.
   - *Target*: a drag over the grid posts `dragOver` (x the view row, -1 off the rows; y and `ops` the offered
     operations; `alt`, `cmd` the modifiers), leaving posts `dragExit`, a drop posts `drop` (x the row, y the accepted
-    operation, `text` the paths one per line, `alt`, `cmd`). The app picks the operation (same volume → move, ⌥ copy,
-    ⌘ move: the app's call) and answers each `dragOver` with `ui.acceptDrop(grid, at: row, as: op, to: ref p)`: a ring
+    operation, `text` the paths one per line, `alt`, `cmd`). The app picks the operation and answers each `dragOver`
+    with `ui.acceptDrop(grid, at: row, as: op, to: ref p)`. Finder's rule (decision 015 7b) is
+    `ui.dropOperation(e, to: dir)`, `dir` the folder the drop would land in: move when every dragged file is on its
+    volume (`Files.sameVolume`, kit.platform: `stat`'s `st_dev`), copy with the "+" when one is not, ⌥ forces copy and ⌘
+    move (`PlatformDrag.pick`); with no folder known an in-app drag moves and another app's copies. On macOS, before
+    the app answers a drag of its own (AppKit's own tracking loop), the content view answers move, or copy with ⌥
+    held. `acceptDrop` draws a ring
     round that row (a folder) or, row -1, round the whole body; op 0 refuses and shows none. Over the first or last
     whole row in view the grid reveals the next row each `dragOver`. `ui.draggedFiles()` and `ui.draggedPayload()` give
     the drag's files and in-app payload from its enter. Operations are `PlatformDrag` bits: copy 1, move 2, link 4.

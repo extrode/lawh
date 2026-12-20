@@ -221,6 +221,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `testdata/perf/budgets.txt`. Headless: 30 gallery runs of 500 typed frames on `UiTest.fake` (peak memory, time),
   `Pipeline.frame` of 1,000 nodes and the input bench. Native: a driven gallery window of 3,103 events (peak
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
+- Finder's drag operation (decision 015 7b): `ui.dropOperation(e, to: dir)` answers a grid's `dragOver` with move
+  when the dragged files are on `dir`'s volume, copy with the "+" when not, ⌥ forcing copy and ⌘ move
+  (`PlatformDrag.pick`); `Files.sameVolume(a, as: b)` (kit.platform, `st_dev`). On macOS an in-app drag not yet answered is a
+  copy while ⌥ is held.
 
 ### Changed
 - A text view's current line number is always tinted: the label colour with focus, halfway to the gutter's
