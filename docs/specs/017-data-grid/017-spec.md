@@ -415,6 +415,12 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   the order is total. Reversal: with no ties in a group (names in one folder), the view walks `asc` backward within
   each group, O(1) per row; with ties, R49's pass emits the runs in reverse, each run forward, or the cached `desc`
   is used.
+  *Note (2026-12-21, asks-audit row 7):* `gridKeyCells(ref order, from: ref cells, for: grid, by: col, through: ref
+  collator, to: ref keep)` builds this composite key from an app's `ICells` in one call: `ICells.sortGroup` (default
+  0) is the group code, column `col`'s `text` under the collator the key (`GridCollator.open(locale, natural:,
+  caseless:)`, both on by default), the NFC name and the row id the tie, and `ICells.includes` (default true) the
+  `keep` bit for hidden files and a filter. A key, not a comparator: a closure cannot cross to the compute pool, and
+  the cached orders, merges and L056's identity mapping work unchanged.
 - R48 **Incremental upkeep.**
   - **Append.** Each time a key chunk freezes, its rows are sorted alone (R46 build, k rows) into a pending run per
     column; at most every 100 ms the tie column merges first (O(n + k) on the pool), `tieRank` is rewritten from it,
