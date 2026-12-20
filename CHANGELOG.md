@@ -15,6 +15,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Tab bar (spec 011 R22, asked by Dalil): `ui.tabBar(to:)`, `addTab`, `setActiveTab`, `removeTab`, `tabs`; tabs with a
   title and a close × (shown on the active and hovered tab), shrink then scroll on overflow, drag to reorder; posts
   `tabSelect`, `tabClose` (× or middle click) and `tabMove`. Mirrored right to left. Look goldens `tabs-*`, `tooltip-*`.
+- Grid: `ui.setGridHeader(grid, shown: false)` hides the header row, and `GridColumn.fill` widens or narrows the last
+  shown column (not under its `minWidth`) to fit the grid's width: together a palette's (or source list's) list, headerless and fit to its width, with no
+  horizontal bar (visual pass 2026-12-20). A grid, not `ui.list`, since a palette row has match spans and a shortcut
+  column.
 - Testkit: `ui.middleClick(target)` and the `middle-click:` step.
 - Tooltips (spec 011 R21, asked by Dalil): `ui.setTooltip(node, to: text)` shows a tip after about 1 s at rest (at
   once within 0.5 s of the last), below the pointer, kept in the window and mirrored right to left; a press, key,
@@ -182,8 +186,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Changed
 - A `.rows` grid looks like Finder's list view (visual pass 2026-12-20): no grid lines in the body (alternating rows
   part the rows, the header keeps its dividers) and the selection, and the cursor ring, an inset rounded rect
-  (`GridLook.selectionInset` 4 pt, `selectionRadius` 5 pt), one per run of adjacent selected rows. `.cells` grids keep
-  their lines. Display-list goldens (grid paint LTR, tree, row looks) updated for it.
+  (`GridLook.selectionInset` 10 pt, `selectionRadius` 5 pt), one per run of adjacent selected rows. `.cells` grids keep
+  their lines. Display-list goldens (grid paint LTR, tree, row looks) updated for it. A `.rows` grid's columns start
+  10 pt in and end 10 pt before the content's end (NSTableView's inset style, `GridGeometry.lead`), so the first
+  column's text stays on the inset selection; a press in that room takes the first column's row.
 - Menus look like NSMenu (visual pass 2026-12-20): rows 22 pt; a `menuItem`'s shortcut is two columns, modifiers
   (class `modifiers`) ending at a fixed-width key column (class `key`), so ⌘O and ⇧⌘R line up by key
   (`Chord.parts` splits a chord); the title sits at the menu's start edge whatever its own direction (an Arabic title
@@ -201,6 +207,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
+- Text view in `ui-monospace` on macOS: text SF Mono lacks (Arabic, CJK) falls back as in the system font (SF Arabic,
+  PingFang) at its own advances, as Xcode sets it; SF Mono's own fallback (Courier New) spaced Arabic out letter by
+  letter. While the view has focus, the caret line's gutter number takes the label colour (visual pass 2026-12-20).
 - Grid drop ring (spec 017 R60): inset 2 pt inside the body, clear of the scroll bars and rounded as the selection,
   so the bars and the window edge no longer hide its end side (Finder's).
 - A split view in the window root or a column fills the room left (class `split`); it was content-height, its divider
