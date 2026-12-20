@@ -1,0 +1,156 @@
+// Spec 017 R60: the drop target and drag source methods of the content view (drop.byn), called through
+// `objc_msgSend` with a dragging-info stand-in whose pasteboard is a private one.
+
+import kit.platform
+
+test "NSDragOperation masks map to PlatformDrag bits and back" {
+    assert platformDragOps(0) == 0
+    assert platformDragOps(1) == PlatformDrag.copy()
+    assert platformDragOps(16) == PlatformDrag.relocate()
+    assert platformDragOps(2) == PlatformDrag.link()
+    assert platformDragOps(4) == PlatformDrag.copy()
+    assert platformDragOps(32) == PlatformDrag.relocate()
+    assert platformDragOps(u64(0xffffffffffffffff)) == PlatformDrag.all()
+    for ops in 0..8 {
+        assert platformDragOps(u64(nativeDragMask(ops))) == ops
+    }
+}
+
+test "a drop answers the program's operation when offered, and a drag of its own before the program answers" {
+    assert dropAnswer(1, for: 17, as: false) == 1
+    assert dropAnswer(2, for: 17, as: false) == 16
+    assert dropAnswer(4, for: 17, as: false) == 0
+    assert dropAnswer(0, for: 17, as: true) == 0
+    assert dropAnswer(-1, for: 17, as: false) == 0
+    assert dropAnswer(-1, for: 17, as: true) == 1
+    assert dropAnswer(-1, for: 16, as: true) == 16
+    assert dropAnswer(-1, for: 2, as: true) == 2
+}
+
+test "a drop point is flipped to the top left, with the modifiers held" {
+    let e = dropEvent(.dragOver, at: CGPoint { x: 30.0, y: 40.0 }, by: 100.0, for: 17, as: u64(524288))
+    assert e.kind == .dragOver
+    assert e.x == 30.0 && e.y == 60.0
+    assert e.ops == 3
+    assert e.alt && !e.cmd
+}
+
+comptime if Target.os is .macos {
+    @link(framework: "AppKit")
+    extern c {
+        @cName("class_addMethod") bool addInfoPoint(c_void* cls, c_void* sel, (c_void*, c_void*) -> CGPoint imp, cstr types)
+        @cName("class_addMethod") bool addInfoMask(c_void* cls, c_void* sel, (c_void*, c_void*) -> c_ulong imp, cstr types)
+        @cName("class_addMethod") bool addInfoObj(c_void* cls, c_void* sel, (c_void*, c_void*) -> c_void*? uses alloc imp, cstr types)
+        @cName("objc_msgSend") c_ulong dropTestOp(c_void* receiver, c_void* selector, c_void* info)
+        @cName("objc_msgSend") bool dropTestBool(c_void* receiver, c_void* selector, c_void* info)
+        @cName("objc_msgSend") void dropTestExit(c_void* receiver, c_void* selector, c_void*? info)
+        @cName("objc_msgSend") c_ulong dropTestMask(c_void* receiver, c_void* selector, c_void*? session, c_long place)
+        @cName("objc_msgSend") void dropTestEnded(c_void* receiver, c_void* selector, c_void*? session, CGPoint at, c_ulong op)
+        @cName("objc_msgSend") bool dropTestSetString(c_void* receiver, c_void* selector, c_void* text, c_void* type)
+    }
+}
+
+/// The stand-in's pasteboard.
+const string dropTestBoard = "org.extrode.lawh.test-drop"
+
+@exportC("lawh_test_dragging_location") CGPoint testDraggingLocation(c_void* self, c_void* cmd) {
+    return CGPoint { x: 30.0, y: 40.0 }
+}
+
+@exportC("lawh_test_dragging_mask") c_ulong testDraggingMask(c_void* self, c_void* cmd) {
+    return c_ulong(17)
+}
+
+@exportC("lawh_test_dragging_pasteboard") c_void*? testDraggingPasteboard(c_void* self, c_void* cmd) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "a named pasteboard is AppKit's shared object; the name is released here" {
+            let name = bitcast<c_void*>(nativeString(dropTestBoard))
+            let found = sendForObj(objc_getClass(c"NSPasteboard"), sel_registerName(c"pasteboardWithName:"), name)
+            CFRelease(name)
+            return found
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+@exportC("lawh_test_dragging_source") c_void*? testDraggingSource(c_void* self, c_void* cmd) uses alloc {
+    return null
+}
+
+comptime if Target.os is .macos {
+    test "the content view's class takes drops and ends drags, queueing their events" {
+        var host = NativeHost.none()
+        host.configure(pasteboard: dropTestBoard, logPointer: false)
+        let List<string> paths = ["/tmp/a b.txt", "/tmp/سلام"]
+        host.copyFiles(paths)
+        unsafe because "AppKit objects made for this test; the pool drains what the calls autorelease" {
+            let pool = objc_autoreleasePoolPush()
+            let board = bitcast<c_void*>(host.board())
+            let payload = bitcast<c_void*>(nativeString("grid 1"))
+            let type = bitcast<c_void*>(nativeString(dragPayloadType))
+            assert dropTestSetString(board, sel_registerName(c"setString:forType:"), payload, type)
+            CFRelease(payload)
+            CFRelease(type)
+
+            var found = objc_lookUpClass(c"LawhTestDraggingInfo")
+            if found is null {
+                let made = objc_allocateClassPair(objc_getClass(c"NSObject"), c"LawhTestDraggingInfo", c_size(0)) ?? panic("no class")
+                assert addInfoPoint(made, sel_registerName(c"draggingLocation"), testDraggingLocation, c"{CGPoint=dd}@:")
+                assert addInfoMask(made, sel_registerName(c"draggingSourceOperationMask"), testDraggingMask, c"Q@:")
+                assert addInfoObj(made, sel_registerName(c"draggingPasteboard"), testDraggingPasteboard, c"@@:")
+                assert addInfoObj(made, sel_registerName(c"draggingSource"), testDraggingSource, c"@@:")
+                objc_registerClassPair(made)
+                found = made
+            }
+            let infoClass = found
+            let info = send0(send0(infoClass, sel_registerName(c"alloc")), sel_registerName(c"init"))
+
+            let view = sendRect(send0(objc_getClass(c"NSView"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: 0.0, y: 0.0, w: 200.0, h: 100.0 })
+            let v = bitcast<i64>(view)
+            installDrop(v)
+            for name in [c"draggingEntered:", c"draggingUpdated:", c"draggingExited:", c"prepareForDragOperation:",
+                         c"performDragOperation:", c"draggingSession:sourceOperationMaskForDraggingContext:",
+                         c"draggingSession:endedAtPoint:operation:"] {
+                assert sendBoolObj(view, sel_registerName(c"respondsToSelector:"), sel_registerName(name))
+            }
+            assert takeDrop(v) is null
+
+            // Not answered yet, and from another app: none.
+            assert i64(dropTestOp(view, sel_registerName(c"draggingEntered:"), info)) == 0
+            host.dropView = v
+            host.acceptDrag(PlatformDrag.copy())
+            assert i64(dropTestOp(view, sel_registerName(c"draggingUpdated:"), info)) == 1
+            host.acceptDrag(PlatformDrag.relocate())
+            assert i64(dropTestOp(view, sel_registerName(c"draggingUpdated:"), info)) == 16
+            host.acceptDrag(PlatformDrag.link())
+            assert i64(dropTestOp(view, sel_registerName(c"draggingUpdated:"), info)) == 0
+            host.acceptDrag(PlatformDrag.copy())
+            assert dropTestBool(view, sel_registerName(c"prepareForDragOperation:"), info)
+            assert dropTestBool(view, sel_registerName(c"performDragOperation:"), info)
+            dropTestExit(view, sel_registerName(c"draggingExited:"), null)
+            setDragMask(v, to: PlatformDrag.copy() | PlatformDrag.relocate())
+            assert i64(dropTestMask(view, sel_registerName(c"draggingSession:sourceOperationMaskForDraggingContext:"), null, place: c_long(0))) == 17
+            dropTestEnded(view, sel_registerName(c"draggingSession:endedAtPoint:operation:"), null, CGPoint { x: 0.0, y: 0.0 }, op: c_ulong(16))
+            objc_autoreleasePoolPop(pool)
+
+            assert dropsQueued(v) == 7
+            let List<EventKind> kinds = [.dragEnter, .dragOver, .dragOver, .dragOver, .drop]
+            for kind in kinds {
+                let e = takeDrop(v) ?? panic("no queued drag event")
+                assert e.kind == kind
+                assert e.x == 30.0 && e.y == 60.0
+                assert e.ops == 3
+                let files = e.files()
+                assert files.length == 2 && files[0] == paths[0] && files[1] == paths[1]
+                assert e.key == "grid 1"
+            }
+            let exit = takeDrop(v) ?? panic("no exit")
+            assert exit.kind == .dragExit
+            let end = takeDrop(v) ?? panic("no end")
+            assert end.kind == .dragEnd && end.ops == PlatformDrag.relocate()
+            assert takeDrop(v) is null
+        }
+        host.releaseBoard()
+    }
+}

@@ -1,0 +1,300 @@
+// Spec 017 R60: drops on a Lawh window, and the end of its own drags. The window's content view takes a class made at
+// run time (`LawhContentView`, a subclass of its own) whose methods are the `@exportC` functions below:
+// `NSDraggingDestination` (`draggingEntered:`, `draggingUpdated:`, `draggingExited:`, `prepareForDragOperation:`,
+// `performDragOperation:`) and the `NSDraggingSource` half `beginDrag` needs (drag.byn). They run inside AppKit's wait
+// in `poll`, so they never call the program: each queues its event as an event line (`PlatformEvent.line`) on an
+// `NSMutableArray` associated with the view and posts an application-defined event marked `dropMark`, and `poll`
+// takes the lines in order (`takeDrop`). `draggingUpdated:` answers the operation `acceptDrag` last set: the program
+// answers a turn late, as AppKit asks again. docs/architecture/001-platform-boundary.md, "Drag and drop".
+
+import kit.platform
+
+comptime if Target.os is .macos {
+    @link(framework: "AppKit")
+    extern c {
+        c_void* object_getClass(c_void* object)
+        c_void*? object_setClass(c_void* object, c_void* cls)
+        c_void*? objc_getProtocol(cstr name)
+        bool class_addProtocol(c_void* cls, c_void* protocol)
+        @cName("class_addMethod") bool addDropOp(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*) -> c_ulong uses alloc imp, cstr types)
+        @cName("class_addMethod") bool addDropExit(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*?) -> void uses alloc imp, cstr types)
+        @cName("class_addMethod") bool addDropBool(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*) -> bool uses alloc imp, cstr types)
+        @cName("class_addMethod") bool addDragMask(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*?, c_long) -> c_ulong imp, cstr types)
+        @cName("class_addMethod") bool addDragEnded(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*?, CGPoint, c_ulong) -> void uses alloc imp, cstr types)
+        @cName("objc_msgSend") CGPoint dropConvert(c_void* receiver, c_void* selector, CGPoint point, c_void*? view)
+        @cName("objc_msgSend") c_void*? dropSendObjAt(c_void* receiver, c_void* selector, c_ulong index)
+        @cName("objc_msgSend") void dropCallAt(c_void* receiver, c_void* selector, c_ulong index)
+    }
+}
+
+/// `data2` of the event a drag callback posts. ASCII "lawd".
+const i64 dropMark = 1818326884
+
+/// `PlatformDrag` bits of an `NSDragOperation` mask: Copy (1) and Generic (4) copy, Move (16) and Delete (32) move,
+/// Link (2) links. The inverse of `nativeDragMask` for the bits it sets.
+i64 platformDragOps(u64 mask) {
+    var i64 ops = 0
+    ops = ops | 1 if (mask & 5) != 0
+    ops = ops | 2 if (mask & 48) != 0
+    ops = ops | 4 if (mask & 2) != 0
+    return ops
+}
+
+/// The one `NSDragOperation` `draggingEntered:`/`draggingUpdated:` answers: the program's answer `answer` (a
+/// `PlatformDrag` bit, -1 before it answers this drag) when it is among the offered `mask`, else none. Before the
+/// program answers, a drag of its own (`own`) is offered copy, else move, else link: AppKit may track a drag it began
+/// in a loop of its own, where the program has no turn to answer, and a drag answered none is never dropped.
+u64 dropAnswer(i64 answer, for u64 mask, as bool own) {
+    if answer >= 0 {
+        let m = u64(nativeDragMask(answer))
+        return (mask & m) != 0 ? m : 0
+    }
+    return 0 if !own
+    return 1 if (mask & 1) != 0
+    return 16 if (mask & 16) != 0
+    return 2 if (mask & 2) != 0
+    return 0
+}
+
+/// A drag event of `kind` at `p` (view points from the bottom left, as AppKit gives them) in a view `height` high: top
+/// left, y down, as the host's mouse events. `mask` the offered `NSDragOperation`, `flags` the modifiers; no files.
+PlatformEvent dropEvent(EventKind kind, at CGPoint p, by f64 height, for u64 mask, as u64 flags) {
+    return Native.held(PlatformEvent { kind: kind, x: p.x, y: height - p.y, ops: platformDragOps(mask) }, by: flags)
+}
+
+/// Gives `view` (a window's content view, live for the program) the drop target and drag source methods above, and
+/// registers it for file URLs and Lawh's payload.
+void installDrop(i64 view) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "view is a live NSView; the class is registered once and kept for the program's life" {
+            var found = objc_lookUpClass(c"LawhContentView")
+            if found is null {
+                let made = objc_allocateClassPair(object_getClass(bitcast<c_void*>(view)), c"LawhContentView", c_size(0)) ?? panic("kit.platform: no content view class")
+                var ok = addDropOp(made, sel_registerName(c"draggingEntered:"), draggingEntered, c"Q@:@")
+                ok = ok && addDropOp(made, sel_registerName(c"draggingUpdated:"), draggingUpdated, c"Q@:@")
+                ok = ok && addDropExit(made, sel_registerName(c"draggingExited:"), draggingExited, c"v@:@")
+                ok = ok && addDropBool(made, sel_registerName(c"prepareForDragOperation:"), prepareForDragOperation, c"B@:@")
+                ok = ok && addDropBool(made, sel_registerName(c"performDragOperation:"), performDragOperation, c"B@:@")
+                ok = ok && addDragMask(made, sel_registerName(c"draggingSession:sourceOperationMaskForDraggingContext:"), dragSourceMask, c"Q@:@q")
+                ok = ok && addDragEnded(made, sel_registerName(c"draggingSession:endedAtPoint:operation:"), dragEnded, c"v@:@{CGPoint=dd}Q")
+                panic("kit.platform: class_addMethod refused a drag method") if !ok
+                for name in [c"NSDraggingDestination", c"NSDraggingSource"] {
+                    if let protocol = objc_getProtocol(name) {
+                        let _ = class_addProtocol(made, protocol)
+                    }
+                }
+                objc_registerClassPair(made)
+                found = made
+            }
+            let cls = found
+            let v = bitcast<c_void*>(view)
+            let _ = object_setClass(v, cls)
+            let pool = objc_autoreleasePoolPush()
+            let types = send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array"))
+            for name in ["public.file-url", dragPayloadType] {
+                let s = bitcast<c_void*>(nativeString(name))
+                callObj(types, sel_registerName(c"addObject:"), s)
+                CFRelease(s)
+            }
+            callObj(v, sel_registerName(c"registerForDraggedTypes:"), types)
+            objc_autoreleasePoolPop(pool)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// The `PlatformDrag` bit associated with `view` under `key` (an NSNumber), `none` when there is none.
+i64 viewNumber(i64 view, for cstr key, as i64 none) {
+    comptime if Target.os is .macos {
+        unsafe because "view is a live view; the association holds an NSNumber" {
+            let n = objc_getAssociatedObject(bitcast<c_void*>(view), sel_registerName(key)) ?? return none
+            return i64(sendForLong(n, sel_registerName(c"longValue")))
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Associates NSNumber `value` with `view` under `key`.
+void setViewNumber(i64 view, for cstr key, to i64 value) {
+    comptime if Target.os is .macos {
+        unsafe because "view is a live view; the association retains the autoreleased number, drained here" {
+            let pool = objc_autoreleasePoolPush()
+            let n = sendLong(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithLong:"), c_long(value))
+            objc_setAssociatedObject(bitcast<c_void*>(view), sel_registerName(key), n, c_ulong(associationRetain))
+            objc_autoreleasePoolPop(pool)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// `Platform.acceptDrag` on content view `view`: the answer of its next `draggingUpdated:`.
+void setDropAnswer(i64 view, to i64 op) => setViewNumber(view, for: c"lawhDropAnswer", to: op)
+
+/// `Platform.beginDrag` on content view `view`: the `PlatformDrag` bits its drag offers.
+void setDragMask(i64 view, to i64 ops) => setViewNumber(view, for: c"lawhDragMask", to: ops)
+
+/// Appends event line `line` to `view`'s drop queue and wakes `poll`.
+void queueDrop(i64 view, as string line) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "view is the live view of an AppKit callback; the queue is its association; the event is autoreleased in the pool pushed here" {
+            let v = bitcast<c_void*>(view)
+            let key = sel_registerName(c"lawhDropQueue")
+            let pool = objc_autoreleasePoolPush()
+            if objc_getAssociatedObject(v, key) is null {
+                objc_setAssociatedObject(v, key, send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array")), c_ulong(associationRetain))
+            }
+            let queue = objc_getAssociatedObject(v, key) ?? panic("kit.platform: no drop queue")
+            let s = bitcast<c_void*>(nativeString(line))
+            callObj(queue, sel_registerName(c"addObject:"), s)
+            CFRelease(s)
+            let app = send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication"))
+            let e = sendOther(objc_getClass(c"NSEvent"), sel_registerName(c"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"), c_ulong(u64(eventApplicationDefined)), CGPoint { x: 0.0, y: 0.0 }, flags: c_ulong(0), time: c_double(0.0), window: c_long(0), ctx: null, subtype: c_short(0), d1: c_long(0), d2: c_long(dropMark))
+            if let ev = e {
+                callObjBool(app, sel_registerName(c"postEvent:atStart:"), ev, flag: false)
+            }
+            objc_autoreleasePoolPop(pool)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// The oldest event `view`'s drag callbacks queued, taken off the queue; null when there is none (or no view).
+PlatformEvent? takeDrop(i64 view) uses alloc {
+    comptime if Target.os is .macos {
+        return null if view == 0
+        unsafe because "view is the host's live content view; the queue is its association" {
+            let queue = objc_getAssociatedObject(bitcast<c_void*>(view), sel_registerName(c"lawhDropQueue")) ?? return null
+            return null if i64(sendForUlong(queue, sel_registerName(c"count"))) == 0
+            let first = dropSendObjAt(queue, sel_registerName(c"objectAtIndex:"), c_ulong(0)) ?? return null
+            let line = nativeText(bitcast<i64>(first))
+            dropCallAt(queue, sel_registerName(c"removeObjectAtIndex:"), c_ulong(0))
+            return PlatformEvent.parse(line) ?? panic($"kit.platform: a drag callback queued `{line}`")
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// How many events `view`'s drag callbacks have queued and `poll` has not taken.
+i64 dropsQueued(i64 view) {
+    comptime if Target.os is .macos {
+        unsafe because "view is a live view; the queue is its association" {
+            let queue = objc_getAssociatedObject(bitcast<c_void*>(view), sel_registerName(c"lawhDropQueue")) ?? return 0
+            return i64(sendForUlong(queue, sel_registerName(c"count")))
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Queues the drag event `kind` that dragging info `info` describes over `view`, and returns the operation it answers.
+u64 queueDragging(i64 view, from i64 info, as EventKind kind) uses alloc {
+    comptime if Target.os is .macos {
+        var u64 op = 0
+        unsafe because "view and info are the live objects of an AppKit callback; the getters' results are drained here" {
+            let pool = objc_autoreleasePoolPush()
+            let v = bitcast<c_void*>(view)
+            let i = bitcast<c_void*>(info)
+            let p = dropConvert(v, sel_registerName(c"convertPoint:fromView:"), sendForPoint(i, sel_registerName(c"draggingLocation")), null)
+            let height = sendForRect(v, sel_registerName(c"bounds")).h
+            let mask = u64(sendForUlong(i, sel_registerName(c"draggingSourceOperationMask")))
+            let flags = u64(sendForUlong(objc_getClass(c"NSEvent"), sel_registerName(c"modifierFlags")))
+            let board = send0(i, sel_registerName(c"draggingPasteboard"))
+            let files = boardFiles(bitcast<i64>(board))
+            let type = bitcast<c_void*>(nativeString(dragPayloadType))
+            let found = sendForObj(board, sel_registerName(c"stringForType:"), type)
+            CFRelease(type)
+            var payload = ""
+            if let s = found {
+                payload = nativeText(bitcast<i64>(s))
+            }
+            let own = sendMaybe(i, sel_registerName(c"draggingSource")) is not null
+            var e = dropEvent(kind, at: p, by: height, for: mask, as: flags)
+            e.text = files.joined(by: "\n")
+            e.key = payload
+            queueDrop(view, as: e.line())
+            op = dropAnswer(viewNumber(view, for: c"lawhDropAnswer", as: -1), for: mask, as: own)
+            objc_autoreleasePoolPop(pool)
+        }
+        return op
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// `draggingEntered:`: a new drag, not answered yet; queues `dragEnter`.
+@exportC("lawh_dragging_entered") c_ulong draggingEntered(c_void* self, c_void* cmd, c_void* info) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self and info are the live objects of this call" {
+            let view = bitcast<i64>(self)
+            setDropAnswer(view, to: -1)
+            return c_ulong(queueDragging(view, from: bitcast<i64>(info), as: .dragEnter))
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// `draggingUpdated:`: queues `dragOver`; answers the operation `acceptDrag` last set.
+@exportC("lawh_dragging_updated") c_ulong draggingUpdated(c_void* self, c_void* cmd, c_void* info) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self and info are the live objects of this call" {
+            return c_ulong(queueDragging(bitcast<i64>(self), from: bitcast<i64>(info), as: .dragOver))
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// `draggingExited:`: queues `dragExit`.
+@exportC("lawh_dragging_exited") void draggingExited(c_void* self, c_void* cmd, c_void*? info) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self is the live view of this call" {
+            queueDrop(bitcast<i64>(self), as: "drag exit")
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// `prepareForDragOperation:`: always ready.
+@exportC("lawh_prepare_drag") bool prepareForDragOperation(c_void* self, c_void* cmd, c_void* info) {
+    return true
+}
+
+/// `performDragOperation:`: queues `drop`; done when it answers an operation.
+@exportC("lawh_perform_drag") bool performDragOperation(c_void* self, c_void* cmd, c_void* info) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self and info are the live objects of this call" {
+            return queueDragging(bitcast<i64>(self), from: bitcast<i64>(info), as: .drop) != 0
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// `draggingSession:sourceOperationMaskForDraggingContext:`: the operations `beginDrag` offered, in and out of the app.
+@exportC("lawh_drag_source_mask") c_ulong dragSourceMask(c_void* self, c_void* cmd, c_void*? session, c_long place) {
+    comptime if Target.os is .macos {
+        unsafe because "self is the live view of this call" {
+            return nativeDragMask(viewNumber(bitcast<i64>(self), for: c"lawhDragMask", as: 0))
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// `draggingSession:endedAtPoint:operation:`: queues `dragEnd` with the operation done.
+@exportC("lawh_drag_ended") void dragEnded(c_void* self, c_void* cmd, c_void*? session, CGPoint at, c_ulong op) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self is the live view of this call" {
+            queueDrop(bitcast<i64>(self), as: PlatformEvent { kind: .dragEnd, ops: platformDragOps(u64(op)) }.line())
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
