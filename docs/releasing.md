@@ -48,6 +48,14 @@ pinned `bayan` (`BAYAN` or `PATH`). To package an existing tag, point `--tree` a
 The gallery binary is ad-hoc signed, not notarized. A downloaded copy may need
 `xattr -dr com.apple.quarantine <folder>`.
 
+## Dev app bundle
+
+Notifications need an app bundle with a bundle id. Until `bayan bundle --dev`, wrap a built binary:
+`bash scripts/bundle-dev.sh <binary> --id <bundle.id> [--name <Name>] [--out dist/dev/]`. It writes `<Name>.app`
+(Info.plist, a `locales/` dir copied beside the binary when one sits beside the input, ad-hoc signed) and prints its path.
+Try it with `demo/notify`: build it to `out/demo/lawh-notify`, bundle it, then
+`bash scripts/with-screen.sh --watching open -g <app>`. `bash scripts/bundle-dev.test.sh` tests the script.
+
 ## Tests
 
 `bash scripts/release/cut.test.sh` tests `cut.sh` on a temp copy.

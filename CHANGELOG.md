@@ -59,9 +59,10 @@ developer preview: the API can change in any 0.x release. Needs Bayān v0.5.7.
   `table::part(row | row-alt | cell | header | selection | selection-inactive | hover)`, so dark mode, high contrast
   and an app's own rules apply live. `ui.setRowHeight` and `ui.setGridFont` zoom a grid live; `ui.setClass(node, as:,
   to:)` changes a class live. Lawh CSS takes `border` and its logical side shorthands (`border-block-end: none`).
-  Look goldens include a grid in light, dark and high contrast.
+  Look goldens include a grid in light, dark and high contrast. Row height derives from the font size when `ui.grid(…, by:)` leaves it out
+  (20 at 13 points), so `setGridFont` alone rescales rows; a given height wins.
 - Row looks and styled spans (T13a): `ICells.rowLook` with the kit looks `proposed`, `unchanged`, `conflict`,
-  `hidden` (opacity 0.5) and `cut` (0.3), app looks through `ui.setRowLook`, and `ICells.spans` marking `.match`,
+  `hidden` (opacity 0.5) and `cut` (0.42, fainter than hidden), app looks through `ui.setRowLook`, and `ICells.spans` marking `.match`,
   `.strong` or `.danger` byte ranges that stay right through bidi and an ellipsis cut.
 - Tree rows (R59): `ICells.depth` and `treeState`, an indent and NSOutlineView's disclosure chevron; → / ← and
   ⌥→ / ⌥← post `expand` / `collapse` or move to child and parent; mirrored in RTL; AX reads level and disclosure.
@@ -90,6 +91,8 @@ developer preview: the API can change in any 0.x release. Needs Bayān v0.5.7.
 - Drops: the macOS content view takes Finder's files and the app's own drags (`dragEnter`, `dragOver`, `dragExit`,
   `drop`, `dragEnd`), answered with `ui.acceptDrop`, which draws a drop ring and autoscrolls at the edges. Script steps
   `drag-enter:`, `drag-over:`, `drop:`, `drag-exit`, `drag-end:` drive it headless.
+- Finder's drag operation: `ui.dropOperation(e, to: dir)` answers a drag with move on the same volume, copy (+) on
+  another (`Files.sameVolume`); ⌥ forces copy, ⌘ forces move.
 
 #### Menus, tabs, tooltips, overlays
 
@@ -105,6 +108,12 @@ developer preview: the API can change in any 0.x release. Needs Bayān v0.5.7.
   the pointer leaves the window. `Platform.seconds()` gives the tick clock.
 - `ui.setOverlayPlacement(box, to: .top, by: 8.0)` puts a palette a fixed offset below the window's top, as VS Code's
   quick open; `.anchored` is the old placement.
+- Menus lay out in their titles' direction: mostly Arabic titles right to left, mostly English left to right with
+  Arabic items at the left too, a tie by the UI locale (`Bidi.menuRtl`); `ui.setMenuDirection(menu, to:)` forces it.
+  The native menu bar follows the same rule. Arabic menu names match macOS's (Edit تعديل, Hide Others إخفاء الأخرى).
+- Menu icons and ticks share one start-edge column, shown when any item has one: `ui.menuItem(…, icon:)` (an
+  `addImage` id) and `ui.setMenuItemIcon(item, to:)`.
+- A hovered tab gets a faint tint (`--tab-hover`).
 
 #### Window, platform and files
 
@@ -125,6 +134,11 @@ developer preview: the API can change in any 0.x release. Needs Bayān v0.5.7.
 - Kit strings in Arabic under `ar` (`src/kit/locales/ar.ftl`): Edit menu, OK/Cancel, announcements, the progress
   sheet.
 - `io.fileSystem(at:)` names the file system holding a directory.
+- File context-menu actions (spec 011 R23–R26): `Platform.appsToOpen(path)` and `openWith(paths, app)`,
+  `share(paths, at:)` (the share picker), `services()` and `performService(name, paths)`, `tags(path)` and
+  `setTags(path, …)` (Finder tags), and `ui.menuTags`, a row of Finder's seven tag colour dots.
+- `scripts/bundle-dev.sh` wraps a built binary in an ad-hoc signed `.app` with a bundle id, so notifications work in
+  dev runs.
 
 #### Tasks and text
 
@@ -162,13 +176,14 @@ developer preview: the API can change in any 0.x release. Needs Bayān v0.5.7.
 
 ### Fixed
 
+- **Memory:** a `--ui-script` run no longer leaks the strings its parse built (gallery 334 → 198 bytes per event).
 - **Grid:** overlay scroll bars (no track when everything fits); a quick press on another row is not a double click;
   Return activates a focused grid or list on a real Mac; reveal brings a row whole above the horizontal bar; the drop
   ring is inset clear of the bars; press-and-sweep selection works with drags on.
 - **Text view:** ⌃⌫ deletes one scalar of the decomposition; ⌃⇥ and ⌃⇧⇥ leave the view; ⌘→ / ⌘← go to the line's end
   and start in memory; ↑/↓ keep the caret's x on RTL and wrapped lines; the caret is at byte 0 from focus; text SF
   Mono lacks (Arabic, CJK) falls back to the system fonts at their own advances; the current line's gutter number is
-  tinted while focused.
+  always tinted, dimmer without focus.
 - **macOS window:** after full screen the window takes keys again without a click; an idle window no longer wakes (5 s
   idle CPU 13.3 ms → 0.4 ms; AppKit 0.5 ms); the accessibility tree matches AppKit's (Lawh-only items 19 → 2); live
   resize reflows during the drag, waits for the program's frame at each size (no undrawn strips) and stops at the

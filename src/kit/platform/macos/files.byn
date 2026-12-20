@@ -1,0 +1,358 @@
+// Native context-menu actions on files (spec 011 R23–R26): the apps that open a file (Open With), opening files with
+// one, the share picker, the Services that take files, and Finder tags. Plain functions the native host calls; no
+// callbacks and no blocks: `openURLs:withApplicationAtURL:configuration:completionHandler:` takes a nil handler, so the
+// open is asynchronous and its failure is not reported. Services are listed from `pbs -dump_pboard` (the pasteboard
+// server's own list, the one AppKit builds the Services menu from), parsed as a property list.
+
+import kit.platform
+
+comptime if Target.os is .macos {
+    @link(framework: "AppKit")
+    extern c {
+        c_void* NSURLTagNamesKey
+        bool NSPerformService(c_void* item, c_void*? pboard)
+        @cName("objc_msgSend") void filesOpen(c_void* receiver, c_void* selector, c_void* urls, c_void* app, c_void* config, c_void*? handler)
+        @cName("objc_msgSend") void filesShow(c_void* receiver, c_void* selector, CGRect rect, c_void* view, c_ulong edge)
+        @cName("objc_msgSend") bool filesGet(c_void* receiver, c_void* selector, i64* value, c_void* key, c_void*? error)
+        @cName("objc_msgSend") bool filesSet(c_void* receiver, c_void* selector, c_void* value, c_void* key, c_void*? error)
+        @cName("objc_msgSend") c_void*? filesObjUlong(c_void* receiver, c_void* selector, c_void* obj, c_ulong n)
+        @cName("objc_msgSend") c_void*? filesPlist(c_void* receiver, c_void* selector, c_void* data, c_ulong options, c_void*? format, c_void*? error)
+        @cName("objc_msgSend") bool filesWriteFile(c_void* receiver, c_void* selector, c_void* path, bool atomically, c_ulong encoding, c_void*? failure)
+    }
+}
+
+/// NSGeometry.h `NSMinYEdge`, `NSMaxYEdge`.
+const u64 filesMinYEdge = 1
+const u64 filesMaxYEdge = 3
+
+/// The pasteboard server, whose `-dump_pboard` prints the Services it knows.
+const string filesPbs = "/System/Library/CoreServices/pbs"
+
+struct FileActions {
+    /// The apps LaunchServices offers to open `path`, the default first (`isDefault`), each once.
+    static List<AppRef> appsToOpen(string path) uses alloc {
+        var List<AppRef> apps = []
+        comptime if Target.os is .macos {
+            unsafe because "objects are autoreleased into the pool popped here; the path string is released here" {
+                let pool = objc_autoreleasePoolPush()
+                let url = bitcast<c_void*>(FileActions.fileUrl(path))
+                let ws = send0(objc_getClass(c"NSWorkspace"), sel_registerName(c"sharedWorkspace"))
+                if let d = sendForObj(ws, sel_registerName(c"URLForApplicationToOpenURL:"), url) {
+                    apps.append(FileActions.appAt(bitcast<i64>(d), isDefault: true))
+                }
+                if let all = sendForObj(ws, sel_registerName(c"URLsForApplicationsToOpenURL:"), url) {
+                    let n = i64(sendForUlong(all, sel_registerName(c"count")))
+                    for i in 0..n {
+                        let a = sendObjForUlong(all, sel_registerName(c"objectAtIndex:"), c_ulong(i)) ?? continue
+                        let app = FileActions.appAt(bitcast<i64>(a), isDefault: false)
+                        apps.append(app) unless FileActions.listed(app.path, from: apps)
+                    }
+                }
+                objc_autoreleasePoolPop(pool)
+            }
+        }
+        return apps
+    }
+
+    /// Whether one of `apps` is at `path`.
+    static bool listed(string path, from List<AppRef> apps) {
+        for a in apps {
+            return true if a.path == path
+        }
+        return false
+    }
+
+    /// The app bundle at file URL `url`: its display name (localized, no `.app`), path and bundle id.
+    static AppRef appAt(i64 object, bool isDefault) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "object is a live NSURL; the rest is autoreleased in the caller's pool" {
+                let url = bitcast<c_void*>(object)
+                let p = send0(url, sel_registerName(c"path"))
+                let fm = send0(objc_getClass(c"NSFileManager"), sel_registerName(c"defaultManager"))
+                var name = ""
+                if let shown = sendForObj(fm, sel_registerName(c"displayNameAtPath:"), p) {
+                    name = nativeText(bitcast<i64>(shown))
+                }
+                var id = ""
+                if let b = sendForObj(objc_getClass(c"NSBundle"), sel_registerName(c"bundleWithURL:"), url) {
+                    if let s = sendMaybe(b, sel_registerName(c"bundleIdentifier")) {
+                        id = nativeText(bitcast<i64>(s))
+                    }
+                }
+                let path = nativeText(bitcast<i64>(p))
+                if name.endsWith(".app") {
+                    name = name[0..name.bytes.length - 4].copy()
+                }
+                return AppRef { name: name, path: path, bundleId: id, isDefault: isDefault }
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Opens the files at `paths` with the app bundle at `app` (an `AppRef.path`), asynchronously.
+    static void openWith(List<string> paths, as string app) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "objects are autoreleased into the pool popped here" {
+                let pool = objc_autoreleasePoolPush()
+                let urls = bitcast<c_void*>(FileActions.fileUrls(paths))
+                let appUrl = bitcast<c_void*>(FileActions.fileUrl(app))
+                let ws = send0(objc_getClass(c"NSWorkspace"), sel_registerName(c"sharedWorkspace"))
+                let config = send0(objc_getClass(c"NSWorkspaceOpenConfiguration"), sel_registerName(c"configuration"))
+                filesOpen(ws, sel_registerName(c"openURLs:withApplicationAtURL:configuration:completionHandler:"), urls, appUrl, config, null)
+                objc_autoreleasePoolPop(pool)
+            }
+        }
+    }
+
+    /// Shows the share picker for `paths` beside `rect` (window points, top-left origin) in window `window`'s content
+    /// view, below it. The picker is not released: AppKit's popover holds it while shown, and one is made per share.
+    static void share(List<string> paths, at PlatformRect rect, for i64 window) uses alloc {
+        comptime if Target.os is .macos {
+            return if window == 0
+            unsafe because "window is the live NSWindow; the picker is kept alive on purpose (see above)" {
+                let pool = objc_autoreleasePoolPush()
+                let urls = bitcast<c_void*>(FileActions.fileUrls(paths))
+                let made = send0(objc_getClass(c"NSSharingServicePicker"), sel_registerName(c"alloc"))
+                let picker = sendForObj(made, sel_registerName(c"initWithItems:"), urls) ?? panic("kit.platform: no NSSharingServicePicker")
+                let view = send0(bitcast<c_void*>(window), sel_registerName(c"contentView"))
+                let flipped = sendForBool(view, sel_registerName(c"isFlipped"))
+                let bounds = sendForRect(view, sel_registerName(c"bounds"))
+                let y = flipped ? rect.y : bounds.h - rect.y - rect.h
+                filesShow(picker, sel_registerName(c"showRelativeToRect:ofView:preferredEdge:"),
+                          CGRect { x: rect.x, y: y, w: rect.w, h: rect.h }, view, c_ulong(flipped ? filesMaxYEdge : filesMinYEdge))
+                objc_autoreleasePoolPop(pool)
+            }
+        }
+    }
+
+    /// The Services that take files (an `NSSendFileTypes` list) as the pasteboard server lists them: each one's
+    /// `NSMenuItem` default name (what `performService` takes) and file types (UTIs).
+    static List<PlatformService> services() uses alloc {
+        var List<PlatformService> found = []
+        comptime if Target.os is .macos {
+            let text = FileActions.serverDump()
+            unsafe because "objects are autoreleased into the pool popped here; the string is released here" {
+                let pool = objc_autoreleasePoolPush()
+                let s = bitcast<c_void*>(nativeString(FileActions.listText(text)))
+                let data = sendObjForUlong(s, sel_registerName(c"dataUsingEncoding:"), c_ulong(nsUtf8))
+                CFRelease(s)
+                var c_void*? list = null
+                if let d = data {
+                    list = filesPlist(objc_getClass(c"NSPropertyListSerialization"), sel_registerName(c"propertyListWithData:options:format:error:"), d, c_ulong(0), null, null)
+                }
+                if let l = list {
+                    if sendBoolObj(l, sel_registerName(c"isKindOfClass:"), objc_getClass(c"NSArray")) {
+                        let n = i64(sendForUlong(l, sel_registerName(c"count")))
+                        for i in 0..n {
+                            let e = sendObjForUlong(l, sel_registerName(c"objectAtIndex:"), c_ulong(i)) ?? continue
+                            let svc = FileActions.serviceOf(bitcast<i64>(e)) ?? continue
+                            found.append(move svc)
+                        }
+                    }
+                }
+                objc_autoreleasePoolPop(pool)
+            }
+        }
+        return found
+    }
+
+    /// Service entry `e` (a dictionary) when it takes files and has a name.
+    static PlatformService? serviceOf(i64 entry) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "entry is a live object of the parsed list" {
+                let e = bitcast<c_void*>(entry)
+                return null unless sendBoolObj(e, sel_registerName(c"isKindOfClass:"), objc_getClass(c"NSDictionary"))
+                let types = bitcast<c_void*>(FileActions.valueOf(bitcast<i64>(e), for: "NSSendFileTypes") ?? return null)
+                let item = bitcast<c_void*>(FileActions.valueOf(bitcast<i64>(e), for: "NSMenuItem") ?? return null)
+                return null unless sendBoolObj(item, sel_registerName(c"isKindOfClass:"), objc_getClass(c"NSDictionary"))
+                let name = bitcast<c_void*>(FileActions.valueOf(bitcast<i64>(item), for: "default") ?? return null)
+                return null unless sendBoolObj(name, sel_registerName(c"isKindOfClass:"), objc_getClass(c"NSString"))
+                return null unless sendBoolObj(types, sel_registerName(c"isKindOfClass:"), objc_getClass(c"NSArray"))
+                var List<string> fileTypes = []
+                let n = i64(sendForUlong(types, sel_registerName(c"count")))
+                for i in 0..n {
+                    let t = sendObjForUlong(types, sel_registerName(c"objectAtIndex:"), c_ulong(i)) ?? continue
+                    fileTypes.append(nativeText(bitcast<i64>(t))) if sendBoolObj(t, sel_registerName(c"isKindOfClass:"), objc_getClass(c"NSString"))
+                }
+                return PlatformService { name: nativeText(bitcast<i64>(name)), fileTypes: move fileTypes }
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Dictionary `d`'s value for `key`.
+    static i64? valueOf(i64 dict, for string key) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "d is a live NSDictionary; the key is released here" {
+                let k = bitcast<c_void*>(nativeString(key))
+                let v = sendForObj(bitcast<c_void*>(dict), sel_registerName(c"objectForKey:"), k)
+                CFRelease(k)
+                if let got = v {
+                    return bitcast<i64>(got)
+                }
+                return null
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// `pbs -dump_pboard`'s output: an old-style property list of the Services, "" when it could not run.
+    static string serverDump() uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "objects are autoreleased into the pool popped here, the task released here" {
+                let pool = objc_autoreleasePoolPush()
+                let task = send0(send0(objc_getClass(c"NSTask"), sel_registerName(c"alloc")), sel_registerName(c"init"))
+                let launch = bitcast<c_void*>(nativeString(filesPbs))
+                callObj(task, sel_registerName(c"setLaunchPath:"), launch)
+                CFRelease(launch)
+                let args = send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array"))
+                let flag = bitcast<c_void*>(nativeString("-dump_pboard"))
+                callObj(args, sel_registerName(c"addObject:"), flag)
+                CFRelease(flag)
+                callObj(task, sel_registerName(c"setArguments:"), args)
+                let pipe = send0(objc_getClass(c"NSPipe"), sel_registerName(c"pipe"))
+                callObj(task, sel_registerName(c"setStandardOutput:"), pipe)
+                callObj(task, sel_registerName(c"setStandardError:"), send0(objc_getClass(c"NSFileHandle"), sel_registerName(c"fileHandleWithNullDevice")))
+                call0(task, sel_registerName(c"launch"))
+                let data = send0(send0(pipe, sel_registerName(c"fileHandleForReading")), sel_registerName(c"readDataToEndOfFile"))
+                call0(task, sel_registerName(c"waitUntilExit"))
+                var text = ""
+                if let s = filesObjUlong(send0(objc_getClass(c"NSString"), sel_registerName(c"alloc")), sel_registerName(c"initWithData:encoding:"), data, c_ulong(nsUtf8)) {
+                    text = nativeText(bitcast<i64>(s))
+                    CFRelease(s)
+                }
+                CFRelease(task)
+                objc_autoreleasePoolPop(pool)
+                return text
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// `pbs` text a property-list parser takes: its `NSUUID = {length = 20, bytes = 0x…};` lines (NSData's
+    /// description, not plist syntax) dropped.
+    static string listText(string text) uses alloc {
+        var res = StrBuf(capacity: text.bytes.length)
+        for line in PlatformOptions.split(text, at: 10) {
+            continue if line.contains("{length = ")
+            res.append(line)
+            res.append("\n")
+        }
+        return res.finish().copy()
+    }
+
+    /// Performs Service `name` (a `PlatformService.name`) on the files at `paths`, given on a private pasteboard as
+    /// file URLs; false when the system refused it.
+    static bool performService(string name, for List<string> paths) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "objects are autoreleased into the pool popped here; the name is released here" {
+                let pool = objc_autoreleasePoolPush()
+                let board = send0(objc_getClass(c"NSPasteboard"), sel_registerName(c"pasteboardWithUniqueName"))
+                let _ = sendForLong(board, sel_registerName(c"clearContents"))
+                let _ = sendBoolObj(board, sel_registerName(c"writeObjects:"), bitcast<c_void*>(FileActions.fileUrls(paths)))
+                let n = bitcast<c_void*>(nativeString(name))
+                let done = NSPerformService(n, board)
+                CFRelease(n)
+                call0(board, sel_registerName(c"releaseGlobally"))
+                objc_autoreleasePoolPop(pool)
+                return done
+            }
+        } else {
+            return false
+        }
+    }
+
+    /// The Finder tags of the file at `path` (`NSURLTagNamesKey`), in Finder's order; empty when none or unreadable.
+    static List<string> tags(string path) uses alloc {
+        var List<string> got = []
+        comptime if Target.os is .macos {
+            unsafe because "objects are autoreleased into the pool popped here; value holds one autoreleased object" {
+                let pool = objc_autoreleasePoolPush()
+                let url = bitcast<c_void*>(FileActions.fileUrl(path))
+                var value = List<i64>()
+                value.append(0)
+                if filesGet(url, sel_registerName(c"getResourceValue:forKey:error:"), value.mutableSpan().pointer, NSURLTagNamesKey, null) && value[0] != 0 {
+                    let list = bitcast<c_void*>(value[0])
+                    let n = i64(sendForUlong(list, sel_registerName(c"count")))
+                    for i in 0..n {
+                        let t = sendObjForUlong(list, sel_registerName(c"objectAtIndex:"), c_ulong(i)) ?? continue
+                        got.append(nativeText(bitcast<i64>(t)))
+                    }
+                }
+                objc_autoreleasePoolPop(pool)
+            }
+        }
+        return got
+    }
+
+    /// Sets the Finder tags of the file at `path` to `tags` (empty removes them all); false when refused. A standard
+    /// colour's name (`Red`, `Orange`, `Yellow`, `Green`, `Blue`, `Purple`, `Gray`) shows that colour in Finder.
+    static bool setTags(string path, as List<string> tags) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "objects are autoreleased into the pool popped here; each tag string is released here" {
+                let pool = objc_autoreleasePoolPush()
+                let url = bitcast<c_void*>(FileActions.fileUrl(path))
+                let list = send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array"))
+                for t in tags {
+                    let s = bitcast<c_void*>(nativeString(t))
+                    callObj(list, sel_registerName(c"addObject:"), s)
+                    CFRelease(s)
+                }
+                let done = filesSet(url, sel_registerName(c"setResourceValue:forKey:error:"), list, NSURLTagNamesKey, null)
+                objc_autoreleasePoolPop(pool)
+                return done
+            }
+        } else {
+            return false
+        }
+    }
+
+    /// An autoreleased `NSURL fileURLWithPath:` for `path`.
+    static i64 fileUrl(string path) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the path string is released after NSURL copies it" {
+                let p = bitcast<c_void*>(nativeString(path))
+                let url = sendForObj(objc_getClass(c"NSURL"), sel_registerName(c"fileURLWithPath:"), p) ?? panic("kit.platform: no NSURL")
+                CFRelease(p)
+                return bitcast<i64>(url)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// An autoreleased array of `fileUrl`s, one per path.
+    static i64 fileUrls(List<string> paths) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the array is autoreleased in the caller's pool" {
+                let list = send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array"))
+                for path in paths {
+                    callObj(list, sel_registerName(c"addObject:"), bitcast<c_void*>(FileActions.fileUrl(path)))
+                }
+                return bitcast<i64>(list)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Writes "lawh" to a new file at `path`, for tests.
+    static bool touch(string path) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "both strings are released here" {
+                let body = bitcast<c_void*>(nativeString("lawh"))
+                let p = bitcast<c_void*>(nativeString(path))
+                let done = filesWriteFile(body, sel_registerName(c"writeToFile:atomically:encoding:error:"), p, atomically: true, encoding: c_ulong(nsUtf8), failure: null)
+                CFRelease(body)
+                CFRelease(p)
+                return done
+            }
+        } else {
+            return false
+        }
+    }
+}

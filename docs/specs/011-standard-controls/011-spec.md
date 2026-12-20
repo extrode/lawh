@@ -120,6 +120,22 @@ Menu bar
   the × or a middle click posts `tabClose` (the app removes the tab), a drag moves it and posts `tabMove` (`x` new
   index, `y` old). Order and hit tests are logical, so a right-to-left bar mirrors. ⌘⇧[ and ⌘⇧] are app commands.
 
+File context menus (asked by Dalil, 2026-12-20): native entries an app merges into its own drawn menu for files.
+`Platform` gives the data and does the act; the menu, its titles and "Other…"/"Tags…" are the app's. Fake and scripted
+backends write each as a call line and answer from `setFileAnswers`; Windows and GTK give empty lists (todo).
+- R23 Open With: `appsToOpen(path) -> List<AppRef>` (name: the localized display name, path, bundle id, `isDefault`),
+  the default app first, each app once (NSWorkspace `URLForApplicationToOpenURL:`, `URLsForApplicationsToOpenURL:`).
+  An app's icon is `ImageFiles.icon(app.path, …)`. `openWith(paths, as: app.path)` opens them with it
+  (`openURLs:withApplicationAtURL:configuration:completionHandler:` with no handler: asynchronous, no blocks needed).
+- R24 Share: `share(paths, at: rect)` shows `NSSharingServicePicker` below `rect` (window points) in the content view.
+- R25 Services: `services() -> List<PlatformService>` (name, file types) lists the Services that take files, as the
+  pasteboard server lists them (`pbs -dump_pboard`); `performService(name, for: paths)` runs one on a private
+  pasteboard of file URLs (`NSPerformService`). Limits: names are the English (`default`) titles, a Service turned off
+  in Keyboard settings may still be listed, and the app filters by the file's type.
+- R26 Tags: `tags(path)` and `setTags(path, as: tags)` read and write Finder tags (`NSURLTagNamesKey`); the seven
+  colours are `PlatformTags.colors()`. `ui.menuTags(to: menu)` adds Finder's row of seven colour dots to a drawn
+  menu (named, keyboard reachable as items); picking one posts `menuTag` from the row, `x` the index.
+
 Accessibility
 - R11 Accessibility data is modelled as capabilities (toggle, value, range, expand/collapse, selection, position in a
   list or tree, labelled-by), not per-role special cases; every built-in control exposes the ones its role needs.

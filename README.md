@@ -49,14 +49,16 @@ Shipped changes are in [CHANGELOG.md](CHANGELOG.md).
   bidi cells, Finder's list look, styled from the sheet (dark mode, high contrast).
 - Text view over the app's text: wrap, long lines, line numbers, gutter marks, fonts from the style.
 - Drag and drop with Finder and inside the app; files on the clipboard.
-- Native macOS menu bar, menus at a point, tab bar, tooltips, split pane collapse.
+- Native macOS menu bar, menus at a point (laid out in their titles' direction, icons in one column), tab bar,
+  tooltips, split pane collapse.
+- File menus: Open With, Share, Services and Finder tags.
 - Window modes: frame save and restore, appearance, floating, opacity, notifications, badge.
 - Tasks with a cancel flag, delivered cancelled results and progress totals; images decoded off the UI thread.
 - UI test kit: steps, replay, hang checks, fuzz and shrink. Perf gates for memory, leaks and time.
 
 ### Not in 0.2.0
 
-- Icon view, group headers; Open With, Share, Services and tags (Dalil's next asks).
+- Icon view, group headers (Dalil's next asks).
 - `ui.stop(reason)` in the test kit (the planned replacement for `ui.fail`).
 - Native menus on Windows and GTK, sheets, GPU back end, Windows UIA, native Linux and Windows windows: later.
 
