@@ -87,18 +87,29 @@ checks the backend against the stand-in host: equal shaping, and snapshot pixels
 - **Out**: `Platform.beginDrag(paths, as: payload, for: ops)` builds one `NSPasteboardItem` per file
   (`public.file-url`, the first also `org.extrode.lawh.drag-payload`) in an `NSDraggingItem` framed with the file's
   Finder icon (AppKit adds the count badge), and calls `beginDraggingSessionWithItems:event:source:` on the content
-  view with `NSApp.currentEvent`. Bayān 0.5.6 has no C callbacks, so the `NSDraggingSource` is an `NSTableView` made
-  for it and never shown: it answers the operation mask set with `setDraggingSourceOperationMask:forLocal:`. No
-  `dragEnd` comes from AppKit yet (it needs `draggingSession:endedAtPoint:operation:`).
-- **In**: needs `NSDraggingDestination` on the view (`draggingEntered:`, `draggingUpdated:`, `draggingExited:`,
-  `performDragOperation:`) and `registerForDraggedTypes: @[public.file-url]`: callbacks Bayān does not have. Until then
-  drops are headless only. The plan once callbacks land: each callback queues the event with the point, the
-  modifier flags, `draggingSourceOperationMask` and the file URLs read from `draggingPasteboard` (the `pastedFiles`
-  code on another pasteboard); `draggingUpdated:` returns the op `acceptDrag` last set (the app answers a turn late,
-  as AppKit polls again).
+  view with `NSApp.currentEvent`. The content view is the `NSDraggingSource`: its
+  `draggingSession:sourceOperationMaskForDraggingContext:` answers the mask `beginDrag` set (in and out of the app),
+  and `draggingSession:endedAtPoint:operation:` queues `dragEnd` with the operation done.
+- **In** (`src/kit/platform/macos/drop.byn`, Bayān 0.5.7 callbacks): at window creation the content view's class is
+  swapped (`object_setClass`) for `LawhContentView`, a subclass made at run time whose `draggingEntered:`,
+  `draggingUpdated:`, `draggingExited:`, `prepareForDragOperation:` (YES) and `performDragOperation:` are stateless
+  `@exportC` functions added with `class_addMethod`; the view is registered for `public.file-url` and
+  `org.extrode.lawh.drag-payload`. The callbacks run inside AppKit's wait in `poll`, so they never call the program:
+  each builds the event (point in the view, flipped to top-left as mouse events; `NSEvent.modifierFlags`;
+  `draggingSourceOperationMask`; the file URLs of `draggingPasteboard` by the `pastedFiles` code; the payload by
+  `stringForType:`), appends its event line to an `NSMutableArray` associated with the view and posts an
+  application-defined event marked `dropMark` (ASCII "lawd") to end the wait. `poll` takes the queued lines first,
+  oldest first, and parses them as script lines; `Platform` then fills them as scripted ones (`fillDrag`).
+  `acceptDrag` stores its op on the view (an associated NSNumber); `draggingEntered:` clears it, and
+  `draggingUpdated:`/`performDragOperation:` answer it when the source offers it: the app answers a turn late, as
+  AppKit asks again. Until the app answers, a drag from another app is answered none, and one of the app's own
+  (`draggingSource` not nil) is answered copy, else move, else link: AppKit may track its own session in a loop of
+  its own where the app gets no turn, and a drag answered none is never dropped. No state lives in Bayān globals:
+  a function cannot read a module `var`, so the queue and answers are the view's associated objects.
 - **Headless**: drag event lines `drag enter|over|drop X Y ops N [alt] [cmd] [files <hex>] [payload <hex>]`,
   `drag exit`, `drag end <op>`; calls `begin-drag <ops> <hex payload or -> <hex path>…` and `accept-drag <op>`.
-  Needs a screen to check: the drag image, Finder taking the files, the session's operation.
+  Needs a screen to check: the drag image, Finder taking the files, the session's operation, a drop from Finder and
+  an in-app drag between two grids (whether the app gets turns during its own session).
 
 ## The stand-in transport (until P4)
 
