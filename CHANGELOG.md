@@ -12,6 +12,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Tooltips (spec 011 R21, asked by Dalil): `ui.setTooltip(node, to: text)` shows a tip after about 1 s at rest (at
+  once within 0.5 s of the last), below the pointer, kept in the window and mirrored right to left; a press, key,
+  scroll, move-out or focus loss hides it. The text is published as the node's AXHelp (`Table.help`). `Platform.seconds()`
+  gives the tick clock.
+- Hover is cleared when the pointer leaves the window's content (macOS sends one `mouse move -1 -1`).
 - Native menu bar (spec 011 R20, asked by Dalil and Midad): an app describes it with `MenuBar` (`open(as: title)`,
   `add(for: command)`, `addSeparator()`, `close()`, submenus by nesting) and `ui.setMenuBar(as: move bar)`; items take
   their title, chord and enabled/ticked state from `ui.commands`. The kit gives the HIG's App menu (`addAppMenu(for:
