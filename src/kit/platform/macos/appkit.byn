@@ -463,10 +463,8 @@ struct NativeHost : IPlatformHost {
     /// A window's input view: a transparent NSTextView, first responder, that composes typed text (dead keys,
     /// press-and-hold accents, the emoji picker, input methods) with no callbacks; 0 when there is no window.
     i64 input = 0
-    /// The `NSTableView` that is the source of the last drag (`beginDrag`), 0 before; the operation `acceptDrag` last
-    /// accepted.
-    i64 dragSource = 0
-    i64 dragAccept = 0
+    /// The content view, a drop target and the source of `beginDrag`'s drags (drop.byn); 0 when there is no window.
+    i64 dropView = 0
     /// The input view's text as the program was last told it (`collect`).
     string mirror = ""
     /// A mouse event that arrived with text the input view took (the emoji picker inserts between events): given
@@ -797,6 +795,9 @@ struct NativeHost : IPlatformHost {
                 CFRelease(name)
                 let view = send0(window, sel_registerName(c"contentView"))
                 callBool(view, sel_registerName(c"setWantsLayer:"), flag: true)
+                // Spec 017 R60: drops on the window, and the end of the program's own drags (drop.byn).
+                installDrop(bitcast<i64>(view))
+                h.dropView = bitcast<i64>(view)
                 let field = sendRect(send0(objc_getClass(c"NSTextView"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: -2.0, y: -2.0, w: 1.0, h: 1.0 })
                 callBool(field, sel_registerName(c"setRichText:"), flag: false)
                 callBool(field, sel_registerName(c"setAllowsUndo:"), flag: false)
@@ -1908,6 +1909,10 @@ struct NativeHost : IPlatformHost {
                         return e
                     }
                 }
+                // A drag event the content view queued (drop.byn) comes before any wait.
+                if let e = takeDrop(dropView) {
+                    return e
+                }
                 // A wake asked for (`wakeIn`) sooner than that shortens the wait. With no ticks, no wake asked for and
                 // no driver, the wait has no deadline (spec 016, idle CPU): the idle observer's notifications post an
                 // event for what the bounded wait used to find, and for a second after one the wait is bounded again,
@@ -1930,6 +1935,10 @@ struct NativeHost : IPlatformHost {
                     recheckUntil = nativeNow() + 1.0
                     spokenAt = 0.0
                     return idle()
+                }
+                if type == eventApplicationDefined && i64(sendForLong(event, sel_registerName(c"data2"))) == dropMark {
+                    // A drag callback queued an event (drop.byn); one already taken above leaves none.
+                    return takeDrop(dropView)
                 }
                 if type == eventApplicationDefined {
                     if driven && i64(sendForLong(event, sel_registerName(c"data2"))) == scriptMark {
@@ -2469,25 +2478,19 @@ struct NativeHost : IPlatformHost {
     }
 
     /// `Platform.beginDrag`: a dragging session from the content view, at the mouse event AppKit is handling (the
-    /// drag's move), with an `NSTableView` as its source; nothing when there is no window or no mouse event.
+    /// drag's move), the content view its source (drop.byn); nothing when there is no window or no mouse event.
     public void beginDrag(ref this, List<string> paths, as string payload, for i64 ops) uses alloc {
         comptime if Target.os is .macos {
             return if window == 0 || paths.length == 0
-            unsafe because "AppKit objects; the source table is kept for the session and released at the next drag" {
+            unsafe because "AppKit objects; the content view is the session's source and lives as long as the window" {
                 let pool = objc_autoreleasePoolPush()
                 let app = send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication"))
                 if let event = sendMaybe(app, sel_registerName(c"currentEvent")) {
                     let view = send0(bitcast<c_void*>(window), sel_registerName(c"contentView"))
                     let point = sendForPoint(event, sel_registerName(c"locationInWindow"))
                     let items = bitcast<c_void*>(dragItems(paths, as: payload, at: point.x, by: point.y))
-                    if dragSource != 0 {
-                        call0(bitcast<c_void*>(dragSource), sel_registerName(c"release"))
-                    }
-                    let source = send0(send0(objc_getClass(c"NSTableView"), sel_registerName(c"alloc")), sel_registerName(c"init"))
-                    dragCallUlongBool(source, sel_registerName(c"setDraggingSourceOperationMask:forLocal:"), nativeDragMask(ops), flag: true)
-                    dragCallUlongBool(source, sel_registerName(c"setDraggingSourceOperationMask:forLocal:"), nativeDragMask(ops), flag: false)
-                    dragSource = bitcast<i64>(source)
-                    let _ = dragSendObjObjObj(view, sel_registerName(c"beginDraggingSessionWithItems:event:source:"), items, event, source)
+                    setDragMask(bitcast<i64>(view), to: ops)
+                    let _ = dragSendObjObjObj(view, sel_registerName(c"beginDraggingSessionWithItems:event:source:"), items, event, view)
                     call0(items, sel_registerName(c"release"))
                 }
                 objc_autoreleasePoolPop(pool)
@@ -2497,52 +2500,23 @@ struct NativeHost : IPlatformHost {
         }
     }
 
-    /// `Platform.acceptDrag`: kept for the destination callbacks Bayān does not have yet.
+    /// `Platform.acceptDrag`: the operation the content view's `draggingUpdated:` answers from now on (drop.byn).
     public void acceptDrag(ref this, i64 op) uses alloc {
-        dragAccept = op
+        setDropAnswer(dropView, to: op) if dropView != 0
     }
 
-    /// `readObjectsForClasses: @[NSURL] options: @{NSPasteboardURLReadingFileURLsOnlyKey: @YES}`, autoreleased: call it
-    /// inside a pool. The array, or 0; without `read` 1 when there is one.
-    i64 fileUrls(ref this, bool read) uses alloc {
-        comptime if Target.os is .macos {
-            unsafe because "AppKit's autoreleased arrays and dictionaries; the caller drains the pool" {
-                let pb = bitcast<c_void*>(board())
-                let classes = sendForObj(objc_getClass(c"NSArray"), sel_registerName(c"arrayWithObject:"), objc_getClass(c"NSURL")) ?? return 0
-                let yes = sendObjForBool(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithBool:"), flag: true) ?? return 0
-                let options = sendObjObj(objc_getClass(c"NSDictionary"), sel_registerName(c"dictionaryWithObject:forKey:"), yes, NSPasteboardURLReadingFileURLsOnlyKey) ?? return 0
-                if !read {
-                    return sendBoolObjObj(pb, sel_registerName(c"canReadObjectForClasses:options:"), classes, options) ? 1 : 0
-                }
-                let urls = sendObjObj(pb, sel_registerName(c"readObjectsForClasses:options:"), classes, options) ?? return 0
-                return bitcast<i64>(urls)
-            }
-        } else {
-            panic("kit.platform.macos: macOS only")
-        }
-    }
+    /// `boardFileUrls` on this host's pasteboard.
+    i64 fileUrls(ref this, bool read) uses alloc => boardFileUrls(board(), read: read)
 
     /// The paths of the file URLs on the pasteboard, in order (Finder's ⌘C writes one per item).
     public List<string> pastedFiles(ref this) uses alloc {
         comptime if Target.os is .macos {
-            var List<string> paths = []
-            unsafe because "the URLs and strings AppKit hands back are autoreleased: drained here, after the copy" {
+            unsafe because "the pasteboard is autoreleased: drained here" {
                 let pool = objc_autoreleasePoolPush()
-                let found = fileUrls(read: true)
-                if found != 0 {
-                    let urls = bitcast<c_void*>(found)
-                    let n = i64(sendForUlong(urls, sel_registerName(c"count")))
-                    for i in 0..n {
-                        if let url = sendObjForUlong(urls, sel_registerName(c"objectAtIndex:"), c_ulong(u64(i))) {
-                            if let path = sendMaybe(url, sel_registerName(c"path")) {
-                                paths.append(nativeText(bitcast<i64>(path)))
-                            }
-                        }
-                    }
-                }
+                let paths = boardFiles(board())
                 objc_autoreleasePoolPop(pool)
+                return paths
             }
-            return paths
         } else {
             panic("kit.platform.macos: macOS only")
         }
@@ -3426,5 +3400,52 @@ public struct CoreTextLayout {
         } else {
             panic("kit.platform.macos: macOS only")
         }
+    }
+}
+
+/// On pasteboard `board`: `readObjectsForClasses: @[NSURL] options: @{NSPasteboardURLReadingFileURLsOnlyKey: @YES}`,
+/// autoreleased: call it inside a pool. The array, or 0; without `read` 1 when there is one.
+i64 boardFileUrls(i64 board, bool read) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "AppKit's autoreleased arrays and dictionaries; the caller drains the pool" {
+            let pb = bitcast<c_void*>(board)
+            let classes = sendForObj(objc_getClass(c"NSArray"), sel_registerName(c"arrayWithObject:"), objc_getClass(c"NSURL")) ?? return 0
+            let yes = sendObjForBool(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithBool:"), flag: true) ?? return 0
+            let options = sendObjObj(objc_getClass(c"NSDictionary"), sel_registerName(c"dictionaryWithObject:forKey:"), yes, NSPasteboardURLReadingFileURLsOnlyKey) ?? return 0
+            if !read {
+                return sendBoolObjObj(pb, sel_registerName(c"canReadObjectForClasses:options:"), classes, options) ? 1 : 0
+            }
+            let urls = sendObjObj(pb, sel_registerName(c"readObjectsForClasses:options:"), classes, options) ?? return 0
+            return bitcast<i64>(urls)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// The paths of the file URLs on pasteboard `board`, in order (Finder's ⌘C writes one per item): the clipboard's,
+/// or a drag's (drop.byn).
+List<string> boardFiles(i64 board) uses alloc {
+    comptime if Target.os is .macos {
+        var List<string> paths = []
+        unsafe because "the URLs and strings AppKit hands back are autoreleased: drained here, after the copy" {
+            let pool = objc_autoreleasePoolPush()
+            let found = boardFileUrls(board, read: true)
+            if found != 0 {
+                let urls = bitcast<c_void*>(found)
+                let n = i64(sendForUlong(urls, sel_registerName(c"count")))
+                for i in 0..n {
+                    if let url = sendObjForUlong(urls, sel_registerName(c"objectAtIndex:"), c_ulong(u64(i))) {
+                        if let path = sendMaybe(url, sel_registerName(c"path")) {
+                            paths.append(nativeText(bitcast<i64>(path)))
+                        }
+                    }
+                }
+            }
+            objc_autoreleasePoolPop(pool)
+        }
+        return paths
+    } else {
+        panic("kit.platform.macos: macOS only")
     }
 }
