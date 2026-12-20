@@ -293,11 +293,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-20 Driven window: why a posted click once came back from AppKit at -3230x160 (posted 150x160) is unconfirmed: likely the event came back with no window (allowed above), whose location is in screen points, and the off-screen window sits about 3380 pt left. `mouseEvent` now tells the posted point, so a wrong AppKit point no longer shows. Not reproduced in 120 caret-mouse runs.
 - 2026-12-20 Menu bar (011 R20): Windows (`HMENU`/accelerators) and GTK (`GMenu`/`GtkApplication` actions) backends not written; no screen check yet of the bar shown, a pointer pick, Services, the Window menu's list or ⌘Q's `quitRequest`; standard items' chords (⌘H ⌘M ⌘Q) are not taken from `key` lines headless; the bar's own order follows the OS language, not an in-app one (AppKit); help menu search and menu item icons not offered.
 - 2026-12-20 Visual pass: Arabic in a ui-monospace text view is spaced out letter by letter (fallback glyphs on mono advances?); Xcode sets it proportionally. Current line's gutter number not tinted.
-- 2026-12-20 Visual pass: grid drop ring (row and whole grid) runs to the window's right edge and is clipped there; Finder insets it.
-- 2026-12-20 Visual pass: `cut` and `hidden` row looks render identically (same opacity).
-- 2026-12-20 Visual pass: tree disclosure is a solid black triangle; NSOutlineView draws a grey chevron (› ⌄).
-- 2026-12-20 Visual pass: grid long names cut at the end (`name.d…`); Finder truncates in the middle and keeps the extension.
 - 2026-12-20 Visual pass: a grid as a palette list in a top modal shows a header, a scroll bar and cuts its second column; a palette needs a headerless, fit-to-width list (no grid option for it?).
-- 2026-12-20 Visual pass: a split view in the window root is content-height, so its divider is a short stub (no default fill); check the sheet's split sizing.
 
 - 2026-12-20 Grid `.rows` selection is inset 4 pt, not NSTableView's 10 pt: the columns would need the same inset (geometry, hit testing) so the first column's text stays on the selection.
