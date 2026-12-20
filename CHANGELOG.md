@@ -24,7 +24,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - `MenuBar.addHelpMenu(for: command)` / `openHelpMenu()`: the Help menu, `NSApp.helpMenu` on macOS (AppKit's search
   field), titled in the user's language.
 - `\,` in a `--keys` or UI script is a comma inside a step (`cmd-\,` sends ⌘,).
-- Keypad keys are named apart: `kp-0`…`kp-9`, `kp-plus`, `kp-minus`, `kp-star`, `kp-slash`, `kp-dot`, `kp-equals`,
+- Keypad keys are named apart (Enter with ⌃⌥⌘ stays `cmd-return`): `kp-0`…`kp-9`, `kp-plus`, `kp-minus`, `kp-star`, `kp-slash`, `kp-dot`, `kp-equals`,
   `kp-enter`, `kp-clear`. Plain, a keypad key types its character with `key` its name (a command bound to the name takes
   it where no field does); with ⌘ or ⌃ it is the chord `cmd-kp-plus`.
 - `ui.setRowSkips(list, at: row, to: true)`: a list row (a section heading) the arrows, Home, End, Page keys and clicks
