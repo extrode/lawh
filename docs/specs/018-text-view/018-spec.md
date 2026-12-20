@@ -353,6 +353,19 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   side. Each logical line's number is drawn on its first wrapped row, flush to the gutter's inner edge less the
   padding, only for the lines in the window, in the gutter part's `color` (the look: `--text-secondary`, the
   secondary label colour). The digits are shaped once per font.
+  A press in the gutter (button 0) focuses the view, selects the line under it with its break (Xcode, VS Code), and
+  posts `gutterClick` (x the 0-based line; `shift`, `alt`, `cmd`, `ctrl`, `clicks` as the press's). A drag from there
+  selects by lines whatever the pointer's x (the anchor stays on the pressed line's far edge); ⇧-click extends from the
+  primary selection's anchor line. While focused, a line holding a caret has its number in the text's colour; the tint
+  goes when the view loses focus (Xcode's unfocused behaviour not checked).
+  App marks without a decorations source: `ui.setLineMarks(view, to: List<LineMark>)` (`LineMark { line, kind:
+  .info | .warning | .error | .breakpoint, color, tooltip }`, replacing the last list; `ui.lineMarks` reads them back
+  with their current lines). A dot of 6 points centred in the start padding (info blue, warning yellow, error red), or
+  a breakpoint tag (gutter width less 1 point each side, radius 3) behind the number, which turns white; `color` with
+  alpha above 0 replaces the kind's. The view keeps a mark at its line's start offset and moves it through each
+  `textChanged`: text inserted at or before the start moves it, a removal that swallows the start lands it where the
+  removal began. Marks and no numbers: a 16-point gutter. `tooltip` is stored, not shown yet.
+  `ui.setFont(view, family:, size:)` sets the font from code over the `text` part's style ("" and 0 keep the style's).
 - R27 **Fold gutter.** From `folds`: a chevron on each foldable range's first line (down when open, side when
   folded), shown on hover or always (CSS). A click posts `foldToggle`; the app changes its state and calls
   `decorationsChanged`. A folded range's lines are not drawn: its first line ends in a fold placeholder box
