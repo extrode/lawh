@@ -34,6 +34,14 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `GridCollator.open(locale, natural:, caseless:)` (new options, both on: "file2" < "file10", Arabic-Indic digits by
   value, case ignored), then the name and row as ties; `ICells.includes` (new, default true) gives the `keep` bit
   for hidden files and a filter. `arrange` then keeps identity as before (L056).
+- The grid's AX table is complete (spec 017 T23a/T23b, R31–R33): the table publishes AXRows and AXVisibleRows (the
+  window), AXColumns and AXColumnCount (an AXColumn per shown column), AXColumnHeaderUIElements (the titles, now
+  AXCells), AXHeader and AXSelectedCells in `.cells` mode, derived by the publisher (`AxField.table`). VoiceOver's
+  way back: setting AXSelected or AXFocused on a row or cell, or AXScrollToVisible, arrives as the new `EventKind.ax`
+  event (line `ax select|focus|show <key>`); the grid selects and focuses that row or cell as a click does (posting
+  `select`) and scrolls to it, so VoiceOver moving down past the window reaches the last row. Natively, grid elements
+  are a `LawhAxGridElement` subclass whose setters only queue the request for the next poll. Law L039 (the AX table
+  matches the window) is enacted.
 - A single-line field scrolls horizontally to its caret (spec 011 R6, asked by Dalil), as NSTextField: the caret stays
   in view, 4 points from the edge, when typing, arrowing, after `ui.selectRange`/`ui.selectAll` and dragging a
   selection past the edge; a field without focus shows its start (the right edge of right-to-left text). Clicks map
