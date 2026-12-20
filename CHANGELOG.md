@@ -12,6 +12,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Freeing window images (spec 011 R6a, asked by Dalil): `ui.removeImage(id)` frees a picture's pixels; its id is never
+  reused and a node still showing it draws nothing. `ui.imageCount()`, `ui.imageBytes()` and `ui.imageOf(node)` read the
+  store. `ImageLoader` frees a node's previous picture when a new one lands, those of nodes gone from the tree
+  (`sweep`, run by `apply`) and all of them on `release(to: ref ui)`. `FileIcons` keeps at most `limit` icons (512),
+  evicts the least recently used and frees its picture; `clear(to: ref ui)` and `count()` added.
 - Grid drag and drop (spec 017 R60, asked by Dalil): `ui.setGridDrags(grid, to: true)`; rows drag out after a
   3-point move (`dragStart`, answered with `ui.beginDrag(paths, as: payload, for: ops, to: ref p)`, native on macOS
   with file URLs for Finder); drops post `dragOver`, `dragExit` and `drop` with the row, the offered ops and ⌥/⌘,
