@@ -748,7 +748,15 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     past the columns *sweeps* (Finder): a plain press clears the selection (⌘ and ⇧ keep it), the rows the pointer
     crosses from the press are selected, the past-edge autoscroll steps it, and a marquee (the selection colour at a
     quarter opacity, a 1-point border) shows until the release; RTL mirrors the name's extent. A press below the rows
-    sweeps with drags off too. ⇧/⌘ presses on rows and grids with drags off keep R12's range drag.
+    sweeps with drags off too. ⇧/⌘ presses on rows extend or toggle (R12); with drags on, one in the zone (judged
+    before the press changes the selection) then drags the selection, one outside it sweeps, adding the rows it
+    crosses; a ⌘-press on a selected row toggles it off at the release unless it drags. Grids with drags off keep
+    R12's range drag. `.decideByDirection(column)` is `.selectedOrName` plus the rest of that column: there the first
+    move decides, mostly sideways drags, mostly vertical sweeps (Dalil's rule).
+  - *Geometry* (Dalil): `ui.gridInset(grid)` (10 points in `.rows` mode, 0 in `.cells`), `ui.cellAt(grid, at: x,
+    by: y) -> GridHit?` (view row, model column; null off the cells), `ui.cellTextRect(grid, at: row, for: col) ->
+    PlatformRect?` (the painted text's x and width after any ellipsis, the cell's y and height; window points).
+    `ui.anyOverlayOpen()` says whether any overlay is open.
   - *Double click*: a second press counts as one only on the same row and within 4 points of the first; a press on
     another row is a fresh single click (no `activate`; it arms or sweeps as a first press). `ui.list` likewise.
   - *Target*: a drag over the grid posts `dragOver` (x the view row, -1 off the rows; y and `ops` the offered
