@@ -45,9 +45,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
   the app's own drags (`dragEnter`, `dragOver`, `dragExit`, `drop` with the point, ⌥/⌘, the offered ops, the files and
   the in-app payload) and answers AppKit with the op `acceptDrag` last set; a drag the app began ends with `dragEnd`
   and the operation done. The hidden `NSTableView` drag source is gone: the content view is the source.
+- Grid middle truncation: `GridColumn { truncate: .middle }` cuts a too-wide cell in the middle, keeping the start and
+  the end with the extension whole when it fits (`quarte…al.pdf`, Finder's name column); the ellipsis sits where the
+  dropped glyphs did in visual order, so Arabic names cut the same way. The default stays `.end`.
 - Grid row looks and styled spans (spec 017 T13a, asked by Dalil): `ICells.rowLook(grid, at: row) -> i32` (default 0)
   takes an id from `ui.rowLook(grid, as: "cut")`. The kit looks are `proposed` (accent text), `unchanged` (dim),
-  `conflict` (danger text), `cut` (opacity 0.42, as Finder's cut items) and `hidden` (0.45, as Finder's hidden files).
+  `conflict` (danger text), `hidden` (opacity 0.5, as Finder's hidden files) and `cut` (0.3, a fainter ghost, so a
+  pending move never reads as a hidden file).
   A row's opacity fades its text and fill but not its selection. `ui.setRowLook(grid, at: id, to: GridRowLook { … })`
   styles an app look (text colour, fill, opacity). `ICells.spans(grid, at: row, for: col, to: ref found)` (default
   none) marks byte ranges of a cell's text as `CellSpan { start, end, look: .match | .strong | .danger }`. A match is
@@ -56,7 +60,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   as `text` is; tell the grid about a change with `cellsChanged` over the row's columns.
 - Grid tree rows (spec 017 R59, asked by Dalil): two `ICells` hooks with defaults, `depth(grid, at: row)` and
   `treeState(grid, at: row)` (`TreeState.leaf`, `collapsed`, `expanded`). The grid indents the first visible column
-  16 pt a level (`GridLook.indent`), draws a disclosure triangle (mirrored in RTL) and cuts the text after it. → / ←
+  16 pt a level (`GridLook.indent`), draws NSOutlineView's grey disclosure chevron (› ⌄, ‹ in RTL; `GridLook.disclosure`) and cuts the text after it. → / ←
   post `expand` / `collapse` (x row, y 0) or move to the first child / parent as NSOutlineView; ⌥→ / ⌥← post them with
   y 1 (all below); RTL swaps the arrows. A click on the triangle posts them without changing the selection. AX reads
   a row's level and disclosing through `ui.gridRowPlace` and `ui.gridRowExpanded`.
@@ -193,6 +197,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
+- Grid drop ring (spec 017 R60): inset 2 pt inside the body, clear of the scroll bars and rounded as the selection,
+  so the bars and the window edge no longer hide its end side (Finder's).
+- A split view in the window root or a column fills the room left (class `split`); it was content-height, its divider
+  a short stub.
 - macOS: pasting text that starts with U+FEFF kept the BOM: `clipboard()` reads the pasteboard's UTF-8 bytes
   (`dataForType:`), since `stringForType:` drops a leading BOM (Midad). A native test round-trips it through a private
   pasteboard.
