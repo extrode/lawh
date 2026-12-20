@@ -25,6 +25,15 @@ sections that apply; drop the empty ones rather than leaving them blank.
   row, model column) and `ui.cellTextRect(grid, at: row, for: col)` (the painted text's box after ellipsis);
   `GridDragZone.decideByDirection(column)` (off the name in that column, a sideways first move drags, a vertical one
   sweeps); `ui.anyOverlayOpen()`.
+- `MenuBar.addHelpMenu(for: command)` / `openHelpMenu()`: the Help menu, `NSApp.helpMenu` on macOS (AppKit's search
+  field), titled in the user's language.
+- `\,` in a `--keys` or UI script is a comma inside a step (`cmd-\,` sends ⌘,).
+- Keypad keys are named apart (Enter with ⌃⌥⌘ stays `cmd-return`): `kp-0`…`kp-9`, `kp-plus`, `kp-minus`, `kp-star`, `kp-slash`, `kp-dot`, `kp-equals`,
+  `kp-enter`, `kp-clear`. Plain, a keypad key types its character with `key` its name (a command bound to the name takes
+  it where no field does); with ⌘ or ⌃ it is the chord `cmd-kp-plus`.
+- `ui.setRowSkips(list, at: row, to: true)`: a list row (a section heading) the arrows, Home, End, Page keys and clicks
+  skip; it moves with `rowsChanged`.
+- Label class `danger`; a label has the class `empty` while its text is "", and `.collapse.empty` takes no room.
 - File context-menu actions on `Platform` (spec 011 R23–R26, asked by Dalil): `appsToOpen(path)` (`AppRef`: name,
   path, bundle id, `isDefault`; default first) and `openWith(paths, as: app)`; `share(paths, at: rect)`
   (`NSSharingServicePicker`); `services()` and `performService(name, for: paths)`; Finder tags `tags(path)` /
