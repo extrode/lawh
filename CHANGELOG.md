@@ -21,6 +21,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - More than one chord per command: `ui.commands.addChord(id, by: chord)` (`Command.alternates`, `Command.shortcuts()`;
   the menu shows the shortcut), `setGroup(id, to:)` and `ui.commands.all()` for a command list.
 - `EventKind.swipe` (`key` `left`/`right`): a trackpad swipe (`NSEventTypeSwipe`), headless step `swipe:left|right`.
+- Label truncation (spec 011 R6b, asked by Dalil): CSS `text-overflow: clip|ellipsis` (was unsupported) with
+  `white-space: nowrap` keeps a label on one line cut with "…" at its end; `ui.setTruncate(label, to:
+  .end|.middle|.none)` (`Truncation` gains `none`) cuts in the middle Finder-style, keeping the extension;
+  `ui.shownText(label)`.
 - Grid geometry for apps (spec 017, asked by Dalil): `ui.gridInset(grid)`, `ui.cellAt(grid, at: x, by: y)` (view
   row, model column) and `ui.cellTextRect(grid, at: row, for: col)` (the painted text's box after ellipsis);
   `GridDragZone.decideByDirection(column)` (off the name in that column, a sideways first move drags, a vertical one

@@ -53,6 +53,16 @@ struct UiText {
     /// The font size and line height (points) it was last shaped at.
     f64 size = 0.0
     f64 lineHeight = 0.0
+    /// The app's cut (`Ui.setTruncate`); null follows the CSS (`white-space: nowrap` + `text-overflow: ellipsis`).
+    Truncation? truncate = null
+    /// Shaped with an ellipsis (one line, cut at the end when too wide).
+    bool ellipsis = false
+    /// A middle cut (`Ui.cutMiddles`): its paragraph, shown instead while `cutOn`, made for content width `cutWidth`.
+    u32 cut = 0
+    bool cutShaped = false
+    bool cutOn = false
+    i32 cutWidth = -1
+    string shown = ""
 }
 
 /// How a label's text fits its content box, in points (`Ui.textFit`): the widest piece of it that cannot break, the
@@ -1727,6 +1737,24 @@ public struct Ui {
         let words = catalogs.resolve(value, for: locale).text
         setWords(node, to: words)
         table.setContentText(node, to: uiCopyText(value)) catch {} if fieldAt(node) < 0
+    }
+
+    /// Sets how label `label` fits a box too narrow for it: on one line cut with "…" at the `.end`, or in the `.middle`
+    /// keeping its start and end (the extension whole when it fits, Finder's file names), or `.none` (wraps as CSS
+    /// says). Overrides the CSS (`white-space: nowrap` with `text-overflow: ellipsis` is `.end`). No-op for no label.
+    public void setTruncate(ref this, NodeId label, to Truncation how) {
+        let i = textAt(label)
+        return if i < 0
+        texts[i].truncate = how
+        texts[i].changed = true
+    }
+
+    /// Label `label`'s text as the last frame drew it: its middle cut (`setTruncate(…, to: .middle)`) while one is
+    /// shown, else its whole text (an end cut is drawn from it). Empty for no label.
+    public string shownText(NodeId label) uses alloc {
+        let i = textAt(label)
+        return "" if i < 0
+        return texts[i].cutOn ? texts[i].shown.copy() : texts[i].content.copy()
     }
 
     /// Call after assigning `catalogs` or `locale` directly: every text shown or named from a `Text` is resolved again
@@ -4494,6 +4522,7 @@ public struct Ui {
         wantTicks(to: ref p)
         wakeSpinners(to: ref p)
         placeFields()
+        cutMiddles(through: ref p)
         placeText()
         placePictures()
         let f = pipeline.record(ref table, at: w, by: h, for: clear)
@@ -4881,13 +4910,20 @@ public struct Ui {
             let t = pipeline.styler.computed(texts[i].id).text
             let size = t.fontSize > 0.0 ? t.fontSize : 15.0
             let lh = uiLineHeight(t.lineHeight, at: size)
+            let how = texts[i].truncate ?? (t.whiteSpace == .noWrap && t.textOverflow == .ellipsis ? Truncation.end : Truncation.none)
+            let ellipsis = how != .none
             continue if texts[i].shaped && !texts[i].changed && size == texts[i].size && lh == texts[i].lineHeight
+                        && ellipsis == texts[i].ellipsis
+            let o = TextOptions { ellipsis: ellipsis }
             if texts[i].shaped {
-                measurer.reshape(texts[i].paragraph, to: texts[i].content, through: ref p, at: size, by: lh)
+                measurer.reshape(texts[i].paragraph, to: texts[i].content, through: ref p, at: size, by: lh, options: o)
             } else {
-                texts[i].paragraph = measurer.paragraph(texts[i].content, through: ref p, at: size, by: lh)
+                texts[i].paragraph = measurer.paragraph(texts[i].content, through: ref p, at: size, by: lh, options: o)
                 texts[i].shaped = true
             }
+            texts[i].ellipsis = ellipsis
+            texts[i].cutWidth = -1
+            texts[i].cutOn = false
             texts[i].changed = false
             texts[i].unplaced = true
             texts[i].size = size
@@ -4993,6 +5029,66 @@ public struct Ui {
         return -1
     }
 
+    /// Gives each label cut in the middle (`Truncation.middle`) and wider than its content box a paragraph of its start,
+    /// "…" and its end that fits (`GridPainter.middleCut`, at the shaper's cluster stops), shown by `placeText` instead;
+    /// a label that fits again shows its own. Reshapes only when the text or the box width changed.
+    void cutMiddles(ref this, through ref Platform p) uses alloc, console, suspend {
+        for i in 0..texts.length {
+            continue if !texts[i].shaped || (texts[i].truncate ?? Truncation.none) != .middle
+            let box = pipeline.layout.contentBox(ref table, for: texts[i].id)
+            continue if box.w == texts[i].cutWidth
+            texts[i].cutWidth = box.w
+            texts[i].unplaced = true
+            let h = texts[i].paragraph
+            let full = measurer.measure(h, for: Probe { inline: 0.0, mode: .maxContent }).inline
+            let ell = measurer.measure(h, for: Probe { inline: 0.0, mode: .minContent }).inline
+            texts[i].cutOn = false
+            continue if full <= f64(box.w) + 1.0
+            let bytes = texts[i].content.bytes
+            var adv = List<f64>()
+            var starts = List<bool>()
+            for b in 0..bytes.length {
+                adv.append(0.0)
+                starts.append(false)
+            }
+            for g in measurer.spans(h) {
+                continue if g.cluster < 0 || g.cluster >= bytes.length
+                adv[g.cluster] += g.advance
+                starts[g.cluster] = true
+            }
+            var run = GridRun {}
+            for b in bytes {
+                run.bytes.append(b)
+            }
+            var w = 0.0
+            for b in 0..bytes.length {
+                continue unless starts[b]
+                run.stops.append(b)
+                run.widths.append(w)
+                w += adv[b]
+            }
+            run.stops.append(bytes.length)
+            run.widths.append(w)
+            run.width = w
+            if let c = GridPainter.middleCut(run, for: f64(box.w) - ell) {
+                var sb = StrBuf(capacity: bytes.length + 3)
+                sb.append(texts[i].content[0..run.stops[c.head]])
+                sb.append("\u{2026}")
+                sb.append(texts[i].content[run.stops[c.tail]..bytes.length])
+                let shown = sb.finish()
+                texts[i].shown = shown.copy()
+                let o = TextOptions { ellipsis: true }
+                if texts[i].cutShaped {
+                    measurer.reshape(texts[i].cut, to: shown, through: ref p, at: texts[i].size, by: texts[i].lineHeight, options: o)
+                } else {
+                    texts[i].cut = measurer.paragraph(shown, through: ref p, at: texts[i].size, by: texts[i].lineHeight, options: o)
+                    texts[i].cutShaped = true
+                }
+                texts[i].cutOn = true
+            }
+        }
+    }
+
     /// Places the glyph runs of every text shaped since it was last placed, or in or under a node a layout pass of this
     /// frame changed.
     void placeText(ref this) uses alloc {
@@ -5003,8 +5099,8 @@ public struct Ui {
             continue if pipeline.hints.length > 0 && pipeline.layout.style(id).display == .none && hintLabel(id)
             texts[i].unplaced = false
             let at = pipeline.layout.contentBox(ref table, for: id)
-            pipeline.setRuns(ref table, for: id, to: measurer.place(texts[i].paragraph, at: at,
-                                                                    as: pipeline.styler.computed(id).text.color))
+            let h = texts[i].cutOn ? texts[i].cut : texts[i].paragraph
+            pipeline.setRuns(ref table, for: id, to: measurer.place(h, at: at, as: pipeline.styler.computed(id).text.color))
         }
     }
 
