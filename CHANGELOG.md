@@ -12,6 +12,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Text view gutter (spec 018 R26, asked by Dalil): a press on a line number selects the line with its break, a drag
+  selects by lines, ⇧-click extends by lines, and each press posts `gutterClick` (x the 0-based line, the press's
+  modifiers and clicks). `ui.setLineMarks(view, to: List<LineMark>)` draws info, warning and error dots and breakpoint
+  tags (or the mark's own colour) beside the numbers and keeps each mark on its line through edits (`ui.lineMarks`
+  reads them back); marks without numbers get a 16-point gutter. `ui.setFont(view, family:, size:)` sets the view's
+  font from code over the `text` part's style.
 - Tab bar (spec 011 R22, asked by Dalil): `ui.tabBar(to:)`, `addTab`, `setActiveTab`, `removeTab`, `tabs`; tabs with a
   title and a close × (shown on the active and hovered tab), shrink then scroll on overflow, drag to reorder; posts
   `tabSelect`, `tabClose` (× or middle click) and `tabMove`. Mirrored right to left. Look goldens `tabs-*`, `tooltip-*`.

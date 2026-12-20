@@ -2992,6 +2992,9 @@ public struct Ui {
             textViews[k].pending.append(c)
         }
         textViews[k].batches += 1
+        for i in 0..textViews[k].markAt.length {
+            textViews[k].markAt[i] = uiShiftMark(textViews[k].markAt[i], by: changes) if textViews[k].markAt[i] >= 0
+        }
         textViews[k].ed.selections.primary = 0 if after is not null
         let _ = textViews[k].ed.shifted(changes, as: after)
         textViews[k].snapping = true
@@ -3118,6 +3121,41 @@ public struct Ui {
         table.invalidate(node, by: .content) catch {}
     }
 
+    /// Sets text view `node`'s line marks (spec 018 R26), replacing the last list: each a dot at the gutter's start edge
+    /// in its kind's colour (info blue, warning yellow, error red) or a breakpoint tag behind the line number; `color`
+    /// with alpha above 0 replaces the kind's. `line` is 0-based in the text as the next frame finds it; from then the
+    /// view keeps each mark on its line through `textChanged` (lines inserted or removed above move it). A view with
+    /// marks and no line numbers shows a 16-point gutter for them. Does nothing for a node that is not a text view.
+    public void setLineMarks(ref this, NodeId node, to List<LineMark> marks) uses alloc {
+        let k = textViewAt(node)
+        return if k < 0
+        textViews[k].marks = marks.copy()
+        textViews[k].markAt.clear()
+        for _ in 0..marks.length {
+            textViews[k].markAt.append(-1)
+        }
+        textViews[k].dirty = true
+        table.invalidate(node, by: .content) catch {}
+    }
+
+    /// Text view `node`'s line marks as the last frame placed them (lines moved by edits); empty for any other node.
+    public List<LineMark> lineMarks(ref this, NodeId node) uses alloc {
+        let k = textViewAt(node)
+        return List<LineMark>() if k < 0
+        return textViews[k].marks.copy()
+    }
+
+    /// Sets text view `node`'s font from code (spec 018 R7), over the `text` part's style: `family` ("" keeps the
+    /// style's, "system-ui" the system font) and `size` in points (0 keeps the style's). The gutter's digits follow.
+    public void setFont(ref this, NodeId node, string family = "", f64 size = 0.0) uses alloc {
+        let k = textViewAt(node)
+        return if k < 0
+        textViews[k].fontFamily = family.copy()
+        textViews[k].fontSize = size > 0.0 ? size : 0.0
+        textViews[k].dirty = true
+        table.invalidate(node, by: .content) catch {}
+    }
+
     /// Whether text view `node` shows line numbers; false for any other node.
     public bool hasLineNumbers(NodeId node) {
         for v in textViews {
@@ -3140,9 +3178,11 @@ public struct Ui {
     bool gutterOf(ref this, i64 k, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
         // The font comes from the `text` part's computed style (spec 018 R7).
         let t = pipeline.styler.computed(textViews[k].text).text
-        let size = t.fontSize > 0.0 ? t.fontSize : 15.0
+        var size = t.fontSize > 0.0 ? t.fontSize : 15.0
+        size = textViews[k].fontSize if textViews[k].fontSize > 0.0
+        let family = textViews[k].fontFamily.bytes.length > 0 ? textViews[k].fontFamily : t.fontFamily
         let rows = f64(i64(uiLineHeight(t.lineHeight, at: size) + 0.5))
-        if textViews[k].port.setFont(uiFontFamily(t.fontFamily), at: size, by: rows > 0.0 ? rows : 1.0) {
+        if textViews[k].port.setFont(uiFontFamily(family), at: size, by: rows > 0.0 ? rows : 1.0) {
             textViews[k].ed.selections.size = size
             textViews[k].ed.selections.family = textViews[k].port.family
             textViews[k].dirty = true
@@ -3161,7 +3201,10 @@ public struct Ui {
                 textViews[k].digitAdvance = most
             }
             w = uiGutterWidth(source.lineCount(textViews[k].id), by: textViews[k].digitAdvance)
+        } else if textViews[k].marks.length > 0 {
+            w = 2.0 * textGutterPad
         }
+        resolveMarks(k, through: source)
         return false if w == textViews[k].gutterWidth && (textViews[k].gutterPlaced || w == 0.0)
         textViews[k].gutterWidth = w
         textViews[k].gutterPlaced = true
@@ -3190,18 +3233,45 @@ public struct Ui {
         return true
     }
 
-    /// Paints text view `k`'s line numbers (band `band`): each visible logical line's number, 1-based, on its first
-    /// row, its digits in cells as wide as the widest digit, flush to the gutter's end edge less the padding; nothing
-    /// with line numbers off.
+    /// Maps text view `k`'s line marks to lines: a mark not yet placed takes its line's start (the line clamped to the
+    /// text), a placed one the line holding its start, which `textChanged` shifted. A mark that moved repaints.
+    void resolveMarks(ref this, i64 k, through dyn ref ITextViewSource source) uses alloc {
+        let v = textViews[k].id
+        let count = source.lineCount(v)
+        for i in 0..textViews[k].marks.length {
+            if textViews[k].markAt[i] < 0 {
+                var line = textViews[k].marks[i].line
+                line = count - 1 if line > count - 1
+                line = 0 if line < 0
+                textViews[k].markAt[i] = source.lineStart(v, at: line)
+            }
+            var at = textViews[k].markAt[i]
+            let length = source.length(v)
+            at = length if at > length
+            let line = source.lineOf(v, at: at)
+            if line != textViews[k].marks[i].line {
+                textViews[k].marks[i].line = line
+                textViews[k].dirty = true
+            }
+        }
+    }
+
+    /// Paints text view `k`'s gutter (band `band`): each visible logical line's number, 1-based, on its first row, its
+    /// digits in cells as wide as the widest digit, flush to the gutter's end edge less the padding, and the app's line
+    /// marks (a dot at the start edge, a breakpoint tag behind the number, whose digits turn white). Nothing with line
+    /// numbers and marks off.
     void paintNumbers(ref this, i64 k, at Rect band, through dyn ref ITextViewSource source) uses alloc {
         var runs = List<GlyphRun>()
-        if textViews[k].numbered && textViews[k].digits.length == 10 {
+        var rects = List<RectPrim>()
+        let numbers = textViews[k].numbered && textViews[k].digits.length == 10
+        if numbers || (textViews[k].marks.length > 0 && textViews[k].gutterWidth > 0.0) {
             let gb = pipeline.layout.contentBox(ref table, for: textViews[k].gutterBand)
             let rtl = rtlAt(textViews[k].id)
             let color = pipeline.styler.computed(textViews[k].gutterText).text.color
             // The current line's number (a line holding a caret, while focused, as the band's tint) takes the text's
             // label colour, as Xcode's gutter does.
             let current = pipeline.styler.computed(textViews[k].text).text.color
+            let white = Rgba { r: 255, g: 255, b: 255, a: 255 }
             var caretLines = List<i64>()
             if uiSame(focused, as: textViews[k].id) {
                 for s in textViews[k].ed.selections.items {
@@ -3225,6 +3295,23 @@ public struct Ui {
                 for c in caretLines {
                     tint = current if c == line
                 }
+                for m in textViews[k].marks {
+                    continue if m.line != line
+                    let fill = m.color.a > 0 ? m.color : uiLineMarkColor(m.kind)
+                    if m.kind == LineMarkKind.breakpoint {
+                        // Xcode's tag: the gutter's width less a point each side, the row's height less a point.
+                        rects.append(RectPrim { rect: Rect { x: gb.x + 1, y: i32(y) + 1, w: gb.w - 2, h: i32(rh) - 2 }, fill: fill,
+                                                radius: 3, borderWidth: 0, border: fill })
+                        tint = white
+                    } else {
+                        // A dot of 6 points centred in the start padding, on the row's middle.
+                        let d = 6
+                        let cx = rtl ? gb.x + gb.w - i32(textGutterPad / 2.0) : gb.x + i32(textGutterPad / 2.0)
+                        rects.append(RectPrim { rect: Rect { x: cx - d / 2, y: i32(y + rh / 2.0) - d / 2, w: d, h: d }, fill: fill,
+                                                radius: d / 2, borderWidth: 0, border: fill })
+                    }
+                }
+                continue unless numbers
                 var digits = List<i64>()
                 var n = line + 1
                 while n > 0 {
@@ -3253,7 +3340,8 @@ public struct Ui {
                 runs.append(GlyphRun { font: u16(font), size: u16(textViews[k].port.size + 0.5), color: runColor, glyphs: glyphs.take() })
             }
         }
-        return if runs.length == 0 && !textViews[k].gutterPlaced
+        return if runs.length == 0 && rects.length == 0 && !textViews[k].gutterPlaced
+        pipeline.renderer.setRects(ref table, for: textViews[k].gutterText, to: move rects) catch {}
         pipeline.renderer.setRuns(ref table, for: textViews[k].gutterText, to: move runs) catch {}
     }
 
