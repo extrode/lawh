@@ -24,7 +24,7 @@ public enum TaskStatus {
 }
 
 /// A job for the executor. Generation 0 stops it. `deliver`: the job is not cut short by a cancel; it runs to its end
-/// and its result is sent, marked cancelled when it was (`Task.deliverCancelled`).
+/// and its result is sent, marked cancelled when it was (`Task.deliverCancelled`, `Task.takeCancelled`).
 public struct TaskJob<I> {
     public I? input
     public i64 generation
@@ -32,9 +32,10 @@ public struct TaskJob<I> {
     public bool deliver = false
 }
 
-/// A finished job. `value` is null when the work failed; `cancelled` when the job was cancelled before it finished.
-/// Only a task with `deliverCancelled` hands out a cancelled one (`take`): `value` is then what the work returned after
-/// it saw the cancel (`TaskProgress.isCancelled`), null if it returned nothing.
+/// A finished job. `value` is null when the work failed. `take` never hands out a cancelled one. `takeCancelled` hands
+/// out the jobs launched with `deliverCancelled` that were cancelled, replaced or closed, `cancelled` set: `value` is
+/// what the work returned, null if it returned nothing. It is a report of what the work did and undid, never a result;
+/// a job cancelled after it finished did everything, so `value` itself must say what was done.
 public struct TaskDone<O> {
     public i64 generation
     public O? value
@@ -72,7 +73,7 @@ public struct TaskProgress {
 struct RunningJob {
     i64 generation
     CancelSource cancel
-    /// The job runs to its end after a cancel and `take` hands out its result, marked cancelled.
+    /// The job runs to its end after a cancel and `takeCancelled` hands out its result, marked cancelled.
     bool deliver
     /// Shared with the scopes the job is registered with (`TaskScope`): running, cancelled by a scope, or taken.
     Arc<Atomic<i64>> state
@@ -106,11 +107,17 @@ public struct Task<I, O> {
     public i64 dropped = 0
     /// `cancel` was called with jobs up to this generation running: their results are dropped even if they finished.
     i64 cancelledThrough = 0
-    /// Jobs launched from now on are not cut short by a cancel: the work reads `TaskProgress.isCancelled`, returns what
-    /// it has (after undoing what it must), and `take` hands that out with `cancelled` set instead of dropping it. A
-    /// bound job of this kind holds its scope (`TaskScope.holding`) until `take` gets its result, as a critical one
-    /// does, but a scope's close still cancels it.
+    /// Jobs launched from now on (a queued input: when `take` launches it) are not cut short by a cancel, a `replace`
+    /// start or a scope's close: the work reads `TaskProgress.isCancelled`, returns what it has (after undoing what it
+    /// must), and `takeCancelled` hands that out with `cancelled` set instead of dropping it; `take` never does. A
+    /// bound job of this kind holds its scope (`TaskScope.holding`) until its result is taken, by `take` when it is
+    /// live, by `takeCancelled` when not, as a critical one does, but a scope's close still cancels it. Work that never
+    /// reads its cancel keeps a closing window open until it ends.
     public bool deliverCancelled = false
+    /// The cancelled results of delivering jobs `take` got and `takeCancelled` has not handed out, and the jobs' states:
+    /// each stays not taken, so its scopes hold, until `takeCancelled`.
+    List<TaskDone<O>> reports = List<TaskDone<O>>()
+    List<Arc<Atomic<i64>>> reportStates = List<Arc<Atomic<i64>>>()
     /// The total of the newest report `progress` returned (0: none).
     public i64 progressTotal = 0
     /// `bind`: the books of the scope each job registers with, and whether the jobs are critical.
@@ -215,8 +222,9 @@ public struct Task<I, O> {
         return false
     }
 
-    /// The jobs that finished, in completion order; never parks. A cancelled job's result is dropped, unless it was
-    /// launched with `deliverCancelled`: then it is handed out with `cancelled` set.
+    /// The live jobs that finished, in completion order, none of them cancelled; never parks. A cancelled, replaced or
+    /// closed job's result is dropped, unless the job was launched with `deliverCancelled`: then `takeCancelled` hands
+    /// it out.
     public List<TaskDone<O>> take(ref this) uses alloc, suspend {
         var finished = List<TaskDone<O>>()
         let total = count.value.load()
@@ -227,12 +235,13 @@ public struct Task<I, O> {
             var byScope = false
             var deliver = false
             var flagged = false
+            var state = Arc(Atomic(jobTaken))
             while i < running.length {
                 if running[i].generation == d.generation {
                     byScope = running[i].state.value.load() == jobCancelled
                     deliver = running[i].deliver
                     flagged = running[i].cancel.isCanceled
-                    running[i].state.value.store(jobTaken)
+                    state = running[i].state.share()
                     running.remove(from: i, until: i + 1)
                 } else {
                     i += 1
@@ -243,8 +252,16 @@ public struct Task<I, O> {
                 outcomeGeneration = d.generation
                 outcome = wasCancelled ? .cancelled : d.value is null ? .failed : .succeeded
             }
+            if deliver && wasCancelled {
+                // Its scopes hold until `takeCancelled` hands the report out.
+                d.cancelled = true
+                reports.append(move d)
+                reportStates.append(move state)
+                continue
+            }
+            state.value.store(jobTaken)
             if deliver {
-                d.cancelled = wasCancelled
+                d.cancelled = false
                 finished.append(move d)
                 continue
             }
@@ -276,6 +293,17 @@ public struct Task<I, O> {
             status = outcome
         }
         return finished
+    }
+
+    /// The cancelled results of jobs launched with `deliverCancelled`, in completion order, each with `cancelled` set,
+    /// as `take` got them: reports of what the work did and undid, never results to apply. Call it after each `take`
+    /// on such a task: a bound job's scopes hold (`TaskScope.holding`) until its report is handed out here.
+    public List<TaskDone<O>> takeCancelled(ref this) uses alloc {
+        for s in reportStates {
+            s.value.store(jobTaken)
+        }
+        reportStates.clear()
+        return reports.take()
     }
 
     /// The newest reported value when the version moved since the last call.
