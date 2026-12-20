@@ -542,7 +542,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   - **Row looks:** the optional `ICells.rowLook` gives each row a look id from `ui.rowLook(grid, "proposed")`, styled
     as `::part(row-proposed)` (one part name, as R24's cell looks), and cell looks style one cell
     (`::part(cell-conflict)`). The kit sheet defines `proposed` (the new name in the accent colour), `unchanged`
-    (dim), `conflict` (error colour) and `cut` and `hidden` (opacity 0.42 and 0.45).
+    (dim), `conflict` (error colour), `hidden` (opacity 0.5, Finder's hidden files) and `cut` (opacity 0.3: a ghost
+    fainter than hidden, as Explorer's cut items, so a pending move never reads as a hidden file).
     A row look's opacity fades the row's text and fill, not its selection or grid lines (Finder's cut items).
   - **Styled spans** (T13a, Dalil's ask): the optional `ICells.spans` marks byte ranges of a cell's text `match`
     (bold, accent: a find or filter hit), `strong` (bold) or `danger`, styled as `::part(span-<look>)`. The style goes
