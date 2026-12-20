@@ -167,6 +167,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Changed
+- Menus look like NSMenu (visual pass 2026-12-20): rows 22 pt; a `menuItem`'s shortcut is two columns, modifiers
+  (class `modifiers`) ending at a fixed-width key column (class `key`), so ⌘O and ⇧⌘R line up by key
+  (`Chord.parts` splits a chord); the title sits at the menu's start edge whatever its own direction (an Arabic title
+  starts at the left of a left-to-right menu); in a right-to-left menu titles are at the right and shortcuts, read
+  left to right, at the left.
 - `ImageFiles.decode` on macOS asks ImageIO for the embedded preview first (RAW, some JPEGs) and decodes the image itself
   only when the preview is smaller than the asked size.
 - Bayān pin moved to v0.5.7 (same tests, goldens, laws and perf budgets; no source change). Unblocks C callbacks (§18.1) for native drops.
