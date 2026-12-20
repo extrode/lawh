@@ -25,6 +25,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   cell | header | selection | selection-inactive | hover)`, so dark mode, high contrast and an app's
   `table.files::part(…)` rules apply, live; a width of 0 or a transparent fill turns a line, stripe or header fill
   off. `ui.setRowHeight(grid, to:)` (keeps the top row) and `ui.setGridFont(grid, size:)` zoom a grid live.
+  `ui.grid(…, by:)` may leave the row height out: it then derives from the font size (`uiGridRowHeight`, 20 at 13
+  points), so `setGridFont` alone changes it; a given height or `setRowHeight` wins (decision 015 #5).
   `ui.setClass(node, as:, to:)` changes a class live (restyles); a focused grid's focus ring has class `on-grid`.
 - Grid cell tooltips (asked by Dalil): `ICells.tooltip(grid, at: row, for: col)` ("" by default) is asked once when
   the pointer comes onto a cell, shown after the rest delay as other tooltips and published as the grid's AXHelp. A

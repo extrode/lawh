@@ -625,7 +625,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   `table.files::part(row-alt) { background-color: transparent }`. `border-block-end: none` (and `border`,
   `border-block-start`, `border-inline-start`, `border-inline-end`: `none`, a width, `solid`, a colour for the one
   `border-color`) compile too; `border-bottom` is physical and refused with the logical name (L013). Row height and text size are code: `ui.setRowHeight(grid, to:)`,
-  `ui.setGridFont(grid, size:)`.
+  `ui.setGridFont(grid, size:)`. The default row height derives from the font size (decision 015 #5:
+  `uiGridRowHeight`, 1.5 × the size rounded, 20 at 13 points), so `setGridFont` alone changes it; a height given to
+  `ui.grid(…, by:)` or `setRowHeight` wins.
 - R25 Light and dark themes, focus ring (spec 011 look 3.8), inactive-window selection color as `UiList`.
 - R40 **Hover.** Mouse moves are hit-tested against the grid's geometry (header cell, divider, row, cell; no node
   per cell) and set the hovered row (`.rows`) or cell (`.cells`) and the header's hovered column, for `:hover` rules
