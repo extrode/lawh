@@ -197,8 +197,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
-- Grid drop ring (spec 017 R60): inset 2 pt inside the body and rounded as the selection, so the window edge no
-  longer clips its right side (Finder's).
+- Grid drop ring (spec 017 R60): inset 2 pt inside the body, clear of the scroll bars and rounded as the selection,
+  so the bars and the window edge no longer hide its end side (Finder's).
 - A split view in the window root or a column fills the room left (class `split`); it was content-height, its divider
   a short stub.
 - macOS: pasting text that starts with U+FEFF kept the BOM: `clipboard()` reads the pasteboard's UTF-8 bytes
