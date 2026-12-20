@@ -179,7 +179,10 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   damage alone would redraw the whole body, about 1,500 cells, on every hover move and arrow key.
 - R7 **Truncation.** A cell's text never draws outside its cell: text wider than the cell (less padding) is cut
   at a grapheme boundary and ends in an ellipsis on its end edge, so no per-cell clip is needed; the band clips the
-  partly shown edge cells. Single line only: a line break in cell text shows as a space.
+  partly shown edge cells. Single line only: a line break in cell text shows as a space. A column with
+  `truncate: .middle` (Finder's name column) cuts in the middle instead, keeping the start and the end, the
+  extension whole when it fits in the room (`quarte…al.pdf`); the ellipsis sits where the dropped glyphs did in
+  visual order, so Arabic names cut the same way.
 - R41 **Streaming appends.** `rowsChanged(grid, from: rowCount, by: k)` appends `k` rows: the scroll offset, the
   selection and the window's cached cells stay; only the scroll range and the rows that entered the window change.
   Appending 1,000 rows a second to a 1M-row grid drops no frame. Keeping the view pinned to the bottom is the app's
@@ -539,7 +542,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   - **Row looks:** the optional `ICells.rowLook` gives each row a look id from `ui.rowLook(grid, "proposed")`, styled
     as `::part(row-proposed)` (one part name, as R24's cell looks), and cell looks style one cell
     (`::part(cell-conflict)`). The kit sheet defines `proposed` (the new name in the accent colour), `unchanged`
-    (dim), `conflict` (error colour) and `cut` and `hidden` (opacity 0.42 and 0.45).
+    (dim), `conflict` (error colour), `hidden` (opacity 0.5, Finder's hidden files) and `cut` (opacity 0.3: a ghost
+    fainter than hidden, as Explorer's cut items, so a pending move never reads as a hidden file).
     A row look's opacity fades the row's text and fill, not its selection or grid lines (Finder's cut items).
   - **Styled spans** (T13a, Dalil's ask): the optional `ICells.spans` marks byte ranges of a cell's text `match`
     (bold, accent: a find or filter hit), `strong` (bold) or `danger`, styled as `::part(span-<look>)`. The style goes
@@ -637,12 +641,12 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   as with sort (R18), and answers `expand` / `collapse` by inserting or removing the rows under it (`rowsChanged`).
   Once a row asked has a depth or a disclosure the grid draws as a tree for the window's life: in the first visible
   column every row gets `depth × indent` from the start edge, then a disclosure box one indent wide (`GridLook.indent`,
-  16 pt as NSOutlineView), a triangle in it unless a leaf (pointing in the reading direction collapsed, down
-  expanded, mirrored in RTL), and the cell text after it, cut with the ellipsis to the room left (R7). In `.rows`
+  16 pt as NSOutlineView), a chevron in it unless a leaf (NSOutlineView's: › collapsed, ⌄ expanded, ‹ in RTL; grey,
+  `GridLook.disclosure`, AppKit's secondary label colour; the selection's text colour on a selected row), and the cell text after it, cut with the ellipsis to the room left (R7). In `.rows`
   mode → on a collapsed row posts `expand` (x row, y 0), on an expanded one moves to its first child; ← on an
   expanded row posts `collapse`, on a collapsed row or a leaf moves to its parent; ⌥→ and ⌥← post `expand` and
   `collapse` with y 1 (all below); RTL swaps the arrows (decision 012, the Mac convention). The keys are read on the
-  next frame, through the frame's `ICells` (a walk up to the parent, only on the key). A click on the triangle posts
+  next frame, through the frame's `ICells` (a walk up to the parent, only on the key). A click on the chevron posts
   `expand` or `collapse` (⌥ for all below) and leaves the selection. AX: `ui.gridRowPlace` gives a row's depth as
   AXDisclosureLevel and `ui.gridRowExpanded` its AXDisclosing, from the window cache (the AXRow records of T23b
   publish them). A flat grid asks the two hooks only for the first visible column's entered cells and keeps its
