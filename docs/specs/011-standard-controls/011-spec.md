@@ -67,6 +67,10 @@ Standard set
   the user asks for and accepts an app-adjusted offset back without visible jitter). Also in M2, with the shared
   overlay/popup facility they need (owner, 2026-12-11, for Midad's single-file editor): menu bar (native on macOS),
   context menu, dialog/alert, native open/save panels.
+- R6b Label truncation (2026-12-21, Dalil's ask): `white-space: nowrap` with `text-overflow: ellipsis` keeps a label
+  on one line cut with "…" at its end; `ui.setTruncate(label, to: .end|.middle|.none)` overrides the CSS, `.middle`
+  keeping the start and the end, the extension whole when it fits (grid's `Truncation.middle` cut).
+  `ui.shownText(label)` gives the text as drawn.
 - R6a Image files (2026-12-20, Dalil's ask): `ImageFiles.decode(path, at: w, by: h)` (kit.platform) gives RGBA8
   premultiplied pixels of a file down-sampled (never up) to fit `w` by `h`, upright by its EXIF orientation, or an
   error (`size`, `open`, `decode`, `unsupported`). macOS decodes with ImageIO's thumbnail call straight at that size
