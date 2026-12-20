@@ -12,6 +12,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Grid drag zone (spec 017 R60, Dalil): `ui.setGridDragZone(grid, to: .anywhere | .selected | .selectedOrName(col))`,
+  default `.selectedOrName(0)`: only a press on a selected row or the first column's name arms a drag out; a press
+  elsewhere, below the rows or past the columns sweeps a range with Finder's marquee and edge autoscroll. Fixes the
+  press-and-sweep selection lost with `setGridDrags` on.
 - Tab bar (spec 011 R22, asked by Dalil): `ui.tabBar(to:)`, `addTab`, `setActiveTab`, `removeTab`, `tabs`; tabs with a
   title and a close × (shown on the active and hovered tab), shrink then scroll on overflow, drag to reorder; posts
   `tabSelect`, `tabClose` (× or middle click) and `tabMove`. Mirrored right to left. Look goldens `tabs-*`, `tooltip-*`.
@@ -207,6 +211,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
+- Grid and list: a quick press on another row after a click (or more than 4 points away) is a single click, not a
+  double click: no `activate`/`open` on the second row.
 - Text view in `ui-monospace` on macOS: text SF Mono lacks (Arabic, CJK) falls back as in the system font (SF Arabic,
   PingFang) at its own advances, as Xcode sets it; SF Mono's own fallback (Courier New) spaced Arabic out letter by
   letter. While the view has focus, the caret line's gutter number takes the label colour (visual pass 2026-12-20).
