@@ -113,8 +113,12 @@ Menu bar
   `ui.setTooltip(node, to: text)` shows a tip after the pointer rests on the node about 1 s (at once within 0.5 s of
   the last tip closing), below the pointer, flipped and shifted to stay in the window, mirrored right to left; it
   closes on move-out, press, key, scroll and focus loss. The text is the node's AXHelp.
-- R22 Tab bar (asked by Dalil, D5; not built yet): tabs with title, close × (on hover or the active tab), overflow,
-  drag to reorder (`tabMove`), middle click closes (`tabClose`), click selects (`tabSelect`), RTL mirrored.
+- R22 Tab bar (asked by Dalil, D5): `ui.tabBar(to: parent)`, `addTab(title, to: bar, at:)`, `setActiveTab`,
+  `removeTab`, `tabs`. A tab (role tab, AXSelected when active) holds its title and a close × the look shows on the
+  active and the hovered tab (Safari, Finder). Tabs share the bar and shrink to a minimum width, then the strip
+  scrolls (a scroll over the bar; making a tab active brings it into view). A click selects and posts `tabSelect`,
+  the × or a middle click posts `tabClose` (the app removes the tab), a drag moves it and posts `tabMove` (`x` new
+  index, `y` old). Order and hit tests are logical, so a right-to-left bar mirrors. ⌘⇧[ and ⌘⇧] are app commands.
 
 Accessibility
 - R11 Accessibility data is modelled as capabilities (toggle, value, range, expand/collapse, selection, position in a
