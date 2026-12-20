@@ -213,6 +213,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Fixed
 - Grid and list: a quick press on another row after a click (or more than 4 points away) is a single click, not a
   double click: no `activate`/`open` on the second row.
+- macOS: an in-app drag the app has not answered yet is offered **move** (no "+"), not copy, as Finder.
 - Text view in `ui-monospace` on macOS: text SF Mono lacks (Arabic, CJK) falls back as in the system font (SF Arabic,
   PingFang) at its own advances, as Xcode sets it; SF Mono's own fallback (Courier New) spaced Arabic out letter by
   letter. While the view has focus, the caret line's gutter number takes the label colour (visual pass 2026-12-20).
