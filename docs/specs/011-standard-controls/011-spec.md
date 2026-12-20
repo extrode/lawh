@@ -76,6 +76,8 @@ Standard set
   `serveCompute`), one load per image node (a new one cancels the old), bound to a view's `TaskScope` (closing it
   drops the loads), and `apply` adds each picture and sets it on its node, freeing the node's previous one. `ui.removeImage(id)`
   frees a picture; its id is never reused and a node still showing it draws nothing.
+- R6a+ `Platform.backingScale()` gives device pixels per point (1.0 headless): apps multiply a node's points by it for the sizes they pass
+  to `decode` and `icon`.
 - R6b File icons: `ImageFiles.icon(pathOrType, at: px, byType:)` is NSWorkspace's `iconForFile:` or
   `iconForContentType:` (a UTI, else a filename extension) drawn at `px` pixels from the best representation; the
   stand-in is a flat square. `FileIcons` (kit.ui.control) stores each (key, size) once in the window's image store,

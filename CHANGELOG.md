@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- `Platform.backingScale()`: device pixels per point of the window's display (1.0 headless and on the fake backend), to
+  turn a node's points into pixels for `ImageFiles.decode` and `ImageFiles.icon`; documented beside `decode`.
 - Freeing window images (spec 011 R6a, asked by Dalil): `ui.removeImage(id)` frees a picture's pixels; its id is never
   reused and a node still showing it draws nothing. `ui.imageCount()`, `ui.imageBytes()` and `ui.imageOf(node)` read the
   store. `ImageLoader` frees a node's previous picture when a new one lands, those of nodes gone from the tree
