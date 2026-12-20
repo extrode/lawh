@@ -136,15 +136,18 @@ show the result. Each app built on Lawh would discover this on its own, after it
   - The work reads its job's cancel as `progress.isCancelled`: one atomic load of the job's `CancelSource`, no
     allocation, the same on a fiber (`serve`) and on the compute pool (`serveCompute`). It is set by `Task.cancel`,
     a `replace` start and a scope's close (R8); a critical job is never cancelled by a close, so it never sees one.
-  - Opt-in, per task: `deliverCancelled = true` before `start`. Such a job is not cut short: it runs until its work
-    returns (on a fiber its waits are no longer cancel points, so it
-    polls the flag), and `take` hands out its result with `TaskDone.cancelled` set, `value` being what the work returned
-    (null: nothing). An uncancelled one comes back with `cancelled` false, so `cancelled` alone tells "finished" from
-    "cancelled but returned". Status goes `.cancelled` as before. A bound one holds its scope (`holding`) until
-    taken, as a critical job does, so a closing window waits for the rollback; a close still cancels it. Default
-    off: a cancelled job's result is dropped, as before. Law L032 reads "returned by `take`" for tasks without the
-    option; with it, a cancelled job's result comes back only marked, a report of what was undone, never a result to
-    apply.
+  - Opt-in, per job: `deliverCancelled = true` before `start` (a queued input reads it when `take` launches it).
+    Such a job is not cut short: it runs until its work returns (on a fiber its waits are no longer cancel points,
+    so it polls the flag). A live one comes back from `take`, `cancelled` false. One that was cancelled, replaced or
+    closed comes back from `takeCancelled()` instead, never from `take`, with `TaskDone.cancelled` set and `value`
+    being what the work returned (null: nothing). `cancelled` does not say how much was done: a job cancelled after
+    it finished did everything, so the value must carry what was done and undone. Status goes `.cancelled` as
+    before. A bound one holds its scope (`holding`) until taken, by `take` or `takeCancelled`, as a critical job
+    does, so a closing window waits for the rollback; a close still cancels it. Default off: a cancelled job's
+    result is dropped, as before. Law L032 holds unchanged for `take`; the reports are its stated exception, never a
+    result to apply.
+  - Liveness: a delivering job on a fiber has no cancel points, so work that never polls `isCancelled` holds a
+    closing window (behind the busy sheet) until it ends on its own.
   - Progress may carry a total: `report(done, total: n)` (0 or `report(done)`: none). The UI reads the total of
     the newest value `progress()` returned as `progressTotal`. The value and the total are two atomics: a total that
     changes mid-run can meet the value reported just before it for one frame.
@@ -162,7 +165,8 @@ show the result. Each app built on Lawh would discover this on its own, after it
   never partial, and the window closes after the save ends.
 - R9: given a list of 100,000 rows, first show, a scroll burst, typing and resize each stay within the R1 budget.
 - R13: given a work loop that checks its cancel and a task with `deliverCancelled`, when it is cancelled mid-run,
-  then its result is handed out marked cancelled; without the option it is dropped; a critical job never sees one.
+  then its result is handed out by `takeCancelled`, marked cancelled, and never by `take`; without the option it is
+  dropped; a critical job never sees one.
 - R11: given a 2 s task under the test scheduler, the test finishes in under 100 ms of wall time.
 
 ## Law candidates
