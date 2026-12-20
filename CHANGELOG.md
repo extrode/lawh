@@ -145,6 +145,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Changed
+- Bayān pin moved to v0.5.7 (same tests, goldens, laws and perf budgets; no source change). Unblocks C callbacks (§18.1) for native drops.
 - Text view (decision 014): a tab on a soft-wrapped row reaches the next stop counted from that row's start edge
   (left for LTR, right for RTL), as NSTextView, not from the line's start.
 - The grid's public API takes and gives model columns, as its events do: `focusCell`, `scrollToCell`, and a

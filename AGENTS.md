@@ -106,7 +106,7 @@ When the whole tasklist is done: summarise it into `CHANGELOG.md` under `## [Unr
 - Shared board: `~/Developer/ikhbat.org/coordination.md`. Read it at session start and after each merge. An ask to
   another repo goes there as one line: date, from → to, what, why, blocking or not. The owning session moves the
   line to "taken" or "done" with its branch name.
-- Lawh builds against a pinned Bayān: **tag `v0.5.6`** (`scripts/install-bayan.sh`). Moving the pin is a deliberate
+- Lawh builds against a pinned Bayān: **tag `v0.5.7`** (`scripts/install-bayan.sh`). Moving the pin is a deliberate
   commit, made after that version's own tests pass.
 
 ## Rules
