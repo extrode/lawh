@@ -297,6 +297,7 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-20 Visual pass: `cut` and `hidden` row looks render identically (same opacity).
 - 2026-12-20 Visual pass: tree disclosure is a solid black triangle; NSOutlineView draws a grey chevron (› ⌄).
 - 2026-12-20 Visual pass: grid long names cut at the end (`name.d…`); Finder truncates in the middle and keeps the extension.
-- 2026-12-20 Visual pass: grid draws vertical column lines through body and selection, square full-width selection; Finder list view has neither (inset rounded selection).
 - 2026-12-20 Visual pass: a grid as a palette list in a top modal shows a header, a scroll bar and cuts its second column; a palette needs a headerless, fit-to-width list (no grid option for it?).
 - 2026-12-20 Visual pass: a split view in the window root is content-height, so its divider is a short stub (no default fill); check the sheet's split sizing.
+
+- 2026-12-20 Grid `.rows` selection is inset 4 pt, not NSTableView's 10 pt: the columns would need the same inset (geometry, hit testing) so the first column's text stays on the selection.

@@ -167,6 +167,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
 
 ### Changed
+- A `.rows` grid looks like Finder's list view (visual pass 2026-12-20): no grid lines in the body (alternating rows
+  part the rows, the header keeps its dividers) and the selection, and the cursor ring, an inset rounded rect
+  (`GridLook.selectionInset` 4 pt, `selectionRadius` 5 pt), one per run of adjacent selected rows. `.cells` grids keep
+  their lines. Display-list goldens (grid paint LTR, tree, row looks) updated for it.
 - Menus look like NSMenu (visual pass 2026-12-20): rows 22 pt; a `menuItem`'s shortcut is two columns, modifiers
   (class `modifiers`) ending at a fixed-width key column (class `key`), so ⌘O and ⇧⌘R line up by key
   (`Chord.parts` splits a chord); the title sits at the menu's start edge whatever its own direction (an Arabic title
