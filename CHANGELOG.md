@@ -15,8 +15,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Tab bar (spec 011 R22, asked by Dalil): `ui.tabBar(to:)`, `addTab`, `setActiveTab`, `removeTab`, `tabs`; tabs with a
   title and a close × (shown on the active and hovered tab), shrink then scroll on overflow, drag to reorder; posts
   `tabSelect`, `tabClose` (× or middle click) and `tabMove`. Mirrored right to left. Look goldens `tabs-*`, `tooltip-*`.
-- Grid: `ui.setGridHeader(grid, shown: false)` hides the header row, and `GridColumn.fill` widens the last shown column
-  to the grid's width: together a palette's (or source list's) list, headerless and fit to its width, with no
+- Grid: `ui.setGridHeader(grid, shown: false)` hides the header row, and `GridColumn.fill` widens or narrows the last
+  shown column (not under its `minWidth`) to fit the grid's width: together a palette's (or source list's) list, headerless and fit to its width, with no
   horizontal bar (visual pass 2026-12-20). A grid, not `ui.list`, since a palette row has match spans and a shortcut
   column.
 - Testkit: `ui.middleClick(target)` and the `middle-click:` step.
