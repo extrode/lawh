@@ -179,7 +179,10 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   damage alone would redraw the whole body, about 1,500 cells, on every hover move and arrow key.
 - R7 **Truncation.** A cell's text never draws outside its cell: text wider than the cell (less padding) is cut
   at a grapheme boundary and ends in an ellipsis on its end edge, so no per-cell clip is needed; the band clips the
-  partly shown edge cells. Single line only: a line break in cell text shows as a space.
+  partly shown edge cells. Single line only: a line break in cell text shows as a space. A column with
+  `truncate: .middle` (Finder's name column) cuts in the middle instead, keeping the start and the end, the
+  extension whole when it fits in the room (`quarte…al.pdf`); the ellipsis sits where the dropped glyphs did in
+  visual order, so Arabic names cut the same way.
 - R41 **Streaming appends.** `rowsChanged(grid, from: rowCount, by: k)` appends `k` rows: the scroll offset, the
   selection and the window's cached cells stay; only the scroll range and the rows that entered the window change.
   Appending 1,000 rows a second to a 1M-row grid drops no frame. Keeping the view pinned to the bottom is the app's

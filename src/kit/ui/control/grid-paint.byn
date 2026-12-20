@@ -69,6 +69,12 @@ public struct GridLook {
     public f64 scale = 1.0
 }
 
+/// A middle cut's grapheme stops (`GridPainter.middleCut`): the text `..<head` and `tail..` is kept.
+struct GridMiddleCut {
+    i64 head
+    i64 tail
+}
+
 /// What a grid's paint reads besides the window, the geometry, the selection and the look.
 public struct GridPaintState {
     public GridMode mode = GridMode.rows
@@ -83,6 +89,8 @@ public struct GridPaintState {
     public List<i64> titles = List<i64>()
     /// Per display column: the sort mark its header draws (`GridColumn.sort`, R18).
     public List<SortMark> marks = List<SortMark>()
+    /// Per display column: where its cells cut a text too wide (`GridColumn.truncate`); none for `.end`.
+    public List<Truncation> truncations = List<Truncation>()
     /// The ellipsis, shaped once (`GridPaint.ellipsis`).
     public List<ShapedGlyph> ellipsis = List<ShapedGlyph>()
     /// The row looks by id (`ui.rowLook`, T13a); empty paints every row plain.
@@ -362,8 +370,9 @@ struct GridPainter {
                     let mark = selected ? look.selectedText : look.disclosure
                     cell = disclosure(cell, by: w.depth(r), as: w.treeState(r), for: GridPainter.faded(mark, by: o), through: geo)
                 }
+                let middle = d < st.truncations.length && st.truncations[d] == .middle
                 text(w.runs.entries[k], at: cell, end: end, center: center, as: GridPainter.faded(color, by: o), through: geo, from: st,
-                     by: spans.span, selected: selected, opacity: o)
+                     by: spans.span, selected: selected, opacity: o, middle: middle)
             }
         }
     }
@@ -429,6 +438,38 @@ struct GridPainter {
         return c if o >= 1.0
         let k = o <= 0.0 ? 0.0 : o
         return Rgba { r: c.r, g: c.g, b: c.b, a: u8(f64(c.a) * k + 0.5) }
+    }
+
+    /// A middle cut of `run` into `room` points (`Truncation.middle`): the grapheme stops `head` and `tail` (head <=
+    /// tail) whose text `..<head` and `tail..` fits. The tail takes half the room, or the extension (from the last `.`
+    /// after the first grapheme) if wider and it fits in the room; the head takes what is left. Null when nothing need
+    /// go or no stop pair fits.
+    static GridMiddleCut? middleCut(GridRun run, for f64 room) {
+        let n = run.stops.length - 1
+        return null if n < 2 || room <= 0.0
+        var tailRoom = room / 2.0
+        var i64 dot = -1
+        for i in 1..n {
+            let b = run.stops[i]
+            dot = i if b < run.bytes.length && run.bytes[b] == 46
+        }
+        if dot > 0 {
+            let ext = run.width - run.widths[dot]
+            tailRoom = ext if ext > tailRoom && ext <= room
+        }
+        // the tail: the most graphemes from the end that fit in `tailRoom`
+        var tail = n
+        while tail > 1 && run.width - run.widths[tail - 1] <= tailRoom {
+            tail -= 1
+        }
+        let tw = run.width - run.widths[tail]
+        var i64 head = 0
+        for i in 0..tail {
+            break if run.widths[i] + tw > room
+            head = i
+        }
+        return null if head >= tail
+        return GridMiddleCut { head: head, tail: tail }
     }
 
     /// The index of the first span holding byte `at`; -1 for none.
@@ -523,7 +564,7 @@ struct GridPainter {
     /// `spans` (T13a) colour and embolden the glyphs whose source bytes they hold, in whatever visual order and cut;
     /// the ellipsis takes `color`. Bold is synthetic: each glyph drawn again a hair to the right, so no width changes.
     void text(ref this, GridRun run, at Rect cell, bool end, bool center, as Rgba color, through GridGeometry geo, from GridPaintState st,
-              by ReadOnlySpan<CellSpan> spans, bool selected = false, f64 opacity = 1.0) uses alloc {
+              by ReadOnlySpan<CellSpan> spans, bool selected = false, f64 opacity = 1.0, bool middle = false) uses alloc {
         let pad = look.padding
         let avail = f64(cell.w) - 2.0 * pad
         return if avail <= 0.0 || run.glyphs.length == 0
@@ -545,30 +586,59 @@ struct GridPainter {
                 ell += g.advance
             }
             return if ell > avail
-            // keep the longest logical prefix of whole graphemes that fits with the ellipsis, in visual order
-            var i64 keep = 0
-            for i in 0..run.stops.length {
-                break if run.widths[i] + ell > avail
-                keep = i
-            }
-            let last = run.stops.length > 0 ? run.stops[keep] : i64(0)
-            if run.rtl {
-                for g in st.ellipsis {
-                    placed.append(g)
+            let cut = middle && !run.cut && run.stops.length > 2 ? GridPainter.middleCut(run, for: avail - ell) : null
+            if let m = cut {
+                // keep graphemes `..<head` and `tail..`, the ellipsis where the first dropped glyph sat (visual order)
+                let hb = run.stops[m.head]
+                let tb = run.stops[m.tail]
+                var put = false
+                for g in run.glyphs {
+                    let kept = g.cluster < hb || g.cluster >= tb
+                    if !kept && !put {
+                        e0 = placed.length
+                        for q in st.ellipsis {
+                            placed.append(q)
+                        }
+                        e1 = placed.length
+                        put = true
+                    }
+                    placed.append(g) if kept
                 }
-                e1 = placed.length
-            }
-            for g in run.glyphs {
-                placed.append(g) if g.cluster < last
-            }
-            if !run.rtl {
-                e0 = placed.length
-                for g in st.ellipsis {
-                    placed.append(g)
+                if !put {
+                    e0 = placed.length
+                    for q in st.ellipsis {
+                        placed.append(q)
+                    }
+                    e1 = placed.length
                 }
-                e1 = placed.length
+                width = run.widths[m.head] + (run.width - run.widths[m.tail]) + ell
             }
-            width = (run.stops.length > 0 ? run.widths[keep] : 0.0) + ell
+            if cut is null {
+                // keep the longest logical prefix of whole graphemes that fits with the ellipsis, in visual order
+                var i64 keep = 0
+                for i in 0..run.stops.length {
+                    break if run.widths[i] + ell > avail
+                    keep = i
+                }
+                let last = run.stops.length > 0 ? run.stops[keep] : i64(0)
+                if run.rtl {
+                    for g in st.ellipsis {
+                        placed.append(g)
+                    }
+                    e1 = placed.length
+                }
+                for g in run.glyphs {
+                    placed.append(g) if g.cluster < last
+                }
+                if !run.rtl {
+                    e0 = placed.length
+                    for g in st.ellipsis {
+                        placed.append(g)
+                    }
+                    e1 = placed.length
+                }
+                width = (run.stops.length > 0 ? run.widths[keep] : 0.0) + ell
+            }
             // a cut run sits on its own start edge, the ellipsis on its end edge (its logical end)
             atEnd = geo.rtl != run.rtl
             centered = false
