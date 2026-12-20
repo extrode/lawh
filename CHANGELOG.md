@@ -18,6 +18,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
   (an `NSAccessibilityElement` subclass, `LawhAxTextElement`) answers AXLineForIndex, AXRangeForLine,
   AXStringForRange and AXBoundsForRange from the published table alone (`PlatformAxLines`). `Platform.axActive()`
   says whether VoiceOver, Switch Control or an accessibility client is on (the fake: `fakeAxActive`).
+- Grid rows and cells for VoiceOver (spec 017 T23b, asked by Dalil): the grid publishes AXTable (AXOutline as a
+  tree) with AXRowCount for all rows, an AXRow per row in the window and its overscan (virtualized: never N records)
+  with AXSelected and its disclosure level, an AXCell per cell with its text, column and row index, the column titles
+  under a header group, the table's AXSelectedRows, and the active row (or cell in `.cells` mode) as the focused
+  element. A cell's AXHelp is its `ICells.tooltip`, asked per cell in the window only while `Platform.axActive()`;
+  the grid no longer takes the hovered cell's tip as its own AXHelp.
 - A single-line field scrolls horizontally to its caret (spec 011 R6, asked by Dalil), as NSTextField: the caret stays
   in view, 4 points from the edge, when typing, arrowing, after `ui.selectRange`/`ui.selectAll` and dragging a
   selection past the edge; a field without focus shows its start (the right edge of right-to-left text). Clicks map

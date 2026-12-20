@@ -192,6 +192,15 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   N; the AX events of T23a handled as focus and selection moves that scroll; notes posted after the window moved.
   Decide with the owner: amend L019 or L039 alone. Proves R31, R32, R33 (headless: a scripted VO-↓ from the last
   window row reaches row N−1 of a 1M grid), R42 notes, L039 (AX dump vs the counting fake).
+  Note 2026-12-21 (records part done, `grid-access.byn`, `tests/control-grid-access.test.byn`): the grid publishes
+  AXTable (AXOutline as a tree) with AXRowCount = N, an AXRow per held row (window plus overscan) with AXIndex,
+  AXSelected and AXDisclosureLevel/AXExpanded, an AXCell per held cell with its text, AXRowIndexRange and
+  AXColumnIndexRange, the titles under a header AXGroup, and the active row (`.cells`: cell) as the focused element.
+  The macOS sink keeps the table's AXSelectedRows from its rows' AXSelected. A cell's AXHelp is `ICells.tooltip`,
+  asked per held cell only while `Platform.axActive()`; the grid's own AXHelp (the hovered cell's tip) is gone.
+  Records are keyed `(grid slot, row, display column)` with bit 62 set. Still open: T23a's table attributes
+  (AXColumns, AXColumnHeaderUIElements, AXVisibleRows, AXSelectedCells) and the way back (VO moves and AXSelected/
+  AXFocused sets past the window), so the R31–R33 proof waits; no screen check yet (T24).
 - [ ] T24 **screen** VoiceOver hands-on (person): the spec's "Hands-on" item 5, notes in `benchmarks/reports/`.
 
 ## Phase 5 — Parity and Dalil
