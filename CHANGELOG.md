@@ -40,6 +40,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   cell | header | selection | selection-inactive | hover)`, so dark mode, high contrast and an app's
   `table.files::part(…)` rules apply, live; a width of 0 or a transparent fill turns a line, stripe or header fill
   off. `ui.setRowHeight(grid, to:)` (keeps the top row) and `ui.setGridFont(grid, size:)` zoom a grid live.
+  `ui.grid(…, by:)` may leave the row height out: it then derives from the font size (`uiGridRowHeight`, 20 at 13
+  points), so `setGridFont` alone changes it; a given height or `setRowHeight` wins (decision 015 #5).
   `ui.setClass(node, as:, to:)` changes a class live (restyles); a focused grid's focus ring has class `on-grid`.
 - Grid cell tooltips (asked by Dalil): `ICells.tooltip(grid, at: row, for: col)` ("" by default) is asked once when
   the pointer comes onto a cell, shown after the rest delay as other tooltips and published as the grid's AXHelp. A
@@ -108,7 +110,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   dropped glyphs did in visual order, so Arabic names cut the same way. The default stays `.end`.
 - Grid row looks and styled spans (spec 017 T13a, asked by Dalil): `ICells.rowLook(grid, at: row) -> i32` (default 0)
   takes an id from `ui.rowLook(grid, as: "cut")`. The kit looks are `proposed` (accent text), `unchanged` (dim),
-  `conflict` (danger text), `hidden` (opacity 0.5, as Finder's hidden files) and `cut` (0.3, a fainter ghost, so a
+  `conflict` (danger text), `hidden` (opacity 0.5, as Finder's hidden files) and `cut` (0.42, a fainter ghost, so a
   pending move never reads as a hidden file).
   A row's opacity fades its text and fill but not its selection. `ui.setRowLook(grid, at: id, to: GridRowLook { … })`
   styles an app look (text colour, fill, opacity). `ICells.spans(grid, at: row, for: col, to: ref found)` (default
@@ -234,8 +236,15 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `testdata/perf/budgets.txt`. Headless: 30 gallery runs of 500 typed frames on `UiTest.fake` (peak memory, time),
   `Pipeline.frame` of 1,000 nodes and the input bench. Native: a driven gallery window of 3,103 events (peak
   footprint, wall time, leaked bytes per event). `tools/budget` gains `gallery <runs> <frames> [typing]`.
+- Finder's drag operation (decision 015 7b): `ui.dropOperation(e, to: dir)` answers a grid's `dragOver` with move
+  when the dragged files are on `dir`'s volume, copy with the "+" when not, ⌥ forcing copy and ⌘ move
+  (`PlatformDrag.pick`); `Files.sameVolume(a, as: b)` (kit.platform, `st_dev`). On macOS an in-app drag not yet answered is a
+  copy while ⌥ is held.
 
 ### Changed
+- A text view's current line number is always tinted: the label colour with focus, halfway to the gutter's
+  secondary colour without (decision 015 6c).
+- A hovered tab gets a faint tint (`--tab-hover`, dark too), as Safari (decision 015 6b).
 - Zoom, Window ▸ Fill/Center and other animated frame changes now relayout and present every step, instead of
   showing the old content for ~0.25 s and then jumping (`LawhWindow`, docs/architecture/001-platform-boundary.md).
 - A `.rows` grid looks like Finder's list view (visual pass 2026-12-20): no grid lines in the body (alternating rows

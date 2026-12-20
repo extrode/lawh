@@ -542,8 +542,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   - **Row looks:** the optional `ICells.rowLook` gives each row a look id from `ui.rowLook(grid, "proposed")`, styled
     as `::part(row-proposed)` (one part name, as R24's cell looks), and cell looks style one cell
     (`::part(cell-conflict)`). The kit sheet defines `proposed` (the new name in the accent colour), `unchanged`
-    (dim), `conflict` (error colour), `hidden` (opacity 0.5, Finder's hidden files) and `cut` (opacity 0.3: a ghost
-    fainter than hidden, as Explorer's cut items, so a pending move never reads as a hidden file).
+    (dim), `conflict` (error colour), `hidden` (opacity 0.5, Finder's hidden files) and `cut` (opacity 0.42, decision 015
+    6d: a ghost fainter than hidden, as Explorer's cut items, so a pending move never reads as a hidden file).
     A row look's opacity fades the row's text and fill, not its selection or grid lines (Finder's cut items).
   - **Styled spans** (T13a, Dalil's ask): the optional `ICells.spans` marks byte ranges of a cell's text `match`
     (bold, accent: a find or filter hit), `strong` (bold) or `danger`, styled as `::part(span-<look>)`. The style goes
@@ -625,7 +625,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   `table.files::part(row-alt) { background-color: transparent }`. `border-block-end: none` (and `border`,
   `border-block-start`, `border-inline-start`, `border-inline-end`: `none`, a width, `solid`, a colour for the one
   `border-color`) compile too; `border-bottom` is physical and refused with the logical name (L013). Row height and text size are code: `ui.setRowHeight(grid, to:)`,
-  `ui.setGridFont(grid, size:)`.
+  `ui.setGridFont(grid, size:)`. The default row height derives from the font size (decision 015 #5:
+  `uiGridRowHeight`, 1.5 × the size rounded, 20 at 13 points), so `setGridFont` alone changes it; a height given to
+  `ui.grid(…, by:)` or `setRowHeight` wins.
 - R25 Light and dark themes, focus ring (spec 011 look 3.8), inactive-window selection color as `UiList`.
 - R40 **Hover.** Mouse moves are hit-tested against the grid's geometry (header cell, divider, row, cell; no node
   per cell) and set the hovered row (`.rows`) or cell (`.cells`) and the header's hovered column, for `:hover` rules
@@ -751,8 +753,13 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     another row is a fresh single click (no `activate`; it arms or sweeps as a first press). `ui.list` likewise.
   - *Target*: a drag over the grid posts `dragOver` (x the view row, -1 off the rows; y and `ops` the offered
     operations; `alt`, `cmd` the modifiers), leaving posts `dragExit`, a drop posts `drop` (x the row, y the accepted
-    operation, `text` the paths one per line, `alt`, `cmd`). The app picks the operation (same volume → move, ⌥ copy,
-    ⌘ move: the app's call) and answers each `dragOver` with `ui.acceptDrop(grid, at: row, as: op, to: ref p)`: a ring
+    operation, `text` the paths one per line, `alt`, `cmd`). The app picks the operation and answers each `dragOver`
+    with `ui.acceptDrop(grid, at: row, as: op, to: ref p)`. Finder's rule (decision 015 7b) is
+    `ui.dropOperation(e, to: dir)`, `dir` the folder the drop would land in: move when every dragged file is on its
+    volume (`Files.sameVolume`, kit.platform: `stat`'s `st_dev`), copy with the "+" when one is not, ⌥ forces copy and ⌘
+    move (`PlatformDrag.pick`); with no folder known an in-app drag moves and another app's copies. On macOS, before
+    the app answers a drag of its own (AppKit's own tracking loop), the content view answers move, or copy with ⌥
+    held. `acceptDrop` draws a ring
     round that row (a folder) or, row -1, round the whole body; op 0 refuses and shows none. Over the first or last
     whole row in view the grid reveals the next row each `dragOver`. `ui.draggedFiles()` and `ui.draggedPayload()` give
     the drag's files and in-app payload from its enter. Operations are `PlatformDrag` bits: copy 1, move 2, link 4.
