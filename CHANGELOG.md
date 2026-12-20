@@ -17,6 +17,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
   UI thread. A caller that declares its effects and spawns `serveCompute` adds `process` (the `local/lawh` package does
   not take the capability; the app does). Avoid `Io.run`'s `timeout:` there (Bayān 0.5.7 keeps timed children in a
   table with no lock). Headless check: `scripts/task-process-check.sh`.
+- `gridKeyCells` (asks-audit row 7, asked by Dalil): one call keys a `GridOrder` from an app's `ICells` as a composite
+  key: `ICells.sortGroup` (new, default 0; folders first under either direction), the column's text under
+  `GridCollator.open(locale, natural:, caseless:)` (new options, both on: "file2" < "file10", Arabic-Indic digits by
+  value, case ignored), then the name and row as ties; `ICells.includes` (new, default true) gives the `keep` bit
+  for hidden files and a filter. `arrange` then keeps identity as before (L056).
 - A single-line field scrolls horizontally to its caret (spec 011 R6, asked by Dalil), as NSTextField: the caret stays
   in view, 4 points from the edge, when typing, arrowing, after `ui.selectRange`/`ui.selectAll` and dragging a
   selection past the edge; a field without focus shows its start (the right edge of right-to-left text). Clicks map
