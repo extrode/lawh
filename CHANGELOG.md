@@ -12,6 +12,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Grid geometry for apps (spec 017, asked by Dalil): `ui.gridInset(grid)`, `ui.cellAt(grid, at: x, by: y)` (view
+  row, model column) and `ui.cellTextRect(grid, at: row, for: col)` (the painted text's box after ellipsis);
+  `GridDragZone.decideByDirection(column)` (off the name in that column, a sideways first move drags, a vertical one
+  sweeps); `ui.anyOverlayOpen()`.
 - File context-menu actions on `Platform` (spec 011 R23–R26, asked by Dalil): `appsToOpen(path)` (`AppRef`: name,
   path, bundle id, `isDefault`; default first) and `openWith(paths, as: app)`; `share(paths, at: rect)`
   (`NSSharingServicePicker`); `services()` and `performService(name, for: paths)`; Finder tags `tags(path)` /
@@ -274,6 +278,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ⌘↑, ⌘↓ or ⌘A bound in `ui.commands` reach the app and the grid does not move (017 R13a).
 
 ### Fixed
+- Grid with drags on: a ⇧- or ⌘-press on a row no longer starts a sweep that undoes its extend or toggle. In the drag
+  zone it drags the selection; outside it a press-and-sweep adds the rows crossed (Finder).
 - macOS: after entering or leaving full screen the window makes its input view first responder again (and itself
   key while the app is active), so a grid or list takes keys without a click first (asked by Dalil).
 - Grid scroll bars are overlay bars: no track shows when the rows and columns fit (a palette's list showed both
