@@ -35,10 +35,20 @@ Missing:
 
 - [x] T1: Add icons mode to GridMode
 - [x] T2: Render group header rows (basic implementation with rowKind support in GridWindow)
+- [x] T2a: Fixed group header text to use model column 0 (R27)
+- [x] T2b: Fixed rowKinds preservation for cached rows
 - [x] T3: Icon view geometry (iconCellWidth, iconCellHeight, iconsPerRow, iconRow, iconColumn, iconRect, iconLabelRect)
+- [x] T3a: Fixed iconAt hit-testing (no wrap, RTL support)
+- [x] T3b: Fixed RTL iconRect/iconLabelRect using mirrored()
 - [x] T4: Icon view painting (basic implementation - icons arranged in grid, each model row as icon)
-- [ ] T5: GridOrder integration
-- [x] T6: Public API (setGridMode, setIconSize, setIconSpacing)
+- [x] T4a: Fixed ghost icons past modelRowCount
+- [x] T4b: Skip group headers in fills/grid lines in icon mode
+- [x] T5: GridOrder integration (existing infrastructure works)
+- [x] T6: Public API (setGridMode, setIconSize, setIconSpacing, setIconLabelHeight)
+- [x] T6a: Fixed setGridMode to update state.mode
+- [x] T6b: Selection support for icon mode (treat .icons as row-based)
+- [x] T6c: Fixed uiGridReveal and uiGridRowRect for icon mode
+- [x] T6d: Fixed focusCell for icon mode
 - [ ] T7: Tests
 - [ ] T8: Demo updates
 
