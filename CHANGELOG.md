@@ -11,6 +11,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+- **BREAKING:** `ITextViewSource` methods may now `uses fs` (a rope that reads files by reference, Midad A8), so `uiFrame`/`uiHandle` and the text-view calls through them `uses fs`: apps with a text view declare `uses fs` on their frame and handle functions.
 ### Added
 - `Ui.addSheet`: add a compiled app `Sheet` after the kit's rules. An app's CSS is compiled at build time (`tools/style/compile.byn`)
   into a `Sheet`; its rules go after every rule the window has, so an app rule wins where the two tie and a later call beats an
