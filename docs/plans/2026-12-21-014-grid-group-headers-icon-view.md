@@ -31,6 +31,17 @@ Missing:
 - Icon view layout (items as icons, not rows)
 - Icon view painting
 
+## Progress
+
+- [x] T1: Add icons mode to GridMode
+- [x] T2: Render group header rows (basic implementation with rowKind support in GridWindow)
+- [x] T3: Icon view geometry (iconCellWidth, iconCellHeight, iconsPerRow, iconRow, iconColumn, iconRect, iconLabelRect)
+- [x] T4: Icon view painting (basic implementation - icons arranged in grid, each model row as icon)
+- [ ] T5: GridOrder integration
+- [x] T6: Public API (setGridMode, setIconSize, setIconSpacing)
+- [ ] T7: Tests
+- [ ] T8: Demo updates
+
 ## Tasks
 
 ### T1: Add icons mode to GridMode
