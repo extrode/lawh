@@ -17,4 +17,4 @@
 
 ## Open follow-ups
 - V3 sticky/group-aware layout is current. Neon rejected capped scans and estimated geometry; exact layout needs explicit group boundaries.
-- Headless `UiFrame.raster` still ignores image calls; recorded in `work/todo.md`. Presenter delivery and painter output are tested directly.
+- Headless `UiFrame.raster` image support is now V2b (current), with design in `docs/plans/2026-12-21-014-v2b-image-goldens.md`.
