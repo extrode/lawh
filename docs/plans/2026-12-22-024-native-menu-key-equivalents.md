@@ -25,9 +25,11 @@ unshifted `charactersIgnoringModifiers` assumption.
 ## Design
 
 1. Add pure `Native.shiftedCharacter` and `Native.unshiftedCharacter` helpers in `src/kit/platform/keys.byn`.
-   Cover ASCII letters and the US-ANSI digit/punctuation shift pairs. Pass named keys, private-use characters,
-   already shifted characters and non-ASCII text through. Document the US-ANSI layout scope; this is not a new
-   cross-layout keyboard translator.
+   Cover ASCII letters and the US-ANSI digit/punctuation shift pairs with literal returns, not string slices:
+   `Native.keyFor`/`keyEvent` are leak-sensitive and Bayān does not free built strings, so these helpers and their
+   shared implementation must not need `uses alloc`. Pass named keys, private-use characters, already shifted
+   characters and non-ASCII text through. Document the US-ANSI layout scope; this is not a new cross-layout keyboard
+   translator.
 2. In `src/kit/platform/macos/menu.byn`, apply `shiftedCharacter` to the resolved key when the modifier mask contains
    Shift. Keep the Shift mask bit. Thus `shift-cmd-g` registers `G`, and `shift-cmd-[` registers `{`; unshifted and
    named-key equivalents stay unchanged.
@@ -78,8 +80,9 @@ git diff --check
 deno run -A ~/.claude/tools/structure-audit.js
 deno run -A ~/.claude/tools/laws-check.js --run
 BAYAN="$B" bash scripts/with-screen.sh --watching bash scripts/ui-check-macos.sh --write
+BAYAN="$B" bash scripts/with-screen.sh --watching bash scripts/perf-check.sh --native
 ```
 
-The direct AppKit menu tests need no visible window. The final ui-check needs an unlocked screen; if it is locked,
-record that gate as pending rather than treating snapshot-only success as driven verification. Neon must review the
+The direct AppKit menu tests need no visible window. The final ui-check and native leak/perf gate need an unlocked
+screen; if it is locked, record those gates as pending rather than treating snapshot-only success as driven verification. Neon must review the
 final diff before integration. Report structure-audit errors and warnings separately.
