@@ -6,10 +6,8 @@ Exactly **one** task, the one being worked on right now. Not a list: the list is
 and this is a window onto one entry of it. If two things are genuinely in flight, that is a fact
 worth seeing here rather than hiding, but it is the exception.
 
-- 0.2.0 (~12-31): left: Bayān 0.5.7 pin (waiting on its tag), `ui.fail` → `ui.stop`, the owner decisions in
-  `docs/handoffs/2026-12-18-owner-digest.md`, then cut with `scripts/release/` (plan 011).
-  **Start with `docs/handoffs/2026-12-18-session-report.md`**: state, trust in the numbers, open items. Ask the owner
-  before any screen use.
+- 0.3 (plan `docs/plans/2026-12-20-012-path-to-1-0.md`): 0.2.0 shipped 2026-12-21. Next: styled label runs and an app
+  stylesheet call, then group headers and icon view. **Start with `docs/handoffs/2026-12-21-session-handoff.md`.**
 
 Log (one line every 2 hours, newest last):
 - 2026-12-17 night: T6 merged; side fixes merged: seed 111 BOM (CFString), close-request on driven windows, one focused AX node in a list, kit.io save on Linux (Linux run not done: no bayan on the Linux test host).
