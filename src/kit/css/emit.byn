@@ -16,6 +16,7 @@
 /// `Emitter.write` turns the result into a `.byn` source with `public Sheet styleSheet()`, byte for byte a function
 /// of the sheet.
 import kit.ui.node
+import kit.ui.style as style
 
 /// One rule in cascade order, already as source text for the generated file.
 public struct CompiledRule {
@@ -51,6 +52,9 @@ public struct unique CompiledSheet {
     public List<List<CompiledSens>> flagSens
     public List<CompiledClassSens> classSens
     public bool usesStructural
+    /// The same sheet as the kit holds it at run time (`Ui.addStylesheet`), so no source is written and compiled to
+    /// get a `Sheet` from text.
+    public Sheet runtime
 }
 
 /// One media condition: `key` names it (`dark`, `light`, `reduce`, `calm`, `contrast`, `accent:<name>`, `bp:<min>:<max>`).
@@ -71,6 +75,8 @@ struct EmitPending {
     string deltas
     i64 sensFrom
     i64 sensTo
+    /// The rule as a value, the texts above being its source.
+    style.StyleRule value
 }
 
 /// One sensitivity item of one rule: a state flag ordinal (`cls` empty) or a class.
@@ -86,6 +92,8 @@ struct EmitDecl {
     bool ok
     string joined
     List<string> texts
+    /// The declarations as values, in the order of `texts`.
+    List<Delta> values
 }
 
 public struct Compiler {
@@ -102,6 +110,40 @@ public struct Compiler {
         build.rules(ref parsed, to: ref diags)
         return null if diags.errorCount() > before
         return build.finish()
+    }
+
+    /// Compiles as `compile` does and gives the sheet as the kit holds it at run time; null when any error was
+    /// reported. The sheet's `order`s start at 0: `Ui.addStylesheet` moves them past the window's rules.
+    public static Sheet? compileRuntime(string entry, from dyn ref ISheetSource source, to ref Diagnostics diags) uses alloc {
+        let before = diags.errorCount()
+        var parsed = SheetParser.parse(entry, from: source, to: ref diags)
+        var build = EmitBuild {
+            customs: List<CustomDef>(), customGuards: List<string>(), breakpoints: List<EmitCond>(),
+            pending: List<EmitPending>(), sens: List<EmitSens>(), classNames: List<string>(), idNames: List<string>(),
+            structural: false, counter: 0, told: [],
+        }
+        build.collect(ref parsed, to: ref diags)
+        build.rules(ref parsed, to: ref diags)
+        return null if diags.errorCount() > before
+        return build.finish().runtime
+    }
+
+    /// Compiles the text `css` of one stylesheet, named `name` in the diagnostics (`app.css`); `@import` cannot be
+    /// read from a text. Null when any error was reported, so a caller shows `Diagnostics.format` and changes nothing.
+    public static Sheet? compileText(string css, as string name, to ref Diagnostics diags) uses alloc {
+        var files = SheetText { name: name, text: css }
+        return compileRuntime(name, from: files, to: ref diags)
+    }
+}
+
+/// One stylesheet as text: `SheetSource` of `Compiler.compileText`.
+struct unique SheetText : ISheetSource {
+    string name
+    string text
+
+    string? read(ref this, string path) {
+        return text if path == name
+        return null
     }
 }
 
@@ -351,11 +393,12 @@ struct unique EmitBuild {
         for d in r.decls {
             let name = emitName(d, as: r.file, to: ref diags)
             if name is null {
-                base.append(EmitDecl { name: "", ok: false, joined: "", texts: List<string>() })
+                base.append(EmitDecl { name: "", ok: false, joined: "", texts: List<string>(), values: List<Delta>() })
                 continue
             }
             let mark = diags.errorCount()
-            let texts = declTexts(d, as: name, by: chosen, for: sub, at: r.file, to: ref diags)
+            var values = List<Delta>()
+            let texts = declTexts(d, as: name, by: chosen, for: sub, at: r.file, to: ref diags, deltas: ref values)
             var ok = diags.errorCount() == mark
             if ok && emitReadsVar(d.values) {
                 var seen = List<string>()
@@ -366,15 +409,19 @@ struct unique EmitBuild {
                     ok = false
                 }
             }
-            base.append(EmitDecl { name: name, ok: ok, joined: emitJoin(texts, by: ", "), texts: move texts })
+            base.append(EmitDecl { name: name, ok: ok, joined: emitJoin(texts, by: ", "), texts: move texts, values: move values })
         }
         var all = List<string>()
+        var allValues = List<Delta>()
         for b in base {
             for t in b.texts {
                 all.append(t)
             }
+            for v in b.values {
+                allValues.append(v)
+            }
         }
-        emitAll(sels, through: matchers, by: keys, as: emitJoin(all, by: ", "))
+        emitAll(sels, through: matchers, by: keys, as: emitJoin(all, by: ", "), deltas: allValues)
         // A variant whose guard nests inside another's has more active guards; it goes after, so it wins where both hold.
         var variants = List<List<string>>()
         var counts = List<i64>()
@@ -413,13 +460,15 @@ struct unique EmitBuild {
             let more = variants[v].copy()
             let variant = Values.choose(customs, by: activeFor(more))
             var changed = List<string>()
+            var changedValues = List<Delta>()
             var written = List<string>()
             for i in 0..r.decls.length {
                 if !base[i].ok || !emitReadsVar(r.decls[i].values) {
                     written.append("")
                     continue
                 }
-                let texts = declTexts(r.decls[i], as: base[i].name, by: variant, for: sub, at: r.file, to: ref diags)
+                var variantValues = List<Delta>()
+                let texts = declTexts(r.decls[i], as: base[i].name, by: variant, for: sub, at: r.file, to: ref diags, deltas: ref variantValues)
                 let joined = emitJoin(texts, by: ", ")
                 // the value in force where this variant holds without it: the last earlier variant that holds wherever
                 // this one does, else the base
@@ -433,16 +482,19 @@ struct unique EmitBuild {
                     for t in texts {
                         changed.append(t)
                     }
+                    for v in variantValues {
+                        changedValues.append(v)
+                    }
                 }
             }
-            emitAll(sels, through: matchers, by: more, as: emitJoin(changed, by: ", ")) if changed.length > 0
+            emitAll(sels, through: matchers, by: more, as: emitJoin(changed, by: ", "), deltas: changedValues) if changed.length > 0
             doneKeys.append(more.copy())
             doneTexts.append(move written)
         }
     }
 
-    /// The delta texts of one declaration; reports sub-group and value errors.
-    List<string> declTexts(ref this, RawDecl d, as string name, by List<CustomDef> chosen, for SubGroup sub, at i32 file, to ref Diagnostics diags) uses alloc {
+    /// The delta texts of one declaration; reports sub-group and value errors. The same deltas as values go to `deltas`.
+    List<string> declTexts(ref this, RawDecl d, as string name, by List<CustomDef> chosen, for SubGroup sub, at i32 file, to ref Diagnostics diags, deltas to ref List<Delta>) uses alloc {
         var texts = List<string>()
         var reported = false
         for c in Values.expand(name, from: d.values, by: chosen, to: ref diags) {
@@ -459,17 +511,20 @@ struct unique EmitBuild {
                 }
             }
             texts.append($"Delta {{ prop: PropId.{emitCamel(c.name)}(), value: {emitValue(c.value)} }}")
+            deltas.append(Delta { prop: StyleProps.id(c.name), value: valueOf(c.value) })
         }
         return move texts
     }
 
-    /// One pending rule per selector.
-    void emitAll(ref this, List<CompiledSelector> sels, through List<string> matchers, by List<string> keys, as string deltas) uses alloc {
+    /// One pending rule per selector; `values` are the declarations as the kit holds them, in the order of the text `deltas`.
+    void emitAll(ref this, List<CompiledSelector> sels, through List<string> matchers, by List<string> keys, as string deltas, by List<Delta> values) uses alloc {
         for i in 0..sels.length {
             continue if matchers[i].length == 0
             var guards = List<string>()
+            var guardValues = List<Guard>()
             for k in keys {
                 guards.append(guardText(k))
+                guardValues.append(guardOf(k, at: breakpointIndex(k)))
             }
             let from = sens.length
             addSens(sels[i])
@@ -487,9 +542,18 @@ struct unique EmitBuild {
             }
             structural = true if sels[i].usesStructural
             let target = sels[i].target == .placeholder ? ".placeholder" : (sels[i].target == .selection ? ".selection" : ".own")
+            var ruleDeltas = List<Delta>()
+            for v in values {
+                ruleDeltas.append(v)
+            }
             pending.append(EmitPending {
                 specificity: sels[i].specA * 65536 + sels[i].specB * 256 + sels[i].specC, order: counter, matcher: matchers[i], target: target,
                 guards: emitJoin(guards, by: ", "), deltas: deltas, sensFrom: from, sensTo: sens.length,
+                value: StyleRule {
+                    matcher: matcherOf(sels[i]), specificity: sels[i].specA * 65536 + sels[i].specB * 256 + sels[i].specC, order: counter,
+                    target: sels[i].target == .placeholder ? .placeholder : (sels[i].target == .selection ? .selection : .own),
+                    guards: move guardValues, deltas: move ruleDeltas,
+                },
             })
             counter += 1
         }
@@ -552,9 +616,11 @@ struct unique EmitBuild {
             flagLists.append(List<CompiledSens>())
         }
         var rules = List<CompiledRule>()
+        var runtime = List<StyleRule>()
         for i in 0..sorted.length {
             let p = sorted[i]
             rules.append(CompiledRule { specificity: p.specificity, order: p.order, matcher: p.matcher, target: p.target, guards: p.guards, deltas: p.deltas })
+            runtime.append(p.value)
             for k in p.sensFrom..p.sensTo {
                 let s = sens[k]
                 let entry = CompiledSens { rule: i32(i), step: s.step }
@@ -575,10 +641,86 @@ struct unique EmitBuild {
         for b in breakpoints {
             marks.append(CompiledBreakpoint { min: b.min, max: b.max })
         }
+        var run = Sheet {
+            classes: symbolsOf(emitSortStrings(classNames)), ids: symbolsOf(emitSortStrings(idNames)),
+            breakpoints: breakpointsOf(breakpoints), rules: move runtime, flagSens: entriesOf(flagLists),
+            classSens: classSensOf(classSens), usesStructural: structural,
+        }
         return CompiledSheet {
             classes: emitSortStrings(classNames), ids: emitSortStrings(idNames), breakpoints: move marks, rules: move rules,
             flagSens: move flagLists, classSens: move classSens, usesStructural: structural,
+            runtime: move run,
         }
+    }
+}
+
+/// The names as symbols.
+List<Symbol> symbolsOf(List<string> names) uses alloc {
+    var result = List<Symbol>()
+    for n in names {
+        result.append(Symbol.intern(n))
+    }
+    return move result
+}
+
+/// The breakpoints as the run-time sheet holds them.
+List<Breakpoint> breakpointsOf(List<EmitCond> conds) uses alloc {
+    var result = List<Breakpoint>()
+    for c in conds {
+        result.append(Breakpoint { min: c.min, max: c.max })
+    }
+    return move result
+}
+
+/// The sensitivity lists as the run-time sheet holds them.
+List<List<SensEntry>> entriesOf(List<List<CompiledSens>> lists) uses alloc {
+    var result = List<List<SensEntry>>()
+    for list in lists {
+        result.append(sensOf(list))
+    }
+    return move result
+}
+
+List<SensEntry> sensOf(List<CompiledSens> list) uses alloc {
+    var entries = List<SensEntry>()
+    for e in list {
+        entries.append(SensEntry { rule: e.rule, step: e.step })
+    }
+    return move entries
+}
+
+/// The class sensitivity index as the run-time sheet holds it.
+List<ClassSens> classSensOf(List<CompiledClassSens> lists) uses alloc {
+    var result = List<ClassSens>()
+    for cs in lists {
+        result.append(ClassSens { name: Symbol.intern(cs.name), entries: sensOf(cs.entries) })
+    }
+    return move result
+}
+
+/// The guard of condition `key` (`guardText` is its source); `at` is the index of its breakpoint.
+Guard guardOf(string key, at i32 index) {
+    return Guard { kind: .dark, index: 0 } if key == "dark"
+    return Guard { kind: .light, index: 0 } if key == "light"
+    return Guard { kind: .reducedMotion, index: 0 } if key == "reduce"
+    return Guard { kind: .noMotion, index: 0 } if key == "calm"
+    return Guard { kind: .contrast, index: 0 } if key == "contrast"
+    return Guard { kind: .accent, index: cssAccentIndex(key[7..key.length]) } if key.startsWith("accent:")
+    return Guard { kind: .breakpoint, index: breakpointIndex(key) }
+}
+
+/// The declared value of a parsed value; `emitValue` is its source.
+StyleValue valueOf(CssValue v) {
+    switch v.tag {
+        case .points: return StyleValue.points(v.number)
+        case .percent: return StyleValue.percent(v.number)
+        case .calc: return StyleValue.calc(v.number, by: v.offset)
+        case .number: return StyleValue.number(v.number)
+        case .integer: return StyleValue.integer(i32(i64(v.number)))
+        case .colour: return StyleValue.tint(Rgba { r: u8((v.colour >> 24) & 255), g: u8((v.colour >> 16) & 255), b: u8((v.colour >> 8) & 255), a: u8(v.colour & 255) })
+        case .keyword: return StyleValue.keyword(i32(v.index))
+        case .family: return StyleValue.family(v.word)
+        default: return StyleValue.auto()
     }
 }
 
@@ -870,6 +1012,33 @@ string emitMatcher(CompiledSelector sel) uses alloc {
     }
     buf.append("] }")
     return buf.finish().copy()
+}
+
+/// The compound as the run-time sheet holds it; `emitCompound` is its source.
+style.Compound compoundOfValue(Compound c) uses alloc {
+    var structural = List<StructTest>()
+    for s in c.structural {
+        let kind = (!s.fromEnd && s.a == 0 && s.b == 1) ? StructKind.firstChild : ((s.fromEnd && s.a == 0 && s.b == 1) ? StructKind.lastChild : StructKind.nthChild)
+        structural.append(StructTest { kind: kind, a: i32(s.a), b: i32(s.b), negated: s.negated })
+    }
+    var notRoles = List<Role>()
+    for r in Role.values {
+        notRoles.append(r) if (c.notRoles & (u64(1) << r.ordinal)) != 0
+    }
+    return style.Compound {
+        role: c.hasRole ? c.role : null, classes: symbolsOf(c.classes), notClasses: symbolsOf(c.notClasses),
+        hasId: c.id.length > 0, id: Symbol.intern(c.id), flags: c.flags, notFlags: c.notFlags, structural: move structural,
+        notRoles: move notRoles, notIds: symbolsOf(c.notIds), part: c.part,
+    }
+}
+
+/// The selector as the run-time sheet holds it; `emitMatcher` is its source.
+Matcher matcherOf(CompiledSelector sel) uses alloc {
+    var steps = List<Step>()
+    for s in sel.ancestors {
+        steps.append(Step { relation: s.relation == .child ? .child : .descendant, compound: compoundOfValue(s.compound) })
+    }
+    return Matcher { subject: compoundOfValue(sel.subject), steps: move steps }
 }
 
 string emitStrings(List<string> xs) uses alloc {
