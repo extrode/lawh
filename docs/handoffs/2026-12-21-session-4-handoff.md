@@ -1,6 +1,6 @@
 # Session handoff 4, 2026-12-21
 
-**Stop requested by the user; restart here.** The V1 working diff is **uncommitted** on `feat/grid-group-headers-icon-view`. Do not start V2 edits before reviewing and committing V1. The full suite and l10n-check are green, but the merge gates are not all complete: `laws-check.js --run` produced no verdict (its log stops at `L018 running`; no process remains), and the fresh Neon review returned no report. `structure-audit.js` reported **0 errors**, 108 warnings (external worker worktrees plus existing `scripts/INDEX.md`/naming notes). Rerun laws check, inspect the two diff documents, then commit V1 if green.
+**Historical stop; resolved.** V1 was reviewed and committed as `d969a04c`. V2 real icon images then landed after 2,801 tests, l10n-check, full laws and a no-findings Neon review. Restart at `work/status/current.md` for V3; do not repeat the resolved V1/V2 stop state below.
 
 Read `work/status/current.md` first, then `docs/plans/2026-12-21-014-grid-group-headers-icon-view.md` and the board.
 
@@ -23,6 +23,11 @@ Read `work/status/current.md` first, then `docs/plans/2026-12-21-014-grid-group-
 - A fresh Neon review was attempted (`neon-think2`, 8 rounds) but returned no report. The connections document is a main-agent comparison, not Neon approval.
 - Final gate state at stop: suite **2,791 passed**; l10n-check pass; structure audit 0 errors; laws check **no verdict** (rerun `deno run -A ~/.claude/tools/laws-check.js --run`).
 
+## V2 final state
+- `ICells.iconImage` supplies app-owned picture ids; the window caches them and the painter emits image prims with old/new damage.
+- Gallery fake/golden hosts use deterministic stand-ins; the native demo uses real file-type icons and reloads them on scale changes.
+- Final suite: **2,801 passed**. l10n-check and full laws pass; final Neon review found no high/medium issues.
+- The fake host's raster still ignores image calls. This is recorded in `work/todo.md`; direct painter and live presenter tests cover V2.
+
 ## Open
-- V2: real icon images replace bordered placeholders.
-- V3: sticky table headers and group-aware icon layout need a virtualized group index/design; see the two 2026-12-21 entries in `work/todo.md`.
+- V3: sticky table headers and exact group-aware icon layout. Neon rejected capped scans and estimated geometry; use explicit app-supplied group boundaries and binary-search prefixes. Sol implements, Neon reviews.

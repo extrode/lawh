@@ -38,4 +38,8 @@ A final `neon-think1` review of the complete V1 working diff returned **no findi
 
 1. **Sticky table headers:** there is still no scroll-offset → current-group connection. Headers paint at their natural row positions only. Tracked in `work/todo.md` and tasklist V3.
 2. **Group headers in icon mode:** `rowKind` is cached, but model rows still map directly to icon slots. Group rows are skipped, leaving blank slots rather than full-width headers above groups; icon AX also skips them. Tracked in V3.
-3. **Real icon images:** the painter still draws a bordered placeholder. This is tasklist V2 / plan T9, not hidden by the tests above.
+3. **Real icon images:** completed in V2 / plan T9. `ICells.iconImage` supplies app-owned ids, the window caches them, and image prims carry id/rect/alpha damage. The final Neon review found no high/medium issues; 2,801 tests, l10n-check and all laws pass.
+
+## V2 review and V3 design
+
+Neon's final V2 review found no high/medium correctness findings. Its first V3 design proposed capped backward scans and estimated icon geometry above 4,096 rows; Neon's follow-up rejected both because they violate exact scrolled geometry and viewport-bounded work. The corrected V3 direction is an explicit, app-supplied group-boundary index with binary-search geometry, never a hidden O(N) scan or an estimate. Sticky hits must resolve to the header rather than the occluded row, and same-rect sticky text changes need explicit pinned-rect damage.

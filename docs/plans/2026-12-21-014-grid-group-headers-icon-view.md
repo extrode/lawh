@@ -51,7 +51,7 @@ Missing:
 - [x] T6d: Fixed focusCell for icon mode
 - [x] T7: Tests — geometry, paint/damage, RTL, selection/rubber band, navigation/copy, AX; 2,791 tests pass
 - [x] T8: Demo updates — localized grouped and icon grids, UI tests and `gallery-grids` golden
-- [ ] T9: Icon image support through `ICells` and real images in the gallery (replacing the bordered placeholders)
+- [x] T9: Icon image support through `ICells` and real images in the gallery (replacing the bordered placeholders) — 2,801 tests, l10n-check, full laws and final Neon review pass
 
 ## Tasks
 
@@ -94,6 +94,13 @@ Missing:
 ### T8: Gallery demo
 - Add icon view to the gallery demo
 - Show group headers in the grid demo
+
+### T9: Icon images
+- `ICells.iconImage` returns an app-owned `Ui.addImage` id, or `0xFFFFFFFF` for no picture; the window asks only when an icon enters and the app announces id changes through cell invalidation.
+- `GridWindow` caches ids per visible slot. `GridPainter` emits `ImagePrim` inside `iconRect`; no-picture cells retain the bordered placeholder.
+- Image id/rect/alpha changes damage old and new band-clipped rects. Selection, hover, RTL, scaling, clipping and viewport-bounded requests remain covered.
+- The gallery's `FileIcons` supplies deterministic stand-ins to fake/golden hosts and real file-type icons to the native demo, reloading on backing-scale changes.
+- `UiTest.framesOf`/`UiFrame.raster` still ignore image calls; presenter delivery is tested directly and the headless-raster limitation is tracked in `work/todo.md`.
 
 ## Dependencies
 

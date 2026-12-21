@@ -1,28 +1,26 @@
-# Current Task: Add icon image support
+# Current Task: Design and implement sticky/group-aware grid layouts
 
-**Task:** Add icon image support through `ICells` and replace the icon view's bordered placeholders with real images
+**Task:** V3 — sticky table group headers and exact group-aware icon-row layout, including input, copy, AX and tests
 
-**From:** work/tasklist.md V2 (plan 014 T9)
+**From:** work/tasklist.md V3 and plan 014
 
-**Started:** 2026-12-21 (session 4)
-
-**Restart note:** V1 has been reviewed and verified; commit it before starting these V2 edits. The earlier stop/review state is in `docs/handoffs/2026-12-21-session-4-handoff.md`.
+**Started:** 2026-12-21, after V2 completed
 
 ## Dependencies
-- V1 is complete: 2,797 tests, l10n-check, final Neon review and all enacted laws pass.
-- The gallery already has separate grouped-table and icon grids with localized text.
+- V2 is complete: 2,801 tests, l10n-check, full laws and final Neon review pass.
+- Neon designed V3 and rejected the first proposal's capped backward scans and estimated geometry above 4,096 rows. Those approaches violate viewport-bounded work and scrolled-equals-fresh.
 
-## What to do
-1. Reuse the kit's existing decoded-image mechanism or add the smallest `ICells` icon hook that fits its ownership rules.
-2. Paint the image inside `GridGeometry.iconRect`, preserving selection, hover, RTL, clipping and entered-cell damage.
-3. Supply real file icons in `src/demos/gallery/gallery.byn`; keep text catalog-localized.
-4. Add image/no-image, scale, RTL and virtualization tests and refresh the affected golden.
+## Design direction
+1. Add the smallest explicit app-supplied group-boundary API/index; do not reconstruct boundaries with an O(N) or capped `rowKind` scan.
+2. Cache validated, strictly increasing header rows only on structural invalidation. Use binary search and exact visual-row prefixes for sticky lookup and icon geometry.
+3. Keep a pinned sticky run outside the ordinary ring; paint it last, damage same-rect text/row changes, and make pointer hits resolve to the header rather than the occluded data row.
+4. Give each icon group a full-width header visual row and pack only its own data items. Route hit-testing, reveal, row rects, navigation, rubber band and AX through the same exact mapping.
+5. Preserve L034/L035/L036/L037/L038/L039/L040/L043 with large-group and large-row-count tests, RTL, damage, empty groups and still-frame request counts.
 
-## Files to modify
-- `src/kit/ui/control/grid.byn` / `grid-window.byn` (only if the image hook needs cached data)
-- `src/kit/ui/control/grid-paint.byn`
-- `src/demos/gallery/gallery.byn`
-- `tests/control-grid-icon.test.byn` and the UI golden cases
+## Delivery
+- Neon owns design review and final correctness review.
+- Sol (GPT) owns implementation and focused tests; the main session owns merges, full gates, status and coordination.
+- Write the detailed V3 plan/tests before geometry changes. Do not fold unrelated grid work into V3.
 
 ## Separate follow-up
-Sticky headers and group-aware icon-row layout are V3, not prerequisites for real images in the existing icon grid.
+Headless `UiFrame.raster` image support remains in `work/todo.md`; it is not part of V3.
