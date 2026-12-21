@@ -12,6 +12,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Styled label runs (plan 012 item 12, asked by Dalil for search matches and ANSI colours): `Ui.setSpans(label, to: spans)`
+  with `LabelSpan` (`kit.ui.shape`): a byte range of the label's text in its own `fg` colour (alpha 0 keeps the label's),
+  over a `bg` fill, `bold` (a second strike, as the grid's `strong` span) or `underline`. The style follows each glyph's
+  source bytes, so a run survives wrapping, bidi reordering (it may show in pieces) and an ellipsis cut (a middle cut
+  remaps it to the shown text). Ranges are clamped to the text, empty and inverted ones are dropped, the first wins
+  where two overlap; an empty list clears them, as does new text. Grid cells keep their `ICells.spans` (`CellSpan`).
 - AX text attributes for a text area the app draws itself (asked by Midad): `AxLines` given with `Table.setAccess`
   (`AxCaps.lines`: UTF-16 length, line-start table `AxLines.table(starts)`, caret line, visible range, line top and
   height) publishes AXNumberOfCharacters, AXInsertionPointLineNumber and AXVisibleCharacterRange, and the element
