@@ -1,26 +1,23 @@
-# Current Task: Design and implement sticky/group-aware grid layouts
+# Current Task: Rasterise images in headless UI goldens
 
-**Task:** V3 — sticky table group headers and exact group-aware icon-row layout, including input, copy, AX and tests
+**Task:** V2b — retain image presenter calls in `UiTest` frames and rasterise their pixels, then refresh affected goldens
 
-**From:** work/tasklist.md V3 and plan 014
+**From:** work/tasklist.md V2b, `docs/plans/2026-12-21-014-v2b-image-goldens.md` and the testkit entry in `work/todo.md`
 
-**Started:** 2026-12-21, after V2 completed
+**Started:** 2026-12-21, while V3 waits for owner decisions
 
 ## Dependencies
-- V2 is complete: 2,801 tests, l10n-check, full laws and final Neon review pass.
-- Neon designed V3 and rejected the first proposal's capped backward scans and estimated geometry above 4,096 rows. Those approaches violate viewport-bounded work and scrolled-equals-fresh.
+- V2 is committed at `4801de1c`: real grid icon images, 2,801 tests, l10n-check, full laws and final Neon review pass.
+- `UiTest.framesOf` currently ignores `image ` calls and `UiFrame.raster` draws fills, paths and synthetic glyphs only. Consequently `gallery-grids` loses placeholder borders but cannot show the new icon pixels.
 
-## Design direction
-1. Add the smallest explicit app-supplied group-boundary API/index; do not reconstruct boundaries with an O(N) or capped `rowKind` scan.
-2. Cache validated, strictly increasing header rows only on structural invalidation. Use binary search and exact visual-row prefixes for sticky lookup and icon geometry.
-3. Keep a pinned sticky run outside the ordinary ring; paint it last, damage same-rect text/row changes, and make pointer hits resolve to the header rather than the occluded data row.
-4. Give each icon group a full-width header visual row and pack only its own data items. Route hit-testing, reveal, row rects, navigation, rubber band and AX through the same exact mapping.
-5. Preserve L034/L035/L036/L037/L038/L039/L040/L043 with large-group and large-row-count tests, RTL, damage, empty groups and still-frame request counts.
+## What to do
+1. Neon designs the smallest compatible call/frame representation that carries actual pixel data without breaking existing fake-platform call assertions or making large image transcripts unbounded.
+2. Sol implements parsing, ordered/clipped image rasterisation and focused tests; existing non-image goldens must remain byte-identical.
+3. Regenerate and inspect affected goldens, then embedded cases. Verify `gallery-grids` now shows the four deterministic file icons.
+4. Run the full suite, l10n-check, laws, structure audit and diff checks. Neon reviews the complete diff before merge.
 
 ## Delivery
-- Neon owns design review and final correctness review.
-- Sol (GPT) owns implementation and focused tests; the main session owns merges, full gates, status and coordination.
-- Write the detailed V3 plan/tests before geometry changes. Do not fold unrelated grid work into V3.
+- Neon owns design and final review; Sol (GPT) owns coding and focused tests; the main session owns integration and gates.
 
-## Separate follow-up
-Headless `UiFrame.raster` image support remains in `work/todo.md`; it is not part of V3.
+## Blocked separately
+V3 sticky/group-aware layout is **not** being implemented around its owner blocker. See `work/status/next.md`, `docs/plans/2026-12-21-014-v3-sticky-group-layout.md` and the coordination board.

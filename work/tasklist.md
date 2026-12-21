@@ -123,4 +123,5 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 
 - [x] V1 Verify compilation and test group headers/icon view — 2,797 tests, l10n-check, Neon review and laws pass; T7/T8 done 2026-12-21
 - [x] V2 Add icon image support through `ICells` and replace the gallery's bordered placeholders with real images — 2,801 tests, l10n-check, full laws and final Neon review pass; T9 done 2026-12-21
-- [ ] V3 Design sticky group headers and group-aware icon-row layout, including hit-testing, AX and tests (from `work/todo.md`)
+- [ ] V2b Make headless UI goldens retain and rasterise image presenter calls, then refresh affected image goldens (`docs/plans/2026-12-21-014-v2b-image-goldens.md`)
+- [ ] V3 Design sticky group headers and group-aware icon-row layout, including hit-testing, AX and tests — **blocked** on the owner API/complexity decisions in `docs/plans/2026-12-21-014-v3-sticky-group-layout.md` and the coordination board
