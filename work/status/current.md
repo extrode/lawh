@@ -6,8 +6,9 @@ Exactly **one** task, the one being worked on right now. Not a list: the list is
 and this is a window onto one entry of it. If two things are genuinely in flight, that is a fact
 worth seeing here rather than hiding, but it is the exception.
 
-- 0.3 (plan `docs/plans/2026-12-20-012-path-to-1-0.md`): 0.2.0 shipped 2026-12-21. Next: styled label runs and an app
-  stylesheet call, then group headers and icon view. **Start with `docs/handoffs/2026-12-21-session-handoff.md`.**
+- Midad 024 (plan `docs/plans/2026-12-22-024-native-menu-key-equivalents.md`): fix shifted native menu key equivalents
+  and synthetic NSEvents, with competing-chord tests in direct AppKit, fake/snapshot and driven/snapshot paths. Neon
+  design is approved; Sol implementation is next. Plan 014 V3 remains separately blocked on its feature branch.
 
 Log (one line every 2 hours, newest last):
 - 2026-12-17 night: T6 merged; side fixes merged: seed 111 BOM (CFString), close-request on driven windows, one focused AX node in a list, kit.io save on Linux (Linux run not done: no bayan on the Linux test host).

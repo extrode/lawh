@@ -118,3 +118,10 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 - [x] C2 Text view per decision 014: tabs on wrapped rows measure from the row's start edge (LTR and RTL); multi-copy in
   document order, empty skipped; M ≠ N paste puts the whole clipboard at each caret; ⌃⌫ deletes only the last mark
   (as the field and NSTextView, todo line) — done when: tests for each, goldens updated, `bayan test` green
+
+## Midad asks (2026-12-22)
+
+- [ ] M1 Native menu shifted key equivalents (plan `docs/plans/2026-12-22-024-native-menu-key-equivalents.md`) — done
+  when shifted menu items and synthetic NSEvents use normalized shifted twins, canonical chord names and the legacy
+  Control-Shift-quote binding stay intact, competing letter/bracket chords route exactly once in direct AppKit and
+  fake/snapshot tests, driven/snapshot logs and pixels agree, and the full gates plus Neon review pass

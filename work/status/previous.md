@@ -5,6 +5,5 @@ The task that just finished: merged into `dev`, not necessarily released. One ta
 `../tasklist.md` into `next`. When a release is tagged, the same work is summarised in
 `../../CHANGELOG.md`.
 
-- P10 (2026-12-17): Bayān 0.5.6 pin; then the same day: `bayan test` links and passes on Linux (macOS FFI behind
-  `comptime if`), spec 014 T1–T5 (`UiTest.live`, `el`, actions, auto-waiting checks), list `open` event and
-  `focusRow`/`scrollRows`, driven-window one-event-in-flight barrier, UI font cache, covered-clear skip, spec 015 draft.
+- 0.3 (2026-12-21): 0.2.0 shipped; the next styled-label/stylesheet and grid group/icon work moved to its own feature
+  branch. This integration branch switched to Midad 024's shifted native-menu key-equivalent failure.
