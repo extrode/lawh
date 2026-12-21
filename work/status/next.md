@@ -1,8 +1,22 @@
-# Next
+# Next Task: Add icon image support and demo updates
 
-Exactly **one** task, the next one to start, pulled from `../tasklist.md` when the rotation
-advances. The full task list for this body of work is `../tasklist.md`; the unscheduled backlog is
-`../todo.md`; where the project is going is `../milestones.md`.
+**Task:** Add icon image support via ICells interface and update demo for icon view and group headers
 
-- P8 macOS callback backend with live-resize reflow (`../tasklist.md`, plan
-  `docs/plans/2026-12-11-006-callback-backend.md`): owner 2026-12-13, next after 013 merges.
+**From:** work/tasklist.md (plan 014: Grid group headers and icon view)
+
+**Priority:** Medium (after compilation verification)
+
+## Dependencies
+- Compilation must be verified first
+- Group headers and icon view must be tested
+
+## What to do
+1. Add icon image support to ICells interface or use existing mechanisms
+2. Update icon painting to use actual images instead of placeholders
+3. Add demo showing icon view with group headers
+4. Update gallery demo
+
+## Files to modify
+- `src/kit/ui/control/grid-paint.byn` (icon image painting)
+- `src/demos/gallery/gallery.byn` (demo)
+- Possibly `src/kit/ui/control/grid.byn` (ICells interface)

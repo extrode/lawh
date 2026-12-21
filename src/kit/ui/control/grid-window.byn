@@ -354,6 +354,12 @@ public struct GridWindow {
     List<i64> cellRuns = List<i64>()
     List<i64> rowKeys = List<i64>()
     List<i64> colKeys = List<i64>()
+    /// Per slot: the row's kind (RowKind.data or RowKind.group, R27).
+    List<RowKind> rowKinds = List<RowKind>()
+    /// Cached iconsPerRow from the last frame (icon mode only).
+    i64 iconsPerRow = 1
+    /// In icon mode, the visible icon row range (separate from rows which is model rows).
+    GridSpan iconRows = GridSpan { start: 0, end: 0 }
     /// Frozen rows and columns held, and the rings' sizes.
     i64 frozenRows = 0
     i64 frozenColumns = 0
@@ -375,16 +381,38 @@ public struct GridWindow {
         let n = geo.columns()
         let kr = geo.frozenRows < geo.rowCount ? geo.frozenRows : geo.rowCount
         let kc = geo.frozenColumns < n ? geo.frozenColumns : n
-        let same = !dirty && rw.start == rows.start && rw.end == rows.end && cw.start == columns.start && cw.end == columns.end
-        return false if same && geo.rowCount == rowCount && n == columnCount && kr == frozenRows && kc == frozenColumns
+        // In icon mode, rowCount is icon rows, but we need to track model rows
+        let modelKr = geo.frozenRows < geo.modelRowCount ? geo.frozenRows : geo.modelRowCount
+        let same = !dirty && cw.start == columns.start && cw.end == columns.end
+        // In icon mode, rows stores model row range, so we need to compute the expected model row range
+        if geo.iconSize > 0.0 {
+            let perRow = geo.iconsPerRow()
+            let expectedStart = rw.start * perRow
+            let expectedEnd = min(rw.end * perRow, geo.modelRowCount)
+            same = same && rw.start == iconRows.start && rw.end == iconRows.end && expectedStart == rows.start && expectedEnd == rows.end
+            same = same && geo.modelRowCount == modelRowCount && perRow == iconsPerRow
+        } else {
+            same = same && rw.start == rows.start && rw.end == rows.end && geo.rowCount == rowCount
+        }
+        return false if same && n == columnCount && kr == frozenRows && kc == frozenColumns
         // The row ring is sized by the viewport, not by the rows there are, so rows streaming into a short grid
         // (R41) never regrow it.
         let fh = geo.frozenHeight()
         let nr = geo.rowHeight > 0.0 ? uiListVisible(geo.height - fh, by: geo.rowHeight) + 2 * uiListOverscan : i64(0)
-        let need = nr > rw.end - rw.start ? nr : rw.end - rw.start
+        // In icon mode, we need to cache model rows, not icon rows
+        let perRow = geo.iconsPerRow()
+        let need = if geo.iconSize > 0.0 {
+            // Need enough rows for visible icon rows * perRow
+            let iconNeed = nr > rw.end - rw.start ? nr : rw.end - rw.start
+            iconNeed * perRow
+        } else {
+            nr > rw.end - rw.start ? nr : rw.end - rw.start
+        }
         if kr != frozenRows || kc != frozenColumns || need > ringRows || cw.end - cw.start > ringColumns {
             reshape(kr, by: kc, at: need, for: cw.end - cw.start)
         }
+        // Store iconsPerRow for later use
+        iconsPerRow = perRow
         var first = i64(-1)
         for d in 0..n {
             if geo.columnWidth(d) > 0.0 {
@@ -397,18 +425,28 @@ public struct GridWindow {
             reset()
         }
         dirty = false
-        rows = rw
+        // In icon mode, store model row range; otherwise store icon row range
+        if geo.iconSize > 0.0 {
+            let perRow = geo.iconsPerRow()
+            iconRows = rw
+            rows = GridSpan { start: rw.start * perRow, end: min(rw.end * perRow, geo.modelRowCount) }
+            rowCount = geo.modelRowCount
+        } else {
+            rows = rw
+            rowCount = geo.rowCount
+        }
         columns = cw
-        rowCount = geo.rowCount
         columnCount = n
         runs.epoch += 1
         // Pass 1 keeps the held cells' runs safe from eviction; pass 2 fills the rest.
         for pass in 0..2 {
             for r in 0..kr {
-                fillRow(r, by: pass, through: ref geo, for: order, at: cells, as: shaper)
+                fillIconRow(r, by: pass, through: ref geo, for: order, at: cells, as: shaper) if geo.iconSize > 0.0
+                fillRow(r, by: pass, through: ref geo, for: order, at: cells, as: shaper) unless geo.iconSize > 0.0
             }
             for r in rw.start..rw.end {
-                fillRow(r, by: pass, through: ref geo, for: order, at: cells, as: shaper)
+                fillIconRow(r, by: pass, through: ref geo, for: order, at: cells, as: shaper) if geo.iconSize > 0.0
+                fillRow(r, by: pass, through: ref geo, for: order, at: cells, as: shaper) unless geo.iconSize > 0.0
             }
         }
         return true
@@ -479,6 +517,15 @@ public struct GridWindow {
     /// A held row's depth and disclosure (R59), as `ICells` gave them; call `holdsTree` first.
     public i32 depth(i64 row) => depths[slotOf(row, at: treeColumn)]
     public TreeState treeState(i64 row) => trees[slotOf(row, at: treeColumn)]
+    /// A held row's kind (R27): call `has` for any cell in the row first, or check `holdsGroup`.
+    public RowKind rowKind(i64 row) => rowKinds[slotOf(row, at: 0)]
+    /// Whether view row `row` is held and is a group header (R27).
+    public bool holdsGroup(i64 row) {
+        return false if rowKeys.length == 0 || row < 0
+        return false if row >= frozenRows && (row < rows.start || row >= rows.end)
+        let i = slotOf(row, at: 0)
+        return rowKeys[i] == rowKey(row) && rowKinds[i] == RowKind.group
+    }
 
     /// A held cell's text, look and run-cache index; call `has` first.
     public string text(i64 row, at i64 d) => cellTexts[slotOf(row, at: d)]
@@ -536,18 +583,62 @@ public struct GridWindow {
 
     /// Pass 0 touches the runs of row `r`'s held cells; pass 1 fills the cells not held.
     void fillRow(ref this, i64 r, by i64 pass, through ref GridGeometry geo, for ReadOnlySpan<i64> order, at dyn ref ICells cells, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
-        // The row's look, asked at its first cell not held (one call per entering row, R52).
+        // The row's look and kind, asked at its first cell not held (one call per entering row, R52).
         var i32 look = -1
+        var RowKind kind = RowKind.data
         for d in 0..frozenColumns {
-            look = fillCell(r, at: d, by: pass, through: ref geo, for: order, from: cells, as: shaper, look: look)
+            look = fillCell(r, at: d, by: pass, through: ref geo, for: order, from: cells, as: shaper, kind: ref kind, look: look)
         }
         for d in columns.start..columns.end {
-            look = fillCell(r, at: d, by: pass, through: ref geo, for: order, from: cells, as: shaper, look: look)
+            look = fillCell(r, at: d, by: pass, through: ref geo, for: order, from: cells, as: shaper, kind: ref kind, look: look)
+        }
+        // Store the row kind for the first cell of this row (R27).
+        // Query the row kind if it wasn't set (all cells were held) and store it.
+        if pass == 1 {
+            if kind == RowKind.data {
+                kind = cells.rowKind(grid, at: r)
+            }
+            let i = slotOf(r, at: 0)
+            rowKinds[i] = kind
+        }
+    }
+
+    /// Icon view: fills cells for all model rows in icon row `ir` (each icon row has `iconsPerRow()` model rows).
+    void fillIconRow(ref this, i64 ir, by i64 pass, through ref GridGeometry geo, for ReadOnlySpan<i64> order, at dyn ref ICells cells, as dyn ref ITextShaper shaper) uses alloc, console, suspend {
+        let perRow = geo.iconsPerRow()
+        if perRow <= 0 {
+            return
+        }
+        let startMr = ir * perRow
+        let modelRowCount = geo.modelRowCount
+        let actualEnd = startMr + perRow
+        if actualEnd > modelRowCount {
+            actualEnd = modelRowCount
+        }
+        // Fill cells for each model row in this icon row
+        for mr in startMr..actualEnd {
+            var i32 look = -1
+            var RowKind kind = RowKind.data
+            for d in 0..frozenColumns {
+                look = fillCell(mr, at: d, by: pass, through: ref geo, for: order, from: cells, as: shaper, kind: ref kind, look: look)
+            }
+            for d in columns.start..columns.end {
+                look = fillCell(mr, at: d, by: pass, through: ref geo, for: order, from: cells, as: shaper, kind: ref kind, look: look)
+            }
+            // Store the row kind for the first cell of this row (R27).
+            // Query the row kind if it wasn't set (all cells were held) and store it.
+            if pass == 1 {
+                if kind == RowKind.data {
+                    kind = cells.rowKind(grid, at: mr)
+                }
+                let i = slotOf(mr, at: 0)
+                rowKinds[i] = kind
+            }
         }
     }
 
     /// Fills one cell on pass 1 when not held; returns row `r`'s look as asked so far (-1 for not yet).
-    i32 fillCell(ref this, i64 r, at i64 d, by i64 pass, through ref GridGeometry geo, for ReadOnlySpan<i64> order, from dyn ref ICells cells, as dyn ref ITextShaper shaper, i32 look = -1) uses alloc, console, suspend {
+    i32 fillCell(ref this, i64 r, at i64 d, by i64 pass, through ref GridGeometry geo, for ReadOnlySpan<i64> order, from dyn ref ICells cells, as dyn ref ITextShaper shaper, ref RowKind kind, i32 look = -1) uses alloc, console, suspend {
         return look if geo.columnWidth(d) <= 0.0
         let m = order[d]
         let i = slotOf(r, at: d)
@@ -557,6 +648,10 @@ public struct GridWindow {
             return look
         }
         return look if held
+        // Ask for row kind on the first cell of the row (R27).
+        if look < 0 && kind == RowKind.data {
+            kind = cells.rowKind(grid, at: r)
+        }
         let rl = look >= 0 ? look : cells.rowLook(grid, at: r)
         rowLooks[i] = rl < 0 ? 0 : rl
         var found = List<CellSpan>()
@@ -596,6 +691,8 @@ public struct GridWindow {
         frozenColumns = kc
         ringRows = nr > ringRows ? nr : ringRows
         ringColumns = nc > ringColumns ? nc : ringColumns
+        iconsPerRow = 1  // Reset to default; will be updated in frame()
+        iconRows = GridSpan { start: 0, end: 0 }
         let size = (kr + ringRows) * (kc + ringColumns)
         cellTexts.clear()
         cellTips.clear()
@@ -608,6 +705,7 @@ public struct GridWindow {
         colKeys.clear()
         depths.clear()
         trees.clear()
+        rowKinds.clear()
         for _ in 0..size {
             depths.append(0)
             trees.append(TreeState.leaf)
@@ -620,6 +718,7 @@ public struct GridWindow {
             cellRuns.append(-1)
             rowKeys.append(-1)
             colKeys.append(-1)
+            rowKinds.append(RowKind.data)
         }
     }
 }

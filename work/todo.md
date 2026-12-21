@@ -33,6 +33,7 @@ Small, clear, and could be picked up without a design decision.
   rejects an empty text; (5) a ligature spanning two clusters gives the second a zero-width edge on the wrong side.
 - Spec 003 R7 cost: owner amended R7 2026-12-10 (over 64 raw rects collapse to their bounding rect); built as 003 T24.
 - Spec 005 plan (Neon, 2026-12-10): a theme change invalidates the root once, not 20,000 leaf rectangles.
+- Runtime `Ui.addStylesheet(css text)` needs `kit.css` importable from `kit.ui` without a cycle (app stylesheet call, gap from styled label runs work).
 - 2026-12-11 (007 T6) `MacHost.roleOf` is lossy where `MacRole.of` maps several roles to one AX role: AXGroup reads back as `generic` (also from `listItem`, `tabPanel`, `statusBar`) and AXRow as `treeItem` (also from `row`); a locator by those roles needs the subrole or the test id.
 - 2026-12-14 (review 013 B4) compute jobs cannot see cancellation: `ITaskWork.run` gets no cancel flag, so a cancelled `.replace` job runs to completion on the pool.
 - 2026-12-14 (review 013 B5) dropping a `Task` without `stop()` leaves `serve`/`serveCompute` waiting forever: the server holds both ends of the jobs channel.

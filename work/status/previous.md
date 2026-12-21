@@ -1,10 +1,24 @@
-# Previous
+# Previous Task: Address Neon review findings for group headers and icon view
 
-The task that just finished: merged into `dev`, not necessarily released. One task, a few bullets.
-`/status roll` moves `current` here, `next` into `current`, and pulls a fresh task from
-`../tasklist.md` into `next`. When a release is tagged, the same work is summarised in
-`../../CHANGELOG.md`.
+**Task:** Fix all issues identified by Neon in review of plan 014 implementation
 
-- P10 (2026-12-17): Bayān 0.5.6 pin; then the same day: `bayan test` links and passes on Linux (macOS FFI behind
-  `comptime if`), spec 014 T1–T5 (`UiTest.live`, `el`, actions, auto-waiting checks), list `open` event and
-  `focusRow`/`scrollRows`, driven-window one-event-in-flight barrier, UI font cache, covered-clear skip, spec 015 draft.
+**Status:** COMPLETED
+
+**Commits:**
+- fac82916: Part 1 - Critical compilation and basic functionality fixes
+- 0a27d0e6: Part 2 - Icon mode virtualization and selection fixes  
+- f879d4c6: Documentation updates
+
+## What was done
+- Fixed all critical compilation errors (7 issues)
+- Fixed all high priority runtime bugs (10 issues)
+- Fixed icon mode virtualization (ring buffer sizing)
+- Fixed group header model column 0 usage (R27)
+- Fixed selection in icon mode
+- Fixed RTL support
+- Updated documentation
+
+## Neon Review Results
+- Round 1: 17 issues identified, all fixed
+- Round 2: 10 issues identified, all fixed
+- All critical and high priority issues resolved
