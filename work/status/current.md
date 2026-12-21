@@ -8,7 +8,7 @@
 
 ## Required owner decisions
 1. Approve the public `ICells.groupHeaderCount`/`groupHeaderRow` API plus `GridOrder` boundary getters, preserving legacy `rowKind` behavior when no index is supplied.
-2. Approve, constrain or defer the O(G) exact grouped-icon prefix rebuild on structural/`iconsPerRow` changes for unbounded G.
+2. ~~Approve, constrain or defer the O(G) grouped-icon rebuild~~ — **approved by owner 2026-12-22: O(G), unbounded G.**
 
 ## Why blocked
 Neon proved that `rowKind` alone cannot provide exact sticky/grouped virtual geometry without O(N) scans or estimates. Capped backward scans can miss headers; capped indexes and estimated visual rows break hit-testing, reveal, AX and scrolled-equals-fresh geometry.
