@@ -70,6 +70,34 @@ struct UiText {
     /// Device pixels its glyph runs are placed right of its content box: a single-line field's row scrolled
     /// horizontally to its caret (`UiField.shift`).
     i32 shift = 0
+    /// Its styled runs (`Ui.setSpans`), byte ranges of `content`; a field's row draws none.
+    List<LabelSpan> spans = List<LabelSpan>()
+    /// The bands the last placing drew (window device pixels), to repaint when they change.
+    List<Rect> bands = List<Rect>()
+    Rgba ink = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    bool spanPlaced = false
+    /// `spans` moved onto the middle cut's text (`cutMiddles`).
+    List<LabelSpan> cutSpans = List<LabelSpan>()
+}
+
+/// `spans` of a text on its middle cut, `head` bytes of the start then U+2026 then the text from byte `tail`, the
+/// cut `shown` bytes long: a range keeps its head part where it was, its tail part moves to after the ellipsis.
+List<LabelSpan> uiCutSpans(ReadOnlySpan<LabelSpan> spans, at i64 head, from i64 tail, until i64 shown) uses alloc {
+    var moved = List<LabelSpan>()
+    let shift = head + 3 - tail
+    for sp in spans {
+        if sp.start < head {
+            moved.append(LabelSpan { start: sp.start, end: sp.end < head ? sp.end : head, fg: sp.fg, bg: sp.bg,
+                                    bold: sp.bold, underline: sp.underline })
+        }
+        if sp.end > tail {
+            let a = sp.start > tail ? sp.start : tail
+            let end = sp.end + shift
+            moved.append(LabelSpan { start: a + shift, end: end < shown ? end : shown, fg: sp.fg, bg: sp.bg,
+                                    bold: sp.bold, underline: sp.underline })
+        }
+    }
+    return moved
 }
 
 /// How a label's text fits its content box, in points (`Ui.textFit`): the widest piece of it that cannot break, the
@@ -1757,6 +1785,27 @@ public struct Ui {
         texts[i].changed = true
     }
 
+    /// Gives label `label` styled runs (`LabelSpan`, plan 012 item 12): each a byte range of its text drawn in its
+    /// own colour, over its own fill, bold (a second strike, as the grid's `strong` span) or underlined. A run
+    /// survives wrapping, bidi reordering (it may show in pieces) and an ellipsis cut (its shown part draws; a
+    /// middle cut's remapped). Ranges are clamped to the text: a start below 0 or an end past it is brought inside,
+    /// and an empty one is dropped; where two overlap the first wins. An empty list clears them. A new text clears
+    /// them too. No-op for no label; a field's row ignores them.
+    public void setSpans(ref this, NodeId label, to move List<LabelSpan> spans) uses alloc {
+        let i = textAt(label)
+        return if i < 0
+        var kept = List<LabelSpan>()
+        let n = i64(texts[i].content.bytes.length)
+        for sp in spans {
+            let a = sp.start < 0 ? 0 : (sp.start > n ? n : sp.start)
+            let z = sp.end < 0 ? 0 : (sp.end > n ? n : sp.end)
+            continue if a >= z || !(sp.fg.a > 0 || sp.bg.a > 0 || sp.bold || sp.underline)
+            kept.append(LabelSpan { start: a, end: z, fg: sp.fg, bg: sp.bg, bold: sp.bold, underline: sp.underline })
+        }
+        texts[i].spans = move kept
+        texts[i].unplaced = true
+    }
+
     /// Label `label`'s text as the last frame drew it: its middle cut (`setTruncate(…, to: .middle)`) while one is
     /// shown, else its whole text (an end cut is drawn from it). Empty for no label.
     public string shownText(NodeId label) uses alloc {
@@ -1868,6 +1917,7 @@ public struct Ui {
             return if texts[i].content == text
             texts[i].content = text
             texts[i].changed = true
+            texts[i].spans = List<LabelSpan>()
             setClass(node, as: "empty", to: text == "")
             noteText(node, as: text)
             table.setName(node, to: text) catch {}
@@ -5137,6 +5187,8 @@ public struct Ui {
                 sb.append(texts[i].content[run.stops[c.tail]..bytes.length])
                 let shown = sb.finish()
                 texts[i].shown = shown.copy()
+                texts[i].cutSpans = uiCutSpans(texts[i].spans.span, at: run.stops[c.head], from: run.stops[c.tail],
+                                                until: i64(shown.bytes.length))
                 let o = TextOptions { ellipsis: true }
                 if texts[i].cutShaped {
                     measurer.reshape(texts[i].cut, to: shown, through: ref p, at: texts[i].size, by: texts[i].lineHeight, options: o)
@@ -5154,14 +5206,34 @@ public struct Ui {
     void placeText(ref this) uses alloc {
         for i in 0..texts.length {
             let id = texts[i].id
-            continue if !texts[i].unplaced && !moved(id)
+            continue if !texts[i].unplaced && !moved(id) && !(texts[i].spanPlaced
+                        && !(pipeline.styler.computed(id).text.color == texts[i].ink))
             // A placeholder that is not shown has no box: it is placed when it is.
             continue if pipeline.hints.length > 0 && pipeline.layout.style(id).display == .none && hintLabel(id)
             texts[i].unplaced = false
             var at = pipeline.layout.contentBox(ref table, for: id)
             at.x += texts[i].shift
             let h = texts[i].cutOn ? texts[i].cut : texts[i].paragraph
-            pipeline.setRuns(ref table, for: id, to: measurer.place(h, at: at, as: pipeline.styler.computed(id).text.color))
+            let ink = pipeline.styler.computed(id).text.color
+            let styled = texts[i].spans.length > 0 && !texts[i].row
+            if styled || texts[i].spanPlaced {
+                // Painted bands reach outside the glyph runs: the old ones are repainted before the new are set.
+                pipeline.renderer.setDamage(ref table, for: id, to: texts[i].bands.take()) catch {} if texts[i].bands.length > 0
+                var bands = List<RectPrim>()
+                let runs = measurer.placeStyled(ref bands, for: h, at: at, as: ink,
+                                                by: texts[i].cutOn ? texts[i].cutSpans.span : texts[i].spans.span)
+                var old = List<Rect>()
+                for b in bands {
+                    old.append(b.rect)
+                }
+                texts[i].bands = move old
+                texts[i].spanPlaced = styled
+                pipeline.renderer.setRects(ref table, for: id, to: move bands) catch {}
+                pipeline.renderer.setRuns(ref table, for: id, to: move runs) catch {}
+                texts[i].ink = ink
+                continue
+            }
+            pipeline.setRuns(ref table, for: id, to: measurer.place(h, at: at, as: ink))
         }
     }
 
