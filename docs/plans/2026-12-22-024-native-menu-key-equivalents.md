@@ -92,8 +92,9 @@ final diff before integration. Report structure-audit errors and warnings separa
 - Sol implemented the design in `5cb240f7`. Neon's early review found one medium allocation issue; follow-up
   `dcfa2ff9` replaced all 47 slice mappings with literal returns and removed `uses alloc` from the helpers. Sol's
   focused 72 and full 2,789 tests passed after that change.
-- Neon's final review of `1bb8873f...6b2e9d6d` found no high/medium issues. Main integrated it as `c9003ed7` and is
-  running the independent final gates. Sol's initial full laws run passed all 36 enacted laws; main's fresh verdict is
-  still pending.
+- Neon's final review of `1bb8873f...6b2e9d6d` found no high/medium issues. Main integrated it as `c9003ed7`.
+- Main's independent gates passed: 72 focused tests, 2,789 full-suite tests (11.63 s), demo build, l10n-check and
+  `git diff --check`. Structure audit reported 0 errors and 113 known warnings (exit 1). The standard full laws command
+  printed `All laws hold. (36 enacted, 19 proposed)`, exit 0.
 - The screen remains asleep/locked (`with-screen.sh` exit 4). Driven/snapshot parity, the native golden and native
-  leak/perf remain pending; no golden has been generated.
+  leak/perf remain pending; no golden has been generated. M1 therefore remains unchecked.

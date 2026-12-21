@@ -7,9 +7,10 @@ and this is a window onto one entry of it. If two things are genuinely in flight
 worth seeing here rather than hiding, but it is the exception.
 
 - Midad 024 (plan `docs/plans/2026-12-22-024-native-menu-key-equivalents.md`): shifted menu construction and synthetic
-  NSEvents are implemented at merge `c9003ed7`; Neon's final review found no high/medium issues. Main verification is
-  running. Driven/snapshot parity and native leak/perf remain blocked by the locked screen (exit 4). Plan 014 V3 remains
-  separately blocked on its feature branch.
+  NSEvents are integrated at `c9003ed7`; Neon found no high/medium issues. Main passed 72 focused and 2,789 full tests,
+  demo/l10n/diff checks and all 36 enacted laws; structure audit has 0 errors/113 known warnings. Only driven/snapshot
+  parity, its golden and native leak/perf remain blocked by the locked screen (exit 4), so M1 stays unchecked. Plan 014
+  V3 remains separately blocked on its feature branch.
 
 Log (one line every 2 hours, newest last):
 - 2026-12-17 night: T6 merged; side fixes merged: seed 111 BOM (CFString), close-request on driven windows, one focused AX node in a list, kit.io save on Linux (Linux run not done: no bayan on the Linux test host).
