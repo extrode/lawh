@@ -10,6 +10,7 @@ import kit.ui.raster
 public struct UiFill {
     public PlatformRect rect
     public u32 color
+    public i64 order = 0
 }
 
 /// A `draw` call: `glyphs[i]` of `font` at `points[i]` (baselines), in `color`. On the fake platform a glyph id is
@@ -45,6 +46,105 @@ public struct UiPath {
     public u32 color
     public FillRule rule
     public List<PlatformPathStep> steps
+    public i64 order = 0
+}
+
+struct UiImageRun {
+    i64 count
+    u32 rgba
+}
+
+/// An `image` call in frame `order`, with owned, premultiplied RGBA bytes. Legacy calls carry no pixels.
+public struct UiImage {
+    public i64 order
+    public i32 width
+    public i32 height
+    public PlatformRect rect
+    public u8 alpha
+    public PlatformRect? clip
+    public List<u8> pixels
+
+    /// Decode a fake platform image call, or return null for malformed metadata or payload.
+    public static UiImage? parse(string line, at i64 order, through PlatformRect? clip) uses alloc {
+        let p = PlatformOptions.split(line, at: 32)
+        return null if p.length < 8 || p[0] != "image"
+        let w = i64.tryParse(p[1]) ?? return null
+        let h = i64.tryParse(p[2]) ?? return null
+        let x = f64.tryParse(p[3]) ?? return null
+        let y = f64.tryParse(p[4]) ?? return null
+        let rw = f64.tryParse(p[5]) ?? return null
+        let rh = f64.tryParse(p[6]) ?? return null
+        let alpha = i64.tryParse(p[7]) ?? return null
+        return null if w < 0 || w > 2147483647 || h < 0 || h > 2147483647 || alpha < 0 || alpha > 255
+        let count = w * h
+        return null if count > 9223372036854775807 / 4
+        let pixels = UiImage.decode(p.span, for: count) ?? return null
+        return UiImage { order: order, width: i32(w), height: i32(h), alpha: u8(alpha), clip: clip,
+                         rect: PlatformRect { x: x, y: y, w: rw, h: rh }, pixels: move pixels }
+    }
+
+    static List<u8>? decode(ReadOnlySpan<string> p, for i64 count) uses alloc {
+        var pixels = List<u8>()
+        if p.length == 8 || (p.length == 9 && p[8] == "empty" && count == 0) {
+            return move pixels
+        }
+        return null if count == 0 || p.length < 10
+        if p[8] == "solid" && p.length == 10 {
+            let rgba = UiImage.pixelColor(p[9].bytes) ?? return null
+            pixels.reserve(count * 4)
+            UiImage.repeat(rgba, for: count, to: ref pixels)
+        } else if p[8] == "raw" && p.length == 10 {
+            let hex = p[9].bytes
+            return null if hex.length % 8 != 0 || hex.length / 8 != count
+            pixels.reserve(count * 4)
+            for i in 0..count {
+                let rgba = UiImage.pixelColor(hex[i * 8..i * 8 + 8]) ?? return null
+                UiImage.repeat(rgba, for: 1, to: ref pixels)
+            }
+        } else if p[8] == "rle" {
+            let runs = i64.tryParse(p[9]) ?? return null
+            return null if runs <= 0 || runs != p.length - 10
+            var decoded = List<UiImageRun>()
+            var left = count
+            for i in 10..p.length {
+                let token = p[i]
+                let colon = token.bytes.length - 9
+                return null if colon < 1 || token.bytes[colon] != 58
+                let len = i64.tryParse(Utf8.tryDecode(token.bytes[0..colon]) ?? "") ?? return null
+                return null if len <= 0 || len > left
+                let rgba = UiImage.pixelColor(token.bytes[colon + 1..]) ?? return null
+                decoded.append(UiImageRun { count: len, rgba: rgba })
+                left -= len
+            }
+            return null if left != 0
+            pixels.reserve(count * 4)
+            for r in decoded {
+                UiImage.repeat(r.rgba, for: r.count, to: ref pixels)
+            }
+        } else {
+            return null
+        }
+        return move pixels
+    }
+
+    static u32? pixelColor(ReadOnlySpan<u8> hex) {
+        return null if hex.length != 8
+        var u32 value = 0
+        for c in hex {
+            let digit = UiTest.digit(c) ?? return null
+            value = value * 16 + digit
+        }
+        return value
+    }
+
+    static void repeat(u32 rgba, for i64 count, to ref List<u8> pixels) uses alloc {
+        for _ in 0..count {
+            pixels.append(u8(rgba >> 24))
+            pixels.append(u8((rgba >> 16) & 255))
+            pixels.append(u8((rgba >> 8) & 255))
+            pixels.append(u8(rgba & 255))
+        }
+    }
 }
 
 /// What one frame drew: every call from the frame before's `present` to its own.
@@ -53,6 +153,7 @@ public struct UiFrame {
     public List<UiRun> runs
     public List<UiShape> shaped
     public List<UiPath> paths = List<UiPath>()
+    public List<UiImage> images = List<UiImage>()
 
     /// The fills in `color`, in call order.
     public List<PlatformRect> rects(u32 color) uses alloc {
@@ -80,24 +181,28 @@ public struct UiFrame {
     }
 
     /// The frame drawn into a `width` by `height` point buffer scaled down by `scale` (whole points per pixel), for
-    /// a golden within 256 by 256: fills and paths (anti-aliased by kit.ui.raster) source-over in call order, then
+    /// a golden within 256 by 256: fills, paths (anti-aliased by kit.ui.raster) and images source-over in call order, then
     /// each glyph a box 6 points wide and 7/10 of the size of the frame's first shaped text (10 points when the frame
     /// shaped none), standing on its baseline; every run gets that one height, so a wrong font size does not show. Not
     /// a picture of the text; a picture of where everything went.
     public PixelBuffer raster(i32 width, by i32 height, for i32 scale) uses alloc {
         var buffer = PixelBuffer.make(width / scale, by: height / scale)
         var software = Software.make(GlyphSource.synthetic(), by: 0)
-        var i64 next = 0
-        for i in 0..fills.length {
-            while next < paths.length && paths[next].after <= i {
+        if images.length == 0 {
+            var i64 next = 0
+            for i in 0..fills.length {
+                while next < paths.length && paths[next].after <= i {
+                    UiFrame.fill(paths[next], to: ref buffer, by: scale, through: ref software)
+                    next += 1
+                }
+                UiFrame.paint(fills[i].rect, as: fills[i].color, to: ref buffer, by: scale)
+            }
+            while next < paths.length {
                 UiFrame.fill(paths[next], to: ref buffer, by: scale, through: ref software)
                 next += 1
             }
-            UiFrame.paint(fills[i].rect, as: fills[i].color, to: ref buffer, by: scale)
-        }
-        while next < paths.length {
-            UiFrame.fill(paths[next], to: ref buffer, by: scale, through: ref software)
-            next += 1
+        } else {
+            paintOrdered(to: ref buffer, by: scale, through: ref software)
         }
         let size = shaped.length > 0 ? shaped[0].size : 10.0
         for r in runs {
@@ -116,6 +221,71 @@ public struct UiFrame {
             }
         }
         return buffer
+    }
+
+    // The three lists are already sorted by the original transcript positions. A rounded rect's fills share
+    // a position but stay in their original order within the fills list.
+    void paintOrdered(to ref PixelBuffer buffer, by i32 scale, through ref Software software) uses alloc {
+        var fi = 0
+        var pi = 0
+        var ii = 0
+        while fi < fills.length || pi < paths.length || ii < images.length {
+            let f = fi < fills.length ? fills[fi].order : 9223372036854775807
+            let p = pi < paths.length ? paths[pi].order : 9223372036854775807
+            let im = ii < images.length ? images[ii].order : 9223372036854775807
+            if f <= p && f <= im {
+                UiFrame.paint(fills[fi].rect, as: fills[fi].color, to: ref buffer, by: scale)
+                fi += 1
+            } else if p <= im {
+                UiFrame.fill(paths[pi], to: ref buffer, by: scale, through: ref software)
+                pi += 1
+            } else {
+                UiFrame.paintImage(images[ii], to: ref buffer, by: scale)
+                ii += 1
+            }
+        }
+    }
+
+    static void paintImage(UiImage image, to ref PixelBuffer buffer, by i32 scale) {
+        return if image.pixels.length == 0 || image.alpha == 0
+        let r = image.rect
+        let s = f64(scale)
+        var left = r.x
+        var top = r.y
+        var right = r.x + r.w
+        var bottom = r.y + r.h
+        if let c = image.clip {
+            left = left > c.x ? left : c.x
+            top = top > c.y ? top : c.y
+            right = right < c.x + c.w ? right : c.x + c.w
+            bottom = bottom < c.y + c.h ? bottom : c.y + c.h
+        }
+        return if right <= left || bottom <= top
+        let x0 = UiFrame.imageEdge(left / s, until: buffer.width)
+        let y0 = UiFrame.imageEdge(top / s, until: buffer.height)
+        let x1 = UiFrame.imageEdge(right / s, until: buffer.width)
+        let y1 = UiFrame.imageEdge(bottom / s, until: buffer.height)
+        let sx = f64(image.width) / r.w
+        let sy = f64(image.height) / r.h
+        let pixels = image.pixels.span
+        for y in y0..y1 {
+            let fy = ((f64(y) + 0.5) * s - r.y) * sy - 0.5
+            for x in x0..x1 {
+                let fx = ((f64(x) + 0.5) * s - r.x) * sx - 0.5
+                var p = Software.sampleImage(pixels, at: fx, by: fy, for: image.width, through: image.height)
+                p = Blend.scaled(p, by: i32(image.alpha)) if image.alpha < 255
+                buffer.put(Blend.over(p, to: buffer.pixel(x, at: y)), at: x, by: y)
+            }
+        }
+    }
+
+    // First pixel with its centre on or to the right of the edge (the region is half-open).
+    static i32 imageEdge(f64 edge, until i32 limit) {
+        let v = edge - 0.5
+        return 0 if v <= 0.0
+        return limit if v >= f64(limit)
+        let whole = i32(v)
+        return f64(whole) == v ? whole : whole + 1
     }
 
     static void paint(PlatformRect rect, as u32 color, to ref PixelBuffer buffer, by i32 scale) {
@@ -209,7 +379,7 @@ public struct UiTest {
 
     /// The presented frames in `calls` (a fake platform's), in order. Calls after the last `present` are dropped.
     /// Panics on a `budget` line (`Platform.report`): a handler ran past its budget, which fails the test (spec 013 R2),
-    /// and on a `hang ` line: a turn ran past the hang threshold (R10).
+    /// and on a `hang ` line: a turn ran past the hang threshold (R10). Malformed image calls also panic.
     public static List<UiFrame> frames(ReadOnlySpan<string> calls) uses alloc {
         for r in UiTest.budgetReports(calls) {
             panic($"UiTest: over budget: `{r}`")
@@ -227,10 +397,13 @@ public struct UiTest {
         var f = UiTest.empty()
         var PlatformRect? clip = null
         var i64 i = 0
+        var i64 start = 0
         while i < calls.length {
             let line = calls[i]
+            let order = i - start
             i += 1
             if line == "present" {
+                start = i
                 frames.append(move f)
                 f = UiTest.empty()
                 clip = null
@@ -239,7 +412,7 @@ public struct UiTest {
                 panic($"UiTest: bad call `{line}`") if p.length != 6
                 f.fills.append(UiFill { rect: PlatformRect { x: UiTest.number(p[1]), y: UiTest.number(p[2]),
                                                              w: UiTest.number(p[3]), h: UiTest.number(p[4]) },
-                                        color: UiTest.color(p[5]) })
+                                        color: UiTest.color(p[5]), order: order })
             } else if line.startsWith("rrect ") {
                 // A rounded rect as the fills it covers with square corners: the ring as four, the inside as one.
                 let p = PlatformOptions.split(line, at: 32)
@@ -250,21 +423,21 @@ public struct UiTest {
                 let fill = UiTest.color(p[7])
                 let ring = UiTest.color(p[8])
                 if w > 0.0 && (ring & 0xff) != 0 {
-                    f.fills.append(UiFill { rect: PlatformRect { x: r.x, y: r.y, w: r.w, h: w }, color: ring })
-                    f.fills.append(UiFill { rect: PlatformRect { x: r.x, y: r.y + r.h - w, w: r.w, h: w }, color: ring })
-                    f.fills.append(UiFill { rect: PlatformRect { x: r.x, y: r.y + w, w: w, h: r.h - 2.0 * w }, color: ring })
+                    f.fills.append(UiFill { rect: PlatformRect { x: r.x, y: r.y, w: r.w, h: w }, color: ring, order: order })
+                    f.fills.append(UiFill { rect: PlatformRect { x: r.x, y: r.y + r.h - w, w: r.w, h: w }, color: ring, order: order })
+                    f.fills.append(UiFill { rect: PlatformRect { x: r.x, y: r.y + w, w: w, h: r.h - 2.0 * w }, color: ring, order: order })
                     f.fills.append(UiFill { rect: PlatformRect { x: r.x + r.w - w, y: r.y + w, w: w, h: r.h - 2.0 * w },
-                                            color: ring })
+                                            color: ring, order: order })
                 }
                 if (fill & 0xff) != 0 {
                     f.fills.append(UiFill { rect: PlatformRect { x: r.x + w, y: r.y + w, w: r.w - 2.0 * w, h: r.h - 2.0 * w },
-                                            color: fill })
+                                            color: fill, order: order })
                 }
             } else if line.startsWith("path ") {
                 let p = PlatformOptions.split(line, at: 32)
                 panic($"UiTest: bad call `{line}`") if p.length != 4
                 let n = i64.tryParse(p[3]) ?? panic($"UiTest: bad call `{line}`")
-                var path = UiPath { after: f.fills.length, color: UiTest.color(p[2]),
+                var path = UiPath { order: order, after: f.fills.length, color: UiTest.color(p[2]),
                                     rule: p[1] == "evenodd" ? .evenOdd : .nonzero, steps: List<PlatformPathStep>() }
                 let zero = PlatformPoint { x: 0.0, y: 0.0 }
                 for _ in 0..n {
@@ -286,6 +459,9 @@ public struct UiTest {
                     }
                 }
                 f.paths.append(move path)
+            } else if line.startsWith("image ") {
+                let image = UiImage.parse(line, at: order, through: clip) ?? panic("UiTest: bad image call")
+                f.images.append(move image)
             } else if line.startsWith("shape ") {
                 let p = PlatformOptions.split(line, at: 32)
                 panic($"UiTest: bad call `{line}`") if p.length < 3
