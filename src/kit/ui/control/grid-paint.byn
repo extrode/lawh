@@ -189,6 +189,27 @@ public struct GridPaint {
         var d = List<Rect>()
         return d if band == .header
         for c in window.entered {
+            if geo.iconSize > 0.0 {
+                continue if band != .body || window.holdsGroup(c.row)
+                let ir = geo.iconRow(c.row)
+                let rw = geo.rowWindow()
+                continue if ir < rw.start || ir >= rw.end
+                let ic = geo.iconColumn(c.row)
+                let icon = GridPaint.pixels(geo.iconRect(ir, at: ic), at: box)
+                let label = GridPaint.pixels(geo.iconLabelRect(ir, at: ic), at: box)
+                let r = Rect { x: icon.x, y: icon.y, w: icon.w, h: icon.h + label.h }.intersection(br)
+                d.append(r) unless r.isEmpty
+                continue
+            }
+            // A group has no ordinary cells and its text stays held when column 0 is scrolled out: damage its whole
+            // strip in every band that draws the row, independently of the entered cell's display column.
+            if window.holdsGroup(c.row) {
+                continue if !GridPaint.rowIn(geo, for: band, at: c.row)
+                let cell = GridPaint.pixels(geo.cell(c.row, at: 0), at: box)
+                let r = Rect { x: br.x, y: cell.y, w: br.w, h: cell.h }.intersection(br)
+                d.append(r) unless r.isEmpty
+                continue
+            }
             continue if !GridPaint.rowIn(geo, for: band, at: c.row) || !GridPaint.columnIn(geo, for: band, at: c.col)
             let r = GridPaint.pixels(geo.cell(c.row, at: c.col), at: box).intersection(br)
             d.append(r) unless r.isEmpty
@@ -302,7 +323,7 @@ struct GridPainter {
         let g = GridShape { mode: st.mode, rows: geo.rowCount, cols: n, rtl: geo.rtl }
         // Icon view: paint icons and labels in a grid (body band only)
         if st.mode == .icons && band == .body {
-            icons(w, from: r0, until: r1, through: geo, from: st, by: ref sel)
+            icons(w, from: r0, until: r1, through: geo, as: st, by: ref sel)
             return
         }
         // fills: alt rows, hover, selection
@@ -331,11 +352,9 @@ struct GridPainter {
         // `.rows` mode as Finder's list view: the selection an inset rounded rect per run of selected rows, and no grid
         // lines (the alternating rows part them; the header keeps its dividers)
         if st.mode == .rows {
-            selectionRuns(geo, from: r0, until: r1, by: ref sel, as: st)
+            selectionRuns(for: w, through: geo, from: r0, until: r1, by: ref sel, as: st)
         }
         // grid lines (`.cells` mode): each row's bottom, each column's end edge over the rows
-        let top = GridPaint.pixels(geo.cell(r0, at: 0), at: box).y
-        let last = GridPaint.pixels(geo.cell(r1 - 1, at: 0), at: box)
         let none = Rgba { r: 0, g: 0, b: 0, a: 0 }
         let modeLine = st.mode == .rows ? none : look.line
         let rowLine = look.rowLine ?? modeLine
@@ -352,12 +371,26 @@ struct GridPainter {
         for d in c0..c1 {
             break if colLine.a == 0
             continue if geo.columnWidth(d) <= 0.0
-            let c = GridPaint.pixels(geo.cell(r0, at: d), at: box)
-            add(Rect { x: geo.rtl ? c.x : c.x + c.w - 1, y: top, w: 1, h: last.y + last.h - top }, as: colLine)
+            // One prim per uninterrupted run of data rows; a group header spans all columns, so no line crosses it.
+            var r = r0
+            while r < r1 {
+                if w.holdsGroup(r) {
+                    r += 1
+                    continue
+                }
+                let start = r
+                r += 1
+                while r < r1 && !w.holdsGroup(r) {
+                    r += 1
+                }
+                let a = GridPaint.pixels(geo.cell(start, at: d), at: box)
+                let z = GridPaint.pixels(geo.cell(r - 1, at: d), at: box)
+                add(Rect { x: geo.rtl ? a.x : a.x + a.w - 1, y: a.y, w: 1, h: z.y + z.h - a.y }, as: colLine)
+            }
         }
         // the active ring, uncut: the band clips it
         let a = sel.active
-        if st.mode == .cells && st.focused && a.row >= r0 && a.row < r1 && a.col >= c0 && a.col < c1 {
+        if st.mode == .cells && st.focused && !w.holdsGroup(a.row) && a.row >= r0 && a.row < r1 && a.col >= c0 && a.col < c1 {
             let c = GridPaint.pixels(geo.cell(a.row, at: a.col), at: box)
             if !c.intersection(rect).isEmpty {
                 rects.append(RectPrim { rect: c, fill: GridPaint.clear(), radius: 0, borderWidth: look.ringWidth, border: look.ring })
@@ -365,7 +398,7 @@ struct GridPainter {
         }
         // the cursor look (`.rows` mode, focused): the active row's strip ringed while that row is not selected, so a
         // row cursor with nothing selected (or moved off the selection, R57) still shows (design language 5.11)
-        if st.mode == .rows && st.focused && a.row >= r0 && a.row < r1 && !GridSelect.rowSelected(ref sel, at: a.row) {
+        if st.mode == .rows && st.focused && !w.holdsGroup(a.row) && a.row >= r0 && a.row < r1 && !GridSelect.rowSelected(ref sel, at: a.row) {
             let c = stripOf(geo, at: a.row)
             if !c.isEmpty {
                 // inset and rounded as the selection is
@@ -467,21 +500,9 @@ struct GridPainter {
         // Paint group header background (::part(group))
         let groupLook = look.group ?? look.background
         add(stripRect, as: groupLook) if groupLook.a > 0
-        // Get the group text from model column 0 (R27)
-        // Find the display column index for model column 0
-        let modelCol0 = 0
-        var displayCol = -1
-        for i in 0..st.order.length {
-            if st.order[i] == modelCol0 {
-                displayCol = i
-                break
-            }
-        }
-        return if displayCol < 0
-        return unless w.has(r, at: displayCol, for: modelCol0)
-        let k = w.run(r, at: displayCol)
+        // The dedicated group run comes from model column 0 and remains held when that column is scrolled out (R27).
+        let k = w.groupRun(r)
         return if k < 0 || !w.runs.entries[k].live
-        // Paint the text centered across the strip
         let color = look.groupText ?? look.text
         let none = List<CellSpan>()
         text(w.runs.entries[k], at: stripRect, end: false, center: true, as: color, through: geo, from: st, by: none.span)
@@ -489,7 +510,7 @@ struct GridPainter {
 
     /// Paints icon view for icon rows `r0..<r1` (icon/gallery mode).
     /// In icon mode, view rows are icon rows, each containing multiple model rows displayed as icons.
-    void icons(ref this, GridWindow w, from i64 r0, until i64 r1, through GridGeometry geo, from GridPaintState st, by ref GridSelection sel) uses alloc {
+    void icons(ref this, GridWindow w, from i64 r0, until i64 r1, through GridGeometry geo, as GridPaintState st, by ref GridSelection sel) uses alloc {
         if geo.iconSize <= 0.0 {
             return
         }
@@ -507,38 +528,37 @@ struct GridPainter {
                 if mr >= geo.modelRowCount {
                     continue
                 }
-                // Get the icon rect and label rect in window coordinates
-                let iconBox = geo.iconRect(ir, at: iconCol)
-                let iconRect = GridPaint.pixels(iconBox, at: box)
-                let labelBox = geo.iconLabelRect(ir, at: iconCol)
-                let labelRect = GridPaint.pixels(labelBox, at: box)
-                // Paint icon background
+                continue if w.holdsGroup(mr)
+                let iconRect = GridPaint.pixels(geo.iconRect(ir, at: iconCol), at: box)
+                let labelRect = GridPaint.pixels(geo.iconLabelRect(ir, at: iconCol), at: box)
                 let isHover = mr == st.hoverRow
                 let isSelected = GridSelect.rowSelected(ref sel, at: mr)
+                // Selection and hover cover the icon and its label, so selected white text never sits on a white label.
+                let item = Rect { x: iconRect.x, y: iconRect.y, w: iconRect.w, h: iconRect.h + labelRect.h }
                 let bg = isSelected ? (st.focused ? look.selection : look.selectionUnfocused) : (isHover ? look.hover : look.background)
-                add(iconRect, as: bg) if bg.a > 0
-                // Paint icon border
+                add(item, as: bg) if bg.a > 0
+                // The image itself arrives with icon image support; for now the icon square is a bordered placeholder.
                 add(Rect { x: iconRect.x, y: iconRect.y, w: iconRect.w, h: 1 }, as: look.line) if look.line.a > 0
                 add(Rect { x: iconRect.x, y: iconRect.y + iconRect.h - 1, w: iconRect.w, h: 1 }, as: look.line) if look.line.a > 0
                 add(Rect { x: iconRect.x, y: iconRect.y, w: 1, h: iconRect.h }, as: look.line) if look.line.a > 0
                 add(Rect { x: iconRect.x + iconRect.w - 1, y: iconRect.y, w: 1, h: iconRect.h }, as: look.line) if look.line.a > 0
-                // Paint label text (from column 0)
-                if st.order.length == 0 {
-                    continue
+                if st.focused && sel.active.row == mr {
+                    rects.append(RectPrim { rect: item, fill: GridPaint.clear(), radius: 0, borderWidth: look.ringWidth, border: look.ring })
                 }
-                let d = 0
-                if !w.has(mr, at: d, for: st.order[d]) {
-                    continue
+                // The label always comes from model column 0, whose display column a reorder may move.
+                var d = i64(-1)
+                for candidate in 0..st.order.length {
+                    if st.order[candidate] == 0 {
+                        d = candidate
+                        break
+                    }
                 }
+                continue if d < 0 || !w.has(mr, at: d, for: 0)
                 let k = w.run(mr, at: d)
-                if k < 0 || !w.runs.entries[k].live {
-                    continue
-                }
-                let color = isSelected ? look.selectedText : look.text
+                continue if k < 0 || !w.runs.entries[k].live
+                let color = st.focused && isSelected ? look.selectedText : look.text
                 let none = List<CellSpan>()
-                // Center text in label rect, with truncation
-                let label = Rect { x: labelRect.x, y: labelRect.y, w: labelRect.w, h: labelRect.h }
-                text(w.runs.entries[k], at: label, end: false, center: true, as: color, through: geo, from: st, by: none.span, middle: true)
+                text(w.runs.entries[k], at: labelRect, end: false, center: true, as: color, through: geo, from: st, by: none.span, middle: true)
             }
         }
     }
@@ -664,18 +684,18 @@ struct GridPainter {
     /// The row's strip across the band, cut to it.
     /// The `.rows` selection over rows `r0..<r1`: each run of adjacent selected rows one rect, inset
     /// `look.selectionInset` from the content box's sides and rounded by `look.selectionRadius`.
-    void selectionRuns(ref this, GridGeometry geo, from i64 r0, until i64 r1, by ref GridSelection sel, as GridPaintState st) uses alloc {
+    void selectionRuns(ref this, for GridWindow w, through GridGeometry geo, from i64 r0, until i64 r1, by ref GridSelection sel, as GridPaintState st) uses alloc {
         let inset = i32(look.selectionInset * look.scale + 0.5)
         let radius = i32(look.selectionRadius * look.scale + 0.5)
         let fill = st.focused ? look.selection : look.selectionUnfocused
         var r = r0
         while r < r1 {
-            if !GridSelect.rowSelected(ref sel, at: r) {
+            if w.holdsGroup(r) || !GridSelect.rowSelected(ref sel, at: r) {
                 r += 1
                 continue
             }
             var e = r + 1
-            while e < r1 && GridSelect.rowSelected(ref sel, at: e) {
+            while e < r1 && !w.holdsGroup(e) && GridSelect.rowSelected(ref sel, at: e) {
                 e += 1
             }
             let a = GridPaint.pixels(geo.cell(r, at: 0), at: box)

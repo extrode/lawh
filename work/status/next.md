@@ -1,22 +1,18 @@
-# Next Task: Add icon image support and demo updates
+# Next Task: Design sticky and group-aware icon layouts
 
-**Task:** Add icon image support via ICells interface and update demo for icon view and group headers
+**Task:** Design sticky group headers and a group-aware model-row/icon-row mapping
 
-**From:** work/tasklist.md (plan 014: Grid group headers and icon view)
+**From:** work/tasklist.md V3 and the 2026-12-21 entries in `work/todo.md`
 
-**Priority:** Medium (after compilation verification)
-
-## Dependencies
-- Compilation must be verified first
-- Group headers and icon view must be tested
+## Problems to solve
+- Table group headers currently scroll naturally; no scroll-to-current-group connection exists for a sticky overlay.
+- Icon mode currently skips group rows and leaves blank icon slots; headers do not sit above their groups.
+- Any mapping must preserve viewport-bounded work for very large row counts.
 
 ## What to do
-1. Add icon image support to ICells interface or use existing mechanisms
-2. Update icon painting to use actual images instead of placeholders
-3. Add demo showing icon view with group headers
-4. Update gallery demo
+1. Choose the row-kind/group index and its update/invalidation rules before changing geometry.
+2. Specify sticky damage and RTL behavior, plus icon-group hit-testing, navigation, copy and AX records.
+3. Write the plan and tests first; then implement painting and gallery coverage.
 
-## Files to modify
-- `src/kit/ui/control/grid-paint.byn` (icon image painting)
-- `src/demos/gallery/gallery.byn` (demo)
-- Possibly `src/kit/ui/control/grid.byn` (ICells interface)
+## Dependencies
+- V2 (real icon images) can land independently in the existing icon grid.

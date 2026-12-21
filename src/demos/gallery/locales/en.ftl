@@ -36,6 +36,9 @@ section-media = Pictures
 # Heading of the section showing a list and a split view. Up to 24 characters.
 section-collections = Lists and panes
 
+# Heading of the section showing grids with group headers and an icon view. Up to 24 characters.
+section-grids = Grids
+
 # Heading of the section showing a progress bar, a spinner and a scroll bar. Up to 24 characters.
 section-feedback = Progress
 
@@ -76,6 +79,23 @@ pane-first = First pane
 
 # Label in the second (end-side) pane of a split view. Up to 16 characters.
 pane-second = Second pane
+
+# Grid column titles. One word each.
+grid-name = Name
+grid-kind = Kind
+
+# Group headers in the grid demo. One word each.
+grid-group-today = Today
+grid-group-yesterday = Yesterday
+
+# File names in the grid and icon demos.
+grid-file-report = Report.pdf
+grid-file-notes = Notes.txt
+grid-file-picture = Picture.jpeg
+grid-file-archive = Archive.zip
+
+# The second column's kind for every file in the grid demo. One word.
+grid-detail = Document
 
 ## Overlays
 

@@ -118,3 +118,9 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 - [x] C2 Text view per decision 014: tabs on wrapped rows measure from the row's start edge (LTR and RTL); multi-copy in
   document order, empty skipped; M ≠ N paste puts the whole clipboard at each caret; ⌃⌫ deletes only the last mark
   (as the field and NSTextView, todo line) — done when: tests for each, goldens updated, `bayan test` green
+
+## Plan 014 verification and follow-ups (details in `docs/plans/2026-12-21-014-grid-group-headers-icon-view.md`)
+
+- [x] V1 Verify compilation and test group headers/icon view — 2,797 tests, l10n-check, Neon review and laws pass; T7/T8 done 2026-12-21
+- [ ] V2 Add icon image support through `ICells` and replace the gallery's bordered placeholders with real images
+- [ ] V3 Design sticky group headers and group-aware icon-row layout, including hit-testing, AX and tests (from `work/todo.md`)

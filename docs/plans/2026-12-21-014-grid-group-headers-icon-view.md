@@ -34,7 +34,7 @@ Missing:
 ## Progress
 
 - [x] T1: Add icons mode to GridMode
-- [x] T2: Render group header rows (basic implementation with rowKind support in GridWindow)
+- [x] T2: Render basic group header rows (rowKind support in GridWindow; sticky overlay is a follow-up in `work/todo.md`)
 - [x] T2a: Fixed group header text to use model column 0 (R27)
 - [x] T2b: Fixed rowKinds preservation for cached rows
 - [x] T3: Icon view geometry (iconCellWidth, iconCellHeight, iconsPerRow, iconRow, iconColumn, iconRect, iconLabelRect)
@@ -43,14 +43,15 @@ Missing:
 - [x] T4: Icon view painting (basic implementation - icons arranged in grid, each model row as icon)
 - [x] T4a: Fixed ghost icons past modelRowCount
 - [x] T4b: Skip group headers in fills/grid lines in icon mode
-- [x] T5: GridOrder integration (existing infrastructure works)
+- [x] T5: GridOrder integration in table mode (group-aware icon layout is a follow-up in `work/todo.md`)
 - [x] T6: Public API (setGridMode, setIconSize, setIconSpacing, setIconLabelHeight)
 - [x] T6a: Fixed setGridMode to update state.mode
 - [x] T6b: Selection support for icon mode (treat .icons as row-based)
 - [x] T6c: Fixed uiGridReveal and uiGridRowRect for icon mode
 - [x] T6d: Fixed focusCell for icon mode
-- [ ] T7: Tests
-- [ ] T8: Demo updates
+- [x] T7: Tests — geometry, paint/damage, RTL, selection/rubber band, navigation/copy, AX; 2,791 tests pass
+- [x] T8: Demo updates — localized grouped and icon grids, UI tests and `gallery-grids` golden
+- [ ] T9: Icon image support through `ICells` and real images in the gallery (replacing the bordered placeholders)
 
 ## Tasks
 

@@ -251,6 +251,15 @@ struct UiGrid {
     i64 findAt = 0
     /// A tree key (`right`, `left`, `alt-right`, `alt-left`, logical) waiting for the next frame's cells (R59).
     string treeKey = ""
+    /// The direction of the last key move, used to move an active group row to the nearest data row after the frame (R27).
+    i64 groupNavDir = 1
+    bool groupNavShift = false
+    /// Whether the next frame must check the active row's kind; still frames do no `ICells` work (L040).
+    bool groupNavPending = false
+    /// Whether the frame owes the single `select` post for a deferred navigation key.
+    bool groupNavPost = false
+    /// Whether the deferred move is arrowsSelect=false cursor-only, which must not replace the selection.
+    bool groupNavCursor = false
     /// Whether ↑ ↓ Home End PageUp PageDown move the selection (true) or only the active row (R57).
     bool arrowsSelect = true
     /// Drags out and drops in (R60, `Ui.setGridDrags`), and the drop highlight: a view row, -1 the whole grid, -2 none.
@@ -360,6 +369,7 @@ struct UiGrid {
     /// mark) and its cells held in the window, frozen rows too, each with the cell padding both sides and, in a tree's
     /// column, the row's indent and disclosure box.
     f64 fitWidth(ref this, i64 d) {
+        return 0.0 if mode == .icons
         let pad = 2.0 * look.padding
         var best = 0.0
         if d < state.titles.length && state.titles[d] >= 0 && window.runs.entries[state.titles[d]].live {
@@ -423,6 +433,7 @@ struct UiGrid {
         rowCount = n < 0 ? 0 : n
         let g = GridShape { mode: mode, rows: rowCount, cols: order.length, rtl: geo.rtl }
         GridSelect.rowsChanged(ref selection, from: index, by: delta, for: g)
+        groupNavPending = true
         state.hoverRow = -1 if state.hoverRow >= index
         dirty = true
     }
@@ -511,6 +522,70 @@ struct UiGrid {
     }
 }
 
+/// Moves an active group row to the nearest data row after the window has filled (R27). The key event cannot ask
+/// `ICells`; this one active-row check and any crossed headers happen here, before painting. Shift keeps its anchor.
+void uiGridGroupSelectionOne<C>(ref Ui ui, at i64 k, to ref Platform p, for ref C cells) where C : ICells uses alloc {
+    return if !ui.grids[k].groupNavPending
+    ui.grids[k].groupNavPending = false
+    let post = ui.grids[k].groupNavPost
+    let cursor = ui.grids[k].groupNavCursor
+    ui.grids[k].groupNavPost = false
+    ui.grids[k].groupNavCursor = false
+    let active = ui.grids[k].selection.active
+    return if active.row < 0 || active.row >= ui.grids[k].rowCount
+    if cells.rowKind(ui.grids[k].id, at: active.row) == RowKind.data {
+        uiGridSelected(ref ui, at: k, to: ref p) if post
+        ui.grids[k].groupNavPending = false
+        return
+    }
+    let g = uiGridShape(ref ui, at: k)
+    let dir = ui.grids[k].groupNavDir < 0 ? i64(-1) : i64(1)
+    var target = i64(-1)
+    var r = active.row + dir
+    while r >= 0 && r < ui.grids[k].rowCount {
+        if cells.rowKind(ui.grids[k].id, at: r) == RowKind.data {
+            target = r
+            break
+        }
+        r += dir
+    }
+    // At an edge, use the nearest data row on the other side rather than leaving the active row on a header.
+    if target < 0 {
+        r = active.row - dir
+        while r >= 0 && r < ui.grids[k].rowCount {
+            if cells.rowKind(ui.grids[k].id, at: r) == RowKind.data {
+                target = r
+                break
+            }
+            r -= dir
+        }
+    }
+    if target < 0 {
+        if cursor {
+            // Cursor-only movement keeps the selected rows even when no data row remains to focus.
+            ui.grids[k].selection.active = GridCell {}
+            ui.grids[k].selection.anchor = GridCell {}
+        } else {
+            ui.grids[k].selection = GridSelection { rangeMax: ui.grids[k].selection.rangeMax }
+        }
+        uiGridSelected(ref ui, at: k, to: ref p)
+        ui.grids[k].groupNavPending = false
+        return
+    }
+    let col = g.mode == .cells ? active.col : i64(0)
+    let cell = GridCell { row: target, col: col < 0 ? i64(0) : col }
+    var changed = true
+    if cursor {
+        ui.grids[k].selection.active = cell
+        ui.grids[k].selection.anchor = cell
+    } else {
+        changed = ui.grids[k].groupNavShift ? GridSelect.extend(ref ui.grids[k].selection, to: cell, for: g)
+            : GridSelect.click(ref ui.grids[k].selection, at: cell, for: g)
+    }
+    uiGridSelected(ref ui, at: k, to: ref p) if changed || post
+    ui.grids[k].groupNavPending = false
+}
+
 /// The band order of `UiGrid.bands`: header, corner, frozen rows, frozen columns, body.
 GridBand uiGridBand(i64 k) {
     return GridBand.header if k == 0
@@ -578,6 +653,7 @@ void uiGridCounts<C>(ref Ui ui, for ref C cells) where C : ICells uses alloc {
         ui.grids[k].columnCount = cells.columnCount(id)
         if changed {
             // R14: the selection is held to the new count (`gridReset`, a load).
+            ui.grids[k].groupNavPending = true
             let g = uiGridShape(ref ui, at: k)
             GridSelect.clamp(ref ui.grids[k].selection, for: g)
             ui.grids[k].dirty = true
@@ -680,6 +756,7 @@ void uiGridBind<C>(ref Ui ui, to ref Platform p, for ref C cells) where C : ICel
         let box = ui.box(ui.grids[k].id)
         let names = uiGridNames(ref ui, at: k)
         ui.grids[k].fill(move geo, through: cells, at: box, by: f, from: names.span, as: sh)
+        uiGridGroupSelectionOne(ref ui, at: k, to: ref p, for: ref cells)
         // The cells' AXHelp (T23b): asked only while an assistive app reads the window.
         if p.axActive() {
             let _ = ui.grids[k].window.askTips(through: cells)
@@ -742,7 +819,7 @@ bool uiGridReveal(ref Ui ui, at i64 k) uses alloc {
     var ni = oi
     let n = geo.columns()
     let kc = geo.frozenColumns < n ? geo.frozenColumns : n
-    if c.col >= kc && c.col < n {
+    if geo.iconSize <= 0.0 && c.col >= kc && c.col < n {
         // The column's span in the scrolling area with the lead each side, so a revealed first or last column shows
         // its inset too.
         let start = geo.edges[c.col] - geo.edges[kc] + (kc == 0 ? geo.lead : 0.0) - geo.lead
@@ -865,6 +942,11 @@ GridGeometry uiGridGeometry(ref Ui ui, at i64 k, by f64 scale) uses alloc {
         geo.iconSpacingVertical = ui.grids[k].iconSpacingVertical * scale
         geo.iconLabelHeight = ui.grids[k].iconLabelHeight > 0.0 ? ui.grids[k].iconLabelHeight * scale : rh * 0.5
         geo.modelRowCount = ui.grids[k].rowCount
+        geo.headerHeight = 0.0
+        geo.frozenRows = 0
+        geo.frozenColumns = 0
+        geo.lead = 0.0
+        geo.offsetInline = 0.0
         geo.rowHeight = geo.iconCellHeight()
         // In icon view, rowCount is the number of icon rows (each containing multiple model rows)
         let perRow = geo.iconsPerRow()
@@ -885,13 +967,14 @@ PlatformRect? uiGridRowRect(ref Ui ui, for NodeId grid, at i64 row) uses alloc {
         continue unless ui.grids[k].id == grid
         let f = ui.pipeline.layout.factor
         let geo = uiGridGeometry(ref ui, at: k, by: 1.0)
-        return null if row < 0 || row >= geo.rowCount
+        return null if row < 0 || row >= geo.modelRowCount
         let pad = ui.box(grid)
-        // In icon mode, use iconRect for the icon row
         if geo.iconSize > 0.0 {
-            let iconBox = geo.iconRect(row, at: 0)
-            return PlatformRect { x: f64(pad.x) / f + iconBox.x, y: f64(pad.y) / f + iconBox.y, w: iconBox.w, h: iconBox.h + geo.iconLabelHeight }
+            let iconBox = geo.iconRect(geo.iconRow(row), at: geo.iconColumn(row))
+            return PlatformRect { x: f64(pad.x) / f + iconBox.x, y: f64(pad.y) / f + iconBox.y,
+                                  w: iconBox.w, h: iconBox.h + geo.iconLabelHeight }
         }
+        return null if row >= geo.rowCount
         return PlatformRect { x: f64(pad.x) / f, y: f64(pad.y) / f + geo.rowY(row), w: geo.width, h: geo.rowHeight }
     }
     return null
@@ -955,7 +1038,7 @@ bool uiGridSameGeometry(GridGeometry a, as GridGeometry b) {
     return false if a.width != b.width || a.height != b.height || a.headerHeight != b.headerHeight
         || a.rowHeight != b.rowHeight || a.gutter != b.gutter || a.lead != b.lead || a.frozenRows != b.frozenRows
         || a.frozenColumns != b.frozenColumns || a.offsetInline != b.offsetInline || a.offsetBlock != b.offsetBlock
-        || a.rtl != b.rtl || a.edges.length != b.edges.length || a.modelRowCount != b.modelRowCount
+        || a.rtl != b.rtl || a.edges.length != b.edges.length
         || a.iconSize != b.iconSize || a.iconSpacingHorizontal != b.iconSpacingHorizontal
         || a.iconSpacingVertical != b.iconSpacingVertical || a.iconLabelHeight != b.iconLabelHeight
     for i in 0..a.edges.length {

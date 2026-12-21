@@ -9,6 +9,11 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 ## Now-ish
 
+- 2026-12-21 (plan 014 follow-up): group headers scroll naturally but are not sticky. Design a scroll-to-current-group
+  mapping that does not walk all rows per frame, then add overlay painting, damage, RTL and scroll tests.
+- 2026-12-21 (plan 014 follow-up): icon mode skips group rows and leaves blank icon slots. Design a group-aware
+  model-row/icon-row mapping (with an index that preserves virtualization) so headers sit above groups across the full
+  width; cover painting, hit-testing, navigation, copy and AX.
 - 2026-12-10 remove Swift host when bayan FFI emits calls (coordination board: lawh → bayan FFI). When bayan posts
   that FFI with items (1)–(6) is on its dev, this is Lawh's next task, before new features: `kit.platform` calls
   CoreText/AppKit itself per `docs/architecture/001-platform-boundary.md`, `demo/bidi-caret/macos/` goes.
