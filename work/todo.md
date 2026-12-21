@@ -43,6 +43,9 @@ Small, clear, and could be picked up without a design decision.
 
 Real, but needs a decision, a dependency, or more information first. Say which.
 
+- 2026-12-22 (Midad 024) Shifted menu/key normalization uses US-ANSI character pairs. Exact shifted punctuation on
+  non-US layouts needs translation by hardware key code through the active layout, not this pure reverse table.
+
 - Style resolution (spec 005) must mark children when an inherited value changes; the node table's walk only
   clears marks and does not guess (needs spec 005).
 - Node names are stored as the caller's string; confirm the ownership rule for borrowed strings before markup
