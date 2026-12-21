@@ -3,7 +3,7 @@
 Read this, then `docs/handoffs/2026-12-21-session-handoff.md` (still the base), `docs/lessons/for-ai.md`, the board.
 
 ## State
-- `dev` = origin/dev = 021f7365. 2781 tests, 36 laws hold. Main checkout on `chore/idle` (scratch).
+- `dev` = origin/dev = 053d631e (same code as 021f7365 plus this file; history holds a mistaken merge and its revert of unfinished A8 work: leave it). 2781 tests, 36 laws hold. Main checkout on `chore/idle` (scratch).
 - **Neon is down** (Gemini web UI: "no mode picker item"). Use workers. The Claude 7-day window is ~8%, so `lead`/`builder` get swapped to Ollama classes (`lead-ol-glm54`, `lead-ol-kimicode`), paid per token. kimicode is the more capable one; glm54 stalls and writes python heredocs that hang.
 - Bayān pin v0.5.7: `B=$(bash scripts/install-bayan.sh)`.
 
