@@ -86,3 +86,14 @@ BAYAN="$B" bash scripts/with-screen.sh --watching bash scripts/perf-check.sh --n
 The direct AppKit menu tests need no visible window. The final ui-check and native leak/perf gate need an unlocked
 screen; if it is locked, record those gates as pending rather than treating snapshot-only success as driven verification. Neon must review the
 final diff before integration. Report structure-audit errors and warnings separately.
+
+## Progress
+
+- Sol implemented the design in `5cb240f7`. Neon's early review found one medium allocation issue; follow-up
+  `dcfa2ff9` replaced all 47 slice mappings with literal returns and removed `uses alloc` from the helpers. Sol's
+  focused 72 and full 2,789 tests passed after that change.
+- Neon's final review of `1bb8873f...6b2e9d6d` found no high/medium issues. Main integrated it as `c9003ed7` and is
+  running the independent final gates. Sol's initial full laws run passed all 36 enacted laws; main's fresh verdict is
+  still pending.
+- The screen remains asleep/locked (`with-screen.sh` exit 4). Driven/snapshot parity, the native golden and native
+  leak/perf remain pending; no golden has been generated.
