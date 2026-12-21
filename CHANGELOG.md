@@ -12,6 +12,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- `Ui.addSheet`: add a compiled app `Sheet` after the kit's rules. An app's CSS is compiled at build time (`tools/style/compile.byn`)
+  into a `Sheet`; its rules go after every rule the window has, so an app rule wins where the two tie and a later call beats an
+  earlier one, and every node is styled again by the next frame.
 - Styled label runs (plan 012 item 12, asked by Dalil for search matches and ANSI colours): `Ui.setSpans(label, to: spans)`
   with `LabelSpan` (`kit.ui.shape`): a byte range of the label's text in its own `fg` colour (alpha 0 keeps the label's),
   over a `bg` fill, `bold` (a second strike, as the grid's `strong` span) or `underline`. The style follows each glyph's
