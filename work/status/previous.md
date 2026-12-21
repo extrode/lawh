@@ -1,20 +1,19 @@
-# Previous Task: Add icon image support
+# Previous Task: Rasterise images in headless UI goldens
 
-**Status:** COMPLETED 2026-12-21 on `feat/grid-group-headers-icon-view`
+**Status:** COMPLETED 2026-12-22 on `feat/grid-group-headers-icon-view`
 
 ## What was done
-- Added `ICells.iconImage`: an app-owned `Ui.addImage` id or `0xFFFFFFFF` for no picture, requested only when an icon enters the window.
-- Cached picture ids per visible slot and painted `ImagePrim` values inside the existing icon rects; no-picture cells retain bordered placeholders.
-- Added old/new image damage for id, rect and alpha changes, clipped to each band; preserved selection, hover, RTL, scale, clipping and viewport-bounded requests.
-- Wired gallery `FileIcons`: deterministic stand-ins for fake/golden hosts and real file-type icons for the native demo, with backing-scale reloads and grid invalidation.
-- Added image/no-image, RTL, scale, damage and virtualization tests plus a live presenter test; refreshed `gallery-grids` and its embedded golden.
+- Sol added fake/scripted `empty`, `solid`, RLE and shorter-raw image payloads with owned premultiplied RGBA pixels; legacy metadata-only calls and native hosts remain compatible.
+- `UiFrame` validates and owns pixels, then rasterises fills, paths and images in transcript order with clipping, scaling, alpha and source-over blending. The no-image branch is unchanged.
+- Added focused parser, malformed-input, alpha, clip, scale, ordering, large-solid and live-session tests.
+- Refreshed 12 image-bearing UI/Look PNGs and embedded cases. Non-image goldens are unchanged; `gallery-grids` shows four deterministic file icons.
+- Sol commit `700144c5`; Neon final review found no high/medium issues; main-branch integration merge `c28c8af8`.
 
 ## Verification
-- `B=$(bash scripts/install-bayan.sh) && "$B" test`: **2,801 passed**.
-- `bash scripts/l10n-check.sh`: generated files and catalogs pass.
-- Full `laws-check.js --run`: **All laws hold (36 enacted, 19 proposed)**.
-- Final Neon review: **no high/medium findings**. Structure audit: 0 errors, 108 existing/external warnings; `git diff --check` passes.
+- `B=$(bash scripts/install-bayan.sh) && "$B" test`: **2,811 passed**.
+- `bash scripts/l10n-check.sh` and `git diff --check`: pass.
+- Full `deno run -A ~/.claude/tools/laws-check.js --run`: **All laws hold (36 enacted, 19 proposed)**, exit 0.
+- Structure audit: **0 errors**, 111 known naming/numbering/external-worktree warnings.
 
-## Open follow-ups
-- V3 sticky/group-aware layout is current. Neon rejected capped scans and estimated geometry; exact layout needs explicit group boundaries.
-- Headless `UiFrame.raster` image support is now V2b (current), with design in `docs/plans/2026-12-21-014-v2b-image-goldens.md`.
+## Open
+- V3 sticky/group-aware layout is current but blocked on the two owner decisions recorded in `work/status/current.md` and the coordination board.

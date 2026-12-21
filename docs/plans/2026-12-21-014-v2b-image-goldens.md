@@ -1,6 +1,6 @@
 # Plan 014 V2b — image pixels in headless UI goldens
 
-Status: designed by Neon, corrected against the current source; implementation assigned to Sol (GPT), final review to Neon.
+Status: implemented by Sol (GPT) in `700144c5`, reviewed by Neon with no high/medium findings, and integrated in `c28c8af8`.
 
 ## Verified starting point
 
@@ -30,8 +30,15 @@ Choose the shorter of RLE and raw for non-solid images; never truncate or downsa
 
 - Add focused `tests/ui-image-golden.test.byn` coverage with uniquely named helpers: solid, non-solid/RLE and raw fallback, malformed payload, legacy call, alpha over a fill, clip/clip-none, up/downscale, fill→image→fill and image/path ordering, and a large solid image whose call stays O(1).
 - Prove `UiSession.frame()` accepts the new payload through the shared parser. Keep all existing non-image expectations unchanged except the intentional exact image-call assertion.
-- Run focused tests and the full suite. Regenerate with `bash scripts/gen-goldens.sh ui`, inspect every changed PNG (only actual image regions may change), then `bash scripts/gen-goldens.sh ui-embed`. `gallery-grids` must show four deterministic file icons.
+- Run focused tests and the full suite. Regenerate with `bash scripts/gen-goldens.sh ui`, inspect every changed PNG (only actual image regions may change), then `bash scripts/gen-goldens.sh ui-embed`. Also regenerate Look goldens with `bash scripts/check-look.sh --goldens` when the suite identifies image-bearing Look scenes, and refresh their embedded cases. `gallery-grids` must show four deterministic file icons.
 - Run `bash scripts/l10n-check.sh`, full laws, structure audit and `git diff --check`. Neon reviews the complete diff before integration.
+
+## Delivery
+
+- Added focused parser/raster/live-session coverage in `tests/ui-image-golden.test.byn`; updated the exact fake image-call assertion in `tests/present.test.byn`.
+- Refreshed 12 image-bearing PNGs: two UI gallery goldens and ten Look image/menu/scroll goldens, plus embedded cases. Inspection confined every change to image regions; non-image goldens are unchanged and `gallery-grids` shows four file icons.
+- Main-branch verification: **2,811 passed**; l10n-check and `git diff --check` pass; full `laws-check.js --run` reports **All laws hold (36 enacted, 19 proposed)**. Structure audit reports zero errors with the known naming/numbering/external-worktree warnings.
+- Sol's implementation commit is `700144c5`; the main-branch integration merge is `c28c8af8`.
 
 ## Separate blocker
 

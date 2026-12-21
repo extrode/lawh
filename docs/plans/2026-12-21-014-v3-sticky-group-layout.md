@@ -1,6 +1,6 @@
 # Plan 014 V3 — sticky headers and group-aware icon layout
 
-Status: **BLOCKED pending owner API and complexity decisions** (Neon design gate, 2026-12-21).
+Status: **BLOCKED pending owner API and complexity decisions** (Neon design gate, 2026-12-21; board re-checked 2026-12-22, still open).
 Coordination: `~/Developer/ikhbat.org/coordination.md`, Open, `lawh → owner, dalil`.
 Implementation is assigned to Sol (GPT); Neon owns design and correctness review.
 
@@ -24,5 +24,6 @@ Implementation is assigned to Sol (GPT); Neon owns design and correctness review
 ## Verification evidence
 
 - V2 landed at `4801de1c`: 2,801 tests, l10n-check, full laws and final Neon review pass.
+- V2b landed at `700144c5` (main merge `c28c8af8`): 2,811 tests, l10n-check, full laws and final Neon review pass. It did not change V3 geometry or its blocker.
 - Neon's first V3 proposal and its rejection are summarized in `docs/handoffs/2026-12-21-014-neon-connections.md`.
 - No V3 source changes have been made while the two owner decisions are open.

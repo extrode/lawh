@@ -34,7 +34,7 @@ Missing:
 ## Progress
 
 - [x] T1: Add icons mode to GridMode
-- [x] T2: Render basic group header rows (rowKind support in GridWindow; sticky overlay is a follow-up in `work/todo.md`)
+- [x] T2: Render basic group header rows (rowKind support in GridWindow; sticky overlay is blocked in V3)
 - [x] T2a: Fixed group header text to use model column 0 (R27)
 - [x] T2b: Fixed rowKinds preservation for cached rows
 - [x] T3: Icon view geometry (iconCellWidth, iconCellHeight, iconsPerRow, iconRow, iconColumn, iconRect, iconLabelRect)
@@ -43,7 +43,7 @@ Missing:
 - [x] T4: Icon view painting (basic implementation - icons arranged in grid, each model row as icon)
 - [x] T4a: Fixed ghost icons past modelRowCount
 - [x] T4b: Skip group headers in fills/grid lines in icon mode
-- [x] T5: GridOrder integration in table mode (group-aware icon layout is a follow-up in `work/todo.md`)
+- [x] T5: GridOrder integration in table mode (group-aware icon layout is blocked in V3)
 - [x] T6: Public API (setGridMode, setIconSize, setIconSpacing, setIconLabelHeight)
 - [x] T6a: Fixed setGridMode to update state.mode
 - [x] T6b: Selection support for icon mode (treat .icons as row-based)
@@ -52,6 +52,7 @@ Missing:
 - [x] T7: Tests — geometry, paint/damage, RTL, selection/rubber band, navigation/copy, AX; 2,791 tests pass
 - [x] T8: Demo updates — localized grouped and icon grids, UI tests and `gallery-grids` golden
 - [x] T9: Icon image support through `ICells` and real images in the gallery (replacing the bordered placeholders) — 2,801 tests, l10n-check, full laws and final Neon review pass
+- [x] T9b: Headless image goldens retain and rasterise fake image pixels — Sol implementation `700144c5`, integrated at `c28c8af8`; 2,811 tests, l10n-check, full laws and final Neon review pass
 
 ## Tasks
 
@@ -100,7 +101,13 @@ Missing:
 - `GridWindow` caches ids per visible slot. `GridPainter` emits `ImagePrim` inside `iconRect`; no-picture cells retain the bordered placeholder.
 - Image id/rect/alpha changes damage old and new band-clipped rects. Selection, hover, RTL, scaling, clipping and viewport-bounded requests remain covered.
 - The gallery's `FileIcons` supplies deterministic stand-ins to fake/golden hosts and real file-type icons to the native demo, reloading on backing-scale changes.
-- `UiTest.framesOf`/`UiFrame.raster` still ignore image calls; presenter delivery is tested directly and the headless-raster limitation is tracked in `work/todo.md`.
+
+### T9b: Headless image goldens
+- Fake image calls carry `empty`, `solid`, RLE or shorter raw premultiplied RGBA payloads; legacy metadata-only calls remain accepted and native hosts are unchanged.
+- `UiFrame` owns decoded pixels and rasterises fills, paths and images in transcript order with clipping, scaling, alpha and source-over blending. The no-image raster branch is unchanged.
+- Focused parser/raster/live-session tests cover malformed payloads, legacy calls, RLE/raw choice, ordering, clips, scaling and large solid images.
+- Refreshed 12 image-bearing UI/Look PNGs and their embedded cases; `gallery-grids` shows four deterministic file icons. Non-image goldens are unchanged.
+- Design and verification: `docs/plans/2026-12-21-014-v2b-image-goldens.md`.
 
 ## Dependencies
 

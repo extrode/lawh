@@ -1,23 +1,19 @@
-# Current Task: Rasterise images in headless UI goldens
+# Current Task: V3 sticky/group-aware layouts — blocked
 
-**Task:** V2b — retain image presenter calls in `UiTest` frames and rasterise their pixels, then refresh affected goldens
+**Task:** Implement exact sticky table headers and group-aware icon-row layout after owner approval.
 
-**From:** work/tasklist.md V2b, `docs/plans/2026-12-21-014-v2b-image-goldens.md` and the testkit entry in `work/todo.md`
+**Status:** BLOCKED 2026-12-22; no V3 implementation has started.
 
-**Started:** 2026-12-21, while V3 waits for owner decisions
+**From:** work/tasklist.md V3 and `docs/plans/2026-12-21-014-v3-sticky-group-layout.md`
 
-## Dependencies
-- V2 is committed at `4801de1c`: real grid icon images, 2,801 tests, l10n-check, full laws and final Neon review pass.
-- `UiTest.framesOf` currently ignores `image ` calls and `UiFrame.raster` draws fills, paths and synthetic glyphs only. Consequently `gallery-grids` loses placeholder borders but cannot show the new icon pixels.
+## Required owner decisions
+1. Approve the public `ICells.groupHeaderCount`/`groupHeaderRow` API plus `GridOrder` boundary getters, preserving legacy `rowKind` behavior when no index is supplied.
+2. Approve, constrain or defer the O(G) exact grouped-icon prefix rebuild on structural/`iconsPerRow` changes for unbounded G.
 
-## What to do
-1. Neon designs the smallest compatible call/frame representation that carries actual pixel data without breaking existing fake-platform call assertions or making large image transcripts unbounded.
-2. Sol implements parsing, ordered/clipped image rasterisation and focused tests; existing non-image goldens must remain byte-identical.
-3. Regenerate and inspect affected goldens, then embedded cases. Verify `gallery-grids` now shows the four deterministic file icons.
-4. Run the full suite, l10n-check, laws, structure audit and diff checks. Neon reviews the complete diff before merge.
+## Why blocked
+Neon proved that `rowKind` alone cannot provide exact sticky/grouped virtual geometry without O(N) scans or estimates. Capped backward scans can miss headers; capped indexes and estimated visual rows break hit-testing, reveal, AX and scrolled-equals-fresh geometry.
 
-## Delivery
-- Neon owns design and final review; Sol (GPT) owns coding and focused tests; the main session owns integration and gates.
+## Coordination
+Both asks remain open on `~/Developer/ikhbat.org/coordination.md` (`lawh → owner, dalil`, 2026-12-21), re-checked after V2b. Sol implements only after both decisions are recorded; Neon owns design review and final code review. Do not implement around this blocker.
 
-## Blocked separately
-V3 sticky/group-aware layout is **not** being implemented around its owner blocker. See `work/status/next.md`, `docs/plans/2026-12-21-014-v3-sticky-group-layout.md` and the coordination board.
+V2b headless image rasterisation is complete; see `work/status/previous.md`.
