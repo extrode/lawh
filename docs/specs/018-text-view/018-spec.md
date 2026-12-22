@@ -166,7 +166,8 @@ as undo does; null maps them, R9), `ui.decorationsChanged(view, from:, until:)`,
 offset) -> Rect?` (window points; null when not visible), `ui.rangeRects(view, from:, until:)`, `ui.textLook(view,
 name) -> i32`, `ui.setWrap(view, on:)`, `ui.setGutter(view, numbers:, folds:, marks:)`,
 `ui.popover(view, anchor:, content:, kind: .completion | .hover | .signature)` (R33–R35). The frame call is
-`uiFrame(ref ui, to:, through: ref source)`, an overload as for `IRows` and `ICells`.
+`uiFrame(ref ui, to:, through: ref source)`, an overload as for `IRows` and `ICells`. A window that also holds lists or
+grids draws them all with `uiFrame(ref ui, to:, from: ref source, as: ref decorations, through: ref rows, for: ref cells)`.
 
 Events (`control` events, spec 011 R7a, `source` the view; edits are not events but `ITextViewSource.edit` calls):
 `selection` (changed by the user), `command` (a key the view does not take: the app's commands, name

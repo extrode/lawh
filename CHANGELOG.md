@@ -29,6 +29,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Added
 - `textInput.textview::part(gutter) { padding-inline: … }` sets the space around line numbers, and the current line's tint
   now covers the gutter and the margin after the text.
+- One `uiFrame(ref ui, to:, from: source, as: decorations, through: rows, for: cells)` draws text views, lists and grids in
+  the same window; `NoTextDecorations`, `NoRows` and `NoCells` stand in for a kind it has none of.
 - `ui.setTabWidth(view, to: 2)` sets a text view's tab width, 1 to 16 spaces.
 - `ui.setPointer(node, to: .hand)` shows a pointer shape over a node; `PointerShape.hand` is new.
 - `Platform.chooseFile(save: false, folders: true)` lets the open panel take folders too.
