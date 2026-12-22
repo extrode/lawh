@@ -21,6 +21,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
   shift what is kept until then. `ui.textLook(view, "function.method")` gives a look's id: the sheet's
   `textview::part(token-function-method)`, falling back to `token-function`, then the text. The view's own colours
   (background, text, caret, selection, current line) now come from the sheet too, so it follows the dark theme.
+- Copy, cut and paste in `ui.textView` use the system clipboard: ⌘C, ⌘X, ⌘V, the kit's Edit menu items, and
+  `uiTextClipboard` for an app's own. Text of any length moves in pieces, with no string per copy
+  (`Platform.beginClipboardText`, `openClipboardText`); a source takes a paste over 1 MB in pieces with `editLarge`.
+- Text views speak to assistive apps, headless half: the node says length, selections, caret line and visible range, and
+  the view pushes a mirror of its text, at most 1 MB around the viewport of a larger source, updated by range
+  (`Platform.publishText`, `PlatformAxText`). `AxCaps.placeholder` and `AxCaps.search` for any text input. Nothing is
+  built while no assistive app is on. The macOS side comes with 018 T20b.
 - Files the OS asks an app to open (asked by Midad): `EventKind.openFiles`, paths from `PlatformEvent.files`. Finder's
   double click and Open With, a drop on the Dock icon, `open -a`; the files that launch the app too. Command-line files
   stay the program's own arguments and never come twice. Headless step `open:<path>`; `demo/open-files`.

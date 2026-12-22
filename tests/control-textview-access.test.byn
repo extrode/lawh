@@ -1,0 +1,716 @@
+// Spec 018 T20a: what a text view tells an assistive app, headless: the text capability of its node, the mirror
+// (`PlatformAxText`) kept by updates in place of a dictionary, every answer against the source (L052), a 200 MB source
+// (R19: exact inside the mirror, near outside, exact after the `ax miss` frame), typing by range, wrapped rows, the
+// notes' user info (R19a), and nothing at all while no assistive app is on.
+import kit
+import kit.platform
+import kit.ui.access
+import kit.ui.control
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.render
+import kit.ui.render.contract
+import kit.ui.testkit
+import kit.ui.text
+
+/// A 400 by 300 window with one text view, on a platform that stays: `on` turns its assistive app on.
+struct TvaRig<S> where S : ITextViewSource {
+    Ui ui
+    NodeId view
+    S src
+    Platform p
+    FakeTextShaper shaper = FakeTextShaper { unit: 8.0 }
+    TextNoCommands app = TextNoCommands {}
+
+    static TvaRig<S> of(move S src, bool on = true, as TextViewMode? mode = null) uses alloc, console, suspend, fs {
+        var ui = Ui.makeDefault(by: GlyphSource.synthetic())
+        let view = ui.textView(to: ui.root, as: mode)
+        var r = TvaRig<S> { ui: move ui, view: view, src: move src, p: Platform.fake([]) }
+        r.p.fakeAxActive = on
+        let _ = r.send(PlatformEvent { kind: .resize, x: 400.0, y: 300.0 })
+        r.ui.focus(view, by: true)
+        r.draw()
+        return r
+    }
+
+    void draw(ref this) uses alloc, console, suspend, fs {
+        control.uiFrame(ref ui, to: ref p, through: ref src, by: ref shaper)
+    }
+
+    bool send(ref this, PlatformEvent e) uses alloc, console, suspend, fs {
+        return control.uiHandle(ref ui, from: e, to: ref p, through: ref src, by: ref shaper, as: ref app)
+    }
+
+    void key(ref this, string chord) uses alloc, console, suspend, fs {
+        let _ = send(PlatformEvent { kind: .key, key: chord })
+    }
+
+    void type(ref this, string s) uses alloc, console, suspend, fs {
+        let _ = send(PlatformEvent { kind: .text, text: s })
+    }
+
+    /// Reports `changes` as the app does, and draws.
+    void report(ref this, List<TextChange> changes) uses alloc, console, suspend, fs {
+        ui.textChanged(view, by: changes.span)
+        draw()
+    }
+
+    /// Gives the view what waits in the queue (an `ax miss`), and draws. The `ax` events seen.
+    i64 pump(ref this) uses alloc, console, suspend, fs {
+        var i64 seen = 0
+        while true {
+            let e = p.nextEvent()
+            break if e.kind == .quit
+            continue if e.kind == .control
+            seen += 1 if e.kind == .ax
+            let _ = send(e)
+        }
+        draw()
+        return seen
+    }
+
+    void choose(ref this, i64 anchor, to i64 head) uses alloc, console, suspend, fs {
+        var list = List<Selection>()
+        list.append(Selection { anchor: anchor, head: head })
+        ui.setSelections(view, to: list)
+        draw()
+    }
+
+    /// The view's published node.
+    PlatformAxNode node() uses alloc {
+        for n in p.published {
+            return n if n.key == Access.key(view)
+        }
+        panic("no node for the text view")
+    }
+}
+
+/// What the text of `src` says, made apart from the mirror: one entry per UTF-16 unit.
+struct TvaWant {
+    List<u16> units = List<u16>()
+    /// The line of each unit, and of the end.
+    List<i64> lines = List<i64>()
+    /// Each line's first unit.
+    List<i64> starts = List<i64>()
+
+    static TvaWant of(string s) uses alloc {
+        var w = TvaWant {}
+        w.starts.append(0)
+        for c in s.runes {
+            let v = i64(u32(c))
+            if v >= 0x10000 {
+                w.add(u16(0xD800 + ((v - 0x10000) >> 10)))
+                w.add(u16(0xDC00 + ((v - 0x10000) & 0x3FF)))
+            } else {
+                w.add(u16(v))
+            }
+            w.starts.append(w.units.length) if v == 10
+        }
+        w.lines.append(w.starts.length - 1)
+        return w
+    }
+
+    void add(ref this, u16 u) uses alloc {
+        units.append(u)
+        lines.append(starts.length - 1)
+    }
+}
+
+/// Asserts every answer of `m`, a mirror of the whole text `s` with no wrapped lines, and that its rows and units are what
+/// a fresh mirror has.
+void tvaAgrees(ref PlatformAxText m, as string s) uses alloc {
+    let w = TvaWant.of(s)
+    assert m.facts.count == w.units.length && m.facts.base == 0
+    var fresh = PlatformAxText {}
+    fresh.reset(s.bytes)
+    assert fresh.rows.length == m.rows.length && fresh.units == m.units
+    for i in 0..fresh.rows.length {
+        assert fresh.rows[i] == m.rows[i]
+    }
+    for i in 0..w.units.length + 1 {
+        let l = m.lineFor(i)
+        assert l == w.lines[i]
+        let r = m.rangeOfLine(l)
+        assert r.start == w.starts[l]
+        assert r.end == (l + 1 < w.starts.length ? w.starts[l + 1] : w.units.length)
+        // AXRangeForLine(AXLineForIndex(i)) contains i.
+        assert r.start <= i && (i < r.end || i == w.units.length)
+        var got = List<u16>()
+        let n = (i * 7) % 11
+        m.appendUnits(from: i, by: n, to: ref got)
+        let want = i + n > w.units.length ? w.units.length - i : n
+        assert got.length == want
+        for k in 0..want {
+            assert got[k] == w.units[i + k]
+        }
+    }
+    assert m.rangeOfLine(w.starts.length) == PlatformAxSpan { start: 0, end: 0 }
+    assert !m.hasMisses
+}
+
+const string tvaMixed = "one\nسلام عليكم\n\n😀 two é\r\n👨‍👩‍👧 end\nlast"
+
+test "018 T20a: with no assistive app on, nothing is built, pushed or measured; the node is still a text area" {
+    var r = TvaRig<GeneratedTextSource>.of(GeneratedTextSource.big(), on: false)
+    let work = r.src.bytesRead
+    assert r.p.publishedTexts.length == 0
+    let n = r.node()
+    assert n.role == "AXTextArea" && n.charCount == -1 && n.selStart == -1 && !n.mirrored
+    // On: the mirror comes with the next frame. Off: it goes with the next.
+    r.p.fakeAxActive = true
+    r.draw()
+    assert r.p.publishedTexts.length == 1 && r.src.bytesRead > work
+    assert r.node().charCount == 200000000 && r.node().mirrored
+    r.p.fakeAxActive = false
+    r.draw()
+    assert r.p.publishedTexts.length == 0 && r.node().charCount == -1
+}
+
+test "018 T20a L052: a source up to 1 MB is mirrored whole and every answer equals it" {
+    var r = TvaRig<FakeTextSource>.of(FakeTextSource.of(tvaMixed))
+    assert r.p.publishedTexts.length == 1
+    assert r.p.publishedTexts[0].bytes.length == tvaMixed.bytes.length
+    tvaAgrees(ref r.p.publishedTexts[0], as: tvaMixed)
+    // The grapheme around an index: the family is one, whichever of its 8 units is asked.
+    let at = r.src.utf16Of(r.view, at: tvaMixed.position("👨") ?? 0)
+    for k in 0..8 {
+        let g = TextAccessAnswers.grapheme(ref r.p.publishedTexts[0], at: at + k)
+        assert g.start == at && g.end == at + 8
+    }
+    let empty = TvaRig<FakeTextSource>.of(FakeTextSource.of(""))
+    assert empty.p.publishedTexts.length == 1 && empty.p.publishedTexts[0].facts.count == 0
+}
+
+test "018 T20a R18: the node says length, selection, caret line and visible range; the mirror every selection" {
+    var s = "é😀\n"
+    for i in 0..40 {
+        s = $"{s}line {i}\n"
+    }
+    var r = TvaRig<FakeTextSource>.of(FakeTextSource.of(s))
+    let w = TvaWant.of(s)
+    var list = List<Selection>()
+    list.append(Selection { anchor: 2, head: 6 })
+    list.append(Selection { anchor: 20, head: 14 })
+    r.ui.setSelections(r.view, to: list, at: 1)
+    r.draw()
+    let n = r.node()
+    assert n.charCount == w.units.length
+    // Bytes 14 and 20 stand 3 units earlier: é is one unit of two bytes, the emoji two of four.
+    assert n.selStart == 11 && n.selEnd == 17
+    assert n.insertionLine == r.src.lineOf(r.view, at: 14)
+    assert r.p.publishedTexts[0].selections.length == 2
+    assert r.p.publishedTexts[0].selections[0] == PlatformAxSpan { start: 1, end: 3 }
+    assert r.p.publishedTexts[0].selectedText() == s[14..20]
+    // The visible range: whole rows, as many as the window shows, and it moves with a scroll.
+    let rows = r.p.publishedTexts[0].rects.length
+    assert n.visibleStart == 0 && n.visibleEnd == w.starts[rows]
+    r.ui.scrollTo(r.view, at: r.src.lineStart(r.view, at: 10), as: TextScrollAlign.top)
+    r.draw()
+    assert r.node().visibleStart == w.starts[10]
+    assert r.p.publishedTexts[0].rebuilds == 1
+    // Boxes: a visible line's is on screen, one above is above by its rows, and a point finds its character.
+    let m10 = r.p.publishedTexts[0].bounds(from: w.starts[10], by: 1)
+    let m8 = r.p.publishedTexts[0].bounds(from: w.starts[8], by: 1)
+    assert m10.h > 0.0 && m8.y == m10.y - 2.0 * m10.h
+    let two = r.p.publishedTexts[0].bounds(from: w.starts[10], by: w.starts[12] - w.starts[10])
+    assert two.h == 2.0 * m10.h
+    let c = r.p.publishedTexts[0].rangeAt(m10.x + 8.0 * 3.0 + 1.0, by: m10.y + 1.0)
+    assert c.start == w.starts[10] + 3 && c.end == c.start + 1
+}
+
+test "018 T20a: edits update the mirror by range; it equals a fresh one after any script of them" {
+    let List<string> words = ["a", "é", "😀", "\n", "x\ny\n", "سلام", "\r\n", ""]
+    var r = TvaRig<FakeTextSource>.of(FakeTextSource.of(tvaMixed))
+    var u64 seed = 7
+    for step in 0..120 {
+        // One to three edits at scalar boundaries, sorted.
+        var edits = List<TextEdit>()
+        var i64 at = 0
+        for _ in 0..1 + step % 3 {
+            seed = seed *% 6364136223846793005 +% 1442695040888963407
+            let n = r.src.bytes.length
+            break if at > n
+            var a = at + i64((seed >> 33) % 13)
+            a = n if a > n
+            while a < n && (r.src.bytes[a] & 0xC0) == 0x80 {
+                a += 1
+            }
+            var b = a + i64((seed >> 41) % 6)
+            b = n if b > n
+            while b < n && (r.src.bytes[b] & 0xC0) == 0x80 {
+                b += 1
+            }
+            edits.append(TextEdit { start: a, until: b, text: words[i64((seed >> 50) % 8)] })
+            at = b + 1
+            while at < n && (r.src.bytes[at] & 0xC0) == 0x80 {
+                at += 1
+            }
+        }
+        r.src.applyEdits(from: edits)
+        let made = r.src.changes.copy()
+        if step % 5 == 4 {
+            // Two reports before one frame.
+            r.ui.textChanged(r.view, by: made.span)
+            var more = List<TextEdit>()
+            more.append(TextEdit { start: 0, until: 0, text: "p\n" })
+            r.src.applyEdits(from: more)
+            let again = r.src.changes.copy()
+            r.report(again)
+        } else {
+            r.report(made)
+        }
+        let now = r.src.text()
+        tvaAgrees(ref r.p.publishedTexts[0], as: now)
+    }
+    assert r.p.publishedTexts[0].rebuilds == 1
+}
+
+test "018 T20a: with wrap on, lines are display rows, and an edit or a new width breaks them again" {
+    let wide = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb cccccccccccccccccccccccccccccc"
+    var r = TvaRig<FakeTextSource>.of(FakeTextSource.of($"é\n{wide}\nend"))
+    assert r.p.publishedTexts[0].rows.length == 3
+    r.ui.setWrap(r.view, on: true)
+    r.draw()
+    assert r.p.publishedTexts[0].rows.length == 5
+    // é is two bytes, one unit: the rows of the long line start at units 2, 33 and 64.
+    assert r.p.publishedTexts[0].lineFor(32) == 1 && r.p.publishedTexts[0].lineFor(33) == 2
+    assert r.p.publishedTexts[0].rangeOfLine(2) == PlatformAxSpan { start: 33, end: 64 }
+    assert r.p.publishedTexts[0].rangeOfLine(4).start == 2 + wide.bytes.length + 1
+    assert r.p.publishedTexts[0].rects.length == 5
+    r.choose(3 + 62, to: 3 + 62)
+    assert r.node().insertionLine == 3
+    // Typing in the first row moves the breaks; the mirror follows by range.
+    r.choose(3, to: 3)
+    r.type("zz ")
+    let made = r.src.changes.copy()
+    r.report(made)
+    assert r.p.publishedTexts[0].rows.length == 5 && r.p.publishedTexts[0].rebuilds == 1
+    assert r.p.publishedTexts[0].rangeOfLine(1).end == 36
+    r.ui.setWrap(r.view, on: false)
+    r.draw()
+    assert r.p.publishedTexts[0].rows.length == 3
+}
+
+/// The generated text with short texts inserted in it, so a 200 MB source can be typed in; ASCII but for the insertions.
+struct TvaBig : ITextViewSource {
+    GeneratedTextSource inner
+    /// Insertions in order: the generated byte each stands before, and its bytes.
+    List<TvaInsert> added = List<TvaInsert>()
+    u64 version = 1
+    List<TextChange> changes = List<TextChange>()
+    /// `false`: answers no UTF-16 (-1).
+    bool counts = true
+    i64 largest = 0
+    i64 readBytes = 0
+
+    /// `lines` lines of 100 bytes after a line "é😀سلام", whose bytes and units differ.
+    static TvaBig of(i64 lines) uses alloc {
+        var s = TvaBig { inner: GeneratedTextSource { lines: lines } }
+        s.insert("é😀سلام\n", at: 0)
+        return s
+    }
+
+    /// Inserts `text` before byte `at` of the text as it is.
+    void insert(ref this, string text, at i64 place) uses alloc {
+        var i64 shift = 0
+        var k = 0
+        while k < added.length && place > added[k].at + shift + added[k].bytes.length {
+            shift += added[k].bytes.length
+            k += 1
+        }
+        if k < added.length && place >= added[k].at + shift {
+            let cut = place - added[k].at - shift
+            var made = List<u8>()
+            made.appendAll(added[k].bytes[0..cut])
+            made.appendAll(text.bytes)
+            made.appendAll(added[k].bytes[cut..])
+            added[k].bytes = move made
+            return
+        }
+        var one = TvaInsert { at: place - shift, bytes: List<u8>() }
+        one.bytes.appendAll(text.bytes)
+        var tail = List<TvaInsert>()
+        while added.length > k {
+            tail.append(added.removeLast())
+        }
+        added.append(move one)
+        while tail.length > 0 {
+            added.append(tail.removeLast())
+        }
+    }
+
+    public u64 revision(NodeId view) => version
+
+    public i64 length(NodeId view) {
+        var n = inner.lines * 100
+        for i in 0..added.length {
+            n += added[i].bytes.length
+        }
+        return n
+    }
+
+    static i64 breaks(ReadOnlySpan<u8> b) {
+        var i64 n = 0
+        for c in b {
+            n += 1 if c == 10
+        }
+        return n
+    }
+
+    public i64 lineCount(NodeId view) {
+        var n = inner.lines + 1
+        for i in 0..added.length {
+            n += TvaBig.breaks(added[i].bytes.span)
+        }
+        return n
+    }
+
+    public i64 lineOf(NodeId view, at i64 offset) {
+        var i64 shift = 0
+        var i64 lines = 0
+        for i in 0..added.length {
+            let at = added[i].at + shift
+            return (offset - shift) / 100 + lines if offset < at
+            let n = added[i].bytes.length
+            return added[i].at / 100 + lines + TvaBig.breaks(added[i].bytes[0..offset - at]) if offset <= at + n
+            shift += n
+            lines += TvaBig.breaks(added[i].bytes.span)
+        }
+        return (offset - shift) / 100 + lines
+    }
+
+    public i64 lineStart(NodeId view, at i64 line) {
+        var i64 shift = 0
+        var i64 lines = 0
+        for i in 0..added.length {
+            let first = added[i].at / 100 + lines
+            return (line - lines) * 100 + shift if line <= first
+            let more = TvaBig.breaks(added[i].bytes.span)
+            if line <= first + more {
+                var left = line - first
+                for j in 0..added[i].bytes.length {
+                    left -= 1 if added[i].bytes[j] == 10
+                    return added[i].at + shift + j + 1 if left == 0
+                }
+            }
+            shift += added[i].bytes.length
+            lines += more
+        }
+        return (line - lines) * 100 + shift
+    }
+
+    public i32 breakLength(NodeId view, at i64 line) => line + 1 < lineCount(view) ? i32(1) : i32(0)
+
+    public void read(ref this, NodeId view, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc {
+        largest = end - start if end - start > largest
+        readBytes += end - start
+        var i64 shift = 0
+        var at = start
+        for i in 0..added.length {
+            let from = added[i].at + shift
+            while at < end && at < from {
+                bytes.append(inner.byteAt(at - shift))
+                at += 1
+            }
+            while at < end && at < from + added[i].bytes.length {
+                bytes.append(added[i].bytes[at - from])
+                at += 1
+            }
+            shift += added[i].bytes.length
+        }
+        while at < end {
+            bytes.append(inner.byteAt(at - shift))
+            at += 1
+        }
+    }
+
+    public i64 utf16Of(NodeId view, at i64 offset) {
+        return -1 if !counts
+        var n = offset
+        var i64 shift = 0
+        for i in 0..added.length {
+            let from = added[i].at + shift
+            break if offset <= from
+            let until = offset - from < added[i].bytes.length ? offset - from : added[i].bytes.length
+            n += PlatformAxText.unitsIn(added[i].bytes[0..until]) - until
+            shift += added[i].bytes.length
+        }
+        return n
+    }
+
+    public i64 offsetOfUtf16(NodeId view, at i64 units) {
+        return -1 if !counts
+        var i64 lo = 0
+        var hi = length(view)
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if utf16Of(view, at: mid) <= units { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
+    }
+
+    public void edit(ref this, NodeId view, as ref TextEditRequest request) uses alloc {
+        changes.clear()
+        // Insertions only, last first so the offsets stay the old text's.
+        var i = request.edits.length - 1
+        while i >= 0 {
+            assert request.edits[i].start == request.edits[i].until
+            insert(request.edits[i].text, at: request.edits[i].start)
+            i -= 1
+        }
+        for e in request.edits {
+            changes.append(TextChange { start: e.start, oldUntil: e.until, newLength: e.text.bytes.length })
+        }
+        version += 1
+    }
+}
+
+struct TvaInsert {
+    i64 at
+    List<u8> bytes
+}
+
+/// The text of units `[start, start + length)` read from `s` itself.
+string tvaText(ref TvaBig s, for NodeId view, from i64 start, by i64 length) uses alloc {
+    var got = List<u8>()
+    let a = s.offsetOfUtf16(view, at: start)
+    let b = s.offsetOfUtf16(view, at: start + length)
+    s.read(view, from: a, until: b, to: ref got)
+    return Utf8.tryDecode(got.span) ?? ""
+}
+
+/// Asserts line, range and text around unit `at` are the source's.
+void tvaExact(ref PlatformAxText m, by ref TvaBig s, for NodeId view, at i64 unit) uses alloc {
+    let line = s.lineOf(view, at: s.offsetOfUtf16(view, at: unit))
+    assert m.lineFor(unit) == line
+    let r = m.rangeOfLine(line)
+    assert r.start == s.utf16Of(view, at: s.lineStart(view, at: line))
+    assert r.end == s.utf16Of(view, at: s.lineStart(view, at: line + 1))
+    let want = tvaText(ref s, for: view, from: r.start, by: r.end - r.start)
+    assert want != "" && m.text(from: r.start, by: r.end - r.start) == want
+}
+
+/// `tvaExact` on the rig's own mirror and source.
+void tvaCheck(ref TvaRig<TvaBig> r, at i64 unit) uses alloc {
+    var m = r.p.publishedTexts.take()
+    tvaExact(ref m[0], by: ref r.src, for: r.view, at: unit)
+    r.p.publishedTexts = move m
+}
+
+test "018 T20a R19: a 200 MB source is mirrored at most 1 MB around the viewport, exact inside, near outside, exact after the ax miss frame" {
+    var r = TvaRig<TvaBig>.of(TvaBig.of(2000000))
+    let total = r.src.utf16Of(r.view, at: r.src.length(r.view))
+    assert total < r.src.length(r.view) && r.node().charCount == total
+    r.ui.scrollTo(r.view, at: r.src.lineStart(r.view, at: 1000000), as: TextScrollAlign.top)
+    r.src.largest = 0
+    r.draw()
+    assert r.p.publishedTexts.length == 1
+    assert r.p.publishedTexts[0].bytes.length <= 1048576 && r.p.publishedTexts[0].bytes.length > 300000
+    assert r.src.largest <= 1048576
+    // Around the viewport, exact: on screen, and 1,900 rows each way.
+    let top = r.src.utf16Of(r.view, at: r.src.lineStart(r.view, at: 1000000))
+    for d in [0, 57, -190000, 190000] {
+        tvaCheck(ref r, at: top + d)
+    }
+    assert !r.p.publishedTexts[0].hasMisses
+    // Scrolling inside the middle half pushes no text.
+    let was = r.p.publishedTexts[0].rebuilds
+    let bytes = r.p.publishedTexts[0].received
+    r.ui.scrollTo(r.view, at: r.src.lineStart(r.view, at: 1000500), as: TextScrollAlign.top)
+    r.draw()
+    assert r.p.publishedTexts[0].rebuilds == was && r.p.publishedTexts[0].received == bytes
+    assert r.node().visibleStart == r.src.utf16Of(r.view, at: r.src.lineStart(r.view, at: 1000500))
+
+    // Outside: the line within 1,024, only the mirrored part of the text, and the ask is noted.
+    for want in [i64(5), 30000000, 170000033, total - 1] {
+        let line = r.src.lineOf(r.view, at: r.src.offsetOfUtf16(r.view, at: want))
+        let near = r.p.publishedTexts[0].lineFor(want)
+        assert near - line <= 1024 && line - near <= 1024
+        assert r.p.publishedTexts[0].text(from: want, by: 40) == ""
+        assert r.p.publishedTexts[0].hasMisses
+        assert r.p.publishedTexts[0].facts.count == total
+        // One frame later the same asks are exact.
+        assert r.pump() >= 1
+        assert r.p.publishedTexts[0].bytes.length <= 1048576
+        assert r.p.publishedTexts[0].lineFor(want) == line
+        assert r.p.publishedTexts[0].text(from: want, by: 40) == tvaText(ref r.src, for: r.view, from: want, by: 40)
+        assert !r.p.publishedTexts[0].hasMisses
+        assert r.p.publishedTexts[0].facts.count == total && r.node().charCount == total
+    }
+    // An ask half in the mirror gives that half.
+    let end = r.p.publishedTexts[0].facts.base
+    let half = r.p.publishedTexts[0].text(from: end - 10, by: 20)
+    assert half == r.p.publishedTexts[0].text(from: end, by: 10) && half.bytes.length == 10
+    // The mirror stays where it was asked until the viewport moves, then follows it.
+    let there = r.pump()
+    assert there == 1
+    r.draw()
+    let at = r.p.publishedTexts[0].facts.base
+    r.draw()
+    assert r.p.publishedTexts[0].facts.base == at
+    r.ui.scrollTo(r.view, at: r.src.lineStart(r.view, at: 1000510), as: TextScrollAlign.top)
+    r.draw()
+    tvaCheck(ref r, at: top + 51000)
+}
+
+test "018 T20a R19: typing in a 200 MB source updates the mirror by range, not anew" {
+    var r = TvaRig<TvaBig>.of(TvaBig.of(2000000))
+    let at = r.src.lineStart(r.view, at: 1500000) + 20
+    r.choose(at, to: at)
+    r.draw()
+    let was = r.p.publishedTexts[0].rebuilds
+    let bytes = r.p.publishedTexts[0].received
+    let read = r.src.readBytes
+    let total = r.p.publishedTexts[0].facts.count
+    var i64 typed = 0
+    for s in ["a", "é", "😀", "\n", "b"] {
+        r.type(s)
+        let made = r.src.changes.copy()
+        r.report(made)
+        typed += s.bytes.length
+        tvaCheck(ref r, at: r.node().selStart)
+    }
+    assert r.p.publishedTexts[0].rebuilds == was
+    assert r.p.publishedTexts[0].received == bytes + typed
+    // Reads: the checks', the lines laid out again and the bytes typed; never the mirror.
+    assert r.src.readBytes - read < 20000
+    assert r.p.publishedTexts[0].facts.count == total + 6
+    assert r.node().insertionLine == r.src.lineOf(r.view, at: at + typed)
+    // The lines outside still estimate from samples the edits shifted.
+    let far = r.src.utf16Of(r.view, at: r.src.lineStart(r.view, at: 1900000) + 5)
+    let near = r.p.publishedTexts[0].lineFor(far)
+    assert near >= 1900000 - 1024 && near <= 1900000 + 1024
+    // An edit above the mirror only moves it.
+    r.src.insert("first\nlines\n", at: 0)
+    r.src.version += 1
+    var above = List<TextChange>()
+    above.append(TextChange { start: 0, oldUntil: 0, newLength: 12 })
+    r.report(above)
+    assert r.p.publishedTexts[0].rebuilds == was && r.p.publishedTexts[0].received == bytes + typed
+    tvaCheck(ref r, at: r.node().selStart)
+    // 5,000 lines pasted above: the samples below shift by them and the gap they open gets samples of its own.
+    var many = StrBuf()
+    for _ in 0..5000 {
+        many.append("\n")
+    }
+    r.src.insert(many.finish(), at: 6)
+    r.src.version += 1
+    above.clear()
+    above.append(TextChange { start: 6, oldUntil: 6, newLength: 5000 })
+    r.report(above)
+    for line in [2500, 100000, 1950000] {
+        let unit = r.src.utf16Of(r.view, at: r.src.lineStart(r.view, at: line))
+        let guess = r.p.publishedTexts[0].lineFor(unit)
+        assert guess >= line - 1024 && guess <= line + 1024
+    }
+    assert r.p.publishedTexts[0].rebuilds == was
+}
+
+test "018 T20a R19: one 10 MB line is mirrored around where it is shown, cut between characters" {
+    var s = "😀 start\n"
+    var src = FakeTextSource.of(s)
+    var i64 k = 0
+    while k < 1250000 {
+        src.bytes.appendAll("aé😀 ".bytes)
+        k += 1
+    }
+    src.bytes.appendAll("\nend".bytes)
+    src.index()
+    var r = TvaRig<FakeTextSource>.of(move src)
+    assert r.p.publishedTexts[0].bytes.length <= 1048576
+    assert r.p.publishedTexts[0].lineFor(3000000) == 1
+    let line = r.p.publishedTexts[0].rangeOfLine(1)
+    assert line.start == 9 && line.end == 9 + 1250000 * 5 + 1
+    // In the middle of the line, after its ask.
+    assert r.p.publishedTexts[0].text(from: 3000004, by: 5) == ""
+    let _ = r.pump()
+    assert r.p.publishedTexts[0].bytes.length <= 1048576
+    assert r.p.publishedTexts[0].text(from: 3000004, by: 5) == "aé😀 "
+    assert r.p.publishedTexts[0].lineFor(3000004) == 1
+}
+
+test "018 T20a: a source with no UTF-16 sums is counted by the view" {
+    var src = TvaBig.of(200)
+    src.counts = false
+    var r = TvaRig<TvaBig>.of(move src)
+    let at = r.src.lineStart(r.view, at: 3)
+    r.choose(at, to: at + 4)
+    r.src.counts = true
+    assert r.node().charCount == r.src.utf16Of(r.view, at: r.src.length(r.view))
+    assert r.node().selStart == r.src.utf16Of(r.view, at: at)
+}
+
+test "018 T20a R19a: the notes say how the selection moved and what the edit was, one of each per frame" {
+    var r = TvaRig<FakeTextSource>.of(FakeTextSource.of("one two\nthree four\nfive"))
+    r.choose(0, to: 0)
+    r.key("alt-right")
+    r.draw()
+    var n = r.p.publishedTexts[0].note
+    assert n.selection && !n.value
+    assert n.userInfo(value: false).joined(by: ", ") == "AXTextStateChangeType 2, AXTextSelectionDirection 4, AXTextSelectionGranularity 2"
+    r.key("shift-down")
+    r.draw()
+    n = r.p.publishedTexts[0].note
+    assert n.change == .selectionExtend && n.direction == .next && n.granularity == .line
+    r.key("left")
+    r.draw()
+    r.key("left")
+    r.draw()
+    n = r.p.publishedTexts[0].note
+    assert n.change == .selectionMove && n.direction == .previous && n.granularity == .character
+    r.type("x")
+    let made = r.src.changes.copy()
+    r.report(made)
+    n = r.p.publishedTexts[0].note
+    assert n.value && n.selection && n.change == .edit
+    assert n.userInfo(value: true).joined(by: ", ") == "AXTextStateChangeType 1, AXTextEditType 3"
+    r.key("backspace")
+    let gone = r.src.changes.copy()
+    r.report(gone)
+    assert r.p.publishedTexts[0].note.edit == .delete
+    // A press: the caret jumps, no direction or distance to say.
+    let _ = r.send(PlatformEvent { kind: .mouseDown, x: 5.0, y: 50.0 })
+    let _ = r.send(PlatformEvent { kind: .mouseUp, x: 5.0, y: 50.0 })
+    r.draw()
+    n = r.p.publishedTexts[0].note
+    assert n.selection && n.direction == .discontiguous && n.granularity == .unknown
+    // A frame that changes nothing pushes nothing: the note stays the last one's.
+    r.p.publishedTexts[0].note = PlatformAxTextNote {}
+    r.draw()
+    assert !r.p.publishedTexts[0].note.selection
+}
+
+test "018 T20a R17: the mirror holds the marked range and the caret's box while composing" {
+    var r = TvaRig<FakeTextSource>.of(FakeTextSource.of("é\nabc"))
+    r.choose(4, to: 4)
+    let _ = r.send(PlatformEvent { kind: .marked, text: "かな😀", markStart: 1, markLength: 1 })
+    r.draw()
+    let f = r.p.publishedTexts[0].facts
+    assert f.marked == PlatformAxSpan { start: 3, end: 7 }
+    assert f.markedSelection == PlatformAxSpan { start: 4, end: 5 }
+    let row = r.p.publishedTexts[0].bounds(from: 3, by: 0)
+    assert f.caret.h > 0.0 && f.caret.y == row.y && f.caret.x == row.x + 8.0
+}
+
+test "018 T20a R18: a one-line view is a text field, a search field when the app says so, with its placeholder" {
+    var r = TvaRig<FakeTextSource>.of(FakeTextSource.of("ab"), as: TextViewMode.singleLine)
+    assert r.node().role == "AXTextField" && r.node().subrole == "" && r.node().charCount == 2
+    r.ui.setAccess(r.view, to: AxCaps { placeholder: "Search", search: true })
+    r.draw()
+    assert r.node().subrole == "AXSearchField" && r.node().placeholder == "Search"
+    assert r.node().charCount == 2 && r.node().mirrored
+    assert MacRole.names(.textInput, as: "AXTextField", at: "AXSearchField")
+}
+
+test "018 T20a: a removed view's text goes with it, and `ax miss` round trips as an event line" {
+    var r = TvaRig<FakeTextSource>.of(FakeTextSource.of("ab"))
+    assert r.p.publishedTexts.length == 1
+    try r.ui.table.remove(r.view)
+    r.draw()
+    assert r.p.publishedTexts.length == 0
+    let e = PlatformEvent { kind: .ax, key: "miss", source: 77, x: 200000001.0, y: 40.0 }
+    assert e.line() == "ax miss 77 200000001 40"
+    var p = Platform.fake([e.line()])
+    let back = p.nextEvent()
+    assert back.kind == .ax && back.key == "miss" && back.source == 77 && back.x == 200000001.0 && back.y == 40.0
+}
