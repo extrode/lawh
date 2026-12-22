@@ -135,8 +135,8 @@ Rules for this file:
   (~30 s) & `md5`-ing its snapshot. A golden that differs while window & snapshot agree was missed.
 - Run every screen-needing command via `bash scripts/with-screen.sh [--watching] <cmd>` (machine-wide lock; `--watching`
   keeps windows off-screen). Bare, ui-check-macos.sh opens windows on the owner's screen.
-- Display asleep or screen locked → scaled clicks (`61.1 10.9` for `100 60`), "no line from the app in ~4500 ms". Check
-  `pmset -g assertions`, `pmset -g log | grep "Display is turned"` & the lock; wrap in `caffeinate -dimsu`.
+- Display asleep or screen locked → scaled clicks (`61.1 10.9` for `100 60`), every check unmet from one test on. `with-screen.sh`
+  exits 4 when it happened mid-run; `caffeinate` does not stop a lock. A driver timeout names the tree it read.
 - A `runModal` panel can't be driven w/ the display asleep: keys posted to the pid reach an NSAlert, not a save panel
   (remote view service). `CGWindowListCopyWindowInfo` by pid shows what's on screen when AX shows nothing.
 - Off-screen (`--watching`): `beginSheet:` moves the parent on-screen, a titled child brings one on, `runModal` centres,
