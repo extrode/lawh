@@ -108,6 +108,13 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   **screen**: drag and drop between apps (NSDraggingSource from a selection, NSDraggingDestination for text
   drops, answers through the window store as AX does), in-view drag already done in T12b. Proves R11 (drag across
   apps), R12 (paste, drop).
+  - **Done, the clipboard:** ⌘C, ⌘X, ⌘V and the kit's Edit menu items in `ui.textView` use the platform's clipboard
+    (`textview-transfer.byn`; `uiTextClipboard` for an app's own items). `Platform.beginClipboardText` /
+    `addClipboardText` / `endClipboardText` and `openClipboardText` / `readClipboardText` / `closeClipboardText` move the
+    text in 256 KB pieces; a paste over 1 MB is offered through `ITextViewSource.editLarge` with a `TextPaste` to read.
+    `tests/control-textview-transfer.test.byn`; a private-pasteboard round trip in `native-string.test.byn`. 200 MB
+    copied and pasted in the fake host: 213 MB peak footprint (the clipboard's one copy), 2.3 s with the test's checksums.
+  - **Left:** drag and drop between apps (screen).
 - [ ] T13 `textview-scroll.byn` headless: wheel and precise deltas, momentum and phase lines in `kit.platform`
   script and fake host, rubber band, scroll bars (drag, page), autoscroll during a drag; the r2 fling as a script.
   Proves R28 (logic), L044 under the fling.

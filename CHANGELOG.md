@@ -15,6 +15,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - **BREAKING:** a shifted chord is named by its base key: `shift-cmd-]`, before `shift-cmd-}`. Apps that match the old
   names must change them. Under Arabic-AZERTY ⇧⌘D and the U.S. ⇧⌘] now share a name; `PlatformEvent.code` tells them apart.
 ### Added
+- Copy, cut and paste in `ui.textView` use the system clipboard: ⌘C, ⌘X, ⌘V, the kit's Edit menu items, and
+  `uiTextClipboard` for an app's own. Text of any length moves in pieces, with no string per copy
+  (`Platform.beginClipboardText`, `openClipboardText`); a source takes a paste over 1 MB in pieces with `editLarge`.
 - Files the OS asks an app to open (asked by Midad): `EventKind.openFiles`, paths from `PlatformEvent.files`. Finder's
   double click and Open With, a drop on the Dock icon, `open -a`; the files that launch the app too. Command-line files
   stay the program's own arguments and never come twice. Headless step `open:<path>`; `demo/open-files`.

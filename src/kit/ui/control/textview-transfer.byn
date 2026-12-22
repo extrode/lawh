@@ -1,0 +1,340 @@
+import kit.platform
+import kit.ui.edit
+import kit.ui.node
+
+// Spec 018 T12c, headless half: ⌘C, ⌘X and ⌘V in a text view move text between the source and the platform's clipboard.
+// `TextEditing` only notes the command (`owed`); `uiTextTransfer` does it here, where the platform is at hand.
+//
+// Decisions: a copy always goes in pieces of `textPieceBytes` from the source to the clipboard, so it makes no string
+// however long; several selections are joined with "\n" in document order, as `TextEditing.copy`. A paste of at most
+// `textWholePaste` is an ordinary request with strings. A longer one is offered as `ITextViewSource.editLarge`, its text
+// read through `TextPaste`; a source that does not take it gets the strings after all. Both make "\r\n" and "\r" one
+// "\n" (a space in a single-line view) and put one line at each caret when there are as many lines as carets. Bytes that
+// are not UTF-8 become U+FFFD, on the way out and in: other apps refuse the whole text for one bad byte. A read-only
+// view copies, but refuses cut and paste before the clipboard is touched. Copy with no selection leaves the clipboard.
+
+/// The bytes a copy or paste moves at a time.
+const i64 textPieceBytes = 262144
+/// The longest paste that goes to the app as strings: 1 MB.
+const i64 textWholePaste = 1048576
+
+/// Copies (`.copy`), cuts (`.cut`) or pastes (`.paste`) in text view `view` through `p`'s clipboard, as its ⌘C, ⌘X and
+/// ⌘V do: for an app's own menu item or button. False when it did nothing: no selection to copy or cut, an empty
+/// clipboard, a read-only view for cut and paste, another command, or a node that is not a text view.
+public bool uiTextClipboard<S>(ref Ui ui, as EditCommand command, for NodeId view, to ref Platform p, through ref S source) where S : ITextViewSource uses alloc, fs {
+    let k = ui.textViewAt(view)
+    return false if k < 0
+    let requests = ui.textViews[k].ed.requests
+    let did = uiTextTransfer(ref ui, at: k, as: command, to: ref p, through: source)
+    if ui.textViews[k].ed.requests != requests {
+        ui.textViews[k].dirty = true
+        ui.textViews[k].revealMain()
+        Ui.post("change", from: view, to: ref p) if ui.textViews[k].mode == TextViewMode.singleLine
+    }
+    return did
+}
+
+/// `uiTextClipboard` for view `k`, without the events.
+bool uiTextTransfer(ref Ui ui, at i64 k, as EditCommand c, to ref Platform p, through dyn ref ITextViewSource source) uses alloc, fs {
+    if c == .copy {
+        return TextTransfer.copy(ui.textViews[k].ed.selections, to: ref p, through: source)
+    } else if c == .cut {
+        return false if !source.editable(ui.textViews[k].id)
+        return TextTransfer.copy(ui.textViews[k].ed.selections, to: ref p, through: source)
+            && TextTransfer.removeSelected(ref ui.textViews[k].ed, through: source)
+    } else if c == .paste {
+        return TextTransfer.paste(ref ui.textViews[k].ed, from: ref p, through: source)
+    }
+    return false
+}
+
+/// `e`, or for the kit's Edit menu items (Cut, Copy, Paste, Select All, Undo, Redo) picked while a text view has the
+/// focus, their chord: AppKit's menu takes ⌘C before the window does. An app's own command of that id is left alone.
+PlatformEvent uiTextMenuKey(ref Ui ui, for PlatformEvent e) uses alloc {
+    return e unless e.kind == .menu
+    let n = ui.focused ?? return e
+    return e if ui.textViewAt(n) < 0 || ui.commands.command(e.key) is not null
+    let chord = MenuBar.editChord(e.key)
+    return chord == "" ? e : PlatformEvent { kind: .key, key: chord }
+}
+
+/// The clipboard side of a text view's selections.
+struct TextTransfer {
+    /// Puts the non-empty selections on the clipboard, joined with "\n"; false, touching nothing, when all are carets.
+    static bool copy(TextSelections selections, to ref Platform p, through dyn ref ITextViewSource source) uses alloc, fs {
+        var i64 total = 0
+        var parts = 0
+        for x in selections.items {
+            continue if x.anchor == x.head
+            total += TextSelections.high(x) - TextSelections.low(x)
+            parts += 1
+        }
+        return false if parts == 0
+        p.beginClipboardText(total + parts - 1)
+        var piece = List<u8>()
+        var mended = List<u8>()
+        var first = true
+        for x in selections.items {
+            continue if x.anchor == x.head
+            p.addClipboardText("\n".bytes) if !first
+            first = false
+            var at = TextSelections.low(x)
+            let end = TextSelections.high(x)
+            while at < end {
+                let until = end - at > textPieceBytes ? at + textPieceBytes : end
+                piece.clear()
+                source.read(selections.view, from: at, until: until, to: ref piece)
+                break if piece.length == 0
+                let n = until < end ? TextBytes.whole(piece.span) : piece.length
+                if TextBytes.plain(piece.span[0..n]) {
+                    p.addClipboardText(piece.span[0..n])
+                } else {
+                    mended.clear()
+                    TextBytes.clean(piece.span[0..n], to: ref mended, lines: false, single: false)
+                    p.addClipboardText(mended.span)
+                }
+                at += n
+            }
+        }
+        p.endClipboardText()
+        return true
+    }
+
+    /// Asks for the selections' deletion, as a cut.
+    static bool removeSelected(ref TextEditing ed, through dyn ref ITextViewSource source) uses alloc, fs {
+        ed.begin()
+        for i in 0..ed.selections.items.length {
+            let x = ed.selections.items[i]
+            ed.add(TextSelections.low(x), until: TextSelections.high(x), as: "", for: i) if x.anchor != x.head
+        }
+        return ed.send(EditCause.cut, through: source)
+    }
+
+    /// Asks for the clipboard's text at every selection.
+    static bool paste(ref TextEditing ed, from ref Platform p, through dyn ref ITextViewSource source) uses alloc, fs {
+        return false if !source.editable(ed.selections.view)
+        let n = p.openClipboardText()
+        var did = false
+        if n > textWholePaste {
+            did = pasteLarge(ref ed, at: n, from: ref p, through: source)
+        } else if n > 0 {
+            did = pasteWhole(ref ed, at: n, from: ref p, through: source)
+        }
+        p.closeClipboardText()
+        return did
+    }
+
+    /// The opened text, `n` bytes, as strings.
+    static bool pasteWhole(ref TextEditing ed, at i64 n, from ref Platform p, through dyn ref ITextViewSource source) uses alloc, fs {
+        var bytes = List<u8>()
+        p.readClipboardText(from: 0, until: n, to: ref bytes)
+        var made = List<u8>()
+        TextBytes.clean(bytes.span, to: ref made, lines: true, single: false)
+        return ed.paste(Utf8.tryDecode(made.span) ?? "", through: source)
+    }
+
+    /// The opened text, `n` bytes, offered in pieces.
+    static bool pasteLarge(ref TextEditing ed, at i64 n, from ref Platform p, through dyn ref ITextViewSource source) uses alloc, fs {
+        let carets = ed.selections.items.length
+        var paste = TextPaste.open(n, from: ref p, for: carets, single: ed.singleLine)
+        ed.begin()
+        var changes = List<TextChange>()
+        for i in 0..carets {
+            let x = ed.selections.items[i]
+            ed.add(TextSelections.low(x), until: TextSelections.high(x), as: "", for: i)
+            changes.append(TextChange { start: TextSelections.low(x), oldUntil: TextSelections.high(x), newLength: paste.length(i) })
+        }
+        var request = ed.ask(EditCause.paste, as: changes.span, through: source)
+        return true if source.editLarge(ed.selections.view, as: ref request, from: ref paste, through: ref p)
+        ed.dropPending()
+        ed.requests -= 1
+        return pasteWhole(ref ed, at: n, from: ref p, through: source)
+    }
+}
+
+/// The text of a paste over 1 MB (`ITextViewSource.editLarge`), left on the clipboard and read in pieces: line ends are
+/// "\n" already, and every read is of whole UTF-8 text only as a whole (a piece may cut a character).
+public struct TextPaste {
+    // The opened clipboard text is cut into pieces that end between characters (and never inside "\r\n"), so each is
+    // cleaned alone: where it starts there, where its cleaned text starts, and whether cleaning leaves it as it is.
+    List<i64> raw = List<i64>()
+    List<i64> starts = List<i64>()
+    List<bool> same = List<bool>()
+    bool single = false
+    /// One line per caret: where each line starts, and the end after the last; empty when every caret gets it all.
+    List<i64> lines = List<i64>()
+    /// `read` calls and the most bytes one asked for.
+    public i64 reads = 0
+
+    /// The length in bytes of the text edit `index` inserts.
+    public i64 length(i64 index) {
+        return lines[index + 1] - 1 - lines[index] if lines.length > 0
+        return starts[starts.length - 1]
+    }
+
+    /// Appends bytes `[start, end)` of the text edit `index` inserts to `bytes`, in any order; `p` is the platform
+    /// `editLarge` was given. Read a few hundred KB at a time to stay small.
+    public void read(ref this, i64 index, from i64 start, until i64 end, to ref List<u8> bytes, through ref Platform p) uses alloc {
+        reads += 1
+        let base = lines.length > 0 ? lines[index] : i64(0)
+        var at = base + (start < 0 ? 0 : start)
+        let n = length(index)
+        let stop = base + (end > n ? n : end)
+        var k = pieceOf(at)
+        var piece = List<u8>()
+        var made = List<u8>()
+        while at < stop {
+            let from = at - starts[k]
+            let until = (stop < starts[k + 1] ? stop : starts[k + 1]) - starts[k]
+            if same[k] {
+                p.readClipboardText(from: raw[k] + from, until: raw[k] + until, to: ref bytes)
+            } else {
+                piece.clear()
+                made.clear()
+                p.readClipboardText(from: raw[k], until: raw[k + 1], to: ref piece)
+                TextBytes.clean(piece.span, to: ref made, lines: true, single: single)
+                bytes.appendAll(made.span[from..until])
+            }
+            at = starts[k] + until
+            k += 1
+        }
+    }
+
+    /// Cuts the opened text, `n` bytes, into pieces and finds its lines when `carets` may share them out.
+    static TextPaste open(i64 n, from ref Platform p, for i64 carets, bool single) uses alloc {
+        var t = TextPaste { single: single }
+        var piece = List<u8>()
+        var made = List<u8>()
+        var i64 at = 0
+        var i64 to = 0
+        // More lines than carets: every caret gets the whole text.
+        var sharing = carets > 1
+        t.lines.append(0) if sharing
+        while at < n {
+            let until = n - at > textPieceBytes ? at + textPieceBytes : n
+            piece.clear()
+            p.readClipboardText(from: at, until: until, to: ref piece)
+            break if piece.length == 0
+            let count = until < n ? TextBytes.whole(piece.span) : piece.length
+            made.clear()
+            TextBytes.clean(piece.span[0..count], to: ref made, lines: true, single: false)
+            if sharing {
+                for i in 0..made.length {
+                    t.lines.append(to + i + 1) if made[i] == 10
+                }
+                sharing = t.lines.length <= carets
+            }
+            t.raw.append(at)
+            t.starts.append(to)
+            t.same.append(TextBytes.plain(piece.span[0..count]) && !TextBytes.breaks(piece.span[0..count], single: single))
+            at += count
+            to += made.length
+        }
+        t.raw.append(at)
+        t.starts.append(to)
+        t.lines.append(to + 1)
+        t.lines.clear() if carets < 2 || t.lines.length != carets + 1
+        return t
+    }
+
+    /// The piece holding byte `at` of the cleaned text.
+    i64 pieceOf(i64 at) {
+        var i64 lo = 0
+        var hi = starts.length - 2
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if starts[mid] <= at { lo = mid } else { hi = mid - 1 }
+        }
+        return lo < 0 ? 0 : lo
+    }
+}
+
+/// Checks and cleaning of UTF-8 bytes, without strings.
+struct TextBytes {
+    /// The length of the well-formed character at `i` of `b`; 0 for bytes that are not UTF-8.
+    static i64 size(ReadOnlySpan<u8> b, at i64 i) {
+        let c = b[i]
+        return 1 if c < 0x80
+        let i64 n = c >= 0xC2 && c < 0xE0 ? 2 : (c >= 0xE0 && c < 0xF0 ? 3 : (c >= 0xF0 && c < 0xF5 ? 4 : 0))
+        return 0 if n == 0 || i + n > b.length
+        for j in 1..n {
+            return 0 if (b[i + j] & 0xC0) != 0x80
+        }
+        let d = b[i + 1]
+        // Overlong forms, surrogates, and past U+10FFFF.
+        return 0 if (c == 0xE0 && d < 0xA0) || (c == 0xED && d >= 0xA0) || (c == 0xF0 && d < 0x90) || (c == 0xF4 && d >= 0x90)
+        return n
+    }
+
+    /// Whether `b` is well-formed UTF-8.
+    static bool plain(ReadOnlySpan<u8> b) {
+        var i64 i = 0
+        while i < b.length {
+            if b[i] < 0x80 {
+                i += 1
+                continue
+            }
+            let n = size(b, at: i)
+            return false if n == 0
+            i += n
+        }
+        return true
+    }
+
+    /// Whether `b` holds a byte `clean` changes for its lines: "\r", or in a single-line view "\n".
+    static bool breaks(ReadOnlySpan<u8> b, bool single) {
+        for c in b {
+            return true if c == 13 || (single && c == 10)
+        }
+        return false
+    }
+
+    /// How much of `b`, the front of a longer text, ends between characters and not after a "\r" whose "\n" may follow.
+    /// Never 0 for a `b` of 5 bytes or more.
+    static i64 whole(ReadOnlySpan<u8> b) {
+        var n = b.length
+        var back = 1
+        while back <= 3 && back <= b.length {
+            let c = b[b.length - back]
+            if (c & 0xC0) != 0x80 {
+                let i64 need = c >= 0xF0 ? 4 : (c >= 0xE0 ? 3 : (c >= 0xC0 ? 2 : 1))
+                n = b.length - back if need > back
+                break
+            }
+            back += 1
+        }
+        n -= 1 if n == b.length && n > 1 && b[n - 1] == 13
+        return n > 0 ? n : b.length
+    }
+
+    /// Appends `b` to `made` with each byte that is not UTF-8 made U+FFFD, and with `lines` each "\r\n" and "\r" made
+    /// "\n", or a space with `single`, as "\n" is.
+    static void clean(ReadOnlySpan<u8> b, to ref List<u8> made, bool lines, bool single) uses alloc {
+        made.reserve(b.length)
+        // Runs that stay as they are go in one copy.
+        var i64 from = 0
+        var i64 i = 0
+        while i < b.length {
+            let c = b[i]
+            if c < 0x80 && !(lines && (c == 13 || (single && c == 10))) {
+                i += 1
+                continue
+            }
+            let n = c < 0x80 ? i64(0) : size(b, at: i)
+            if n > 0 {
+                i += n
+                continue
+            }
+            made.appendAll(b[from..i])
+            if c < 0x80 {
+                made.append(single ? 32 : 10)
+                i += c == 13 && i + 1 < b.length && b[i + 1] == 10 ? 2 : 1
+            } else {
+                made.appendAll("\u{FFFD}".bytes)
+                i += 1
+            }
+            from = i
+        }
+        made.appendAll(b[from..])
+    }
+}
