@@ -1,6 +1,6 @@
 # Install
 
-Lawh is a Bayān library. You need Bayān itself, a checkout of Lawh, and a Mac to open windows. Linux and Windows build Lawh, and Linux runs its headless tests; neither opens a window yet.
+Lawh is a Bayān library. You need Bayān itself, a checkout of Lawh, and a Mac to open windows. Linux builds Lawh and runs its headless tests, Windows builds only the core so far; neither opens a window yet.
 
 ## 1. Get Lawh and Bayān
 

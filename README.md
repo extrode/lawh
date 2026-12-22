@@ -25,8 +25,8 @@ file browser are built on it.
 - **Controls**: buttons, checkbox, text field and area, a 100k-row list, a data grid, a text view, scroll and split
   views, tabs, menus, tooltips, progress, canvas, overlays, open and save panels, and alerts.
 - **Linux**: the library and its headless tests build and pass. No window opens there yet.
-- **Windows**: the library builds. Most of its headless tests pass there, but the full suite does not build yet, and no
-  window opens.
+- **Windows**: the core of the library builds and its tests mostly pass; file saving and the app driver do not build
+  there yet, and no window opens.
 
 ## Status
 
@@ -41,7 +41,7 @@ The version in this tree is 0.3.0, released 2026-12-22; builds print it and a bu
 | Version | 0.3.0 |
 | Bayān | v0.5.7 (pinned) |
 | Native window | macOS |
-| Headless build and tests | macOS, Linux (Windows: build only) |
+| Headless build and tests | macOS, Linux (Windows: partly) |
 
 Shipped changes are in [CHANGELOG.md](CHANGELOG.md).
 
