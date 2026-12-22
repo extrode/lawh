@@ -1,3 +1,3 @@
 # Next Task
 
-The test suite on Windows (`work/todo.md`): the full suite links there, then a Windows run in every release.
+The gallery's 9% extra typing work since v0.2.0 (`work/todo.md`, "Gallery cost").
