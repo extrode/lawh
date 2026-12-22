@@ -1,5 +1,4 @@
 # Previous Task
 
-T20b, the macOS side of the text view's accessibility: built, and `scripts/ax-text-check-macos.sh` passes on small and
-200 MB text. Left: the owner's VoiceOver session against TextEdit (018 spec, "Hands-on" 2). With it went
-`MenuBar.addFullScreen()` (Midad) and `ui.setRowIcons` (Dalil).
+The wrong frame in full-screen transitions (Midad): the program draws at the new size before AppKit's animation, both ways.
+Recorded with Midad 2026-12-23. Before it: the tab bar's unsaved mark (`ui.setTabEdited`), and release 0.3.0.
