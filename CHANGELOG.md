@@ -28,6 +28,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   the view pushes a mirror of its text, at most 1 MB around the viewport of a larger source, updated by range
   (`Platform.publishText`, `PlatformAxText`). `AxCaps.placeholder` and `AxCaps.search` for any text input. Nothing is
   built while no assistive app is on. The macOS side comes with 018 T20b.
+- Scrolling in `ui.textView` (asked by Midad, spec 018 T13): scroll bars that drag and page (none shown when all fits; on
+  the left in a right-to-left view), a sideways wheel and sideways caret reveal with wrap off, and a selection or
+  line-number drag held past an edge scrolls on by itself. `Ui.scrollOffset(view, horizontal:)` and
+  `Ui.scrollTo(view, at:, by:)` take a text view too. The text now stops with its last line at the bottom.
 - Files the OS asks an app to open (asked by Midad): `EventKind.openFiles`, paths from `PlatformEvent.files`. Finder's
   double click and Open With, a drop on the Dock icon, `open -a`; the files that launch the app too. Command-line files
   stay the program's own arguments and never come twice. Headless step `open:<path>`; `demo/open-files`.
