@@ -44,6 +44,7 @@ Small, clear, and could be picked up without a design decision.
 
 Real, but needs a decision, a dependency, or more information first. Say which.
 
+- 2026-12-22 (from Dalil's focus-out ask) A held divider, header move, scroll bar, split or field/list drag still survives `focus` "out"; only a grid's armed press and sweep end (`uiGridPressCancel`, src/kit/ui/control/grid-drag.byn).
 - 2026-12-22 (Midad 024) Shifted menu/key normalization uses US-ANSI character pairs. Exact shifted punctuation on
   non-US layouts needs translation by hardware key code through the active layout, not this pure reverse table.
 

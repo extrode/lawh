@@ -770,7 +770,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     before the press changes the selection) then drags the selection, one outside it sweeps, adding the rows it
     crosses; a ⌘-press on a selected row toggles it off at the release unless it drags. Grids with drags off keep
     R12's range drag. `.decideByDirection(column)` is `.selectedOrName` plus the rest of that column: there the first
-    move decides, mostly sideways drags, mostly vertical sweeps (Dalil's rule).
+    move decides, mostly sideways drags, mostly vertical sweeps (Dalil's rule). `.name(column)`: only the painted icon
+    and text of the model column, whether or not the row is selected; elsewhere, a selected row included, sweeps.
+    The window losing focus ends an armed press or a sweep: nothing more is selected, and later moves do nothing.
   - *Geometry* (Dalil): `ui.gridInset(grid)` (10 points in `.rows` mode, 0 in `.cells`), `ui.cellAt(grid, at: x,
     by: y) -> GridHit?` (view row, model column; null off the cells), `ui.cellTextRect(grid, at: row, for: col) ->
     PlatformRect?` (the painted text's x and width after any ellipsis, the cell's y and height; window points).
