@@ -21,6 +21,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   hover or a class on a parent could stop updating.
 - Text view: a caret at a fractional place was a point too wide and covered the next letter; ↑ and ↓ along a wrapped line
   shaped the whole line at every key; a selection joined to a caret took the caret's direction.
+- A label with an underlined or filled run (`ui.setSpans`) kept old letters on screen when its text changed.
 - An app with a task running took 250 turns a second though nothing happened. It now takes one when something happens, or
   every 50 ms (`UiLoop.busyTurnMs`) with a `tick`; `busyCapMs` only runs the waiting fibers.
 - A node made in a removed canvas's place still counted as a canvas, and a canvas's new size reached the scroll range a
@@ -31,6 +32,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   now covers the gutter and the margin after the text.
 - One `uiFrame(ref ui, to:, from: source, as: decorations, through: rows, for: cells)` draws text views, lists and grids in
   the same window; `NoTextDecorations`, `NoRows` and `NoCells` stand in for a kind it has none of.
+- `uiTextCommand(ref ui, as: .moveToBeginningOfLine, for: view, to: ref p, through: ref source)` runs any `EditCommand` in
+  a text view, for an app's own keys, menu or palette.
 - `ui.setTabWidth(view, to: 2)` sets a text view's tab width, 1 to 16 spaces.
 - `ui.setPointer(node, to: .hand)` shows a pointer shape over a node; `PointerShape.hand` is new.
 - `Platform.chooseFile(save: false, folders: true)` lets the open panel take folders too.
