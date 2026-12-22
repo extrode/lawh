@@ -60,7 +60,7 @@ Earlier: the data grid, drag and drop, native menus, tab bar, window modes, task
 
 ### Not in 0.3.0
 
-- VoiceOver in `ui.textView`: the text is mirrored for it, but macOS is not told yet. Ghost text and inlays.
+- Exact VoiceOver answers in `ui.textView` past the 1 MB around the view (they come a frame later). Ghost text and inlays.
 - Native menus on Windows and GTK, sheets, GPU back end, Windows UIA, native Linux and Windows windows: later.
 
 ## Quick start
