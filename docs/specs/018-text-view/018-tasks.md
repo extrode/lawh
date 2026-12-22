@@ -186,10 +186,13 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   `PlatformAxText` per element key, return its answers, post `update.note` with `userInfo`'s keys, queue `takeMisses` as
   `ax miss`; check the user-info numbers against VoiceOver; `axClientSeen` is only noticed by an element that already has
   the text capability, so a client other than VoiceOver needs the text class on every text view); axprobe reads value, line for index, range for line, string and
-  bounds for range on the demo, inside and outside the mirror of a 200 MB file; mirror update ≤ 0.3 ms per key on
+  bounds for range on the demo, inside and outside the mirror of a 200 MB file (`scripts/ax-text-check-macos.sh`); mirror update ≤ 0.3 ms per key on
   1 MB, re-center ≤ 2 ms. Then the VoiceOver hands-on (spec "Hands-on" 2) against TextEdit, including read-all past
   the mirror's edge. Proves R18–R19b natively; closes the r2 `ax` row (`value_chars > 0`, caret line right). Not
   blocked by Bayān.
+  - Built 2026-12-22 (`macos/ax-mirror.byn`, `demo/text-ax`). Host cost measured in a safe build on a busy machine: a key
+    0.09 ms, a new 1 MB mirror 2.2 ms. Open: that last 0.2 ms, the VoiceOver hands-on against TextEdit (read-all past the
+    mirror's edge, the user-info numbers), so the box stays unticked.
 - [ ] T20c **screen**, **blocked on Bayān** ("Midad fully ready" item 23): exact AX and IME answers outside the
   mirror by lending the loop's state to the IMPs; the mirror stays for the window. Proves L052 everywhere without
   the `axMiss` frame.

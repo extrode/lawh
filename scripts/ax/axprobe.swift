@@ -24,6 +24,9 @@
 //   axprobe shrink <in.png> <x> <y> <w> <h> <f> <out.png>   pixels <x>,<y> (top left) <w>x<h> of <in.png> in sRGB,
 //                                      each <f>x<f> block averaged into one pixel (a 2x snapshot at a half-scale
 //                                      golden's size: f 4)
+//   axprobe text <pid> small|big       asks the text view of demo/text-ax everything an assistive app does and checks the
+//                                      answers, exact inside the mirror and after a miss outside it (`big`, 200 MB);
+//                                      then sets its selection. Prints one line per check; exit 1 when one is wrong
 //   axprobe content <in.png> <w> <h> <out.png>   the bottom <w>x<h> points of a window capture (the content view under
 //                                      the title bar) less its last 32 points, redrawn in sRGB. The window's rounded
 //                                      bottom corners (24 points measured, desktop behind them) are in those 32; a
@@ -93,6 +96,88 @@ func writePNG(_ img: CGImage, _ path: String) {
 
 let args = CommandLine.arguments
 switch args.count > 1 ? args[1] : "" {
+case "text" where args.count == 4:
+  let app = AXUIElementCreateApplication(pid_t(args[2])!), big = args[3] == "big"
+  func area(_ e: AXUIElement, _ depth: Int = 0) -> AXUIElement? {
+    if attr(e, kAXRoleAttribute) as? String == kAXTextAreaRole { return e }
+    if depth > 12 { return nil }
+    for c in attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let f = area(c, depth + 1) { return f } }
+    return nil
+  }
+  var found: AXUIElement? = nil
+  for _ in 0..<50 { found = area(app); if found != nil { break }; spin(0.2) }
+  guard let e = found else { fail("no AXTextArea in pid \(args[2])") }
+  func ask(_ a: String, _ p: AnyObject) -> AnyObject? { var v: AnyObject?; AXUIElementCopyParameterizedAttributeValue(e, a as CFString, p, &v); return v }
+  func value(_ at: Int, _ n: Int) -> AXValue { var r = CFRange(location: at, length: n); return AXValueCreate(.cfRange, &r)! }
+  func range(_ v: AnyObject?) -> String {
+    guard let v = v, CFGetTypeID(v) == AXValueGetTypeID() else { return "none" }
+    var r = CFRange(); AXValueGetValue(v as! AXValue, .cfRange, &r); return "\(r.location)+\(r.length)"
+  }
+  func string(_ at: Int, _ n: Int) -> String { ask(kAXStringForRangeParameterizedAttribute, value(at, n)) as? String ?? "none" }
+  func count() -> Int { attr(e, kAXNumberOfCharactersAttribute) as? Int ?? -1 }
+  func line(_ at: Int) -> Int { ask(kAXLineForIndexParameterizedAttribute, at as NSNumber) as? Int ?? -1 }
+  var wrong = 0
+  /// Waits up to 5 s for `got` to be `want`: a first ask or a miss is answered a frame later.
+  func same(_ what: String, _ want: String, _ got: () -> String) {
+    var g = got(); let t = Date()
+    while g != want && Date().timeIntervalSince(t) < 5 { spin(0.05); g = got() }
+    print(g == want ? "ok    \(what): \(g.debugDescription)" : "WRONG \(what): \(g.debugDescription), wanted \(want.debugDescription)")
+    if g != want { wrong += 1 }
+  }
+  func bounds(_ at: Int, _ n: Int) -> CGRect {
+    guard let v = ask(kAXBoundsForRangeParameterizedAttribute, value(at, n)), CFGetTypeID(v) == AXValueGetTypeID() else { return .zero }
+    var r = CGRect.zero; AXValueGetValue(v as! AXValue, .cgRect, &r); return r
+  }
+  let own = { () -> CGRect in
+    var p = CGPoint.zero, s = CGSize.zero
+    if let v = attr(e, kAXPositionAttribute) { AXValueGetValue(v as! AXValue, .cgPoint, &p) }
+    if let v = attr(e, kAXSizeAttribute) { AXValueGetValue(v as! AXValue, .cgSize, &s) }
+    return CGRect(origin: p, size: s)
+  }()
+  /// A row on screen is a box inside the view, and the point in its middle is in the row (part of a row gives the row's box).
+  func box(_ what: String, _ at: Int, _ n: Int) {
+    same("\(what) bounds in the view, and back by position", "yes") {
+      let b = bounds(at, n)
+      if b.width <= 0 || b.height <= 0 || !own.insetBy(dx: -1, dy: -1).contains(b) { return "\(b) in \(own)" }
+      var m = CGPoint(x: b.midX, y: b.midY)
+      guard let v = ask(kAXRangeForPositionParameterizedAttribute, AXValueCreate(.cgPoint, &m)!) else { return "no range" }
+      var r = CFRange(); AXValueGetValue(v as! AXValue, .cfRange, &r)
+      return r.location >= at && r.location < at + n ? "yes" : "\(r.location)+\(r.length)"
+    }
+  }
+  if big {
+    same("length", "200000000") { String(count()) }
+    same("string inside", "0000000003:") { string(300, 11) }
+    same("line for index inside", "3") { String(line(350)) }
+    same("range for line inside", "300+100") { range(ask(kAXRangeForLineParameterizedAttribute, 3 as NSNumber)) }
+    box("line 3", 300, 100)
+    same("string outside", "0001000000:") { string(100_000_000, 11) }
+    same("line for index outside", "1000000") { String(line(100_000_050)) }
+    same("range for line outside", "100000000+100") { range(ask(kAXRangeForLineParameterizedAttribute, 1_000_000 as NSNumber)) }
+    same("string at the end", "0001999999:") { string(199_999_900, 11) }
+  } else {
+    let text = "ab 😀 é\nسلام عليكم\n\nlast line"
+    same("value", text) { attr(e, kAXValueAttribute) as? String ?? "none" }
+    same("length", String((text as NSString).length)) { String(count()) }
+    same("string", "سلام") { string(8, 4) }
+    same("line for index", "1") { String(line(9)) }
+    same("range for line", "8+11") { range(ask(kAXRangeForLineParameterizedAttribute, 1 as NSNumber)) }
+    same("the emoji is one character", "3+2") { range(ask(kAXRangeForIndexParameterizedAttribute, 4 as NSNumber)) }
+    box("line 0", 0, 8)
+  }
+  var settable = DarwinBoolean(false)
+  AXUIElementIsAttributeSettable(e, kAXSelectedTextRangeAttribute as CFString, &settable)
+  same("selection settable", "true") { String(settable.boolValue) }
+  AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable)
+  same("value settable", "false") { String(settable.boolValue) }
+  let at = big ? 199_999_900 : 8
+  AXUIElementSetAttributeValue(e, kAXSelectedTextRangeAttribute as CFString, value(at, 4))
+  same("selection set", "\(at)+4") { range(attr(e, kAXSelectedTextRangeAttribute)) }
+  same("selected text", big ? "0001" : "سلام") { attr(e, kAXSelectedTextAttribute) as? String ?? "none" }
+  var names: CFArray?
+  AXUIElementCopyActionNames(e, &names)
+  same("no press action", "true") { String(!((names as? [String]) ?? []).contains(kAXPressAction)) }
+  exit(wrong == 0 ? 0 : 1)
 case "check":
   if !AXIsProcessTrusted() { fail("no accessibility permission for this terminal", 3) }
   if !CGPreflightScreenCaptureAccess() { fail("no screen recording permission for this terminal", 4) }

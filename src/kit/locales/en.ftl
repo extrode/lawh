@@ -87,6 +87,9 @@ menu-zoom = Zoom
 # Menu bar, Window menu item: brings all of the app's windows in front of other apps'. Appears in the Window menu; up to 30 characters.
 menu-bring-all-to-front = Bring All to Front
 
+# Menu bar, View menu item: gives the window the whole screen. Appears in the View menu; up to 30 characters.
+menu-full-screen = Enter Full Screen
+
 ## Tag colours
 
 # Accessibility name of a Finder tag colour dot in a file's context menu (a row of seven); picking it tags the file. Not drawn; one word.

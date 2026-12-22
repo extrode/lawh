@@ -22,6 +22,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 [[ "$(uname)" == Darwin ]] || { echo "driver-resize-macos.sh: macOS only" >&2; exit 2; }
+# with-screen.sh --watching promises the owner's pointer stays his; it cannot see a script another one runs.
+[[ -z "${LAWH_OFFSCREEN:-}" ]] || { echo "driver-resize-macos.sh: it moves the real pointer: not in an off-screen run" >&2; exit 2; }
 screen=$(osascript -l JavaScript -e 'ObjC.import("CoreGraphics");$.CGDisplayIsAsleep($.CGMainDisplayID())+" "+(ObjC.deepUnwrap($.CGSessionCopyCurrentDictionary())["CGSSessionScreenIsLocked"]||0)')
 [[ "$screen" == "0 0" ]] || { echo "driver-resize-macos.sh: the display is asleep or the screen locked ($screen); run under caffeinate -dimsu, unlocked" >&2; exit 2; }
 
