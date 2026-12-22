@@ -1,6 +1,6 @@
 # Handoff 2026-12-22: V3 done, lessons compacted
 
-Branch: `feat/grid-group-headers-icon-view` (not yet merged to `dev`). Working tree clean after the final commit.
+Branch: `feat/grid-group-headers-icon-view`, merged into local `dev` as `d34289f0` (not pushed). Start the next work off `dev`.
 Next session: read this, `work/status/next.md`, `docs/lessons/for-ai.md` (new format), AGENTS.md "Owner preferences".
 
 ## Shipped this session
@@ -27,7 +27,7 @@ Next session: read this, `work/status/next.md`, `docs/lessons/for-ai.md` (new fo
 ## Open / next (owner's call)
 - Owner sign-off on the lessons rewrite and the AGENTS.md preferences section.
 - Commit the two `~/.claude/docs` files once the owner OKs it.
-- Merge `feat/grid-group-headers-icon-view` → `dev` (AGENTS flow; Plan 014 V1–V3 are all done).
+- Push `dev` to origin when the owner OKs it (local merge `d34289f0`).
 - Old worktrees `tmp/menu-key-equivalents`, `tmp/sol-menu-keys`, `tmp/sol-v2b` are flagged by structure-audit. Cleanup is written for the owner as a script, never run.
 - Midad M1 native golden and the driven ui-check still need an unlocked screen.
 - Mockups (`tmp/v3-options/`) and review files (`tmp/lessons-review/`) are git-ignored scratch; keep them or delete them.
