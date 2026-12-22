@@ -30,7 +30,7 @@ file browser are built on it.
 
 ## Status
 
-The version in this tree is 0.3.0, released 2026-12-22; builds print it and a build id (`--version`).
+The version in this tree is 0.3.0, released 2026-12-23; builds print it and a build id (`--version`).
 
 > [!WARNING]
 > 0.3.0 is a **macOS developer preview**. The API can change in any 0.x release; the data grid and text view in
