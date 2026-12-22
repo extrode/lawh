@@ -25,6 +25,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   mirrored right to left.
 - `Platform.typeOf(path)` gives a file's type and all it conforms to (macOS). `Platform.services()` now also lists services
   that take file names, such as Send File To Bluetooth Device, and `PlatformService.takes(type)` says which to offer.
+- `PdfFiles.join(paths, to: path)` joins images and PDFs into one PDF, as Finder's Create PDF does (macOS).
 - Docs: a task's big result, returned in an `Arc`, reaches the UI thread without a copy (`TaskDone`).
 
 ### Changed
