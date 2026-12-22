@@ -131,12 +131,15 @@ let st = o.sortState(col: 1)        // .idle, .firstScreen, .building(rowsPlaced
 ui.gridReorder(grid, to: result)    // R58: the new order with its remapped selection, atomically
 ```
 
-For push-up group headers or packed icon groups, supply the optional `ICells.groupHeaderCount(grid)` and
+For pinned group headers or packed icon groups, supply the optional `ICells.groupHeaderCount(grid)` and
 `ICells.groupHeaderRow(grid, at: index)` methods. An app presenting a `GridOrder`'s arranged view forwards to
 `order.headerCount()` and `order.headerRow(at: index)`. Report every header once, in increasing view-row order,
 and report `.group` from `rowKind` for those rows. A zero count keeps the legacy layout. Notify the grid through
 `gridReset`, `rowsChanged`, or model-column-0 `cellsChanged` when boundaries change; scrolling does not read the
-index. `ui.setGridStickyGroups(grid, enabled: false)` disables floating in table modes without changing icon packing.
+index. `ui.setGridStickyGroups(grid, to: style)` picks how table-mode headers stay in view: `.pushUp` (the default,
+Finder/Mail) keeps the active header on top until the next one pushes it out; `.swap` keeps it on top and replaces it
+the moment the next header's top reaches it, with no push; `.off` lets headers scroll away with their rows. The style
+never changes icon packing.
 `control.uiGridTsvCopy(ref ui, for: grid, through: ref cells)` copies an indexed icon selection as column-0 labels,
 with the same data order as the layout and no lines for headers.
 
