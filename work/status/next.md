@@ -1,8 +1,3 @@
-# Next
+# Next Task
 
-Exactly **one** task, the next one to start, pulled from `../tasklist.md` when the rotation
-advances. The full task list for this body of work is `../tasklist.md`; the unscheduled backlog is
-`../todo.md`; where the project is going is `../milestones.md`.
-
-- P8 macOS callback backend with live-resize reflow (`../tasklist.md`, plan
-  `docs/plans/2026-12-11-006-callback-backend.md`): owner 2026-12-13, next after 013 merges.
+No unblocked Plan 014 task remains. Candidates (owner's call): merge `feat/grid-group-headers-icon-view` → `dev`; the open P-items in `work/tasklist.md` (P4 Swift host removal, P5/P5a/P5c/P5d UI tests, P7 Windows, P8 callback backend, P9 BiDi spec 015 review); Midad's native-golden M1 still needs an unlocked screen.

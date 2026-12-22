@@ -1,194 +1,212 @@
-# Lessons Learned — for AI agents
+# Lessons for AI agents
 
-READ THIS BEFORE STARTING WORK on this repo. Concrete, mistake-preventing facts an agent needs so
-it does not repeat a past error. Distinct from docs/constitution.md (binding rules) — these are
-hard-won gotchas.
+Read before working here: each line is a trap a past session paid for. Binding rules: docs/constitution.md; workflow &
+owner preferences: AGENTS.md; naming & layout: docs/conventions.md.
 
-When you (an agent) learn something that would have saved you a mistake — a build flag, a
-non-obvious dependency, a trap in the codebase — APPEND it here (one terse imperative line) so the
-next agent doesn't hit it. Keep entries true; delete stale ones.
+Rules for this file:
+- Rule first, then error code or symbol; no story, no date; ≤ 2 lines per entry.
+- Each section has a cap (in its heading): merge or drop an entry before adding to a full one.
+- Don't repeat AGENTS.md, docs/conventions.md or a code comment; a trap met only while editing one file → a plain `//`
+  comment there.
+- Section 1 is verified on the pinned Bayān. Every pin bump: re-check each entry, drop what the compiler fixed, update
+  the version in the heading.
+- Learned a gotcha? Append one line to the right section.
 
-- Bayān 0.4.4: `checked`, `out`, `move`, `select` are reserved words; do not use them as names, enum cases or locals.
-- Bayān 0.4.4: every required parameter after the object needs a particle label (`from to until through at by for
-  as`); a plain name label is BYN5006. Give extra values defaults to label them by name.
-- Bayān 0.4.4: discard a result with `let _ = f()`; `_ = f()` is BYN2001. Postfix `if` cannot guard a `let`.
-- Bayān 0.4.4: `case a, b:` does not parse; write `case a or b:`.
-- Tests read no files: `capabilities: []`, so `Io.readText` in a test is BYN6004. Node goldens live in `testdata/node/*.txt` and reach the tests through `tools/node/gen-goldens.byn` -> `tests/node-goldens-cases.test.byn`; rerun it after editing a golden.
-- Bayān 0.4.4 checks every word of a member name (BYN5014); add domain words to `grammar` in `package.byn`.
-- unicode.org is blocked by the cloud egress proxy (403 "no rule or network setting allows this host"); vendor Unicode files from a machine that can reach it.
-- `package.byn` `capabilities: []` makes any test that reads `testdata/` fail with BYN6004, and `.fs` there would also open `fs` to the library (spec R8). Generate test data into a `tests/*-cases.test.byn` file instead: 0.4.4 has no test-scoped capability and no path deps.
-- UCD files are not always in code point order (BidiMirroring.txt 18.0.0 line 505); sort any table you search by halves, and check the order in the generator.
-- Two `.byn` files in one directory are one module; a generator under `tools/unicode/` must start with `#!` to run as its own program.
-- Bayān 0.4.4: every parameter after the first needs a particle (`from`, `to`, `until`, `through`, `at`, `by`, `for`, `as`); `let (a, b) = f()` does not parse; `x.removeLast()` must be `let _ = x.removeLast()`.
-- Before a break-check, commit the fix you are testing: `git checkout -- <file>` restores the last commit and silently drops uncommitted fixes.
-- UAX #9 X10: sos/eos come from the X1–X8 embedding levels; keep them in a separate list, because I1–I2 of an earlier sequence rewrite the shared levels.
-- Bayān 0.4.4: a sibling `src/<module>/x.test.byn` sees the module's private items (spec §20); `tests/*.test.byn` sees only the public API. Test private tables from the sibling.
-- Merging two branches that each add `grammar` to `package.byn` leaves two blocks (BYN3100); merge them into one by hand.
-- Bayān 0.4.4: every required parameter after the first needs a particle (`from to until through at by for as`); a plain name label is BYN5008 even though spec §10 allows it. `fail` and `out` are keywords. Constants are camelCase (`gcbZwj`, not `gcbZWJ`).
-- Bayān 0.4.4: a struct cannot hold a `ReadOnlySpan<T>` (BYN3001), so no borrowing iterator structs; and a test that reads files needs `.fs` in package `capabilities` (BYN6004) — generate test data into `tests/*.test.byn` consts instead.
-- `bayan run file.byn -- --flag value` passes flags to `main(ReadOnlySpan<string> argv)`; a lib package's code must be in `src/<name>/` (scratch packages too).
-- UAX #29 18.0.0 GB9c (rule 9.3 in GraphemeBreakTest.txt) is `InCB=Linker [InCB=Extend|InCB=Linker]* × InCB=Consonant`: no consonant before the linker, and some InCB=Linker scalars are letters (GCB Other). Code written from the 15.1–17.0 rule fails 10 lines. The test file's comments (`[9.3]`, `(Extend_ConjunctLinker)`) name the rule behind each × and ÷; read them before guessing.
-- A "find a sure boundary, then scan" search is O(run) per call wherever the sure test is too cautious, and O(n²) for a walk. Decide each offset exactly with a bounded look-back instead, and test R9 with an operation count (`boundaryCost`) on hostile 64 KB inputs rather than with timing: a test needs a `clock` capability for timing, and a time bound is flaky anyway.
-- Regional Indicator parity at an arbitrary offset needs the whole run; no bounded search is exact. kit.ui.text caps the look-back at 128 indicators, a documented tailoring.
-- Perl replacements: write `${1}115F`, not `$1115F` (that is capture 1115); and never use `|` as the s/// delimiter on code containing `||`. Both corrupted files in this repo once; check `git diff` after every scripted edit.
-- All `tests/*.test.byn` files compile as one module: two test files that each declare a helper of the same name (`struct Rng`) break every test after a merge. Give test helpers file-specific names (`FuzzRng`).
-- `scripts/install-bayan.sh` picks the asset by `uname`; take asset names and sums from the release's `SHA256SUMS` asset (`releases/download/v<ver>/SHA256SUMS`), never guess them. `gh release view` on ikhbat-org/bayan is refused from the cloud session; plain HTTPS to github.com works.
-- Bayān 0.4.4: `@threadLocal var` at module level is BYN1069 and a non-`ref this` method cannot bump a field, so a cost count reaches only mutating methods; kit.ui.node counts in the private `Table.steps`, read by the sibling `src/kit/ui/node/node.test.byn`.
-- A break-check of a cost fix must keep the counter: remove only the short-cut line, not the whole function body, or the revert drops the count with it and the test passes.
-- Bayān 0.4.4: a new public free function in `kit.ui.text` may be BYN2001 "not defined" from `tests/` though `graphemeEnd` works; put it as a `public static` on a struct (`CaretLayout.stops`).
-- `bayan build <file.byn>` writes the binary to the current directory, named after the entry's directory (`./bidi-caret`), and prints its `◆ built` line on stdout; pass `-o tmp/...` and redirect stdout in scripts.
-- A test run chained with `;` before `git commit` commits and merges a failing test: gate commits with `&&` on the test command, or check its output first (2026-12-10, perf/style-rule-index).
-- kit.css `ValueParser.convert` reads any `pct == 0` as points; a percentage that must survive as `0%` needs a flag on `Quant` (`folded`).
-- Bayān 0.4.4: a struct field with a default (`bool rawBlock = false`) may be left out of struct literals, so a new `Key`/`Item` field does not touch every literal.
-- A cache invalidated by several events (run, setStyle, tree edit) needs a test per event that reads between the edit and its run; otherwise an earlier bump masks a dropped one and the break-check passes (2026-12-10, perf/layout-anchor-cache).
-- Bayān 0.4.4 has no clock or `bench` (§20, spec 028 is 0.5): time a change by copying the module into `tmp/<bench>/bench/kit/ui/<name>/` beside a `main.byn`, `bayan build bench/main.byn -o ../x`, and `time ./x` against a build of the old file. `--emit-c` (stdout) shows what a construct costs: an empty `List<T>()` is `{NULL,0,0,ctx}`, no heap call.
-- Resolving a `work/todo.md` merge conflict by keeping both sides brings back lines a branch deleted (closed todo items reappear); after a union resolve, grep for each branch's removed lines (`git diff <pre-merge>..HEAD -- work/todo.md`) (2026-12-10).
-- A user message that arrives mid-turn ("The user sent a new message while you were working") does not count as naming Fable for the worker's think class: its guard hook rejects the dispatch, and an Agent fable model override is blocked too (the guard also fires on the flag's literal text anywhere in a Bash command). Write the prompt to `tmp/` and hand the user a `!` line that runs the think worker on it (2026-12-10).
-- Bayān 0.4.4: `List<T>` has no `insert`; build a random permutation by append and swap. A test run of a single changed sibling test can take 2+ minutes to compile; run long break-check batches with a longer timeout (2026-12-10, perf/render-order-cache).
-- Bayān 0.4.4: a library module has no mutable state at all: `var x: Atomic<u32>` at module level is BYN2015 ("top-level statements only in the entry module") and `static var` in a struct is BYN1004. A process-wide counter must be passed in (kit.ui.node `Table.make(tag:)`).
-- Bayān 0.4.4 cannot assert a panic in `bayan test`; check one out of process: a program in `tools/panics/` (with a `kit -> ../../src/kit` symlink, as `demo/bidi-caret/` has) run by `scripts/check-panics.sh`. Capture a signal-killed exit as `status=$( { "$bin" …; echo $?; } 2>/dev/null )`, or bash prints its own "Aborted" line (2026-12-10, test/node-bidi-gaps).
-- A non-`ref this` method can still count its cost through a private `ref i64` parameter: the public method passes a local, the sibling test passes its own (kit.ui.node `dumpCounting`) (2026-12-10).
-- Bayān 0.4.4: `BidiLine` has private index lists, so only a sibling `src/kit/ui/text/*.test.byn` can hand-build one (e.g. a run boundary inside a grapheme cluster).
-- Bayān 0.4.4 `--emit-c`: `list.copy()` of an empty list makes no heap call (`if (l.len > 0)` guard), and `for x in s.field` aliases the list rather than copying it; an idle frame of lists like these allocates nothing (2026-12-10, perf/idle-render-early-return).
-- Bayān 0.4.4 has no re-exports: moving types into a new module (`kit.ui.render.contract`) means adding its import to every file that names them, including import lines emitted by generators (`src/kit/css/emit.byn`, `tools/style/gen-goldens.byn`); `check-style.sh`/`check-style-goldens.sh` catch a stale one (2026-12-10).
-- Bayān 0.4.4 has no `Atomic`, `Mutex` or `Cell` (BYN2002), so a field count reaches only `ref this` callers: to stop a read-only walk calling a lookup, make the lookup `ref this` and count it in `steps` (kit.ui.node `depth`); the read-only caller then fails to compile (BYN2115) (2026-12-10, test/harness-gaps).
-- A bench whose damage misses the window measures nothing: `Renderer.render` skips `drawn` on empty damage. Make the window hold every node and print `recorded`/`order.length` per frame before trusting a time; and toggle a class on the leaf that has it (2026-12-10, perf/paint-order-reuse).
-- Bayān 0.4.4: `in` is a keyword, so it cannot be a parameter label (`into` is not a particle either; use `at`); a `const` cannot hold a struct literal (BYN2219, use a function); `string` has no `split` (walk `.bytes`); a method named for a verb that changes `this` (`shaped`) is BYN5001; a demo directory must not hold a copy of `package.byn` (BYN1012) (2026-12-10, feat/first-window).
-- Bayān 0.5.1: `Io.stdin.read(to: Untrusted(span))` returns `Untrusted<ReadOnlySpan<u8>>?` (null at end) and `uses suspend`, which every caller must declare up the chain (BYN6002, one function per build round); `idAt(attachNew(…))` is now BYN3004 (a `ref this` call inside a borrowing call's argument): bind the inner result with `let` first.
-- Bayān land compiler (FFI build): particles are only from/to/until/through/at/by/for/as (`titled`, `scale`, `below` are BYN5008); no `public const` (BYN1001, use a function); a field and a method cannot share a name (BYN2006); `out` is a keyword; no `throw` (return a code); a struct holding a List is unique: `append(move x)`, and `let f = frames[0]` is an illegal copy (BYN2780), index instead; a struct crossing `extern c` needs `@cLayout` (2026-12-11, feat/p5-ui-tests).
-- A posted NSEvent's mouse point goes through screen coordinates: a window still running its open (zoom) animation gives `locationInWindow` points off by up to 6 points that shrink run to run. A driven window sets `setAnimationBehavior:` 2 (None) before ordering front (2026-12-11, feat/p5-ui-tests).
-- Bayān land compiler: `with` and `in` are keywords, never labels (use `as`/`for`); a bool argument must be named (BYN2305: `restore(back: true)`); a field named like an imported module (`text`) shadows the module inside methods, so `text.previousBoundary` fails: name the field otherwise (`content`) (2026-12-11, feat/caret-editing).
-- A key NSEvent made with `keyEventWithType:…characters:…` and posted with `postEvent:atStart:` keeps its characters only when they are one UTF-16 unit; longer text (emoji, e+U+0301, لا) comes back as the key code's letter (`a` for code 0). Post typed text as `CGEventCreateKeyboardEvent` + `CGEventKeyboardSetUnicodeString` + `[NSEvent eventWithCGEvent:]` (2026-12-11, test/caret-fuzz).
-- Bayān land compiler: `context` is a keyword (BYN1001 "expected a variable name"); posted raw key CGEvents (`CGEventCreateKeyboardEvent` + `CGEventSetFlags`, no unicode string) compose dead keys when handed to an NSTextView with `keyDown:` directly, even in a window that is not key, but `hasMarkedText` stays false while the dead key is pending, so a later key of the program's own must call `[[view inputContext] discardMarkedText]` or ⌥E, ←, E still types é (2026-12-11, feat/text-input)
-- A regular-policy app launched by a script can end up active and key even with `orderFrontRegardless` and no activate call: ui-check then took the user's live typing (`text 6e`, `key backspace`) and pointer moves as script events, and dead keys became marked text only on some runs. Driven windows use activation policy prohibited (2) and drop `mouseMoved` (2026-12-11, fix/text-input-review).
-- Bayān land compiler: no static members inside an `enum` (BYN1001), so per-case tables live on a namespace struct (`Conventions`, `EditCommands`); there is no compile-time OS test (`comptime if target.os` is BYN1002), so the running OS cannot be picked at build time yet (`Conventions.running()` returns `.mac`); a `switch =>` expression with continuation lines fails to parse, use an if-chain; `byte` is reserved (2026-12-11, feat/006-text-editing-defaults).
-- `worker.js land` refuses while the worktree holds the ignored `out/`: move it to `tmp/worker-out/<key>/` first. Two workers that both add words to `package.byn`'s grammar lists conflict on land: merge by hand with `git merge --no-ff --no-commit chore/worker-<key>` and union the lists. A gate criterion about the worker's report text can never pass (the checker sees only the diff): keep criteria about the diff, tests and commit messages (2026-12-11, feat/006-text-editing-defaults).
-- Before writing a worker's claims (golden descriptions, expected values) into a commit or criteria, check them: review 006 found a wrong golden description and a wrong expected caret (12, really 14). For mac editing behaviour, measure NSTextView with a 20-line Swift probe (`tmp/006/swift/m.swift` shape) instead of reasoning about it.
+## 1. Bayān 0.5.7: language and compiler (verified on 0.5.7; cap 38)
 
-- `worker.js run --owns` takes one glob per flag and is repeatable; a comma list is one literal glob, so every file lands "outside --owns" at gate. Fix: resume the key with the right `--owns` flags, then gate again.
-- zsh: an unquoted `$O` holding several `--owns g` pairs is not word-split, so worker.js gets one glob; pass each `--owns` flag literally (or `${=O}`).
-- A worker prompt that names a `~/.claude/tools/...` path (even `structure-audit.js` as a check to run) is refused as control plane (rc=1). Run structure-audit yourself after land; leave it out of the prompt.
-- Bayān 0.5.3: a function type cannot carry `uses` (`(() uses alloc -> void h)` is BYN1003), and a `uses fs, alloc` callback passed to a `() -> void` parameter compiles and runs. Effects do not cross function values; owner said not now (board, 2026-12-12).
-- Bayān 0.5.3: `public const` does not parse, public free functions are not visible from `tests/`, there are no overloads, and a second parameter needs a particle label (`for:`, `to:`). Put a test-visible API on public statics of a struct.
-- Scripts that call Bayān need `BAYAN=$(which bayan)`; the local install is `~/.local/bin/bayan` (do not touch it).
-- `worker.js land` refuses while the worker worktree holds ignored `out/` files; move them to `tmp/landed-worker-<key>/` first. Workers report "can't commit" but worker.js auto-commits their changes; check the `chore/worker-<key>` log, not the report.
-- Two workers that each add grammar words to `package.byn` conflict on land. Merge the feature branch into the second worker branch, keep both word lists, re-gate with `--rounds 1`, then land.
-- A worker gate can return `PLAN-CHANGE` for a criterion only a human can meet (an owner OK). If the owner gave it in chat, record it in the task line with date, files, source and size, then re-gate.
-- Neon (Gemini web) classes here are `neon-think1` / `neon-think2`; `gwb-think` does not exist in this setup. Never run two calls of the same Neon class at once (Chromium `SingletonLock`); on exit 5 (refusal) rerun in a `for i in 1 2 3; do ... && break; done` loop (2026-12-12, feat/012-localization).
-- A kit API change can break driver/ and demo/ programs that `bayan test` never builds, so run `bash scripts/build-check.sh` before merging a kit API change.
-- 2026-12-13: a review refuter reran a 100k-line `## x` Fluent probe on mb1; the loader's per-line string rebuild (fluent.byn `addLoose`) reached 71.5 GB and forced a restart. Review and refute briefs forbid size, stress and adversarial probes on mb1 (inputs under 1 KB, `timeout 30`); those run on a Linux host under `systemd-run --user -p MemoryMax=4G`. Build text from many lines with a list or `StrBuf`, never `s = $"{s}\n{x}"` in a loop.
-- Bayān 0.5.3 leaks the old string on every string reassignment (Bayān Q31), plus the grown interpolation buffer. 0.5.5 frees plain locals; fields set through `ref this` leak until 0.6. In a loop or a per-line parser, append to a `List<string>` or a `StrBuf` and join once; never reassign a growing string (2026-12-13).
-- 2026-12-13 ui-check-macos: a `wait:` in a native case breaks the window-vs-snapshot log check: the window's ticks carry real elapsed times (0.168…), the snapshot's the script's sums (0.016). Give a loader its frames with resizes instead. `--write` rewrites every golden it passes, not only the new case's: restore the others with `git checkout --`.
-- 2026-12-13 kit.driver: element frames from MacHost are screen points (host.byn), not window points; a window on a second display has x in the thousands. Take the `role: "window"` element's x off before comparing with the window size (driver/locale-drive).
-- 2026-12-13 spec 013 T1 probes (Bayān 0.5.3, mb1, `tmp/013-probe/`). Build probes with the pinned binary (`bash scripts/install-bayan.sh` prints its path). Findings:
-  - (a) `MacHost.next` loops over `poll` with no suspend point, so a fiber parked on the UI thread never runs inside `Platform.nextEvent`; with no input it starved for the full 30 s. With `p.wakeIn(10)` before and `Fiber.yieldNow()` after each event it runs, but only at those yields: a 10 ms `Fiber.sleep` took about 22 ms. Fiber timers do not shorten the AppKit wait; the loop must yield between waits and completions must wake it by posting an event.
-  - (b) A `scope(workers: .compute)` result comes back on a `Channel` sender passed as `ch.sender.share()`.
-  - (c) `postEvent:atStart:` with an `NSEventTypeApplicationDefined` event (`otherEventWithType:…`), called from a compute-pool thread, wakes the main thread's `nextEventMatchingMask:` wait: 100 of 100 posts arrived, about 6 ms apart, longest wait 9.7 ms against a 2 s cap. The control without the post got 0 of 100 and timed out. The SDK header `NSApplication.h` has no thread note, and Apple's web page did not render for fetching. The 10,000-wake stress run was not done on mb1.
-  - (d) A lambda parameter may capture (`runIt(by: () => base + 2)`), and a spawned fiber may call one (`type Work = () -> i64 uses suspend`). A stored function field holds only non-capturing functions: storing a capturing lambda is BYN3223, and `dyn` function values are BYN1004. So the task API takes its work as a parameter and never stores the closure.
-- 2026-12-13 spec 013, Bayān 0.5.3 facts for the task API (probes in `tmp/013-probe/t2`, `tiera`, `ct`):
-  - Channels have no `tryReceive` (and `trySend` is not built). Pair a channel with an `Arc(Atomic(i64(0)))` the sender bumps after each send; the UI thread receives only as many items as that count shows, so it never parks on an empty channel.
-  - A struct with a function-typed field is not sendable (BYN6017), even when the function captures nothing. Pass the work function once as a parameter when spawning the executor fiber; jobs carry only data plus a `CancelSource`.
-  - A function type's `uses` bound is enforced only for `suspend` (BYN6005). `fs` and `alloc` beyond the bound compile, so build-time tier (a) stays unavailable.
-  - `comptime if` is not built (BYN1002). Per-OS code goes through `@link(..., os:)` and separate modules.
-  - Under `bayan test`, one `Fiber.yieldNow()` gives each ready fiber one turn. Any positive `Fiber.sleep` runs every ready fiber until it parks, then moves the virtual clock (`run.runReady`, `run.advance`).
-  - An executor fiber given the whole `(sender, receiver)` tuple holds its own sender, so `receive()` never returns null. Stop it with a sentinel job. Free functions of an imported module are called qualified (`run.advance`). Particle names cannot be `with` or `out` (keywords).
-  - A failing `assert` inside a `scope` that still runs an executor fiber hangs `bayan test` (no failure line). Collect values in the scope, stop the executor there, assert after the scope closes.
-  - Under 0.5.3 a job whose `CancelSource` was cancelled comes back cancelled even when its work ran in a `shield`; a test that isolates a generation check needs the older job to finish before the newer one starts.
-- 2026-12-13 UI demos: headless fake-platform tests passed while the real gallery window had no padding, a scroll view that never scrolled and a clipped status bar. Drive every new screen in the real window (`--ui-script … --snapshot`, then look at the PNG) before calling it done. Two kit facts behind it: the kit pads only `window > .column`, so build a page as `ui.column(to: ui.root)`; and a flex item's automatic minimum is its content height, so a growing column holding a scroll view needs `min-block-size: 0`.
-- 2026-12-13 merges: `merge.conflictstyle` is `zdiff3` here, so a conflict hunk has a `||||||| <base>` section between `<<<<<<<` and `=======`. A "keep both sides" script must drop that section; a regex on `- 2026-12-16 pin move 0.5.3 → 0.5.5: `bayan format --input-forms <dir>` rewrites code but not the text generators emit. Fix each generator's string literals too (`const {name}: T[n] = ` → `const T[n] {name} = `, `var x: i64 = 0` in emitted helpers), then run every freshness check (`l10n-check`, `check-unicode-tables`, `check-goldens`, `check-style-goldens`); `rg 'const [^ "]+: [^ "=]+ = ' tools` finds the rest.
-- Timing tests and budget spans: use the thread CPU clock (`HandlerBudget.cpuNow()`, `clock_gettime_nsec_np(16)`), never wall time; at load 30–70 on mb1 a wall-clock 4 ms frame reads 50–90 ms (decision 005).
-- 2026-12-16 `bayan test` passing and the fake host agreeing prove nothing about native pixels: 013 T17b broke the gallery-switch golden (a text area's LTR lines left-aligned in an RTL window), and only `scripts/ui-check-macos.sh` saw it. Run it, or at least `demo/gallery --keys … --snapshot` against `testdata/native/*.png`, before merging a control-layer change. To bisect such a regression, build the demo at each commit and `md5` the snapshot against the golden; one build is about 30 s.
-- 2026-12-16 `ui-check-macos.sh` driven-window cases fail with scaled mouse coordinates (`event mouse down 61.1 10.9` for `100 60`) while the owner is away and the display sleeps (`pmset -g assertions`: `UserIsActive 0`). If the main checkout fails the same way, that is the machine, not the change; snapshot cases still count.
-- 2026-12-16 Fake-host scripts: plain Return is `text:0a` (a field submits on text `\n`); `return` alone is no chord, only with ⌃⌥⌘.
-- Bayān 0.5.5: a `bool` query named as state (`hasQueued`) must not take `ref this` (BYN5002) and must not spell `this` (BYN1061): write `bool hasQueued()` in both the interface and the impl. `Platform` already has a field `pending` (latency events), so a method of that name is BYN2006.
-- A native `runModal` alert or panel cannot be driven while the display sleeps: keys posted to the pid (`CGEvent.postToPid`) reached the NSAlert but not the save panel, whose content is a remote view service. Check panels on an active session; `CGWindowListCopyWindowInfo` by pid shows what is on screen (AX shows no windows then).
+- Reserved, never a name, local, field, enum case or label:
+  `checked out move select fail fails in with context byte long model`.
+- Each required param after the object needs a particle label, each used once: `from to until through at by for as`
+  (`ref`/`move` too: `through ref`, `to move`); not `in into with of and keep within` (BYN5004/5006/5008).
+- Name every `bool` arg (`restore(back: true)`, BYN2305); in an `extern c` call, also every arg after a named one
+  (BYN2304). A defaulted param may be labeled by name. Trust the pinned compiler over the spec.
+- Discard w/ `let _ = f()` (`_ = f()` → BYN2001, `x.removeLast()` too). Postfix `if` can't guard a `let`;
+  `x unless a || b` → BYN1022: write `if !(a || b)`.
+- Write `case a or b:`, not `case a, b:`; `case .a(let _) or .b` → BYN2022 (two arms). A multi-line `switch =>`
+  expression won't parse: use an if-chain.
+- `let t = voidCall() catch switch {…}` → BYN2025; a `catch switch` arm that assigns → BYN1001: move the call into a
+  helper that `return`s.
+- `let (a, b) = f()` → BYN1001; `t.0` won't parse: return named tuples (`(i32 width, i32 height)`, read `t.width`).
+  Split a unique tuple w/ `switch move t { case (let a, let b): … }`.
+- Declare type-first: `i64 k`, not `k: i64` (BYN1043; calls still say `k: x`). Module-level values need `()`:
+  `Rgba red() => …` (BYN1012/1005). Struct literals may omit defaulted fields.
+- No `public const` (BYN1001), no struct literal in a `const` (BYN2219): use a fn, or a private const w/ its value in
+  the doc. Constants are camelCase (`gcbZwj`).
+- No overloads, by param type either; a field & method can't share a name (BYN2006). No statics in an `enum` (BYN1001):
+  put tables on a namespace struct. No `throw`: return a code or use `fails`.
+- No generic methods (BYN2022); a public generic free fn → BYN2001 from tests/: test it from a sibling
+  src/<module>/x.test.byn. `where A : struct` → BYN1003.
+- Call an imported module's free fns qualified (`run.advance`, `control.uiFrame`); bare → BYN2001. For API that tests/
+  must see, prefer a `public static` on a struct.
+- No re-exports: when moving types to a new module, add its import to every user, generator-emitted imports too. Import
+  cycle → BYN2010 (`kit.css` imports `kit.ui.style`, never back).
+- A field named like an imported module (`text`) shadows it in methods. `style.Compound { … }` won't parse & an aliased
+  import hides that module's bare names: use `type StyleCompound = style.Compound`.
+- Bare `Task<I, O>` is Bayān's own (BYN2023) & `run.Task<…>.make()` in an expression → BYN1001: reach Lawh's via a
+  `type` alias.
+- Member names are spell-checked per word (BYN5014): add domain words to `grammar` in package.byn.
+- A `bool` state query (`hasQueued`) must not take `ref this` (BYN5002) nor spell `this` (BYN1061); a `ref this` method
+  named like a state (`shaped`) → BYN5001: name the action.
+- A struct holding a `List` or `Arc` is unique: `let x = list[i]`, `var t = this` or a lambda reading it → BYN2780
+  (index in place); moving out of a field/element → BYN2782 (`.take()`, `removeLast()`); `append(move x)`.
+- More unique traps: a `move` param is immutable (BYN2104); `.value.take()` of a unique optional → BYN2788,
+  `?? continue` → BYN2780 (use `if let`); `List<T>.copy()` of elements holding `Text` → BYN2784 (pass `.span`).
+- A value type can't nest itself (use fixed optional fields, `Target.outer1..3`). No `ref` fields (BYN1004), no move out
+  of a `ref` param (BYN2782), no `ReadOnlySpan` in a struct (BYN3001): hand state over w/ detach/attach.
+- A result derived from a `ReadOnlySpan` param or a `ref` to a local borrows it (BYN3003 on return): return indices, or
+  `.copy()` each element (a generator's `List<string>` element too).
+- A `string` a `ref this` interface method returns from a field (`names[row]`) borrows the conformer; the error shows at
+  the caller (BYN3004/3005): `.copy()` before storing. Same for a list filled via a `dyn ref` call (BYN3002).
+- A `ref this` call inside a borrowing call's arg (`idAt(attachNew(…))`), or a nested field passed `ref` to a `dyn ref`
+  call in a loop → BYN3004: bind or read into a local. A span given to a `dyn` call must outlive it.
+- Two fields of one struct passed `ref` to one call, or a nested receiver (`ui.pipeline.renderer.setDamage(ref …)`) →
+  BYN3005: work in a `ref this` method. An interface method implemented by a `ref this` one says `ref this` (BYN2814).
+- No mutable globals in a library: module `var` → BYN2015, `@threadLocal var` → BYN1069, `static var` → BYN1004. Pass
+  state in (`Table.make(tag:)`); count cost in a `ref this` field or a private `ref i64` param (`dumpCounting`).
+- A lambda w/ a `ref` param is `(ref p) => …` (`p =>` → BYN2853, `ref p =>` → BYN2306). It may capture `let`s, but not a
+  `var` (BYN2821) nor a `let` holding a `List` (BYN2780: pass a str, rebuild inside).
+- Fn values: storing a capturing lambda → BYN3223, `dyn` fns → BYN1004, lambda type w/ `fails` → BYN2218, struct w/ a fn
+  field isn't sendable (BYN6017). Take work as a param; never store the closure.
+- A fn type carries no `uses` (BYN1003); only `suspend` is enforced across one (BYN6005). Declare `uses suspend` up the
+  whole call chain (BYN6002 names one fn per build).
+- Pkg capabilities are `[.fs]`: a body calling `Io.run` → BYN6004, even in tests/; a signature that only declares
+  `uses process` is fine. Never add `.process` (every app would inherit it); test process work from driver/.
+- Strings leak: emitted C frees none (old values, `$"…"`, `Utf8.tryDecode`, `List<string>` elements). Never grow a str
+  in a loop (a 100k-line probe hit 71.5 GB): `StrBuf` or a list, join once; per event, compare numbers.
+- Other leaks: `let arena = Arena()` is never freed (use `using let`); nor is an owned result passed straight into a
+  call (`f(g())`): bind it w/ `let` first.
+- Missing: `List.insert` (append & swap), `List<u8> == List<u8>` (BYN2208), `string.split` (walk `.bytes`), channel
+  `tryReceive`/`trySend` (sender bumps an `Arc(Atomic(i64))` count). `string` ≠ `Symbol` (`Symbol.intern`, BYN2832).
+- Per-OS code: `extern c` blocks in a file-level `comptime if Target.os is .macos`; callers' bodies in a statement-level
+  one w/ an `else` stub on every target (BYN2902 names `wasm32`). `@link(os:)` alone still emits the externs.
+- In a `comptime if` branch: no `public` type, const or method (BYN2006/2902; give a per-OS value as a fn), no stub
+  reusing a C name (BYN2009). Link a framework once: two `@link`s of it → dyld refuses the binary.
+- `extern c` takes C types (`c_uchar`, not `u8`: BYN2881); compare `c_long`/`c_ulong` after `i64(…)` (BYN2883); crossing
+  structs need `@cLayout`; data symbol = `c_void* name` (no `@cName`); no pointer out of the block (BYN1067: use `i64`).
+- A `///` doc comment w/ ``` fences compiles as code: describe API use inline.
 
-- **A test can drive a Lawh app live on Bayān 0.5.5.** Spawn the app's own `run(ref p)` inside `scope { … }` on a
-  channel-fed platform, and the test fiber sends one step at a time and reads each reply. A failing `assert` in the
-  scope fails the test; it does not hang on the parked fiber. Probe: `tmp/session-1217/fiber/`; design:
-  `docs/architecture/013-ui-test-api-review.md`. A tuple element can't be moved out (BYN2782); store the whole
-  `Channel.open` tuple.
-- **Labels in 0.5.5 are particles only**, even though the Bayān spec now allows a parameter's own name as its label.
-  `i64 within` is BYN5004/BYN5006. Don't trust the spec text over the pinned compiler.
-- **A lambda argument whose parameter is `ref` is written `(ref p) => …`**, parentheses required. `p => …` is
-  BYN2853, and `ref p => …` parses as a `ref` argument (BYN2306). Such a lambda can be called from a spawned fiber:
-  `drive(by: (ref p) => app.run(ref p), for: (ref ui) => { … })` works on 0.5.5 (`tmp/session-1217/fiber/`).
-- The cloud session has no `~/.claude/tools/` (structure-audit.js, laws-check.js) and no `deno`; say so in the handoff rather than skipping silently (2026-12-12).
-- 2026-12-14, fixed 2026-12-17 (0.5.6): `bayan test` did not link on Linux (undefined `objc_msgSend`, CF*, CG*, `__error`, `clock_gettime_nsec_np`): `@link(os: .macos)` drops only the link flag, the externs still reach the C. Fix: each macOS `extern c` block sits in a file-level `comptime if Target.os is .macos { … }` (spec §12.4), and every function that calls one has its body in a statement-level `comptime if Target.os is .macos { … } else { panic(…) }`. Limits met on 0.5.6: a type, a `const` or a method marked `public` cannot be declared in a branch (BYN2006 twice, BYN2902), so keep types outside and give a per-OS value as a function (`i64 closeOnExec() => …` in each branch); a stub cannot reuse a C name like `CFRelease` (BYN2009). `@link(framework: "X")` in a branch and `@link(framework: "X", os: .macos)` elsewhere are not merged: X is linked twice and dyld refuses the binary, so link a framework once. Tests that need macOS (NSTask launch, kinfo_proc, kit.io save's macOS layouts) sit in a macOS branch and count as skipped elsewhere. Check on Linux with `bash scripts/linux-check.sh` (1872 passed, 9 for other targets skipped on 2026-12-18).
-- 2026-12-17 spec 014 T1/T2 (Bayān 0.5.6): split a `Channel.open` tuple with `switch move ends { case (let tx, let rx): … }`; `let (a, b) = …` is BYN1001 and `move t.receiver` is BYN2782. Setting an optional field holding a `Sender` to `null` does not close it (the field leaks, so a receiver parks forever): close it first with `if let l = link { l.report.close() }`. Under `bayan test` a fiber parked with no one to wake it fails the test ("waits on `receive`, which no running fiber can complete"); it does not hang.
-- 2026-12-17 spec 014 T3–T5 (Bayān 0.5.6): a function taking a `ReadOnlySpan<T>` and returning a value holding a `T` with strings is read as a borrow of the span (BYN3003 when the caller returns it): return indices into the span instead (`Target.resolve` gives `UiFound.one(i64)`). A `List` or `Arc` field makes a struct unique (BYN2780 on `var t = this`), so a value type can't nest itself; fixed optional fields do (`Target.outer1..3`). A `bool` parameter can be labeled by its own name (`focusWindow(focused: false)`); unlabeled is BYN2305. `case .a(let _) or .b` is BYN2022: write two arms.
-- 2026-12-17 A driven window runs one scripted event at a time: `drive` posts an NSApplicationDefined sentinel (`data2` `scriptMark`) behind each event and runs no line, `resize:` and `focus:` included, until `poll` takes it. A lost event panics. Mouse events carry `eventNumber` = seq, and scrolls carry CGEvent userData = seq. Other clicks, scrolls and plain moves are dropped, except moves stamped `probeStamp` (axprobe `move`; `move-plain` posts them unstamped). `hasQueued` ignores the sentinel. Without this, a scripted mouse event could be lost or reordered.
-- 2026-12-17 AppKit's mouse coalescing also merges posted scroll events: a driven 80-scroll script logged 76 scrolls and waited out minutes of ticks. Driven windows turn it off (`setMouseCoalescingEnabled:NO`).
-- 2026-12-18 A driven window ends its script only once the program's last frame is shown (`putOff` false) or no `wakeIn` is pending. `HostPresenter` sends no frame when nothing changed, so every tick that changed nothing looked like a frame put off, and a spinner out of view renewed its `wakeIn` forever: the gallery after a scroll ticked 10–800 s (even `--ui-script wait:200`: 22 s). A skipped frame now calls `Platform.keepFrame`. A driven run that idles after its script: check that every turn presents or keeps.
-- 2026-12-17 Midad scratch copy against a dirty Lawh worktree: remove `rev:` from the copy's `Dep` (BYN2869 refuses a dirty checkout at the pin) and symlink `.deps/lawh` to the worktree.
-- 2026-12-17 `CFStringCreateWithBytes(…, kCFStringEncodingUTF8, external: false)` still drops ONE leading U+FEFF (checked in C: `EF BB BF a b` gives length 2). `nativeStringOf` puts a second BOM in front of text that starts with one; use it, not a raw CFStringCreateWithBytes.
-- 2026-12-17 spec 014 T6 (Bayān 0.5.6): a test can't catch a panic, so a panicking API needs a `fails` twin to test its message: `void tryX(…) fails E` holds the logic and `x(…)` is `tryX(…) catch switch { E f => Report.stop(f) }` (`never stop` panics). A test reads the text with a helper `string f(…) { g() catch switch { E e => return text(e) }; return "no failure" }`; `let t = voidCall() catch switch { … }` is BYN2025. `fail` and `out` are keywords (no `ui.fail`, no `var out`), and `List<u8> == List<u8>` is BYN2208. `bayan test --only` recompiles for about 2 minutes here while a full run takes 25 s.
-- 2026-12-18 A driven window's `resize:` waits for its own sentinel (`postedResize`) and settles only once `contentView` has the asked size and the program was told it (`Native.sizeSettled`): AppKit can lay out a `setContentSize:` a run-loop turn late, and a click posted for the old size then fell outside the new one ("lost script line 2"). Size changes are held while another scripted event is in flight (`Native.holdsSize`), so a late frame never overtakes it.
-- 2026-12-18 Bayān 0.5.6 has no `BAYAN_CC`: it takes `zig cc` when `zig` is on `PATH`, else `cc`/`clang`/`gcc` (`bayan doctor` names the one it found). On the Linux x64 test host (no cc) put `/tmp/zig-x86_64-linux-0.17.0` first on `PATH`, and set `BAYAN_MAX_MEMORY=4G` with one bayan at a time: its RAM is shared. `scripts/linux-check.sh` does both; bayan lives at `~/opt/bayan-0.5.6/bayan` there.
-- 2026-12-18 A driver script whose every step fails with "no line from the app in ~4500 ms" (all checks unmet, scene drawn) ran with the display asleep or the screen locked; check `pmset -g log | grep "Display is turned"` for the run time before bisecting. `driver-accept-macos.sh` now refuses to run then (exit 2).
-- 2026-12-18 spec 014 T8 (Bayān 0.5.6): fibers share one thread, so a timer fiber can't catch an app spinning without a suspend point; a live platform checks its CPU deadline in `nextEvent` instead (`appHung`). Once the app's side of a capacity-1 channel is gone (its loop returned, the link dropped), a second `send` parks forever and fails the test ("waits on `send`…"): the session stops sending (`gone`) after the first missing report.
-- 2026-12-18 spec 014 T9 (Bayān 0.5.6): a lambda that reads an outer `let` holding a `List` is BYN2780 (implicit copy of a unique value). Pass a string and rebuild the list inside the lambda (`UiSteps.parse(script)`). A module under `src/demos/` reaches a `driver/<x>/main.byn` script through a `demos -> ../../src/demos` symlink beside it.
-- 2026-12-18 spec 014 T10 (Bayān 0.5.6): a lambda cannot capture a `var` (BYN2821) and a lambda type with `fails` does not parse as a parameter (BYN2218), so nothing comes back out of a `UiTest.live` body but panics: a loop that needs results (the fuzz) runs the session itself in the kit (`UiFuzz.run`), and a check is a lambda returning a report string. A `catch switch` arm that assigns (`f => x = …`) is BYN1001; move the call into a helper that `return`s. `@nightly` and `@cases(…)` stack on one test, and each case runs in its own process: split a long run into cases to get a fresh 2 GB memory limit each. A generator's `List<string>` element must be `.copy()`d to go into a returned value (BYN3003).
-- 2026-12-18 Native gates (`*-macos.sh`) need an awake, unlocked screen; wrap them in `caffeinate -dimsu` and check the lock with `CGSessionCopyCurrentDictionary` (see driver-accept-macos.sh) before trusting a failure.
-- 2026-12-18 014 T10 leak hunt (Bayān 0.5.6): measure with `leaks`, don't guess. Build with `bayan test --only <name>`, then run `MallocStackLogging=1 leaks --atExit -- out/safe/macos-arm64/lawh-test --test <n>` (`<n>` is the test's `case` in `out/safe/macos-arm64/c/main.c`). Three leaks it showed: a plain `let arena = Arena()` is never freed (write `using let arena = Arena()`); a call's owned result passed straight into another call (`f(g())`, `x.axTree(for: axTexts())`) is never freed (bind it with `let` first); and a string put in a `List<string>` is never freed when the list drops, interpolated or `StrBuf`-built alike, so rewriting `$"…"` call lines saves nothing.
-- 2026-12-18 native leak hunt (Bayān 0.5.6): the emitted C (`bayan build <main> --emit-c > x.c`) has no string release at all, so every string made per event leaks: an interpolation, a `Utf8.tryDecode`, a `List<string>` element. On a per-event path compare numbers or lists of numbers, return a literal (`HandlerBudget.handleWord`), and decode only where the text is used. Measure a real window with `MallocStackLogging=1 leaks --atExit -- <app> --ui-script "$(cat script)"`, group by `STACK OF` blocks, and check autorelease pools with `OBJC_DEBUG_MISSING_POOLS=YES` (count per thread: the main thread's are ours). `scripts/perf-check.sh` gates the result.
-- 2026-12-18 `Catalogs.addCompiled` catalogs are matched by no tag (a release fallback for the source); a translated catalog must go in with `Catalogs.add`, which matches the chain's tags. A pseudo-locale now resolves only the source tag. Changing gallery layout moves the fuzz's planted-failure seed (`tests/ui-fuzz.test.byn` A6): find a seed whose shrink has no `wait:`.
-- CoreText's `CTTypesetterCreateWithAttributedStringAndOptions` returns NULL for a string over 10,240 UTF-16 units (10,239 worked, 10,241 failed, macOS 26.6): lay a long text out in pieces (tools/native/reference.byn cuts at LF) (2026-12-11, 008 T12).
-- `CFStringCreateWithBytes` (UTF-8) drops a leading U+FEFF, so every CoreText index after it is one short of the text's; build the string from UTF-16 with `CFStringCreateWithCharacters` (`Native.utf16`) instead (2026-12-11, 008 T12).
-- 2026-12-18 Porting a pre-0.5.5 branch: `bayan format --input-forms <file>` rewrites its code to type-first forms, but generators that print `const name: T = …` and scripts that grep for it (check-torture.sh) must be changed by hand; `check-unicode-tables.sh`, `check-ahem.sh` and `gen-torture.sh --check` catch them.
-- 2026-12-18 Live resize: AppKit's resize loop runs inside `[NSApp sendEvent:]` until mouse-up, so a pull loop draws nothing during it, and Bayān 0.5.6 callbacks have no state to reach the app. The host now keeps the edge mouse-down from AppKit and resizes with `setFrame:display:` per drag (`NativeHost.grab`/`follow`). Synthetic `resize:` steps never enter that loop; check with a real held drag (`scripts/driver-resize-macos.sh`). AppKit's zones measured on macOS 26: 3 pt in from an edge, a 10–12 pt square at a bottom corner.
-- 2026-12-18 lawh-driver input is real (posted to the pid, resized through AX): since live resize (7edd833) a press within 3 pt of an edge or in a 12 pt bottom corner resizes the window, so ui-check cases pressing there can't match the snapshot through the driver; driver-check skips them by name (`skipped`). A driver `resize` must drop idles already in the pipe before its `idle?`, or it answers before the program is told the size.
-- 2026-12-18 `CTTypesetterCreateWithAttributedStringAndOptions` returns null for a string past about 10 000 UTF-16 units (10 000 works, 12 000 fails; measured on macOS 26). `NativeHost.shape` shapes in pieces of at most `shapeChunk` bytes (cut after a space or at a character boundary); joining and bidi do not cross a cut. Any new CoreText path over user text must bound its input the same way.
-- 2026-12-18 Run every screen-needing command (native gates, GUI benches) through `bash scripts/with-screen.sh <cmd>`: it holds a machine-wide lock so parallel workers never spoil each other's mouse, keys or timings.
-- 2026-12-18 Live resize: `setFrame:display:` reaches the screen at once, the program's frame a layout later, so a fast drag showed the grown window undrawn (Midad: strips up to 149 pt). `follow` opens a `CATransaction` that `show`/`keep` commits; an app that drains queued events before drawing keeps the one open. `screencapture` and the slow driver-resize drag never see it: record the screen (scripts/ax/fling.swift, ScreenCaptureKit) with `LAWH_UNDRAWN=1`, and slow frames with `LAWH_SLOW_FRAME=1`. The gallery draws too fast to show it unslowed.
-- 2026-12-18 Profile a driven window with `sample <pid> 4` on a `--ui-script` run of a few thousand keys (symbols are in a plain `bayan build`); read the main thread's tree. The first typing profile was a third whole-window `CGContextFillRect` (memset of the bitmap each frame): `HostPresenter` now redraws only the damage when `Platform.repaint()` says the host kept its pixels. Check pixel identity with `--ui-script … --snapshot a.png` against the old build and `cmp`.
-- 2026-12-18 `LAWH_DAMAGE_CHECK=1` makes the macOS host draw every damage-only frame whole again into a scratch bitmap and compare: a difference prints `kit.platform: LAWH_DAMAGE_CHECK: …` on stderr and the app exits 3 at quit. ui-check-macos sets it; use it when a change touches recording, extents or damage.
-- 2026-12-18 `-[NSTextView keyDown:]` calls `SLSObscureCursor`, a synchronous WindowServer round trip, on every key: a fifth of the scripted event run. The host now sends keys to its input view with `interpretKeyEvents:` and hides the pointer itself at most once a second (`obscure`). Profile before acting on a guess: the resize bitmap work the brief suspected was 4 of 1,423 samples.
-- 2026-12-18 look-check's tab walk failing at step 1 with `AXWindow|…` (and later steps shifted) means the first Tabs were dropped, not misrouted: the app was not yet frontmost (seen on the first launch after another screen user). `axprobe tabs` now waits up to 5 s for `AXFrontmost`. Tab never takes the input view's `interpretKeyEvents:` path (`Native.composes` is false for it).
-- 2026-12-18 Screen-timing an editor with many carets: blinking carets (VS Code, CotEditor with 904 cursors) and always-repainting windows (Zed, rhun) never "hold still", so a last-changed-frame probe measures the blink or the cap. Set the caret solid where the editor allows it, else end at the first frame (`ACT_FIRST=1`) and check the effect in the saved file.
-- 2026-12-18 Switching the input source from a terminal-launched tool (`TISSelectInputSource` for Kotoeri) brings the terminal to the front and, with keys posted to the pid, leaves the source at U.S. anyway: an IME probe needs another route (enable the parent input method first, an app bundle, or the text input client). Always read the source back after.
-- 2026-12-18 Selecting an input source: do it from an LSUIElement .app started with `open -g -W -n` (a terminal child brings the terminal forward), and enable the input method (`…Kotoeri.RomajiTyping`) before its mode (`….Japanese`). Keys and AX reads stay on the terminal side, which has the Accessibility grant.
-- Screen runs take the owner's mouse and keyboard: ask before any GUI or benchmark session, keep it short, release it (kill caffeinate) when done, and record contested input in `benchmarks/README.md`.
-- 2026-12-18 Only `tests/*.test.byn` join the test build (spec layout); a `.byn` under `tests/<dir>/` is never compiled and `import fixtures` is BYN2004. Shared test data goes in `src/kit/ui/testkit/` (`GridData`) or a top-level `tests/*.test.byn`.
-- 2026-12-18 Bayān 0.5.6 has no generic methods (BYN2022) and a public generic free function is BYN2001 from `tests/`: test it from a sibling `src/<module>/x.test.byn` with a local fake (`grid-tsv.test.byn`).
-- 2026-12-18 doc 019 (Bayān 0.5.6): a builder lambda over a `ref` parameter is written `(ref b) => …` (`b =>` is BYN2853, `ref b =>` BYN2306); a `string` variable is not a `Symbol` (BYN2832, `Symbol.intern(s)`); `uiFrame` from a dependent package must be called `control.uiFrame` (BYN2001 bare); `where A : struct` does not parse (BYN1003); an interface method a `ref this` method implements must say `ref this` too (BYN2814); `return unless a || b` is BYN1022. The fake host's Space and Return are `text:20` and `text:0a`.
-- 2026-12-18: No rival benchmarks until our side has the same features (owner); Midad's memory/latency wins without highlighting, completion and LSP are a theory, not a result.
-- 2026-12-18 (017 T6/T8, Bayān 0.5.6): parameter labels must be particles (`from to until through at by for as`; `in`, `with`, `of`, `and`, `keep` are refused), `context`/`out` are keywords, a `List` has no `insert`, a field can't be moved out of and two fields of one struct can't both go `ref` into one call (BYN3005): keep big lanes in one arena (`GridOrder.lanes`) and work in `ref this` methods. ICU links from `libicucore` with own `extern c` declarations under `comptime if Target.os is .macos`; an `Arc` of a frozen key chunk crosses to `scope(workers: .compute)`.
-- 2026-12-18 doc 021: a headless transcript can match while the layout is wrong (examples/api-a drew Settings at the root after a `swap`; `node(id)` returned a stale first entry). When two apps must draw the same UI, render both with `--snapshot x.png --keys …` and `cmp` the PNGs.
-- 2026-12-18 018 T3/T4 (Bayān 0.5.6): a parameter label must be one of the particles `from to until through at by for as` (`into`, `with`, `and` are BYN5008/BYN1003), and only one parameter besides the object may go unlabeled (BYN5004); `out` is a keyword (not a variable name); `move s.field` is BYN2782, use `s.field.take()`.
-- Lead: never switch branches in the main checkout while workers run (their auto-merge needs dev checked out); use `git worktree add /tmp/x -b <branch> dev` for small fixes.
-- 2026-12-18 `bayan test` hides a passing test's `print` output (and `print` needs `uses console`): to trace a test, run `out/safe/macos-arm64/lawh-test --test <n>` after `bayan test --only`, `<n>` being its `case` in `out/safe/macos-arm64/c/main.c`.
-- 2026-12-19 Watching mode (`with-screen.sh --watching`, `LAWH_OFFSCREEN`): `setFrameOrigin:` off-screen is undone by `constrainFrameRect:toScreen:` when a titled window is ordered front (override it), `beginSheet:` moves the parent back onto a screen, a titled child window brings a window of AppKit's on screen, `runModal` centres an alert whatever its frame, and an AX resize will not grow a window below the screens' bottom. Off-screen, `windowNumberAtPoint` and `AXUIElementCopyElementAtPosition` find nothing and `screencapture -l` fails; `CGEventPostToPid` keys still arrive. Check every run with a `CGWindowListCopyWindowInfo` guard (`kCGWindowListOptionOnScreenOnly`, bounds against `CGDisplayBounds`).
-- 2026-12-18 018 T6 (Bayān 0.5.6): a nested field passed `ref` to a `dyn ref` interface call (`source.read(..., to: ref kept.bytes)`) makes the caller's `this` look like it borrows the source, so a second call in a loop is BYN3004; read into a local and copy. A span passed to a `dyn` shaper must outlive the call: build every piece's bytes first and shape from a helper taking the span as a parameter (`TextSelections.shapeAll`). `in` and `model` are keywords.
-- 2026-12-19 018 T8 (Bayān 0.5.6): `long` is reserved and `checked` a keyword (locals too); `let row = w.rows[r]` of a struct holding a List is BYN2780, index it in place; `bayan test --only` matches test names, not files.
-- 2026-12-19 native shaping (Bayān 0.5.6): no `ref` fields (BYN1004) and no move out of a `ref` parameter (BYN2782), so a value that must reach the platform behind an interface takes its state with `Platform.detach` and gives it back with `attach` (`PlatformTextShaper`). A list returned by, or filled through, a call taking a `dyn ref` reads as a borrow of it: copy it element by element before storing it in `this`, or the caller's local shaper "does not live as long as `ui`" (BYN3002).
-- 2026-12-19 doc 022 (Bayān 0.5.6): unions with payloads work (`union A { remove(i64 key) }`); no overloading by parameter type (BYN2006); bare `Task<I, O>` is Bayān's own (BYN2023): write `run.Task` through a `type` alias, since `run.Task<i64, i64>.make()` in an expression is BYN1001. Emptying a page column in place instead of replacing the node changed the snapshot's focus ring frames (same transcript): compare PNGs at every script step, not only the last.
-- 2026-12-19 Decision 010: bidi arrows are logical (mapped by the caret line's direction) and the caret is drawn at the leftmost of a byte's two spots (`CaretStops.browserSlot`), as Chromium. Decision 012 brought visual moves back as macOS's default (logical is the `ui.setArrowStyle` setting): a test of logical moves must set `.logical` on its field (`setArrowStyle`) and view (`arrowStyle`). In visual mode the caret is drawn at the byte's own slot (`CaretStops.ownSlot`), not Chromium's. Chromium's reference: `tools/caret-compare/browser-probe.py` → `testdata/caret/`. In Chromium an empty paragraph is LTR and left-aligned, and ← toggles between the end of an RTL line and the start of a following LTR line.
-- 2026-12-19 Decision 010 amended: mapping arrows by the caret line's direction (as Chromium does) loops forever at a paragraph of the other direction; arrows map by the text's first strong character (`Bidi.firstStrong`). Copying a reference engine copies its bugs too: check a held key's walk is monotone (`tests/caret-walk.test.byn`) before calling a probe the truth. Firefox's `bidi.edit.caret_movement_style` 0 maps → to forward always; its default (2) moves visually and loops like Chromium. Playwright's WebKit can hang inside a key press: run each probe run in its own process with a time limit.
-- 2026-12-19 (Bayān 0.5.7) A `string` returned by a `ref this` interface method (`ICells.text`) borrows the conformer when its body returns a field's element (`names[row]`), not when it builds a fresh one: storing it unchanged in `ui` made `uiFrame(…, for: ref cells)` BYN3004/3005 for any app cells holding a `List`, reported at the caller, not at the store. `.copy()` before storing (`GridWindow.fillCell`); test conformers with a `List<string>` too.
-- 2026-12-19 Owner preference: checks that take the screen run off the visible area (window moved off-screen or on another desktop) while the owner is at the machine; demos he asked to watch run on-screen, after asking.
-- 2026-12-19 Owner preference: when the owner should look at something (a page, a picture), open it for him in the foreground (`open -a Firefox <file>`); don't just name a path. Open it from a path that exists in the checkout he sees, or a copy in /tmp: a file merged to dev is missing while the main tree sits on another branch.
-- 2026-12-19 Owner permissions: (1) tag, push and publish a Lawh release once its checks pass, without asking; (2) ghosthive (Linux) and the Windows box may be used unattended for native recordings, carefully: no installs or settings changes beyond what the task needs, close what you open, and write down what you touched.
-- 2026-12-19 (Bayān 0.5.6) `extern c` return and parameter types must be C types: a `UInt8` return is `c_uchar` (`u8` is BYN2881), and a `c_long` result needs `i64(…)` before `>` (BYN2883). A data symbol (`kTISPropertyUnicodeKeyLayoutData`) is declared as `c_void* name` inside the block.
-- 2026-12-20 (017 T14, Bayān 0.5.6) `bayan test` can show a failing test's `print` as a blank line (seen with a long Arabic dump); run `out/safe/macos-arm64/lawh-test --test <n>` (`<n>` from `out/safe/macos-arm64/c/main.c`) to read it. When writing expected bidi orders by hand, remember W2: digits after Arabic letters are AN, so `15%` after Arabic shows as `%15` (the `%` takes the paragraph's direction).
-- 2026-12-20 (Bayān 0.5.6) `public const` does not parse (BYN1001): keep the const module-private (a default argument may use it) and state its value in the doc. `extern c` functions cannot return a pointer to Bayān code outside the block (BYN1067 on a `c_void*?` method result): pass objects between methods as `i64` and `bitcast`.
-- 2026-12-20 (Bayān 0.5.6) `t.0` on a tuple does not parse (BYN1001): return named tuples `(i32 width, i32 height)` and read `t.width`. `TaskDone<O>.value.take()` with a unique `O` is BYN2788 and `?? continue` is BYN2780: read it with `if let d = item.value` and copy the list out. Decode/icon externs off the macos module go in `comptime if Target.os is .macos` with `@cName` aliases (`src/kit/platform/image.byn`); a data symbol cannot take `@cName`.
-- 2026-12-20 (017 R60, Bayān 0.5.6) Adding an `EventKind` case breaks the exhaustive switches in `src/kit/ui/run/budget.byn` (four of them).
-- 2026-12-20 (017 R60, Bayān 0.5.7) An Objective-C method in Lawh is a stateless `@exportC` function added with `class_addMethod` (`waker.byn`, `close.byn`, `drop.byn`); no `Callbacks.reserve` needed. Keep its state on the object (`objc_setAssociatedObject`), never in a module `var`, and queue work for `poll` instead of calling the program. A parameter AppKit (or a test) may pass as nil must be `c_void*?` in both the `@exportC` signature and the `class_addMethod` type, else the call traps "got C NULL". `context` is a keyword: it cannot name a parameter. Compare a `c_ulong` only after `i64(…)` (BYN2883).
-- 2026-12-20 Run `scripts/ui-check-macos.sh` as `BAYAN=$B bash scripts/with-screen.sh --watching bash scripts/ui-check-macos.sh`: run bare, its windows open centred on the owner's screen. A golden that differs while window and snapshot agree is usually a deliberate rendering change the goldens missed: build the demo at the suspect merge and its parent and `cmp` the snapshots.
-- 2026-12-20 (011 R20, Bayān 0.5.7) `-[NSMenu performKeyEquivalent:]` returns YES for a chord a *disabled* item owns (`validateMenuItem:` NO): AppKit swallows the key and performs nothing. Lawh reads key downs itself in `poll`, so menu key equivalents run only because `poll` asks the main menu first. Doc comments with ``` fences compile as code (BYN errors in a doc example): describe API use inline.
-- 2026-12-20 (017 T17/T18) A grid's scroll bars are placed by the kit (`uiGridPlace`), not by the `scrollView`/`list` CSS: a rule for overlay bars must name `table > scrollBar` too, or the bars paint the legacy track over the last row. A column reorder must pick its slot from the dragged start alone (`uiGridSlot`); "the column under the pointer" flips back and forth when the widths differ.
-- 2026-12-20 (018 R26) A text view drawn with `FakeTextShaper` (`uiFrame(through:, by:)`) leaves no glyph runs in the fake platform's frames (`UiTest.frames`): test painted runs through `uiFrame(from:)`/`uiHandle(through:, as:)` (the platform shaper).
-- 2026-12-20: `bayan test --only` still compiles the whole package (~3.5 min). Run mutations in parallel: `git archive HEAD | tar -x -C /tmp/mutN`, edit, run each copy in the background with the absolute `bayan` path.
-- 2026-12-20 (017 T13) A background job started in a tool call that times out dies with it: start `bayan test` with `nohup bash -c '…' &` and poll its log. Grid parts read from the sheet are hidden probe nodes under the `table` (`display: none`), so `tests/control-grid-node.test.byn` counts them (23 nodes).
-- 2026-12-20 (017) Scroll room past a grid's last row shifts every reveal and bottom offset in tests (+2 points); give it only when the rows overflow (`uiGridRingRoomOf`), or a grid that just fits grows a bar. `x unless a || b` is BYN1022: write `if !(a || b)`.
-- 2026-12-20 (011 R23–R26, Bayān 0.5.7) `in` is a keyword (no `in:` particle); in an `extern c` call a `bool` argument must be named, and every argument after a named one too (BYN2304). `NSSharingServicePicker showRelativeToRect:` shows a menu with its own tracking loop on recent macOS: never call it from an unattended native run (it waits for the pointer). Services: `pbs -dump_pboard` prints an OpenStep plist with `NSUUID = {length = …}` lines no parser takes; drop them, then `NSPropertyListSerialization` (it returns nil instead of throwing).
-- 2026-12-20 (015 7b, Bayān 0.5.7) `bayan check` at the repo root reports "checked lawh in 0.00s" and catches nothing for this lib package: compile through `bash scripts/gen-goldens.sh embed testdata/golden/render /tmp/x.byn` (~10 s) or a `bayan build tools/budget/main.byn --target …`. kit.io (`save.byn`) does not build for Windows, so kit.ui.control must not import it (build-check's `windows-x64` budget build fails); per-OS externs go in `comptime if Target.os is .macos / .linux / else` with a stub, and anything calling one must be declared on every target (BYN2902 names `wasm32`).
-- 2026-12-20 (015 6e menu icons) A label's text is placed by its own paragraph's direction (`TextShaper.place`), not by `text-align` (parsed, never applied) nor the parent's `direction`: a flex-grown title with Arabic text right-aligns in a left-to-right menu. Keep labels at their own width; put extra columns out of the flow (a menu item's `lead` is `position: absolute`). The fake host's `UiFrame.raster` draws no pictures, so a look golden shows an image only as the room it takes.
-- 2026-12-20 (release gates, Bayān 0.5.7) perf-check's leaked bytes per event counts `--ui-script` parsing too: any `$"…"` built per script step (in `Native.keyFor`/`keyName`, `PlatformOptions.appendEvents`) leaks once per event and moves the gate. Find it with `MallocStackLogging=1 leaks --atExit --list -- <gallery …>` and group the stacks by their last `.byn` frames. A `position: relative` box paints after in-flow ones, so making a control positioned reorders demo transcripts (`testdata/demo/hello.txt`) without changing the picture.
-- 2026-12-21 (011 R6c) The fake host culls glyphs only coarsely by clip and `UiFrame.raster` ignored `clip` calls until it learned them (runs carry `clip`): a test reading `UiTest.frames(...).runs` of clipped text sees only the glyphs near the clip, so index drawn glyphs from the visible end, not from the text's start. A field's row label inherits `white-space: nowrap` from `textInput`; `overflow: hidden` now clips at the padding box (recorder `paddingBox`).
-- 2026-12-21 (Midad AX ask, 017 T23b, Bayān 0.5.7) `PlatformAxNode` and `AxCaps` are copied by value (`let n = nodes[i]`), so they cannot hold a `List` (BYN2780): a per-node table travels as text (`PlatformAxLines.encode`) and is decoded in the sink. A grid's AX records are no nodes: `AxNode.key` (bit 62, `uiGridAxKey`) keys them, and `AxPublisher.focusSlot` maps such a key back to the grid's slot. `ICells.tooltip` for AXHelp is asked only while `Platform.axActive()` (fake: `fakeAxActive`), so the hover's single ask stays the only one in tests.
-- 2026-12-21 (asks-audit 6/7, Bayān 0.5.7) A `local/lawh` function whose body calls `Io.run` is BYN6004 (the package's `capabilities` is `[.fs]`), even in `tests/`; a signature that only declares `uses process` (`ITaskWork.run`, `serveCompute`) is fine. Test process work from a script under `driver/` (`driver/task-process`), not by adding the capability: every app depending on Lawh would have to declare it. `bayan test` runs on `Io.Simulated`, where `.compute` children run inline: to show the UI fiber turning while compute work blocks, wrap the run in `provide io: Io.Evented(workers: 1, compute: 2)`. `out` and `fails` are keywords; a generic method is BYN2022 (write a free function and call it `control.f(…)` from `tests/`).
-- 2026-12-21 (plan 012 item 12, Bayān 0.5.7) A module-level `Rgba spRed => …` is BYN1012/BYN1005: a value needs a function (`Rgba spRed() => …`); a parameter is declared `i64 k`, never `k: i64` (BYN1043), though a call names it `k: x`. `pipeline.setRuns` overwrites every run's colour with the node's ink, so a label drawn in several colours calls `renderer.setRuns` itself and re-places when its ink changes (`UiText.spanPlaced`); a node's extra rects (`setRects`) must be declared as damage (`setDamage`) before they shrink, or the old bands stay on screen.
+## 2. Build, test, goldens (cap 22)
 
-- 2026-12-21 (plan 012 item 13, app stylesheet call, Bayān 0.5.7; unfinished, no code landed) What stops `kit.css` building a run-time `Sheet` inside `Compiler`: an import cycle is BYN2010 (`kit.css` ↔ `kit.ui.style`), so only `kit.css` can import `kit.ui.style`. A qualified struct literal (`style.Compound { … }`) does not parse, and an aliased import hides every unqualified name of that module; a name both modules export (`Compound`, `Step`, `Relation`) is solved by a type alias: `type StyleCompound = style.Compound` (the module's last path segment). A struct holding a `List` is implicitly unique: no copy (BYN2780), no move out of its field or of a list element (BYN2782); move whole lists with `.take()`, get owned elements with `removeLast()`. A `move` parameter is immutable (BYN2104). Anything derived from a `ref` to a local value is a borrow that cannot be returned (BYN3003): own the `ISheetSource` in the function that keeps the result (as `Ui.addStylesheet` would). A second `ref` or `move` parameter needs a particle (`through ref`, `to move`), and a particle may not be used twice. `bayan check <file>` on a scratch dir with a copy of `package.byn` and one-file modules probes syntax in ~2 s; `bayan test` takes 3.5 min and shows 20 errors at a time.
+- Verify w/ the pinned compiler: `B=$(bash scripts/install-bayan.sh) && "$B" test` (scripts take `BAYAN=$B`; never touch
+  `~/.local/bin/bayan`). Kit API change: `bash scripts/build-check.sh`; per-OS code: `bash scripts/linux-check.sh`.
+- `bayan check` at the root checks nothing ("checked lawh in 0.00s"). `bayan test --only <name>` matches test names &
+  still compiles everything (~3.5 min, 20 errors shown at a time), like a full run.
+- Fast probes: `bayan check <file>` in a scratch dir w/ a copy of package.byn & one-file modules (~2 s);
+  `bash scripts/gen-goldens.sh embed testdata/golden/render /tmp/x.byn` or `bayan build tools/budget/main.byn` (~10 s).
+- A tool call's timeout kills its background jobs: start `bayan test` w/ `nohup bash -c '…' > log &`, poll the log.
+  Parallel mutations: `git archive HEAD | tar -x -C /tmp/mutN`, absolute `bayan` path.
+- All tests/*.test.byn are one module: give helpers file-specific names (`FuzzRng`) or a merge breaks every test. Any
+  two .byn in one dir are one module; a standalone tool starts w/ `#!`.
+- Programs outside src/ reach the kit via a symlink beside them (`kit -> ../../src/kit`, `demos -> ../../src/demos`).
+  `bayan run x.byn -- --flag v` passes flags to `main(ReadOnlySpan<string> argv)`.
+- `bayan build <file>` writes `./<entry dir name>` & prints `◆ built` on stdout: pass `-o tmp/…`, redirect stdout.
+  `--emit-c > x.c` shows a construct's cost (an empty `List` or its `.copy()` makes no heap call).
+- A bench must prove it draws: `Renderer.render` skips empty damage; print `recorded`/`order.length` per frame before
+  trusting a time.
+- Tests can't catch panics: put the logic in a twin `tryX(…) fails E`, make `x` = `tryX(…) catch switch { E f =>
+  Report.stop(f) }`, and assert the twin's error text via a `string`-returning helper; or use check-panics.sh.
+- `bayan test` hides a passing test's `print` (needs `uses console`) & may blank a long one: run
+  `out/safe/macos-arm64/lawh-test --test <n>`, `<n>` = the test's `case` in `out/safe/macos-arm64/c/main.c`.
+- `@nightly` & `@cases(…)` stack; each case is its own process w/ a fresh 2 GB limit: split long runs into cases.
+- Under `bayan test`, `Fiber.yieldNow()` gives each ready fiber one turn; a positive `Fiber.sleep` runs all until
+  parked, then advances the virtual clock. Fibers share one thread: a timer fiber can't catch a spin.
+- A fiber parked w/ nobody to wake it fails the test ("waits on `receive`…"); it doesn't hang. Causes: `send` to a
+  gone capacity-1 receiver; an executor holding its own sender (stop it w/ a sentinel); a `Sender` nulled unclosed.
+- `bayan test` uses `Io.Simulated` (`.compute` runs inline): to show the UI fiber turning while compute blocks, use
+  `provide io: Io.Evented(workers: 1, compute: 2)`. `scope(workers: .compute)` results return on `ch.sender.share()`.
+- testdata/node/*.txt reach tests via tools/node/gen-goldens.byn → tests/node-goldens-cases.test.byn: rerun it after
+  editing a golden.
+- Image rendering changed → refresh UI & Look goldens together: only the full suite finds image-bearing Look scenes a
+  UI-only regeneration misses.
+- Fake-host scripts: Return is `text:0a`, Space `text:20`; `return` alone is no chord, only w/ ⌃⌥⌘. A view drawn w/
+  `FakeTextShaper` leaves no glyph runs in `UiTest.frames`: use `uiFrame(from:)` / `uiHandle(through:, as:)`.
+- Never assert on time: bound cost w/ an operation count on hostile inputs (`boundaryCost`, `Table.steps`). Budget spans
+  use thread CPU (`HandlerBudget.cpuNow()`): at load 30–70 a 4 ms frame reads 50–90 ms wall.
+- `bayan format --input-forms` (pin bumps, old branches) skips text that generators emit: fix their literals, run every
+  freshness check; `rg 'const [^ "]+: [^ "=]+ = ' tools` finds leftovers.
+- A cancelled `CancelSource` reports cancelled even inside `shield` (seen on 0.5.3): to test a generation check, let the
+  older job finish before starting the newer one.
+
+## 3. Native truth (cap 15)
+
+- `bayan test` & the fake host prove nothing about native pixels: before merging a control-layer change, run
+  scripts/ui-check-macos.sh or drive the real window (`--ui-script … --snapshot x.png`) & look at the PNG.
+- Transcripts can match while layout is wrong: `cmp` PNGs at every script step. Bisect by building the demo per commit
+  (~30 s) & `md5`-ing its snapshot. A golden that differs while window & snapshot agree was missed.
+- Run every screen-needing command via `bash scripts/with-screen.sh [--watching] <cmd>` (machine-wide lock; `--watching`
+  keeps windows off-screen). Bare, ui-check-macos.sh opens windows on the owner's screen.
+- Display asleep or screen locked → scaled clicks (`61.1 10.9` for `100 60`), "no line from the app in ~4500 ms". Check
+  `pmset -g assertions`, `pmset -g log | grep "Display is turned"` & the lock; wrap in `caffeinate -dimsu`.
+- A `runModal` panel can't be driven w/ the display asleep: keys posted to the pid reach an NSAlert, not a save panel
+  (remote view service). `CGWindowListCopyWindowInfo` by pid shows what's on screen when AX shows nothing.
+- Off-screen (`--watching`): `beginSheet:` moves the parent on-screen, a titled child brings one on, `runModal` centres,
+  AX won't grow below the screens; `screencapture -l` & hit-tests fail; `CGEventPostToPid` keys arrive.
+- `LAWH_DAMAGE_CHECK=1` redraws each damage-only frame whole & compares; a diff prints on stderr & the app exits 3 at
+  quit. Use it when touching recording, extents or damage (ui-check sets it).
+- ui-check: `wait:` in a native case breaks the window-vs-snapshot log check (real elapsed times): give frames w/
+  resizes. `--write` rewrites every golden it passes: restore the others w/ `git checkout --`.
+- Driver input is real: a press ≤ 3 pt from an edge or in a 12 pt bottom corner resizes the window (driver-check skips
+  such cases). Element frames are screen points: subtract the `role: "window"` element's x & y.
+- Synthetic `resize:` never enters AppKit's live-resize loop: test w/ a held drag (scripts/driver-resize-macos.sh).
+  Undrawn strips show only in a recording (scripts/ax/fling.swift, `LAWH_UNDRAWN=1`, `LAWH_SLOW_FRAME=1`).
+- Find leaks w/ `MallocStackLogging=1 leaks --atExit [--list] -- <bin …>`, grouped by last .byn frames; pools w/
+  `OBJC_DEBUG_MISSING_POOLS=YES`. perf-check's bytes per event include `--ui-script` parsing.
+- Profile before acting on a guess: `sample <pid> 4` on a `--ui-script` run of a few thousand keys (plain `bayan build`
+  has symbols); the suspected resize work was 4 of 1,423 samples. Check pixels w/ `--snapshot` + `cmp`.
+- Measure mac text behaviour w/ a ~20-line Swift `NSTextView` probe, don't reason about it.
+- Screen-timing editors: blinking carets & always-repainting windows never "hold still": make the caret solid, else stop
+  at the first frame (`ACT_FIRST=1`) & check the saved file.
+
+## 4. macOS / AppKit / CoreText (cap 10)
+
+- CoreText makes no typesetter (NULL) past ≈ 10,000 UTF-16 units (10,239 worked, 10,241 failed, macOS 26). The kit
+  shapes in `shapeChunk` (4,096-byte) pieces; any new CoreText path over user text must bound its input too.
+- Never pass text that may start w/ U+FEFF to a raw `CFStringCreateWithBytes`: it drops that BOM, shifting every index
+  by one. The kit uses `nativeStringOf`; `tools/native` builds from UTF-16 (`CFStringCreateWithCharacters`).
+- An ObjC method is a stateless `@exportC` fn added w/ `class_addMethod`: keep state on the object
+  (`objc_setAssociatedObject`), queue work for `poll`. A nil-able param is `c_void*?` in both, or it traps.
+- AppKit's live-resize loop runs inside `sendEvent:` until mouse-up, so a pull loop draws nothing then; the host resizes
+  per drag itself (`NativeHost.grab`/`follow`). Zones on macOS 26: 3 pt in from an edge, 10–12 pt bottom corner.
+- `postEvent:atStart:` of an application-defined event from a compute thread wakes the main thread's wait: 100/100
+  arrived, ~6 ms apart, worst 9.7 ms. Fiber timers don't shorten the AppKit wait; only a posted event does.
+- Never call `NSSharingServicePicker` or other tracking-loop UI from an unattended native run: it waits for the pointer.
+- ICU links from `libicucore` w/ Lawh's own `extern c` declarations under `comptime if Target.os is .macos`.
+
+## 5. Kit internals that cross files (cap 12)
+
+- Build a page as `ui.column(to: ui.root)`: the kit pads only `window > .column`. A growing column holding a scroll view
+  needs `min-block-size: 0` (a flex item's auto minimum is its content height).
+- A label's text is placed by its own paragraph's direction (`TextShaper.place`), not by `text-align` (parsed, never
+  applied) nor the parent's `direction`: keep labels at their own width; put extra columns out of flow.
+- `position: relative` paints after in-flow boxes: making a control positioned reorders demo transcripts
+  (testdata/demo/*.txt) w/o changing the picture.
+- `pipeline.setRuns` overwrites every run's colour w/ the node's ink: a multi-colour label calls `renderer.setRuns`
+  itself. Declare `setRects` bands as damage (`setDamage`) before they shrink, or old bands stay on screen.
+- A driven run idling after its script must present or call `Platform.keepFrame` every turn, or it never ends.
+- `kit.io` doesn't build for Windows: `kit.ui.control` must not import it (build-check's `windows-x64` build fails).
+- The kit places a grid's scroll bars (`uiGridPlace`), not `scrollView`/`list` CSS: an overlay-bar rule must name
+  `table > scrollBar` too. Grid parts are hidden probe nodes under `table` (`control-grid-node` counts them).
+- `overflow: hidden` clips at the padding box; a field's row label inherits `white-space: nowrap` from `textInput`.
+- Changing the gallery's layout moves tests/ui-fuzz.test.byn A6's planted-failure seed: pick one whose shrink has no
+  `wait:`.
+- Arrows move visually by default (decision 012): a test of logical moves sets `.logical` on its field (`setArrowStyle`)
+  & view (`arrowStyle`). By hand, W2 makes digits after Arabic AN: `15%` shows as `%15`.
+- Copying a reference engine copies its bugs (Chromium & Firefox arrows loop at a paragraph of the other direction):
+  check a held key's walk is monotone (tests/caret-walk.test.byn); time-limit each Playwright WebKit probe.
+
+## 6. Repo and worker workflow (cap 10)
+
+- After any scripted edit (sed, perl, python), read `git diff` before commit. Perl: `${1}115F`, not `$1115F`; never `|`
+  as delimiter on code containing `||`. This file lost a lesson that way.
+- `merge.conflictstyle` is `zdiff3`: hunks have a `||||||| <base>` section; a regex on `<<<<<<< … ======= … >>>>>>>`
+  alone leaves the base marker. Run `grep -F '|||||||'` after resolving.
+- Two branches adding `grammar` to package.byn leave two blocks (BYN3100): merge into one, union the words.
+- A union resolve of work/todo.md brings back lines a branch deleted: afterwards, grep for each side's removed lines.
+- Never switch branches in the main checkout while workers run; use `git worktree add /tmp/x -b <branch> dev`.
+- Gate commits on tests w/ `&&`, never `;`. Before a break-check, commit the fix (`git checkout --` drops it), remove
+  only the short-cut line & test each invalidation event of a cache separately.
+- Check a worker's claims (golden descriptions, expected values, "Neon reviewed it": pi workers have no Neon) before
+  committing them; a custom law summary ≠ the `laws-check.js --run` verdict (≈25 min: run it under `nohup`).
+- Never run size, stress or adversarial probes on mb1 (inputs < 1 KB, `timeout 30`): use a Linux host under
+  `systemd-run --user -p MemoryMax=4G`.
+- Midad vs a dirty Lawh worktree: drop `rev:` from the scratch copy's `Dep` (BYN2869) & symlink `.deps/lawh`.

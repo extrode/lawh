@@ -5,6 +5,8 @@
 # use:  bash scripts/linux-check.sh
 #       env: LAWH_LINUX_HOST (an ssh host name; else ~/.config/lawh/linux-host, kept out of the repo), LAWH_LINUX_BAYAN (default ~/opt/bayan-0.5.6/bayan),
 #            LAWH_LINUX_ZIG (dir holding zig, put first on PATH; default ~/opt/zig-x86_64-linux-0.17.0 on the host)
+# Bayān has no BAYAN_CC: it takes `zig cc` when zig is on PATH, else cc/clang/gcc (`bayan doctor` names it). The host
+# has no cc, hence the zig first on PATH; its RAM is shared, hence one bayan at a time under BAYAN_MAX_MEMORY.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 host=${LAWH_LINUX_HOST:-$(cat "$HOME/.config/lawh/linux-host" 2>/dev/null || true)}

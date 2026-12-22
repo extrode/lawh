@@ -14,8 +14,28 @@ Read this, then `docs/handoffs/2026-12-21-session-handoff.md` (still the base), 
 ## In flight
 Nothing. A8 (`uses fs` on `ITextViewSource`, BREAKING for `uiFrame`/`uiHandle` callers) is merged on dev 7ecc60b4, gates green (2782 tests, 36 laws), board marked done for Midad. Worker `lead-ol-kimicode-cobh`'s branch is stale (superset with stylesheet reverts): never merge it; delete `worker/*` branches and `~/.pi/workers/worktrees/lawh-lead-*` when convenient.
 
+**Group headers + icon view (plan 014) - IN PROGRESS:**
+- ✅ GridMode.icons added to enum
+- ✅ Icon view parameters in UiGrid (iconSize, iconSpacingHorizontal, iconSpacingVertical, iconLabelHeight)
+- ✅ Icon view geometry in GridGeometry (iconCellWidth, iconCellHeight, iconsPerRow, iconRow, iconColumn, iconRect, iconLabelRect, iconAt, iconRowStart, iconRowCount)
+- ✅ Public API: setGridMode, setIconSize, setIconSpacing, setIconLabelHeight
+- ✅ Group header rowKind support in GridWindow (rowKinds list, rowKind(), holdsGroup())
+- ✅ Group header rendering in grid-paint.byn (group, groupText in GridLook, groupHeader method)
+- ✅ Icon view painting (icons method in GridPainter)
+- ✅ Selection support for icon mode (treat .icons as row-based selection)
+- ✅ Fixed compilation errors (duplicate parameter labels, default parameter ordering)
+- ✅ Fixed iconAt hit-testing (no wrap into next row, RTL support)
+- ✅ Fixed iconRect/iconLabelRect for RTL using mirrored()
+- ✅ Fixed uiGridReveal and uiGridRowRect for icon mode
+- ✅ Fixed fillRow to preserve rowKinds for cached rows
+- ✅ Fixed fillIconRow to use geo.modelRowCount
+- ✅ Added icon mode virtualization support (iconsPerRow, iconRows tracking, ring sizing for model rows)
+- ⚠️ Needs: compilation verification, testing, group header horizontal scroll edge cases, incremental damage in icon mode
+- Plan: docs/plans/2026-12-21-014-grid-group-headers-icon-view.md
+- Neon reviews: Multiple rounds completed, critical and high priority issues addressed
+
 ## Next (0.3 plan order)
-1. Group headers + icon view in the grid (Dalil item 4).
+1. **Continue group headers + icon view** - verify compilation, test, fix issues.
 2. Multi-row edit; unified title bar / `setMaterial`.
 3. Midad: IME caret rect, driver gaps, CoreText advances.
 4. Small leftovers (handoff 1 list) + the span gaps above.
