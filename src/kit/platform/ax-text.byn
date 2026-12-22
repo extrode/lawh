@@ -1,0 +1,645 @@
+// Spec 018 T20a: the text of a text view as an assistive app reads it. AppKit asks inside a call that cannot reach the
+// app's text (018 plan, "AX and IME callbacks"), so the view pushes a mirror: the whole text up to 1 MB, else the part
+// around the viewport, with its line table, the selections and a few numbers. `PlatformAxText` is that mirror and gives
+// every answer; `PlatformAxTextUpdate` is what a frame changes in it, by range (`Platform.publishText`).
+//
+// The seam to the native side (T20b): the host's `publishText` hands each update to a `PlatformAxText` it keeps per
+// element (`apply`), its `LawhAxTextElement` methods return that value's answers, it posts `update.note` with
+// `userInfo`'s numbers, and it turns `takeMisses` into `ax miss` events. The fake platform does the same with
+// `Platform.publishedTexts`.
+//
+// Offsets an assistive app sees are UTF-16 units of the whole text; the mirror itself holds UTF-8 with, per row, where it
+// starts in both. Lines are display rows, numbered as if each line above the mirror were one row. A wrapped line that has
+// not been on screen counts as one row too: its breaks are not known until it is laid out.
+
+/// A range of UTF-16 units, or of bytes, `[start, end)`.
+public struct PlatformAxSpan {
+    public i64 start
+    public i64 end
+}
+
+/// Where a display row starts in the mirror: bytes and UTF-16 units from the mirror's start.
+public struct PlatformAxRow {
+    public i64 offset
+    public i64 unit
+}
+
+/// The first UTF-16 unit of source line `line`: one entry of the sampled table the lines outside the mirror are
+/// estimated from.
+public struct PlatformAxSample {
+    public i64 line
+    public i64 unit
+}
+
+/// One change of the mirror's text or line table (`PlatformAxTextUpdate.steps`), offsets in bytes from its start as the
+/// steps before it left it.
+public enum PlatformAxStepKind {
+    /// Bytes `[from, until)` become `bytes[first..past]`; the rows follow.
+    replace
+    /// The source line starting at `from` breaks at `breaks[first..past]` too (offsets from the mirror's start).
+    wrap
+    /// Every wrapped line is one row again.
+    unwrap
+}
+
+public struct PlatformAxStep {
+    public PlatformAxStepKind kind
+    public i64 from = 0
+    public i64 until = 0
+    public i64 first = 0
+    public i64 past = 0
+}
+
+/// The numbers beside the mirrored text; offsets are UTF-16 units of the whole text.
+public struct PlatformAxTextFacts {
+    /// AXNumberOfCharacters: the whole text's length, mirrored or not.
+    public i64 count = 0
+    /// Where the mirror starts, and the source line it starts in.
+    public i64 base = 0
+    public i64 baseLine = 0
+    /// The source line the mirror ends in.
+    public i64 lastLine = 0
+    /// Where the mirror's first row starts and its last row ends, when a very long line is cut by the mirror's edge.
+    public i64 headStart = 0
+    public i64 tailEnd = 0
+    /// AXInsertionPointLineNumber: the row of the primary caret.
+    public i64 insertionLine = 0
+    /// AXVisibleCharacterRange.
+    public PlatformAxSpan visible = PlatformAxSpan { start: 0, end: 0 }
+    /// The primary selection's index in `PlatformAxText.selections`.
+    public i64 primary = 0
+    /// The mirror row of `PlatformAxText.rects[0]`, and a row's height in points.
+    public i64 rectRow = 0
+    public f64 rowHeight = 0.0
+    /// The input method's marked text (NSTextInputClient's `markedRange`: it sits at the primary caret and is not in the
+    /// text), -1, -1 for none, and the selection inside it; the primary caret's box in window points, empty off screen.
+    public PlatformAxSpan marked = PlatformAxSpan { start: -1, end: -1 }
+    public PlatformAxSpan markedSelection = PlatformAxSpan { start: 0, end: 0 }
+    public PlatformRect caret = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+/// What changed, for VoiceOver to say (AXTextStateChangeType).
+public enum PlatformAxChange {
+    unknown
+    edit
+    selectionMove
+    selectionExtend
+}
+
+/// The kind of an edit (AXTextEditType).
+public enum PlatformAxEdit {
+    unknown
+    delete
+    insert
+    typing
+    cut
+    paste
+}
+
+/// Which way a selection went (AXTextSelectionDirection).
+public enum PlatformAxDirection {
+    unknown
+    beginning
+    end
+    previous
+    next
+    discontiguous
+}
+
+/// How far a selection went (AXTextSelectionGranularity).
+public enum PlatformAxGranularity {
+    unknown
+    character
+    word
+    line
+    paragraph
+    page
+    document
+    all
+}
+
+/// The numbers AppKit's user info carries for the kinds above (private in AppKit; WebKit and Chromium name the same ones).
+public struct PlatformAxCodes {
+    public static i64 change(PlatformAxChange kind) => kind == .edit ? 1 : (kind == .selectionMove ? 2 : (kind == .selectionExtend ? 3 : 0))
+    public static i64 edit(PlatformAxEdit kind) => kind == .delete ? 1 : (kind == .insert ? 2 : (kind == .typing ? 3 : (kind == .cut ? 5 : (kind == .paste ? 6 : 0))))
+    public static i64 direction(PlatformAxDirection kind) => kind == .beginning ? 1 : (kind == .end ? 2 : (kind == .previous ? 3 : (kind == .next ? 4 : (kind == .discontiguous ? 5 : 0))))
+    public static i64 granularity(PlatformAxGranularity kind) => kind == .character ? 1 : (kind == .word ? 2 : (kind == .line ? 3 : (kind == .paragraph ? 5 : (kind == .page ? 6 : (kind == .document ? 7 : (kind == .all ? 8 : 0))))))
+}
+
+/// The notifications a frame owes (R19a): at most one AXValueChanged and one AXSelectedTextChanged, with what VoiceOver
+/// needs to say the character, word or line passed.
+public struct PlatformAxTextNote {
+    public bool value = false
+    public bool selection = false
+    public PlatformAxEdit edit = PlatformAxEdit.unknown
+    public PlatformAxChange change = PlatformAxChange.unknown
+    public PlatformAxDirection direction = PlatformAxDirection.unknown
+    public PlatformAxGranularity granularity = PlatformAxGranularity.unknown
+
+    /// The user info of the AXValueChanged notification (`value`) or the AXSelectedTextChanged one, one "key number" each,
+    /// as AppKit's own text views send them.
+    public List<string> userInfo(bool value) uses alloc {
+        var made = List<string>()
+        if value {
+            made.append($"AXTextStateChangeType {PlatformAxCodes.change(.edit)}")
+            made.append($"AXTextEditType {PlatformAxCodes.edit(edit)}")
+            return made
+        }
+        made.append($"AXTextStateChangeType {PlatformAxCodes.change(change)}")
+        if change == .edit {
+            made.append($"AXTextEditType {PlatformAxCodes.edit(edit)}")
+        } else {
+            made.append($"AXTextSelectionDirection {PlatformAxCodes.direction(direction)}")
+            made.append($"AXTextSelectionGranularity {PlatformAxCodes.granularity(granularity)}")
+        }
+        return made
+    }
+}
+
+/// What one frame changes in the mirror of the text view published under `key` (`Platform.publishText`). A field that
+/// did not change says so, so a keystroke carries the typed bytes and a few numbers, never the text.
+public struct PlatformAxTextUpdate {
+    /// The view's publisher key (`Access.key`), as its `PlatformAxNode.key`.
+    public i64 key
+    /// The view stopped publishing its text (no assistive app any more): drop the mirror.
+    public bool gone = false
+    /// The mirror starts over from `bytes`; else `steps` change it.
+    public bool whole = false
+    public List<u8> bytes = List<u8>()
+    public List<i64> breaks = List<i64>()
+    public List<PlatformAxStep> steps = List<PlatformAxStep>()
+    public PlatformAxTextFacts facts = PlatformAxTextFacts {}
+    /// The selections (AXSelectedTextRanges) and the visible rows' boxes, window points from the content's top left.
+    public List<PlatformAxSpan> selections = List<PlatformAxSpan>()
+    public List<PlatformRect> rects = List<PlatformRect>()
+    /// The sampled line table, when `resampled`.
+    public bool resampled = false
+    public List<PlatformAxSample> samples = List<PlatformAxSample>()
+    public PlatformAxTextNote note = PlatformAxTextNote {}
+}
+
+/// The mirror of a text view's text, and the answers an assistive app gets from it. An ask outside the mirrored text gets
+/// the mirrored part or an estimate, and is noted (`takeMisses`): the view moves its mirror there on the next frame.
+public struct PlatformAxText {
+    public i64 key = -1
+    /// The mirrored text, UTF-8.
+    public List<u8> bytes = List<u8>()
+    /// Each mirrored row's start; the first is 0, 0.
+    public List<PlatformAxRow> rows = List<PlatformAxRow>()
+    public PlatformAxTextFacts facts = PlatformAxTextFacts {}
+    public List<PlatformAxSpan> selections = List<PlatformAxSpan>()
+    public List<PlatformRect> rects = List<PlatformRect>()
+    public List<PlatformAxSample> samples = List<PlatformAxSample>()
+    /// The last update's notifications.
+    public PlatformAxTextNote note = PlatformAxTextNote {}
+    /// The mirrored text's length in UTF-16 units.
+    public i64 units = 0
+    /// Times the mirror started over, and bytes `apply` was given in all: what an edit costs.
+    public i64 rebuilds = 0
+    public i64 received = 0
+    List<PlatformAxSpan> misses = List<PlatformAxSpan>()
+
+    // ---- updates ----
+
+    /// Brings the mirror up to `update`.
+    public void apply(ref this, ref PlatformAxTextUpdate update) uses alloc {
+        key = update.key
+        received += update.bytes.length
+        if update.whole {
+            reset(update.bytes.span)
+        }
+        for s in update.steps {
+            if s.kind == .replace {
+                replace(s.from, until: s.until, by: update.bytes[s.first..s.past])
+            } else if s.kind == .wrap {
+                wrap(s.from, at: update.breaks[s.first..s.past])
+            } else {
+                unwrap()
+            }
+        }
+        facts = update.facts
+        selections = update.selections.copy()
+        rects = update.rects.copy()
+        samples = update.samples.copy() if update.resampled
+        note = update.note
+    }
+
+    /// Starts over with `text`: its rows are its lines.
+    public void reset(ref this, ReadOnlySpan<u8> text) uses alloc {
+        bytes = List<u8>()
+        bytes.appendAll(text)
+        rows = List<PlatformAxRow>()
+        rows.append(PlatformAxRow { offset: 0, unit: 0 })
+        units = addRows(text, at: 0, by: 0)
+        rebuilds += 1
+    }
+
+    /// Replaces bytes `[from, until)` with `text` and mends the rows: the lines in it, and the lines it touches, which
+    /// are one row until the view gives their breaks again.
+    public void replace(ref this, i64 from, until i64 until, by ReadOnlySpan<u8> text) uses alloc {
+        let unit = unitAt(from)
+        let removed = PlatformAxText.unitsIn(bytes[from..until])
+        var made = List<u8>()
+        made.reserve(bytes.length - (until - from) + text.length)
+        made.appendAll(bytes[0..from])
+        made.appendAll(text)
+        made.appendAll(bytes[until..])
+        // Rows up to `from`, less the breaks inside the touched line.
+        var keep = rowAt(from) + 1
+        while keep > 1 && bytes[rows[keep - 1].offset - 1] != 10 {
+            keep -= 1
+        }
+        // Rows after `until`, less the breaks of the line that goes on past it.
+        var after = keep
+        while after < rows.length && (rows[after].offset <= until || bytes[rows[after].offset - 1] != 10) {
+            after += 1
+        }
+        let old = rows.take()
+        rows = List<PlatformAxRow>()
+        rows.reserve(old.length + 8)
+        rows.appendAll(old[0..keep])
+        let added = addRows(text, at: from, by: unit)
+        let byteShift = text.length - (until - from)
+        let unitShift = added - removed
+        for k in after..old.length {
+            rows.append(PlatformAxRow { offset: old[k].offset + byteShift, unit: old[k].unit + unitShift })
+        }
+        bytes = move made
+        units += unitShift
+    }
+
+    /// Appends the row starts after each "\n" of `text`, which starts at byte `at` and unit `unit`; its length in units.
+    i64 addRows(ref this, ReadOnlySpan<u8> text, at i64 at, by i64 unit) uses alloc {
+        var i64 n = 0
+        for i in 0..text.length {
+            let c = text[i]
+            if c < 0x80 {
+                n += 1
+                rows.append(PlatformAxRow { offset: at + i + 1, unit: unit + n }) if c == 10
+            } else if c >= 0xC0 {
+                n += c >= 0xF0 ? 2 : 1
+            }
+        }
+        return n
+    }
+
+    /// Breaks the line starting at byte `start` into rows at `breaks` (ascending) in place of the breaks it has.
+    public void wrap(ref this, i64 start, at ReadOnlySpan<i64> breaks) uses alloc {
+        let first = rowAt(start) + 1
+        let past = lineEnd(from: first)
+        let old = rows.take()
+        rows = List<PlatformAxRow>()
+        rows.reserve(old.length + breaks.length)
+        rows.appendAll(old[0..first])
+        var last = old[first - 1]
+        for b in breaks {
+            continue if b <= last.offset || b >= bytes.length
+            last = PlatformAxRow { offset: b, unit: last.unit + PlatformAxText.unitsIn(bytes[last.offset..b]) }
+            rows.append(last)
+        }
+        rows.appendAll(old[past..])
+    }
+
+    /// Whether the line starting at byte `start` breaks into rows exactly at `breaks`.
+    public bool isWrapped(i64 start, at ReadOnlySpan<i64> breaks) {
+        let first = rowAt(start) + 1
+        return false if lineEnd(from: first) - first != breaks.length
+        for k in 0..breaks.length {
+            return false if rows[first + k].offset != breaks[k]
+        }
+        return true
+    }
+
+    /// Makes every line one row.
+    public void unwrap(ref this) uses alloc {
+        let old = rows.take()
+        rows = List<PlatformAxRow>()
+        for k in 0..old.length {
+            rows.append(old[k]) if k == 0 || bytes[old[k].offset - 1] == 10
+        }
+    }
+
+    /// The first row at or after `row` that starts a line; the number of rows for none.
+    i64 lineEnd(from i64 row) {
+        var k = row
+        while k < rows.length && bytes[rows[k].offset - 1] != 10 {
+            k += 1
+        }
+        return k
+    }
+
+    // ---- offsets ----
+
+    /// The UTF-16 units of `text`: one per character, two past U+FFFF. A stray byte in the middle of none counts none.
+    public static i64 unitsIn(ReadOnlySpan<u8> text) {
+        var i64 n = 0
+        for c in text {
+            if (c & 0xC0) != 0x80 {
+                n += c >= 0xF0 ? 2 : 1
+            }
+        }
+        return n
+    }
+
+    /// The row holding byte `at` of the mirror.
+    public i64 rowAt(i64 at) {
+        var i64 lo = 0
+        var hi = rows.length - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if rows[mid].offset <= at { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
+    }
+
+    /// The row holding unit `at` of the mirror.
+    i64 rowOfUnit(i64 at) {
+        var i64 lo = 0
+        var hi = rows.length - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if rows[mid].unit <= at { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
+    }
+
+    /// The bytes and units of row `r`.
+    PlatformAxRow sizeOf(i64 r) {
+        let end = r + 1 < rows.length ? rows[r + 1] : PlatformAxRow { offset: bytes.length, unit: units }
+        return PlatformAxRow { offset: end.offset - rows[r].offset, unit: end.unit - rows[r].unit }
+    }
+
+    /// Byte `at` of the mirror as a unit of the mirror.
+    public i64 unitAt(i64 at) {
+        return 0 if rows.length == 0
+        let r = rowAt(at)
+        let size = sizeOf(r)
+        // One byte per unit: nothing to count.
+        return rows[r].unit + at - rows[r].offset if size.offset == size.unit
+        return rows[r].unit + PlatformAxText.unitsIn(bytes[rows[r].offset..at])
+    }
+
+    /// Unit `at` of the mirror as a byte of it; inside a surrogate pair, the pair's character.
+    public i64 byteAt(i64 at) {
+        return 0 if rows.length == 0 || at <= 0
+        return bytes.length if at >= units
+        let r = rowOfUnit(at)
+        let size = sizeOf(r)
+        return rows[r].offset + at - rows[r].unit if size.offset == size.unit
+        var n = rows[r].unit
+        var i = rows[r].offset
+        while i < bytes.length {
+            let c = bytes[i]
+            if (c & 0xC0) != 0x80 {
+                let w = c >= 0xF0 ? i64(2) : i64(1)
+                return i if n + w > at
+                n += w
+            }
+            i += 1
+        }
+        return bytes.length
+    }
+
+    /// Whether units `[start, end)` of the whole text are all mirrored.
+    public bool holds(i64 start, until i64 end) => start >= facts.base && end <= facts.base + units
+
+    // ---- answers ----
+
+    /// The number of the mirror's first row.
+    i64 rowBase => facts.baseLine
+
+    /// Notes that units `[start, start + length)` were asked and are not all mirrored.
+    void miss(ref this, i64 start, by i64 length) uses alloc {
+        // One ask is enough to move the mirror; a client that asks a thousand times queues no more.
+        return if misses.length >= 4
+        misses.append(PlatformAxSpan { start: start, end: start + length })
+    }
+
+    /// The ranges asked outside the mirror since the last call, for `ax miss` events.
+    public List<PlatformAxSpan> takeMisses(ref this) => misses.take()
+
+    /// Whether a range was asked outside the mirror since `takeMisses`.
+    public bool hasMisses => misses.length > 0
+
+    /// AXLineForIndex: the row holding unit `index`. Outside the mirror an estimate from the sampled lines.
+    public i64 lineFor(ref this, i64 index) uses alloc {
+        let at = clamp(index)
+        return rowBase + rowOfUnit(at - facts.base) if holds(at, until: at)
+        return rowBase if at >= facts.headStart && at < facts.base
+        return rowBase + rows.length - 1 if at > facts.base && at < facts.tailEnd
+        miss(at, by: 0)
+        if at < facts.base {
+            let l = sampledLine(at)
+            return l < rowBase ? l : (rowBase > 0 ? rowBase - 1 : i64(0))
+        }
+        let past = sampledLine(at) - facts.lastLine
+        return rowBase + rows.length - 1 + (past < 1 ? 1 : past)
+    }
+
+    /// AXRangeForLine: the units of row `number`, its line end included; 0, 0 for no such row. Outside the mirror an
+    /// estimate from the sampled lines.
+    public PlatformAxSpan rangeOfLine(ref this, i64 number) uses alloc {
+        let r = number - rowBase
+        if r >= 0 && r < rows.length {
+            let start = r == 0 ? facts.headStart : facts.base + rows[r].unit
+            let end = r + 1 < rows.length ? facts.base + rows[r + 1].unit : facts.tailEnd
+            return PlatformAxSpan { start: start, end: end }
+        }
+        return PlatformAxSpan { start: 0, end: 0 } if number < 0 || samples.length == 0
+        let l = r < 0 ? number : number - rowBase - rows.length + 1 + facts.lastLine
+        let start = sampledUnit(l)
+        return PlatformAxSpan { start: 0, end: 0 } if start >= facts.count
+        let next = sampledUnit(l + 1)
+        let span = PlatformAxSpan { start: start, end: next > start ? next : start }
+        miss(span.start, by: span.end - span.start)
+        return span
+    }
+
+    /// AXStringForRange: appends the mirrored part of units `[start, start + length)` to `made`, as UTF-16 (what
+    /// `NSString` takes; half a pair comes as asked).
+    public void appendUnits(ref this, from i64 start, by i64 length, to ref List<u16> made) uses alloc {
+        let lo = clamp(start)
+        let hi = clamp(start + (length < 0 ? 0 : length))
+        miss(lo, by: hi - lo) if !holds(lo, until: hi)
+        let from = lo < facts.base ? i64(0) : lo - facts.base
+        let until = hi - facts.base < units ? hi - facts.base : units
+        return if until <= from
+        var i = byteAt(from)
+        var n = unitAt(i)
+        while n < until && i < bytes.length {
+            let c = PlatformAxText.scalar(bytes.span, at: i)
+            if c.code >= 0x10000 {
+                made.append(u16(0xD800 + ((c.code - 0x10000) >> 10))) if n >= from
+                made.append(u16(0xDC00 + ((c.code - 0x10000) & 0x3FF))) if n + 1 >= from && n + 1 < until
+                n += 2
+            } else {
+                made.append(u16(c.code)) if n >= from
+                n += 1
+            }
+            i = c.next
+        }
+    }
+
+    /// `appendUnits` as a string, for tests and tools; half a pair is U+FFFD.
+    public string text(ref this, from i64 start, by i64 length) uses alloc {
+        var got = List<u16>()
+        appendUnits(from: start, by: length, to: ref got)
+        var made = List<u8>()
+        var i64 i = 0
+        while i < got.length {
+            var c = i64(got[i])
+            if c >= 0xD800 && c < 0xDC00 && i + 1 < got.length && got[i + 1] >= 0xDC00 && got[i + 1] < 0xE000 {
+                c = 0x10000 + ((c - 0xD800) << 10) + i64(got[i + 1]) - 0xDC00
+                i += 1
+            } else if c >= 0xD800 && c < 0xE000 {
+                c = 0xFFFD
+            }
+            PlatformAxText.encode(c, to: ref made)
+            i += 1
+        }
+        return Utf8.tryDecode(made.span) ?? ""
+    }
+
+    /// AXSelectedText: the mirrored part of the primary selection.
+    public string selectedText(ref this) uses alloc {
+        return "" if facts.primary < 0 || facts.primary >= selections.length
+        let s = selections[facts.primary]
+        return text(from: s.start, by: s.end - s.start)
+    }
+
+    /// AXBoundsForRange: the box around the rows units `[start, start + length)` touch, window points. Rows on screen give
+    /// their own boxes; the others are placed by their distance in rows, and outside the mirror by the estimate.
+    public PlatformRect bounds(ref this, from i64 start, by i64 length) uses alloc {
+        let none = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        return none if rects.length == 0
+        let first = lineFor(start)
+        let last = length > 0 ? lineFor(start + length - 1) : first
+        let a = boxOf(first)
+        let b = boxOf(last)
+        var x = a.x < b.x ? a.x : b.x
+        var right = a.x + a.w > b.x + b.w ? a.x + a.w : b.x + b.w
+        // The rows between may be wider than the first and the last.
+        for k in 0..rects.length {
+            let n = rowBase + facts.rectRow + k
+            continue if n <= first || n >= last
+            x = rects[k].x if rects[k].x < x
+            right = rects[k].x + rects[k].w if rects[k].x + rects[k].w > right
+        }
+        return PlatformRect { x: x, y: a.y, w: right - x, h: b.y + b.h - a.y }
+    }
+
+    /// Row `number`'s box: its own on screen, else the nearest one's moved by the rows between.
+    PlatformRect boxOf(i64 number) {
+        let k = number - rowBase - facts.rectRow
+        let near = k < 0 ? i64(0) : (k >= rects.length ? rects.length - 1 : k)
+        var r = rects[near]
+        r.y += f64(k - near) * facts.rowHeight
+        return r
+    }
+
+    /// AXRangeForPosition: the character under window point (`x`, `y`), held to the rows on screen. Its place along the
+    /// row is by share of the row's width: exact in a fixed-width font, near in others.
+    public PlatformAxSpan rangeAt(ref this, f64 x, by f64 y) uses alloc {
+        return PlatformAxSpan { start: 0, end: 0 } if rects.length == 0 || rows.length == 0
+        var k = i64(0)
+        while k + 1 < rects.length && y >= rects[k].y + rects[k].h {
+            k += 1
+        }
+        let r = facts.rectRow + k
+        return PlatformAxSpan { start: 0, end: 0 } if r >= rows.length
+        var n = sizeOf(r).unit
+        // The line end takes no width.
+        while n > 0 {
+            let c = bytes[byteAt(rows[r].unit + n - 1)]
+            break if c != 10 && c != 13
+            n -= 1
+        }
+        return PlatformAxSpan { start: facts.base + rows[r].unit, end: facts.base + rows[r].unit } if n == 0 || rects[k].w <= 0.0
+        var at = i64((x - rects[k].x) / rects[k].w * f64(n))
+        at = at < 0 ? 0 : (at >= n ? n - 1 : at)
+        let b = byteAt(rows[r].unit + at)
+        let start = unitAt(b)
+        return PlatformAxSpan { start: facts.base + start, end: facts.base + start + (bytes[b] >= 0xF0 ? 2 : 1) }
+    }
+
+    /// AXStyleRangeForIndex: the run of one style around unit `index`. The mirror carries no styles yet: all of it.
+    public PlatformAxSpan styleRange(ref this, i64 index) uses alloc {
+        let at = clamp(index)
+        miss(at, by: 0) if !holds(at, until: at)
+        return PlatformAxSpan { start: facts.base, end: facts.base + units }
+    }
+
+    /// `index` inside the whole text.
+    i64 clamp(i64 index) => index < 0 ? 0 : (index > facts.count ? facts.count : index)
+
+    /// The source line of unit `at`, between the samples around it by proportion: off by less than their distance.
+    i64 sampledLine(i64 at) {
+        return 0 if samples.length < 2
+        var i64 lo = 0
+        var hi = samples.length - 2
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if samples[mid].unit <= at { lo = mid } else { hi = mid - 1 }
+        }
+        let a = samples[lo]
+        let b = samples[lo + 1]
+        return a.line if b.unit <= a.unit
+        return a.line + i64(f64(at - a.unit) / f64(b.unit - a.unit) * f64(b.line - a.line))
+    }
+
+    /// The first unit of source line `line`, by proportion as `sampledLine`.
+    i64 sampledUnit(i64 line) {
+        return 0 if samples.length < 2 || line <= 0
+        var i64 lo = 0
+        var hi = samples.length - 2
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if samples[mid].line <= line { lo = mid } else { hi = mid - 1 }
+        }
+        let a = samples[lo]
+        let b = samples[lo + 1]
+        return b.unit if line >= b.line || b.line <= a.line
+        return a.unit + i64(f64(line - a.line) / f64(b.line - a.line) * f64(b.unit - a.unit))
+    }
+
+    /// The character at byte `at` of `b` and the byte after it; U+FFFD for bytes that are not UTF-8, with as many units as
+    /// `unitsIn` counts for them.
+    static (i64 code, i64 next) scalar(ReadOnlySpan<u8> b, at i64 at) {
+        let c = i64(b[at])
+        return (code: c, next: at + 1) if c < 0x80
+        let i64 n = c >= 0xF0 ? 4 : (c >= 0xE0 ? 3 : (c >= 0xC0 ? 2 : 1))
+        var next = at + 1
+        var code = n == 4 ? c & 7 : (n == 3 ? c & 15 : c & 31)
+        while next < b.length && next < at + n && (b[next] & 0xC0) == 0x80 {
+            code = code * 64 + i64(b[next] & 0x3F)
+            next += 1
+        }
+        let good = next == at + n && n > 1
+        // The next character starts at the next lead byte.
+        while next < b.length && (b[next] & 0xC0) == 0x80 {
+            next += 1
+        }
+        // Four bytes are two units even when they say nothing a pair can.
+        return (code: good && code >= 0x10000 && code < 0x110000 ? code : 0x1FFFD, next: next) if n == 4
+        return (code: good && !(code >= 0xD800 && code < 0xE000) ? code : 0xFFFD, next: next)
+    }
+
+    /// Appends character `code` to `made` as UTF-8.
+    static void encode(i64 code, to ref List<u8> made) uses alloc {
+        if code < 0x80 {
+            made.append(u8(code))
+        } else if code < 0x800 {
+            made.append(u8(0xC0 | (code >> 6)))
+            made.append(u8(0x80 | (code & 63)))
+        } else if code < 0x10000 {
+            made.append(u8(0xE0 | (code >> 12)))
+            made.append(u8(0x80 | ((code >> 6) & 63)))
+            made.append(u8(0x80 | (code & 63)))
+        } else {
+            made.append(u8(0xF0 | (code >> 18)))
+            made.append(u8(0x80 | ((code >> 12) & 63)))
+            made.append(u8(0x80 | ((code >> 6) & 63)))
+            made.append(u8(0x80 | (code & 63)))
+        }
+    }
+}

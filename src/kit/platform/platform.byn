@@ -95,7 +95,8 @@ public enum EventKind {
     swipe
     /// An assistive app acted on a published element (spec 017 R33): `key` `select` (it set AXSelected or
     /// AXSelectedRows), `focus` (AXFocused) or `show` (AXScrollToVisible), `source` the element's publisher key.
-    /// Line `ax <key> <source>`.
+    /// Line `ax <key> <source>`. `miss`: it asked a text view for text outside the part mirrored for it (spec 018 R19):
+    /// `x` the first UTF-16 unit asked, `y` how many; line `ax miss <source> <start> <length>`.
     ax
     /// The OS asked the app to open files (macOS `application:openURLs:`: a double click or Open With in Finder, a drop
     /// on the Dock icon, `open -b <id> <path>…`): `text` their paths, a zero byte between two (read them with `PlatformEvent.files`). Files that
@@ -249,7 +250,7 @@ public struct PlatformEvent {
             case .dragEnd: return $"drag end {PlatformDrag.word(ops)}"
             case .menu: return $"menu {key}"
             case .swipe: return $"swipe {key}"
-            case .ax: return $"ax {key} {source}"
+            case .ax: return key == "miss" ? $"ax miss {source} {i64(x)} {i64(y)}" : $"ax {key} {source}"
             case .openFiles: return $"open-files {platformHex(text)}"
         }
     }
@@ -424,6 +425,9 @@ public interface IPlatformHost {
     void publish(ref this, List<PlatformAxNode> nodes, by ReadOnlySpan<i64> order) uses alloc
     /// `Platform.axActive`: whether VoiceOver or another assistive app is on.
     bool axActive(ref this)
+    /// `Platform.publishText`. The macOS host keeps nothing yet (spec 018 T20b): it is to `apply` each update to a
+    /// `PlatformAxText` per element, whose answers its text element's methods return.
+    void publishText(ref this, ref PlatformAxTextUpdate update) uses alloc {}
     /// `Platform.wantTicks` and `Platform.wakeIn` (`seconds` from now).
     void wantTicks(ref this, bool on)
     void wakeIn(ref this, f64 seconds)
@@ -538,6 +542,8 @@ public struct Platform {
     public List<string> calls
     /// The tree last given to `publish` without a channel, for tests (not in `calls`: traces would change).
     public List<PlatformAxNode> published
+    /// The text mirrors `publishText` keeps without a host, one per text view that publishes its text.
+    public List<PlatformAxText> publishedTexts = List<PlatformAxText>()
     /// The trees `publish` gave the window. The fake backend stands for a window with no channel: it counts them too
     /// and keeps the last in `published`, so a test sees `publish` take the window's way without a driver.
     public i64 windowTrees = 0
@@ -615,7 +621,7 @@ public struct Platform {
     /// reads the link (a live platform is a fake). Every field must be listed here and in `attach`.
     public Platform detach(ref this) uses alloc {
         let was = Platform { backend: backend, input: input.take(), pos: pos, filled: filled, feed: feed.take(), fed: fed,
-                             events: events.take(), nextIndex: nextIndex, calls: calls.take(), published: published.take(),
+                             events: events.take(), nextIndex: nextIndex, calls: calls.take(), published: published.take(), publishedTexts: publishedTexts.take(),
                              windowTrees: windowTrees, fakeAxActive: fakeAxActive, logEvents: logEvents, tracing: tracing, inputTraced: inputTraced,
                              pending: pending.take(), presents: presents, framesKept: framesKept, host: host.take(),
                              general: general, primarySelection: primarySelection, boardBytes: boardBytes.take(),
@@ -643,6 +649,7 @@ public struct Platform {
         nextIndex = f.nextIndex
         calls = f.calls.take()
         published = f.published.take()
+        publishedTexts = f.publishedTexts.take()
         windowTrees = f.windowTrees
         fakeAxActive = f.fakeAxActive
         logEvents = f.logEvents
@@ -805,6 +812,53 @@ public struct Platform {
             }
         }
         published = move nodes
+        // A view gone from the tree takes its text along.
+        var i = publishedTexts.length - 1
+        while i >= 0 {
+            var found = false
+            for n in published {
+                found = found || n.key == publishedTexts[i].key
+            }
+            publishedTexts.remove(from: i, until: i + 1) if !found
+            i -= 1
+        }
+    }
+
+    /// Brings the text an assistive app reads from a text view up to `update` (spec 018 R19): the frame's difference, not
+    /// the text. Call it only while `axActive`; `PlatformAxText` gives the answers. Without a host the mirrors are kept
+    /// in `publishedTexts`, and an ask outside one comes as an `ax miss` event, as a window's does.
+    public void publishText(ref this, ref PlatformAxTextUpdate update) uses alloc {
+        if hostWindow() {
+            if let h = host {
+                h.publishText(ref update)
+            }
+            return
+        }
+        for i in 0..publishedTexts.length {
+            continue if publishedTexts[i].key != update.key
+            if update.gone {
+                publishedTexts.remove(from: i, until: i + 1)
+            } else {
+                publishedTexts[i].apply(ref update)
+            }
+            return
+        }
+        return if update.gone
+        var made = PlatformAxText {}
+        made.apply(ref update)
+        publishedTexts.append(move made)
+    }
+
+    /// Posts an `ax miss` event for each range asked outside a mirror in `publishedTexts`.
+    void postMisses(ref this) uses alloc {
+        for i in 0..publishedTexts.length {
+            continue if !publishedTexts[i].hasMisses
+            let key = publishedTexts[i].key
+            let asked = publishedTexts[i].takeMisses()
+            for a in asked {
+                post(PlatformEvent { kind: .ax, key: "miss", source: key, x: f64(a.start), y: f64(a.end - a.start) })
+            }
+        }
     }
 
     void emit(ref this, string line) uses alloc, console {
@@ -1817,6 +1871,7 @@ public struct Platform {
     /// `quit` at the end of input.
     public PlatformEvent nextEvent(ref this) uses alloc, console, suspend {
         var e = PlatformEvent { kind: .wake }
+        postMisses() if publishedTexts.length > 0
         if head < posted.length {
             e = hung() ? PlatformEvent { kind: .quit } : takePosted()
         } else {
@@ -2027,6 +2082,10 @@ public PlatformEvent? platformEvent(string line) uses alloc {
     }
     if f.length == 3 && f[0] == "ax" && (f[1] == "select" || f[1] == "focus" || f[1] == "show") {
         return PlatformEvent { kind: .ax, key: f[1], source: platformInt(f[2], for: "element key") }
+    }
+    if f.length == 5 && f[0] == "ax" && f[1] == "miss" {
+        return PlatformEvent { kind: .ax, key: "miss", source: platformInt(f[2], for: "element key"),
+                               x: f64(platformInt(f[3], for: "start")), y: f64(platformInt(f[4], for: "length")) }
     }
     return PlatformEvent { kind: .menu, key: line[5..] } if f.length >= 2 && f[0] == "menu" && line.startsWith("menu ")
     if f.length == 3 && f[0] == "drag" && f[1] == "end" {

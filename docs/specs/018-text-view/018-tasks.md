@@ -145,7 +145,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   by hand (the r2 probe cannot drive an IME, lessons 2026-12-18: select the source from an LSUIElement app), dead
   keys, Press-and-Hold, the candidate window at the caret, the committed text in the source and the saved demo
   file. Proves R15–R17 natively, L047 natively.
-- [ ] T20a The AX mirror, headless: the text capability in `PlatformAxNode` (AXNumberOfCharacters,
+- [x] T20a The AX mirror, headless: the text capability in `PlatformAxNode` (AXNumberOfCharacters,
   AXSelectedTextRanges, AXInsertionPointLineNumber, AXVisibleCharacterRange, AXPlaceholderValue, the search
   subrole), AXSelectedTextChanged and AXValueChanged with VoiceOver's user-info keys; `textview-access.byn` builds
   the mirror (text, base, row starts and rects, line samples, IME fields), updates it per `TextChange`, re-centers
@@ -157,8 +157,23 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
     only the mirrored part, an `axMiss` is queued, and after one frame the same asks are exact; AXNumberOfCharacters
     is the full UTF-16 length throughout; typing updates the mirror by range, not rebuild.
   Proves R18, R19, R19a, L052 (inside the mirror; outside after the `axMiss` frame).
+  - **Done** (`src/kit/platform/ax-text.byn` `PlatformAxText`: the mirror and every answer, here so the macOS host can use
+    them; `textview-access.byn` `TextAccess`: builds it, updates it per `TextChange`, moves it;
+    `tests/control-textview-access.test.byn`). `Platform.publishText(ref PlatformAxTextUpdate)` carries each frame's
+    difference; the fake keeps the mirrors in `publishedTexts` and turns an ask outside one into the event
+    `ax miss <key> <start> <length>`, which `uiHandle` takes. Nothing is built while `Platform.axActive()` is false.
+    Every view is mirrored, not only the focused one. Lines are sampled at most 1,024 apart. The placeholder and the
+    search subrole come from `ui.setAccess(view, to: AxCaps { placeholder:, search: })`.
+    Fake host, safe build: first mirror 6 ms at 1 MB (whole), 2 ms at 200 MB (400 KB); a key frame costs 0.1 ms more
+    than with no assistive app; a still frame nothing.
+  - **Limits:** a wrapped line counts as one row until it has been on screen (its breaks need layout), so with wrap on
+    line numbers below it grow as it is first shown; AXBoundsForRange gives whole rows and AXRangeForPosition a place by
+    share of the row's width; AXStyleRangeForIndex is the whole mirror until T15's styles are in it.
 - [ ] T20b **screen** AX in the host: P8 step 7 and the element subclass (shared with 017 T23a; build it once)
-  answering from the window store T20a fills; axprobe reads value, line for index, range for line, string and
+  answering from the window store T20a fills (`NativeHost.publishText`, a no-op today: `apply` each update to a
+  `PlatformAxText` per element key, return its answers, post `update.note` with `userInfo`'s keys, queue `takeMisses` as
+  `ax miss`; check the user-info numbers against VoiceOver; `axClientSeen` is only noticed by an element that already has
+  the text capability, so a client other than VoiceOver needs the text class on every text view); axprobe reads value, line for index, range for line, string and
   bounds for range on the demo, inside and outside the mirror of a 200 MB file; mirror update ≤ 0.3 ms per key on
   1 MB, re-center ≤ 2 ms. Then the VoiceOver hands-on (spec "Hands-on" 2) against TextEdit, including read-all past
   the mirror's edge. Proves R18–R19b natively; closes the r2 `ax` row (`value_chars > 0`, caret line right). Not

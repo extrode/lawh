@@ -1,0 +1,685 @@
+import kit.platform
+import kit.ui.access
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.text
+
+// Spec 018 T20a: what a text view tells an assistive app. While one is on (`Platform.axActive`), each view keeps a mirror
+// of its text (`PlatformAxText`: all of it up to 1 MB, else the part around the viewport) and after each frame that
+// changed something sends the platform the difference (`Platform.publishText`); the node says the rest (role, selection,
+// length, `AxLines.mirrored`). With none on a view keeps and builds nothing (`UiTextView.access` stays empty).
+//
+// - An edit costs its own bytes: `Ui.textChanged` notes the changes, the frame replaces those ranges. Changes reported in
+//   several calls between two frames are first joined into the one range that covers them.
+// - The mirror moves (starts over) when the viewport scrolls out of its middle half, or an assistive app asked outside it
+//   (`EventKind.ax` with key `miss`, which `uiHandle` brings here). After such an ask it stays there until the viewport
+//   moves again.
+// - Lines are display rows; a wrapped line's breaks come from the viewport as it is laid out. Lines never on screen count
+//   as one row: laying out 4,000 rows for each move of the mirror would cost a frame many times over.
+// - Outside the mirror lines are estimated from the first UTF-16 unit of every 1,024th source line, shifted through a
+//   single edit and read again for many at once.
+// - A source with no UTF-16 sums (`utf16Of` -1) is counted here, byte by byte: fine up to 1 MB, as the source's doc says.
+//
+// The input method's fields (marked range, caret box) are in the mirror for T19, but only while an assistive app is on:
+// T19 must push them itself otherwise.
+
+/// The longest text mirrored whole, and the most a mirror ever holds: 1 MB.
+const i64 axWholeLimit = 1048576
+/// The most a mirror of a longer text starts with, so typing in it has room before it must start over.
+const i64 axWindowSize = 983040
+/// The rows mirrored above and below the viewport.
+const i64 axWindowRows = 2000
+/// The source lines between two samples.
+const i64 axSampleLines = 1024
+/// How far down the viewport the mirror's middle-half check looks: a few very long lines are longer than any mirror.
+const i64 axWindowLook = 131072
+
+/// A text view's mirror and what the next frame owes it.
+struct TextAccess {
+    PlatformAxText mirror = PlatformAxText {}
+    bool built = false
+    /// The mirror's first byte in the source, and the source as last mirrored.
+    i64 base = 0
+    i64 length = 0
+    i64 lineCount = 0
+    u64 revision = 0
+    /// The view's frame last looked at (`UiTextView.painted`).
+    i64 seen = -1
+    /// The wrap and font the rows were broken for.
+    bool wrapped = false
+    f64 width = 0.0
+    f64 size = 0.0
+    /// The first byte on screen, and where the viewport was when the mirror last followed it.
+    i64 top = 0
+    i64 bottom = 0
+    /// How near the mirror's start and end the viewport may come: half its distance when the mirror was made.
+    i64 roomUp = 0
+    i64 roomDown = 0
+    /// Changes since the last frame, in the mirrored text's coordinates, and whether there are any.
+    List<TextChange> noted = List<TextChange>()
+    bool changed = false
+    /// The bytes each sample stands at (`mirror.samples`).
+    List<i64> sampledAt = List<i64>()
+    /// The units an assistive app asked outside the mirror, -1 for none.
+    i64 asked = -1
+    i64 askedLength = 0
+    /// What moved the selection and edited the text since the last frame.
+    PlatformAxTextNote intent = PlatformAxTextNote {}
+
+    /// Notes `changes` of one `Ui.textChanged`.
+    void note(ref this, ReadOnlySpan<TextChange> changes) uses alloc {
+        if !changed {
+            noted.clear()
+            noted.appendAll(changes)
+            changed = true
+            return
+        }
+        // Two reports: the first's coordinates are gone, so both become one range that covers them.
+        var c = TextAccess.cover(noted.span)
+        for i in 0..changes.length {
+            // Within one report offsets are the text's before it: later ones stand after the earlier ones' growth.
+            var shift = i64(0)
+            for j in 0..i {
+                shift += changes[j].newLength - (changes[j].oldUntil - changes[j].start)
+            }
+            let start = changes[i].start + shift
+            let until = changes[i].oldUntil + shift
+            let end = c.start + c.newLength
+            let past = until > end ? until - end : i64(0)
+            let from = start < c.start ? start : c.start
+            let grown = (until > end ? until : end) + changes[i].newLength - (until - start)
+            c = TextChange { start: from, oldUntil: c.oldUntil + past, newLength: grown - from }
+        }
+        noted.clear()
+        noted.append(c)
+    }
+
+    /// The one change that covers `changes`; an empty one for none.
+    static TextChange cover(ReadOnlySpan<TextChange> changes) {
+        return TextChange { start: 0, oldUntil: 0, newLength: 0 } if changes.length == 0
+        let last = changes[changes.length - 1]
+        var grown = i64(0)
+        for c in changes {
+            grown += c.newLength - (c.oldUntil - c.start)
+        }
+        return TextChange { start: changes[0].start, oldUntil: last.oldUntil, newLength: last.oldUntil - changes[0].start + grown }
+    }
+
+    // ---- the frame ----
+
+    /// Brings the mirror up to `v` (laid out and painted) and gives `p` the difference. `factor` is device pixels per
+    /// point of the layout.
+    void sync(ref this, UiTextView v, by f64 factor, through dyn ref ITextViewSource source, to ref Platform p) uses alloc, fs {
+        return if built && !changed && asked < 0 && seen == v.painted && v.port.wrap == wrapped && v.port.width == width
+            && source.revision(v.id) == revision
+        seen = v.painted
+        var u = PlatformAxTextUpdate { key: Access.key(v.id) }
+        let fresh = !built
+        let edited = changed || (built && source.revision(v.id) != revision)
+        copyText(v, to: ref u, through: source)
+        breakRows(v, to: ref u)
+        let f = facts(v, by: factor, to: ref u, through: source)
+        u.note.value = edited && !fresh
+        u.note.edit = intent.edit
+        if !fresh && !TextAccess.sameSpans(u.selections, as: mirror.selections) {
+            u.note.selection = true
+            u.note.change = edited ? PlatformAxChange.edit : intent.change
+            u.note.direction = intent.direction
+            u.note.granularity = intent.granularity
+        }
+        intent = PlatformAxTextNote {}
+        let still = !u.whole && u.steps.length == 0 && !u.resampled && !u.note.value && !u.note.selection
+            && f == mirror.facts && TextAccess.sameSpans(u.selections, as: mirror.selections) && TextAccess.sameRects(u.rects, as: mirror.rects)
+        return if still
+        u.facts = f
+        mirror.facts = f
+        mirror.selections = u.selections.copy()
+        mirror.rects = u.rects.copy()
+        u.samples = mirror.samples.copy() if u.resampled
+        p.publishText(ref u)
+    }
+
+    static bool sameSpans(List<PlatformAxSpan> a, as List<PlatformAxSpan> b) {
+        return false if a.length != b.length
+        for i in 0..a.length {
+            return false if a[i] != b[i]
+        }
+        return true
+    }
+
+    static bool sameRects(List<PlatformRect> a, as List<PlatformRect> b) {
+        return false if a.length != b.length
+        for i in 0..a.length {
+            return false if a[i] != b[i]
+        }
+        return true
+    }
+
+    // ---- the text ----
+
+    /// Mirrors the source's text: the noted changes by range, or the whole mirror again.
+    void copyText(ref this, UiTextView v, to ref PlatformAxTextUpdate u, through dyn ref ITextViewSource source) uses alloc, fs {
+        let view = v.id
+        let now = source.length(view)
+        let lines = source.lineCount(view)
+        let rev = source.revision(view)
+        let whole = now <= axWholeLimit
+        let first = TextAccess.firstByte(v, through: source)
+        // The viewport as far as the mirror cares: a line longer than the mirror has no end to wait for.
+        let last = TextAccess.lastByte(v, from: first, by: now, through: source)
+        var center = first
+        var keep = built && (changed || rev == revision)
+        if keep && changed {
+            keep = patch(to: ref u, by: now, through: source, for: view)
+        }
+        keep = keep && mirror.bytes.length <= axWholeLimit && whole == (length <= axWholeLimit)
+        keep = keep && base == 0 && mirror.bytes.length == now if whole
+        let end = base + mirror.bytes.length
+        if asked >= 0 {
+            let at = byteOf(asked, by: now, through: source, for: view)
+            let past = askedLength > 0 ? byteOf(asked + askedLength, by: now, through: source, for: view) : at
+            // Exact next time: the lines around the ask are in the mirror too.
+            let line = source.lineOf(view, at: at)
+            let from = source.lineStart(view, at: line)
+            let until = line + 1 < lines ? source.lineStart(view, at: line + 1) : now
+            if at < base || past > end || (from < base && at - from < axWindowSize / 4) || (until > end && until - at < axWindowSize / 4) {
+                keep = false
+                center = at
+            }
+            asked = -1
+            askedLength = 0
+        } else if keep && !whole && (first != top || last != bottom) {
+            keep = (base == 0 || first - base >= roomUp) && (end == now || end - last >= roomDown)
+        }
+        top = first
+        bottom = last
+        let wasLines = lineCount
+        let wasUnits = mirror.facts.count
+        let edited = changed || rev != revision
+        // One change that accounts for the new length: the samples can shift through it.
+        let told = changed && noted.length == 1 && length + noted[0].newLength - (noted[0].oldUntil - noted[0].start) == now
+        length = now
+        lineCount = lines
+        revision = rev
+        if !keep {
+            build(at: center, whole: whole, by: v.port.visibleLines, to: ref u, through: source, for: view)
+            roomUp = (center - base) / 2
+            roomDown = (base + mirror.bytes.length - (last > center ? last : center)) / 2
+            roomDown = 0 if roomDown < 0
+        }
+        if whole {
+            u.resampled = mirror.samples.length > 0
+            mirror.samples.clear()
+            sampledAt.clear()
+        } else if edited || mirror.samples.length == 0 {
+            resample(from: wasLines, by: wasUnits, shifts: told, through: source, for: view)
+            u.resampled = true
+        }
+        changed = false
+        noted.clear()
+        built = true
+    }
+
+    /// The first byte shown: of a very long unwrapped line, where it is scrolled to.
+    static i64 firstByte(UiTextView v, through dyn ref ITextViewSource source) uses fs {
+        let a = v.port.anchor
+        let start = v.port.rowStart(a.line, at: a.row)
+        let k = v.port.indexOf(a.line)
+        if k >= 0 && !v.port.wrap && v.port.entries[k].chunked.length > 0 {
+            return start + v.port.entries[k].chunked[0].cuts[v.port.entries[k].chunked[0].anchor.chunk]
+        }
+        return start >= 0 ? start : source.lineStart(v.id, at: a.line)
+    }
+
+    /// The end of the last line shown, at most `axWindowLook` bytes on.
+    static i64 lastByte(UiTextView v, from i64 first, by i64 length, through dyn ref ITextViewSource source) uses fs {
+        let line = v.port.anchor.line + v.port.visibleLines
+        let end = line < source.lineCount(v.id) ? source.lineStart(v.id, at: line) : length
+        return end > first + axWindowLook ? first + axWindowLook : end
+    }
+
+    /// Replaces the noted ranges in the mirror, reading only what they became. False when it cannot: a change crosses the
+    /// mirror's edge, or the mirror would outgrow its limit.
+    bool patch(ref this, to ref PlatformAxTextUpdate u, by i64 now, through dyn ref ITextViewSource source, for NodeId view) uses alloc, fs {
+        let end = base + mirror.bytes.length
+        var i64 before = 0
+        var i64 grown = 0
+        var i64 inside = 0
+        for i in 0..noted.length {
+            let c = noted[i]
+            return false if c.start > c.oldUntil || c.newLength < 0 || (i > 0 && c.start < noted[i - 1].oldUntil)
+            let d = c.newLength - (c.oldUntil - c.start)
+            grown += d
+            if c.start >= base && c.oldUntil <= end {
+                inside += c.newLength
+            } else if c.oldUntil <= base {
+                before += d
+            } else if c.start < end {
+                return false
+            }
+        }
+        return false if length + grown != now || mirror.bytes.length + inside > axWholeLimit
+        // Last first, so the offsets before each stay the old text's.
+        var shift = grown
+        var i = noted.length - 1
+        while i >= 0 {
+            let c = noted[i]
+            shift -= c.newLength - (c.oldUntil - c.start)
+            if c.start >= base && c.oldUntil <= end {
+                var got = List<u8>()
+                source.read(view, from: c.start + shift, until: c.start + shift + c.newLength, to: ref got)
+                let at = u.bytes.length
+                u.bytes.appendAll(got.span)
+                u.steps.append(PlatformAxStep { kind: .replace, from: c.start - base, until: c.oldUntil - base, first: at, past: u.bytes.length })
+                mirror.replace(c.start - base, until: c.oldUntil - base, by: u.bytes[at..])
+            }
+            i -= 1
+        }
+        base += before
+        return true
+    }
+
+    /// Mirrors the text again: all of it, or the rows around byte `center`, cut at line starts where the lines allow and
+    /// between characters where one is longer than the mirror.
+    void build(ref this, at i64 center, bool whole, by i64 rows, to ref PlatformAxTextUpdate u, through dyn ref ITextViewSource source, for NodeId view) uses alloc, fs {
+        var lo = i64(0)
+        var hi = length
+        if !whole {
+            let line = source.lineOf(view, at: center)
+            lo = source.lineStart(view, at: line > axWindowRows ? line - axWindowRows : 0)
+            let past = line + rows + axWindowRows
+            hi = past < lineCount ? source.lineStart(view, at: past) : length
+            let half = axWindowSize / 2
+            if center - lo > half {
+                lo = TextAccess.cut(center - half, by: center, through: source, for: view)
+            }
+            if hi - center > half {
+                hi = TextAccess.cut(center + half, by: center, through: source, for: view)
+            }
+        }
+        base = lo
+        u.whole = true
+        u.steps.clear()
+        u.breaks.clear()
+        u.bytes.clear()
+        var got = List<u8>()
+        got.reserve(hi - lo)
+        source.read(view, from: lo, until: hi, to: ref got)
+        u.bytes.appendAll(got.span)
+        mirror.reset(u.bytes.span)
+    }
+
+    /// Byte `at` moved toward `center` to a line start when one lies between, else to a character's first byte.
+    static i64 cut(i64 at, by i64 center, through dyn ref ITextViewSource source, for NodeId view) uses alloc, fs {
+        let line = source.lineOf(view, at: at)
+        if at < center {
+            if line + 1 < source.lineCount(view) {
+                let next = source.lineStart(view, at: line + 1)
+                return next if next <= center
+            }
+        } else {
+            let start = source.lineStart(view, at: line)
+            return start if start > center
+        }
+        var near = List<u8>()
+        source.read(view, from: at - 3 < 0 ? 0 : at - 3, until: at + 1, to: ref near)
+        var back = i64(0)
+        while back < 3 && back + 1 < near.length && (near[near.length - 1 - back] & 0xC0) == 0x80 {
+            back += 1
+        }
+        return at - back
+    }
+
+    // ---- rows ----
+
+    /// Gives the mirror the breaks of the wrapped lines the viewport has laid out, where they differ.
+    void breakRows(ref this, UiTextView v, to ref PlatformAxTextUpdate u) uses alloc {
+        if wrapped && (!v.port.wrap || width != v.port.width || size != v.port.size) {
+            mirror.unwrap()
+            u.steps.append(PlatformAxStep { kind: .unwrap })
+        }
+        wrapped = v.port.wrap
+        width = v.port.width
+        size = v.port.size
+        return unless wrapped
+        var breaks = List<i64>()
+        for line in v.port.first..v.port.past {
+            let k = v.port.indexOf(line)
+            continue if k < 0
+            let from = v.port.entries[k].start - base
+            continue if from >= mirror.bytes.length || v.port.entries[k].next <= base
+            let at = from < 0 ? 0 : from
+            var i64 r = 1
+            var past = v.port.rowsOf(line)
+            if v.port.entries[k].chunked.length > 0 {
+                // Of a very long line only the rows on screen are laid out.
+                let skip = line == v.port.anchor.line ? v.port.anchor.row : i64(0)
+                r = skip if skip > 1
+                past = skip + v.port.visibleLines + 1 if past > skip + v.port.visibleLines + 1
+            }
+            breaks.clear()
+            while r < past {
+                let b = v.port.rowStart(line, at: r) - base
+                breaks.append(b) if b > at && b < mirror.bytes.length && (breaks.length == 0 || b > breaks[breaks.length - 1])
+                r += 1
+            }
+            continue if mirror.isWrapped(at, at: breaks.span)
+            mirror.wrap(at, at: breaks.span)
+            let first = u.breaks.length
+            u.breaks.appendAll(breaks.span)
+            u.steps.append(PlatformAxStep { kind: .wrap, from: at, first: first, past: u.breaks.length })
+        }
+    }
+
+    // ---- the numbers ----
+
+    /// The numbers beside the text, with the selections and the visible rows' boxes put in `u`.
+    PlatformAxTextFacts facts(ref this, UiTextView v, by f64 factor, to ref PlatformAxTextUpdate u, through dyn ref ITextViewSource source) uses alloc, fs {
+        let view = v.id
+        let end = base + mirror.bytes.length
+        var f = PlatformAxTextFacts {}
+        f.base = base == 0 ? 0 : TextAccess.count(base, through: source, for: view)
+        mirror.facts.base = f.base
+        f.count = end == length ? f.base + mirror.units : TextAccess.count(length, through: source, for: view)
+        f.baseLine = source.lineOf(view, at: base)
+        f.lastLine = source.lineOf(view, at: end)
+        f.headStart = unitOf(source.lineStart(view, at: f.baseLine), through: source, for: view)
+        f.tailEnd = f.lastLine + 1 < lineCount ? unitOf(source.lineStart(view, at: f.lastLine + 1), through: source, for: view) : f.count
+        // Selections: moved ones only cost their own mapping.
+        for s in v.ed.selections.items {
+            u.selections.append(PlatformAxSpan { start: unitOf(TextSelections.low(s), through: source, for: view), end: unitOf(TextSelections.high(s), through: source, for: view) })
+        }
+        f.primary = v.ed.selections.primary
+        let main = f.primary >= 0 && f.primary < v.ed.selections.items.length ? v.ed.selections.items[f.primary] : Selection { anchor: 0, head: 0 }
+        f.insertionLine = rowOf(main, from: f, through: source, for: view)
+        f.rowHeight = v.port.rowHeight
+        if v.ime.composing {
+            let at = u.selections.length > 0 ? u.selections[f.primary].start : i64(0)
+            f.marked = PlatformAxSpan { start: at, end: at + PlatformAxText.unitsIn(v.ime.marked.bytes) }
+            f.markedSelection = PlatformAxSpan { start: at + v.ime.markStart, end: at + v.ime.markStart + v.ime.markLength }
+        }
+        boxes(v, by: factor, for: main, to: ref u, as: ref f, through: source)
+        return f
+    }
+
+    /// The boxes of the rows on screen, the range they show and the primary caret's box.
+    void boxes(ref this, UiTextView v, by f64 factor, for Selection main, to ref PlatformAxTextUpdate u, as ref PlatformAxTextFacts f, through dyn ref ITextViewSource source) uses alloc, fs {
+        let rh = v.port.rowHeight
+        let left = f64(v.box.x) / factor
+        let top = f64(v.box.y) / factor
+        let high = f64(v.box.h) / factor
+        let wide = f64(v.box.w) / factor
+        var y = top - f64(v.port.anchor.row) * rh - v.port.anchor.offset
+        var i64 from = -1
+        var i64 until = -1
+        var line = v.port.anchor.line
+        while line < v.port.past && y < top + high {
+            let k = v.port.indexOf(line)
+            break if k < 0
+            let isLong = v.port.entries[k].chunked.length > 0
+            let n = v.port.rowsAt(k)
+            var r = y < top ? i64((top - y) / rh) : i64(0)
+            while r < n && y + f64(r) * rh < top + high {
+                let start = v.port.wrap ? v.port.rowStart(line, at: r) : v.port.entries[k].start
+                let next = r + 1 < n ? v.port.rowStart(line, at: r + 1) : v.port.entries[k].next
+                var box = PlatformRect { x: left, y: y + f64(r) * rh, w: wide, h: rh }
+                if !isLong {
+                    let folded = v.port.entries[k].rows.count > 0
+                    let w = folded ? v.port.entries[k].rows.rows[r].width : v.port.entries[k].laid.width
+                    let level = folded ? v.port.entries[k].rows.rows[r].baseLevel : v.port.entries[k].laid.baseLevel
+                    let inset = level % 2 == 1 && wide > w ? wide - w : 0.0
+                    box.x = left + inset - v.offsetInline
+                    box.w = w
+                    let stop = TextStop { offset: main.head, affinity: main.affinity }
+                    let here = folded ? main.head >= start && main.head <= next && v.port.entries[k].rows.rowOf(stop) == r
+                        : main.head >= start && main.head <= v.port.entries[k].laid.until
+                    if here && main.head >= v.port.entries[k].start && main.head <= v.port.entries[k].laid.until {
+                        let s = folded ? v.port.entries[k].rows.rows[r].caretSpan(stop, by: 1.0) : v.port.entries[k].laid.caretSpan(stop, by: 1.0)
+                        f.caret = PlatformRect { x: box.x + s.x0, y: box.y, w: s.x1 - s.x0, h: rh }
+                    }
+                }
+                u.rects.append(box)
+                from = start if from < 0
+                until = next
+                r += 1
+            }
+            y += f64(n) * rh
+            line += 1
+        }
+        return if from < 0
+        f.visible = PlatformAxSpan { start: unitOf(from, through: source, for: v.id), end: unitOf(until, through: source, for: v.id) }
+        // The mirror elsewhere (an ask far off): the boxes name rows it does not hold, so they stand for the rows between.
+        let at = from - base
+        if at >= 0 && at <= mirror.bytes.length {
+            f.rectRow = mirror.rowAt(at)
+        } else if at < 0 && until > base {
+            f.rectRow = 0
+        } else {
+            let l = source.lineOf(v.id, at: from)
+            f.rectRow = at < 0 ? l - f.baseLine : mirror.rows.length - 1 + l - f.lastLine
+        }
+    }
+
+    /// The row number of `s`'s caret, in the mirror or by its source line.
+    i64 rowOf(Selection s, from PlatformAxTextFacts f, through dyn ref ITextViewSource source, for NodeId view) uses fs {
+        let at = s.head - base
+        if at >= 0 && at <= mirror.bytes.length {
+            let r = mirror.rowAt(at)
+            // At a wrap the caret may stand at the end of the row above.
+            let above = s.affinity == .upstream && r > 0 && mirror.rows[r].offset == at && mirror.bytes[at - 1] != 10
+            return f.baseLine + (above ? r - 1 : r)
+        }
+        let line = source.lineOf(view, at: s.head)
+        return at < 0 ? line : line - f.lastLine + f.baseLine + mirror.rows.length - 1
+    }
+
+    // ---- UTF-16 ----
+
+    /// Byte `at` of the source as a UTF-16 unit: from the mirror when it holds it (`mirror.facts.base` is up to date).
+    i64 unitOf(i64 at, through dyn ref ITextViewSource source, for NodeId view) uses alloc, fs {
+        return mirror.facts.base + mirror.unitAt(at - base) if at >= base && at <= base + mirror.bytes.length
+        return TextAccess.count(at, through: source, for: view)
+    }
+
+    /// The UTF-16 units before byte `at`: the source's answer, else counted.
+    static i64 count(i64 at, through dyn ref ITextViewSource source, for NodeId view) uses alloc, fs {
+        let given = source.utf16Of(view, at: at)
+        return given if given >= 0
+        var i64 units = 0
+        var i64 from = 0
+        var piece = List<u8>()
+        while from < at {
+            let until = at - from > textPieceBytes ? from + textPieceBytes : at
+            piece.clear()
+            source.read(view, from: from, until: until, to: ref piece)
+            units += PlatformAxText.unitsIn(piece.span)
+            from = until
+        }
+        return units
+    }
+
+    /// The byte at UTF-16 unit `unit`: the source's answer, else found by halving on `count`.
+    static i64 byteOf(i64 unit, by i64 length, through dyn ref ITextViewSource source, for NodeId view) uses alloc, fs {
+        let given = source.offsetOfUtf16(view, at: unit)
+        return given > length ? length : given if given >= 0
+        var i64 lo = 0
+        var hi = length
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if TextAccess.count(mid, through: source, for: view) <= unit { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
+    }
+
+    // ---- the sampled lines ----
+
+    /// Samples the first unit of every 1,024th line. After one change (`shifts`) the samples below it shift by what the text
+    /// grew, and only a gap that grew too wide is read; else all are read again.
+    void resample(ref this, from i64 lines, by i64 units, bool shifts, through dyn ref ITextViewSource source, for NodeId view) uses alloc, fs {
+        let total = TextAccess.count(length, through: source, for: view)
+        var old = mirror.samples.take()
+        var oldAt = sampledAt.take()
+        mirror.samples = List<PlatformAxSample>()
+        sampledAt = List<i64>()
+        mirror.samples.append(PlatformAxSample { line: 0, unit: 0 })
+        sampledAt.append(0)
+        if shifts && old.length > 1 {
+            let c = noted[0]
+            for i in 1..old.length - 1 {
+                if oldAt[i] <= c.start {
+                    fill(until: old[i], at: oldAt[i], through: source, by: view)
+                } else if oldAt[i] > c.oldUntil {
+                    let s = PlatformAxSample { line: old[i].line + lineCount - lines, unit: old[i].unit + total - units }
+                    fill(until: s, at: oldAt[i] + c.newLength - (c.oldUntil - c.start), through: source, by: view)
+                }
+            }
+        }
+        // The end of the text closes the last gap.
+        fill(until: PlatformAxSample { line: lineCount, unit: total }, at: length, through: source, by: view)
+    }
+
+    /// Appends sample `s`, standing at byte `start`, after samples of its own for the lines between when they are too many.
+    void fill(ref this, until PlatformAxSample s, at i64 start, through dyn ref ITextViewSource source, by NodeId view) uses alloc, fs {
+        var line = mirror.samples[mirror.samples.length - 1].line + axSampleLines
+        while line < s.line {
+            let b = source.lineStart(view, at: line)
+            mirror.samples.append(PlatformAxSample { line: line, unit: TextAccess.count(b, through: source, for: view) })
+            sampledAt.append(b)
+            line += axSampleLines
+        }
+        mirror.samples.append(s)
+        sampledAt.append(start)
+    }
+
+    // ---- what the user did ----
+
+    /// Remembers what moved the selection (`command`, a 006 name; "" for the mouse) for VoiceOver.
+    void noteMove(ref this, by string command, bool extends) {
+        intent.change = extends ? PlatformAxChange.selectionExtend : PlatformAxChange.selectionMove
+        intent.direction = TextAccess.direction(command)
+        intent.granularity = TextAccess.granularity(command)
+    }
+
+    /// Remembers why the view asked for an edit.
+    void noteEdit(ref this, EditCause cause) {
+        if cause == .typing || cause == .imeCommit {
+            intent.edit = PlatformAxEdit.typing
+        } else if cause == .delete || cause == .kill {
+            intent.edit = PlatformAxEdit.delete
+        } else if cause == .cut {
+            intent.edit = PlatformAxEdit.cut
+        } else if cause == .paste {
+            intent.edit = PlatformAxEdit.paste
+        } else {
+            intent.edit = PlatformAxEdit.insert
+        }
+    }
+
+    /// Which way the 006 move `command` goes.
+    static PlatformAxDirection direction(string command) {
+        return .discontiguous if command == ""
+        return .unknown if command.contains("selectAll")
+        return .beginning if command.contains("ToBeginning") || command.contains("ToLeftEnd")
+        return .end if command.contains("ToEnd") || command.contains("ToRightEnd")
+        return .previous if command.contains("Left") || command.contains("Backward") || command.contains("Up")
+        return .next if command.contains("Right") || command.contains("Forward") || command.contains("Down")
+        return .unknown
+    }
+
+    /// How far the 006 move `command` goes.
+    static PlatformAxGranularity granularity(string command) {
+        return .all if command.contains("selectAll")
+        return .document if command.contains("OfDocument")
+        return .paragraph if command.contains("Paragraph")
+        return .page if command.contains("page")
+        return .word if command.contains("Word")
+        return .line if command.contains("OfLine") || command.contains("moveUp") || command.contains("moveDown")
+        return .character if command.contains("move")
+        return .unknown
+    }
+}
+
+/// The answer of AXRangeForIndex that needs the character tables: the grapheme around unit `index` of `mirror`, in units
+/// of the whole text; an empty range outside the mirrored text. (T20b: `rangeOfComposedCharacterSequenceAtIndex:`.)
+public struct TextAccessAnswers {
+    public static PlatformAxSpan grapheme(ref PlatformAxText mirror, at i64 index) uses alloc {
+        let base = mirror.facts.base
+        if !mirror.holds(index, until: index + 1) {
+            // Notes the ask.
+            let _ = mirror.lineFor(index)
+            return PlatformAxSpan { start: index, end: index }
+        }
+        let b = mirror.byteAt(index - base)
+        // From the row's start: a grapheme never crosses a line, and rows are cut between them.
+        var at = mirror.rows[mirror.rowAt(b)].offset
+        while true {
+            let next = text.nextBoundary(mirror.bytes.span, at: at)
+            if next > b || next <= at {
+                return PlatformAxSpan { start: base + mirror.unitAt(at), end: base + mirror.unitAt(next > b ? next : b) }
+            }
+            at = next
+        }
+    }
+}
+
+/// After a frame's layout and paint: while an assistive app is on, each text view's mirror is brought up to it and the
+/// difference sent; when it goes off, the mirrors go.
+void uiTextAccess(ref Ui ui, to ref Platform p, through dyn ref ITextViewSource source) uses alloc, fs {
+    return if ui.textViews.length == 0
+    let on = p.axActive()
+    let factor = ui.pipeline.layout.factor
+    for k in 0..ui.textViews.length {
+        if !on {
+            continue if ui.textViews[k].access.length == 0
+            ui.textViews[k].access = List<TextAccess>()
+            var u = PlatformAxTextUpdate { key: Access.key(ui.textViews[k].id), gone: true }
+            p.publishText(ref u)
+            continue
+        }
+        // Taken out while it reads the view it belongs to.
+        var held = ui.textViews[k].access.take()
+        held.append(TextAccess {}) if held.length == 0
+        held[0].sync(ui.textViews[k], by: factor, through: source, to: ref p)
+        ui.textViews[k].access = move held
+    }
+}
+
+/// Remembers what the user did in view `k`, for the notes of the next frame: `e` moved the selection (`moved`) or asked
+/// an edit (`asked`). Nothing while no assistive app is on.
+void uiTextIntent(ref Ui ui, at i64 k, from PlatformEvent e, bool moved, bool asked) {
+    return if ui.textViews[k].access.length == 0
+    if asked {
+        let cause = ui.textViews[k].ed.lastCause
+        ui.textViews[k].access[0].noteEdit(cause)
+    } else if moved {
+        var extends = false
+        for s in ui.textViews[k].ed.selections.items {
+            extends = extends || s.anchor != s.head
+        }
+        let command = e.kind == .key ? ui.textViews[k].ed.lastCommand : ""
+        ui.textViews[k].access[0].noteMove(by: command, extends: extends)
+    }
+}
+
+/// An assistive app asked text view `k` for units its mirror does not hold (`e`: `x` the first, `y` how many): the next
+/// frame mirrors them.
+void uiTextMissed(ref Ui ui, at i64 k, from PlatformEvent e) {
+    return if ui.textViews[k].access.length == 0
+    ui.textViews[k].access[0].asked = i64(e.x)
+    ui.textViews[k].access[0].askedLength = i64(e.y)
+}
+
+/// Text view `v`'s entry in the accessibility tree: a text area (`.document`, `.area`) or field, and while an assistive
+/// app is on its selection, length, caret line and visible range. The text itself is in the mirror.
+AxText uiTextAxText(UiTextView v) uses alloc {
+    var t = AxText { id: v.id, value: "", selStart: -1, selEnd: -1, lines: v.mode != TextViewMode.singleLine }
+    return t if v.access.length == 0 || !v.access[0].built
+    let f = v.access[0].mirror.facts
+    if f.primary >= 0 && f.primary < v.access[0].mirror.selections.length {
+        t.selStart = v.access[0].mirror.selections[f.primary].start
+        t.selEnd = v.access[0].mirror.selections[f.primary].end
+    }
+    t.area = AxLines { count: f.count, starts: "", insertionLine: f.insertionLine, visible: AxSpan { start: f.visible.start, end: f.visible.end },
+                       mirrored: true }
+    return t
+}
