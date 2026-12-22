@@ -21,6 +21,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   hover or a class on a parent could stop updating.
 - Text view: a caret at a fractional place was a point too wide and covered the next letter; ↑ and ↓ along a wrapped line
   shaped the whole line at every key; a selection joined to a caret took the caret's direction.
+- An app with a task running took 250 turns a second though nothing happened. It now takes one when something happens, or
+  every 50 ms (`UiLoop.busyTurnMs`) with a `tick`; `busyCapMs` only runs the waiting fibers.
 - A node made in a removed canvas's place still counted as a canvas, and a canvas's new size reached the scroll range a
   frame late.
 
