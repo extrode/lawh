@@ -134,7 +134,7 @@ case "text" where args.count == 4:
     if let v = attr(e, kAXSizeAttribute) { AXValueGetValue(v as! AXValue, .cgSize, &s) }
     return CGRect(origin: p, size: s)
   }()
-  /// A range on screen is a box inside the view, and the point in its middle is in the range.
+  /// A row on screen is a box inside the view, and the point in its middle is in the row (part of a row gives the row's box).
   func box(_ what: String, _ at: Int, _ n: Int) {
     same("\(what) bounds in the view, and back by position", "yes") {
       let b = bounds(at, n)
@@ -150,7 +150,7 @@ case "text" where args.count == 4:
     same("string inside", "0000000003:") { string(300, 11) }
     same("line for index inside", "3") { String(line(350)) }
     same("range for line inside", "300+100") { range(ask(kAXRangeForLineParameterizedAttribute, 3 as NSNumber)) }
-    box("line 3", 300, 11)
+    box("line 3", 300, 100)
     same("string outside", "0001000000:") { string(100_000_000, 11) }
     same("line for index outside", "1000000") { String(line(100_000_050)) }
     same("range for line outside", "100000000+100") { range(ask(kAXRangeForLineParameterizedAttribute, 1_000_000 as NSNumber)) }
@@ -163,7 +163,7 @@ case "text" where args.count == 4:
     same("line for index", "1") { String(line(9)) }
     same("range for line", "8+11") { range(ask(kAXRangeForLineParameterizedAttribute, 1 as NSNumber)) }
     same("the emoji is one character", "3+2") { range(ask(kAXRangeForIndexParameterizedAttribute, 4 as NSNumber)) }
-    box("ab", 0, 2)
+    box("line 0", 0, 8)
   }
   var settable = DarwinBoolean(false)
   AXUIElementIsAttributeSettable(e, kAXSelectedTextRangeAttribute as CFString, &settable)
