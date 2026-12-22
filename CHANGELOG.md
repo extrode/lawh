@@ -15,6 +15,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - **BREAKING:** a shifted chord is named by its base key: `shift-cmd-]`, before `shift-cmd-}`. Apps that match the old
   names must change them. Under Arabic-AZERTY ⇧⌘D and the U.S. ⇧⌘] now share a name; `PlatformEvent.code` tells them apart.
 ### Added
+- Scrolling in `ui.textView` (asked by Midad, spec 018 T13): scroll bars that drag and page (none shown when all fits; on
+  the left in a right-to-left view), a sideways wheel and sideways caret reveal with wrap off, and a selection or
+  line-number drag held past an edge scrolls on by itself. `Ui.scrollOffset(view, horizontal:)` and
+  `Ui.scrollTo(view, at:, by:)` take a text view too. The text now stops with its last line at the bottom.
 - Files the OS asks an app to open (asked by Midad): `EventKind.openFiles`, paths from `PlatformEvent.files`. Finder's
   double click and Open With, a drop on the Dock icon, `open -a`; the files that launch the app too. Command-line files
   stay the program's own arguments and never come twice. Headless step `open:<path>`; `demo/open-files`.

@@ -111,6 +111,10 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
 - [ ] T13 `textview-scroll.byn` headless: wheel and precise deltas, momentum and phase lines in `kit.platform`
   script and fake host, rubber band, scroll bars (drag, page), autoscroll during a drag; the r2 fling as a script.
   Proves R28 (logic), L044 under the fling.
+  - **Done** (`textview-scroll.byn`, `tests/control-textview-scroll.test.byn`): the kit's scroll bars on the view (drag,
+    page, place in RTL, hidden when all fits), wheel both ways, the text held to its end, sideways reveal of the caret,
+    autoscroll of a held drag by ticks, long lines (T9) painted, wrapped or not, L044 for thumb, wheel and held drag.
+  - **Left**: phase lines and momentum in `kit.platform`'s script and fake host, rubber band, the r2 fling as a script.
 - [ ] T14 Gutter: line numbers (digits rule), marks from `gutter`, `gutterClick`, line selection by number drag; RTL
   on the right. Proves R26, L053 (gutter).
 - [ ] T15 Styles and the highlighting hook: `ui.textLook`, `token-*` parts with prefix fallback, style probes,
