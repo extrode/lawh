@@ -129,6 +129,10 @@ VoiceOver yet. Still a macOS developer preview: the API can change in any 0.x re
 - Label class `danger`; a label has the class `empty` while its text is "", and `.collapse.empty` takes no room.
 
 ### Fixed
+- ⇧→ and ⇧← past the end of a line select the next one letter by letter when it runs the other way; an Arabic line after
+  an English one was selected whole, then given back letter by letter. Fields and text views.
+- The driver crashed reading some grid rows (`value out of range` in `macWalk`).
+- Docs: the headless suite is not run on Windows for a release, and does not build there now; the README said it passes.
 - Accessibility publishing makes no strings for a grid that did not change: the native gallery's leak per event fell from
   1,592 to 201 bytes, its peak footprint from 31.9 to 29.1 MB.
 - `overflow: hidden` clips at the padding box (inside the border), not the border box; a text field clips its text.

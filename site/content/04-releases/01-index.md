@@ -24,6 +24,6 @@ The first release: a **macOS developer preview**, built and tested on Bayān v0.
 - **Responsiveness.** A time budget for every handler, a hang watchdog, background tasks with cancel and replace policies, a busy indicator, and atomic file saves.
 - **Styles.** A strict CSS subset, logical properties only, compiled ahead of time, with an error for anything it would otherwise ignore.
 - **Testing.** Headless UI tests with `UiTest.live` (a preview), and real-window scripts with `--ui-script`.
-- **Linux and Windows.** The library and its headless tests build and pass. No window opens there yet.
+- **Linux and Windows.** The library builds on both, and its headless tests pass on Linux. No window opens there yet.
 
 [Get started](../01-get-started/01-index.md) with 0.1.0.
