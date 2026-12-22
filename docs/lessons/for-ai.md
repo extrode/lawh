@@ -110,8 +110,9 @@ Rules for this file:
 - `@nightly` & `@cases(…)` stack; each case is its own process w/ a fresh 2 GB limit: split long runs into cases.
 - Under `bayan test`, `Fiber.yieldNow()` gives each ready fiber one turn; a positive `Fiber.sleep` runs all until
   parked, then advances the virtual clock. Fibers share one thread: a timer fiber can't catch a spin.
-- A fiber parked w/ nobody to wake it fails the test ("waits on `receive`…"); it doesn't hang. Causes: `send` to a gone capacity-1
-  receiver, an executor holding its own sender (stop it w/ a sentinel), an unclosed `Sender` set to null.
+- A fiber parked w/ nobody to wake it fails the test ("waits on `receive`…"); it doesn't hang. Causes: `send` to a
+  gone capacity-1 receiver, an executor holding its own sender (stop it w/ a sentinel), an unclosed `Sender` set to
+  null.
 - `bayan test` uses `Io.Simulated` (`.compute` runs inline): to show the UI fiber turning while compute blocks, use
   `provide io: Io.Evented(workers: 1, compute: 2)`. `scope(workers: .compute)` results return on `ch.sender.share()`.
 - testdata/node/*.txt reach tests via tools/node/gen-goldens.byn → tests/node-goldens-cases.test.byn: rerun it after
