@@ -18,7 +18,9 @@ The Bayān a release needs is `ver=` in `scripts/install-bayan.sh`. `cut.sh` set
    "Not in X.Y.Z" lists. Commit: `chore: cut X.Y.Z`.
 3. **Preflight.** `bash scripts/release/preflight.sh X.Y.Z`. It needs a clean tree on `release/X.Y.Z`, a free tag, the
    CHANGELOG heading and matching versions, then runs `scripts/release-check.sh`. The native gates need an awake,
-   unlocked Mac. `--skip-gates` skips the gates and prints a loud warning; use it only to rehearse.
+   unlocked Mac. Two of them (`look-check`, `driver-resize`) take the pointer and focus for about a minute: run
+   `bash scripts/with-screen.sh bash scripts/release-check.sh --screen` first, with the owner's go-ahead, and the rest
+   can run off-screen under `with-screen.sh --watching`. `--skip-gates` skips the gates and prints a loud warning; use it only to rehearse.
    The `perf` and `perf-native` gates (`scripts/perf-check.sh`) hold peak memory, leaked bytes per event and wall
    time under the ceilings in `testdata/perf/budgets.txt`. Raise a ceiling only in its own commit, saying why.
 4. **Dry run.** `bash scripts/release/ship.sh X.Y.Z` prints every step and runs none.
