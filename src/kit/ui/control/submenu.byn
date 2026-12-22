@@ -1,0 +1,234 @@
+import kit.locale
+import kit.platform
+import kit.ui.node
+import kit.ui.render.contract
+
+// Cascading submenus of drawn menus, and the menu highlight that follows the pointer (Dalil's ask; design language
+// 5.15), as NSMenu's:
+// - The highlight is the focus, one per menu: moving the pointer over an enabled item gives it the focus, shown.
+// - A `submenuItem` asks the app for its menu by one `submenu` control event: when the pointer has rested on it
+//   `uiSubmenuDelay` seconds, on a press, and on →, Return or Space (← in a right-to-left menu). The app answers with
+//   `openSubmenu`, which it fills there and then, so a list that takes time to make is made only when asked for.
+// - It opens beside its item toward the inline end, its first item level with it, flipped at the window's edge. Its
+//   item keeps a quieter fill (class `open`) while the highlight is in the submenu.
+// - Asked by a key, its first enabled item takes the highlight; ← closes it, back on its item. The pointer on another
+//   item of the parent menu closes it, at once, or after `uiSubmenuAim` while the pointer heads for the submenu, so a
+//   slanted way there over the items between does not lose it.
+// - Submenus close with their menu and post no `dismiss` of their own: the app keeps track of its menu's root alone.
+
+/// Seconds the pointer rests on a submenu's item before it opens.
+const f64 uiSubmenuDelay = 0.2
+/// Seconds without a move toward the open submenu after which the item under the pointer takes over.
+const f64 uiSubmenuAim = 0.3
+/// Points the pointer moves before its heading is measured anew.
+const f64 uiSubmenuStep = 3.0
+/// Points above and below the submenu that still count as heading for it.
+const f64 uiSubmenuSlack = 12.0
+
+/// The submenu glyph (design language 5.15 `chevron-end`): a chevron drawn as one filled outline, pointing along the
+/// reading direction.
+IconPath uiSubmenuChevron() uses alloc {
+    var c = List<IconCommand>()
+    c.append(IconCommand { verb: .moveTo, x: 1.4, y: 1.0 })
+    c.append(IconCommand { verb: .lineTo, x: 6.4, y: 6.0 })
+    c.append(IconCommand { verb: .lineTo, x: 1.4, y: 11.0 })
+    c.append(IconCommand { verb: .lineTo, x: 0.3, y: 9.9 })
+    c.append(IconCommand { verb: .lineTo, x: 4.2, y: 6.0 })
+    c.append(IconCommand { verb: .lineTo, x: 0.3, y: 2.1 })
+    c.append(IconCommand { verb: .close })
+    return IconPath { width: 7.0, height: 12.0, commands: move c, mirrors: true }
+}
+
+/// Whether `n` is a `submenuItem`.
+bool uiIsSubmenuItem(ref Ui ui, at NodeId n) uses alloc => ui.table.hasClass(n, for: Symbol.intern("submenu")) catch false
+
+/// The slot in `overlays` of the menu holding `n`, among the open menu on top and the ones it cascades from; -1 when
+/// none does.
+i64 uiMenuSlot(ref Ui ui, by NodeId? n) {
+    var k = ui.overlays.length - 1
+    while k >= 0 && ui.overlays[k].kind == .menu {
+        return k if ui.contains(ui.overlays[k].id, by: n)
+        break if ui.overlays[k].opener is null
+        k -= 1
+    }
+    return -1
+}
+
+/// Closes the submenus above slot `k`.
+void uiMenuCut(ref Ui ui, at i64 k) uses alloc {
+    while ui.overlays.length > k + 1 {
+        ui.closeTop()
+    }
+}
+
+/// Whether the submenu of item `n` in the menu at slot `k` is open.
+bool uiSubmenuIsOpen(ref Ui ui, for NodeId n, at i64 k) => k + 1 < ui.overlays.length && uiSame(n, as: ui.overlays[k + 1].opener)
+
+/// Gives the highlight to the first enabled item of a submenu a key asked for, once the app has filled it.
+void uiSubmenuEnter(ref Ui ui) uses alloc {
+    let k = ui.overlays.length - 1
+    return if k < 0 || !ui.overlays[k].enter
+    for n in ui.menuItems(ui.overlays[k].id) {
+        continue if ui.table.flag(.disabled, for: n) catch true
+        ui.overlays[k].enter = false
+        ui.focus(n, by: true)
+        return
+    }
+}
+
+/// Item `n` asks for its submenu: highlighted, one `submenu` event, or nothing when it is open already; with `enter`
+/// its first item takes the highlight.
+void uiSubmenuAsk(ref Ui ui, for NodeId n, bool enter, to ref Platform p) uses alloc {
+    let k = uiMenuSlot(ref ui, by: n)
+    return if k < 0
+    ui.menuNext = null
+    ui.focus(n, by: true)
+    if uiSubmenuIsOpen(ref ui, for: n, at: k) {
+        uiMenuCut(ref ui, at: k + 1)
+        ui.overlays[k + 1].enter = enter
+        uiSubmenuEnter(ref ui)
+        return
+    }
+    uiMenuCut(ref ui, at: k)
+    ui.submenuEnter = enter
+    Ui.post("submenu", from: n, to: ref p)
+}
+
+/// Item `n` of the menu at slot `k`, under the pointer, takes the highlight; the submenus of other items close and its
+/// own opens after the delay.
+void uiMenuTake(ref Ui ui, at i64 k, for NodeId n, to ref Platform p) uses alloc {
+    if uiSubmenuIsOpen(ref ui, for: n, at: k) {
+        ui.menuNext = null
+        uiMenuCut(ref ui, at: k + 1)
+        ui.focus(n, by: true)
+        return
+    }
+    uiMenuCut(ref ui, at: k)
+    ui.focus(n, by: true)
+    ui.menuNext = null
+    return unless uiIsSubmenuItem(ref ui, at: n)
+    ui.menuNext = n
+    ui.menuDue = p.seconds() + uiSubmenuDelay
+    p.wakeIn(ms: i64(uiSubmenuDelay * 1000.0 + 0.5))
+}
+
+/// Whether the pointer, now at (`x`, `y`), has moved from (`fromX`, `fromY`) toward a menu at `area`, all in points:
+/// its line meets the menu's near edge, give or take `uiSubmenuSlack`.
+bool uiHeadsFor(PlatformRect area, at f64 x, by f64 y, from f64 fromX, through f64 fromY) {
+    let after = area.x + area.w / 2.0 > fromX
+    let edge = after ? area.x : area.x + area.w
+    let dx = x - fromX
+    return false if after ? dx <= 0.0 : dx >= 0.0
+    let meets = fromY + (y - fromY) * (edge - fromX) / dx
+    return meets >= area.y - uiSubmenuSlack && meets <= area.y + area.h + uiSubmenuSlack
+}
+
+/// The pointer moved to (`x`, `y`), `hovered` already brought up to it: the item under it takes the highlight.
+void uiMenuHover(ref Ui ui, at f64 x, by f64 y, to ref Platform p) uses alloc {
+    let fromX = ui.menuX
+    let fromY = ui.menuY
+    let far = x - fromX >= uiSubmenuStep || fromX - x >= uiSubmenuStep || y - fromY >= uiSubmenuStep || fromY - y >= uiSubmenuStep
+    if far {
+        ui.menuX = x
+        ui.menuY = y
+    }
+    let k = uiMenuSlot(ref ui, by: ui.hovered)
+    var NodeId? item = null
+    if k >= 0 {
+        var up = ui.hovered
+        while true {
+            let n = up ?? break
+            break if n == ui.overlays[k].id
+            let b = ui.behaviour(n)
+            if b == .press || b == .toggle {
+                item = n
+                break
+            }
+            up = ui.table.parent(n) catch null
+        }
+    }
+    if item is null || (ui.table.flag(.disabled, for: item ?? ui.table.root) catch true) {
+        ui.menuNext = null
+        return
+    }
+    let n = item
+    if k + 1 < ui.overlays.length && !uiSubmenuIsOpen(ref ui, for: n, at: k) {
+        let f = ui.pipeline.layout.factor
+        let b = ui.box(ui.overlays[k + 1].id)
+        let area = PlatformRect { x: f64(b.x) / f, y: f64(b.y) / f, w: f64(b.w) / f, h: f64(b.h) / f }
+        // Less than a step from where the heading was measured: whatever was decided there stands.
+        let heads = far ? uiHeadsFor(area, at: x, by: y, from: fromX, through: fromY) : ui.menuNext is not null
+        if heads {
+            if far || !uiSame(n, as: ui.menuNext) {
+                ui.menuNext = n
+                ui.menuDue = p.seconds() + uiSubmenuAim
+                p.wakeIn(ms: i64(uiSubmenuAim * 1000.0 + 0.5))
+            }
+            return
+        }
+    }
+    // Resting on the item it is about to open: the delay runs on.
+    return if uiSame(n, as: ui.menuNext) && uiSame(n, as: ui.focused)
+    uiMenuTake(ref ui, at: k, for: n, to: ref p)
+}
+
+/// A tick at `now` seconds: opens the submenu whose delay has passed, or gives the highlight to the item the pointer
+/// stayed on beside an open submenu.
+void uiMenuTick(ref Ui ui, at f64 now, to ref Platform p) uses alloc {
+    let n = ui.menuNext ?? return
+    if now + 0.001 < ui.menuDue {
+        p.wakeIn(ms: i64((ui.menuDue - now) * 1000.0 + 0.5))
+        return
+    }
+    ui.menuNext = null
+    return unless ui.table.contains(n)
+    let k = uiMenuSlot(ref ui, by: n)
+    return if k < 0
+    if k + 1 < ui.overlays.length || !uiSame(n, as: ui.focused) {
+        uiMenuTake(ref ui, at: k, for: n, to: ref p)
+        return
+    }
+    uiSubmenuAsk(ref ui, for: n, enter: false, to: ref p)
+}
+
+/// The cascade's keys in the menu at slot `k` holding the highlight: the key toward the inline end, Return and Space
+/// open the highlighted item's submenu and go into it; the key toward the inline start closes a submenu, back on its
+/// item. Any other key a menu uses closes the submenus above first. True when `e` was used.
+bool uiSubmenuKey(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p) uses alloc {
+    return false if e.kind != .key && e.kind != .text
+    let across = e.kind == .key && (e.key == "left" || e.key == "right")
+    if let f = ui.focused {
+        let on = !(ui.table.flag(.disabled, for: f) catch true)
+        if on && uiMenuSlot(ref ui, by: f) == k && uiIsSubmenuItem(ref ui, at: f) {
+            let opens = across ? e.key == (ui.rtlAt(ui.overlays[k].id) ? "left" : "right") : uiPressKey(e)
+            if opens {
+                uiSubmenuAsk(ref ui, for: f, enter: true, to: ref p)
+                return true
+            }
+        }
+    }
+    if across && k > 0 && ui.overlays[k].opener is not null && e.key == (ui.rtlAt(ui.overlays[k - 1].id) ? "right" : "left") {
+        uiMenuCut(ref ui, at: k - 1)
+        return true
+    }
+    return false if across
+    ui.menuNext = null
+    uiMenuCut(ref ui, at: k)
+    return false
+}
+
+/// A primary press at `hit` with submenus open: on one of the menus the top one cascades from, the submenus above that
+/// menu close (its open submenu stays for a press on that one's item) and the press goes on. True when it was on one.
+bool uiMenuPressed(ref Ui ui, at NodeId? hit) uses alloc {
+    let k = uiMenuSlot(ref ui, by: hit)
+    return false if k < 0
+    ui.menuNext = null
+    var keep = k
+    if k + 1 < ui.overlays.length {
+        if let o = ui.overlays[k + 1].opener {
+            keep = k + 1 if ui.contains(o, by: hit)
+        }
+    }
+    uiMenuCut(ref ui, at: keep)
+    return true
+}
