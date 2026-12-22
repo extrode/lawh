@@ -27,3 +27,12 @@ The work is the same; the clock is lower. Contested caches add more for memory-h
 
 - Never stricter than before, and as strict on an idle Mac.
 - Cache contention still counts, so a handler close to the limit can still fail on a busy Mac.
+
+## Measured
+
+Dalil's suite (627 tests, `--jobs 8`), the same source on Lawh 83575504 and with this change, in turns:
+
+| | budget failures, first run | five runs beside 8 busy loops (load 44–82) |
+|---|---|---|
+| before | 41 | 17, 9, 4, 13, 15 |
+| after | 4 | 0, 0, 0, 0, 0 |

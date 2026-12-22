@@ -11,6 +11,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+### Fixed
+- UI tests failed with `over budget` when the Mac was busy: a handler is now charged its cycles at full speed, not the time
+  they took at a lowered clock (macOS). The limit stays 12 ms. `HandlerBudget.spin(ms)` makes a slow handler for a test.
+
 ## [0.3.0] — 2026-12-22
 
 0.3.0 is about the text view and daily use. An editor can now highlight, scroll, copy huge selections and show find
