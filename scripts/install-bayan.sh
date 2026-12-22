@@ -5,6 +5,7 @@
 set -euo pipefail
 ver=0.5.7
 # Asset names and SHA-256 sums from the v0.5.7 release's SHA256SUMS.
+# Copy both from releases/download/v<ver>/SHA256SUMS on a pin bump; never guess an asset name.
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)               asset=linux-x64;   sum=86e0f876e6ff2b9eee48deafa3d2d8588c92d2cf4a181114d8ef31ed71b2187d ;;
   Linux-aarch64|Linux-arm64)  asset=linux-arm64; sum=18feb6ee6f7aaaa99004058b1c72c1333fb3406b014c191babe6efbe949dbbc3 ;;

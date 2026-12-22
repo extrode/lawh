@@ -1,6 +1,8 @@
 #!/bin/bash
 # what: download the Unicode 18.0.0 data files kit.ui.text needs into testdata/unicode/18.0.0/ and write SHA256SUMS
 #       there (spec 002, R7). Run once to vendor them; commit the files and SHA256SUMS. Needs www.unicode.org.
+# A cloud session's egress proxy refuses unicode.org (403 "no rule or network setting allows this host"):
+# vendor from a machine that reaches it.
 # use:  bash scripts/fetch-unicode.sh [words|decomposition|linebreak]    then  bayan run tools/unicode/gen-graphemes.byn
 set -euo pipefail
 ver=18.0.0
