@@ -11,6 +11,7 @@ case "$(uname -s)-$(uname -m)" in
   Linux-aarch64|Linux-arm64)  asset=linux-arm64; sum=18feb6ee6f7aaaa99004058b1c72c1333fb3406b014c191babe6efbe949dbbc3 ;;
   Darwin-arm64)               asset=macos-arm64; sum=ede59a323b9f2efee49ed3b1db50da0cec08b11616ff3242094102b216f5486c ;;
   Darwin-x86_64)              asset=macos-x64;   sum=d21246d62e431739f0f26de49ae67fcca72e893ccb1c24e9ffa0936219eb998d ;;
+  # Windows x64, read by scripts/windows-check.sh: sum=52a9dedd37a859191f75ccca99d9226a11df0902f4a3800817f217bff4e48739
   *) echo "no Bayān $ver release for $(uname -s) $(uname -m); install it by hand" >&2; exit 1 ;;
 esac
 name=bayan-$ver-$asset
