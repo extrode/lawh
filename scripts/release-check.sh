@@ -54,13 +54,14 @@ gate laws deno run -A "$HOME/.claude/tools/laws-check.js" --run
 # Warnings (worker worktrees outside .worktrees/, INDEX.md's own name) are not a release failure; errors are.
 gate structure bash -c 'deno run -A "$HOME/.claude/tools/structure-audit.js" 2>&1 | tee /dev/stderr | grep -q " 0 error(s)"'
 if [[ $headless == 1 || $(uname) != Darwin ]]; then
-  echo "skip native gates (ui-check, driver-accept, driver-check, look-check, driver-checkbox, driver-resize, fuzz-replay, perf-native)"
+  echo "skip native gates (ui-check, driver-accept, driver-check, driver-look, look-check, driver-checkbox, driver-resize, fuzz-replay, perf-native)"
   [[ $failed == 0 ]] && exit 3
   exit 1
 fi
 gate ui-check env BAYAN="$bayan" bash scripts/ui-check-macos.sh
 gate driver-accept env BAYAN="$bayan" bash scripts/driver-accept-macos.sh
 gate driver-check env BAYAN="$bayan" bash scripts/driver-check-macos.sh
+gate driver-look env BAYAN="$bayan" bash scripts/driver-look-macos.sh
 gate driver-checkbox env BAYAN="$bayan" bash scripts/driver-checkbox-macos.sh
 gate fuzz-replay env BAYAN="$bayan" bash scripts/ui-fuzz-replay-macos.sh
 gate perf-native env BAYAN="$bayan" bash scripts/perf-check.sh --native
