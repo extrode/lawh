@@ -15,10 +15,6 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 Small, clear, and could be picked up without a design decision.
 
-- 2026-12-10 host input: IME composition (marked text, `setMarkedText:`) is not forwarded; the host gets only
-  committed text through `insertText:`. Needs a `compose <hex> <caret>` event in `kit.platform` and NSTextInputClient
-  on the host's view. The live keyDown mapping (arrows, ⌘Z, Return) is checked by hand only; `--snapshot --keys`
-  covers the event lines, not the keyCode table.
 - LOW (review 2026-12-10, fbdb4c5..15f3f84): the host drops Option, so ⌥←/⌥⌫ arrive as plain `left`/`backspace`;
   word moves need `alt-` names in the key set (`demo/bidi-caret/macos/main.swift` keyDown, contract 001).
 - Replace kit.ui.node's `u32` state word with `Set<StateFlag>` when Bayān ships `Set<T>` (not in 0.4.4).
@@ -89,7 +85,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - First window: the demo shapes each paragraph once at a provisional 15pt before its style is known, then again at the styled size; a text node's font size could be read from a style pass before the first shaping (demo/window/main.byn).
 - First window: per-frame cost grows with content: `HostPresenter.present` resends every chunk of a damaged frame (the host keeps one whole frame) and allocates per run, and `PlatformMeasurer.place` scans every glyph per visual run (src/kit/ui/present/present.byn, src/kit/ui/shape/shape.byn). Idle frames are skipped since perf/present-skip-idle.
 - When spec 001 adds a role/state table (which states each role can have), restore spec 005 R4's dropped example: a selector naming a state its role can never have is an error (owner 2026-12-10; src/kit/css/selectors.byn).
-- Native backend (plan 2026-12-11-004): no IME or dead-key composition; key presses do not go through `interpretKeyEvents:`, so marked text never reaches Lawh (src/kit/platform/appkit.byn `NativeHost.poll`).
 - Native backend: on-screen typing (Arabic and English), arrows and ⌘Z were not driven in the window this session; only snapshots replay keys, and close and resize were checked through System Events.
 - `scripts/demo-macos.sh --stdio-host` appends `-- --stdio` after the caller's arguments, so a caller who passes `-- <args>` gets a second `--` in the program's arguments.
 - Native backend: `sendForRect` calls plain `objc_msgSend` for an NSRect return, right on arm64 only; x86_64 needs `objc_msgSend_stret` (src/kit/platform/appkit.byn; review of feat/p3-ffi-platform).
@@ -102,7 +97,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Review 831ccac..912b41f (question for Bayan): does Bayan's `suspend` keep `main` on the process main thread? AppKit needs it.
 - `src/kit/ui/testkit/ui.byn` `UiFrame.raster`: every glyph box takes the height of the frame's first shaped text (10pt when none), so headless UI goldens cannot catch a wrong font size; carry per-run sizes through `UiTest.frames` (review of feat/p5-ui-tests, 2026-12-11)
 - Caret demo `CaretEditor` (src/demos/caret/caret.byn): undo keeps a full copy of the line per step with no limit; cap it if the editor outlives the demo (review 2026-12-11, feat/caret-editing)
-- Composed input shows nothing while it composes: marked text (the pending ´ of ⌥E, an IME's preedit) is not drawn, and the input view sits at the window's bottom left, so an IME's candidate window opens there, not at the caret (feat/text-input, 2026-12-11)
 - Press-and-hold accents, the emoji picker and a CJK input method are checked only by reasoning: ui-check cannot post key repeats or drive the palette; try them by hand in the caret demo (feat/text-input, 2026-12-11)
 - Input view (src/kit/platform/appkit.byn, src/demos/caret/caret.byn): `type` cuts `back` to a cluster start and may remove more bytes than the mirror assumes, and `text "" back N` from a mirror/view desync deletes text the user never deleted; resync the mirror from the editor instead (review of feat/text-input, 2026-12-11)
 - `NativeHost.poll` waits 0.1s per pass, so an idle window wakes 10 times a second to read the input view; wake on the view's text-did-change notification instead once Bayān has callbacks (review of feat/text-input, 2026-12-11)
@@ -306,7 +300,7 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-20 Smooth maximize: Window ▸ Fill/Center (`_zoomFill:`/`_zoomCenter:`) not seen to go through `LawhWindow`'s `setFrame:display:animate:` hook; checked only on a hidden window (no frame change at all). Rerun `tmp/zoom-probe/h.m` with `PROBE_SHOW=1` under with-screen --watching (doc 001, "Smooth-maximize check").
 - 2026-12-20 release 0.2.0: after the cut, `scripts/release/cut.test.sh` fails ("dev tree is not X.Y.Z-dev") until dev moves to 0.3.0-dev; ship.sh does not bump dev's version.
 - 2026-12-20 File actions (011 R23–R26): `Platform.share` not run natively (the picker's menu tracks the pointer; needs a session with the owner); `services()` gives English (`default`) names and lists Services turned off in Keyboard settings (read `pbs`'s `NSServicesStatus` defaults to filter); Windows (`SHAssocEnumHandlers`) and GTK (`g_app_info_get_all_for_type`, GIO tags) give empty lists.
-- 2026-12-21 Field scrolling (011 R6c): a drag held still past a field's edge does not keep scrolling (no timed autoscroll; the caret follows each pointer move); IME candidate windows get no caret rect from a field (none is reported at all yet), so a scrolled field cannot place one.
+- 2026-12-21 Field scrolling (011 R6c): a drag held still past a field's edge does not keep scrolling (no timed autoscroll; the caret follows each pointer move).
 - 2026-12-21 Styled label runs (plan 012 item 12): `LabelSpan` has no italic, class name or per-cell colour runs. Italic needs a font trait on `Platform.shapeRun` (CoreText descriptor) or a shear in the raster, not a paint-time trick; a class name needs a sheet rule that reaches a sub-text run. A field's row ignores spans (its selection rects own its rects). Grid cells take `CellSpan` looks only (`match`, `strong`, `danger`): colour/bg/underline runs would go through `ICells.spans` and `GridPainter`. Spans are not published as AX text attributes (`AxLines` has no style table).
 - 2026-12-22 A drag event's files (`PlatformEvent.files`) are joined by newlines, so a dropped file whose name holds a newline splits in two; `openFiles` uses zero bytes. Same in the pasteboard paths and tags (platform.byn, drop.byn).
 - 2026-12-22 `Files.keepMetadata` and `Files.hidesContents` on Linux and Windows (they return false): mode and xattrs on Linux, `ReplaceFileW` on Windows.
@@ -321,3 +315,8 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-23 Windows: T9-2..4 and L033 tests return at once there (one worker thread in Bayān 0.5.7); drop the early returns when Bayān spec 027 phase 2 ships. The app driver has no Windows transport.
 - Text view: ⌘⌫ (`deleteToBeginningOfLine`) on a wrapped line deletes to the paragraph's start; TextEdit stops at the row's, as ⌘← now does (`TextEditing.run` has no shaper to lay the row out).
 - 2026-12-23 A text view placed straight in a split view's pane, or beside a grid in a column, gets 2 points of height unless the app's sheet sizes it: the default look should let it fill the room left.
+- 2026-12-23 Input methods (018 T19): a real one (Kotoeri, Pinyin) and press-and-hold are not tried by hand yet: selecting an input source
+  changes the owner's keyboard. A press cancels the text being composed (R16) where TextEdit commits it: compare by hand.
+- 2026-12-23 Marked text on a line over `TextLongLine.threshold()` (64 KB) is not drawn; its commit works.
+- 2026-12-23 Dictation and other clients that ask the input view for text around the caret get only its own last letter
+  (`attributedSubstringForProposedRange:` on `LawhInputView`), so they cannot convert text already typed.
