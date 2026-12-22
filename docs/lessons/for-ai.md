@@ -121,7 +121,7 @@ Rules for this file:
 - Fake-host scripts: Return is `text:0a`, Space `text:20`; `return` alone is no chord, only w/ ⌃⌥⌘. A view drawn w/
   `FakeTextShaper` leaves no glyph runs in `UiTest.frames`: use `uiFrame(from:)` / `uiHandle(through:, as:)`.
 - Never assert on time: bound cost w/ an operation count on hostile inputs (`boundaryCost`, `Table.steps`). Budget spans
-  use thread CPU (`HandlerBudget.cpuNow()`): at load 30–70 a 4 ms frame reads 50–90 ms wall.
+  use `HandlerBudget.charged`: at load 30–70 a 4 ms frame reads 50–90 ms wall, and CPU time grows as the clock drops.
 - `bayan format --input-forms` (pin bumps, old branches) skips text that generators emit: fix their literals, run every
   freshness check; `rg 'const [^ "]+: [^ "=]+ = ' tools` finds leftovers.
 - A cancelled `CancelSource` reports cancelled even inside `shield` (seen on 0.5.3): to test a generation check, let the
