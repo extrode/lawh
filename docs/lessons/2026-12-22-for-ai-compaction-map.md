@@ -91,7 +91,7 @@ this pass. Dropped entries name a reason: obsolete (no longer true on 0.5.7 or f
 | 93 | `Fiber.yieldNow` / `Fiber.sleep` under test | S2 fibers |
 | 94 | executor holding its own sender; qualified calls; `with`/`out` | S2 parked-fiber entry; S1 qualified calls, keywords |
 | 95 | failing assert in a scope hangs | Dropped, obsolete (0.5.5+: fails, does not hang; see S2) |
-| 96 | 0.5.3 cancelled job in `shield` | Dropped: 0.5.3 probe result, not re-verified on 0.5.7 |
+| 96 | 0.5.3 cancelled job in `shield` | Section 2 (kept per Neon review; marked "seen on 0.5.3") |
 | 97 | headless tests passed, real window broken; `window > .column`; `min-block-size: 0` | S3 headless entry; S5 page entry |
 | 98 | zdiff3 merges (corrupted) + pin move 0.5.3→0.5.5 | S6 zdiff3 (lost text restored from fed8de61); pin move → S2 `bayan format` entry |
 | 99 | thread CPU clock, load 30–70 | S2 timing entry |

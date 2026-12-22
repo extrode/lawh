@@ -76,12 +76,12 @@ Rules for this file:
 - Other leaks: `let arena = Arena()` is never freed (`using let`); an owned result passed straight into a call
   (`f(g())`) is never freed: bind it with `let` first.
 - Missing: `List.insert` (append and swap), `List<u8> == List<u8>` (BYN2208), `string.split` (walk `.bytes`), channel
-  `tryReceive`/`trySend` (pair with an `Arc(Atomic(i64))` the sender bumps). A `string` is no `Symbol` (`Symbol.intern`).
+  `tryReceive`/`trySend` (pair with an `Arc(Atomic(i64))` the sender bumps). A `string` is no `Symbol` (`Symbol.intern`, BYN2832).
 - Per-OS code: `extern c` blocks in a file-level `comptime if Target.os is .macos`, callers' bodies in a statement-level
   one with an `else` stub declared on every target (BYN2902 names `wasm32`); `@link(os:)` alone still emits the externs.
 - Inside a `comptime if` branch: no `public` type, const or method (BYN2006/2902; give a per-OS value as a function), no
   stub reusing a C name (BYN2009). Link a framework once: two `@link`s of it make dyld refuse the binary.
-- `extern c` takes C types (`c_uchar`, not `u8`: BYN2881); compare a `c_long` after `i64(…)` (BYN2883); a crossing
+- `extern c` takes C types (`c_uchar`, not `u8`: BYN2881); compare a `c_long`/`c_ulong` after `i64(…)` (BYN2883); a crossing
   struct needs `@cLayout`; a data symbol is `c_void* name` (no `@cName`); no pointer out of the block (BYN1067: `i64`).
 - A `///` doc comment containing ``` fences compiles as code: describe API use inline.
 
@@ -124,6 +124,8 @@ Rules for this file:
   spans use thread CPU (`HandlerBudget.cpuNow()`): at load 30–70 a 4 ms frame reads 50–90 ms of wall time.
 - `bayan format --input-forms` (pin bumps, old branches) does not touch text generators emit: fix their literals, run
   every freshness check; `rg 'const [^ "]+: [^ "=]+ = ' tools` finds leftovers.
+- A cancelled `CancelSource` reports cancelled even inside `shield` (seen on 0.5.3): to test a generation check, let
+  the older job finish before starting the newer one.
 
 ## 3. Native truth (cap 15)
 
@@ -197,7 +199,7 @@ Rules for this file:
 - After any scripted edit (sed, perl, python), read `git diff` before committing. Perl: `${1}115F`, not `$1115F`; never
   `|` as the delimiter on code containing `||`. This file lost a lesson that way.
 - `merge.conflictstyle` is `zdiff3`: a hunk has a `||||||| <base>` section, and a regex on `<<<<<<< … ======= …
-  >>>>>>>` alone leaves the base marker in the file. Grep for `^|||||||` after resolving.
+  >>>>>>>` alone leaves the base marker in the file. Run `grep -F '|||||||'` after resolving.
 - Two branches adding `grammar` to `package.byn` leave two blocks (BYN3100): merge them into one, union the words.
 - A union resolve of `work/todo.md` brings back lines a branch deleted: grep for each side's removed lines after.
 - Never switch branches in the main checkout while workers run; use `git worktree add /tmp/x -b <branch> dev`.
