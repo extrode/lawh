@@ -40,7 +40,8 @@ if [[ $screen == 1 ]]; then
   if [[ $failed == 0 && -z $(git status --porcelain) ]]; then git rev-parse HEAD > "$passed"; fi
   exit $failed
 fi
-gate test "$bayan" test
+# One job: the suite holds time budgets, and in parallel it competes with itself for them.
+gate test "$bayan" test --jobs 1
 gate l10n bash scripts/l10n-check.sh
 gate goldens bash scripts/check-goldens.sh
 gate look bash scripts/check-look.sh
