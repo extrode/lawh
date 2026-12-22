@@ -22,6 +22,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 [[ "$(uname)" == Darwin ]] || { echo "driver-check-macos.sh: macOS only" >&2; exit 2; }
+# With VoiceOver on, AppKit animates a resize made through Accessibility: the app logs sizes in between, and the logs differ.
+! pgrep -xq VoiceOver || { echo "driver-check-macos.sh: VoiceOver is on; turn it off (cmd-F5) and run again" >&2; exit 2; }
 bayan=${BAYAN:-}
 [[ -n "$bayan" ]] || { echo "driver-check-macos.sh: set BAYAN to a bayan with extern c" >&2; exit 2; }
 
