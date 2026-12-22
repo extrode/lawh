@@ -15,6 +15,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - **BREAKING:** a shifted chord is named by its base key: `shift-cmd-]`, before `shift-cmd-}`. Apps that match the old
   names must change them. Under Arabic-AZERTY ⇧⌘D and the U.S. ⇧⌘] now share a name; `PlatformEvent.code` tells them apart.
 ### Added
+- `TextEditRequest.command`: for a delete, the command that asked (backward, forward, word, line), so an app can group
+  undo by it (asked by Midad).
 - Highlighting in `ui.textView` (asked by Midad; spec 018 T15, T16): `uiFrame(…, as: ref decorations)` paints the app's
   `ITextDecorations`: `styles` colour the text, `marks` draw highlights (find matches), underlines, squiggles and boxes.
   Each laid line is asked once; `ui.decorationsChanged(view, from:, until:)` asks again for the lines it names, and edits
