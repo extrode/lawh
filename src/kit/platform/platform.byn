@@ -95,7 +95,8 @@ public enum EventKind {
     swipe
     /// An assistive app acted on a published element (spec 017 R33): `key` `select` (it set AXSelected or
     /// AXSelectedRows), `focus` (AXFocused) or `show` (AXScrollToVisible), `source` the element's publisher key.
-    /// Line `ax <key> <source>`.
+    /// Line `ax <key> <source>`. `miss`: it asked a text view for text outside the part mirrored for it (spec 018 R19):
+    /// `x` the first UTF-16 unit asked, `y` how many; line `ax miss <source> <start> <length>`.
     ax
     /// The OS asked the app to open files (macOS `application:openURLs:`: a double click or Open With in Finder, a drop
     /// on the Dock icon, `open -b <id> <path>…`): `text` their paths, a zero byte between two (read them with `PlatformEvent.files`). Files that
@@ -249,7 +250,7 @@ public struct PlatformEvent {
             case .dragEnd: return $"drag end {PlatformDrag.word(ops)}"
             case .menu: return $"menu {key}"
             case .swipe: return $"swipe {key}"
-            case .ax: return $"ax {key} {source}"
+            case .ax: return key == "miss" ? $"ax miss {source} {i64(x)} {i64(y)}" : $"ax {key} {source}"
             case .openFiles: return $"open-files {platformHex(text)}"
         }
     }
@@ -424,6 +425,9 @@ public interface IPlatformHost {
     void publish(ref this, List<PlatformAxNode> nodes, by ReadOnlySpan<i64> order) uses alloc
     /// `Platform.axActive`: whether VoiceOver or another assistive app is on.
     bool axActive(ref this)
+    /// `Platform.publishText`. The macOS host keeps nothing yet (spec 018 T20b): it is to `apply` each update to a
+    /// `PlatformAxText` per element, whose answers its text element's methods return.
+    void publishText(ref this, ref PlatformAxTextUpdate update) uses alloc {}
     /// `Platform.wantTicks` and `Platform.wakeIn` (`seconds` from now).
     void wantTicks(ref this, bool on)
     void wakeIn(ref this, f64 seconds)
@@ -432,6 +436,13 @@ public interface IPlatformHost {
     string clipboard(ref this, bool primary) uses alloc
     void releaseBoard(ref this) uses alloc
     void setClipboard(ref this, string s, bool primary) uses alloc
+    /// The clipboard's text in pieces (`Platform.beginClipboardText` and the calls after it).
+    void beginClipboardText(ref this, i64 size) uses alloc
+    void addClipboardText(ref this, ReadOnlySpan<u8> bytes) uses alloc
+    bool endClipboardText(ref this) uses alloc
+    i64 openClipboardText(ref this) uses alloc
+    void readClipboardText(ref this, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc
+    void closeClipboardText(ref this) uses alloc
     /// `Platform.copyFiles`, `Platform.pastedFiles`, `Platform.clipboardHasFiles` and `Platform.clipboardChanges`.
     void copyFiles(ref this, List<string> paths) uses alloc
     List<string> pastedFiles(ref this) uses alloc
@@ -531,11 +542,15 @@ public struct Platform {
     public List<string> calls
     /// The tree last given to `publish` without a channel, for tests (not in `calls`: traces would change).
     public List<PlatformAxNode> published
+    /// The text mirrors `publishText` keeps without a host, one per text view that publishes its text.
+    public List<PlatformAxText> publishedTexts = List<PlatformAxText>()
     /// The trees `publish` gave the window. The fake backend stands for a window with no channel: it counts them too
     /// and keeps the last in `published`, so a test sees `publish` take the window's way without a driver.
     public i64 windowTrees = 0
     /// What `axActive` answers on a backend with no host (the fake's assistive app, for tests).
     public bool fakeAxActive = false
+    /// Tests: with no native host, `endClipboardText` fails, as when the system's pasteboard refuses the text.
+    public bool fakeClipboardRefuses = false
     /// Print `event <line>` on stdout for every event `nextEvent` gives (`PlatformEvent.line`): what a UI check
     /// compares between a driven window and a snapshot.
     public bool logEvents = false
@@ -556,6 +571,11 @@ public struct Platform {
     /// The clipboard and the primary selection when there is no window (fake, scripted, stdio, snapshot).
     string general = ""
     string primarySelection = ""
+    /// Without a window: the clipboard's text when it was put there in pieces and is too long for a call line
+    /// (`general` is then unused), whether it is, and the text `addClipboardText` has gathered.
+    List<u8> boardBytes = List<u8>()
+    bool boardHeld = false
+    List<u8> boardOut = List<u8>()
     /// The file paths on the clipboard when there is no window (`copyFiles`), and how many times it changed.
     List<string> boardFiles = List<string>()
     i64 boardChanges = 0
@@ -603,10 +623,11 @@ public struct Platform {
     /// reads the link (a live platform is a fake). Every field must be listed here and in `attach`.
     public Platform detach(ref this) uses alloc {
         let was = Platform { backend: backend, input: input.take(), pos: pos, filled: filled, feed: feed.take(), fed: fed,
-                             events: events.take(), nextIndex: nextIndex, calls: calls.take(), published: published.take(),
-                             windowTrees: windowTrees, fakeAxActive: fakeAxActive, logEvents: logEvents, tracing: tracing, inputTraced: inputTraced,
+                             events: events.take(), nextIndex: nextIndex, calls: calls.take(), published: published.take(), publishedTexts: publishedTexts.take(),
+                             windowTrees: windowTrees, fakeAxActive: fakeAxActive, fakeClipboardRefuses: fakeClipboardRefuses, logEvents: logEvents, tracing: tracing, inputTraced: inputTraced,
                              pending: pending.take(), presents: presents, framesKept: framesKept, host: host.take(),
-                             general: general, primarySelection: primarySelection, boardFiles: boardFiles.take(),
+                             general: general, primarySelection: primarySelection, boardBytes: boardBytes.take(),
+                             boardHeld: boardHeld, boardOut: boardOut.take(), boardFiles: boardFiles.take(),
                              boardChanges: boardChanges, given: given, givenFrame: givenFrame,
                              givenLanguages: givenLanguages.take(), givenRegion: givenRegion, fileAnswers: fileAnswers.take(), posted: posted.take(),
                              head: head, waitedMs: waitedMs, wakes: wakes.share(), wakesSeen: wakesSeen,
@@ -630,8 +651,10 @@ public struct Platform {
         nextIndex = f.nextIndex
         calls = f.calls.take()
         published = f.published.take()
+        publishedTexts = f.publishedTexts.take()
         windowTrees = f.windowTrees
         fakeAxActive = f.fakeAxActive
+        fakeClipboardRefuses = f.fakeClipboardRefuses
         logEvents = f.logEvents
         tracing = f.tracing
         inputTraced = f.inputTraced
@@ -641,6 +664,9 @@ public struct Platform {
         host = f.host.take()
         general = f.general
         primarySelection = f.primarySelection
+        boardBytes = f.boardBytes.take()
+        boardHeld = f.boardHeld
+        boardOut = f.boardOut.take()
         boardFiles = f.boardFiles.take()
         boardChanges = f.boardChanges
         given = f.given
@@ -789,6 +815,53 @@ public struct Platform {
             }
         }
         published = move nodes
+        // A view gone from the tree takes its text along.
+        var i = publishedTexts.length - 1
+        while i >= 0 {
+            var found = false
+            for n in published {
+                found = found || n.key == publishedTexts[i].key
+            }
+            publishedTexts.remove(from: i, until: i + 1) if !found
+            i -= 1
+        }
+    }
+
+    /// Brings the text an assistive app reads from a text view up to `update` (spec 018 R19): the frame's difference, not
+    /// the text. Call it only while `axActive`; `PlatformAxText` gives the answers. Without a host the mirrors are kept
+    /// in `publishedTexts`, and an ask outside one comes as an `ax miss` event, as a window's does.
+    public void publishText(ref this, ref PlatformAxTextUpdate update) uses alloc {
+        if hostWindow() {
+            if let h = host {
+                h.publishText(ref update)
+            }
+            return
+        }
+        for i in 0..publishedTexts.length {
+            continue if publishedTexts[i].key != update.key
+            if update.gone {
+                publishedTexts.remove(from: i, until: i + 1)
+            } else {
+                publishedTexts[i].apply(ref update)
+            }
+            return
+        }
+        return if update.gone
+        var made = PlatformAxText {}
+        made.apply(ref update)
+        publishedTexts.append(move made)
+    }
+
+    /// Posts an `ax miss` event for each range asked outside a mirror in `publishedTexts`.
+    void postMisses(ref this) uses alloc {
+        for i in 0..publishedTexts.length {
+            continue if !publishedTexts[i].hasMisses
+            let key = publishedTexts[i].key
+            let asked = publishedTexts[i].takeMisses()
+            for a in asked {
+                post(PlatformEvent { kind: .ax, key: "miss", source: key, x: f64(a.start), y: f64(a.end - a.start) })
+            }
+        }
     }
 
     void emit(ref this, string line) uses alloc, console {
@@ -1310,7 +1383,107 @@ public struct Platform {
         if let h = host {
             return h.clipboard(primary: primary) if h.window != 0
         }
-        return primary ? primarySelection : general
+        return primarySelection if primary
+        return boardHeld ? (Utf8.tryDecode(boardBytes.span) ?? "") : general
+    }
+
+    // ---- the clipboard's text in pieces (spec 018 T12c) ----
+
+    /// Starts new clipboard text given in pieces, `size` bytes in all as far as the caller knows (0: unknown), so a
+    /// copy of any length needs no string: `addClipboardText` for each piece, then `endClipboardText`. The clipboard
+    /// keeps what it holds until then. A second call starts over.
+    public void beginClipboardText(ref this, i64 size = 0) uses alloc {
+        if hostWindow() {
+            if let h = host {
+                h.beginClipboardText(size)
+            }
+            return
+        }
+        boardOut = List<u8>()
+        boardOut.reserve(size) if size > 0
+    }
+
+    /// Adds `bytes` to the text `beginClipboardText` started: UTF-8, valid as a whole (a piece may end inside a
+    /// character).
+    public void addClipboardText(ref this, ReadOnlySpan<u8> bytes) uses alloc {
+        if hostWindow() {
+            if let h = host {
+                h.addClipboardText(bytes)
+            }
+            return
+        }
+        boardOut.appendAll(bytes)
+    }
+
+    /// Makes the text added since `beginClipboardText` the clipboard's only content. Call as `setClipboard`'s, or
+    /// `set-clipboard general bytes <count>` over 64 KB. False when the system refused it: a cut must then keep its text.
+    public bool endClipboardText(ref this) uses alloc {
+        if hostWindow() {
+            if let h = host {
+                return h.endClipboardText()
+            }
+            return false
+        }
+        if fakeClipboardRefuses {
+            boardOut = List<u8>()
+            return false
+        }
+        if boardOut.length <= platformBoardLine {
+            setClipboard(Utf8.tryDecode(boardOut.span) ?? "", primary: false)
+            boardOut = List<u8>()
+            return true
+        }
+        note($"set-clipboard general bytes {boardOut.length}")
+        general = ""
+        boardBytes = boardOut.take()
+        boardHeld = true
+        boardFiles = List<string>()
+        boardChanges += 1
+        return true
+    }
+
+    /// Opens the clipboard's text for reading in pieces and gives its length in UTF-8 bytes, 0 when it holds none.
+    /// `readClipboardText` reads that text, whatever another app copies meanwhile, until `closeClipboardText`. Call
+    /// `clipboard general`.
+    public i64 openClipboardText(ref this) uses alloc {
+        note("clipboard general")
+        if hostWindow() {
+            if let h = host {
+                return h.openClipboardText()
+            }
+        }
+        return boardHeld ? boardBytes.length : general.bytes.length
+    }
+
+    /// Appends bytes `[start, end)` of the text `openClipboardText` opened to `bytes`.
+    public void readClipboardText(ref this, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc {
+        if hostWindow() {
+            if let h = host {
+                h.readClipboardText(from: start, until: end, to: ref bytes)
+            }
+            return
+        }
+        if boardHeld {
+            bytes.appendAll(boardBytes.span[start..end])
+        } else {
+            bytes.appendAll(general.bytes[start..end])
+        }
+    }
+
+    /// Lets go of the text `openClipboardText` opened.
+    public void closeClipboardText(ref this) uses alloc {
+        if hostWindow() {
+            if let h = host {
+                h.closeClipboardText()
+            }
+        }
+    }
+
+    /// Drops the text put on the clipboard in pieces (something else goes there).
+    void dropBoardBytes(ref this) {
+        return unless boardHeld
+        boardHeld = false
+        boardBytes = List<u8>()
     }
 
     /// Releases the private pasteboard `--pasteboard` named, and its content, once the program is done with it.
@@ -1333,6 +1506,7 @@ public struct Platform {
             primarySelection = s
         } else {
             general = s
+            dropBoardBytes()
             boardFiles = List<string>()
             boardChanges += 1
         }
@@ -1359,6 +1533,7 @@ public struct Platform {
             kept.append(path.copy())
         }
         general = paths.joined(by: "\n")
+        dropBoardBytes()
         boardFiles = move kept
         boardChanges += 1
     }
@@ -1704,6 +1879,7 @@ public struct Platform {
     /// `quit` at the end of input.
     public PlatformEvent nextEvent(ref this) uses alloc, console, suspend {
         var e = PlatformEvent { kind: .wake }
+        postMisses() if publishedTexts.length > 0
         if head < posted.length {
             e = hung() ? PlatformEvent { kind: .quit } : takePosted()
         } else {
@@ -1914,6 +2090,10 @@ public PlatformEvent? platformEvent(string line) uses alloc {
     }
     if f.length == 3 && f[0] == "ax" && (f[1] == "select" || f[1] == "focus" || f[1] == "show") {
         return PlatformEvent { kind: .ax, key: f[1], source: platformInt(f[2], for: "element key") }
+    }
+    if f.length == 5 && f[0] == "ax" && f[1] == "miss" {
+        return PlatformEvent { kind: .ax, key: "miss", source: platformInt(f[2], for: "element key"),
+                               x: f64(platformInt(f[3], for: "start")), y: f64(platformInt(f[4], for: "length")) }
     }
     return PlatformEvent { kind: .menu, key: line[5..] } if f.length >= 2 && f[0] == "menu" && line.startsWith("menu ")
     if f.length == 3 && f[0] == "drag" && f[1] == "end" {
@@ -2145,6 +2325,9 @@ string platformHexBytes(ReadOnlySpan<u8> bytes) uses alloc {
     }
     return Utf8.tryDecode(hex.span) ?? ""
 }
+
+/// The longest text put on the clipboard in pieces that a stand-in records whole (in hex) in its call line.
+const i64 platformBoardLine = 65536
 
 /// Each of `texts` as ` <hex>` (`platformHex`), joined: the tail of a call line that lists paths.
 string platformHexList(List<string> texts) uses alloc {

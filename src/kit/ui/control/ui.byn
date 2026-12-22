@@ -2213,16 +2213,26 @@ public struct Ui {
         scrollDirty = true
     }
 
-    /// The offset (points) of a scroll bar, or, for a scroll view, its horizontal (`horizontal`) or vertical offset.
+    /// The offset (points) of a scroll bar, or, for a scroll view or a text view, its horizontal (`horizontal`) or
+    /// vertical offset. A wrapped text view's vertical offset is an estimate (`textAnchorOf` is exact).
     public f64 scrollOffset(NodeId node, bool horizontal = false) {
         var b = barAt(node)
+        for t in textViews {
+            b = barAt(horizontal ? t.inlineBar : t.blockBar) if t.id == node
+        }
         let v = viewAt(node)
         b = horizontal ? views[v].inline : views[v].block if v >= 0
         return b < 0 ? 0.0 : bars[b].offset
     }
 
-    /// Scrolls a scroll view to (`x`, `y`), each held to its range; posts nothing (the app did it).
+    /// Scrolls a scroll view or a text view to (`left`, `y`), points from the inline and block start, each held to its
+    /// range; posts nothing (the app did it). A text view goes there at the next frame.
     public void scrollTo(ref this, NodeId view, at f64 left, by f64 y) uses alloc {
+        let t = textViewAt(view)
+        if t >= 0 {
+            uiTextBarAsked(ref this, at: t, by: barAt(textViews[t].inlineBar), to: left < 0.0 ? 0.0 : left)
+            uiTextBarAsked(ref this, at: t, by: barAt(textViews[t].blockBar), to: y < 0.0 ? 0.0 : y)
+        }
         let v = viewAt(view)
         return if v < 0
         for i in 0..2 {
@@ -3491,6 +3501,11 @@ public struct Ui {
             return true
         }
         let v = bars[b].view ?? return false
+        let t = textViewAt(v)
+        if t >= 0 {
+            uiTextBarAsked(ref this, at: t, by: b, to: asked)
+            return true
+        }
         bars[b].offset = asked
         scrollDirty = true
         let k = viewAt(v)
@@ -3593,10 +3608,8 @@ public struct Ui {
         let caret = add(.generic, to: band, as: "")
         table.setPart(caret, to: "caret") catch {}
         attach(.textView, to: n)
-        let block = add(.scrollBar, to: n, as: "")
-        table.setPart(block, to: "bar-block") catch {}
-        let inline = add(.scrollBar, to: n, as: "")
-        table.setPart(inline, to: "bar-inline") catch {}
+        let block = bar(to: n, horizontal: false, for: n)
+        let inline = bar(to: n, horizontal: true, for: n)
         var tv = UiTextView { id: n, mode: mode ?? TextViewMode.document, gutterBand: gutter, gutterText: gutterText, textBand: band, text: text,
                               caret: caret, blockBar: block, inlineBar: inline }
         tv.port.view = n
@@ -3604,6 +3617,10 @@ public struct Ui {
         tv.ed.selections.convention = convention
         tv.ed.selections.arrowStyle = arrowStyle
         tv.ed.singleLine = tv.mode == TextViewMode.singleLine
+        tv.looks = uiTextLooksMake(ref this, to: text)
+        // The band clips the glyphs, so a record need not measure each one's ink (most of a recolour's cost).
+        pipeline.renderer.setContained(ref table, for: text, to: true) catch {}
+        tv.ed.usesBoard = true
         textViews.append(move tv)
         return n
     }
@@ -3618,14 +3635,38 @@ public struct Ui {
             textViews[k].pending.append(c)
         }
         textViews[k].batches += 1
+        textViews[k].access[0].note(changes) if textViews[k].access.length > 0
         for i in 0..textViews[k].markAt.length {
             textViews[k].markAt[i] = uiShiftMark(textViews[k].markAt[i], by: changes) if textViews[k].markAt[i] >= 0
         }
         textViews[k].ed.selections.primary = 0 if after is not null
+        textViews[k].deco.shift(by: changes)
         let _ = textViews[k].ed.shifted(changes, as: after)
         textViews[k].snapping = true
         textViews[k].dirty = true
         revealPrimary(k)
+    }
+
+    /// The app has new styles or marks for the text `[start, end)` (bytes of the text as it is now), by default all of it:
+    /// the next frame asks `ITextDecorations` again for exactly the lines in view that it meets and repaints those that
+    /// changed (R21). Call it after `textChanged` for the text highlighted again, and when the find matches change.
+    public void decorationsChanged(ref this, NodeId view, from i64 start = 0, until i64 end = 9223372036854775807) {
+        let k = textViewAt(view)
+        return if k < 0
+        textViews[k].deco.expire(from: start, until: end)
+    }
+
+    /// The id of look `name` in text view `view`, for `StyleSpan.look` and `TextMark.look` (R20): the style of the view's
+    /// part `token-<name>`, its dots as hyphens, falling back by prefix: "function.method" is `token-function-method`,
+    /// then `token-function`, then the text's own style. A look sets `color`, `background-color` and `font-weight` (600 and
+    /// up is bold, at the same width). The default sheet has looks for the usual tree-sitter captures (`keyword`, `string`,
+    /// `comment`, `number`, `type`, `function`, `property`, `attribute`, …) and for marks: `match`, `match.current`,
+    /// `occurrence`, `error`, `warning`, `info`, `hint`. Ask once and keep the id; the same name gives the same id. -1 for
+    /// a node that is not a text view.
+    public i32 textLook(ref this, NodeId view, as string name) uses alloc {
+        let k = textViewAt(view)
+        return -1 if k < 0
+        return uiTextLookId(ref this, at: k, for: name)
     }
 
     /// Sets the selections (R8): `primary` indexes `list`; ends are clamped and snapped to graphemes at the next frame
@@ -3705,7 +3746,7 @@ public struct Ui {
     /// Brings every text view up to `source` after layout and paints the parts of those that changed: the band's
     /// background, tints and selections, the text's runs and the carets, each on its own node so a caret change
     /// damages only the caret node.
-    void syncTextViews(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    void syncTextViews(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper, from dyn ref ITextDecorations decorations) uses alloc, console, suspend, fs {
         var placed = false
         for k in 0..textViews.length {
             placed = gutterOf(k, through: source, by: shaper) || placed
@@ -3714,10 +3755,18 @@ public struct Ui {
         for k in 0..textViews.length {
             let band = pipeline.layout.contentBox(ref table, for: textViews[k].textBand)
             let focus = uiSame(focused, as: textViews[k].id)
-            continue unless textViews[k].sync(band, focus: focus, through: source, by: shaper)
+            uiTextLooksRead(ref this, at: k)
+            let whole = textViews[k].sync(band, focus: focus, through: source, by: shaper)
+            let decorated = textViews[k].decorate(from: decorations)
+            continue if !whole && !decorated
+            if !whole {
+                // Only decorations changed: their lines are the damage.
+                setNodeDamage(textViews[k].textBand, to: uiMarkDamage(textViews[k].port, for: textViews[k].deco.touched.span, at: band))
+                setNodeDamage(textViews[k].text, to: uiMarkDamage(textViews[k].port, for: textViews[k].deco.touched.span, at: band)) if textViews[k].deco.restyled
+            }
             let none = List<TextSquiggle>()
-            var b = TextPaint.paint(textViews[k].port, for: textViews[k].ed.selections, as: TextLook {}, at: band, focused: focus,
-                                    caretOn: true, through: none.span)
+            var b = TextPaint.decorated(textViews[k].port, for: textViews[k].ed.selections, as: textViews[k].looks.base, at: band, focused: focus,
+                                        caretOn: true, through: none.span, by: textViews[k].deco, from: textViews[k].looks)
             var bandInput = b.takeBand()
             var rects = List<RectPrim>()
             rects.append(RectPrim { rect: band, fill: bandInput.background, radius: 0, borderWidth: 0,
@@ -3728,11 +3777,12 @@ public struct Ui {
             pipeline.renderer.setRects(ref table, for: textViews[k].textBand, to: move rects) catch {}
             pipeline.renderer.setPaths(ref table, for: textViews[k].textBand, to: bandInput.paths.take()) catch {}
             var textInput = b.takeText()
-            pipeline.renderer.setRuns(ref table, for: textViews[k].text, to: textInput.runs.take()) catch {}
+            pipeline.renderer.setRuns(ref table, for: textViews[k].text, to: textInput.runs.take()) catch {} if whole || textViews[k].deco.restyled
             var caretInput = b.takeCaret()
             pipeline.renderer.setRects(ref table, for: textViews[k].caret, to: caretInput.rects.take()) catch {}
             paintNumbers(k, at: band, through: source)
         }
+        uiTextBars(ref this)
     }
 
     /// Shows (`on`) or hides line numbers in text view `node`'s gutter (spec 018 R26): a gutter at the start edge (the
@@ -4594,6 +4644,8 @@ public struct Ui {
         var k = hit
         while true {
             let n = k ?? break
+            let b = barAt(n)
+            return .arrow if b >= 0 && !bars[b].fits
             return .text if (table.role(n) catch Role.generic) == .textInput
             let d = splitAt(n)
             return splitShape(d) if d >= 0
@@ -5409,11 +5461,14 @@ public struct Ui {
         return false
     }
 
-    /// The value and selection of every text field and area, for the accessibility tree.
+    /// The value and selection of every text field, area and view, for the accessibility tree.
     public List<AxText> axTexts(ref this) uses alloc {
         var values = List<AxText>()
         for f in fields {
             values.append(uiAxText(f))
+        }
+        for k in 0..textViews.length {
+            values.append(uiTextAxText(textViews[k]))
         }
         return values
     }

@@ -108,18 +108,37 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   **screen**: drag and drop between apps (NSDraggingSource from a selection, NSDraggingDestination for text
   drops, answers through the window store as AX does), in-view drag already done in T12b. Proves R11 (drag across
   apps), R12 (paste, drop).
+  - **Done, the clipboard:** ⌘C, ⌘X, ⌘V and the kit's Edit menu items in `ui.textView` use the platform's clipboard
+    (`textview-transfer.byn`; `uiTextClipboard` for an app's own items). `Platform.beginClipboardText` /
+    `addClipboardText` / `endClipboardText` and `openClipboardText` / `readClipboardText` / `closeClipboardText` move the
+    text in 256 KB pieces; a paste over 1 MB is offered through `ITextViewSource.editLarge` with a `TextPaste` to read.
+    `tests/control-textview-transfer.test.byn`; a private-pasteboard round trip in `native-string.test.byn`. 200 MB
+    copied and pasted in the fake host: 213 MB peak footprint (the clipboard's one copy), 2.3 s with the test's checksums.
+  - **Left:** drag and drop between apps (screen).
 - [ ] T13 `textview-scroll.byn` headless: wheel and precise deltas, momentum and phase lines in `kit.platform`
   script and fake host, rubber band, scroll bars (drag, page), autoscroll during a drag; the r2 fling as a script.
   Proves R28 (logic), L044 under the fling.
+  - **Done** (`textview-scroll.byn`, `tests/control-textview-scroll.test.byn`): the kit's scroll bars on the view (drag,
+    page, place in RTL, hidden when all fits), wheel both ways, the text held to its end, sideways reveal of the caret,
+    autoscroll of a held drag by ticks, long lines (T9) painted, wrapped or not, L044 for thumb, wheel and held drag.
+  - **Left**: phase lines and momentum in `kit.platform`'s script and fake host, rubber band, the r2 fling as a script.
 - [ ] T14 Gutter: line numbers (digits rule), marks from `gutter`, `gutterClick`, line selection by number drag; RTL
   on the right. Proves R26, L053 (gutter).
 - [ ] T15 Styles and the highlighting hook: `ui.textLook`, `token-*` parts with prefix fallback, style probes,
   `controls.css` section for `textview`; `styles` asked per laid line; shifting through changes;
   `decorationsChanged`. Tests: a fake highlighter that colors keywords; typing inside a keyword keeps its color
   before the app answers; recolor of all visible lines ≤ 1 ms. Proves R20, R21, L011 and L012 for view parts.
+  - **Done:** all of the above (`textview-look.byn`, `textview-marks.byn`, `tests/control-textview-styles.test.byn`);
+    looks set `color`, `background-color`, `font-weight` (bold is a second strike).
+  - **Left:** `font-style` and `text-decoration` in a look (R20): Lawh's CSS computes neither yet (an `.underline` mark
+    draws a line today); decorations on a line over 16 KB, whose glyphs the view does not paint yet.
 - [ ] T16 Marks: highlights, squiggles, underline, box; ghost text (incl. multi-line) and inlays as inline boxes;
   `inlayClick`. Tests: 460k generated matches cost only visible ones (≤ 1 ms); AXValue, copy and caret moves equal
   with and without ghost and inlays. Proves R22, R23, R24, R38 (headless), L048.
+  - **Done:** highlights, underline, box and squiggles by look; asked per laid line, shifted through edits
+    (`textview-marks.byn`, `tests/control-textview-marks.test.byn`); the 460k matches test (R22, R38 headless).
+  - **Left:** ghost text and inlays as inline boxes, `inlayClick`, the L048 tests (R23, R24). `.ghost` and `.inlay` marks
+    are ignored until then.
 - [ ] T17 Folds: `folds` → hidden rows, chevrons, placeholders, `foldToggle`, nested folds, caret skipping,
   O(log folds) line ↔ row. Proves R27, L048 (folds), L051 with folds.
 
@@ -138,7 +157,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   by hand (the r2 probe cannot drive an IME, lessons 2026-12-18: select the source from an LSUIElement app), dead
   keys, Press-and-Hold, the candidate window at the caret, the committed text in the source and the saved demo
   file. Proves R15–R17 natively, L047 natively.
-- [ ] T20a The AX mirror, headless: the text capability in `PlatformAxNode` (AXNumberOfCharacters,
+- [x] T20a The AX mirror, headless: the text capability in `PlatformAxNode` (AXNumberOfCharacters,
   AXSelectedTextRanges, AXInsertionPointLineNumber, AXVisibleCharacterRange, AXPlaceholderValue, the search
   subrole), AXSelectedTextChanged and AXValueChanged with VoiceOver's user-info keys; `textview-access.byn` builds
   the mirror (text, base, row starts and rects, line samples, IME fields), updates it per `TextChange`, re-centers
@@ -150,8 +169,23 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
     only the mirrored part, an `axMiss` is queued, and after one frame the same asks are exact; AXNumberOfCharacters
     is the full UTF-16 length throughout; typing updates the mirror by range, not rebuild.
   Proves R18, R19, R19a, L052 (inside the mirror; outside after the `axMiss` frame).
+  - **Done** (`src/kit/platform/ax-text.byn` `PlatformAxText`: the mirror and every answer, here so the macOS host can use
+    them; `textview-access.byn` `TextAccess`: builds it, updates it per `TextChange`, moves it;
+    `tests/control-textview-access.test.byn`). `Platform.publishText(ref PlatformAxTextUpdate)` carries each frame's
+    difference; the fake keeps the mirrors in `publishedTexts` and turns an ask outside one into the event
+    `ax miss <key> <start> <length>`, which `uiHandle` takes. Nothing is built while `Platform.axActive()` is false.
+    Every view is mirrored, not only the focused one. Lines are sampled at most 1,024 apart. The placeholder and the
+    search subrole come from `ui.setAccess(view, to: AxCaps { placeholder:, search: })`.
+    Fake host, safe build: first mirror 6 ms at 1 MB (whole), 2 ms at 200 MB (400 KB); a key frame costs 0.1 ms more
+    than with no assistive app; a still frame nothing.
+  - **Limits:** a wrapped line counts as one row until it has been on screen (its breaks need layout), so with wrap on
+    line numbers below it grow as it is first shown; AXBoundsForRange gives whole rows and AXRangeForPosition a place by
+    share of the row's width; AXStyleRangeForIndex is the whole mirror until T15's styles are in it.
 - [ ] T20b **screen** AX in the host: P8 step 7 and the element subclass (shared with 017 T23a; build it once)
-  answering from the window store T20a fills; axprobe reads value, line for index, range for line, string and
+  answering from the window store T20a fills (`NativeHost.publishText`, a no-op today: `apply` each update to a
+  `PlatformAxText` per element key, return its answers, post `update.note` with `userInfo`'s keys, queue `takeMisses` as
+  `ax miss`; check the user-info numbers against VoiceOver; `axClientSeen` is only noticed by an element that already has
+  the text capability, so a client other than VoiceOver needs the text class on every text view); axprobe reads value, line for index, range for line, string and
   bounds for range on the demo, inside and outside the mirror of a 200 MB file; mirror update ≤ 0.3 ms per key on
   1 MB, re-center ≤ 2 ms. Then the VoiceOver hands-on (spec "Hands-on" 2) against TextEdit, including read-all past
   the mirror's edge. Proves R18–R19b natively; closes the r2 `ax` row (`value_chars > 0`, caret line right). Not

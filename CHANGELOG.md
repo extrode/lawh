@@ -15,6 +15,25 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - **BREAKING:** a shifted chord is named by its base key: `shift-cmd-]`, before `shift-cmd-}`. Apps that match the old
   names must change them. Under Arabic-AZERTY ⇧⌘D and the U.S. ⇧⌘] now share a name; `PlatformEvent.code` tells them apart.
 ### Added
+- `TextEditRequest.command`: for a delete, the command that asked (backward, forward, word, line), so an app can group
+  undo by it (asked by Midad).
+- Highlighting in `ui.textView` (asked by Midad; spec 018 T15, T16): `uiFrame(…, as: ref decorations)` paints the app's
+  `ITextDecorations`: `styles` colour the text, `marks` draw highlights (find matches), underlines, squiggles and boxes.
+  Each laid line is asked once; `ui.decorationsChanged(view, from:, until:)` asks again for the lines it names, and edits
+  shift what is kept until then. `ui.textLook(view, "function.method")` gives a look's id: the sheet's
+  `textview::part(token-function-method)`, falling back to `token-function`, then the text. The view's own colours
+  (background, text, caret, selection, current line) now come from the sheet too, so it follows the dark theme.
+- Copy, cut and paste in `ui.textView` use the system clipboard: ⌘C, ⌘X, ⌘V, the kit's Edit menu items, and
+  `uiTextClipboard` for an app's own. Text of any length moves in pieces, with no string per copy
+  (`Platform.beginClipboardText`, `openClipboardText`); a source takes a paste over 1 MB in pieces with `editLarge`.
+- Text views speak to assistive apps, headless half: the node says length, selections, caret line and visible range, and
+  the view pushes a mirror of its text, at most 1 MB around the viewport of a larger source, updated by range
+  (`Platform.publishText`, `PlatformAxText`). `AxCaps.placeholder` and `AxCaps.search` for any text input. Nothing is
+  built while no assistive app is on. The macOS side comes with 018 T20b.
+- Scrolling in `ui.textView` (asked by Midad, spec 018 T13): scroll bars that drag and page (none shown when all fits; on
+  the left in a right-to-left view), a sideways wheel and sideways caret reveal with wrap off, and a selection or
+  line-number drag held past an edge scrolls on by itself. `Ui.scrollOffset(view, horizontal:)` and
+  `Ui.scrollTo(view, at:, by:)` take a text view too. The text now stops with its last line at the bottom.
 - Files the OS asks an app to open (asked by Midad): `EventKind.openFiles`, paths from `PlatformEvent.files`. Finder's
   double click and Open With, a drop on the Dock icon, `open -a`; the files that launch the app too. Command-line files
   stay the program's own arguments and never come twice. Headless step `open:<path>`; `demo/open-files`.

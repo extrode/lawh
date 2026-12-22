@@ -312,3 +312,7 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-22 A drag event's files (`PlatformEvent.files`) are joined by newlines, so a dropped file whose name holds a newline splits in two; `openFiles` uses zero bytes. Same in the pasteboard paths and tags (platform.byn, drop.byn).
 - 2026-12-22 `Files.keepMetadata` and `Files.hidesContents` on Linux and Windows (they return false): mode and xattrs on Linux, `ReplaceFileW` on Windows.
 - 2026-12-22 A local-socket hook so `midad --wait <file>` reaches a running instance (the later half of Midad's open-files ask, midad plan 023 Q5).
+- 2026-12-22 Text view: lines over 64 KB (`TextLongLine`) paint plain: `TextMarks.refresh` skips them, so no styles or marks. Ask for the shaped chunks' range only.
+- 2026-12-22 A wrapped line over 64 KB: a chunk coming into view costs ~25 ms (safe build, `TextWrap.wrap` on 8 KB), so its frames run over budget while scrolling fast (018 T13; seen in tests/control-textview-scroll.test.byn).
+- 2026-12-22 Text view accessibility: a wrapped line over 64 KB mirrors only its rows on screen, so its earlier rows count as one and `AXLineForIndex` shifts while scrolling (`TextAccess.breakRows`).
+- 2026-12-22 `TextAccess.resample` counts UTF-16 from byte 0 for each sample when a source has no `utf16Of` (quadratic on a big file): count from the last sample, or require `utf16Of` in the docs.

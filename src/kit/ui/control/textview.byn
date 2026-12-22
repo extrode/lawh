@@ -1,4 +1,5 @@
 import kit.platform
+import kit.ui.edit
 import kit.ui.node
 import kit.ui.render.contract
 
@@ -37,15 +38,25 @@ public interface ITextViewSource {
     /// back with `ui.textChanged`, inside this call or later. `request.after` is only the view's proposal (R9).
     /// `uses fs` because the app may persist or log the edit.
     void edit(ref this, NodeId view, as ref TextEditRequest request) uses alloc, fs
+    /// A paste over 1 MB, offered before `edit` so its text needs no string (spec 018 T12c): `request` is the paste with
+    /// every edit's `text` empty, and edit `i` inserts the `paste.length(i)` bytes that `paste.read(i, …, through: ref p)`
+    /// gives in pieces, during this call only. True when the app took it (it applied, changed or refused it, and reports as
+    /// for `edit`); false, the default, sends the same paste to `edit` as strings.
+    bool editLarge(ref this, NodeId view, as ref TextEditRequest request, from ref TextPaste paste, through ref Platform p) uses alloc, fs => false
 }
 
-/// What the view draws on, under and between the text (R20–R24, R26, R27). All optional; asked per visible line
-/// range; cached per `decorationRevision` and shifted through text changes until the app answers again (R21).
+/// What the view draws on, under and between the text (R20–R24, R26, R27), given to `uiFrame(…, as: ref decorations)`.
+/// All optional. `styles` and `marks` are asked once for each line laid out (the visible ones and 8 more each side),
+/// without its break, and kept; `ui.textChanged` shifts them, so colors hold until the app answers for the new text with
+/// `ui.decorationsChanged` or a new `decorationRevision` (R21). Offsets are bytes of the source as it is now.
 public interface ITextDecorations {
+    /// A new value asks again for every line in view; `ui.decorationsChanged` asks for a range only.
     u64 decorationRevision(NodeId view) => 0
-    /// Syntax and semantic spans over `[from, until)`.
+    /// Appends the syntax and semantic spans meeting `[from, until)`, best sorted by start; they may reach outside it.
+    /// Where two overlap the later in the list wins.
     void styles(ref this, NodeId view, from i64 start, until i64 end, to ref List<StyleSpan> spans) uses alloc {}
-    /// Highlights, squiggles, ghost text and inlays over `[from, until)`.
+    /// Appends the highlights, underlines, squiggles and boxes meeting `[from, until)`, as `styles`. Ghost text and
+    /// inlays are not drawn yet.
     void marks(ref this, NodeId view, from i64 start, until i64 end, to ref List<TextMark> found) uses alloc {}
     /// Gutter marks for lines `[from, until)`.
     void gutter(ref this, NodeId view, from i64 first, until i64 past, to ref List<GutterMark> found) uses alloc {}
@@ -94,6 +105,9 @@ public struct Selection {
 public struct TextEditRequest {
     public List<TextEdit> edits = List<TextEdit>()
     public EditCause cause = EditCause.typing
+    /// For `EditCause.delete`, the command that asked: its direction and unit (`.deleteBackward`, `.deleteWordForward`, …),
+    /// so an app can group undo by it. Null for the other causes.
+    public EditCommand? command = null
     public List<Selection> before = List<Selection>()
     public List<Selection> after = List<Selection>()
 }
@@ -115,11 +129,13 @@ public struct StyleSpan {
 
 /// What a `TextMark` draws (R22–R24).
 public enum MarkKind {
-    /// A background fill.
+    /// A fill in the look's background, under the selection; a look with no background draws nothing.
     highlight
     /// A wavy underline; error, warning, info or hint by its look.
     squiggle
+    /// A line under the text in the look's color.
     underline
+    /// A border in the look's color, over the look's background.
     box
     /// Text drawn after `start`, not in the text.
     ghost
@@ -223,12 +239,21 @@ public struct TextViewWork {
 /// only lines not cached; nothing when nothing changed, L050) and paints its parts if anything moved, then record and
 /// present. A free function as the `IRows` overload is.
 public void uiFrame<S, H>(ref Ui ui, to ref Platform p, through ref S source, by ref H shaper) where S : ITextViewSource where H : ITextShaper uses alloc, console, suspend, fs {
+    var none = NoTextDecorations {}
+    uiFrame(ref ui, to: ref p, through: ref source, by: ref shaper, as: ref none)
+}
+
+/// `uiFrame(ref ui, to:, through:, by:)` with the app's styles and marks from `decorations` (R20–R22), asked only for
+/// lines not asked yet. Pass the same `decorations` on every frame. Source and decorations are two objects: hold them in
+/// two variables, or in two fields used from a `ref this` method.
+public void uiFrame<S, H, D>(ref Ui ui, to ref Platform p, through ref S source, by ref H shaper, as ref D decorations) where S : ITextViewSource where H : ITextShaper where D : ITextDecorations uses alloc, console, suspend, fs {
     ui.budget.begin("frame", at: .layout)
     if !ui.beginFrame(through: ref p) {
         ui.reportBudget(to: ref p)
         return
     }
-    ui.syncTextViews(through: source, by: shaper)
+    ui.syncTextViews(through: source, by: shaper, from: decorations)
+    uiTextAccess(ref ui, to: ref p, through: source)
     ui.reportBudget(to: ref p)
     ui.traceLayout(to: ref p)
     ui.endFrame(to: ref p)
@@ -237,14 +262,22 @@ public void uiFrame<S, H>(ref Ui ui, to ref Platform p, through ref S source, by
 /// `uiFrame(ref ui, to:, through:, by:)` with the native shaper (`PlatformTextShaper`). `from:`, not `through:`: that
 /// is the `IRows` overload, and Bayān 0.5.6 does not tell generic overloads apart by constraint.
 public void uiFrame<S>(ref Ui ui, to ref Platform p, from ref S source) where S : ITextViewSource uses alloc, console, suspend, fs {
+    var none = NoTextDecorations {}
+    uiFrame(ref ui, to: ref p, from: ref source, as: ref none)
+}
+
+/// `uiFrame(ref ui, to:, from:)`, the native shaper's, with the app's styles and marks from `decorations`: the frame call
+/// of an editor with highlighting.
+public void uiFrame<S, D>(ref Ui ui, to ref Platform p, from ref S source, as ref D decorations) where S : ITextViewSource where D : ITextDecorations uses alloc, console, suspend, fs {
     ui.budget.begin("frame", at: .layout)
     if !ui.beginFrame(through: ref p) {
         ui.reportBudget(to: ref p)
         return
     }
     var sh = uiShaperFrom(ref ui, through: ref p)
-    ui.syncTextViews(through: source, by: sh)
+    ui.syncTextViews(through: source, by: sh, from: decorations)
     uiShaperBack(move sh, to: ref ui, through: ref p)
+    uiTextAccess(ref ui, to: ref p, through: source)
     ui.reportBudget(to: ref p)
     ui.traceLayout(to: ref p)
     ui.endFrame(to: ref p)
@@ -336,7 +369,8 @@ struct UiTextView {
     TextIme ime = TextIme {}
     /// The window, its cache and the scroll anchor (R2–R4).
     TextViewport port = TextViewport {}
-    f64 offsetInline = 0.0
+    /// The scroll bars' model, the widest lines and a held drag (T13, `textview-scroll.byn`).
+    TextScroll scroll = TextScroll {}
     u64 revision = 0
     u64 decorationRevision = 0
     /// The IME composition shown at every caret, not in the source (R15); empty when not composing.
@@ -363,6 +397,9 @@ struct UiTextView {
     bool numbered = false
     f64 gutterWidth = 0.0
     bool gutterPlaced = false
+    /// The app's styles and marks on the laid lines, and the looks they are drawn in (T15, T16).
+    TextMarks deco = TextMarks {}
+    TextLooks looks = TextLooks {}
     List<ShapedGlyph> digits = List<ShapedGlyph>()
     f64 digitAdvance = 0.0
     /// The app's line marks (`setLineMarks`) and each one's line start in the text, -1 until the next frame resolves
@@ -374,13 +411,19 @@ struct UiTextView {
     /// The app's font (`setFont`): a family ("" the style's) and a size (0 the style's).
     string fontFamily = ""
     f64 fontSize = 0.0
+    /// What an assistive app reads of the view (`textview-access.byn`): one element while one is on, else empty.
+    List<TextAccess> access = List<TextAccess>()
 
     /// Brings the window up to the source and the band `box` (window points): owed changes, a snap, a reveal, a
     /// resize, then the frame (only lines not cached are read and shaped, L044; nothing when nothing changed, L050).
     /// True when the parts must be painted again.
     bool sync(ref this, Rect band, bool focus, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+        // A new text the app did not describe: what is kept says nothing about it.
+        deco.expireAll() if batches == 0 && port.revision != source.revision(view())
         if batches == 1 {
             port.textChanged(pending.span, through: source)
+            scroll.ltr.follow(pending.span)
+            scroll.rtl.follow(pending.span)
         }
         batches = 0
         pending.clear()
@@ -410,9 +453,10 @@ struct UiTextView {
         }
         if reveal >= 0 {
             revealNow(reveal, as: align, through: source, by: shaper)
-            reveal = -1
         }
-        if port.frame(through: source, by: shaper) {
+        let shown = reveal
+        reveal = -1
+        if uiTextSettle(ref this, for: shown, through: source, by: shaper) {
             dirty = true
         }
         let paint = dirty
@@ -450,6 +494,9 @@ struct UiTextView {
     }
 
     NodeId view() => port.view
+
+    /// Asks `app` for the decorations of laid lines not kept (after `sync`); true when a line's changed.
+    bool decorate(ref this, from dyn ref ITextDecorations app) uses alloc => deco.refresh(from: port, through: app)
 
     /// Owes the next frame a reveal of the primary caret (R29).
     void revealMain(ref this) {
