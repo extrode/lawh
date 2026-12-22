@@ -3604,6 +3604,9 @@ public struct Ui {
         tv.ed.selections.convention = convention
         tv.ed.selections.arrowStyle = arrowStyle
         tv.ed.singleLine = tv.mode == TextViewMode.singleLine
+        tv.looks = uiTextLooksMake(ref this, to: text)
+        // The band clips the glyphs, so a record need not measure each one's ink (most of a recolour's cost).
+        pipeline.renderer.setContained(ref table, for: text, to: true) catch {}
         textViews.append(move tv)
         return n
     }
@@ -3622,10 +3625,33 @@ public struct Ui {
             textViews[k].markAt[i] = uiShiftMark(textViews[k].markAt[i], by: changes) if textViews[k].markAt[i] >= 0
         }
         textViews[k].ed.selections.primary = 0 if after is not null
+        textViews[k].deco.shift(by: changes)
         let _ = textViews[k].ed.shifted(changes, as: after)
         textViews[k].snapping = true
         textViews[k].dirty = true
         revealPrimary(k)
+    }
+
+    /// The app has new styles or marks for the text `[start, end)` (bytes of the text as it is now), by default all of it:
+    /// the next frame asks `ITextDecorations` again for exactly the lines in view that it meets and repaints those that
+    /// changed (R21). Call it after `textChanged` for the text highlighted again, and when the find matches change.
+    public void decorationsChanged(ref this, NodeId view, from i64 start = 0, until i64 end = 9223372036854775807) {
+        let k = textViewAt(view)
+        return if k < 0
+        textViews[k].deco.expire(from: start, until: end)
+    }
+
+    /// The id of look `name` in text view `view`, for `StyleSpan.look` and `TextMark.look` (R20): the style of the view's
+    /// part `token-<name>`, its dots as hyphens, falling back by prefix: "function.method" is `token-function-method`,
+    /// then `token-function`, then the text's own style. A look sets `color`, `background-color` and `font-weight` (600 and
+    /// up is bold, at the same width). The default sheet has looks for the usual tree-sitter captures (`keyword`, `string`,
+    /// `comment`, `number`, `type`, `function`, `property`, `attribute`, …) and for marks: `match`, `match.current`,
+    /// `occurrence`, `error`, `warning`, `info`, `hint`. Ask once and keep the id; the same name gives the same id. -1 for
+    /// a node that is not a text view.
+    public i32 textLook(ref this, NodeId view, as string name) uses alloc {
+        let k = textViewAt(view)
+        return -1 if k < 0
+        return uiTextLookId(ref this, at: k, for: name)
     }
 
     /// Sets the selections (R8): `primary` indexes `list`; ends are clamped and snapped to graphemes at the next frame
@@ -3705,7 +3731,7 @@ public struct Ui {
     /// Brings every text view up to `source` after layout and paints the parts of those that changed: the band's
     /// background, tints and selections, the text's runs and the carets, each on its own node so a caret change
     /// damages only the caret node.
-    void syncTextViews(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    void syncTextViews(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper, from dyn ref ITextDecorations decorations) uses alloc, console, suspend, fs {
         var placed = false
         for k in 0..textViews.length {
             placed = gutterOf(k, through: source, by: shaper) || placed
@@ -3714,10 +3740,18 @@ public struct Ui {
         for k in 0..textViews.length {
             let band = pipeline.layout.contentBox(ref table, for: textViews[k].textBand)
             let focus = uiSame(focused, as: textViews[k].id)
-            continue unless textViews[k].sync(band, focus: focus, through: source, by: shaper)
+            uiTextLooksRead(ref this, at: k)
+            let whole = textViews[k].sync(band, focus: focus, through: source, by: shaper)
+            let decorated = textViews[k].decorate(from: decorations)
+            continue if !whole && !decorated
+            if !whole {
+                // Only decorations changed: their lines are the damage.
+                setNodeDamage(textViews[k].textBand, to: uiMarkDamage(textViews[k].port, for: textViews[k].deco.touched.span, at: band))
+                setNodeDamage(textViews[k].text, to: uiMarkDamage(textViews[k].port, for: textViews[k].deco.touched.span, at: band)) if textViews[k].deco.restyled
+            }
             let none = List<TextSquiggle>()
-            var b = TextPaint.paint(textViews[k].port, for: textViews[k].ed.selections, as: TextLook {}, at: band, focused: focus,
-                                    caretOn: true, through: none.span)
+            var b = TextPaint.decorated(textViews[k].port, for: textViews[k].ed.selections, as: textViews[k].looks.base, at: band, focused: focus,
+                                        caretOn: true, through: none.span, by: textViews[k].deco, from: textViews[k].looks)
             var bandInput = b.takeBand()
             var rects = List<RectPrim>()
             rects.append(RectPrim { rect: band, fill: bandInput.background, radius: 0, borderWidth: 0,
@@ -3728,7 +3762,7 @@ public struct Ui {
             pipeline.renderer.setRects(ref table, for: textViews[k].textBand, to: move rects) catch {}
             pipeline.renderer.setPaths(ref table, for: textViews[k].textBand, to: bandInput.paths.take()) catch {}
             var textInput = b.takeText()
-            pipeline.renderer.setRuns(ref table, for: textViews[k].text, to: textInput.runs.take()) catch {}
+            pipeline.renderer.setRuns(ref table, for: textViews[k].text, to: textInput.runs.take()) catch {} if whole || textViews[k].deco.restyled
             var caretInput = b.takeCaret()
             pipeline.renderer.setRects(ref table, for: textViews[k].caret, to: caretInput.rects.take()) catch {}
             paintNumbers(k, at: band, through: source)

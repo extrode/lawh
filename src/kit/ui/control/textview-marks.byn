@@ -1,0 +1,429 @@
+import kit.platform
+import kit.ui.node
+import kit.ui.render.contract
+
+// Spec 018 T15 and T16: what the app draws on a text view's lines (`ITextDecorations`; R20–R22, R38). `styles` and `marks`
+// are asked once per laid line and kept, clipped to the line and flattened (disjoint, sorted; where two overlap the later
+// one in the app's list wins), one list each for text styles, highlights, underlines and boxes. So:
+//
+// - A frame asks only for lines new to the window, lines `decorationsChanged` named and, after a new
+//   `decorationRevision`, all of them; a still view asks nothing (L050). 460k matches cost the visible ones (R38).
+// - `textChanged` shifts the kept ranges (R21): one holding the change grows or shrinks, one after it moves, one inside a
+//   deletion goes. Text typed at a style's end takes that style; typed at a mark's end it stays unmarked. A line cut or
+//   joined by the change keeps its shifted ranges until the app answers.
+// - Painting walks a row's clusters in visual order and finds each one's range, so a range over mixed-direction text
+//   paints in its visual pieces, in O(clusters × log ranges).
+//
+// A line over `TextLongLine.threshold()` paints no glyphs yet, so it is not asked for. `.ghost` and `.inlay` marks are
+// skipped (T16's inline boxes).
+
+/// A decorated range of a line; `kind` only for underlines and squiggles, which share a list.
+struct TextMarkRun {
+    i64 start
+    i64 until
+    i32 look
+    MarkKind kind = MarkKind.highlight
+}
+
+/// A laid line's decorations: the source range `[start, until]` they were asked for (its break excluded).
+struct TextMarkLine {
+    i64 start
+    i64 until
+    /// The app must be asked again.
+    bool stale = false
+    List<TextMarkRun> styles = List<TextMarkRun>()
+    List<TextMarkRun> fills = List<TextMarkRun>()
+    List<TextMarkRun> lines = List<TextMarkRun>()
+    List<TextMarkRun> boxes = List<TextMarkRun>()
+}
+
+/// A stretch of a row's clusters `[x0, x1)` under range `run`.
+struct TextMarkSpan {
+    f64 x0
+    f64 x1
+    i64 run
+}
+
+/// A text view's kept decorations, one entry per laid line in text order after `refresh`.
+struct TextMarks {
+    List<TextMarkLine> lines = List<TextMarkLine>()
+    u64 revision = 0
+    /// Lines asked so far.
+    i64 asked = 0
+    /// The lines whose decorations the last `refresh` changed.
+    List<i64> touched = List<i64>()
+    /// Whether one of them changed its styles, so the glyphs' colours.
+    bool restyled = false
+    /// Per change, the shift of the text before it (reused).
+    List<i64> deltas = List<i64>()
+
+    /// The app must be asked again for the lines meeting `[start, until)`; an empty range names the line holding it.
+    void expire(ref this, from i64 start, until i64 end) {
+        for i in 0..lines.length {
+            lines[i].stale = true if (lines[i].start < end || lines[i].start == start) && lines[i].until >= start
+        }
+    }
+
+    /// Asks again for every line.
+    void expireAll(ref this) {
+        for i in 0..lines.length {
+            lines[i].stale = true
+        }
+    }
+
+    /// Shifts every kept range through `changes` (R21).
+    void shift(ref this, by ReadOnlySpan<TextChange> changes) uses alloc {
+        return if lines.length == 0 || changes.length == 0
+        if !TextSelections.isOrdered(changes) {
+            expireAll()
+            return
+        }
+        deltas.clear()
+        var d = i64(0)
+        deltas.append(d)
+        for c in changes {
+            d += c.newLength - (c.oldUntil - c.start)
+            deltas.append(d)
+        }
+        for i in 0..lines.length {
+            continue if lines[i].until < changes[0].start
+            lines[i].start = uiMarkStart(lines[i].start, by: changes, for: deltas.span, after: false)
+            lines[i].until = uiMarkUntil(lines[i].until, by: changes, for: deltas.span, after: true, covers: true)
+            uiShiftRuns(ref lines[i].styles, by: changes, for: deltas.span, grows: true)
+            uiShiftRuns(ref lines[i].fills, by: changes, for: deltas.span, grows: false)
+            uiShiftRuns(ref lines[i].lines, by: changes, for: deltas.span, grows: false)
+            uiShiftRuns(ref lines[i].boxes, by: changes, for: deltas.span, grows: false)
+        }
+    }
+
+    /// Brings the kept lines to `port`'s laid ones, asking `app` for those not kept or expired. True when a line's
+    /// decorations changed (`touched` names them).
+    bool refresh(ref this, from TextViewport port, through dyn ref ITextDecorations app) uses alloc {
+        touched.clear()
+        restyled = false
+        let now = app.decorationRevision(port.view)
+        if now != revision {
+            revision = now
+            expireAll()
+        }
+        // Nothing to do when each laid line is kept as it is.
+        var same = true
+        var n = 0
+        for line in port.first..port.past {
+            let k = port.indexOf(line)
+            continue if k < 0 || port.entries[k].chunked.length > 0
+            if n >= lines.length || lines[n].stale || lines[n].start != port.entries[k].start || lines[n].until != port.entries[k].laid.until {
+                same = false
+                break
+            }
+            n += 1
+        }
+        return false if same && n == lines.length
+        var next = List<TextMarkLine>()
+        var spans = List<StyleSpan>()
+        var found = List<TextMark>()
+        var j = 0
+        for line in port.first..port.past {
+            let k = port.indexOf(line)
+            continue if k < 0 || port.entries[k].chunked.length > 0
+            let s = port.entries[k].start
+            let u = port.entries[k].laid.until
+            while j < lines.length && lines[j].until < s {
+                j += 1
+            }
+            let exact = j < lines.length && lines[j].start == s && lines[j].until == u
+            if exact && !lines[j].stale {
+                next.append(TextMarkLine { start: s, until: u, styles: lines[j].styles.take(), fills: lines[j].fills.take(),
+                                           lines: lines[j].lines.take(), boxes: lines[j].boxes.take() })
+                j += 1
+                continue
+            }
+            var made = TextMarkLine { start: s, until: u }
+            let held = holds(from: s, until: u, at: j)
+            if held > 0 {
+                // Cut or joined by an edit: what the kept lines say, until the app answers.
+                for i in j..(j + held) {
+                    uiClipRuns(lines[i].styles.span, to: ref made.styles, from: s, until: u)
+                    uiClipRuns(lines[i].fills.span, to: ref made.fills, from: s, until: u)
+                    uiClipRuns(lines[i].lines.span, to: ref made.lines, from: s, until: u)
+                    uiClipRuns(lines[i].boxes.span, to: ref made.boxes, from: s, until: u)
+                }
+            } else {
+                asked += 1
+                spans.clear()
+                app.styles(port.view, from: s, until: u, to: ref spans)
+                for q in spans {
+                    uiAddRun(ref made.styles, for: TextMarkRun { start: q.start > s ? q.start : s, until: q.until < u ? q.until : u, look: q.look })
+                }
+                found.clear()
+                app.marks(port.view, from: s, until: u, to: ref found)
+                for q in found {
+                    let r = TextMarkRun { start: q.start > s ? q.start : s, until: q.until < u ? q.until : u, look: q.look, kind: q.kind }
+                    switch q.kind {
+                        case .highlight: uiAddRun(ref made.fills, for: r)
+                        case .underline or .squiggle: uiAddRun(ref made.lines, for: r)
+                        case .box: uiAddRun(ref made.boxes, for: r)
+                        case .ghost or .inlay: {}
+                    }
+                }
+            }
+            let plain = exact && uiSameRuns(made.styles.span, as: lines[j].styles.span)
+            restyled = true if !plain
+            let kept = plain && uiSameRuns(made.fills.span, as: lines[j].fills.span)
+                && uiSameRuns(made.lines.span, as: lines[j].lines.span) && uiSameRuns(made.boxes.span, as: lines[j].boxes.span)
+            touched.append(line) if !kept
+            next.append(move made)
+        }
+        lines = move next
+        return touched.length > 0
+    }
+
+    /// How many kept lines from `j` on cover `[s, u]` together, none expired; 0 when they do not.
+    i64 holds(from i64 s, until i64 u, at i64 j) {
+        var end = s
+        var i = j
+        while i < lines.length && lines[i].start <= end && !lines[i].stale {
+            end = lines[i].until if lines[i].until > end
+            i += 1
+            return i - j if end >= u
+        }
+        return 0
+    }
+
+    /// The kept line holding offset `at`; -1 for none.
+    i64 lineAt(i64 at) {
+        var lo = 0
+        var hi = lines.length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if lines[mid].until < at { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < lines.length && lines[lo].start <= at ? lo : i64(-1)
+    }
+}
+
+/// The first change ending at or after `p`; `changes.length` for none.
+i64 uiChangeAt(i64 p, by ReadOnlySpan<TextChange> changes) {
+    var lo = 0
+    var hi = changes.length
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if changes[mid].oldUntil < p { lo = mid + 1 } else { hi = mid }
+    }
+    return lo
+}
+
+/// A range's start `p` through `changes`: a replaced head leaves it after the new text. `after`: past text inserted at it.
+i64 uiMarkStart(i64 p, by ReadOnlySpan<TextChange> changes, for ReadOnlySpan<i64> deltas, bool after) {
+    let k = uiChangeAt(p, by: changes)
+    return p + deltas[k] if k == changes.length || changes[k].start > p
+    let c = changes[k]
+    let at = c.start + deltas[k]
+    return after ? at + c.newLength : at if c.start == c.oldUntil
+    return c.start == p ? at : at + c.newLength
+}
+
+/// A range's end `p` through `changes`: a replaced tail leaves it before the new text unless it `covers` it. `after`:
+/// past text inserted at it.
+i64 uiMarkUntil(i64 p, by ReadOnlySpan<TextChange> changes, for ReadOnlySpan<i64> deltas, bool after, bool covers) {
+    let k = uiChangeAt(p, by: changes)
+    return p + deltas[k] if k == changes.length || changes[k].start > p
+    let c = changes[k]
+    let at = c.start + deltas[k]
+    return after ? at + c.newLength : at if c.start == c.oldUntil
+    return at if c.start == p
+    return p == c.oldUntil || covers ? at + c.newLength : at
+}
+
+/// Shifts sorted disjoint `runs`, dropping the emptied ones; with `grows`, text inserted at a run's end joins it.
+void uiShiftRuns(ref List<TextMarkRun> runs, by ReadOnlySpan<TextChange> changes, for ReadOnlySpan<i64> deltas, bool grows) {
+    var n = 0
+    for i in 0..runs.length {
+        var r = runs[i]
+        r.start = uiMarkStart(r.start, by: changes, for: deltas, after: true)
+        r.until = uiMarkUntil(r.until, by: changes, for: deltas, after: grows, covers: false)
+        continue if r.start >= r.until
+        runs[n] = r
+        n += 1
+    }
+    while runs.length > n {
+        let _ = runs.removeLast()
+    }
+}
+
+/// Adds `r` over sorted disjoint `runs`, cutting what it covers; at the end (the usual, sorted case) in O(1).
+void uiAddRun(ref List<TextMarkRun> runs, for TextMarkRun r) uses alloc {
+    return if r.start >= r.until
+    if runs.length == 0 || runs[runs.length - 1].until <= r.start {
+        runs.append(r)
+        return
+    }
+    var over = List<TextMarkRun>()
+    while runs.length > 0 && runs[runs.length - 1].until > r.start {
+        over.append(runs[runs.length - 1])
+        let _ = runs.removeLast()
+    }
+    let first = over[over.length - 1]
+    runs.append(TextMarkRun { start: first.start, until: r.start, look: first.look, kind: first.kind }) if first.start < r.start
+    runs.append(r)
+    var i = over.length - 1
+    while i >= 0 {
+        let o = over[i]
+        runs.append(TextMarkRun { start: o.start > r.until ? o.start : r.until, until: o.until, look: o.look, kind: o.kind }) if o.until > r.until
+        i -= 1
+    }
+}
+
+/// Adds the parts of `runs` in `[start, end)` to `out`.
+void uiClipRuns(ReadOnlySpan<TextMarkRun> runs, to ref List<TextMarkRun> kept, from i64 start, until i64 end) uses alloc {
+    for q in runs {
+        uiAddRun(ref kept, for: TextMarkRun { start: q.start > start ? q.start : start, until: q.until < end ? q.until : end, look: q.look, kind: q.kind })
+    }
+}
+
+bool uiSameRuns(ReadOnlySpan<TextMarkRun> a, as ReadOnlySpan<TextMarkRun> b) {
+    return false if a.length != b.length
+    for i in 0..a.length {
+        return false if a[i].start != b[i].start || a[i].until != b[i].until || a[i].look != b[i].look || a[i].kind != b[i].kind
+    }
+    return true
+}
+
+/// The run holding offset `at`, -1 for none; `hint` (the last answer) and its neighbours are tried first.
+i64 uiRunAt(ReadOnlySpan<TextMarkRun> runs, at i64 offset, from i64 hint) {
+    if hint >= 0 && hint < runs.length {
+        return hint if runs[hint].start <= offset && offset < runs[hint].until
+    }
+    var lo = 0
+    var hi = runs.length
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if runs[mid].until <= offset { lo = mid + 1 } else { hi = mid }
+    }
+    return lo < runs.length && runs[lo].start <= offset ? lo : i64(-1)
+}
+
+/// The x-intervals of `l` under each of `runs`, left to right: a cluster belongs to the run holding its last byte (as
+/// `LaidLine.paint` paints a selection), and neighbours of one run merge.
+void uiMarkSpans(LaidLine l, through ReadOnlySpan<TextMarkRun> runs, to ref List<TextMarkSpan> spans) uses alloc {
+    spans.clear()
+    return if runs.length == 0
+    var k = i64(-1)
+    for c in l.clusters {
+        k = uiRunAt(runs, at: c.until - 1, from: k)
+        continue if k < 0
+        let last = spans.length - 1
+        if last >= 0 && spans[last].run == k && spans[last].x1 == c.x {
+            spans[last].x1 = c.x + c.advance
+        } else {
+            spans.append(TextMarkSpan { x0: c.x, x1: c.x + c.advance, run: k })
+        }
+    }
+}
+
+/// Paints row `l`'s backgrounds, boxes and underlines into `p`, its left end at `left` and its top at `y`: fills go
+/// under the selection, over the current line's tint.
+void uiPaintRowMarks(ref TvPainter p, for LaidLine l, from TextMarks deco, by TextLooks looks, at f64 left, to i32 y) uses alloc {
+    let i = deco.lineAt(l.start)
+    return if i < 0
+    let h = i32(p.rowHeight + 0.5)
+    var spans = List<TextMarkSpan>()
+    let count = looks.looks.length
+    if looks.filled {
+        uiMarkSpans(l, through: deco.lines[i].styles.span, to: ref spans)
+        for s in spans {
+            let look = i64(deco.lines[i].styles[s.run].look)
+            continue if look < 0 || look >= count || looks.looks[look].background.a == 0
+            p.tints.append(TvPainter.prim(uiMarkRect(s, at: left, by: y, for: h), as: looks.looks[look].background))
+        }
+        uiMarkSpans(l, through: deco.lines[i].fills.span, to: ref spans)
+        for s in spans {
+            let look = i64(deco.lines[i].fills[s.run].look)
+            continue if look < 0 || look >= count || looks.looks[look].background.a == 0
+            p.tints.append(TvPainter.prim(uiMarkRect(s, at: left, by: y, for: h), as: looks.looks[look].background))
+        }
+    }
+    uiMarkSpans(l, through: deco.lines[i].boxes.span, to: ref spans)
+    for s in spans {
+        let look = i64(deco.lines[i].boxes[s.run].look)
+        continue if look < 0 || look >= count
+        p.tints.append(RectPrim { rect: uiMarkRect(s, at: left, by: y, for: h), fill: looks.looks[look].background, radius: 2, borderWidth: 1,
+                                  border: looks.looks[look].color })
+    }
+    uiMarkSpans(l, through: deco.lines[i].lines.span, to: ref spans)
+    for s in spans {
+        let look = i64(deco.lines[i].lines[s.run].look)
+        continue if look < 0 || look >= count
+        let r = uiMarkRect(s, at: left, by: y, for: h)
+        if deco.lines[i].lines[s.run].kind == MarkKind.squiggle {
+            p.paths.append(TextPaint.squiggle(r.x, until: r.x + r.w, at: y + h - 3, as: looks.looks[look].color))
+        } else {
+            let under = y + i32(p.rowHeight * p.look.baseline + 0.5) + 2
+            p.tints.append(TvPainter.prim(Rect { x: r.x, y: under < y + h ? under : y + h - 1, w: r.w, h: 1 }, as: looks.looks[look].color))
+        }
+    }
+}
+
+/// Span `s` as a rect `h` tall, whole pixels outward as the selection's.
+Rect uiMarkRect(TextMarkSpan s, at f64 left, by i32 y, for i32 h) {
+    let x0 = i32(left + s.x0)
+    return Rect { x: x0, y: y, w: i32(left + s.x1 + 0.999) - x0, h: h }
+}
+
+/// Adds row `l`'s glyphs to `p`'s runs, one run per font and colour over all rows, each glyph in its style's colour
+/// (`base` its baseline, 26.6). A bold style strikes each glyph twice, a twenty-sixth of the size apart, as labels do.
+void uiPaintRowGlyphs(ref TvPainter p, for LaidLine l, from TextMarks deco, by TextLooks looks, at f64 left, to f64 base) uses alloc {
+    let i = deco.lineAt(l.start)
+    let styled = i >= 0 && deco.lines[i].styles.length > 0
+    let strike = i32(f64(p.size) * 64.0 / 26.0 + 0.5)
+    var k = i64(-1)
+    var color = p.look.text
+    var bold = false
+    var i64 font = -1
+    var at = i64(-1)
+    for g in l.glyphs {
+        var now = color
+        if styled {
+            k = uiRunAt(deco.lines[i].styles.span, at: g.cluster, from: k)
+            let look = k < 0 ? i64(-1) : i64(deco.lines[i].styles[k].look)
+            let known = look >= 0 && look < looks.looks.length
+            now = known ? looks.looks[look].color : p.look.text
+            bold = known && looks.looks[look].bold
+        }
+        if at < 0 || g.font != font || !(now == color) {
+            font = g.font
+            color = now
+            at = 0
+            while at < p.runs.length && !(i64(p.runs[at].font) == font && p.runs[at].color == color) {
+                at += 1
+            }
+            p.runs.append(GlyphRun { font: u16(font), size: p.size, color: color, glyphs: List<PlacedGlyph>() }) if at == p.runs.length
+        }
+        let x = i32((left + g.x + g.dx) * 64.0)
+        let y = i32(base - g.dy * 64.0)
+        p.runs[at].glyphs.append(PlacedGlyph { glyph: g.glyph, x: x, y: y })
+        p.runs[at].glyphs.append(PlacedGlyph { glyph: g.glyph, x: x + strike, y: y }) if bold
+    }
+}
+
+/// The rects of `port`'s lines `touched` in the band at `band`: the damage of a frame that changed only their
+/// decorations. Half a row more on each side takes in ink that leaves its row.
+List<Rect> uiMarkDamage(TextViewport port, for ReadOnlySpan<i64> touched, at Rect band) uses alloc {
+    var d = List<Rect>()
+    let more = i32(port.rowHeight / 2.0)
+    for t in port.lineTops(f64(band.y)) {
+        for line in touched {
+            continue if line != t.line
+            var y0 = i32(t.y) - more
+            var y1 = i32(t.y + f64(port.rowsOf(line)) * port.rowHeight + 0.999) + more
+            y0 = band.y if y0 < band.y
+            y1 = band.y + band.h if y1 > band.y + band.h
+            d.append(Rect { x: band.x, y: y0, w: band.w, h: y1 - y0 }) if y1 > y0
+        }
+    }
+    return d
+}
+
+/// Draws nothing: the frames with no decorations source.
+struct NoTextDecorations : ITextDecorations {
+}
