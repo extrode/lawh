@@ -118,3 +118,17 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 - [x] C2 Text view per decision 014: tabs on wrapped rows measure from the row's start edge (LTR and RTL); multi-copy in
   document order, empty skipped; M ≠ N paste puts the whole clipboard at each caret; ⌃⌫ deletes only the last mark
   (as the field and NSTextView, todo line) — done when: tests for each, goldens updated, `bayan test` green
+
+## Plan 014 verification and follow-ups (details in `docs/plans/2026-12-21-014-grid-group-headers-icon-view.md`)
+
+- [x] V1 Verify compilation and test group headers/icon view — 2,797 tests, l10n-check, Neon review and laws pass; T7/T8 done 2026-12-21
+- [x] V2 Add icon image support through `ICells` and replace the gallery's bordered placeholders with real images — 2,801 tests, l10n-check, full laws and final Neon review pass; T9 done 2026-12-21
+- [x] V2b Make headless UI goldens retain and rasterise image presenter calls, then refresh affected image goldens — Sol `700144c5`, main merge `c28c8af8`; 2,811 tests, l10n-check, full laws and final Neon review pass; 12 image-bearing UI/Look PNGs refreshed (`docs/plans/2026-12-21-014-v2b-image-goldens.md`)
+- [x] V3 Sticky group headers (per-grid `GridStickyGroups` pushUp default / swap / off) and exact grouped icon layout via `ICells.groupHeaderCount`/`groupHeaderRow` — Sol `012e6803` (merge `bf9676c2`) + Opus follow-up (merge `346d68b2`); 2,828 tests, l10n-check, full laws; Neon re-review: merge-ready, 0 findings (owner decisions 2026-12-22, `docs/plans/2026-12-21-014-v3-sticky-group-layout.md`)
+
+## Midad asks (2026-12-22)
+
+- [x] M1 Native menu shifted key equivalents (plan `docs/plans/2026-12-22-024-native-menu-key-equivalents.md`) — done
+  when shifted menu items and synthetic NSEvents use normalized shifted twins, canonical chord names and the legacy
+  Control-Shift-quote binding stay intact, competing letter/bracket chords route exactly once in direct AppKit and
+  fake/snapshot tests, driven/snapshot logs and pixels agree, and the full gates plus Neon review pass

@@ -2,7 +2,7 @@
 
 **A native UI kit for [Bayān](https://github.com/ikhbat-org/bayan), built for Arabic as much as English.**
 
-[![version](https://img.shields.io/badge/version-0.2.0-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.3.0-blue)](CHANGELOG.md)
 [![Bayān](https://img.shields.io/badge/Bay%C4%81n-v0.5.7-6f42c1)](https://github.com/ikhbat-org/bayan)
 [![platform](https://img.shields.io/badge/platform-macOS-lightgrey)](#status)
 [![license](https://img.shields.io/badge/license-ISL--NC%201.2-orange)](LICENSE.md)
@@ -24,42 +24,45 @@ file browser are built on it.
 - **UI testing**: drive your app headless in a unit test, or drive a real window from a script.
 - **Controls**: buttons, checkbox, text field and area, a 100k-row list, a data grid, a text view, scroll and split
   views, tabs, menus, tooltips, progress, canvas, overlays, open and save panels, and alerts.
-- **Linux and Windows**: the library and its headless tests build and pass. No window opens there yet.
+- **Linux**: the library and its headless tests build and pass. No window opens there yet.
+- **Windows**: the core of the library builds and its tests mostly pass; file saving and the app driver do not build
+  there yet, and no window opens.
 
 ## Status
 
-The version in this tree is 0.2.0, released 2026-12-20; builds print it and a build id (`--version`).
+The version in this tree is 0.3.0, released 2026-12-23; builds print it and a build id (`--version`).
 
 > [!WARNING]
-> 0.2.0 is a **macOS developer preview**. The API can change in any 0.x release; the data grid and text view in
+> 0.3.0 is a **macOS developer preview**. The API can change in any 0.x release; the data grid and text view in
 > particular are new.
 
 | | |
 |---|---|
-| Version | 0.2.0 |
+| Version | 0.3.0 |
 | Bayān | v0.5.7 (pinned) |
 | Native window | macOS |
-| Headless build and tests | macOS, Linux, Windows |
+| Headless build and tests | macOS, Linux (Windows: partly) |
 
 Shipped changes are in [CHANGELOG.md](CHANGELOG.md).
 
-### In 0.2.0
+### In 0.3.0
 
-- Data grid: only the visible cells drawn over the app's data; sort, resize and reorder columns, tree rows, row looks,
-  bidi cells, Finder's list look, styled from the sheet (dark mode, high contrast).
-- Text view over the app's text: wrap, long lines, line numbers, gutter marks, fonts from the style.
-- Drag and drop with Finder and inside the app; files on the clipboard.
-- Native macOS menu bar, menus at a point (laid out in their titles' direction, icons in one column), tab bar,
-  tooltips, split pane collapse.
-- File menus: Open With, Share, Services and Finder tags.
-- Window modes: frame save and restore, appearance, floating, opacity, notifications, badge.
-- Tasks with a cancel flag, delivered cancelled results and progress totals; images decoded off the UI thread.
-- UI test kit: steps, replay, hang checks, fuzz and shrink. Perf gates for memory, leaks and time.
+- Text view for editors: syntax colors, find highlights, underlines and squiggles; scroll bars, sideways scroll and
+  scrolling while a selection drag is held past an edge; copy and paste of any length in pieces.
+- Files opened from Finder, Open With, the Dock or `open -a` reach the app, and a save can keep a file's permissions,
+  Finder tags and creation date.
+- Data grid: icon view with images, group headers that stick, sorting keys built from the app's cells, a drag zone on
+  the drawn name.
+- VoiceOver for the grid (rows, cells, columns) and for text an app draws itself (`AxLines`).
+- Labels cut with an ellipsis (end or middle) or with styled runs; fields that scroll to their caret; more than one
+  shortcut per command; keypad key names; a Help menu.
+- An app's own compiled CSS on top of the kit's (`Ui.addSheet`).
 
-### Not in 0.2.0
+Earlier: the data grid, drag and drop, native menus, tab bar, window modes, tasks and the UI test kit (0.2.0).
 
-- Icon view, group headers (Dalil's next asks).
-- `ui.stop(reason)` in the test kit (the planned replacement for `ui.fail`).
+### Not in 0.3.0
+
+- Exact VoiceOver answers in `ui.textView` past the 1 MB around the view (they come a frame later). Ghost text and inlays.
 - Native menus on Windows and GTK, sheets, GPU back end, Windows UIA, native Linux and Windows windows: later.
 
 ## Quick start
@@ -85,10 +88,10 @@ Add Lawh to your app's `package.byn`:
 ```swift
 Package {
     name: "local/hello",
-    version: "0.2.0",
+    version: "0.3.0",
     edition: 2027,
     kind: .app,
-    deps: [Dep { name: "local/lawh", path: "../lawh" }],   // add rev: "v0.2.0" to pin a release
+    deps: [Dep { name: "local/lawh", path: "../lawh" }],   // add rev: "v0.3.0" to pin a release
 }
 ```
 

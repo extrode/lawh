@@ -68,9 +68,40 @@ public struct GridGeometry {
     public f64 offsetInline = 0.0
     public f64 offsetBlock = 0.0
     public bool rtl = false
+    /// Icon view: icon size, spacing and label height (0 for rows/cells mode).
+    public f64 iconSize = 0.0
+    public f64 iconSpacingHorizontal = 8.0
+    public f64 iconSpacingVertical = 8.0
+    public f64 iconLabelHeight = 0.0
+    /// The model row count (same as rowCount in non-icon modes, different in icon mode where rowCount is icon rows).
+    public i64 modelRowCount = 0
     /// Column prefix sums over the display order: `edges[d]` is the width of display columns `0..<d`, hidden ones
     /// counting 0; `edges.length` is the display column count plus one.
     public List<f64> edges = List<f64>()
+    // Shared immutable prefixes: copying a geometry must not walk the groups. Exact sticky and grouped geometry needs
+    // these explicit group boundaries, binary-searched: a capped scan of `rowKind` cannot recover it, and estimated icon
+    // rows break scrolled-equals-fresh. Never estimate geometry or hide an O(N) scan.
+    Arc<GridIconGroups>? iconGroups = null
+    i64 groupRevision = 0
+    i64 packedColumns = 0
+    bool indexedTable = false
+    i64 pinnedRow = -1
+    f64 pinnedY = 0.0
+
+    GridBox pinnedStrip(bool clipped = true) {
+        return GridBox {} if pinnedRow < 0
+        if !clipped {
+            return GridBox { x: 0.0, y: pinnedY, w: width, h: rowHeight }
+        }
+        let top = frozenHeight()
+        let end = pinnedY + rowHeight < height ? pinnedY + rowHeight : height
+        return GridBox { x: 0.0, y: top, w: width, h: end > top ? end - top : 0.0 }
+    }
+
+    bool isOverlayGroup(i64 row) => row >= 0 && (row == pinnedRow || iconIsHeader(iconRow(row)))
+
+    GridBox iconGroupStrip(i64 visual) => GridBox { x: 0.0, y: rowY(visual), w: width, h: rowHeight }
+
 
     /// The prefix sums of `columns` taken in display order `order` (model indices), hidden columns 0 wide (R3, R10).
     public static List<f64> prefixSums(ref List<GridColumn> columns, by ref List<i64> order) uses alloc {
@@ -93,18 +124,21 @@ public struct GridGeometry {
     /// The width of the gutter and the frozen columns (with the lead when any is frozen), the inline start of the
     /// scrolling area.
     public f64 frozenWidth() {
+        return 0.0 if iconSize > 0.0
         let k = frozenColumns < columns() ? frozenColumns : columns()
         return k > 0 ? gutter + lead + edges[k] : gutter
     }
 
     /// The content's width: the gutter, the columns and the lead before and after them.
     public f64 contentWidth() {
+        return width if iconSize > 0.0
         let n = columns()
         return gutter + (n > 0 ? edges[n] + 2.0 * lead : 0.0)
     }
 
     /// The height of the header and the frozen rows, the block start of the scrolling rows.
     public f64 frozenHeight() {
+        return 0.0 if iconSize > 0.0
         let k = frozenRows < rowCount ? frozenRows : rowCount
         return headerHeight + f64(k) * rowHeight
     }
@@ -163,7 +197,7 @@ public struct GridGeometry {
     /// The scrolling rows a frame draws (R2): the visible ones plus the overscan, from `uiListVisible` and
     /// `uiListStart`; frozen rows are never in it.
     public GridSpan rowWindow() {
-        let k = frozenRows < rowCount ? frozenRows : rowCount
+        let k = iconSize > 0.0 ? i64(0) : (frozenRows < rowCount ? frozenRows : rowCount)
         let rest = rowCount - k
         let viewport = height - frozenHeight()
         var length = uiListVisible(viewport, by: rowHeight) + 2 * uiListOverscan
@@ -242,8 +276,17 @@ public struct GridGeometry {
             let d = columnAtLogical(lx)
             return GridHit { kind: d >= 0 ? GridHitKind.header : GridHitKind.none, band: band, row: -1, col: d }
         }
+        if pinnedStrip().contains(x, at: y) {
+            // Group strips always refer to model column 0; the Ui supplies its display index.
+            return GridHit { kind: GridHitKind.cell, band: band, row: pinnedRow, col: 0 }
+        }
         let row = rowAt(y)
         return GridHit { kind: GridHitKind.none, band: band } if row < 0
+        // Icon view: use iconAt for hit-testing
+        if iconSize > 0.0 {
+            let modelRow = iconAt(x, at: y)
+            return GridHit { kind: modelRow >= 0 ? GridHitKind.cell : GridHitKind.none, band: band, row: modelRow, col: 0 }
+        }
         return GridHit { kind: GridHitKind.gutter, band: band, row: row, col: -1 } if lx < gutter
         let d = columnAtLogical(lx)
         return GridHit { kind: d >= 0 ? GridHitKind.cell : GridHitKind.none, band: band, row: row, col: d }
@@ -275,5 +318,140 @@ public struct GridGeometry {
             t = k if t < k
         }
         return t
+    }
+
+    /// Icon view: the total width of one icon cell (icon + horizontal spacing).
+    public f64 iconCellWidth() => iconSize > 0.0 ? iconSize + iconSpacingHorizontal : rowHeight
+
+    /// Icon view: the total height of one icon cell (icon + label + vertical spacing).
+    public f64 iconCellHeight() => iconSize > 0.0 ? iconSize + iconLabelHeight + iconSpacingVertical : rowHeight
+
+    /// Icon view: the number of icons that fit horizontally in the content width.
+    public i64 iconsPerRow() {
+        if iconSize <= 0.0 {
+            return 1
+        }
+        return packedColumns if packedColumns > 0
+        // The last icon needs no trailing horizontal spacing.
+        return gridIconColumns(width - gutter, by: iconSize, at: iconSpacingHorizontal)
+    }
+
+    /// Icon view: the view row of icon at model row `m`.
+    public i64 iconRow(i64 m) {
+        // Icon geometry counts icon rows; `ICells`, selection and AX count model rows. Map model to icon rows in damage,
+        // hit-testing, reveal, row rects and AX, and test each of those edges on its own.
+        if iconSize <= 0.0 {
+            return m
+        }
+        let perRow = iconsPerRow()
+        if let groups = iconGroups {
+            let k = groups.value.segment(m, visual: false)
+            let start = groups.value.starts[k]
+            return m == start.modelRow ? start.visualRow : start.visualRow + 1 + (m - start.modelRow - 1) / perRow
+        }
+        return m / perRow
+    }
+
+    /// Icon view: the column within the row for icon at model row `m`.
+    public i64 iconColumn(i64 m) {
+        if iconSize <= 0.0 {
+            return 0
+        }
+        let perRow = iconsPerRow()
+        if let groups = iconGroups {
+            let k = groups.value.segment(m, visual: false)
+            let start = groups.value.starts[k].modelRow
+            return m == start ? 0 : (m - start - 1) % perRow
+        }
+        return m % perRow
+    }
+
+    /// Icon view: the rect of icon at view row `row` (the icon row, not model row).
+    public GridBox iconRect(i64 row, at i64 colInRow) {
+        if iconSize <= 0.0 {
+            return cell(row, at: 0)
+        }
+        let cellW = iconCellWidth()
+        let cellH = iconCellHeight()
+        let x = gutter + f64(colInRow) * cellW
+        let y = headerHeight + f64(row) * cellH - offsetBlock
+        return mirrored(GridBox { x: x, y: y, w: iconSize, h: iconSize })
+    }
+
+    /// Icon view: the rect of the label below icon at view row `row`, column `colInRow`.
+    public GridBox iconLabelRect(i64 row, at i64 colInRow) {
+        if iconSize <= 0.0 || iconLabelHeight <= 0.0 {
+            return GridBox {}
+        }
+        let cellW = iconCellWidth()
+        let x = gutter + f64(colInRow) * cellW
+        let y = headerHeight + f64(row) * iconCellHeight() + iconSize - offsetBlock
+        return mirrored(GridBox { x: x, y: y, w: iconSize, h: iconLabelHeight })
+    }
+
+    /// Icon view: the model row at content point (x, y).
+    public i64 iconAt(f64 x, at f64 y) {
+        if iconSize <= 0.0 {
+            return rowAt(y)
+        }
+        let cellW = iconCellWidth()
+        let cellH = iconCellHeight()
+        let lx = rtl ? width - x - gutter : x - gutter
+        let ly = y - headerHeight + (y >= frozenHeight() ? offsetBlock : 0.0)
+        if lx < 0.0 || ly < 0.0 {
+            return -1
+        }
+        let row = i64(ly / cellH)
+        return -1 if row >= rowCount
+        return iconRowStart(row) if iconIsHeader(row)
+        let colInRow = i64(lx / cellW)
+        // Check colInRow is within bounds
+        if colInRow < 0 || colInRow >= iconRowCount(row) {
+            return -1
+        }
+        // The gaps between icons are empty space, not part of the icon or its label.
+        let localX = lx - f64(colInRow) * cellW
+        let localY = ly - f64(row) * cellH
+        return -1 if localX >= iconSize || localY >= iconSize + iconLabelHeight
+        let modelRow = iconRowStart(row) + colInRow
+        return modelRow >= 0 && modelRow < modelRowCount ? modelRow : -1
+    }
+
+    bool iconIsHeader(i64 r) {
+        if let groups = iconGroups {
+            let k = groups.value.segment(r, visual: true)
+            return k > 0 && groups.value.starts[k].visualRow == r
+        }
+        return false
+    }
+
+    i64 iconDataVisual(i64 r, by i64 dir) {
+        if let groups = iconGroups {
+            return groups.value.dataVisual(r, by: dir)
+        }
+        return r
+    }
+
+    /// Icon view: first model row in visual row `r`, or the model count at the end boundary.
+    public i64 iconRowStart(i64 r) {
+        if iconSize <= 0.0 {
+            return r
+        }
+        return modelRowCount if r >= rowCount
+        let perRow = iconsPerRow()
+        if let groups = iconGroups {
+            let k = groups.value.segment(r, visual: true)
+            let start = groups.value.starts[k]
+            return r == start.visualRow ? start.modelRow : start.modelRow + 1 + (r - start.visualRow - 1) * perRow
+        }
+        return r * perRow
+    }
+
+    /// Icon view: the model row count in icon row `r` (at most `iconsPerRow()`, less at the end).
+    public i64 iconRowCount(i64 r) {
+        if iconSize <= 0.0 {
+            return 1
+        }
+        return iconRowStart(r + 1) - iconRowStart(r)
     }
 }

@@ -11,6 +11,135 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-23
+
+0.3.0 is about the text view and daily use. An editor can now highlight, scroll, copy huge selections and show find
+marks in `ui.textView`; the grid gets icon view, group headers and VoiceOver; apps receive the files Finder opens and
+keep a file's metadata when they save. Assistive apps can read `ui.textView` on macOS; nobody has worked a day in it with
+VoiceOver yet. Still a macOS developer preview: the API can change in any 0.x release. Needs Bayān v0.5.7.
+
+### Breaking and behavior changes
+- **BREAKING:** `ITextViewSource` methods may now `uses fs` (a rope that reads files by reference, Midad A8), so `uiFrame`/`uiHandle` and the text-view calls through them `uses fs`: apps with a text view declare `uses fs` on their frame and handle functions.
+- **BREAKING:** a shifted chord is named by its base key: `shift-cmd-]`, before `shift-cmd-}`. Apps that match the old
+  names must change them. Under Arabic-AZERTY ⇧⌘D and the U.S. ⇧⌘] now share a name; `PlatformEvent.code` tells them apart.
+
+### Added
+- `MenuBar.addFullScreen()`: Enter Full Screen ⌃⌘F in the View menu, done and titled by macOS (standard role `full-screen`;
+  asked by Midad).
+- `ui.setRowIcons(grid, to: points)`: a picture before the first column's text in list and tree rows, from
+  `ICells.iconImage` (asked by Dalil).
+- `TextEditRequest.command`: for a delete, the command that asked (backward, forward, word, line), so an app can group
+  undo by it (asked by Midad).
+- Highlighting in `ui.textView` (asked by Midad; spec 018 T15, T16): `uiFrame(…, as: ref decorations)` paints the app's
+  `ITextDecorations`: `styles` colour the text, `marks` draw highlights (find matches), underlines, squiggles and boxes.
+  Each laid line is asked once; `ui.decorationsChanged(view, from:, until:)` asks again for the lines it names, and edits
+  shift what is kept until then. `ui.textLook(view, "function.method")` gives a look's id: the sheet's
+  `textview::part(token-function-method)`, falling back to `token-function`, then the text. The view's own colours
+  (background, text, caret, selection, current line) now come from the sheet too, so it follows the dark theme.
+- Copy, cut and paste in `ui.textView` use the system clipboard: ⌘C, ⌘X, ⌘V, the kit's Edit menu items, and
+  `uiTextClipboard` for an app's own. Text of any length moves in pieces, with no string per copy
+  (`Platform.beginClipboardText`, `openClipboardText`); a source takes a paste over 1 MB in pieces with `editLarge`.
+- Text views speak to assistive apps: the node says length, selections, caret line and visible range, and
+  the view pushes a mirror of its text, at most 1 MB around the viewport of a larger source, updated by range
+  (`Platform.publishText`, `PlatformAxText`). `AxCaps.placeholder` and `AxCaps.search` for any text input. Nothing is
+  built while no assistive app is on. On macOS its element answers text, lines, ranges,
+  boxes and position in UTF-16 from the mirror (018 T20b), posts value and selection changes with what moved, and lets
+  a client set the selection and the focus (`ax range` and `ax focus` events), before a mirror or outside it too.
+- Scrolling in `ui.textView` (asked by Midad, spec 018 T13): scroll bars that drag and page (none shown when all fits; on
+  the left in a right-to-left view), a sideways wheel and sideways caret reveal with wrap off, and a selection or
+  line-number drag held past an edge scrolls on by itself. `Ui.scrollOffset(view, horizontal:)` and
+  `Ui.scrollTo(view, at:, by:)` take a text view too. The text now stops with its last line at the bottom.
+- Files the OS asks an app to open (asked by Midad): `EventKind.openFiles`, paths from `PlatformEvent.files`. Finder's
+  double click and Open With, a drop on the Dock icon, `open -a`; the files that launch the app too. Command-line files
+  stay the program's own arguments and never come twice. Headless step `open:<path>`; `demo/open-files`.
+- `Files.keepMetadata(old, to: made)`: a save by rename keeps permissions, access list, extended attributes (Finder
+  tags) and creation date. `Files.hidesContents(path)`: a file macOS shows as empty while it still holds compressed
+  contents (the `install -C` bug). macOS; elsewhere both are false.
+- `Ui.addSheet`: add a compiled app `Sheet` after the kit's rules. An app's CSS is compiled at build time (`tools/style/compile.byn`)
+  into a `Sheet`; its rules go after every rule the window has, so an app rule wins where the two tie and a later call beats an
+  earlier one, and every node is styled again by the next frame.
+- Styled label runs (plan 012 item 12, asked by Dalil for search matches and ANSI colours): `Ui.setSpans(label, to: spans)`
+  with `LabelSpan` (`kit.ui.shape`): a byte range of the label's text in its own `fg` colour (alpha 0 keeps the label's),
+  over a `bg` fill, `bold` (a second strike, as the grid's `strong` span) or `underline`. The style follows each glyph's
+  source bytes, so a run survives wrapping, bidi reordering (it may show in pieces) and an ellipsis cut (a middle cut
+  remaps it to the shown text). Ranges are clamped to the text, empty and inverted ones are dropped, the first wins
+  where two overlap; an empty list clears them, as does new text. Grid cells keep their `ICells.spans` (`CellSpan`).
+- AX text attributes for a text area the app draws itself (asked by Midad): `AxLines` given with `Table.setAccess`
+  (`AxCaps.lines`: UTF-16 length, line-start table `AxLines.table(starts)`, caret line, visible range, line top and
+  height) publishes AXNumberOfCharacters, AXInsertionPointLineNumber and AXVisibleCharacterRange, and the element
+  (an `NSAccessibilityElement` subclass, `LawhAxTextElement`) answers AXLineForIndex, AXRangeForLine,
+  AXStringForRange and AXBoundsForRange from the published table alone (`PlatformAxLines`). `Platform.axActive()`
+  says whether VoiceOver, Switch Control or an accessibility client is on (the fake: `fakeAxActive`).
+- Grid rows and cells for VoiceOver (spec 017 T23b, asked by Dalil): the grid publishes AXTable (AXOutline as a
+  tree) with AXRowCount for all rows, an AXRow per row in the window and its overscan (virtualized: never N records)
+  with AXSelected and its disclosure level, an AXCell per cell with its text, column and row index, the column titles
+  under a header group, the table's AXSelectedRows, and the active row (or cell in `.cells` mode) as the focused
+  element. A cell's AXHelp is its `ICells.tooltip`, asked per cell in the window only while `Platform.axActive()`;
+  the grid no longer takes the hovered cell's tip as its own AXHelp.
+- Compute tasks may run programs (asks-audit row 6, asked by Dalil): `ITaskWork.run` and `serveCompute` now `use
+  process`, so `Io.run("/usr/bin/open", …)` or `trash` runs on the compute pool and blocks a compute worker, never the
+  UI thread. A caller that declares its effects and spawns `serveCompute` adds `process` (the `local/lawh` package does
+  not take the capability; the app does). Avoid `Io.run`'s `timeout:` there (Bayān 0.5.7 keeps timed children in a
+  table with no lock). Headless check: `scripts/task-process-check.sh`.
+- `gridKeyCells` (asks-audit row 7, asked by Dalil): one call keys a `GridOrder` from an app's `ICells` as a composite
+  key: `ICells.sortGroup` (new, default 0; folders first under either direction), the column's text under
+  `GridCollator.open(locale, natural:, caseless:)` (new options, both on: "file2" < "file10", Arabic-Indic digits by
+  value, case ignored), then the name and row as ties; `ICells.includes` (new, default true) gives the `keep` bit
+  for hidden files and a filter. `arrange` then keeps identity as before (L056).
+- The grid's AX table is complete (spec 017 T23a/T23b, R31–R33): the table publishes AXRows and AXVisibleRows (the
+  window), AXColumns and AXColumnCount (an AXColumn per shown column), AXColumnHeaderUIElements (the titles, now
+  AXCells), AXHeader and AXSelectedCells in `.cells` mode, derived by the publisher (`AxField.table`). VoiceOver's
+  way back: setting AXSelected or AXFocused on a row or cell, or AXScrollToVisible, arrives as the new `EventKind.ax`
+  event (line `ax select|focus|show <key>`); the grid selects and focuses that row or cell as a click does (posting
+  `select`) and scrolls to it, so VoiceOver moving down past the window reaches the last row. Natively, grid elements
+  are a `LawhAxGridElement` subclass whose setters only queue the request for the next poll. Law L039 (the AX table
+  matches the window) is enacted.
+- A single-line field scrolls horizontally to its caret (spec 011 R6, asked by Dalil), as NSTextField: the caret stays
+  in view, 4 points from the edge, when typing, arrowing, after `ui.selectRange`/`ui.selectAll` and dragging a
+  selection past the edge; a field without focus shows its start (the right edge of right-to-left text). Clicks map
+  through the scroll. Look goldens `field-scroll-ltr`/`field-scroll-ar`.
+- Label truncation follow-ups (spec 011 R6b): `white-space: nowrap` alone keeps a label on one line, its overflow
+  clipped at its box (no `text-overflow` needed); `Truncation.auto` (`ui.setTruncate(label, to: .auto)`) follows the
+  sheet again (a grid column cuts it at the end); look goldens `label-cut-ltr`/`label-cut-ar` (end and middle cuts).
+- Drops on `ui.list` rows (spec 017 R60, asked by Dalil): `ui.setListDrops(list, to: true)`; the list posts
+  `dragOver`/`dragExit`/`drop` with `x` the row (-1 off the rows), `ui.acceptDrop(list, at: row, …)` gives the row (or the
+  whole list, -1) the `drop-target` class the look rings, `ui.dropOperation` answers it. Native and headless drops
+  (`drag-over:`, `drop:`) reach the list under the pointer.
+- A registered command's chord wins over a focused list's built-in key, as a grid's (Return, also the native host's
+  text "\n"). A focused field keeps its keys.
+- More than one chord per command: `ui.commands.addChord(id, by: chord)` (`Command.alternates`, `Command.shortcuts()`;
+  the menu shows the shortcut), `setGroup(id, to:)` and `ui.commands.all()` for a command list.
+- `EventKind.swipe` (`key` `left`/`right`): a trackpad swipe (`NSEventTypeSwipe`), headless step `swipe:left|right`.
+- Label truncation (spec 011 R6b, asked by Dalil): CSS `text-overflow: clip|ellipsis` (was unsupported) with
+  `white-space: nowrap` keeps a label on one line cut with "…" at its end; `ui.setTruncate(label, to:
+  .end|.middle|.none)` (`Truncation` gains `none`) cuts in the middle Finder-style, keeping the extension;
+  `ui.shownText(label)`.
+- Grid geometry for apps (spec 017, asked by Dalil): `ui.gridInset(grid)`, `ui.cellAt(grid, at: x, by: y)` (view
+  row, model column) and `ui.cellTextRect(grid, at: row, for: col)` (the painted text's box after ellipsis);
+  `GridDragZone.decideByDirection(column)` (off the name in that column, a sideways first move drags, a vertical one
+  sweeps); `ui.anyOverlayOpen()`.
+- `MenuBar.addHelpMenu(for: command)` / `openHelpMenu()`: the Help menu, `NSApp.helpMenu` on macOS (AppKit's search
+  field), titled in the user's language.
+- `\,` in a `--keys` or UI script is a comma inside a step (`cmd-\,` sends ⌘,).
+- Keypad keys are named apart (Enter with ⌃⌥⌘ stays `cmd-return`): `kp-0`…`kp-9`, `kp-plus`, `kp-minus`, `kp-star`, `kp-slash`, `kp-dot`, `kp-equals`,
+  `kp-enter`, `kp-clear`. Plain, a keypad key types its character with `key` its name (a command bound to the name takes
+  it where no field does); with ⌘ or ⌃ it is the chord `cmd-kp-plus`.
+- `ui.setRowSkips(list, at: row, to: true)`: a list row (a section heading) the arrows, Home, End, Page keys and clicks
+  skip; it moves with `rowsChanged`.
+- Label class `danger`; a label has the class `empty` while its text is "", and `.collapse.empty` takes no room.
+
+### Fixed
+- ⇧→ and ⇧← past the end of a line select the next one letter by letter when it runs the other way; an Arabic line after
+  an English one was selected whole, then given back letter by letter. Fields and text views.
+- The driver crashed reading some grid rows (`value out of range` in `macWalk`).
+- Docs: the headless suite is not run on Windows for a release, and does not build there now; the README said it passes.
+- Accessibility publishing makes no strings for a grid that did not change: the native gallery's leak per event fell from
+  1,592 to 201 bytes, its peak footprint from 31.9 to 29.1 MB.
+- `overflow: hidden` clips at the padding box (inside the border), not the border box; a text field clips its text.
+  The fake host's `UiFrame.raster` honours `clip` calls, so look goldens show clipped text (`accents-*` redrawn).
+- Grid with drags on: a ⇧- or ⌘-press on a row no longer starts a sweep that undoes its extend or toggle. In the drag
+  zone it drags the selection; outside it a press-and-sweep adds the rows crossed (Finder).
+
 ## [0.2.0] — 2026-12-20
 
 0.2.0 is the release Lawh's first real apps run on: Dalil, the file browser, and Midad, the editor. Most of it is

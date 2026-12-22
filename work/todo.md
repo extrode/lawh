@@ -33,6 +33,7 @@ Small, clear, and could be picked up without a design decision.
   rejects an empty text; (5) a ligature spanning two clusters gives the second a zero-width edge on the wrong side.
 - Spec 003 R7 cost: owner amended R7 2026-12-10 (over 64 raw rects collapse to their bounding rect); built as 003 T24.
 - Spec 005 plan (Neon, 2026-12-10): a theme change invalidates the root once, not 20,000 leaf rectangles.
+- Runtime `Ui.addStylesheet(css text)` needs `kit.css` importable from `kit.ui` without a cycle (app stylesheet call, gap from styled label runs work).
 - 2026-12-11 (007 T6) `MacHost.roleOf` is lossy where `MacRole.of` maps several roles to one AX role: AXGroup reads back as `generic` (also from `listItem`, `tabPanel`, `statusBar`) and AXRow as `treeItem` (also from `row`); a locator by those roles needs the subrole or the test id.
 - 2026-12-14 (review 013 B4) compute jobs cannot see cancellation: `ITaskWork.run` gets no cancel flag, so a cancelled `.replace` job runs to completion on the pool.
 - 2026-12-14 (review 013 B5) dropping a `Task` without `stop()` leaves `serve`/`serveCompute` waiting forever: the server holds both ends of the jobs channel.
@@ -42,6 +43,10 @@ Small, clear, and could be picked up without a design decision.
 ## Later
 
 Real, but needs a decision, a dependency, or more information first. Say which.
+
+- 2026-12-22 (from Dalil's focus-out ask) A held divider, header move, scroll bar, split or field/list drag still survives `focus` "out"; only a grid's armed press and sweep end (`uiGridPressCancel`, src/kit/ui/control/grid-drag.byn).
+- 2026-12-22 (Midad 024) Shifted menu/key normalization uses US-ANSI character pairs. Exact shifted punctuation on
+  non-US layouts needs translation by hardware key code through the active layout, not this pure reverse table.
 
 - Style resolution (spec 005) must mark children when an inherited value changes; the node table's walk only
   clears marks and does not guess (needs spec 005).
@@ -295,7 +300,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 
 - 2026-12-20 Hover clears on leaving the window only via a plain move outside the content (appkit.byn `pointerIn`); an NSTrackingArea `mouseExited:` (class_addMethod, as drop.byn) would also catch a fast exit and a drag out (D5).
 - 2026-12-20 Visual pass palette: a grid with `setGridHeader(false)` and a `fill` column in an auto-width `.modal` still shows its Key column cut and both scroll bars (grid's 100% width against the shrink-to-fit modal?); no row selected in a palette.
-- 2026-12-20 (Dalil) Grid: a cell's own AXHelp for its tooltip (needs T23b's AX cell records; today the grid's AXHelp is the hovered cell's tip).
 - 2026-12-20 Drag: Lawh's pre-answer default is move; ⌥ → copy and cross-volume → copy are the app's `acceptDrop` call (document in Dalil's grid), not Lawh's.
 
 - 2026-12-20 Full-screen key fix (`lawhRestoreInput:`, window.byn) not seen on screen: entering full screen from a watching-mode window would show a Space, so the cause (first responder left on the window) is inferred, not observed. Check on an active session with Dalil.
@@ -303,3 +307,14 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-20 release 0.2.0: after the cut, `scripts/release/cut.test.sh` fails ("dev tree is not X.Y.Z-dev") until dev moves to 0.3.0-dev; ship.sh does not bump dev's version.
 - 2026-12-20 File actions (011 R23–R26): `Platform.share` not run natively (the picker's menu tracks the pointer; needs a session with the owner); `services()` gives English (`default`) names and lists Services turned off in Keyboard settings (read `pbs`'s `NSServicesStatus` defaults to filter); Windows (`SHAssocEnumHandlers`) and GTK (`g_app_info_get_all_for_type`, GIO tags) give empty lists.
 - 2026-12-20 `Files.sameVolume` (kit.platform) on Windows returns true: compare volume serials (GetVolumeInformationByHandleW) (decision 015 7b).
+- 2026-12-21 Field scrolling (011 R6c): a drag held still past a field's edge does not keep scrolling (no timed autoscroll; the caret follows each pointer move); IME candidate windows get no caret rect from a field (none is reported at all yet), so a scrolled field cannot place one.
+- 2026-12-21 Styled label runs (plan 012 item 12): `LabelSpan` has no italic, class name or per-cell colour runs. Italic needs a font trait on `Platform.shapeRun` (CoreText descriptor) or a shear in the raster, not a paint-time trick; a class name needs a sheet rule that reaches a sub-text run. A field's row ignores spans (its selection rects own its rects). Grid cells take `CellSpan` looks only (`match`, `strong`, `danger`): colour/bg/underline runs would go through `ICells.spans` and `GridPainter`. Spans are not published as AX text attributes (`AxLines` has no style table).
+- 2026-12-22 A drag event's files (`PlatformEvent.files`) are joined by newlines, so a dropped file whose name holds a newline splits in two; `openFiles` uses zero bytes. Same in the pasteboard paths and tags (platform.byn, drop.byn).
+- 2026-12-22 `Files.keepMetadata` and `Files.hidesContents` on Linux and Windows (they return false): mode and xattrs on Linux, `ReplaceFileW` on Windows.
+- 2026-12-22 A local-socket hook so `midad --wait <file>` reaches a running instance (the later half of Midad's open-files ask, midad plan 023 Q5).
+- 2026-12-22 Text view: lines over 64 KB (`TextLongLine`) paint plain: `TextMarks.refresh` skips them, so no styles or marks. Ask for the shaped chunks' range only.
+- 2026-12-22 A wrapped line over 64 KB: a chunk coming into view costs ~25 ms (safe build, `TextWrap.wrap` on 8 KB), so its frames run over budget while scrolling fast (018 T13; seen in tests/control-textview-scroll.test.byn).
+- 2026-12-22 Text view accessibility: a wrapped line over 64 KB mirrors only its rows on screen, so its earlier rows count as one and `AXLineForIndex` shifts while scrolling (`TextAccess.breakRows`).
+- 2026-12-22 `TextAccess.resample` counts UTF-16 from byte 0 for each sample when a source has no `utf16Of` (quadratic on a big file): count from the last sample, or require `utf16Of` in the docs.
+- 2026-12-22 Release timing gates (`gridKeyCells`, frame budgets, perf ceilings) fail when other sessions compile (load over 10 on 10 cores); `release-check.sh` should wait for a quiet machine or say the load beside a miss.
+- 2026-12-22 Windows tests (run on wlt1, Bayān 0.5.7, zig 0.17.0, `%USERPROFILE%\lawh-windows`): the suite does not link: `kit.io`, `kit.driver` and `kit.platform.macos` call POSIX there. Without them and their tests 2,408 of 2,426 pass; the rest: 3 need threads (Bayān spec 027 phase 2), 1 writes `/tmp`, 14 mostly miss 15 ms budgets. Then `scripts/windows-check.sh` as a release gate, like linux-check.

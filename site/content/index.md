@@ -52,7 +52,7 @@ public void run(ref Platform p) uses alloc, console, suspend {
 <a class="feature" href="guides-testing.html"><strong>UI tests</strong><span>Drive your app headless in a unit test, or a real window from a script.</span></a>
 <a class="feature" href="controls.html"><strong>The controls</strong><span>Buttons, checkbox, text field and area, a 100k-row list, scroll and split views, overlays and more.</span></a>
 <a class="feature" href="guides-layout-and-styles.html"><strong>CSS you can trust</strong><span>A strict CSS subset, compiled ahead of time. Logical properties only, so layouts mirror.</span></a>
-<a class="feature" href="releases.html"><strong>Linux and Windows</strong><span>The library and its headless tests build and pass there. No window opens yet.</span></a>
+<a class="feature" href="releases.html"><strong>Linux and Windows</strong><span>The library and its headless tests build and pass on Linux; on Windows only the core does so far. No window opens yet.</span></a>
 </div>
 
 ## Status

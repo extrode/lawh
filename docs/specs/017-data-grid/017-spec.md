@@ -131,6 +131,18 @@ let st = o.sortState(col: 1)        // .idle, .firstScreen, .building(rowsPlaced
 ui.gridReorder(grid, to: result)    // R58: the new order with its remapped selection, atomically
 ```
 
+For pinned group headers or packed icon groups, supply the optional `ICells.groupHeaderCount(grid)` and
+`ICells.groupHeaderRow(grid, at: index)` methods. An app presenting a `GridOrder`'s arranged view forwards to
+`order.headerCount()` and `order.headerRow(at: index)`. Report every header once, in increasing view-row order,
+and report `.group` from `rowKind` for those rows. A zero count keeps the legacy layout. Notify the grid through
+`gridReset`, `rowsChanged`, or model-column-0 `cellsChanged` when boundaries change; scrolling does not read the
+index. `ui.setGridStickyGroups(grid, to: style)` picks how table-mode headers stay in view: `.pushUp` (the default,
+Finder/Mail) keeps the active header on top until the next one pushes it out; `.swap` keeps it on top and replaces it
+the moment the next header's top reaches it, with no push; `.off` lets headers scroll away with their rows. The style
+never changes icon packing.
+`control.uiGridTsvCopy(ref ui, for: grid, through: ref cells)` copies an indexed icon selection as column-0 labels,
+with the same data order as the layout and no lines for headers.
+
 Building and changing (on `Ui`, like `list`):
 `ui.grid(to:, columns:, rowHeight: = from CSS)`, `ui.setColumns`, `ui.setFrozen(grid, rows:, columns:)`,
 `ui.cellsChanged(grid, rows: a..<b, columns: c..<d)`, `ui.rowsChanged(grid, from:, by:)` (insert or remove, as
@@ -415,6 +427,12 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   the order is total. Reversal: with no ties in a group (names in one folder), the view walks `asc` backward within
   each group, O(1) per row; with ties, R49's pass emits the runs in reverse, each run forward, or the cached `desc`
   is used.
+  *Note (2026-12-21, asks-audit row 7):* `gridKeyCells(ref order, from: ref cells, for: grid, by: col, through: ref
+  collator, to: ref keep)` builds this composite key from an app's `ICells` in one call: `ICells.sortGroup` (default
+  0) is the group code, column `col`'s `text` under the collator the key (`GridCollator.open(locale, natural:,
+  caseless:)`, both on by default), the NFC name and the row id the tie, and `ICells.includes` (default true) the
+  `keep` bit for hidden files and a filter. A key, not a comparator: a closure cannot cross to the compute pool, and
+  the cached orders, merges and L056's identity mapping work unchanged.
 - R48 **Incremental upkeep.**
   - **Append.** Each time a key chunk freezes, its rows are sorted alone (R46 build, k rows) into a pending run per
     column; at most every 100 ms the tie column merges first (O(n + k) on the pool), `tieRank` is rewritten from it,
@@ -748,7 +766,17 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     past the columns *sweeps* (Finder): a plain press clears the selection (⌘ and ⇧ keep it), the rows the pointer
     crosses from the press are selected, the past-edge autoscroll steps it, and a marquee (the selection colour at a
     quarter opacity, a 1-point border) shows until the release; RTL mirrors the name's extent. A press below the rows
-    sweeps with drags off too. ⇧/⌘ presses on rows and grids with drags off keep R12's range drag.
+    sweeps with drags off too. ⇧/⌘ presses on rows extend or toggle (R12); with drags on, one in the zone (judged
+    before the press changes the selection) then drags the selection, one outside it sweeps, adding the rows it
+    crosses; a ⌘-press on a selected row toggles it off at the release unless it drags. Grids with drags off keep
+    R12's range drag. `.decideByDirection(column)` is `.selectedOrName` plus the rest of that column: there the first
+    move decides, mostly sideways drags, mostly vertical sweeps (Dalil's rule). `.name(column)`: only the painted icon
+    and text of the model column, whether or not the row is selected; elsewhere, a selected row included, sweeps.
+    The window losing focus ends an armed press or a sweep: nothing more is selected, and later moves do nothing.
+  - *Geometry* (Dalil): `ui.gridInset(grid)` (10 points in `.rows` mode, 0 in `.cells`), `ui.cellAt(grid, at: x,
+    by: y) -> GridHit?` (view row, model column; null off the cells), `ui.cellTextRect(grid, at: row, for: col) ->
+    PlatformRect?` (the painted text's x and width after any ellipsis, the cell's y and height; window points).
+    `ui.anyOverlayOpen()` says whether any overlay is open.
   - *Double click*: a second press counts as one only on the same row and within 4 points of the first; a press on
     another row is a fresh single click (no `activate`; it arms or sweeps as a first press). `ui.list` likewise.
   - *Target*: a drag over the grid posts `dragOver` (x the view row, -1 off the rows; y and `ops` the offered
@@ -768,7 +796,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
     `drag-end:<op>`. Headless, an enter with no files carries the drag `beginDrag` started (an in-app drag).
     On macOS both are native: the drag out, and drops on the window through the content view's drag callbacks
     (doc 001, "Drag and drop").
-    `ui.list` does not take drags yet.
+    `ui.list` does not drag out yet.
+  - Lists (2026-12-21, Dalil): `ui.setListDrops(list, to: true)` takes drops on a `ui.list`'s rows with the same events, `x` the list row; `acceptDrop` gives the row (or the whole list, -1) the `drop-target` class the look rings. Lists do not drag out yet.
 
 ## Laws (proposed, for `docs/laws/`)
 Created as `status: proposed`; the owner enacts them. Numbers follow L033.

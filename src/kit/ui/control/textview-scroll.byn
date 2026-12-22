@@ -1,0 +1,652 @@
+import kit.platform
+import kit.ui.access
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.text
+
+// Spec 018 T13 (R28, R29): the text view's scrolling. The bars are the kit's own (`UiBar`, `scroll.byn`: the thumb's
+// length and place, the drag, the page on a track press, the look and the `disabled` flag when all fits); this file
+// gives them the view's model and brings what they ask back to the scroll anchor.
+//
+// - Block axis: the anchor (line, row, px) stays the position (R4). The bar shows an estimate: lines × the average
+//   rows of the lines laid (exact without wrap), held still during a thumb drag so the thumb does not slip from the
+//   pointer. The last row stops at the band's bottom; a text that fits does not scroll.
+// - Inline axis, without wrap only: `TextViewport.inlineOffset`, 0 where every line shows its start: a left-to-right
+//   line starts at the band's left edge, a right-to-left one at its right edge and runs out past the left. The range
+//   goes to the widest line laid so far on each side (`TextWide`), so nothing measures the whole text (L044).
+// - `uiTextSettle` runs once per frame inside `UiTextView.sync`: applies what a bar asked, holds both positions to
+//   their ranges, lays out the window, and reveals the caret sideways.
+// - A selection drag held past an edge scrolls by `tick` events, one wake asked at a time (`Platform.wakeIn`), and
+//   asks no more once it is let go, the window loses focus, or the text ends (design language 8: no idle ticks).
+//
+// Momentum and the rubber band are not here: the OS's momentum deltas come as plain wheel events.
+
+/// Milliseconds between the steps of a selection drag held past an edge.
+const i64 textPullMs = 16
+/// The most a held drag speeds up with the pointer's distance from the edge, times its speed at the edge.
+const f64 textPullMost = 10.0
+/// The room, in points, the reveal keeps between the caret and the band's side edges.
+const f64 textRevealInline = 24.0
+/// The room past the widest line and under the last one, in points, so an overlay bar (6 points, 2 in) covers no text.
+const f64 textBarRoom = 8.0
+
+/// The widest line laid so far on one side: its bytes and width; width 0 for none.
+struct TextWide {
+    i64 start = 0
+    i64 until = 0
+    f64 width = 0.0
+
+    /// Follows `changes` (old coordinates); a line one of them touches is forgotten, to be measured again.
+    void follow(ref this, ReadOnlySpan<TextChange> changes) {
+        var i64 d = 0
+        for c in changes {
+            if c.oldUntil < start {
+                d += c.newLength - (c.oldUntil - c.start)
+            } else if c.start <= until {
+                width = 0.0
+                return
+            }
+        }
+        start += d
+        until += d
+    }
+
+    void take(ref this, i64 from, until i64 to, by f64 w) {
+        return if w <= width
+        start = from
+        until = to
+        width = w
+    }
+}
+
+/// The text view's scroll state beyond the anchor and `inlineOffset`.
+struct TextScroll {
+    /// Offsets (points from the block and inline start) a bar or the app asked for; -1 for none.
+    f64 askBlock = -1.0
+    f64 askInline = -1.0
+    /// The widest left-to-right and right-to-left lines.
+    TextWide ltr = TextWide {}
+    TextWide rtl = TextWide {}
+    /// The average rows per line held during a thumb drag; 0 when none is on.
+    f64 held = 0.0
+    /// The anchor was last held at the text's end, so the next frame keeps it there when it corrects row counts.
+    bool ended = false
+    /// The position last settled, for telling a frame that moved.
+    TextScrollAnchor anchor = TextScrollAnchor {}
+    f64 inlineOffset = 0.0
+    /// The bars' model after the last frame: lengths and offsets in points.
+    f64 blockLength = 0.0
+    f64 blockOffset = 0.0
+    f64 inlineLength = 0.0
+    /// The view runs right to left: its inline bar's start is at the right.
+    bool right = false
+    /// A selection drag is held past an edge with room to scroll: the pointer, and the last step in tick seconds.
+    bool pulling = false
+    f64 pullX = 0.0
+    f64 pullY = 0.0
+    f64 pullLast = -1.0
+}
+
+/// Where a line `line` points wide starts in a band `width` wide: 0, or for a right-to-left one the place that puts its
+/// start on the band's right edge (below 0 for a line wider than the band, which only happens without `wrap`).
+f64 uiTextInset(f64 line, by f64 width, bool rtl, bool wrap) {
+    return 0.0 if !rtl || width <= 0.0 || (wrap && line > width)
+    return width - line
+}
+
+// ---- the inline axis ----
+
+/// The least inline offset: the widest right-to-left line's far end at the band's left edge.
+f64 uiTextInlineLow(ref UiTextView v) {
+    let w = f64(v.box.w)
+    return 0.0 if v.port.wrap || v.scroll.rtl.width <= w
+    return w - v.scroll.rtl.width - textBarRoom
+}
+
+/// The largest inline offset: the widest left-to-right line's end at the band's right edge.
+f64 uiTextInlineHigh(ref UiTextView v) {
+    let w = f64(v.box.w)
+    return 0.0 if v.port.wrap || v.scroll.ltr.width <= w
+    return v.scroll.ltr.width + textBarRoom - w
+}
+
+/// Holds the inline offset to its range.
+void uiTextHoldInline(ref UiTextView v) {
+    let lo = uiTextInlineLow(ref v)
+    let hi = uiTextInlineHigh(ref v)
+    v.port.inlineOffset = lo if v.port.inlineOffset < lo
+    v.port.inlineOffset = hi if v.port.inlineOffset > hi
+}
+
+/// Measures the cached lines into the widest ones; a widest line still cached is measured anew (an edit may have cut it).
+void uiTextMeasure(ref UiTextView v) {
+    for e in v.port.entries {
+        v.scroll.ltr.width = 0.0 if e.start == v.scroll.ltr.start
+        v.scroll.rtl.width = 0.0 if e.start == v.scroll.rtl.start
+    }
+    for j in 0..v.port.entries.length {
+        let start = v.port.entries[j].start
+        let next = v.port.entries[j].next
+        let cut = v.port.entries[j].chunked.length > 0
+        let w = cut ? v.port.entries[j].chunked[0].total : v.port.entries[j].laid.width
+        let level = cut ? i64(v.port.entries[j].chunked[0].baseLevel) : i64(v.port.entries[j].laid.baseLevel)
+        if level % 2 == 0 {
+            v.scroll.ltr.take(start, until: next, by: w)
+        } else {
+            v.scroll.rtl.take(start, until: next, by: w)
+        }
+    }
+}
+
+/// The left edge of long entry `j` in text coordinates.
+f64 uiTextLongLeft(ref UiTextView v, at i64 j) {
+    return uiTextInset(v.port.entries[j].chunked[0].total, by: f64(v.box.w), rtl: v.port.entries[j].chunked[0].baseLevel % 2 == 1,
+                       wrap: v.port.wrap)
+}
+
+/// Puts the window of every long line (`TextLongLine`) at the inline offset; true when one moved.
+bool uiTextPlaceLongs(ref UiTextView v) {
+    return false if v.port.wrap
+    var moved = false
+    for j in 0..v.port.entries.length {
+        continue if v.port.entries[j].chunked.length == 0
+        let most = v.port.entries[j].chunked[0].maxScroll()
+        let x = uiScrollClamp(v.port.inlineOffset - uiTextLongLeft(ref v, at: j), by: most)
+        let d = x - v.port.entries[j].chunked[0].scrollX()
+        continue if d < 0.01 && d > -0.01
+        v.port.entries[j].chunked[0].scrollTo(at: x)
+        v.port.dirty = true
+        moved = true
+    }
+    return moved
+}
+
+/// Scrolls sideways by the least that shows the caret at `offset` with `textRevealInline` points around it (R29).
+void uiTextRevealInline(ref UiTextView v, at i64 offset, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    let w = f64(v.box.w)
+    return if v.port.wrap || w <= 0.0
+    var stop = TextStop { offset: offset }
+    let p = v.ed.selections.primary
+    if p >= 0 && p < v.ed.selections.items.length && v.ed.selections.items[p].head == offset {
+        stop.affinity = v.ed.selections.items[p].affinity
+    }
+    let j = v.port.ensure(source.lineOf(v.id, at: offset), by: source.lineCount(v.id), through: source, as: shaper)
+    var x = 0.0
+    var rtl = false
+    if v.port.entries[j].chunked.length > 0 {
+        rtl = v.port.entries[j].chunked[0].baseLevel % 2 == 1
+        x = v.port.entries[j].chunked[0].caretX(stop, through: source, by: shaper)
+        x += uiTextLongLeft(ref v, at: j)
+    } else {
+        rtl = v.port.entries[j].laid.baseLevel % 2 == 1
+        x = v.port.entries[j].laid.caretX(stop) + uiTextInset(v.port.entries[j].laid.width, by: w, rtl: rtl, wrap: false)
+    }
+    uiTextMeasure(ref v)
+    let room = w < 4.0 * textRevealInline ? w / 4.0 : textRevealInline
+    var lo = x - room
+    var hi = x + room
+    // The room stops at the line's own start, so a caret there shows every line from its start.
+    lo = (x < 0.0 ? x : 0.0) if !rtl && lo < 0.0
+    hi = (x > w ? x : w) if rtl && hi > w
+    if lo < v.port.inlineOffset {
+        v.port.inlineOffset = lo
+    } else if hi > v.port.inlineOffset + w {
+        v.port.inlineOffset = hi - w
+    }
+}
+
+// ---- the block axis ----
+
+/// The room under the last row: the inline bar's, when there is one.
+f64 uiTextUnder(ref UiTextView v) {
+    return 0.0 if v.mode == TextViewMode.singleLine
+    return uiTextInlineHigh(ref v) > uiTextInlineLow(ref v) ? textBarRoom : 0.0
+}
+
+/// The rows a line counts for in the bar's estimate.
+f64 uiTextAverage(ref UiTextView v) => v.scroll.held > 0.0 ? v.scroll.held : v.port.averageRows()
+
+/// The estimated rows above line `line`: the average for each, a cached long line's own count.
+f64 uiTextRowsBefore(ref UiTextView v, at i64 line) {
+    let per = uiTextAverage(ref v)
+    var n = f64(line) * per
+    return n unless v.port.wrap
+    for e in v.port.entries {
+        n += f64(e.chunked[0].rowCount) - per if e.chunked.length > 0 && e.line < line
+    }
+    return n
+}
+
+/// The rows line `line` spans in the estimate.
+f64 uiTextSpan(ref UiTextView v, at i64 line) => uiTextRowsBefore(ref v, at: line + 1) - uiTextRowsBefore(ref v, at: line)
+
+/// Puts the anchor at the estimated block offset `y`, the inverse of the bar's model; the ends are exact.
+void uiTextBlockTo(ref UiTextView v, at f64 y, through dyn ref ITextViewSource source) uses alloc, fs {
+    let rh = v.port.rowHeight
+    return if rh <= 0.0
+    let count = source.lineCount(v.id)
+    if y <= 0.0 {
+        v.port.scrollTo(at: 0, through: source)
+        return
+    }
+    if y >= v.scroll.blockLength - v.port.height - 0.5 {
+        // Past the end: `uiTextHoldBlock` brings the last row to the bottom.
+        v.port.place(at: TextScrollAnchor { line: count - 1, row: v.port.rowsOf(count - 1) - 1, offset: 0.0 }, through: source)
+        return
+    }
+    let rows = y / rh
+    var i64 lo = 0
+    var hi = count - 1
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if uiTextRowsBefore(ref v, at: mid) <= rows {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    let own = f64(v.port.rowsOf(lo))
+    var at = (rows - uiTextRowsBefore(ref v, at: lo)) / uiTextSpan(ref v, at: lo) * own
+    at = own - 0.001 if at >= own
+    let row = i64(at)
+    v.port.place(at: TextScrollAnchor { line: lo, row: row, offset: (at - f64(row)) * rh }, through: source)
+}
+
+/// The last anchor: the last row on the band's bottom, or the text's top when all fits; null while the anchor is surely
+/// above it. Lays out at most a band of lines, and only near the end.
+TextScrollAnchor? uiTextEnd(ref UiTextView v, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    let rh = v.port.rowHeight
+    return null if rh <= 0.0 || v.port.height <= 0.0
+    let count = source.lineCount(v.id)
+    let a = v.port.anchor
+    let room = v.port.height - uiTextUnder(ref v)
+    // Every line is a row at least, so far from the end nothing is laid out.
+    return null if f64(count - a.line) * rh - a.offset > room + 1.0
+    var end = TextScrollAnchor {}
+    if !v.port.wrap {
+        let y = f64(count) * rh - room
+        if y > 0.0 && v.mode != TextViewMode.singleLine {
+            end.line = i64(y / rh)
+            end.offset = y - f64(end.line) * rh
+        }
+        return end
+    }
+    // Up from the last line until the rows fill the band.
+    var line = count
+    var high = 0.0
+    while line > 0 && high < room {
+        line -= 1
+        let j = v.port.ensure(line, by: count, through: source, as: shaper)
+        high += f64(v.port.rowsAt(j)) * rh
+    }
+    if high > room {
+        let y = high - room
+        end.line = line
+        end.row = i64(y / rh)
+        end.offset = y - f64(end.row) * rh
+    }
+    return end
+}
+
+/// Holds the anchor so the last row never rises above the band's bottom and a text that fits stays at its top. True
+/// when the anchor is at the end of a text that scrolls.
+bool uiTextHoldBlock(ref UiTextView v, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    v.scroll.ended = false
+    let end = uiTextEnd(ref v, through: source, by: shaper) ?? return false
+    let a = v.port.anchor
+    let past = a.line != end.line ? a.line > end.line : (a.row != end.row ? a.row > end.row : a.offset > end.offset)
+    v.port.place(at: end, through: source) if past
+    // A text that fits is at its top, not held to its end.
+    v.scroll.ended = (past || uiSameAnchor(a, as: end)) && !uiSameAnchor(end, as: TextScrollAnchor {})
+    return v.scroll.ended
+}
+
+/// Scrolls view `v` by (`dx`, `dy`) points, held to its ranges (sideways only without wrap). True when it moved.
+bool uiTextMove(ref UiTextView v, by f64 dx, as f64 dy, through dyn ref ITextViewSource source, at dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    let a = v.port.anchor
+    let x = v.port.inlineOffset
+    if dy != 0.0 {
+        v.port.scroll(by: dy, through: source)
+        let _ = uiTextHoldBlock(ref v, through: source, by: shaper)
+    }
+    if dx != 0.0 && !v.port.wrap {
+        v.port.inlineOffset += dx
+        uiTextHoldInline(ref v)
+        v.port.dirty = true if v.port.inlineOffset != x
+    }
+    let moved = !uiSameAnchor(a, as: v.port.anchor) || x != v.port.inlineOffset
+    v.dirty = true if moved
+    return moved
+}
+
+bool uiSameAnchor(TextScrollAnchor a, as TextScrollAnchor b) => a.line == b.line && a.row == b.row && a.offset == b.offset
+
+/// The scroll part of a view's frame, after its band's size and owed changes are in: applies what a bar or the app
+/// asked, lays out the window (`TextViewport.frame`), holds the offsets to their ranges and, with `offset` ≥ 0, shows
+/// the caret there sideways. True when lines were laid out or the view moved, so the parts must be painted; a still
+/// frame reads and does nothing (L050).
+bool uiTextSettle(ref UiTextView v, for i64 offset, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    v.port.setWidth(to: f64(v.box.w)) if v.port.width != f64(v.box.w)
+    if v.port.entries.length == 0 || source.revision(v.id) != v.port.revision {
+        v.scroll.ltr = TextWide {}
+        v.scroll.rtl = TextWide {}
+    }
+    if v.scroll.askBlock >= 0.0 {
+        uiTextBlockTo(ref v, at: v.scroll.askBlock, through: source)
+        v.scroll.askBlock = -1.0
+    }
+    if v.scroll.askInline >= 0.0 {
+        v.port.inlineOffset = v.scroll.right ? uiTextInlineHigh(ref v) - v.scroll.askInline : uiTextInlineLow(ref v) + v.scroll.askInline
+        v.scroll.askInline = -1.0
+        v.port.dirty = true
+    }
+    let stale = v.port.dirty || offset >= 0
+    var did = v.port.frame(through: source, by: shaper)
+    return false if !stale && !did
+    uiTextMeasure(ref v)
+    uiTextRevealInline(ref v, at: offset, through: source, by: shaper) if offset >= 0
+    uiTextHoldInline(ref v)
+    let wasEnded = v.scroll.ended
+    let ended = uiTextHoldBlock(ref v, through: source, by: shaper) || wasEnded
+    v.scroll.ended = false
+    let _ = uiTextPlaceLongs(ref v)
+    if v.port.dirty {
+        did = v.port.frame(through: source, by: shaper) || did
+        uiTextKeepLong(ref v)
+        uiTextMeasure(ref v)
+        uiTextHoldInline(ref v)
+    }
+    // Shaping a wrapped long line's last chunks corrects its row count, and so where the end is.
+    var rounds = 0
+    while ended && rounds < 4 {
+        let end = uiTextEnd(ref v, through: source, by: shaper) ?? break
+        break if uiSameAnchor(end, as: v.port.anchor)
+        v.port.place(at: end, through: source)
+        did = v.port.frame(through: source, by: shaper) || did
+        rounds += 1
+    }
+    uiTextModel(ref v, by: source.lineCount(v.id))
+    let moved = !uiSameAnchor(v.scroll.anchor, as: v.port.anchor) || v.scroll.inlineOffset != v.port.inlineOffset
+    v.scroll.anchor = v.port.anchor
+    v.scroll.inlineOffset = v.port.inlineOffset
+    return did || moved
+}
+
+/// Shaping a long line's chunks replaces estimated widths and moves its line x; the glyphs on screen stay (R13), so the
+/// offset follows the first long line in view that is not at one of its ends.
+void uiTextKeepLong(ref UiTextView v) {
+    return if v.port.wrap
+    for j in 0..v.port.entries.length {
+        continue if v.port.entries[j].chunked.length == 0 || v.port.entries[j].line < v.port.anchor.line || v.port.entries[j].line >= v.port.past
+        let x = v.port.entries[j].chunked[0].scrollX()
+        continue if x <= 0.0 || x >= v.port.entries[j].chunked[0].maxScroll()
+        v.port.inlineOffset = x + uiTextLongLeft(ref v, at: j)
+        return
+    }
+}
+
+/// The bars' model from the settled position, for a text of `count` lines.
+void uiTextModel(ref UiTextView v, by i64 count) {
+    let rh = v.port.rowHeight
+    let a = v.port.anchor
+    let high = v.port.height
+    v.scroll.blockLength = uiTextRowsBefore(ref v, at: count) * rh + uiTextUnder(ref v)
+    // Rounding in the estimate must not make a text that fits scroll.
+    v.scroll.blockLength = high if v.mode == TextViewMode.singleLine || v.scroll.blockLength <= high + 0.5
+    let max = v.scroll.blockLength - high
+    let part = (f64(a.row) + (rh > 0.0 ? a.offset / rh : 0.0)) / f64(v.port.rowsOf(a.line))
+    let y = (uiTextRowsBefore(ref v, at: a.line) + part * uiTextSpan(ref v, at: a.line)) * rh
+    v.scroll.blockOffset = uiScrollClamp(y, by: max)
+    v.scroll.inlineLength = f64(v.box.w) + uiTextInlineHigh(ref v) - uiTextInlineLow(ref v)
+    v.scroll.inlineLength = f64(v.box.w) if v.mode == TextViewMode.singleLine
+}
+
+// ---- the bars ----
+
+/// Gives every text view's bars its model and lays them out (`syncTextViews`, after the views are settled). Does nothing
+/// when nothing they show changed.
+void uiTextBars(ref Ui ui) uses alloc {
+    var changed = false
+    var styled = false
+    for k in 0..ui.textViews.length {
+        ui.textViews[k].scroll.right = ui.rtlAt(ui.textViews[k].id)
+        let v = ui.textViews[k].scroll
+        let w = f64(ui.textViews[k].box.w)
+        let x = ui.textViews[k].port.inlineOffset
+        let along = v.right ? uiTextInlineHigh(ref ui.textViews[k]) - x : x - uiTextInlineLow(ref ui.textViews[k])
+        let block = ui.textViews[k].blockBar
+        let inline = ui.textViews[k].inlineBar
+        changed = uiTextBar(ref ui, for: block, to: v.blockLength, by: ui.textViews[k].port.height, at: v.blockOffset) || changed
+        changed = uiTextBar(ref ui, for: inline, to: v.inlineLength, by: w, at: along) || changed
+        styled = uiTextBarStyle(ref ui, for: block) || styled
+        styled = uiTextBarStyle(ref ui, for: inline) || styled
+    }
+    return if !changed && !styled
+    let w = i32(ui.width)
+    let h = i32(ui.height)
+    if styled {
+        ui.lay(at: w, by: h)
+        ui.scrollDirty = true
+    }
+    ui.lay(at: w, by: h) if ui.syncScroll(laid: styled)
+}
+
+/// The block bar's width under the pointer, in points: a scroll view's (`controls.css` widens a view's 2nd child, where
+/// a text view has its band).
+const f64 textBarHover = 10.0
+
+/// Takes a bar with nothing to scroll out of the layout, so its place is the text's (and the other bar's at the corner),
+/// and widens the block bar under the pointer; true when that set a style.
+bool uiTextBarStyle(ref Ui ui, for NodeId bar) uses alloc {
+    let b = ui.barAt(bar)
+    return false if b < 0
+    let sheet = ui.pipeline.styler.computed(bar).layout
+    let was = ui.pipeline.layout.style(bar)
+    var s = was
+    s.display = ui.bars[b].content > ui.bars[b].viewport ? sheet.display : Display.none
+    if !ui.bars[b].horizontal {
+        let over = ui.table.flag(.hover, for: bar) catch false
+        s.inlineSize = over ? Length.points(textBarHover) : sheet.inlineSize
+    }
+    return false if s.display == was.display && s.inlineSize == was.inlineSize
+    ui.setLayoutStyle(bar, to: s)
+    return true
+}
+
+bool uiTextBar(ref Ui ui, for NodeId bar, to f64 length, by f64 viewport, at f64 offset) {
+    let b = ui.barAt(bar)
+    return false if b < 0
+    let o = uiScrollClamp(offset, by: uiScrollMax(length, by: viewport))
+    return false if ui.bars[b].content == length && ui.bars[b].viewport == viewport && ui.bars[b].offset == o
+    ui.bars[b].content = length
+    ui.bars[b].viewport = viewport
+    ui.bars[b].offset = o
+    ui.scrollDirty = true
+    return true
+}
+
+/// Bar `b` of text view `k` asked for offset `o` (`Ui.moveBar`): the view goes there when it next settles.
+void uiTextBarAsked(ref Ui ui, at i64 k, by i64 b, to f64 o) {
+    ui.bars[b].offset = o
+    ui.scrollDirty = true
+    if ui.bars[b].horizontal {
+        ui.textViews[k].scroll.askInline = o
+    } else {
+        ui.textViews[k].scroll.askBlock = o
+    }
+    // The next frame settles the view even when nothing else changed.
+    ui.textViews[k].port.dirty = true
+}
+
+/// The text view whose thumb is held, or that a held selection drag scrolls when `e` is a tick; -1 for none.
+i64 uiTextScrollTarget(ref Ui ui, for PlatformEvent e) {
+    if (e.kind == .mouseMove || e.kind == .mouseUp) && ui.dragging >= 0 {
+        let v = ui.bars[ui.dragging].view ?? return -1
+        return ui.textViewAt(v)
+    }
+    return -1 if e.kind != .tick
+    for k in 0..ui.textViews.length {
+        return k if ui.textViews[k].scroll.pulling
+    }
+    return -1
+}
+
+/// Event `e` for text view `k`'s bars: a press on one, the thumb's drag and its release. True when a bar used it; a
+/// bar with nothing to scroll is disabled and leaves the press to the text.
+bool uiTextBarInput(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    if e.kind == .mouseDown || e.kind == .mouseUp || e.kind == .focus {
+        ui.textViews[k].scroll.pulling = false
+    }
+    if e.kind == .focus && e.key == "out" {
+        // The release may never come: the drag ends here.
+        ui.textViews[k].gutterLine = -1
+        ui.textViews[k].ed.selections.release()
+    }
+    if e.kind == .mouseDown && e.button == 0 {
+        return false unless ui.pressBar(e, to: ref p)
+        let held = ui.dragging >= 0 && !ui.bars[ui.dragging].horizontal
+        ui.textViews[k].scroll.held = held ? ui.textViews[k].port.averageRows() : 0.0
+    } else if e.kind == .mouseMove && ui.dragging >= 0 {
+        ui.hover(at: e.x, by: e.y, to: ref p)
+        ui.dragTo(e, to: ref p)
+    } else if e.kind == .mouseUp && ui.dragging >= 0 {
+        ui.textViews[k].scroll.held = 0.0
+        return ui.pointerUp(e, to: ref p)
+    } else {
+        return false
+    }
+    // The view moves now, so `scrolled` tells where it is.
+    let was = ui.textViews[k].port.anchor
+    ui.textViews[k].dirty = true if uiTextSettle(ref ui.textViews[k], for: -1, through: source, by: shaper)
+    uiTextPostScrolled(ref ui, at: k, from: was, to: ref p, through: source)
+    return true
+}
+
+/// Posts `scrolled` (x the first visible line, y the last) when view `k` is no longer at `was`.
+void uiTextPostScrolled(ref Ui ui, at i64 k, from TextScrollAnchor was, to ref Platform p, through dyn ref ITextViewSource source) uses alloc, fs {
+    let now = ui.textViews[k].port.anchor
+    return if uiSameAnchor(was, as: now)
+    let end = source.lineCount(ui.textViews[k].id) - 1
+    var last = now.line + ui.textViews[k].port.visibleLines - 1
+    last = end if last > end
+    p.post(PlatformEvent { kind: .control, key: "scrolled", x: f64(now.line), y: f64(last), source: Access.key(ui.textViews[k].id) })
+}
+
+/// A wheel or trackpad scroll over view `k`: down by `dy`, and sideways by `dx` when wrap is off (positive deltas are
+/// content moving down and right).
+void uiTextWheel(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    let was = ui.textViews[k].port.anchor
+    let _ = uiTextMove(ref ui.textViews[k], by: -e.dx, as: -e.dy, through: source, at: shaper)
+    uiTextPostScrolled(ref ui, at: k, from: was, to: ref p, through: source)
+}
+
+// ---- a selection drag held past an edge ----
+
+/// How far (`x`, `y`) is past view `k`'s band, in points, signed; 0 inside. Sideways only when the text scrolls that
+/// way and the drag is not the gutter's.
+TextPoint uiTextBeyond(ref Ui ui, at i64 k, by f64 x, as f64 y) {
+    let f = ui.pipeline.layout.factor
+    let b = ui.box(ui.textViews[k].textBand)
+    let left = f64(b.x) / f
+    let top = f64(b.y) / f
+    let right = f64(b.x + b.w) / f
+    let bottom = f64(b.y + b.h) / f
+    var d = TextPoint { x: 0.0, y: 0.0 }
+    d.y = y < top ? y - top : (y >= bottom ? y - bottom + 1.0 : 0.0)
+    if !ui.textViews[k].port.wrap && ui.textViews[k].gutterLine < 0 {
+        d.x = x < left ? x - left : (x >= right ? x - right + 1.0 : 0.0)
+    }
+    return d
+}
+
+/// `d` with each side the view cannot scroll any further set to 0.
+TextPoint uiTextRoom(ref UiTextView v, for TextPoint d, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    let a = v.port.anchor
+    var r = d
+    if d.y != 0.0 {
+        v.port.scroll(by: d.y < 0.0 ? -1.0 : 1.0, through: source)
+        let _ = uiTextHoldBlock(ref v, through: source, by: shaper)
+        r.y = 0.0 if uiSameAnchor(a, as: v.port.anchor)
+        v.port.place(at: a, through: source)
+        v.scroll.ended = false
+    }
+    r.x = 0.0 if d.x < 0.0 && v.port.inlineOffset <= uiTextInlineLow(ref v)
+    r.x = 0.0 if d.x > 0.0 && v.port.inlineOffset >= uiTextInlineHigh(ref v)
+    return r
+}
+
+/// The pointer moved with the button down in view `k`: the selection follows it, and past an edge with text left to
+/// show the view starts to scroll by ticks.
+void uiTextDrag(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    ui.textViews[k].scroll.pullX = e.x
+    ui.textViews[k].scroll.pullY = e.y
+    let past = uiTextBeyond(ref ui, at: k, by: e.x, as: e.y)
+    let d = uiTextRoom(ref ui.textViews[k], for: past, through: source, by: shaper)
+    let pull = d.x != 0.0 || d.y != 0.0
+    if pull && !ui.textViews[k].scroll.pulling {
+        ui.textViews[k].scroll.pullLast = -1.0
+        p.wakeIn(textPullMs)
+    }
+    ui.textViews[k].scroll.pulling = pull
+    uiTextDragTo(ref ui, at: k, for: d, through: source, by: shaper)
+}
+
+/// A tick at `now` seconds while a drag is held past an edge of view `k`: scrolls by the time gone since the last step,
+/// at a grid's speed at the edge (a row per `gridDragStepMs`) and faster with the distance, extends the selection to
+/// the row at the edge, and asks for the next tick; asks none once the drag ended or the text did.
+void uiTextPullStep(ref Ui ui, at i64 k, by f64 now, to ref Platform p, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    return unless ui.textViews[k].scroll.pulling
+    let past = uiTextBeyond(ref ui, at: k, by: ui.textViews[k].scroll.pullX, as: ui.textViews[k].scroll.pullY)
+    let d = uiTextRoom(ref ui.textViews[k], for: past, through: source, by: shaper)
+    let on = (ui.textViews[k].ed.selections.pressed || ui.textViews[k].gutterLine >= 0) && uiSame(ui.focused, as: ui.textViews[k].id)
+    if !on || (d.x == 0.0 && d.y == 0.0) {
+        ui.textViews[k].scroll.pulling = false
+        uiTextDragTo(ref ui, at: k, for: d, through: source, by: shaper) if on
+        return
+    }
+    let last = ui.textViews[k].scroll.pullLast
+    var gone = last < 0.0 ? f64(textPullMs) / 1000.0 : now - last
+    gone = 0.1 if gone > 0.1
+    gone = 0.0 if gone < 0.0
+    ui.textViews[k].scroll.pullLast = now
+    let rh = ui.textViews[k].port.rowHeight
+    let was = ui.textViews[k].port.anchor
+    let _ = uiTextMove(ref ui.textViews[k], by: uiTextPullBy(d.x, for: gone, at: rh), as: uiTextPullBy(d.y, for: gone, at: rh), through: source,
+                       at: shaper)
+    uiTextPostScrolled(ref ui, at: k, from: was, to: ref p, through: source)
+    uiTextDragTo(ref ui, at: k, for: d, through: source, by: shaper)
+    p.wakeIn(textPullMs)
+}
+
+/// How far a drag held `d` points past an edge scrolls in `gone` seconds, for rows `rh` tall.
+f64 uiTextPullBy(f64 d, for f64 gone, at f64 rh) {
+    return 0.0 if d == 0.0
+    var times = 1.0 + (d < 0.0 ? -d : d) / rh
+    times = textPullMost if times > textPullMost
+    let step = rh * 1000.0 / f64(gridDragStepMs) * gone * times
+    return d < 0.0 ? -step : step
+}
+
+/// Extends view `k`'s drag (the selection's or the gutter's) to the held pointer; on a side `d` scrolls, to the band's
+/// edge, so the selection ends at what shows.
+void uiTextDragTo(ref Ui ui, at i64 k, for TextPoint d, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    let f = ui.pipeline.layout.factor
+    let b = ui.box(ui.textViews[k].textBand)
+    var e = PlatformEvent { kind: .mouseMove, x: ui.textViews[k].scroll.pullX, y: ui.textViews[k].scroll.pullY }
+    e.x = f64(b.x) / f if d.x < 0.0
+    e.x = f64(b.x + b.w) / f - 1.0 if d.x > 0.0
+    e.y = f64(b.y) / f if d.y < 0.0
+    e.y = f64(b.y + b.h) / f - 1.0 if d.y > 0.0
+    if ui.textViews[k].gutterLine >= 0 {
+        let line = uiGutterLine(ref ui, at: k, from: e, through: source, by: shaper)
+        uiSelectLines(ref ui, at: k, from: ui.textViews[k].gutterLine, to: line, through: source)
+    } else if ui.textViews[k].port.wrap {
+        let band = uiTextBandPoint(ref ui, at: k, from: e)
+        let pos = ui.textViews[k].port.rowAt(band.y, through: source, as: shaper)
+        let stop = ui.textViews[k].port.hitRow(pos.line, at: pos.row, by: band.x, through: source, as: shaper)
+        let _ = ui.textViews[k].ed.selections.dragStop(pos.line, by: stop, at: band.x, through: source, as: shaper)
+    } else {
+        let at = uiTextPoint(ref ui, at: k, from: e)
+        let _ = ui.textViews[k].ed.selections.drag(at.x, at: at.y, through: source, as: shaper)
+    }
+}

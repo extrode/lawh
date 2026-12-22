@@ -53,6 +53,51 @@ struct UiText {
     /// The font size and line height (points) it was last shaped at.
     f64 size = 0.0
     f64 lineHeight = 0.0
+    /// The app's cut (`Ui.setTruncate`); null follows the CSS (`white-space: nowrap` + `text-overflow: ellipsis`).
+    Truncation? truncate = null
+    /// Shaped with an ellipsis (one line, cut at the end when too wide).
+    bool ellipsis = false
+    /// Shaped on one line (`white-space: nowrap`), its overflow clipped at its box unless it is `row`.
+    bool nowrap = false
+    /// A single-line field's row: it scrolls inside the field instead (`Ui.scrollField`).
+    bool row = false
+    /// A middle cut (`Ui.cutMiddles`): its paragraph, shown instead while `cutOn`, made for content width `cutWidth`.
+    u32 cut = 0
+    bool cutShaped = false
+    bool cutOn = false
+    i32 cutWidth = -1
+    string shown = ""
+    /// Device pixels its glyph runs are placed right of its content box: a single-line field's row scrolled
+    /// horizontally to its caret (`UiField.shift`).
+    i32 shift = 0
+    /// Its styled runs (`Ui.setSpans`), byte ranges of `content`; a field's row draws none.
+    List<LabelSpan> spans = List<LabelSpan>()
+    /// The bands the last placing drew (window device pixels), to repaint when they change.
+    List<Rect> bands = List<Rect>()
+    Rgba ink = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    bool spanPlaced = false
+    /// `spans` moved onto the middle cut's text (`cutMiddles`).
+    List<LabelSpan> cutSpans = List<LabelSpan>()
+}
+
+/// `spans` of a text on its middle cut, `head` bytes of the start then U+2026 then the text from byte `tail`, the
+/// cut `shown` bytes long: a range keeps its head part where it was, its tail part moves to after the ellipsis.
+List<LabelSpan> uiCutSpans(ReadOnlySpan<LabelSpan> spans, at i64 head, from i64 tail, until i64 shown) uses alloc {
+    var moved = List<LabelSpan>()
+    let shift = head + 3 - tail
+    for sp in spans {
+        if sp.start < head {
+            moved.append(LabelSpan { start: sp.start, end: sp.end < head ? sp.end : head, fg: sp.fg, bg: sp.bg,
+                                    bold: sp.bold, underline: sp.underline })
+        }
+        if sp.end > tail {
+            let a = sp.start > tail ? sp.start : tail
+            let end = sp.end + shift
+            moved.append(LabelSpan { start: a + shift, end: end < shown ? end : shown, fg: sp.fg, bg: sp.bg,
+                                    bold: sp.bold, underline: sp.underline })
+        }
+    }
+    return moved
 }
 
 /// How a label's text fits its content box, in points (`Ui.textFit`): the widest piece of it that cannot break, the
@@ -139,6 +184,8 @@ public struct Ui {
     f64 gridOutX = 0.0
     f64 gridOutY = 0.0
     bool gridOutClick = false
+    bool gridOutToggle = false
+    bool gridOutDecide = false
     /// A header divider held (spec 017 T17): the grid, -1 for none; the model column; its width at the press and now,
     /// points; the press's x.
     i64 gridResize = -1
@@ -166,6 +213,8 @@ public struct Ui {
     f64 pressY = 0.0
     /// The grid a drag is over (R60), -1 for none, and the drag's files (one per line) and in-app payload.
     i64 dropGrid = -1
+    /// The list a drag is over (`setListDrops`), -1 for none.
+    i64 dropList = -1
     string dragFiles = ""
     string dragPayload = ""
     f64 grab = 0.0
@@ -296,6 +345,14 @@ public struct Ui {
     /// The window's root node.
     public NodeId root => table.root
 
+    /// Adds an already compiled `Sheet` after the window's rules. Use the
+    /// `tools/style/compile.byn` build step to turn an app CSS file into a `.byn` source with `public Sheet styleSheet()`,
+    /// and pass the sheet here. Rules go after every rule the window has, so an app rule wins where the two tie and a
+    /// later call wins over an earlier one. Every node is style-marked for the next frame.
+    public void addSheet(ref this, move Sheet app) uses alloc {
+        pipeline.styler.appendSheet(to: ref table, by: move app)
+    }
+
     // ---- builder (plan "Builder API"): each call takes the parent and returns the new node ----
 
     /// A container laying its children out left to right: a node with class `row`, which the sheet lays out.
@@ -315,6 +372,7 @@ public struct Ui {
     NodeId labelWords(ref this, string text, to NodeId parent) uses alloc {
         let n = add(.text, to: parent, as: text)
         texts.append(UiText { id: n, content: text })
+        table.addClass(n, to: Symbol.intern("empty")) catch {} if text == ""
         noteText(n, as: text)
         return n
     }
@@ -616,6 +674,10 @@ public struct Ui {
         pipeline.renderer.setPaint(ref table, for: id, to: move input) catch {}
     }
 
+    void setNodeDamage(ref this, NodeId id, to move List<Rect> damage) uses alloc {
+        pipeline.renderer.setDamage(ref table, for: id, to: move damage) catch {}
+    }
+
     /// Freezes grid `grid`'s first `rows` view rows and `columns` display columns (R4): they stay put while the rest
     /// scrolls under them.
     public void setFrozen(ref this, NodeId grid, at i64 rows, by i64 columns) {
@@ -638,6 +700,15 @@ public struct Ui {
         }
     }
 
+    /// Sets how grid `grid`'s indexed table group headers stay in view (`GridStickyGroups`): `.pushUp` (the
+    /// default), `.swap` or `.off`. The style does not affect grouped icon layout.
+    public void setGridStickyGroups(ref this, NodeId grid, to GridStickyGroups style) {
+        let k = gridAt(grid)
+        return if k < 0 || grids[k].stickyGroups == style
+        grids[k].stickyGroups = style
+        grids[k].dirty = true
+    }
+
     /// Sets grid `grid`'s row height (and its header's) to `points`, live (Dalil's density and ⌘+/⌘−): the row at
     /// the top of the view stays there, the scroll offset scaled with the rows. Not positive is ignored.
     public void setRowHeight(ref this, NodeId grid, to f64 points) uses alloc {
@@ -652,6 +723,9 @@ public struct Ui {
         return if points == grids[k].rowHeight
         let was = grids[k].rowHeight
         grids[k].rowHeight = points
+        if grids[k].mode == .icons && (grids[k].iconSize <= 0.0 || grids[k].iconLabelHeight <= 0.0) {
+            grids[k].groupsDirty = true
+        }
         let v = grids[k].view
         if v >= 0 && was > 0.0 {
             let bb = views[v].block
@@ -676,6 +750,76 @@ public struct Ui {
         grids[k].state.titles.clear()
         grids[k].whole = true
         grids[k].dirty = true
+        scrollDirty = true
+    }
+
+    /// Sets grid `grid`'s mode (rows, cells, or icons).
+    public void setGridMode(ref this, NodeId grid, to GridMode mode) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0 || grids[k].mode == mode
+        grids[k].mode = mode
+        grids[k].groupsDirty = true
+        grids[k].pinnedSource = -1
+        grids[k].state.mode = mode
+        let g = uiGridShape(ref this, at: k)
+        GridSelect.clamp(ref grids[k].selection, for: g)
+        grids[k].groupNavPending = true
+        grids[k].reveal = null
+        grids[k].window.reset()
+        grids[k].whole = true
+        grids[k].dirty = true
+        scrollDirty = true
+    }
+
+    /// Sets grid `grid`'s icon size in points (icon view only; 0 for default derived from row height).
+    public void setIconSize(ref this, NodeId grid, to f64 points) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0 || !(points >= 0.0) || grids[k].iconSize == points
+        grids[k].iconSize = points
+        grids[k].groupsDirty = true if grids[k].mode == .icons
+        grids[k].window.reset()
+        grids[k].whole = true
+        grids[k].dirty = true
+        scrollDirty = true
+    }
+
+    /// Draws a picture `points` wide and high (Finder's list: 16) before the text of grid `grid`'s first shown column in
+    /// `.rows` and `.cells` mode, a tree's after the triangle; `ICells.iconImage` gives it. Every row keeps its room, a
+    /// row with no picture too, so the texts line up; the picture fades with its row's look and counts as the name in
+    /// a drag zone. A row lower than it shrinks it. 0 (the start) is no picture and no call.
+    public void setRowIcons(ref this, NodeId grid, to f64 points) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0 || !(points >= 0.0) || grids[k].rowIcon == points
+        grids[k].rowIcon = points
+        grids[k].window.rowIcons = points > 0.0
+        grids[k].window.reset()
+        grids[k].whole = true
+        grids[k].dirty = true
+    }
+
+    /// Sets grid `grid`'s icon spacing in points (icon view only).
+    public void setIconSpacing(ref this, NodeId grid, to f64 h, by f64 v) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0 || !(h >= 0.0 && v >= 0.0) || (grids[k].iconSpacingHorizontal == h && grids[k].iconSpacingVertical == v)
+        grids[k].iconSpacingHorizontal = h
+        grids[k].iconSpacingVertical = v
+        grids[k].groupsDirty = true if grids[k].mode == .icons
+        grids[k].window.reset()
+        grids[k].whole = true
+        grids[k].dirty = true
+        scrollDirty = true
+    }
+
+    /// Sets grid `grid`'s icon label height in points (icon view only; 0 for default derived from font size).
+    public void setIconLabelHeight(ref this, NodeId grid, to f64 points) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0 || !(points >= 0.0) || grids[k].iconLabelHeight == points
+        grids[k].iconLabelHeight = points
+        grids[k].groupsDirty = true if grids[k].mode == .icons
+        grids[k].window.reset()
+        grids[k].whole = true
+        grids[k].dirty = true
+        scrollDirty = true
     }
 
     /// Gives node `node` class `name` (`on`) or takes it away, restyling what the change touches on the next frame:
@@ -733,6 +877,14 @@ public struct Ui {
         let k = gridAt(grid)
         return if k < 0
         grids[k].window.cellsIn(cells.row0, until: cells.row1, from: cells.col0, to: cells.col1)
+        if cells.col0 <= 0 && cells.col1 > 0 && cells.row0 < cells.row1 {
+            grids[k].groupsDirty = true
+            let row = grids[k].pinnedSource
+            grids[k].pinnedSource = -1 if row >= cells.row0 && row < cells.row1
+        }
+        if grids[k].selection.active.row >= cells.row0 && grids[k].selection.active.row < cells.row1 {
+            grids[k].groupNavPending = true
+        }
         grids[k].dirty = true
     }
 
@@ -741,7 +893,10 @@ public struct Ui {
     public void gridReset(ref this, NodeId grid) {
         let k = gridAt(grid)
         return if k < 0
+        grids[k].groupsDirty = true
+        grids[k].pinnedSource = -1
         grids[k].window.reset()
+        grids[k].groupNavPending = true
         grids[k].whole = true
         grids[k].dirty = true
     }
@@ -783,6 +938,10 @@ public struct Ui {
         var s = uiGridSelectionCopy(ref grids[k].selection)
         s.active.col = uiGridModel(ref this, at: k, for: s.active.col)
         s.anchor.col = uiGridModel(ref this, at: k, for: s.anchor.col)
+        if grids[k].mode == .icons {
+            s.active.col = 0
+            s.anchor.col = 0
+        }
         return s
     }
 
@@ -793,6 +952,9 @@ public struct Ui {
         return false if k < 0
         let g = uiGridShape(ref this, at: k)
         let c = GridCell { row: cell.row, col: uiGridDisplay(ref this, at: k, for: cell.col) }
+        if g.mode == .icons && grids[k].headers.length > 0 {
+            return GridSelect.iconSelected(ref grids[k].selection, at: cell.row)
+        }
         return GridSelect.rowSelected(ref grids[k].selection, at: cell.row) if g.mode == .rows
         return GridSelect.cellSelected(ref grids[k].selection, at: c, for: g)
     }
@@ -810,6 +972,10 @@ public struct Ui {
         grids[k].selection.anchor.col = uiGridDisplay(ref this, at: k, for: nc) if nc >= 0
         let g = uiGridShape(ref this, at: k)
         GridSelect.clamp(ref grids[k].selection, for: g)
+        grids[k].excludeIconHeaders(from: 0, until: g.rows, for: g) unless grids[k].groupsDirty
+        grids[k].groupNavPending = true
+        grids[k].groupNavPost = false
+        grids[k].groupNavCursor = false
         grids[k].dirty = true
     }
 
@@ -827,9 +993,14 @@ public struct Ui {
             let _ = GridSelect.click(ref s, at: GridCell { row: cell.row, col: d < 0 ? i64(0) : d }, for: g)
         }
         grids[k].selection = move s
+        grids[k].groupNavDir = 1
+        grids[k].groupNavShift = false
+        grids[k].groupNavPending = true
+        grids[k].groupNavPost = false
+        grids[k].groupNavCursor = false
         grids[k].dirty = true
         let a = grids[k].selection.active
-        grids[k].reveal = GridCell { row: a.row, col: grids[k].mode == .rows ? i64(-1) : a.col } if a.row >= 0
+        grids[k].reveal = GridCell { row: a.row, col: (grids[k].mode == .rows || grids[k].mode == .icons) ? i64(-1) : a.col } if a.row >= 0
     }
 
     /// Toggles view row `row` of `.rows` grid `grid` in its selection, making it the active row (R57: the app maps
@@ -838,10 +1009,22 @@ public struct Ui {
         let k = gridAt(grid)
         return false if k < 0 || row < 0
         let g = uiGridShape(ref this, at: k)
-        return false if row >= g.rows
+        return false if row >= g.rows || grids[k].isGroup(row)
         let changed = GridSelect.toggle(ref grids[k].selection, at: GridCell { row: row, col: 0 }, for: g)
         uiGridSelected(ref this, at: k, to: ref p) if changed
         return changed
+    }
+
+    /// Turns drops on list `list`'s rows on or off (spec 017 R60, as `setGridDrags` for a grid's drops): a drag over
+    /// the list posts `dragOver` (x the row under the pointer, -1 off the rows; y the operations offered; `alt`, `cmd`
+    /// the modifiers), leaving it `dragExit`, a drop `drop` (x the row, y the operation accepted, `text` the files one
+    /// per line). Answer each `dragOver` with `acceptDrop(list, at: row, …)`: the row (or the whole list, -1) takes the
+    /// `drop-target` class, which the look rings. Off by default.
+    public void setListDrops(ref this, NodeId list, to bool on) uses alloc {
+        let k = listAt(list)
+        return if k < 0
+        uiListSetDrop(ref this, at: k, to: -2) if !on
+        lists[k].drops = on
     }
 
     /// Turns grid `grid`'s drags on or off (spec 017 R60): rows drag out (`dragStart`) and drops post `dragOver`,
@@ -853,12 +1036,46 @@ public struct Ui {
     }
 
     /// Sets where a press on grid `grid`'s rows arms a drag out when drags are on (R60): `.anywhere`, `.selected`, or
-    /// `.selectedOrName(column)` (the default, column 0), a model column whose painted icon and text also arm it.
-    /// A press outside the zone sweeps a selection (R12).
+    /// `.selectedOrName(column)` (the default, column 0), a model column whose painted icon and text also arm it, or
+    /// `.decideByDirection(column)`, where a press elsewhere in that column drags when the first move is mostly
+    /// sideways and sweeps when mostly vertical, or `.name(column)`, where only that painted text arms it, on a selected
+    /// row too. A press outside the zone sweeps a selection (R12).
     public void setGridDragZone(ref this, NodeId grid, to GridDragZone zone) {
         let k = gridAt(grid)
         return if k < 0
         grids[k].dragZone = zone
+    }
+
+    /// The room before a `.rows` grid's first column and after its last, points: 10 (NSTableView's inset style, where
+    /// the selection starts; the text sits a cell's padding further in). 0 for a `.cells` grid or no grid.
+    public f64 gridInset(NodeId grid) {
+        let k = gridAt(grid)
+        return 0.0 if k < 0 || grids[k].mode != .rows
+        return uiGridLead
+    }
+
+    /// The cell of grid `grid` under window point (`x`, `y`, points) as the last frame laid it out: `kind` `.cell`,
+    /// the view row and the model column. Null off the cells (header, divider, gutter, empty space) or for no grid.
+    public GridHit? cellAt(ref this, NodeId grid, at f64 x, by f64 y) {
+        let k = gridAt(grid)
+        return null if k < 0
+        let h = uiGridHit(ref this, at: k, from: x, by: y)
+        return null if h.kind != .cell
+        let col = grids[k].geo.isOverlayGroup(h.row) ? i64(0) : uiGridModel(ref this, at: k, for: h.col)
+        return GridHit { kind: GridHitKind.cell, band: h.band, row: h.row, col: col }
+    }
+
+    /// The painted text of view row `row`, model column `col` of grid `grid` as the last frame drew it, window points:
+    /// x and width the text's after any ellipsis (alignment, padding and a tree row's triangle counted), y and height
+    /// the cell's. Null when the row was not drawn (scrolled out), the cell is empty or hidden, or `grid` is no grid.
+    public PlatformRect? cellTextRect(ref this, NodeId grid, at i64 row, for i64 col) uses alloc {
+        let k = gridAt(grid)
+        return null if k < 0
+        let f = pipeline.layout.factor
+        if let t = uiGridTextBox(ref this, at: k, for: row, by: uiGridDisplay(ref this, at: k, for: col)) {
+            return PlatformRect { x: t.x / f, y: t.y / f, w: t.w / f, h: t.h / f }
+        }
+        return null
     }
 
     /// The click count of primary press `e` on row `row` of node `n` (-1 off the rows): `e.clicks`, but 1 when the
@@ -883,6 +1100,11 @@ public struct Ui {
     /// A refused drop shows no highlight.
     public void acceptDrop(ref this, NodeId grid, at i64 row, as i64 op, to ref Platform p) uses alloc {
         p.acceptDrag(op)
+        let lk = listAt(grid)
+        if lk >= 0 {
+            uiListSetDrop(ref this, at: lk, to: op == 0 ? i64(-2) : (row < -1 ? i64(-1) : row))
+            return
+        }
         let k = gridAt(grid)
         return if k < 0
         uiGridSetDrop(ref this, at: k, to: op == 0 ? i64(-2) : (row < -1 ? i64(-1) : row))
@@ -919,11 +1141,28 @@ public struct Ui {
         return PlatformDrag.pick(e, as: same)
     }
 
-    /// Grid `grid`'s drop highlight (R60): the view row ringed, -1 the whole grid, -2 none (or not a grid).
+    /// Grid (or list) `grid`'s drop highlight (R60): the view row ringed, -1 the whole grid, -2 none (or not a grid).
     public i64 gridDropRow(ref this, NodeId grid) {
+        let lk = listAt(grid)
+        return lists[lk].dropRow if lk >= 0
         let k = gridAt(grid)
         return -2 if k < 0
         return grids[k].dropRow
+    }
+
+    /// The list taking drops (`setListDrops`) under the pointer of drag event `e`, -1 for none.
+    i64 dropListTarget(ref this, PlatformEvent e) uses alloc {
+        return -1 if e.kind == .dragExit || lists.length == 0
+        var c = controlAt(e.x, by: e.y)
+        while c is not null {
+            let n = c ?? return -1
+            let k = listAt(n)
+            if k >= 0 {
+                return lists[k].drops ? k : -1
+            }
+            c = table.parent(n) catch null
+        }
+        return -1
     }
 
     /// The grid taking drops under the pointer of drag event `e`, -1 for none.
@@ -1237,6 +1476,23 @@ public struct Ui {
         return n
     }
 
+    /// Makes row `index` of list `list` one the arrows, Home, End, Page keys and clicks skip (`skip` true), as a sidebar's
+    /// section heading, or a plain row again. Kept by index: `rowsChanged` moves it with its row. A grid ignores it.
+    public void setRowSkips(ref this, NodeId list, at i64 index, to bool skip) uses alloc {
+        let k = listAt(list)
+        return if k < 0 || index < 0
+        var i = 0
+        while i < lists[k].skips.length {
+            if lists[k].skips[i] == index {
+                return if skip
+                lists[k].skips.remove(at: i)
+                return
+            }
+            i += 1
+        }
+        lists[k].skips.append(index) if skip
+    }
+
     /// Tells list `list` that `delta` rows were inserted (`delta` > 0) or removed (< 0) at row `index`. The rows after
     /// them move with their items: a row still shown keeps its node, so its focus, caret and field state stay, and is
     /// not bound again. A removed row that held focus gives it to the list. The selection moves with its rows.
@@ -1260,6 +1516,12 @@ public struct Ui {
         let count = lists[k].count + delta
         lists[k].count = count < 0 ? 0 : count
         let a = uiListShift(lists[k].active, from: index, by: delta)
+        var kept = List<i64>()
+        for s in lists[k].skips {
+            let m = uiListShift(s, from: index, by: delta)
+            kept.append(m) if m >= 0
+        }
+        lists[k].skips = move kept
         if lists[k].active >= 0 && a < 0 {
             lists[k].active = index < lists[k].count ? index : lists[k].count - 1
             lists[k].anchor = lists[k].active
@@ -1372,7 +1634,12 @@ public struct Ui {
     /// Whether row `index` of list `list` is selected.
     public bool rowSelected(ref this, NodeId list, at i64 index) {
         let gk = gridAt(list)
-        return GridSelect.rowSelected(ref grids[gk].selection, at: index) if gk >= 0
+        if gk >= 0 {
+            if grids[gk].mode == .icons && grids[gk].headers.length > 0 {
+                return GridSelect.iconSelected(ref grids[gk].selection, at: index)
+            }
+            return GridSelect.rowSelected(ref grids[gk].selection, at: index)
+        }
         let k = listAt(list)
         return k >= 0 && inSelection(k, at: index)
     }
@@ -1635,6 +1902,46 @@ public struct Ui {
         table.setContentText(node, to: uiCopyText(value)) catch {} if fieldAt(node) < 0
     }
 
+    /// Sets how label `label` fits a box too narrow for it: on one line cut with "…" at the `.end`, or in the `.middle`
+    /// keeping its start and end (the extension whole when it fits, Finder's file names), or `.none` (wraps as CSS
+    /// says; `white-space: nowrap` alone keeps one line, clipped). Overrides the CSS (`white-space: nowrap` with
+    /// `text-overflow: ellipsis` is `.end`) until `.auto` follows it again. No-op for no label.
+    public void setTruncate(ref this, NodeId label, to Truncation how) {
+        let i = textAt(label)
+        return if i < 0
+        texts[i].truncate = how == .auto ? null : how
+        texts[i].changed = true
+    }
+
+    /// Gives label `label` styled runs (`LabelSpan`, plan 012 item 12): each a byte range of its text drawn in its
+    /// own colour, over its own fill, bold (a second strike, as the grid's `strong` span) or underlined. A run
+    /// survives wrapping, bidi reordering (it may show in pieces) and an ellipsis cut (its shown part draws; a
+    /// middle cut's remapped). Ranges are clamped to the text: a start below 0 or an end past it is brought inside,
+    /// and an empty one is dropped; where two overlap the first wins. An empty list clears them. A new text clears
+    /// them too. No-op for no label; a field's row ignores them.
+    public void setSpans(ref this, NodeId label, to move List<LabelSpan> spans) uses alloc {
+        let i = textAt(label)
+        return if i < 0
+        var kept = List<LabelSpan>()
+        let n = i64(texts[i].content.bytes.length)
+        for sp in spans {
+            let a = sp.start < 0 ? 0 : (sp.start > n ? n : sp.start)
+            let z = sp.end < 0 ? 0 : (sp.end > n ? n : sp.end)
+            continue if a >= z || !(sp.fg.a > 0 || sp.bg.a > 0 || sp.bold || sp.underline)
+            kept.append(LabelSpan { start: a, end: z, fg: sp.fg, bg: sp.bg, bold: sp.bold, underline: sp.underline })
+        }
+        texts[i].spans = move kept
+        texts[i].unplaced = true
+    }
+
+    /// Label `label`'s text as the last frame drew it: its middle cut (`setTruncate(…, to: .middle)`) while one is
+    /// shown, else its whole text (an end cut is drawn from it). Empty for no label.
+    public string shownText(NodeId label) uses alloc {
+        let i = textAt(label)
+        return "" if i < 0
+        return texts[i].cutOn ? texts[i].shown.copy() : texts[i].content.copy()
+    }
+
     /// Call after assigning `catalogs` or `locale` directly: every text shown or named from a `Text` is resolved again
     /// by the next frame, and the root is marked for the layout direction. Nodes, focus, selection and field content stay.
     public void relocalize(ref this) {
@@ -1738,6 +2045,8 @@ public struct Ui {
             return if texts[i].content == text
             texts[i].content = text
             texts[i].changed = true
+            texts[i].spans = List<LabelSpan>()
+            setClass(node, as: "empty", to: text == "")
             noteText(node, as: text)
             table.setName(node, to: text) catch {}
             table.invalidate(node, by: .content) catch {}
@@ -1859,6 +2168,8 @@ public struct Ui {
             let words = uiShown(fields[k].field.content)
             if fields[k].rows.length == 0 {
                 let row = labelWords(words, to: n)
+                let t = textAt(row)
+                texts[t].row = true if t >= 0
                 fields[k].rows.append(UiRow { id: row, index: 0, shown: 0 })
             } else {
                 setWords(fields[k].rows[0].id, to: words)
@@ -1916,16 +2227,26 @@ public struct Ui {
         scrollDirty = true
     }
 
-    /// The offset (points) of a scroll bar, or, for a scroll view, its horizontal (`horizontal`) or vertical offset.
+    /// The offset (points) of a scroll bar, or, for a scroll view or a text view, its horizontal (`horizontal`) or
+    /// vertical offset. A wrapped text view's vertical offset is an estimate (`textAnchorOf` is exact).
     public f64 scrollOffset(NodeId node, bool horizontal = false) {
         var b = barAt(node)
+        for t in textViews {
+            b = barAt(horizontal ? t.inlineBar : t.blockBar) if t.id == node
+        }
         let v = viewAt(node)
         b = horizontal ? views[v].inline : views[v].block if v >= 0
         return b < 0 ? 0.0 : bars[b].offset
     }
 
-    /// Scrolls a scroll view to (`x`, `y`), each held to its range; posts nothing (the app did it).
+    /// Scrolls a scroll view or a text view to (`left`, `y`), points from the inline and block start, each held to its
+    /// range; posts nothing (the app did it). A text view goes there at the next frame.
     public void scrollTo(ref this, NodeId view, at f64 left, by f64 y) uses alloc {
+        let t = textViewAt(view)
+        if t >= 0 {
+            uiTextBarAsked(ref this, at: t, by: barAt(textViews[t].inlineBar), to: left < 0.0 ? 0.0 : left)
+            uiTextBarAsked(ref this, at: t, by: barAt(textViews[t].blockBar), to: y < 0.0 ? 0.0 : y)
+        }
         let v = viewAt(view)
         return if v < 0
         for i in 0..2 {
@@ -2247,6 +2568,9 @@ public struct Ui {
 
     /// Whether `id` is an open overlay.
     public bool overlayOpen(NodeId id) => overlaySlot(id) >= 0
+
+    /// Whether any overlay (menu, popup, modal, sheet) is open: an app's key routing can leave keys to it.
+    public bool anyOverlayOpen() => overlays.length > 0
 
     /// The slot in `overlays` of `id`; -1 when it is no open overlay.
     i64 overlaySlot(NodeId id) {
@@ -2910,7 +3234,7 @@ public struct Ui {
             left = i < fields[j].lefts.length ? fields[j].lefts[i] : 0.0
         }
         var m = e
-        m.x = e.x - x - left
+        m.x = e.x - x - left - fields[j].shift
         m.y = (f64(line) + 0.5) * fields[j].field.layout.lineHeight
         return edit(n, from: m, to: ref p)
     }
@@ -2956,8 +3280,7 @@ public struct Ui {
     bool handleEvent(ref this, PlatformEvent e, to ref Platform p) uses alloc {
         return menuPick(e.key, to: ref p) if e.kind == .menu
         return true if route(e, to: ref p)
-        return false if e.kind != .key
-        let c = commands.forChord(e.key) ?? return false
+        let c = commands.forEvent(e) ?? return false
         return false unless c.enabled
         p.post(PlatformEvent { kind: .control, key: "command", text: c.id })
         return true
@@ -2979,6 +3302,7 @@ public struct Ui {
 
     /// `handle` before the command lookup: true when a control used `e`.
     bool route(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        return uiGridAx(ref this, from: e, to: ref p) if e.kind == .ax
         return true if routeOverlay(e, to: ref p)
         return true if routeCanvas(e, to: ref p)
         return true if tabBars.length > 0 && uiTabRoute(ref this, from: e, to: ref p)
@@ -2986,7 +3310,9 @@ public struct Ui {
             width = e.x
             height = e.y
         } else if e.kind == .dragEnter || e.kind == .dragOver || e.kind == .dragExit || e.kind == .drop {
-            return uiGridDragEvent(ref this, at: dropTarget(e), from: e, to: ref p)
+            let lk = dropListTarget(e)
+            let used = uiGridDragEvent(ref this, at: lk >= 0 ? i64(-1) : dropTarget(e), from: e, to: ref p)
+            return uiListDragEvent(ref this, at: lk, from: e, to: ref p) || used
         } else if e.kind == .mouseMove {
             hover(at: e.x, by: e.y, to: ref p)
             hoverGrids(at: e.x, by: e.y)
@@ -3029,6 +3355,7 @@ public struct Ui {
             }
         } else if e.kind == .focus {
             windowOut = e.key == "out"
+            uiGridPressCancel(ref this) if windowOut
             if let n = focused {
                 let _ = edit(n, from: e, to: ref p)
             }
@@ -3057,9 +3384,10 @@ public struct Ui {
                 }
                 return edit(n, from: e, to: ref p) || e.kind == .text || e.kind == .marked
             }
-            // A chord bound to a registered command is the command's, not a focused grid's built-in binding (⌘↑ ⌘↓
-            // ⌘A, spec 017 R13a): it goes to the command lookup in `handleEvent`, enabled or not.
-            return false if e.kind == .key && gridAt(n) >= 0 && commands.forChord(e.key) is not null
+            // A chord bound to a registered command is the command's, not a focused grid's or list's built-in binding
+            // (⌘↑ ⌘↓ ⌘A, spec 017 R13a; Return, which the native host sends as the text "\n"): it goes to the command
+            // lookup in `handleEvent`, enabled or not. A field keeps its keys (Return submits).
+            return false if (gridAt(n) >= 0 || listAt(n) >= 0) && commands.forEvent(e) is not null
             return true if keyFor(n, from: e, to: ref p)
             var up = table.parent(n) catch null
             while true {
@@ -3187,6 +3515,11 @@ public struct Ui {
             return true
         }
         let v = bars[b].view ?? return false
+        let t = textViewAt(v)
+        if t >= 0 {
+            uiTextBarAsked(ref this, at: t, by: b, to: asked)
+            return true
+        }
         bars[b].offset = asked
         scrollDirty = true
         let k = viewAt(v)
@@ -3289,10 +3622,8 @@ public struct Ui {
         let caret = add(.generic, to: band, as: "")
         table.setPart(caret, to: "caret") catch {}
         attach(.textView, to: n)
-        let block = add(.scrollBar, to: n, as: "")
-        table.setPart(block, to: "bar-block") catch {}
-        let inline = add(.scrollBar, to: n, as: "")
-        table.setPart(inline, to: "bar-inline") catch {}
+        let block = bar(to: n, horizontal: false, for: n)
+        let inline = bar(to: n, horizontal: true, for: n)
         var tv = UiTextView { id: n, mode: mode ?? TextViewMode.document, gutterBand: gutter, gutterText: gutterText, textBand: band, text: text,
                               caret: caret, blockBar: block, inlineBar: inline }
         tv.port.view = n
@@ -3300,6 +3631,10 @@ public struct Ui {
         tv.ed.selections.convention = convention
         tv.ed.selections.arrowStyle = arrowStyle
         tv.ed.singleLine = tv.mode == TextViewMode.singleLine
+        tv.looks = uiTextLooksMake(ref this, to: text)
+        // The band clips the glyphs, so a record need not measure each one's ink (most of a recolour's cost).
+        pipeline.renderer.setContained(ref table, for: text, to: true) catch {}
+        tv.ed.usesBoard = true
         textViews.append(move tv)
         return n
     }
@@ -3314,14 +3649,38 @@ public struct Ui {
             textViews[k].pending.append(c)
         }
         textViews[k].batches += 1
+        textViews[k].access[0].note(changes) if textViews[k].access.length > 0
         for i in 0..textViews[k].markAt.length {
             textViews[k].markAt[i] = uiShiftMark(textViews[k].markAt[i], by: changes) if textViews[k].markAt[i] >= 0
         }
         textViews[k].ed.selections.primary = 0 if after is not null
+        textViews[k].deco.shift(by: changes)
         let _ = textViews[k].ed.shifted(changes, as: after)
         textViews[k].snapping = true
         textViews[k].dirty = true
         revealPrimary(k)
+    }
+
+    /// The app has new styles or marks for the text `[start, end)` (bytes of the text as it is now), by default all of it:
+    /// the next frame asks `ITextDecorations` again for exactly the lines in view that it meets and repaints those that
+    /// changed (R21). Call it after `textChanged` for the text highlighted again, and when the find matches change.
+    public void decorationsChanged(ref this, NodeId view, from i64 start = 0, until i64 end = 9223372036854775807) {
+        let k = textViewAt(view)
+        return if k < 0
+        textViews[k].deco.expire(from: start, until: end)
+    }
+
+    /// The id of look `name` in text view `view`, for `StyleSpan.look` and `TextMark.look` (R20): the style of the view's
+    /// part `token-<name>`, its dots as hyphens, falling back by prefix: "function.method" is `token-function-method`,
+    /// then `token-function`, then the text's own style. A look sets `color`, `background-color` and `font-weight` (600 and
+    /// up is bold, at the same width). The default sheet has looks for the usual tree-sitter captures (`keyword`, `string`,
+    /// `comment`, `number`, `type`, `function`, `property`, `attribute`, …) and for marks: `match`, `match.current`,
+    /// `occurrence`, `error`, `warning`, `info`, `hint`. Ask once and keep the id; the same name gives the same id. -1 for
+    /// a node that is not a text view.
+    public i32 textLook(ref this, NodeId view, as string name) uses alloc {
+        let k = textViewAt(view)
+        return -1 if k < 0
+        return uiTextLookId(ref this, at: k, for: name)
     }
 
     /// Sets the selections (R8): `primary` indexes `list`; ends are clamped and snapped to graphemes at the next frame
@@ -3401,7 +3760,7 @@ public struct Ui {
     /// Brings every text view up to `source` after layout and paints the parts of those that changed: the band's
     /// background, tints and selections, the text's runs and the carets, each on its own node so a caret change
     /// damages only the caret node.
-    void syncTextViews(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+    void syncTextViews(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper, from dyn ref ITextDecorations decorations) uses alloc, console, suspend, fs {
         var placed = false
         for k in 0..textViews.length {
             placed = gutterOf(k, through: source, by: shaper) || placed
@@ -3410,10 +3769,18 @@ public struct Ui {
         for k in 0..textViews.length {
             let band = pipeline.layout.contentBox(ref table, for: textViews[k].textBand)
             let focus = uiSame(focused, as: textViews[k].id)
-            continue unless textViews[k].sync(band, focus: focus, through: source, by: shaper)
+            uiTextLooksRead(ref this, at: k)
+            let whole = textViews[k].sync(band, focus: focus, through: source, by: shaper)
+            let decorated = textViews[k].decorate(from: decorations)
+            continue if !whole && !decorated
+            if !whole {
+                // Only decorations changed: their lines are the damage.
+                setNodeDamage(textViews[k].textBand, to: uiMarkDamage(textViews[k].port, for: textViews[k].deco.touched.span, at: band))
+                setNodeDamage(textViews[k].text, to: uiMarkDamage(textViews[k].port, for: textViews[k].deco.touched.span, at: band)) if textViews[k].deco.restyled
+            }
             let none = List<TextSquiggle>()
-            var b = TextPaint.paint(textViews[k].port, for: textViews[k].ed.selections, as: TextLook {}, at: band, focused: focus,
-                                    caretOn: true, through: none.span)
+            var b = TextPaint.decorated(textViews[k].port, for: textViews[k].ed.selections, as: textViews[k].looks.base, at: band, focused: focus,
+                                        caretOn: true, through: none.span, by: textViews[k].deco, from: textViews[k].looks)
             var bandInput = b.takeBand()
             var rects = List<RectPrim>()
             rects.append(RectPrim { rect: band, fill: bandInput.background, radius: 0, borderWidth: 0,
@@ -3424,11 +3791,12 @@ public struct Ui {
             pipeline.renderer.setRects(ref table, for: textViews[k].textBand, to: move rects) catch {}
             pipeline.renderer.setPaths(ref table, for: textViews[k].textBand, to: bandInput.paths.take()) catch {}
             var textInput = b.takeText()
-            pipeline.renderer.setRuns(ref table, for: textViews[k].text, to: textInput.runs.take()) catch {}
+            pipeline.renderer.setRuns(ref table, for: textViews[k].text, to: textInput.runs.take()) catch {} if whole || textViews[k].deco.restyled
             var caretInput = b.takeCaret()
             pipeline.renderer.setRects(ref table, for: textViews[k].caret, to: caretInput.rects.take()) catch {}
             paintNumbers(k, at: band, through: source)
         }
+        uiTextBars(ref this)
     }
 
     /// Shows (`on`) or hides line numbers in text view `node`'s gutter (spec 018 R26): a gutter at the start edge (the
@@ -3497,7 +3865,7 @@ public struct Ui {
     /// Brings text view `k`'s font up to its `text` part's computed style (R7) and its gutter up to its line numbers
     /// (R26): shapes the digits once per font, and gives the gutter, its text and the band their place. True when a
     /// layout style was set, so the layout must run again.
-    bool gutterOf(ref this, i64 k, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+    bool gutterOf(ref this, i64 k, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         // The font comes from the `text` part's computed style (spec 018 R7).
         let t = pipeline.styler.computed(textViews[k].text).text
         var size = t.fontSize > 0.0 ? t.fontSize : 15.0
@@ -3557,7 +3925,7 @@ public struct Ui {
 
     /// Maps text view `k`'s line marks to lines: a mark not yet placed takes its line's start (the line clamped to the
     /// text), a placed one the line holding its start, which `textChanged` shifted. A mark that moved repaints.
-    void resolveMarks(ref this, i64 k, through dyn ref ITextViewSource source) uses alloc {
+    void resolveMarks(ref this, i64 k, through dyn ref ITextViewSource source) uses alloc, fs {
         let v = textViews[k].id
         let count = source.lineCount(v)
         for i in 0..textViews[k].marks.length {
@@ -3582,7 +3950,7 @@ public struct Ui {
     /// digits in cells as wide as the widest digit, flush to the gutter's end edge less the padding, and the app's line
     /// marks (a dot at the start edge, a breakpoint tag behind the number, whose digits turn white). Nothing with line
     /// numbers and marks off.
-    void paintNumbers(ref this, i64 k, at Rect band, through dyn ref ITextViewSource source) uses alloc {
+    void paintNumbers(ref this, i64 k, at Rect band, through dyn ref ITextViewSource source) uses alloc, fs {
         var runs = List<GlyphRun>()
         var rects = List<RectPrim>()
         let numbers = textViews[k].numbered && textViews[k].digits.length == 10
@@ -3687,7 +4055,11 @@ public struct Ui {
             Ui.postListMenu(lists[k].id, at: lists[k].active, to: ref p)
             return true
         }
-        let t = uiListKey(e.key, at: lists[k].active, for: lists[k].count, by: page) ?? return false
+        let to = uiListKey(e.key, at: lists[k].active, for: lists[k].count, by: page) ?? return false
+        let k2 = e.key.startsWith("shift-") ? e.key[6..] : e.key
+        let i64 by = k2 == "up" || k2 == "pageup" || k2 == "end" ? -1 : 1
+        let t = uiListUnskip(ref lists[k], at: to, by: by)
+        return false if t < 0
         return moveActive(k, to: t, by: e.key.startsWith("shift-"), through: ref p)
     }
 
@@ -3702,7 +4074,7 @@ public struct Ui {
             let up = table.parent(h) catch null
             if uiSame(up, as: lists[k].content) {
                 let x = rowIndex(h)
-                return if x < 0
+                return if x < 0 || uiListSkips(ref lists[k], at: x)
                 let clicks = pressClicks(n, at: x, from: e)
                 let _ = moveActive(k, to: x, by: e.shift, through: ref p)
                 Ui.postOpen(lists[k].id, at: x, to: ref p) if clicks == 2 && !e.shift
@@ -3865,6 +4237,7 @@ public struct Ui {
         let id = lists[k].rows[i].id
         let x = lists[k].rows[i].index
         setFlag(.selected, for: id, to: inSelection(k, at: x))
+        setClass(id, as: "drop-target", to: x >= 0 && x == lists[k].dropRow) if lists[k].drops
         setFlag(.focused, for: id, to: x >= 0 && x == lists[k].active && uiSame(focused, as: lists[k].id))
         table.setPlace(id, to: AxPlace { index: x, count: lists[k].count, level: 0 }) catch {} if x >= 0
         return placeAt(id, at: x, by: lists[k].rowHeight)
@@ -4285,6 +4658,8 @@ public struct Ui {
         var k = hit
         while true {
             let n = k ?? break
+            let b = barAt(n)
+            return .arrow if b >= 0 && !bars[b].fits
             return .text if (table.role(n) catch Role.generic) == .textInput
             let d = splitAt(n)
             return splitShape(d) if d >= 0
@@ -4389,6 +4764,7 @@ public struct Ui {
         wantTicks(to: ref p)
         wakeSpinners(to: ref p)
         placeFields()
+        cutMiddles(through: ref p)
         placeText()
         placePictures()
         let f = pipeline.record(ref table, at: w, by: h, for: clear)
@@ -4776,13 +5152,23 @@ public struct Ui {
             let t = pipeline.styler.computed(texts[i].id).text
             let size = t.fontSize > 0.0 ? t.fontSize : 15.0
             let lh = uiLineHeight(t.lineHeight, at: size)
+            let nowrap = t.whiteSpace == .noWrap
+            let how = texts[i].truncate ?? (nowrap && t.textOverflow == .ellipsis ? Truncation.end : Truncation.none)
+            let ellipsis = how == .end || how == .middle
             continue if texts[i].shaped && !texts[i].changed && size == texts[i].size && lh == texts[i].lineHeight
+                        && ellipsis == texts[i].ellipsis && nowrap == texts[i].nowrap
+            let o = TextOptions { ellipsis: ellipsis, nowrap: nowrap }
             if texts[i].shaped {
-                measurer.reshape(texts[i].paragraph, to: texts[i].content, through: ref p, at: size, by: lh)
+                measurer.reshape(texts[i].paragraph, to: texts[i].content, through: ref p, at: size, by: lh, options: o)
             } else {
-                texts[i].paragraph = measurer.paragraph(texts[i].content, through: ref p, at: size, by: lh)
+                texts[i].paragraph = measurer.paragraph(texts[i].content, through: ref p, at: size, by: lh, options: o)
                 texts[i].shaped = true
             }
+            texts[i].ellipsis = ellipsis
+            texts[i].nowrap = nowrap
+            pipeline.renderer.setContained(ref table, for: texts[i].id, to: nowrap && !ellipsis && !texts[i].row) catch {}
+            texts[i].cutWidth = -1
+            texts[i].cutOn = false
             texts[i].changed = false
             texts[i].unplaced = true
             texts[i].size = size
@@ -4859,10 +5245,16 @@ public struct Ui {
                 fields[i].stale = false
                 fields[i].rebound = false
             }
+            let focused = fields[i].field.focused
+            var scrolled = false
+            if !area && (relaid || moves || focused != fields[i].focused || moved(fields[i].id)) {
+                fields[i].focused = focused
+                scrolled = scrollField(i)
+            }
             let c = pipeline.styler.computed(fields[i].id)
             let width = i32((pipeline.contrast ? 2.0 : 1.0) * k + 0.5)
             let shown = fields[i].field.caretVisible
-            continue if !relaid && !moves && fields[i].caretShown == shown && fields[i].selection == c.selection.background
+            continue if !relaid && !moves && !scrolled && fields[i].caretShown == shown && fields[i].selection == c.selection.background
                         && fields[i].ink == c.text.color && fields[i].caretWidth == width
             fields[i].caret = fields[i].field.caret
             fields[i].anchor = fields[i].field.anchor
@@ -4880,6 +5272,46 @@ public struct Ui {
         }
     }
 
+    /// Scrolls single-line field `i` horizontally (NSTextField's behaviour): its line fits its content box, or the
+    /// field is not focused, and it shows its start (the right edge of a right-to-left line); else the least distance
+    /// that keeps the caret `uiFieldMargin` points inside the box, never past either end of the line. Moves the row's
+    /// glyphs (`UiText.shift`) and its selection and caret; true when the shift changed. Glyphs past the box show up
+    /// to the field's padding box, where the field clips (`overflow: hidden`).
+    bool scrollField(ref this, i64 i) uses alloc {
+        return false if fields[i].rows.length == 0 || fields[i].field.layout.lineCount == 0
+        let k = pipeline.layout.factor
+        let row = fields[i].rows[0].id
+        let t = textAt(row)
+        return false if t < 0
+        let view = pipeline.layout.contentBox(ref table, for: fields[i].id)
+        let box = pipeline.layout.contentBox(ref table, for: row)
+        let base = f64(box.x - view.x) / k + (fields[i].lefts.length > 0 ? fields[i].lefts[0] : 0.0)
+        let width = fields[i].field.layout.line(0).geometry.width
+        let room = f64(view.w) / k
+        var d = base
+        if width > room {
+            let rtl = measurer.rtl(texts[t].paragraph)
+            d = rtl ? room - width : 0.0
+            if fields[i].field.focused {
+                d = base + fields[i].shift
+                let x = fields[i].field.layout.caretX(fields[i].field.caret)
+                let margin = uiFieldMargin < room / 4.0 ? uiFieldMargin : room / 4.0
+                d = margin - x if d + x < margin
+                d = room - margin - x if d + x > room - margin
+                d = room - width if d < room - width
+                d = 0.0 if d > 0.0
+            }
+        }
+        let v = (d - base) * k
+        let px = v >= 0.0 ? i32(v + 0.5) : -i32(0.5 - v)
+        let shift = f64(px) / k
+        return false if shift == fields[i].shift
+        fields[i].shift = shift
+        texts[t].shift = px
+        texts[t].unplaced = true
+        return true
+    }
+
     /// The slot in `texts` of label `id`; -1 when it is none.
     i64 textAt(NodeId id) {
         for i in 0..texts.length {
@@ -4888,18 +5320,101 @@ public struct Ui {
         return -1
     }
 
+    /// Gives each label cut in the middle (`Truncation.middle`) and wider than its content box a paragraph of its start,
+    /// "…" and its end that fits (`GridPainter.middleCut`, at the shaper's cluster stops), shown by `placeText` instead;
+    /// a label that fits again shows its own. Reshapes only when the text or the box width changed.
+    void cutMiddles(ref this, through ref Platform p) uses alloc, console, suspend {
+        for i in 0..texts.length {
+            continue if !texts[i].shaped || (texts[i].truncate ?? Truncation.none) != .middle
+            let box = pipeline.layout.contentBox(ref table, for: texts[i].id)
+            continue if box.w == texts[i].cutWidth
+            texts[i].cutWidth = box.w
+            texts[i].unplaced = true
+            let h = texts[i].paragraph
+            let full = measurer.measure(h, for: Probe { inline: 0.0, mode: .maxContent }).inline
+            let ell = measurer.measure(h, for: Probe { inline: 0.0, mode: .minContent }).inline
+            texts[i].cutOn = false
+            continue if full <= f64(box.w) + 1.0
+            let bytes = texts[i].content.bytes
+            var adv = List<f64>()
+            var starts = List<bool>()
+            for b in 0..bytes.length {
+                adv.append(0.0)
+                starts.append(false)
+            }
+            for g in measurer.spans(h) {
+                continue if g.cluster < 0 || g.cluster >= bytes.length
+                adv[g.cluster] += g.advance
+                starts[g.cluster] = true
+            }
+            var run = GridRun {}
+            for b in bytes {
+                run.bytes.append(b)
+            }
+            var w = 0.0
+            for b in 0..bytes.length {
+                continue unless starts[b]
+                run.stops.append(b)
+                run.widths.append(w)
+                w += adv[b]
+            }
+            run.stops.append(bytes.length)
+            run.widths.append(w)
+            run.width = w
+            if let c = GridPainter.middleCut(run, for: f64(box.w) - ell) {
+                var sb = StrBuf(capacity: bytes.length + 3)
+                sb.append(texts[i].content[0..run.stops[c.head]])
+                sb.append("\u{2026}")
+                sb.append(texts[i].content[run.stops[c.tail]..bytes.length])
+                let shown = sb.finish()
+                texts[i].shown = shown.copy()
+                texts[i].cutSpans = uiCutSpans(texts[i].spans.span, at: run.stops[c.head], from: run.stops[c.tail],
+                                                until: i64(shown.bytes.length))
+                let o = TextOptions { ellipsis: true }
+                if texts[i].cutShaped {
+                    measurer.reshape(texts[i].cut, to: shown, through: ref p, at: texts[i].size, by: texts[i].lineHeight, options: o)
+                } else {
+                    texts[i].cut = measurer.paragraph(shown, through: ref p, at: texts[i].size, by: texts[i].lineHeight, options: o)
+                    texts[i].cutShaped = true
+                }
+                texts[i].cutOn = true
+            }
+        }
+    }
+
     /// Places the glyph runs of every text shaped since it was last placed, or in or under a node a layout pass of this
     /// frame changed.
     void placeText(ref this) uses alloc {
         for i in 0..texts.length {
             let id = texts[i].id
-            continue if !texts[i].unplaced && !moved(id)
+            continue if !texts[i].unplaced && !moved(id) && !(texts[i].spanPlaced
+                        && !(pipeline.styler.computed(id).text.color == texts[i].ink))
             // A placeholder that is not shown has no box: it is placed when it is.
             continue if pipeline.hints.length > 0 && pipeline.layout.style(id).display == .none && hintLabel(id)
             texts[i].unplaced = false
-            let at = pipeline.layout.contentBox(ref table, for: id)
-            pipeline.setRuns(ref table, for: id, to: measurer.place(texts[i].paragraph, at: at,
-                                                                    as: pipeline.styler.computed(id).text.color))
+            var at = pipeline.layout.contentBox(ref table, for: id)
+            at.x += texts[i].shift
+            let h = texts[i].cutOn ? texts[i].cut : texts[i].paragraph
+            let ink = pipeline.styler.computed(id).text.color
+            let styled = texts[i].spans.length > 0 && !texts[i].row
+            if styled || texts[i].spanPlaced {
+                // Painted bands reach outside the glyph runs: the old ones are repainted before the new are set.
+                pipeline.renderer.setDamage(ref table, for: id, to: texts[i].bands.take()) catch {} if texts[i].bands.length > 0
+                var bands = List<RectPrim>()
+                let runs = measurer.placeStyled(ref bands, for: h, at: at, as: ink,
+                                                by: texts[i].cutOn ? texts[i].cutSpans.span : texts[i].spans.span)
+                var old = List<Rect>()
+                for b in bands {
+                    old.append(b.rect)
+                }
+                texts[i].bands = move old
+                texts[i].spanPlaced = styled
+                pipeline.renderer.setRects(ref table, for: id, to: move bands) catch {}
+                pipeline.renderer.setRuns(ref table, for: id, to: move runs) catch {}
+                texts[i].ink = ink
+                continue
+            }
+            pipeline.setRuns(ref table, for: id, to: measurer.place(h, at: at, as: ink))
         }
     }
 
@@ -4960,11 +5475,14 @@ public struct Ui {
         return false
     }
 
-    /// The value and selection of every text field and area, for the accessibility tree.
+    /// The value and selection of every text field, area and view, for the accessibility tree.
     public List<AxText> axTexts(ref this) uses alloc {
         var values = List<AxText>()
         for f in fields {
             values.append(uiAxText(f))
+        }
+        for k in 0..textViews.length {
+            values.append(uiTextAxText(textViews[k]))
         }
         return values
     }
@@ -4997,7 +5515,8 @@ public struct Ui {
     /// bar with nothing to scroll (`UiBar.idles`), the descendants of a button, checkbox, radio, switch or tab
     /// (`saysChildren`) and a text input's text label (its value says it). While a modal overlay is
     /// open the content below it is hidden: left out, with every overlay under the top modal, so the tree is the path
-    /// from the root to the modal, the modal's subtree and the overlays above it.
+    /// from the root to the modal, the modal's subtree and the overlays above it. A grid's rows and cells follow as
+    /// records (`uiGridAccess`, spec 017 T23b).
     public List<AxNode> axTree(ref this, through dyn ref IAxBoxes boxes) uses alloc {
         let texts = axTexts()
         var all = table.axTree(through: boxes, for: texts)
@@ -5013,7 +5532,10 @@ public struct Ui {
         for n in all {
             pooled = pooled || Ui.saysChildren(n.role) || n.role == .textInput
         }
-        return all if m < 0 && !pooled
+        if m < 0 && !pooled {
+            uiGridAccess(ref this, to: ref all)
+            return all
+        }
         var kept = List<AxNode>()
         var at = List<i32>()
         for i in 0..all.length {
@@ -5030,6 +5552,7 @@ public struct Ui {
             at.append(i32(kept.length))
             kept.append(n)
         }
+        uiGridAccess(ref this, to: ref kept)
         return kept
     }
 

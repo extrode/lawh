@@ -75,6 +75,9 @@ menu-edit = Edit
 # Menu bar title of the menu that lists the app's windows. Appears in the menu bar; up to 12 characters.
 menu-window = Window
 
+# Menu bar title of the Help menu, where macOS puts its search field. Appears in the menu bar; up to 12 characters.
+menu-help = Help
+
 # Menu bar, Window menu item: shrinks the window into the Dock. Appears in the Window menu; up to 16 characters.
 menu-minimize = Minimize
 
@@ -83,6 +86,9 @@ menu-zoom = Zoom
 
 # Menu bar, Window menu item: brings all of the app's windows in front of other apps'. Appears in the Window menu; up to 30 characters.
 menu-bring-all-to-front = Bring All to Front
+
+# Menu bar, View menu item: gives the window the whole screen. Appears in the View menu; up to 30 characters.
+menu-full-screen = Enter Full Screen
 
 ## Tag colours
 

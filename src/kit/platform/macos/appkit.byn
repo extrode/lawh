@@ -326,6 +326,8 @@ const i64 eventKeyDown = 10
 const i64 eventScrollWheel = 22
 /// `NSEventTypeApplicationDefined`: what `MacWaker` posts to end a wait.
 const i64 eventApplicationDefined = 15
+/// `NSEventTypeSwipe`.
+const i64 eventSwipe = 31
 
 /// Points one line of a wheel's scroll is worth (AppKit gives line deltas when `hasPreciseScrollingDeltas` is false;
 /// CoreGraphics's own scale between lines and pixels is about 10 too).
@@ -479,6 +481,9 @@ struct NativeHost : IPlatformHost {
     /// `setMenuBar` built; 0 before the first.
     i64 menuTarget = 0
     i64 mainMenu = 0
+    /// The clipboard text being written and read in pieces (`beginClipboardText`, `openClipboardText`); 0 for none.
+    i64 boardOut = 0
+    i64 boardIn = 0
     /// The input view's text as the program was last told it (`collect`).
     string mirror = ""
     /// A mouse event that arrived with text the input view took (the emoji picker inserts between events): given
@@ -527,7 +532,9 @@ struct NativeHost : IPlatformHost {
     /// `--driver`: the test channel on stdin and stdout, and the accessibility tree published for it.
     DriverChannel channel
     AxPublisher published
-    /// `Platform.wantCloseRequests`: the window's and app's delegate (`closeDelegate`), 0 before the first call, and
+    /// Whether this window has text mirrors (ax-mirror.byn).
+    bool mirrors = false
+    /// The app's delegate (`closeDelegate`), the window's too after `Platform.wantCloseRequests`, 0 with no window; and
     /// the close and quit requests it counted that were already given as events.
     i64 closer = 0
     bool asking = false
@@ -743,6 +750,7 @@ struct NativeHost : IPlatformHost {
             releaseCloser()
             releaseBoard()
             releaseFonts()
+            releaseTexts()
         } else {
             panic("kit.platform.macos: macOS only")
         }
@@ -755,10 +763,74 @@ struct NativeHost : IPlatformHost {
                 let pool = objc_autoreleasePoolPush()
                 var sink = NativeAxSink { view: bitcast<i64>(send0(bitcast<c_void*>(window), sel_registerName(c"contentView"))), input: input }
                 published.publish(nodes, by: order, through: sink)
+                keepTexts(nodes, for: sink.view)
                 objc_autoreleasePoolPop(pool)
             }
         } else {
             panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// This window's content view.
+    i64 contentView(ref this) {
+        comptime if Target.os is .macos {
+            unsafe because "window is this host's live object" {
+                return bitcast<i64>(send0(bitcast<c_void*>(window), sel_registerName(c"contentView")))
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Drops the mirrors of text views that are gone from `nodes` and tells the others where they are.
+    void keepTexts(ref this, List<PlatformAxNode> nodes, for i64 view) uses alloc {
+        var keys = List<i64>()
+        var frames = List<PlatformRect>()
+        for n in nodes {
+            continue if !n.mirrored
+            keys.append(n.key)
+            frames.append(n.frame)
+        }
+        return if !mirrors && keys.length == 0
+        mirrors = keys.length > 0
+        axTextsKeep(view, by: keys.span, at: frames.span)
+    }
+
+    /// Drops this window's mirrors: it is closed, or about to be.
+    void releaseTexts(ref this) uses alloc {
+        axTextsKeep(contentView(), by: [], at: []) if mirrors
+        mirrors = false
+    }
+
+    /// Brings the mirror `update` names up to date, then posts the notifications it owes (spec 018 T20b).
+    public void publishText(ref this, ref PlatformAxTextUpdate update) uses alloc {
+        comptime if Target.os is .macos {
+            let view = contentView()
+            let note = update.note
+            let key = update.key
+            let element = published.handle(key)
+            mirrors = true
+            axTextsApply(ref update, for: view)
+            if element != 0 && (note.value || note.selection) {
+                unsafe because "the pool drains the notes' dictionaries" {
+                    let pool = objc_autoreleasePoolPush()
+                    axPostNote(note, to: element)
+                    objc_autoreleasePoolPop(pool)
+                }
+            }
+        }
+    }
+
+    /// VoiceOver or Switch Control is on (NSWorkspace), or an accessibility client has asked a text element for a
+    /// parameterized attribute (`axClientSeen`).
+    public bool axActive(ref this) {
+        comptime if Target.os is .macos {
+            unsafe because "NSWorkspace's shared instance lives for the program; the getters take no argument" {
+                let ws = send0(objc_getClass(c"NSWorkspace"), sel_registerName(c"sharedWorkspace"))
+                return sendForBool(ws, sel_registerName(c"isVoiceOverEnabled")) || sendForBool(ws, sel_registerName(c"isSwitchControlEnabled")) || axClientSeen()
+            }
+        } else {
+            return false
         }
     }
 
@@ -802,6 +874,10 @@ struct NativeHost : IPlatformHost {
                 // A driven window never activates: the user's typing elsewhere must not reach it, and its input view
                 // composes the same whatever the user does meanwhile.
                 callLong(app, sel_registerName(c"setActivationPolicy:"), c_long(activates ? policyRegular : policyProhibited))
+                // Before launch ends: AppKit gives the files that launched the app during it (close.byn).
+                h.closer = closeDelegate()
+                callObj(app, sel_registerName(c"setDelegate:"), bitcast<c_void*>(h.closer))
+                keepArguments()
                 call0(app, sel_registerName(c"finishLaunching"))
                 let rect = CGRect { x: 0.0, y: 0.0, w: width, h: height }
                 let alloc = send0(bitcast<c_void*>(windowClass(offscreen: h.offscreen)), sel_registerName(c"alloc"))
@@ -1576,8 +1652,18 @@ struct NativeHost : IPlatformHost {
                 releaseCloser()
                 releaseBoard()
                 releaseFonts()
+                releaseTexts()
                 return PlatformEvent { kind: .quit }
             }
+            // What an assistive app asked of a text view (ax-mirror.byn).
+            if mirrors {
+                if let asked = axTextsTake(contentView()) {
+                    return asked
+                }
+            }
+            // VoiceOver's sets and actions on grid elements, queued by their methods (`axGridClass`).
+            let act = axTakeAction()
+            return PlatformEvent { kind: .ax, key: act.word, source: act.key } if act.word != ""
             if asking {
                 let quits = closeRequests(closer, quit: true)
                 if quits != quitsSeen {
@@ -1666,6 +1752,7 @@ struct NativeHost : IPlatformHost {
                     releaseCloser()
                     releaseBoard()
                     releaseFonts()
+                    releaseTexts()
                     scriptAt = script.length
                     return 2
                 }
@@ -1955,6 +2042,9 @@ struct NativeHost : IPlatformHost {
                 if let e = takeDrop(menuTarget) {
                     return e
                 }
+                if let e = takeDrop(closer) {
+                    return e
+                }
                 // A wake asked for (`wakeIn`) sooner than that shortens the wait. With no ticks, no wake asked for and
                 // no driver, the wait has no deadline (spec 016, idle CPU): the idle observer's notifications post an
                 // event for what the bounded wait used to find, and for a second after one the wait is bounded again,
@@ -1973,6 +2063,13 @@ struct NativeHost : IPlatformHost {
                 let event = sendNext(app, sel_registerName(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), u64(0xffffffffffffffff), date: until, mode: mode, dequeue: true) ?? return idle()
                 stamp(bitcast<i64>(event)) if channel.on
                 let type = i64(sendForLong(event, sel_registerName(c"type")))
+                if type == eventSwipe {
+                    // A trackpad swipe (three fingers, or two when set so and no view tracks it): queued as Back or
+                    // Forward, never handed to AppKit's responders.
+                    let dx = f64(sendForDouble(event, sel_registerName(c"deltaX")))
+                    return null if dx == 0.0
+                    return PlatformEvent { kind: .swipe, key: dx > 0.0 ? "left" : "right", x: dx > 0.0 ? -1.0 : 1.0 }
+                }
                 if type == eventApplicationDefined && i64(sendForLong(event, sel_registerName(c"data2"))) == idleMark {
                     // Something changed outside the program's events: read the settings and languages now.
                     idleSeen(idler)
@@ -1983,7 +2080,7 @@ struct NativeHost : IPlatformHost {
                 if type == eventApplicationDefined && i64(sendForLong(event, sel_registerName(c"data2"))) == dropMark {
                     // A drag callback or a menu pick queued an event (drop.byn, menu.byn); one already taken above
                     // leaves none.
-                    return takeDrop(dropView) ?? takeDrop(menuTarget)
+                    return takeDrop(dropView) ?? takeDrop(menuTarget) ?? takeDrop(closer)
                 }
                 if type == eventApplicationDefined {
                     if driven && i64(sendForLong(event, sel_registerName(c"data2"))) == scriptMark {
@@ -2447,6 +2544,49 @@ struct NativeHost : IPlatformHost {
         }
     }
 
+    /// The pasteboard's text in pieces (clipboard.byn): `boardOut` the NSMutableData being filled, `boardIn` the NSData
+    /// being read, 0 for none.
+    public void beginClipboardText(ref this, i64 size) uses alloc {
+        nativeDataDrop(boardOut)
+        boardOut = nativeDataMake(size)
+    }
+
+    public void addClipboardText(ref this, ReadOnlySpan<u8> bytes) uses alloc => nativeDataAdd(bytes, to: boardOut)
+
+    public bool endClipboardText(ref this) uses alloc {
+        var put = false
+        comptime if Target.os is .macos {
+            unsafe because "the pool drains the autoreleased pasteboard after its use" {
+                let pool = objc_autoreleasePoolPush()
+                put = nativeBoardPut(boardOut, to: board())
+                objc_autoreleasePoolPop(pool)
+            }
+        }
+        boardOut = 0
+        return put
+    }
+
+    public i64 openClipboardText(ref this) uses alloc {
+        nativeDataDrop(boardIn)
+        comptime if Target.os is .macos {
+            unsafe because "the pool drains the autoreleased pasteboard after its use; the data is retained" {
+                let pool = objc_autoreleasePoolPush()
+                boardIn = nativeBoardText(from: board())
+                objc_autoreleasePoolPop(pool)
+            }
+        }
+        return nativeDataLength(boardIn)
+    }
+
+    public void readClipboardText(ref this, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc {
+        nativeDataRead(boardIn, from: start, until: end, to: ref bytes)
+    }
+
+    public void closeClipboardText(ref this) uses alloc {
+        nativeDataDrop(boardIn)
+        boardIn = 0
+    }
+
     /// Puts the files at `paths` on the pasteboard as its only content: one item per path holding its `public.file-url`
     /// (`NSURL fileURLWithPath:`'s, as NSURL writes it), the first also the paths, one per line, as text.
     public void copyFiles(ref this, List<string> paths) uses alloc {
@@ -2663,15 +2803,14 @@ struct NativeHost : IPlatformHost {
 
     public void wantCloseRequests(ref this, bool on) uses alloc {
         comptime if Target.os is .macos {
-            closer = closeDelegate() if on && closer == 0
             return if closer == 0
             asking = on
+            setViewNumber(closer, for: c"lawhAsking", to: on ? 1 : 0)
             closesSeen = closeRequests(closer, quit: false)
             quitsSeen = closeRequests(closer, quit: true)
-            unsafe because "window, app and delegate are this host's live objects; a window's delegate is not retained" {
+            unsafe because "window and delegate are this host's live objects; a window's delegate is not retained" {
                 let c_void*? d = on ? bitcast<c_void*>(closer) : null
                 callObj(bitcast<c_void*>(window), sel_registerName(c"setDelegate:"), d)
-                callObj(bitcast<c_void*>(app), sel_registerName(c"setDelegate:"), d)
             }
         } else {
             panic("kit.platform.macos: macOS only")

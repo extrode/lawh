@@ -41,6 +41,7 @@ build tools/native/clipboard.byn "$dir/clipboard"
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 build demo/gallery/main.byn "$dir/gallery"
+build demo/menu-keys/main.byn "$dir/menu-keys"
 build tools/native/close-ask.byn "$dir/close-ask"
 bash scripts/stamp-build.sh --reset
 swiftc -O scripts/ax/axprobe.swift -o "$dir/axprobe" >>"$log" 2>&1 \
@@ -87,6 +88,7 @@ cases=(
   "window-accent|window|900x560|text:61,left,click:200x100,resize:500x560"
   "window-close|window|900x560|text:61,close,text:61"
   "gallery-switch|gallery|900x640|cmd-2,resize:640x640,resize:700x640,resize:640x600,resize:600x600"
+  "menu-key-equivalents|menu-keys|500x140|cmd-g,shift-cmd-g,cmd-[,shift-cmd-[,shift-cmd-]"
   "drive-two-moves|bidi-caret|900x240|mouse-down:100x60,mouse-move:150x60,mouse-move:200x60,mouse-up:200x60"
   "drive-alternate|bidi-caret|900x240|$alternate"
   "drive-resize-edges|bidi-caret|900x240|${edges%,}"

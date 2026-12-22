@@ -179,7 +179,7 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   Proves R21–R23, L042; records `edit_ms`.
 
 ## Phase 4 — Accessibility
-- [ ] T23a Platform publisher (R43):
+- [x] T23a Platform publisher (R43):
   - `PlatformAxNode` and `Access.axTree` get the table capability: AXColumnCount, AXColumns,
     AXColumnHeaderUIElements, AXVisibleRows, AXSelectedRows, AXSelectedCells, AXHeader, AXRowIndexRange and
     AXColumnIndexRange;
@@ -188,10 +188,29 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   - an element subclass (`objc_allocateClassPair`, `class_addMethod`, as in `close.byn`) turns
     AXScrollToVisible, AXFocused and AXSelected sets into platform events.
   Tests: a recording `IAxSink`; one axprobe read and set against a demo.
-- [ ] T23b `grid-access.byn`: AXTable, AXRow, AXCell records for the window plus overscan, column headers, counts =
+- [x] T23b `grid-access.byn`: AXTable, AXRow, AXCell records for the window plus overscan, column headers, counts =
   N; the AX events of T23a handled as focus and selection moves that scroll; notes posted after the window moved.
   Decide with the owner: amend L019 or L039 alone. Proves R31, R32, R33 (headless: a scripted VO-↓ from the last
   window row reaches row N−1 of a 1M grid), R42 notes, L039 (AX dump vs the counting fake).
+  Note 2026-12-21 (records part done, `grid-access.byn`, `tests/control-grid-access.test.byn`): the grid publishes
+  AXTable (AXOutline as a tree) with AXRowCount = N, an AXRow per held row (window plus overscan) with AXIndex,
+  AXSelected and AXDisclosureLevel/AXExpanded, an AXCell per held cell with its text, AXRowIndexRange and
+  AXColumnIndexRange, the titles under a header AXGroup, and the active row (`.cells`: cell) as the focused element.
+  The macOS sink keeps the table's AXSelectedRows from its rows' AXSelected. A cell's AXHelp is `ICells.tooltip`,
+  asked per held cell only while `Platform.axActive()`; the grid's own AXHelp (the hovered cell's tip) is gone.
+  Records are keyed `(grid slot, row, display column)` with bit 62 set. Still open: T23a's table attributes
+  (AXColumns, AXColumnHeaderUIElements, AXVisibleRows, AXSelectedCells) and the way back (VO moves and AXSelected/
+  AXFocused sets past the window), so the R31–R33 proof waits; no screen check yet (T24).
+  Done 2026-12-21: the publisher fills the table capability from a table's children (`AxPublisher.tableOf`,
+  `AxField.table`: AXRows, AXVisibleRows, AXColumns, AXColumnCount, AXColumnHeaderUIElements, AXHeader,
+  AXSelectedCells); the grid adds an AXColumn record per shown column (`AxNode.macRole`) and its titles are AXCells.
+  The way back is `EventKind.ax` (`select`, `focus`, `show`, the element's key in `source`): `uiGridAx` makes the
+  row or cell active and selected as a click (posting `select`), focuses the grid and scrolls to it. Natively the grid
+  rows and cells are `LawhAxGridElement`s whose AXSelected and AXFocused setters and AXScrollToVisible only queue on
+  the application, drained in `poll`. Tests `tests/control-grid-access.test.byn` (60 VO-down moves past the window
+  of a 1M grid, a show of row N−1) and L039's proof there. Not done: `AxNote` AXSelectedCellsChanged and
+  AXRowCountChanged; a VoiceOver set of the table's AXSelectedRows (the row's AXSelected is the way); no axprobe
+  run against a demo (T24 hands-on). L019 left as is (owner decision): its proof builds no grid.
 - [ ] T24 **screen** VoiceOver hands-on (person): the spec's "Hands-on" item 5, notes in `benchmarks/reports/`.
 
 ## Phase 5 — Parity and Dalil

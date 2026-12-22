@@ -1,15 +1,116 @@
 /// File questions the kit's controls ask (spec 017 R60): whether two paths are on one volume, for a drag's default
-/// operation (decision 015 7b: same volume moves, another copies). Here, not in kit.io, because kit.platform builds
-/// for every target.
+/// operation (decision 015 7b: same volume moves, another copies). And what an app that saves by writing a new file and
+/// renaming it over the old one needs: the old file's metadata kept (`Files.keepMetadata`), and a file whose compressed
+/// contents macOS no longer shows told from an empty one (`Files.hidesContents`). Here, not in kit.io, because
+/// kit.platform builds for every target.
 
 // `stat`'s `st_dev` sits at offset 0 of `struct stat`: a 4-byte `dev_t` on macOS (struct 144 bytes on arm64), 8
 // bytes in Linux glibc (struct 144 bytes on x86-64, 128 in the generic arm64 layout). Other targets: no `stat` here,
 // `filesDevSize` 0.
 comptime if Target.os is .macos {
     extern c {
-        @cName("stat") c_int filesStat(readonly u8* path, u8* info)
+        @cName("copyfile") c_int filesCopy(readonly u8* from, readonly u8* to, c_void*? state, c_uint flags)
+        @cName("chmod") c_int filesChmod(readonly u8* path, c_uint mode)
+        @cName("setattrlist") c_int filesSetAttrs(readonly u8* path, readonly u8* list, readonly u8* values, c_size size, c_uint options)
+        @cName("getxattr") c_long filesGetXattr(readonly u8* path, readonly u8* name, u8*? value, c_size size, c_uint position, c_int options)
+        @cName("removexattr") c_int filesRemoveXattr(readonly u8* path, readonly u8* name, c_int options)
+    }
+    // On Intel the plain `stat` symbol fills the old struct (32-bit inode numbers, no creation date).
+    comptime if Target.arch is .x64 {
+        extern c {
+            @cName("stat64") c_int filesStat(readonly u8* path, u8* info)
+        }
+    } else {
+        extern c {
+            @cName("stat") c_int filesStat(readonly u8* path, u8* info)
+        }
     }
     i64 filesDevSize() => 4
+
+    /// copyfile.h `COPYFILE_ACL` and `COPYFILE_XATTR`. Not `COPYFILE_STAT`: it would also copy the old change date and
+    /// the file flags, and a flag word written whole can clear `UF_COMPRESSED` or lock the new file.
+    const u32 filesCopyAclXattr = 5
+
+    /// `text`'s bytes with a zero after them.
+    List<u8> filesText(string text) uses alloc {
+        var p = List<u8>()
+        for c in text.bytes {
+            p.append(c)
+        }
+        p.append(0)
+        return p
+    }
+
+    /// macOS `struct stat` (144 bytes) of `path`, links followed, or null when `stat` fails.
+    List<u8>? filesInfo(string path) uses alloc, fs {
+        let p = filesText(path)
+        var info = List<u8>()
+        for _ in 0..144 {
+            info.append(0)
+        }
+        var ok = false
+        unsafe because "p and info are live for the call; stat writes at most sizeof(struct stat), 144 bytes" {
+            ok = i64(filesStat(p.span.pointer, info.mutableSpan().pointer)) == 0
+        }
+        return null unless ok
+        return info
+    }
+
+    /// Whether `path` shows a `com.apple.decmpfs` attribute. The system hides it on a file it reads as compressed, so
+    /// this is true only for one whose `compressed` flag is gone.
+    bool filesOrphaned(string path) uses alloc, fs {
+        let p = filesText(path)
+        let name = filesText("com.apple.decmpfs")
+        unsafe because "p and name are live for the call; no value buffer is given" {
+            return i64(filesGetXattr(p.span.pointer, name.span.pointer, null, c_size(0), c_uint(0), c_int(0))) >= 0
+        }
+    }
+
+    bool filesHides(string path) uses alloc, fs {
+        let info = filesInfo(path) ?? return false
+        // st_size, 8 bytes at 96.
+        for i in 96..104 {
+            return false if info[i] != 0
+        }
+        return filesOrphaned(path)
+    }
+
+    bool filesKeep(string old, to string made) uses alloc, fs {
+        let info = filesInfo(old) ?? return false
+        let from = filesText(old)
+        let to = filesText(made)
+        var ok = true
+        unsafe because "the paths are live for the call; copyfile keeps no state when given none" {
+            ok = i64(filesCopy(from.span.pointer, to.span.pointer, null, c_uint(filesCopyAclXattr))) == 0
+        }
+        if filesOrphaned(made) {
+            // The old file's hidden compressed contents: no part of the new one.
+            for word in ["com.apple.decmpfs", "com.apple.ResourceFork"] {
+                let name = filesText(word)
+                unsafe because "to and name are live for the call" {
+                    let _ = filesRemoveXattr(to.span.pointer, name.span.pointer, c_int(0))
+                }
+            }
+        }
+        // struct attrlist, 24 bytes: bitmapcount 5 (u16), reserved, commonattr ATTR_CMN_CRTIME 0x200, four zero words.
+        var list = List<u8>()
+        for i in 0..24 {
+            list.append(i == 0 ? 5 : (i == 5 ? 2 : 0))
+        }
+        // st_birthtimespec, 16 bytes at 80.
+        var born = List<u8>()
+        for i in 80..96 {
+            born.append(info[i])
+        }
+        // st_mode, a u16 at 4; its rwx bits: setuid, setgid and sticky are not for new contents.
+        let mode = (u32(info[4]) | (u32(info[5]) << 8)) & 511
+        unsafe because "list and born hold the 24-byte attrlist and 16-byte timespec setattrlist reads" {
+            // A volume that keeps no creation date (FAT, some shares) refuses; the save is still good.
+            let _ = filesSetAttrs(to.span.pointer, list.span.pointer, born.span.pointer, c_size(16), c_uint(0))
+            ok = i64(filesChmod(to.span.pointer, c_uint(mode))) == 0 && ok
+        }
+        return ok
+    }
 
     /// The `st_dev` bytes of `path` (links followed), or null when `stat` fails.
     List<u8>? filesDevice(string path) uses alloc, fs {
@@ -34,6 +135,9 @@ comptime if Target.os is .macos {
         return dev
     }
 } else {
+    bool filesHides(string path) uses alloc, fs => false
+    bool filesKeep(string old, to string made) uses alloc, fs => false
+
     comptime if Target.os is .linux {
         extern c {
             @cName("stat") c_int filesStat(readonly u8* path, u8* info)
@@ -69,6 +173,19 @@ comptime if Target.os is .macos {
 }
 
 public struct Files {
+    /// Gives the new file `made` the metadata of the file `old` it is about to replace (links followed): permissions
+    /// (a script stays executable), access list, extended attributes (Finder tags, quarantine) and creation date. Setuid
+    /// and setgid are dropped, as a write drops them. The change date stays `made`'s own. An app that saves safely (write a new file, sync, rename over the old) calls it
+    /// before the rename, or the save drops all of these. Call it on the file itself, not on a symbolic link the rename
+    /// would replace. False when some of it could not be kept (or `old` is gone): `made`'s contents are untouched and
+    /// good to use. macOS; elsewhere it keeps nothing and is false, for now.
+    public static bool keepMetadata(string old, to string made) uses alloc, fs => filesKeep(old, to: made)
+
+    /// Whether the file at `path` reads as empty but still holds compressed contents: macOS lost its `compressed` flag
+    /// (`install -C` does this), so its text is hidden, not gone. Ask before saving over it. `chflags compressed <path>`
+    /// may bring it back. False for a truly empty file, a healthy compressed one, and off macOS.
+    public static bool hidesContents(string path) uses alloc, fs => filesHides(path)
+
     /// Whether paths `a` and `b` are on one volume: the same `stat` `st_dev`, links followed. False when either does
     /// not exist. On Windows always true for now (todo: the volume serial of `GetVolumeInformationByHandleW`).
     public static bool sameVolume(string a, as string b) uses alloc, fs {

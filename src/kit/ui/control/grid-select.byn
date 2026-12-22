@@ -11,6 +11,8 @@ public struct GridShape {
     public i64 cols = 0
     public bool rtl = false
     public i64 page = 1
+    /// Icon view: model rows in one visual row; arrows ↑ ↓ and pages move by this many rows.
+    public i64 iconsPerRow = 1
 }
 
 /// How a header or gutter was clicked: alone, with ⇧ (extends from the anchor) or with ⌘ (adds).
@@ -58,9 +60,18 @@ public struct GridSelect {
         return false
     }
 
-    /// Whether cell `c` (view row, display column) is selected (in `.rows` mode, whether its row is).
+    /// Membership in a normalized icon selection. A range spanning many groups can split into arbitrarily many
+    /// disjoint ranges. Painting and AX must not walk those ranges for each item on scroll.
+    static bool iconSelected(ref GridSelection s, at i64 row) {
+        return false if row < 0
+        return gridBit(ref s.bits, at: row) if s.bitset
+        let k = gridFirstEnd(ref s.ranges, at: row, by: false)
+        return k < s.ranges.length && s.ranges[k].row0 <= row
+    }
+
+    /// Whether cell `c` (view row, display column) is selected (in `.rows` or `.icons` mode, whether its row is).
     public static bool cellSelected(ref GridSelection s, at GridCell c, for GridShape g) {
-        return GridSelect.rowSelected(ref s, at: c.row) if g.mode == .rows
+        return GridSelect.rowSelected(ref s, at: c.row) if g.mode == .rows || g.mode == .icons
         for r in s.ranges {
             return true if r.row0 <= c.row && c.row < r.row1 && r.col0 <= c.col && c.col < r.col1
         }
@@ -78,7 +89,7 @@ public struct GridSelect {
         }
         var i64 n = 0
         for r in s.ranges {
-            n += g.mode == .rows ? r.row1 - r.row0 : (r.row1 - r.row0) * (r.col1 - r.col0)
+            n += (g.mode == .rows || g.mode == .icons) ? r.row1 - r.row0 : (r.row1 - r.row0) * (r.col1 - r.col0)
         }
         return n
     }
@@ -108,7 +119,7 @@ public struct GridSelect {
         if s.anchor.row < 0 || s.active.row < 0 {
             return GridSelect.click(ref s, at: t, for: g)
         }
-        return false if t.row == s.active.row && (g.mode == .rows || t.col == s.active.col)
+        return false if t.row == s.active.row && (g.mode == .rows || g.mode == .icons || t.col == s.active.col)
         GridSelect.put(ref s, at: gridBlock(s.anchor, to: s.active, for: g), to: false, for: g)
         s.active = t
         GridSelect.put(ref s, at: gridBlock(s.anchor, to: s.active, for: g), to: true, for: g)
@@ -137,6 +148,37 @@ public struct GridSelect {
         GridSelect.settle(ref s, for: g)
         // a bitset is compared by count only: a sweep over it may report a change that kept the rows
         return was || s.bitset || GridSelect.count(ref s, for: g) != before || !gridSameRanges(ref s.ranges, as: ref ranges)
+    }
+
+    /// Strip indexed icon headers from the affected portion of a model-row selection. A range is split directly
+    /// into its data runs, not repeatedly spliced (which would be quadratic across many groups).
+    static void excludeHeaders(ref GridSelection s, from i64 a, until i64 b, at ReadOnlySpan<i64> headers, for GridShape g) uses alloc {
+        let first = gridGroupAfter(headers, at: a - 1)
+        return if first >= headers.length || headers[first] >= b
+        if s.bitset {
+            var j = first
+            while j < headers.length && headers[j] < b {
+                gridPutBit(ref s.bits, at: headers[j], to: false)
+                j += 1
+            }
+            return
+        }
+        var data = List<GridRange>()
+        for range in s.ranges {
+            var start = range.row0
+            let lo = start > a ? start : a
+            let hi = range.row1 < b ? range.row1 : b
+            var j = gridGroupAfter(headers, at: lo - 1)
+            while j < headers.length && headers[j] < hi {
+                let row = headers[j]
+                data.append(GridRange { row0: start, row1: row, col0: range.col0, col1: range.col1 }) if start < row
+                start = row + 1
+                j += 1
+            }
+            data.append(GridRange { row0: start, row1: range.row1, col0: range.col0, col1: range.col1 }) if start < range.row1
+        }
+        s.ranges = data.take()
+        GridSelect.settle(ref s, for: g)
     }
 
     /// A ⌘-click on `c` (R12): in `.rows` mode it toggles the row (splitting a range); in `.cells` mode it adds the
@@ -249,6 +291,21 @@ public struct GridSelect {
         }
         if base == "left" || base == "right" {
             let toward = base == "left" ? i64(-1) : 1
+            if g.mode == .icons {
+                return res if g.rows == 0
+                let from = s.active.row < 0 ? 0 : s.active.row
+                let per = g.iconsPerRow > 0 ? g.iconsPerRow : i64(1)
+                var row = from + toward
+                if cmd {
+                    let start = (from / per) * per
+                    row = toward < 0 ? start : start + per - 1
+                }
+                row = 0 if row < 0
+                row = g.rows - 1 if row >= g.rows
+                res.handled = true
+                res.changed = GridSelect.moveTo(ref s, to: GridCell { row: row, col: 0 }, by: shift, for: g)
+                return res
+            }
             if g.mode == .rows {
                 res.handled = true
                 res.scroll = cmd ? toward * 2 : toward
@@ -272,11 +329,39 @@ public struct GridSelect {
         } else if cmd {
             return res
         }
-        let t = uiListKey(chord, at: s.active.row, for: g.rows, by: g.page) ?? return res
-        let col = g.mode == .rows ? i64(0) : (s.active.col < 0 ? 0 : s.active.col)
+        let target = g.mode == .icons ? gridIconKey(chord, at: s.active.row, for: g) : uiListKey(chord, at: s.active.row, for: g.rows, by: g.page)
+        let t = target ?? return res
+        let col = (g.mode == .rows || g.mode == .icons) ? i64(0) : (s.active.col < 0 ? 0 : s.active.col)
         res.handled = true
         res.changed = GridSelect.moveTo(ref s, to: GridCell { row: t, col: col }, by: shift, for: g)
         return res
+    }
+
+    /// Icon view's vertical and inline key target. ↑ ↓ move one visual row, pages move `page` visual rows, and ← →
+    /// move one model row; Home, End and ⌘↑ ⌘↓ keep their usual first/last-row meaning.
+    static i64? gridIconKey(string chord, at i64 active, for GridShape g) {
+        return null if g.rows == 0
+        let inline = chord == "left" || chord == "right" || chord == "up" || chord == "down"
+            || chord == "pageup" || chord == "pagedown"
+        return uiListKey(chord, at: active, for: g.rows, by: g.page) unless inline
+        let per = g.iconsPerRow > 0 ? g.iconsPerRow : i64(1)
+        let from = active < 0 ? 0 : active
+        var row = from
+        if chord == "left" {
+            row = from - 1
+        } else if chord == "right" {
+            row = from + 1
+        } else if chord == "up" {
+            row = from - per
+        } else if chord == "down" {
+            row = from + per
+        } else {
+            let page = g.page > 0 ? g.page : i64(1)
+            row = chord == "pageup" ? from - page * per : from + page * per
+        }
+        row = 0 if row < 0
+        row = g.rows - 1 if row >= g.rows
+        return row
     }
 
     /// The type-select prefix after printable text `text` at `now` ms (R15): appended to `prefix` when the last key
@@ -344,18 +429,18 @@ public struct GridSelect {
             let n = s.ranges.length
             while i < n {
                 var r = s.ranges[i]
-                if g.mode == .rows {
+                if g.mode == .rows || g.mode == .icons {
                     r = r with { col0: 0, col1: g.cols }
                 }
                 r = gridClampRange(r, for: g)
-                if r.row0 < r.row1 && (g.mode == .rows || r.col0 < r.col1) {
+                if r.row0 < r.row1 && (g.mode == .rows || g.mode == .icons || r.col0 < r.col1) {
                     s.ranges[k] = r
                     k += 1
                 }
                 i += 1
             }
             s.ranges.remove(from: k, until: n)
-            if g.mode == .rows {
+            if g.mode == .rows || g.mode == .icons {
                 gridSortRanges(ref s.ranges)
                 gridMergeRows(ref s.ranges)
             } else {
@@ -372,7 +457,7 @@ public struct GridSelect {
         return false if s.bitset || s.ranges.length != 1
         return false if s.active.row != c.row || s.anchor.row != c.row
         let r = s.ranges[0]
-        if g.mode == .rows {
+        if g.mode == .rows || g.mode == .icons {
             return r.row0 == c.row && r.row1 == c.row + 1
         }
         return s.active.col == c.col && s.anchor.col == c.col && gridSameRange(r, as: gridBlock(c, to: c, for: g))
@@ -402,7 +487,7 @@ public struct GridSelect {
     /// Sets (`on`) or clears a block, keeping the ranges normalized in `.rows` mode (O(log n) and one splice, or bit
     /// writes); in `.cells` mode the ranges are re-banded.
     static void put(ref GridSelection s, at GridRange b, to bool on, for GridShape g) uses alloc {
-        if g.mode == .rows {
+        if g.mode == .rows || g.mode == .icons {
             if s.bitset {
                 gridSetBits(ref s.bits, from: b.row0, until: b.row1, to: on)
             } else if on {
@@ -422,7 +507,7 @@ public struct GridSelect {
 
     /// Switches a `.rows` selection to the bitset past `rangeMax` ranges and back under a quarter of it.
     static void settle(ref GridSelection s, for GridShape g) uses alloc {
-        return if g.mode != .rows
+        return if g.mode != .rows && g.mode != .icons
         if !s.bitset && s.ranges.length > s.rangeMax {
             gridFitBits(ref s.bits, to: g.rows)
             for i in 0..s.bits.length {
@@ -454,7 +539,7 @@ public struct GridSelect {
 GridCell gridClampCell(GridCell c, for GridShape g) {
     return GridCell {} if c.row < 0 || g.rows == 0
     let row = c.row >= g.rows ? g.rows - 1 : c.row
-    if g.mode == .rows || g.cols == 0 {
+    if g.mode == .rows || g.mode == .icons || g.cols == 0 {
         return GridCell { row: row, col: 0 }
     }
     let col = c.col < 0 ? 0 : c.col >= g.cols ? g.cols - 1 : c.col
@@ -465,7 +550,7 @@ GridCell gridClampCell(GridCell c, for GridShape g) {
 GridRange gridBlock(GridCell a, to GridCell b, for GridShape g) {
     let r0 = a.row < b.row ? a.row : b.row
     let r1 = (a.row < b.row ? b.row : a.row) + 1
-    return GridRange { row0: r0, row1: r1, col0: 0, col1: g.cols } if g.mode == .rows
+    return GridRange { row0: r0, row1: r1, col0: 0, col1: g.cols } if g.mode == .rows || g.mode == .icons
     let c0 = a.col < b.col ? a.col : b.col
     let c1 = (a.col < b.col ? b.col : a.col) + 1
     return GridRange { row0: r0, row1: r1, col0: c0, col1: c1 }

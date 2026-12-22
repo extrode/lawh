@@ -53,6 +53,9 @@ scripted backends record each as a line in `calls`:
 | `wantTicks(on)` | `ticks on`, `ticks off` | idle wakes (every 0.1 s) give `tick`; a change of `isKeyWindow` gives `focus`. A driven window is never key: it sends `focus in` once |
 | `clipboard(primary)` → string | `clipboard general\|primary` | `NSPasteboard generalPasteboard` `stringForType:` `public.utf8-plain-text`; `primary` gives "" (macOS has no primary selection) |
 | `setClipboard(s, primary)` | `set-clipboard general\|primary[ <hex UTF-8>]` | `clearContents`, `setString:forType:` `public.utf8-plain-text`; `primary` does nothing |
+| `beginClipboardText(size)`, `addClipboardText(bytes)`…, `endClipboardText()` | at the end, as `setClipboard`; over 64 KB `set-clipboard general bytes <count>` | an `NSMutableData` filled by `appendBytes:length:`, then `clearContents`, `setData:forType:` `public.utf8-plain-text`: text of any length with no Bayān string |
+| `openClipboardText()` → length, `readClipboardText(from, until, to)`…, `closeClipboardText()` | `clipboard general` | the `NSData` of `dataForType:` (else `stringForType:`'s UTF-8) kept until the close, read by `getBytes:range:` |
+| `publishText(update)` | (not recorded; the mirrors are in `publishedTexts`, an ask outside one gives the event `ax miss <key> <start> <length>`) | a no-op until 018 T20b: a `PlatformAxText` per text element |
 | `copyFiles(paths)` | `copy-files[ <hex UTF-8 path>…]` | `clearContents`, `writeObjects:` one `NSPasteboardItem` per path holding `public.file-url` (`NSURL fileURLWithPath:` `absoluteString`), the first also the paths, one per line, as `public.utf8-plain-text`. No cut flag: Finder has none; an app that moves on paste keeps its own marker |
 | `pastedFiles()` → paths | `pasted-files` | `readObjectsForClasses: @[NSURL] options: @{NSPasteboardURLReadingFileURLsOnlyKey: @YES}`, each URL's `path` |
 | `clipboardHasFiles()` → bool | (not recorded) | `canReadObjectForClasses:options:` as above; reads no item |
@@ -115,9 +118,11 @@ checks the backend against the stand-in host: equal shaping, and snapshot pixels
 
 - **Calls**: `Platform.setMenuBar(items, rtl)` takes the bar flattened (`PlatformMenuItem`: `menu` … `end`, `item`
   naming a command, `separator`, `standard` for an item the OS performs: about, hide, hide-others, show-all, quit,
-  minimize, zoom, front); `setMenuState(id, enabled, ticked)` syncs a command's items. `Ui` makes both from `MenuBar`
+  minimize, zoom, front, full-screen); `setMenuState(id, enabled, ticked)` syncs a command's items. `Ui` makes both from `MenuBar`
   and `ui.commands` at the start of a frame (`syncMenus`): the whole bar after a new bar, a change of language or a
   retitle, else one `menu-state` per changed command.
+- **Full screen**: AppKit keeps one visible `toggleFullScreen:` item: it hides the app's, whose chord (⌃⌘F) still works,
+  behind a twin showing 🌐F, and titles it itself (Enter or Exit Full Screen, in the system's language for the app).
 - **macOS** (`src/kit/platform/macos/menu.byn`): an `NSMenu` tree made NSApp's main menu; menus marked `services`,
   `window`, `help` go to `setServicesMenu:`, `setWindowsMenu:`, `setHelpMenu:`. Command items target one
   `LawhMenuTarget` (a class made at run time): its `lawhMenuPick:` queues `menu <id>` on the target as the drag

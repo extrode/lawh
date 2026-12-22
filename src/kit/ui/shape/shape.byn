@@ -43,6 +43,9 @@ public struct TextOptions {
     public TextAlign align = .start
     public bool hyphenate = false
     public bool ellipsis = false
+    /// Lines break only at mandatory breaks, uncut (`white-space: nowrap`, spec 011 R6b); its min-content width is
+    /// its widest line.
+    public bool nowrap = false
 }
 
 /// Line alignment: from the start edge, or justified (inter-word, not the last line nor one ended by a mandatory
@@ -60,6 +63,20 @@ struct CachedGlyph {
     f64 dx
     f64 dy
     i64 cluster
+}
+
+/// A styled run of a label's text (plan 012 item 12): the bytes `[start, end)` of its content drawn in `fg` (its alpha
+/// 0 keeps the label's text colour) over `bg` (alpha 0: none), bold (a second strike of each glyph, as the grid's
+/// `strong` span) or underlined. The style follows each glyph's source bytes, so a run survives bidi reordering (it
+/// may show in pieces), wrapping and an ellipsis cut (its kept part shows). Ranges are clamped to the text and to
+/// character starts as `Ui.setSpans` stores them; a glyph takes the first run holding its first byte.
+public struct LabelSpan {
+    public i64 start = 0
+    public i64 end = 0
+    public Rgba fg = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    public Rgba bg = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    public bool bold = false
+    public bool underline = false
 }
 
 /// One BiDi paragraph of a handle: the bytes `[start, until)`, U+2029 last when one ends it. Its offsets are
@@ -254,9 +271,10 @@ public struct PlatformMeasurer : IMeasurer {
                                  ellipsisAdvance: ellipsisAdvance }
     }
 
-    /// How paragraph `h` is filled at `width`; with an ellipsis, only at mandatory breaks.
+    /// How paragraph `h` is filled at `width`; with an ellipsis or `nowrap`, only at mandatory breaks.
     FillOptions fillOptions(i64 h, for f64 width) {
-        return FillOptions { width: paras[h].options.ellipsis ? paras[h].total + 1.0 : width,
+        let whole = paras[h].options.ellipsis || paras[h].options.nowrap
+        return FillOptions { width: whole ? paras[h].total + 1.0 : width,
                              hyphenate: paras[h].options.hyphenate, hyphenAdvance: paras[h].hyphenAdvance }
     }
 
@@ -330,6 +348,34 @@ public struct PlatformMeasurer : IMeasurer {
     /// the hyphen, and a cut line the ellipsis, as a run of its own at the line's end edge (the left one for a
     /// right-to-left paragraph). A justified line spans the box: each of its spaces advances `spacing` more.
     public List<GlyphRun> place(u32 handle, at Rect box, as Rgba color) uses alloc {
+        var none = List<RectPrim>()
+        return placeInner(handle, at: box, as: color, by: List<LabelSpan>().span, to: ref none)
+    }
+
+    /// As `place`, each glyph taking the style of the first `styles` run holding its first byte (plan 012 item 12):
+    /// drawn in the run's `fg` (alpha 0 keeps `color`), struck a second time half a pixel right when `bold`. Appends
+    /// to `bands` its `bg` and underline rectangles, one pair per styled run per line, in device pixels, painted
+    /// under the runs: the fill covers the line, the underline (the run's ink) is an eighteenth of the line height
+    /// thick (a pixel at least), set 0.15 of the line height below the baseline (0.8 of it).
+    public List<GlyphRun> placeStyled(ref List<RectPrim> bands, for u32 handle, at Rect box, as Rgba color,
+                                      by ReadOnlySpan<LabelSpan> styles) uses alloc {
+        return placeInner(handle, at: box, as: color, by: styles, to: ref bands)
+    }
+
+    /// The first `styles` run holding byte `b` that draws something; -1 for none.
+    static i64 styled(ReadOnlySpan<u8> text, by ReadOnlySpan<LabelSpan> styles, at i64 b) {
+        return -1 if b < 0 || b >= text.length
+        for k in 0..styles.length {
+            if b >= styles[k].start && b < styles[k].end {
+                let s = styles[k]
+                return k if s.fg.a > 0 || s.bg.a > 0 || s.bold || s.underline
+            }
+        }
+        return -1
+    }
+
+    List<GlyphRun> placeInner(u32 handle, at Rect box, as Rgba color, by ReadOnlySpan<LabelSpan> styles,
+                             to ref List<RectPrim> bands) uses alloc {
         let h = i64(handle)
         var runs = List<GlyphRun>()
         // Layout rounds each box edge to a whole pixel, so the box can be up to a pixel narrower than the width
@@ -342,6 +388,11 @@ public struct PlatformMeasurer : IMeasurer {
         }
         let lh = paras[h].lineHeight
         let size = u16(paras[h].size * scale + 0.5)
+        // A bold strike's offset, 26.6 device pixels: half a pixel at 13 points.
+        let strike = i32(paras[h].size * scale * 64.0 / 26.0 + 0.5)
+        var i64 spanOpen = -1
+        var i64 spanRow = -1
+        var f64 spanFrom = 0.0
         var i64 row = 0
         var i64 part = 0
         for l in found {
@@ -350,7 +401,8 @@ public struct PlatformMeasurer : IMeasurer {
             }
             let base = paras[h].parts[part].start
             let rtl = paras[h].parts[part].bidi.baseLevel % 2 == 1
-            let baseline = f64(box.y) + f64(row) * lh + lh * 0.8
+            let lineY = f64(box.y) + f64(row) * lh
+            let baseline = lineY + lh * 0.8
             var pen = rtl ? f64(box.x) + f64(box.w) - l.width : f64(box.x)
             row += 1
             if l.hyphenated && rtl {
@@ -383,6 +435,7 @@ public struct PlatformMeasurer : IMeasurer {
                 }
                 var placed = List<PlacedGlyph>()
                 var u16 font = 0
+                var ink = color
                 for k in 0..order.length {
                     let s = order[r.level % 2 == 1 ? order.length - 1 - k : k]
                     let a = rs > paras[h].spans[s].start ? rs : paras[h].spans[s].start
@@ -400,24 +453,56 @@ public struct PlatformMeasurer : IMeasurer {
                         let g = paras[h].glyphs[gi]
                         continue if g.cluster < a || g.cluster >= z
                         continue if paras[h].text[g.cluster] == 0xC2 && paras[h].text[g.cluster + 1] == 0xAD
-                        if placed.length > 0 && g.font != font {
-                            runs.append(GlyphRun { font: font, size: size, color: color, glyphs: move placed })
+                        let st = styled(paras[h].text.span, by: styles, at: g.cluster)
+                        let c = st >= 0 && styles[st].fg.a > 0 ? styles[st].fg : color
+                        if placed.length > 0 && (g.font != font || !(c == ink)) {
+                            runs.append(GlyphRun { font: font, size: size, color: ink, glyphs: move placed })
                             placed = List<PlacedGlyph>()
                         }
                         font = g.font
+                        ink = c
+                        // A styled run's band ends where its glyphs end: at a new style, the line's end or the text's.
+                        closeBand(ref bands, for: spanOpen, by: styles, as: color, from: spanFrom, until: pen, at: lineY, through: lh) if spanOpen >= 0 && !(spanOpen == st && spanRow == row)
+                        spanFrom = pen if !(spanOpen == st && spanRow == row)
+                        spanOpen = st
+                        spanRow = row
                         placed.append(PlacedGlyph { glyph: g.glyph, x: fixed(pen + g.dx), y: fixed(baseline - g.dy) })
+                        placed.append(PlacedGlyph { glyph: g.glyph, x: fixed(pen + g.dx) + strike, y: fixed(baseline - g.dy) }) if st >= 0 && styles[st].bold
                         pen += g.advance
                         pen += l.spacing if paras[h].text[g.cluster] == 32 && gi == paras[h].glyphFirst[g.cluster]
                     }
                 }
                 if placed.length > 0 {
-                    runs.append(GlyphRun { font: font, size: size, color: color, glyphs: move placed })
+                    runs.append(GlyphRun { font: font, size: size, color: ink, glyphs: move placed })
                 }
             }
+            closeBand(ref bands, for: spanOpen, by: styles, as: color, from: spanFrom, until: pen, at: lineY, through: lh) if spanOpen >= 0
+            spanOpen = -1
             runs.append(endRun(h, ellipsis: false, at: pen, by: baseline, as: color)) if l.hyphenated && !rtl
             runs.append(endRun(h, ellipsis: true, at: pen, by: baseline, as: color)) if l.ellipsis && !rtl
         }
         return runs
+    }
+
+    /// Appends the band of styled run `k` (`styled` index) of paragraph `h`: its glyphs drawn from `x0` to `x1` on
+    /// the line at `y`, `lh` high. Its `bg` fill covers the line; its underline, in its ink (`fg`, else `color`), is an
+    /// eighteenth of the line height thick (a pixel at least), set 0.15 of the line height under the baseline (0.8 of it).
+    void closeBand(ref List<RectPrim> bands, for i64 k, by ReadOnlySpan<LabelSpan> styles, as Rgba color, from f64 x0,
+                   until f64 x1, at f64 y, through f64 lh) uses alloc {
+        return if k < 0 || x1 <= x0
+        let s = styles[k]
+        return if !(s.bg.a > 0 || s.underline)
+        let x = i32(x0 + 0.5)
+        let w = i32(x1 + 0.5) - x
+        let edge = Rgba { r: 0, g: 0, b: 0, a: 255 }
+        bands.append(RectPrim { rect: Rect { x: x, y: i32(y + 0.5), w: w, h: i32(lh + 0.5) }, fill: s.bg, radius: 0,
+                                borderWidth: 0, border: edge }) if s.bg.a > 0
+        if s.underline {
+            let t = 1 + i32(lh / 18.0)
+            let uy = y + lh * 0.8 + lh * 0.15
+            bands.append(RectPrim { rect: Rect { x: x, y: i32(uy + 0.5), w: w, h: t }, fill: s.fg.a > 0 ? s.fg : color,
+                                    radius: 0, borderWidth: 0, border: edge })
+        }
     }
 
     /// The hyphen of paragraph `h`, or its ellipsis, as one run with its pen at `x` on `baseline`.

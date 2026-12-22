@@ -36,9 +36,11 @@ menu-show-all = إظهار الكل
 menu-quit = إنهاء { $app }
 menu-edit = تعديل
 menu-window = نافذة
+menu-help = مساعدة
 menu-minimize = تصغير
 menu-zoom = تكبير/تصغير
 menu-bring-all-to-front = إحضار الكل إلى الأمام
+menu-full-screen = ملء الشاشة
 
 ## Tag colours
 
