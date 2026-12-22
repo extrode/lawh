@@ -2,12 +2,12 @@
 
 **Task:** Implement exact sticky table headers and group-aware icon-row layout after owner approval.
 
-**Status:** UNBLOCKED 2026-12-22 — both owner decisions approved (see plan, "Owner decisions"); implementation dispatched to Sol.
+**Status:** UNBLOCKED 2026-12-22 — both owner decisions approved (see plan, "Owner decisions"); Sol (`lead-gpt-qj49`) started before the 3-style revision and builds push-up + on/off; a Claude worker then turns the switch into the 3-style setting. Owner 2026-12-22: use Claude workers (Opus) from now on, Sol/others later.
 
 **From:** work/tasklist.md V3 and `docs/plans/2026-12-21-014-v3-sticky-group-layout.md`
 
 ## Required owner decisions
-1. ~~Approve the public `ICells.groupHeaderCount`/`groupHeaderRow` API plus `GridOrder` boundary getters, preserving legacy `rowKind` behavior when no index is supplied.~~ — **approved 2026-12-22; push-up only, plus a per-grid on/off switch (default on).**
+1. ~~Approve the public `ICells.groupHeaderCount`/`groupHeaderRow` API plus `GridOrder` boundary getters, preserving legacy `rowKind` behavior when no index is supplied.~~ — **approved 2026-12-22; per-grid style push-up (default) / swap / off (owner, revised same day).**
 2. ~~Approve, constrain or defer the O(G) grouped-icon rebuild~~ — **approved by owner 2026-12-22: O(G), unbounded G.**
 
 ## Why blocked

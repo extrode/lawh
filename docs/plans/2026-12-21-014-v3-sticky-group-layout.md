@@ -15,7 +15,10 @@ Implementation is assigned to Sol (GPT); Neon owns design and correctness review
 
 ## Owner decisions (2026-12-22)
 
-1. **Approved:** the boundary API exactly as in item 1 above. Pinned style is **push-up only** (Finder/Mail): the active header stays on top until the next header pushes it out. No instant-swap style. A per-grid on/off switch (default on, like `NSTableView.floatsGroupRows`) lets an app keep the API (for grouped icons) without pinning; off means today's table behavior.
+1. **Approved:** the boundary API exactly as in item 1 above. The app picks a per-grid pinned-header style, all three from `tmp/v3-options/live.html` (revised by the owner the same day):
+   - **push-up** (default; Finder/Mail): the active header stays on top until the next header pushes it out;
+   - **swap**: pinned, but switches to the next header the moment it reaches the top, no push;
+   - **off**: headers scroll away as today (`NSTableView.floatsGroupRows = NO`); the boundary API still drives grouped icons.
 2. **Approved:** O(G) exact grouped-icon prefix rebuild on structural/`iconsPerRow` changes, unbounded G. No cap, no flat fallback.
 
 Mockups the owner reviewed: `tmp/v3-options/index.html`, `tmp/v3-options/live.html` (git-ignored).
