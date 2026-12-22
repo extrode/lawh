@@ -257,6 +257,7 @@ comptime if Target.os is .macos {
     @link(framework: "QuartzCore")
     extern c {
         c_void* kCAGravityTopLeft
+        c_void* kCAGravityBottomLeft
     }
 }
 
@@ -581,6 +582,8 @@ struct NativeHost : IPlatformHost {
     i64 scratch = 0
     i64 kept = 0
     i64 damageBad = 0
+    /// The window's way into full screen, while on it.
+    FullScreenTurn turning = FullScreenTurn {}
     /// When `liveOpen` began (`nativeUptime`): a program that draws nothing for 0.2 s no longer holds the window back.
     f64 liveSince = 0.0
     /// The bounds of the screens' visible frames at the grab: the grabbed edges stop there (`Native.keptOnScreen`).
@@ -713,7 +716,7 @@ struct NativeHost : IPlatformHost {
                 let waiting = sendNext(bitcast<c_void*>(app), sel_registerName(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), u64(0xffffffffffffffff), date: past, mode: mode, dequeue: false)
                 // A size the program was not told yet (an Accessibility resize lands in the run loop, not as an event) is
                 // busy too: an idle written now would answer the driver's `resize` before the program's `resize` event.
-                let size = contentSize()
+                let size = programSize()
                 let untold = size.width != toldWidth || size.height != toldHeight
                 // A tick-wanting program is woken every 0.1 s (the caret's blink): its idle says so.
                 if let line = channel.idle(frames, busy: waiting is not null || queued is not null || untold, blink: ticks || wakeAt > 0.0) {
@@ -1289,10 +1292,26 @@ struct NativeHost : IPlatformHost {
         scrollAt = 0.0
     }
 
+    /// Opens the transaction `commitLive` commits, with no animation of its own, unless one is open.
+    void openLive(ref this) {
+        comptime if Target.os is .macos {
+            return if liveOpen
+            unsafe because "CATransaction's class methods act on this thread's transaction" {
+                let transaction = objc_getClass(c"CATransaction")
+                call0(transaction, sel_registerName(c"begin"))
+                callBool(transaction, sel_registerName(c"setDisableActions:"), flag: true)
+            }
+            liveOpen = true
+            liveSince = nativeUptime()
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
     /// Commits the transaction a live resize's frame change waits in (`liveOpen`); nothing when none is open.
     void commitLive(ref this) {
         comptime if Target.os is .macos {
-            return if !liveOpen
+            return if !liveOpen || turning.holds()
             liveOpen = false
             unsafe because "CATransaction's class methods act on this thread's transaction" {
                 call0(objc_getClass(c"CATransaction"), sel_registerName(c"commit"))
@@ -1640,7 +1659,8 @@ struct NativeHost : IPlatformHost {
                 return PlatformEvent { kind: .resize, x: toldWidth, y: toldHeight, rescale: true }
             }
             animateFrame()
-            let size = contentSize()
+            turnFullScreen()
+            let size = programSize()
             let held = Native.holdsSize(driven, for: posted, as: postedKind == postedResize || postedKind == postedOpen, by: queued is not null)
             if (size.width != toldWidth || size.height != toldHeight) && !held {
                 toldWidth = size.width
@@ -2056,8 +2076,8 @@ struct NativeHost : IPlatformHost {
                     wait = 0.0 if wait < 0.0
                 }
                 // An animated frame change (`animateFrame`) takes a step about every display frame.
-                wait = 0.008 if framing.active() && wait > 0.008
-                let blocks = !ticks && wakeAt == 0.0 && !driven && !channel.on && nativeNow() >= recheckUntil && !framing.active()
+                wait = 0.008 if (framing.active() || turning.active()) && wait > 0.008
+                let blocks = !ticks && wakeAt == 0.0 && !driven && !channel.on && nativeNow() >= recheckUntil && !framing.active() && !turning.active()
                 idler = idleObserver(window, for: input) if blocks && idler == 0
                 let until = blocks ? send0(objc_getClass(c"NSDate"), sel_registerName(c"distantFuture")) : sendDouble(objc_getClass(c"NSDate"), sel_registerName(c"dateWithTimeIntervalSinceNow:"), c_double(wait))
                 let event = sendNext(app, sel_registerName(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), u64(0xffffffffffffffff), date: until, mode: mode, dequeue: true) ?? return idle()
@@ -2268,13 +2288,7 @@ struct NativeHost : IPlatformHost {
                     // that reads on before drawing (it drains queued events first) keeps the one already open: the
                     // window grows when the program has drawn, never ahead of it.
                     commitLive() if liveOpen && nativeUptime() - liveSince > 0.2
-                    if !liveOpen {
-                        let ca = objc_getClass(c"CATransaction")
-                        call0(ca, sel_registerName(c"begin"))
-                        callBool(ca, sel_registerName(c"setDisableActions:"), flag: true)
-                        liveOpen = true
-                        liveSince = nativeUptime()
-                    }
+                    openLive()
                     callRectBool(w, sel_registerName(c"setFrame:display:"), CGRect { x: r.x, y: r.y, w: r.w, h: r.h }, flag: false)
                     liveAt = f64(sendForDouble(last, sel_registerName(c"timestamp")))
                 }
@@ -2962,6 +2976,59 @@ struct NativeHost : IPlatformHost {
         WindowFrames.setOpacity(window, as: alpha)
     }
 
+    /// The size the program draws at: the window's content, or the full-screen size it is about to have.
+    CGSize programSize(ref this) {
+        let real = contentSize()
+        let p = turning.size(PlatformPoint { x: real.width, y: real.height })
+        return CGSize { width: p.x, height: p.y }
+    }
+
+    /// Entering or leaving full screen (window.byn `FullScreenTurn`): begins one asked for, and starts AppKit's
+    /// transition once the program's frame at the size to come is shown.
+    void turnFullScreen(ref this) {
+        comptime if Target.os is .macos {
+            return if window == 0
+            if takeFullScreen(window) && !turning.active() {
+                let now = contentSize()
+                let here = PlatformPoint { x: now.width, y: now.height }
+                if isFullScreen(window) {
+                    let home = turning.home ?? here
+                    turning.home = null
+                    turning.leaving = true
+                    openLive()
+                    turning.begin(home, by: frames, at: nativeUptime())
+                    // AppKit shrinks the window from its bottom left corner: the small frame waits there.
+                    pinContents(bottom: true)
+                } else {
+                    turning.home = here
+                    turning.leaving = false
+                    turning.begin(fullScreenSize(window) ?? here, by: frames, at: nativeUptime())
+                }
+            }
+            return if !turning.active()
+            let real = contentSize()
+            if turning.advance(frames, at: nativeUptime(), by: PlatformPoint { x: real.width, y: real.height }) {
+                startFullScreen(window, flush: !turning.leaving)
+                commitLive()
+            }
+            pinContents(bottom: false) if !turning.active()
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Keeps contents of another size than the layer at its bottom left, or (the usual) at its top left.
+    void pinContents(ref this, bool bottom) {
+        comptime if Target.os is .macos {
+            return if layer == 0
+            unsafe because "the layer is this host's; the names are QuartzCore's constants" {
+                callObj(bitcast<c_void*>(layer), sel_registerName(c"setContentsGravity:"), bottom ? kCAGravityBottomLeft : kCAGravityTopLeft)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
     /// Plays one step of an animated frame change (window.byn `FrameAnimation`): takes a new target AppKit left on
     /// the window, then sets the frame for now in the transaction the program's next frame commits (`liveOpen`), as
     /// `follow` does. `step` then tells the program the new size.
@@ -2984,13 +3051,7 @@ struct NativeHost : IPlatformHost {
                 let was = sendForRect(w, sel_registerName(c"frame"))
                 return if r.x == was.x && r.y == was.y && r.w == was.w && r.h == was.h
                 commitLive() if liveOpen && nativeUptime() - liveSince > 0.2
-                if !liveOpen {
-                    let ca = objc_getClass(c"CATransaction")
-                    call0(ca, sel_registerName(c"begin"))
-                    callBool(ca, sel_registerName(c"setDisableActions:"), flag: true)
-                    liveOpen = true
-                    liveSince = nativeUptime()
-                }
+                openLive()
                 callRectBool(w, sel_registerName(c"setFrame:display:"), CGRect { x: r.x, y: r.y, w: r.w, h: r.h }, flag: false)
             }
         } else {

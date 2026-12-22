@@ -16,11 +16,22 @@ comptime if Target.os is .macos {
     extern c {
         @cName("class_addMethod") bool addSetFrame(c_void* cls, c_void* sel, (c_void*, c_void*, CGRect, bool, bool) -> void imp, cstr types)
         @cName("objc_msgSend") c_double sendDoubleForRect(c_void* receiver, c_void* selector, CGRect rect)
+        @cName("objc_msgSend") NSEdgeInsets sendForInsets(c_void* receiver, c_void* selector)
         @cName("objc_msgSend") c_long sendLongForLong(c_void* receiver, c_void* selector, c_long n)
         @cName("objc_msgSend") c_void*? sendObjMaybe(c_void* receiver, c_void* selector, c_void*? obj)
+        @cName("class_addMethod") bool addActionMethod(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*?) -> void imp, cstr types)
         @cName("class_addMethod") bool addNoteMethod(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*) -> void imp, cstr types)
         @cName("objc_msgSend") void callObserve(c_void* receiver, c_void* selector, c_void* observer, c_void* action, c_void* name, c_void*? object)
     }
+}
+
+/// NSGeometry.h `NSEdgeInsets`.
+@cLayout
+struct NSEdgeInsets {
+    f64 top
+    f64 left
+    f64 bottom
+    f64 right
 }
 
 /// NSWindow.h `NSFloatingWindowLevel` and `NSNormalWindowLevel`.
@@ -67,6 +78,132 @@ const i64 requestInformational = 10
     }
 }
 
+/// `-[LawhWindow toggleFullScreen:]`. AppKit takes the picture its transition grows before the program can draw at the
+/// new size, so an entering window showed its old, small frame in a corner until the end. Entering is left for the host
+/// instead (`FullScreenTurn`): the program draws at the full size first, then `startFullScreen` runs AppKit's own.
+/// Leaving is the same: AppKit crops its picture from the frame's bottom, so a full-size frame showed the wrong lines.
+/// A window not on screen goes straight to AppKit. Accessibility sends it with no sender.
+@exportC("lawh_window_toggle_full_screen") void toggleFullScreenLater(c_void* self, c_void* cmd, c_void*? sender) {
+    comptime if Target.os is .macos {
+        unsafe because "self is a live LawhWindow; the number is retained by the association" {
+            if !sendForBool(self, sel_registerName(c"isVisible")) {
+                callObj(self, sel_registerName(c"lawhToggleFullScreen:"), self)
+                return
+            }
+            objc_setAssociatedObject(self, sel_registerName(c"lawhTurn"), self, c_ulong(0))
+            postIdleMark()
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// AppKit's own `toggleFullScreen:` on `window`; with `flush`, the last frame is sent to the window server first.
+void startFullScreen(i64 window, bool flush) {
+    comptime if Target.os is .macos {
+        unsafe because "window is a live LawhWindow; CATransaction's flush takes nothing" {
+            if flush {
+                call0(objc_getClass(c"CATransaction"), sel_registerName(c"flush"))
+            }
+            let w = bitcast<c_void*>(window)
+            callObj(w, sel_registerName(c"lawhToggleFullScreen:"), w)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Whether `window` is in full screen.
+bool isFullScreen(i64 window) {
+    comptime if Target.os is .macos {
+        unsafe because "window is a live NSWindow" {
+            return (u64(sendForUlong(bitcast<c_void*>(window), sel_registerName(c"styleMask"))) & styleFullScreen) != 0
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Whether `window` was asked to enter or leave full screen (`toggleFullScreenLater`) since the last call.
+bool takeFullScreen(i64 window) {
+    comptime if Target.os is .macos {
+        unsafe because "window is a live NSWindow" {
+            let w = bitcast<c_void*>(window)
+            let key = sel_registerName(c"lawhTurn")
+            return false if objc_getAssociatedObject(w, key) is null
+            objc_setAssociatedObject(w, key, null, c_ulong(0))
+            return true
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// The content size `window` has in full screen: its screen's, less the camera housing's strip. Null with no screen.
+PlatformPoint? fullScreenSize(i64 window) {
+    comptime if Target.os is .macos {
+        unsafe because "window is a live NSWindow" {
+            let screen = sendMaybe(bitcast<c_void*>(window), sel_registerName(c"screen")) ?? return null
+            let f = sendForRect(screen, sel_registerName(c"frame"))
+            let insets = sendForInsets(screen, sel_registerName(c"safeAreaInsets"))
+            return PlatformPoint { x: f.w, y: f.h - insets.top }
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Entering or leaving full screen in two steps: the program is told the size to come and draws it (`.drawing`), then AppKit's
+/// transition runs and the window arrives at that size (`.moving`). Until then `size` answers for the window.
+struct FullScreenTurn {
+    FullScreenStage stage = .none
+    PlatformPoint to = PlatformPoint { x: 0.0, y: 0.0 }
+    /// Leaving: the small frame stays unseen in the open transaction until AppKit's transition has begun, or it would
+    /// flash in the corner of the full screen.
+    bool leaving = false
+    /// The window's size before it entered, for the way back; null when it did not enter this way.
+    PlatformPoint? home = null
+    /// The host's frame count when it began: one more is a frame at `to`.
+    i64 frames = 0
+    /// When the stage gives up: a program that draws nothing does not keep the window out of full screen, and a
+    /// transition AppKit refused does not keep the wrong size.
+    f64 until = 0.0
+
+    bool active() => stage != .none
+
+    /// Whether a frame shown now waits for AppKit's transition.
+    bool holds() => leaving && stage == .drawing
+
+    void begin(ref this, PlatformPoint size, by i64 shown, at f64 now) {
+        stage = .drawing
+        to = size
+        frames = shown
+        until = now + 0.25
+    }
+
+    /// Moves on at time `now`, with `shown` frames shown and the window `real` in size; true when AppKit's transition is to
+    /// start now.
+    bool advance(ref this, i64 shown, at f64 now, by PlatformPoint real) {
+        let arrived = real.x == to.x && real.y == to.y
+        if stage == .drawing && (shown > frames || now >= until || arrived) {
+            stage = .moving
+            until = now + 1.5
+            return true
+        }
+        stage = .none if stage == .moving && (arrived || now >= until)
+        return false
+    }
+
+    /// The size the program is told while the window is `real` in size.
+    PlatformPoint size(PlatformPoint real) => active() ? to : real
+}
+
+enum FullScreenStage {
+    none
+    drawing
+    moving
+}
+
 /// Keeps `input` on `window` (not retained: the content view holds it) and has the window restore it as first
 /// responder after entering and leaving full screen (`restoreInput`).
 void watchFullScreen(i64 window, for i64 input) uses alloc {
@@ -98,6 +235,10 @@ i64 lawhWindowClass() {
             panic("kit.platform: class_addMethod refused setFrame:display:animate:") if !ok
             let restores = addNoteMethod(made, sel_registerName(c"lawhRestoreInput:"), restoreInput, c"v@:@")
             panic("kit.platform: class_addMethod refused lawhRestoreInput:") if !restores
+            let toggle = sel_registerName(c"toggleFullScreen:")
+            let own = mirrorImpOf(objc_getClass(c"NSWindow"), toggle) ?? panic("kit.platform: no toggleFullScreen:")
+            let turns = mirrorAddImp(made, sel_registerName(c"lawhToggleFullScreen:"), own, c"v@:@") && addActionMethod(made, toggle, toggleFullScreenLater, c"v@:@")
+            panic("kit.platform: class_addMethod refused toggleFullScreen:") if !turns
             objc_registerClassPair(made)
             return bitcast<i64>(made)
         }

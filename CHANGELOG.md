@@ -14,6 +14,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Fixed
 - UI tests failed with `over budget` when the Mac was busy: a handler is now charged its cycles at full speed, not the time
   they took at a lowered clock (macOS). The limit stays 12 ms. `HandlerBudget.spin(ms)` makes a slow handler for a test.
+- Entering full screen showed the old, small frame in a corner until the animation ended, and leaving showed the wrong
+  lines. The program now draws at the new size first, and the animation uses that frame (macOS).
 
 ### Added
 - `ui.setTabEdited(tab, to: true)` marks a tab with unsaved changes: a dot where the × is, until the pointer is on the tab,
