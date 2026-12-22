@@ -117,9 +117,17 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   `controls.css` section for `textview`; `styles` asked per laid line; shifting through changes;
   `decorationsChanged`. Tests: a fake highlighter that colors keywords; typing inside a keyword keeps its color
   before the app answers; recolor of all visible lines ≤ 1 ms. Proves R20, R21, L011 and L012 for view parts.
+  - **Done:** all of the above (`textview-look.byn`, `textview-marks.byn`, `tests/control-textview-styles.test.byn`);
+    looks set `color`, `background-color`, `font-weight` (bold is a second strike).
+  - **Left:** `font-style` and `text-decoration` in a look (R20): Lawh's CSS computes neither yet (an `.underline` mark
+    draws a line today); decorations on a line over 16 KB, whose glyphs the view does not paint yet.
 - [ ] T16 Marks: highlights, squiggles, underline, box; ghost text (incl. multi-line) and inlays as inline boxes;
   `inlayClick`. Tests: 460k generated matches cost only visible ones (≤ 1 ms); AXValue, copy and caret moves equal
   with and without ghost and inlays. Proves R22, R23, R24, R38 (headless), L048.
+  - **Done:** highlights, underline, box and squiggles by look; asked per laid line, shifted through edits
+    (`textview-marks.byn`, `tests/control-textview-marks.test.byn`); the 460k matches test (R22, R38 headless).
+  - **Left:** ghost text and inlays as inline boxes, `inlayClick`, the L048 tests (R23, R24). `.ghost` and `.inlay` marks
+    are ignored until then.
 - [ ] T17 Folds: `folds` → hidden rows, chevrons, placeholders, `foldToggle`, nested folds, caret skipping,
   O(log folds) line ↔ row. Proves R27, L048 (folds), L051 with folds.
 

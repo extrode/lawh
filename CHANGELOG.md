@@ -15,6 +15,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - **BREAKING:** a shifted chord is named by its base key: `shift-cmd-]`, before `shift-cmd-}`. Apps that match the old
   names must change them. Under Arabic-AZERTY ⇧⌘D and the U.S. ⇧⌘] now share a name; `PlatformEvent.code` tells them apart.
 ### Added
+- Highlighting in `ui.textView` (asked by Midad; spec 018 T15, T16): `uiFrame(…, as: ref decorations)` paints the app's
+  `ITextDecorations`: `styles` colour the text, `marks` draw highlights (find matches), underlines, squiggles and boxes.
+  Each laid line is asked once; `ui.decorationsChanged(view, from:, until:)` asks again for the lines it names, and edits
+  shift what is kept until then. `ui.textLook(view, "function.method")` gives a look's id: the sheet's
+  `textview::part(token-function-method)`, falling back to `token-function`, then the text. The view's own colours
+  (background, text, caret, selection, current line) now come from the sheet too, so it follows the dark theme.
 - Files the OS asks an app to open (asked by Midad): `EventKind.openFiles`, paths from `PlatformEvent.files`. Finder's
   double click and Open With, a drop on the Dock icon, `open -a`; the files that launch the app too. Command-line files
   stay the program's own arguments and never come twice. Headless step `open:<path>`; `demo/open-files`.
