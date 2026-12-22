@@ -2,6 +2,8 @@
 # what: build imeprobe.swift as a minimal LSUIElement app bundle, $R/bench/bin/imeprobe.app, so `open` starts it
 #       outside the terminal's process tree (selecting an input source from a terminal child brought the terminal forward).
 # use:  imeprobe-app.sh
+# Enable the input method (…Kotoeri.RomajiTyping) before selecting its mode (….Japanese), and read the source back
+# after: keys posted from a terminal child left it at U.S. Keys and AX reads stay on the terminal (Accessibility grant).
 set -euo pipefail
 R="${R:-$HOME/Developer/research/editors}"; app="$R/bench/bin/imeprobe.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS"

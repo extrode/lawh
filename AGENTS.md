@@ -109,6 +109,21 @@ When the whole tasklist is done: summarise it into `CHANGELOG.md` under `## [Unr
 - Lawh builds against a pinned Bayān: **tag `v0.5.7`** (`scripts/install-bayan.sh`). Moving the pin is a deliberate
   commit, made after that version's own tests pass.
 
+## Owner preferences
+
+- **Delegation.** Delegate to Claude workers (Opus `lead`, `builder`; the `-api` variants when the subscription runs
+  low) until told otherwise, not Sol/GPT or others. Never kill running work.
+- **The screen is his.** Screen runs take the owner's mouse and keyboard: ask before any GUI or benchmark session,
+  keep it short, release it after (kill `caffeinate`), and record contested input in `benchmarks/README.md`.
+- **Off-screen by default.** While the owner is at the machine, checks that need a screen run off the visible area
+  (`with-screen.sh --watching`). Demos he asked to watch run on-screen, after asking.
+- **Show, don't name.** When he should look at something, open it in the foreground (`open -a Firefox <file>`) from a
+  path that exists in his checkout (a file merged to `dev` is missing while his tree is on another branch), or a
+  copy in `/tmp`.
+- **Releases.** Tag, push and publish a Lawh release once its checks pass, without asking.
+- **Other machines.** ghosthive (Linux) and the Windows box may be used unattended, carefully: no installs or settings
+  changes beyond the task, close what you open, write down what you touched.
+
 ## Rules
 
 - **Compare against the best.** Every comparison (parity, benchmarks, research) is against the best product in its
