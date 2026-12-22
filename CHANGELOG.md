@@ -14,6 +14,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Fixed
 - UI tests failed with `over budget` when the Mac was busy: a handler is now charged its cycles at full speed, not the time
   they took at a lowered clock (macOS). The limit stays 12 ms. `HandlerBudget.spin(ms)` makes a slow handler for a test.
+- A window entering full screen showed its old, small frame in a corner until the animation ended. The program now draws at
+  the full size first, and the animation starts from that frame (macOS).
 
 ### Changed
 - `ITextDecorations` methods may read the disk (`uses fs`), so an editor can mark find matches in a file it does not hold
