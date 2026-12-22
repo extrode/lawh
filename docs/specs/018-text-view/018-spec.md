@@ -214,7 +214,8 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 
 ### Carets and selections
 - R8 **Selection set.** The view holds the live selections: a list of `Selection`, a primary index, kept sorted,
-  merged when they touch or overlap (Midad's `normalized`), every end on a grapheme boundary (L045). When
+  merged when they overlap or a bare caret touches one; two that only touch stay two, so "select all matches" of
+  `ab` in `abab` replaces each (owner, 2026-12-23), every end on a grapheme boundary (L045). When
   selections merge, the primary is the merged selection that contains the old primary. One selection is the common
   case and costs nothing extra; 10 000 selections are supported.
 - R9 **Changes.** `textChanged`'s changes are sorted and non-overlapping in old coordinates (`TextChange`). With

@@ -16,8 +16,18 @@ sections that apply; drop the empty ones rather than leaving them blank.
   they took at a lowered clock (macOS). The limit stays 12 ms. `HandlerBudget.spin(ms)` makes a slow handler for a test.
 - Entering full screen showed the old, small frame in a corner until the animation ended, and leaving showed the wrong
   lines. The program now draws at the new size first, and the animation uses that frame (macOS).
+- Arabic text: carets, selections and widths drifted from the letters along a run, by about 3 points in 35 letters (macOS).
+- `Ui.addSheet`: an app breakpoint that sorted before the kit's switched rules at the wrong width, and rules that react to
+  hover or a class on a parent could stop updating.
+- Text view: a caret at a fractional place was a point too wide and covered the next letter; ↑ and ↓ along a wrapped line
+  shaped the whole line at every key; a selection joined to a caret took the caret's direction.
+- A node made in a removed canvas's place still counted as a canvas, and a canvas's new size reached the scroll range a
+  frame late.
 
 ### Added
+- `ui.setTabWidth(view, to: 2)` sets a text view's tab width, 1 to 16 spaces.
+- `ui.setPointer(node, to: .hand)` shows a pointer shape over a node; `PointerShape.hand` is new.
+- `Platform.chooseFile(save: false, folders: true)` lets the open panel take folders too.
 - Windows: the whole headless suite builds and passes, and runs before every release (`scripts/windows-check.sh`). Safe
   saving (`kit.io.save`) works there: links are followed, and a replaced file keeps its attributes, access list and
   creation date. `Files.sameVolume` compares real volumes.
@@ -32,6 +42,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Docs: a task's big result, returned in an `Arc`, reaches the UI thread without a copy (`TaskDone`).
 
 ### Changed
+- Text view: two selections that only touch stay two, so replacing every `ab` in `abab` replaces each. A caret touching a
+  selection still joins it.
+- Text view: with wrap on, Home, End, ⌘← and ⌘→ go to the ends of the row on screen, not of the whole line.
 - In a drawn menu the pointer moves the highlight, so only one item is ever lit (it was one for the pointer and one for the
   keyboard).
 - `ITextDecorations` methods may read the disk (`uses fs`), so an editor can mark find matches in a file it does not hold

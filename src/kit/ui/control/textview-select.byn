@@ -3,11 +3,11 @@ import kit.ui.edit
 import kit.ui.node
 import kit.ui.text
 
-// Spec 018 T6: the text view's selection set (R8–R11, L045). The live selections, sorted and merged when they touch or
-// overlap (Midad's `normalized`, touching included), every end on a grapheme boundary, a primary always present.
+// Spec 018 T6: the text view's selection set (R8–R11, L045). The live selections, sorted and merged when they overlap
+// or a bare caret touches another; two selections that only touch stay two (owner, 2026-12-23). Every end on a grapheme boundary, a primary always present.
 //
-// - Normalize: sorted by (start, end), merged when one starts at or before the last one's end; the merged selection
-//   keeps the direction of the first, and the primary is the merged selection holding the old primary (R8).
+// - Normalize: sorted by (start, end), merged when one starts before the last one's end, or at it when either is a caret; the merged
+//   selection keeps the direction of the first that is not a caret, and the primary is the merged selection holding the old primary (R8).
 // - Map through changes (R9): one pass over the sorted changes and the sorted ends. An end before a change is unchanged,
 //   one after it shifts; an end at an insertion point (a pure insertion's `start`, or a replacement's `oldUntil`) or
 //   strictly inside a replaced range goes to the change's new start (it stays before the new text). A selection whose
@@ -94,6 +94,10 @@ public struct TextSelections {
     u64 keptRevision = 0
     LaidLine laidKept = LaidLine { start: 0, until: 0, baseLevel: 0, clusters: List<TextCluster>(), runs: List<TextRun>(), pieces: List<TextPiece>(), glyphs: List<LaidGlyph>(), boxes: List<TextInlineBox>(), width: 0.0, logical: List<i64>() }
     i64 laidLine = -1
+    // What `laidKept` was laid with.
+    f64 laidSize = 0.0
+    string laidFamily = ""
+    i64 laidTab = 0
 
     /// One caret at `offset`.
     public static TextSelections caret(at i64 offset) uses alloc {
@@ -114,21 +118,28 @@ public struct TextSelections {
     public static i64 low(Selection s) => s.anchor < s.head ? s.anchor : s.head
     public static i64 high(Selection s) => s.anchor < s.head ? s.head : s.anchor
 
-    /// Whether the set is valid by L045 except for grapheme boundaries: non-empty, sorted, none overlapping or
-    /// touching, the primary inside it, every end in `[0, length]`.
+    /// Whether the set is valid by L045 except for grapheme boundaries: non-empty, sorted, none overlapping
+    /// and no caret touching another, the primary inside it, every end in `[0, length]`.
     public bool isValid(i64 length) {
         return false if items.length == 0 || primary < 0 || primary >= items.length
         for i in 0..items.length {
             let s = items[i]
             return false if s.anchor < 0 || s.head < 0 || s.anchor > length || s.head > length
-            return false if i > 0 && TextSelections.low(s) <= TextSelections.high(items[i - 1])
+            return false if i > 0 && TextSelections.joins(items[i - 1], to: s)
         }
         return true
     }
 
     // ---- normalize (R8) ----
 
-    /// Sorts by (start, end) and merges selections that touch or overlap; the primary becomes the merged selection
+    /// Whether `next`, sorted after `last`, is one selection with it: they overlap, or touch and one is a bare caret.
+    static bool joins(Selection last, to Selection next) {
+        let s = TextSelections.low(next)
+        let e = TextSelections.high(last)
+        return s < e || (s == e && (next.anchor == next.head || last.anchor == last.head))
+    }
+
+    /// Sorts by (start, end) and merges selections that `joins` says are one; the primary becomes the merged selection
     /// holding it. An empty set becomes a caret at 0.
     public void normalize(ref this) uses alloc {
         if items.length == 0 {
@@ -146,11 +157,11 @@ public struct TextSelections {
         for k in 0..order.length {
             let x = items[order[k]]
             let last = merged.length - 1
-            if last >= 0 && TextSelections.low(x) <= TextSelections.high(merged[last]) {
+            if last >= 0 && TextSelections.joins(merged[last], to: x) {
                 let m = merged[last]
                 let s = TextSelections.low(m)
                 let e = TextSelections.high(x) > TextSelections.high(m) ? TextSelections.high(x) : TextSelections.high(m)
-                let reversed = m.head < m.anchor
+                let reversed = m.head == m.anchor ? x.head < x.anchor : m.head < m.anchor
                 let head = reversed ? s : e
                 let goal = m.head == head ? m.goalX : (x.head == head ? x.goalX : -1.0)
                 let aff = m.head == head ? m.affinity : x.affinity
@@ -211,6 +222,7 @@ public struct TextSelections {
     /// Takes `list` as the selections, `main` the primary's index in it (setSelections, `after`): ends clamped to the
     /// text and rounded down to a grapheme boundary, then normalized.
     public void set(ref this, to List<Selection> list, at i64 main, through dyn ref ITextViewSource source) uses alloc, fs {
+        forget()
         items = list.copy()
         primary = main
         snap(through: source)
@@ -218,7 +230,6 @@ public struct TextSelections {
 
     /// Clamps every end to `[0, length]`, rounds it down to a grapheme boundary and normalizes.
     public void snap(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
-        forget()
         let n = source.length(view)
         var line = TvLine {}
         for i in 0..items.length {
@@ -393,8 +404,9 @@ public struct TextSelections {
     /// `c` is not a move or nothing changed. Up, down and the page moves keep each caret's goal x; any other command
     /// clears it.
     public bool run(ref this, EditCommand c, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+        // The line laid by the last move is kept: ↓ along a long wrapped line shapes it once (`need` and `needLayout`
+        // see a new revision or font).
         return false unless TextSelections.isMove(c)
-        forget()
         let n = source.length(view)
         let before = items.copy()
         let wasPrimary = primary
@@ -435,6 +447,16 @@ public struct TextSelections {
         let hi = TextSelections.high(s)
         let has = lo != hi
         let h = s.head
+        if wrapWidth > 0.0 {
+            // On a wrapped line these four go to the display row's ends (R10); the paragraph commands to the line's.
+            switch c {
+                case .moveToBeginningOfLine: return rowEdge(s, start: true, extend: false, through: source, as: shaper)
+                case .moveToBeginningOfLineAndModifySelection: return rowEdge(s, start: true, extend: true, through: source, as: shaper)
+                case .moveToEndOfLine: return rowEdge(s, start: false, extend: false, through: source, as: shaper)
+                case .moveToEndOfLineAndModifySelection: return rowEdge(s, start: false, extend: true, through: source, as: shaper)
+                default: let _ = 0
+            }
+        }
         switch c {
             case .moveLeft: return visual(s, left: true, extend: false, through: source, as: shaper)
             case .moveLeftAndModifySelection: return visual(s, left: true, extend: true, through: source, as: shaper)
@@ -792,9 +814,12 @@ public struct TextSelections {
     /// Lays line `i` with `shaper` into `laidKept` unless it is there.
     void needLayout(ref this, i64 i, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         need(i, through: source)
-        if laidLine != i {
+        if laidLine != i || laidSize != size || laidTab != tabWidth || laidFamily != family {
             laidKept = TextSelections.lay(kept.bytes.span[0..(kept.end - kept.start)], at: kept.start, by: size, for: tabWidth, through: shaper, family: family)
             laidLine = i
+            laidSize = size
+            laidTab = tabWidth
+            laidFamily = family
         }
     }
 
@@ -946,8 +971,19 @@ public struct TextSelections {
         // its end at the run's far side in memory, though the run's start is the visual right end (and a tab, being
         // neutral, hid that). Right-to-left lines run the other way.
         let rtl = laidKept.baseLevel % 2 == 1
+        return rowEdge(s, start: left != rtl, extend: extend, through: source, as: shaper) if wrapWidth > 0.0
         let at = left != rtl ? laidKept.start : laidKept.until
         return Selection { anchor: extend ? s.anchor : at, head: at }
+    }
+
+    /// The start (or end) in memory of the display row the caret is on; not extending, a selection's near end's row.
+    Selection rowEdge(ref this, Selection s, bool start, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+        let has = s.anchor != s.head
+        let from = extend || !has ? s : TextSelections.placed(start ? TextSelections.low(s) : TextSelections.high(s))
+        let w = wrapLine(source.lineOf(view, at: from.head), through: source, as: shaper)
+        let at = TextStop { offset: from.head, affinity: from.affinity }
+        let to = start ? w.home(at) : w.end(at)
+        return Selection { anchor: extend ? s.anchor : to.offset, head: to.offset, affinity: to.affinity }
     }
 
     /// `by` lines up (negative) or down at the caret's goal x, set from the caret on the first of a run; above the
