@@ -139,6 +139,7 @@ Rules for this file:
   `pmset -g assertions`, `pmset -g log | grep "Display is turned"` & the lock; wrap in `caffeinate -dimsu`.
 - AXWindows omits windows on other Spaces: "0 nodes" in a driver timeout = someone switched desktops mid-run. Off-screen
   windows join all Spaces for this. Switches: `log show`, process Dock, "finished animating".
+- Release gates run the suite with `LAWH_OFFSCREEN` set: before a release, run it once under `with-screen.sh --watching`, not only bare.
 - A `runModal` panel can't be driven w/ the display asleep: keys posted to the pid reach an NSAlert, not a save panel
   (remote view service). `CGWindowListCopyWindowInfo` by pid shows what's on screen when AX shows nothing.
 - Off-screen (`--watching`): `beginSheet:` moves the parent on-screen, a titled child brings one on, `runModal` centres,
