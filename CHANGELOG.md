@@ -11,9 +11,18 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-22
+
+0.3.0 is about the text view and daily use. An editor can now highlight, scroll, copy huge selections and show find
+marks in `ui.textView`; the grid gets icon view, group headers and VoiceOver; apps receive the files Finder opens and
+keep a file's metadata when they save. The macOS half of the text view's VoiceOver support is not in yet. Still a macOS
+developer preview: the API can change in any 0.x release. Needs Bayān v0.5.7.
+
+### Breaking and behavior changes
 - **BREAKING:** `ITextViewSource` methods may now `uses fs` (a rope that reads files by reference, Midad A8), so `uiFrame`/`uiHandle` and the text-view calls through them `uses fs`: apps with a text view declare `uses fs` on their frame and handle functions.
 - **BREAKING:** a shifted chord is named by its base key: `shift-cmd-]`, before `shift-cmd-}`. Apps that match the old
   names must change them. Under Arabic-AZERTY ⇧⌘D and the U.S. ⇧⌘] now share a name; `PlatformEvent.code` tells them apart.
+
 ### Added
 - `TextEditRequest.command`: for a delete, the command that asked (backward, forward, word, line), so an app can group
   undo by it (asked by Midad).
