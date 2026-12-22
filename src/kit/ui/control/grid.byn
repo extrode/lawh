@@ -35,6 +35,11 @@ public interface ICells {
     /// Whether the row is data or a group header (R27).
     RowKind rowKind(NodeId grid, at i64 row) => RowKind.data
 
+    /// An optional index of all group headers, in strictly increasing view-row order. Zero keeps legacy layout.
+    /// An out-of-range, unordered or non-group entry disables the index until the next structural notification.
+    i64 groupHeaderCount(NodeId grid) => 0
+    i64 groupHeaderRow(NodeId grid, at i64 index) => -1
+
     /// The row's depth in a tree (R59): 0 at the top level. The app keeps the flat visible order, as with sort (R18).
     i32 depth(NodeId grid, at i64 row) => 0
 
@@ -240,6 +245,22 @@ struct UiGrid {
     f64 iconLabelHeight = 0.0
     /// Whether the header row shows (`setGridHeader`).
     bool headerShown = true
+    bool stickyGroups = true
+    bool groupsDirty = true
+    List<i64> headers = List<i64>()
+    Arc<GridIconGroups>? iconGroups = null
+    i64 prefixRows = -1
+    i64 prefixPer = 0
+    i64 groupRevision = 0
+    NodeId? pinnedBand = null
+    i64 pinnedSource = -1
+    string pinnedText = ""
+    GridRunCache pinnedRuns = GridRunCache { capacity: 1 }
+    i64 pinnedRun = -1
+    i64 pinnedRevision = 0
+    i64 pinnedPainted = -1
+    Rect pinnedRect = Rect { x: 0, y: 0, w: 0, h: 0 }
+    f64 pinnedPaintedY = 0.0
     i64 frozenRows = 0
     i64 frozenColumns = 0
     f64 rowHeight = 0.0
@@ -291,6 +312,8 @@ struct UiGrid {
     /// points, the tooltip `ICells.tooltip` gave for it and whether it was asked yet.
     i64 tipRow = -1
     i64 tipCol = -1
+    f64 hoverX = -1.0
+    f64 hoverY = -1.0
     f64 tipX = 0.0
     f64 tipY = 0.0
     string tipText = ""
@@ -324,6 +347,38 @@ struct UiGrid {
     /// Brings the window to `now` (device pixels, the content box at `at`), shaping the titles and the ellipsis
     /// first when `names` (the resolved titles) are given; marks the bands for paint when the window or the geometry
     /// moved.
+    bool isGroup(i64 row) {
+        return window.holdsGroup(row) if headers.length == 0
+        let end = gridGroupAfter(headers.span, at: row)
+        return end > 0 && headers[end - 1] == row
+    }
+
+    void excludeIconHeaders(ref this, from i64 a, until i64 b, for GridShape g) uses alloc {
+        return if mode != .icons || headers.length == 0
+        GridSelect.excludeHeaders(ref selection, from: a, until: b, at: headers.span, for: g)
+    }
+
+    /// Retain the pinned header independently of the window ring, including when its row is far offscreen.
+    void fillPinned(ref this, i64 row, through dyn ref ICells cells, as dyn ref ITextShaper sh) uses alloc, console, suspend {
+        return if row < 0
+        if pinnedSource == row && pinnedRun >= 0 {
+            let st = pinnedRuns.entries[pinnedRun].style
+            return if st.size == window.font.size && st.rtl == window.font.rtl
+        }
+        if window.holdsGroup(row) {
+            pinnedText = window.groupText(row).copy()
+        } else {
+            let title = cells.text(id, at: row, for: 0)
+            pinnedText = title.copy()
+            window.texts += 1
+        }
+        pinnedRuns.epoch += 1
+        pinnedRun = pinnedRuns.run(pinnedText.bytes, as: window.font, by: sh)
+        pinnedSource = row
+        pinnedRevision += 1
+        dirty = true
+    }
+
     void fill(ref this, move GridGeometry now, through dyn ref ICells cells, at Rect at, by f64 scale, from ReadOnlySpan<string> names,
               as dyn ref ITextShaper sh) uses alloc, console, suspend {
         window.grid = id
@@ -362,12 +417,18 @@ struct UiGrid {
         var g = move now
         let before = window.texts
         let worked = window.frame(ref g, by: lanes.span, through: cells, as: sh)
+        fillPinned(g.pinnedRow, through: cells, as: sh)
         let moved = !(at == box) || g.offsetBlock != geo.offsetBlock || g.offsetInline != geo.offsetInline
             || g.width != geo.width || g.height != geo.height || g.frozenRows != geo.frozenRows
             || g.frozenColumns != geo.frozenColumns || g.rowCount != geo.rowCount || g.rtl != geo.rtl
+            || g.pinnedRow != geo.pinnedRow || g.pinnedY != geo.pinnedY || g.groupRevision != geo.groupRevision || g.indexedTable != geo.indexedTable
         dirty = dirty || worked || moved
+        let retestHover = moved && (g.pinnedRow >= 0 || geo.pinnedRow >= 0 || g.iconGroups is not null)
         box = at
         geo = move g
+        if retestHover {
+            let _ = hover(at: hoverX, by: hoverY)
+        }
         frameTexts = window.texts - before
     }
 
@@ -418,6 +479,7 @@ struct UiGrid {
         let same = cols.length == columns.length
         columns = move cols
         if !same {
+            groupsDirty = true
             order.clear()
             for i in 0..columns.length {
                 order.append(i)
@@ -435,6 +497,8 @@ struct UiGrid {
         return if delta == 0
         // A tree's rows come and go under a row expanded or collapsed (R59): its triangle is asked again.
         window.rowsFrom(window.tree && index > 0 ? index - 1 : index)
+        groupsDirty = true
+        pinnedSource = -1 if pinnedSource >= index
         let n = rowCount + delta
         rowCount = n < 0 ? 0 : n
         let g = GridShape { mode: mode, rows: rowCount, cols: order.length, rtl: geo.rtl }
@@ -447,9 +511,11 @@ struct UiGrid {
     /// Sets the hovered row (and in `.cells` mode column) to the cell under content point (`x`, `y`), device pixels
     /// from the grid's content box; true when it changed. The paint damages the old and new rows or cells only (R6).
     bool hover(ref this, at f64 x, by f64 y) {
+        hoverX = x
+        hoverY = y
         let h = geo.hit(x, at: y)
         let row = h.kind == .cell ? h.row : i64(-1)
-        let tc = h.kind == .cell && h.col >= 0 && h.col < order.length ? order[h.col] : i64(-1)
+        let tc = geo.isOverlayGroup(h.row) ? i64(0) : (h.kind == .cell && h.col >= 0 && h.col < order.length ? order[h.col] : i64(-1))
         if row != tipRow || tc != tipCol {
             tipRow = row
             tipCol = row < 0 ? i64(-1) : tc
@@ -549,7 +615,10 @@ void uiGridGroupSelectionOne<C>(ref Ui ui, at i64 k, to ref Platform p, for ref 
     ui.grids[k].groupNavCursor = false
     let active = ui.grids[k].selection.active
     return if active.row < 0 || active.row >= ui.grids[k].rowCount
-    if cells.rowKind(ui.grids[k].id, at: active.row) == RowKind.data {
+    let indexed = ui.grids[k].headers.length > 0
+    let isData = indexed ? gridGroupData(ui.grids[k].headers.span, at: active.row, by: 1) == active.row
+        : cells.rowKind(ui.grids[k].id, at: active.row) == RowKind.data
+    if isData {
         uiGridSelected(ref ui, at: k, to: ref p) if post
         ui.grids[k].groupNavPending = false
         return
@@ -557,23 +626,17 @@ void uiGridGroupSelectionOne<C>(ref Ui ui, at i64 k, to ref Platform p, for ref 
     let g = uiGridShape(ref ui, at: k)
     let dir = ui.grids[k].groupNavDir < 0 ? i64(-1) : i64(1)
     var target = i64(-1)
-    var r = active.row + dir
-    while r >= 0 && r < ui.grids[k].rowCount {
-        if cells.rowKind(ui.grids[k].id, at: r) == RowKind.data {
-            target = r
-            break
+    if indexed {
+        target = gridGroupData(ui.grids[k].headers.span, at: active.row, by: dir)
+        if target < 0 || target >= g.rows {
+            target = gridGroupData(ui.grids[k].headers.span, at: active.row, by: -dir)
         }
-        r += dir
-    }
-    // At an edge, use the nearest data row on the other side rather than leaving the active row on a header.
-    if target < 0 {
-        r = active.row - dir
-        while r >= 0 && r < ui.grids[k].rowCount {
-            if cells.rowKind(ui.grids[k].id, at: r) == RowKind.data {
-                target = r
-                break
-            }
-            r -= dir
+        target = -1 if target >= g.rows
+    } else {
+        // The legacy source has no index. Keep its existing event-driven rowKind correction.
+        target = uiGridLegacyData(ref cells, for: ui.grids[k].id, from: active.row + dir, by: dir, until: g.rows)
+        if target < 0 {
+            target = uiGridLegacyData(ref cells, for: ui.grids[k].id, from: active.row - dir, by: -dir, until: g.rows)
         }
     }
     if target < 0 {
@@ -595,11 +658,20 @@ void uiGridGroupSelectionOne<C>(ref Ui ui, at i64 k, to ref Platform p, for ref 
         ui.grids[k].selection.active = cell
         ui.grids[k].selection.anchor = cell
     } else {
-        changed = ui.grids[k].groupNavShift ? GridSelect.extend(ref ui.grids[k].selection, to: cell, for: g)
+        changed = ui.grids[k].groupNavShift ? uiGridExtend(ref ui, at: k, to: cell, for: g)
             : GridSelect.click(ref ui.grids[k].selection, at: cell, for: g)
     }
     uiGridSelected(ref ui, at: k, to: ref p) if changed || post
     ui.grids[k].groupNavPending = false
+}
+
+i64 uiGridLegacyData<C>(ref C cells, for NodeId id, from i64 start, by i64 dir, until i64 rows) where C : ICells {
+    var r = start
+    while r >= 0 && r < rows {
+        return r if cells.rowKind(id, at: r) == .data
+        r += dir
+    }
+    return -1
 }
 
 /// The band order of `UiGrid.bands`: header, corner, frozen rows, frozen columns, body.
@@ -666,13 +738,26 @@ void uiGridCounts<C>(ref Ui ui, for ref C cells) where C : ICells uses alloc {
         let rows = cells.rowCount(id)
         let changed = rows != ui.grids[k].rowCount
         ui.grids[k].rowCount = rows
-        ui.grids[k].columnCount = cells.columnCount(id)
+        let columns = cells.columnCount(id)
+        ui.grids[k].groupsDirty = true if columns != ui.grids[k].columnCount
+        ui.grids[k].columnCount = columns
         if changed {
             // R14: the selection is held to the new count (`gridReset`, a load).
             ui.grids[k].groupNavPending = true
+            ui.grids[k].groupsDirty = true
+            ui.grids[k].pinnedSource = -1
             let g = uiGridShape(ref ui, at: k)
             GridSelect.clamp(ref ui.grids[k].selection, for: g)
             ui.grids[k].dirty = true
+        }
+        if ui.grids[k].groupsDirty {
+            uiGridReadGroups(ref ui, at: k, for: ref cells)
+        }
+        if ui.grids[k].pinnedBand is null && ui.grids[k].stickyGroups && ui.grids[k].mode != .icons && ui.grids[k].headers.length > 0 {
+            // After the five bands and before the bars. It paints in window coordinates and never takes hits.
+            let band = ui.table.insert(.generic, to: id, at: ui.grids[k].bands.length + 1) catch panic("grid is gone")
+            ui.restyleChildren(id)
+            ui.grids[k].pinnedBand = band
         }
         // The selection draws in the focused colour only while focus is in the grid.
         let focused = ui.contains(id, by: ui.focused)
@@ -680,6 +765,42 @@ void uiGridCounts<C>(ref Ui ui, for ref C cells) where C : ICells uses alloc {
             ui.grids[k].state.focused = focused
             ui.grids[k].dirty = true
         }
+    }
+}
+
+/// Read the optional boundary index only after a structural notification. Reject it as a unit when malformed.
+void uiGridReadGroups<C>(ref Ui ui, at i64 k, for ref C cells) where C : ICells uses alloc {
+    let id = ui.grids[k].id
+    let count = cells.groupHeaderCount(id)
+    let rows = ui.grids[k].rowCount
+    var next = List<i64>()
+    var same = count >= 0 && count <= rows && count == ui.grids[k].headers.length
+    var prev = i64(-1)
+    if count > 0 && count <= rows {
+        for i in 0..count {
+            let row = cells.groupHeaderRow(id, at: i)
+            if row <= prev || row >= rows || cells.rowKind(id, at: row) != .group {
+                next.clear()
+                same = false
+                break
+            }
+            next.append(row)
+            same = same && row == ui.grids[k].headers[i]
+            prev = row
+        }
+    }
+    ui.grids[k].groupsDirty = false
+    if !same && (next.length > 0 || ui.grids[k].headers.length > 0) {
+        ui.grids[k].headers = next.take()
+        ui.grids[k].prefixRows = -1
+        ui.grids[k].pinnedSource = -1
+        ui.grids[k].groupNavPending = true
+        ui.grids[k].window.reset()
+    }
+    // Mode conversion can carry table ranges across headers even when the new boundary list is identical.
+    if ui.grids[k].mode == .icons && ui.grids[k].headers.length > 0 {
+        let g = uiGridShape(ref ui, at: k)
+        ui.grids[k].excludeIconHeaders(from: 0, until: g.rows, for: g)
     }
 }
 
@@ -757,13 +878,6 @@ void uiGridBind<C>(ref Ui ui, to ref Platform p, for ref C cells) where C : ICel
     var sh = uiShaperFrom(ref ui, through: ref p)
     for k in 0..ui.grids.length {
         uiGridLookRead(ref ui, at: k)
-        continue if ui.grids[k].tipAsked
-        ui.grids[k].tipAsked = true
-        let tip = cells.tooltip(ui.grids[k].id, at: ui.grids[k].tipRow, for: ui.grids[k].tipCol)
-        // Copied: a string a `ref this` interface method returns may borrow the cells.
-        ui.grids[k].tipText = tip.copy()
-        continue if ui.grids[k].tipText == ""
-        uiTipGridArm(ref ui, at: k, to: ref p)
     }
     for k in 0..ui.grids.length {
         // Inline, not a free function taking `ref ui` and the shaper: the checker would take `ui` to keep it.
@@ -779,6 +893,15 @@ void uiGridBind<C>(ref Ui ui, to ref Platform p, for ref C cells) where C : ICel
         }
     }
     uiShaperBack(move sh, to: ref ui, through: ref p)
+    for k in 0..ui.grids.length {
+        continue if ui.grids[k].tipAsked
+        ui.grids[k].tipAsked = true
+        let tip = cells.tooltip(ui.grids[k].id, at: ui.grids[k].tipRow, for: ui.grids[k].tipCol)
+        // Copied: a string a `ref this` interface method returns may borrow the cells.
+        ui.grids[k].tipText = tip.copy()
+        continue if ui.grids[k].tipText == ""
+        uiTipGridArm(ref ui, at: k, to: ref p)
+    }
     ui.reportBudget(to: ref p)
     ui.budget.resume("frame", at: .layout, by: ran)
     for k in 0..ui.grids.length {
@@ -831,6 +954,15 @@ bool uiGridReveal(ref Ui ui, at i64 k) uses alloc {
     let targetRow = geo.iconSize > 0.0 ? geo.iconRow(c.row) : c.row
     if targetRow >= kr && targetRow < geo.rowCount {
         nb = uiListReveal(ob, by: geo.height - geo.frozenHeight() - uiGridRingRoomOf(geo), for: targetRow - kr, at: geo.rowHeight)
+        if geo.pinnedRow == targetRow {
+            nb = ob
+        } else if geo.iconSize <= 0.0 && ui.grids[k].stickyGroups && ui.grids[k].headers.length > 0 {
+            let pin = uiGridPinned(geo, at: nb, by: ui.grids[k].headers.span)
+            let top = f64(targetRow - kr) * geo.rowHeight
+            if pin.row >= 0 && pin.row != targetRow && top - nb < pin.y + geo.rowHeight - geo.frozenHeight() {
+                nb = top - geo.rowHeight
+            }
+        }
     }
     var ni = oi
     let n = geo.columns()
@@ -870,6 +1002,9 @@ bool uiGridPlace(ref Ui ui, at i64 k) uses alloc {
     changed = uiGridStyle(ref ui, for: id, to: g, as: gw) || changed
     var geo = uiGridGeometry(ref ui, at: k, by: 1.0)
     geo.rtl = false
+    if let pinned = ui.grids[k].pinnedBand {
+        changed = uiGridBox(ref ui, for: pinned, at: 0.0, by: 0.0, as: 0.0, to: 0.0) || changed
+    }
     let cw = ui.pipeline.layout.style(content)
     var c = cw
     c.position = .relative
@@ -965,16 +1100,60 @@ GridGeometry uiGridGeometry(ref Ui ui, at i64 k, by f64 scale) uses alloc {
         geo.offsetInline = 0.0
         geo.rowHeight = geo.iconCellHeight()
         // In icon view, rowCount is the number of icon rows (each containing multiple model rows)
+        // Use one canonical calculation at every scale; otherwise rounding at a wrap boundary can alternate the
+        // prefix cache between points (layout/AX) and device pixels (paint).
+        let size = ui.grids[k].iconSize > 0.0 ? ui.grids[k].iconSize : ui.grids[k].rowHeight
+        let gap = ui.grids[k].iconSpacingHorizontal
+        if ui.grids[k].headers.length > 0 {
+            geo.packedColumns = gridIconColumns(f64(pad.w) / f, by: size, at: gap)
+        }
         let perRow = geo.iconsPerRow()
-        if perRow > 0 {
-            geo.rowCount = (geo.modelRowCount + perRow - 1) / perRow
+        geo.rowCount = gridIconLines(geo.modelRowCount, by: perRow)
+        if ui.grids[k].headers.length > 0 {
+            if ui.grids[k].prefixRows != geo.modelRowCount || ui.grids[k].prefixPer != perRow {
+                let groups = GridIconGroups.build(ui.grids[k].headers.span, for: geo.modelRowCount, by: perRow)
+                ui.grids[k].iconGroups = Arc(move groups)
+                ui.grids[k].prefixRows = geo.modelRowCount
+                ui.grids[k].prefixPer = perRow
+                ui.grids[k].groupRevision += 1
+            }
+            if let groups = ui.grids[k].iconGroups {
+                geo.iconGroups = groups.share()
+                geo.rowCount = groups.value.visualCount
+                geo.groupRevision = ui.grids[k].groupRevision
+            }
+        } else {
+            ui.grids[k].iconGroups = null
         }
     }
     // The rows end above the horizontal bar's room when the columns scroll sideways, so a revealed row is whole above
     // the bar and no row paints under or below it.
     geo.height = geo.height - uiGridBarRoom(geo, by: scale)
     geo.height = 0.0 if geo.height < 0.0
+    if geo.iconSize <= 0.0 && ui.grids[k].stickyGroups && ui.grids[k].headers.length > 0 {
+        geo.indexedTable = true
+        let pinned = uiGridPinned(geo, at: geo.offsetBlock, by: ui.grids[k].headers.span)
+        geo.pinnedRow = pinned.row
+        geo.pinnedY = pinned.y
+    }
     return geo
+}
+
+/// The active scrolling header and its pushed-up top. Frozen rows never produce a second copy in the body.
+(i64 row, f64 y) uiGridPinned(GridGeometry geo, at f64 offset, by ReadOnlySpan<i64> headers) {
+    return (-1, 0.0) if geo.rowHeight <= 0.0 || geo.height <= geo.frozenHeight()
+    let frozen = geo.frozenRows < geo.rowCount ? geo.frozenRows : geo.rowCount
+    var next = i64(0)
+    var hi = headers.length
+    while next < hi {
+        let mid = next + (hi - next) / 2
+        if f64(headers[mid] - frozen) * geo.rowHeight <= offset { next = mid + 1 } else { hi = mid }
+    }
+    return (-1, 0.0) if next == 0
+    let row = headers[next - 1]
+    return (-1, 0.0) if row < frozen
+    let push = next < headers.length ? f64(headers[next] - frozen - 1) * geo.rowHeight - offset : 0.0
+    return (row, geo.frozenHeight() + (push < 0.0 ? push : 0.0))
 }
 
 /// View row `row` of grid `grid` in window points (`Ui.rowRect`); null for no grid or a row out of range.
@@ -985,6 +1164,10 @@ PlatformRect? uiGridRowRect(ref Ui ui, for NodeId grid, at i64 row) uses alloc {
         let geo = uiGridGeometry(ref ui, at: k, by: 1.0)
         return null if row < 0 || row >= geo.modelRowCount
         let pad = ui.box(grid)
+        if geo.isOverlayGroup(row) {
+            let strip = row == geo.pinnedRow ? geo.pinnedStrip() : geo.iconGroupStrip(geo.iconRow(row))
+            return PlatformRect { x: f64(pad.x) / f + strip.x, y: f64(pad.y) / f + strip.y, w: strip.w, h: strip.h }
+        }
         if geo.iconSize > 0.0 {
             let iconBox = geo.iconRect(geo.iconRow(row), at: geo.iconColumn(row))
             return PlatformRect { x: f64(pad.x) / f + iconBox.x, y: f64(pad.y) / f + iconBox.y,
@@ -1047,6 +1230,33 @@ void uiGridPaint(ref Ui ui, at i64 k) uses alloc {
         ui.setNodePaint(b, to: move bi)
         ui.setNodePaint(t, to: move ti)
     }
+    if ui.grids[k].framePainted {
+        uiGridPaintPinned(ref ui, at: k)
+    }
+}
+
+void uiGridPaintPinned(ref Ui ui, at i64 k) uses alloc {
+    let band = ui.grids[k].pinnedBand ?? return
+    let r = GridPaint.pixels(ui.grids[k].geo.pinnedStrip(), at: ui.grids[k].box)
+    let run = ui.grids[k].pinnedRun
+    let revision = ui.grids[k].pinnedRevision
+    let y = ui.grids[k].geo.pinnedY
+    let old = ui.grids[k].pinnedRect
+    return if r.isEmpty && old.isEmpty
+    var bp = GridPaint.input(r, as: GridPaint.clear())
+    if !r.isEmpty && run >= 0 {
+        bp = GridPaint.pinned(ui.grids[k].pinnedRuns.entries[run], through: ui.grids[k].geo, as: ui.grids[k].look,
+                              from: ui.grids[k].state, at: ui.grids[k].box)
+    }
+    ui.setNodePaint(band, to: move bp)
+    if !r.isEmpty && old == r && (revision != ui.grids[k].pinnedPainted || y != ui.grids[k].pinnedPaintedY) {
+        var damage = List<Rect>()
+        damage.append(r)
+        ui.setNodeDamage(band, to: move damage)
+    }
+    ui.grids[k].pinnedRect = r
+    ui.grids[k].pinnedPainted = revision
+    ui.grids[k].pinnedPaintedY = y
 }
 
 /// Whether `a` and `b` place every band and cell alike: all but the row count, which moves no painted pixel by itself.
@@ -1054,7 +1264,8 @@ bool uiGridSameGeometry(GridGeometry a, as GridGeometry b) {
     return false if a.width != b.width || a.height != b.height || a.headerHeight != b.headerHeight
         || a.rowHeight != b.rowHeight || a.gutter != b.gutter || a.lead != b.lead || a.frozenRows != b.frozenRows
         || a.frozenColumns != b.frozenColumns || a.offsetInline != b.offsetInline || a.offsetBlock != b.offsetBlock
-        || a.rtl != b.rtl || a.edges.length != b.edges.length
+        || a.rtl != b.rtl || a.edges.length != b.edges.length || a.pinnedRow != b.pinnedRow || a.pinnedY != b.pinnedY
+        || a.groupRevision != b.groupRevision || a.indexedTable != b.indexedTable
         || a.iconSize != b.iconSize || a.iconSpacingHorizontal != b.iconSpacingHorizontal
         || a.iconSpacingVertical != b.iconSpacingVertical || a.iconLabelHeight != b.iconLabelHeight
     for i in 0..a.edges.length {
@@ -1065,12 +1276,18 @@ bool uiGridSameGeometry(GridGeometry a, as GridGeometry b) {
 
 /// A copy of `g`, its edges too.
 GridGeometry uiGridGeometryCopy(GridGeometry g) uses alloc {
-    return GridGeometry { width: g.width, height: g.height, headerHeight: g.headerHeight, rowHeight: g.rowHeight,
+    var copy = GridGeometry { width: g.width, height: g.height, headerHeight: g.headerHeight, rowHeight: g.rowHeight,
                           gutter: g.gutter, lead: g.lead, rowCount: g.rowCount, modelRowCount: g.modelRowCount,
                           frozenRows: g.frozenRows, frozenColumns: g.frozenColumns,
                           offsetInline: g.offsetInline, offsetBlock: g.offsetBlock, rtl: g.rtl, edges: g.edges.copy(),
                           iconSize: g.iconSize, iconSpacingHorizontal: g.iconSpacingHorizontal,
-                          iconSpacingVertical: g.iconSpacingVertical, iconLabelHeight: g.iconLabelHeight }
+                          iconSpacingVertical: g.iconSpacingVertical, iconLabelHeight: g.iconLabelHeight,
+                          pinnedRow: g.pinnedRow, pinnedY: g.pinnedY, groupRevision: g.groupRevision, indexedTable: g.indexedTable,
+                          packedColumns: g.packedColumns }
+    if let groups = g.iconGroups {
+        copy.iconGroups = groups.share()
+    }
+    return copy
 }
 
 /// What grid `grid`'s last frame did (L034): its `text` calls, the glyph runs it gave its bands and whether it painted.
