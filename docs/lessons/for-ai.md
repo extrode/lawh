@@ -77,6 +77,8 @@ Rules for this file:
   call (`f(g())`): bind it w/ `let` first.
 - Missing: `List.insert` (append & swap), `List<u8> == List<u8>` (BYN2208), `string.split` (walk `.bytes`), channel
   `tryReceive`/`trySend` (sender bumps an `Arc(Atomic(i64))` count). `string` ≠ `Symbol` (`Symbol.intern`, BYN2832).
+- A channel copies its item on both sides (100k strings: 1.2 ms in, 1.9 ms out), and nothing moves out of a `Mutex`
+  (BYN3002). Send big results as `Arc(move value)`: only the handle crosses.
 - Per-OS code: `extern c` blocks in a file-level `comptime if Target.os is .macos`; callers' bodies in a statement-level
   one w/ an `else` stub on every target (BYN2902 names `wasm32`). `@link(os:)` alone still emits the externs.
 - In a `comptime if` branch: no `public` type, const or method (BYN2006/2902; give a per-OS value as a fn), no stub

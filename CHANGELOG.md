@@ -20,6 +20,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Added
 - `ui.setTabEdited(tab, to: true)` marks a tab with unsaved changes: a dot where the × is, until the pointer is on the tab,
   and "edited" for VoiceOver. `ui.tabEdited(tab)` reads it.
+- `Platform.typeOf(path)` gives a file's type and all it conforms to (macOS). `Platform.services()` now also lists services
+  that take file names, such as Send File To Bluetooth Device, and `PlatformService.takes(type)` says which to offer.
+- Docs: a task's big result, returned in an `Arc`, reaches the UI thread without a copy (`TaskDone`).
 
 ### Changed
 - `ITextDecorations` methods may read the disk (`uses fs`), so an editor can mark find matches in a file it does not hold

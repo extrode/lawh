@@ -140,10 +140,12 @@ backends write each as a call line and answer from `setFileAnswers`; Windows and
   An app's icon is `ImageFiles.icon(app.path, …)`. `openWith(paths, as: app.path)` opens them with it
   (`openURLs:withApplicationAtURL:configuration:completionHandler:` with no handler: asynchronous, no blocks needed).
 - R24 Share: `share(paths, at: rect)` shows `NSSharingServicePicker` below `rect` (window points) in the content view.
-- R25 Services: `services() -> List<PlatformService>` (name, file types) lists the Services that take files, as the
+- R25 Services: `services() -> List<PlatformService>` (name, file types, send types) lists the Services that take files
+  by type or by name, as the
   pasteboard server lists them (`pbs -dump_pboard`); `performService(name, for: paths)` runs one on a private
   pasteboard of file URLs (`NSPerformService`). Limits: names are the English (`default`) titles, a Service turned off
-  in Keyboard settings may still be listed, and the app filters by the file's type.
+  in Keyboard settings may still be listed. `typeOf(path) -> FileType` (its UTI and all it conforms to) and
+  `PlatformService.takes(type)` say which to offer for a file, as Finder does.
 - R26 Tags: `tags(path)` and `setTags(path, as: tags)` read and write Finder tags (`NSURLTagNamesKey`); the seven
   colours are `PlatformTags.colors()`. `ui.menuTags(to: menu)` adds Finder's row of seven colour dots to a drawn
   menu (named, keyboard reachable as items); picking one posts `menuTag` from the row, `x` the index.
