@@ -1,19 +1,15 @@
-# Previous Task: Rasterise images in headless UI goldens
+# Previous Task: V3 sticky group headers and group-aware icon layout
 
 **Status:** COMPLETED 2026-12-22 on `feat/grid-group-headers-icon-view`
 
 ## What was done
-- Sol added fake/scripted `empty`, `solid`, RLE and shorter-raw image payloads with owned premultiplied RGBA pixels; legacy metadata-only calls and native hosts remain compatible.
-- `UiFrame` validates and owns pixels, then rasterises fills, paths and images in transcript order with clipping, scaling, alpha and source-over blending. The no-image branch is unchanged.
-- Added focused parser, malformed-input, alpha, clip, scale, ordering, large-solid and live-session tests.
-- Refreshed 12 image-bearing UI/Look PNGs and embedded cases. Non-image goldens are unchanged; `gallery-grids` shows four deterministic file icons.
-- Sol commit `700144c5`; Neon final review found no high/medium issues; main-branch integration merge `c28c8af8`.
+- Owner approved (2026-12-22): the boundary API `ICells.groupHeaderCount`/`groupHeaderRow` plus `GridOrder` getters; a per-grid pinned-header style `GridStickyGroups { pushUp (default), swap, off }` via `ui.setGridStickyGroups(grid, to:)`; and an O(G) exact grouped-icon prefix rebuild, unbounded G. The owner saw the mockups in `tmp/v3-options/` (git-ignored).
+- Sol `012e6803` (merge `bf9676c2`): the boundary API, validation/caching, push-up headers, grouped icons (`grid-groups.byn`), hits, selection, copy, damage, AX.
+- Opus `lead-api-6uly` (merge `346d68b2`): the 3-style enum, the defensive pinned clip, the pinned-repaint early return, `iconSelected` in input, and 7 tests (swap, runtime switching, push-up clip, frozen rows, icon drop ring/scroll, AX show, 300-group scroll).
+- Neon: the first review found 1 high (later shown not to reproduce: the contained chunk was already clipped), test gaps and 2 lows. The re-review is merge-ready with 0 findings.
 
 ## Verification
-- `B=$(bash scripts/install-bayan.sh) && "$B" test`: **2,811 passed**.
-- `bash scripts/l10n-check.sh` and `git diff --check`: pass.
-- Full `deno run -A ~/.claude/tools/laws-check.js --run`: **All laws hold (36 enacted, 19 proposed)**, exit 0.
-- Structure audit: **0 errors**, 111 known naming/numbering/external-worktree warnings.
+- `"$B" test`: **2,828 passed** (from 2,811 before V3). l10n-check fresh. Full laws: **All laws hold (36 enacted, 19 proposed)**. Structure audit: 0 errors.
 
 ## Open
-- V3 sticky/group-aware layout is current but blocked on the two owner decisions recorded in `work/status/current.md` and the coordination board.
+- None for V3. Plan 014 has no unchecked items left.

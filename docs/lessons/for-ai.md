@@ -205,8 +205,8 @@ Rules for this file:
 - Never switch branches in the main checkout while workers run; use `git worktree add /tmp/x -b <branch> dev`.
 - Gate commits on tests w/ `&&`, never `;`. Before a break-check, commit the fix (`git checkout --` drops it), remove
   only the short-cut line & test each invalidation event of a cache separately.
-- Check a worker's claims (golden descriptions, expected values) before committing them; a custom law summary ≠ the
-  `laws-check.js --run` verdict.
+- Check a worker's claims (golden descriptions, expected values, "Neon reviewed it": pi workers have no Neon) before
+  committing them; a custom law summary ≠ the `laws-check.js --run` verdict (≈25 min: run it under `nohup`).
 - Never run size, stress or adversarial probes on mb1 (inputs < 1 KB, `timeout 30`): use a Linux host under
   `systemd-run --user -p MemoryMax=4G`.
 - Midad vs a dirty Lawh worktree: drop `rev:` from the scratch copy's `Dep` (BYN2869) & symlink `.deps/lawh`.
