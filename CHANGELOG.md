@@ -11,7 +11,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
-## [0.3.0] — 2026-12-22
+## [0.3.0] — 2026-12-23
 
 0.3.0 is about the text view and daily use. An editor can now highlight, scroll, copy huge selections and show find
 marks in `ui.textView`; the grid gets icon view, group headers and VoiceOver; apps receive the files Finder opens and
