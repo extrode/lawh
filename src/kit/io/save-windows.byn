@@ -1,0 +1,281 @@
+// The steps of `save` (save.byn) on Windows, over Win32: a new file beside the target, `FlushFileBuffers`, then
+// `ReplaceFileW` over an existing target, which keeps its access list, attributes, streams and creation date, or
+// `MoveFileExW` for a new one. Windows has no directory flush: NTFS journals the names.
+
+comptime if Target.os is .windows {
+    @link("kernel32")
+    extern c {
+        @cName("CreateFileW") c_void* winCreate(readonly u16* path, u32 access, u32 share, c_void*? security, u32 how, u32 flags, c_void*? template)
+        @cName("WriteFile") i32 winWrite(c_void* file, readonly u8* bytes, u32 count, u32* written, c_void*? overlapped)
+        @cName("FlushFileBuffers") i32 winFlush(c_void* file)
+        @cName("CloseHandle") i32 winClose(c_void* file)
+        @cName("DeleteFileW") i32 winDelete(readonly u16* path)
+        @cName("ReplaceFileW") i32 winReplace(readonly u16* target, readonly u16* made, c_void*? backup, u32 flags, c_void*? a, c_void*? b)
+        @cName("MoveFileExW") i32 winMove(readonly u16* from, readonly u16* to, u32 flags)
+        @cName("GetFileAttributesW") u32 winAttributes(readonly u16* path)
+        @cName("GetFinalPathNameByHandleW") u32 winFinalPath(c_void* file, u16* into, u32 count, u32 flags)
+        @cName("GetFullPathNameW") u32 winFullPath(readonly u16* path, u32 count, u16* into, c_void*? part)
+        @cName("GetVolumePathNameW") i32 winVolumePath(readonly u16* path, u16* into, u32 count)
+        @cName("GetVolumeInformationW") i32 winVolume(readonly u16* root, c_void*? name, u32 nameSize, c_void*? serial, c_void*? longest, c_void*? flags, u16* system, u32 systemSize)
+        @cName("GetDriveTypeW") u32 winDriveType(readonly u16* root)
+        @cName("GetLastError") u32 winError()
+        @cName("GetCurrentProcessId") u32 winPid()
+        @cName("QueryPerformanceCounter") i32 winCounter(i64* count)
+    }
+
+    /// winnt.h `GENERIC_WRITE`; fileapi.h `CREATE_NEW`, `OPEN_EXISTING`; `FILE_SHARE_READ | WRITE | DELETE`;
+    /// `FILE_ATTRIBUTE_NORMAL`, `…_REPARSE_POINT`, `…_DIRECTORY`; `FILE_FLAG_BACKUP_SEMANTICS` (opens directories).
+    const u32 winGenericWrite = 0x40000000
+    const u32 winCreateNew = 1
+    const u32 winOpenExisting = 3
+    const u32 winShareAll = 7
+    const u32 winNormal = 0x80
+    const u32 winReparse = 0x400
+    const u32 winBackup = 0x02000000
+    /// `INVALID_FILE_ATTRIBUTES`; `REPLACEFILE_IGNORE_MERGE_ERRORS`; `MOVEFILE_REPLACE_EXISTING`, `…_WRITE_THROUGH`.
+    const u32 winNoAttributes = 0xFFFFFFFF
+    const u32 winIgnoreMerge = 2
+    const u32 winMoveReplace = 1
+    const u32 winMoveThrough = 8
+    /// winbase.h `DRIVE_REMOTE`; winerror.h `ERROR_FILE_EXISTS`, `ERROR_ALREADY_EXISTS`, and those of a file system
+    /// without `ReplaceFileW`: `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED`, `ERROR_INVALID_PARAMETER`.
+    const u32 winRemote = 4
+    const u32 winFileExists = 80
+    const u32 winAlreadyExists = 183
+    /// The longest path Windows takes, in UTF-16 units.
+    const i64 winLongest = 32768
+
+    /// `count` zero units.
+    List<u16> winRoom(i64 count) uses alloc {
+        var units = List<u16>()
+        for _ in 0..count {
+            units.append(0)
+        }
+        return units
+    }
+
+    /// The text of `units` up to its zero; null when it is not whole UTF-16 (a name Windows allows and UTF-8 has not).
+    string? winString(ref List<u16> units) uses alloc {
+        var bytes = List<u8>()
+        var i = 0
+        while i < units.length && units[i] != 0 {
+            var v = u32(units[i])
+            if v >= 0xD800 && v < 0xE000 {
+                return null if v >= 0xDC00 || i + 1 >= units.length || units[i + 1] < 0xDC00 || units[i + 1] >= 0xE000
+                v = 0x10000 + ((v - 0xD800) << 10) + (u32(units[i + 1]) - 0xDC00)
+                i += 1
+            }
+            if v < 0x80 {
+                bytes.append(u8(v))
+            } else if v < 0x800 {
+                bytes.append(u8(0xC0 | (v >> 6)))
+                bytes.append(u8(0x80 | (v & 0x3F)))
+            } else if v < 0x10000 {
+                bytes.append(u8(0xE0 | (v >> 12)))
+                bytes.append(u8(0x80 | ((v >> 6) & 0x3F)))
+                bytes.append(u8(0x80 | (v & 0x3F)))
+            } else {
+                bytes.append(u8(0xF0 | (v >> 18)))
+                bytes.append(u8(0x80 | ((v >> 12) & 0x3F)))
+                bytes.append(u8(0x80 | ((v >> 6) & 0x3F)))
+                bytes.append(u8(0x80 | (v & 0x3F)))
+            }
+            i += 1
+        }
+        return Utf8.tryDecode(bytes)
+    }
+
+    /// `path` for a Win32 call: as it is, or absolute with `\\?\` before it when it is near the 260 units the calls
+    /// otherwise stop at.
+    List<u16> winPath(string path) uses alloc, fs {
+        var plain = winText(path)
+        if path.startsWith("\\\\?\\") {
+            // Windows takes such a path as written, and only `\` parts its names.
+            for i in 0..plain.length {
+                plain[i] = 92 if plain[i] == 47
+            }
+            return plain
+        }
+        var full = winRoom(winLongest)
+        var length = 0
+        unsafe because "plain ends in a zero; full holds the count of units given" {
+            length = i64(winFullPath(plain.span.pointer, u32(winLongest), full.mutableSpan().pointer, null))
+        }
+        return plain if length < 240 || length >= winLongest
+        // A share's `\\server\…` becomes `\\?\UNC\server\…`.
+        let share = full[0] == 92 && full[1] == 92
+        var prefixed = winText(share ? "\\\\?\\UNC" : "\\\\?\\")
+        let _ = prefixed.removeLast()
+        for i in (share ? 1 : 0)..(length + 1) {
+            prefixed.append(full[i])
+        }
+        return prefixed
+    }
+
+    /// Whether `file` is a handle (`INVALID_HANDLE_VALUE` is all bits set).
+    bool winOpened(i64 file) => file != -1
+
+    /// The name of the file system holding `dir`, in small letters; "network" for a network drive, "" when unknown.
+    string volumeName(at string dir) uses alloc, fs {
+        let path = winPath(dir)
+        var root = winRoom(winLongest)
+        var system = winRoom(261)
+        var remote = false
+        var ok = false
+        unsafe because "path ends in a zero; root and system hold the counts of units given" {
+            if i64(winVolumePath(path.span.pointer, root.mutableSpan().pointer, u32(winLongest))) != 0 {
+                remote = winDriveType(root.span.pointer) == winRemote
+                ok = i64(winVolume(root.span.pointer, null, 0, null, null, null, system.mutableSpan().pointer, 261)) != 0
+            }
+        }
+        return "network" if remote
+        return "" unless ok
+        return (winString(ref system) ?? "").lowercased()
+    }
+
+    /// A new empty file, open for writing by its handle (-1 when it could not be made).
+    struct WinTemp {
+        string path
+        i64 file
+    }
+
+    /// Creates `<dir>/.<base>.XXXXXX`, never an existing file. The handle is not inherited by child processes.
+    WinTemp winTemp(in string dir, for string base) uses alloc, fs {
+        let letters = "0123456789abcdefghijklmnopqrstuv".bytes
+        var clock = List<i64>()
+        clock.append(0)
+        var i64 seed = 0
+        unsafe because "clock holds the one count written" {
+            let _ = winCounter(clock.mutableSpan().pointer)
+            seed = clock[0] ^ (i64(winPid()) << 12)
+        }
+        for attempt in 0..100 {
+            var tail = StrBuf()
+            // Knuth's multiplier: neighbouring counts give far apart names.
+            let n = ((seed + attempt) & 0x7FFFFFFF) * 2654435761
+            for k in 0..6 {
+                tail.append(rune(u32(letters[(n >> (2 + 5 * k)) & 31])))
+            }
+            let path = $"{dir}/.{base}.{tail.finish()}"
+            let wide = winPath(path)
+            var i64 file = -1
+            var u32 why = 0
+            unsafe because "wide ends in a zero" {
+                file = bitcast<i64>(winCreate(wide.span.pointer, winGenericWrite, 0, null, winCreateNew, winNormal, null))
+                why = winError() unless winOpened(file)
+            }
+            return WinTemp { path: path, file: file } if winOpened(file) || (why != winFileExists && why != winAlreadyExists)
+        }
+        return WinTemp { path: "", file: -1 }
+    }
+
+    string? newTemp(in string dir, for string base) uses alloc, fs {
+        let temp = winTemp(dir, for: base)
+        return null unless winOpened(temp.file)
+        unsafe because "the handle was just opened here" {
+            let _ = winClose(bitcast<c_void*>(temp.file))
+        }
+        return temp.path
+    }
+
+    /// Closes `file` (when it is one) and removes the file at `path` (a failed or cancelled save's temp).
+    void winDiscard(string path, by i64 file) uses alloc, fs {
+        let wide = winPath(path)
+        unsafe because "file is the temp's own handle; wide ends in a zero" {
+            if winOpened(file) {
+                let _ = winClose(bitcast<c_void*>(file))
+            }
+            let _ = winDelete(wide.span.pointer)
+        }
+    }
+
+    /// The file `path` names with every link followed, as a `\\?\` path; null when it names nothing or cannot be told.
+    List<u16>? winResolved(string path) uses alloc, fs {
+        let wide = winPath(path)
+        var into = winRoom(winLongest)
+        var length = 0
+        unsafe because "wide ends in a zero; into holds the count of units given; the handle is closed here" {
+            let file = winCreate(wide.span.pointer, 0, winShareAll, null, winOpenExisting, winBackup, null)
+            return null unless winOpened(bitcast<i64>(file))
+            length = i64(winFinalPath(file, into.mutableSpan().pointer, u32(winLongest), 0))
+            let _ = winClose(file)
+        }
+        return null if length <= 0 || length >= winLongest
+        return into
+    }
+
+    /// `save`: temp, flush, `ReplaceFileW` or `MoveFileExW`, over a link followed first.
+    SaveResult replaceFile(to string target, from ReadOnlySpan<u8> data, for CancelSource? cancel) uses alloc, fs {
+        var path = target
+        let asked = winPath(path)
+        var attributes = winNoAttributes
+        unsafe because "asked ends in a zero" {
+            attributes = winAttributes(asked.span.pointer)
+        }
+        if attributes != winNoAttributes && (attributes & winReparse) != 0 {
+            var raw = winResolved(path) ?? return failure("realpath")
+            path = winString(ref raw) ?? return failure("decode")
+        }
+        let parts = splitPath(path)
+        return failure("path") if parts.base == ""
+        let made = winTemp(parts.dir, for: parts.base)
+        return failure("create") unless winOpened(made.file)
+        var at = 0
+        var wrote = true
+        var count = List<u32>()
+        count.append(0)
+        while wrote && at < data.length {
+            // At most 1 GB a call: the count is 32 bits.
+            let left = data.length - at
+            let part = left > 0x40000000 ? 0x40000000 : left
+            unsafe because "data is live for the call, which takes `part` bytes of what remains; count holds the one count written" {
+                wrote = i64(winWrite(bitcast<c_void*>(made.file), data[at..].pointer, u32(part), count.mutableSpan().pointer, null)) != 0 && count[0] > 0
+            }
+            at += i64(count[0])
+        }
+        if !wrote {
+            winDiscard(made.path, by: made.file)
+            return failure("write")
+        }
+        var synced = false
+        unsafe because "the handle is the temp's own" {
+            synced = i64(winFlush(bitcast<c_void*>(made.file))) != 0
+        }
+        if !synced {
+            winDiscard(made.path, by: made.file)
+            return failure("fsync")
+        }
+        var stop = false
+        if cancel is not null {
+            stop = cancel.isCanceled
+        }
+        if stop {
+            winDiscard(made.path, by: made.file)
+            return SaveResult { outcome: .cancelled, error: "" }
+        }
+        let from = winPath(made.path)
+        let to = winPath(path)
+        var moved = false
+        unsafe because "the handle is the temp's own; from and to end in a zero" {
+            let _ = winClose(bitcast<c_void*>(made.file))
+            if winAttributes(to.span.pointer) == winNoAttributes {
+                moved = i64(winMove(from.span.pointer, to.span.pointer, winMoveThrough)) != 0
+            } else {
+                moved = i64(winReplace(to.span.pointer, from.span.pointer, null, winIgnoreMerge, null, null)) != 0
+                if !moved {
+                    // Some network and FAT drivers have no replace.
+                    let why = i64(winError())
+                    if why == 1 || why == 50 || why == 87 {
+                        moved = i64(winMove(from.span.pointer, to.span.pointer, winMoveReplace | winMoveThrough)) != 0
+                    }
+                }
+            }
+        }
+        if !moved {
+            winDiscard(made.path, by: -1)
+            return failure("rename")
+        }
+        let outcome = atomicReplace(at: parts.dir) ? SaveOutcome.saved : SaveOutcome.savedNotAtomic
+        return SaveResult { outcome: outcome, error: "" }
+    }
+}

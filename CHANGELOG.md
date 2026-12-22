@@ -18,6 +18,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   lines. The program now draws at the new size first, and the animation uses that frame (macOS).
 
 ### Added
+- Windows: the whole headless suite builds and passes, and runs before every release (`scripts/windows-check.sh`). Safe
+  saving (`kit.io.save`) works there: links are followed, and a replaced file keeps its attributes, access list and
+  creation date. `Files.sameVolume` compares real volumes.
 - `ui.setTabEdited(tab, to: true)` marks a tab with unsaved changes: a dot where the × is, until the pointer is on the tab,
   and "edited" for VoiceOver. `ui.tabEdited(tab)` reads it.
 - Submenus in drawn menus: `ui.submenuItem(text, to: menu)` posts `submenu` when its menu is wanted, and

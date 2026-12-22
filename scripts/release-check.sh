@@ -50,6 +50,7 @@ gate demo bash scripts/demo-check.sh
 gate perf env BAYAN="$bayan" bash scripts/perf-check.sh --headless
 gate build bash scripts/build-check.sh
 gate linux bash scripts/linux-check.sh
+gate windows bash scripts/windows-check.sh
 gate laws deno run -A "$HOME/.claude/tools/laws-check.js" --run
 # Warnings (worker worktrees outside .worktrees/, INDEX.md's own name) are not a release failure; errors are.
 gate structure bash -c 'deno run -A "$HOME/.claude/tools/structure-audit.js" 2>&1 | tee /dev/stderr | grep -q " 0 error(s)"'
