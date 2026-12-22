@@ -1,3 +1,4 @@
 # Next Task
 
-No unblocked Plan 014 task remains. Candidates (owner's call): merge `feat/grid-group-headers-icon-view` → `dev`; the open P-items in `work/tasklist.md` (P4 Swift host removal, P5/P5a/P5c/P5d UI tests, P7 Windows, P8 callback backend, P9 BiDi spec 015 review); Midad's native-golden M1 still needs an unlocked screen.
+Owner's pick. Open asks on the board: file-open events from the OS (Midad), cascading drawn submenus, file-name
+services, PDF joining, no-copy `WindowTask.take()` (Dalil). Tasklist: P4, P5/P5a/P5c/P5d, P7, P8, P9 spec review, D4, D5.

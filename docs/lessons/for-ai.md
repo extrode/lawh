@@ -170,6 +170,8 @@ Rules for this file:
 - `postEvent:atStart:` of an application-defined event from a compute thread wakes the main thread's wait: 100/100
   arrived, ~6 ms apart, worst 9.7 ms. Fiber timers don't shorten the AppKit wait; only a posted event does.
 - Never call `NSSharingServicePicker` or other tracking-loop UI from an unattended native run: it waits for the pointer.
+- A shifted menu chord needs the shifted twin (`G`, `{`) in the item and in both NSEvent character fields; else AppKit
+  picks the unshifted item (`G`/`g` → ⌘G). Map back to the canonical chord name in `Native.keyEvent`.
 - ICU links from `libicucore` w/ Lawh's own `extern c` declarations under `comptime if Target.os is .macos`.
 
 ## 5. Kit internals that cross files (cap 12)
