@@ -350,8 +350,9 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   lines).
   Line numbers are a view option, off by default: `ui.setLineNumbers(view, on: true)` (`ui.hasLineNumbers`,
   `ui.gutterWidth`). The gutter is the `gutter` part, at the start edge (mirrored in an RTL view); its width is the
-  digits of the last line's number (at least two) in cells as wide as the font's widest digit, plus 8 points each
-  side. Each logical line's number is drawn on its first wrapped row, flush to the gutter's inner edge less the
+  digits of the last line's number (at least two) in cells as wide as the font's widest digit, plus the part's
+  `padding-inline` (8 points each side in the look; a sheet may set it). The current line's tint runs across the whole
+  view: the gutter, the text and the margin after it. Each logical line's number is drawn on its first wrapped row, flush to the gutter's inner edge less the
   padding, only for the lines in the window, in the gutter part's `color` (the look: `--text-secondary`, the
   secondary label colour). The digits are shaped once per font.
   A press in the gutter (button 0) focuses the view, selects the line under it with its break (Xcode, VS Code), and
