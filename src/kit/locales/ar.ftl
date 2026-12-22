@@ -12,6 +12,10 @@ edit-delete = حذف
 
 status-bar-name = الحالة
 
+## Tab bar
+
+tab-edited = { $title }، غير محفوظ
+
 ## Dialog buttons
 
 dialog-ok = موافق

@@ -15,6 +15,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - UI tests failed with `over budget` when the Mac was busy: a handler is now charged its cycles at full speed, not the time
   they took at a lowered clock (macOS). The limit stays 12 ms. `HandlerBudget.spin(ms)` makes a slow handler for a test.
 
+### Added
+- `ui.setTabEdited(tab, to: true)` marks a tab with unsaved changes: a dot where the × is, until the pointer is on the tab,
+  and "edited" for VoiceOver. `ui.tabEdited(tab)` reads it.
+
 ### Changed
 - `ITextDecorations` methods may read the disk (`uses fs`), so an editor can mark find matches in a file it does not hold
   in memory, in the same frame.

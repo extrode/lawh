@@ -129,6 +129,8 @@ Menu bar
   scrolls (a scroll over the bar; making a tab active brings it into view). A click selects and posts `tabSelect`,
   the × or a middle click posts `tabClose` (the app removes the tab), a drag moves it and posts `tabMove` (`x` new
   index, `y` old). Order and hit tests are logical, so a right-to-left bar mirrors. ⌘⇧[ and ⌘⇧] are app commands.
+  `setTabEdited(tab, to: true)` marks unsaved changes (asked by Midad): a dot in the ×'s place, the × back on hover, and
+  "edited" in the tab's accessible name.
 
 File context menus (asked by Dalil, 2026-12-20): native entries an app merges into its own drawn menu for files.
 `Platform` gives the data and does the act; the menu, its titles and "Other…"/"Tags…" are the app's. Fake and scripted
