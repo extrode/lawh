@@ -103,14 +103,14 @@ Rules for this file:
   `--emit-c > x.c` shows a construct's cost (an empty `List` or its `.copy()` makes no heap call).
 - A bench must prove it draws: `Renderer.render` skips empty damage; print `recorded`/`order.length` per frame before
   trusting a time.
-- Tests can't catch panics: make `x` = `tryX(…) catch switch { E f => Report.stop(f) }` over a `fails` twin
-  `tryX(…) fails E`, assert the twin's text via a `string`-returning helper; or use check-panics.sh.
+- Tests can't catch panics: put the logic in a twin `tryX(…) fails E`, make `x` = `tryX(…) catch switch { E f =>
+  Report.stop(f) }`, and assert the twin's error text via a `string`-returning helper; or use check-panics.sh.
 - `bayan test` hides a passing test's `print` (needs `uses console`) & may blank a long one: run
   `out/safe/macos-arm64/lawh-test --test <n>`, `<n>` = the test's `case` in `out/safe/macos-arm64/c/main.c`.
 - `@nightly` & `@cases(…)` stack; each case is its own process w/ a fresh 2 GB limit: split long runs into cases.
 - Under `bayan test`, `Fiber.yieldNow()` gives each ready fiber one turn; a positive `Fiber.sleep` runs all until
   parked, then advances the virtual clock. Fibers share one thread: a timer fiber can't catch a spin.
-- A fiber parked w/ nobody to wake it fails the test ("waits on `receive`…"), no hang; e.g. `send` to a gone capacity-1
+- A fiber parked w/ nobody to wake it fails the test ("waits on `receive`…"); it doesn't hang. Causes: `send` to a gone capacity-1
   receiver, an executor holding its own sender (stop it w/ a sentinel), an unclosed `Sender` set to null.
 - `bayan test` uses `Io.Simulated` (`.compute` runs inline): to show the UI fiber turning while compute blocks, use
   `provide io: Io.Evented(workers: 1, compute: 2)`. `scope(workers: .compute)` results return on `ch.sender.share()`.
