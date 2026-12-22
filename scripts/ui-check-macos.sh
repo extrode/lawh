@@ -160,7 +160,9 @@ if [[ $layout == com.apple.keylayout.US || $layout == com.apple.keylayout.ABC ]]
     >"$dir/compose-window.out" 2>&1 || { echo "ui-check: compose: the window run failed" >&2; tail -5 "$dir/compose-window.out" >&2; fail=1; }
   "$dir/bidi-caret" --size 900x240 --keys "$compose_text" --snapshot "$root/$dir/compose-snap.png" --log-events \
     >"$dir/compose-snap.out" 2>&1 || { echo "ui-check: compose: the snapshot run failed" >&2; fail=1; }
-  events "$dir/compose-window.out" window >"$dir/compose-window.log"
+  # A dead key pending is marked text, which typed text never was; the letters it gives must be the same.
+  grep -q '^event marked .' "$dir/compose-window.out" || { echo "ui-check: compose: a dead key gave no marked text" >&2; fail=1; }
+  events "$dir/compose-window.out" window | grep -v '^event marked' >"$dir/compose-window.log"
   events "$dir/compose-snap.out" snap >"$dir/compose-snap.log"
   if ! diff -q "$dir/compose-snap.log" "$dir/compose-window.log" >/dev/null; then
     echo "ui-check: compose: the key presses composed other text:" >&2

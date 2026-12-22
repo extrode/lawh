@@ -28,6 +28,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- Input methods show the text they compose, underlined at every caret, in text fields and text views, and open their
+  candidates at the caret; so do dead keys, press-and-hold accents and the emoji picker (macOS). An app that draws its own
+  text tells the place with `Platform.setTextCaret`, gets `marked` events, and drops marked text with `Platform.endComposing`.
 - `textInput.textview::part(gutter) { padding-inline: … }` sets the space around line numbers, and the current line's tint
   now covers the gutter and the margin after the text.
 - One `uiFrame(ref ui, to:, from: source, as: decorations, through: rows, for: cells)` draws text views, lists and grids in

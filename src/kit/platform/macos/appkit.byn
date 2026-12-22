@@ -492,6 +492,8 @@ struct NativeHost : IPlatformHost {
     i64 boardIn = 0
     /// The input view's text as the program was last told it (`collect`).
     string mirror = ""
+    /// Its marked text as the program was last told it (a `marked` event, empty for none).
+    PlatformEvent composed = PlatformEvent { kind: .marked }
     /// A mouse event that arrived with text the input view took (the emoji picker inserts between events): given
     /// after that text, on the next pass.
     PlatformEvent? queued = null
@@ -907,7 +909,7 @@ struct NativeHost : IPlatformHost {
                 // Spec 017 R60: drops on the window, and the end of the program's own drags (drop.byn).
                 installDrop(bitcast<i64>(view))
                 h.dropView = bitcast<i64>(view)
-                let field = sendRect(send0(objc_getClass(c"NSTextView"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: -2.0, y: -2.0, w: 1.0, h: 1.0 })
+                let field = sendRect(send0(bitcast<c_void*>(inputViewClass()), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: -2.0, y: -2.0, w: 1.0, h: 1.0 })
                 callBool(field, sel_registerName(c"setRichText:"), flag: false)
                 callBool(field, sel_registerName(c"setAllowsUndo:"), flag: false)
                 callBool(field, sel_registerName(c"setAutomaticQuoteSubstitutionEnabled:"), flag: false)
@@ -1868,6 +1870,11 @@ struct NativeHost : IPlatformHost {
                     return drive()
                 }
                 if f.length >= 2 && f[0] == "press" {
+                    // A driven window is never key, so its input context is not active, and an inactive one composes
+                    // out of sight: no marked text. Only a script with raw presses needs it.
+                    if let composer = sendMaybe(bitcast<c_void*>(input), sel_registerName(c"inputContext")) {
+                        call0(composer, sel_registerName(c"activate"))
+                    }
                     // A raw key press: AppKit derives its characters from the keyboard layout, and a dead key composes
                     // in the input view as typed by hand.
                     var u64 mods = 0
@@ -2184,10 +2191,13 @@ struct NativeHost : IPlatformHost {
                     if e is not null {
                         // The program's own key ends any dead key pending in the input context: ⌥E then ← then E types
                         // e, not é.
-                        if let composer = sendMaybe(bitcast<c_void*>(input), sel_registerName(c"inputContext")) {
-                            call0(composer, sel_registerName(c"discardMarkedText"))
+                        let ended = composed.text != ""
+                        endComposing()
+                        if ended {
+                            // The marked text on show goes first.
+                            queued = e
+                            return PlatformEvent { kind: .marked }
                         }
-                        resetInput()
                     }
                     return e
                 }
@@ -2422,25 +2432,47 @@ struct NativeHost : IPlatformHost {
         }
     }
 
-    /// What the input view took since the last call, as a `text` event (`Native.inputChange`); null when it took
-    /// nothing or holds marked text: a dead key or an input method is still composing.
+    /// What the input view took since the last call, as a `text` event (`Native.inputChange`), or the text it marks, as
+    /// a `marked` event, while a dead key or an input method composes; null when neither changed. When both did, the
+    /// text comes first and the marked text is the next event.
     PlatformEvent? collect(ref this, at i64 ns = 0) uses alloc {
         comptime if Target.os is .macos {
             return null if input == 0
             unsafe because "input is this host's live NSTextView" {
                 let field = bitcast<c_void*>(input)
-                return null if sendForBool(field, sel_registerName(c"hasMarkedText"))
                 let now = nativeText(bitcast<i64>(send0(field, sel_registerName(c"string"))))
-                var e = Native.inputChange(mirror, to: now)
+                let composes = sendForBool(field, sel_registerName(c"hasMarkedText"))
+                var i64 start = 0
+                var i64 length = 0
+                var i64 at = 0
+                var i64 count = 0
+                if composes {
+                    let range = inputRange(field, sel_registerName(c"markedRange"))
+                    let chosen = inputRange(field, sel_registerName(c"selectedRange"))
+                    start = i64(range.location)
+                    length = i64(range.length)
+                    at = i64(chosen.location)
+                    count = i64(chosen.length)
+                }
+                let took = Native.inputTaken(mirror, for: composed, to: now, from: start, by: length, at: at, through: count)
+                composed = took.shown
+                var e = took.typed
                 if let t = e {
                     var stamped = t
                     stamped.inputNs = ns
                     e = stamped
                 }
-                mirror = now
+                mirror = took.text
+                if let m = took.marked {
+                    if e is null {
+                        e = m
+                    } else {
+                        replies.append(m)
+                    }
+                }
                 // Only the last letter is ever replaced (press-and-hold), so the view keeps just that: its layout and
                 // this read grow with its text, on every key.
-                keepLast() if now.bytes.length > 16
+                keepLast() if !composes && mirror.bytes.length > 16
                 return e
             }
         } else {
@@ -3369,6 +3401,27 @@ struct NativeHost : IPlatformHost {
             unsafe because "NSCursor's class method acts on this app's pointer" {
                 callBool(objc_getClass(c"NSCursor"), sel_registerName(c"setHiddenUntilMouseMoves:"), flag: true)
             }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// `Platform.setTextCaret`.
+    public void setTextCaret(ref this, PlatformRect? caret) uses alloc {
+        setInputCaret(input, to: caret) if input != 0
+    }
+
+    /// `Platform.endComposing`: drops the marked text, here and in the system's input context, with nothing typed.
+    public void endComposing(ref this) uses alloc {
+        comptime if Target.os is .macos {
+            return if input == 0
+            unsafe because "input is this host's live input view" {
+                if let composer = sendMaybe(bitcast<c_void*>(input), sel_registerName(c"inputContext")) {
+                    call0(composer, sel_registerName(c"discardMarkedText"))
+                }
+            }
+            resetInput()
+            composed = PlatformEvent { kind: .marked }
         } else {
             panic("kit.platform.macos: macOS only")
         }

@@ -157,6 +157,11 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   by hand (the r2 probe cannot drive an IME, lessons 2026-12-18: select the source from an LSUIElement app), dead
   keys, Press-and-Hold, the candidate window at the caret, the committed text in the source and the saved demo
   file. Proves R15–R17 natively, L047 natively.
+  **Built 2026-12-23** (`feat/native-ime`), another way than P8 planned: the input view stays an NSTextView, whose marked
+  text `NativeHost.collect` reads after each key; its subclass `LawhInputView` overrides only
+  `firstRectForCharacterRange:actualRange:` (decision 019). Dead keys pass in a driven window (`ui-check-macos.sh`
+  compose), drawing and caret in `tests/control-textview-preedit.test.byn`. **Open: the checks by hand** with Kotoeri, Pinyin
+  and press-and-hold.
 - [x] T20a The AX mirror, headless: the text capability in `PlatformAxNode` (AXNumberOfCharacters,
   AXSelectedTextRanges, AXInsertionPointLineNumber, AXVisibleCharacterRange, AXPlaceholderValue, the search
   subrole), AXSelectedTextChanged and AXValueChanged with VoiceOver's user-info keys; `textview-access.byn` builds
