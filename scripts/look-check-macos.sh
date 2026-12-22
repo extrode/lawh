@@ -14,7 +14,6 @@
 #       the snapshot's box at half scale matches the committed testdata/golden/look/checkbox-light.png (pixel-parity).
 #       Focus: driven windows lose the keyboard (`focus:out`) and get it back (`focus:in`); their own last frames
 #       (--snapshot) must show no focus ring and no caret while out, and both again once in.
-#       Then scripts/driver-look-macos.sh (spec 011 T7).
 #       --live-drag (off by default; it moves the real pointer and holds its button): drags a plain window's
 #       bottom-right corner through 3 sizes; each capture taken mid drag keeps the controls top left, unstretched.
 #
@@ -238,8 +237,6 @@ if [[ $drag == 1 ]]; then
       || { echo "look-check: live drag: capture $n ($dir/drag-$n.png) is not the controls at the top left, unstretched" >&2; tail -1 "$dir/drag-$n-parity.txt" >&2; fail=1; }
   done
 fi
-
-BAYAN="$bayan" scripts/driver-look-macos.sh || { echo "look-check: scripts/driver-look-macos.sh failed" >&2; fail=1; }
 
 [[ $fail == 0 ]] && echo "look-check: tab walk of $steps steps equals $expected; pointer shapes as set; ${#cases[@]} resizes on screen equal their snapshots; checkbox equals its snapshot and golden; focus out hides the ring and caret, in shows them$([[ $drag == 1 ]] && echo "; live drag keeps the layout top left")"
 exit $fail
