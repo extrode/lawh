@@ -240,7 +240,8 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   document, page) for each OS convention, applied to every caret; up and down keep a goal x per caret in pixels
   (Midad's `moveVertical`); on a wrapped line Home and End go to the row's edges as the convention says. Bidi: the
   visual or logical walk as the convention says, with affinity and a split caret at run boundaries (spec 015 R's).
-  An app runs any command itself with `uiTextCommand(ref ui, as:, for:, to:, through:)`.
+  An app runs any command itself with `uiTextCommand(ref ui, as:, for:, to:, through:)`, and finds an offset on screen
+  with `ui.textBox(view, at:)`.
 - R11 **Mouse.** Click places the primary caret; ⇧-click extends; double and triple click select word and line
   (spec 006 R3, R4); drag extends by the click's granularity with autoscroll past the edges; ⌥-click adds a caret,
   ⌥-drag makes a column selection (one selection per row); drag of a selection moves or copies it (`.drop` edit).
