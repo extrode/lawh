@@ -17,3 +17,9 @@ Neon proved that `rowKind` alone cannot provide exact sticky/grouped virtual geo
 Both asks remain open on `~/Developer/ikhbat.org/coordination.md` (`lawh → owner, dalil`, 2026-12-21), re-checked after V2b. Sol implements only after both decisions are recorded; Neon owns design review and final code review. Do not implement around this blocker.
 
 V2b headless image rasterisation is complete; see `work/status/previous.md`.
+
+## Progress 2026-12-22
+- Sol landed push-up + on/off, boundary API and grouped icons: `012e6803`, merge `bf9676c2`. Main re-ran the full suite: 2,821 passed. Sol's claimed "Neon review" was not a real one (workers have no Neon).
+- Real Neon review: 1 high (pinned header unclipped during push-up), test gaps (frozen rows, icon drop ring/scroll, AX show, 256+ headers), 2 low. Sol's commit reverted owner docs, but the merge restored them (HEAD is correct).
+- Opus `lead-api-6uly` ($8 cap): 3-style enum (pushUp default / swap / off) + all Neon findings. Then a Neon re-review, laws, and a tick.
+- Parallel: Opus `lead-api-tt36` ($5 cap) is rewriting `docs/lessons/for-ai.md` per the owner's A–E decisions.
