@@ -1,6 +1,6 @@
 # Plan 014 V3 — sticky headers and group-aware icon layout
 
-Status: **BLOCKED pending owner API and complexity decisions** (Neon design gate, 2026-12-21; board re-checked 2026-12-22, still open).
+Status: **APPROVED by owner 2026-12-22**; implementation underway.
 Coordination: `~/Developer/ikhbat.org/coordination.md`, Open, `lawh → owner, dalil`.
 Implementation is assigned to Sol (GPT); Neon owns design and correctness review.
 
@@ -13,7 +13,14 @@ Implementation is assigned to Sol (GPT); Neon owns design and correctness review
 1. **Public boundary API.** Approve default `ICells.groupHeaderCount(grid) => 0` and `groupHeaderRow(grid, at: index) => -1`, plus O(1) `GridOrder.headerCount`/`headerRow` getters. An app owning a `GridOrder` forwards both. When count is 0, all legacy `rowKind == .group` table behavior and flat icon-group skipping remain unchanged; only sticky overlay and exact grouped-icon layout are inactive. When count is positive, rows are strictly increasing, in range, and agree with `rowKind`.
 2. **Grouped-icon rebuild cost.** Exact visual prefixes cost O(G) when structure or `iconsPerRow` changes because every group's `ceil(count / perRow)` can change. Approve that cost (Finder/`GridOrder` groups are bounded, at most 256), constrain the supported G, or defer unbounded-G grouped icon layout. There is no exact O(log G) resize alternative for arbitrary G. Sticky table lookup itself is O(log G), with no prefix rebuild.
 
-## Implementation once approved
+## Owner decisions (2026-12-22)
+
+1. **Approved:** the boundary API exactly as in item 1 above. Pinned style is **push-up only** (Finder/Mail): the active header stays on top until the next header pushes it out. No instant-swap style. A per-grid on/off switch (default on, like `NSTableView.floatsGroupRows`) lets an app keep the API (for grouped icons) without pinning; off means today's table behavior.
+2. **Approved:** O(G) exact grouped-icon prefix rebuild on structural/`iconsPerRow` changes, unbounded G. No cap, no flat fallback.
+
+Mockups the owner reviewed: `tmp/v3-options/index.html`, `tmp/v3-options/live.html` (git-ignored).
+
+## Implementation
 
 1. Add the boundary API and validated structural cache/invalidation (`gridReset`, row/count changes, column-0 `cellsChanged`/`cellsIn`, mode/icon geometry changes). Never query boundaries on a still frame or pure scroll.
 2. Sticky table headers: binary-search the active/next header; keep its text/run outside the ordinary ring; paint last with push-up and band clipping; explicitly damage pinned rects when row/run/y changes even if the background rect is identical. Pointer, hover, context and drag hits resolve to the sticky header, never the occluded data row. Cover frozen columns and RTL without duplicate text.

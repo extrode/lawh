@@ -1,13 +1,13 @@
-# Current Task: V3 sticky/group-aware layouts — blocked
+# Current Task: V3 sticky/group-aware layouts
 
 **Task:** Implement exact sticky table headers and group-aware icon-row layout after owner approval.
 
-**Status:** BLOCKED 2026-12-22; no V3 implementation has started.
+**Status:** UNBLOCKED 2026-12-22 — both owner decisions approved (see plan, "Owner decisions"); implementation dispatched to Sol.
 
 **From:** work/tasklist.md V3 and `docs/plans/2026-12-21-014-v3-sticky-group-layout.md`
 
 ## Required owner decisions
-1. Approve the public `ICells.groupHeaderCount`/`groupHeaderRow` API plus `GridOrder` boundary getters, preserving legacy `rowKind` behavior when no index is supplied.
+1. ~~Approve the public `ICells.groupHeaderCount`/`groupHeaderRow` API plus `GridOrder` boundary getters, preserving legacy `rowKind` behavior when no index is supplied.~~ — **approved 2026-12-22; push-up only, plus a per-grid on/off switch (default on).**
 2. ~~Approve, constrain or defer the O(G) grouped-icon rebuild~~ — **approved by owner 2026-12-22: O(G), unbounded G.**
 
 ## Why blocked
