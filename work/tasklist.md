@@ -128,7 +128,7 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
 
 ## Midad asks (2026-12-22)
 
-- [ ] M1 Native menu shifted key equivalents (plan `docs/plans/2026-12-22-024-native-menu-key-equivalents.md`) — done
+- [x] M1 Native menu shifted key equivalents (plan `docs/plans/2026-12-22-024-native-menu-key-equivalents.md`) — done
   when shifted menu items and synthetic NSEvents use normalized shifted twins, canonical chord names and the legacy
   Control-Shift-quote binding stay intact, competing letter/bracket chords route exactly once in direct AppKit and
   fake/snapshot tests, driven/snapshot logs and pixels agree, and the full gates plus Neon review pass

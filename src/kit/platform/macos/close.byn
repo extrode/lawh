@@ -1,5 +1,7 @@
-// kit.platform.macos's close and quit requests (spec 013 T7): one delegate object, made at run time, is the window's
-// delegate and the app's. `windowShouldClose:` and `applicationShouldTerminate:` refuse and count the request on the
+// kit.platform.macos's close and quit requests (spec 013 T7) and the files the OS asks the app to open: one delegate
+// object, made at run time, is the app's delegate from before `finishLaunching` (files that launched the app come during
+// launch) and, after `wantCloseRequests`, the window's. `application:openURLs:` queues an `openFiles` line on the object
+// (`queueDrop`), which `poll` takes. `windowShouldClose:` and `applicationShouldTerminate:` refuse and count the request on the
 // object (an associated NSNumber per kind: Bayān has no globals and a callback reaches no host state); the host's
 // next pass sees the count move and gives `closeRequest` or `quitRequest`. And the progress sheet `showBusy` puts on
 // the window.
@@ -21,6 +23,7 @@ comptime if Target.os is .macos {
         c_void*? objc_getAssociatedObject(c_void* object, c_void* key)
         @cName("class_addMethod") bool addShouldClose(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*) -> bool imp, cstr types)
         @cName("class_addMethod") bool addShouldTerminate(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*) -> c_ulong imp, cstr types)
+        @cName("class_addMethod") bool addOpenUrls(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*, c_void*) -> void uses alloc imp, cstr types)
         @cName("objc_msgSend") c_void* sendLong(c_void* receiver, c_void* selector, c_long n)
         @cName("objc_msgSend") void callSheet(c_void* receiver, c_void* selector, c_void* sheet, c_void*? handler)
     }
@@ -30,6 +33,8 @@ comptime if Target.os is .macos {
 const u64 associationRetain = 1
 /// NSApplication.h `NSTerminateCancel`.
 const u64 terminateCancel = 0
+/// NSApplication.h `NSTerminateNow`.
+const u64 terminateNow = 1
 /// NSWindow.h `NSWindowStyleMaskTitled`: a sheet's frame.
 const u64 sheetStyle = 1
 /// NSProgressIndicator.h `NSProgressIndicatorStyleSpinning`.
@@ -65,11 +70,57 @@ const i64 progressSpinning = 1
 
 @exportC("lawh_application_should_terminate") c_ulong applicationShouldTerminate(c_void* self, c_void* cmd, c_void* sender) {
     comptime if Target.os is .macos {
-        unsafe because "a selector name is a C string" {
+        unsafe because "self is the kit's live delegate; a selector name is a C string" {
+            // A program that asked for no requests quits as an app with no delegate does.
+            return c_ulong(terminateNow) if viewNumber(bitcast<i64>(self), for: c"lawhAsking", as: 0) == 0
             bumpRequests(self, sel_registerName(c"lawhQuitRequests"))
         }
         postIdleMark()
         return c_ulong(terminateCancel)
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// `application:openURLs:`: queues one `openFiles` with the paths of the file URLs; other URLs are left out.
+@exportC("lawh_application_open_urls") void applicationOpenUrls(c_void* self, c_void* cmd, c_void* app, c_void* urls) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self is the kit's live delegate and urls a live NSArray of this call; the getters' results are drained here" {
+            let pool = objc_autoreleasePoolPush()
+            var List<string> paths = []
+            for i in 0..i64(sendForUlong(urls, sel_registerName(c"count"))) {
+                let url = sendObjForUlong(urls, sel_registerName(c"objectAtIndex:"), c_ulong(i)) ?? continue
+                continue if !sendForBool(url, sel_registerName(c"isFileURL"))
+                // A file reference URL (`file:///.file/id=…`) as the path it stands for.
+                let filed = sendMaybe(url, sel_registerName(c"filePathURL")) ?? url
+                let path = sendMaybe(filed, sel_registerName(c"path")) ?? continue
+                paths.append(nativeText(bitcast<i64>(path)))
+            }
+            if paths.length > 0 {
+                queueDrop(bitcast<i64>(self), as: PlatformEvent { kind: .openFiles, text: paths.joined(by: "\u{0}") }.line())
+            }
+            objc_autoreleasePoolPop(pool)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Keeps AppKit from giving the command line's words to `application:openURLs:` as files: the program reads its own
+/// arguments, and would open each file twice. A user default set below every other, for this run only.
+void keepArguments() uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the dictionary is autoreleased; the strings are released once it holds them" {
+            let pool = objc_autoreleasePoolPush()
+            let key = bitcast<c_void*>(nativeString("NSTreatUnknownArgumentsAsOpen"))
+            let no = bitcast<c_void*>(nativeString("NO"))
+            let values = send0(objc_getClass(c"NSMutableDictionary"), sel_registerName(c"dictionary"))
+            callObjObj(values, sel_registerName(c"setObject:forKey:"), no, key)
+            callObj(send0(objc_getClass(c"NSUserDefaults"), sel_registerName(c"standardUserDefaults")), sel_registerName(c"registerDefaults:"), values)
+            CFRelease(key)
+            CFRelease(no)
+            objc_autoreleasePoolPop(pool)
+        }
     } else {
         panic("kit.platform.macos: macOS only")
     }
@@ -84,6 +135,7 @@ i64 closeDelegate() uses alloc {
                 let made = objc_allocateClassPair(objc_getClass(c"NSObject"), c"LawhCloseDelegate", c_size(0)) ?? panic("kit.platform: no delegate class")
                 var ok = addShouldClose(made, sel_registerName(c"windowShouldClose:"), windowShouldClose, c"B@:@")
                 ok = ok && addShouldTerminate(made, sel_registerName(c"applicationShouldTerminate:"), applicationShouldTerminate, c"Q@:@")
+                ok = ok && addOpenUrls(made, sel_registerName(c"application:openURLs:"), applicationOpenUrls, c"v@:@@")
                 panic("kit.platform: class_addMethod refused a delegate method") if !ok
                 objc_registerClassPair(made)
                 found = made
