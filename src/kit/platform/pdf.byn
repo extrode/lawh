@@ -1,0 +1,154 @@
+// Images and PDFs joined into one PDF (spec 011 R27, Dalil's ask, Finder's Create PDF): PDFKit on macOS. A plain
+// function, not a host call, so a task's work can run it off the UI thread. PDFKit is loaded at the first call: linked,
+// it would add to every app's start.
+
+/// Why `PdfFiles.join` made nothing.
+public union error PdfError {
+    /// This file is missing, or is neither an image nor a PDF.
+    unreadable(string path)
+    /// This PDF needs a password.
+    locked(string path)
+    /// The new PDF could not be written at the asked path.
+    unwritable
+    /// No files were given.
+    empty
+    /// This system has no PDFKit (Windows, Linux).
+    unsupported
+}
+
+comptime if Target.os is .macos {
+    @link(framework: "AppKit")
+    extern c {
+        @cName("dlopen") c_void*? pdfLoad(cstr path, c_int mode)
+        @cName("objc_msgSend") c_ulong pdfCount(c_void* receiver, c_void* selector)
+        @cName("objc_msgSend") bool pdfIs(c_void* receiver, c_void* selector)
+        @cName("objc_msgSend") c_void*? pdfPageAt(c_void* receiver, c_void* selector, c_ulong index)
+        @cName("objc_msgSend") void pdfInsert(c_void* receiver, c_void* selector, c_void* page, c_ulong index)
+        @cName("objc_msgSend") bool pdfWrite(c_void* receiver, c_void* selector, c_void* url)
+        @cName("rename") c_int pdfRename(readonly u8* from, readonly u8* to)
+        @cName("unlink") c_int pdfUnlink(readonly u8* path)
+        @cName("open") c_int pdfOpen(readonly u8* path, c_int flags)
+        @cName("read") c_long pdfRead(c_int file, u8* into, c_size count)
+        @cName("close") c_int pdfClose(c_int file)
+    }
+
+    /// dlfcn.h `RTLD_LAZY`; fcntl.h `O_RDONLY | O_NONBLOCK | O_CLOEXEC` (a pipe must not hold the open).
+    const i32 pdfLazy = 1
+    const i32 pdfReadOnly = 0x1000004
+
+    /// Whether the file at `path` has a PDF's `%PDF-` in its first 1024 bytes, where readers look for it, whatever its
+    /// name says.
+    bool pdfHeader(string path) uses alloc, fs {
+        let p = filesText(path)
+        var head = List<u8>()
+        for _ in 0..1024 {
+            head.append(0)
+        }
+        var got = 0
+        unsafe because "p and head are live for the calls; read writes at most the 1024 bytes of head" {
+            let file = pdfOpen(p.span.pointer, c_int(pdfReadOnly))
+            return false if i64(file) < 0
+            got = i64(pdfRead(file, head.mutableSpan().pointer, c_size(1024)))
+            let _ = pdfClose(file)
+        }
+        let mark = "%PDF-".bytes
+        for i in 0..(got - 4) {
+            return true if head[i] == mark[0] && head[i + 1] == mark[1] && head[i + 2] == mark[2] && head[i + 3] == mark[3] && head[i + 4] == mark[4]
+        }
+        return false
+    }
+
+    /// The autoreleased NSURL of file `path`, 0 when there can be none.
+    i64 pdfUrl(string path) uses alloc {
+        unsafe because "CoreFoundation copies the path; the URL is autoreleased into the caller's pool" {
+            let url = imageUrl(null, path.bytes.pointer, c_long(path.bytes.length), directory: false) ?? return 0
+            return bitcast<i64>(imageSend(url, imageSelector(c"autorelease")))
+        }
+    }
+
+    /// `[[class alloc] name:url]`, autoreleased; 0 when it gives nil.
+    i64 pdfMake(cstr class, as cstr name, from i64 object) {
+        unsafe because "object is live; the made object is autoreleased into the caller's pool" {
+            let raw = imageSend(imageClass(class), imageSelector(c"alloc"))
+            let made = imageSendObj(raw, imageSelector(name), bitcast<c_void*>(object)) ?? return 0
+            return bitcast<i64>(imageSend(made, imageSelector(c"autorelease")))
+        }
+    }
+
+    /// Adds the pages of the file at `path` to PDFDocument `doc`: all of a PDF's, or one of an image's size, upright.
+    void pdfAdd(string path, to i64 doc) uses alloc, fs fails PdfError {
+        let url = pdfUrl(path)
+        fail .unreadable(path.copy()) if url == 0
+        unsafe because "doc is live; every object made here is autoreleased into the caller's pool" {
+            let into = bitcast<c_void*>(doc)
+            let count = imageSelector(c"pageCount")
+            let insert = imageSelector(c"insertPage:atIndex:")
+            if pdfHeader(path) {
+                let made = pdfMake(c"PDFDocument", as: c"initWithURL:", from: url)
+                fail .unreadable(path.copy()) if made == 0
+                let from = bitcast<c_void*>(made)
+                fail .locked(path.copy()) if pdfIs(from, imageSelector(c"isLocked"))
+                for i in 0..i64(pdfCount(from, count)) {
+                    let page = pdfPageAt(from, imageSelector(c"pageAtIndex:"), c_ulong(i)) ?? fail .unreadable(path.copy())
+                    // A copy: a page belongs to one document.
+                    let own = imageSend(imageSend(page, imageSelector(c"copy")), imageSelector(c"autorelease"))
+                    pdfInsert(into, insert, own, pdfCount(into, count))
+                }
+                return
+            }
+            let image = pdfMake(c"NSImage", as: c"initWithContentsOfURL:", from: url)
+            fail .unreadable(path.copy()) if image == 0
+            let page = pdfMake(c"PDFPage", as: c"initWithImage:", from: image)
+            fail .unreadable(path.copy()) if page == 0
+            pdfInsert(into, insert, bitcast<c_void*>(page), pdfCount(into, count))
+        }
+    }
+
+    /// `PdfFiles.join` inside the caller's autorelease pool.
+    void pdfJoin(List<string> paths, to string path) uses alloc, fs fails PdfError {
+        unsafe because "the framework stays loaded; every object is autoreleased; the path bytes are live for the calls" {
+            let _ = pdfLoad(c"/System/Library/Frameworks/PDFKit.framework/PDFKit", c_int(pdfLazy)) ?? fail .unsupported
+            let doc = bitcast<i64>(imageSend(imageSend(imageClass(c"PDFDocument"), imageSelector(c"new")), imageSelector(c"autorelease")))
+            for p in paths {
+                try pdfAdd(p, to: doc)
+            }
+            // Beside the target, then renamed: `path` may be one of the sources, which PDFKit reads as it writes.
+            let part = $"{path}.part"
+            let url = pdfUrl(part)
+            fail .unwritable if url == 0
+            let from = filesText(part)
+            let to = filesText(path)
+            var ok = pdfWrite(bitcast<c_void*>(doc), imageSelector(c"writeToURL:"), bitcast<c_void*>(url))
+            ok = ok && i64(pdfRename(from.span.pointer, to.span.pointer)) == 0
+            if !ok {
+                let _ = pdfUnlink(from.span.pointer)
+                fail .unwritable
+            }
+        }
+    }
+}
+
+public struct PdfFiles {
+    /// Writes the files at `paths`, images and PDFs in any mix, as one PDF at `path`, in their order: every page of a
+    /// PDF, and one page of an image's size and orientation for an image (a JPEG's bytes go in as they are; PDFKit may
+    /// compress others, as Finder's Create PDF does). It replaces a file at `path`, so choose a free name first; it is
+    /// written beside it as `<path>.part` and renamed, so a failure leaves `path` as it was. Slow for many or large
+    /// files: call it in a task's work, not on the UI thread. macOS only for now.
+    public static void join(List<string> paths, to string path) uses alloc, fs fails PdfError {
+        fail .empty if paths.length == 0
+        comptime if Target.os is .macos {
+            var i64 pool = 0
+            unsafe because "popped below, on every way out" {
+                pool = bitcast<i64>(imagePoolPush())
+            }
+            defer {
+                unsafe because "pushed above on this thread" {
+                    imagePoolPop(bitcast<c_void*>(pool))
+                }
+            }
+            try pdfJoin(paths, to: path)
+        } else {
+            fail .unsupported
+        }
+    }
+}

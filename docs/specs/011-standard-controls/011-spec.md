@@ -149,6 +149,9 @@ backends write each as a call line and answer from `setFileAnswers`; Windows and
 - R26 Tags: `tags(path)` and `setTags(path, as: tags)` read and write Finder tags (`NSURLTagNamesKey`); the seven
   colours are `PlatformTags.colors()`. `ui.menuTags(to: menu)` adds Finder's row of seven colour dots to a drawn
   menu (named, keyboard reachable as items); picking one posts `menuTag` from the row, `x` the index.
+- R27 Create PDF: `PdfFiles.join(paths, to: path)` writes images and PDFs, in any mix, as one PDF (PDFKit, loaded at the
+  first call). A plain function for a task's work; it fails with `PdfError`, naming the file at fault, and then leaves
+  `path` as it was. macOS only.
 
 Accessibility
 - R11 Accessibility data is modelled as capabilities (toggle, value, range, expand/collapse, selection, position in a
