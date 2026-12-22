@@ -16,7 +16,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   they took at a lowered clock (macOS). The limit stays 12 ms. `HandlerBudget.spin(ms)` makes a slow handler for a test.
 - Entering full screen showed the old, small frame in a corner until the animation ended, and leaving showed the wrong
   lines. The program now draws at the new size first, and the animation uses that frame (macOS).
-- Arabic text: carets, selections and widths drifted from the letters along a run, by about 3 points in 35 letters (macOS).
+- Arabic text: the first letter of a label or line could be cut off, and carets, selections and widths drifted from the letters along a run, by about 3 points in 35 letters (macOS).
 - `Ui.addSheet`: an app breakpoint that sorted before the kit's switched rules at the wrong width, and rules that react to
   hover or a class on a parent could stop updating.
 - Text view: a caret at a fractional place was a point too wide and covered the next letter; ↑ and ↓ along a wrapped line
@@ -25,6 +25,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- `textInput.textview::part(gutter) { padding-inline: … }` sets the space around line numbers, and the current line's tint
+  now covers the gutter and the margin after the text.
 - `ui.setTabWidth(view, to: 2)` sets a text view's tab width, 1 to 16 spaces.
 - `ui.setPointer(node, to: .hand)` shows a pointer shape over a node; `PointerShape.hand` is new.
 - `Platform.chooseFile(save: false, folders: true)` lets the open panel take folders too.
