@@ -118,9 +118,11 @@ checks the backend against the stand-in host: equal shaping, and snapshot pixels
 
 - **Calls**: `Platform.setMenuBar(items, rtl)` takes the bar flattened (`PlatformMenuItem`: `menu` … `end`, `item`
   naming a command, `separator`, `standard` for an item the OS performs: about, hide, hide-others, show-all, quit,
-  minimize, zoom, front); `setMenuState(id, enabled, ticked)` syncs a command's items. `Ui` makes both from `MenuBar`
+  minimize, zoom, front, full-screen); `setMenuState(id, enabled, ticked)` syncs a command's items. `Ui` makes both from `MenuBar`
   and `ui.commands` at the start of a frame (`syncMenus`): the whole bar after a new bar, a change of language or a
   retitle, else one `menu-state` per changed command.
+- **Full screen**: AppKit keeps one visible `toggleFullScreen:` item: it hides the app's, whose chord (⌃⌘F) still works,
+  behind a twin showing 🌐F, and titles it itself (Enter or Exit Full Screen, in the system's language for the app).
 - **macOS** (`src/kit/platform/macos/menu.byn`): an `NSMenu` tree made NSApp's main menu; menus marked `services`,
   `window`, `help` go to `setServicesMenu:`, `setWindowsMenu:`, `setHelpMenu:`. Command items target one
   `LawhMenuTarget` (a class made at run time): its `lawhMenuPick:` queues `menu <id>` on the target as the drag

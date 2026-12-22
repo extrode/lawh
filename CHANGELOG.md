@@ -24,6 +24,8 @@ VoiceOver yet. Still a macOS developer preview: the API can change in any 0.x re
   names must change them. Under Arabic-AZERTY ⇧⌘D and the U.S. ⇧⌘] now share a name; `PlatformEvent.code` tells them apart.
 
 ### Added
+- `MenuBar.addFullScreen()`: Enter Full Screen ⌃⌘F in the View menu, done and titled by macOS (standard role `full-screen`;
+  asked by Midad).
 - `TextEditRequest.command`: for a delete, the command that asked (backward, forward, word, line), so an app can group
   undo by it (asked by Midad).
 - Highlighting in `ui.textView` (asked by Midad; spec 018 T15, T16): `uiFrame(…, as: ref decorations)` paints the app's
