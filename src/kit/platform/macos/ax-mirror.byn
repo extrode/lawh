@@ -1,0 +1,674 @@
+// The macOS half of a text view's accessibility (spec 018 T20b). The program pushes the text view's mirror
+// (`NativeHost.publishText`, `PlatformAxText`); this file keeps the mirrors where AppKit's calls can reach them and
+// answers from them. A callback has no way to the host, so the mirrors live in one handler of Bayān's callback registry
+// for the program's life; its key's bits are an NSNumber on NSApplication, and each element carries its window's content
+// view and its publisher key as NSNumbers (never followed as pointers). An element dropped by the publisher loses both and
+// answers nothing. Every body run inside the handler is plain Bayān code that calls no AppKit, so no call re-enters it.
+
+import kit.platform
+
+comptime if Target.os is .macos {
+    @link(framework: "AppKit")
+    extern c {
+        @cName("class_addMethod") bool mirrorAddImp(c_void* cls, c_void* sel, c_void* imp, cstr types)
+        @cName("class_getMethodImplementation") c_void*? mirrorImpOf(c_void* cls, c_void* sel)
+        @cName("class_addMethod") bool mirrorAddLong(c_void* cls, c_void* sel, (c_void*, c_void*) -> c_long uses alloc imp, cstr types)
+        @cName("class_addMethod") bool mirrorAddRange(c_void* cls, c_void* sel, (c_void*, c_void*) -> NSRange uses alloc imp, cstr types)
+        @cName("class_addMethod") bool mirrorAddLongForLong(c_void* cls, c_void* sel, (c_void*, c_void*, c_long) -> c_long uses alloc imp, cstr types)
+        @cName("class_addMethod") bool mirrorAddRangeForLong(c_void* cls, c_void* sel, (c_void*, c_void*, c_long) -> NSRange uses alloc imp, cstr types)
+        @cName("class_addMethod") bool mirrorAddRangeForPoint(c_void* cls, c_void* sel, (c_void*, c_void*, CGPoint) -> NSRange uses alloc imp, cstr types)
+        @cName("class_addMethod") bool mirrorAddObj(c_void* cls, c_void* sel, (c_void*, c_void*) -> c_void*? uses alloc imp, cstr types)
+        @cName("class_addMethod") bool mirrorAddObjForRange(c_void* cls, c_void* sel, (c_void*, c_void*, NSRange) -> c_void*? uses alloc imp, cstr types)
+        @cName("class_addMethod") bool mirrorAddRectForRange(c_void* cls, c_void* sel, (c_void*, c_void*, NSRange) -> CGRect uses alloc imp, cstr types)
+        @cName("class_addMethod") bool mirrorAddVoidForRange(c_void* cls, c_void* sel, (c_void*, c_void*, NSRange) -> void uses alloc imp, cstr types)
+        @cName("class_addMethod") bool mirrorAddVoidForBool(c_void* cls, c_void* sel, (c_void*, c_void*, bool) -> void uses alloc imp, cstr types)
+        @cName("class_addMethod") bool mirrorAddBoolForSel(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*) -> bool uses alloc imp, cstr types)
+        @cName("objc_msgSend") c_void* mirrorNumber(c_void* receiver, c_void* selector, c_long n)
+        @cName("objc_msgSend") c_void* mirrorRangeValue(c_void* receiver, c_void* selector, NSRange range)
+        @cName("objc_msgSend") NSRange mirrorRangeAt(c_void* receiver, c_void* selector, c_ulong index)
+    }
+}
+
+/// What an assistive app asked of a text view, for the host's poll: an `ax` event's word, key and numbers.
+struct AxTextAsk {
+    i64 view
+    string word
+    i64 key
+    i64 start
+    i64 length
+}
+
+/// The part of a `PlatformAxTextUpdate` that is plain values; its lists travel beside it as spans, since a lambda copies
+/// what it captures.
+struct AxTextHead {
+    AxMirror at
+    bool gone
+    bool whole
+    bool resampled
+    PlatformAxTextFacts facts
+    PlatformAxTextNote note
+}
+
+/// One text view's mirror: the content view of its window, and its node's frame in window points.
+struct AxTextEntry {
+    i64 view
+    PlatformRect frame
+    PlatformAxText text
+}
+
+/// The mirrors of every window's text views. `view` and `key` name one; an unknown one answers empty and is asked for.
+interface IAxTexts {
+    void apply(ref this, AxTextHead head, from ReadOnlySpan<u8> bytes, by ReadOnlySpan<i64> breaks, through ReadOnlySpan<PlatformAxStep> steps, as ReadOnlySpan<PlatformAxSpan> selections, at ReadOnlySpan<PlatformRect> rects, to ReadOnlySpan<PlatformAxSample> samples) uses alloc
+    /// Drops `view`'s mirrors whose keys are not in `keys`, and sets the others' frames.
+    void keep(ref this, i64 view, by ReadOnlySpan<i64> keys, at ReadOnlySpan<PlatformRect> frames) uses alloc
+    PlatformAxTextFacts facts(ref this, AxMirror at) uses alloc
+    /// The whole text's units; the most a range may name while there is no mirror to say it (the view then holds it).
+    i64 most(ref this, AxMirror at) uses alloc
+    PlatformAxSpan selection(ref this, AxMirror at) uses alloc
+    List<PlatformAxSpan> selections(ref this, AxMirror at) uses alloc
+    /// Units `[start, start + length)`; the whole mirror for a `length` under 0.
+    List<u16> units(ref this, AxMirror at, from i64 start, by i64 length) uses alloc
+    /// The mirrored units up to 64 to each side of `index`; empty when it is not mirrored (then it is asked for).
+    PlatformAxSpan around(ref this, AxMirror at, by i64 index) uses alloc
+    i64 lineFor(ref this, AxMirror at, by i64 index) uses alloc
+    PlatformAxSpan rangeOfLine(ref this, AxMirror at, by i64 line) uses alloc
+    PlatformAxSpan styleRange(ref this, AxMirror at, by i64 index) uses alloc
+    /// The box of a range and the character at a point, points from the top left of the view's own frame.
+    PlatformRect bounds(ref this, AxMirror at, from i64 start, by i64 length) uses alloc
+    PlatformAxSpan rangeAt(ref this, AxMirror at, from f64 x, by f64 y) uses alloc
+    void ask(ref this, AxTextAsk asked) uses alloc
+    /// Whether asks wait that the poll was not woken for yet; the caller wakes it.
+    bool wakes(ref this)
+    AxTextAsk? take(ref this, i64 view) uses alloc
+}
+
+struct AxTexts : IAxTexts {
+    List<AxTextEntry> items = List<AxTextEntry>()
+    List<AxTextAsk> asks = List<AxTextAsk>()
+    bool woken = false
+
+    i64 find(AxMirror at) {
+        for i in 0..items.length {
+            return i if items[i].view == at.view && items[i].text.key == at.key
+        }
+        return -1
+    }
+
+    /// The entry an answer reads. A view with no mirror yet is asked for one: its next frame sends it.
+    i64 entry(ref this, AxMirror at) uses alloc {
+        let i = find(at)
+        if i < 0 && at.key >= 0 {
+            for a in asks {
+                return -1 if a.view == at.view && a.key == at.key && a.word == "miss"
+            }
+            asks.append(AxTextAsk { view: at.view, word: "miss", key: at.key, start: 0, length: 0 })
+        }
+        return i
+    }
+
+    void apply(ref this, AxTextHead head, from ReadOnlySpan<u8> bytes, by ReadOnlySpan<i64> breaks, through ReadOnlySpan<PlatformAxStep> steps, as ReadOnlySpan<PlatformAxSpan> selections, at ReadOnlySpan<PlatformRect> rects, to ReadOnlySpan<PlatformAxSample> samples) uses alloc {
+        let view = head.at.view
+        var i = find(head.at)
+        if head.gone {
+            items.remove(from: i, until: i + 1) if i >= 0
+            return
+        }
+        if i < 0 {
+            items.append(AxTextEntry { view: view, frame: PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, text: PlatformAxText {} })
+            i = items.length - 1
+        }
+        var u = PlatformAxTextUpdate { key: head.at.key, whole: head.whole, resampled: head.resampled, facts: head.facts, note: head.note }
+        u.bytes.appendAll(bytes)
+        u.breaks.appendAll(breaks)
+        u.steps.appendAll(steps)
+        u.selections.appendAll(selections)
+        u.rects.appendAll(rects)
+        u.samples.appendAll(samples)
+        items[i].text.apply(ref u)
+    }
+
+    void keep(ref this, i64 view, by ReadOnlySpan<i64> keys, at ReadOnlySpan<PlatformRect> frames) uses alloc {
+        var a = asks.length - 1
+        while a >= 0 {
+            var lives = asks[a].view != view
+            for k in keys {
+                lives = lives || k == asks[a].key
+            }
+            asks.remove(from: a, until: a + 1) if !lives
+            a -= 1
+        }
+        var i = items.length - 1
+        while i >= 0 {
+            if items[i].view == view {
+                var i64 at = -1
+                for k in 0..keys.length {
+                    at = k if keys[k] == items[i].text.key
+                }
+                if at < 0 {
+                    items.remove(from: i, until: i + 1)
+                } else {
+                    items[i].frame = frames[at]
+                }
+            }
+            i -= 1
+        }
+    }
+
+    PlatformAxTextFacts facts(ref this, AxMirror at) uses alloc {
+        let i = entry(at)
+        return i < 0 ? PlatformAxTextFacts {} : items[i].text.facts
+    }
+
+    i64 most(ref this, AxMirror at) uses alloc {
+        let i = entry(at)
+        return i < 0 ? 4611686018427387904 : items[i].text.facts.count
+    }
+
+    PlatformAxSpan selection(ref this, AxMirror at) uses alloc {
+        let i = entry(at)
+        return PlatformAxSpan { start: 0, end: 0 } if i < 0
+        let p = items[i].text.facts.primary
+        return p < 0 || p >= items[i].text.selections.length ? PlatformAxSpan { start: 0, end: 0 } : items[i].text.selections[p]
+    }
+
+    List<PlatformAxSpan> selections(ref this, AxMirror at) uses alloc {
+        let i = entry(at)
+        return i < 0 ? List<PlatformAxSpan>() : items[i].text.selections.copy()
+    }
+
+    List<u16> units(ref this, AxMirror at, from i64 start, by i64 length) uses alloc {
+        var made = List<u16>()
+        let i = entry(at)
+        return made if i < 0
+        if length < 0 {
+            items[i].text.appendUnits(from: items[i].text.facts.base, by: items[i].text.units, to: ref made)
+        } else {
+            let r = AxMirror.held(start, by: length, for: items[i].text.facts.count)
+            items[i].text.appendUnits(from: r.start, by: r.end - r.start, to: ref made) if r.end > r.start
+        }
+        return made
+    }
+
+    PlatformAxSpan around(ref this, AxMirror at, by i64 index) uses alloc {
+        let none = PlatformAxSpan { start: 0, end: 0 }
+        let i = entry(at)
+        return none if i < 0 || index < 0 || index >= items[i].text.facts.count
+        let base = items[i].text.facts.base
+        let end = base + items[i].text.units
+        if index < base || index >= end {
+            items[i].text.miss(index, by: 1)
+            return none
+        }
+        return PlatformAxSpan { start: index - 64 > base ? index - 64 : base, end: index + 64 < end ? index + 64 : end }
+    }
+
+    i64 lineFor(ref this, AxMirror at, by i64 index) uses alloc {
+        let i = entry(at)
+        return i < 0 ? 0 : items[i].text.lineFor(index)
+    }
+
+    PlatformAxSpan rangeOfLine(ref this, AxMirror at, by i64 line) uses alloc {
+        let i = entry(at)
+        // No text has more lines than units and one: a number past that has no row.
+        return PlatformAxSpan { start: 0, end: 0 } if i < 0 || line < 0 || line > items[i].text.facts.count
+        return items[i].text.rangeOfLine(line)
+    }
+
+    PlatformAxSpan styleRange(ref this, AxMirror at, by i64 index) uses alloc {
+        let i = entry(at)
+        return i < 0 ? PlatformAxSpan { start: 0, end: 0 } : items[i].text.styleRange(index)
+    }
+
+    PlatformRect bounds(ref this, AxMirror at, from i64 start, by i64 length) uses alloc {
+        let none = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        let i = entry(at)
+        return none if i < 0 || start < 0 || start > items[i].text.facts.count
+        let r = AxMirror.held(start, by: length, for: items[i].text.facts.count)
+        var b = items[i].text.bounds(from: r.start, by: r.end - r.start)
+        b.x -= items[i].frame.x
+        b.y -= items[i].frame.y
+        return b
+    }
+
+    PlatformAxSpan rangeAt(ref this, AxMirror at, from f64 x, by f64 y) uses alloc {
+        let i = entry(at)
+        return i < 0 ? PlatformAxSpan { start: 0, end: 0 } : items[i].text.rangeAt(x + items[i].frame.x, by: y + items[i].frame.y)
+    }
+
+    void ask(ref this, AxTextAsk asked) uses alloc {
+        // The last selection asked is the one that counts.
+        var i = asks.length - 1
+        while i >= 0 {
+            asks.remove(from: i, until: i + 1) if asks[i].view == asked.view && asks[i].key == asked.key && asks[i].word == asked.word
+            i -= 1
+        }
+        asks.append(asked)
+    }
+
+    bool wakes(ref this) {
+        return false if woken
+        var waits = asks.length > 0
+        for i in 0..items.length {
+            waits = waits || items[i].text.hasMisses
+        }
+        woken = waits
+        return waits
+    }
+
+    AxTextAsk? take(ref this, i64 view) uses alloc {
+        for i in 0..items.length {
+            continue if items[i].view != view || !items[i].text.hasMisses
+            for m in items[i].text.takeMisses() {
+                asks.append(AxTextAsk { view: view, word: "miss", key: items[i].text.key, start: m.start, length: m.end - m.start })
+            }
+        }
+        for i in 0..asks.length {
+            if asks[i].view == view {
+                let a = asks[i]
+                asks.remove(from: i, until: i + 1)
+                return a
+            }
+        }
+        // Another window's asks wait for its own poll, already woken.
+        woken = woken && asks.length > 0
+        return null
+    }
+}
+
+/// The element an AppKit call came for: its window's content view and its publisher key, -1 once dropped.
+struct AxMirror {
+    i64 view
+    i64 key
+
+    /// `element`'s view and key. The call itself says an assistive app is there (`noteAxClient`).
+    static AxMirror of(i64 element) {
+        noteAxClient()
+        return AxMirror { view: AxMirror.number(element, for: c"lawhAxView"), key: AxMirror.number(element, for: c"lawhAxKey") }
+    }
+
+    static i64 number(i64 object, for cstr name) {
+        comptime if Target.os is .macos {
+            unsafe because "object is live and holds an NSNumber under the name" {
+                let n = objc_getAssociatedObject(bitcast<c_void*>(object), sel_registerName(name)) ?? return -1
+                return i64(sendForLong(n, sel_registerName(c"longLongValue")))
+            }
+        } else {
+            return -1
+        }
+    }
+
+    static void setNumber(i64 object, for cstr name, to i64 value) {
+        comptime if Target.os is .macos {
+            unsafe because "object is live; it retains the NSNumber" {
+                objc_setAssociatedObject(bitcast<c_void*>(object), sel_registerName(name), mirrorNumber(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithLongLong:"), c_long(value)), c_ulong(associationRetain))
+            }
+        }
+    }
+
+    /// Range `[start, start + length)` held to `[0, count]` without overflow: empty at the end for a start past it.
+    static PlatformAxSpan held(i64 start, by i64 length, for i64 count) {
+        let lo = start < 0 ? 0 : (start > count ? count : start)
+        let room = count - lo
+        return PlatformAxSpan { start: lo, end: lo + (length < 0 ? 0 : (length > room ? room : length)) }
+    }
+
+    /// An NSUInteger as an i64; one past i64's end (a client's -1) is i64's last, as NSNotFound.
+    static i64 whole(c_ulong n) => u64(n) > 9223372036854775807 ? 9223372036854775807 : i64(u64(n))
+
+    static NSRange range(PlatformAxSpan s) => NSRange { location: c_ulong(s.start), length: c_ulong(s.end - s.start) }
+
+    /// `units` as an autoreleased NSString.
+    static i64 text(List<u16> units) {
+        comptime if Target.os is .macos {
+            unsafe because "CFStringCreateWithCharacters copies the units; the string goes to the caller's pool" {
+                let s = CFStringCreateWithCharacters(null, units.span.pointer, c_long(units.length)) ?? panic("kit.platform: no string")
+                return bitcast<i64>(send0(s, sel_registerName(c"autorelease")))
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+}
+
+/// The bits of the mirrors' key in the callback registry, made on first use.
+i64 axTexts() uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "NSApplication keeps the bits of a key that is never released" {
+            let app = bitcast<i64>(send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication")))
+            let bits = AxMirror.number(app, for: c"lawhAxTexts")
+            return bits if bits != -1
+            let Reserved<PermanentKey<IAxTexts>> reserved = Callbacks.reserve(Owned(AxTexts {}))
+            let key = reserved.key
+            reserved.permanent()
+            AxMirror.setNumber(app, for: c"lawhAxTexts", to: bitcast<i64>(key))
+            return bitcast<i64>(key)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Brings the mirror `update` names, of content view `view`, up to it.
+void axTextsApply(ref PlatformAxTextUpdate update, for i64 view) uses alloc {
+    let head = AxTextHead { at: AxMirror { view: view, key: update.key }, gone: update.gone, whole: update.whole, resampled: update.resampled, facts: update.facts, note: update.note }
+    let bytes = update.bytes.span
+    let breaks = update.breaks.span
+    let steps = update.steps.span
+    let selections = update.selections.span
+    let rects = update.rects.span
+    let samples = update.samples.span
+    unsafe because "the key is permanent" {
+        Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), h => h.apply(head, from: bytes, by: breaks, through: steps, as: selections, at: rects, to: samples))
+    }
+}
+
+/// Keeps content view `view`'s mirrors of `keys` only, whose nodes stand at `frames`.
+void axTextsKeep(i64 view, by ReadOnlySpan<i64> keys, at ReadOnlySpan<PlatformRect> frames) uses alloc {
+    unsafe because "the key is permanent" {
+        Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), h => h.keep(view, by: keys, at: frames))
+    }
+}
+
+/// Wakes the host's poll when an answer left something to ask the program.
+void axTextsWake() uses alloc {
+    unsafe because "the key is permanent" {
+        postIdleMark() if Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: false, h => h.wakes())
+    }
+}
+
+/// The oldest ask on a text view of content view `view`, as its `ax` event; null when none.
+PlatformEvent? axTextsTake(i64 view) uses alloc {
+    let AxTextAsk? none = null
+    unsafe because "the key is permanent" {
+        let a = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: none, h => h.take(view)) ?? return null
+        return PlatformEvent { kind: .ax, key: a.word, source: a.key, x: f64(a.start), y: f64(a.length) }
+    }
+}
+
+/// The class of a text view's element (`PlatformAxNode.mirrored`): an NSAccessibilityElement made at run time that
+/// answers the text attributes from the mirror and takes AXSelectedTextRange and AXFocused as `ax` events.
+i64 axMirrorClass() {
+    comptime if Target.os is .macos {
+        unsafe because "the class is registered once and kept for the program's life" {
+            if let found = objc_lookUpClass(c"LawhAxTextView") {
+                return bitcast<i64>(found)
+            }
+            let base = objc_getClass(c"NSAccessibilityElement")
+            let made = objc_allocateClassPair(base, c"LawhAxTextView", c_size(0)) ?? panic("kit.platform: no text view element class")
+            var ok = mirrorAddObj(made, sel_registerName(c"accessibilityValue"), axMirrorValue, c"@@:")
+            ok = ok && mirrorAddLong(made, sel_registerName(c"accessibilityNumberOfCharacters"), axMirrorCount, c"q@:")
+            ok = ok && mirrorAddLong(made, sel_registerName(c"accessibilityInsertionPointLineNumber"), axMirrorCaretLine, c"q@:")
+            ok = ok && mirrorAddRange(made, sel_registerName(c"accessibilityVisibleCharacterRange"), axMirrorVisible, c"{_NSRange=QQ}@:")
+            ok = ok && mirrorAddRange(made, sel_registerName(c"accessibilitySelectedTextRange"), axMirrorSelected, c"{_NSRange=QQ}@:")
+            ok = ok && mirrorAddObj(made, sel_registerName(c"accessibilitySelectedTextRanges"), axMirrorSelections, c"@@:")
+            ok = ok && mirrorAddObj(made, sel_registerName(c"accessibilitySelectedText"), axMirrorSelectedText, c"@@:")
+            ok = ok && mirrorAddLongForLong(made, sel_registerName(c"accessibilityLineForIndex:"), axMirrorLineFor, c"q@:q")
+            ok = ok && mirrorAddRangeForLong(made, sel_registerName(c"accessibilityRangeForLine:"), axMirrorRangeOfLine, c"{_NSRange=QQ}@:q")
+            ok = ok && mirrorAddRangeForLong(made, sel_registerName(c"accessibilityRangeForIndex:"), axMirrorRangeOfIndex, c"{_NSRange=QQ}@:q")
+            ok = ok && mirrorAddRangeForLong(made, sel_registerName(c"accessibilityStyleRangeForIndex:"), axMirrorStyleRange, c"{_NSRange=QQ}@:q")
+            ok = ok && mirrorAddRangeForPoint(made, sel_registerName(c"accessibilityRangeForPosition:"), axMirrorRangeAt, c"{_NSRange=QQ}@:{CGPoint=dd}")
+            ok = ok && mirrorAddObjForRange(made, sel_registerName(c"accessibilityStringForRange:"), axMirrorString, c"@@:{_NSRange=QQ}")
+            ok = ok && mirrorAddObjForRange(made, sel_registerName(c"accessibilityAttributedStringForRange:"), axMirrorAttributed, c"@@:{_NSRange=QQ}")
+            ok = ok && mirrorAddRectForRange(made, sel_registerName(c"accessibilityFrameForRange:"), axMirrorFrame, c"{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}")
+            ok = ok && mirrorAddVoidForRange(made, sel_registerName(c"setAccessibilitySelectedTextRange:"), axMirrorSelect, c"v@:{_NSRange=QQ}")
+            ok = ok && mirrorAddVoidForBool(made, sel_registerName(c"setAccessibilityFocused:"), axMirrorFocus, c"v@:B")
+            // NSAccessibilityElement's own answer stays reachable under a second name.
+            let allowed = sel_registerName(c"isAccessibilitySelectorAllowed:")
+            ok = ok && mirrorAddImp(made, sel_registerName(c"lawhSelectorAllowed:"), mirrorImpOf(base, allowed) ?? panic("kit.platform: no selector check"), c"B@::")
+            ok = ok && mirrorAddBoolForSel(made, allowed, axMirrorAllowed, c"B@::")
+            panic("kit.platform: class_addMethod refused a text view element method") if !ok
+            objc_registerClassPair(made)
+            return bitcast<i64>(made)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+@exportC("lawh_ax_mirror_value") c_void*? axMirrorValue(c_void* self, c_void* cmd) uses alloc {
+    unsafe because "self is a live element; the string is autoreleased" {
+        let at = AxMirror.of(bitcast<i64>(self))
+        let units = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: List<u16>(), h => h.units(at, from: 0, by: -1))
+        axTextsWake()
+        return bitcast<c_void*>(AxMirror.text(units))
+    }
+}
+
+@exportC("lawh_ax_mirror_count") c_long axMirrorCount(c_void* self, c_void* cmd) uses alloc {
+    unsafe because "self is a live element" {
+        return c_long(axMirrorFacts(bitcast<i64>(self)).count)
+    }
+}
+
+@exportC("lawh_ax_mirror_caret_line") c_long axMirrorCaretLine(c_void* self, c_void* cmd) uses alloc {
+    unsafe because "self is a live element" {
+        return c_long(axMirrorFacts(bitcast<i64>(self)).insertionLine)
+    }
+}
+
+@exportC("lawh_ax_mirror_visible") NSRange axMirrorVisible(c_void* self, c_void* cmd) uses alloc {
+    unsafe because "self is a live element" {
+        return AxMirror.range(axMirrorFacts(bitcast<i64>(self)).visible)
+    }
+}
+
+PlatformAxTextFacts axMirrorFacts(i64 element) uses alloc {
+    unsafe because "the key is permanent" {
+        let at = AxMirror.of(element)
+        let f = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: PlatformAxTextFacts {}, h => h.facts(at))
+        axTextsWake()
+        return f
+    }
+}
+
+@exportC("lawh_ax_mirror_selected") NSRange axMirrorSelected(c_void* self, c_void* cmd) uses alloc {
+    unsafe because "self is a live element" {
+        let at = AxMirror.of(bitcast<i64>(self))
+        let s = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: PlatformAxSpan { start: 0, end: 0 }, h => h.selection(at))
+        axTextsWake()
+        return AxMirror.range(s)
+    }
+}
+
+@exportC("lawh_ax_mirror_selections") c_void*? axMirrorSelections(c_void* self, c_void* cmd) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self is a live element; the array and its values are autoreleased" {
+            let at = AxMirror.of(bitcast<i64>(self))
+            let all = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: List<PlatformAxSpan>(), h => h.selections(at))
+            axTextsWake()
+            let array = send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array"))
+            for s in all {
+                callObj(array, sel_registerName(c"addObject:"), mirrorRangeValue(objc_getClass(c"NSValue"), sel_registerName(c"valueWithRange:"), AxMirror.range(s)))
+            }
+            return array
+        }
+    } else {
+        return null
+    }
+}
+
+@exportC("lawh_ax_mirror_selected_text") c_void*? axMirrorSelectedText(c_void* self, c_void* cmd) uses alloc {
+    return axMirrorString(self, cmd: cmd, range: axMirrorSelected(self, cmd: cmd))
+}
+
+@exportC("lawh_ax_mirror_line_for") c_long axMirrorLineFor(c_void* self, c_void* cmd, c_long index) uses alloc {
+    unsafe because "self is a live element" {
+        let at = AxMirror.of(bitcast<i64>(self))
+        let n = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: i64(0), h => h.lineFor(at, by: i64(index)))
+        axTextsWake()
+        return c_long(n)
+    }
+}
+
+@exportC("lawh_ax_mirror_range_of_line") NSRange axMirrorRangeOfLine(c_void* self, c_void* cmd, c_long line) uses alloc {
+    unsafe because "self is a live element" {
+        let at = AxMirror.of(bitcast<i64>(self))
+        let s = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: PlatformAxSpan { start: 0, end: 0 }, h => h.rangeOfLine(at, by: i64(line)))
+        axTextsWake()
+        return AxMirror.range(s)
+    }
+}
+
+/// The character around `index`, with its accents: NSString's own composed sequence in the units near it.
+@exportC("lawh_ax_mirror_range_of_index") NSRange axMirrorRangeOfIndex(c_void* self, c_void* cmd, c_long index) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self is a live element; the string is autoreleased and the index is inside it" {
+            let at = AxMirror.of(bitcast<i64>(self))
+            let i = i64(index)
+            let near = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: PlatformAxSpan { start: 0, end: 0 }, h => h.around(at, by: i))
+            let from = near.start
+            let length = near.end - from
+            let units = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: List<u16>(), h => h.units(at, from: from, by: length))
+            axTextsWake()
+            return NSRange { location: c_ulong(0), length: c_ulong(0) } if length == 0 || i - from >= units.length
+            let r = mirrorRangeAt(bitcast<c_void*>(AxMirror.text(units)), sel_registerName(c"rangeOfComposedCharacterSequenceAtIndex:"), c_ulong(i - from))
+            return NSRange { location: c_ulong(from + i64(r.location)), length: r.length }
+        }
+    } else {
+        return NSRange { location: c_ulong(0), length: c_ulong(0) }
+    }
+}
+
+@exportC("lawh_ax_mirror_style_range") NSRange axMirrorStyleRange(c_void* self, c_void* cmd, c_long index) uses alloc {
+    unsafe because "self is a live element" {
+        let at = AxMirror.of(bitcast<i64>(self))
+        let s = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: PlatformAxSpan { start: 0, end: 0 }, h => h.styleRange(at, by: i64(index)))
+        axTextsWake()
+        return AxMirror.range(s)
+    }
+}
+
+@exportC("lawh_ax_mirror_range_at") NSRange axMirrorRangeAt(c_void* self, c_void* cmd, CGPoint point) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self is a live element" {
+            let at = AxMirror.of(bitcast<i64>(self))
+            // Screen points, bottom left origin, to points from the element's top left.
+            let f = sendForRect(self, sel_registerName(c"accessibilityFrame"))
+            let x = point.x - f.x
+            let y = f.y + f.h - point.y
+            let s = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: PlatformAxSpan { start: 0, end: 0 }, h => h.rangeAt(at, from: x, by: y))
+            axTextsWake()
+            return AxMirror.range(s)
+        }
+    } else {
+        return NSRange { location: c_ulong(0), length: c_ulong(0) }
+    }
+}
+
+@exportC("lawh_ax_mirror_string") c_void*? axMirrorString(c_void* self, c_void* cmd, NSRange range) uses alloc {
+    unsafe because "self is a live element; the string is autoreleased" {
+        let at = AxMirror.of(bitcast<i64>(self))
+        let start = AxMirror.whole(range.location)
+        let length = AxMirror.whole(range.length)
+        let units = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: List<u16>(), h => h.units(at, from: start, by: length))
+        axTextsWake()
+        return bitcast<c_void*>(AxMirror.text(units))
+    }
+}
+
+@exportC("lawh_ax_mirror_attributed") c_void*? axMirrorAttributed(c_void* self, c_void* cmd, NSRange range) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self is a live element; the attributed string copies the string and goes to the caller's pool" {
+            let s = axMirrorString(self, cmd: cmd, range: range) ?? return null
+            let made = sendForObj(send0(objc_getClass(c"NSAttributedString"), sel_registerName(c"alloc")), sel_registerName(c"initWithString:"), s) ?? return null
+            return send0(made, sel_registerName(c"autorelease"))
+        }
+    } else {
+        return null
+    }
+}
+
+@exportC("lawh_ax_mirror_frame") CGRect axMirrorFrame(c_void* self, c_void* cmd, NSRange range) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self is a live element" {
+            let at = AxMirror.of(bitcast<i64>(self))
+            let start = AxMirror.whole(range.location)
+            let length = AxMirror.whole(range.length)
+            let b = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, h => h.bounds(at, from: start, by: length))
+            axTextsWake()
+            return CGRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } if b.h <= 0.0
+            let f = sendForRect(self, sel_registerName(c"accessibilityFrame"))
+            return CGRect { x: f.x + b.x, y: f.y + f.h - b.y - b.h, w: b.w, h: b.h }
+        }
+    } else {
+        return CGRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+}
+
+@exportC("lawh_ax_mirror_select") void axMirrorSelect(c_void* self, c_void* cmd, NSRange range) uses alloc {
+    unsafe because "self is a live element" {
+        axMirrorAsk(AxMirror.of(bitcast<i64>(self)), as: "range", from: AxMirror.whole(range.location), by: AxMirror.whole(range.length))
+    }
+}
+
+@exportC("lawh_ax_mirror_focus") void axMirrorFocus(c_void* self, c_void* cmd, bool on) uses alloc {
+    unsafe because "self is a live element" {
+        axMirrorAsk(AxMirror.of(bitcast<i64>(self)), as: "focus", from: 0, by: 0) if on
+    }
+}
+
+/// Queues `word` for the poll; a range is held to the text, and one that starts past it (NSNotFound) is dropped.
+void axMirrorAsk(AxMirror at, as string word, from i64 start, by i64 length) uses alloc {
+    return if at.key < 0
+    unsafe because "the key is permanent" {
+        let count = Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), else: i64(0), h => h.most(at))
+        if start <= count {
+            let r = AxMirror.held(start, by: length, for: count)
+            Callbacks.call(bitcast<PermanentKey<IAxTexts>>(axTexts()), h => h.ask(AxTextAsk { view: at.view, word: word, key: at.key, start: r.start, length: r.end - r.start }))
+        }
+        axTextsWake()
+    }
+}
+
+/// Which attributes a client may read and set. The selection and the focus can be set; the text cannot (an edit goes
+/// through the app's source, by the keyboard or the input method). The rest is NSAccessibilityElement's answer.
+@exportC("lawh_ax_mirror_allowed") bool axMirrorAllowed(c_void* self, c_void* cmd, c_void* selector) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "selectors are unique, so equal ones are the same pointer; self is a live element" {
+            let asked = bitcast<i64>(selector)
+            for s in [c"setAccessibilityValue:", c"setAccessibilitySelectedText:", c"setAccessibilitySelectedTextRanges:", c"setAccessibilityVisibleCharacterRange:"] {
+                return false if asked == bitcast<i64>(sel_registerName(s))
+            }
+            for s in [c"setAccessibilitySelectedTextRange:", c"setAccessibilityFocused:", c"accessibilityValue", c"accessibilityNumberOfCharacters",
+                      c"accessibilityInsertionPointLineNumber", c"accessibilityVisibleCharacterRange", c"accessibilitySelectedTextRange",
+                      c"accessibilitySelectedTextRanges", c"accessibilitySelectedText", c"accessibilityLineForIndex:", c"accessibilityRangeForLine:",
+                      c"accessibilityRangeForIndex:", c"accessibilityStyleRangeForIndex:", c"accessibilityRangeForPosition:", c"accessibilityStringForRange:",
+                      c"accessibilityAttributedStringForRange:", c"accessibilityFrameForRange:"] {
+                return true if asked == bitcast<i64>(sel_registerName(s))
+            }
+            return sendBoolObj(self, sel_registerName(c"lawhSelectorAllowed:"), selector)
+        }
+    } else {
+        return false
+    }
+}
+
+/// `note`'s user info for the value (`value`) or selection notification, autoreleased. The keys and numbers are not in
+/// AppKit's headers (macOS 26 names AXTextStateChangeType only); they are the ones AppKit's own text views send, as WebKit
+/// and Chromium do.
+i64 axNoteInfo(PlatformAxTextNote note, bool value) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the dictionary is autoreleased and retains its keys and numbers" {
+            let info = send0(objc_getClass(c"NSMutableDictionary"), sel_registerName(c"dictionary"))
+            for pair in note.userInfo(value: value) {
+                let k = bitcast<c_void*>(nativeString(pair.name))
+                callObjObj(info, sel_registerName(c"setObject:forKey:"), mirrorNumber(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithLongLong:"), c_long(pair.number)), k)
+                CFRelease(k)
+            }
+            return bitcast<i64>(info)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Posts what `note` owes on `element`.
+void axPostNote(PlatformAxTextNote note, to i64 element) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "element is a live element; the names are AppKit's constants" {
+            let e = bitcast<c_void*>(element)
+            NSAccessibilityPostNotificationWithUserInfo(e, NSAccessibilityValueChangedNotification, bitcast<c_void*>(axNoteInfo(note, value: true))) if note.value
+            NSAccessibilityPostNotificationWithUserInfo(e, NSAccessibilitySelectedTextChangedNotification, bitcast<c_void*>(axNoteInfo(note, value: false))) if note.selection
+        }
+    }
+}

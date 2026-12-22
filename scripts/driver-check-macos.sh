@@ -35,6 +35,7 @@ bash scripts/stamp-build.sh
 build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 build demo/gallery/main.byn "$dir/gallery"
+build demo/menu-keys/main.byn "$dir/menu-keys"
 build driver/check/main.byn "$dir/check"
 build tools/driver/pasteboard.byn "$dir/pasteboard"
 build driver/edit/main.byn "$dir/edit"

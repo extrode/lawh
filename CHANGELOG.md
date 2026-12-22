@@ -15,8 +15,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 0.3.0 is about the text view and daily use. An editor can now highlight, scroll, copy huge selections and show find
 marks in `ui.textView`; the grid gets icon view, group headers and VoiceOver; apps receive the files Finder opens and
-keep a file's metadata when they save. The macOS half of the text view's VoiceOver support is not in yet. Still a macOS
-developer preview: the API can change in any 0.x release. Needs Bayān v0.5.7.
+keep a file's metadata when they save. Assistive apps can read `ui.textView` on macOS; nobody has worked a day in it with
+VoiceOver yet. Still a macOS developer preview: the API can change in any 0.x release. Needs Bayān v0.5.7.
 
 ### Breaking and behavior changes
 - **BREAKING:** `ITextViewSource` methods may now `uses fs` (a rope that reads files by reference, Midad A8), so `uiFrame`/`uiHandle` and the text-view calls through them `uses fs`: apps with a text view declare `uses fs` on their frame and handle functions.
@@ -24,6 +24,10 @@ developer preview: the API can change in any 0.x release. Needs Bayān v0.5.7.
   names must change them. Under Arabic-AZERTY ⇧⌘D and the U.S. ⇧⌘] now share a name; `PlatformEvent.code` tells them apart.
 
 ### Added
+- `MenuBar.addFullScreen()`: Enter Full Screen ⌃⌘F in the View menu, done and titled by macOS (standard role `full-screen`;
+  asked by Midad).
+- `ui.setRowIcons(grid, to: points)`: a picture before the first column's text in list and tree rows, from
+  `ICells.iconImage` (asked by Dalil).
 - `TextEditRequest.command`: for a delete, the command that asked (backward, forward, word, line), so an app can group
   undo by it (asked by Midad).
 - Highlighting in `ui.textView` (asked by Midad; spec 018 T15, T16): `uiFrame(…, as: ref decorations)` paints the app's
@@ -35,10 +39,12 @@ developer preview: the API can change in any 0.x release. Needs Bayān v0.5.7.
 - Copy, cut and paste in `ui.textView` use the system clipboard: ⌘C, ⌘X, ⌘V, the kit's Edit menu items, and
   `uiTextClipboard` for an app's own. Text of any length moves in pieces, with no string per copy
   (`Platform.beginClipboardText`, `openClipboardText`); a source takes a paste over 1 MB in pieces with `editLarge`.
-- Text views speak to assistive apps, headless half: the node says length, selections, caret line and visible range, and
+- Text views speak to assistive apps: the node says length, selections, caret line and visible range, and
   the view pushes a mirror of its text, at most 1 MB around the viewport of a larger source, updated by range
   (`Platform.publishText`, `PlatformAxText`). `AxCaps.placeholder` and `AxCaps.search` for any text input. Nothing is
-  built while no assistive app is on. The macOS side comes with 018 T20b.
+  built while no assistive app is on. On macOS its element answers text, lines, ranges,
+  boxes and position in UTF-16 from the mirror (018 T20b), posts value and selection changes with what moved, and lets
+  a client set the selection and the focus (`ax range` and `ax focus` events), before a mirror or outside it too.
 - Scrolling in `ui.textView` (asked by Midad, spec 018 T13): scroll bars that drag and page (none shown when all fits; on
   the left in a right-to-left view), a sideways wheel and sideways caret reveal with wrap off, and a selection or
   line-number drag held past an edge scrolls on by itself. `Ui.scrollOffset(view, horizontal:)` and
