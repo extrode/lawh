@@ -1,6 +1,5 @@
 # Current Task
 
-M1 (tasklist, "Midad asks"): the shifted menu key code is in; only the native proof is left, and it needs an unlocked
-screen. Under `scripts/with-screen.sh --watching`, run `scripts/ui-check-macos.sh --write` (makes
-`testdata/golden/native/menu-key-equivalents.png`; restore the other goldens) and `scripts/perf-check.sh --native`.
-Until that golden exists, the `menu-key-equivalents` case of `ui-check-macos.sh` can't pass.
+Midad's four asks that block its 0.4 (`~/Developer/ikhbat.org/handoff/midad-lawh-2026-12-22/README.md`), each to `dev`
+as it lands: T15 + T16 (find highlights), T13 (scrolling), T12c headless half (clipboard), T20a (accessibility mirror),
+then T20b (off-screen native). Spec: `docs/specs/018-text-view/`.

@@ -12,7 +12,15 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 - **BREAKING:** `ITextViewSource` methods may now `uses fs` (a rope that reads files by reference, Midad A8), so `uiFrame`/`uiHandle` and the text-view calls through them `uses fs`: apps with a text view declare `uses fs` on their frame and handle functions.
+- **BREAKING:** a shifted chord is named by its base key: `shift-cmd-]`, before `shift-cmd-}`. Apps that match the old
+  names must change them. Under Arabic-AZERTY ⇧⌘D and the U.S. ⇧⌘] now share a name; `PlatformEvent.code` tells them apart.
 ### Added
+- Files the OS asks an app to open (asked by Midad): `EventKind.openFiles`, paths from `PlatformEvent.files`. Finder's
+  double click and Open With, a drop on the Dock icon, `open -a`; the files that launch the app too. Command-line files
+  stay the program's own arguments and never come twice. Headless step `open:<path>`; `demo/open-files`.
+- `Files.keepMetadata(old, to: made)`: a save by rename keeps permissions, access list, extended attributes (Finder
+  tags) and creation date. `Files.hidesContents(path)`: a file macOS shows as empty while it still holds compressed
+  contents (the `install -C` bug). macOS; elsewhere both are false.
 - `Ui.addSheet`: add a compiled app `Sheet` after the kit's rules. An app's CSS is compiled at build time (`tools/style/compile.byn`)
   into a `Sheet`; its rules go after every rule the window has, so an app rule wins where the two tie and a later call beats an
   earlier one, and every node is styled again by the next frame.
@@ -87,6 +95,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Label class `danger`; a label has the class `empty` while its text is "", and `.collapse.empty` takes no room.
 
 ### Fixed
+- Accessibility publishing makes no strings for a grid that did not change: the native gallery's leak per event fell from
+  1,592 to 201 bytes, its peak footprint from 31.9 to 29.1 MB.
 - `overflow: hidden` clips at the padding box (inside the border), not the border box; a text field clips its text.
   The fake host's `UiFrame.raster` honours `clip` calls, so look goldens show clipped text (`accents-*` redrawn).
 - Grid with drags on: a ⇧- or ⌘-press on a row no longer starts a sweep that undoes its extend or toggle. In the drag
