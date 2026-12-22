@@ -26,6 +26,8 @@ VoiceOver yet. Still a macOS developer preview: the API can change in any 0.x re
 ### Added
 - `MenuBar.addFullScreen()`: Enter Full Screen ⌃⌘F in the View menu, done and titled by macOS (standard role `full-screen`;
   asked by Midad).
+- `ui.setRowIcons(grid, to: points)`: a picture before the first column's text in list and tree rows, from
+  `ICells.iconImage` (asked by Dalil).
 - `TextEditRequest.command`: for a delete, the command that asked (backward, forward, word, line), so an app can group
   undo by it (asked by Midad).
 - Highlighting in `ui.textView` (asked by Midad; spec 018 T15, T16): `uiFrame(…, as: ref decorations)` paints the app's
