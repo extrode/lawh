@@ -17,6 +17,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Entering full screen showed the old, small frame in a corner until the animation ended, and leaving showed the wrong
   lines. The program now draws at the new size first, and the animation uses that frame (macOS).
 
+### Added
+- `ui.setTabEdited(tab, to: true)` marks a tab with unsaved changes: a dot where the × is, until the pointer is on the tab,
+  and "edited" for VoiceOver. `ui.tabEdited(tab)` reads it.
+
 ### Changed
 - `ITextDecorations` methods may read the disk (`uses fs`), so an editor can mark find matches in a file it does not hold
   in memory, in the same frame.
