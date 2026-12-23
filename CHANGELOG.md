@@ -42,6 +42,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- `font-family` applies to labels, fields and grids, not only text views: a label with the class `mono` now draws in the
+  system monospaced font, `table.code { font-family: ui-monospace }` sets a whole grid, and a changed family shapes
+  the text again (asked by Dalil, who wrote the label part).
 - Text view: changed-line bars. `ITextDecorations.gutter` is now asked, for the lines in view, and each `GutterMark` is
   a bar between the line numbers and the text, or with `isAbove` a wedge where lines were removed; looks `added`,
   `changed` and `removed` (asked by Midad). It needs the gutter shown (`ui.setLineNumbers`).
