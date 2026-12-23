@@ -1,3 +1,3 @@
 # Current Task
 
-The board's asks as they come, and the rest of the 0.3 table in `tmp/path-to-1-0.html`.
+0.4, the app API: spec 019 (`docs/specs/019-app-api/019-spec.md`) waits for the owner's review. Asks on the board come first.

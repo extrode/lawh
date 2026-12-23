@@ -1,7 +1,4 @@
 # Previous Task
 
-Dalil's two asks: the grid's row cursor as a sheet part, and content under the title bar (011 R28). Open: the title bar by hand
-(move, double click, full screen, a tab dragged up there).
-
-Input methods in the macOS window (018 T19): marked text drawn at every caret, candidates at the caret, dead keys and accents
-shown as they compose. Decision 019. Open: the check by hand with a real input method.
+The 0.3 table (`docs/plans/2026-12-20-012-path-to-1-0.md`): rename in the grid, one row or many (spec 017 T22, T22a), was the
+last large item. Open there: recent items (no app waits for them), CSS text at run time (the constitution, the owner decides).
