@@ -12,6 +12,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- Text views in a native window (`uiHandle(ref ui, from:, to:, through:, as:)`): ⌘C, ⌘X, ⌘V and the Edit menu's items
+  now reach the clipboard, a selection held past the edge keeps scrolling, and pointer shapes asked meanwhile are set.
+  They went to an empty stand-in while the native shaper held the platform. Also in 0.3.0; there, call
+  `uiTextClipboard` for these commands.
 - Gutter numbers and marks stood a row off below a line with composed text that had wrapped to more rows.
 - A grid's marquee shows over the rows it selects: it had their colour, and seemed to run under them (patch by Dalil).
 - The first overlay a window opened took room from the root's other children for part of a frame: a grid beside it
