@@ -44,6 +44,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- An ⌥⇧-drag in `ui.textView` selects a rectangle: one selection per display row, and the earlier ones go. An ⌥-drag,
+  which adds columns to them, now goes by display row too on wrapped lines (asked by Midad).
 - `font-family` applies to labels, fields and grids, not only text views: a label with the class `mono` now draws in the
   system monospaced font, `table.code { font-family: ui-monospace }` sets a whole grid, and a changed family shapes
   the text again (asked by Dalil, who wrote the label part).
