@@ -54,6 +54,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- Text views tell an assistive app how text is drawn: the colours and underlines of the app's styles and marks on screen
+  are in the attributed string and the style ranges (macOS). Spec 018 R19c (asked by Midad).
 - `ui.popUpMenu`: the system's own context menu on macOS, from a `MenuBar`'s entries, with submenus, ticks, disabled items
   and pictures; a pick comes as `control command <id>`. `MenuBar.addItem` adds items no command stands behind. It gives
   false where the system has no menus. Spec 011 R31 (asked by Dalil).
