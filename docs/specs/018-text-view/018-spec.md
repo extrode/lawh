@@ -316,13 +316,18 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
     changes); AXStringForRange returns the mirrored part of the range (empty when none); AXBoundsForRange an
     estimated rect off screen; AXValue is the mirrored text. Each such answer also queues an `axMiss` event (range
     asked), and the next frame (≤ 1 frame) re-centers the mirror on it, so VoiceOver's next ask there is exact.
-  - Lines are display rows (wrap included), as NSTextView. AXAttributedStringForRange is plain (no misspelling
-    attribute); AXRangeForPosition uses the pushed row rects; AXRangeForIndex is the grapheme; AXStyleRangeForIndex
-    the style span.
+  - Lines are display rows (wrap included), as NSTextView. AXAttributedStringForRange is R19c's; AXRangeForPosition uses the pushed row rects; AXRangeForIndex is the grapheme; AXStyleRangeForIndex
+    R19c's run.
   - Tested on a source over 16 MB (the generated 200 MB): the window, AXStringForRange and AXLineForIndex inside
     (exact) and outside (estimate within the sample interval, then exact after the `axMiss` frame).
   Exact answers everywhere wait for a Bayān way to lend the loop's state to a callback ("Midad fully ready"
   item 18, T20c); what VoiceOver loses until then is listed in the plan.
+- R19c **Text attributes** (asked by Midad). While an assistive app is on, the view pushes how the laid lines are drawn:
+  the text and background colour and the underline of each run of the app's styles, highlights, line backgrounds,
+  underlines and squiggles (`PlatformAxStyle`), and the plain text's colours. Sent only when a run changed.
+  AXAttributedStringForRange carries them as AXForegroundColor, AXBackgroundColor and AXUnderline;
+  AXStyleRangeForIndex is the run at the index. Off screen, text counts as plain: the view asks the app for no more
+  than it draws (L050). A squiggle is not reported as a misspelling, and fonts, bold and boxes are not reported.
 - R19a **Notes.** AXValueChanged after each applied change, AXSelectedTextChanged after each selection change
   (with the AXTextStateChangeType and the selection direction and granularity keys VoiceOver uses to speak
   "word", "line"), focus changes; at most one of each per frame.
