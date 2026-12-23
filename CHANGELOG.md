@@ -48,6 +48,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- `ui.setMaterial(node, to: .sidebar)` shows macOS's frosted sidebar behind a node, in place of its background. Where the
+  window can't show it (snapshots, other systems) the sheet's background stays (asked by Dalil).
 - **A spinner in a grid cell**: `CellStyle.busy` draws the three dots in the cell, in place of an empty text or at the
   end beside one. Only the dots are drawn again at each step, and a cell out of view asks for nothing.
 - `uiFrame(ref ui, to:, as: ref app)` draws lists and grids in one frame when one struct gives both rows and cells; two
