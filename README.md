@@ -3,7 +3,7 @@
 **A native UI kit for [Bayān](https://github.com/ikhbat-org/bayan), built for Arabic as much as English.**
 
 [![version](https://img.shields.io/badge/version-0.3.0-blue)](CHANGELOG.md)
-[![Bayān](https://img.shields.io/badge/Bay%C4%81n-v0.5.7-6f42c1)](https://github.com/ikhbat-org/bayan)
+[![Bayān](https://img.shields.io/badge/Bay%C4%81n-v0.5.8-6f42c1)](https://github.com/ikhbat-org/bayan)
 [![platform](https://img.shields.io/badge/platform-macOS-lightgrey)](#status)
 [![license](https://img.shields.io/badge/license-ISL--NC%201.2-orange)](LICENSE.md)
 
@@ -38,7 +38,7 @@ The version in this tree is 0.3.0, released 2026-12-23; builds print it and a bu
 | | |
 |---|---|
 | Version | 0.3.0 |
-| Bayān | v0.5.7 (pinned) |
+| Bayān | v0.5.8 (pinned) |
 | Native window | macOS |
 | Headless build and tests | macOS, Linux, Windows |
 
@@ -68,7 +68,7 @@ Earlier: the data grid, drag and drop, native menus, tab bar, window modes, task
 
 ```sh
 git clone https://github.com/extrode/lawh && cd lawh
-export BAYAN=$(bash scripts/install-bayan.sh)   # downloads Bayān v0.5.7 into tmp/bayan/, checks its hash
+export BAYAN=$(bash scripts/install-bayan.sh)   # downloads Bayān v0.5.8 into tmp/bayan/, checks its hash
 bash scripts/gallery-macos.sh                   # every control, with a live language switch
 ```
 
