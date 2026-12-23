@@ -12,6 +12,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- A list, grid, text view or scroll view in a modal takes the room the window leaves and scrolls; it ran past the
+  modal's end in a column and squashed the field above it elsewhere. Such a modal stops 8 points from the window's
+  edges, and one placed at the top keeps its place (asked by Dalil).
 - A grid, text view, list, scroll view or column alone in a split view's pane fills it, and a grid in a column takes a
   share of the room left; they were 2 to 8 points high unless the app's sheet sized them. A grid you give a
   `block-size` in a `.column` needs `flex-grow: 0` to keep it.
