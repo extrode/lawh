@@ -637,7 +637,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   lines, in `border-color`), `::part(header)` (background-color, transparent for no fill; color: the titles;
   `border-inline-end-width`: the dividers; `border-block-end-width`: the bottom line; `border-color`),
   `::part(selection)` (background-color, color: selected text), `::part(selection-inactive)` (background-color:
-  the selection while the grid is not focused), `::part(hover)` (background-color). The kit's rules turn row and
+  the selection while the grid is not focused), `::part(hover)` (background-color), `::part(cursor)` (the active
+  row's frame in `.rows` mode: background-color, border widths, border-color, border-radius; one
+  `border-inline-start-width` makes a bar at the row's start). The kit's rules turn row and
   column lines on only for `.cells` grids (class `cells`, added by `ui.grid`). The dark and contrast guards and the
   grid's own classes apply, live. Example: `table.files::part(row) { border-block-end-width: 0 }`,
   `table.files::part(row-alt) { background-color: transparent }`. `border-block-end: none` (and `border`,
@@ -823,7 +825,7 @@ Per metric, the bar is the best measured rival, not the average.
 
 | Rival | Role | Fair settings (recorded with the numbers) |
 |---|---|---|
-| CoreText prototype (`~/Developer/research/grids`) | The speed bar: our own design in Swift, the fastest native result | release `-O`, as in research 015 |
+| CoreText prototype (`~/Developer/extrode.com/research/grids`) | The speed bar: our own design in Swift, the fastest native result | release `-O`, as in research 015 |
 | **NSTableView, view-based**, AppKit twin `native-twins/macos/appkit-grid/` | Behavior, AX and look bar on macOS; second speed reference | `-O`; cell reuse (`makeView(withIdentifier:)`), fixed `rowHeight`, `usesAutomaticRowHeights` off, `.plain` style, layer-backed, `reloadData(forRowIndexes:columnIndexes:)` for edits; the frame-based NSTextField variant run beside it and the better taken per metric |
 | **Glide Data Grid 6** (web) | The web bar: matches the prototype on scroll at 14 MB heap | production build, cells computed on demand, no row objects (research's `web-bench.mjs`) |
 | egui `TableBuilder` | Frame-work reference (scroll only) | release; unpaced frames noted |

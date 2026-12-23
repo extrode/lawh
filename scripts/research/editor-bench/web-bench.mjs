@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { appendFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-const R = process.env.R || homedir() + "/Developer/research/editors";
+const R = process.env.R || homedir() + "/Developer/extrode.com/research/editors";
 const { chromium } = createRequire(import.meta.url)(process.env.PW);
 const cache = homedir() + "/Library/Caches/ms-playwright";
 const ver = readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort().pop();
