@@ -12,6 +12,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- A grid's marquee shows over the rows it selects: it had their colour, and seemed to run under them (patch by Dalil).
 - The first overlay a window opened took room from the root's other children for part of a frame: a grid beside it
   could get a scroll bar it didn't need, and keep it (found by Midad).
 - A drag that went on after the text changed under the held button could stop the program, in text fields (found by
