@@ -84,11 +84,20 @@ public struct TextSelections {
     i64 pressStart = 0
     i64 pressEnd = 0
     i64 pressLine = 0
+    /// The press's display row in its line (wrap on).
+    i64 pressRow = 0
     f64 pressX = 0.0
     /// Where an ⌥-press put its caret, so a column drag replaces it.
     i64 pressAt = 0
     /// The selections an ⌥-press kept besides its own, for a column drag.
     List<Selection> others = List<Selection>()
+    /// A column drag's selections, one per display row from the press's on, and the line of each: kept while the
+    /// pointer's x stays, so a drag that scrolls lays only the lines it reaches.
+    List<Selection> lanes = List<Selection>()
+    List<i64> laneLines = List<i64>()
+    f64 laneX = 0.0
+    bool laneDown = true
+    u64 laneRevision = 0
     // The last line read and laid, for the next caret on it.
     TvLine kept = TvLine {}
     u64 keptRevision = 0
@@ -1091,7 +1100,7 @@ public struct TextSelections {
     }
 
     /// A press at (`x`, `y`) with `clicks`: ⇧ extends the primary from its anchor at the press's granularity, ⌥ adds a
-    /// caret (and a drag then makes columns), else the primary alone selects the stop, word or line. True when the set
+    /// caret (and a drag then makes columns), ⌥⇧ starts a rectangle alone (the same columns, no selection kept), else the primary alone selects the stop, word or line. True when the set
     /// changed.
     public bool press(ref this, f64 x, at f64 y, by i64 clicks, bool shift, bool alt, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         forget()
@@ -1099,8 +1108,9 @@ public struct TextSelections {
         let wasPrimary = primary
         pressed = true
         columns = false
-        granularity = clicks <= 1 ? TextGranularity.character : (clicks == 2 ? TextGranularity.word : TextGranularity.line)
-        if shift {
+        pressAt = 0
+        granularity = clicks <= 1 || alt && shift ? TextGranularity.character : (clicks == 2 ? TextGranularity.word : TextGranularity.line)
+        if shift && !alt {
             let m = items[primary]
             pressStart = m.anchor
             pressEnd = m.anchor
@@ -1115,9 +1125,10 @@ public struct TextSelections {
         pressStart = r.start
         pressEnd = r.until
         pressLine = lineAtY(y, through: source)
+        pressRow = 0
         pressX = x
         let made = Selection { anchor: r.start, head: r.until, affinity: r.affinity }
-        if alt {
+        if alt && !shift {
             columns = true
             items.append(made)
             primary = items.length - 1
@@ -1125,6 +1136,7 @@ public struct TextSelections {
             pressAt = primary
             return true
         }
+        columns = alt
         items.clear()
         items.append(made)
         primary = 0
@@ -1138,8 +1150,9 @@ public struct TextSelections {
         let wasPrimary = primary
         pressed = true
         columns = false
-        granularity = clicks <= 1 ? TextGranularity.character : (clicks == 2 ? TextGranularity.word : TextGranularity.line)
-        if shift {
+        pressAt = 0
+        granularity = clicks <= 1 || alt && shift ? TextGranularity.character : (clicks == 2 ? TextGranularity.word : TextGranularity.line)
+        if shift && !alt {
             let m = items[primary]
             pressStart = m.anchor
             pressEnd = m.anchor
@@ -1154,9 +1167,10 @@ public struct TextSelections {
         pressStart = r.start
         pressEnd = r.until
         pressLine = line
+        pressRow = alt ? rowIn(line, by: stop, through: source, as: shaper) : 0
         pressX = x
         let made = Selection { anchor: r.start, head: r.until, affinity: r.affinity }
-        if alt {
+        if alt && !shift {
             columns = true
             items.append(made)
             primary = items.length - 1
@@ -1164,6 +1178,7 @@ public struct TextSelections {
             pressAt = primary
             return true
         }
+        columns = alt
         items.clear()
         items.append(made)
         primary = 0
@@ -1176,7 +1191,7 @@ public struct TextSelections {
         laidLine = -1
         let before = items.copy()
         if columns {
-            columnTo(line, at: x, through: source, as: shaper)
+            columnTo(line, by: rowIn(line, by: stop, through: source, as: shaper), at: x, through: source, as: shaper)
         } else {
             extendToStop(line, by: stop, through: source)
         }
@@ -1234,6 +1249,8 @@ public struct TextSelections {
         pressed = false
         columns = false
         others.clear()
+        lanes.clear()
+        laneLines.clear()
     }
 
     /// The primary from the press's range to the range under (`x`, `y`).
@@ -1252,30 +1269,83 @@ public struct TextSelections {
 
     /// The column selection from the press to (`x`, `y`): the press's caret replaced by one selection per line.
     void column(ref this, f64 x, at f64 y, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
-        columnTo(lineAtY(y, through: source), at: x, through: source, as: shaper)
+        columnTo(lineAtY(y, through: source), by: 0, at: x, through: source, as: shaper)
     }
 
-    void columnTo(ref this, i64 last, at f64 x, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    /// The display row of line `i` that `stop` is on; 0 without wrap and in a line too long to lay whole.
+    i64 rowIn(ref this, i64 i, by TextStop stop, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+        return 0 if wrapWidth <= 0.0 || tooLong(i, through: source)
+        return wrapLine(i, through: source, as: shaper).rowOf(stop)
+    }
+
+    /// Whether line `i` is over the length that is laid in chunks: column drags pass over it.
+    bool tooLong(ref this, i64 i, through dyn ref ITextViewSource source) uses fs {
+        return endOf(i, through: source) - source.lineStart(view, at: i) > TextLongLine.threshold()
+    }
+
+    /// The columns from the press's display row to row `row` of line `last`, each from the stop nearest the press's x
+    /// to the stop nearest `x`.
+    void columnTo(ref this, i64 last, by i64 row, at f64 x, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         if others.length == 0 {
             for k in 0..items.length {
                 others.append(items[k]) if k != pressAt
             }
             others.append(Selection { anchor: -1, head: -1 })
         }
-        let step = last >= pressLine ? i64(1) : i64(-1)
+        let down = last > pressLine || (last == pressLine && row >= pressRow)
+        let step = down ? i64(1) : i64(-1)
+        let revision = source.revision(view)
+        if laneX != x || laneDown != down || laneRevision != revision {
+            lanes.clear()
+            laneLines.clear()
+        }
+        laneX = x
+        laneDown = down
+        laneRevision = revision
+        // The rows of the line last reached and of those past `last` go: they may end elsewhere now.
+        var i = pressLine
+        if laneLines.length > 0 {
+            i = laneLines[laneLines.length - 1]
+            i = last if down ? i > last : i < last
+            while laneLines.length > 0 && (down ? laneLines[laneLines.length - 1] >= i : laneLines[laneLines.length - 1] <= i) {
+                lanes.remove(at: lanes.length - 1)
+                laneLines.remove(at: laneLines.length - 1)
+            }
+        }
+        while down ? i <= last : i >= last {
+            if tooLong(i, through: source) {
+                i += step
+                continue
+            }
+            if wrapWidth <= 0.0 {
+                let a = hitLine(i, at: pressX, through: source, as: shaper)
+                let h = hitLine(i, at: x, through: source, as: shaper)
+                lanes.append(Selection { anchor: a.offset, head: h.offset, affinity: h.affinity })
+                laneLines.append(i)
+            } else {
+                let w = wrapLine(i, through: source, as: shaper)
+                var r = i == pressLine ? pressRow : (down ? 0 : w.count - 1)
+                let until = i == last ? row : (down ? w.count - 1 : 0)
+                while down ? r <= until : r >= until {
+                    let a = w.rows[r].hit(pressX - w.inset(r))
+                    let h = w.rows[r].hit(x - w.inset(r))
+                    lanes.append(Selection { anchor: a.offset, head: h.offset, affinity: h.affinity })
+                    laneLines.append(i)
+                    r += step
+                }
+            }
+            i += step
+        }
+        // Only lines too long to lay: the selection stays as it is.
+        return if lanes.length == 0
         items.clear()
         for k in 0..others.length - 1 {
             items.append(others[k])
         }
-        var i = pressLine
-        while true {
-            let a = hitLine(i, at: pressX, through: source, as: shaper)
-            let h = hitLine(i, at: x, through: source, as: shaper)
-            items.append(Selection { anchor: a.offset, head: h.offset, affinity: h.affinity })
-            primary = items.length - 1 if i == last
-            break if i == last
-            i += step
+        for s in lanes {
+            items.append(s)
         }
+        primary = items.length - 1
         normalize()
     }
 }
