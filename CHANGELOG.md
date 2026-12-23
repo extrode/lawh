@@ -12,6 +12,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- Native menu: ⌘Return ran a ⇧⌘Return item that came first; Return, Esc, arrows and function keys now go to the item with
+  the exact chord. Items on such a key without ⌘ or ⌃ (F5, ⌥Esc) get it in a real window too, as in snapshots (macOS).
+- Split view: a divider hidden by the sheet (`display: none`) takes no room; before, the kit showed it anyway.
 - UI tests failed with `over budget` when the Mac was busy: a handler is now charged its cycles at full speed, not the time
   they took at a lowered clock (macOS). The limit stays 12 ms. `HandlerBudget.spin(ms)` makes a slow handler for a test.
 - Entering full screen showed the old, small frame in a corner until the animation ended, and leaving showed the wrong
@@ -29,6 +32,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- `ui.setSplitPosition(split, to:)` puts a split view's divider at a position in points, also before the first frame.
 - Content under the title bar (macOS): `PlatformOptions.contentUnderTitle`; `Platform.titleBar()` gives the height covered and
   the box of the window's buttons, all 0 in full screen; `ui.setWindowDrag(node)` moves the window from a node, and a double
   click does what the user set for title bars. Controls in it keep their presses. Demo: `demo/title-bar/`.
