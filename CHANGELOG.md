@@ -36,6 +36,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- **Two-finger swipe between pages** (asked by Dalil): `EventKind.swipe` now also comes for macOS's default "Swipe
+  between pages: scroll with two fingers", when nothing under the pointer scrolled sideways by it; it comes from
+  `Ui.handle` or `uiHandle` as the fingers lift, and only while the user has the setting on. **Changed:** its `x`, `y` are
+  now the pointer (`x` was -1 or 1): read the direction from `key`, `left` for Back. A `scroll` event says where in the
+  gesture it is (`PlatformEvent.phase`). Headless step `pan:DXxDY@XxY`.
 - `ui.setSplitPosition(split, to:)` puts a split view's divider at a position in points, also before the first frame.
 - Content under the title bar (macOS): `PlatformOptions.contentUnderTitle`; `Platform.titleBar()` gives the height covered and
   the box of the window's buttons, all 0 in full screen; `ui.setWindowDrag(node)` moves the window from a node, and a double
