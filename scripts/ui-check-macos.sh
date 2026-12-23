@@ -10,6 +10,8 @@
 #   BAYAN=<bayan with extern c> scripts/ui-check-macos.sh            # exit 0 = every case holds
 #   BAYAN=… scripts/ui-check-macos.sh --write                        # rewrite the goldens, then check
 #
+# With LAWH_OFFSCREEN=1 it passes on a locked or sleeping Mac too, run without with-screen.sh (2026-12-24): it reads no
+# accessibility tree, which is what driver-check needs an unlocked session for.
 # The windows are shown but never made active: typing elsewhere goes on to the app in front. The goldens are at the
 # main display's backing scale (2x when written); on a display of another scale the sizes differ and the check
 # fails with a size message.
@@ -56,7 +58,8 @@ swiftc -O scripts/ax/axprobe.swift -o "$dir/axprobe" >>"$log" 2>&1 \
 # size that changed, so a resize to the current size (or one the screen clamps) fails the log check. gallery-switch
 # switches the controls gallery to Arabic and resizes: the loader reads a catalog per frame, so the resizes give it
 # frames (a `wait:` would not do: a window's ticks carry real times the snapshot's cannot). The drive-* cases hold the
-# driven window to one scripted event in flight (appkit.byn `drive`): two drag steps in a row are both told (no
+# driven window to one scripted event in flight (appkit.byn `drive`): a held press keeps its moves and its release outside
+# the window, scrolls keep their phases, two drag steps in a row are both told (no
 # coalescing), and 50 rounds of a held press, a resize and typed text come in script order (a resize done at once
 # once overtook the press still queued). drive-resize-edges presses near the edges of a 40x40 and a 900x240 window in
 # turn, 50 rounds: a press posted for one size must not meet the other (AppKit may lay out a `resize:` a turn late).
@@ -89,6 +92,9 @@ cases=(
   "window-close|window|900x560|text:61,close,text:61"
   "gallery-switch|gallery|900x640|cmd-2,resize:640x640,resize:700x640,resize:640x600,resize:600x600"
   "menu-key-equivalents|menu-keys|500x140|cmd-g,shift-cmd-g,cmd-[,shift-cmd-[,shift-cmd-]"
+  "menu-standard-keys|menu-keys|500x140|cmd-g,cmd-h,cmd-m,text:61,cmd-q"
+  "drive-drag-outside|bidi-caret|900x240|drag:300x80--40x80,text:41,mouse-down:200x80,mouse-move:200x-30,mouse-move:950x300,mouse-up:950x300,shift-left"
+  "drive-scroll-phases|bidi-caret|900x240|pan:0x-30@100x100,fling:0x-40@100x100,scroll:3x5@50x50"
   "drive-two-moves|bidi-caret|900x240|mouse-down:100x60,mouse-move:150x60,mouse-move:200x60,mouse-up:200x60"
   "drive-alternate|bidi-caret|900x240|$alternate"
   "drive-resize-edges|bidi-caret|900x240|${edges%,}"

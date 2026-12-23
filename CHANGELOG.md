@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- macOS: a drag that leaves the window goes on, and its release outside is told. Before, a selection dragged past the
+  window's edge stopped there, and a button released outside stayed pressed for the program. In 0.3.0 too.
 - Text views in a native window (`uiHandle(ref ui, from:, to:, through:, as:)`): ⌘C, ⌘X, ⌘V and the Edit menu's items
   now reach the clipboard, a selection held past the edge keeps scrolling, and pointer shapes asked meanwhile are set.
   They went to an empty stand-in while the native shaper held the platform. Also in 0.3.0; there, call
@@ -54,6 +56,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- Scripts and tests: a drag may end outside the window (`drag:60x80--20x-10`, `mouse-move:` and `mouse-up:` too), `fling:DXxDY@XxY`
+  scrolls on after the fingers lift, `pan:` keeps its phases in a driven window, and a standard menu item's chord (⌘Q, ⌘H,
+  ⌘M) does headless what it does in a window: Quit gives `quitRequest` or `quit`, the others a `menu-role` call line, no `key`.
 - Text views tell an assistive app how text is drawn: the colours and underlines of the app's styles and marks on screen
   are in the attributed string and the style ranges (macOS). Spec 018 R19c (asked by Midad).
 - `ui.popUpMenu`: the system's own context menu on macOS, from a `MenuBar`'s entries, with submenus, ticks, disabled items
