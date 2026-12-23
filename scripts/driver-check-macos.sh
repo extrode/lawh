@@ -67,7 +67,7 @@ skipped() { # skipped <name>: why the driver does not replay case <name>, or not
     menu-standard-keys)
       echo "in an app that is not in front, as the driver's is, ⌘H and ⌘M reach the window as keys instead of running their menu items" ;;
     drive-scroll-phases)
-      echo "its pan and fling steps have no driver request" ;;
+      echo "it swipes with two fingers, which has no driver request" ;;
     drive-two-moves | drive-alternate | drive-drag-outside)
       echo "its mouse-down, mouse-move and mouse-up steps have no driver request (a pointer act is a click, drag or scroll); it checks the --ui-script window's one event in flight" ;;
   esac
