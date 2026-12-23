@@ -155,7 +155,7 @@ public struct StyleSpan { i64 start; i64 until; i32 look }        // look: ui.te
 public struct TextMark  { i64 start; i64 until; MarkKind kind; i32 look; string text = "" }
 // MarkKind: .highlight (background) | .squiggle (error/warning/info/hint by look) | .underline | .box |
 //           .ghost (text drawn after `start`, not in the text) | .inlay (an inline box holding `text`)
-public struct GutterMark { i64 line; i32 look; string glyph = "" }   // diagnostics, breakpoints, diff bars
+public struct GutterMark { i64 line; i32 look; string glyph = ""; bool isAbove = false }   // diagnostics, breakpoints, diff bars
 public struct FoldRange  { i64 start; i64 until; bool folded }       // lines: [start, until)
 ```
 
@@ -351,6 +351,11 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 - R26 **Gutter.** On the start side (right in RTL): line numbers (width by digits, Midad's rule), the app's
   `GutterMark`s, the fold column. Clicks post `gutterClick`; a click on a number selects the line (drag selects
   lines).
+  A `GutterMark` (`ITextDecorations.gutter`, asked by Midad) is a bar in its look's color, 3 points wide and 2 before
+  the text, over every row of its line; with `isAbove` a wedge at the line's top edge, for lines removed there. At the
+  text's end the lines asked for include one past the last, whose mark is a wedge under the last line. Marks are asked
+  as styles are (R21), only while the gutter shows, and keep to their line through edits until the app answers. The
+  default sheet has the looks `added`, `changed` and `removed`. A mark's `glyph` and the fold column are not drawn yet.
   Line numbers are a view option, off by default: `ui.setLineNumbers(view, on: true)` (`ui.hasLineNumbers`,
   `ui.gutterWidth`). The gutter is the `gutter` part, at the start edge (mirrored in an RTL view); its width is the
   digits of the last line's number (at least two) in cells as wide as the font's widest digit, plus the part's

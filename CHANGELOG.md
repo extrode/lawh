@@ -42,6 +42,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- Text view: changed-line bars. `ITextDecorations.gutter` is now asked, for the lines in view, and each `GutterMark` is
+  a bar between the line numbers and the text, or with `isAbove` a wedge where lines were removed; looks `added`,
+  `changed` and `removed` (asked by Midad). It needs the gutter shown (`ui.setLineNumbers`).
 - `LabelSpan.strike`: a line through a run of a label's text (`ui.setSpans`), for an old name (asked by Dalil).
 - `ui.setImageScale(image, to: scale, at: x, by: y)` and `ui.imageScale(image)`: image zoom. At 1 one picture pixel is
   one screen pixel; in a scroll view the point given, or the view's middle, stays in place; null gives the image back
