@@ -12,6 +12,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- Text views in a native window (`uiHandle(ref ui, from:, to:, through:, as:)`): ⌘C, ⌘X, ⌘V and the Edit menu's items
+  now reach the clipboard, a selection held past the edge keeps scrolling, and pointer shapes asked meanwhile are set.
+  They went to an empty stand-in while the native shaper held the platform. Also in 0.3.0; there, call
+  `uiTextClipboard` for these commands.
 - Gutter numbers and marks stood a row off below a line with composed text that had wrapped to more rows.
 - A grid's marquee shows over the rows it selects: it had their colour, and seemed to run under them (patch by Dalil).
 - The first overlay a window opened took room from the root's other children for part of a frame: a grid beside it
@@ -50,6 +54,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- `ui.textLog`: a read-only text view that keeps its own text, for command and build output. `appendLog` and
+  `appendLogLine` add at the end, coloured if asked; the oldest lines go past a limit; the last line stays in view until
+  the user scrolls up. A window whose text views are all logs passes `NoTextSource {}`. `ui.setFollowEnd` does the
+  following alone, for any text view. Spec 018 R4a (asked by Dalil).
 - Blank rows between a text view's lines, or above the first: `ui.setGaps(view, to: [TextGap { after:, rows: }])`, so two
   texts side by side stay level. No numbers, no carets, and the text is untouched (asked by Midad).
 - Folds in `ui.textView`: `ui.setFolding(view, on: true)`, the app's ranges from `ITextDecorations.folds`, a chevron in
