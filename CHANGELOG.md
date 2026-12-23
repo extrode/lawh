@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- Publishing the accessibility tree took time with the square of the elements shown; it now grows with their number
+  (macOS; patch by Dalil, whose window with a long list used less than half the CPU per pointer move).
 - A list, grid, text view or scroll view in a modal takes the room the window leaves and scrolls; it ran past the
   modal's end in a column and squashed the field above it elsewhere. Such a modal stops 8 points from the window's
   edges, and one placed at the top keeps its place (asked by Dalil).
