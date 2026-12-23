@@ -44,6 +44,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- `uiFrame(ref ui, to:, as: ref app)` draws lists and grids in one frame when one struct gives both rows and cells; two
+  frames a turn drew, presented and published the accessibility tree twice (reported by Dalil).
 - An ⌥⇧-drag in `ui.textView` selects a rectangle: one selection per display row, and the earlier ones go. An ⌥-drag,
   which adds columns to them, now goes by display row too on wrapped lines (asked by Midad).
 - `font-family` applies to labels, fields and grids, not only text views: a label with the class `mono` now draws in the
