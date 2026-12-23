@@ -63,7 +63,9 @@ public interface ITextDecorations {
     /// Asked for the lines in view, again as `styles` is, and only while the gutter shows (`ui.setLineNumbers`). At
     /// the text's end `until` is one more than the line count: a mark there says something came after the last line.
     void gutter(ref this, NodeId view, from i64 first, until i64 past, to ref List<GutterMark> found) uses alloc, fs {}
-    /// Foldable and folded line ranges (R27).
+    /// Appends the text's foldable line ranges, folded or not (R27), 0-based as the text is now, in any order. Asked once,
+    /// and again after `ui.foldsChanged` or a new `decorationRevision`, only for a view with `ui.setFolding` on. In
+    /// between the view moves the ranges with the text.
     void folds(ref this, NodeId view, to ref List<FoldRange> found) uses alloc, fs {}
 }
 
@@ -140,6 +142,10 @@ public enum MarkKind {
     underline
     /// A border in the look's color, over the look's background.
     box
+    /// The look's background behind every row of the lines the mark touches, from edge to edge, empty lines too: over the
+    /// current line's tint, under highlights and the selection. A mark that ends where a line starts does not touch it.
+    /// The view asks for an empty line with `from` equal to `until`: give the marks that hold that offset.
+    line
     /// Text drawn after `start`, not in the text.
     ghost
     /// An inline box holding `text`.
@@ -199,7 +205,8 @@ Rgba uiLineMarkColor(LineMarkKind kind) {
     }
 }
 
-/// A foldable line range `[start, until)`, folded or not.
+/// A foldable line range `[start, until)`, at least two lines, folded or not. Folded, line `start` stays and the others
+/// are hidden. Ranges may lie inside each other.
 public struct FoldRange {
     public i64 start
     public i64 until
@@ -217,6 +224,7 @@ public enum TextViewMode {
 /// that row. No index of every line's height is kept.
 public struct TextScrollAnchor {
     public i64 line = 0
+    /// In the blank rows of `ui.setGaps` it goes on after the line's own rows; above the first line it is negative.
     public i64 row = 0
     public f64 offset = 0.0
 }
@@ -437,12 +445,17 @@ struct UiTextView {
     /// Line numbers in the gutter (R26, `setLineNumbers`); the gutter's width (0 when off), whether its styles were
     /// ever set, and the digits 0–9 shaped in the view's font (empty until shaped; dropped when the font changes).
     bool numbered = false
+    /// The app folds this view's text (R27, `setFolding`); the text's changes since the folds were brought up to it, as
+    /// one, and in how many calls.
+    bool folding = false
+    TextChange foldChange = TextChange { start: 0, oldUntil: 0, newLength: 0 }
+    i64 foldChanges = 0
     f64 gutterWidth = 0.0
     bool gutterPlaced = false
     /// The gutter's padding before and after the numbers (`::part(gutter)`'s `padding-inline`).
     f64 gutterStart = 0.0
     f64 gutterEnd = 0.0
-    /// The margin after the band holds current-line tints.
+    /// The margin after the band holds tints of whole rows.
     bool marginTinted = false
     /// The app's styles and marks on the laid lines, and the looks they are drawn in (T15, T16).
     TextMarks deco = TextMarks {}
@@ -465,19 +478,54 @@ struct UiTextView {
     /// What an assistive app reads of the view (`textview-access.byn`): one element while one is on, else empty.
     List<TextAccess> access = List<TextAccess>()
 
-    /// Brings the window up to the source and the band `box` (window points): owed changes, a snap, a reveal, a
-    /// resize, then the frame (only lines not cached are read and shaped, L044; nothing when nothing changed, L050).
-    /// True when the parts must be painted again.
-    bool sync(ref this, Rect band, bool focus, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
-        // A new text the app did not describe: what is kept says nothing about it.
-        deco.expireAll() if batches == 0 && port.revision != source.revision(view())
+    /// The changes reported since the last frame: the folds first, then the window's lines.
+    void takeChanges(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
+        settleFolds(through: source)
         if batches == 1 {
             port.textChanged(pending.span, through: source)
             scroll.ltr.follow(pending.span)
             scroll.rtl.follow(pending.span)
+        } else if batches == 0 && port.revision != source.revision(view()) {
+            // A new text the app did not describe: what is kept says nothing about it.
+            deco.expireAll()
         }
         batches = 0
         pending.clear()
+    }
+
+    /// Moves the folds with the changes reported since: before anything asks for a line of the new text. A text of another
+    /// line count that nobody reported opens them until the app is asked.
+    void settleFolds(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
+        return if foldChanges == 0 && port.folds.heads.length == 0
+        let count = source.lineCount(view())
+        if foldChanges > 0 {
+            let had = port.folds.heads.length > 0
+            port.folds.shift(by: foldChange, for: view(), through: source)
+            // Several edits taken as one say too little of what lay between them.
+            port.folds.stale = true if foldChanges > 1
+            foldChanges = 0
+            keepFolds() if had
+        } else if count != port.folds.total {
+            port.folds.shut.clear()
+            port.folds.heads.clear()
+            port.folds.total = count
+            port.folds.stale = true
+            port.refold(through: source)
+            keepFolds()
+        }
+    }
+
+    /// The selections walk the window's folds.
+    void keepFolds(ref this) uses alloc {
+        ed.selections.folds = port.folds.lines()
+        ed.selections.forget()
+        dirty = true
+    }
+
+    /// Brings the window up to the source and the band `box` (window points), after `takeChanges`: a snap, a reveal, a
+    /// resize, then the frame (only lines not cached are read and shaped, L044; nothing when nothing changed, L050).
+    /// True when the parts must be painted again.
+    bool sync(ref this, Rect band, bool focus, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         if snapping {
             ed.selections.snap(through: source)
             snapping = false
@@ -520,7 +568,7 @@ struct UiTextView {
     /// `textRevealMargin` rows around it (fewer in a short view), `.center` in the middle, `.top` at the top. Without
     /// wrap rows are lines; with wrap the viewport reveals the caret's display row.
     void revealNow(ref this, i64 offset, as TextScrollAlign how, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
-        let line = source.lineOf(view(), at: offset)
+        let line = port.folds.lineOf(view(), at: offset, through: source)
         var rows = port.rowHeight > 0.0 ? i64(port.height / port.rowHeight) : i64(1)
         rows = 1 if rows < 1
         let margin = rows > 2 * textRevealMargin + 1 ? textRevealMargin : (rows - 1) / 2
@@ -528,20 +576,22 @@ struct UiTextView {
             port.revealRow(line, at: offset, to: how, by: rows, for: margin, through: source, as: shaper)
             return
         }
-        let top = port.anchor.line
+        // In rows, the blank ones counted.
+        let own = line + port.gaps.before(line)
+        let top = port.anchorRow()
         var t = top
         if how == TextScrollAlign.top {
-            t = line
+            t = own
         } else if how == TextScrollAlign.center {
-            t = line - rows / 2
-        } else if line < top + margin || (line == top && port.anchor.offset > 0.0) {
-            t = line - margin
-        } else if line > top + rows - 1 - margin {
-            t = line - rows + 1 + margin
+            t = own - rows / 2
+        } else if own < top + margin || (own == top && port.anchor.offset > 0.0) {
+            t = own - margin
+        } else if own > top + rows - 1 - margin {
+            t = own - rows + 1 + margin
         }
         t = 0 if t < 0
-        return if t == top && (port.anchor.offset == 0.0 || t != line)
-        port.scrollTo(at: t, through: source)
+        return if t == top && (port.anchor.offset == 0.0 || t != own)
+        port.placeRow(t, by: 0.0, through: source)
     }
 
     NodeId view() => port.view

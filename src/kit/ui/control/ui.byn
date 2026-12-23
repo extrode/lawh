@@ -112,6 +112,12 @@ public struct UiTextFit {
     public f64 boxHeight
 }
 
+/// A material an app gave a node (`Ui.setMaterial`).
+struct UiMaterial {
+    NodeId node
+    PlatformMaterial material
+}
+
 /// A pointer shape an app gave a node (`Ui.setPointer`).
 struct UiPointer {
     NodeId node
@@ -135,6 +141,9 @@ public struct Ui {
     List<UiPointer> pointers = List<UiPointer>()
     /// The nodes that move the window (`setWindowDrag`).
     List<NodeId> windowDrags = List<NodeId>()
+    /// The nodes with a material (`setMaterial`), and the areas told to the window this frame.
+    List<UiMaterial> materials = List<UiMaterial>()
+    List<PlatformMaterialArea> materialAreas = List<PlatformMaterialArea>()
     /// Per slot, whether the node is kept out of tab order (`setFocusable`); a node with a behaviour is in it unless set.
     List<bool> untabbed = List<bool>()
     /// The text fields and text areas.
@@ -3850,7 +3859,18 @@ public struct Ui {
             textViews[k].pending.append(c)
         }
         textViews[k].batches += 1
+        if textViews[k].folding && changes.length > 0 {
+            let l = changes[changes.length - 1]
+            var by = i64(0)
+            for c in changes {
+                by += c.newLength - (c.oldUntil - c.start)
+            }
+            let all = TextChange { start: changes[0].start, oldUntil: l.oldUntil, newLength: l.oldUntil + by - changes[0].start }
+            textViews[k].foldChange = textViews[k].foldChanges == 0 ? all : TextFolds.joined(textViews[k].foldChange, by: all)
+            textViews[k].foldChanges += TextSelections.isOrdered(changes) ? changes.length : 2
+        }
         textViews[k].access[0].note(changes) if textViews[k].access.length > 0
+        textViews[k].port.gaps.shift(by: changes)
         for i in 0..textViews[k].markAt.length {
             textViews[k].markAt[i] = uiShiftMark(textViews[k].markAt[i], by: changes) if textViews[k].markAt[i] >= 0
         }
@@ -3869,6 +3889,28 @@ public struct Ui {
         let k = textViewAt(view)
         return if k < 0
         textViews[k].deco.expire(from: start, until: end)
+    }
+
+    /// The app's folds changed: a range was folded, opened, found or lost. The next frame asks `ITextDecorations.folds`
+    /// again; the line at the top stays there. Answer the view's `foldToggle` with it (`x` the range's first line, 0-based).
+    public void foldsChanged(ref this, NodeId view) {
+        let k = textViewAt(view)
+        return if k < 0
+        textViews[k].port.folds.stale = true
+    }
+
+    /// Whether text view `view` folds its text (R27), off at first: it asks `ITextDecorations.folds` for the ranges and
+    /// shows a chevron in the gutter by each one's first line. A press on it, or on the `…` box a folded range leaves,
+    /// posts `foldToggle`; the app keeps which ranges are folded. Lines in events, marks and numbers are the text's own,
+    /// folded or not. Carets move past hidden lines, and selections over them hold their text; open a range before putting
+    /// a caret in it.
+    public void setFolding(ref this, NodeId view, bool on) uses alloc {
+        let k = textViewAt(view)
+        return if k < 0 || textViews[k].folding == on
+        textViews[k].folding = on
+        textViews[k].port.folds.stale = true
+        textViews[k].dirty = true
+        table.invalidate(view, by: .content) catch {}
     }
 
     /// The id of look `name` in text view `view`, for `StyleSpan.look` and `TextMark.look` (R20): the style of the view's
@@ -3950,7 +3992,9 @@ public struct Ui {
     /// The view's scroll anchor (R4) after the last frame.
     public TextScrollAnchor textAnchorOf(ref this, NodeId view) {
         let k = textViewAt(view)
-        return k < 0 ? TextScrollAnchor {} : textViews[k].port.anchor
+        return TextScrollAnchor {} if k < 0
+        let a = textViews[k].port.anchor
+        return TextScrollAnchor { line: textViews[k].port.folds.real(a.line), row: a.row, offset: a.offset }
     }
 
     /// The view's window and work counters (L044, L050), as the last frame left them.
@@ -4008,6 +4052,9 @@ public struct Ui {
             let band = pipeline.layout.contentBox(ref table, for: textViews[k].textBand)
             let focus = uiSame(focused, as: textViews[k].id)
             uiTextLooksRead(ref this, at: k)
+            textViews[k].takeChanges(through: source)
+            uiTextFolds(ref textViews[k], from: decorations, through: source)
+            textViews[k].port.placeGaps(through: source)
             let whole = textViews[k].sync(band, focus: focus, through: source, by: shaper)
             let decorated = textViews[k].decorate(from: decorations, for: source.lineCount(textViews[k].id))
             continue if !whole && !decorated
@@ -4025,17 +4072,21 @@ public struct Ui {
             var rects = List<RectPrim>()
             rects.append(RectPrim { rect: band, fill: bandInput.background, radius: 0, borderWidth: 0,
                                     border: bandInput.background })
-            // The current lines' tints, which go on across the gutter and the band's end margin.
+            // The current lines' tints, which go on across the gutter, and with the marked lines' backgrounds across
+            // the band's end margin.
             var tinted = List<Rect>()
+            var margin = List<RectPrim>()
             for r in bandInput.rects {
-                if r.fill == textViews[k].looks.base.currentLine && r.rect.x == band.x && r.rect.w == band.w {
+                if r.borderWidth == 0 && r.rect.x == band.x && r.rect.w == band.w {
                     let y0 = r.rect.y > band.y ? r.rect.y : band.y
                     let y1 = r.rect.y + r.rect.h < band.y + band.h ? r.rect.y + r.rect.h : band.y + band.h
-                    tinted.append(Rect { x: band.x, y: y0, w: band.w, h: y1 - y0 }) if y1 > y0
+                    let cut = Rect { x: band.x, y: y0, w: band.w, h: y1 - y0 }
+                    margin.append(TvPainter.prim(cut, as: r.fill)) if y1 > y0
+                    tinted.append(cut) if y1 > y0 && r.fill == textViews[k].looks.base.currentLine
                 }
                 rects.append(r)
             }
-            tintMargin(k, at: band, by: tinted.span)
+            tintMargin(k, at: band, by: margin.span)
             pipeline.renderer.setRects(ref table, for: textViews[k].textBand, to: move rects) catch {}
             pipeline.renderer.setPaths(ref table, for: textViews[k].textBand, to: bandInput.paths.take()) catch {}
             var textInput = b.takeText()
@@ -4072,6 +4123,20 @@ public struct Ui {
         for _ in 0..marks.length {
             textViews[k].markAt.append(-1)
         }
+        textViews[k].dirty = true
+        table.invalidate(node, by: .content) catch {}
+    }
+
+    /// Puts blank rows between text view `node`'s lines (spec 018 R27a), replacing the last list, in any order: each gap's
+    /// `rows` under line `after`, or above the first line with `after: -1`; an empty list removes them. For two texts side
+    /// by side that must stay level. The rows have no number and hold no caret, and the text, its offsets and what is
+    /// copied stay as they are; a press on one is a press on the line above it. The view keeps each gap under its line
+    /// through `textChanged`; the line at the top stays there. A gap inside a folded range is hidden with it, one under
+    /// its last line shows under the fold. Does nothing for a node that is not a text view.
+    public void setGaps(ref this, NodeId node, to ReadOnlySpan<TextGap> gaps) uses alloc {
+        let k = textViewAt(node)
+        return if k < 0
+        textViews[k].port.gaps.set(from: gaps)
         textViews[k].dirty = true
         table.invalidate(node, by: .content) catch {}
     }
@@ -4133,6 +4198,7 @@ public struct Ui {
             textViews[k].digits.clear()
         }
         var w = 0.0
+        let column = textViews[k].folding ? textFoldColumn : 0.0
         let pad = pipeline.layout.style(textViews[k].gutterBand).padding
         let before = pad.inlineStart
         let after = pad.inlineEnd
@@ -4152,9 +4218,9 @@ public struct Ui {
                 }
                 textViews[k].digitAdvance = most
             }
-            w = uiGutterWidth(source.lineCount(textViews[k].id), by: textViews[k].digitAdvance, as: before + after)
-        } else if textViews[k].marks.length > 0 {
-            w = before + after
+            w = uiGutterWidth(source.lineCount(textViews[k].id), by: textViews[k].digitAdvance, as: before + after + column)
+        } else if textViews[k].marks.length > 0 || textViews[k].folding {
+            w = before + after + column
         }
         resolveMarks(k, through: source)
         return false if w == textViews[k].gutterWidth && (textViews[k].gutterPlaced || w == 0.0)
@@ -4208,8 +4274,8 @@ public struct Ui {
         }
     }
 
-    /// Carries the current lines' tints `tinted` of text view `k` on over the margin after its band `band`.
-    void tintMargin(ref this, i64 k, at Rect band, by ReadOnlySpan<Rect> tinted) uses alloc {
+    /// Carries the tints of whole rows `tinted` of text view `k` on over the margin after its band `band`.
+    void tintMargin(ref this, i64 k, at Rect band, by ReadOnlySpan<RectPrim> tinted) uses alloc {
         let view = pipeline.layout.contentBox(ref table, for: textViews[k].id)
         let rtl = rtlAt(textViews[k].id)
         let x = rtl ? view.x : band.x + band.w
@@ -4217,7 +4283,7 @@ public struct Ui {
         var rects = List<RectPrim>()
         if w > 0 {
             for t in tinted {
-                rects.append(TvPainter.prim(Rect { x: x, y: t.y, w: w, h: t.h }, as: textViews[k].looks.base.currentLine))
+                rects.append(TvPainter.prim(Rect { x: x, y: t.rect.y, w: w, h: t.rect.h }, as: t.fill))
             }
         }
         return if rects.length == 0 && !textViews[k].marginTinted
@@ -4238,15 +4304,17 @@ public struct Ui {
         let bottom = band.y + band.h
         var j = 0
         for i in 0..lines.length {
-            while j < textViews[k].deco.bars.length && textViews[k].deco.bars[j].line < lines[i].line {
+            let line = textViews[k].port.folds.real(lines[i].line)
+            while j < textViews[k].deco.bars.length && textViews[k].deco.bars[j].line < line {
                 j += 1
             }
             break if j == textViews[k].deco.bars.length
             let b = textViews[k].deco.bars[j]
-            continue if b.line != lines[i].line
+            continue if b.line != line
             // Up to the next line's top: marked text may add rows (R15).
-            let past = i + 1 < lines.length && lines[i + 1].line == b.line + 1 ? lines[i + 1].y
-                : lines[i].y + f64(textViews[k].port.rowsOf(b.line)) * textViews[k].port.rowHeight
+            let blank = f64(textViews[k].port.gaps.after(lines[i].line)) * textViews[k].port.rowHeight
+            let past = i + 1 < lines.length && lines[i + 1].line == lines[i].line + 1 ? lines[i + 1].y - blank
+                : lines[i].y + f64(textViews[k].port.rowsOf(lines[i].line)) * textViews[k].port.rowHeight
             let y0 = i32(lines[i].y)
             let y1 = i32(past)
             if b.bar >= 0 {
@@ -4279,7 +4347,7 @@ public struct Ui {
         var rects = List<RectPrim>()
         var paths = List<PathPrim>()
         let numbers = textViews[k].numbered && textViews[k].digits.length == 10
-        if numbers || (textViews[k].marks.length > 0 && textViews[k].gutterWidth > 0.0) {
+        if numbers || ((textViews[k].marks.length > 0 || textViews[k].folding) && textViews[k].gutterWidth > 0.0) {
             let gb = pipeline.layout.borderBox(ref table, for: textViews[k].gutterBand)
             for t in tinted {
                 rects.append(TvPainter.prim(Rect { x: gb.x, y: t.y, w: gb.w, h: t.h }, as: textViews[k].looks.base.currentLine))
@@ -4293,11 +4361,12 @@ public struct Ui {
             let white = Rgba { r: 255, g: 255, b: 255, a: 255 }
             var caretLines = List<i64>()
             for s in textViews[k].ed.selections.items {
-                caretLines.append(source.lineOf(textViews[k].id, at: s.head))
+                caretLines.append(textViews[k].port.folds.lineOf(textViews[k].id, at: s.head, through: source))
             }
             let adv = textViews[k].digitAdvance
             let rh = textViews[k].port.rowHeight
-            let end = rtl ? f64(gb.x) + textViews[k].gutterEnd : f64(gb.x + gb.w) - textViews[k].gutterEnd
+            let column = textViews[k].gutterEnd + (textViews[k].folding ? textFoldColumn : 0.0)
+            let end = rtl ? f64(gb.x) + column : f64(gb.x + gb.w) - column
             let top = f64(band.y)
             let bottom = top + f64(band.h)
             var glyphs = List<PlacedGlyph>()
@@ -4306,12 +4375,16 @@ public struct Ui {
             let lines = textViews[k].port.lineTops(top)
             paintBars(k, at: gb, by: band, from: lines.span, to: ref rects, for: ref paths, until: source.lineCount(textViews[k].id))
             for i in 0..lines.length {
-                let line = lines[i].line
+                let line = textViews[k].port.folds.real(lines[i].line)
                 let y = lines[i].y
                 continue if y + rh <= top || y >= bottom
                 var tint = color
                 for c in caretLines {
-                    tint = current if c == line
+                    tint = current if c == lines[i].line
+                }
+                if let shut = textViews[k].port.folds.headAt(line) {
+                    let x = rtl ? i32(end - textFoldColumn) : i32(end)
+                    paths.append(uiFoldChevron(x, at: i32(y), by: i32(rh), isFolded: shut, rtl: rtl, as: shut ? label : color))
                 }
                 for m in textViews[k].marks {
                     continue if m.line != line
@@ -5023,6 +5096,59 @@ public struct Ui {
         windowDrags.append(node) if on
     }
 
+    /// Shows the system's `material` behind `node` in place of its background, as macOS does a sidebar: a blur of what
+    /// lies under the window; null takes it away. Where the window cannot show it (a snapshot, another system) the
+    /// sheet's background stays. While it shows, `node` has the class `material`, for rules on what is inside; the
+    /// default look makes a grid's rows clear there. Any other opaque background inside covers it. Its corners are
+    /// square, whatever the sheet says.
+    public void setMaterial(ref this, NodeId node, to PlatformMaterial? material) uses alloc {
+        var i64 i = 0
+        while i < materials.length {
+            if materials[i].node == node || !table.contains(materials[i].node) {
+                materials.remove(from: i, until: i + 1)
+            } else {
+                i += 1
+            }
+        }
+        if let m = material {
+            materials.append(UiMaterial { node: node, material: m })
+        } else if table.contains(node) {
+            table.removeClass(node, for: Symbol.intern("material")) catch {}
+            pipeline.renderer.setMaterial(ref table, for: node, on: false)
+        }
+    }
+
+    /// Before style: marks the nodes with a material by the class `material` while the window shows them.
+    void syncMaterials(ref this, bool shown) uses alloc {
+        for m in materials {
+            continue if !table.contains(m.node)
+            if shown {
+                table.addClass(m.node, to: Symbol.intern("material")) catch {}
+            } else {
+                table.removeClass(m.node, for: Symbol.intern("material")) catch {}
+            }
+        }
+    }
+
+    /// Before the frame is recorded: which nodes clear their box for a material.
+    void clearMaterials(ref this, bool shown) uses alloc {
+        for m in materials {
+            pipeline.renderer.setMaterial(ref table, for: m.node, on: shown)
+        }
+    }
+
+    /// Tells the window where this frame is clear for a material.
+    void tellMaterials(ref this, to ref Platform p) uses alloc {
+        materialAreas.clear()
+        let s = presenter.scale
+        for m in materials {
+            continue if !table.contains(m.node)
+            let r = pipeline.renderer.cleared(m.node) ?? continue
+            materialAreas.append(PlatformMaterialArea { rect: PlatformRect { x: f64(r.x) / s, y: f64(r.y) / s, w: f64(r.w) / s, h: f64(r.h) / s }, material: m.material })
+        }
+        p.setMaterials(materialAreas.span)
+    }
+
     /// Whether a press at (`x`, `y`) moves the window: a marked node is there, with no control or canvas over it.
     bool dragsWindow(ref this, f64 x, by f64 y) uses alloc {
         return false if windowDrags.length == 0
@@ -5094,6 +5220,7 @@ public struct Ui {
         }
         uiSubmenuEnter(ref this)
         syncMenuDirections()
+        syncMaterials(shown: p.showsMaterials()) if materials.length > 0
         lay(at: w, by: h)
         var laid = pipeline.laidOut.length > 0
         // A new overlay layer is in the root's flow until it is placed: before anything measures the room it took.
@@ -5169,7 +5296,9 @@ public struct Ui {
         cutMiddles(through: ref p)
         placeText()
         placePictures()
+        clearMaterials(shown: p.showsMaterials()) if materials.length > 0
         let f = pipeline.record(ref table, at: w, by: h, for: clear)
+        tellMaterials(to: ref p)
         recorded = f.recorded
         if keepFrame {
             frameDamage = f.damage.copy()

@@ -337,6 +337,9 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   selection; squiggles as a wavy underline by look (error, warning, info, hint); underline and box; drawn for
   visible lines only. 460k find matches in a 200 MB file cost the view only the visible ones (`marks` is asked per
   range).
+- R22a **Whole lines** (asked by Midad). A `.line` mark fills every row of the lines it touches with its look's background,
+  from edge to edge, empty lines too: over the current line's tint, under highlights and the selection. The line keeps
+  it through edits until the app answers.
 - R23 **Ghost text.** A `.ghost` mark draws its text after `start` in the ghost look, laid out as part of the row
   (it pushes the rest of the line), not selectable, not in AXValue, copy or the source, skipped by caret moves
   (L048). It may hold line breaks: the extra lines are drawn as rows of the caret's line and move the lines below.
@@ -378,11 +381,26 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   `textChanged`: text inserted at or before the start moves it, a removal that swallows the start lands it where the
   removal began. Marks and no numbers: a 16-point gutter. `tooltip` is stored, not shown yet.
   `ui.setFont(view, family:, size:)` sets the font from code over the `text` part's style ("" and 0 keep the style's).
-- R27 **Fold gutter.** From `folds`: a chevron on each foldable range's first line (down when open, side when
-  folded), shown on hover or always (CSS). A click posts `foldToggle`; the app changes its state and calls
-  `decorationsChanged`. A folded range's lines are not drawn: its first line ends in a fold placeholder box
-  (`…`, R24's box) that posts `foldToggle` on click; carets moving down skip the folded lines; a caret the app
-  places inside a fold is drawn on the placeholder. Folds nest. Line → row mapping with folds is O(log folds).
+- R27 **Folds.** `ui.setFolding(view, on: true)` asks the app for its ranges (`ITextDecorations.folds`: lines
+  `[start, until)`, folded or not), once and again after `ui.foldsChanged(view)`, a new `decorationRevision` or a text the
+  app did not describe; in between the view moves them with the edits. The gutter gets a 14-point column after the numbers
+  with a chevron by each range's first line: down when open, to the text's side when folded; always shown. A press on it
+  posts `foldToggle` (`x` the line, 0-based); the app changes its state and calls `ui.foldsChanged`. A folded range's
+  lines after the first are not drawn and take no room. Its first line ends in a placeholder box (`…`) that posts
+  `foldToggle` too. Folds nest: a folded one hides those inside it.
+  - Carets, clicks and page moves pass the hidden lines; a caret the app puts inside a fold stands on the box. A selection
+    over a fold holds, copies and replaces its text; a deletion from beside it takes the line break, not the hidden lines.
+  - Everything the app sees counts the text's own lines: gutter numbers and marks, `gutterClick`, `scrolled`,
+    `ui.textAnchorOf`. AXValue is the whole text; a hidden row's box is the end of the row it is folded behind.
+  - Folding keeps the line at the top in place, or its fold's first line. Line ↔ row is O(log folds), nothing else read.
+  - Not done: a fold column shown on hover only, a caret move or find that opens a fold by itself (the app's to do).
+
+- R27a **Blank rows.** `ui.setGaps(view, to: gaps)` puts `rows` blank rows under line `after` (`-1`: above the first), for
+  texts side by side. Drawn empty: no number, no mark, no selection fill, no caret; a press on one is a press on the line
+  above it. They count in the scroll range, reveals and `ui.scrollOffset`, not in the text, copies or AXValue. The view
+  keeps each under its line through edits; gaps opening above the top line don't move it. In a folded range they are
+  hidden; under its last line they show. A line's gap is rows after its own (`TextScrollAnchor.row`); those above the
+  text are negative rows of line 0. Lookups are O(log gaps).
 
 ### Scrolling
 - R28 **Scroll input.** Wheel (line deltas), trackpad (precise deltas) with the OS's momentum phase forwarded by

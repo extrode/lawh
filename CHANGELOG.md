@@ -12,6 +12,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- Gutter numbers and marks stood a row off below a line with composed text that had wrapped to more rows.
 - A grid's marquee shows over the rows it selects: it had their colour, and seemed to run under them (patch by Dalil).
 - The first overlay a window opened took room from the root's other children for part of a frame: a grid beside it
   could get a scroll bar it didn't need, and keep it (found by Midad).
@@ -49,6 +50,15 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- Blank rows between a text view's lines, or above the first: `ui.setGaps(view, to: [TextGap { after:, rows: }])`, so two
+  texts side by side stay level. No numbers, no carets, and the text is untouched (asked by Midad).
+- Folds in `ui.textView`: `ui.setFolding(view, on: true)`, the app's ranges from `ITextDecorations.folds`, a chevron in
+  the gutter and a `…` box on a folded line, both posting `foldToggle`, and `ui.foldsChanged`. Hidden lines take no room
+  and carets pass them; line numbers, marks, events and accessibility keep the text's own lines (asked by Midad).
+- `MarkKind.line` in `ui.textView`: a mark whose look's background fills every row of the lines it touches, empty ones
+  too (asked by Midad).
+- `ui.setMaterial(node, to: .sidebar)` shows macOS's frosted sidebar behind a node, in place of its background. Where the
+  window can't show it (snapshots, other systems) the sheet's background stays (asked by Dalil).
 - **A spinner in a grid cell**: `CellStyle.busy` draws the three dots in the cell, in place of an empty text or at the
   end beside one. Only the dots are drawn again at each step, and a cell out of view asks for nothing.
 - `uiFrame(ref ui, to:, as: ref app)` draws lists and grids in one frame when one struct gives both rows and cells; two

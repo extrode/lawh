@@ -77,6 +77,8 @@ public struct TextSelections {
     public f64 wrapWidth = 0.0
     /// Changes `map` refused (unsorted or overlapping): a contract error of the app (R9).
     public i64 refused = 0
+    /// The view's folded lines (T17): moves, clicks and columns pass over them. Every line index here is a shown line's.
+    TextFolds folds = TextFolds {}
     // The press being dragged.
     TextGranularity granularity = TextGranularity.character
     bool pressed = false
@@ -299,7 +301,7 @@ public struct TextSelections {
         pressEdited = false
         return if !columns
         pressAt = primary if others.length == 0
-        pressLine = source.lineOf(view, at: pressStart)
+        pressLine = folds.lineOf(view, at: pressStart, through: source)
         pressRow = rowIn(pressLine, by: TextStop { offset: pressStart }, through: source, as: shaper)
     }
 
@@ -504,7 +506,7 @@ public struct TextSelections {
     /// Selection `s` after command `c`.
     Selection step(ref this, Selection s, by EditCommand c, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         let n = source.length(view)
-        let page = pageLines > 0 ? pageLines : source.lineCount(view)
+        let page = pageLines > 0 ? pageLines : folds.count(view, through: source)
         let lo = TextSelections.low(s)
         let hi = TextSelections.high(s)
         let has = lo != hi
@@ -545,13 +547,13 @@ public struct TextSelections {
             case .moveWordRight: return wordVisual(s, left: false, extend: false, through: source, as: shaper)
             case .moveWordRightAndModifySelection: return wordVisual(s, left: false, extend: true, through: source, as: shaper)
             case .moveToBeginningOfLine or .moveToBeginningOfParagraph:
-                return TextSelections.placed(source.lineStart(view, at: source.lineOf(view, at: has ? lo : h)))
+                return TextSelections.placed(folds.start(view, at: folds.lineOf(view, at: has ? lo : h, through: source), through: source))
             case .moveToBeginningOfLineAndModifySelection or .moveToBeginningOfParagraphAndModifySelection:
-                return TextSelections.extended(s, to: source.lineStart(view, at: source.lineOf(view, at: h)))
+                return TextSelections.extended(s, to: folds.start(view, at: folds.lineOf(view, at: h, through: source), through: source))
             case .moveToEndOfLine or .moveToEndOfParagraph:
-                return Selection { anchor: endOf(source.lineOf(view, at: has ? hi : h), through: source), head: endOf(source.lineOf(view, at: has ? hi : h), through: source), affinity: Affinity.upstream }
+                return Selection { anchor: endOf(folds.lineOf(view, at: has ? hi : h, through: source), through: source), head: endOf(folds.lineOf(view, at: has ? hi : h, through: source), through: source), affinity: Affinity.upstream }
             case .moveToEndOfLineAndModifySelection or .moveToEndOfParagraphAndModifySelection:
-                return TextSelections.extended(s, to: endOf(source.lineOf(view, at: h), through: source))
+                return TextSelections.extended(s, to: endOf(folds.lineOf(view, at: h, through: source), through: source))
             case .moveToLeftEndOfLine: return edge(s, left: true, extend: false, through: source, as: shaper)
             case .moveToLeftEndOfLineAndModifySelection: return edge(s, left: true, extend: true, through: source, as: shaper)
             case .moveToRightEndOfLine: return edge(s, left: false, extend: false, through: source, as: shaper)
@@ -588,11 +590,13 @@ public struct TextSelections {
         return if kept.index == i
         // Read into a local, then copied: a nested field passed `ref` to a `dyn` call is taken to borrow the source
         // (Bayān 0.5.6), as is a line returned from it.
-        let count = source.lineCount(view)
-        let start = source.lineStart(view, at: i)
-        let next = i + 1 < count ? source.lineStart(view, at: i + 1) : source.length(view)
+        let count = folds.count(view, through: source)
+        let start = folds.start(view, at: i, through: source)
+        let next = i + 1 < count ? folds.start(view, at: i + 1, through: source) : source.length(view)
         var got = List<u8>()
-        source.read(view, from: start, until: next, to: ref got)
+        // The line's own break, not what is folded behind it.
+        let end = next - folds.breakOf(view, at: i, through: source)
+        source.read(view, from: start, until: end + i64(source.breakLength(view, at: folds.real(i))), to: ref got)
         kept.bytes.clear()
         for b in got {
             kept.bytes.append(b)
@@ -600,32 +604,33 @@ public struct TextSelections {
         kept.index = i
         kept.start = start
         kept.next = next
-        kept.end = next - i64(source.breakLength(view, at: i))
+        kept.end = end
         keptRevision = rev
         laidLine = -1
     }
 
     /// Where line `i`'s text ends (its break's start).
     i64 endOf(ref this, i64 i, through dyn ref ITextViewSource source) uses fs {
-        let count = source.lineCount(view)
-        let next = i + 1 < count ? source.lineStart(view, at: i + 1) : source.length(view)
-        return next - i64(source.breakLength(view, at: i))
+        let count = folds.count(view, through: source)
+        let next = i + 1 < count ? folds.start(view, at: i + 1, through: source) : source.length(view)
+        return next - folds.breakOf(view, at: i, through: source)
     }
 
     /// The grapheme boundary before `p` (across a line break: before it).
     i64 clusterBefore(ref this, i64 p, through dyn ref ITextViewSource source) uses alloc, fs {
         return 0 if p <= 0
-        let i = source.lineOf(view, at: p)
-        let start = source.lineStart(view, at: i)
-        let target = p == start ? i - 1 : i
-        return p if target < 0
-        let ls = source.lineStart(view, at: target)
-        let count = source.lineCount(view)
-        let next = target + 1 < count ? source.lineStart(view, at: target + 1) : source.length(view)
-        if next - ls > TextLongLine.threshold() {
-            return clusterBeforeLong(p, from: ls, until: next, through: source)
+        let i = folds.lineOf(view, at: p, through: source)
+        let start = folds.start(view, at: i, through: source)
+        if p == start {
+            return i == 0 ? p : endOf(i - 1, through: source)
         }
-        need(target, through: source)
+        let end = endOf(i, through: source)
+        // From inside a fold, or a break: the line's end.
+        return end if p > end
+        if end - start > TextLongLine.threshold() {
+            return clusterBeforeLong(p, from: start, until: end, through: source)
+        }
+        need(i, through: source)
         return kept.start + text.previousBoundary(kept.bytes.span, at: p - kept.start)
     }
 
@@ -648,12 +653,14 @@ public struct TextSelections {
     i64 clusterAfter(ref this, i64 p, through dyn ref ITextViewSource source) uses alloc, fs {
         let n = source.length(view)
         return n if p >= n
-        let i = source.lineOf(view, at: p)
-        let ls = source.lineStart(view, at: i)
-        let count = source.lineCount(view)
-        let next = i + 1 < count ? source.lineStart(view, at: i + 1) : n
-        if next - ls > TextLongLine.threshold() {
-            return clusterAfterLong(p, from: ls, until: next, through: source)
+        let i = folds.lineOf(view, at: p, through: source)
+        let ls = folds.start(view, at: i, through: source)
+        let count = folds.count(view, through: source)
+        let next = i + 1 < count ? folds.start(view, at: i + 1, through: source) : n
+        let end = endOf(i, through: source)
+        return next if p >= end
+        if end - ls > TextLongLine.threshold() {
+            return clusterAfterLong(p, from: ls, until: end, through: source)
         }
         need(i, through: source)
         return kept.start + text.nextBoundary(kept.bytes.span, at: p - kept.start)
@@ -677,12 +684,12 @@ public struct TextSelections {
     /// The end of the next word after `p`, skipping spaces, punctuation and line breaks; on Windows the start of the
     /// next word after `p`. On a grapheme boundary; the text's end when there is none.
     i64 wordAfter(ref this, i64 p, through dyn ref ITextViewSource source) uses alloc, fs {
-        let count = source.lineCount(view)
-        var i = source.lineOf(view, at: p)
-        var rel = p - source.lineStart(view, at: i)
+        let count = folds.count(view, through: source)
+        var i = folds.lineOf(view, at: p, through: source)
+        var rel = p - folds.start(view, at: i, through: source)
         while i < count {
-            let ls = source.lineStart(view, at: i)
-            let le = (i + 1 < count ? source.lineStart(view, at: i + 1) : source.length(view)) - i64(source.breakLength(view, at: i))
+            let ls = folds.start(view, at: i, through: source)
+            let le = (i + 1 < count ? folds.start(view, at: i + 1, through: source) : source.length(view)) - folds.breakOf(view, at: i, through: source)
             if le - ls > TextLongLine.threshold() {
                 let r = wordAfterLong(rel < 0 ? ls : ls + rel, until: le, for: rel >= 0, through: source)
                 return r if r >= 0
@@ -710,12 +717,12 @@ public struct TextSelections {
 
     /// The start of the word before `p`, skipping spaces, punctuation and line breaks; on a grapheme boundary.
     i64 wordBefore(ref this, i64 p, through dyn ref ITextViewSource source) uses alloc, fs {
-        var i = source.lineOf(view, at: p)
-        var rel = p - source.lineStart(view, at: i)
-        let count = source.lineCount(view)
+        var i = folds.lineOf(view, at: p, through: source)
+        var rel = p - folds.start(view, at: i, through: source)
+        let count = folds.count(view, through: source)
         while i >= 0 {
-            let ls = source.lineStart(view, at: i)
-            let le = (i + 1 < count ? source.lineStart(view, at: i + 1) : source.length(view)) - i64(source.breakLength(view, at: i))
+            let ls = folds.start(view, at: i, through: source)
+            let le = (i + 1 < count ? folds.start(view, at: i + 1, through: source) : source.length(view)) - folds.breakOf(view, at: i, through: source)
             if le - ls > TextLongLine.threshold() {
                 let r = wordBeforeLong(rel < 0 || ls + rel > le ? le : ls + rel, from: ls, through: source)
                 return r if r >= 0
@@ -824,22 +831,22 @@ public struct TextSelections {
         let lo = TextSelections.low(s)
         let hi = TextSelections.high(s)
         let has = lo != hi
-        let count = source.lineCount(view)
+        let count = folds.count(view, through: source)
         let backward = left != textRtl(through: source)
         let origin = extend ? s.head : (has ? (backward ? lo : hi) : s.head)
         // At a line's end (start) a forward (backward) move only crosses the line break, as in Chromium (decision 010).
-        let j = source.lineOf(view, at: origin)
-        let js = source.lineStart(view, at: j)
-        let je = (j + 1 < count ? source.lineStart(view, at: j + 1) : source.length(view)) - i64(source.breakLength(view, at: j))
+        let j = folds.lineOf(view, at: origin, through: source)
+        let js = folds.start(view, at: j, through: source)
+        let je = (j + 1 < count ? folds.start(view, at: j + 1, through: source) : source.length(view)) - folds.breakOf(view, at: j, through: source)
         var to = backward ? wordBefore(origin, through: source) : wordAfter(origin, through: source)
         if backward && j > 0 && origin == js {
-            to = js - i64(source.breakLength(view, at: j - 1))
+            to = js - folds.breakOf(view, at: j - 1, through: source)
         } else if !backward && j + 1 < count && origin == je {
-            to = source.lineStart(view, at: j + 1)
+            to = folds.start(view, at: j + 1, through: source)
         }
         // Drawn where Chromium draws it: the leftmost of the byte's two spots (a long line is not laid out for it).
-        let t = source.lineOf(view, at: to)
-        let tl = (t + 1 < count ? source.lineStart(view, at: t + 1) : source.length(view)) - source.lineStart(view, at: t)
+        let t = folds.lineOf(view, at: to, through: source)
+        let tl = (t + 1 < count ? folds.start(view, at: t + 1, through: source) : source.length(view)) - folds.start(view, at: t, through: source)
         if tl > TextLongLine.threshold() {
             return extend ? TextSelections.extended(s, to: to) : TextSelections.placed(to)
         }
@@ -852,19 +859,19 @@ public struct TextSelections {
 
     /// The start of the paragraph before `p`, or the one before that when `p` is at a start.
     i64 paragraphBefore(ref this, i64 p, through dyn ref ITextViewSource source) uses fs {
-        let i = source.lineOf(view, at: p)
-        let start = source.lineStart(view, at: i)
+        let i = folds.lineOf(view, at: p, through: source)
+        let start = folds.start(view, at: i, through: source)
         return start if p > start || i == 0
-        return source.lineStart(view, at: i - 1)
+        return folds.start(view, at: i - 1, through: source)
     }
 
     /// The end of the paragraph after `p`, or the one after that when `p` is at an end; on Windows the start of the
     /// next paragraph, or the end of the last.
     i64 paragraphAfter(ref this, i64 p, through dyn ref ITextViewSource source) uses fs {
-        let i = source.lineOf(view, at: p)
-        let count = source.lineCount(view)
+        let i = folds.lineOf(view, at: p, through: source)
+        let count = folds.count(view, through: source)
         if convention == .windows {
-            return i + 1 < count ? source.lineStart(view, at: i + 1) : source.length(view)
+            return i + 1 < count ? folds.start(view, at: i + 1, through: source) : source.length(view)
         }
         let end = endOf(i, through: source)
         return end if p < end || i + 1 == count
@@ -935,7 +942,7 @@ public struct TextSelections {
 
     /// The caret's x in text coordinates (R10's goal x).
     public f64 caretX(ref this, Selection s, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
-        needLayout(source.lineOf(view, at: s.head), through: source, as: shaper)
+        needLayout(folds.lineOf(view, at: s.head, through: source), through: source, as: shaper)
         return inset() + laidKept.caretX(TextStop { offset: s.head, affinity: s.affinity })
     }
 
@@ -943,9 +950,8 @@ public struct TextSelections {
     /// enough to lay out whole (a long line steps logically).
     Selection visual(ref this, Selection s, bool left, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         return logicalStep(s, left: left, extend: extend, through: source, as: shaper) if arrowStyle == ArrowStyle.logical
-        let i = source.lineOf(view, at: s.head)
-        let count = source.lineCount(view)
-        let length = (i + 1 < count ? source.lineStart(view, at: i + 1) : source.length(view)) - source.lineStart(view, at: i)
+        let i = folds.lineOf(view, at: s.head, through: source)
+        let length = endOf(i, through: source) - folds.start(view, at: i, through: source)
         return logicalStep(s, left: left, extend: extend, through: source, as: shaper) if length > TextLongLine.threshold()
         return screenStep(s, left: left, extend: extend, through: source, as: shaper)
     }
@@ -963,11 +969,11 @@ public struct TextSelections {
     Selection screenStep(ref this, Selection s, bool left, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         let lo = TextSelections.low(s)
         let hi = TextSelections.high(s)
-        let i = source.lineOf(view, at: s.head)
-        return logicalStep(s, left: left, extend: true, through: source, as: shaper) if extend && source.lineOf(view, at: s.anchor) != i
+        let i = folds.lineOf(view, at: s.head, through: source)
+        return logicalStep(s, left: left, extend: true, through: source, as: shaper) if extend && folds.lineOf(view, at: s.anchor, through: source) != i
         let rtl = textRtl(through: source)
         if lo != hi && !extend {
-            return TextSelections.placed(left != rtl ? lo : hi) if source.lineOf(view, at: s.anchor) != i
+            return TextSelections.placed(left != rtl ? lo : hi) if folds.lineOf(view, at: s.anchor, through: source) != i
             needLayout(i, through: source, as: shaper)
             let a = laidKept.slotOf(TextStop { offset: s.head, affinity: s.affinity })
             let o = laidKept.slotOf(TextStop { offset: s.anchor })
@@ -982,9 +988,9 @@ public struct TextSelections {
         } else {
             // At the screen edge the key points to: on to the next line when the key points the text's way, else back.
             let next = left == rtl ? i + 1 : i - 1
-            if next >= 0 && next < source.lineCount(view) {
+            if next >= 0 && next < folds.count(view, through: source) {
                 if extend {
-                    let to = next > i ? source.lineStart(view, at: next) : clusterBefore(source.lineStart(view, at: i), through: source)
+                    let to = next > i ? folds.start(view, at: next, through: source) : clusterBefore(folds.start(view, at: i, through: source), through: source)
                     return Selection { anchor: s.anchor, head: to }
                 }
                 needLayout(next, through: source, as: shaper)
@@ -1019,7 +1025,7 @@ public struct TextSelections {
         } else {
             to = forward ? clusterAfter(s.head, through: source) : clusterBefore(s.head, through: source)
         }
-        needLayout(source.lineOf(view, at: to), through: source, as: shaper)
+        needLayout(folds.lineOf(view, at: to, through: source), through: source, as: shaper)
         let up = laidKept.slotOf(TextStop { offset: to, affinity: Affinity.upstream })
         let down = laidKept.slotOf(TextStop { offset: to })
         let affinity = up < down ? Affinity.upstream : Affinity.downstream
@@ -1028,7 +1034,7 @@ public struct TextSelections {
 
     /// The left (or right) end of the caret's line on screen (⌘← and ⌘→): the line's start or end in memory by its base direction.
     Selection edge(ref this, Selection s, bool left, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
-        needLayout(source.lineOf(view, at: s.head), through: source, as: shaper)
+        needLayout(folds.lineOf(view, at: s.head, through: source), through: source, as: shaper)
         // The paragraph's edge, not the outermost cluster's: a left-to-right line that ends in a right-to-left run has
         // its end at the run's far side in memory, though the run's start is the visual right end (and a tab, being
         // neutral, hid that). Right-to-left lines run the other way.
@@ -1042,7 +1048,7 @@ public struct TextSelections {
     Selection rowEdge(ref this, Selection s, bool start, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         let has = s.anchor != s.head
         let from = extend || !has ? s : TextSelections.placed(start ? TextSelections.low(s) : TextSelections.high(s))
-        let w = wrapLine(source.lineOf(view, at: from.head), through: source, as: shaper)
+        let w = wrapLine(folds.lineOf(view, at: from.head, through: source), through: source, as: shaper)
         let at = TextStop { offset: from.head, affinity: from.affinity }
         let to = start ? w.home(at) : w.end(at)
         return Selection { anchor: extend ? s.anchor : to.offset, head: to.offset, affinity: to.affinity }
@@ -1056,10 +1062,10 @@ public struct TextSelections {
         let from = extend || lo == hi ? Selection { anchor: s.head, head: s.head, affinity: s.affinity } : TextSelections.placed(lines < 0 ? lo : hi)
         return stepRows(s, from: from, by: lines, extend: extend, through: source, as: shaper) if wrapWidth > 0.0
         let goal = s.goalX >= 0.0 ? s.goalX : caretX(from, through: source, as: shaper)
-        let target = source.lineOf(view, at: from.head) + lines
+        let target = folds.lineOf(view, at: from.head, through: source) + lines
         var stop = TextStop { offset: 0 }
-        if target >= source.lineCount(view) {
-            stop = TextStop { offset: source.length(view) }
+        if target >= folds.count(view, through: source) {
+            stop = TextStop { offset: endOf(folds.count(view, through: source) - 1, through: source) }
         } else if target >= 0 {
             stop = hitLine(target, at: goal, through: source, as: shaper)
         }
@@ -1069,7 +1075,7 @@ public struct TextSelections {
     /// `stepLines` with wrap: `by` display rows at the goal x (row-local), crossing into the line before (its last row)
     /// or after (its first row) at a line's first or last row.
     Selection stepRows(ref this, Selection s, from Selection from, by i64 rows, bool extend, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
-        var i = source.lineOf(view, at: from.head)
+        var i = folds.lineOf(view, at: from.head, through: source)
         var w = wrapLine(i, through: source, as: shaper)
         var stop = TextStop { offset: from.head, affinity: from.affinity }
         let goal = s.goalX >= 0.0 ? s.goalX : w.caretX(stop)
@@ -1084,8 +1090,8 @@ public struct TextSelections {
                     stop = TextStop { offset: 0 }
                     break
                 }
-                if i >= source.lineCount(view) {
-                    stop = TextStop { offset: source.length(view) }
+                if i >= folds.count(view, through: source) {
+                    stop = TextStop { offset: endOf(i - 1, through: source) }
                     break
                 }
                 w = wrapLine(i, through: source, as: shaper)
@@ -1113,7 +1119,7 @@ public struct TextSelections {
 
     /// The line under `y` (text coordinates), clamped to the text.
     i64 lineAtY(f64 y, through dyn ref ITextViewSource source) uses fs {
-        let count = source.lineCount(view)
+        let count = folds.count(view, through: source)
         let i = y < 0.0 ? i64(0) : i64(y / lineHeight)
         return i >= count ? count - 1 : i
     }
@@ -1337,7 +1343,7 @@ public struct TextSelections {
 
     /// Whether line `i` is over the length that is laid in chunks: column drags pass over it.
     bool tooLong(ref this, i64 i, through dyn ref ITextViewSource source) uses fs {
-        return endOf(i, through: source) - source.lineStart(view, at: i) > TextLongLine.threshold()
+        return endOf(i, through: source) - folds.start(view, at: i, through: source) > TextLongLine.threshold()
     }
 
     /// The columns from the press's display row to row `row` of line `last`, each from the stop nearest the press's x
