@@ -320,3 +320,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-23 Dictation and other clients that ask the input view for text around the caret get only its own last letter
   (`attributedSubstringForProposedRange:` on `LawhInputView`), so they cannot convert text already typed.
 - 2026-12-24 Text view gaps (018 R27a): Page Up/Down moves by lines, so with many blank rows in view it passes unseen lines; a gap can't be tinted or hatched (VS Code hatches its diff filler).
+- `ui.popUpMenu` (011 R31): not opened by hand yet (place, right-to-left menus' side, Return and Esc). Finder's row of tag
+  dots isn't in it (NSMenu's palette style may do it), nor Share and Services. The app draws its own menu where the
+  system has none; the kit could draw one from the same `MenuBar`.

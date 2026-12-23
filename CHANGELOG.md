@@ -54,6 +54,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- `ui.popUpMenu`: the system's own context menu on macOS, from a `MenuBar`'s entries, with submenus, ticks, disabled items
+  and pictures; a pick comes as `control command <id>`. `MenuBar.addItem` adds items no command stands behind. It gives
+  false where the system has no menus. Spec 011 R31 (asked by Dalil).
 - `ui.textLog`: a read-only text view that keeps its own text, for command and build output. `appendLog` and
   `appendLogLine` add at the end, coloured if asked; the oldest lines go past a limit; the last line stays in view until
   the user scrolls up. A window whose text views are all logs passes `NoTextSource {}`. `ui.setFollowEnd` does the
