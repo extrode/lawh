@@ -337,6 +337,9 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   selection; squiggles as a wavy underline by look (error, warning, info, hint); underline and box; drawn for
   visible lines only. 460k find matches in a 200 MB file cost the view only the visible ones (`marks` is asked per
   range).
+- R22a **Whole lines** (asked by Midad). A `.line` mark fills every row of the lines it touches with its look's background,
+  from edge to edge, empty lines too: over the current line's tint, under highlights and the selection. The line keeps
+  it through edits until the app answers.
 - R23 **Ghost text.** A `.ghost` mark draws its text after `start` in the ghost look, laid out as part of the row
   (it pushes the rest of the line), not selectable, not in AXValue, copy or the source, skipped by caret moves
   (L048). It may hold line breaks: the extra lines are drawn as rows of the caret's line and move the lines below.
