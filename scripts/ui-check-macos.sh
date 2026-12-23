@@ -10,6 +10,8 @@
 #   BAYAN=<bayan with extern c> scripts/ui-check-macos.sh            # exit 0 = every case holds
 #   BAYAN=… scripts/ui-check-macos.sh --write                        # rewrite the goldens, then check
 #
+# With LAWH_OFFSCREEN=1 it passes on a locked or sleeping Mac too, run without with-screen.sh (2026-12-24): it reads no
+# accessibility tree, which is what driver-check needs an unlocked session for.
 # The windows are shown but never made active: typing elsewhere goes on to the app in front. The goldens are at the
 # main display's backing scale (2x when written); on a display of another scale the sizes differ and the check
 # fails with a size message.

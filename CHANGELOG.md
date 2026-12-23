@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- macOS: a drag that leaves the window goes on, and its release outside is told. Before, a selection dragged past the
+  window's edge stopped there, and a button released outside stayed pressed for the program. In 0.3.0 too.
 - Text views in a native window (`uiHandle(ref ui, from:, to:, through:, as:)`): ⌘C, ⌘X, ⌘V and the Edit menu's items
   now reach the clipboard, a selection held past the edge keeps scrolling, and pointer shapes asked meanwhile are set.
   They went to an empty stand-in while the native shaper held the platform. Also in 0.3.0; there, call
@@ -146,10 +148,6 @@ sections that apply; drop the empty ones rather than leaving them blank.
   keyboard).
 - `ITextDecorations` methods may read the disk (`uses fs`), so an editor can mark find matches in a file it does not hold
   in memory, in the same frame.
-
-### Fixed
-- macOS: a drag that leaves the window goes on, and its release outside is told. Before, a selection dragged past the
-  window's edge stopped there, and a button released outside stayed pressed for the program. In 0.3.0 too.
 
 ## [0.3.0] — 2026-12-23
 
