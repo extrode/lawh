@@ -16,6 +16,18 @@ comptime if Target.os is .macos {
         @cName("class_addMethod") bool addMenuValidate(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*?) -> bool imp, cstr types)
         @cName("objc_msgSend") c_void* menuItemMake(c_void* receiver, c_void* selector, c_void* title, c_void*? action, c_void* key)
         @cName("objc_msgSend") c_void*? menuItemAt(c_void* receiver, c_void* selector, c_long index)
+        @cName("objc_msgSend") c_void*? menuImageMake(c_void* receiver, c_void* selector, c_void* image, CGSize size)
+        @cName("objc_msgSend") bool menuPop(c_void* receiver, c_void* selector, c_void*? item, CGPoint at, c_void* view)
+    }
+
+    @link(framework: "CoreGraphics")
+    extern c {
+        c_void*? CGDataProviderCreateWithCFData(c_void* data)
+    }
+
+    @link(framework: "CoreFoundation")
+    extern c {
+        c_void*? CFDataCreate(c_void*? alloc, readonly u8* bytes, c_long count)
     }
 }
 
@@ -115,6 +127,54 @@ i64 menuTargetMake() uses alloc {
     }
 }
 
+/// The height of an item's picture, in points: a small icon's, as Finder's Open With has.
+f64 menuPictureSize() => 16.0
+
+/// A new NSImage (+1) of `pixels` (premultiplied R, G, B, A), `menuPictureSize` high; null for an empty picture.
+i64? menuPicture(ReadOnlySpan<u8> pixels, at i32 width, by i32 height) uses alloc {
+    comptime if Target.os is .macos {
+        return null if width <= 0 || height <= 0 || pixels.length != i64(width) * i64(height) * 4
+        unsafe because "the CFData copies the pixels; each object made here is released here or given to the image" {
+            let data = CFDataCreate(null, pixels.pointer, c_long(pixels.length)) ?? return null
+            defer CFRelease(data)
+            let provider = CGDataProviderCreateWithCFData(data) ?? return null
+            defer CGDataProviderRelease(provider)
+            let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) ?? return null
+            defer CGColorSpaceRelease(space)
+            let image = CGImageCreate(c_size(width), c_size(height), c_size(8), c_size(32), c_size(i64(width) * 4), space, c_uint(alphaPremultipliedLast), provider, null, interpolate: true, intent: c_int(0)) ?? return null
+            defer CGImageRelease(image)
+            let size = CGSize { width: menuPictureSize() * f64(width) / f64(height), height: menuPictureSize() }
+            let made = menuImageMake(send0(objc_getClass(c"NSImage"), sel_registerName(c"alloc")), sel_registerName(c"initWithCGImage:size:"), image, size) ?? return null
+            return bitcast<i64>(made)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Where a menu under `rect` (window points, y down) opens in a view `height` high: its top left corner, y up unless
+/// the view is `flipped`.
+PlatformPoint menuPlace(PlatformRect rect, by f64 height, bool flipped) {
+    let y = rect.y + rect.h
+    return PlatformPoint { x: rect.x, y: flipped ? y : height - y }
+}
+
+/// Shows NSMenu `menu` (+1, released here) in `view` under `rect` and returns when it closed; its pick is queued.
+void menuShow(i64 menu, for i64 view, at PlatformRect rect) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "menu is a live NSMenu this call releases; view is the window's live content view" {
+            let pool = objc_autoreleasePoolPush()
+            let v = bitcast<c_void*>(view)
+            let at = menuPlace(rect, by: sendForRect(v, sel_registerName(c"bounds")).h, flipped: sendForBool(v, sel_registerName(c"isFlipped")))
+            let _ = menuPop(bitcast<c_void*>(menu), sel_registerName(c"popUpMenuPositioningItem:atLocation:inView:"), null, at: CGPoint { x: at.x, y: at.y }, view: v)
+            call0(bitcast<c_void*>(menu), sel_registerName(c"release"))
+            objc_autoreleasePoolPop(pool)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
 /// Whether the menu whose own entries start at `start` in `items` lays out right to left (decision 015 6e):
 /// `Bidi.menuRtl` over its own items' and submenus' titles (separators and nested entries skipped), a tie as `rtl`.
 bool menuRtlAt(ReadOnlySpan<PlatformMenuItem> items, from i64 start, bool rtl) uses alloc {
@@ -139,6 +199,12 @@ bool menuRtlAt(ReadOnlySpan<PlatformMenuItem> items, from i64 start, bool rtl) u
 /// left when `rtl` (the UI locale's); command items target `target`. Gives NSApp the menus marked `services`, `window`
 /// and `help`.
 i64 menuBuild(ReadOnlySpan<PlatformMenuItem> items, for i64 target, bool rtl) uses alloc {
+    let none = List<DecodedImage>()
+    return menuBuild(items, for: target, rtl: rtl, from: none.span)
+}
+
+/// As above, the items' pictures in `icons` (`PlatformMenuItem.icon`).
+i64 menuBuild(ReadOnlySpan<PlatformMenuItem> items, for i64 target, bool rtl, from ReadOnlySpan<DecodedImage> icons) uses alloc {
     comptime if Target.os is .macos {
         unsafe because "the menus and items are made here; each is retained by its parent and released here" {
             let pool = objc_autoreleasePoolPush()
@@ -196,6 +262,12 @@ i64 menuBuild(ReadOnlySpan<PlatformMenuItem> items, for i64 target, bool rtl) us
                             CFRelease(command)
                             callLong(item, sel_registerName(c"setTag:"), c_long(it.enabled ? 1 : 0))
                             callLong(item, sel_registerName(c"setState:"), c_long(it.ticked ? 1 : 0))
+                        }
+                        if it.icon >= 0 && it.icon < icons.length {
+                            if let picture = menuPicture(icons[it.icon].pixels.span, at: icons[it.icon].width, by: icons[it.icon].height) {
+                                callObj(item, sel_registerName(c"setImage:"), bitcast<c_void*>(picture))
+                                call0(bitcast<c_void*>(picture), sel_registerName(c"release"))
+                            }
                         }
                         callObj(menu, sel_registerName(c"addItem:"), item)
                         call0(item, sel_registerName(c"release"))

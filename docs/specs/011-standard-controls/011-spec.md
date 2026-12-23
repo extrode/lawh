@@ -165,6 +165,11 @@ backends write each as a call line and answer from `setFileAnswers`; Windows and
   of the node's background, within its clip, and null takes it away. The node has the class `material` while it shows,
   and grids inside have clear rows and headers. A window that shows no materials keeps the sheet's background. Its
   corners are square. macOS only.
+- R31 Native context menus (asked by Dalil): `ui.popUpMenu(menu, at: rect, to: ref p)` pops up a `MenuBar`'s entries as the
+  system's own menu under `rect`, with submenus, ticks, disabled items and 16-point pictures, and no shortcuts.
+  `MenuBar.addItem(title, as: id)` gives items no command stands behind. A pick is one `control command <id>`; closing it
+  gives nothing. False where the system has no menus, and the app draws one. The program waits while it is open, so
+  submenus are filled before. macOS only.
 
 Accessibility
 - R11 Accessibility data is modelled as capabilities (toggle, value, range, expand/collapse, selection, position in a
