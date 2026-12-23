@@ -144,6 +144,8 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   (`textview-folds.byn`, `tests/control-textview-folds.test.byn`.)
 - [x] T17a Blank rows (R27a, asked by Midad 2026-12-23): `ui.setGaps`. `textview-gaps.byn`,
   `tests/control-textview-gaps.test.byn`.
+- [x] T17b Logs (R4a, asked by Dalil): `ui.textLog`, `ui.setFollowEnd`. `textview-log.byn`,
+  `textview-log.test.byn` (200 seeds against plain strings), `tests/control-textview-log.test.byn`.
 - [ ] T17b Minimal demo harness `src/demos/textview` (before any screen task): a generated source (sizes 100 KB to
   200 MB, one-line 1 MB and 10 MB), a file source, Midad's `Look.editor`, wrap toggle, a fake highlighter, find
   highlights, a "904 carets" command, folds; `--bench type|find|carets|fling|drag|longline|idle`, `live` frame

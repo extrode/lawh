@@ -3849,6 +3849,60 @@ public struct Ui {
         return n
     }
 
+    /// A log (R4a), for a command's output or a build's: a read-only text view that keeps its own text, the last `lines`
+    /// lines of it. Fill it with `appendLog` and `appendLogLine`; the last line stays in view until the user scrolls up. It
+    /// selects, copies and wraps (`setWrap`) as `textView` does. Draw and handle events with the `uiFrame` and `uiHandle`
+    /// that take a text source: it is never asked for this view, so a window with no other text view passes
+    /// `NoTextSource {}`.
+    public NodeId textLog(ref this, to NodeId parent, by i64 lines = 10000) uses alloc {
+        let n = textView(to: parent)
+        let k = textViewAt(n)
+        textViews[k].log.append(TextLog.of(lines))
+        setWrap(n, on: true)
+        setFollowEnd(n, on: true)
+        return n
+    }
+
+    /// Puts `piece` at log `log`'s end as it is, breaks and all, in `look` (`textLook(log, as:)`; -1: the text's own).
+    public void appendLog(ref this, string piece, to NodeId log, as i32 look = -1) uses alloc {
+        let k = textViewAt(log)
+        return if k < 0 || textViews[k].log.length == 0
+        textViews[k].log[0].append(piece, as: look, for: log)
+        table.invalidate(log, by: .content) catch {}
+    }
+
+    /// Puts `line` on a line of its own at log `log`'s end, as `appendLog`.
+    public void appendLogLine(ref this, string line, to NodeId log, as i32 look = -1) uses alloc {
+        appendLog("\n", to: log) if logLines(log) > 0
+        appendLog(line, to: log, as: look)
+    }
+
+    /// Empties log `log`.
+    public void clearLog(ref this, NodeId log) uses alloc {
+        let k = textViewAt(log)
+        return if k < 0 || textViews[k].log.length == 0
+        textViews[k].log[0].clear(log)
+        table.invalidate(log, by: .content) catch {}
+    }
+
+    /// The lines log `log` holds, 0 when it is empty.
+    public i64 logLines(ref this, NodeId log) {
+        let k = textViewAt(log)
+        return 0 if k < 0 || textViews[k].log.length == 0
+        return 0 if textViews[k].log[0].text[0].length(log) == 0
+        return textViews[k].log[0].text[0].lineCount(log)
+    }
+
+    /// Log `log`'s whole text, for saving it.
+    public string logText(ref this, NodeId log) uses alloc {
+        let k = textViewAt(log)
+        return "" if k < 0 || textViews[k].log.length == 0
+        var b = List<u8>()
+        let n = textViews[k].log[0].text[0].length(log)
+        textViews[k].log[0].text[0].read(log, from: 0, until: n, to: ref b)
+        return Utf8.tryDecode(b.span) ?? ""
+    }
+
     /// The app's report of what changed (R9), sorted and non-overlapping in the old text's coordinates: `after`
     /// given sets the selections (as undo does), else they are mapped through the changes. The window relocates its
     /// lines at the next frame, which reveals the primary caret (R29).
@@ -3879,7 +3933,7 @@ public struct Ui {
         let _ = textViews[k].ed.shifted(changes, as: after)
         textViews[k].snapping = true
         textViews[k].dirty = true
-        revealPrimary(k)
+        revealPrimary(k) unless textViews[k].scroll.follows
     }
 
     /// The app has new styles or marks for the text `[start, end)` (bytes of the text as it is now), by default all of it:
@@ -4014,6 +4068,19 @@ public struct Ui {
         textViews[k].port.setWrap(on)
     }
 
+    /// Whether text view `view` stays at its end as text comes in there, for a log or a command's output (R4a); off at
+    /// first. It does while its last row is in view; scrolled up, it stays put until scrolled back down. While on,
+    /// `textChanged` does not reveal the caret.
+    public void setFollowEnd(ref this, NodeId view, bool on) uses alloc {
+        let k = textViewAt(view)
+        return if k < 0 || textViews[k].scroll.follows == on
+        textViews[k].scroll.follows = on
+        textViews[k].scroll.tail = on
+        textViews[k].dirty = true
+        textViews[k].port.dirty = true
+        table.invalidate(view, by: .content) catch {}
+    }
+
     /// Sets how many spaces wide a tab is in text view `view`: 1 to 16, 4 at first. The anchor line stays.
     public void setTabWidth(ref this, NodeId view, to i64 spaces) uses alloc {
         let k = textViewAt(view)
@@ -4045,57 +4112,78 @@ public struct Ui {
     void syncTextViews(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper, from dyn ref ITextDecorations decorations) uses alloc, console, suspend, fs {
         var placed = false
         for k in 0..textViews.length {
-            placed = gutterOf(k, through: source, by: shaper) || placed
+            if uiHasLog(this, at: k) {
+                var own = uiLogLend(ref this, at: k)
+                placed = gutterOf(k, through: own[0], by: shaper) || placed
+                uiLogBack(move own, to: ref this, at: k)
+            } else {
+                placed = gutterOf(k, through: source, by: shaper) || placed
+            }
         }
         lay(at: i32(width), by: i32(height)) if placed
         for k in 0..textViews.length {
-            let band = pipeline.layout.contentBox(ref table, for: textViews[k].textBand)
-            let focus = uiSame(focused, as: textViews[k].id)
-            uiTextLooksRead(ref this, at: k)
-            textViews[k].takeChanges(through: source)
-            uiTextFolds(ref textViews[k], from: decorations, through: source)
-            textViews[k].port.placeGaps(through: source)
-            let whole = textViews[k].sync(band, focus: focus, through: source, by: shaper)
-            let decorated = textViews[k].decorate(from: decorations, for: source.lineCount(textViews[k].id))
-            continue if !whole && !decorated
-            uiTextPreedit(ref textViews[k], by: shaper)
-            uiFollowPreedit(ref textViews[k], at: band)
-            if !whole {
-                // Only decorations changed: their lines are the damage.
-                setNodeDamage(textViews[k].textBand, to: uiMarkDamage(textViews[k].port, for: textViews[k].deco.touched.span, at: band))
-                setNodeDamage(textViews[k].text, to: uiMarkDamage(textViews[k].port, for: textViews[k].deco.touched.span, at: band)) if textViews[k].deco.restyled
+            if uiHasLog(this, at: k) {
+                var own = uiLogLend(ref this, at: k)
+                var looks = textViews[k].log[0].looks.take()
+                syncTextView(k, through: own[0], by: shaper, from: looks[0])
+                textViews[k].log[0].seen = own[0].length(textViews[k].id)
+                textViews[k].log[0].seenDropped = 0
+                textViews[k].log[0].looks = move looks
+                uiLogBack(move own, to: ref this, at: k)
+            } else {
+                syncTextView(k, through: source, by: shaper, from: decorations)
             }
-            let none = List<TextSquiggle>()
-            var b = TextPaint.decorated(textViews[k].port, for: textViews[k].ed.selections, as: textViews[k].looks.base, at: band, focused: focus,
-                                        caretOn: true, through: none.span, by: textViews[k].deco, from: textViews[k].looks)
-            var bandInput = b.takeBand()
-            var rects = List<RectPrim>()
-            rects.append(RectPrim { rect: band, fill: bandInput.background, radius: 0, borderWidth: 0,
-                                    border: bandInput.background })
-            // The current lines' tints, which go on across the gutter, and with the marked lines' backgrounds across
-            // the band's end margin.
-            var tinted = List<Rect>()
-            var margin = List<RectPrim>()
-            for r in bandInput.rects {
-                if r.borderWidth == 0 && r.rect.x == band.x && r.rect.w == band.w {
-                    let y0 = r.rect.y > band.y ? r.rect.y : band.y
-                    let y1 = r.rect.y + r.rect.h < band.y + band.h ? r.rect.y + r.rect.h : band.y + band.h
-                    let cut = Rect { x: band.x, y: y0, w: band.w, h: y1 - y0 }
-                    margin.append(TvPainter.prim(cut, as: r.fill)) if y1 > y0
-                    tinted.append(cut) if y1 > y0 && r.fill == textViews[k].looks.base.currentLine
-                }
-                rects.append(r)
-            }
-            tintMargin(k, at: band, by: margin.span)
-            pipeline.renderer.setRects(ref table, for: textViews[k].textBand, to: move rects) catch {}
-            pipeline.renderer.setPaths(ref table, for: textViews[k].textBand, to: bandInput.paths.take()) catch {}
-            var textInput = b.takeText()
-            pipeline.renderer.setRuns(ref table, for: textViews[k].text, to: textInput.runs.take()) catch {} if whole || textViews[k].deco.restyled
-            var caretInput = b.takeCaret()
-            pipeline.renderer.setRects(ref table, for: textViews[k].caret, to: caretInput.rects.take()) catch {}
-            paintNumbers(k, at: band, by: tinted.span, through: source)
         }
         uiTextBars(ref this)
+    }
+
+    /// Brings text view `k` up to `source` and its band, and paints its parts if anything moved.
+    void syncTextView(ref this, i64 k, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper, from dyn ref ITextDecorations decorations) uses alloc, console, suspend, fs {
+        let band = pipeline.layout.contentBox(ref table, for: textViews[k].textBand)
+        let focus = uiSame(focused, as: textViews[k].id)
+        uiTextLooksRead(ref this, at: k)
+        textViews[k].takeChanges(through: source)
+        uiTextFolds(ref textViews[k], from: decorations, through: source)
+        textViews[k].port.placeGaps(through: source)
+        let whole = textViews[k].sync(band, focus: focus, through: source, by: shaper)
+        let decorated = textViews[k].decorate(from: decorations, for: source.lineCount(textViews[k].id))
+        return if !whole && !decorated
+        uiTextPreedit(ref textViews[k], by: shaper)
+        uiFollowPreedit(ref textViews[k], at: band)
+        if !whole {
+            // Only decorations changed: their lines are the damage.
+            setNodeDamage(textViews[k].textBand, to: uiMarkDamage(textViews[k].port, for: textViews[k].deco.touched.span, at: band))
+            setNodeDamage(textViews[k].text, to: uiMarkDamage(textViews[k].port, for: textViews[k].deco.touched.span, at: band)) if textViews[k].deco.restyled
+        }
+        let none = List<TextSquiggle>()
+        var b = TextPaint.decorated(textViews[k].port, for: textViews[k].ed.selections, as: textViews[k].looks.base, at: band, focused: focus,
+                                    caretOn: true, through: none.span, by: textViews[k].deco, from: textViews[k].looks)
+        var bandInput = b.takeBand()
+        var rects = List<RectPrim>()
+        rects.append(RectPrim { rect: band, fill: bandInput.background, radius: 0, borderWidth: 0,
+                                border: bandInput.background })
+        // The current lines' tints, which go on across the gutter, and with the marked lines' backgrounds across
+        // the band's end margin.
+        var tinted = List<Rect>()
+        var margin = List<RectPrim>()
+        for r in bandInput.rects {
+            if r.borderWidth == 0 && r.rect.x == band.x && r.rect.w == band.w {
+                let y0 = r.rect.y > band.y ? r.rect.y : band.y
+                let y1 = r.rect.y + r.rect.h < band.y + band.h ? r.rect.y + r.rect.h : band.y + band.h
+                let cut = Rect { x: band.x, y: y0, w: band.w, h: y1 - y0 }
+                margin.append(TvPainter.prim(cut, as: r.fill)) if y1 > y0
+                tinted.append(cut) if y1 > y0 && r.fill == textViews[k].looks.base.currentLine
+            }
+            rects.append(r)
+        }
+        tintMargin(k, at: band, by: margin.span)
+        pipeline.renderer.setRects(ref table, for: textViews[k].textBand, to: move rects) catch {}
+        pipeline.renderer.setPaths(ref table, for: textViews[k].textBand, to: bandInput.paths.take()) catch {}
+        var textInput = b.takeText()
+        pipeline.renderer.setRuns(ref table, for: textViews[k].text, to: textInput.runs.take()) catch {} if whole || textViews[k].deco.restyled
+        var caretInput = b.takeCaret()
+        pipeline.renderer.setRects(ref table, for: textViews[k].caret, to: caretInput.rects.take()) catch {}
+        paintNumbers(k, at: band, by: tinted.span, through: source)
     }
 
     /// Shows (`on`) or hides line numbers in text view `node`'s gutter (spec 018 R26): a gutter at the start edge (the

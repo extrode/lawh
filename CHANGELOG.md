@@ -54,6 +54,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- `ui.textLog`: a read-only text view that keeps its own text, for command and build output. `appendLog` and
+  `appendLogLine` add at the end, coloured if asked; the oldest lines go past a limit; the last line stays in view until
+  the user scrolls up. A window whose text views are all logs passes `NoTextSource {}`. `ui.setFollowEnd` does the
+  following alone, for any text view. Spec 018 R4a (asked by Dalil).
 - Blank rows between a text view's lines, or above the first: `ui.setGaps(view, to: [TextGap { after:, rows: }])`, so two
   texts side by side stay level. No numbers, no carets, and the text is untouched (asked by Midad).
 - Folds in `ui.textView`: `ui.setFolding(view, on: true)`, the app's ranges from `ITextDecorations.folds`, a chevron in

@@ -1,0 +1,240 @@
+import kit.ui.node
+
+// Spec 018 R4a: `ui.textLog`, a text view that keeps its own text (command output, a build): lines come in at the end, the
+// oldest are dropped past a limit, and the last one stays in view until the user scrolls up (`ui.setFollowEnd`).
+//
+// The app gives no source for it: `uiFrame` and `uiHandle` pass the view its own. Appending only stores; what changed is
+// told once, before the next event or frame reads the text (`uiLogReport`).
+
+/// A run of a log's bytes in one look; offsets count from the log's first byte ever, so dropping lines moves none.
+struct TextLogRun {
+    i64 start
+    i64 until
+    i32 look
+}
+
+/// The log's text, read-only for the view. Offsets inside `bytes` and `starts` are the view's plus `cut`.
+struct TextLogText : ITextViewSource {
+    List<u8> bytes = List<u8>()
+    /// Each line's first byte in `bytes`; those before `first` are dropped.
+    List<i64> starts = List<i64>()
+    i64 cut = 0
+    i64 first = 0
+    u64 version = 1
+
+    public u64 revision(NodeId view) => version
+    public i64 length(NodeId view) => bytes.length - cut
+    public i64 lineCount(NodeId view) => starts.length - first
+    public i64 lineStart(NodeId view, at i64 line) => starts[first + line] - cut
+    public bool editable(NodeId view) => false
+    public void edit(ref this, NodeId view, as ref TextEditRequest request) uses alloc {}
+
+    public i64 lineOf(NodeId view, at i64 offset) {
+        let at = offset + cut
+        var lo = first
+        var hi = starts.length - 1
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2
+            if starts[mid] <= at { lo = mid } else { hi = mid - 1 }
+        }
+        return lo - first
+    }
+
+    public i32 breakLength(NodeId view, at i64 line) {
+        return 0 if first + line + 1 >= starts.length
+        let next = starts[first + line + 1]
+        return next - cut >= 2 && bytes[next - 2] == 13 ? i32(2) : i32(1)
+    }
+
+    public void read(ref this, NodeId view, from i64 start, until i64 end, to ref List<u8> sink) uses alloc {
+        for i in start..end {
+            sink.append(bytes[cut + i])
+        }
+    }
+
+    void put(ref this, string text) uses alloc {
+        starts.append(0) if starts.length == 0
+        let b = text.bytes
+        for i in 0..b.length {
+            bytes.append(b[i])
+            starts.append(bytes.length) if b[i] == 10
+        }
+        version += 1
+    }
+
+    /// Drops the oldest lines down to `lines`; how many bytes went.
+    i64 trim(ref this, to i64 lines) uses alloc {
+        let over = starts.length - first - lines
+        return 0 if over <= 0
+        let was = cut
+        first += over
+        cut = starts[first]
+        let gone = cut - was
+        // Moving the rest down is paid for by the bytes and lines dropped since the last time.
+        if cut > bytes.length / 2 || first > starts.length / 2 {
+            var kept = List<u8>()
+            for i in cut..bytes.length {
+                kept.append(bytes[i])
+            }
+            var lines2 = List<i64>()
+            for i in first..starts.length {
+                lines2.append(starts[i] - cut)
+            }
+            bytes = move kept
+            starts = move lines2
+            cut = 0
+            first = 0
+        }
+        return gone
+    }
+}
+
+/// The log's colours.
+struct TextLogLooks : ITextDecorations {
+    List<TextLogRun> runs = List<TextLogRun>()
+    /// The bytes ever dropped: the view's offset 0.
+    i64 base = 0
+
+    public void styles(ref this, NodeId view, from i64 start, until i64 end, to ref List<StyleSpan> spans) uses alloc {
+        // The first run ending after `start`.
+        var lo = i64(0)
+        var hi = runs.length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if runs[mid].until - base <= start { lo = mid + 1 } else { hi = mid }
+        }
+        while lo < runs.length && runs[lo].start - base < end {
+            let from = runs[lo].start - base
+            spans.append(StyleSpan { start: from < 0 ? 0 : from, until: runs[lo].until - base, look: runs[lo].look })
+            lo += 1
+        }
+    }
+
+    void drop(ref this, i64 by) {
+        base += by
+        var gone = i64(0)
+        while gone < runs.length && runs[gone].until <= base {
+            gone += 1
+        }
+        runs.remove(from: 0, until: gone) if gone > 0
+    }
+}
+
+/// A log view's text and what the view has not heard of it yet. `text` and `looks` hold one each; they are taken out
+/// while the view reads them (`uiLogLend`), so both can be passed beside the `Ui` they live in.
+struct TextLog {
+    List<TextLogText> text = List<TextLogText>()
+    List<TextLogLooks> looks = List<TextLogLooks>()
+    i64 keep = 10000
+    /// The text's length when the view was last told of a change, and the bytes dropped since; the same at its last frame.
+    i64 told = 0
+    i64 dropped = 0
+    i64 seen = 0
+    i64 seenDropped = 0
+
+    static TextLog of(i64 lines) uses alloc {
+        var log = TextLog { keep: lines < 1 ? 1 : lines }
+        var t = TextLogText {}
+        t.starts.append(0)
+        log.text.append(move t)
+        log.looks.append(TextLogLooks {})
+        return log
+    }
+
+    void append(ref this, string piece, as i32 look, for NodeId view) uses alloc {
+        let n = piece.bytes.length
+        return if n == 0
+        let at = looks[0].base + text[0].length(view)
+        text[0].put(piece)
+        if look >= 0 {
+            let last = looks[0].runs.length - 1
+            if last >= 0 && looks[0].runs[last].look == look && looks[0].runs[last].until == at {
+                looks[0].runs[last].until = at + n
+            } else {
+                looks[0].runs.append(TextLogRun { start: at, until: at + n, look: look })
+            }
+        }
+        drop(text[0].trim(to: keep))
+    }
+
+    void drop(ref this, i64 n) {
+        return if n == 0
+        looks[0].drop(by: n)
+        dropped += n
+        seenDropped += n
+    }
+
+    void clear(ref this, NodeId view) uses alloc {
+        drop(text[0].length(view))
+        looks[0].runs.clear()
+        text[0].bytes.clear()
+        text[0].starts.clear()
+        text[0].starts.append(0)
+        text[0].cut = 0
+        text[0].first = 0
+        text[0].version += 1
+    }
+
+    /// The changes from a text `was` bytes long that lost its first `lost` bytes and then ran on, to one `now` bytes long.
+    static List<TextChange> changes(i64 was, by i64 lost, to i64 now) uses alloc {
+        var list = List<TextChange>()
+        let gone = lost < was ? lost : was
+        let left = was - gone
+        if left == 0 {
+            list.append(TextChange { start: 0, oldUntil: was, newLength: now })
+            return list
+        }
+        list.append(TextChange { start: 0, oldUntil: gone, newLength: 0 }) if gone > 0
+        list.append(TextChange { start: was, oldUntil: was, newLength: now - left }) if now > left
+        return list
+    }
+}
+
+/// Tells log view `k` what came and went since it was last told: its selections and colours move with the text at once,
+/// its window at the next frame, by one change however often this ran.
+void uiLogReport(ref Ui ui, at i64 k) uses alloc {
+    let view = ui.textViews[k].id
+    let now = ui.textViews[k].log[0].text[0].length(view)
+    let was = ui.textViews[k].log[0].told
+    let lost = ui.textViews[k].log[0].dropped
+    return if lost == 0 && now == was
+    ui.textChanged(view, by: TextLog.changes(was, by: lost, to: now).span)
+    // The last line may go on in another look.
+    let old = was > lost ? was - lost : i64(0)
+    let line = ui.textViews[k].log[0].text[0].lineOf(view, at: old)
+    ui.decorationsChanged(view, from: ui.textViews[k].log[0].text[0].lineStart(view, at: line))
+    ui.textViews[k].log[0].told = now
+    ui.textViews[k].log[0].dropped = 0
+    if ui.textViews[k].batches > 1 {
+        ui.textViews[k].pending = TextLog.changes(ui.textViews[k].log[0].seen, by: ui.textViews[k].log[0].seenDropped, to: now)
+        ui.textViews[k].batches = 1
+    }
+}
+
+/// View `k`'s own text, taken out of it to be passed as its source, brought up to date first; empty for a view the app
+/// gives the text of. Hand it back with `uiLogBack`.
+List<TextLogText> uiLogLend(ref Ui ui, at i64 k) uses alloc {
+    return List<TextLogText>() if !uiHasLog(ui, at: k)
+    uiLogReport(ref ui, at: k)
+    return ui.textViews[k].log[0].text.take()
+}
+
+void uiLogBack(move List<TextLogText> text, to ref Ui ui, at i64 k) {
+    ui.textViews[k].log[0].text = move text
+}
+
+/// Whether view `k` is a log whose text is in its place, not lent.
+bool uiHasLog(Ui ui, at i64 k) => ui.textViews[k].log.length > 0 && ui.textViews[k].log[0].text.length > 0
+
+/// The source of an app whose text views are all logs (`ui.textLog`), for `uiFrame` and `uiHandle`.
+public struct NoTextSource : ITextViewSource {
+    public u64 revision(NodeId view) => 0
+    public i64 length(NodeId view) => 0
+    public i64 lineCount(NodeId view) => 1
+    public i64 lineStart(NodeId view, at i64 line) => 0
+    public i64 lineOf(NodeId view, at i64 offset) => 0
+    public i32 breakLength(NodeId view, at i64 line) => 0
+    public void read(ref this, NodeId view, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc {}
+    public bool editable(NodeId view) => false
+    public void edit(ref this, NodeId view, as ref TextEditRequest request) uses alloc {}
+}

@@ -195,6 +195,12 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   no index of every line's height is needed. Without wrap, rows are uniform and line → y is O(1). With wrap, the
   scroll bar uses an estimate (lines × average rows of laid-out lines) corrected as lines are laid out; an edit or
   a wrap change never moves the anchor line on screen.
+- R4a **Logs.** `ui.textLog(to: parent, by: lines)` is a read-only, wrapping text view that keeps its own text: command
+  or build output. `appendLog` and `appendLogLine` add at its end, in a look if given; past `lines` lines (10,000 by
+  default) the oldest go. Selections and colours stay on their text, and however many appends a frame holds, the view
+  is told once. The last line stays in view while it is in view: scrolling up stops that and the top line then
+  stands still, scrolling back to the end resumes it. Any text view follows its end the same way with
+  `ui.setFollowEnd(view, on: true)`. Escape codes are not read: the app picks looks.
 - R5 **Soft wrap.** Optional per view (`setWrap`). Lines wrap at UAX #14 opportunities (`kit.ui.text.linebreak`)
   at the text width; a wrapped line's rows are laid out with the whole line's bidi levels (Midad's `wrapLine`); a
   resize re-wraps without reshaping (009 R9's two tiers). Lines over 64 KB wrap by chunks (R13).
