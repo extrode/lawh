@@ -40,7 +40,7 @@ done
 echo $$ > "$lock/pid"
 trap 'rm -rf "$lock"' EXIT
 screen_state() {
-  osascript -l JavaScript -e 'ObjC.import("CoreGraphics");$.CGDisplayIsAsleep($.CGMainDisplayID())+" "+(ObjC.deepUnwrap($.CGSessionCopyCurrentDictionary())["CGSSessionScreenIsLocked"]||0)'
+  osascript -l JavaScript -e 'ObjC.import("CoreGraphics");$.CGDisplayIsAsleep($.CGMainDisplayID())+" "+Number((ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()))||{}).CGSSessionScreenIsLocked||0)'
 }
 state=$(screen_state)
 if [[ "$state" != "0 0" ]]; then echo "with-screen: screen asleep or locked ($state)" >&2; exit 4; fi

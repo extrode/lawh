@@ -108,7 +108,7 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   truncation, image decode off the UI thread + file icons, multi-row inline edit, command registry (chords, about,
   group, enumeration), context menu at the pointer + native menu bar, list in a modal taking height, per-row look (T13a), tile view
 - [ ] D5 P3: tooltips, slider, segmented/switch, `line-through`, `box-shadow`, `danger` label, unified title bar + drag region,
-  sidebar material, image zoom, text-view styles painted (018 T15), spinner in a grid cell, trackpad swipe, `Io.run` off the UI thread
+  sidebar material, image zoom, text-view styles painted (018 T15), spinner in a grid cell, `Io.run` off the UI thread
 
 ## Caret (decision 012)
 
