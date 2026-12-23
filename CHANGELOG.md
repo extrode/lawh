@@ -44,6 +44,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- `uiFrame(ref ui, to:, as: ref app)` draws lists and grids in one frame when one struct gives both rows and cells; two
+  frames a turn drew, presented and published the accessibility tree twice (reported by Dalil).
 - `font-family` applies to labels, fields and grids, not only text views: a label with the class `mono` now draws in the
   system monospaced font, `table.code { font-family: ui-monospace }` sets a whole grid, and a changed family shapes
   the text again (asked by Dalil, who wrote the label part).
