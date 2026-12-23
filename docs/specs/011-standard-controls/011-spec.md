@@ -161,6 +161,10 @@ backends write each as a call line and answer from `setFileAnswers`; Windows and
   picture pixel per screen pixel, over the sheet's size; null returns it to the sheet. In a scroll view the point given
   (`at:`, `by:`, window points), or the view's middle, stays in place as far as the scroll range lets it, both ways of
   writing. A label run may be struck through (`LabelSpan.strike`), the line crossing the small letters' middle.
+- R30 Window materials (asked by Dalil): `ui.setMaterial(node, to: .sidebar)` shows the system's sidebar material in place
+  of the node's background, within its clip, and null takes it away. The node has the class `material` while it shows,
+  and grids inside have clear rows and headers. A window that shows no materials keeps the sheet's background. Its
+  corners are square. macOS only.
 
 Accessibility
 - R11 Accessibility data is modelled as capabilities (toggle, value, range, expand/collapse, selection, position in a
