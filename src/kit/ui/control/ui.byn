@@ -86,13 +86,13 @@ List<LabelSpan> uiCutSpans(ReadOnlySpan<LabelSpan> spans, at i64 head, from i64 
     for sp in spans {
         if sp.start < head {
             moved.append(LabelSpan { start: sp.start, end: sp.end < head ? sp.end : head, fg: sp.fg, bg: sp.bg,
-                                    bold: sp.bold, underline: sp.underline })
+                                    bold: sp.bold, underline: sp.underline, strike: sp.strike })
         }
         if sp.end > tail {
             let a = sp.start > tail ? sp.start : tail
             let end = sp.end + shift
             moved.append(LabelSpan { start: a + shift, end: end < shown ? end : shown, fg: sp.fg, bg: sp.bg,
-                                    bold: sp.bold, underline: sp.underline })
+                                    bold: sp.bold, underline: sp.underline, strike: sp.strike })
         }
     }
     return moved
@@ -650,6 +650,42 @@ public struct Ui {
             pictures[i].dirty = true
             return
         }
+    }
+
+    /// Shows an image at `scale` times its picture's size, whatever size the sheet gives it: at 1 one picture pixel is
+    /// one screen pixel. In a scroll view that is zoom: what is at (`x`, `y`), points in the window (the pointer, say),
+    /// stays there as far as the scroll range lets it, or with none given what is at the view's middle. Null gives the
+    /// image back to the sheet and its fit. No-op for no image node and for a scale that is not above 0.
+    public void setImageScale(ref this, NodeId node, to f64? scale, at f64? x = null, by f64? y = null) {
+        for i in 0..pictures.length {
+            continue unless pictures[i].id == node
+            return if pictures[i].scale == scale
+            if let s = scale {
+                return if !(s > 0.0)
+            }
+            pictures[i].scale = scale
+            pictures[i].zoomed = true
+            pictures[i].zoomX = x
+            pictures[i].zoomY = y
+            return
+        }
+    }
+
+    /// The scale image `node` is shown at: what `setImageScale` gave it, or, sized by the sheet, how large the last
+    /// frame drew it across for its picture. 0 with no picture, before its first frame and for no image node.
+    public f64 imageScale(ref this, NodeId node) {
+        for p in pictures {
+            continue unless p.id == node
+            if let s = p.scale {
+                return s
+            }
+            return 0.0 unless pipeline.renderer.store.holds(p.image)
+            let iw = pipeline.renderer.store.images[i64(p.image)].width
+            let ih = pipeline.renderer.store.images[i64(p.image)].height
+            let r = ImagePlace.of(iw, by: ih, to: p.box, as: p.fit)
+            return iw > 0 ? f64(r.w) / f64(iw) : 0.0
+        }
+        return 0.0
     }
 
     /// A canvas named `name` (spec 011 R3b, R6): a `canvas` node with the canvas behaviour and no look of its own,
@@ -1983,12 +2019,12 @@ public struct Ui {
         texts[i].changed = true
     }
 
-    /// Gives label `label` styled runs (`LabelSpan`, plan 012 item 12): each a byte range of its text drawn in its
-    /// own colour, over its own fill, bold (a second strike, as the grid's `strong` span) or underlined. A run
-    /// survives wrapping, bidi reordering (it may show in pieces) and an ellipsis cut (its shown part draws; a
-    /// middle cut's remapped). Ranges are clamped to the text: a start below 0 or an end past it is brought inside,
-    /// and an empty one is dropped; where two overlap the first wins. An empty list clears them. A new text clears
-    /// them too. No-op for no label; a field's row ignores them.
+    /// Gives label `label` styled runs (`LabelSpan`, plan 012 item 12): each a byte range of its text drawn in its own
+    /// colour, over its own fill, bold (a second strike, as the grid's `strong` span), underlined or struck through. A
+    /// run survives wrapping, bidi reordering (it may show in pieces) and an ellipsis cut (its shown part draws; a
+    /// middle cut's remapped). Ranges are clamped to the text: a start below 0 or an end past it is brought inside, and
+    /// an empty one is dropped; where two overlap the first wins. An empty list clears them. A new text clears them
+    /// too. No-op for no label; a field's row ignores them.
     public void setSpans(ref this, NodeId label, to move List<LabelSpan> spans) uses alloc {
         let i = textAt(label)
         return if i < 0
@@ -1997,8 +2033,8 @@ public struct Ui {
         for sp in spans {
             let a = sp.start < 0 ? 0 : (sp.start > n ? n : sp.start)
             let z = sp.end < 0 ? 0 : (sp.end > n ? n : sp.end)
-            continue if a >= z || !(sp.fg.a > 0 || sp.bg.a > 0 || sp.bold || sp.underline)
-            kept.append(LabelSpan { start: a, end: z, fg: sp.fg, bg: sp.bg, bold: sp.bold, underline: sp.underline })
+            continue if a >= z || !(sp.fg.a > 0 || sp.bg.a > 0 || sp.bold || sp.underline || sp.strike)
+            kept.append(LabelSpan { start: a, end: z, fg: sp.fg, bg: sp.bg, bold: sp.bold, underline: sp.underline, strike: sp.strike })
         }
         texts[i].spans = move kept
         texts[i].unplaced = true
@@ -4974,11 +5010,16 @@ public struct Ui {
             laid = true
         }
         // Before the scroll ranges are measured: a canvas's new size changes them.
-        if syncCanvas() {
+        let sized = syncPictures()
+        if syncCanvas() || sized {
             lay(at: w, by: h)
             laid = true
         }
         var scrolled = syncScroll(laid)
+        if holdZoom() {
+            lay(at: w, by: h) if scrolled
+            scrolled = syncScroll(laid: true) || scrolled
+        }
         var pooled = 0
         while pooled < 3 && syncAreas() {
             lay(at: w, by: h)
@@ -5286,6 +5327,87 @@ public struct Ui {
             table.setRange(progresses[i].id, to: uiRange(progresses[i].max, by: progresses[i].value)) catch {}
         }
         return restyled
+    }
+
+    /// Gives each image with a scale (`setImageScale`) its size, and one whose scale was taken away the sheet's; true
+    /// when that set a layout style. A new scale first notes which point of the image to keep in place (`holdZoom`).
+    bool syncPictures(ref this) uses alloc {
+        var restyled = false
+        for i in 0..pictures.length {
+            let id = pictures[i].id
+            continue if pictures[i].scale is null && !pictures[i].zoomed
+            if pictures[i].zoomed {
+                pictures[i].view = viewOver(id)
+                if let v = pictures[i].view {
+                    let f = pipeline.layout.factor
+                    let box = pipeline.layout.borderBox(ref table, for: id)
+                    let pad = pipeline.layout.paddingBox(ref table, for: v)
+                    let x = (pictures[i].zoomX ?? (f64(pad.x) + f64(pad.w) / 2.0) / f) * f
+                    let y = (pictures[i].zoomY ?? (f64(pad.y) + f64(pad.h) / 2.0) / f) * f
+                    pictures[i].zoomX = x
+                    pictures[i].zoomY = y
+                    pictures[i].shareX = uiZoomShare(x, from: f64(box.x), by: f64(box.w))
+                    pictures[i].shareY = uiZoomShare(y, from: f64(box.y), by: f64(box.h))
+                }
+            }
+            var s = pipeline.layout.style(id)
+            var inline = s.inlineSize
+            var block = s.blockSize
+            var shrink = s.flexShrink
+            if let scale = pictures[i].scale {
+                continue unless pipeline.renderer.store.holds(pictures[i].image)
+                let k = i64(pictures[i].image)
+                let by = scale / pipeline.layout.factor
+                inline = Length.points(f64(pipeline.renderer.store.images[k].width) * by)
+                block = Length.points(f64(pipeline.renderer.store.images[k].height) * by)
+                shrink = 0.0
+            } else {
+                let own = pipeline.styler.computed(id).layout
+                inline = own.inlineSize
+                block = own.blockSize
+                shrink = own.flexShrink
+            }
+            continue if s.inlineSize == inline && s.blockSize == block && s.flexShrink == shrink
+            s.inlineSize = inline
+            s.blockSize = block
+            s.flexShrink = shrink
+            pipeline.layout.setStyle(ref table, for: id, to: s) catch {}
+            restyled = true
+        }
+        return restyled
+    }
+
+    /// The nearest scroll view holding `node`; null for none.
+    NodeId? viewOver(NodeId node) {
+        var up = table.parent(node) catch null
+        while let n = up {
+            return n if viewAt(n) >= 0
+            up = table.parent(n) catch null
+        }
+        return null
+    }
+
+    /// After a new image scale was laid out, scrolls its scroll view so the point `syncPictures` noted is back in its
+    /// place; the next `syncScroll` holds that to the range. True when an image was newly scaled in a scroll view.
+    bool holdZoom(ref this) {
+        var any = false
+        for i in 0..pictures.length {
+            continue unless pictures[i].zoomed
+            pictures[i].zoomed = false
+            let view = pictures[i].view
+            continue if view is null
+            let v = viewAt(view)
+            continue if v < 0
+            let f = pipeline.layout.factor
+            let box = pipeline.layout.borderBox(ref table, for: pictures[i].id)
+            let dx = f64(box.x) + pictures[i].shareX * f64(box.w) - (pictures[i].zoomX ?? 0.0)
+            let dy = f64(box.y) + pictures[i].shareY * f64(box.h) - (pictures[i].zoomY ?? 0.0)
+            let rtl = pipeline.styler.computed(views[v].id).layout.direction == .rtl
+            bars[views[v].inline].offset += (rtl ? -dx : dx) / f
+            bars[views[v].block].offset += dy / f
+            any = true
+        }
+        return any
     }
 
     /// Gives each canvas the size the app set as its width and height; true when that set a layout style. Allocates
