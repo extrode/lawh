@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- The first overlay a window opened took room from the root's other children for part of a frame: a grid beside it
+  could get a scroll bar it didn't need, and keep it (found by Midad).
 - A drag that went on after the text changed under the held button could stop the program, in text fields (found by
   Midad's fuzz) and in a text view's column drags. The press now moves with its text.
 - Publishing the accessibility tree took time with the square of the elements shown; it now grows with their number
