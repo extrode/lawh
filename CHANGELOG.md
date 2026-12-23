@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- A drag that went on after the text changed under the held button stopped the program in text fields (found by Midad's
+  fuzz), and in a text view went on from the wrong place. The press now moves with its text.
 - Publishing the accessibility tree took time with the square of the elements shown; it now grows with their number
   (macOS; patch by Dalil, whose window with a long list used less than half the CPU per pointer move).
 - A list, grid, text view or scroll view in a modal takes the room the window leaves and scrolls; it ran past the
