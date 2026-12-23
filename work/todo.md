@@ -314,7 +314,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-23 `budget gallery 30 500 typing`: 40.1 G instructions, from 44.6 G (rules merged instead of sorted, accessibility records compacted in place). The library's extra since v0.2.0 was more kit rules per node and larger accessibility records. Left: records still copy as their lists grow (`Access.nodes`, `Table.axTree`, about 1 G; Bayān lists have no capacity). Judge this gate by instructions (0.2% apart under load), not by its 3,500 ms.
 - 2026-12-23 Windows: T9-2..4 and L033 tests return at once there (one worker thread in Bayān 0.5.7); drop the early returns when Bayān spec 027 phase 2 ships. The app driver has no Windows transport.
 - Text view: ⌘⌫ (`deleteToBeginningOfLine`) on a wrapped line deletes to the paragraph's start; TextEdit stops at the row's, as ⌘← now does (`TextEditing.run` has no shaper to lay the row out).
-- 2026-12-23 A text view placed straight in a split view's pane, or beside a grid in a column, gets 2 points of height unless the app's sheet sizes it: the default look should let it fill the room left.
 - 2026-12-23 Input methods (018 T19): a real one (Kotoeri, Pinyin) and press-and-hold are not tried by hand yet: selecting an input source
   changes the owner's keyboard. A press cancels the text being composed (R16) where TextEdit commits it: compare by hand.
 - 2026-12-23 Marked text on a line over `TextLongLine.threshold()` (64 KB) is not drawn; its commit works.

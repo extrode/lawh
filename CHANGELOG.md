@@ -12,6 +12,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- A grid, text view, list, scroll view or column alone in a split view's pane fills it, and a grid in a column takes a
+  share of the room left; they were 2 to 8 points high unless the app's sheet sized them. A grid you give a
+  `block-size` in a `.column` needs `flex-grow: 0` to keep it.
 - With content under the title bar, dragging a button or a tab up there moved the window too.
 - An animated frame change that made a window smaller (zooming back) left it 1 point short of its size.
 - Typing in a large window does about 10% less work: matching style rules are merged, not sorted, for each node, and the
