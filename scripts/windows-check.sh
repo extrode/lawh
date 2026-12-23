@@ -13,7 +13,10 @@ host=${LAWH_WINDOWS_HOST:-$(cat "$HOME/.config/lawh/windows-host" 2>/dev/null ||
 [ -n "$host" ] || { echo "windows-check.sh: set LAWH_WINDOWS_HOST or write the ssh name of a Windows x64 host to ~/.config/lawh/windows-host" >&2; exit 1; }
 zig=${LAWH_WINDOWS_ZIG:-'C:\home\lang\zig\zig-x86_64-windows-0.17.0'}
 ver=$(sed -n "s/^ver=//p" scripts/install-bayan.sh)
+# One test at a time unless asked: tests side by side share the processor, and a frame then costs more cycles than its
+# budget allows (Bayān 0.5.8 runs them in parallel on Windows by default).
 options=""
+case " $* " in *" --jobs"*) ;; *) options=" --jobs 1" ;; esac
 for a in "$@"; do options="$options \"$a\""; done
 work=$(mktemp -d "${TMPDIR:-/tmp}/lawh-windows.XXXXXX")
 trap 'rm -rf "$work"' EXIT
