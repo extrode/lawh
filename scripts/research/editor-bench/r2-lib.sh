@@ -2,7 +2,7 @@
 # what: shared by r2-bench.sh and r2-act.sh: paths, the per-editor launch/quit table, isolated profiles, and the
 #       Menlo-13 fairness settings with backup and restore of the user's own (fair_on / fair_off). Sourced, not run.
 # use:  e=<editor>; . "$(dirname "$0")/r2-lib.sh"
-R="${R:-$HOME/Developer/research/editors}"; A="$R/apps"; F="$R/files"; B="$R/bench/bin"
+R="${R:-$HOME/Developer/extrode.com/research/editors}"; A="$R/apps"; F="$R/files"; B="$R/bench/bin"
 MIDAD="${MIDAD:-/tmp/midad-r2/prefix/bin/midad}"; P=/tmp/r2-prof
 now_ms() { python3 -c 'import time;print(int(time.time()*1000))'; }
 tree() { local p=$1; echo $p; for c in $(pgrep -P $p); do tree $c; done; }

@@ -1,10 +1,10 @@
 #!/bin/bash
 # what: data grid research (docs/architecture/015): builds and benches the native candidates in
-#       ~/Developer/research/grids (NSTableView, NSTableView with frame cells, SwiftUI Table, the CoreText prototype,
+#       ~/Developer/extrode.com/research/grids (NSTableView, NSTableView with frame cells, SwiftUI Table, the CoreText prototype,
 #       egui). Each app drives its own scroll off CADisplayLink (egui: per frame) and prints one JSON line.
 # use:  scripts/research/grid-bench/native-bench.sh [rows] [name ...]   (rows 1000000 default; screen awake and unlocked)
 set -uo pipefail
-GRIDS="${GRIDS:-$HOME/Developer/research/grids}"
+GRIDS="${GRIDS:-$HOME/Developer/extrode.com/research/grids}"
 ROWS="${1:-1000000}"; shift || true
 NAMES="${*:-nstableview nstableview-fast coretext-proto egui swiftui-table}"
 for n in $NAMES; do

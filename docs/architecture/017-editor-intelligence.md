@@ -7,7 +7,7 @@ it, and how to benchmark fairly. Companions: 014 (editor research), 016 (what ma
 M3 and M5 are refined here).
 
 Sources read: VS Code `src` at `900068fe` (MIT), Zed at `11f973c` (GPL-3, read only, nothing copied), Helix at
-`ffcec2e` (MPL-2.0), all under `~/Developer/research/editors/`; Sublime Text 4215's `Default.sublime-package`
+`ffcec2e` (MPL-2.0), all under `~/Developer/extrode.com/research/editors/`; Sublime Text 4215's `Default.sublime-package`
 (closed; settings only); Bayān `v0.5.6` (`~/Developer/ikhbat.org/bayan`); Midad `41eeb3c` and the status-bar branch
 at `/tmp/midad-statusbar` (`8749fd5`). Paths below are relative to each tree.
 

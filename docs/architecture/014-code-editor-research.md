@@ -1,8 +1,8 @@
 # 014 — Code editor research: how Lawh gets a Monaco/Zed-class editor
 
-2026-12-18. Measured on an M1 Max (10 cores, 64 GB), macOS 26. Everything lives in `~/Developer/research/editors/`
+2026-12-18. Measured on an M1 Max (10 cores, 64 GB), macOS 26. Everything lives in `~/Developer/extrode.com/research/editors/`
 (sources in `<name>/src`, test files in `files/`, results in `bench/results/`, screenshots in `bench/shots/`). The bench
-scripts are in `scripts/research/editor-bench/` (index: `scripts/INDEX.md`). `~/Developer/research/editors/play.sh
+scripts are in `scripts/research/editor-bench/` (index: `scripts/INDEX.md`). `~/Developer/extrode.com/research/editors/play.sh
 [file] [editor…]` opens one file in every candidate side by side.
 
 ## Verdict
@@ -302,13 +302,13 @@ the file, where today it panics. Add that file to Midad's `scripts/bench.sh`. Th
 
 ```
 scripts/research/editor-bench/gen-files.sh                     # test files
-swiftc -O scripts/research/editor-bench/winwait.swift -o ~/Developer/research/editors/bench/bin/winwait
+swiftc -O scripts/research/editor-bench/winwait.swift -o ~/Developer/extrode.com/research/editors/bench/bin/winwait
 scripts/research/editor-bench/open-bench.sh midad zed vscode sublime textedit
 scripts/research/editor-bench/rope-bench.sh                     # ropey vs xi-rope
 NODE_PATH=<node_modules with @codemirror/*> scripts/research/editor-bench/web-build.sh
 PW=<node_modules>/playwright-core node scripts/research/editor-bench/web-bench.mjs
 scripts/research/editor-bench/bidi-shots.sh
-scripts/research/editor-bench/play.sh --install                 # then ~/Developer/research/editors/play.sh <file>
+scripts/research/editor-bench/play.sh --install                 # then ~/Developer/extrode.com/research/editors/play.sh <file>
 (cd ~/Developer/extrode.com/midad && scripts/bench.sh)          # Midad's buffer bench
 ```
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # what: generate the editor-research test files (outside the repo): 100 KB TypeScript, 10 MB log, 200 MB text,
 #       one 1 MB line, mixed Arabic+English, emoji. Deterministic (fixed seeds), skips files that already exist.
-# use:  scripts/research/editor-bench/gen-files.sh [DIR]   # DIR defaults to ~/Developer/research/editors/files
+# use:  scripts/research/editor-bench/gen-files.sh [DIR]   # DIR defaults to ~/Developer/extrode.com/research/editors/files
 set -euo pipefail
-dir="${1:-$HOME/Developer/research/editors/files}"
+dir="${1:-$HOME/Developer/extrode.com/research/editors/files}"
 mkdir -p "$dir"
 cd "$dir"
 python3 -I - <<'PY'

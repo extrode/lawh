@@ -14,7 +14,7 @@ owner set 1M × 30 as the test, with 10M where a candidate can take it.
 
 ## Setup
 
-- Everything is under `~/Developer/research/grids/` (outside the repo). `./play.sh list`, `./play.sh <name>`
+- Everything is under `~/Developer/extrode.com/research/grids/` (outside the repo). `./play.sh list`, `./play.sh <name>`
   (`--10m`, `--rtl`) and `./play.sh all` open the candidates side by side.
 - One dataset: `common/data.js` (Swift port `common/Data.swift`). `cell(r, c)` is a pure hash of row and column, so
   every candidate shows the same 1M × 30 table: ints, floats, dates, bools, Latin and Arabic strings, and mixed
@@ -216,7 +216,7 @@ scripts/research/grid-bench/native-bench.sh 1000000              # all native ca
 scripts/research/grid-bench/native-bench.sh 10000000 coretext-proto egui
 scripts/research/grid-bench/web-serve.sh &                       # then:
 node scripts/research/grid-bench/web-bench.mjs [ag-grid glide …] [--rows=10m] [--rtl]
-~/Developer/research/grids/play.sh all                           # try them by hand
+~/Developer/extrode.com/research/grids/play.sh all                           # try them by hand
 ```
 
 The screen must be awake and unlocked (see `docs/lessons/for-ai.md`): the bench drives real windows.
