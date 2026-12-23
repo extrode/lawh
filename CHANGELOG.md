@@ -12,6 +12,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- Growing or shrinking a grid's selection by a row left the old end's rounded corners drawn in the middle of it. In 0.3.0 too.
 - macOS: a drag that leaves the window goes on, and its release outside is told. Before, a selection dragged past the
   window's edge stopped there, and a button released outside stayed pressed for the program. In 0.3.0 too.
 - Text views in a native window (`uiHandle(ref ui, from:, to:, through:, as:)`): ⌘C, ⌘X, ⌘V and the Edit menu's items

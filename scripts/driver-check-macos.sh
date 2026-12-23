@@ -38,6 +38,7 @@ build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 build demo/gallery/main.byn "$dir/gallery"
 build demo/menu-keys/main.byn "$dir/menu-keys"
+build demo/grid-edit/main.byn "$dir/grid-edit"
 build driver/check/main.byn "$dir/check"
 build tools/driver/pasteboard.byn "$dir/pasteboard"
 build driver/edit/main.byn "$dir/edit"
@@ -61,9 +62,13 @@ skipped() { # skipped <name>: why the driver does not replay case <name>, or not
       echo "it presses in the window's resize zones (3 pt inside an edge, a 12 pt bottom corner: Native.resizeEdges), where real input resizes the window (appkit.byn grab), not clicks" ;;
     caret-tiny-window)
       echo "a window resized through Accessibility keeps its title bar's minimum width (40x40 gives 87x40), and its presses are in the resize zones" ;;
-    caret-control-text)
-      echo "a keyboard types a tab or a newline as a key (Tab, Return), not as text; the driver's type cannot give \`text 09\`" ;;
-    drive-two-moves | drive-alternate)
+    caret-control-text | grid-edit-refused)
+      echo "a keyboard types a tab or a newline as a key (Tab, Return), not as text; the driver's type cannot give \`text 09\` or \`text 0a\`" ;;
+    menu-standard-keys)
+      echo "in an app that is not in front, as the driver's is, ⌘H and ⌘M reach the window as keys instead of running their menu items" ;;
+    drive-scroll-phases)
+      echo "its pan and fling steps have no driver request" ;;
+    drive-two-moves | drive-alternate | drive-drag-outside)
       echo "its mouse-down, mouse-move and mouse-up steps have no driver request (a pointer act is a click, drag or scroll); it checks the --ui-script window's one event in flight" ;;
   esac
 }

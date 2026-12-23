@@ -96,7 +96,7 @@ cases=(
   "menu-standard-keys|menu-keys|500x140|cmd-g,cmd-h,cmd-m,text:61,cmd-q"
   "drive-drag-outside|bidi-caret|900x240|drag:300x80--40x80,text:41,mouse-down:200x80,mouse-move:200x-30,mouse-move:950x300,mouse-up:950x300,shift-left"
   "drive-scroll-phases|bidi-caret|900x240|pan:0x-30@100x100,fling:0x-40@100x100,scroll:3x5@50x50"
-  "grid-edit-one|grid-edit|420x260|text:0a,text:d8b3,shift-left"
+  "grid-edit-one|grid-edit|420x260|f2,text:d8b3,shift-left"
   "grid-edit-many|grid-edit|420x260|shift-down,shift-down,f6,text:4e6577"
   "grid-edit-refused|grid-edit|420x260|text:0a,text:2f,text:0a"
   "drive-two-moves|bidi-caret|900x240|mouse-down:100x60,mouse-move:150x60,mouse-move:200x60,mouse-up:200x60"
@@ -141,7 +141,7 @@ for c in "${cases[@]}"; do
   run "$name" "$demo" "$size" "$script"
   if [[ ! -s "$dir/$name-snap.log" ]] || ! diff -q "$dir/$name-snap.log" "$dir/$name-window.log" >/dev/null; then
     echo "ui-check: $name: the window got other events than the script's:" >&2
-    diff "$dir/$name-snap.log" "$dir/$name-window.log" | head -8 >&2
+    { diff "$dir/$name-snap.log" "$dir/$name-window.log" || true; } | head -8 >&2
     fail=1
   fi
   if ! cmp -s "$dir/$name-snap.png" "$dir/$name-window.png"; then
