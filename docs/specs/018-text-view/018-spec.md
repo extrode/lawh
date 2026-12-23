@@ -244,7 +244,9 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   with `ui.textBox(view, at:)`, or the offset of the letter at a point with `ui.textOffset(view, at:, by:)`.
 - R11 **Mouse.** Click places the primary caret; ⇧-click extends; double and triple click select word and line
   (spec 006 R3, R4); drag extends by the click's granularity with autoscroll past the edges; ⌥-click adds a caret,
-  ⌥-drag makes a column selection (one selection per row); drag of a selection moves or copies it (`.drop` edit).
+  ⌥-drag adds a column selection (one selection per display row, from the stop nearest the press's x to the stop
+  nearest the pointer's; a caret at the row's end where it is shorter) and ⌥⇧-drag makes one alone, replacing what was
+  selected; both scroll past the edges and pass over a line too long to lay whole (64 KB); drag of a selection moves or copies it (`.drop` edit).
 - R12 **Edits as requests.** Typing, paste, cut, delete and the 006 edit commands become one `TextEditRequest` per
   user action, one `TextEdit` per caret, with the selections before and the proposed after; the source applies
   it, or a changed version of it, and answers with `textChanged`. A refused edit (no `textChanged`) leaves
