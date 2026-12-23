@@ -28,6 +28,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- `table::part(cursor)` sets how a row grid marks its active row while it is not selected: a fill, a width per side
+  (`border-inline-start-width: 3px` alone makes a bar), a color and corners. The default is a frame 1 point wide, as Retina
+  screens showed before, and now light enough to see in dark mode.
 - Input methods show the text they compose, underlined at every caret, in text fields and text views, and open their
   candidates at the caret; so do dead keys, press-and-hold accents and the emoji picker (macOS). An app that draws its own
   text tells the place with `Platform.setTextCaret`, gets `marked` events, and drops marked text with `Platform.endComposing`.
