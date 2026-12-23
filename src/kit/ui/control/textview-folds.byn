@@ -1,0 +1,312 @@
+import kit.platform
+import kit.ui.access
+import kit.ui.node
+import kit.ui.render
+import kit.ui.render.contract
+import kit.ui.text
+
+// Spec 018 T17 (R27): a text view's folds. The view counts *shown* lines: a folded range's lines after its first are
+// left out, and their text counts as part of the first line's break. So scrolling, wrap, painting, clicks and moves work
+// on a folded text as on any other, asking `TextFolds` for lines where they would ask the source. What the app sees
+// (gutter numbers, marks, events, `ui.textAnchorOf`) is in the source's lines: `real` and `shown` convert, O(log folds).
+//
+// - The app gives the ranges (`ITextDecorations.folds`), asked once and again after `ui.foldsChanged`, a new
+//   `decorationRevision`, or a new source revision with no `textChanged`. In between an edit moves the kept ones.
+// - Kept by line number: an edit costs arithmetic per fold and a few line lookups, however many folds there are.
+// - Deletes lift the folds (`off`): ⌫ after a fold takes a line break, never the hidden text.
+
+/// A folded range: line `line` shows, `[line + 1, until)` do not; `before` lines are hidden above it.
+struct TextShut {
+    i64 line
+    i64 until
+    i64 before = 0
+}
+
+/// A foldable range's first line.
+struct TextFoldHead {
+    i64 line
+    bool folded
+}
+
+struct TextFolds {
+    /// The folded ranges in line order, none inside another.
+    List<TextShut> shut = List<TextShut>()
+    /// Every range's first line, in line order.
+    List<TextFoldHead> heads = List<TextFoldHead>()
+    /// The source's lines when these were set or last shifted.
+    i64 total = 0
+    /// The app must be asked.
+    bool stale = true
+    /// The app's `decorationRevision` they were asked at.
+    u64 revision = 0
+    /// Lifted: every line counts as shown.
+    bool off = false
+
+    bool isPlain => off || shut.length == 0
+
+    /// The lines hidden in all.
+    i64 hidden() {
+        return 0 if isPlain
+        let f = shut[shut.length - 1]
+        return f.before + f.until - f.line - 1
+    }
+
+    /// The folded range with the last first line before source line `line` (or at it, with `at`); -1 for none.
+    i64 foldBefore(i64 line, bool at) {
+        var lo = 0
+        var hi = shut.length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if shut[mid].line < line || (at && shut[mid].line == line) { lo = mid + 1 } else { hi = mid }
+        }
+        return lo - 1
+    }
+
+    /// The shown line of source line `line`; a hidden line's is its fold's first.
+    i64 shown(i64 line) {
+        return line if isPlain
+        let i = foldBefore(line, at: false)
+        return line if i < 0
+        let f = shut[i]
+        return line < f.until ? f.line - f.before : line - f.before - (f.until - f.line - 1)
+    }
+
+    /// The source line of shown line `line`.
+    i64 real(i64 line) {
+        return line if isPlain
+        var lo = 0
+        var hi = shut.length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if shut[mid].line - shut[mid].before < line { lo = mid + 1 } else { hi = mid }
+        }
+        return line if lo == 0
+        let f = shut[lo - 1]
+        return line + f.before + (f.until - f.line - 1)
+    }
+
+    /// The end of the range folded at source line `line`; -1 when it is no folded range's first.
+    i64 shutAt(i64 line) {
+        return -1 if isPlain
+        let i = foldBefore(line, at: true)
+        return i >= 0 && shut[i].line == line ? shut[i].until : i64(-1)
+    }
+
+    // ---- the source's lines, folded ----
+
+    i64 count(NodeId view, through dyn ref ITextViewSource source) uses fs => source.lineCount(view) - hidden()
+
+    i64 start(NodeId view, at i64 line, through dyn ref ITextViewSource source) uses fs => source.lineStart(view, at: real(line))
+
+    i64 lineOf(NodeId view, at i64 offset, through dyn ref ITextViewSource source) uses fs => shown(source.lineOf(view, at: offset))
+
+    /// The bytes between shown line `line`'s text and the next shown line: its break, with the text folded behind it.
+    i64 breakOf(NodeId view, at i64 line, through dyn ref ITextViewSource source) uses fs {
+        let l = real(line)
+        let own = i64(source.breakLength(view, at: l))
+        let until = shutAt(l)
+        return own if until < 0
+        let next = until < source.lineCount(view) ? source.lineStart(view, at: until) : source.length(view)
+        return next - source.lineStart(view, at: l + 1) + own
+    }
+
+    // ---- the app's ranges ----
+
+    /// Takes the app's `ranges` over a text of `count` lines: folded ones inside a folded one are hidden with it, and one
+    /// of fewer than two lines is nothing to fold.
+    void set(ref this, from ReadOnlySpan<FoldRange> ranges, for i64 count) uses alloc {
+        shut.clear()
+        heads.clear()
+        total = count
+        stale = false
+        var sorted = List<FoldRange>()
+        for r in ranges {
+            let until = r.until < count ? r.until : count
+            continue if r.start < 0 || until < r.start + 2
+            sorted.append(FoldRange { start: r.start, until: until, folded: r.folded })
+        }
+        // An app's ranges are sorted but for a few.
+        for i in 1..sorted.length {
+            let r = sorted[i]
+            var j = i - 1
+            while j >= 0 && sorted[j].start > r.start {
+                sorted[j + 1] = sorted[j]
+                j -= 1
+            }
+            sorted[j + 1] = r
+        }
+        for r in sorted {
+            if heads.length > 0 && heads[heads.length - 1].line == r.start {
+                heads[heads.length - 1].folded = true if r.folded
+            } else {
+                heads.append(TextFoldHead { line: r.start, folded: r.folded })
+            }
+            continue if !r.folded
+            if shut.length > 0 {
+                let last = shut[shut.length - 1]
+                if last.line == r.start {
+                    shut[shut.length - 1].until = r.until if r.until > last.until
+                    continue
+                }
+                continue if r.start < last.until
+            }
+            shut.append(TextShut { line: r.start, until: r.until })
+        }
+        sum()
+    }
+
+    void sum(ref this) {
+        var n = i64(0)
+        for i in 0..shut.length {
+            shut[i].before = n
+            n += shut[i].until - shut[i].line - 1
+        }
+    }
+
+    /// `c`, already applied to `source`, moves the ranges after it; one holding it grows or shrinks, and one whose first
+    /// line went is dropped. Whole lines put in or taken out at a line's start leave that line's range on it.
+    void shift(ref this, by TextChange c, for NodeId view, through dyn ref ITextViewSource source) uses fs {
+        let count = source.lineCount(view)
+        let delta = count - total
+        total = count
+        return if heads.length == 0
+        let after = c.start + c.newLength
+        var first = source.lineOf(view, at: c.start)
+        var end = source.lineOf(view, at: after)
+        if source.lineStart(view, at: first) == c.start && source.lineStart(view, at: end) == after && (c.newLength > 0 || delta != 0) {
+            first -= 1
+            end -= 1
+        }
+        let endOld = end - delta
+        return if delta == 0
+        var n = 0
+        for i in 0..heads.length {
+            let h = heads[i]
+            continue if h.line > first && h.line <= endOld
+            heads[n] = TextFoldHead { line: h.line <= first ? h.line : h.line + delta, folded: h.folded }
+            n += 1
+        }
+        while heads.length > n {
+            let _ = heads.removeLast()
+        }
+        n = 0
+        for i in 0..shut.length {
+            let f = shut[i]
+            continue if f.line > first && f.line <= endOld
+            let line = f.line <= first ? f.line : f.line + delta
+            let last = f.until - 1
+            let until = (last <= first ? last : (last > endOld ? last + delta : end)) + 1
+            continue if until < line + 2 || until > count
+            shut[n] = TextShut { line: line, until: until }
+            n += 1
+        }
+        while shut.length > n {
+            let _ = shut.removeLast()
+        }
+        sum()
+    }
+
+    /// The folded ranges alone, for `TextSelections`.
+    TextFolds lines() uses alloc => TextFolds { shut: shut.copy(), total: total, stale: false }
+
+    bool isSame(List<TextShut> a) {
+        return false if a.length != shut.length
+        for i in 0..a.length {
+            return false if a[i].line != shut[i].line || a[i].until != shut[i].until
+        }
+        return true
+    }
+
+    /// Two changes made one after the other as one, over everything between them.
+    static TextChange joined(TextChange a, by TextChange b) {
+        let end = a.start + a.newLength
+        let reach = b.oldUntil > end ? b.oldUntil : end
+        let start = b.start < a.start ? b.start : a.start
+        return TextChange { start: start, oldUntil: a.oldUntil + reach - end, newLength: reach + b.newLength - (b.oldUntil - b.start) - start }
+    }
+
+    /// Whether source line `line` starts a range, and if it is folded; null when it starts none.
+    bool? headAt(i64 line) {
+        var lo = 0
+        var hi = heads.length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if heads[mid].line < line { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < heads.length && heads[lo].line == line ? heads[lo].folded : null
+    }
+}
+
+/// The fold column's width, between the numbers and the change bars.
+const f64 textFoldColumn = 14.0
+
+/// A chevron in the fold column's box at (`x`, `y`), `h` tall: down for an open range, to the text's side for a folded one.
+PathPrim uiFoldChevron(i32 x, at i32 y, by i32 h, bool isFolded, bool rtl, as Rgba color) uses alloc {
+    // The open one, 8 by 5 points; the folded one is it with x and y swapped.
+    let i32[12] p = [0, 1, 1, 0, 4, 3, 7, 0, 8, 1, 4, 5]
+    let w = isFolded ? i32(5) : i32(8)
+    let tall = isFolded ? i32(8) : i32(5)
+    let x0 = x + (i32(textFoldColumn) - w) / 2
+    let y0 = y + (h - tall) / 2
+    var c = List<PathCommand>()
+    for i in 0..6 {
+        let a = p[i * 2]
+        let b = p[i * 2 + 1]
+        let across = isFolded ? (rtl ? 5 - b : b) : a
+        let down = isFolded ? a : b
+        c.append(PathCommand { verb: i == 0 ? .moveTo : .lineTo, x: (x0 + across) * 64, y: (y0 + down) * 64 })
+    }
+    c.append(PathCommand { verb: .close })
+    return PathPrim { commands: move c, fill: color }
+}
+
+/// Brings view `v`'s folds up to the text and the app: the changes reported since, then, when they may differ, the app's
+/// ranges. After `UiTextView.takeChanges`, before the frame's reveal.
+void uiTextFolds(ref UiTextView v, from dyn ref ITextDecorations app, through dyn ref ITextViewSource source) uses alloc, fs {
+    v.settleFolds(through: source)
+    var found = List<FoldRange>()
+    var revision = v.port.folds.revision
+    if v.folding {
+        revision = app.decorationRevision(v.id)
+        return if !v.port.folds.stale && revision == v.port.folds.revision
+        app.folds(v.id, to: ref found)
+    } else {
+        return if v.port.folds.heads.length == 0
+    }
+    let was = v.port.folds.shut.copy()
+    // Copied: a list filled by the `dyn` app would be taken to borrow it.
+    var own = List<FoldRange>()
+    for f in found {
+        own.append(FoldRange { start: f.start, until: f.until, folded: f.folded })
+    }
+    v.port.folds.set(from: own.span, for: source.lineCount(v.id))
+    v.port.folds.revision = revision
+    v.dirty = true
+    if !v.port.folds.isSame(was) {
+        v.port.refold(through: source)
+        v.keepFolds()
+    }
+}
+
+/// Asks the app to fold or open the range whose first line is source line `line` (R27).
+void uiPostFold(NodeId view, at i64 line, to ref Platform p) uses alloc {
+    p.post(PlatformEvent { kind: .control, key: "foldToggle", x: f64(line), source: Access.key(view) })
+}
+
+/// Whether pointer `e`, in view `k`'s gutter, is over the fold column.
+bool uiInFoldColumn(ref Ui ui, at i64 k, from PlatformEvent e) uses alloc {
+    return false if !ui.textViews[k].folding
+    let f = ui.pipeline.layout.factor
+    let g = ui.box(ui.textViews[k].gutterBand)
+    let end = ui.textViews[k].gutterEnd
+    let x = ui.rtlAt(ui.textViews[k].id) ? e.x * f - f64(g.x) - end : f64(g.x + g.w) - end - e.x * f
+    return x >= 0.0 && x <= textFoldColumn
+}
+
+/// The source line of the fold whose placeholder is under pointer `e` in view `k`; -1 for none.
+i64 uiFoldBoxAt(ref Ui ui, at i64 k, from PlatformEvent e, through dyn ref ITextViewSource source) uses alloc, fs {
+    return -1 if ui.textViews[k].port.folds.isPlain
+    let band = ui.bandOf(k)
+    let at = TextPaint.foldAt(ui.textViews[k].port, at: PlatformPoint { x: e.x, y: e.y }, as: ui.textViews[k].looks.base, by: band)
+    return at < 0 ? i64(-1) : source.lineOf(ui.textViews[k].id, at: at)
+}

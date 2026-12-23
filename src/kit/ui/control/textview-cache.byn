@@ -86,6 +86,8 @@ public struct TextViewport {
     u64 clock = 0
     u64 revision = 0
     bool dirty = true
+    /// The app's folds (T17): the window, its cache and the anchor count shown lines.
+    TextFolds folds = TextFolds {}
     /// The anchor line's start offset, mapped through changes.
     i64 anchorStart = 0
 
@@ -122,7 +124,7 @@ public struct TextViewport {
     }
 
     /// The estimated height of the whole text, for the scroll bar (R4): lines × average rows.
-    public f64 contentHeight(through dyn ref ITextViewSource source) uses fs => f64(source.lineCount(view)) * averageRows() * rowHeight
+    public f64 contentHeight(through dyn ref ITextViewSource source) uses fs => f64(folds.count(view, through: source)) * averageRows() * rowHeight
 
     /// The estimated y of the anchor in the text, for the scroll bar (R4).
     public f64 scrollTop() => (f64(anchor.line) * averageRows() + f64(anchor.row)) * rowHeight + anchor.offset
@@ -281,7 +283,7 @@ public struct TextViewport {
     /// Scrolls by `dy` points (positive: down), clamped to the text. Only the anchor moves. With wrap, rows of lines
     /// not laid yet are estimated (R4).
     public void scroll(ref this, by f64 dy, through dyn ref ITextViewSource source) uses fs {
-        let count = source.lineCount(view)
+        let count = folds.count(view, through: source)
         if wrap {
             scrollWrapped(by: dy, through: source)
             return
@@ -291,12 +293,12 @@ public struct TextViewport {
         y = y < 0.0 ? 0.0 : (y > most ? most : y)
         let line = i64(y / rowHeight)
         anchor = TextScrollAnchor { line: line, row: 0, offset: y - f64(line) * rowHeight }
-        anchorStart = source.lineStart(view, at: line)
+        anchorStart = folds.start(view, at: line, through: source)
         dirty = true
     }
 
     void scrollWrapped(ref this, by f64 dy, through dyn ref ITextViewSource source) uses fs {
-        let count = source.lineCount(view)
+        let count = folds.count(view, through: source)
         var line = anchor.line
         var y = f64(anchor.row) * rowHeight + anchor.offset + dy
         let per = f64(rowsOf(-1)) * rowHeight
@@ -334,7 +336,7 @@ public struct TextViewport {
         y = most if line == count - 1 && y > most
         let row = i64(y / rowHeight)
         anchor = TextScrollAnchor { line: line, row: row, offset: y - f64(row) * rowHeight }
-        anchorStart = source.lineStart(view, at: line)
+        anchorStart = folds.start(view, at: line, through: source)
         dirty = true
     }
 
@@ -342,16 +344,16 @@ public struct TextViewport {
     public void place(ref this, at TextScrollAnchor a, through dyn ref ITextViewSource source) uses fs {
         anchor = a
         anchor.line = clampLine(a.line, through: source)
-        anchorStart = source.lineStart(view, at: anchor.line)
+        anchorStart = folds.start(view, at: anchor.line, through: source)
         dirty = true
     }
 
     /// Puts line `line` at the top.
     public void scrollTo(ref this, at i64 target, through dyn ref ITextViewSource source) uses fs {
-        let count = source.lineCount(view)
+        let count = folds.count(view, through: source)
         let l = target < 0 ? i64(0) : (target >= count ? count - 1 : target)
         anchor = TextScrollAnchor { line: l, row: 0, offset: 0.0 }
-        anchorStart = source.lineStart(view, at: l)
+        anchorStart = folds.start(view, at: l, through: source)
         dirty = true
     }
 
@@ -369,7 +371,7 @@ public struct TextViewport {
             entries.clear()
             let l = clampLine(anchor.line, through: source)
             anchor.line = l
-            anchorStart = source.lineStart(view, at: l)
+            anchorStart = folds.start(view, at: l, through: source)
             return
         }
         var k = entries.length - 1
@@ -406,7 +408,7 @@ public struct TextViewport {
                     }
                 }
                 let at = entries[k].start
-                entries[k].line = source.lineOf(view, at: at)
+                entries[k].line = folds.lineOf(view, at: at, through: source)
                 if entries[k].chunked.length > 0 {
                     entries[k].chunked[0].line = entries[k].line
                 }
@@ -416,8 +418,40 @@ public struct TextViewport {
         anchorStart = TextViewport.mapped(anchorStart, through: changes)
         let n = source.length(view)
         anchorStart = anchorStart > n ? n : anchorStart
-        anchor.line = source.lineOf(view, at: anchorStart)
-        anchorStart = source.lineStart(view, at: anchor.line)
+        anchor.line = folds.lineOf(view, at: anchorStart, through: source)
+        anchorStart = folds.start(view, at: anchor.line, through: source)
+    }
+
+    /// After `folds` changed: cached lines still shown are renumbered, hidden ones dropped, and the anchor line keeps its
+    /// place on screen, or the fold's first line takes it.
+    void refold(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
+        dirty = true
+        entries.clear() if revision != source.revision(view)
+        let count = folds.count(view, through: source)
+        let n = source.length(view)
+        var k = entries.length - 1
+        while k >= 0 {
+            let real = source.lineOf(view, at: entries[k].start)
+            let line = folds.shown(real)
+            if folds.real(line) != real {
+                entries.remove(from: k, until: k + 1)
+            } else {
+                entries[k].line = line
+                entries[k].next = line + 1 < count ? folds.start(view, at: line + 1, through: source) : n
+                entries[k].chunked[0].line = line if entries[k].chunked.length > 0
+            }
+            k -= 1
+        }
+        let top = source.lineOf(view, at: anchorStart > n ? n : anchorStart)
+        let line = folds.shown(top)
+        anchor = folds.real(line) == top ? TextScrollAnchor { line: line, row: anchor.row, offset: anchor.offset } : TextScrollAnchor { line: line }
+        anchorStart = folds.start(view, at: line, through: source)
+    }
+
+    /// The end of the text of entry `k` when lines are folded behind it, else -1.
+    i64 foldEnd(i64 k) {
+        return -1 if folds.shutAt(folds.real(entries[k].line)) < 0
+        return entries[k].chunked.length > 0 ? entries[k].start + entries[k].chunked[0].length : entries[k].laid.until
     }
 
     /// Applies `changes` to long entry `k` in place when every change touching it lies inside its text (break
@@ -443,11 +477,11 @@ public struct TextViewport {
         }
         return false if lo < 0
         let ns = s0 + before
-        let line = source.lineOf(view, at: ns)
-        return false if source.lineStart(view, at: line) != ns
-        let count = source.lineCount(view)
-        let nnext = line + 1 < count ? source.lineStart(view, at: line + 1) : source.length(view)
-        let nstop = nnext - i64(source.breakLength(view, at: line))
+        let line = folds.lineOf(view, at: ns, through: source)
+        return false if folds.start(view, at: line, through: source) != ns
+        let count = folds.count(view, through: source)
+        let nnext = line + 1 < count ? folds.start(view, at: line + 1, through: source) : source.length(view)
+        let nstop = nnext - folds.breakOf(view, at: line, through: source)
         return false if nstop - ns != e0 - s0 + inside || nstop - ns <= TextLongLine.threshold()
         entries[k].chunked[0].relocate(by: before)
         entries[k].chunked[0].line = line
@@ -479,7 +513,7 @@ public struct TextViewport {
     }
 
     i64 clampLine(ref this, i64 l, through dyn ref ITextViewSource source) uses fs {
-        let count = source.lineCount(view)
+        let count = folds.count(view, through: source)
         return l >= count ? count - 1 : (l < 0 ? i64(0) : l)
     }
 
@@ -495,7 +529,7 @@ public struct TextViewport {
         }
         return false unless dirty
         dirty = false
-        let count = source.lineCount(view)
+        let count = folds.count(view, through: source)
         first = anchor.line - overscan < 0 ? i64(0) : anchor.line - overscan
         let wasLaid = laid
         let wasReads = reads
@@ -538,7 +572,7 @@ public struct TextViewport {
     /// edges at most; rows come from the cache (`rowsAt`, a long line's `rowSum`), so a wrapped line reveals the row
     /// the caret is on, not its first. A caret already inside the margins does not scroll.
     public void revealRow(ref this, i64 line, at i64 offset, to TextScrollAlign how, by i64 rows, for i64 margin, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
-        let count = source.lineCount(view)
+        let count = folds.count(view, through: source)
         let j = ensure(line, by: count, through: source, as: shaper)
         var crow = i64(0)
         if entries[j].chunked.length > 0 {
@@ -591,7 +625,7 @@ public struct TextViewport {
             n -= 1
         }
         anchor = TextScrollAnchor { line: tl, row: tr, offset: 0.0 }
-        anchorStart = source.lineStart(view, at: tl)
+        anchorStart = folds.start(view, at: tl, through: source)
         dirty = true
     }
 
@@ -604,7 +638,7 @@ public struct TextViewport {
 
     /// The `(line, row)` under viewport y `y` (from the band's top), walking rows from `anchor` through the cache.
     public TextRowPos rowAt(ref this, f64 y, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
-        let count = source.lineCount(view)
+        let count = folds.count(view, through: source)
         if !wrap {
             let ry = f64(anchor.line) * rowHeight + anchor.offset + y
             var line = ry < 0.0 ? i64(0) : i64(ry / rowHeight)
@@ -636,7 +670,7 @@ public struct TextViewport {
 
     /// The stop a click at x `x` on display row `row` of `line` gives.
     public TextStop hitRow(ref this, i64 line, at i64 row, by f64 x, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
-        let count = source.lineCount(view)
+        let count = folds.count(view, through: source)
         let j = ensure(line, by: count, through: source, as: shaper)
         if entries[j].chunked.length > 0 {
             return entries[j].chunked[0].hitRow(row, at: x, through: source, as: shaper) if wrap
@@ -737,14 +771,16 @@ public struct TextViewport {
             entries[k].stamp = clock
             return k
         }
-        let start = source.lineStart(view, at: line)
-        let next = line + 1 < count ? source.lineStart(view, at: line + 1) : source.length(view)
-        let stop = next - i64(source.breakLength(view, at: line))
+        let start = folds.start(view, at: line, through: source)
+        let next = line + 1 < count ? folds.start(view, at: line + 1, through: source) : source.length(view)
+        let stop = next - folds.breakOf(view, at: line, through: source)
         return ensureLong(line, at: start, until: next, through: source, as: shaper) if stop - start > TextLongLine.threshold()
         var got = List<u8>()
-        source.read(view, from: start, until: next, to: ref got)
+        // The line's own break, not what is folded behind it.
+        let ownEnd = stop + i64(source.breakLength(view, at: folds.real(line)))
+        source.read(view, from: start, until: ownEnd, to: ref got)
         reads += 1
-        bytesRead += next - start
+        bytesRead += ownEnd - start
         let made = TextSelections.lay(got.span[0..(stop - start)], at: start, by: size, for: tabWidth, through: shaper, family: family)
         laid += 1
         shapedBytes += stop - start
@@ -763,7 +799,8 @@ public struct TextViewport {
     /// Caches long line `line` (`[start, next)`): opened by chunks (read once, nothing shaped), framed by `frame`.
     i64 ensureLong(ref this, i64 line, at i64 start, until i64 next, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         average = TextLongLine.averageAdvance(by: shaper, at: size, family: family) if average <= 0.0
-        var l = TextLongLine.open(line, through: source, at: view, by: average, size: size, family: family)
+        var l = TextLongLine.open(folds.real(line), through: source, at: view, by: average, size: size, family: family)
+        l.line = line
         l.tabWidth = tabWidth
         l.width = width if width > 0.0
         l.setWrap(at: wrap ? width : 0.0)

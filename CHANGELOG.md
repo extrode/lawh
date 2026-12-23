@@ -49,6 +49,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- Folds in `ui.textView`: `ui.setFolding(view, on: true)`, the app's ranges from `ITextDecorations.folds`, a chevron in
+  the gutter and a `…` box on a folded line, both posting `foldToggle`, and `ui.foldsChanged`. Hidden lines take no room
+  and carets pass them; line numbers, marks, events and accessibility keep the text's own lines (asked by Midad).
 - `MarkKind.line` in `ui.textView`: a mark whose look's background fills every row of the lines it touches, empty ones
   too (asked by Midad).
 - `ui.setMaterial(node, to: .sidebar)` shows macOS's frosted sidebar behind a node, in place of its background. Where the

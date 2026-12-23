@@ -139,8 +139,9 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
     (`textview-marks.byn`, `tests/control-textview-marks.test.byn`); the 460k matches test (R22, R38 headless).
   - **Left:** ghost text and inlays as inline boxes, `inlayClick`, the L048 tests (R23, R24). `.ghost` and `.inlay` marks
     are ignored until then.
-- [ ] T17 Folds: `folds` → hidden rows, chevrons, placeholders, `foldToggle`, nested folds, caret skipping,
+- [x] T17 Folds: `folds` → hidden rows, chevrons, placeholders, `foldToggle`, nested folds, caret skipping,
   O(log folds) line ↔ row. Proves R27, L048 (folds), L051 with folds.
+  (`textview-folds.byn`, `tests/control-textview-folds.test.byn`.)
 
 - [ ] T17b Minimal demo harness `src/demos/textview` (before any screen task): a generated source (sizes 100 KB to
   200 MB, one-line 1 MB and 10 MB), a file source, Midad's `Look.editor`, wrap toggle, a fake highlighter, find

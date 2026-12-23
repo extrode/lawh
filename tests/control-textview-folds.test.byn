@@ -1,0 +1,395 @@
+// Spec 018 R27 (T17): folds of `ui.textView`. The app gives the ranges (`ITextDecorations.folds`) and folds one when the
+// view posts `foldToggle`; hidden lines take no room, carets pass them, and the app hears of the text's own lines.
+// Headless on `Platform.fake` (rows 22 points).
+import kit
+import kit.platform
+import kit.ui.control
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.testkit
+import kit.ui.text
+
+/// The ranges an app keeps, moved by no one: the view moves its own until asked again.
+struct TfoApp : ITextDecorations {
+    List<FoldRange> ranges = List<FoldRange>()
+    List<GutterMark> bars = List<GutterMark>()
+    i64 asks = 0
+
+    void folds(ref this, NodeId view, to ref List<FoldRange> found) uses alloc {
+        asks += 1
+        for r in ranges {
+            found.append(FoldRange { start: r.start, until: r.until, folded: r.folded })
+        }
+    }
+
+    void gutter(ref this, NodeId view, from i64 first, until i64 past, to ref List<GutterMark> found) uses alloc {
+        for m in bars {
+            found.append(GutterMark { line: m.line, look: m.look }) if m.line >= first && m.line < past
+        }
+    }
+
+    void toggle(ref this, i64 line) {
+        for i in 0..ranges.length {
+            ranges[i].folded = !ranges[i].folded if ranges[i].start == line
+        }
+    }
+}
+
+/// `n` lines "line <i>": the first ten take 7 bytes each with their break.
+string tfoText(i64 n) uses alloc {
+    var s = ""
+    for i in 0..n {
+        s = $"{s}line {i}\n"
+    }
+    return s
+}
+
+const u32 tfoBar = 0x2e7d32ff
+
+struct TfoRig {
+    Ui ui
+    NodeId view
+    FakeTextSource src
+    TfoApp deco = TfoApp {}
+    TextNoCommands app = TextNoCommands {}
+    List<string> posted = List<string>()
+    /// The last frame's fills and paths.
+    List<UiFill> fills = List<UiFill>()
+    List<UiPath> paths = List<UiPath>()
+    string drawn = ""
+    PlatformRect gutter = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+    static TfoRig of(string text, bool rtl = false, bool wrap = false) uses alloc, console, suspend, fs {
+        var ui = Ui.make(tgSheet(), by: GlyphSource.synthetic())
+        let view = ui.textView(to: ui.root)
+        ui.table.addClass(view, to: Symbol.intern("rtl")) catch {} if rtl
+        ui.setLineNumbers(view, on: true)
+        ui.setFolding(view, on: true)
+        ui.setWrap(view, on: wrap)
+        ui.keepFrame = true
+        ui.focus(view, by: true)
+        return TfoRig { ui: move ui, view: view, src: FakeTextSource.of(text) }
+    }
+
+    void fold(ref this, i64 start, until i64 until, bool isFolded = true) uses alloc {
+        deco.ranges.append(FoldRange { start: start, until: until, folded: isFolded })
+        ui.foldsChanged(view)
+    }
+
+    /// Runs `script`, folding and opening as the view asks, and draws after each event.
+    void run(ref this, string script) uses alloc, console, suspend, fs {
+        var p = UiTest.fake(script, at: 400.0, by: 300.0)
+        while true {
+            let e = p.nextEvent()
+            break if e.kind == .quit
+            if e.kind == .control {
+                posted.append($"{e.key} {i64(e.x)}")
+                if e.key == "foldToggle" {
+                    deco.toggle(i64(e.x))
+                    ui.foldsChanged(view)
+                }
+            } else {
+                let v = src.version
+                let _ = control.uiHandle(ref ui, from: e, to: ref p, through: ref src, as: ref app)
+                ui.textChanged(view, by: src.changes.span) if src.version != v
+            }
+            control.uiFrame(ref ui, to: ref p, from: ref src, as: ref deco)
+        }
+        var frames = UiTest.frames(p.calls.span)
+        if frames.length > 0 {
+            var f = frames.removeLast()
+            var s = ""
+            for x in f.fills {
+                s = $"{s}fill {x.rect.x} {x.rect.y} {x.rect.w} {x.rect.h} {x.color}\n"
+            }
+            for r in f.runs {
+                s = $"{s}run {r.color} {r.ascii()}"
+                for q in r.points {
+                    s = $"{s} {q.x},{q.y}"
+                }
+                s = $"{s}\n"
+            }
+            drawn = s
+            fills = f.fills.copy()
+            paths = f.paths.take()
+        }
+        let g = ui.box(ui.part(view, as: "gutter") ?? panic("no gutter"))
+        gutter = PlatformRect { x: f64(g.x), y: f64(g.y), w: f64(g.w), h: f64(g.h) }
+    }
+
+    /// Replaces `[start, until)` as an app would, and reports it.
+    void edit(ref this, i64 start, until i64 until, as string text) uses alloc {
+        var edits = List<TextEdit>()
+        edits.append(TextEdit { start: start, until: until, text: text })
+        src.applyEdits(from: edits)
+        ui.textChanged(view, by: src.changes.span)
+    }
+
+    void caret(ref this, i64 at) uses alloc {
+        var one = List<Selection>()
+        one.append(Selection { anchor: at, head: at })
+        ui.setSelections(view, to: one)
+    }
+
+    i64 head(ref this) uses alloc => ui.selections(view)[0].head
+
+    /// The row source line `line` is drawn on; -1 for none.
+    i64 row(ref this, i64 line) uses alloc {
+        let b = ui.textBox(view, at: src.lineStart(view, at: line)) ?? return -1
+        return i64((b.rect.y - gutter.y) / 22.0)
+    }
+
+    /// The box a fold leaves: 18 points wide.
+    PlatformRect? box() {
+        for f in fills {
+            return f.rect if f.rect.w == 18.0
+        }
+        return null
+    }
+
+    /// A platform with an assistive app at work, after a frame.
+    Platform publish(ref this) uses alloc, console, suspend, fs {
+        var p = Platform.fake([])
+        p.fakeAxActive = true
+        let _ = control.uiHandle(ref ui, from: PlatformEvent { kind: .resize, x: 400.0, y: 300.0 }, to: ref p, through: ref src, as: ref app)
+        control.uiFrame(ref ui, to: ref p, from: ref src, as: ref deco)
+        return p
+    }
+
+    bool saw(string what) {
+        for s in posted {
+            return true if s == what
+        }
+        return false
+    }
+}
+
+test "018 R27: a folded range shows its first line and a box; the lines after move up and keep their numbers" {
+    for wrap in [false, true] {
+        var r = TfoRig.of(tfoText(10), wrap: wrap)
+        r.fold(2, until: 5)
+        r.deco.bars.append(GutterMark { line: 6, look: r.ui.textLook(r.view, as: "added") })
+        r.run("")
+        assert r.row(2) == 2
+        assert r.row(5) == 3
+        assert r.row(6) == 4
+        let b = r.box() ?? panic("no box")
+        let end = r.ui.textBox(r.view, at: 20) ?? panic("no end")
+        assert b.x > end.rect.x && b.y > end.rect.y && b.y + b.h < end.rect.y + 22.0
+        // The bar of line 6 is on its row.
+        var bars = i64(0)
+        for f in r.fills {
+            continue unless f.color == tfoBar
+            assert f.rect.y == r.gutter.y + 88.0
+            bars += 1
+        }
+        assert bars == 1
+        assert r.paths.length == 1
+        let numbers = r.drawn
+        assert numbers.contains(" 6 ") || numbers.contains("6")
+        r.run($"click:{i64(r.gutter.x) + 4}x{i64(r.gutter.y) + 22 * 3 + 5}")
+        assert r.saw("gutterClick 5")
+        let s = r.ui.selections(r.view)[0]
+        assert s.anchor == 35 && s.head == 42
+        // The folded line's number takes what it hides.
+        r.run($"click:{i64(r.gutter.x) + 4}x{i64(r.gutter.y) + 22 * 2 + 5}")
+        let t = r.ui.selections(r.view)[0]
+        assert t.anchor == 14 && t.head == 35
+    }
+}
+
+test "018 R27: the chevron and the box post foldToggle and leave the selection" {
+    for rtl in [false, true] {
+        var r = TfoRig.of(tfoText(10), rtl: rtl)
+        r.fold(1, until: 4, isFolded: false)
+        r.run("")
+        assert r.row(3) == 3 && r.box() is null
+        assert r.paths.length == 1
+        let c = r.paths[0].steps[1].point
+        r.run($"click:{i64(c.x)}x{i64(c.y) + 2}")
+        assert r.saw("foldToggle 1") && !r.saw("gutterClick 1")
+        assert r.row(4) == 2
+        assert r.head() == 0
+        let b = r.box() ?? panic("no box")
+        r.posted.clear()
+        r.run($"click:{i64(b.x) + 9}x{i64(b.y) + 5}")
+        assert r.saw("foldToggle 1")
+        assert r.head() == 0
+        assert r.row(3) == 3 && r.box() is null
+        // Beside a line with nothing to fold it is the number's press.
+        r.run($"click:{i64(c.x)}x{i64(c.y) + 2 + 44}")
+        assert r.saw("gutterClick 3")
+    }
+}
+
+test "018 R27: carets pass the hidden lines both ways, and a selection over them holds their text" {
+    for wrap in [false, true] {
+        var r = TfoRig.of(tfoText(10), wrap: wrap)
+        r.fold(2, until: 5)
+        r.run("")
+        r.caret(17)
+        r.run("down")
+        assert r.head() == 38
+        r.run("up")
+        assert r.head() == 17
+        r.caret(20)
+        r.run("right")
+        assert r.head() == 35
+        r.run("left")
+        assert r.head() == 20
+        r.run("shift-right")
+        let s = r.ui.selections(r.view)[0]
+        assert s.anchor == 20 && s.head == 35
+        r.run($"click:{i64(r.gutter.x + r.gutter.w) + 200}x{i64(r.gutter.y) + 22 * 2 + 5}")
+        assert r.head() == 20
+    }
+}
+
+test "018 R27: down on a last line that hides the rest stays in sight" {
+    for wrap in [false, true] {
+        var r = TfoRig.of("a\nbb\ncc\ndd", wrap: wrap)
+        r.fold(1, until: 4)
+        r.run("")
+        r.caret(2)
+        r.run("down")
+        assert r.head() == 4
+        // An app's caret inside a fold stands on its box.
+        r.caret(8)
+        r.run("f5")
+        assert r.row(1) == 1
+        let box = r.ui.textBox(r.view, at: 8) ?? panic("no box")
+        assert box.rect.y == r.gutter.y + 22.0
+        // At the very end too.
+        let last = r.ui.textBox(r.view, at: 10) ?? panic("no last box")
+        assert last.rect.y == box.rect.y && last.rect.x == box.rect.x
+    }
+}
+
+test "018 R27: deleting the break after a fold takes the break, not the hidden lines" {
+    var r = TfoRig.of(tfoText(10))
+    r.fold(2, until: 5)
+    r.run("")
+    r.caret(35)
+    r.run("backspace")
+    assert r.src.text().startsWith("line 0\nline 1\nline 2\nline 3\nline 4line 5\nline 6")
+}
+
+test "018 R27: edits move the folds without asking the app; nested folds open one level at a time" {
+    var r = TfoRig.of(tfoText(12))
+    r.fold(1, until: 8)
+    r.fold(3, until: 5)
+    r.run("")
+    assert r.row(8) == 2 && r.deco.asks == 1
+    r.caret(0)
+    r.run("text:0a")
+    assert r.deco.asks == 1
+    assert r.row(2) == 2 && r.row(9) == 3
+    r.deco.ranges[0].folded = false
+    r.ui.foldsChanged(r.view)
+    r.run("")
+    assert r.deco.asks == 2
+    // Lines 3 and 4 of the app's ranges.
+    assert r.row(3) == 3 && r.row(5) == 4
+}
+
+test "018 R27: folding above keeps the line at the top there; a fold holding it takes its place" {
+    var r = TfoRig.of(tfoText(200))
+    r.run("")
+    r.ui.scrollTo(r.view, at: r.src.lineStart(r.view, at: 100), as: .top)
+    r.run("")
+    assert r.ui.textAnchorOf(r.view).line == 100
+    r.fold(10, until: 60)
+    r.run("")
+    assert r.ui.textAnchorOf(r.view).line == 100
+    assert r.row(100) == 0
+    r.fold(90, until: 120)
+    r.run("")
+    assert r.ui.textAnchorOf(r.view).line == 90
+    assert r.row(120) == 1
+}
+
+test "018 R27: a view that does not fold asks nothing and has no fold column" {
+    var r = TfoRig.of(tfoText(10))
+    r.fold(2, until: 5)
+    r.run("")
+    let wide = r.ui.gutterWidth(r.view)
+    r.ui.setFolding(r.view, on: false)
+    r.run("")
+    assert r.row(5) == 5
+    assert r.ui.gutterWidth(r.view) == wide - 14.0
+    let asks = r.deco.asks
+    r.ui.foldsChanged(r.view)
+    r.run("")
+    assert r.deco.asks == asks
+}
+
+test "018 R27, R19: accessibility keeps the whole text, and boxes and points name the rows on screen" {
+    var r = TfoRig.of(tfoText(10))
+    r.fold(2, until: 5)
+    var p = r.publish()
+    assert p.publishedTexts.length == 1
+    assert p.publishedTexts[0].text(from: 14, by: 21) == "line 2\nline 3\nline 4\n"
+    let folded = p.publishedTexts[0].bounds(from: 14, by: 1)
+    let after = p.publishedTexts[0].bounds(from: 35, by: 1)
+    assert after.y == folded.y + 22.0 && after.h == 22.0
+    // A hidden row is at the end of the one it is folded behind.
+    let hidden = p.publishedTexts[0].bounds(from: 22, by: 1)
+    assert hidden.y == folded.y && hidden.w == 0.0 && hidden.x == folded.x + folded.w
+    let all = p.publishedTexts[0].bounds(from: 14, by: 22)
+    assert all.y == folded.y && all.h == 44.0
+    let far = p.publishedTexts[0].bounds(from: 63, by: 1)
+    assert far.y == folded.y + 110.0
+    let at = p.publishedTexts[0].rangeAt(after.x + 1.0, by: after.y + 5.0)
+    assert at.start == 35
+}
+
+/// A number below `n`; `seed` moves on.
+i64 tfoNext(ref u64 seed, to i64 n) {
+    seed = seed *% 6364136223846793005 +% 1442695040888963407
+    return i64((seed / 8589934592) % u64(n))
+}
+
+test "L051, L048: after folds, scrolls and edits a folded view draws as a fresh one, over the same text (40 seeds)" {
+    var same = 0
+    for k in 0..40 {
+        var seed = u64(k + 1)
+        let wrap = k % 2 == 1
+        var r = TfoRig.of(tfoText(80), wrap: wrap)
+        for i in 0..6 {
+            r.fold(i64(i) * 12 + tfoNext(ref seed, to: 4), until: i64(i) * 12 + 6 + tfoNext(ref seed, to: 6), isFolded: tfoNext(ref seed, to: 2) == 0)
+        }
+        r.run("")
+        for step in 0..8 {
+            let what = tfoNext(ref seed, to: 4)
+            if what == 0 {
+                let i = tfoNext(ref seed, to: r.deco.ranges.length)
+                r.deco.ranges[i].folded = !r.deco.ranges[i].folded
+                r.ui.foldsChanged(r.view)
+            } else if what == 1 {
+                r.ui.scrollTo(r.view, at: r.src.lineStart(r.view, at: tfoNext(ref seed, to: 70)), as: .top)
+            } else if what == 2 {
+                let at = r.src.lineStart(r.view, at: tfoNext(ref seed, to: 80)) + tfoNext(ref seed, to: 4)
+                r.edit(at, until: at + 1, as: "wx") if r.src.bytes[at] != 10
+            } else {
+                r.caret(r.src.lineStart(r.view, at: tfoNext(ref seed, to: 80)))
+            }
+            r.run("")
+        }
+        r.run("f5")
+        let a = r.ui.textAnchorOf(r.view)
+        var f = TfoRig.of(r.src.text(), wrap: wrap)
+        for q in r.deco.ranges {
+            f.fold(q.start, until: q.until, isFolded: q.folded)
+        }
+        f.ui.setSelections(f.view, to: r.ui.selections(r.view), reveal: false)
+        f.run("")
+        f.ui.scrollTo(f.view, at: f.src.lineStart(f.view, at: a.line), as: .top)
+        f.run("")
+        let b = f.ui.textAnchorOf(f.view)
+        continue if a.offset != b.offset || a.row != b.row || a.line != b.line
+        same += 1
+        panic($"seed {k}: line {a.line} and {b.line}\n{r.drawn}\n---\n{f.drawn}") unless r.drawn == f.drawn
+    }
+    panic($"{same} compared") unless same >= 35
+}
