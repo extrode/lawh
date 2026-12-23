@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- Typing in a large window does about 10% less work: matching style rules are merged, not sorted, for each node, and the
+  accessibility tree is filtered in place.
 - Native menu: ⌘Return ran a ⇧⌘Return item that came first; Return, Esc, arrows and function keys now go to the item with
   the exact chord. Items on such a key without ⌘ or ⌃ (F5, ⌥Esc) get it in a real window too, as in snapshots (macOS).
 - Split view: a divider hidden by the sheet (`display: none`) takes no room; before, the kit showed it anyway.
