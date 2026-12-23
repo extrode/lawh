@@ -1,0 +1,635 @@
+import kit.platform
+import kit.ui.access
+import kit.ui.edit
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.run
+
+// Editing cells in place (spec 017 T22, R21 to R23, R51): a text field laid over each edited cell. The fields are
+// ordinary `UiField`s in a clipping box of their own, made when first needed and kept hidden afterwards. Keys ask for
+// an edit; the next frame, which has the cells, opens it (`uiGridEdits`) and puts each field over its cell
+// (`uiGridEditPlace`), clipped to the cell's band. Several rows may be edited at once: every key goes to all of them.
+
+/// The most rows one edit opens (`Ui.beginEdits`): each is a live text field.
+const i64 gridEditMax = 256
+
+/// How long after the window takes focus a press only activates it and starts no rename, seconds.
+const f64 gridEditFocusWait = 0.3
+
+/// From a cell's text to its editor's edge, points: the field's border and padding (`.cell-editor` in the look).
+const f64 gridEditInset = 4.0
+
+/// A view row to edit (`Ui.beginEdits`) and the bytes of its text (UTF-8 offsets) selected at the start; `until` -1
+/// is the text's end.
+public struct GridEditRow {
+    public i64 row
+    public i64 from = 0
+    public i64 until = -1
+}
+
+/// An edited cell's text (`Ui.editTexts`): its view row (-1 once the row was removed), model column and text.
+public struct GridEditText {
+    public i64 row
+    public i64 col
+    public string text
+}
+
+/// One field over a cell: the view row it is on, its clipping box and the field in it.
+struct GridEditor {
+    i64 row = -1
+    NodeId clip
+    NodeId field
+}
+
+/// An edit to open at the next frame. `typed` replaces the text; `falls` posts `activate` when the cell cannot be
+/// edited (Return and a double click, which do that anyway).
+struct GridEditAsk {
+    List<GridEditRow> rows = List<GridEditRow>()
+    i64 col = -1
+    string typed = ""
+    bool falls = false
+}
+
+/// A grid's editors.
+struct GridEdit {
+    /// The first `live` are open; after a commit the first `done` still hold what was committed (`Ui.refuseEdit`).
+    List<GridEditor> editors = List<GridEditor>()
+    i64 live = 0
+    i64 done = 0
+    /// The edited model column.
+    i64 col = -1
+    /// The editor that takes focus and whose text the events carry.
+    i64 main = 0
+    List<GridEditAsk> asks = List<GridEditAsk>()
+    /// `.rows`: the column Return, F2 and a second click edit (`Ui.setEditColumn`), -1 for none.
+    i64 column = -1
+    /// `.cells`: whether Return, F2, typing and a double click edit (`Ui.setCellEditing`).
+    bool cells = false
+    /// `gridReset` since the last frame, with no `moveEdits`: the rows are unknown, the edit is cancelled.
+    bool lost = false
+    /// The scroll offsets before the edit, and after its cell was revealed: a cancel goes back unless the user has
+    /// scrolled since.
+    f64 beforeBlock = 0.0
+    f64 beforeInline = 0.0
+    f64 afterBlock = 0.0
+    f64 afterInline = 0.0
+    bool fresh = false
+    /// Something was typed since the edit opened: the app's answer to `editBegin` comes too late to select.
+    bool changed = false
+    /// A second click waiting out the double-click time, on `renameRow`; -1 for none.
+    f64 renameDue = -1.0
+    i64 renameRow = -1
+    f64 renameX = 0.0
+    f64 renameY = 0.0
+    bool renameUp = false
+    /// Which editors (node slots) each undo step of several belongs to: a ⌫ at one text's start is a step only for
+    /// the others.
+    List<List<i32>> undos = List<List<i32>>()
+    List<List<i32>> redos = List<List<i32>>()
+
+    /// Rows inserted or removed at `index`: the editors go with their rows, -1 for one that is gone.
+    void rowsChanged(ref this, from i64 index, by i64 delta) {
+        for i in 0..editors.length {
+            editors[i].row = uiListShift(editors[i].row, from: index, by: delta)
+        }
+    }
+
+    /// The open editor whose field is `node`; -1 for none.
+    i64 indexOf(NodeId? node) {
+        let n = node ?? return -1
+        for i in 0..live {
+            return i if editors[i].field == n
+        }
+        return -1
+    }
+}
+
+/// The grid with an open editor whose field is `node`; -1 for none.
+i64 uiGridOfEditor(ref Ui ui, by NodeId? node) {
+    for k in 0..ui.grids.length {
+        return k if ui.grids[k].edit.live > 0 && ui.grids[k].edit.indexOf(node) >= 0
+    }
+    return -1
+}
+
+/// The text of grid `k`'s editor `i`.
+string uiGridEditText(ref Ui ui, at i64 k, for i64 i) uses alloc => ui.text(ui.grids[k].edit.editors[i].field).copy()
+
+/// Posts `key` for grid `k`'s edit: x and y the main editor's view row and model column, `text` as given.
+void uiGridEditPost(ref Ui ui, at i64 k, for string key, by string text, to ref Platform p) uses alloc {
+    let i = ui.grids[k].edit.main
+    let row = i < ui.grids[k].edit.editors.length ? ui.grids[k].edit.editors[i].row : i64(-1)
+    p.post(PlatformEvent { kind: .control, key: key, text: text, source: Access.key(ui.grids[k].id), x: f64(row), y: f64(ui.grids[k].edit.col) })
+}
+
+/// Asks for an edit of model column `col` in `rows` at the next frame.
+void uiGridEditAsk(ref Ui ui, at i64 k, for i64 col, by move List<GridEditRow> rows, as string typed, bool falls = false) uses alloc {
+    ui.grids[k].edit.asks.clear()
+    ui.grids[k].edit.asks.append(GridEditAsk { rows: move rows, col: col, typed: typed, falls: falls })
+    ui.scrollDirty = true
+}
+
+/// `uiGridEditAsk` for one view row, all its text selected.
+void uiGridEditOne(ref Ui ui, at i64 k, for i64 col, by i64 row, as string typed, bool falls = false) uses alloc {
+    var rows = List<GridEditRow>()
+    rows.append(GridEditRow { row: row })
+    uiGridEditAsk(ref ui, at: k, for: col, by: move rows, as: typed, falls: falls)
+}
+
+/// A key that begins an edit in focused grid `k` (R21): Return and F2 on the only selected row of a grid with an edit
+/// column (`.rows`), or on the active cell, where typing begins one too (`.cells`). True when it did.
+bool uiGridEditKey(ref Ui ui, at i64 k, from PlatformEvent e, by string key) uses alloc {
+    let a = ui.grids[k].selection.active
+    return false if a.row < 0 || ui.grids[k].isGroup(a.row)
+    let begins = key == "return" || key == "f2"
+    if ui.grids[k].mode == .cells {
+        return false if !ui.grids[k].edit.cells
+        let types = e.kind == .text && key != "return" && !e.cmd && !e.ctrl && uiGridFindText(e.text)
+        return false if !begins && !types
+        uiGridEditOne(ref ui, at: k, for: uiGridModel(ref ui, at: k, for: a.col), by: a.row, as: types ? e.text : "", falls: key == "return")
+        return true
+    }
+    return false if !begins || ui.grids[k].edit.column < 0
+    let g = uiGridShape(ref ui, at: k)
+    return false unless GridSelect.isOnly(ref ui.grids[k].selection, at: a, for: g)
+    uiGridEditOne(ref ui, at: k, for: ui.grids[k].edit.column, by: a.row, as: "", falls: key == "return")
+    return true
+}
+
+/// A plain press on cell hit `h` of grid `k`: on the edit column of the only selected row, with focus already in the
+/// grid, it renames once the double-click time has passed with the pointer still (R51, as Finder).
+void uiGridRenameArm(ref Ui ui, at i64 k, from PlatformEvent e, for GridHit h, by i64 clicks, to ref Platform p) uses alloc {
+    let col = ui.grids[k].edit.column
+    return if col < 0 || clicks != 1 || e.shift || e.cmd || e.alt || ui.grids[k].mode == .cells
+    return if ui.grids[k].mode == .rows && uiGridModel(ref ui, at: k, for: h.col) != col
+    return if !uiSame(ui.focused, as: ui.grids[k].id) || ui.grids[k].edit.live > 0
+    let now = p.seconds()
+    return if ui.focusedAt >= 0.0 && now - ui.focusedAt < gridEditFocusWait
+    let g = uiGridShape(ref ui, at: k)
+    return unless GridSelect.isOnly(ref ui.grids[k].selection, at: GridCell { row: h.row, col: 0 }, for: g)
+    let interval = p.settings().doubleClickInterval
+    let wait = interval > 0.0 ? interval : 0.5
+    ui.grids[k].edit.renameDue = now + wait
+    ui.grids[k].edit.renameRow = h.row
+    ui.grids[k].edit.renameX = e.x
+    ui.grids[k].edit.renameY = e.y
+    ui.grids[k].edit.renameUp = false
+    p.wakeIn(ms: i64(wait * 1000.0 + 0.5))
+}
+
+/// What an event does to grid `k`'s waiting rename: the release arms it, the tick past its time begins it, a move
+/// past the slop or any other event ends it.
+void uiGridRenameEvent(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p) uses alloc {
+    if e.kind == .mouseUp {
+        ui.grids[k].edit.renameUp = true
+        return
+    }
+    if e.kind == .mouseMove {
+        let dx = e.x - ui.grids[k].edit.renameX
+        let dy = e.y - ui.grids[k].edit.renameY
+        ui.grids[k].edit.renameDue = -1.0 if dx * dx + dy * dy > pressSlop * pressSlop
+        return
+    }
+    if e.kind == .tick {
+        let due = ui.grids[k].edit.renameDue
+        if e.x + 0.001 < due {
+            p.wakeIn(ms: i64((due - e.x) * 1000.0 + 0.5))
+            return
+        }
+        let row = ui.grids[k].edit.renameRow
+        let g = uiGridShape(ref ui, at: k)
+        if ui.grids[k].edit.renameUp && GridSelect.isOnly(ref ui.grids[k].selection, at: GridCell { row: row, col: 0 }, for: g) {
+            uiGridEditOne(ref ui, at: k, for: ui.grids[k].edit.column, by: row, as: "", falls: false)
+        }
+    }
+    let ends = e.kind == .tick || e.kind == .mouseDown || e.kind == .key || e.kind == .text || e.kind == .scroll || e.kind == .focus
+    ui.grids[k].edit.renameDue = -1.0 if ends
+}
+
+/// Before the controls see `e`: ends an edit on a press outside it (R22), takes Return, Tab, ⇧Tab and Esc from an
+/// editor (not while an input method composes, whose keys they are), and runs a waiting rename. True when used.
+bool uiGridEditRoute(ref Ui ui, from PlatformEvent e, to ref Platform p) uses alloc {
+    for k in 0..ui.grids.length {
+        uiGridRenameEvent(ref ui, at: k, from: e, to: ref p) if ui.grids[k].edit.renameDue >= 0.0
+        if e.kind == .mouseDown && ui.grids[k].edit.live > 0 && !uiGridEditHolds(ref ui, at: k, for: e.x, by: e.y) {
+            uiGridEditCommit(ref ui, at: k, to: ref p)
+        }
+    }
+    let plain = e.kind == .text && uiSubmitKey(e)
+    return false if e.kind != .key && !plain
+    let key = plain ? "return" : e.key
+    return false if key != "return" && key != "tab" && key != "shift-tab" && key != "escape"
+    let k = uiGridOfEditor(ref ui, by: ui.focused)
+    return false if k < 0
+    let f = ui.fieldAt(ui.focused ?? return false)
+    return key == "tab" || key == "shift-tab" if ui.fields[f].field.hasMarked
+    if key == "escape" {
+        uiGridEditCancel(ref ui, at: k, to: ref p)
+        return true
+    }
+    uiGridEditCommit(ref ui, at: k, to: ref p)
+    let cells = ui.grids[k].mode == .cells
+    if key != "return" && !cells {
+        uiGridEditPost(ref ui, at: k, for: "editNext", by: key == "tab" ? "next" : "previous", to: ref p)
+    } else if cells {
+        let ahead = (key == "tab") != ui.grids[k].geo.rtl
+        let step = key == "return" ? "down" : (ahead ? "right" : "left")
+        let _ = uiGridKey(ref ui, at: k, from: PlatformEvent { kind: .key, key: step }, to: ref p)
+    }
+    return true
+}
+
+/// Whether a press at (`x`, `y`) leaves grid `k`'s edit open: on one of its editors or on the grid's own scroll bars.
+bool uiGridEditHolds(ref Ui ui, at i64 k, for f64 x, by f64 y) uses alloc {
+    let hit = ui.rawHit(x, by: y)
+    for i in 0..ui.grids[k].edit.live {
+        return true if ui.contains(ui.grids[k].edit.editors[i].field, by: hit)
+    }
+    return ui.contains(ui.grids[k].blockBar, by: hit) || ui.contains(ui.grids[k].inlineBar, by: hit)
+}
+
+/// Closes grid `k`'s editors, focus back on the grid when an editor had it. Their texts stay, for `Ui.editTexts` and
+/// `Ui.refuseEdit`.
+void uiGridEditClose(ref Ui ui, at i64 k, by bool visible) uses alloc {
+    let had = ui.grids[k].edit.indexOf(ui.focused) >= 0
+    let n = ui.grids[k].edit.live
+    for i in 0..n {
+        let f = ui.grids[k].edit.editors[i].field
+        ui.focusField(f, to: false)
+        ui.editing = null if uiSame(ui.editing, as: f)
+        ui.setClass(ui.grids[k].edit.editors[i].clip, as: "open", to: false)
+        ui.setClass(f, as: "invalid", to: false)
+    }
+    ui.grids[k].edit.live = 0
+    ui.grids[k].edit.done = n
+    ui.grids[k].dirty = true
+    ui.focus(ui.grids[k].id, by: visible) if had
+}
+
+/// Commits grid `k`'s edit: `editCommit` with the main editor's row, column and text.
+void uiGridEditCommit(ref Ui ui, at i64 k, to ref Platform p) uses alloc {
+    return if ui.grids[k].edit.live == 0
+    let text = uiGridEditText(ref ui, at: k, for: ui.grids[k].edit.main)
+    uiGridEditPost(ref ui, at: k, for: "editCommit", by: text, to: ref p)
+    uiGridEditClose(ref ui, at: k, by: true)
+}
+
+/// Cancels grid `k`'s edit (L042): `editCancel`, the scroll offsets as before it unless the user moved them.
+void uiGridEditCancel(ref Ui ui, at i64 k, to ref Platform p) uses alloc {
+    return if ui.grids[k].edit.live == 0
+    uiGridEditPost(ref ui, at: k, for: "editCancel", by: "", to: ref p)
+    uiGridEditClose(ref ui, at: k, by: true)
+    ui.grids[k].edit.done = 0
+    let v = ui.grids[k].view
+    return if v < 0 || ui.grids[k].edit.fresh
+    let b = ui.views[v].block
+    let i = ui.views[v].inline
+    return if ui.bars[b].offset != ui.grids[k].edit.afterBlock || ui.bars[i].offset != ui.grids[k].edit.afterInline
+    return if ui.grids[k].edit.beforeBlock == ui.grids[k].edit.afterBlock && ui.grids[k].edit.beforeInline == ui.grids[k].edit.afterInline
+    ui.bars[b].offset = ui.grids[k].edit.beforeBlock
+    ui.bars[i].offset = ui.grids[k].edit.beforeInline
+    ui.scrollDirty = true
+}
+
+/// Closes the editors of grid `k` whose rows are gone, moved behind the open ones; the last one gone cancels (R23).
+void uiGridEditDrop(ref Ui ui, at i64 k, to ref Platform p) uses alloc {
+    var gone = 0
+    for i in 0..ui.grids[k].edit.live {
+        let r = ui.grids[k].edit.editors[i].row
+        gone += 1 if r < 0 || r >= ui.grids[k].rowCount
+    }
+    return if gone == 0
+    if gone == ui.grids[k].edit.live {
+        ui.grids[k].edit.editors[ui.grids[k].edit.main].row = -1
+        uiGridEditCancel(ref ui, at: k, to: ref p)
+        return
+    }
+    let had = ui.grids[k].edit.indexOf(ui.focused) >= 0
+    var i = 0
+    while i < ui.grids[k].edit.live {
+        let ed = ui.grids[k].edit.editors[i]
+        if ed.row >= 0 && ed.row < ui.grids[k].rowCount {
+            i += 1
+            continue
+        }
+        ui.focusField(ed.field, to: false)
+        ui.setClass(ed.clip, as: "open", to: false)
+        ui.grids[k].edit.editors.remove(at: i)
+        ui.grids[k].edit.editors.append(ed)
+        ui.grids[k].edit.live -= 1
+        ui.grids[k].edit.main = i - 1 + (i == 0 ? 1 : 0) if ui.grids[k].edit.main == i
+        ui.grids[k].edit.main -= 1 if ui.grids[k].edit.main > i
+    }
+    ui.grids[k].edit.main = 0 if ui.grids[k].edit.main >= ui.grids[k].edit.live
+    if had && ui.grids[k].edit.indexOf(ui.focused) < 0 {
+        ui.focus(ui.grids[k].edit.editors[ui.grids[k].edit.main].field, by: false)
+        uiGridEditCarets(ref ui, at: k)
+    }
+}
+
+/// Every open editor of grid `k` shows its caret, not only the focused one.
+void uiGridEditCarets(ref Ui ui, at i64 k) {
+    for i in 0..ui.grids[k].edit.live {
+        ui.focusField(ui.grids[k].edit.editors[i].field, to: true)
+    }
+}
+
+/// Before a frame, with the cells: drops editors whose rows went, ends an edit that focus left, and opens the edit
+/// asked for since the last frame. A still frame asks the cells nothing.
+void uiGridEdits<C>(ref Ui ui, to ref Platform p, for ref C cells) where C : ICells uses alloc {
+    for k in 0..ui.grids.length {
+        if ui.grids[k].edit.live > 0 {
+            if ui.grids[k].edit.lost {
+                uiGridEditCancel(ref ui, at: k, to: ref p)
+            } else {
+                uiGridEditDrop(ref ui, at: k, to: ref p)
+                uiGridEditCommit(ref ui, at: k, to: ref p) if ui.grids[k].edit.live > 0 && ui.grids[k].edit.indexOf(ui.focused) < 0
+            }
+        }
+        ui.grids[k].edit.lost = false
+        continue if ui.grids[k].edit.asks.length == 0
+        let ask = ui.grids[k].edit.asks.removeLast()
+        let id = ui.grids[k].id
+        let d = uiGridDisplay(ref ui, at: k, for: ask.col)
+        var rows = List<GridEditRow>()
+        var texts = List<string>()
+        for r in ask.rows {
+            continue if d < 0 || r.row < 0 || r.row >= ui.grids[k].rowCount || rows.length >= gridEditMax
+            continue if ui.grids[k].isGroup(r.row) || !cells.editable(id, at: r.row, for: ask.col)
+            rows.append(r)
+            let t = cells.text(id, at: r.row, for: ask.col)
+            texts.append(t.copy())
+        }
+        if rows.length == 0 {
+            let first = ask.rows.length > 0 ? ask.rows[0].row : i64(-1)
+            uiGridActivate(ref ui, at: k, for: first, by: ui.grids[k].mode == .cells ? d : i64(0), to: ref p) if ask.falls
+            continue
+        }
+        uiGridEditCommit(ref ui, at: k, to: ref p)
+        let align = cells.style(id, at: rows[0].row, for: ask.col).align
+        let end = align == .end || (align == .column && ui.grids[k].columns[ask.col].kind == .number)
+        uiGridEditOpen(ref ui, at: k, for: ask.col, by: rows.span, as: texts.span, from: end)
+        let row = ui.grids[k].edit.editors[ui.grids[k].edit.main].row
+        ui.grids[k].reveal = GridCell { row: row, col: ui.grids[k].mode == .cells ? d : i64(-1) }
+        uiGridEditPost(ref ui, at: k, for: "editBegin", by: texts[ui.grids[k].edit.main].copy(), to: ref p)
+        if ask.typed != "" {
+            let _ = ui.edit(ui.grids[k].edit.editors[0].field, from: PlatformEvent { kind: .text, text: ask.typed.copy() }, to: ref p)
+        }
+    }
+}
+
+/// Opens grid `k`'s editors on `rows` of model column `col`, holding `texts`; the active row's takes focus, else the
+/// first. `end` puts the text at the cell's end.
+void uiGridEditOpen(ref Ui ui, at i64 k, for i64 col, by ReadOnlySpan<GridEditRow> rows, as ReadOnlySpan<string> texts, from bool end) uses alloc {
+    let id = ui.grids[k].id
+    let title = uiCopyText(ui.grids[k].columns[col].title)
+    let words = ui.catalogs.resolve(title, for: ui.locale).text
+    while ui.grids[k].edit.editors.length < rows.length {
+        let clip = ui.add(.generic, to: id, as: "")
+        ui.setClass(clip, as: "cell-editor-box", to: true)
+        let field = ui.textField(uiCopyText(title), to: clip)
+        ui.setClass(field, as: "cell-editor", to: true)
+        ui.grids[k].edit.editors.append(GridEditor { clip: clip, field: field })
+    }
+    ui.grids[k].edit.col = col
+    ui.grids[k].edit.main = 0
+    ui.grids[k].edit.live = rows.length
+    ui.grids[k].edit.done = 0
+    ui.grids[k].edit.undos.clear()
+    ui.grids[k].edit.redos.clear()
+    let size = ui.grids[k].fontSize
+    let font = ui.grids[k].window.font.family.copy()
+    for i in 0..rows.length {
+        ui.grids[k].edit.editors[i].row = rows[i].row
+        ui.grids[k].edit.main = i if rows[i].row == ui.grids[k].selection.active.row
+        let field = ui.grids[k].edit.editors[i].field
+        ui.table.setName(field, to: words) catch {}
+        ui.table.setNameText(field, to: uiCopyText(title)) catch {}
+        ui.setClass(field, as: "end", to: end)
+        ui.setClass(ui.grids[k].edit.editors[i].clip, as: "open", to: true)
+        ui.refill(field, to: texts[i].copy())
+        ui.selectRange(field, from: rows[i].from, until: rows[i].until < 0 ? texts[i].bytes.length : rows[i].until)
+        ui.setFieldFont(field, to: font, by: size)
+    }
+    ui.focus(ui.grids[k].edit.editors[ui.grids[k].edit.main].field, by: false)
+    uiGridEditCarets(ref ui, at: k)
+    let v = ui.grids[k].view
+    if v >= 0 {
+        ui.grids[k].edit.beforeBlock = ui.bars[ui.views[v].block].offset
+        ui.grids[k].edit.beforeInline = ui.bars[ui.views[v].inline].offset
+    }
+    ui.grids[k].edit.fresh = true
+    ui.grids[k].edit.changed = false
+    ui.scrollDirty = true
+}
+
+/// After the cells are bound: puts every open editor over its cell and clips it to the cell's band (R23), laying out
+/// again when one moved.
+void uiGridEditPlace(ref Ui ui, through ref Platform p) uses alloc, console, suspend {
+    var moved = false
+    for k in 0..ui.grids.length {
+        continue if ui.grids[k].edit.live == 0
+        if ui.grids[k].edit.fresh && ui.grids[k].view >= 0 {
+            ui.grids[k].edit.afterBlock = ui.bars[ui.views[ui.grids[k].view].block].offset
+            ui.grids[k].edit.afterInline = ui.bars[ui.views[ui.grids[k].view].inline].offset
+        }
+        ui.grids[k].edit.fresh = false
+        for i in 0..ui.grids[k].edit.live {
+            moved = uiGridEditBox(ref ui, at: k, for: i) || moved
+        }
+    }
+    ui.relayLists(through: ref p) if moved
+}
+
+/// Puts grid `k`'s editor `i` over its cell as the frame drew it: from just before the text (past a tree's triangle and
+/// the row icon) to the cell's end. True when it moved. Out of view it keeps its size in a box of no height, so its
+/// text stays laid out.
+bool uiGridEditBox(ref Ui ui, at i64 k, for i64 i) uses alloc {
+    let f = ui.pipeline.layout.factor
+    let clip = ui.grids[k].edit.editors[i].clip
+    let field = ui.grids[k].edit.editors[i].field
+    let row = ui.grids[k].edit.editors[i].row
+    let box = ui.grids[k].box
+    let rtl = ui.grids[k].geo.rtl
+    let d = uiGridDisplay(ref ui, at: k, for: ui.grids[k].edit.col)
+    var r = Rect { x: box.x, y: box.y, w: 1, h: 1 }
+    var base = 0.0
+    var seen = Rect { x: box.x, y: box.y, w: 0, h: 0 }
+    if d >= 0 && row >= 0 {
+        let inset = i32(gridEditInset * f + 0.5)
+        if ui.grids[k].mode == .icons {
+            let ir = ui.grids[k].geo.iconRow(row)
+            r = GridPaint.pixels(ui.grids[k].geo.iconLabelRect(ir, at: ui.grids[k].geo.iconColumn(row)), at: box)
+            base = f64(r.h) / f * ui.grids[k].look.baseline
+            // A label is only as tall as its line: room for the border.
+            let grow = i32(2.0 * f + 0.5)
+            r = Rect { x: r.x, y: r.y - grow, w: r.w, h: r.h + 2 * grow }
+            base += 2.0
+            seen = r.intersection(GridPaint.bandRect(ui.grids[k].geo, for: .body, at: box))
+        } else {
+            r = GridPaint.pixels(ui.grids[k].geo.cell(row, at: d), at: box)
+            if d == ui.grids[k].window.treeColumn {
+                r = uiGridPastTree(ref ui, at: k, for: row, by: d) if ui.grids[k].window.holdsTree(row)
+                r = GridPaint.pastLead(r, by: GridPaint.iconRoom(ui.grids[k].look), through: ui.grids[k].geo)
+            }
+            r = GridPaint.pastLead(r, by: i32(ui.grids[k].look.padding) - inset, through: ui.grids[k].geo)
+            base = f64(r.h) / f * ui.grids[k].look.baseline
+            let top = row < ui.grids[k].geo.frozenRows
+            let side = d < ui.grids[k].geo.frozenColumns
+            let band = top ? (side ? GridBand.corner : GridBand.frozenRows) : (side ? GridBand.frozenColumns : GridBand.body)
+            seen = r.intersection(GridPaint.bandRect(ui.grids[k].geo, for: band, at: box))
+        }
+    }
+    if seen.isEmpty {
+        seen = Rect { x: r.x, y: box.y, w: r.w, h: 0 }
+        seen.x = box.x if seen.x < box.x
+    }
+    // From the grid's start edge, then from the clipping box's.
+    let wide = i32(ui.grids[k].geo.width)
+    let sx = rtl ? box.x + wide - seen.x - seen.w : seen.x - box.x
+    let rx = rtl ? box.x + wide - r.x - r.w : r.x - box.x
+    let a = uiGridBox(ref ui, for: clip, at: f64(sx) / f, by: f64(seen.y - box.y) / f, as: f64(seen.w) / f, to: f64(seen.h) / f)
+    let b = uiGridBox(ref ui, for: field, at: f64(rx - sx) / f, by: f64(r.y - seen.y) / f, as: f64(r.w) / f, to: f64(r.h) / f)
+    let c = uiGridEditLift(ref ui, for: field, by: base)
+    return a || b || c
+}
+
+/// Places field `id`'s line so its text stands on the grid's, `base` points down the cell, and does not hop when the
+/// edit opens: a line's baseline is 0.8 down it (`PlatformMeasurer.place`), a field's border 1 point. True when it moved.
+bool uiGridEditLift(ref Ui ui, for NodeId id, by f64 base) uses alloc {
+    let k = ui.fieldAt(id)
+    return false if k < 0 || ui.fields[k].rows.length == 0
+    let row = ui.fields[k].rows[0].id
+    let t = ui.textAt(row)
+    return false if t < 0 || ui.texts[t].lineHeight <= 0.0
+    let was = ui.pipeline.layout.style(row)
+    var s = was
+    s.margin.blockStart = base - 0.8 * ui.texts[t].lineHeight - 1.0
+    return uiGridStyle(ref ui, for: row, to: s, as: was)
+}
+
+/// Gives event `e` for editor `node` of grid `k` to every open editor (R23's several rows): typing, moves and marked
+/// text act at each caret, ⌘C and ⌘X take the selections a line each, ⌘V of as many lines as editors gives each its
+/// own, and ⌘Z takes back the last step where it was one. The pointer stays with its own editor.
+bool uiGridEditAll(ref Ui ui, at i64 k, for NodeId node, from PlatformEvent e, to ref Platform p) uses alloc {
+    let keys = e.kind == .key || e.kind == .text || e.kind == .marked
+    let n = ui.grids[k].edit.live
+    uiGridEditPart(ref ui, at: k) if e.kind == .mouseDown
+    return ui.editOne(node, from: e, to: ref p) if n == 1 || (!keys && e.kind != .tick && e.kind != .focus)
+    var takes = false
+    var undoes = false
+    var redoes = false
+    if e.kind == .key {
+        for c in Bindings.lookup(e.key, for: ui.convention, singleLine: true) {
+            takes = true if c == .copy || c == .cut
+            undoes = true if c == .undo
+            redoes = true if c == .redo
+            if c == .paste {
+                let lines = uiGridEditLines(p.clipboard(primary: false))
+                if lines.length == n {
+                    uiGridEditInsert(ref ui, at: k, by: lines.span, to: ref p)
+                    return true
+                }
+            }
+        }
+    }
+    var chosen = StrBuf(capacity: 64)
+    var any = false
+    if takes {
+        for i in 0..n {
+            let f = ui.fieldAt(ui.grids[k].edit.editors[i].field)
+            chosen.append("\n") if i > 0
+            continue unless ui.fields[f].field.hasSelection
+            any = true
+            chosen.append(ui.fields[f].field.content[ui.fields[f].field.selectionStart..ui.fields[f].field.selectionEnd])
+        }
+        return true if !any
+    }
+    if undoes || redoes {
+        let empty = undoes ? ui.grids[k].edit.undos.length == 0 : ui.grids[k].edit.redos.length == 0
+        return true if empty
+        let step = undoes ? ui.grids[k].edit.undos.removeLast() : ui.grids[k].edit.redos.removeLast()
+        for i in 0..n {
+            let id = ui.grids[k].edit.editors[i].field
+            for s in step {
+                if s == id.slot {
+                    let _ = ui.editOne(id, from: e, to: ref p)
+                }
+            }
+        }
+        if undoes {
+            ui.grids[k].edit.redos.append(move step)
+        } else {
+            ui.grids[k].edit.undos.append(move step)
+        }
+        return true
+    }
+    var used = false
+    let before = uiGridEditSteps(ref ui, at: k)
+    for i in 0..n {
+        let id = ui.grids[k].edit.editors[i].field
+        used = ui.editOne(id, from: e, to: ref p) || used
+    }
+    uiGridEditStep(ref ui, at: k, from: before.span)
+    p.setClipboard(chosen.finish(), primary: false) if takes
+    return used
+}
+
+/// Types `texts` into grid `k`'s editors, one each in their order, as one undo step.
+void uiGridEditInsert(ref Ui ui, at i64 k, by ReadOnlySpan<string> texts, to ref Platform p) uses alloc {
+    uiGridEditPart(ref ui, at: k)
+    let before = uiGridEditSteps(ref ui, at: k)
+    for i in 0..ui.grids[k].edit.live {
+        break if i >= texts.length
+        continue if texts[i] == ""
+        let id = ui.grids[k].edit.editors[i].field
+        let _ = ui.editOne(id, from: PlatformEvent { kind: .text, text: texts[i].copy() }, to: ref p)
+    }
+    uiGridEditStep(ref ui, at: k, from: before.span)
+    uiGridEditPart(ref ui, at: k)
+}
+
+/// Ends the typing under way in every open editor of grid `k`, so they go on sharing their undo steps.
+void uiGridEditPart(ref Ui ui, at i64 k) {
+    for i in 0..ui.grids[k].edit.live {
+        let f = ui.fieldAt(ui.grids[k].edit.editors[i].field)
+        ui.fields[f].field.endTyping()
+    }
+}
+
+/// The undo steps each open editor of grid `k` holds.
+List<i64> uiGridEditSteps(ref Ui ui, at i64 k) uses alloc {
+    var counts = List<i64>()
+    for i in 0..ui.grids[k].edit.live {
+        counts.append(ui.fields[ui.fieldAt(ui.grids[k].edit.editors[i].field)].field.undoCount)
+    }
+    return counts
+}
+
+/// Records which of grid `k`'s editors have a new undo step since `before`.
+void uiGridEditStep(ref Ui ui, at i64 k, from ReadOnlySpan<i64> before) uses alloc {
+    var grew = List<i32>()
+    for i in 0..before.length {
+        let id = ui.grids[k].edit.editors[i].field
+        grew.append(id.slot) if ui.fields[ui.fieldAt(id)].field.undoCount > before[i]
+    }
+    return if grew.length == 0
+    ui.grids[k].edit.undos.append(move grew)
+    ui.grids[k].edit.redos.clear()
+}
+
+/// `text`'s lines, a line break at its end aside.
+List<string> uiGridEditLines(string text) uses alloc {
+    var lines = List<string>()
+    var start = 0
+    let b = text.bytes
+    for i in 0..b.length {
+        continue if b[i] != 10
+        let end = i > start && b[i - 1] == 13 ? i - 1 : i
+        lines.append(text[start..end].copy())
+        start = i + 1
+    }
+    lines.append(text[start..b.length].copy()) if start < b.length
+    return lines
+}
