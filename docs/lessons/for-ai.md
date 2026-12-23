@@ -87,7 +87,7 @@ Rules for this file:
   structs need `@cLayout`; data symbol = `c_void* name` (no `@cName`); no pointer out of the block (BYN1067: use `i64`).
 - A `///` doc comment w/ ``` fences compiles as code: describe API use inline.
 - `close()` on a `Sender` read by `if let` from a field, then dropping the field: "channel sender dropped twice"
-  (0.5.8). Only drop it (`field = null`); that closes the channel.
+  (0.5.8). Keep it in a `List`: `links[0].report.close()`, then `links.clear()`.
 
 ## 2. Build, test, goldens (cap 22)
 
