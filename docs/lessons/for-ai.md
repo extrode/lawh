@@ -12,7 +12,7 @@ Rules for this file:
   the version in the heading.
 - Learned a gotcha? Append one line to the right section.
 
-## 1. Bayān 0.5.7: language and compiler (verified on 0.5.7; cap 38)
+## 1. Bayān 0.5.8: language and compiler (verified on 0.5.8; cap 38)
 
 - Reserved, never a name, local, field, enum case or label:
   `checked out move select fail fails in with context byte long model`.
@@ -86,6 +86,8 @@ Rules for this file:
 - `extern c` takes C types (`c_uchar`, not `u8`: BYN2881); compare `c_long`/`c_ulong` after `i64(…)` (BYN2883); crossing
   structs need `@cLayout`; data symbol = `c_void* name` (no `@cName`); no pointer out of the block (BYN1067: use `i64`).
 - A `///` doc comment w/ ``` fences compiles as code: describe API use inline.
+- `close()` on a `Sender` read by `if let` from a field, then dropping the field: "channel sender dropped twice"
+  (0.5.8). Keep it in a `List`: `links[0].report.close()`, then `links.clear()`.
 
 ## 2. Build, test, goldens (cap 22)
 
@@ -128,6 +130,7 @@ Rules for this file:
   freshness check; `rg 'const [^ "]+: [^ "=]+ = ' tools` finds leftovers.
 - A cancelled `CancelSource` reports cancelled even inside `shield` (seen on 0.5.3): to test a generation check, let the
   older job finish before starting the newer one.
+- `UiTest: over budget` on Windows: check `--jobs` first. Bayān 0.5.8 runs tests in parallel there; `--jobs 1` is ours.
 
 ## 3. Native truth (cap 15)
 

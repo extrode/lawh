@@ -111,6 +111,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Docs: a task's big result, returned in an `Arc`, reaches the UI thread without a copy (`TaskDone`).
 
 ### Changed
+- **Breaking:** Lawh builds with Bayān 0.5.8. The driver's `IHost` is now `IDriverHost`: 0.5.8 has a built-in `IHost`.
 - Text view: two selections that only touch stay two, so replacing every `ab` in `abab` replaces each. A caret touching a
   selection still joins it.
 - Text view: with wrap on, Home, End, ⌘← and ⌘→ go to the ends of the row on screen, not of the whole line.
