@@ -139,6 +139,8 @@ Rules for this file:
   keeps windows off-screen). Bare, ui-check-macos.sh opens windows on the owner's screen.
 - Display asleep or screen locked → scaled clicks (`61.1 10.9` for `100 60`), every check unmet from one test on. `with-screen.sh`
   exits 4 when it happened mid-run; `caffeinate` does not stop a lock. A driver timeout names the tree it read.
+- JXA: a CF dictionary needs `ObjC.castRefToObject` before `deepUnwrap`, or every key reads undefined (the lock check always said
+  unlocked). `driver-check` failing every case with `no window` means a locked screen.
 - AXWindows omits windows on other Spaces: "0 nodes" in a driver timeout = someone switched desktops mid-run. Off-screen
   windows join all Spaces for this. Switches: `log show`, process Dock, "finished animating".
 - Release gates run the suite with `LAWH_OFFSCREEN` set: before a release, run it once under `with-screen.sh --watching`, not only bare.
