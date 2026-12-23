@@ -113,10 +113,15 @@ comptime if Target.os is .macos {
     extern c {
         c_void* kCTFontAttributeName
         c_void* kCTFontCascadeListAttribute
+        c_void* kCTFontFamilyNameAttribute
+        c_void* kCTFontTraitsAttribute
+        c_void* kCTFontWeightTrait
         // CTFont.h: a monospaced font's fallbacks taken from the system UI font (`familyFont`).
         c_void* CTFontCopyDefaultCascadeListForLanguages(c_void* font, c_void*? languages)
         c_void* CTFontCopyFontDescriptor(c_void* font)
         c_void* CTFontDescriptorCreateCopyWithAttributes(c_void* original, c_void* attributes)
+        c_void* CTFontDescriptorCreateWithAttributes(c_void* attributes)
+        c_void*? CTFontDescriptorCreateMatchingFontDescriptor(c_void* descriptor, c_void* mandatory)
         c_void*? CTFontCreateWithFontDescriptor(c_void* descriptor, c_double size, readonly CGAffineTransform*? matrix)
         c_void* kCTTypesetterOptionForcedEmbeddingLevel
         c_void*? CTFontCreateUIFontForLanguage(c_uint type, c_double size, c_void*? language)
@@ -217,6 +222,7 @@ comptime if Target.os is .macos {
         @cName("objc_msgSend") c_void* sendRect(c_void* receiver, c_void* selector, CGRect rect)
         @cName("objc_msgSend") c_void* sendDouble(c_void* receiver, c_void* selector, c_double n)
         @cName("objc_msgSend") void callDouble(c_void* receiver, c_void* selector, c_double n)
+        @cName("objc_msgSend") c_void*? sendFontNamed(c_void* receiver, c_void* selector, c_void* name, c_double size)
         @cName("objc_msgSend") c_void* sendTwoDoubles(c_void* receiver, c_void* selector, c_double a, c_double b)
         @cName("objc_msgSend") void call0(c_void* receiver, c_void* selector)
         @cName("objc_msgSend") void callLong(c_void* receiver, c_void* selector, c_long n)
@@ -1551,42 +1557,81 @@ struct NativeHost : IPlatformHost {
     }
 
     /// The font `shape` uses for `family` at `size` points, made once per family and size and owned by `uiFonts` (not
-    /// retained for the caller): the system UI font for "", `system-ui`, `sans-serif` and `-apple-system`; the system
-    /// monospaced font (`+[NSFont monospacedSystemFontOfSize:weight:]`, SF Mono) for `ui-monospace` and `monospace`;
-    /// else the family by name (CoreText falls back when there is none).
+    /// retained for the caller). `family` is a CSS `font-family` list, a weight before it when that isn't 400 ("600
+    /// Menlo, monospace"): its first installed name, else the system UI font. See `madeFont` for the names.
     i64 familyFont(ref this, string family, at f64 size) uses alloc {
         comptime if Target.os is .macos {
             return systemFont(size) if family == "" || family == "system-ui" || family == "sans-serif" || family == "-apple-system"
             for k in 0..uiSizes.length {
                 return uiFonts[k] if uiSizes[k] == size && uiFamilies[k] == family
             }
-            unsafe because "the created (or retained) font is owned by uiFonts until releaseFonts" {
-                var i64 made = 0
-                if family == "ui-monospace" || family == "monospace" {
+            let weight = Native.fontWeight(family)
+            var i64 made = 0
+            for name in Native.fontNames(family) {
+                made = madeFont(name, by: weight, at: size)
+                break if made != 0
+            }
+            made = madeFont("system-ui", by: weight, at: size) if made == 0
+            uiSizes.append(size)
+            uiFamilies.append(family.copy())
+            uiFonts.append(made)
+            return made
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// A new font (the caller owns it) of one family `name` in the face nearest to CSS weight `weight`; 0 when no such
+    /// family is installed. `system-ui`, `sans-serif` and `-apple-system` are the system UI font, `ui-monospace` and
+    /// `monospace` the system monospaced font (SF Mono), `serif` is Times; a font's own name ("Menlo-Bold") works too.
+    i64 madeFont(ref this, string name, by i64 weight, at f64 size) uses alloc {
+        comptime if Target.os is .macos {
+            let heft = Native.fontHeft(weight)
+            unsafe because "each font returned is retained once for the caller; the rest is released or autoreleased here" {
+                if name == "system-ui" || name == "sans-serif" || name == "-apple-system" {
+                    let f = sendTwoDoubles(objc_getClass(c"NSFont"), sel_registerName(c"systemFontOfSize:weight:"), c_double(size), c_double(heft))
+                    return bitcast<i64>(CFRetain(f))
+                }
+                if name == "ui-monospace" || name == "monospace" {
                     // SF Mono's own fallbacks are monospaced (Arabic falls back to Courier New, letters spaced out on
                     // its cell advance); Xcode sets such text proportionally. So the font cascades to the system UI
                     // font's fallbacks (SF Arabic, PingFang, ...), each shaping at its own advances.
-                    let f = sendTwoDoubles(objc_getClass(c"NSFont"), sel_registerName(c"monospacedSystemFontOfSize:weight:"), c_double(size), c_double(0.0))
-                    let cascade = CTFontCopyDefaultCascadeListForLanguages(bitcast<c_void*>(systemFont(size)), null)
+                    let f = sendTwoDoubles(objc_getClass(c"NSFont"), sel_registerName(c"monospacedSystemFontOfSize:weight:"), c_double(size), c_double(heft))
+                    let sys = sendTwoDoubles(objc_getClass(c"NSFont"), sel_registerName(c"systemFontOfSize:weight:"), c_double(size), c_double(heft))
+                    let cascade = CTFontCopyDefaultCascadeListForLanguages(sys, null)
                     let attrs = bitcast<c_void*>(nativeDictionary())
                     callObjObj(attrs, sel_registerName(c"setObject:forKey:"), cascade, kCTFontCascadeListAttribute)
                     let plain = CTFontCopyFontDescriptor(f)
                     let desc = CTFontDescriptorCreateCopyWithAttributes(plain, attrs)
-                    made = bitcast<i64>(CTFontCreateWithFontDescriptor(desc, c_double(size), null) ?? panic("kit.platform.shapeRun: no monospaced font"))
+                    let made = bitcast<i64>(CTFontCreateWithFontDescriptor(desc, c_double(size), null) ?? panic("kit.platform.shapeRun: no monospaced font"))
                     CFRelease(desc)
                     CFRelease(plain)
                     call0(attrs, sel_registerName(c"release"))
                     CFRelease(cascade)
-                } else {
-                    let name = bitcast<c_void*>(nativeString(family))
-                    made = bitcast<i64>(CTFontCreateWithName(name, c_double(size), null) ?? panic("kit.platform.shapeRun: no font"))
-                    CFRelease(name)
+                    return made
                 }
-                uiSizes.append(size)
-                uiFamilies.append(family)
-                uiFonts.append(made)
+                // The family's face nearest to the weight: CoreText matches only descriptors of that family.
+                let text = bitcast<c_void*>(nativeString(name == "serif" ? "Times" : name))
+                let traits = bitcast<c_void*>(nativeDictionary())
+                callObjObj(traits, sel_registerName(c"setObject:forKey:"), sendDouble(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithDouble:"), c_double(heft)), kCTFontWeightTrait)
+                let attrs = bitcast<c_void*>(nativeDictionary())
+                callObjObj(attrs, sel_registerName(c"setObject:forKey:"), text, kCTFontFamilyNameAttribute)
+                callObjObj(attrs, sel_registerName(c"setObject:forKey:"), traits, kCTFontTraitsAttribute)
+                let wanted = CTFontDescriptorCreateWithAttributes(attrs)
+                let must = sendForObj(objc_getClass(c"NSSet"), sel_registerName(c"setWithObject:"), kCTFontFamilyNameAttribute) ?? panic("kit.platform.shapeRun: no set")
+                var i64 made = 0
+                if let found = CTFontDescriptorCreateMatchingFontDescriptor(wanted, must) {
+                    made = bitcast<i64>(CTFontCreateWithFontDescriptor(found, c_double(size), null) ?? panic("kit.platform.shapeRun: no font"))
+                    CFRelease(found)
+                } else if let named = sendFontNamed(objc_getClass(c"NSFont"), sel_registerName(c"fontWithName:size:"), text, c_double(size)) {
+                    made = bitcast<i64>(CFRetain(named))
+                }
+                CFRelease(wanted)
+                call0(attrs, sel_registerName(c"release"))
+                call0(traits, sel_registerName(c"release"))
+                CFRelease(text)
+                return made
             }
-            return uiFonts[uiFonts.length - 1]
         } else {
             panic("kit.platform.macos: macOS only")
         }
