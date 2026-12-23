@@ -661,6 +661,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   from `ui.gridDotColors`: tags). They go into the band's rects and batched runs like text (plan "Rendering"), are
   inside the cell so R7 holds (text is cut shorter to leave room), and cost no `text` call. AX: the icon and dots
   are not read; the app's `text` stays the cell's value.
+  Built so far (2026-12-23): `CellStyle.busy`, the spinner's three dots (4 pt, 4 apart) where an empty text would be,
+  else at the end edge with the text cut to leave them room; one step per 250 ms wake, damaging the dots alone, no
+  `text` call, no wake while no busy cell is in view or motion is reduced. Not in `.icons` mode.
 - R55 **A growing column.** At most one visible column with `grow = true` takes the grid's width left over by the
   others (never below its `minWidth`; the grid scrolls sideways when the others fill it). Resizing the window
   resizes it alone; a user drag of its divider turns `grow` off for that column (Finder's name column). Each step

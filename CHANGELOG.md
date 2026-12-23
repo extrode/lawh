@@ -46,6 +46,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- **A spinner in a grid cell**: `CellStyle.busy` draws the three dots in the cell, in place of an empty text or at the
+  end beside one. Only the dots are drawn again at each step, and a cell out of view asks for nothing.
 - `uiFrame(ref ui, to:, as: ref app)` draws lists and grids in one frame when one struct gives both rows and cells; two
   frames a turn drew, presented and published the accessibility tree twice (reported by Dalil).
 - An ⌥⇧-drag in `ui.textView` selects a rectangle: one selection per display row, and the earlier ones go. An ⌥-drag,
