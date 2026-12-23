@@ -532,7 +532,7 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   selection (Dalil: the name without its extension).
 - R22 **Commit and cancel.** Return commits and keeps the active cell (`.rows`) or moves down (`.cells`); Tab commits
   and moves right; clicking elsewhere commits; Esc cancels. Commit posts `editCommit`; the app writes and calls
-  `cellsChanged`, or calls `beginEdit` again to refuse. Cancel changes nothing and returns focus to the cell (L042).
+  `cellsChanged`, or calls `refuseEdit` to have the editor back with its text, caret and undo. Cancel changes nothing and returns focus to the cell (L042).
   Commit to drawn frame ≤ 10 ms.
 - R23 **Editor lifetime.** The editor moves with its cell on vertical and horizontal scroll, every frame, clipped to
   the body band; scrolled out of view it stays live and keeps its text, caret and marked text. When its row is
@@ -546,10 +546,14 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   and before 1.5 s, with the pointer still (Finder's rule; a double click activates instead). `editBegin` lets the
   app select the stem (have). Return commits and keeps the row; Esc cancels (L042); **Tab and ⇧Tab commit and post
   `editNext`**, and the app begins the next or previous row's edit with `beginEdit` (Finder's Tab-to-next-name), so
-  a run of renames needs no mouse. A refused commit keeps the editor open with its text, and
-  `ui.setEditInvalid(grid, true)` gives it the `:invalid` look (`::part(editor):invalid`) until the next keystroke.
+  a run of renames needs no mouse. A refused commit (`ui.refuseEdit`) brings the editor back with its text
+  and the class `invalid` until the next change.
   Commit to drawn frame ≤ 10 ms (R22) **including** the re-sort of the renamed row when the grid is sorted by name
   (R48, R58): the row moves to its new place and stays selected and revealed.
+- R51a **Several rows at once.** `ui.beginEdits(grid, at: rows, for: col)` opens a field on each row (256 at most), each
+  with its own selected range. What is typed, deleted, pasted and undone goes to all, each at its own caret; copying
+  gives a line per row, and pasting as many lines gives each row its own. `ui.insertEdits` inserts a text per row
+  (a counter). `ui.editTexts` gives every row's text, after a commit too. One commit, refusal or cancel is for all.
 - R52 **Preview column and proposed looks (grid APIs for batch rename).** Nothing here is rename-specific; it is
   what a live preview over a large selection needs:
   - **A column the app adds and removes** with `setColumns` (Dalil: "New name" after Name), whose cells the app

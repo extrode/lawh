@@ -53,6 +53,9 @@ struct UiText {
     /// The font size and line height (points) it was last shaped at.
     f64 size = 0.0
     f64 lineHeight = 0.0
+    /// A size (points, 0 for none) and font (`uiFont`) that stand in for the computed ones: a cell editor's, its grid's.
+    f64 ownSize = 0.0
+    string ownFont = ""
     /// The computed `font-family` it was last shaped in.
     string family = ""
     /// The computed `font-weight`, and the shaper's font made of the two (`uiFont`).
@@ -309,6 +312,8 @@ public struct Ui {
     NodeId? overRing = null
     /// The window lost the keyboard (a `focus out` event, until `focus in`): no ring shows and no field has its caret.
     bool windowOut = false
+    /// When the window last took focus (`Platform.seconds`), -1 before it did.
+    f64 focusedAt = -1.0
     /// The trackpad gesture under way, for a two-finger swipe between pages.
     UiSwipe swipe = UiSwipe {}
     /// The rings' `focus` colour, read while a ring has no class `on-accent` (`ringClass`).
@@ -993,7 +998,8 @@ public struct Ui {
     }
 
     /// Tells grid `grid` its rows were reordered or filtered (R18, R20): every cell is new, the window is asked again
-    /// and the bands are damaged whole. The selection stays by view index.
+    /// and the bands are damaged whole. The selection stays by view index. An open cell editor is cancelled at the next
+    /// frame unless `moveEdits` says where its rows went.
     public void gridReset(ref this, NodeId grid) {
         let k = gridAt(grid)
         return if k < 0
@@ -1003,6 +1009,7 @@ public struct Ui {
         grids[k].groupNavPending = true
         grids[k].whole = true
         grids[k].dirty = true
+        grids[k].edit.lost = grids[k].edit.live > 0
     }
 
     /// Scrolls grid `grid` on the next frame the least that shows view row `cell.row`, model column `cell.col` (a
@@ -1105,6 +1112,133 @@ public struct Ui {
         grids[k].dirty = true
         let a = grids[k].selection.active
         grids[k].reveal = GridCell { row: a.row, col: (grids[k].mode == .rows || grids[k].mode == .icons) ? i64(-1) : a.col } if a.row >= 0
+    }
+
+    /// Lets `.rows` or `.icons` grid `grid` edit model column `col` in place (spec 017 R51): Return, F2 and a second
+    /// click on the only selected row's cell open a text field over it, where `ICells.editable` says so; -1 (the
+    /// default) for none. The events, from the grid, with x the view row and y the model column: `editBegin` (`text`
+    /// the cell's), `editChange` (each change, `text` so far), `editCommit` (Return, Tab, a press elsewhere or focus
+    /// leaving; `text` the new one, which the app writes and tells with `cellsChanged`, or refuses with `refuseEdit`)
+    /// and `editCancel` (Esc, or the row went). Tab and ⇧Tab also post `editNext`, `text` `next` or `previous`: begin
+    /// the neighbour's with `beginEdit`.
+    public void setEditColumn(ref this, NodeId grid, to i64 col) {
+        let k = gridAt(grid)
+        return if k < 0
+        grids[k].edit.column = col
+    }
+
+    /// Lets `.cells` grid `grid` edit its active cell in place (spec 017 R21): Return, F2, a double click, or typing,
+    /// which replaces the text; the events are `setEditColumn`'s. After a commit Return moves down, Tab and ⇧Tab to the
+    /// next and previous column. Off by default.
+    public void setCellEditing(ref this, NodeId grid, to bool on) {
+        let k = gridAt(grid)
+        return if k < 0
+        grids[k].edit.cells = on
+    }
+
+    /// Edits the cell at view row `cell.row`, model column `cell.col` of grid `grid` from the next frame, where
+    /// `ICells.editable` lets it: its text selected, the cell scrolled into view. An edit still open is committed.
+    public void beginEdit(ref this, NodeId grid, at GridCell cell) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0
+        uiGridEditOne(ref this, at: k, for: cell.col, by: cell.row, as: "", falls: false)
+    }
+
+    /// `beginEdit` for several rows of model column `col` at once, each with its own selected bytes: a field opens over
+    /// each and what is typed goes into all of them, as are the arrows, ⌫, ⌘C, ⌘V and ⌘Z. The first `gridEditMax`
+    /// editable rows are taken. One `editCommit` ends it, for the row that has focus: read all with `editTexts`.
+    public void beginEdits(ref this, NodeId grid, at move List<GridEditRow> rows, for i64 col) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0
+        uiGridEditAsk(ref this, at: k, for: col, by: move rows, as: "", falls: false)
+    }
+
+    /// The texts in grid `grid`'s open editors, in the order they were given; after `editCommit`, the committed ones
+    /// until the next edit. Empty after a cancel.
+    public List<GridEditText> editTexts(ref this, NodeId grid) uses alloc {
+        var found = List<GridEditText>()
+        let k = gridAt(grid)
+        return found if k < 0
+        let n = grids[k].edit.live > 0 ? grids[k].edit.live : grids[k].edit.done
+        for i in 0..n {
+            found.append(GridEditText { row: grids[k].edit.editors[i].row, col: grids[k].edit.col, text: uiGridEditText(ref this, at: k, for: i) })
+        }
+        return found
+    }
+
+    /// The cell being edited in grid `grid` (view row, model column), the focused one of several; null for none.
+    public GridCell? editedCell(ref this, NodeId grid) {
+        let k = gridAt(grid)
+        return null if k < 0 || grids[k].edit.live == 0
+        return GridCell { row: grids[k].edit.editors[grids[k].edit.main].row, col: grids[k].edit.col }
+    }
+
+    /// Selects bytes `from` to `until` (UTF-8 offsets) in each of grid `grid`'s open editors, as `selectRange` does:
+    /// the answer to `editBegin` (a file's name without its extension). Nothing once the text was changed: typing that
+    /// began the edit is not selected again.
+    public void selectEdit(ref this, NodeId grid, from i64 from, until i64 until) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0 || grids[k].edit.changed
+        for i in 0..grids[k].edit.live {
+            selectRange(grids[k].edit.editors[i].field, from: from, until: until)
+        }
+    }
+
+    /// Types `texts` into grid `grid`'s open editors, one each in the order of `editTexts` (numbers, dates), as one
+    /// undo step.
+    public void insertEdits(ref this, NodeId grid, by ReadOnlySpan<string> texts, to ref Platform p) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0
+        uiGridEditInsert(ref this, at: k, by: texts, to: ref p)
+    }
+
+    /// Commits grid `grid`'s open edit, posting `editCommit`; nothing when none is open.
+    public void commitEdit(ref this, NodeId grid, to ref Platform p) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0
+        uiGridEditCommit(ref this, at: k, to: ref p)
+    }
+
+    /// Cancels grid `grid`'s open edit, posting `editCancel`; nothing when none is open.
+    public void cancelEdit(ref this, NodeId grid, to ref Platform p) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0
+        uiGridEditCancel(ref this, at: k, to: ref p)
+    }
+
+    /// Refuses the edit just committed: its editors open again with their texts, carets and undo steps, and look
+    /// invalid (`.cell-editor.invalid`) until the next change. Call it for `editCommit`, before another edit begins.
+    public void refuseEdit(ref this, NodeId grid) uses alloc {
+        let k = gridAt(grid)
+        return if k < 0 || grids[k].edit.live > 0 || grids[k].edit.done == 0
+        grids[k].edit.live = grids[k].edit.done
+        grids[k].edit.done = 0
+        for i in 0..grids[k].edit.live {
+            setClass(grids[k].edit.editors[i].clip, as: "open", to: true)
+            setClass(grids[k].edit.editors[i].field, as: "invalid", to: true)
+        }
+        let m = grids[k].edit.main
+        focus(grids[k].edit.editors[m].field, by: false)
+        uiGridEditCarets(ref this, at: k)
+        let d = uiGridDisplay(ref this, at: k, for: grids[k].edit.col)
+        if grids[k].mode == .cells && grids[k].edit.editors[m].row >= 0 && d >= 0 {
+            let g = uiGridShape(ref this, at: k)
+            let cell = GridCell { row: grids[k].edit.editors[m].row, col: d }
+            let _ = GridSelect.click(ref grids[k].selection, at: cell, for: g)
+        }
+        grids[k].dirty = true
+        scrollDirty = true
+    }
+
+    /// After `gridReset`, before the next frame: the view row each of grid `grid`'s open editors is on now, in the
+    /// order of `editTexts`; -1 closes one whose row went. The edit goes on instead of being cancelled.
+    public void moveEdits(ref this, NodeId grid, to ReadOnlySpan<i64> rows) {
+        let k = gridAt(grid)
+        return if k < 0
+        for i in 0..grids[k].edit.live {
+            grids[k].edit.editors[i].row = i < rows.length ? rows[i] : i64(-1)
+        }
+        grids[k].edit.lost = false
     }
 
     /// Toggles view row `row` of `.rows` grid `grid` in its selection, making it the active row (R57: the app maps
@@ -2168,24 +2302,41 @@ public struct Ui {
         }
     }
 
+    /// Gives field or area `node` a new text, its caret at the end and no undo steps, though the text be the same.
+    void refill(ref this, NodeId node, to string text) uses alloc {
+        let k = fieldAt(node)
+        return if k < 0
+        let focused = fields[k].field.focused
+        let c = fields[k].field.convention
+        var f = fields[k].field.singleLine ? uiFieldMake(text, for: c) : uiAreaMake(text, for: c)
+        f.focused = focused
+        f.pageLines = fields[k].field.pageLines
+        f.setArrowStyle(to: fields[k].field.arrowStyle)
+        // The revision goes on from the old content's, so it never goes down.
+        f.revision = fields[k].field.revision + 1
+        fields[k].field = move f
+        for i in 0..fields[k].rows.length {
+            fields[k].rows[i].shown = -1
+        }
+        syncRows(k)
+        table.invalidate(node, by: .content) catch {}
+    }
+
+    /// Shows single-line field `node`'s text in `font` (`uiFont`) at `size` points, whatever its style says.
+    void setFieldFont(ref this, NodeId node, to string font, by f64 size) uses alloc {
+        let k = fieldAt(node)
+        return if k < 0 || fields[k].rows.length == 0
+        let t = textAt(fields[k].rows[0].id)
+        return if t < 0 || (texts[t].ownSize == size && texts[t].ownFont == font)
+        texts[t].ownSize = size
+        texts[t].ownFont = font.copy()
+        texts[t].changed = true
+    }
+
     void setWords(ref this, NodeId node, to string text) uses alloc {
         let k = fieldAt(node)
         if k >= 0 {
-            return if fields[k].field.content == text
-            let focused = fields[k].field.focused
-            let c = fields[k].field.convention
-            var f = fields[k].field.singleLine ? uiFieldMake(text, for: c) : uiAreaMake(text, for: c)
-            f.focused = focused
-            f.pageLines = fields[k].field.pageLines
-            f.setArrowStyle(to: fields[k].field.arrowStyle)
-            // The revision goes on from the old content's, so it never goes down.
-            f.revision = fields[k].field.revision + 1
-            fields[k].field = move f
-            for i in 0..fields[k].rows.length {
-                fields[k].rows[i].shown = -1
-            }
-            syncRows(k)
-            table.invalidate(node, by: .content) catch {}
+            refill(node, to: text) if fields[k].field.content != text
             return
         }
         for i in 0..texts.length {
@@ -3381,6 +3532,13 @@ public struct Ui {
     /// area's pooled rows follow the lines the edit moved, and it scrolls to the caret's line when the caret or the
     /// text changed.
     bool edit(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+        let g = grids.length > 0 ? uiGridOfEditor(ref this, by: n) : i64(-1)
+        return uiGridEditAll(ref this, at: g, for: n, from: e, to: ref p) if g >= 0
+        return editOne(n, from: e, to: ref p)
+    }
+
+    /// `edit` for `n` alone. A cell editor's change is its grid's `editChange`, from the focused one.
+    bool editOne(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
         let k = fieldAt(n)
         return false if k < 0
         let before = fields[k].field.revision
@@ -3391,7 +3549,14 @@ public struct Ui {
         if fields[k].field.revision != before {
             shiftLines(k, from: lines, by: fields[k].field.revision - before)
             syncRows(k)
-            Ui.post("change", from: n, to: ref p)
+            let g = grids.length > 0 ? uiGridOfEditor(ref this, by: n) : i64(-1)
+            if g < 0 {
+                Ui.post("change", from: n, to: ref p)
+            } else {
+                setClass(n, as: "invalid", to: false)
+                grids[g].edit.changed = true
+                uiGridEditPost(ref this, at: g, for: "editChange", by: text(n).copy(), to: ref p) if uiSame(focused, as: n)
+            }
         }
         if fields[k].field.revision != before || fields[k].field.caret != caret || fields[k].field.anchor != anchor {
             follow(k)
@@ -3541,6 +3706,7 @@ public struct Ui {
         return true if routeOverlay(e, to: ref p)
         return true if routeCanvas(e, to: ref p)
         return true if tabBars.length > 0 && uiTabRoute(ref this, from: e, to: ref p)
+        return true if grids.length > 0 && uiGridEditRoute(ref this, from: e, to: ref p)
         if e.kind == .resize {
             width = e.x
             height = e.y
@@ -3592,6 +3758,7 @@ public struct Ui {
             }
         } else if e.kind == .focus {
             windowOut = e.key == "out"
+            focusedAt = p.seconds() if !windowOut
             uiGridPressCancel(ref this) if windowOut
             if let n = focused {
                 let _ = edit(n, from: e, to: ref p)
@@ -4978,7 +5145,10 @@ public struct Ui {
             let b = barAt(c)
             continue if b < 0
             return false if table.flag(.disabled, for: c) catch true
-            focus(bars[b].view ?? c, by: false)
+            let owner = bars[b].view ?? c
+            // A grid's bar scrolls under an open cell editor, which keeps focus.
+            let k = uiGridOfEditor(ref this, by: focused)
+            focus(owner, by: false) if k < 0 || grids[k].id != owner
             let pos = along(b, at: e)
             if uiSame(hit, as: bars[b].thumb) {
                 dragging = b
@@ -5938,7 +6108,8 @@ public struct Ui {
         var moved = false
         for i in 0..texts.length {
             let t = pipeline.styler.computed(texts[i].id).text
-            let size = t.fontSize > 0.0 ? t.fontSize : 15.0
+            let own = texts[i].ownSize > 0.0
+            let size = own ? texts[i].ownSize : (t.fontSize > 0.0 ? t.fontSize : 15.0)
             let lh = uiLineHeight(t.lineHeight, at: size)
             let nowrap = t.whiteSpace == .noWrap
             let how = texts[i].truncate ?? (nowrap && t.textOverflow == .ellipsis ? Truncation.end : Truncation.none)
@@ -5951,7 +6122,7 @@ public struct Ui {
                 texts[i].family = t.fontFamily.copy()
                 texts[i].weight = t.fontWeight
             }
-            let family = texts[i].font
+            let family = own ? texts[i].ownFont : texts[i].font
             let o = TextOptions { ellipsis: ellipsis, nowrap: nowrap }
             if texts[i].shaped {
                 measurer.reshape(texts[i].paragraph, to: texts[i].content, through: ref p, at: size, by: lh, options: o, family: family)
