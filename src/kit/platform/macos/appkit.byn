@@ -595,6 +595,9 @@ struct NativeHost : IPlatformHost {
     i64 damageBad = 0
     /// The window's way into full screen, while on it.
     FullScreenTurn turning = FullScreenTurn {}
+    /// The content runs under the title bar (title-bar.byn), and the title bar as last read out of full screen.
+    bool underTitle = false
+    PlatformTitleBar titled = PlatformTitleBar {}
     /// When `liveOpen` began (`nativeUptime`): a program that draws nothing for 0.2 s no longer holds the window back.
     f64 liveSince = 0.0
     /// The bounds of the screens' visible frames at the grab: the grabbed edges stop there (`Native.keptOnScreen`).
@@ -634,9 +637,9 @@ struct NativeHost : IPlatformHost {
 
     /// A window for the `--driver` test channel: shown but never active, as a driven one, with `ready <pid>
     /// <window-number>` written once it is up.
-    static NativeHost listening(string title, at f64 width, by f64 height) uses alloc {
+    static NativeHost listening(string title, at f64 width, by f64 height, bool underTitle = false) uses alloc {
         comptime if Target.os is .macos {
-            var h = NativeHost.make(title, at: width, by: height, front: false)
+            var h = NativeHost.make(title, at: width, by: height, front: false, underTitle: underTitle)
             h.channel.on = true
             unsafe because "window is this host's live NSWindow; getpid cannot fail" {
                 let number = i64(sendForLong(bitcast<c_void*>(h.window), sel_registerName(c"windowNumber")))
@@ -851,16 +854,16 @@ struct NativeHost : IPlatformHost {
     }
 
     /// A window `width` by `height` points titled `title`, shown and active.
-    static NativeHost opened(string title, at f64 width, by f64 height, PlatformPoint? origin = null) uses alloc {
-        return NativeHost.make(title, at: width, by: height, front: true, origin: origin)
+    static NativeHost opened(string title, at f64 width, by f64 height, PlatformPoint? origin = null, bool underTitle = false) uses alloc {
+        return NativeHost.make(title, at: width, by: height, front: true, origin: origin, underTitle: underTitle)
     }
 
     /// A window driven by `script` (event lines): shown but not made active, so typing goes on to the app in front;
     /// the script's events go to this app's own queue. After the script the last frame is written to `png` (when
     /// not "") and the window closes.
-    static NativeHost scripted(move List<string> script, to string png, for string title, at f64 width, by f64 height) uses alloc {
+    static NativeHost scripted(move List<string> script, to string png, for string title, at f64 width, by f64 height, bool underTitle = false) uses alloc {
         comptime if Target.os is .macos {
-            var h = NativeHost.make(title, at: width, by: height, front: false)
+            var h = NativeHost.make(title, at: width, by: height, front: false, underTitle: underTitle)
             h.driven = true
             h.askedWidth = width
             h.askedHeight = height
@@ -877,7 +880,7 @@ struct NativeHost : IPlatformHost {
         }
     }
 
-    static NativeHost make(string title, at f64 width, by f64 height, bool front, PlatformPoint? origin = null) uses alloc {
+    static NativeHost make(string title, at f64 width, by f64 height, bool front, PlatformPoint? origin = null, bool underTitle = false) uses alloc {
         comptime if Target.os is .macos {
             var h = NativeHost.none()
             unsafe because "AppKit objects created once and kept for the program's life; the pool drains what launching autoreleases" {
@@ -897,8 +900,10 @@ struct NativeHost : IPlatformHost {
                 call0(app, sel_registerName(c"finishLaunching"))
                 let rect = CGRect { x: 0.0, y: 0.0, w: width, h: height }
                 let alloc = send0(bitcast<c_void*>(windowClass(offscreen: h.offscreen)), sel_registerName(c"alloc"))
-                let window = sendInit(alloc, sel_registerName(c"initWithContentRect:styleMask:backing:defer:"), rect, style: c_ulong(windowStyle), backing: c_ulong(backingBuffered), lazily: false)
+                let window = sendInit(alloc, sel_registerName(c"initWithContentRect:styleMask:backing:defer:"), rect, style: c_ulong(underTitle ? windowStyle | styleFullContent : windowStyle), backing: c_ulong(backingBuffered), lazily: false)
                 callBool(window, sel_registerName(c"setReleasedWhenClosed:"), flag: false)
+                h.underTitle = underTitle
+                clearTitle(bitcast<i64>(window)) if underTitle
                 // A driven window takes no moves: the real pointer passing over it would add events the script did not.
                 callBool(window, sel_registerName(c"setAcceptsMouseMovedEvents:"), flag: front)
                 let name = bitcast<c_void*>(nativeString(title))
@@ -2408,6 +2413,11 @@ struct NativeHost : IPlatformHost {
                 }
                 pointerIn = true if moved
                 let at = inside
+                if underTitle && !driven && (down || up) {
+                    // The title bar's own buttons had this press (`sendEvent:`): the content under them does not.
+                    let b = titleBar().buttons
+                    return null if at.x >= b.x && at.x < b.x + b.w && at.y >= b.y && at.y < b.y + b.h
+                }
                 let flags = u64(sendForUlong(event, sel_registerName(c"modifierFlags")))
                 let stamped = i64(f64(sendForDouble(event, sel_registerName(c"timestamp"))) * 1e9)
                 if scroll {
@@ -3030,6 +3040,25 @@ struct NativeHost : IPlatformHost {
 
     public void setOpacity(ref this, f64 alpha) {
         WindowFrames.setOpacity(window, as: alpha)
+    }
+
+    /// `Platform.titleBar`: in full screen nothing covers the content, from the frame drawn for entering it until the one
+    /// drawn for leaving.
+    public PlatformTitleBar titleBar(ref this) {
+        return PlatformTitleBar {} if !underTitle || window == 0
+        let turns = turning.active()
+        return PlatformTitleBar {} if turns ? !turning.leaving : isFullScreen(window)
+        // Leaving, the window still has the full screen's: the last one read is the one to come.
+        titled = readTitleBar(window) if !turns || titled.height <= 0.0
+        return titled
+    }
+
+    public void moveWindow(ref this) uses alloc {
+        moveByEvent(app, for: window) if !driven && !channel.on && !offscreen
+    }
+
+    public void zoomWindow(ref this) uses alloc {
+        titleDoubleClick(window) if !driven && !channel.on && !offscreen
     }
 
     /// The size the program draws at: the window's content, or the full-screen size it is about to have.

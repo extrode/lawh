@@ -24,10 +24,14 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - A label with an underlined or filled run (`ui.setSpans`) kept old letters on screen when its text changed.
 - An app with a task running took 250 turns a second though nothing happened. It now takes one when something happens, or
   every 50 ms (`UiLoop.busyTurnMs`) with a `tick`; `busyCapMs` only runs the waiting fibers.
+- A label or a checkbox's inner part made in a removed control's place was still a Tab stop.
 - A node made in a removed canvas's place still counted as a canvas, and a canvas's new size reached the scroll range a
   frame late.
 
 ### Added
+- Content under the title bar (macOS): `PlatformOptions.contentUnderTitle`; `Platform.titleBar()` gives the height covered and
+  the box of the window's buttons, all 0 in full screen; `ui.setWindowDrag(node)` moves the window from a node, and a double
+  click does what the user set for title bars. Controls in it keep their presses. Demo: `demo/title-bar/`.
 - `table::part(cursor)` sets how a row grid marks its active row while it is not selected: a fill, a width per side
   (`border-inline-start-width: 3px` alone makes a bar), a color and corners. The default is a frame 1 point wide, as Retina
   screens showed before, and now light enough to see in dark mode.
