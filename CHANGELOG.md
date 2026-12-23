@@ -54,6 +54,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   a text view, for an app's own keys, menu or palette.
 - `ui.textBox(view, at: offset)`: where a place in a text view is on screen, and its row's direction, for completions or a
   hover card.
+- `ui.textOffset(view, at: x, by: y)`: the other way round, the place of the letter under a point; null off the text.
+- macOS: changing the window's title, its unsaved mark or a menu item's state no longer keeps memory each time, and a menu
+  bar set again builds only the menu that changed, or none.
 - `ui.setTabWidth(view, to: 2)` sets a text view's tab width, 1 to 16 spaces.
 - `ui.setPointer(node, to: .hand)` shows a pointer shape over a node; `PointerShape.hand` is new.
 - `Platform.chooseFile(save: false, folders: true)` lets the open panel take folders too.
