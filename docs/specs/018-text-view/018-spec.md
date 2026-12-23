@@ -395,6 +395,13 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   - Folding keeps the line at the top in place, or its fold's first line. Line ↔ row is O(log folds), nothing else read.
   - Not done: a fold column shown on hover only, a caret move or find that opens a fold by itself (the app's to do).
 
+- R27a **Blank rows.** `ui.setGaps(view, to: gaps)` puts `rows` blank rows under line `after` (`-1`: above the first), for
+  texts side by side. Drawn empty: no number, no mark, no selection fill, no caret; a press on one is a press on the line
+  above it. They count in the scroll range, reveals and `ui.scrollOffset`, not in the text, copies or AXValue. The view
+  keeps each under its line through edits; gaps opening above the top line don't move it. In a folded range they are
+  hidden; under its last line they show. A line's gap is rows after its own (`TextScrollAnchor.row`); those above the
+  text are negative rows of line 0. Lookups are O(log gaps).
+
 ### Scrolling
 - R28 **Scroll input.** Wheel (line deltas), trackpad (precise deltas) with the OS's momentum phase forwarded by
   the host (new: `PlatformEvent` scroll phase and momentum phase), rubber-banding at the ends as NSScrollView,

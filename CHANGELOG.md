@@ -12,6 +12,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- Gutter numbers and marks stood a row off below a line with composed text that had wrapped to more rows.
 - A grid's marquee shows over the rows it selects: it had their colour, and seemed to run under them (patch by Dalil).
 - The first overlay a window opened took room from the root's other children for part of a frame: a grid beside it
   could get a scroll bar it didn't need, and keep it (found by Midad).
@@ -49,6 +50,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- Blank rows between a text view's lines, or above the first: `ui.setGaps(view, to: [TextGap { after:, rows: }])`, so two
+  texts side by side stay level. No numbers, no carets, and the text is untouched (asked by Midad).
 - Folds in `ui.textView`: `ui.setFolding(view, on: true)`, the app's ranges from `ITextDecorations.folds`, a chevron in
   the gutter and a `…` box on a folded line, both posting `foldToggle`, and `ui.foldsChanged`. Hidden lines take no room
   and carets pass them; line numbers, marks, events and accessibility keep the text's own lines (asked by Midad).
