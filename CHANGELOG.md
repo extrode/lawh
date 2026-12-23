@@ -24,6 +24,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - A label with an underlined or filled run (`ui.setSpans`) kept old letters on screen when its text changed.
 - An app with a task running took 250 turns a second though nothing happened. It now takes one when something happens, or
   every 50 ms (`UiLoop.busyTurnMs`) with a `tick`; `busyCapMs` only runs the waiting fibers.
+- A label or a checkbox's inner part made in a removed control's place was still a Tab stop.
 - A node made in a removed canvas's place still counted as a canvas, and a canvas's new size reached the scroll range a
   frame late.
 

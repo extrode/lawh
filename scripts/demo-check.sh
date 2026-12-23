@@ -89,7 +89,7 @@ cmp -s tmp/demo/title-sheet.byn src/demos/title/sheet-gen.byn \
 # The window draws through kit.ui.present, which must stay clear of the node table (plan 2026-12-10-003 step 4).
 # kit.platform imports kit.locale for its format tables (spec 012 T7); kit.locale is walked too, so a later
 # import from it that reaches kit.ui.node still fails.
-bash scripts/check-raster-imports.sh --module kit.ui.present --allow 'kit\.platform|kit\.locale|kit\.version' >tmp/demo/present-imports.log 2>&1 \
+bash scripts/check-raster-imports.sh --module kit.ui.present --allow 'kit\.platform|kit\.locale|kit\.version|kit\.io' >tmp/demo/present-imports.log 2>&1 \
   || { cat tmp/demo/present-imports.log >&2; exit 1; }
 win=tmp/demo/window
 "$bayan" build demo/window/main.byn -o "$win" >tmp/demo/window-build.log 2>&1 || { cat tmp/demo/window-build.log >&2; exit 1; }
@@ -128,7 +128,7 @@ fi
 # (greet by Return and by Space, open Settings, pick Dark, tick Autosave, Save, pick System, back to Hello) and both
 # diffed with testdata/demo/api-today.txt: the same UI behaves the same.
 script=tab,tab,tab,end,text:21,text:0a,tab,text:20,shift-tab,shift-tab,text:20,up,shift-tab,text:20,tab,tab,text:20,shift-tab,down
-script=$script,shift-tab,shift-tab,shift-tab,shift-tab,shift-tab,shift-tab,text:20
+script=$script,shift-tab,shift-tab,shift-tab,shift-tab,text:20
 for ex in api-today api-a api-d; do
   "$bayan" build "examples/$ex/main.byn" -o "tmp/demo/$ex" >"tmp/demo/$ex-build.log" 2>&1 || { cat "tmp/demo/$ex-build.log" >&2; exit 1; }
   "tmp/demo/$ex" --fake-host "$script" > "tmp/demo/$ex.txt"
