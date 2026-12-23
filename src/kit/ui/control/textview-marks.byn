@@ -37,6 +37,18 @@ struct TextMarkLine {
     List<TextMarkRun> boxes = List<TextMarkRun>()
 }
 
+/// A laid line's gutter marks (R26): the look of its bar and of the wedge at its top edge, and, on the text's last line,
+/// of the wedge under it; -1 for none. Kept by the line's range, as `TextMarkLine`, so an edit above moves nothing.
+struct TextBarLine {
+    i64 line
+    i64 start
+    i64 until
+    bool stale = false
+    i32 bar = -1
+    i32 above = -1
+    i32 below = -1
+}
+
 /// A stretch of a row's clusters `[x0, x1)` under range `run`.
 struct TextMarkSpan {
     f64 x0
@@ -47,6 +59,8 @@ struct TextMarkSpan {
 /// A text view's kept decorations, one entry per laid line in text order after `refresh`.
 struct TextMarks {
     List<TextMarkLine> lines = List<TextMarkLine>()
+    /// The laid lines' gutter marks, in text order; none while the gutter is hidden.
+    List<TextBarLine> bars = List<TextBarLine>()
     u64 revision = 0
     /// Lines asked so far.
     i64 asked = 0
@@ -62,6 +76,9 @@ struct TextMarks {
         for i in 0..lines.length {
             lines[i].stale = true if (lines[i].start < end || lines[i].start == start) && lines[i].until >= start
         }
+        for i in 0..bars.length {
+            bars[i].stale = true if (bars[i].start < end || bars[i].start == start) && bars[i].until >= start
+        }
     }
 
     /// Asks again for every line.
@@ -69,11 +86,14 @@ struct TextMarks {
         for i in 0..lines.length {
             lines[i].stale = true
         }
+        for i in 0..bars.length {
+            bars[i].stale = true
+        }
     }
 
     /// Shifts every kept range through `changes` (R21).
     void shift(ref this, by ReadOnlySpan<TextChange> changes) uses alloc {
-        return if lines.length == 0 || changes.length == 0
+        return if (lines.length == 0 && bars.length == 0) || changes.length == 0
         if !TextSelections.isOrdered(changes) {
             expireAll()
             return
@@ -94,6 +114,82 @@ struct TextMarks {
             uiShiftRuns(ref lines[i].lines, by: changes, for: deltas.span, grows: false)
             uiShiftRuns(ref lines[i].boxes, by: changes, for: deltas.span, grows: false)
         }
+        for i in 0..bars.length {
+            continue if bars[i].until < changes[0].start
+            bars[i].start = uiMarkStart(bars[i].start, by: changes, for: deltas.span, after: false)
+            bars[i].until = uiMarkUntil(bars[i].until, by: changes, for: deltas.span, after: true, covers: true)
+        }
+    }
+
+    /// Brings the kept gutter marks to `port`'s laid lines, after `refresh`, asking `app` for each stretch of lines not
+    /// kept or expired. A line cut or joined by an edit keeps its marks until the app answers. `count` is the text's
+    /// lines, 0 while the gutter is hidden. True when a line's marks changed.
+    bool refreshBars(ref this, from TextViewport port, for i64 count, through dyn ref ITextDecorations app) uses alloc, fs {
+        if count <= 0 {
+            bars.clear()
+            return false
+        }
+        var next = List<TextBarLine>()
+        var changed = false
+        var j = 0
+        for line in port.first..port.past {
+            let k = port.indexOf(line)
+            continue if k < 0
+            let s = port.entries[k].start
+            var u = port.entries[k].laid.until
+            if port.entries[k].chunked.length > 0 {
+                u = port.entries[k].next > s ? port.entries[k].next - 1 : s
+            }
+            while j < bars.length && bars[j].until < s {
+                j += 1
+            }
+            var made = TextBarLine { line: line, start: s, until: u, stale: true }
+            var i = j
+            while i < bars.length && bars[i].start <= u {
+                made.stale = i > j && made.stale || bars[i].stale
+                made.bar = bars[i].bar if made.bar < 0
+                made.above = bars[i].above if bars[i].start == s && made.above < 0
+                made.below = bars[i].below if bars[i].below >= 0
+                i += 1
+            }
+            changed = true if i != j + 1 && (made.bar >= 0 || made.above >= 0 || made.below >= 0)
+            next.append(made)
+        }
+        var found = List<GutterMark>()
+        var a = 0
+        while a < next.length {
+            if !next[a].stale {
+                a += 1
+                continue
+            }
+            var b = a + 1
+            while b < next.length && next[b].stale && next[b].line == next[b - 1].line + 1 {
+                b += 1
+            }
+            let first = next[a].line
+            let last = next[b - 1].line
+            found.clear()
+            app.gutter(port.view, from: first, until: last + (last == count - 1 ? 2 : 1), to: ref found)
+            for i in a..b {
+                let was = next[i]
+                next[i].stale = false
+                next[i].bar = -1
+                next[i].above = -1
+                next[i].below = -1
+                for m in found {
+                    continue if m.glyph.bytes.length > 0
+                    if m.line == next[i].line {
+                        if m.isAbove { next[i].above = m.look } else { next[i].bar = m.look }
+                    } else if m.line == count && next[i].line == count - 1 {
+                        next[i].below = m.look
+                    }
+                }
+                changed = true if next[i].bar != was.bar || next[i].above != was.above || next[i].below != was.below
+            }
+            a = b
+        }
+        bars = move next
+        return changed
     }
 
     /// Brings the kept lines to `port`'s laid ones, asking `app` for those not kept or expired. True when a line's
@@ -426,6 +522,16 @@ List<Rect> uiMarkDamage(TextViewport port, for ReadOnlySpan<i64> touched, at Rec
         }
     }
     return d
+}
+
+/// The wedge of a removal (R26): 5 points wide and 8 high, its flat side at `x`, its point toward the text at `y`.
+PathPrim uiGutterWedge(at i32 x, by i32 y, bool rtl, as Rgba color) uses alloc {
+    var c = List<PathCommand>()
+    c.append(PathCommand { verb: .moveTo, x: x * 64, y: (y - 4) * 64 })
+    c.append(PathCommand { verb: .lineTo, x: (rtl ? x - 5 : x + 5) * 64, y: y * 64 })
+    c.append(PathCommand { verb: .lineTo, x: x * 64, y: (y + 4) * 64 })
+    c.append(PathCommand { verb: .close })
+    return PathPrim { commands: move c, fill: color }
 }
 
 /// Draws nothing: the frames with no decorations source.
