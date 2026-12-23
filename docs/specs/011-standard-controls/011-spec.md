@@ -152,6 +152,11 @@ backends write each as a call line and answer from `setFileAnswers`; Windows and
 - R27 Create PDF: `PdfFiles.join(paths, to: path)` writes images and PDFs, in any mix, as one PDF (PDFKit, loaded at the
   first call). A plain function for a task's work; it fails with `PdfError`, naming the file at fault, and then leaves
   `path` as it was. macOS only.
+- R28 Content under the title bar (asked by Dalil): with `PlatformOptions.contentUnderTitle` the content fills the window
+  and of the title bar only its buttons show. `Platform.titleBar()` gives the height covered and the buttons' box in
+  window points, all 0 in full screen from the frame drawn for entering it. Nothing up there moves the window but a node
+  marked with `Ui.setWindowDrag`: a press moves it, a double click does what the user set for title bars. Controls and
+  canvases inside keep their presses. macOS only.
 
 Accessibility
 - R11 Accessibility data is modelled as capabilities (toggle, value, range, expand/collapse, selection, position in a

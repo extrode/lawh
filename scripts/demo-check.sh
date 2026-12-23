@@ -81,6 +81,11 @@ bash scripts/style-compile.sh src/demos/window/window.css tmp/demo/window-sheet.
   || { cat tmp/demo/window-css.log >&2; exit 1; }
 cmp -s tmp/demo/window-sheet.byn src/demos/window/sheet-gen.byn \
   || { echo "demo-check: src/demos/window/sheet-gen.byn is stale: run bash scripts/style-compile.sh src/demos/window/window.css src/demos/window/sheet-gen.byn window-sheet" >&2; exit 1; }
+# The title-bar demo (demo/title-bar/): its compiled sheet is current with title.css.
+bash scripts/style-compile.sh src/demos/title/title.css tmp/demo/title-sheet.byn title-sheet >tmp/demo/title-css.log 2>&1 \
+  || { cat tmp/demo/title-css.log >&2; exit 1; }
+cmp -s tmp/demo/title-sheet.byn src/demos/title/sheet-gen.byn \
+  || { echo "demo-check: src/demos/title/sheet-gen.byn is stale: run bash scripts/style-compile.sh src/demos/title/title.css src/demos/title/sheet-gen.byn title-sheet" >&2; exit 1; }
 # The window draws through kit.ui.present, which must stay clear of the node table (plan 2026-12-10-003 step 4).
 # kit.platform imports kit.locale for its format tables (spec 012 T7); kit.locale is walked too, so a later
 # import from it that reaches kit.ui.node still fails.

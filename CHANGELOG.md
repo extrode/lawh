@@ -28,6 +28,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- Content under the title bar (macOS): `PlatformOptions.contentUnderTitle`; `Platform.titleBar()` gives the height covered and
+  the box of the window's buttons, all 0 in full screen; `ui.setWindowDrag(node)` moves the window from a node, and a double
+  click does what the user set for title bars. Controls in it keep their presses. Demo: `demo/title-bar/`.
 - `table::part(cursor)` sets how a row grid marks its active row while it is not selected: a fill, a width per side
   (`border-inline-start-width: 3px` alone makes a bar), a color and corners. The default is a frame 1 point wide, as Retina
   screens showed before, and now light enough to see in dark mode.
