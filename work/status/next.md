@@ -1,3 +1,4 @@
 # Next Task
 
-The gallery's 9% extra typing work since v0.2.0 (`work/todo.md`, "Gallery cost").
+The next release from `dev`: all checks but the one that takes the mouse can run at any time; that one needs the owner's
+leave (`tmp/questions.md`, question 6).
