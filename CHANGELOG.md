@@ -39,6 +39,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- `LabelSpan.strike`: a line through a run of a label's text (`ui.setSpans`), for an old name (asked by Dalil).
+- `ui.setImageScale(image, to: scale, at: x, by: y)` and `ui.imageScale(image)`: image zoom. At 1 one picture pixel is
+  one screen pixel; in a scroll view the point given, or the view's middle, stays in place; null gives the image back
+  to the sheet (asked by Dalil).
 - **Two-finger swipe between pages** (asked by Dalil): `EventKind.swipe` now also comes for macOS's default "Swipe
   between pages: scroll with two fingers", when nothing under the pointer scrolled sideways by it; it comes from
   `Ui.handle` or `uiHandle` as the fingers lift, and only while the user has the setting on. **Changed:** its `x`, `y` are

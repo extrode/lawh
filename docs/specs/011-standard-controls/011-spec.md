@@ -157,6 +157,10 @@ backends write each as a call line and answer from `setFileAnswers`; Windows and
   window points, all 0 in full screen from the frame drawn for entering it. Nothing up there moves the window but a node
   marked with `Ui.setWindowDrag`: a press moves it, a double click does what the user set for title bars. Controls and
   canvases inside keep their presses. macOS only.
+- R29 Image scale (asked by Dalil): `ui.setImageScale(image, to: scale)` sizes an image from its picture, 1 being one
+  picture pixel per screen pixel, over the sheet's size; null returns it to the sheet. In a scroll view the point given
+  (`at:`, `by:`, window points), or the view's middle, stays in place as far as the scroll range lets it, both ways of
+  writing. A label run may be struck through (`LabelSpan.strike`), the line crossing the small letters' middle.
 
 Accessibility
 - R11 Accessibility data is modelled as capabilities (toggle, value, range, expand/collapse, selection, position in a
