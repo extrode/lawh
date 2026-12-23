@@ -170,13 +170,18 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   row per `wakeIn(60)` tick (`uiGridDragStep`), no tick loop.
 - [ ] T21 ⌘C and ⌘V through the platform clipboard (`copyTooLarge` over 1M cells, `paste` event). Proves R16, R17
   natively; records `copy_100k_ms`.
-- [ ] T22 `grid-edit.byn` on `UiField` as it is: overlaid field, begin rules per mode, `editBegin` / `editCommit` /
+- [x] T22 `grid-edit.byn` on `UiField` as it is: overlaid field, begin rules per mode, `editBegin` / `editCommit` /
   `editCancel`, Return, Tab, Esc, click away, refuse by `beginEdit`. Tests:
   - **while scrolling:** the field's rect follows the cell over a scripted scroll each frame, is clipped to the body
     band, and keeps text, caret and marked text after it scrolls out and back;
   - **row deleted:** `rowsChanged` over the edited row cancels (`editCancel`, data unchanged, focus on the grid); an
     insert above shifts the field to the moved row; `gridReset` without the row cancels.
   Proves R21–R23, L042; records `edit_ms`.
+  Done: `src/kit/ui/control/grid-edit.byn`, `tests/control-grid-edit.test.byn`, `demo/grid-edit`. Editing is off until
+  `ui.setEditColumn` (`.rows`, `.icons`) or `ui.setCellEditing` (`.cells`). Keys only ask; the next frame, which has
+  the cells, opens the field, and keys that come before the app answered `editBegin` wait for it. A commit is refused
+  with `ui.refuseEdit`, not `beginEdit`: text, caret and undo stay. `edit_ms` 4.1 at worst of 50 (200,000 rows,
+  headless, unoptimized). Dead keys and Kotoeri not tried by hand.
 
 ## Phase 4 — Accessibility
 - [x] T23a Platform publisher (R43):
@@ -371,8 +376,10 @@ the task it builds on and runs in that task's phase; it is listed here so the ta
 - [x] T20b `setArrowsSelect(false)`; Space, ⌫ and ⌘⌫ left to the app. Proves R57.
   Done as `ui.setArrowsSelect(grid, to: false)`; the app maps Space to `ui.toggleRow(grid, at: ui.activeRow(grid),
   to: ref p)` (posts `select`). A lone space is never a type-select key.
-- [ ] T22a Inline rename keys: F2, the second-click rule, Tab and ⇧Tab posting `editNext`, `setEditColumn`,
+- [x] T22a Inline rename keys: F2, the second-click rule, Tab and ⇧Tab posting `editNext`, `setEditColumn`,
   `setEditInvalid`; commit re-sorted by name through `GridOrder.changed` and one reorder (R58). Proves R51; records `rename_commit_ms`.
+  Done, with several rows at once (`ui.beginEdits`). `refuseEdit` gives the invalid look in place of `setEditInvalid`.
+  Left: `rename_commit_ms` with a re-sort is the app's order and was not measured.
 - [ ] T22b Preview column APIs: column-wide `cellsChanged` in O(window), hand edits in the preview column, filter
   to the selection and back; the demo's reference batch rename (find and replace, counter, conflict check on the
   pool, apply with re-sort). Proves R52, R53 (grid side); records `rename_preview_ms`, `rename_check_ms`,

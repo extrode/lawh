@@ -56,6 +56,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   frame late.
 
 ### Added
+- Grids edit cells in place: `ui.setEditColumn` for renaming as Finder does (Return, F2, a second click, Tab to the next),
+  `ui.setCellEditing` for a sheet of cells. `ui.beginEdits` renames several rows at once, each at its own caret. The app
+  gets `editBegin`, `editChange`, `editCommit`, `editCancel` and `editNext`, reads `ui.editTexts` and refuses a name with
+  `ui.refuseEdit`. Off by default. Spec 017 R21 to R23, R51, R51a (asked by Dalil).
 - Scripts and tests: a drag may end outside the window (`drag:60x80--20x-10`, `mouse-move:` and `mouse-up:` too), `fling:DXxDY@XxY`
   scrolls on after the fingers lift, `pan:` keeps its phases in a driven window, and a standard menu item's chord (⌘Q, ⌘H,
   ⌘M) does headless what it does in a window: Quit gives `quitRequest` or `quit`, the others a `menu-role` call line, no `key`.

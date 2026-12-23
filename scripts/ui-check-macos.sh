@@ -44,6 +44,7 @@ build demo/bidi-caret/main.byn "$dir/bidi-caret"
 build demo/window/main.byn "$dir/window"
 build demo/gallery/main.byn "$dir/gallery"
 build demo/menu-keys/main.byn "$dir/menu-keys"
+build demo/grid-edit/main.byn "$dir/grid-edit"
 build tools/native/close-ask.byn "$dir/close-ask"
 bash scripts/stamp-build.sh --reset
 swiftc -O scripts/ax/axprobe.swift -o "$dir/axprobe" >>"$log" 2>&1 \
@@ -95,6 +96,9 @@ cases=(
   "menu-standard-keys|menu-keys|500x140|cmd-g,cmd-h,cmd-m,text:61,cmd-q"
   "drive-drag-outside|bidi-caret|900x240|drag:300x80--40x80,text:41,mouse-down:200x80,mouse-move:200x-30,mouse-move:950x300,mouse-up:950x300,shift-left"
   "drive-scroll-phases|bidi-caret|900x240|pan:0x-30@100x100,fling:0x-40@100x100,scroll:3x5@50x50"
+  "grid-edit-one|grid-edit|420x260|text:0a,text:d8b3,shift-left"
+  "grid-edit-many|grid-edit|420x260|shift-down,shift-down,f6,text:4e6577"
+  "grid-edit-refused|grid-edit|420x260|text:0a,text:2f,text:0a"
   "drive-two-moves|bidi-caret|900x240|mouse-down:100x60,mouse-move:150x60,mouse-move:200x60,mouse-up:200x60"
   "drive-alternate|bidi-caret|900x240|$alternate"
   "drive-resize-edges|bidi-caret|900x240|${edges%,}"
