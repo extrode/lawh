@@ -40,6 +40,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - The bars of changed lines in a text view's gutter stand at its outer edge, before the line numbers.
 
 ### Fixed
+- A split view inside another one followed a window resize a frame late, so its divider stood in the wrong place until the
+  next event. The grip a divider shows on keyboard focus is centered on it.
 - A wrapped text view scrolled to its end jumped to the top for one frame at window heights that whole rows fill exactly.
 - `ui.setSplitPosition(split, to:)` gives back the position asked for, to 1/64 point.
 
