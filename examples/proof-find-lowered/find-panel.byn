@@ -1,0 +1,353 @@
+/// What the L2 paper version (examples/proof-find-l2) would lower to, written by hand by the rules of
+/// docs/architecture/023-app-api-shape-review.md, 4: the element's own code as it is there, then the generated part, `begin` and
+/// `end` calls for a region that builds and a `sync` of compares and setters.
+///
+/// Find in files on the app API: a field over the matches in a folder, by file. The search is a job, its
+/// results and the words of a row are in proof/model.byn. The rows are a fixed pool; the field keeps the focus.
+import lawh.kit.locale
+import lawh.kit.platform
+import lawh.kit.ui.control
+import lawh.kit.ui.node
+import lawh.kit.ui.run
+import lawh.kit.ui.view
+import proof
+
+/// How many rows show at most, the points of one with the gap under it, and those of the panel beside its rows.
+const i64 findRows      = 18
+const f64 findRowHeight = 28.0
+const f64 findFrame     = 150.0
+
+/// What a user can do in the panel.
+public union FindAct {
+    typed
+    toggle(FindOption option)
+    step(i64 by)
+    page(i64 by)
+    wheel(f64 points)
+    open
+    press(i64 row)
+    close
+}
+
+/// How the panel answers its window.
+public union FindEnd {
+    stay
+    closed
+    go(FoundPlace place)
+}
+
+/// The search's results come beside the actions (`FindPanel.take`): with an `Arc` in it `FindAct` could not be wrapped in the
+/// window's action, as a function type can't take what it is given (`move`).
+public type FindJobs = view.Jobs<FindAsk, Arc<FindBatch>, Arc<FindBatch>>
+
+/// Generated: the nodes of a row of the `for`, and the values bound last where a setter doesn't compare by itself.
+struct FindNodes {
+    Button button
+    Label  lead
+    Label  words
+    Label  count
+    FindLine was = FindLine {}
+}
+
+public struct FindPanel {
+    public FindJobs jobs
+    public bool     isOpen      = false
+    string          root        = ""
+    string          hint        = ""
+    public string   query       = ""
+    FindOptions     options     = FindOptions {}
+    FindResults     results     = FindResults {}
+    /// The newest search's matches while the list still shows the older ones.
+    FindResults     coming      = FindResults {}
+    bool            isComing    = false
+    bool            isSearching = false
+    /// Whether the search is for what is listed already.
+    bool            isAgain     = false
+    /// The chosen match, and the one to choose again once it is found.
+    i64             selected    = 0
+    FoundPlace      stay        = FoundPlace {}
+    i64             top         = 0
+    i64             height      = findRows
+    f64             wheel       = 0.0
+    /// What shows it, worked out by `lay`.
+    List<FindLine>  lines       = List<FindLine>()
+    string          blank       = ""
+    string          tally       = ""
+
+    Dialog?         dialog      = null
+    Field?          field       = null
+
+    // ---- generated ----
+    /// Goes up with each call that may have changed the state; what `sync` last ran for.
+    i64             revision    = 0
+    i64             synced      = 0
+    bool            isBuilt     = false
+    List<Button>    choices     = List<Button>()
+    Label           label1      = Label {}
+    List<FindNodes> rows        = List<FindNodes>()
+    Label           label2      = Label {}
+
+    /// Opens it for `query` in the folder at `root`. What was found last shows at once when it was for the same, and is looked
+    /// for again.
+    public void open(ref this, ref Controls c, for string query, at string root) uses alloc, suspend {
+        revision += 1
+        let isSame = query == this.query && root == this.root
+        forget() if !isSame
+        this.query = query
+        this.root = root
+        hint = root == "" ? "Find" : $"Find in {proof.baseName(root)}"
+        let room = i64((f64(c.ui.box(c.ui.root).h) - findFrame) / findRowHeight)
+        height = room < 1 ? 1 : room > findRows ? findRows : room
+        isOpen = true
+        search(isAgain: isSame)
+        choose(selected)
+    }
+
+    /// What `e` asks the panel for before the kit has it: the keys that move in the list, the wheel, a press outside.
+    public FindAct? asked(from PlatformEvent e, through ref Controls c) uses alloc {
+        let shown = dialog ?? return null
+        let b = c.ui.box(shown.node)
+        let isInside = e.x >= f64(b.x) && e.x < f64(b.x + b.w) && e.y >= f64(b.y) && e.y < f64(b.y + b.h)
+        if e.kind == .mouseDown {
+            return isInside ? null : .close
+        } else if e.kind == .scroll {
+            return .wheel(isInside ? e.dy : 0.0)
+        }
+        return null if e.kind != .key
+        switch e.key {
+            case "down" or "ctrl-n": return .step(1)
+            case "up" or "ctrl-p": return .step(-1)
+            case "pagedown": return .page(1)
+            case "pageup": return .page(-1)
+            default: return null
+        }
+    }
+
+    public FindEnd act(ref this, ref Controls c, for FindAct a) uses alloc, suspend {
+        revision += 1
+        switch a {
+            case .typed:
+                let now = c.text(field ?? return .stay) ?? query
+                return .stay if now == query
+                query = now
+                search(isAgain: false)
+            case .toggle(let option):
+                proof.toggleFind(ref options, for: option)
+                search(isAgain: false)
+            case .step(let by):
+                let at = selected + by
+                choose(at < 0 ? results.count - 1 : at >= results.count ? 0 : at)
+            case .page(let by): choose(selected + by * (height - 1))
+            case .wheel(let points):
+                wheel += points
+                let by = i64(wheel / findRowHeight)
+                wheel -= f64(by) * findRowHeight
+                scroll(to: top + by)
+            case .open: return go(to: selected)
+            case .press(let row): return go(to: results.matchAt(top + row))
+            case .close:
+                leave()
+                return .closed
+        }
+        return .stay
+    }
+
+    /// Selects the whole field, for its chord pressed again.
+    public void selectField(ref this, ref Controls c) uses alloc {
+        let shown = field ?? return
+        c.ui.selectAll(shown.node)
+    }
+
+    /// Looks for `query` from the first file on; with `isAgain` for what is listed.
+    void search(ref this, bool isAgain) uses alloc, suspend {
+        this.isAgain = isAgain && results.count > 0
+        coming = FindResults {}
+        isComing = query != "" && root != ""
+        isSearching = isComing
+        forget() if query == ""
+        ask(from: 0) if isSearching
+        lay()
+    }
+
+    void ask(ref this, from i64 file) uses alloc, suspend {
+        let _ = jobs.start(FindAsk { query: query, options: options, from: file }, by: r => r.share())
+    }
+
+    /// Takes in what a job found. The list keeps the older matches until there are as many new ones.
+    public void take(ref this, FindBatch batch) uses alloc, suspend {
+        revision += 1
+        isSearching = !batch.isOver
+        ask(from: batch.next) if isSearching
+        if isComing {
+            coming.add(batch)
+            if batch.isOver || coming.count > (isAgain ? results.count : 0) {
+                stay = isAgain ? results.place(at: selected) : FoundPlace {}
+                if !isAgain {
+                    selected = 0
+                    top = 0
+                }
+                results.take(from: ref coming)
+                isComing = false
+            }
+        } else {
+            results.add(batch)
+        }
+        if stay.path != "" && !isComing {
+            let at = results.find(stay, isExact: isSearching)
+            selected = at if at >= 0
+            stay = FoundPlace {} if at >= 0 || !isSearching
+            choose(selected)
+        }
+        lay()
+    }
+
+    void forget(ref this) uses alloc {
+        results = FindResults {}
+        selected = 0
+        top = 0
+        wheel = 0.0
+        stay = FoundPlace {}
+        lay()
+    }
+
+    /// Chooses match `at`, or the nearest there is, and scrolls it into view, with its file's row when it is the first there.
+    void choose(ref this, i64 at) uses alloc {
+        selected = at >= results.count ? results.count - 1 : at
+        selected = 0 if selected < 0
+        return if results.count == 0
+        let row = results.rowOf(selected)
+        let from = results.isFirst(selected) && height > 1 ? row - 1 : row
+        scroll(to: from < top ? from : row >= top + height ? row - height + 1 : top)
+    }
+
+    void scroll(ref this, to i64 row) uses alloc {
+        let was = top
+        let most = results.length > height ? results.length - height : 0
+        top = row > most ? most : row
+        top = 0 if top < 0
+        lay() if top != was
+    }
+
+    /// The words of the rows in view and of the two lines around them.
+    void lay(ref this) uses alloc {
+        lines.clear()
+        for k in 0..findRows {
+            lines.append(k < height ? results.line(at: top + k) : FindLine {})
+        }
+        let isNone = query != "" && !isSearching && results.count == 0 && results.problem == ""
+        blank = root == "" ? "Open a folder to search it" : isNone ? "Nothing found" : ""
+        tally = root == "" || query == "" ? "" : results.tally(isRunning: isSearching)
+    }
+
+    FindEnd go(ref this, to i64 match) uses alloc {
+        let place = results.place(at: match)
+        return .stay if place.path == ""
+        leave()
+        return .go(place)
+    }
+
+    /// It is closing: its search ends, and what was found is kept.
+    void leave(ref this) uses alloc {
+        jobs.cancel("")
+        // The list was still of what was typed before.
+        forget() if isComing && !isAgain
+        isOpen = false
+    }
+}
+
+// ---- generated ----
+
+/// Builds or drops the regions whose subject changed, then sets what is bound to the state. Nothing when no call has touched the
+/// element since the last time.
+public void sync<A>(ref FindPanel p, by ref View<A> v, for (FindAct) -> A uses alloc wrap) uses alloc {
+    return if p.synced == p.revision
+    p.synced = p.revision
+    if p.isBuilt && !p.isOpen {
+        let shown = p.dialog
+        p.dialog = null
+        p.field = null
+        p.isBuilt = false
+        if var d = shown {
+            v.controls.close(d)
+        }
+    }
+    build(ref p, by: ref v, for: wrap) if p.isOpen && !p.isBuilt
+    syncBound(ref p, by: ref v.controls) if p.isBuilt
+}
+
+/// The region `if isOpen`, with every attribute that is not bound.
+void build<A>(ref FindPanel p, by ref View<A> v, for (FindAct) -> A uses alloc wrap) uses alloc {
+    p.isBuilt = true
+    var dialog = v.beginDialog(said("Find in Folder…"), for: wrap(.close))
+    p.dialog = dialog
+    v.controls.setClass(dialog, as: "picker", to: true)
+    v.controls.setClass(dialog, as: "folderFind", to: true)
+    v.controls.ui.setOverlayPlacement(dialog.node, to: .top)
+    let field = v.field(said(p.hint), for: wrap(.typed), submit: wrap(.open), text: p.query)
+    p.field = field
+    v.controls.ui.setPlaceholder(field.node, to: said(p.hint))
+    var row = v.beginRow()
+    v.controls.setClass(row, as: "findOptions", to: true)
+    p.choices.clear()
+    for option in proof.allFindOptions() {
+        var button = v.button(for: proof.optionId(option))
+        v.controls.setClass(button, as: "findOption", to: true)
+        v.controls.ui.setFocusable(button.node, to: false)
+        p.choices.append(button)
+    }
+    v.end(row)
+    p.label1 = v.label(said(""))
+    v.controls.setClass(p.label1, as: "pickNone", to: true)
+    p.rows.clear()
+    for k in 0..findRows {
+        var button = v.button(said(""), for: wrap(.press(k)))
+        v.controls.setClass(button, as: "pick", to: true)
+        v.controls.ui.setFocusable(button.node, to: false)
+        let inside = Box { node: button.node }
+        v.reopen(inside)
+        var lead = Label { node: v.controls.ui.table.firstChild(button.node) catch null ?? button.node }
+        v.controls.setClass(lead, as: "findLine", to: true)
+        var words = v.label(said(""))
+        v.controls.setClass(words, as: "findText", to: true)
+        v.controls.ui.setTruncate(words.node, to: .end)
+        var count = v.label(said(""))
+        v.controls.setClass(count, as: "findCount", to: true)
+        v.end(inside)
+        p.rows.append(FindNodes { button: button, lead: lead, words: words, count: count })
+    }
+    p.label2 = v.label(said(""))
+    v.controls.setClass(p.label2, as: "findLast", to: true)
+    v.controls.ui.setTruncate(p.label2.node, to: .end)
+    v.endDialog(dialog)
+    // `focus: .selected`
+    v.controls.ui.focus(field.node, by: false)
+    v.controls.ui.selectAll(field.node)
+}
+
+/// A compare and a setter for each binding, in the order of the markup.
+void syncBound(ref FindPanel p, by ref Controls c) uses alloc {
+    for i in 0..p.choices.length {
+        c.setSelected(p.choices[i], to: proof.isOn(proof.allFindOptions()[i], as: p.options))
+    }
+    c.setText(p.label1, to: said(p.blank))
+    c.setClass(p.label1, as: "spare", to: p.blank == "")
+    for k in 0..p.rows.length {
+        let line = p.lines[k]
+        c.setClass(p.rows[k].button, as: "spare", to: line.kind == .none)
+        c.setClass(p.rows[k].button, as: "findFile", to: line.kind == .file)
+        c.setSelected(p.rows[k].button, to: line.kind == .match && line.match == p.selected)
+        c.ui.setName(p.rows[k].button.node, to: said(line.name)) if line.name != p.rows[k].was.name
+        c.setText(p.rows[k].lead, to: said(line.lead))
+        if line.words != p.rows[k].was.words || line.mark != p.rows[k].was.mark {
+            c.setText(p.rows[k].words, to: said(line.words))
+            c.ui.setSpans(p.rows[k].words.node, to: [line.mark])
+        }
+        c.setText(p.rows[k].count, to: said(line.count))
+        p.rows[k].was = line
+    }
+    c.setText(p.label2, to: said(p.tally))
+    c.setClass(p.label2, as: "spare", to: p.tally == "")
+}
+
+/// Words not yet in a catalog.
+Text said(string words) uses alloc => Text.verbatim(words)
