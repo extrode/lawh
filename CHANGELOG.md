@@ -47,6 +47,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Text views redraw only what changed: a caret move the lines it left and reached, a typed letter its line. Before, each
   redrew the whole view, 17 to 24 ms in a 2400 by 1700 window (reported by Midad). `Renderer.setCompared` does it for any
   node, by comparing its paint with the last frame's.
+- Layout takes as long per box however deep boxes sit in one another. Before, each level of rows inside rows tripled the
+  work, so ten levels took seconds.
 - An opaque fill under a later opaque one is no longer sent to the window, or only its visible part.
 - Split panes meet at the divider's 1 point line, as in native apps, and the pointer takes the divider 3 points to each
   side. Before, the divider kept 8 points of empty room between them; the panes share 7 of those now.
