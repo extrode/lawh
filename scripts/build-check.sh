@@ -33,7 +33,7 @@ spawn() {
   while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n 2>/dev/null || sleep 0.2; done
   build_one "$@" &
 }
-for f in $(git ls-files '*main.byn' | grep -v '^tests/'); do
+for f in $(git ls-files '*main.byn' | grep -Ev '^(tests|docs/guide)/'); do
   name=$(dirname "$f" | tr / -)
   src=$f
   if [ "$f" = driver/look-goldens/main.byn ]; then
