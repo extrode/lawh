@@ -249,6 +249,9 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   visual or logical walk as the convention says, with affinity and a split caret at run boundaries (spec 015 R's).
   An app runs any command itself with `uiTextCommand(ref ui, as:, for:, to:, through:)`, and finds an offset on screen
   with `ui.textBox(view, at:)`, or the offset of the letter at a point with `ui.textOffset(view, at:, by:)`.
+- R10a **Pages.** Page Up and Page Down go by the rows shown: the rows of the band less one, each wrapped row and each
+  blank one (R27a) counted, hidden lines (R27) not. A move that ends on a blank row ends on the line above it; one that
+  would stay on its line for that goes to the next.
 - R11 **Mouse.** Click places the primary caret; ⇧-click extends; double and triple click select word and line
   (spec 006 R3, R4); drag extends by the click's granularity with autoscroll past the edges; ⌥-click adds a caret,
   ⌥-drag adds a column selection (one selection per display row, from the stop nearest the press's x to the stop
