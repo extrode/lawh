@@ -1,0 +1,642 @@
+import buffer
+import editor
+import lawh.kit.locale
+import lawh.kit.platform
+import lawh.kit.ui.access
+import lawh.kit.ui.control
+import lawh.kit.ui.edit
+import lawh.kit.ui.node
+import lawh.kit.ui.shape
+import lawh.kit.ui.text
+import project
+
+/// How many rows the results show at most, and the points of one with the gap under it.
+const i64 findRows = 18
+const f64 findRowHeight = 28.0
+/// The points of the panel beside its rows: the field, the options, the last line, the room around them.
+const f64 findFrame = 150.0
+/// How many characters of its line are shown before a match, so that the match is in the row.
+const i64 findLead = 24
+/// Files given to a search in one step.
+const i64 findFed = 8192
+/// The longest selection looked for, in bytes.
+const i64 findSeed = 1000
+
+const string[4] findOptionIds = ["case", "marks", "regex", "word"]
+
+/// A place found, to be shown once its file is open.
+public struct FoundPlace {
+    /// The file's full path; "" for no place.
+    public string path = ""
+    public i64 start = 0
+    public i64 until = 0
+    /// Instead of the offsets, a line and column from 1, as a program's output names them; 0 for none said.
+    public i64 line = 0
+    public i64 column = 0
+}
+
+/// Find in files (spec 019 R13): a field over the matches in the opened folder, by file. Its rows are a fixed pool, as
+/// the picker's (`Picker`). Up and Down move over the matches; a file's row stands for its first one.
+public struct FolderFind {
+    NodeId? box = null
+    NodeId? field = null
+    NodeId? none = null
+    NodeId? last = null
+    /// Its buttons for find's options (`findOptionIds`), and its rows; empty while it is closed.
+    public List<NodeId> options = List<NodeId>()
+    public List<NodeId> rows = List<NodeId>()
+    /// What each row shows: match `k` as `k`, file `g` as `-1 - g`; `unset` when it must be written again.
+    List<i64> written = List<i64>()
+    /// The matches each row's file had when it was written.
+    List<i64> counted = List<i64>()
+    public string query = ""
+    /// What `query` was last searched with.
+    FindOptions matters = FindOptions {}
+    /// The search whose matches are listed and, after it, one that has nothing to list in their place yet.
+    List<project.FolderSearch> runs = List<project.FolderSearch>()
+    /// The first match of each file in the list.
+    List<i64> heads = List<i64>()
+    /// Whether the newest search is of what the list shows already: it takes the list's place only once it has as many.
+    bool isRefresh = false
+    /// Whether `start` must be done before going on (`work`).
+    bool isStale = false
+    /// The open documents with unsaved text the newest search has not been given.
+    List<i64> unsaved = List<i64>()
+    /// How many of the folder's files the newest search has, and which list they are of (`FolderFiles.version`).
+    i64 fed = 0
+    i64 version = 0
+    string root = ""
+    /// The chosen match, and the row at the top.
+    public i64 selected = 0
+    i64 top = 0
+    i64 height = findRows
+    f64 wheel = 0.0
+    /// The match that was chosen before the list was made again, looked for from `sought` on.
+    FoundPlace stay = FoundPlace {}
+    i64 stayLine = 0
+    i64 sought = -1
+    i64 near = -1
+    /// Goes up with each search started.
+    i64 round = 0
+    /// The counts the last line was written for.
+    List<i64> told = List<i64>()
+    /// The match last gone to.
+    public FoundPlace gone = FoundPlace {}
+
+    public bool isOpen => box is not null
+
+    /// The matches listed.
+    public i64 count => runs.length == 0 ? 0 : runs[0].hits.length
+
+    /// Whether it has work to go on with before the next event.
+    public bool isBusy(for project.FolderFiles folder) => isOpen && query != "" && folder.root != "" && (isStale || isSearching(for: folder) || version != folder.version)
+
+    /// Whether the newest search has files left.
+    bool isSearching(for project.FolderFiles folder) {
+        return true if runs.length == 2
+        return runs.length == 1 && (isMore(runs[0], for: folder) || unsaved.length > 0)
+    }
+
+    /// Opens over the window with `asked` in the field, all of it selected. The last matches are there at once when they
+    /// were for the same, and are looked for again.
+    public void open(ref this, for string asked, as FindOptions options, at string folder, through ref Ui ui) uses alloc {
+        close(through: ref ui)
+        let isSame = asked == query && folder == root && isAlike(options, to: matters)
+        if !isSame {
+            forget()
+        }
+        query = asked.copy()
+        root = folder
+        let made = ui.overlay(for: ui.root, as: .modal)
+        ui.setClass(made, as: "picker", to: true)
+        ui.setClass(made, as: "folderFind", to: true)
+        ui.table.setNameText(made, to: Text.verbatim(commandTitle("findInFiles"))) catch {}
+        let hint = folder == "" ? "Find" : $"Find in {baseName(folder)}"
+        let typed = ui.textField(Text.verbatim(hint), to: made, text: query)
+        ui.setPlaceholder(typed, to: Text.verbatim(hint))
+        let bar = ui.row(to: made)
+        ui.setClass(bar, as: "findOptions", to: true)
+        this.options.clear()
+        for id in findOptionIds {
+            let choice = ui.button(Text.verbatim(commandTitle(id)), to: bar)
+            ui.setClass(choice, as: "findOption", to: true)
+            // The focus stays in the field.
+            ui.setFocusable(choice, to: false)
+            this.options.append(choice)
+        }
+        let empty = ui.label(Text.verbatim(""), to: made)
+        ui.setClass(empty, as: "pickNone", to: true)
+        rows.clear()
+        written.clear()
+        counted.clear()
+        for _ in 0..findRows {
+            let row = ui.button(Text.verbatim(""), to: made)
+            ui.setClass(row, as: "pick", to: true)
+            ui.setFocusable(row, to: false)
+            let parts = ui.table.children(row) catch panic("the row is gone")
+            ui.setClass(parts[0], as: "findLine", to: true)
+            let words = ui.label(Text.verbatim(""), to: row)
+            ui.setClass(words, as: "findText", to: true)
+            ui.setTruncate(words, to: .end)
+            let count = ui.label(Text.verbatim(""), to: row)
+            ui.setClass(count, as: "findCount", to: true)
+            rows.append(row)
+            written.append(unset)
+            counted.append(0)
+        }
+        let line = ui.label(Text.verbatim(""), to: made)
+        ui.setClass(line, as: "findLast", to: true)
+        ui.setTruncate(line, to: .end)
+        ui.setOverlayPlacement(made, to: .top)
+        ui.focus(typed, by: false)
+        ui.selectAll(typed)
+        box = made
+        field = typed
+        none = empty
+        last = line
+        told.clear()
+        let room = i64((f64(ui.box(ui.root).h) - findFrame) / findRowHeight)
+        height = room < 1 ? 1 : room > findRows ? findRows : room
+        look(for: options, through: ref ui)
+        search(isAgain: isSame)
+        reveal()
+    }
+
+    /// Closes it, which stops the search; the focus goes back to where it was. What was found is kept.
+    public void close(ref this, through ref Ui ui) uses alloc {
+        let shown = box ?? return
+        ui.closeOverlay(shown)
+        box = null
+        field = null
+        none = null
+        last = null
+        rows.clear()
+        options.clear()
+        if runs.length == 2 {
+            let _ = runs.removeLast()
+            // The list was still of what was typed before.
+            forget() if !isRefresh
+        } else if isStale && !isRefresh {
+            // Closed before the search for the new text began: the same.
+            forget()
+        }
+    }
+
+    /// Selects the whole field, for its chord pressed again.
+    public void selectField(ref this, through ref Ui ui) uses alloc {
+        if let typed = field {
+            ui.selectAll(typed)
+        }
+    }
+
+    void forget(ref this) uses alloc {
+        runs.clear()
+        heads.clear()
+        selected = 0
+        top = 0
+        wheel = 0.0
+        sought = -1
+        isRefresh = false
+        rewrite()
+    }
+
+    /// Asks for another search, which `work` starts: with `isAgain` for what is listed.
+    void search(ref this, bool isAgain) uses alloc {
+        isRefresh = isAgain && runs.length > 0
+        isStale = true
+        if runs.length == 2 {
+            let _ = runs.removeLast()
+        }
+        runs[0].cancel() if runs.length == 1 && !runs[0].isDone
+        forget() if query == ""
+    }
+
+    /// Takes over what the field holds now, when it is something else.
+    public void read(ref this, through ref Ui ui) uses alloc {
+        let typed = field ?? return
+        let now = ui.text(typed)
+        return if now == query
+        query = now.copy()
+        search(isAgain: false)
+    }
+
+    /// Searches again with `options`, which one of the find commands changed.
+    public void retake(ref this, FindOptions options, through ref Ui ui) uses alloc {
+        look(for: options, through: ref ui)
+        search(isAgain: false)
+    }
+
+    /// Shows which of the options are on.
+    void look(ref this, for FindOptions options, through ref Ui ui) uses alloc {
+        matters = options
+        let on = [options.isCaseSensitive, options.isMarkSensitive, options.isRegex, options.isWholeWord]
+        for k in 0..this.options.length {
+            ui.setFlag(.selected, for: this.options[k], to: on[k])
+        }
+    }
+
+    /// What the rows say, the chosen one after "> ", then the empty line and the last one, for tests.
+    public List<string> said(through ref Ui ui) uses alloc {
+        var list = List<string>()
+        for k in 0..rows.length {
+            continue if k >= height || top + k >= length
+            let parts = ui.table.children(rows[k]) catch panic("the row is gone")
+            let mark = itemOf(top + k) == selected ? "> " : ""
+            list.append($"{mark}{ui.shownWords(parts[0]) ?? ""}|{ui.shownWords(parts[1]) ?? ""}|{ui.shownWords(parts[2]) ?? ""}")
+        }
+        for line in [none, last] {
+            if let node = line {
+                let words = ui.shownWords(node) ?? ""
+                list.append(words.copy()) if words != ""
+            }
+        }
+        return list
+    }
+
+    /// Goes on for a few milliseconds, and shows what there is. The window's owner calls it after each event, and goes on
+    /// without waiting for one while `isBusy`.
+    public void work(ref this, from ref project.FolderFiles folder, at ref WindowLoop desk, through ref Ui ui) uses fs, alloc, clock {
+        return if !isOpen
+        if folder.root != root {
+            root = folder.root
+            forget()
+            isStale = true
+        }
+        if isBusy(for: folder) {
+            if isStale {
+                start(for: folder, at: ref desk)
+            } else if folder.version != version {
+                // Another list of files: what is found so far stays till this one has as much.
+                search(isAgain: runs.length == 1 || isRefresh)
+                start(for: folder, at: ref desk)
+            }
+            advance(from: folder, at: ref desk)
+        }
+        show(for: folder, through: ref ui)
+    }
+
+    void start(ref this, for project.FolderFiles folder, at ref WindowLoop desk) uses alloc, fs {
+        isStale = false
+        runs.append(project.FolderSearch.over(root, for: query, as: matters))
+        round += 1
+        fed = 0
+        version = folder.version
+        unsaved.clear()
+        for k in 0..desk.documents.length {
+            unsaved.append(k) if desk.documents[k].session.isModified && desk.pathOf(k) != ""
+        }
+    }
+
+    void advance(ref this, from project.FolderFiles folder, at ref WindowLoop desk) uses fs, alloc, clock {
+        let k = runs.length - 1
+        // Open text that is not saved goes in as it is on screen, a document in each step: it is copied.
+        while unsaved.length > 0 {
+            let at = unsaved.removeLast()
+            continue if at >= desk.documents.length
+            let path = fullPathOf(desk.pathOf(at))
+            continue if !path.startsWith($"{root}/")
+            let size = desk.documents[at].session.buffer.rope.length
+            // One byte over the limit counts it as too large.
+            let until = size > project.searchedBytes() ? project.searchedBytes() + 1 : size
+            let bytes = desk.documents[at].session.buffer.rope.bytes(from: 0, until: until)
+            runs[k].setText(bytes.span, for: Utf8.decode(path.bytes[root.bytes.length + 1..], invalid: .replace))
+            return
+        }
+        for _ in 0..findFed {
+            break if fed >= folder.files.length
+            runs[k].add(folder.files[fed])
+            fed += 1
+        }
+        // The folder's walk has the other half of the turn.
+        let _ = runs[k].step(for: folder.isWalking ? 2_000_000 : 4_000_000)
+        // More files may come while the folder is read.
+        // A broken pattern has nothing to wait for.
+        let isOver = runs[k].problem != "" || (!isMore(runs[k], for: folder) && !folder.isWalking)
+        if k == 1 && (isOver || runs[1].hits.length > (isRefresh ? runs[0].hits.length : 0)) {
+            if isRefresh && selected < runs[0].hits.length {
+                stay = place(at: selected)
+                stayLine = runs[0].hits[selected].line
+                sought = 0
+                near = -1
+            } else {
+                selected = 0
+                top = 0
+                sought = -1
+            }
+            let next = runs.removeLast()
+            runs.clear()
+            runs.append(move next)
+            isRefresh = false
+            heads.clear()
+            rewrite()
+        }
+        if runs.length == 1 {
+            group()
+            seek(isOver: isOver)
+        }
+    }
+
+    bool isMore(project.FolderSearch run, for project.FolderFiles folder) => !run.isDone || (run.problem == "" && !run.isCapped && fed < folder.files.length)
+
+    /// Finds where the files of the new matches start.
+    void group(ref this) {
+        var k = heads.length == 0 ? 0 : heads[heads.length - 1] + 1
+        while k < runs[0].hits.length {
+            // The path is the same string for all of a file's matches; only the last ones are new.
+            heads.append(k) if k == 0 || runs[0].hits[k].path != runs[0].hits[k - 1].path
+            k += 1
+        }
+    }
+
+    /// Chooses the match in `stay` again once it is among the matches, else the one after its place in the file.
+    void seek(ref this, bool isOver) {
+        return if sought < 0
+        while sought < runs[0].hits.length {
+            let k = sought
+            sought += 1
+            continue if !isAt(k, for: stay.path)
+            if runs[0].hits[k].start == stay.start {
+                selected = k
+                sought = -1
+                reveal()
+                return
+            }
+            near = k if near < 0 || runs[0].hits[near].line < stayLine
+        }
+        if isOver {
+            selected = near if near >= 0
+            sought = -1
+        }
+        selected = count - 1 if selected >= count
+        selected = 0 if selected < 0
+        reveal()
+    }
+
+    /// Whether match `k` is in the file at full path `path`.
+    bool isAt(i64 k, for string path) {
+        let own = runs[0].hits[k].path
+        return path.bytes.length == root.bytes.length + 1 + own.bytes.length && path.endsWith(own)
+    }
+
+    /// The place of match `k`.
+    public FoundPlace place(at i64 k) uses alloc {
+        return FoundPlace {} if k < 0 || k >= count
+        return FoundPlace { path: $"{root}/{runs[0].hits[k].path}", start: runs[0].hits[k].start, until: runs[0].hits[k].until }
+    }
+
+    /// The file match `k` is in, as an index into `heads`.
+    i64 fileOf(i64 k) {
+        var low = 0
+        var high = heads.length
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if heads[mid] <= k {
+                low = mid
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    /// What is in row `at` of the whole list, as `written` has it: a file's row, then its matches.
+    i64 itemOf(i64 at) {
+        var low = 0
+        var high = heads.length
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if heads[mid] + mid <= at {
+                low = mid
+            } else {
+                high = mid
+            }
+        }
+        return heads[low] + low == at ? -1 - low : at - low - 1
+    }
+
+    i64 length => count + heads.length
+
+    /// Scrolls the chosen match into view, and its file's row when it is the first one there.
+    void reveal(ref this) {
+        return if heads.length == 0
+        let file = fileOf(selected)
+        let row = selected + file + 1
+        let from = heads[file] == selected && height > 1 ? row - 1 : row
+        top = from if from < top
+        top = row - height + 1 if row >= top + height
+        let most = length > height ? length - height : 0
+        top = most if top > most
+    }
+
+    /// Handles `key`, one the list takes rather than the field; false for any other.
+    public bool handleKey(ref this, string key) {
+        let most = count - 1
+        var at = selected
+        if key == "down" || key == "ctrl-n" {
+            at = selected == most ? 0 : selected + 1
+        } else if key == "up" || key == "ctrl-p" {
+            at = selected == 0 ? most : selected - 1
+        } else if key == "pagedown" {
+            at = selected + height - 1
+        } else if key == "pageup" {
+            at = selected - height + 1
+        } else {
+            return false
+        }
+        at = most if at > most
+        at = 0 if at < 0
+        selected = at
+        // The user has chosen: the one from before is no longer looked for.
+        sought = -1
+        reveal()
+        return true
+    }
+
+    /// Scrolls the rows by `points`; the choice stays where it is.
+    public void scroll(ref this, by f64 points) {
+        wheel += points
+        let lines = i64(wheel / findRowHeight)
+        wheel -= f64(lines) * findRowHeight
+        let most = length > height ? length - height : 0
+        top += lines
+        top = most if top > most
+        top = 0 if top < 0
+    }
+
+    /// The match in the row control event `e` came from, the first one for a file's row; -1 for none.
+    public i64 index(from PlatformEvent e) {
+        for k in 0..rows.length {
+            continue if Access.key(rows[k]) != e.source || k >= height || top + k >= length
+            let item = itemOf(top + k)
+            return item < 0 ? heads[-1 - item] : item
+        }
+        return -1
+    }
+
+    /// The command of the option control event `e` came from; "" for none.
+    public string option(from PlatformEvent e) {
+        for k in 0..options.length {
+            return findOptionIds[k] if Access.key(options[k]) == e.source
+        }
+        return ""
+    }
+
+    /// Whether the point of `e` is on it.
+    public bool holds(PlatformEvent e, through ref Ui ui) uses alloc {
+        let shown = box ?? return false
+        let b = ui.box(shown)
+        return e.x >= f64(b.x) && e.x < f64(b.x) + f64(b.w) && e.y >= f64(b.y) && e.y < f64(b.y) + f64(b.h)
+    }
+
+    void rewrite(ref this) {
+        for k in 0..written.length {
+            written[k] = unset
+        }
+    }
+
+    /// Brings the rows and the last line up to date. Words are made only for a row that shows something else.
+    void show(ref this, for project.FolderFiles folder, through ref Ui ui) uses alloc {
+        for k in 0..rows.length {
+            let isShown = k < height && top + k < length
+            ui.setClass(rows[k], as: "spare", to: !isShown)
+            let item = isShown ? itemOf(top + k) : unset
+            ui.setFlag(.selected, for: rows[k], to: isShown && item == selected)
+            continue if !isShown
+            let file = item < 0 ? -1 - item : -1
+            let matches = file < 0 ? 0 : (file + 1 < heads.length ? heads[file + 1] : count) - heads[file]
+            continue if item == written[k] && matches == counted[k]
+            written[k] = item
+            counted[k] = matches
+            write(item, to: rows[k], for: matches, through: ref ui)
+        }
+        tell(for: folder, through: ref ui)
+    }
+
+    void write(ref this, i64 item, to NodeId row, for i64 matches, through ref Ui ui) uses alloc {
+        let parts = ui.table.children(row) catch panic("the row is gone")
+        ui.setClass(row, as: "findFile", to: item < 0)
+        if item < 0 {
+            let path = runs[0].hits[heads[-1 - item]].path
+            let name = baseName(path)
+            let until = path.bytes.length - name.bytes.length
+            pickWords(parts[0], to: name, through: ref ui)
+            pickWords(parts[1], to: until > 0 ? Utf8.decode(path.bytes[0..until - 1], invalid: .replace) : "", through: ref ui)
+            ui.setSpans(parts[1], to: List<LabelSpan>())
+            pickWords(parts[2], to: $"{matches}", through: ref ui)
+            ui.table.setNameText(row, to: Text.verbatim(name)) catch {}
+            return
+        }
+        let hit = runs[0].hits[item]
+        let line = shownLine(runs[0].lineText(for: hit), isCutBefore: hit.isCutBefore, isCutAfter: hit.isCutAfter)
+        pickWords(parts[0], to: $"{hit.line + 1}", through: ref ui)
+        pickWords(parts[1], to: line.text, through: ref ui)
+        var marks = List<LabelSpan>()
+        // Bold alone: when a label with an underline or a fill gets other words, Lawh `9a9be33a` repaints only where those
+        // were, and the old letters stay.
+        marks.append(LabelSpan { start: line.markStart, end: line.markUntil, bold: true })
+        ui.setSpans(parts[1], to: move marks)
+        pickWords(parts[2], to: "", through: ref ui)
+        ui.table.setNameText(row, to: Text.verbatim(line.text)) catch {}
+    }
+
+    /// Writes the empty line and the last line, when what they count is not what they say.
+    void tell(ref this, for project.FolderFiles folder, through ref Ui ui) uses alloc {
+        let empty = none ?? return
+        let line = last ?? return
+        let isRunning = isBusy(for: folder) || (folder.isWalking && query != "")
+        let i64 state = folder.root == "" ? 0 : query == "" ? 1 : isRunning ? 2 : 3
+        var now = [state, count, heads.length, 0, 0, 0, 0, round]
+        if runs.length > 0 {
+            now[3] = runs[0].isCapped ? 1 : 0
+            now[4] = runs[0].binaryCount
+            now[5] = runs[0].tooLargeCount
+            now[6] = runs[0].unreadableCount
+        }
+        var isSame = told.length == now.length
+        for k in 0..told.length {
+            isSame = false if told[k] != now[k]
+        }
+        return if isSame
+        told.clear()
+        for n in now {
+            told.append(n)
+        }
+        let why = runs.length == 1 ? runs[0].problem : ""
+        let blank = state == 0 ? "Open a folder to search it" : state == 3 && count == 0 && why == "" ? "Nothing found" : ""
+        pickWords(empty, to: blank, through: ref ui)
+        ui.setClass(empty, as: "spare", to: blank == "")
+        let words = state < 2 ? "" : why != "" ? $"Not a pattern: {why}" : foundTally(count, at: heads.length, isRunning: isRunning, isCapped: now[3] == 1, binary: now[4], large: now[5], unreadable: now[6])
+        pickWords(line, to: words, through: ref ui)
+        ui.setClass(line, as: "spare", to: words == "")
+    }
+}
+
+const i64 unset = -9_000_000_000
+
+bool isAlike(FindOptions a, to FindOptions b) => a.isCaseSensitive == b.isCaseSensitive && a.isMarkSensitive == b.isMarkSensitive && a.isRegex == b.isRegex && a.isWholeWord == b.isWholeWord
+
+/// The last line of find in files: "12 matches in 3 files, searching…; skipped: 1 binary, 2 too large".
+public string foundTally(i64 matches, at i64 files, bool isRunning = false, bool isCapped = false, i64 binary = 0, i64 large = 0, i64 unreadable = 0) uses alloc {
+    var words = StrBuf()
+    if matches > 0 {
+        words.append($"{matches} {matches == 1 ? "match" : "matches"} in {files} {files == 1 ? "file" : "files"}")
+        words.append(", and more that are not listed") if isCapped
+        words.append(", ") if isRunning
+    }
+    words.append("searching\u{2026}") if isRunning
+    var isFirst = true
+    for (n, what) in [(binary, "binary"), (large, "too large"), (unreadable, "unreadable")] {
+        continue if n == 0
+        words.append(!isFirst ? ", " : matches > 0 || isRunning ? "; skipped: " : "Skipped: ")
+        words.append($"{n} {what}")
+        isFirst = false
+    }
+    return words.finish().copy()
+}
+
+/// `line` as its row shows it: without the space around it, and cut before the match so that the match is in the row
+/// (after a space where there is one). A tab or another control character is shown as a space.
+public project.SearchLine shownLine(project.SearchLine line, bool isCutBefore, bool isCutAfter) uses alloc {
+    var bytes = List<u8>()
+    for b in line.text.bytes {
+        bytes.append(b < 0x20 || b == 0x7f ? 0x20 : b)
+    }
+    var from = 0
+    while from < line.markStart && bytes[from] == 0x20 {
+        from += 1
+    }
+    var until = bytes.length
+    while until > line.markUntil && bytes[until - 1] == 0x20 {
+        until -= 1
+    }
+    var isCut = isCutBefore
+    var at = line.markStart
+    var i64 count = 0
+    while at > from && count < findLead {
+        at -= 1
+        while at > from && (bytes[at] & 0xc0) == 0x80 {
+            at -= 1
+        }
+        count += 1
+    }
+    if at > from {
+        isCut = true
+        from = at
+        var space = at - 1
+        while space < line.markStart && bytes[space] != 0x20 {
+            space += 1
+        }
+        if space < line.markStart {
+            from = space + 1
+        } else {
+            // No word starts there: at least no letter is cut from its marks.
+            let next = text.nextBoundary(bytes.span, at: at)
+            from = text.previousBoundary(bytes.span, at: next) == at ? at : next < line.markStart ? next : line.markStart
+        }
+    }
+    let lead = isCut ? "\u{2026}" : ""
+    let shown = $"{lead}{Utf8.decode(bytes[from..until], invalid: .replace)}{isCutAfter ? "\u{2026}" : ""}"
+    let shift = lead.bytes.length - from
+    let project.SearchLine made = { text: shown, markStart: line.markStart + shift, markUntil: line.markUntil + shift }
+    return made
+}
