@@ -1,5 +1,5 @@
 # 020 — Complete controls (0.5)
-Status: draft (2026-12-24); nothing built. Plan `020-plan.md`, tasks `020-tasks.md`.
+Status: draft (2026-12-24); T1 to T4 and T9 built. Plan `020-plan.md`, tasks `020-tasks.md`.
 Created: 2026-12-24
 
 Evidence: `docs/research/native-controls-2026-12-24.md` (AppKit measured, WinUI and GTK read in their source), called
