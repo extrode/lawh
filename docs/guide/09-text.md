@@ -56,7 +56,8 @@ $ sed -i '' 's/^import kit/import lawh.kit/' src/words/l10n-gen.byn
 
 It reports each message a translation lacks; the English one shows in its place. `--space` names your app's messages,
 and with it the translations are compiled into the program, so there is no file to ship or to lose. The second line is
-needed for now, as for the style sheet in chapter 4.
+needed for now, as for the style sheet in chapter 4. A message's name becomes a function's name, so Bayān may warn about
+a word it doesn't know, such as `arabic`: add it to `grammar` in `package.byn` (chapter 2).
 
 ## Using it
 

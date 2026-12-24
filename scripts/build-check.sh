@@ -1,5 +1,5 @@
 #!/bin/bash
-# what: build every main.byn tracked by git outside tests/ (the drivers, demos and tools that `bayan test` never builds)
+# what: build every main.byn tracked by git outside tests/ and docs/guide/ (the drivers, demos and tools that `bayan test` never builds)
 #       into tmp/build-check/, JOBS (default 4) at a time. Prints "ok <path>" or "FAIL <path>" with the first error line,
 #       in a fixed order. Exit 0 when all build, 1 otherwise.
 # use:  [JOBS=4] bash scripts/build-check.sh
