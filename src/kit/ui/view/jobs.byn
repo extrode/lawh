@@ -1,0 +1,279 @@
+/// Work off the window's thread whose result comes back as an action (spec 019 R17). `I` is what the work is given, `O`
+/// what it gives, `A` the app's union. A job belongs to the control it is started for, most often a dialog or a box: when
+/// that is gone, so is the job. An app keeps one `Jobs` for each kind of work:
+///
+///     spawn run.serveCompute(jobs.server(), by: ReadWork {}, at: p.waker())      // once, beside the loop
+///
+///     let _ = jobs.start(path, for: dialog, by: r => .read(r))                   // in `act`
+///
+///     while let a = jobs.next(ref v.controls) {                                  // after every event
+///         window.act(ref v, for: a)
+///         window.refresh(ref v.controls)
+///     }
+import kit.platform
+import kit.ui.control
+import kit.ui.node
+import kit.ui.run
+
+/// Who gets a job's result, and as which action.
+struct JobEnd<O, A> {
+    NodeId node
+    /// The window itself, which is always there; `node` is not read.
+    bool   window
+    (O) -> A uses alloc wrap
+}
+
+/// A job started and not ended.
+struct JobEntry<I, O, A> {
+    i64     id
+    /// The task's own number for it; -1 while it waits.
+    i64     generation = -1
+    string  key
+    bool    critical
+    /// The input of one that waits; a list, as an optional can't be emptied by moving.
+    List<I> input
+    /// The one it was started for first, then those of `orElse`.
+    List<JobEnd<O, A>> ends
+}
+
+public struct Jobs<I, O, A> {
+    /// The work underneath: its progress, and `stop` when the window's loop ends.
+    public run.Task<I, O>   task
+    TaskPolicy              policy
+    List<JobEntry<I, O, A>> entries = List<JobEntry<I, O, A>>()
+    /// Results taken from `task` and not given yet, the first last.
+    List<TaskDone<O>>       landed  = List<TaskDone<O>>()
+    /// The scope of `bind`, or none.
+    List<TaskScope>         scopes  = List<TaskScope>()
+    /// The platform's count of work under way (`Platform.working`).
+    Arc<Atomic<i64>>        working
+    i64                     lastId  = 0
+    /// The job `orElse` speaks of; -1 when the last `start` was refused.
+    i64                     newest  = -1
+    /// Results of critical jobs that nobody was left to take.
+    public i64              lost    = 0
+
+    /// `policy` says what starting a job does while another with the same key runs: `replace` drops the older, `queue`
+    /// waits for it, `drop` refuses the newer and `concurrent` lets both run.
+    public static Jobs<I, O, A> make(TaskPolicy policy, at ref Platform p) uses alloc =>
+        Jobs<I, O, A> {
+            task: run.taskOf(.concurrent, from: List<I>(), to: List<O>()),
+            policy: policy,
+            working: p.working.share(),
+        }
+
+    /// The executor's end, once: for `run.serve` or `run.serveCompute`.
+    public TaskServer<I, O> server(ref this) => task.server()
+
+    /// Has every job started from now on belong to `scope` too, the window's own: closing it ends them but the critical
+    /// ones, which hold it (`CloseGuard`).
+    public void bind(ref this, to ref TaskScope scope) uses alloc {
+        scopes.clear()
+        scopes.append(scope.share())
+    }
+
+    /// Ends the executor, when the window's loop has ended.
+    public void stop(ref this) uses alloc, suspend => task.stop()
+
+    /// How many jobs run or wait.
+    public i64 count => entries.length
+
+    /// Starts work on `input` for `owner`; `wrap` makes the action of its result. When `owner` is gone the job is
+    /// cancelled and nothing comes of it, but a `critical` one, a save, goes on: its result goes to the first of `orElse`
+    /// still there. Work that gives null brings no action. `wrap` only borrows the result: one with
+    /// lists in it should come in an `Arc`, to share. False when the policy refused it.
+    public bool start(
+        ref this,
+        move I input,
+        for dyn ref IHandle owner,
+        by(O) -> A uses alloc wrap,
+        string key = "",
+        bool critical = false
+    ) uses alloc, suspend {
+        return begin(
+            move input,
+            to: JobEnd<O,
+            A> { node: owner.place(), window: false, wrap: wrap },
+            at: key,
+            critical: critical,
+        )
+    }
+
+    /// Starts work on `input` for the window, which is there as long as it is open.
+    public bool start(ref this, move I input, by(O) -> A uses alloc wrap, string key = "", bool critical = false)
+            uses alloc, suspend {
+        return begin(
+            move input,
+            to: JobEnd<O,
+            A> { node: noNode(), window: true, wrap: wrap },
+            at: key,
+            critical: critical,
+        )
+    }
+
+    /// Who takes the result of the critical job just started when those named before are gone, and as which action: call it
+    /// for each parent, the nearest first.
+    public void orElse(ref this, for dyn ref IHandle owner, by(O) -> A uses alloc wrap) uses alloc {
+        addEnd(JobEnd<O, A> { node: owner.place(), window: false, wrap: wrap })
+    }
+
+    /// The same with the window, the last there can be.
+    public void orElse(ref this, by(O) -> A uses alloc wrap) uses alloc {
+        addEnd(JobEnd<O, A> { node: noNode(), window: true, wrap: wrap })
+    }
+
+    /// Cancels the jobs with `key`, waiting ones too; nothing comes of them.
+    public void cancel(ref this, string key) uses alloc {
+        var i = 0
+        while i < entries.length {
+            if entries[i].key == key {
+                abandon(i)
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    /// The action of the next result, null when there is none now. Also cancels the jobs whose control is gone, so call it
+    /// after every event until it gives null, and act on each before asking for the next.
+    public A? next(ref this, ref Controls c) uses alloc, console, suspend {
+        var i = 0
+        while i < entries.length {
+            if !entries[i].critical && !there(entries[i].ends[0].node, window: entries[i].ends[0].window, as: ref c) {
+                abandon(i)
+            } else {
+                i += 1
+            }
+        }
+        if landed.length == 0 {
+            var got = task.take()
+            while got.length > 0 {
+                landed.append(got.removeLast())
+            }
+            clearEnded()
+        }
+        while landed.length > 0 {
+            let done = landed.removeLast()
+            let at = place(done.generation)
+            continue if at < 0
+            let ends = entries[at].ends.take()
+            forget(at)
+            if let value = done.value {
+                for end in ends {
+                    continue if !there(end.node, window: end.window, as: ref c)
+                    let f = end.wrap
+                    startWaiting()
+                    return f(value)
+                }
+                lost += 1
+                print("lawh: a critical job ended with nobody left to take its result", to: .stderr)
+            }
+        }
+        startWaiting()
+        return null
+    }
+
+    // ---- inside ----
+
+    bool there(NodeId node, bool window, as ref Controls c) => window || c.ui.table.contains(node)
+
+    /// The index of the entry the task knows as `generation`; -1 for none.
+    i64 place(i64 generation) {
+        for i in 0..entries.length {
+            return i if entries[i].generation == generation
+        }
+        return -1
+    }
+
+    bool begin(ref this, move I input, to move JobEnd<O, A> end, at string key, bool critical = false)
+            uses alloc, suspend {
+        newest = -1
+        var waits = false
+        if policy != .concurrent {
+            for e in entries {
+                waits = waits || e.key == key
+            }
+        }
+        return false if waits && policy == .drop
+        if waits && policy == .replace {
+            cancel(key)
+            waits = false
+        }
+        lastId += 1
+        newest = lastId
+        var ends = List<JobEnd<O, A>>()
+        ends.append(move end)
+        entries.append(
+            JobEntry<I,
+            O,
+            A> { id: lastId, key: key, critical: critical, input: [move input], ends: move ends },
+        )
+        let _ = working.value.add(1)
+        return true if waits
+        return launch(entries.length - 1)
+    }
+
+    /// Hands entry `at` to the executor; false after `stop`.
+    bool launch(ref this, i64 at) uses alloc, suspend {
+        if scopes.length > 0 {
+            task.bind(to: ref scopes[0], critical: entries[at].critical)
+        }
+        if task.start(entries[at].input.removeLast()) {
+            entries[at].generation = task.generation
+            return true
+        }
+        forget(at)
+        return false
+    }
+
+    /// Launches each waiting job whose key no older one holds.
+    void startWaiting(ref this) uses alloc, suspend {
+        var i = 0
+        while i < entries.length {
+            var free = entries[i].generation < 0
+            if free {
+                for k in 0..i {
+                    free = free && entries[k].key != entries[i].key
+                }
+            }
+            i += 1 if !free || launch(i)
+        }
+    }
+
+    /// Entry `at` is over.
+    void forget(ref this, i64 at) {
+        entries.remove(at: at)
+        let _ = working.value.add(-1)
+    }
+
+    /// Entry `at` is over before its result: whatever comes of it is dropped.
+    void abandon(ref this, i64 at) {
+        let _ = task.cancelJob(entries[at].generation)
+        forget(at)
+    }
+
+    /// Forgets the entries whose jobs the task dropped: the scope of `bind` was closed.
+    void clearEnded(ref this) {
+        var i = 0
+        while i < entries.length {
+            var going = entries[i].generation < 0 || task.isRunning(entries[i].generation)
+            for d in landed {
+                going = going || d.generation == entries[i].generation
+            }
+            if going {
+                i += 1
+            } else {
+                forget(i)
+            }
+        }
+    }
+
+    void addEnd(ref this, move JobEnd<O, A> end) uses alloc {
+        for i in 0..entries.length {
+            if entries[i].id == newest {
+                entries[i].ends.append(move end)
+                return
+            }
+        }
+    }
+}

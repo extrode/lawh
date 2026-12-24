@@ -4,7 +4,7 @@
 # use:  bash scripts/alloc-count.sh <binary> [args…]
 #       bash scripts/alloc-count.sh --check   build the probe in fast mode; fail unless an idle loop counts 0
 #                                             allocations and 1,000 made texts at least 1,000, twice the same;
-#                                             and unless a View refresh with nothing changed counts 0
+#                                             and unless a View refresh, a changed state or class and a pass over unchanged rows count 0
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 [ "$(uname)" = Darwin ] || { echo "alloc-count: macOS only"; exit 2; }
@@ -31,5 +31,7 @@ echo "alloc-count: the counter works"
 "$bayan" build --mode fast "$root/tools/alloc-count/refresh/main.byn" -o "$out/refresh" > "$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
 same=$(DYLD_INSERT_LIBRARIES="$out/count.dylib" "$out/refresh")
 echo "$same"
-grep -qx 'same 0' <<< "$same" && grep -qx 'events 0' <<< "$same" || { echo "alloc-count: a refresh with nothing changed allocates"; exit 1; }
-echo "alloc-count: a refresh with nothing changed asks for no memory"
+for kind in same rows flags cells class events; do
+  grep -qx "$kind 0" <<< "$same" || { echo "alloc-count: $kind asks for memory"; exit 1; }
+done
+echo "alloc-count: a refresh asks for no memory, nor does a changed state or class"
