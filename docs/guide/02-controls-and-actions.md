@@ -30,9 +30,9 @@ button and Return in the field both ask for `.add`.
 struct Reading {
     List<string> books = []
 
-    Box    form    = {}
-    Field  title   = {}
-    Label  summary = {}
+    Box   form    = {}
+    Field title   = {}
+    Label summary = {}
 ```
 
 The first group is the app's own state, in plain fields. The second holds *handles*. A handle is a small value that

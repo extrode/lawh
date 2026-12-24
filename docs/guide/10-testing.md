@@ -141,8 +141,13 @@ test "random use keeps the count right" {
         let steps = someSteps(u32(seed), for: 60)
         let run = UiFuzz.run(start(), by: (ref p) => reading.run(ref p), for: steps.span, as: (ref ui) => holds(ref ui))
         continue if !run.hasFailure()
-        let few = UiFuzz.shrink(start(), by: (ref p) => reading.run(ref p), for: steps.span, to: run.failure,
-                                as: (ref ui) => holds(ref ui))
+        let few = UiFuzz.shrink(
+            start(),
+            by: (ref p) => reading.run(ref p),
+            for: steps.span,
+            to: run.failure,
+            as: (ref ui) => holds(ref ui),
+        )
         panic($"seed {seed}: {UiSteps.script(few.span)}\n{run.report}")
     }
 }
