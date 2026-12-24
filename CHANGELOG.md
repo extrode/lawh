@@ -78,6 +78,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   disabled grid or list are disabled; separator lines and spinner dots are no longer read out. Tab scrolls the control it
   goes to into view.
 - A label run that is only struck through has its line (found by Midad).
+- A number column's title in a grid stands over its numbers, on the end edge (patch from Dalil).
+- macOS: a frame that redraws the whole window takes about 1.4 ms of drawing instead of 6 at 1512 × 945 points on a Retina
+  screen: windows are drawn into surfaces that take turns, for the memory of one more bitmap.
 - A split view inside another one followed a window resize a frame late, so its divider stood in the wrong place until the
   next event. The grip a divider shows on keyboard focus is centered on it.
 - A wrapped text view scrolled to its end jumped to the top for one frame at window heights that whole rows fill exactly.

@@ -336,10 +336,9 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
   spec 017 R58, would settle it; `gridReorder` isn't built); `setSelection` holds to the last frame's row count; `beginEdits`
   stops at 256 rows without saying; scroll view records are never reused; input-method text typed between Return and the
   editor's opening is dropped.
-- 2026-12-24 macOS: a frame's first fill copies every page of the bitmap, which the layer's image still shares: about 4 ms
-  against 0.4 at 3024 × 1890. Draw into surfaces the layer shows in turn (IOSurface), carrying the last damage over.
 - 2026-12-24 Text view, left by the review: on wrapped lines over 64 KB ↑/↓, Home/End and ⌘⌫ lay out the whole line, and its
   rows can differ from those shown (`textview-select.byn`); undo with `after` makes the first caret primary; gaps or line marks
   set just before an edit in the same frame land on the old line numbers; a refused edit can move the caret at a later change;
   `TextWrappedLine.hit` ignores a right-to-left row's inset.
 - 2026-12-24 macOS: plain Page Up/Down does nothing in a text view; TextEdit scrolls and leaves the caret. Ask Midad, then do it.
+- 2026-12-24 Spec 022 (Windows window, 0.7): run its two spikes with the next Windows check, then answer D1–D6 (`tmp/questions.md`).
