@@ -1,0 +1,208 @@
+// The bitmaps a window's frames are drawn into. The layer shows a surface itself, not an image made of it: an image shares
+// the bitmap's memory, so the next frame's first draw had to copy every page it touched (about 4 ms for a fill of
+// 3024 × 1890 pixels, 0.7 into a surface). Frames take turns between surfaces, as the window server may still read the
+// last one; a frame that draws only its damage first brings over the rows its surface missed.
+
+import kit.platform
+
+/// One bitmap: its IOSurface, the context that draws into it, and the pixel rows (`from` until `until`) drawn on other
+/// surfaces since it was last drawn; none while `until` <= `from`.
+struct WindowSurface {
+    i64 surface = 0
+    i64 ctx = 0
+    i64 from = 0
+    i64 until = 0
+}
+
+/// The most surfaces a window keeps. Two are enough while the window server lets go of a frame before the next one ends.
+const i64 surfaceMax = 3
+/// 'BGRA', the pixels `bitmapNative` names.
+const i64 surfaceFormat = 1111970369
+
+comptime if Target.os is .macos {
+    @link(framework: "IOSurface")
+    extern c {
+        c_void* kIOSurfaceWidth
+        c_void* kIOSurfaceHeight
+        c_void* kIOSurfaceBytesPerElement
+        c_void* kIOSurfacePixelFormat
+        c_void* kIOSurfaceColorSpace
+        c_void*? IOSurfaceCreate(c_void* properties)
+        c_int IOSurfaceLock(c_void* surface, c_uint options, c_uint*? seed)
+        c_int IOSurfaceUnlock(c_void* surface, c_uint options, c_uint*? seed)
+        c_void* IOSurfaceGetBaseAddress(c_void* surface)
+        c_size IOSurfaceGetBytesPerRow(c_void* surface)
+        bool IOSurfaceIsInUse(c_void* surface)
+        void IOSurfaceSetValue(c_void* surface, c_void* key, c_void* value)
+    }
+    @link(framework: "CoreGraphics")
+    extern c {
+        c_void*? CGColorSpaceCopyPropertyList(c_void* space)
+    }
+}
+
+/// A window's surfaces, all of one size.
+struct WindowSurfaces {
+    List<WindowSurface> all
+    /// The surface drawn last, or being drawn; -1 before the first.
+    i64 at = -1
+    /// `at` is being drawn: locked for the CPU.
+    bool drawing = false
+    i64 width = 0
+    i64 height = 0
+    /// Pixels per point, and the height in points: with a fraction of a pixel left over, `height` is rounded.
+    f64 scale = 1.0
+    f64 points = 0.0
+    /// The pixel rows this frame has drawn, as in `WindowSurface`.
+    i64 from = 0
+    i64 until = 0
+
+    static WindowSurfaces none() uses alloc => WindowSurfaces { all: List<WindowSurface>() }
+
+    /// Starts a frame `w` by `h` pixels, `tall` points high at `pixels` to a point, and gives the context to draw it with. With `keeping` its bitmap holds the last
+    /// frame; else it holds anything, and the frame draws every pixel.
+    i64 begin(ref this, i64 w, by i64 h, at f64 pixels, for f64 tall, bool keeping) uses alloc {
+        if w != width || h != height || pixels != scale || tall != points {
+            release()
+            width = w
+            height = h
+            scale = pixels
+            points = tall
+        }
+        let last = at
+        at = free()
+        drawing = true
+        from = 0
+        until = 0
+        comptime if Target.os is .macos {
+            unsafe because "both surfaces are live, owned here and of one size" {
+                let to = bitcast<c_void*>(all[at].surface)
+                let _ = IOSurfaceLock(to, options: c_uint(0), seed: null)
+                if keeping && last >= 0 && all[at].until > all[at].from {
+                    let of = bitcast<c_void*>(all[last].surface)
+                    let row = i64(u64(IOSurfaceGetBytesPerRow(to)))
+                    let skip = all[at].from * row
+                    let _ = IOSurfaceLock(of, options: c_uint(1), seed: null)
+                    copyBytes(bitcast<u8*>(bitcast<i64>(IOSurfaceGetBaseAddress(to)) + skip), src: bitcast<c_void*>(bitcast<i64>(IOSurfaceGetBaseAddress(of)) + skip), count: c_size(u64((all[at].until - all[at].from) * row)))
+                    let _ = IOSurfaceUnlock(of, options: c_uint(1), seed: null)
+                }
+            }
+        }
+        all[at].from = 0
+        all[at].until = 0
+        // Without what it held, a frame draws every row.
+        until = h if !keeping
+        return all[at].ctx
+    }
+
+    /// The frame draws the rows of `rect` (points, y down).
+    void draws(ref this, PlatformRect rect) {
+        return if rect.w <= 0.0 || rect.h <= 0.0
+        let y = rect.y * scale
+        let z = (rect.y + rect.h) * scale
+        // A pixel more each way: an edge between pixels touches both.
+        let a = y <= 1.0 ? 0 : y >= f64(height) ? height : i64(y) - 1
+        let b = z <= 0.0 ? 0 : z >= f64(height - 2) ? height : i64(z) + 2
+        return if b <= a
+        if until <= from {
+            from = a
+            until = b
+            return
+        }
+        from = a if a < from
+        until = b if b > until
+    }
+
+    /// Ends the frame and gives the surface to show; 0 when none was begun.
+    i64 end(ref this) {
+        return 0 if !drawing
+        drawing = false
+        comptime if Target.os is .macos {
+            unsafe because "the surface is live and was locked by `begin`" {
+                let _ = IOSurfaceUnlock(bitcast<c_void*>(all[at].surface), options: c_uint(0), seed: null)
+            }
+        }
+        for i in 0..all.length {
+            continue if i == at || until <= from
+            let none = all[i].until <= all[i].from
+            all[i].from = from if none || from < all[i].from
+            all[i].until = until if none || until > all[i].until
+        }
+        return all[at].surface
+    }
+
+    /// The index of a surface nothing shows, made when there is none: the one after the last drawn first, so that each
+    /// rests the longest. With all of them shown, that one all the same: a frame late by two is not worth waiting for.
+    i64 free(ref this) uses alloc {
+        comptime if Target.os is .macos {
+            for k in 1..(all.length < 1 ? 1 : all.length) {
+                let i = (at + k) % all.length
+                unsafe because "the surface is live, owned here" {
+                    return i if !IOSurfaceIsInUse(bitcast<c_void*>(all[i].surface))
+                }
+            }
+        }
+        return (at + 1) % all.length if all.length >= surfaceMax
+        all.append(WindowSurfaces.made(width, by: height, at: scale, for: points))
+        return all.length - 1
+    }
+
+    /// A surface with a cleared bitmap: it missed every row.
+    static WindowSurface made(i64 w, by i64 h, at f64 scale, for f64 tall) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the numbers, dictionary and colour space are made and released here; the surface and its context are kept until `release`" {
+                let keyCalls = dlsym(bitcast<c_void*>(rtldDefault), c"kCFTypeDictionaryKeyCallBacks") ?? panic("kit.platform: no kCFTypeDictionaryKeyCallBacks")
+                let valueCalls = dlsym(bitcast<c_void*>(rtldDefault), c"kCFTypeDictionaryValueCallBacks") ?? panic("kit.platform: no kCFTypeDictionaryValueCallBacks")
+                var keys = List<i64>()
+                keys.append(bitcast<i64>(kIOSurfaceWidth))
+                keys.append(bitcast<i64>(kIOSurfaceHeight))
+                keys.append(bitcast<i64>(kIOSurfaceBytesPerElement))
+                keys.append(bitcast<i64>(kIOSurfacePixelFormat))
+                var values = List<i64>()
+                for n in [w, h, 4, surfaceFormat] {
+                    var one = List<c_long>()
+                    one.append(c_long(n))
+                    values.append(bitcast<i64>(CFNumberCreate(null, c_long(cfNumberLong), one.span.pointer) ?? panic("kit.platform: no CFNumber")))
+                }
+                let info = CFDictionaryCreate(null, keys.span.pointer, values.span.pointer, c_long(4), keyCalls, valueCalls) ?? panic("kit.platform: no CFDictionary")
+                let surface = IOSurfaceCreate(info) ?? panic($"kit.platform: no {w}x{h} surface")
+                CFRelease(info)
+                for v in values {
+                    CFRelease(bitcast<c_void*>(v))
+                }
+                let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) ?? panic("kit.platform: no sRGB colour space")
+                if let list = CGColorSpaceCopyPropertyList(space) {
+                    IOSurfaceSetValue(surface, key: kIOSurfaceColorSpace, value: list)
+                    CFRelease(list)
+                }
+                let ctx = CGBitmapContextCreate(IOSurfaceGetBaseAddress(surface), c_size(u64(w)), c_size(u64(h)), c_size(8), IOSurfaceGetBytesPerRow(surface), space, c_uint(bitmapNative)) ?? panic($"kit.platform: no {w}x{h} bitmap")
+                CGColorSpaceRelease(space)
+                CGContextTranslateCTM(ctx, c_double(0.0), c_double(tall * scale))
+                CGContextScaleCTM(ctx, c_double(scale), c_double(0.0 - scale))
+                return WindowSurface { surface: bitcast<i64>(surface), ctx: bitcast<i64>(ctx), until: h }
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Lets go of every surface; the one a layer shows lives on in the layer.
+    void release(ref this) {
+        comptime if Target.os is .macos {
+            unsafe because "each context and surface is owned here and released once" {
+                if drawing {
+                    let _ = IOSurfaceUnlock(bitcast<c_void*>(all[at].surface), options: c_uint(0), seed: null)
+                }
+                for s in all {
+                    CGContextRelease(bitcast<c_void*>(s.ctx))
+                    CFRelease(bitcast<c_void*>(s.surface))
+                }
+            }
+        }
+        all.clear()
+        at = -1
+        drawing = false
+        from = 0
+        until = 0
+    }
+}
