@@ -244,7 +244,8 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   view never edits text itself (L046).
 - R10 **Moves.** The spec 006 catalogue's moves and selections (character, word by UAX #29, line, paragraph,
   document, page) for each OS convention, applied to every caret; up and down keep a goal x per caret in pixels
-  (Midad's `moveVertical`); on a wrapped line Home and End go to the row's edges as the convention says. Bidi: the
+  (Midad's `moveVertical`); on a wrapped line Home and End go to the row's edges as the convention says,
+  and ⌘⌫ deletes to the row's start. Bidi: the
   visual or logical walk as the convention says, with affinity and a split caret at run boundaries (spec 015 R's).
   An app runs any command itself with `uiTextCommand(ref ui, as:, for:, to:, through:)`, and finds an offset on screen
   with `ui.textBox(view, at:)`, or the offset of the letter at a point with `ui.textOffset(view, at:, by:)`.
