@@ -11,6 +11,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+### Changed
+- Text views redraw only what changed: a caret move the lines it left and reached, a typed letter its line. Before, each
+  redrew the whole view, 17 to 24 ms in a 2400 by 1700 window (reported by Midad). `Renderer.setCompared` does it for any
+  node, by comparing its paint with the last frame's.
+- An opaque fill under a later opaque one is no longer sent to the window, or only its visible part.
+
 ## [0.3.1] — 2026-12-24
 
 Text input the way the system does it, macOS window features and an editable grid, asked for by Midad and Dalil, and fixes for
