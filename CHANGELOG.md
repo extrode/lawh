@@ -72,6 +72,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   and the scroll place stays inside what is left.
 - Text views, from a hostile review: Page Up and Down move by the rows shown, and a log goes on showing its last line when
   a scroll bar comes in under it.
+- Assistive apps are told a menu item's tick, the active tab, a field's placeholder, that a spinner is busy and that rows of a
+  disabled grid or list are disabled; separator lines and spinner dots are no longer read out. Tab scrolls the control it
+  goes to into view.
+- A label run that is only struck through has its line (found by Midad).
 - A split view inside another one followed a window resize a frame late, so its divider stood in the wrong place until the
   next event. The grip a divider shows on keyboard focus is centered on it.
 - A wrapped text view scrolled to its end jumped to the top for one frame at window heights that whole rows fill exactly.

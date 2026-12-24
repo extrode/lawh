@@ -332,3 +332,10 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-24 The API has no one handle for a labeled field (row and field are two); `Choice` is in spec 019 but not in
   `View`; `examples/api-l1` plans in `refresh` and should in `act`.
 - 2026-12-24 `examples/proof-batch-rename*` and `proof-find*` aren't in `scripts/demo-check.sh`.
+- 2026-12-24 Spec 023 (accessible everywhere, 0.6) waits on answers in `tmp/questions.md` (10); 32 open findings in `023-audit.md`.
+- 2026-12-24 Grids, left by the review: `editCommit` can name a stale row when rows change before the app reads it (a row id,
+  spec 017 R58, would settle it; `gridReorder` isn't built); `setSelection` holds to the last frame's row count; `beginEdits`
+  stops at 256 rows without saying; scroll view records are never reused; input-method text typed between Return and the
+  editor's opening is dropped.
+- 2026-12-24 macOS: a frame's first fill copies every page of the bitmap, which the layer's image still shares: about 4 ms
+  against 0.4 at 3024 × 1890. Draw into surfaces the layer shows in turn (IOSurface), carrying the last damage over.
