@@ -27,7 +27,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `Ui.setPlace(node, at:)` moves a control among its neighbours, `Ui.holdsFocus(node)`, `Ui.passFocus(old, to: node)`.
 - What porting two real screens to the new API asked for (spec 019 R7c, R16b): `class:` on every `View` control and box,
   `v.beginButton`, `v.commandButton(id)`, dialogs at the top that close on a click outside, lists that open on one click,
-  a leading field that wraps and takes Ctrl-N and Ctrl-P, `c.renew(list, to:)`, `c.reveal(list, at:)`, `c.selectAll`,
+  `rows(select:)` for a pane that follows the list, `c.rowsChanged`, tips that say when they close, a leading field that wraps
+  and takes Ctrl-N and Ctrl-P, `c.renew(list, to:)`, `c.reveal(list, at:)`, `c.selectAll`,
   `c.setName`, `c.setSpans`, `c.isOpen`. On `Ui`: `setOpensOnClick`, `renewRows`, `revealRow`, `buttonBox`,
   `setClosesOutside`, `setLead(…, wraps:)`. `setName`, `setTruncate` and `setSpans` do nothing when nothing changes.
 - `Ui.setShown(node, to:)` and `Ui.shown(node)`, `Ui.remove(node)` (focus inside goes on, and the kit lets go of everything
@@ -61,6 +62,14 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - The bars of changed lines in a text view's gutter stand at its outer edge, before the line numbers.
 
 ### Fixed
+- The app layer, from a hostile review: focus never stays on a disabled or hidden control; a click on a control showing its
+  tooltip is no longer lost; closing a tip no longer closes a dialog above it; a button disabled while held down doesn't
+  fire; what is kept of removed lists, grids, splits and scroll views is let go of.
+- Grids, from a hostile review: a rename, a held press, a sweep and a drag stay with their rows when rows come or go; ⌘C
+  copies what was selected when pressed; the arrows pass over hidden columns; rows removed at the end leave no text behind
+  and the scroll place stays inside what is left.
+- Text views, from a hostile review: Page Up and Down move by the rows shown, and a log goes on showing its last line when
+  a scroll bar comes in under it.
 - A split view inside another one followed a window resize a frame late, so its divider stood in the wrong place until the
   next event. The grip a divider shows on keyboard focus is centered on it.
 - A wrapped text view scrolled to its end jumped to the top for one frame at window heights that whole rows fill exactly.

@@ -9,7 +9,6 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 ## Now-ish
 
-- Before landing the worker integration, finish the executable law gate and triage Dalil's downstream failures; see the [worker handoff](../docs/handoffs/2026-12-24-worker-integration-handoff.md).
 
 - 2026-12-10 remove Swift host when bayan FFI emits calls (coordination board: lawh → bayan FFI). When bayan posts
   that FFI with items (1)–(6) is on its dev, this is Lawh's next task, before new features: `kit.platform` calls
@@ -325,3 +324,15 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Themes (owner, 2026-12-24): live reload of CSS in development builds, 0.5; the compiler stays in a tool beside the app
   (decision 020). `feat/theme-css` (CSS text read by the app) stays unmerged; its rules-as-data work in `emit.byn` may serve here.
 - 2026-12-24 Grid ⌘C makes the whole TSV inside one frame: 79 ms for 100k rows × 5 cols, about 0.16 s at 200k. Slice it over frames or refuse sooner than 1M cells if an app meets it.
+- 2026-12-24 Spec 020 (complete controls) and 021 (live reload) wait on answers in `tmp/questions.md` (8, 9); the
+  recommended ones are taken until then. Then 020 T1 and 021 T4.
+- 2026-12-24 `Ui.checkbox` has no mixed state, though the design language (5.3) and AX have one.
+- 2026-12-24 The tab bar takes no keyboard; its "Close tab" is hard-coded English; tooltips don't follow a language change.
+- 2026-12-24 Buttons and checkboxes take no action from an assistive app (only grid rows and text views do); `MacRole` calls
+  a switch AXCheckBox where AppKit says AXButton (`node/ax.byn`).
+- 2026-12-24 App layer, left by the review: a split's grip can stand half a pixel off for one frame on a height change;
+  dropping a `Jobs` with work running leaves `Platform.working` up, so `settle` times out; a hidden dialog still blocks the
+  window (`setShown`); closing a menu closes a dialog opened after it; `Cell.now` can be set without showing it.
+- 2026-12-24 The API has no one handle for a labeled field (row and field are two); `Choice` is in spec 019 but not in
+  `View`; `examples/api-l1` plans in `refresh` and should in `act`.
+- 2026-12-24 `examples/proof-batch-rename*` and `proof-find*` aren't in `scripts/demo-check.sh`.
