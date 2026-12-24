@@ -5,6 +5,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 
 | Script | What it does, key params |
 |---|---|
+| `scripts/alloc-count.sh` | run a program with its heap allocations counted (spec 019, the proof gate); `--check` tests the counter |
 | `scripts/bench-compare.mjs` | compare two runs of one benchmark suite from benchmarks/runs/*-<suite>.jsonl. Per case, a table of app, |
 | `scripts/budget-macos.sh` | spec 011 T1 (R15): the budget measurement run, on what exists today. Measures, on this Mac: |
 | `scripts/build-check.sh` | build every main.byn tracked by git outside tests/ (the drivers, demos and tools that `bayan test` never builds) |
