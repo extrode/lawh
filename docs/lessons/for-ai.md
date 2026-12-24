@@ -49,3 +49,4 @@ Editing this file: rule first + code/symbol, no story/date, ≤ 2 lines, this sh
 - Check worker claims (golden descriptions, expected values, "Neon reviewed it": pi workers have no Neon) before committing; a custom law summary ≠ `laws-check.js --run` verdict (≈25 min: `nohup`).
 - Never run size/stress/adversarial probes on mb1 (inputs < 1 KB, `timeout 30`): use a Linux host under `systemd-run --user -p MemoryMax=4G`.
 - Midad vs dirty lawh worktree: drop `rev:` from scratch copy's `Dep` (→2869) & symlink `.deps/lawh`.
+- `build-gen.byn` once went in stamped (`3d1d872b`) with a `git commit -a` after a demo build: restore it first; only the full suite's version test tells.

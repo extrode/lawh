@@ -1,3 +1,5 @@
 # Current Task
 
-0.4, the app API: spec 019 (`docs/specs/019-app-api/019-spec.md`) waits for the owner's review. Asks on the board come first.
+Release 0.4.0 from `dev`: `scripts/release-check.sh`, then `scripts/release/cut.sh`. Its `--screen` gates (look-check,
+driver-resize, about a minute) and driver-check need the owner's leave (`tmp/questions.md`, question 6). Asks on the board
+come first.
