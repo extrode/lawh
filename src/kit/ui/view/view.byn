@@ -1,0 +1,198 @@
+/// Building a window whose controls say what they do (spec 019 R4 to R11). `A` is the app's own union of what a user can
+/// do. An app's loop gives each event to `controls.ui.handle` and then to `action`, which says what the user asked for:
+///
+///     let _ = v.controls.ui.handle(e, to: ref p)
+///     if let a = v.action(from: e) {
+///         window.act(ref v, for: a.value)
+///         window.refresh(ref v.controls)
+///     }
+import kit.locale
+import kit.platform
+import kit.ui.access
+import kit.ui.control
+import kit.ui.node
+import kit.ui.render.contract
+
+/// What a control does, by the event that asks for it.
+struct Bound<A> {
+    NodeId node
+    /// The control event's name (`press`, `change`, …).
+    string key
+    Arc<A> action
+    /// The next one of a node in the same slot; -1 after the last.
+    i64    next
+}
+
+public struct View<A> {
+    /// The controls made so far, to read and change.
+    public Controls controls
+    List<Bound<A>>  bounds = List<Bound<A>>()
+    /// Per node slot, the first of its `bounds`; -1 for none.
+    List<i64>       heads  = List<i64>()
+    /// The rows, columns and dialogs begun and not ended, the innermost last.
+    List<NodeId>    open   = List<NodeId>()
+    /// `Ui.removals` when `bounds` was last cleared of what is gone.
+    i64             swept  = 0
+
+    /// A view of `ui`, made with the app's sheet.
+    public static View<A> make(move Ui ui) uses alloc => View<A> { controls: Controls { ui: move ui } }
+
+    /// A view with no window, for a test of an app's `act`.
+    public static View<A> detached() uses alloc =>
+        View<A> { controls: Controls { ui: Ui.makeDefault(by: GlyphSource.synthetic()) } }
+
+    /// What the user asked for with `e`; null when nothing (a hover, a resize, a control without an action). Shared, not
+    /// copied. Takes as long however many controls there are.
+    public Arc<A>? action(ref this, from PlatformEvent e) uses alloc {
+        return null if e.kind != .control
+        var Arc<A>? found = null
+        let s = e.source & 0xffff_ffff
+        var i = e.source >= 0 && s < heads.length ? heads[s] : -1
+        while i >= 0 {
+            if Access.key(bounds[i].node) == e.source && bounds[i].key == e.key {
+                // The kit has closed a dismissed dialog before it says so; any other control must still be there.
+                found = bounds[i].action.share() if e.key == "dismiss" || controls.ui.table.contains(bounds[i].node)
+                break
+            }
+            i = bounds[i].next
+        }
+        sweep()
+        return found
+    }
+
+    /// How many actions the controls have: for tests and tools.
+    public i64 actions => bounds.length
+
+    // ---- places ----
+
+    /// Begins a row under what is open; `end` ends it.
+    public Box beginRow(ref this) uses alloc => begin(controls.ui.row(to: parent()))
+
+    /// Begins a column under what is open; `end` ends it.
+    public Box beginColumn(ref this) uses alloc => begin(controls.ui.column(to: parent()))
+
+    /// Goes on in `box`, ended before: what is made next comes after what it holds. `end` ends it again.
+    public void reopen(ref this, Box box) uses alloc {
+        panic("reopen: the box is gone") if !controls.ui.table.contains(box.node)
+        open.append(box.node)
+    }
+
+    public void end(ref this, Box box) uses alloc => finish(box.node, as: "end")
+
+    /// Begins a dialog over the window, named `name` for assistive apps; `endDialog` ends it. `action` is what Esc does.
+    /// The kit has closed the dialog by then; the app only learns of it.
+    public Dialog beginDialog(ref this, Text name, for move A action) uses alloc {
+        let n = controls.ui.overlay(for: controls.ui.table.root, as: .modal)
+        controls.ui.setName(n, to: name)
+        bind(n, as: "dismiss", to: move action)
+        open.append(n)
+        return Dialog { node: n }
+    }
+
+    public void endDialog(ref this, Dialog dialog) uses alloc => finish(dialog.node, as: "endDialog")
+
+    // ---- controls ----
+
+    public Label label(ref this, Text words) uses alloc => Label { node: controls.ui.label(words, to: parent()) }
+
+    public Button button(ref this, Text words, for move A action) uses alloc {
+        let n = controls.ui.button(words, to: parent())
+        bind(n, as: "press", to: move action)
+        return Button { node: n }
+    }
+
+    /// A checkbox; `action` comes after its tick has changed.
+    public Check check(ref this, Text words, for move A action, bool ticked = false) uses alloc {
+        let n = controls.ui.checkbox(words, to: parent())
+        controls.ui.setTicked(n, to: true) if ticked
+        bind(n, as: "change", to: move action)
+        return Check { node: n }
+    }
+
+    /// A text field of one line. It shows no words of its own, so it needs a `name` (R7). `action` comes after each
+    /// change, `submit` after Return.
+    public Field field(ref this, Text name, for move A action, move A? submit = null, string text = "") uses alloc {
+        let n = controls.ui.textField(name, to: parent(), text: text)
+        bind(n, as: "change", to: move action)
+        if submit is not null {
+            bind(n, as: "submit", to: move submit)
+        }
+        return Field { node: n }
+    }
+
+    /// A text field of several lines.
+    public Field textArea(ref this, Text name, for move A action, string text = "") uses alloc {
+        let n = controls.ui.textArea(name, to: parent(), text: text)
+        bind(n, as: "change", to: move action)
+        return Field { node: n }
+    }
+
+    /// What Return in `field` does.
+    public void setSubmit(ref this, Field field, for move A action) uses alloc {
+        return unless controls.ui.table.contains(field.node)
+        bind(field.node, as: "submit", to: move action)
+    }
+
+    // ---- the bookkeeping ----
+
+    /// Where a control made now goes.
+    NodeId parent() => open.length > 0 ? open[open.length - 1] : controls.ui.table.root
+
+    Box begin(ref this, NodeId n) uses alloc {
+        open.append(n)
+        return Box { node: n }
+    }
+
+    void finish(ref this, NodeId n, as string call) {
+        panic($"{call}: nothing is open") if open.length == 0
+        let top = open[open.length - 1]
+        panic($"{call}: this is {name(n)}, but the innermost open one is {name(top)}") if top != n
+        let _ = open.removeLast()
+    }
+
+    /// `n` as `finish` names it: its role, first class and accessible name.
+    string name(NodeId n) uses alloc {
+        return "one that is gone" if !controls.ui.table.contains(n)
+        let role = controls.ui.table.role(n) catch Role.generic
+        let words = controls.ui.table.name(n) catch ""
+        return role == .dialog ? $"the dialog \"{words}\"" : $"box {n.slot}"
+    }
+
+    /// Makes `action` what event `key` of `node` asks for, in place of what it did.
+    void bind(ref this, NodeId node, as string key, to move A action) uses alloc {
+        let s = i64(node.slot)
+        while heads.length <= s {
+            heads.append(-1)
+        }
+        var i = heads[s]
+        while i >= 0 {
+            if bounds[i].node == node && bounds[i].key == key {
+                bounds[i].action = Arc(move action)
+                return
+            }
+            i = bounds[i].next
+        }
+        bounds.append(Bound<A> { node: node, key: key, action: Arc(move action), next: heads[s] })
+        heads[s] = bounds.length - 1
+    }
+
+    /// Drops the actions of controls that are gone, once something was removed. A dismissed dialog's stays until its
+    /// `dismiss` came.
+    void sweep(ref this) uses alloc {
+        return if swept == controls.ui.removals
+        swept = controls.ui.removals
+        var kept = List<Bound<A>>()
+        for i in 0..heads.length {
+            heads[i] = -1
+        }
+        for i in 0..bounds.length {
+            let n = bounds[i].node
+            continue if !(controls.ui.table.contains(n) || (bounds[i].key == "dismiss" && controls.ui.wasDismissed(n)))
+            kept.append(
+                Bound<A> { node: n, key: bounds[i].key, action: bounds[i].action.share(), next: heads[i64(n.slot)] },
+            )
+            heads[i64(n.slot)] = kept.length - 1
+        }
+        bounds = move kept
+    }
+}

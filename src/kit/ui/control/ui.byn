@@ -138,6 +138,10 @@ public struct Ui {
     List<UiText> texts
     /// Per slot, the node's behaviour kind.
     List<Behaviour> kinds
+    /// How many times nodes were removed (`remove`, `closeOverlay`): when it moves, something may be gone.
+    public i64 removals = 0
+    /// The last overlays the user dismissed, whose `dismiss` events may still be to come.
+    List<NodeId> dismissed = List<NodeId>()
     /// The generation of the node each of `kinds` was given to: a later node in its slot has none.
     List<u32> kindGens = List<u32>()
     /// The pointer shapes the app gave nodes (`setPointer`).
@@ -2192,6 +2196,36 @@ public struct Ui {
         table.setContentText(node, to: uiCopyText(value)) catch {} if fieldAt(node) < 0
     }
 
+    /// Sets the words of `node`, a label, a button or a checkbox, and its accessible name with them. The same `Text` as
+    /// before is a compare: no catalog is read and nothing is marked.
+    public void setTitle(ref this, NodeId node, to Text value) uses alloc {
+        let l = titleLabel(node) ?? return
+        return if table.showsText(l, for: value)
+        setText(l, to: value)
+        return if l == node
+        table.setName(node, to: catalogs.resolve(value, for: locale).text) catch {}
+        table.setNameText(node, to: uiCopyText(value)) catch {}
+    }
+
+    /// The label with the words of `node`: itself, or a button's or a checkbox's. Null when it has none.
+    NodeId? titleLabel(NodeId node) {
+        return null unless table.contains(node)
+        return node if textAt(node) >= 0
+        var c = table.firstChild(node) catch null
+        while true {
+            let k = c ?? return null
+            return k if textAt(k) >= 0
+            c = table.nextSibling(k) catch null
+        }
+        return null
+    }
+
+    /// Names `node` for assistive apps: a dialog, or a control that shows no words.
+    public void setName(ref this, NodeId node, to Text name) uses alloc {
+        table.setName(node, to: catalogs.resolve(name, for: locale).text) catch {}
+        table.setNameText(node, to: uiCopyText(name)) catch {}
+    }
+
     /// Sets how label `label` fits a box too narrow for it: on one line cut with "…" at the `.end`, or in the `.middle`
     /// keeping its start and end (the extension whole when it fits, Finder's file names), or `.none` (wraps as CSS
     /// says; `white-space: nowrap` alone keeps one line, clipped). Overrides the CSS (`white-space: nowrap` with
@@ -2893,6 +2927,14 @@ public struct Ui {
         }
     }
 
+    /// Whether the user dismissed overlay `id` a moment ago: it is gone, but its `dismiss` may not have been handled yet.
+    public bool wasDismissed(NodeId id) {
+        for d in dismissed {
+            return true if d == id
+        }
+        return false
+    }
+
     /// Whether `id` is an open overlay.
     public bool overlayOpen(NodeId id) => overlaySlot(id) >= 0
 
@@ -2952,18 +2994,7 @@ public struct Ui {
     void closeTop(ref this) uses alloc {
         let o = overlays.removeLast()
         let inside = focused is not null && contains(o.id, by: focused)
-        focused = null if contains(o.id, by: focused)
-        armed = null if contains(o.id, by: armed)
-        editing = null if contains(o.id, by: editing)
-        hovered = table.parent(o.id) catch null if contains(o.id, by: hovered)
-        var NodeId? k = o.id
-        while true {
-            let n = k ?? break
-            let s = i64(n.slot)
-            kinds[s] = .none if s < kinds.length
-            untabbed[s] = false if s < untabbed.length
-            k = uiAfter(table, for: n, until: o.id)
-        }
+        forget(o.id)
         let up = table.parent(o.id) catch null
         table.remove(o.id) catch {}
         if let s = o.scrim {
@@ -2983,6 +3014,71 @@ public struct Ui {
             let b = o.before ?? return
             focus(b, by: o.visible) if table.contains(b)
         }
+    }
+
+    /// Lets go of what the kit holds of `node` and everything in it, about to be removed.
+    void forget(ref this, NodeId node) uses alloc {
+        focused = null if contains(node, by: focused)
+        armed = null if contains(node, by: armed)
+        editing = null if contains(node, by: editing)
+        hovered = table.parent(node) catch null if contains(node, by: hovered)
+        removals += 1
+        var NodeId? k = node
+        while true {
+            let n = k ?? break
+            let s = i64(n.slot)
+            kinds[s] = .none if s < kinds.length
+            untabbed[s] = false if s < untabbed.length
+            k = uiAfter(table, for: n, until: node)
+        }
+    }
+
+    /// Removes `node` and everything in it. Focus inside it goes to the next control after it, else the first there is.
+    /// Nothing when it is gone or the window's root; an overlay is closed (`closeOverlay`).
+    public void remove(ref this, NodeId node) uses alloc {
+        return if !table.contains(node) || node == table.root
+        if overlaySlot(node) >= 0 {
+            closeOverlay(node)
+            return
+        }
+        leaveFocus(node)
+        forget(node)
+        let up = table.parent(node) catch null
+        table.remove(node) catch {}
+        pipeline.styler.childrenChanged(ref table, for: up ?? table.root)
+        prune()
+    }
+
+    /// Shows `node` or hides it with everything in it, whatever the sheet says of its `display`: hidden, it takes no
+    /// room, no focus and no press, and is out of the accessibility tree. Focus inside it goes on as with `remove`.
+    public void setShown(ref this, NodeId node, to bool shown) uses alloc {
+        leaveFocus(node) if !shown
+        pipeline.styler.setHidden(ref table, for: node, to: !shown)
+    }
+
+    /// Whether neither `node` nor what holds it is hidden by `setShown`; false when it is gone.
+    public bool shown(NodeId node) {
+        return false unless table.contains(node)
+        var NodeId? k = node
+        while true {
+            let n = k ?? break
+            return false if pipeline.styler.hidden(n)
+            k = table.parent(n) catch null
+        }
+        return true
+    }
+
+    /// Moves focus out of `node`, about to be hidden or removed: to the next control after it, else the first.
+    void leaveFocus(ref this, NodeId node) uses alloc {
+        let f = focused ?? return
+        return unless contains(node, by: f)
+        let visible = table.flag(.focusVisible, for: f) catch false
+        let s = scope()
+        let start = uiSkip(table, for: node, until: s) ?? s
+        unfocus()
+        let next = uiTabFrom(table, through: kinds.span, as: untabbed.span, to: pipeline.layout, at: start, until: s) ?? return
+        return if contains(node, by: next)
+        focus(next, by: visible)
     }
 
     /// Forgets the texts, fields, pictures, progress bars, command bindings and canvases whose nodes were removed.
@@ -3051,6 +3147,8 @@ public struct Ui {
         while overlays[overlays.length - 1].opener is not null {
             closeTop()
         }
+        dismissed.remove(at: 0) if dismissed.length >= 8
+        dismissed.append(overlays[overlays.length - 1].id)
         Ui.post("dismiss", from: overlays[overlays.length - 1].id, to: ref p)
         closeTop()
     }

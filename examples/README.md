@@ -8,3 +8,5 @@ side by side (docs/architecture/019-app-api-design.md). Each runs headless with 
 - `api-a/`: the same app on option (a), a prototype layer (`plus.byn`) over today's `Ui`. Not part of the kit.
 - `api-d/`: the same app in design (d) (doc 022): typed handles, cells, a keyed list and a task, over `plus.byn`.
   `--items` runs a third app, in (d) only: an editable keyed list and a load task with progress.
+- `api-l1/`: the shape spec 019 builds in 0.4, on Dalil's rename panel cut to two modes. Its controls are stand-ins, so it
+  shows only that the code compiles; the real ones replace them in step 2.

@@ -14,6 +14,14 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Added
 - **Changing theme while the app runs:** `ui.setSheet(sheet)` swaps the whole look for another one built into the app.
   Typed text, focus and scroll places stay (decision 020).
+- `kit.ui.view`, the first part of the new way to write an app (spec 019): `View<A>` makes controls that say what they do
+  (`v.button(text, for: .send)`), `v.action(from: event)` returns what the user asked for, and `Controls` reads and changes
+  them through typed handles (`Field`, `Check`, `Button`, `Label`, `Box`, `Dialog`). Beside `Ui`, which stays.
+  See `examples/api-l1/`. `Cell<T>` keeps a value shown in several places. Setting what is already so asks for no memory.
+- `Ui.setShown(node, to:)` and `Ui.shown(node)`, `Ui.remove(node)` (focus inside goes on, and the kit lets go of everything
+  in it), `Ui.setTitle(node, to:)` for a label's, button's or checkbox's words, `Ui.setName(node, to:)`, and `Text.same`.
+- Tests: `el.role(.button).saying("save")` finds a control by its catalog message, in any language, and
+  `ui.expectWindow(to: .tree("testdata/…/window.txt"))` compares the accessibility tree with a text golden.
 
 ### Changed
 - Text views redraw only what changed: a caret move the lines it left and reached, a typed letter its line. Before, each

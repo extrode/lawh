@@ -11,7 +11,8 @@
 #       testdata/demo/window.txt, after its compiled sheet is checked against window.css. The hello app (demo/hello/)
 #       greets on Return and on a click, diffed with testdata/demo/hello.txt. The API examples (examples/api-today/,
 #       examples/api-a/, examples/api-d/) run one script each, diffed with testdata/demo/api-today.txt; api-d's --items
-#       app is diffed with testdata/demo/api-d-items.txt. Writes only under tmp/.
+#       app is diffed with testdata/demo/api-d-items.txt. examples/api-l1/ renames a file in its dialog (its last line is
+#       checked). Writes only under tmp/.
 #       Exit 0 on a match, 1 otherwise. With --linux it only builds demo/platform-fake (kit.platform without
 #       kit.platform.macos) for linux-x64 to tmp/p3/platform-fake: exit 0 when it links.
 # use:  bash scripts/demo-check.sh [--linux]
@@ -151,3 +152,9 @@ else
   echo "demo-check: examples/api-d --items output differs from testdata/demo/api-d-items.txt" >&2
   exit 1
 fi
+# The app code of spec 019 (L1): opens the dialog, picks Add Text, types "b" and presses Return.
+"$bayan" build examples/api-l1/main.byn -o tmp/demo/api-l1 >tmp/demo/api-l1-build.log 2>&1 \
+  || { cat tmp/demo/api-l1-build.log >&2; exit 1; }
+last=$(tmp/demo/api-l1 --fake-host "tab,text:20,wait:20,tab,tab,text:20,wait:20,text:62,wait:20,text:0a,wait:20" | tail -1)
+[ "$last" = "Renaming 1" ] || { echo "demo-check: examples/api-l1 ended with \"$last\", not \"Renaming 1\"" >&2; exit 1; }
+echo "demo-check: examples/api-l1 renames through its dialog"
