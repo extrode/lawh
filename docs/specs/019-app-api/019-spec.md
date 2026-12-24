@@ -76,13 +76,14 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   (`.panel(inner)`) as the control is made; the parent's `act` hands the inner action back to the part.
 
 ### Showing state (D2)
-- R12 The app's state is its own struct. One turn is `act` (changes the state), then `refresh` (sets what shows it); the kit
-  updates what shows a changed cell between them, which an app never calls. Setting an equal value is a compare and nothing
+- R12 The app's state is its own struct. One turn is `act` (changes the state), then `refresh` (sets what shows it). Setting an equal value is a compare and nothing
   else: no catalog lookup, no node change, no allocation, no repaint. An event with no action runs none of them.
 - R12a `focus` asked for in `act` reaches a control still hidden, which `refresh` then shows.
 - R12b A part that ends gives its parent the outcome as a union (`stay`, `cancelled`, `apply(plan)`) from `act`. The parent
   closes the dialog (`c.close(dialog)`); focus goes back to where it was (law L026). No `closed` flag.
-- R13 `Cell<T>` is for one value shown in several places. Setting it marks what shows it; the kit updates those only.
+- R13 `Cell<T>` is for one value shown in several places. `cell.show(ref c, for: control, by: setter)`
+  adds a control; `cell.set(ref c, to: value)` changes those that show it, at once, and forgets one that is gone. It lives in the
+  app's state like any field, and the setter is one of `Controls`, so `refresh` and cells speak the same words.
 - R14 `refresh` and the cells allocate nothing when nothing changed, and nothing for a changed number or bool. A changed text allocates
   that text only.
 
@@ -114,11 +115,11 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   keyboard and the menu alike; the grid gains ⌘C. A disabled command still takes its chord (017 R13a).
 
 ### Tests
-- R18 A test finds a control by role and name, presses it, and reads the state. The name is matched by catalog key, so one
-  test runs in every language. No match, or two, fails and lists the names there were.
+- R18 A test finds a control by role and name, presses it, and reads the state. The name can be matched by catalog key
+  (`el.role(.button).saying("save")`), so one test runs in every language. No match, or two, fails and lists the names there were.
 - R19 `View` runs with no window, as `Ui` does; `View.detached()` lets a test call `act` alone.
 - R23 A test can hold the clock: `advance` moves it, `settle` runs tasks until none is left.
-- R24 `ui.tree()` (role, name, place) can be kept as a text golden.
+- R24 `expectWindow(to: .tree(path))` compares the accessibility tree (role, name, value, states, place) with a text golden.
 - R25 Doc 023 §8.2's rules are checked at every step of `UiFuzz`, with hang and damage checks on in live tests.
 
 ## Not in 0.4

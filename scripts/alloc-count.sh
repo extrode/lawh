@@ -3,7 +3,8 @@
 #       gethostid(), as tools/alloc-count/probe.byn does. macOS only; everything it builds goes under tmp/alloc/.
 # use:  bash scripts/alloc-count.sh <binary> [args…]
 #       bash scripts/alloc-count.sh --check   build the probe in fast mode; fail unless an idle loop counts 0
-#                                             allocations and 1,000 made texts at least 1,000, twice the same
+#                                             allocations and 1,000 made texts at least 1,000, twice the same;
+#                                             and unless a View refresh with nothing changed counts 0
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 [ "$(uname)" = Darwin ] || { echo "alloc-count: macOS only"; exit 2; }
@@ -26,3 +27,9 @@ texts=$(sed -n 's/^texts //p' <<< "$one")
 [ "$one" = "$two" ] || { echo "alloc-count: two runs differ: $two"; exit 1; }
 [ "$idle" = 0 ] && [ "$texts" -ge 1000 ] || { echo "alloc-count: wrong counts"; exit 1; }
 echo "alloc-count: the counter works"
+# A refresh that changes nothing, and an event without an action, ask for no memory (spec 019 R12, R14).
+"$bayan" build --mode fast "$root/tools/alloc-count/refresh/main.byn" -o "$out/refresh" > "$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
+same=$(DYLD_INSERT_LIBRARIES="$out/count.dylib" "$out/refresh")
+echo "$same"
+grep -qx 'same 0' <<< "$same" && grep -qx 'events 0' <<< "$same" || { echo "alloc-count: a refresh with nothing changed allocates"; exit 1; }
+echo "alloc-count: a refresh with nothing changed asks for no memory"
