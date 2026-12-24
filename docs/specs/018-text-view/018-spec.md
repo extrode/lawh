@@ -418,6 +418,9 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   the host (new: `PlatformEvent` scroll phase and momentum phase), rubber-banding at the ends as NSScrollView,
   horizontal scroll for unwrapped lines, scroll bars that drag and page. Scroll is damage by band; the gutter
   scrolls with the text.
+- R28a **Damage.** What changed is found by comparing the view's paint with the last frame's, row strip by row strip
+  (`Renderer.setCompared`), whatever caused it: a caret move repaints the lines it left and reached, a letter its line. The
+  frame equals a whole redraw (L043).
 - R29 **Reveal.** After a user edit or move the primary caret is revealed with the least scroll (and a margin of
   3 rows, the convention's); a copy-only chord does not scroll (Midad's `copiesOnly`); `scrollTo` for the app.
 

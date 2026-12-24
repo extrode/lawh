@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- **Changing theme while the app runs:** `ui.setSheet(sheet)` swaps the whole look for another one built into the app.
+  Typed text, focus and scroll places stay (decision 020).
 - `kit.ui.view`, the first part of the new way to write an app (spec 019): `View<A>` makes controls that say what they do
   (`v.button(text, for: .send)`), `v.action(from: event)` returns what the user asked for, and `Controls` reads and changes
   them through typed handles (`Field`, `Check`, `Button`, `Label`, `Box`, `Dialog`). Beside `Ui`, which stays.
@@ -24,6 +26,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
   in it), `Ui.setTitle(node, to:)` for a label's, button's or checkbox's words, `Ui.setName(node, to:)`, and `Text.same`.
 - Tests: `el.role(.button).saying("save")` finds a control by its catalog message, in any language, and
   `ui.expectWindow(to: .tree("testdata/…/window.txt"))` compares the accessibility tree with a text golden.
+
+### Changed
+- Text views redraw only what changed: a caret move the lines it left and reached, a typed letter its line. Before, each
+  redrew the whole view, 17 to 24 ms in a 2400 by 1700 window (reported by Midad). `Renderer.setCompared` does it for any
+  node, by comparing its paint with the last frame's.
+- An opaque fill under a later opaque one is no longer sent to the window, or only its visible part.
 
 ## [0.3.1] — 2026-12-24
 
