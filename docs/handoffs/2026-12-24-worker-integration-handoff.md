@@ -10,7 +10,7 @@ Eight `--no-ff` merges on `integrate/worker-handoff-2026-12-24`, based on `dev` 
 | `c154f0d8`, `d5624d0c` | Dalil batch rename (`lead-0ytx`) and Midad find in files (`lead-ffye`) proof gate | `d5624d0c` preserves the two proof branch merges without changing the tree. The three versions matched behavior on each screen. Markup saved 12% and 18% of lines, below the 30% bar on both; allocations were equal. [Decision 021](../decisions/2026-12-24-021-the-typed-api-is-the-api.md) keeps the typed API. |
 | `b51df65b` | Standard-controls research and revised draft (`lead-f1gn`) | [Spec 020, plan, and tasks](../specs/020-complete-controls/020-spec.md) are ready for review. No implementation was part of this deliverable. |
 | `36b1c6d1` | App-layer review (`lead-yud5`) | Fixes action ordering, focus, overlay behavior, and retained state, with regressions and fuzz coverage. Worker reported 63 targeted tests passing in safe mode. |
-| `541b178a`, `b631c4b6` | Grid review (`lead-bacw`) | Row identity, editing, gestures, copy timing, and damage fixes. The follow-up fixed the scroll and click regressions and kept all mixed-update seeds. The 200 MB copy retest remains open. |
+| `541b178a`, `b631c4b6` | Grid review (`lead-bacw`) | Row identity, editing, gestures, copy timing, and damage fixes. The follow-up fixed the scroll and click regressions and kept all mixed-update seeds. |
 | `cb44c9eb`, `b631c4b6` | Text-view review (`lead-ryau`) | Page navigation, selection, editing, and scrolling fixes. The follow-up fixed log following when a horizontal bar appears. |
 
 ## Incomplete deliverables preserved
@@ -30,10 +30,19 @@ Eight `--no-ff` merges on `integrate/worker-handoff-2026-12-24`, based on `dev` 
 
 - Initial Bayān 0.5.8 suite: **3,196 passed; 4 failed** (`018 R4a` and `gridzz 0`, `1`, `2`).
 - `git diff --check`, `l10n-check.sh`, `check-style.sh`, and `check-look.sh` passed. The static audit found proofs for all 36 enacted laws.
-- The follow-up structure audit reported 0 errors and 28 warnings, including external worktrees, naming and numbering, and a stale script index. No cleanup was performed.
+- Regenerated `scripts/INDEX.md` to include scripts brought in by the merges. The structure audit still reports 0 errors and 28 warnings, including external worktrees, naming, and numbering. No cleanup was performed.
 
 ## Follow-up
 
 - Grid scroll offsets now clamp against the new content size after rows shrink. A click in blank space uses the last drawn frame rather than selecting a row inserted since that frame. The temporary `gridzz` tests became named mixed-update regressions without dropping seeds.
 - A log following the end now reserves space for a horizontal bar discovered during layout. The seeded test checks the last row against the visible bar or the band bottom.
-- Bayān 0.5.8 headless suite: **3,203 passed, 0 failed**. The executable law gate and cross-platform build checks are still running. Dalil/Midad verification and the 200 MB copy retest remain open. Keep the branch off `dev` until those checks finish.
+- Bayān 0.5.8 headless suite: **3,203 passed, 0 failed**.
+
+## Small follow-ups
+
+- Retested the 200 MB copy and paste on Bayān 0.5.8: **passed** in the fake host. The test checks 256 KB reads, a matching checksum, and no full-text request. [Spec 018 T12c](../specs/018-text-view/018-tasks.md) still needs native drag and drop between apps.
+- The 57-entry build sweep passed, including Linux and Windows budget builds after the grid and log fixes. The sweep started during the fixes, so some macOS binaries predate the final patch.
+- Downstream suites ran from temporary copies with `--dep local/lawh=<integration checkout> --dep-unpinned local/lawh`; neither app's checkout or pin changed.
+- Midad `dev` (`fe85d83`): **1,302 passed, 0 failed**.
+- Dalil `dev` (`821ddc7`): **843 passed, 9 failed**. All nine passed serially on Dalil's pinned Lawh `c1ae5a0f`. The integration branch still fails six serially: two scroll-bar assertions, two split-geometry assertions, and two Recents repaint checks. The three startup frame-budget overruns did not recur serially. The split failures match old negative margins for the eight-point divider: Lawh `13fa6158` reserves one point, so the old margins overlap the panes by six. The migration is on the coordination board. The same six fail on Lawh `dev` (`18e953dc`) before the worker merges, so the integration introduced none of these reproducible failures.
+- The executable law gate is still running. Keep the branch off `dev` until the remaining checks and any regressions are resolved.

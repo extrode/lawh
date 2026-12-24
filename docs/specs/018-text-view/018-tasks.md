@@ -114,6 +114,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
     text in 256 KB pieces; a paste over 1 MB is offered through `ITextViewSource.editLarge` with a `TextPaste` to read.
     `tests/control-textview-transfer.test.byn`; a private-pasteboard round trip in `native-string.test.byn`. 200 MB
     copied and pasted in the fake host: 213 MB peak footprint (the clipboard's one copy), 2.3 s with the test's checksums.
+    The worker integration retest passed on Bayān 0.5.8 in 2.22 s; no new memory measurement.
   - **Left:** drag and drop between apps (screen).
 - [ ] T13 `textview-scroll.byn` headless: wheel and precise deltas, momentum and phase lines in `kit.platform`
   script and fake host, rubber band, scroll bars (drag, page), autoscroll during a drag; the r2 fling as a script.
