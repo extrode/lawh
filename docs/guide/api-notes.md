@@ -51,7 +51,7 @@ or where the first version of a sample was wrong. For the people who work on Law
 What a first app needs from `c.ui`, the layer the guide would rather not mention:
 
 14. `setName`, for a button whose words don't say enough (chapter 11).
-15. Enabling and ticking a command. An unknown id is ignored there, while `v.button(for:)` panics on it: one of the two
+15. Enabling and ticking a command. An unknown id is ignored there, while `v.commandButton` panics on it: one of the two
     is wrong.
 16. `setMenuBar` and `setTooltip`.
 17. `IRows` and `ICells` speak in `NodeId` and `Ui`. With two lists, `count(NodeId list)` has to be compared with

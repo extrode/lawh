@@ -29,6 +29,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/check-torture.sh` | spec 008 R1. Every row id of the failure taxonomy has exactly one test (a `test "B0NN ..."` in |
 | `scripts/check-ui-send.sh` | spec 013 R5 negative compile test. Stages a control program under tmp/ui-send/ beside a link to src/kit that |
 | `scripts/check-unicode-tables.sh` | check the generated files (spec 002, R7, R8; spec 001 R10): the vendored Unicode files match SHA256SUMS, |
+| `scripts/contrast-check.mjs` | compute the WCAG 2.2 contrast ratios of the default look's color pairs from the tokens themselves |
 | `scripts/coretext-compare.sh` | spec 008 R6 (T12). Lays every corpus text (testdata/torture/corpus/*/*.txt) out with CoreText and with Lawh |
 | `scripts/demo-check.sh` | build the BiDi caret demo (demo/bidi-caret/main.byn) to tmp/demo/bidi-caret and run its event loop on the |
 | `scripts/demo-macos.sh` | Lawh demos on macOS: builds the demo and opens its window. The window, text and input go through Bayān FFI |

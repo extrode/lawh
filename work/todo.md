@@ -39,6 +39,8 @@ Small, clear, and could be picked up without a design decision.
 
 ## Later
 
+- 2026-12-25 `TextPaint.damage` compares rects only, as the grid's did before `06641113`; fix it before a control uses it.
+
 Real, but needs a decision, a dependency, or more information first. Say which.
 
 - 2026-12-22 (from Dalil's focus-out ask) A held divider, header move, scroll bar, split or field/list drag still survives `focus` "out"; only a grid's armed press and sweep end (`uiGridPressCancel`, src/kit/ui/control/grid-drag.byn).
