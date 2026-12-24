@@ -197,7 +197,9 @@ Rules for this file:
 - A driven run idling after its script must present or call `Platform.keepFrame` every turn, or it never ends.
 - `kit.io` doesn't build for Windows: `kit.ui.control` must not import it (build-check's `windows-x64` build fails).
 - The kit places a grid's scroll bars (`uiGridPlace`), not `scrollView`/`list` CSS: an overlay-bar rule must name
-  `table > scrollBar` too. Grid parts are hidden probe nodes under `table` (`control-grid-node` counts them).
+  `table > scrollBar` too. Grid parts are hidden probe nodes under `table` (`control-grid-node` counts them). Measure
+  grid scroll range from its assigned content size, not from overflow: translating the content can create overflow
+  even after its rows fit.
 - `overflow: hidden` clips at the padding box; a field's row label inherits `white-space: nowrap` from `textInput`.
 - Changing the gallery's layout moves tests/ui-fuzz.test.byn A6's planted-failure seed: pick one whose shrink has no
   `wait:`.

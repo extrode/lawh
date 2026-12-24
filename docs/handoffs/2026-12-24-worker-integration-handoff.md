@@ -16,8 +16,8 @@ Seven `--no-ff` merges on `integrate/worker-handoff-2026-12-24`, based on `dev` 
 | Merge | Work saved | Resume here |
 |---|---|---|
 | `694ddc98` | Live style reload (`lead-9anj`): spec, byte codec with validation, and faster CSS emission | [Spec 021 tasks](../specs/021-live-reload/021-tasks.md): T1–T3 done, T4–T10 open. The codec is not wired into the app. |
-| `541b178a` | Grid review (`lead-bacw`): row identity, edit and gesture handling, copy timing, damage fixes, regression and diagnostic tests | Three `gridzz` diagnostics in `tests/zz.test.byn` failed on the integrated tree. Isolate the failures and remove or turn diagnostics into named regressions before landing. |
-| `cb44c9eb` | Text-view review (`lead-ryau`): page navigation, selection, edits, scrolling, and regressions | Log-follow still fails: seed 3, step 2 of `018 R4a` leaves the end. The worker's other reported failures did not recur in the integrated run. |
+| `541b178a` | Grid review (`lead-bacw`): row identity, edit and gesture handling, copy timing, damage fixes, regression and diagnostic tests | Headless failures fixed in the follow-up below. |
+| `cb44c9eb` | Text-view review (`lead-ryau`): page navigation, selection, edits, scrolling, and regressions | Log-follow failure fixed in the follow-up below. |
 
 ## No changes to merge
 
@@ -27,6 +27,12 @@ Seven `--no-ff` merges on `integrate/worker-handoff-2026-12-24`, based on `dev` 
 
 ## Integration checks
 
-- Bayān 0.5.8 full suite: **3,196 passed; 4 failed** (`018 R4a` and `gridzz 0`, `1`, `2`). This branch is not ready to land on `dev`.
-- `git diff --check dev..HEAD`, `l10n-check.sh`, `check-style.sh`, and `check-look.sh` passed. The static law audit found proofs for all 36 enacted laws; the dedicated `laws-check.js --run` gate was not run.
-- The structure audit reported no layout errors but exited 1 with 25 warnings, including external worktrees, existing naming/numbering warnings, and a stale script index. No cleanup was performed.
+- Initial Bayān 0.5.8 suite: **3,196 passed; 4 failed** (`018 R4a` and `gridzz 0`, `1`, `2`).
+- `git diff --check`, `l10n-check.sh`, `check-style.sh`, and `check-look.sh` passed. The static audit found proofs for all 36 enacted laws.
+- The follow-up structure audit reported 0 errors and 28 warnings, including external worktrees, naming and numbering, and a stale script index. No cleanup was performed.
+
+## Follow-up
+
+- Grid scroll offsets now clamp against the new content size after rows shrink. A click in blank space uses the last drawn frame rather than selecting a row inserted since that frame. The temporary `gridzz` tests became named mixed-update regressions without dropping seeds.
+- A log following the end now reserves space for a horizontal bar discovered during layout. The seeded test checks the last row against the visible bar or the band bottom.
+- Bayān 0.5.8 headless suite: **3,203 passed, 0 failed**. Keep the branch off `dev` until the remaining integration checks, Dalil/Midad checks, and 200 MB copy retest are done.
