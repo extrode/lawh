@@ -11,6 +11,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+### Added
+
+- **Changing theme while the app runs:** `ui.setSheet(sheet)` swaps the whole look for another one built into the app.
+  Typed text, focus and scroll places stay (decision 020).
+
 ## [0.3.1] — 2026-12-24
 
 Text input the way the system does it, macOS window features and an editable grid, asked for by Midad and Dalil, and fixes for
