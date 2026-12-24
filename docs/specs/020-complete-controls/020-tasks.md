@@ -9,8 +9,8 @@ and enacts them.
 - [ ] T0 The owner answers the three questions of the spec. Without an answer the recommended ones hold.
 
 ## What Dalil builds by hand
-- [ ] T1 `group.byn`: one Tab stop, key place, moving by side, wrapping by system, disabled items passed over — R11 —
-  `tests/control-group.test.byn`
+- [x] T1 `group.byn`: one Tab stop, key place, moving by side, wrapping by system, disabled items passed over — R11 —
+  `src/kit/ui/control/group.test.byn`
 - [ ] T2 `v.toggle` — R1 to R6, R34 to R39 (roles as data; actions with T5) — `tests/control-toggle.test.byn`,
   `testdata/golden/look/toggle-*`
 - [ ] T3 `v.choice(…, as: .segments)` — R20, R21, R25, R27, R28 — `tests/control-choice.test.byn`

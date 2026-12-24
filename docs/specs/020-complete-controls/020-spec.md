@@ -152,11 +152,11 @@ One control, `Choice`, with four looks. The value is an index; -1 is none.
 - `.popup`: `label` (the picked item, `min-inline-size` of the widest item, so the button doesn't change width),
   `chevron` (up and down, on macOS; down elsewhere). What opens looks and is announced as a menu, its items with a
   menu item's `lead` and tick; it makes rows only for what is in view (R60).
-- `.segments`: `segment` for each, of equal width, holding `label`; the picked one has `:selected`. A 1 px
+- `.segments`: `segment` for each, of equal width, holding `line` and `label`; the picked one has `:checked`. A 1 px
   `border-subtle` line between two that are not picked.
 - `.radios`: `radio` for each, holding `ring-area` > `circle` (16) > `dot` (6, shown when `:checked`), then `label`;
   one below the other, gap `space-3`. Look as the checkbox's table (011 design language 5.3), round.
-- `.tabs`: `tab` for each, holding `label`; the picked one has `:selected` and a 2 px `accent` line at its end edge.
+- `.tabs`: `tab` for each, holding `line` and `label`; the picked one has `:checked` and a 2 px `accent` line at its end edge.
 
 **States.** rest, hover, pressed, focus-visible (the ring round the item with the key place; round the whole popup
 button), disabled (whole or one item), and for a popup expanded. In a window without focus the picked segment is

@@ -45,6 +45,9 @@ section-feedback = Progress
 # Heading of the section with buttons that open a menu, a tip and a dialog. Up to 24 characters.
 section-overlays = Menus and dialogs
 
+# Heading of the section showing a switch, joined buttons, radio buttons and tabs. Up to 24 characters.
+section-options = Settings
+
 ## Controls
 
 # A sample paragraph that wraps when the window gets narrow. Any length; it should read naturally.
@@ -61,6 +64,41 @@ button-press = Press me
 
 # Checkbox label: an on/off setting for wrapping long lines. Up to 24 characters.
 checkbox-wrap = Wrap long lines
+
+# Label of an on/off switch: whether a preview is shown. Up to 24 characters.
+toggle-preview = Show preview
+
+# Accessibility name of three joined buttons, one of which is on. Not drawn; one or two words.
+theme-name = Theme
+# Joined button: the light look. Up to 10 characters.
+theme-light = Light
+# Joined button: the dark look. Up to 10 characters.
+theme-dark = Dark
+# Joined button: follow the system's look. Up to 10 characters.
+theme-auto = Automatic
+
+# Accessibility name of three joined buttons, each on or off by itself. Not drawn; one or two words.
+style-name = Text style
+# Joined button: bold text. Up to 10 characters.
+style-bold = Bold
+# Joined button: italic text. Up to 10 characters.
+style-italic = Italic
+# Joined button: underlined text. Up to 10 characters.
+style-underline = Underline
+
+# Accessibility name of two radio buttons for the paper size. Not drawn; one or two words.
+page-name = Paper size
+# Radio button: the US Letter paper size. Up to 24 characters.
+page-letter = US Letter
+# Radio button: the A4 paper size. Up to 24 characters.
+page-a4 = A4
+
+# Accessibility name of two tabs over a pane of settings. Not drawn; one or two words.
+pane-name = Settings panes
+# Tab: general settings. Up to 14 characters.
+pane-general = General
+# Tab: settings few people need. Up to 14 characters.
+pane-advanced = Advanced
 
 # Accessibility name of a small square icon. Not drawn; one or two words.
 icon-name = Square

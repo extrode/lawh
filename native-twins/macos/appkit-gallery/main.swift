@@ -120,7 +120,39 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
         let overlays = column("section-overlays", [button("open-menu"), button("open-tip"), button("open-dialog")])
 
-        let sections = NSStackView(views: [text, choices, media, collections, feedback, overlays])
+        let preview = NSSwitch()
+        preview.state = .on
+        preview.setAccessibilityLabel(c.t("toggle-preview"))
+        let previewLine = NSStackView(views: [NSTextField(labelWithString: c.t("toggle-preview")), preview])
+        let theme = NSSegmentedControl(labels: ["theme-light", "theme-dark", "theme-auto"].map { c.t($0) }, trackingMode: .selectOne,
+                                       target: self, action: #selector(pressed(_:)))
+        theme.selectedSegment = 0
+        theme.segmentDistribution = .fillEqually
+        theme.setAccessibilityLabel(c.t("theme-name"))
+        let style = NSSegmentedControl(labels: ["style-bold", "style-italic", "style-underline"].map { c.t($0) }, trackingMode: .selectAny,
+                                       target: self, action: #selector(pressed(_:)))
+        style.segmentDistribution = .fillEqually
+        style.setAccessibilityLabel(c.t("style-name"))
+        let papers = ["page-letter", "page-a4"].map { NSButton(radioButtonWithTitle: c.t($0), target: self, action: #selector(pressed(_:))) }
+        papers[0].state = .on
+        let paper = NSStackView(views: papers)
+        paper.orientation = .vertical
+        paper.alignment = .leading
+        paper.setAccessibilityElement(true)
+        paper.setAccessibilityRole(.radioGroup)
+        paper.setAccessibilityLabel(c.t("page-name"))
+        let panes = NSTabView()
+        for key in ["pane-general", "pane-advanced"] {
+            let item = NSTabViewItem(identifier: key)
+            item.label = c.t(key)
+            panes.addTabViewItem(item)
+        }
+        panes.setAccessibilityLabel(c.t("pane-name"))
+        panes.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        panes.heightAnchor.constraint(equalToConstant: 60).isActive = true
+        let options = column("section-options", [previewLine, theme, style, paper, panes])
+
+        let sections = NSStackView(views: [text, choices, media, collections, feedback, overlays, options])
         sections.orientation = .vertical
         sections.alignment = .leading
         sections.spacing = 24

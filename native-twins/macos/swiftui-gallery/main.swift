@@ -10,6 +10,12 @@ final class Model: ObservableObject {
     @Published var name = "hello"
     @Published var notes = "line one\nline two"
     @Published var wrap = false
+    @Published var preview = true
+    @Published var theme = "theme-light"
+    @Published var bold = false
+    @Published var italic = false
+    @Published var underline = false
+    @Published var paper = "page-letter"
     init(_ ready: String) { status = ready }
 }
 
@@ -69,6 +75,24 @@ struct GalleryView: View {
                         Button(c.t("open-menu"), action: press)
                         Button(c.t("open-tip"), action: press)
                         Button(c.t("open-dialog"), action: press)
+                    }
+                    section("section-options") {
+                        Toggle(c.t("toggle-preview"), isOn: $m.preview).toggleStyle(.switch)
+                        Picker(c.t("theme-name"), selection: $m.theme) {
+                            ForEach(["theme-light", "theme-dark", "theme-auto"], id: \.self) { Text(c.t($0)).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                        ControlGroup {
+                            Toggle(c.t("style-bold"), isOn: $m.bold)
+                            Toggle(c.t("style-italic"), isOn: $m.italic)
+                            Toggle(c.t("style-underline"), isOn: $m.underline)
+                        }.accessibilityLabel(c.t("style-name")).fixedSize()
+                        Picker(c.t("page-name"), selection: $m.paper) {
+                            ForEach(["page-letter", "page-a4"], id: \.self) { Text(c.t($0)).tag($0) }
+                        }.pickerStyle(.radioGroup).labelsHidden()
+                        TabView {
+                            Text("").tabItem { Text(c.t("pane-general")) }
+                            Text("").tabItem { Text(c.t("pane-advanced")) }
+                        }.frame(width: 240, height: 60).accessibilityLabel(c.t("pane-name"))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
