@@ -11,6 +11,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+### Added
+- **Changing theme while the app runs:** `ui.setSheet(sheet)` swaps the whole look for another one built into the app.
+  Typed text, focus and scroll places stay (decision 020).
+
 ### Changed
 - Text views redraw only what changed: a caret move the lines it left and reached, a typed letter its line. Before, each
   redrew the whole view, 17 to 24 ms in a 2400 by 1700 window (reported by Midad). `Renderer.setCompared` does it for any
