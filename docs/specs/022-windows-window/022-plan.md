@@ -147,7 +147,8 @@ struct WindowBlock {
 
 ## Review: what a hostile reader found, and what changed
 
-By the author, reading as someone who must build it. Most points came up while drafting; 15 and 16 changed the finished draft.
+By the author, reading as someone who must build it. Most points came up while drafting; 15 and 16 changed the
+finished draft.
 
 1. *"`next` switches fibers. Which fiber is the program?"* Not a constant: `UiLoop.next` yields between Bayān fibers,
    and Bayān may have converted the thread before us, when `ConvertThreadToFiberEx` fails. Now read at each call,
