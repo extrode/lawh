@@ -11,10 +11,10 @@ and enacts them.
 ## What Dalil builds by hand
 - [x] T1 `group.byn`: one Tab stop, key place, moving by side, wrapping by system, disabled items passed over — R11 —
   `src/kit/ui/control/group.test.byn`
-- [ ] T2 `v.toggle` — R1 to R6, R34 to R39 (roles as data; actions with T5) — `tests/control-toggle.test.byn`,
+- [x] T2 `v.toggle` — R1 to R6, R34 to R39 (roles as data; actions with T5) — `tests/control-toggle.test.byn`,
   `testdata/golden/look/toggle-*`
-- [ ] T3 `v.choice(…, as: .segments)` — R20, R21, R25, R27, R28 — `tests/control-choice.test.byn`
-- [ ] T4 `v.choices` — R31 to R33 — `tests/control-choices.test.byn`
+- [x] T3 `v.choice(…, as: .segments)` — R20, R21, R25, R27, R28 — `tests/control-choice.test.byn`
+- [x] T4 `v.choices` — R31 to R33 (AXPress with T5) — `tests/control-choice.test.byn`
 - [ ] T5 Accessibility actions: `AxActs`, `spoken`, the new roles, `LawhAxControlElement`, `ax` events to controls;
   button and checkbox first, then T2 to T4 — R17, R18, law LE — `tests/control-ax-act.test.byn`,
   `src/kit/platform/macos/ax-control.test.byn`
@@ -24,7 +24,7 @@ and enacts them.
   press-drag-release
 - [ ] T8 Menus taller than their room scroll — R12 — 200 items in a window 300 high: wheel, arrows, resting at the
   edge
-- [ ] T9 Radios and `.tabs` — R22, R25, R26, R29
+- [x] T9 Radios and `.tabs` — R22, R25, R26, R29 (AXPress with T5) — `tests/control-choice.test.byn`
 - [ ] T10 `v.menuButton` — R30
 - [ ] T11 `Ui.setDefault`, `setSubmits`, Esc to the focused control first — R57 (the door), R73, R74 — Return and Esc
   from each kind of control in a dialog

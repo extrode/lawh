@@ -12,6 +12,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- Standard controls, the first part (spec 020), with the keys and roles of the user's system, in Arabic too:
+  `v.toggle(name, for:)` is a switch, `v.choice(name, from: items, as: .segments, for:)` one of several, also as `.radios`
+  and `.tabs`, and `v.choices(name, from: items, for:)` joined buttons that each stay down. `c.picked`, `c.setPicked`,
+  `c.isPicked`, `c.setItems` and `c.setItemEnabled` read and change them; `Ui` has the same calls. Assistive apps can't act
+  on them yet.
 - A guide to writing a first app, `docs/guide/`, its samples checked by `scripts/guide-check.sh`.
 - **Changing theme while the app runs:** `ui.setSheet(sheet)` swaps the whole look for another one built into the app.
   Typed text, focus and scroll places stay (decision 020).
