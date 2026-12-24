@@ -39,6 +39,14 @@ public struct HostPresenter {
     /// The lists this presenter has made while sending frames (a path's steps); none per glyph run.
     public i64 listsMade = 0
 
+    /// The opaque plain fills of the area being drawn (`cullTo`), in paint order: a fill sent under one is cut or left out,
+    /// as its pixels there would only be painted over. Empty when fills must go out as they are.
+    List<OpaqueFill> opaque = List<OpaqueFill>()
+    /// Where in paint order the draws being sent are: a chunk's place times `drawStep`, plus its box and rects from 1.
+    i64 drawAt = 0
+    Rect cullTo = Rect { x: 0, y: 0, w: 0, h: 0 }
+    bool cullWhole = false
+
     /// Forgets the last frame sent, so the next one is sent whole (the host's pixels were lost, as on a scale change).
     public void invalidate(ref this) {
         sentAny = false
@@ -78,8 +86,11 @@ public struct HostPresenter {
         if sameSize && frame.damage.length > 0 && frame.clear.a == u8(255) && !covers(frame) && p.repaint() {
             for d in frame.damage {
                 setClip(d, to: ref p)
+                findOpaque(chunks, at: d, whole: false)
                 fill(d, as: frame.clear, to: ref p)
+                drawAt = 0
                 for s in order {
+                    drawAt = (drawAt / drawStep + 1) * drawStep
                     continue if i64(s) >= chunks.length
                     let cut = chunks[i64(s)].clip.intersection(d)
                     continue if cut.isEmpty || !chunks[i64(s)].extent.intersects(cut)
@@ -104,8 +115,12 @@ public struct HostPresenter {
     /// Draws all of `frame`: the clear colour, then every chunk in `order`, each cut to its clip; no clip set after.
     void drawWhole(ref this, Frame frame, from ReadOnlySpan<Chunk> chunks, by ReadOnlySpan<i64> fonts, to ref Platform p,
                    for ImageStore? store) uses alloc, console {
-        fill(Rect { x: 0, y: 0, w: frame.width, h: frame.height }, as: frame.clear, to: ref p)
+        let all = Rect { x: 0, y: 0, w: frame.width, h: frame.height }
+        findOpaque(chunks, at: all, whole: true)
+        fill(all, as: frame.clear, to: ref p)
+        drawAt = 0
         for s in order {
+            drawAt = (drawAt / drawStep + 1) * drawStep
             continue if i64(s) >= chunks.length
             let clip = chunks[i64(s)].clip
             continue if clip.isEmpty
@@ -151,10 +166,12 @@ public struct HostPresenter {
             p.clearRect(points(gone))
         }
         let b = c.box
+        drawAt += 1
         if b is not null {
             drawBox(b, at: c.clip, to: ref p)
         }
         for rp in c.rects {
+            drawAt += 1
             drawBox(rp, at: c.clip, to: ref p)
         }
         if store is not null {
@@ -261,12 +278,68 @@ public struct HostPresenter {
         return list
     }
 
-    /// Fills `r` (device pixels) unless it is empty or `c` is transparent.
+    /// Fills `r` (device pixels) unless it is empty or `c` is transparent, or a later opaque fill hides it; one that hides
+    /// more than half of it is cut out. A fill of the whole window is never cut: the host needs no clear before it.
     void fill(ref this, Rect r, as Rgba c, to ref Platform p) uses alloc, console {
         return if r.isEmpty || c.a == 0
-        p.fillRect(points(r), as: packed(c))
+        let seen = r.intersection(cullTo)
+        var hole = Rect { x: 0, y: 0, w: 0, h: 0 }
+        for o in opaque {
+            continue if o.at <= drawAt
+            let cut = o.rect.intersection(seen)
+            return if cut == seen
+            hole = cut if cut.area > hole.area
+        }
+        if hole.area * 2 <= seen.area || (cullWhole && seen == cullTo) {
+            p.fillRect(points(r), as: packed(c))
+            return
+        }
+        for part in [Rect { x: seen.x, y: seen.y, w: seen.w, h: hole.y - seen.y },
+                     Rect { x: seen.x, y: hole.y, w: hole.x - seen.x, h: hole.h },
+                     Rect { x: hole.right, y: hole.y, w: seen.right - hole.right, h: hole.h },
+                     Rect { x: seen.x, y: hole.bottom, w: seen.w, h: seen.bottom - hole.bottom }] {
+            p.fillRect(points(part), as: packed(c)) if !part.isEmpty
+        }
+    }
+
+    /// Collects the opaque plain fills that hide a good part of `area`, the part of the window drawn next. None at a scale
+    /// with fractions, where an edge may share its pixels with what is under it.
+    void findOpaque(ref this, ReadOnlySpan<Chunk> chunks, at Rect area, bool whole) uses alloc {
+        opaque.clear()
+        cullTo = area
+        cullWhole = whole
+        drawAt = 0
+        return if f64(i64(scale)) != scale
+        var at = i64(0)
+        for s in order {
+            at += drawStep
+            continue if i64(s) >= chunks.length
+            let clip = chunks[i64(s)].clip.intersection(area)
+            continue if clip.isEmpty || !chunks[i64(s)].extent.intersects(clip)
+            if let b = chunks[i64(s)].box {
+                noteOpaque(b, for: clip, at: at + 1)
+            }
+            for k in 0..chunks[i64(s)].rects.length {
+                noteOpaque(chunks[i64(s)].rects[k], for: clip, at: at + 2 + k)
+            }
+        }
+    }
+
+    void noteOpaque(ref this, RectPrim b, for Rect clip, at i64 place) uses alloc {
+        return if b.fill.a != u8(255) || b.radius > 0 || b.borderWidth > 0
+        let r = b.rect.intersection(clip)
+        opaque.append(OpaqueFill { rect: r, at: place }) if r.area * 8 >= cullTo.area
     }
 }
+
+/// An opaque fill and its place in paint order.
+struct OpaqueFill {
+    Rect rect
+    i64 at
+}
+
+/// More boxes and rects than a chunk has.
+const i64 drawStep = 1 << 32
 
 /// `c` as 0xRRGGBBAA.
 u32 packed(Rgba c) => u32(c.r) << 24 | u32(c.g) << 16 | u32(c.b) << 8 | u32(c.a)
