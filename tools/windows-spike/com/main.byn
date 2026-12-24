@@ -1,0 +1,463 @@
+// Spec 022 spike S2: COM both ways from Bayān, on the interfaces Lawh needs first. Shapes one run with DirectWrite as
+// `shapeRun` will: the font fallback and the script analysis read the text through an object written here
+// (IDWriteTextAnalysisSource), and the analysis answers another one (IDWriteTextAnalysisSink).
+//
+// An interface pointer points at a block whose first word is the address of a table of functions. A `@cLayout` struct with
+// function fields is that table, so calling a method is a field call through `value`, and an object of ours is a block
+// C owns with a table of `@exportC` functions. No desktop is needed.
+//
+// use: main.exe [<text>]     prints the font, glyphs and advances, then `ok`; panics naming the call that failed
+comptime if Target.os is .windows {
+    /// guiddef.h `GUID`.
+    @cLayout
+    struct Guid {
+        u32   a
+        u16   b
+        u16   c
+        u8[8] d
+    }
+
+    /// dwrite.h `DWRITE_SCRIPT_ANALYSIS`, `DWRITE_GLYPH_OFFSET`.
+    @cLayout
+    struct Script {
+        u16 script
+        u32 shapes
+    }
+
+    @cLayout
+    struct GlyphOffset {
+        c_float along
+        c_float up
+    }
+
+    // The tables, each slot in dwrite.h's order; `skip…` are slots not called here. Addresses given back go through `i64*`:
+    // Bayān 0.5.8 has no `.value` on a `T**`.
+    @cLayout
+    struct FactoryTable {
+        i64[2]                      skipUnknown
+        (c_void*) -> u32            release
+        (c_void*, i64*, i32) -> i32 systemFonts
+        i64[17]                     skipTo21
+        (c_void*, i64*) -> i32      textAnalyzer
+        i64[4]                      skipTo26
+        (c_void*, i64*) -> i32      systemFallback
+    }
+
+    @cLayout
+    struct FallbackTable {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+        (c_void*, c_void*, u32, u32, c_void*, u16*, i32, i32, i32, u32*, i64*, c_float*) -> i32 mapCharacters
+    }
+
+    @cLayout
+    struct FontTable {
+        i64[2]                 skipUnknown
+        (c_void*) -> u32       release
+        i64[10]                skipTo13
+        (c_void*, i64*) -> i32 createFace
+    }
+
+    @cLayout
+    struct AnalyzerTable {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+        (c_void*, c_void*, u32, u32, c_void*) -> i32 analyzeScript
+        i64[3] skipTo7
+        (
+            c_void*,
+            u16*,
+            u32,
+            c_void*,
+            i32,
+            i32,
+            Script*,
+            u16*,
+            c_void*?,
+            c_void*?,
+            c_void*?,
+            u32,
+            u32,
+            u16*,
+            u16*,
+            u16*,
+            u16*,
+            u32*
+        ) -> i32 getGlyphs
+        (
+            c_void*,
+            u16*,
+            u16*,
+            u16*,
+            u32,
+            u16*,
+            u16*,
+            u32,
+            c_void*,
+            c_float,
+            i32,
+            i32,
+            Script*,
+            u16*,
+            c_void*?,
+            c_void*?,
+            u32,
+            c_float*,
+            GlyphOffset*
+        ) -> i32 getPlacements
+    }
+
+    /// Any interface: only `Release` is called.
+    @cLayout
+    struct UnknownTable {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+    }
+
+    @cLayout
+    struct SourceTable {
+        (c_void*, Guid*, i64*) -> i32     query
+        (c_void*) -> u32                  addRef
+        (c_void*) -> u32                  release
+        (c_void*, u32, i64*, u32*) -> i32 textAt
+        (c_void*, u32, i64*, u32*) -> i32 textBefore
+        (c_void*) -> i32                  direction
+        (c_void*, u32, u32*, i64*) -> i32 localeName
+        (c_void*, u32, u32*, i64*) -> i32 numberSubstitution
+    }
+
+    @cLayout
+    struct SinkTable {
+        (c_void*, Guid*, i64*) -> i32                query
+        (c_void*) -> u32                             addRef
+        (c_void*) -> u32                             release
+        (c_void*, u32, u32, Script*) -> i32          setScript
+        (c_void*, u32, u32, c_void*) -> i32          setBreaks
+        (c_void*, u32, u32, c_uchar, c_uchar) -> i32 setBidi
+        (c_void*, u32, u32, c_void*?) -> i32         setNumbers
+    }
+
+    /// Our objects. Both live for the whole call that is given them, so their counts are not kept.
+    @cLayout
+    struct Source {
+        SourceTable* table
+        i64 text
+        i64 locale
+        u32 length
+        i32 rtl
+    }
+
+    @cLayout
+    struct Sink {
+        SinkTable* table
+        Script script
+        i32    calls
+    }
+
+    @link("dwrite")
+    extern c {
+        @cName("DWriteCreateFactory") i32 createFactory(i32 kind, Guid* id, i64* made)
+    }
+
+    extern c {
+        @cName("calloc") c_void* zeroed(c_size count, c_size size)
+        @cName("free") void release(c_void* block)
+    }
+
+    /// winerror.h `E_NOINTERFACE`, the bits of 0x80004002.
+    const i32 noInterface = -2147467262
+
+    /// An object here has one interface, so it answers with itself for IUnknown and its own id (told by their first 32 bits)
+    /// and refuses the rest: DirectWrite also asks for newer versions (IDWriteTextAnalysisSource1), which these are not.
+    @exportC("lawh_spike_query")
+    i32 query(c_void* self, Guid* id, i64* into) {
+        unsafe because "id is one GUID, into one pointer" {
+            let first = id.value.a
+            let ours = first is 0 or 0x688e1a58 or 0x5810cd44
+            into.value = ours ? bitcast<i64>(self) : 0
+            return ours ? 0 : noInterface
+        }
+    }
+
+    @exportC("lawh_spike_count")
+    u32 count(c_void* self) => 1
+
+    @exportC("lawh_spike_text_at")
+    i32 textAt(c_void* self, u32 at, i64* text, u32* length) {
+        unsafe because "self is a Source; its text outlives the call" {
+            let s = bitcast<Source*>(self).value
+            text.value = at < s.length ? s.text + i64(at) * 2 : 0
+            length.value = at < s.length ? s.length - at : 0
+        }
+        return 0
+    }
+
+    @exportC("lawh_spike_text_before")
+    i32 textBefore(c_void* self, u32 at, i64* text, u32* length) {
+        unsafe because "self is a Source; its text outlives the call" {
+            let s = bitcast<Source*>(self).value
+            let inside = at > 0 && at <= s.length
+            text.value = inside ? s.text : 0
+            length.value = inside ? at : 0
+        }
+        return 0
+    }
+
+    @exportC("lawh_spike_direction")
+    i32 direction(c_void* self) {
+        unsafe because "self is a Source" {
+            return bitcast<Source*>(self).value.rtl
+        }
+    }
+
+    @exportC("lawh_spike_locale")
+    i32 localeName(c_void* self, u32 at, u32* length, i64* locale) {
+        unsafe because "self is a Source; its locale outlives the call" {
+            let s = bitcast<Source*>(self).value
+            locale.value = s.locale
+            length.value = s.length - at
+        }
+        return 0
+    }
+
+    @exportC("lawh_spike_numbers")
+    i32 numbers(c_void* self, u32 at, u32* length, i64* into) {
+        unsafe because "self is a Source" {
+            into.value = 0
+            length.value = bitcast<Source*>(self).value.length - at
+        }
+        return 0
+    }
+
+    @exportC("lawh_spike_set_script")
+    i32 setScript(c_void* self, u32 at, u32 length, Script* script) {
+        unsafe because "self is a Sink; script is read during the call" {
+            let s = bitcast<Sink*>(self)
+            s.value.script = script.value
+            s.value.calls += 1
+        }
+        return 0
+    }
+
+    @exportC("lawh_spike_set_breaks")
+    i32 setBreaks(c_void* self, u32 at, u32 length, c_void* breaks) => 0
+
+    @exportC("lawh_spike_set_bidi")
+    i32 setBidi(c_void* self, u32 at, u32 length, c_uchar given, c_uchar resolved) => 0
+
+    @exportC("lawh_spike_set_numbers")
+    i32 setNumbers(c_void* self, u32 at, u32 length, c_void*? numbers) => 0
+
+    /// `text` as UTF-16 with a closing zero.
+    List<u16> wide(string text) uses alloc {
+        var units = List<u16>()
+        for u in text.utf16 {
+            units.append(u)
+        }
+        units.append(0)
+        return units
+    }
+
+    List<u16> shorts(i64 count) uses alloc {
+        var made = List<u16>()
+        for _ in 0..count {
+            made.append(0)
+        }
+        return made
+    }
+
+    void must(i32 result, for string call) uses alloc {
+        panic($"{call}: HRESULT {result}") if result < 0
+    }
+
+    void drop(i64 object) {
+        unsafe because "object is a live interface pointer this program holds one count of" {
+            let o = bitcast<i64*>(object)
+            let _ = bitcast<UnknownTable*>(o.value).value.release(bitcast<c_void*>(object))
+        }
+    }
+
+    void shape(string given, bool rtl) uses alloc, console {
+        var text = wide(given)
+        let length = u32(text.length - 1)
+        var locale = wide("en-US")
+        var family = wide("Segoe UI")
+        var made = [i64(0)]
+        unsafe because "each interface pointer comes from the call checked just before; every buffer holds the count given; our objects outlive the calls they are given to" {
+            // IID_IDWriteFactory2.
+            var id = [Guid { a: 0x0439fc60, b: 0xca44, c: 0x4994, d: [0x8d, 0xee, 0x3a, 0x9a, 0xf7, 0xb7, 0x32, 0xec] }]
+            must(createFactory(0, id.mutableSpan().pointer, made.mutableSpan().pointer), for: "DWriteCreateFactory")
+            let factory = made[0]
+            let f = bitcast<FactoryTable*>(bitcast<i64*>(factory).value)
+
+            let sourceTable = bitcast<SourceTable*>(zeroed(c_size(1), c_size(64)))
+            sourceTable.value = SourceTable { query: query, addRef: count, release: count, textAt: textAt, textBefore: textBefore, direction: direction,
+                localeName: localeName, numberSubstitution: numbers }
+            let source = bitcast<Source*>(zeroed(c_size(1), c_size(32)))
+            source.value = Source { table: sourceTable, text: bitcast<i64>(
+                text.mutableSpan().pointer
+            ), locale: bitcast<i64>(locale.mutableSpan().pointer),
+                length: length, rtl: rtl ? 1 : 0 }
+            let sinkTable = bitcast<SinkTable*>(zeroed(c_size(1), c_size(56)))
+            sinkTable.value = SinkTable {
+                query: query,
+                addRef: count,
+                release: count,
+                setScript: setScript,
+                setBreaks: setBreaks,
+                setBidi: setBidi,
+                setNumbers: setNumbers,
+            }
+            let sink = bitcast<Sink*>(zeroed(c_size(1), c_size(24)))
+            sink.value = Sink { table: sinkTable, script: Script { script: 0, shapes: 0 }, calls: 0 }
+            let sourceObject = bitcast<c_void*>(source)
+            let sinkObject = bitcast<c_void*>(sink)
+
+            must(
+                f.value.systemFonts(bitcast<c_void*>(factory), made.mutableSpan().pointer, 0),
+                for: "GetSystemFontCollection",
+            )
+            let fonts = made[0]
+            must(
+                f.value.systemFallback(bitcast<c_void*>(factory), made.mutableSpan().pointer),
+                for: "GetSystemFontFallback",
+            )
+            let fallback = made[0]
+            var mapped = [u32(0)]
+            var scale = [c_float(f32(0.0))]
+            // DWRITE_FONT_WEIGHT_NORMAL 400, DWRITE_FONT_STYLE_NORMAL 0, DWRITE_FONT_STRETCH_NORMAL 5.
+            must(
+                bitcast<FallbackTable*>(bitcast<i64*>(fallback).value).value.mapCharacters(
+                    bitcast<c_void*>(fallback),
+                    sourceObject,
+                    0,
+                    length,
+                    bitcast<c_void*>(fonts),
+                    family.mutableSpan().pointer,
+                    400,
+                    0,
+                    5,
+                    mapped.mutableSpan().pointer,
+                    made.mutableSpan().pointer,
+                    scale.mutableSpan().pointer,
+                ),
+                for: "MapCharacters",
+            )
+            let font = made[0]
+            panic("MapCharacters: no font has the text") if font == 0
+            must(
+                bitcast<FontTable*>(bitcast<i64*>(font).value).value.createFace(
+                    bitcast<c_void*>(font),
+                    made.mutableSpan().pointer,
+                ),
+                for: "CreateFontFace",
+            )
+            let face = made[0]
+            must(f.value.textAnalyzer(bitcast<c_void*>(factory), made.mutableSpan().pointer), for: "CreateTextAnalyzer")
+            let analyzer = made[0]
+            let a = bitcast<AnalyzerTable*>(bitcast<i64*>(analyzer).value)
+            must(
+                a.value.analyzeScript(bitcast<c_void*>(analyzer), sourceObject, 0, length, sinkObject),
+                for: "AnalyzeScript",
+            )
+            panic("AnalyzeScript never called the sink") if sink.value.calls == 0
+
+            // A guess of 3n/2 + 16 (dwrite.h's advice); the real one doubles on ERROR_INSUFFICIENT_BUFFER.
+            let room = i64(length) * 3 / 2 + 16
+            var clusters = shorts(i64(length))
+            var textProps = shorts(i64(length))
+            var glyphs = shorts(room)
+            var glyphProps = shorts(room)
+            var got = [u32(0)]
+            var script = [sink.value.script]
+            must(a.value.getGlyphs(
+                bitcast<c_void*>(analyzer),
+                text.mutableSpan().pointer,
+                length,
+                bitcast<c_void*>(face),
+                0,
+                rtl ? 1 : 0,
+                script.mutableSpan().pointer,
+                locale.mutableSpan().pointer,
+                null,
+                null,
+                null,
+                0,
+                u32(room),
+                clusters.mutableSpan().pointer,
+                textProps.mutableSpan().pointer,
+                glyphs.mutableSpan().pointer,
+                glyphProps.mutableSpan().pointer,
+                got.mutableSpan().pointer,
+            ), for: "GetGlyphs")
+            var advances = List<c_float>()
+            var offsets = List<GlyphOffset>()
+            for _ in 0..room {
+                advances.append(c_float(f32(0.0)))
+                offsets.append(GlyphOffset { along: c_float(f32(0.0)), up: c_float(f32(0.0)) })
+            }
+            must(
+                a.value.getPlacements(
+                    bitcast<c_void*>(analyzer),
+                    text.mutableSpan().pointer,
+                    clusters.mutableSpan().pointer,
+                    textProps.mutableSpan().pointer,
+                    length,
+                    glyphs.mutableSpan().pointer,
+                    glyphProps.mutableSpan().pointer,
+                    got[0],
+                    bitcast<c_void*>(face),
+                    c_float(f32(16.0)),
+                    0,
+                    rtl ? 1 : 0,
+                    script.mutableSpan().pointer,
+                    locale.mutableSpan().pointer,
+                    null,
+                    null,
+                    0,
+                    advances.mutableSpan().pointer,
+                    offsets.mutableSpan().pointer,
+                ),
+                for: "GetGlyphPlacements",
+            )
+
+            print(
+                $"mapped {mapped[0]} of {length} units, font scale {f32(scale[0])}, script {sink.value.script.script} in {sink.value.calls} parts, {got[0]} glyphs",
+            )
+            for g in 0..i64(got[0]) {
+                print(
+                    $"  glyph {glyphs[g]} advance {f32(advances[g])} at {f32(offsets[g].along)}, {f32(offsets[g].up)}",
+                )
+            }
+            for object in [analyzer, face, font, fallback, fonts, factory] {
+                drop(object)
+            }
+            release(sinkObject)
+            release(sourceObject)
+            release(bitcast<c_void*>(sinkTable))
+            release(bitcast<c_void*>(sourceTable))
+        }
+    }
+
+    i32 run(string text) uses alloc, console {
+        if text != "" {
+            shape(text, rtl: false)
+            print("ok")
+            return 0
+        }
+        shape("Office", rtl: false)
+        // Arabic: joined forms, read right to left; DirectWrite gives the glyphs in reading order, `shapeRun` in screen order.
+        shape("سلام", rtl: true)
+        print("ok")
+        return 0
+    }
+} else {
+    i32 run(string text) uses alloc, console {
+        print("Windows only")
+        return 2
+    }
+}
+
+i32 main(ReadOnlySpan<string> args) uses alloc, console {
+    return run(args.length > 0 ? args[0] : "")
+}

@@ -1,0 +1,375 @@
+// Spec 022 spike S1: does a Bayān program keep getting turns while Windows runs a modal loop of its own?
+//
+// Two Win32 fibers share the UI thread. The program runs on one; the other pumps messages and runs whatever blocks (a size
+// drag, a menu, a dialog). The window procedure queues what it saw. While the pump fiber is inside a modal loop, the
+// procedure switches to the program, which takes the event, draws, asks for the next one, and so switches back into the
+// procedure, which returns to the modal loop.
+//
+// Needs no desktop: the window is never shown and the modal loop is a nested GetMessageW, as DefWindowProc's is. So it runs
+// over ssh. With a desktop, `--show` opens the window: drag its edge and its title bar, and the turn count must go on.
+//
+// use: main.exe [--show]     prints `ok <check>` or `FAIL <check>` per check; exits 1 when one failed
+comptime if Target.os is .windows {
+    /// winuser.h `WNDCLASSEXW`.
+    @cLayout
+    struct WindowClass {
+        u32      size
+        u32      style
+        (c_void*, u32, u64, i64) -> i64 procedure
+        i32      classExtra
+        i32      windowExtra
+        c_void*? instance
+        c_void*? icon
+        c_void*? cursor
+        c_void*? background
+        c_void*? menu
+        u16* name
+        c_void*? smallIcon
+    }
+
+    /// winuser.h `MSG`.
+    @cLayout
+    struct Message {
+        i64 window
+        u32 id
+        u64 wparam
+        i64 lparam
+        u32 time
+        i32 x
+        i32 y
+        u32 extra
+    }
+
+    /// winternl.h `THREAD_BASIC_INFORMATION`: only the TEB's address is read.
+    @cLayout
+    struct ThreadFacts {
+        i64    status
+        i64    teb
+        i64[4] rest
+    }
+
+    /// What the window procedure and the pump share, in a block C owns; the window's `GWLP_USERDATA` holds its address.
+    @cLayout
+    struct Pump {
+        i64 program
+        i64 pump
+        i64 window
+        /// Whether the pump fiber runs: the procedure may switch to the program only then.
+        i64 pumping
+        /// How many modal loops the pump fiber is inside.
+        i64 modal
+        /// Events queued (`made`) and taken (`took`).
+        i64 made
+        i64 took
+        i64 lastKind
+        i64 waits
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("ConvertThreadToFiberEx") c_void*? toFiber(c_void*? data, u32 flags)
+        @cName(
+            "CreateFiberEx",
+        ) c_void*? newFiber(u64 commit, u64 reserve, u32 flags, (c_void*) -> void body, c_void* data)
+        @cName("SwitchToFiber") void switchTo(c_void* fiber)
+        @cName("DeleteFiber") void deleteFiber(c_void* fiber)
+        @cName("GetCurrentThread") c_void* thisThread()
+        @cName("GetModuleHandleW") c_void* thisModule(c_void*? name)
+        @cName("GetLastError") u32 lastError()
+        @cName("GetTickCount64") u64 ticks()
+    }
+
+    @link("ntdll")
+    extern c {
+        @cName(
+            "NtQueryInformationThread",
+        ) i32 threadFacts(c_void* thread, i32 kind, ThreadFacts* into, u32 size, c_void*? wrote)
+    }
+
+    extern c {
+        @cName("calloc") c_void* zeroed(c_size count, c_size size)
+    }
+
+    @link("user32")
+    extern c {
+        @cName("RegisterClassExW") c_ushort registerClass(WindowClass* made)
+        @cName(
+            "CreateWindowExW",
+        ) c_void*? createWindow(
+            u32 extended,
+            u16* name,
+            u16* title,
+            u32 style,
+            i32 x,
+            i32 y,
+            i32 w,
+            i32 h,
+            c_void*? parent,
+            c_void*? menu,
+            c_void* instance,
+            c_void*? param
+        )
+        @cName("DefWindowProcW") i64 defaultProcedure(c_void* window, u32 id, u64 wparam, i64 lparam)
+        @cName("SetWindowLongPtrW") i64 setLong(c_void* window, i32 index, i64 value)
+        @cName("GetWindowLongPtrW") i64 getLong(c_void* window, i32 index)
+        @cName("PostMessageW") i32 post(c_void* window, u32 id, u64 wparam, i64 lparam)
+        @cName("SetTimer") u64 setTimer(c_void* window, u64 id, u32 ms, c_void*? call)
+        @cName("KillTimer") i32 killTimer(c_void* window, u64 id)
+        @cName("GetMessageW") i32 nextMessage(Message* into, c_void*? window, u32 low, u32 high)
+        @cName("PeekMessageW") i32 peekMessage(Message* into, c_void*? window, u32 low, u32 high, u32 remove)
+        @cName("TranslateMessage") i32 translate(Message* message)
+        @cName("DispatchMessageW") i64 dispatch(Message* message)
+        @cName("MsgWaitForMultipleObjectsEx") u32 waitForInput(u32 count, c_void*? handles, u32 ms, u32 wake, u32 flags)
+        @cName("DestroyWindow") i32 destroyWindow(c_void* window)
+        @cName("ShowWindow") i32 showWindow(c_void* window, i32 how)
+    }
+
+    /// winerror.h `ERROR_ALREADY_FIBER`; winbase.h `FIBER_FLAG_FLOAT_SWITCH`; the reserve of the pump's stack (dialogs load
+    /// other programs' code into it).
+    const u32 alreadyFiber      = 1280
+    const u32 floatSwitch       = 1
+    const u64 pumpStack         = 2097152
+    /// winuser.h `GWLP_USERDATA`, `WM_SIZE`, `WM_CLOSE`, `WM_TIMER`, `WM_NCLBUTTONDOWN`, `WM_ENTERMENULOOP`, `WM_EXITMENULOOP`,
+    /// `QS_ALLINPUT`, `MWMO_INPUTAVAILABLE`, `WS_OVERLAPPEDWINDOW`, `SW_SHOW`.
+    const i32 userData          = -21
+    const u32 messageSize       = 0x0005
+    const u32 messageClose      = 0x0010
+    const u32 messageTimer      = 0x0113
+    const u32 messageBorderDown = 0x00A1
+    const u32 messageEnterMenu  = 0x0211
+    const u32 messageExitMenu   = 0x0212
+    const u32 allInput          = 0x04FF
+    const u32 inputAvailable    = 4
+    const u32 overlapped        = 0x00CF0000
+    /// The spike's own messages: an event, a modal loop's start and its end.
+    const u32 eventMessage      = 0x8001
+    const u32 modalMessage      = 0x8002
+    const u32 modalEnd          = 0x8003
+
+    /// `text` as UTF-16 with a closing zero.
+    List<u16> wide(string text) uses alloc {
+        var units = List<u16>()
+        for u in text.utf16 {
+            units.append(u)
+        }
+        units.append(0)
+        return units
+    }
+
+    Message noMessage() => Message { window: 0, id: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, extra: 0 }
+
+    /// The fiber this runs on. `GetCurrentFiber` is an inline macro over the TEB (winnt.h `NT_TIB.FiberData`, at 0x20 on
+    /// 64-bit), not an export, so an `extern c` cannot name it. Bayān's scheduler may have made the thread a fiber already.
+    i64 currentFiber() {
+        unsafe because "facts holds the 48 bytes asked for; the TEB lives as long as its thread" {
+            if let made = toFiber(null, floatSwitch) {
+                return bitcast<i64>(made)
+            }
+            panic($"no fiber: error {lastError()}") if lastError() != alreadyFiber
+            var facts = [ThreadFacts { status: 0, teb: 0, rest: [0, 0, 0, 0] }]
+            let status = threadFacts(thisThread(), 0, facts.mutableSpan().pointer, 48, null)
+            panic($"no TEB: status {status}") if status != 0
+            return bitcast<i64*>(facts[0].teb + 32).value
+        }
+    }
+
+    /// Queues event `kind`; inside a modal loop on the pump fiber the program gets its turn at once.
+    void queue(i64 state, as i64 kind) {
+        unsafe because "state is the live Pump block" {
+            let s = bitcast<Pump*>(state)
+            s.value.made += 1
+            s.value.lastKind = kind
+            if s.value.pumping == 1 && s.value.modal > 0 {
+                s.value.pumping = 0
+                switchTo(bitcast<c_void*>(s.value.program))
+            }
+        }
+    }
+
+    @exportC("lawh_spike_window")
+    i64 windowProcedure(c_void* window, u32 id, u64 wparam, i64 lparam) {
+        unsafe because "the user data is 0 or the live Pump block" {
+            let state = getLong(window, userData)
+            return defaultProcedure(window, id, wparam, lparam) if state == 0
+            let s = bitcast<Pump*>(state)
+            if id == eventMessage || id == messageTimer || id == messageSize {
+                queue(state, as: i64(id))
+                return 0
+            }
+            if id == messageBorderDown {
+                // The loop starts at the press, before WM_ENTERSIZEMOVE. Nothing arrives while the pointer rests in it: a
+                // timer keeps the program's deadlines.
+                s.value.modal += 1
+                let _ = setTimer(window, 1, 16, null)
+                let answer = defaultProcedure(window, id, wparam, lparam)
+                let _ = killTimer(window, 1)
+                s.value.modal -= 1
+                queue(state, as: i64(eventMessage))
+                return answer
+            }
+            if id == messageEnterMenu || id == messageExitMenu {
+                s.value.modal += id == messageEnterMenu ? 1 : -1
+                if id == messageEnterMenu {
+                    let _ = setTimer(window, 1, 16, null)
+                } else {
+                    let _ = killTimer(window, 1)
+                    queue(state, as: i64(eventMessage))
+                }
+                return 0
+            }
+            if id == modalMessage {
+                s.value.modal += 1
+                var m = [noMessage()]
+                while nextMessage(m.mutableSpan().pointer, null, 0, 0) > 0 {
+                    break if m[0].id == modalEnd
+                    let _ = dispatch(m.mutableSpan().pointer)
+                }
+                s.value.modal -= 1
+                return 0
+            }
+            if id == messageClose {
+                queue(state, as: i64(id))
+                return 0
+            }
+            return defaultProcedure(window, id, wparam, lparam)
+        }
+    }
+
+    /// The pump fiber: waits with no deadline, dispatches, and gives the program its turn when an event waits. Never returns
+    /// (a fiber that does ends its thread).
+    @exportC("lawh_spike_pump")
+    void pumpBody(c_void* data) {
+        unsafe because "data is the live Pump block" {
+            let s = bitcast<Pump*>(data)
+            while true {
+                var m = [noMessage()]
+                while s.value.took == s.value.made && peekMessage(m.mutableSpan().pointer, null, 0, 0, 1) != 0 {
+                    let _ = translate(m.mutableSpan().pointer)
+                    let _ = dispatch(m.mutableSpan().pointer)
+                }
+                if s.value.took == s.value.made {
+                    s.value.waits += 1
+                    let _ = waitForInput(0, null, 0xFFFFFFFF, allInput, inputAvailable)
+                    continue
+                }
+                s.value.pumping = 0
+                switchTo(bitcast<c_void*>(s.value.program))
+            }
+        }
+    }
+
+    /// The program's `nextEvent`: the kind of the next event, taken from the queue or waited for on the pump fiber.
+    i64 next(i64 state) {
+        unsafe because "state is the live Pump block; the pump fiber lives until the end" {
+            let s = bitcast<Pump*>(state)
+            while s.value.took == s.value.made {
+                // Read at each call: a Bayān program may ask from another of its fibers.
+                s.value.program = currentFiber()
+                s.value.pumping = 1
+                switchTo(bitcast<c_void*>(s.value.pump))
+            }
+            s.value.took += 1
+            return s.value.lastKind
+        }
+    }
+
+    i64 check(bool holds, for string name) uses console {
+        print($"{holds ? "ok" : "FAIL"} {name}")
+        return holds ? 0 : 1
+    }
+
+    i32 run(bool show) uses alloc, console {
+        var i64 bad = 0
+        unsafe because "the class, window, block and pump fiber live until the end of this function; names end in a zero" {
+            let state = zeroed(c_size(1), c_size(72))
+            let s = bitcast<Pump*>(state)
+            var name = wide("Lawh.Spike")
+            var kind = [WindowClass { size: 80, style: 0, procedure: windowProcedure, classExtra: 0, windowExtra: 0, instance: thisModule(
+                null,
+            ),
+                icon: null, cursor: null, background: null, menu: null, name: name.mutableSpan().pointer, smallIcon: null }]
+            bad += check(
+                holds: u16(registerClass(kind.mutableSpan().pointer)) != 0,
+                for: "the class registers, with a Bayān function in its struct",
+            )
+            let window = createWindow(
+                0,
+                name.mutableSpan().pointer,
+                name.mutableSpan().pointer,
+                overlapped,
+                100,
+                100,
+                640,
+                400,
+                null,
+                null,
+                thisModule(null),
+                null,
+            )
+            if window is null {
+                print($"FAIL no window: error {lastError()}")
+                return 1
+            }
+            s.value.window = bitcast<i64>(window)
+            s.value.program = currentFiber()
+            let pump = newFiber(0, pumpStack, floatSwitch, pumpBody, state)
+                ?? panic($"no pump fiber: error {lastError()}")
+            s.value.pump = bitcast<i64>(pump)
+            let _ = setLong(window, userData, bitcast<i64>(state))
+            let at = bitcast<i64>(state)
+
+            let _ = post(window, eventMessage, 0, 0)
+            bad += check(holds: next(at) == i64(eventMessage), for: "a posted message reaches the program")
+
+            // A modal loop on the pump fiber: the program gets the events posted into it, and leaves it by posting its end.
+            let _ = post(window, modalMessage, 0, 0)
+            let _ = post(window, eventMessage, 0, 0)
+            let first = next(at)
+            bad += check(holds: first == i64(eventMessage) && s.value.modal == 1, for: "a turn inside a modal loop")
+            let _ = post(window, eventMessage, 0, 0)
+            bad += check(holds: next(at) == i64(eventMessage) && s.value.modal == 1, for: "a second turn inside it")
+            let _ = setTimer(window, 7, 30, null)
+            let from = ticks()
+            bad += check(holds: next(at) == i64(messageTimer) && ticks() - from >= 15, for: "a timer's turn inside it")
+            let _ = killTimer(window, 7)
+            let _ = post(window, modalEnd, 0, 0)
+            let _ = post(window, eventMessage, 0, 0)
+            bad += check(
+                holds: next(at) == i64(eventMessage) && s.value.modal == 0,
+                for: "the loop ends and the pump goes on",
+            )
+
+            // Idle: one wait covers 200 ms with no message.
+            let waits = s.value.waits
+            let _ = setTimer(window, 8, 200, null)
+            let _ = next(at)
+            let _ = killTimer(window, 8)
+            bad += check(holds: s.value.waits - waits <= 2, for: $"idle for 200 ms in {s.value.waits - waits} waits")
+
+            if show {
+                let _ = showWindow(window, 5)
+                var i64 inside = 0
+                var closing = false
+                // The close button's press is a modal loop too: the window must outlive it.
+                while !closing || s.value.modal > 0 {
+                    closing = true if next(at) == i64(messageClose)
+                    inside += s.value.modal > 0 ? 1 : 0
+                }
+                print($"{inside} turns inside size, move and menu loops")
+            }
+            let _ = setLong(window, userData, 0)
+            let _ = destroyWindow(window)
+            deleteFiber(pump)
+        }
+        return bad == 0 ? 0 : 1
+    }
+} else {
+    i32 run(bool show) uses alloc, console {
+        print("Windows only")
+        return 2
+    }
+}
+
+i32 main(ReadOnlySpan<string> args) uses alloc, console {
+    return run(show: args.length > 0 && args[0] == "--show")
+}
