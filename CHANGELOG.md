@@ -70,8 +70,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Grids, from a hostile review: a rename, a held press, a sweep and a drag stay with their rows when rows come or go; ⌘C
   copies what was selected when pressed; the arrows pass over hidden columns; rows removed at the end leave no text behind
   and the scroll place stays inside what is left.
-- Text views, from a hostile review: Page Up and Down move by the rows shown, and a log goes on showing its last line when
-  a scroll bar comes in under it.
+- Text views, from a hostile review: Page Up and Down move by the rows shown; a click on a very long line lands on the letter
+  clicked; a double click on a word's last letter takes the word; ⌘⌫ on a wrapped line stops at its row; keys and clicks that
+  come between an edit and its frame meet the new text; wrap turned on or off shows at once; a log goes on showing its last
+  line when a scroll bar comes in under it.
 - Assistive apps are told a menu item's tick, the active tab, a field's placeholder, that a spinner is busy and that rows of a
   disabled grid or list are disabled; separator lines and spinner dots are no longer read out. Tab scrolls the control it
   goes to into view.
