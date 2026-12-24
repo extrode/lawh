@@ -20,6 +20,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   See `examples/api-l1/`. `Cell<T>` keeps a value shown in several places. Setting what is already so asks for no memory.
   `Keyed<R>` keeps short lists by key, so a row that moves keeps its focus and caret, and `v.rows(…)` is a list that makes
   only the rows in view.
+  `v.command("save", as: title, for: .save, by: "mod+s")` gives a shortcut, its menu item and its buttons one action.
+  Also scroll views, splits, menus, tips, grids, icons, images, canvases, progress bars, spinners and the status bar.
+  The gallery is written with it.
 - `Ui.setLead(list, by: field)`: a search field that keeps the focus while the arrows and Return act on its results.
   `Ui.setPlace(node, at:)` moves a control among its neighbours, `Ui.holdsFocus(node)`, `Ui.passFocus(old, to: node)`.
 - `Ui.setShown(node, to:)` and `Ui.shown(node)`, `Ui.remove(node)` (focus inside goes on, and the kit lets go of everything

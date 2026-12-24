@@ -31,6 +31,12 @@ grid-file-notes = ملاحظات.txt
 grid-file-picture = صورة.jpeg
 grid-file-archive = أرشيف.zip
 grid-detail = مستند
+list-name = صفوف مرقمة
+grouped-grid-name = الملفات حسب اليوم
+icon-grid-name = الملفات كأيقونات
+progress-name = مثال على التقدم
+spinner-name = مشغول
+
 open-menu = قائمة التحرير
 open-tip = أظهر تلميحًا
 tip-text = يظهر التلميح بجانب الزر الذي يشرحه.
