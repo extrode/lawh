@@ -38,7 +38,7 @@ handle rule is read.
 
 `bash scripts/proof-batch-rename.sh` runs one key script (`testdata/demo/proof-batch-rename-keys.txt`) on all three and
 compares each log with `testdata/demo/proof-batch-rename.txt`, written by the original. All three match. The log holds every
-event, the accessibility tree after each (roles, names, values, states, places), the renames, and at 12 points every draw
+event, the accessibility tree after each (roles, names, values, states, places), the renames, and at 13 points every draw
 call of a whole frame, which is the picture. It covers the four modes, typing, a duplicate, a name already there, an invalid
 name, a bad pattern, all case modes, Return with Apply off and on, Apply, Cancel, Esc, the pointer, and fifteen files.
 
