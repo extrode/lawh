@@ -22,8 +22,8 @@ stops the program.
 
 <!-- quote: samples/07-commands/src/reading/reading.byn -->
 ```bayan
-let _ = v.button(for: "add")
-let _ = v.button(for: "read")
+let _ = v.commandButton("add")
+let _ = v.commandButton("read")
 ```
 
 `act` doesn't change: the action is the same however it was asked for.
