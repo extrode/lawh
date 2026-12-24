@@ -28,6 +28,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
   redrew the whole view, 17 to 24 ms in a 2400 by 1700 window (reported by Midad). `Renderer.setCompared` does it for any
   node, by comparing its paint with the last frame's.
 - An opaque fill under a later opaque one is no longer sent to the window, or only its visible part.
+- Split panes meet at the divider's 1 point line, as in native apps, and the pointer takes the divider 3 points to each
+  side. Before, the divider kept 8 points of empty room between them; the panes share 7 of those now.
+- The bars of changed lines in a text view's gutter stand at its outer edge, before the line numbers.
+
+### Fixed
+- A wrapped text view scrolled to its end jumped to the top for one frame at window heights that whole rows fill exactly.
+- `ui.setSplitPosition(split, to:)` gives back the position asked for, to 1/64 point.
 
 ## [0.3.1] — 2026-12-24
 
