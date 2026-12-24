@@ -352,8 +352,8 @@ New, proposed (numbers assigned when written to `docs/laws/`):
 ### Title bar, materials, modes
 
 - R43 **Content under the title bar.** `WM_NCCALCSIZE` lets `DefWindowProcW` compute the frame, then puts the top back
-  where it was; maximized, plus the resize border's height, as the window then hangs over the screen's edge; and one
-  pixel less on the side of an auto-hidden taskbar (Windows Terminal does all three [S18]).
+  where it was; maximized, plus the resize border's height, as the window then hangs over the screen's edge; and two
+  pixels less on the side of an auto-hidden taskbar (Windows Terminal does all three [S18]).
   `DwmExtendFrameIntoClientArea` with a top margin of 1 keeps the shadow and rounded corners.
   - **The host draws the three buttons**, as Windows Terminal and Chromium do, since Windows no longer does: Segoe
     Fluent Icons (Segoe MDL2 Assets on Windows 10), hover, pressed, inactive, dark and contrast. They are drawn over a
@@ -386,11 +386,12 @@ New, proposed (numbers assigned when written to `docs/laws/`):
   app that hangs is one Narrator cannot read.
 - R46 **Elements.** `WindowsAxSink : IAxSink` (`src/kit/platform/ax.byn:210`) keeps a copy of the published tree behind
   a registry key; methods read it and call no COM, so none re-enters. An element is a counted block with one small part
-  per interface, each its table and the element's key, so any interface pointer finds its element with no arithmetic. A
-  key no longer published answers `UIA_E_ELEMENTNOTAVAILABLE`; dropping calls `UiaDisconnectProvider`. Boxes are screen
-  pixels, from the node's frame, scale and `ClientToScreen` at the time of the call. The runtime id is
-  `UiaAppendRuntimeId`, then the key's halves. `Navigate`, `ElementProviderFromPoint` and `GetFocus` read the tree; hit
-  testing walks front to back.
+  per interface, each its table and the block's address, so any interface pointer finds its element with no arithmetic.
+  The block holds the count, the element's key and the address of the window's block (R7), which is never freed: a
+  client may keep an element longer than the window lives. A key no longer published answers
+  `UIA_E_ELEMENTNOTAVAILABLE`; dropping calls `UiaDisconnectProvider`. Boxes are screen pixels, from the node's frame,
+  scale and `ClientToScreen` at the time of the call. The runtime id is `UiaAppendRuntimeId`, then the key's halves.
+  `Navigate`, `ElementProviderFromPoint` and `GetFocus` read the tree; hit testing walks front to back.
 - R47 **Roles.** The kit publishes macOS role strings, and several kit roles share one (`AXGroup` is `listItem`,
   `tabPanel`, `statusBar`…; `src/kit/ui/node/ax.byn:188`). `PlatformAxNode` gets `kind`, the kit role's own name; the
   sink reads that.

@@ -43,7 +43,7 @@ names).
 | File | Holds | Tests with no Windows |
 |---|---|---|
 | `win32.byn` | `extern c` blocks, `@cLayout` structs, constants, each with its header's name; `wide`, `must` | struct sizes against numbers from the headers |
-| `com.byn` | `Guid`; `ComPart` (table, key), counting, `query`, `drop`; `Variant`, `Bstr`; the tables of functions, one per interface | a mock object called both ways |
+| `com.byn` | `Guid`; `ComPart` (table, block), counting, `query`, `drop`; `Variant`, `Bstr`; the tables of functions, one per interface | a mock object called both ways |
 | `host.byn` | `WindowsHost : IPlatformHost`; every method one line into the files below | |
 | `pump.byn` | the fibers, `WindowBlock`, `next`, deadlines, jobs, `WindowsWaker` | `EventQueue`: order, resize merged, who may switch (W-a) |
 | `window.byn` | class, procedure, opening, scale, frame, title, modes | `WindowPlace`: points to pixels and back over made-up monitors; W-b |
@@ -93,15 +93,16 @@ struct WindowBlock {
   to 1, `SwitchToFiber(pump)`.
 - **The pump** repeats: do the oldest job if `modal` is 0; `PeekMessageW`, translate, dispatch until the queue holds an
   event; if it does, or a deadline passed, `turn`; else wait (R3).
-- **A COM part** is `{ table, key }`, 16 bytes; an element is a block of one count and its parts in a row. `query` gives
-  the address of the part asked for, so `this` always finds its key at +8. Tables are filled once per process and never
-  freed.
+- **A COM part** is `{ table, block }`, 16 bytes; an object is a block, `{ count, key, window }` and its parts in a row.
+  `query` gives the address of the part asked for, so `this` always finds its block at +8, and there its window's state:
+  a callback can read no module `var`. The drop target is such an object too. Tables are filled once per process and
+  never freed.
 - **Results.** `must(hr, for: "call")` panics with the call's name. Not a panic: every clipboard, dialog, shell and UIA
   call, `EndDraw`'s recreate, `DWRITE_E_NOCOLOR`; those answer the interface's empty value.
 - **A callback's type** names its effects: `(c_void*, u32, u64, i64) -> i64 uses alloc procedure`.
-- **Table order and ids** are copied from mingw-w64's headers in Zig's `lib/libc/include/any-windows-any/` (public
-  domain). Slots not used are `i64[n] skip…`. An error there is a crash, so each table's first use is in a test that
-  runs in S.
+- **Table order and ids** are copied from mingw-w64's headers in Zig's `lib/libc/include/any-windows-any/` (order and
+  ids only, no text). Slots not used are `i64[n] skip…`. An error there is a crash, so each table's first use is in a
+  test that runs in S.
 
 ## Steps
 
@@ -173,4 +174,6 @@ Written after the first draft, by its author, reading as someone who must build 
 14. *"Nobody owns `Conventions.running()`."* R28; it returns `.mac` on every OS today.
 15. *"Tests in ssh cannot show a window."* The plan's M, S and U say what is proven where; `LAWH_SCALE` gives the scales
     with one display.
-16. *"B1 is a footnote."* It stops both apps. It is first in the asks and in "done when".
+16. *"A UIA method gets `this`. How does it find the tree?"* The first draft gave it the element's key and nothing else.
+    The part now points at its block, and the block at the window's.
+17. *"B1 is a footnote."* It stops both apps. It is first in the asks and in "done when".
