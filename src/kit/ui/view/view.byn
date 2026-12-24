@@ -24,12 +24,19 @@ struct Bound<A> {
     i64    next
 }
 
+/// What a command does.
+struct CommandAction<A> {
+    string id
+    Arc<A> action
+}
+
 public struct View<A> {
     /// The controls made so far, to read and change.
     public Controls controls
     List<Bound<A>>  bounds = List<Bound<A>>()
     /// Per node slot, the first of its `bounds`; -1 for none.
     List<i64>       heads  = List<i64>()
+    List<CommandAction<A>> commands = List<CommandAction<A>>()
     /// The rows, columns and dialogs begun and not ended, the innermost last.
     List<NodeId>    open   = List<NodeId>()
     /// `Ui.removals` when `bounds` was last cleared of what is gone.
@@ -43,21 +50,35 @@ public struct View<A> {
         View<A> { controls: Controls { ui: Ui.makeDefault(by: GlyphSource.synthetic()) } }
 
     /// What the user asked for with `e`; null when nothing (a hover, a resize, a control without an action). Shared, not
-    /// copied. Takes as long however many controls there are.
+    /// copied. Takes as long however many controls there are. What was begun must have been ended by now.
     public Arc<A>? action(ref this, from PlatformEvent e) uses alloc {
+        panic($"action: {name(open[open.length - 1])} was begun and not ended") if open.length > 0
         controls.openedRow = -1
+        controls.openedAt = GridCell {}
+        // Here too: rows a job or a command changes come and go without an event of a control.
+        sweep()
         return null if e.kind != .control
+        return commandAction(e.text) if e.key == "command"
         var Arc<A>? found = null
         let s = e.source & 0xffff_ffff
         var i = e.source >= 0 && s < heads.length ? heads[s] : -1
         while i >= 0 {
             if Access.key(bounds[i].node) == e.source && bounds[i].key == e.key {
-                // The kit has closed a dismissed dialog before it says so; any other control must still be there.
+                // The kit has closed a dismissed dialog before it says so, and an app that closed it itself since then needs
+                // no action; any other control must still be there.
                 if e.key == "open" {
                     controls.openedList = Rows { node: bounds[i].node }
                     controls.openedRow = i64(e.x)
+                } else if e.key == "activate" {
+                    controls.openedGrid = Grid { node: bounds[i].node }
+                    controls.openedAt = GridCell { row: i64(e.x), col: i64(e.y) }
                 }
-                found = bounds[i].action.share() if e.key == "dismiss" || controls.ui.table.contains(bounds[i].node)
+                let due = e.key == "dismiss" ? controls.ui.wasDismissed(bounds[i].node) : controls.ui.table.contains(bounds[i].node)
+                found = bounds[i].action.share() if due
+                if e.key == "dismiss" {
+                    controls.ui.forgetDismissed(bounds[i].node)
+                    swept = -1
+                }
                 break
             }
             i = bounds[i].next
@@ -69,26 +90,72 @@ public struct View<A> {
     /// How many actions the controls have: for tests and tools.
     public i64 actions => bounds.length
 
+    // ---- commands ----
+
+    /// Adds command `id`, or changes it: `action` is what its shortcut (`mod+s`), its menu item and its buttons ask for.
+    /// `controls.ui.commands` enables and ticks it, for all of them at once.
+    public void command(ref this, string id, as move Text title, for move A action, by string shortcut = "") uses alloc {
+        controls.ui.commands.add(id, as: move title, by: shortcut)
+        for i in 0..commands.length {
+            if commands[i].id == id {
+                commands[i].action = Arc(move action)
+                return
+            }
+        }
+        commands.append(CommandAction<A> { id: id, action: Arc(move action) })
+    }
+
+    /// What command `id` does; null for one the view was not given.
+    Arc<A>? commandAction(string id) {
+        for i in 0..commands.length {
+            return commands[i].action.share() if commands[i].id == id
+        }
+        return null
+    }
+
     // ---- places ----
 
     /// Begins a row under what is open; `end` ends it.
-    public Box beginRow(ref this) uses alloc => begin(controls.ui.row(to: parent()))
+    public Box beginRow(ref this, string class = "") uses alloc => begin(controls.ui.row(to: parent()), as: class)
 
     /// Begins a column under what is open; `end` ends it.
-    public Box beginColumn(ref this) uses alloc => begin(controls.ui.column(to: parent()))
+    public Box beginColumn(ref this, string class = "") uses alloc => begin(controls.ui.column(to: parent()), as: class)
 
     /// Goes on in `box`, ended before: what is made next comes after what it holds. `end` ends it again.
     public void reopen(ref this, Box box) uses alloc {
         panic("reopen: the box is gone") if !controls.ui.table.contains(box.node)
-        open.append(box.node)
+        open.append(box.inside())
     }
 
-    public void end(ref this, Box box) uses alloc => finish(box.node, as: "end")
+    /// Begins a part that scrolls when it is taller or wider than its room; `end` ends it.
+    public Box beginScroll(ref this, string class = "") uses alloc {
+        let n = controls.ui.scrollView(to: parent())
+        dress(n, as: class)
+        let held = controls.ui.part(n, as: "content") ?? n
+        open.append(held)
+        return Box { node: n, held: held }
+    }
+
+    public void end(ref this, Box box) uses alloc => finish(box.inside(), as: "end")
+
+    /// Two panes side by side, or with `stacked` one above the other, and the divider between them.
+    public Split split(ref this, bool stacked = false) uses alloc {
+        let n = controls.ui.splitView(to: parent(), horizontal: !stacked)
+        return Split { node: n, first: Box { node: controls.ui.part(n, as: "first") ?? n },
+                       second: Box { node: controls.ui.part(n, as: "second") ?? n } }
+    }
 
     /// Begins a dialog over the window, named `name` for assistive apps; `endDialog` ends it. `action` is what Esc does.
-    /// The kit has closed the dialog by then; the app only learns of it.
-    public Dialog beginDialog(ref this, Text name, for move A action) uses alloc {
+    /// The kit has closed the dialog by then; the app only learns of it. `at: .top` hangs it from the window's top edge, as a
+    /// palette; with `closesOutside` a press outside closes it too.
+    public Dialog beginDialog(
+        ref this, Text name, for move A action, string class = "", at OverlayPlacement? place = null,
+        bool closesOutside = false
+    ) uses alloc {
         let n = controls.ui.overlay(for: controls.ui.table.root, as: .modal)
+        dress(n, as: class)
+        controls.ui.setOverlayPlacement(n, to: place ?? .anchored)
+        controls.ui.setClosesOutside(n, to: closesOutside)
         controls.ui.setName(n, to: name)
         bind(n, as: "dismiss", to: move action)
         open.append(n)
@@ -97,28 +164,94 @@ public struct View<A> {
 
     public void endDialog(ref this, Dialog dialog) uses alloc => finish(dialog.node, as: "endDialog")
 
+    /// Begins a menu at `anchor`; `endPopup` ends it. Its items are buttons, and the action of one has to `close` the menu.
+    /// `action` is what Esc, a press outside or the window losing focus does: the kit has closed the menu by then.
+    public Popup beginMenu(ref this, from Button anchor, for move A action, string class = "") uses alloc {
+        let n = controls.ui.overlay(for: anchor.node, as: .menu)
+        dress(n, as: class)
+        bind(n, as: "dismiss", to: move action)
+        open.append(n)
+        return Popup { node: n }
+    }
+
+    /// Begins a tip at `anchor`, below it or with `beside` at its side; `endPopup` ends it. The app closes it;
+    /// Esc, a press outside it and the window losing focus close it too, and `action` comes of that.
+    public Popup beginTip(ref this, from Button anchor, for move A? action = null, bool beside = false, string class = "") uses alloc {
+        let n = controls.ui.overlay(for: anchor.node, as: .tip, beside: beside)
+        dress(n, as: class)
+        if action is not null {
+            bind(n, as: "dismiss", to: move action)
+        }
+        open.append(n)
+        return Popup { node: n }
+    }
+
+    public void endPopup(ref this, Popup popup) uses alloc => finish(popup.node, as: "endPopup")
+
     // ---- controls ----
 
-    public Label label(ref this, Text words) uses alloc => Label { node: controls.ui.label(words, to: parent()) }
+    // Each takes its classes of the app's style sheet as `class`, with a space between two.
 
-    public Button button(ref this, Text words, for move A action) uses alloc {
+    /// Words. `cut` says how words too long for their room are cut short; without it the style sheet says.
+    public Label label(ref this, Text words, string class = "", Truncation? cut = null) uses alloc {
+        let n = controls.ui.label(words, to: parent())
+        dress(n, as: class)
+        controls.ui.setTruncate(n, to: cut ?? .auto)
+        return Label { node: n }
+    }
+
+    /// With `focusable` false Tab passes it, as a tool button's whose work has a key.
+    public Button button(ref this, Text words, for move A action, string class = "", bool focusable = true) uses alloc {
         let n = controls.ui.button(words, to: parent())
+        dress(n, as: class)
+        controls.ui.setFocusable(n, to: false) if !focusable
         bind(n, as: "press", to: move action)
         return Button { node: n }
     }
 
+    /// Begins a button that holds what is made until `endButton`: an icon, or several labels. `name` is what assistive apps
+    /// say, as it has no words of its own.
+    public Button beginButton(
+        ref this, Text name, for move A action, string class = "", bool focusable = true
+    ) uses alloc {
+        let n = controls.ui.buttonBox(name, to: parent())
+        dress(n, as: class)
+        controls.ui.setFocusable(n, to: false) if !focusable
+        bind(n, as: "press", to: move action)
+        open.append(n)
+        return Button { node: n }
+    }
+
+    public void endButton(ref this, Button button) uses alloc => finish(button.node, as: "endButton")
+
+    /// A button for command `id`, added before: it has the command's title and state and does what the command does.
+    public Button commandButton(ref this, string id, string class = "") uses alloc {
+        let c = controls.ui.commands.command(id) ?? panic($"commandButton: no command \"{id}\"")
+        let n = controls.ui.button(c.title, to: parent(), for: id)
+        dress(n, as: class)
+        return Button { node: n }
+    }
+
     /// A checkbox; `action` comes after its tick has changed.
-    public Check check(ref this, Text words, for move A action, bool ticked = false) uses alloc {
+    public Check check(ref this, Text words, for move A action, bool ticked = false, string class = "") uses alloc {
         let n = controls.ui.checkbox(words, to: parent())
+        dress(n, as: class)
         controls.ui.setTicked(n, to: true) if ticked
         bind(n, as: "change", to: move action)
         return Check { node: n }
     }
 
     /// A text field of one line. It shows no words of its own, so it needs a `name` (R7). `action` comes after each
-    /// change, `submit` after Return.
-    public Field field(ref this, Text name, for move A action, move A? submit = null, string text = "") uses alloc {
+    /// change, `submit` after Return. `hint` shows while the field is empty.
+    public Field field(
+        ref this, Text name, for move A action, move A? submit = null, string text = "", Text? hint = null,
+        string class = ""
+    ) uses alloc {
         let n = controls.ui.textField(name, to: parent(), text: text)
+        dress(n, as: class)
+        if let words = hint {
+            controls.ui.setPlaceholder(n, to: words)
+        }
         bind(n, as: "change", to: move action)
         if submit is not null {
             bind(n, as: "submit", to: move submit)
@@ -127,20 +260,78 @@ public struct View<A> {
     }
 
     /// A text field of several lines.
-    public Field textArea(ref this, Text name, for move A action, string text = "") uses alloc {
+    public Field textArea(ref this, Text name, for move A action, string text = "", string class = "") uses alloc {
         let n = controls.ui.textArea(name, to: parent(), text: text)
+        dress(n, as: class)
         bind(n, as: "change", to: move action)
         return Field { node: n }
     }
 
     /// A list of rows `rowHeight` tall, which makes rows only for what is in view: `uiFrame(ref v.controls.ui, to:, through:)`
     /// asks an `IRows` for their count and for each row that comes in view. `action` comes when Return or a double click opens
-    /// a row; `c.opened(list)` says which.
-    public Rows rows(ref this, Text name, by Extent rowHeight, for move A action) uses alloc {
+    /// a row; `c.opened(list)` says which. With `oneClick` one click opens it, and a click on a heading does too. `select`
+    /// comes when the user moves to another row, as for a pane that shows it; `c.row(list)` says which. A row is asked for again
+    /// only when another index comes in its place: when the data behind the indexes changes, call `renew` or `rowsChanged`.
+    public Rows rows(
+        ref this, Text name, by Extent rowHeight, for move A action, move A? select = null, bool oneClick = false, string class = ""
+    ) uses alloc {
         let n = controls.ui.list(to: parent(), by: units.pointsOf(units.sizeOf(rowHeight)))
+        dress(n, as: class)
+        controls.ui.setOpensOnClick(n, to: oneClick)
         controls.ui.setName(n, to: name)
         bind(n, as: "open", to: move action)
+        if select is not null {
+            bind(n, as: "select", to: move select)
+        }
         return Rows { node: n }
+    }
+
+    /// A table of `columns`; `uiFrame(ref v.controls.ui, to:, for:)` asks an `ICells` for the cells in view. `action` comes when
+    /// Return or a double click opens a cell; `c.openedCell(grid)` says which. A cell in view is asked for once: when the data
+    /// changes, tell `controls.ui.cellsChanged` or `controls.ui.gridReset`.
+    public Grid grid(
+        ref this, Text name, from move List<GridColumn> columns, by Extent rowHeight, as GridMode mode,
+        for move A? action = null, string class = ""
+    ) uses alloc {
+        let n = controls.ui.grid(to: parent(), from: move columns, by: units.pointsOf(units.sizeOf(rowHeight)), as: mode)
+        dress(n, as: class)
+        controls.ui.setName(n, to: name)
+        if action is not null {
+            bind(n, as: "activate", to: move action)
+        }
+        return Grid { node: n }
+    }
+
+    /// An icon, drawn in the text's color.
+    public Picture icon(ref this, Text name, from move IconPath path) uses alloc =>
+        Picture { node: controls.ui.icon(to: parent(), path: move path, name: name) }
+
+    /// Image `id` of `c.ui.addImage`.
+    public Picture image(ref this, Text name, from u32 id) uses alloc =>
+        Picture { node: controls.ui.image(to: parent(), id: id, name: name) }
+
+    /// A place the app draws in: `c.setSize`, `c.setPaint`.
+    public Canvas canvas(ref this, Text name) uses alloc =>
+        Canvas { node: controls.ui.canvas(to: parent(), name: name) }
+
+    /// A progress bar, empty until `c.setProgress`; `whole` is the value at which it is full.
+    public Progress progress(ref this, Text name, f64 whole = 1.0) uses alloc {
+        let n = controls.ui.progress(to: parent(), max: whole)
+        controls.ui.setName(n, to: name)
+        return Progress { node: n }
+    }
+
+    /// Turning dots, for work whose end is not known.
+    public Progress spinner(ref this, Text name) uses alloc {
+        let n = controls.ui.spinner(to: parent())
+        controls.ui.setName(n, to: name)
+        return Progress { node: n }
+    }
+
+    /// The bar along the window's bottom edge, or under what is open; returns its message.
+    public Label statusBar(ref this, Text words) uses alloc {
+        let bar = control.statusBar(ref controls.ui, to: parent(), as: words)
+        return Label { node: controls.ui.table.firstChild(bar) catch bar ?? bar }
     }
 
     /// What Return in `field` does.
@@ -151,10 +342,21 @@ public struct View<A> {
 
     // ---- the bookkeeping ----
 
+    /// Gives `n` the classes in `class`, which has a space between two.
+    void dress(ref this, NodeId n, as string class) uses alloc {
+        var i64 start = 0
+        for i in 0..class.length + 1 {
+            continue if i < class.length && class.bytes[i] != 32
+            controls.ui.setClass(n, as: class[start..i], to: true) if i > start
+            start = i + 1
+        }
+    }
+
     /// Where a control made now goes.
     NodeId parent() => open.length > 0 ? open[open.length - 1] : controls.ui.table.root
 
-    Box begin(ref this, NodeId n) uses alloc {
+    Box begin(ref this, NodeId n, as string class) uses alloc {
+        dress(n, as: class)
         open.append(n)
         return Box { node: n }
     }

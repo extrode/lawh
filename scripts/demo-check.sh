@@ -144,7 +144,8 @@ done
 # remove; a renamed row keeps its node) and a load task whose progress feeds cells, diffed with
 # testdata/demo/api-d-items.txt.
 items=tab,end,tab,text:20,shift-tab,end,text:73,tab,text:20,shift-tab,end,text:21,tab,tab,tab,text:20,shift-tab,text:20
-items=$items,wait:16,wait:16,wait:16,wait:16,wait:16,tab,tab,tab,tab,text:20,wait:16
+# Load is disabled while it runs, so the focus goes on to the first row by itself.
+items=$items,wait:16,wait:16,wait:16,wait:16,wait:16,tab,tab,tab,text:20,wait:16
 tmp/demo/api-d --items --fake-host "$items" > tmp/demo/api-d-items.txt
 if diff -u testdata/demo/api-d-items.txt tmp/demo/api-d-items.txt; then
   echo "demo-check: examples/api-d --items matches testdata/demo/api-d-items.txt"

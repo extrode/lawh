@@ -768,7 +768,7 @@ public struct Ui {
         let block = bars.length
         let bb = bar(to: n, horizontal: false, for: n)
         let ib = bar(to: n, horizontal: true, for: n)
-        views.append(UiView { id: n, content: content, block: block, inline: block + 1 })
+        views.append(UiView { id: n, content: content, block: block, inline: block + 1, fixedExtent: true })
         // The look's parts (spec 017 T13): hidden nodes whose computed style the grid reads each frame.
         var parts = List<NodeId>()
         for name in uiGridLookParts() {
@@ -991,6 +991,7 @@ public struct Ui {
     public void setColumns(ref this, NodeId grid, to move List<GridColumn> columns) uses alloc {
         let k = gridAt(grid)
         return if k < 0
+        uiGridHeadCancel(ref this, at: k) if columns.length != grids[k].columns.length
         grids[k].setColumns(move columns)
     }
 
@@ -1024,7 +1025,10 @@ public struct Ui {
         grids[k].groupNavPending = true
         grids[k].whole = true
         grids[k].dirty = true
-        grids[k].edit.lost = grids[k].edit.live > 0
+        grids[k].edit.reset()
+        grids[k].copyKept = false
+        uiGridPressReset(ref this, at: k)
+        grids[k].dropTip()
     }
 
     /// Scrolls grid `grid` on the next frame the least that shows view row `cell.row`, model column `cell.col` (a
@@ -1078,10 +1082,6 @@ public struct Ui {
         return false if k < 0
         let g = uiGridShape(ref this, at: k)
         let c = GridCell { row: cell.row, col: uiGridDisplay(ref this, at: k, for: cell.col) }
-        if g.mode == .icons && grids[k].headers.length > 0 {
-            return GridSelect.iconSelected(ref grids[k].selection, at: cell.row)
-        }
-        return GridSelect.rowSelected(ref grids[k].selection, at: cell.row) if g.mode == .rows
         return GridSelect.cellSelected(ref grids[k].selection, at: c, for: g)
     }
 
@@ -1156,7 +1156,9 @@ public struct Ui {
     public void beginEdit(ref this, NodeId grid, at GridCell cell) uses alloc {
         let k = gridAt(grid)
         return if k < 0
-        uiGridEditOne(ref this, at: k, for: cell.col, by: cell.row, as: "", falls: false)
+        var rows = List<GridEditRow>()
+        rows.append(GridEditRow { row: cell.row })
+        uiGridEditAsk(ref this, at: k, for: cell.col, by: move rows, as: "")
     }
 
     /// `beginEdit` for several rows of model column `col` at once, each with its own selected bytes: a field opens over
@@ -1539,6 +1541,14 @@ public struct Ui {
         return n
     }
 
+    /// A button named `name` with no label of its own, for the app to fill: an icon, or several labels in a row.
+    public NodeId buttonBox(ref this, Text name, to NodeId parent) uses alloc {
+        let n = add(.button, to: parent, as: catalogs.resolve(name, for: locale).text)
+        table.setNameText(n, to: uiCopyText(name)) catch {}
+        attach(.press, to: n)
+        return n
+    }
+
     /// A checkbox labelled `text`: a `checkbox` node holding a `ring-area` part (the focus ring goes round it, design
     /// language 5.3) holding a `box` part holding a `mark` part (a drawn tick, an icon the sheet shows when ticked), then
     /// a label; the whole node is the hit target. It has the toggle behaviour and the toggle
@@ -1757,17 +1767,50 @@ public struct Ui {
 
     /// Lets text field `field` lead list `list`, as a search field its results: the focus stays in the field while Up, Down,
     /// Page Up and Page Down move the list's row and Return opens it (the list's `select` and `open`). With no row to open,
-    /// Return submits the field. The list is then no tab stop, and a click in it leaves the focus where it is. `field` null:
-    /// the list is on its own again.
-    public void setLead(ref this, NodeId list, by NodeId? field) uses alloc {
+    /// Return submits the field. The list is then no tab stop, and a click in it leaves the focus where it is. With `wraps`
+    /// Down on the last row goes to the first and Up on the first to the last. ⌃N and ⌃P are Down and Up. While `field` is
+    /// hidden, or once it is null or gone, the list is on its own.
+    public void setLead(ref this, NodeId list, by NodeId? field, bool wraps = false) uses alloc {
         let k = listAt(list)
         return if k < 0
         lists[k].lead = field
-        setFocusable(list, to: field is null)
-        if field is null && lists[k].led {
-            lists[k].led = false
-            setClass(list, as: "led", to: false)
+        lists[k].wraps = wraps
+        let _ = syncLead(k)
+    }
+
+    /// Makes one click on a row of list `list` post its `open`, as in a palette or a list of results; a click on a skipped row
+    /// posts it too, without selecting the row. Else a double click does.
+    public void setOpensOnClick(ref this, NodeId list, to bool on) {
+        let k = listAt(list)
+        return if k < 0
+        lists[k].opensOnClick = on
+    }
+
+    /// Tells list `list` that its rows are others now, `count` of them: every row in view is asked for again at the next
+    /// frame, and no row is skipped until `setRowSkips`. The selection keeps its place, held to `count`, and the scroll
+    /// offset stays. For rows put in or taken out among others `rowsChanged` keeps more.
+    public void renewRows(ref this, NodeId list, to i64 count) uses alloc {
+        let k = listAt(list)
+        return if k < 0
+        setRows(k, to: count)
+        for i in 0..lists[k].rows.length {
+            lists[k].rows[i].shown = -1
         }
+        lists[k].skips.clear()
+        let last = lists[k].count - 1
+        lists[k].active = last if lists[k].active > last
+        lists[k].anchor = last if lists[k].anchor > last
+    }
+
+    /// Brings row `index` of list `list` in view with the least scrolling, and the heading above it (`setRowSkips`) when both
+    /// fit. In a list not laid out yet, or whose rows are others since the last frame, the next frame does it.
+    public void revealRow(ref this, NodeId list, at i64 index) uses alloc {
+        let k = listAt(list)
+        return if k < 0 || index < 0
+        let b = views[lists[k].view].block
+        let t = uiListShow(ref lists[k], at: index, from: bars[b].offset, by: bars[b].viewport)
+        scrollTo(list, at: scrollOffset(list, horizontal: true), by: t)
+        lists[k].reveal = bars[b].viewport <= 0.0 || bars[b].offset != t ? index : -1
     }
 
     /// Makes row `index` of list `list` one the arrows, Home, End, Page keys and clicks skip (`skip` true), as a sidebar's
@@ -1775,16 +1818,20 @@ public struct Ui {
     public void setRowSkips(ref this, NodeId list, at i64 index, to bool skip) uses alloc {
         let k = listAt(list)
         return if k < 0 || index < 0
-        var i = 0
-        while i < lists[k].skips.length {
-            if lists[k].skips[i] == index {
-                return if skip
-                lists[k].skips.remove(at: i)
-                return
-            }
-            i += 1
+        let i = uiListSkipAt(ref lists[k], for: index)
+        let has = i < lists[k].skips.length && lists[k].skips[i] == index
+        return if has == skip
+        if has {
+            lists[k].skips.remove(at: i)
+            return
         }
-        lists[k].skips.append(index) if skip
+        lists[k].skips.append(index)
+        var j = lists[k].skips.length - 1
+        while j > i {
+            lists[k].skips[j] = lists[k].skips[j - 1]
+            j -= 1
+        }
+        lists[k].skips[i] = index
     }
 
     /// Tells list `list` that `delta` rows were inserted (`delta` > 0) or removed (< 0) at row `index`. The rows after
@@ -1793,6 +1840,7 @@ public struct Ui {
     public void rowsChanged(ref this, NodeId list, from i64 index, by i64 delta) uses alloc {
         let g = gridAt(list)
         if g >= 0 {
+            uiGridPressRows(ref this, at: g, from: index, by: delta)
             grids[g].rowsChanged(from: index, by: delta)
             return
         }
@@ -1888,8 +1936,8 @@ public struct Ui {
         return k < 0 ? -1 : lists[k].active
     }
 
-    /// Gives list `list` keyboard focus and makes row `index` its focused and only selected row (`index` held to the
-    /// rows the last frame counted; below 0 clears the selection), scrolling the least that shows it. Posts nothing
+    /// Gives list `list` keyboard focus and makes row `index` its focused and only selected row (past the last one, that
+    /// one, until a frame counts more rows; below 0 clears the selection), scrolling the least that shows it. Posts nothing
     /// (the app did it). While the list has focus, the focused row's node carries the focused flag, so the published
     /// accessibility tree names the row as the focused element. The scroll is held to the range of the last layout.
     /// On a grid it is `focusCell` at the row (spec 017); `takeFocus` false moves the row without taking focus.
@@ -1902,14 +1950,12 @@ public struct Ui {
         return if k < 0
         focus(list, by: true) if takeFocus
         var x = index
+        lists[k].beyond = x >= lists[k].count ? x : -1
         x = lists[k].count - 1 if lists[k].count > 0 && x >= lists[k].count
         x = -1 if x < 0
         lists[k].active = x
         lists[k].anchor = x
-        return if x < 0
-        let b = views[lists[k].view].block
-        let t = uiListReveal(bars[b].offset, by: bars[b].viewport, for: x, at: lists[k].rowHeight)
-        scrollTo(list, at: scrollOffset(list, horizontal: true), by: t)
+        revealRow(list, at: x)
     }
 
     /// Scrolls list `list` so row `index` is its first shown row, held to the range of the last layout; posts nothing.
@@ -1928,12 +1974,7 @@ public struct Ui {
     /// Whether row `index` of list `list` is selected.
     public bool rowSelected(ref this, NodeId list, at i64 index) {
         let gk = gridAt(list)
-        if gk >= 0 {
-            if grids[gk].mode == .icons && grids[gk].headers.length > 0 {
-                return GridSelect.iconSelected(ref grids[gk].selection, at: index)
-            }
-            return GridSelect.rowSelected(ref grids[gk].selection, at: index)
-        }
+        return uiGridRowPicked(ref this, at: gk, for: index) if gk >= 0
         let k = listAt(list)
         return k >= 0 && inSelection(k, at: index)
     }
@@ -2240,7 +2281,9 @@ public struct Ui {
 
     /// Names `node` for assistive apps: a dialog, or a control that shows no words.
     public void setName(ref this, NodeId node, to Text name) uses alloc {
-        table.setName(node, to: catalogs.resolve(name, for: locale).text) catch {}
+        let words = catalogs.resolve(name, for: locale).text
+        return if table.isNamed(node, by: name) && (table.name(node) catch "") == words
+        table.setName(node, to: words) catch {}
         table.setNameText(node, to: uiCopyText(name)) catch {}
     }
 
@@ -2251,7 +2294,9 @@ public struct Ui {
     public void setTruncate(ref this, NodeId label, to Truncation how) {
         let i = textAt(label)
         return if i < 0
-        texts[i].truncate = how == .auto ? null : how
+        let Truncation? to = how == .auto ? null : how
+        return if texts[i].truncate == to
+        texts[i].truncate = to
         texts[i].changed = true
     }
 
@@ -2272,6 +2317,7 @@ public struct Ui {
             continue if a >= z || !(sp.fg.a > 0 || sp.bg.a > 0 || sp.bold || sp.underline || sp.strike)
             kept.append(LabelSpan { start: a, end: z, fg: sp.fg, bg: sp.bg, bold: sp.bold, underline: sp.underline, strike: sp.strike })
         }
+        return if uiSameSpans(texts[i].spans, as: kept)
         texts[i].spans = move kept
         texts[i].unplaced = true
     }
@@ -2442,9 +2488,8 @@ public struct Ui {
 
     /// Sets the text field or area `node` shows while it is empty to `text`, drawn in the `::placeholder` style (the
     /// field's own text style where the sheet gives none) and left out of the layout, so the caret and the field's
-    /// own text are not moved by it. An empty `text` clears it. Nothing happens for any other node. The placeholder's
-    /// label is a child of the field and is read to accessibility as that label's text; the AX tree has no placeholder
-    /// value slot yet.
+    /// own text are not moved by it. An empty `text` clears it. Nothing happens for any other node. Assistive apps get it
+    /// as the field's placeholder (AXPlaceholderValue), also while the field has text, as an NSTextField's.
     public void setPlaceholder(ref this, NodeId node, to Text text) uses alloc {
         let k = fieldAt(node)
         return if k < 0
@@ -2654,13 +2699,16 @@ public struct Ui {
 
     /// Ticks or clears a checkbox; posts nothing (the app set it).
     public void setTicked(ref this, NodeId node, to bool ticked) uses alloc {
+        // A menu item says its tick once it has had one; the rest of a menu has none to say.
+        table.addCapability(.toggle, for: node) catch {} if ticked
         setFlag(.ticked, for: node, to: ticked)
     }
 
     /// Whether a checkbox is ticked.
     public bool ticked(NodeId node) => table.flag(.ticked, for: node) catch false
 
-    /// Enables or disables `node`: a disabled control takes no focus and posts nothing.
+    /// Enables or disables `node`: a disabled control takes no focus and posts nothing. One that is still disabled at the next
+    /// frame gives its focus to the control after it.
     public void setEnabled(ref this, NodeId node, to bool enabled) uses alloc {
         let b = barAt(node)
         if b >= 0 {
@@ -2692,6 +2740,35 @@ public struct Ui {
                                until: scope()) ?? return false
         focus(next, by: true)
         return true
+    }
+
+    /// Scrolls the scroll views and lists `node` is in the least that shows it, by the last layout: its start when it is
+    /// larger than the view. Each that moves posts its `scroll`, as for the wheel.
+    void bringInView(ref this, NodeId node, to ref Platform p) uses alloc {
+        let f = pipeline.layout.factor
+        var r = box(node)
+        return if r.isEmpty
+        var k = table.parent(node) catch null
+        while true {
+            let a = k ?? break
+            k = table.parent(a) catch null
+            let v = viewAt(a)
+            continue if v < 0
+            let port = pipeline.layout.paddingBox(ref table, for: a)
+            let dx = uiInView(r.x, by: r.w, from: port.x, through: port.w)
+            let dy = uiInView(r.y, by: r.h, from: port.y, through: port.h)
+            let x = views[v].inline
+            let y = views[v].block
+            let wasX = bars[x].offset
+            let wasY = bars[y].offset
+            // The inline offset grows to the left in a right-to-left view.
+            let turn = rtlAt(a) ? -1.0 : 1.0
+            let _ = moveBar(x, to: wasX + turn * f64(dx) / f, through: ref p)
+            let _ = moveBar(y, to: wasY + f64(dy) / f, through: ref p)
+            // Where it is for the views around this one.
+            r.x -= i32((bars[x].offset - wasX) * turn * f)
+            r.y -= i32((bars[y].offset - wasY) * f)
+        }
     }
 
     /// The node holding focus, if any.
@@ -2782,6 +2859,7 @@ public struct Ui {
         let count = (table.children(strip) catch List<NodeId>()).length
         let t = table.insert(.tab, to: strip, at: index < 0 || index > count ? count : index, name: words)
                 catch panic("kit.ui.control: the strip is gone")
+        table.addCapability(.choice, for: t) catch {}
         pipeline.styler.childrenChanged(ref table, for: strip)
         let l = labelWords(words, to: t)
         table.addClass(l, to: Symbol.intern("tabTitle")) catch {}
@@ -2936,12 +3014,34 @@ public struct Ui {
 
     /// Closes overlay `id` and every overlay opened after it, the top first, removing their nodes; a modal gives focus
     /// back to the node focused before it opened when that is still present, else to the next focusable node after
-    /// where it was. Posts nothing (the app did it). Nothing when `id` is no open overlay.
+    /// where it was. A tip closes alone. Posts nothing (the app did it). Nothing when `id` is no open overlay.
     public void closeOverlay(ref this, NodeId id) uses alloc {
         let k = overlaySlot(id)
-        return if k < 0
+        if k < 0 {
+            // The app closed what the user had just dismissed: it needs no telling.
+            forgetDismissed(id)
+            return
+        }
+        if overlays[k].kind == .tip && k + 1 < overlays.length {
+            // Nothing opened after a tip came from it.
+            let tip = overlays[k]
+            overlays.remove(at: k)
+            overlays.append(tip)
+            closeTop()
+            return
+        }
         while overlays.length > k {
             closeTop()
+        }
+    }
+
+    /// The `dismiss` of overlay `id` was handled: nothing more is to come of it.
+    public void forgetDismissed(ref this, NodeId id) {
+        for i in 0..dismissed.length {
+            if dismissed[i] == id {
+                dismissed.remove(at: i)
+                return
+            }
         }
     }
 
@@ -3027,11 +3127,7 @@ public struct Ui {
                 setClass(item, as: "open", to: false)
             }
         }
-        restoreFocus(o) if o.kind == .modal
-        if o.kind == .menu && inside {
-            let b = o.before ?? return
-            focus(b, by: o.visible) if table.contains(b)
-        }
+        restoreFocus(o) if o.kind == .modal || (o.kind == .menu && inside)
     }
 
     /// Lets go of what the kit holds of `node` and everything in it, about to be removed.
@@ -3041,6 +3137,13 @@ public struct Ui {
         editing = null if contains(node, by: editing)
         hovered = table.parent(node) catch null if contains(node, by: hovered)
         removals += 1
+        // An overlay that took its focus from in here gives it to what comes in this place.
+        for i in 0..overlays.length {
+            if contains(node, by: overlays[i].before) || contains(node, by: overlays[i].beforeParent) {
+                overlays[i].beforeParent = table.parent(node) catch null
+                overlays[i].beforeIndex = childIndex(node)
+            }
+        }
         var NodeId? k = node
         while true {
             let n = k ?? break
@@ -3134,6 +3237,10 @@ public struct Ui {
         return true
     }
 
+    /// Whether `node` can keep the focus: it is neither disabled nor hidden by `setShown`. Asked at each frame, so an app may
+    /// focus a control before it shows it, and disable one and enable it again in the same turn.
+    bool takesFocus(NodeId node) => shown(node) && !(table.flag(.disabled, for: node) catch true)
+
     /// Moves focus out of `node`, about to be hidden or removed: to the next control after it, else the first.
     void leaveFocus(ref this, NodeId node) uses alloc {
         let f = focused ?? return
@@ -3147,7 +3254,7 @@ public struct Ui {
         focus(next, by: visible)
     }
 
-    /// Forgets the texts, fields, pictures, progress bars, command bindings and canvases whose nodes were removed.
+    /// Forgets what is kept of controls whose nodes were removed.
     void prune(ref this) {
         var i64 i = 0
         while i < texts.length {
@@ -3177,10 +3284,85 @@ public struct Ui {
         while i < commandBinds.length {
             if table.contains(commandBinds[i].id) { i += 1 } else { commandBinds.remove(from: i, until: i + 1) }
         }
+        i = 0
+        while i < tips.length {
+            if table.contains(tips[i].node) { i += 1 } else { tips.remove(from: i, until: i + 1) }
+        }
+        i = 0
+        while i < tabBars.length {
+            if table.contains(tabBars[i].id) { i += 1 } else { tabBars.remove(from: i, until: i + 1) }
+        }
         pruneCanvases()
+        prunePools()
     }
 
-    /// After modal `o` closed: focus goes back to the node focused before it opened when that is still present, else
+    /// Forgets the lists, grids, splits, scroll views and bars whose nodes were removed; the places others keep of those left
+    /// move along, and a drag in one that is gone ends.
+    void prunePools(ref this) {
+        var i64 i = 0
+        while i < lists.length {
+            if table.contains(lists[i].id) {
+                i += 1
+                continue
+            }
+            lists.remove(from: i, until: i + 1)
+            dropList = uiSlotLeft(dropList, from: i)
+        }
+        i = 0
+        while i < grids.length {
+            if table.contains(grids[i].id) {
+                i += 1
+                continue
+            }
+            grids.remove(from: i, until: i + 1)
+            gridDrag = uiSlotLeft(gridDrag, from: i)
+            gridOut = uiSlotLeft(gridOut, from: i)
+            gridResize = uiSlotLeft(gridResize, from: i)
+            gridHead = uiSlotLeft(gridHead, from: i)
+            dropGrid = uiSlotLeft(dropGrid, from: i)
+        }
+        i = 0
+        while i < splits.length {
+            if table.contains(splits[i].id) {
+                i += 1
+                continue
+            }
+            splits.remove(from: i, until: i + 1)
+            splitDrag = uiSlotLeft(splitDrag, from: i)
+        }
+        i = 0
+        while i < views.length {
+            if table.contains(views[i].id) {
+                i += 1
+                continue
+            }
+            views.remove(from: i, until: i + 1)
+            for k in 0..lists.length {
+                lists[k].view = uiSlotLeft(lists[k].view, from: i)
+            }
+            for k in 0..grids.length {
+                grids[k].view = uiSlotLeft(grids[k].view, from: i)
+            }
+            for k in 0..fields.length {
+                fields[k].view = uiSlotLeft(fields[k].view, from: i)
+            }
+        }
+        i = 0
+        while i < bars.length {
+            if table.contains(bars[i].id) {
+                i += 1
+                continue
+            }
+            bars.remove(from: i, until: i + 1)
+            dragging = uiSlotLeft(dragging, from: i)
+            for k in 0..views.length {
+                views[k].block = uiSlotLeft(views[k].block, from: i)
+                views[k].inline = uiSlotLeft(views[k].inline, from: i)
+            }
+        }
+    }
+
+    /// After modal or menu `o` closed: focus goes back to the node focused before it opened when that is still present, else
     /// to the first focusable node at or after where it was in the scope now on top (the node now at its index in its
     /// old parent, or past that parent), else to the scope's first; nowhere when nothing was focused.
     void restoreFocus(ref this, UiOverlay o) uses alloc {
@@ -3356,13 +3538,26 @@ public struct Ui {
             var closed = false
             while overlays.length > 0 {
                 let top = overlays[overlays.length - 1]
-                break if top.kind == .modal || contains(top.id, by: hit)
+                break if (top.kind == .modal && !top.closesOutside) || contains(top.id, by: hit)
+                if uiSame(tipOpen, as: top.id) {
+                    // The kit's own tooltip: the press is for what it told of.
+                    closeTop()
+                    tipOpen = null
+                    continue
+                }
                 dismissTop(to: ref p)
                 closed = true
             }
             return true if closed
         }
         return blocked(hit)
+    }
+
+    /// Makes a press outside modal `id` close it, as Esc does (its `dismiss`), as a palette does.
+    public void setClosesOutside(ref this, NodeId id, to bool on) {
+        for i in 0..overlays.length {
+            overlays[i].closesOutside = on if overlays[i].id == id
+        }
     }
 
     /// Takes the overlay layer out of the root's flow, over the whole width; true when that set its layout style.
@@ -3863,6 +4058,8 @@ public struct Ui {
         let n = focused ?? return false
         let view = textViewAt(n)
         return false if view < 0 && fieldAt(n) < 0
+        // In a text view a command's ⌘ chord is the command's (R21a).
+        return false if view >= 0 && uiCommandTier(chord, for: convention) && commands.hasChord(chord)
         let does = uiEditing(chord, for: convention, singleLine: view < 0)
         return does == .deletes || (does == .clipboard && view < 0)
     }
@@ -3966,6 +4163,8 @@ public struct Ui {
             }
             if let n = focused {
                 let _ = edit(n, from: e, to: ref p)
+                let v = textViewAt(n)
+                textViews[v].blinked = true if v >= 0 && textViews[v].blinking.tick(e.x, by: platformSettings)
             }
         } else if e.kind == .focus {
             windowOut = e.key == "out"
@@ -3987,16 +4186,20 @@ public struct Ui {
         } else if e.kind == .key && (e.key == "tab" || e.key == "shift-tab" || e.key == "ctrl-tab" || e.key == "ctrl-shift-tab") {
             // ⌃⇥ bound to an app command (tab switching) is the command's, as a menu key equivalent wins in AppKit.
             return false if (e.key == "ctrl-tab" || e.key == "ctrl-shift-tab") && commands.forChord(e.key) is not null
-            return focusStep(by: e.key == "shift-tab" || e.key == "ctrl-shift-tab")
+            return false unless focusStep(by: e.key == "shift-tab" || e.key == "ctrl-shift-tab")
+            bringInView(focused ?? table.root, to: ref p)
+            return true
         } else if e.kind == .key || e.kind == .text || e.kind == .marked {
             let n = focused ?? return false
             let kind = behaviour(n)
             if kind == .field {
                 return false if table.flag(.disabled, for: n) catch true
-                if uiLeadKey(e) {
+                if uiLeadKey(e) || (e.kind == .key && (e.key == "ctrl-n" || e.key == "ctrl-p")) {
                     for k in 0..lists.length {
                         continue if !uiSame(lists[k].lead, as: n) || !shown(lists[k].id)
-                        return true if listKey(lists[k].id, from: e, to: ref p)
+                        let step = e.key == "ctrl-n" ? "down" : e.key == "ctrl-p" ? "up" : ""
+                        let sent = step == "" ? e : PlatformEvent { kind: .key, key: step }
+                        return true if listKey(lists[k].id, from: sent, to: ref p)
                         // At the first or last row the arrows do nothing; they don't start moving the caret.
                         return true if !uiSubmitKey(e) && lists[k].count > 0
                     }
@@ -4329,6 +4532,8 @@ public struct Ui {
     public void textChanged(ref this, NodeId view, by ReadOnlySpan<TextChange> changes, as List<Selection>? after = null) uses alloc {
         let k = textViewAt(view)
         return if k < 0
+        textViews[k].anchorAt = textViews[k].port.anchorStart if textViews[k].batches == 0
+        textViews[k].anchorAt = TextViewport.mapped(textViews[k].anchorAt, through: changes) if TextSelections.isOrdered(changes)
         for c in changes {
             textViews[k].pending.append(c)
         }
@@ -4345,6 +4550,7 @@ public struct Ui {
         }
         textViews[k].access[0].note(changes) if textViews[k].access.length > 0
         textViews[k].port.gaps.shift(by: changes)
+        textViews[k].gutterAt = uiShiftMark(textViews[k].gutterAt, by: changes)
         for i in 0..textViews[k].markAt.length {
             textViews[k].markAt[i] = uiShiftMark(textViews[k].markAt[i], by: changes) if textViews[k].markAt[i] >= 0
         }
@@ -4485,7 +4691,10 @@ public struct Ui {
     public void setWrap(ref this, NodeId view, bool on) uses alloc {
         let k = textViewAt(view)
         return if k < 0
+        return if textViews[k].port.wrap == on
         textViews[k].port.setWrap(on)
+        // Lines already laid out wrap with nothing read, which alone paints nothing.
+        textViews[k].dirty = true
     }
 
     /// Whether text view `view` stays at its end as text comes in there, for a log or a command's output (R4a); off at
@@ -4564,10 +4773,20 @@ public struct Ui {
         uiTextLooksRead(ref this, at: k)
         textViews[k].takeChanges(through: source)
         uiTextFolds(ref textViews[k], from: decorations, through: source)
-        textViews[k].port.placeGaps(through: source)
+        textViews[k].placeGaps(through: source)
         let whole = textViews[k].sync(band, focus: focus, through: source, by: shaper)
         let decorated = textViews[k].decorate(from: decorations, for: source.lineCount(textViews[k].id))
-        return if !whole && !decorated
+        if !whole && !decorated {
+            // A blink paints the carets and nothing else (L050).
+            if textViews[k].blinked {
+                textViews[k].blinked = false
+                var blink = TextPaint.caret(textViews[k].port, for: textViews[k].ed.selections, as: textViews[k].looks.base, at: band, focused: focus, caretOn: textViews[k].blinking.shown)
+                pipeline.renderer.setRects(ref table, for: textViews[k].caret, to: blink.rects.take()) catch {}
+            }
+            return
+        }
+        textViews[k].blinking.restart()
+        textViews[k].blinked = false
         uiTextPreedit(ref textViews[k], by: shaper)
         uiFollowPreedit(ref textViews[k], at: band)
         let none = List<TextSquiggle>()
@@ -4969,8 +5188,11 @@ public struct Ui {
         let to = uiListKey(e.key, at: lists[k].active, for: lists[k].count, by: page) ?? return false
         let k2 = e.key.startsWith("shift-") ? e.key[6..] : e.key
         let i64 by = k2 == "up" || k2 == "pageup" || k2 == "end" ? -1 : 1
-        let t = uiListUnskip(ref lists[k], at: to, by: by)
+        var t = uiListUnskip(ref lists[k], at: to, by: by)
         return false if t < 0
+        if lists[k].wraps && t == lists[k].active && (e.key == "up" || e.key == "down") {
+            t = uiListUnskip(ref lists[k], at: by > 0 ? 0 : lists[k].count - 1, by: by)
+        }
         return moveActive(k, to: t, by: e.key.startsWith("shift-"), through: ref p)
     }
 
@@ -4985,10 +5207,15 @@ public struct Ui {
             let up = table.parent(h) catch null
             if uiSame(up, as: lists[k].content) {
                 let x = rowIndex(h)
-                return if x < 0 || uiListSkips(ref lists[k], at: x)
+                return if x < 0
+                let heads = uiListSkips(ref lists[k], at: x)
+                let single = lists[k].opensOnClick
+                return if heads && !single
                 let clicks = pressClicks(n, at: x, from: e)
-                let _ = moveActive(k, to: x, by: e.shift, through: ref p)
-                Ui.postOpen(lists[k].id, at: x, to: ref p) if clicks == 2 && !e.shift
+                if !heads {
+                    let _ = moveActive(k, to: x, by: e.shift, through: ref p)
+                }
+                Ui.postOpen(lists[k].id, at: x, to: ref p) if clicks == (single ? 1 : 2) && !e.shift
                 return
             }
             c = up
@@ -5037,12 +5264,8 @@ public struct Ui {
         lists[k].active = x
         lists[k].anchor = anchor
         let b = views[lists[k].view].block
-        let rh = lists[k].rowHeight
-        let top = f64(x) * rh
         let o = bars[b].offset
-        var t = o
-        t = top if top < o
-        t = top + rh - bars[b].viewport if top + rh > o + bars[b].viewport
+        let t = uiListShow(ref lists[k], at: x, from: o, by: bars[b].viewport)
         if t != o {
             let _ = moveBar(b, to: t, through: ref p)
         }
@@ -5070,14 +5293,15 @@ public struct Ui {
         let rh = lists[k].rowHeight
         let b = views[lists[k].view].block
         var changed = sizeList(k)
-        if let lead = lists[k].lead {
-            let led = uiSame(focused, as: lead)
-            if led != lists[k].led {
-                lists[k].led = led
-                setClass(lists[k].id, as: "led", to: led)
-                changed = true
-            }
+        if lists[k].reveal >= 0 && !changed && bars[b].viewport > 0.0 {
+            // The content has the height of its rows now, so the row can be reached.
+            let x = lists[k].reveal < lists[k].count ? lists[k].reveal : lists[k].count - 1
+            let o = bars[b].offset
+            revealRow(lists[k].id, at: x)
+            lists[k].reveal = -1
+            changed = bars[b].offset != o
         }
+        changed = syncLead(k) || changed if lists[k].lead is not null
         let n = lists[k].count
         let visible = uiListVisible(bars[b].viewport, by: rh)
         let want = visible > 0 ? visible + 2 * uiListOverscan : 0
@@ -5129,9 +5353,39 @@ public struct Ui {
         return orderRows(k) || changed
     }
 
+    /// Brings list `k` up to its leading field: no tab stop while there is one in view, and looking focused while the focus is
+    /// in it. A field that is gone leads no more. True when its look changed.
+    bool syncLead(ref this, i64 k) uses alloc {
+        let lead = lists[k].lead
+        let leads = lead is not null && shown(lead)
+        lists[k].lead = null if lead is not null && !table.contains(lead)
+        setFocusable(lists[k].id, to: !leads)
+        let led = leads && uiSame(focused, as: lead)
+        return false if led == lists[k].led
+        lists[k].led = led
+        setClass(lists[k].id, as: "led", to: led)
+        return true
+    }
+
     /// Sets list `k`'s row count to `n` (none below 0), as `uiFrame` read it from the app.
-    void setRows(ref this, i64 k, to i64 n) {
+    void setRows(ref this, i64 k, to i64 n) uses alloc {
+        let was = lists[k].count
         lists[k].count = n < 0 ? 0 : n
+        let x = lists[k].beyond
+        return if x < 0 || n <= was
+        // Still on the row that stood in for it: the user has not moved on.
+        if lists[k].active == (was > 0 ? was - 1 : x) {
+            focusRow(lists[k].id, at: x, takeFocus: false)
+        } else {
+            lists[k].beyond = -1
+        }
+    }
+
+    /// Whether list `list` is on row `index`, or on its last one because it has no row `index` (`focusRow`).
+    public bool atRow(NodeId list, at i64 index) {
+        let k = listAt(list)
+        return activeRow(list) == index if k < 0
+        return lists[k].active == index || (index >= 0 && lists[k].beyond == index && lists[k].active == lists[k].count - 1)
     }
 
     /// Holds list `k`'s selection to its row count and gives its content the rows' height (a positioned box, so the
@@ -5519,7 +5773,8 @@ public struct Ui {
         let a = armed ?? return false
         armed = null
         setFlag(.pressed, for: a, to: false)
-        perform(a, to: ref p) if uiSame(controlAt(e.x, by: e.y), as: a)
+        let off = table.flag(.disabled, for: a) catch true
+        perform(a, to: ref p) if !off && uiSame(controlAt(e.x, by: e.y), as: a)
         return true
     }
 
@@ -5765,11 +6020,26 @@ public struct Ui {
             scrolled = syncScroll(laid: true) || scrolled
             pooled += 1
         }
+        if let f = focused {
+            if !takesFocus(f) {
+                leaveFocus(f)
+                lay(at: w, by: h)
+            }
+        }
         let split = syncSplit(laid)
         let progressed = syncProgress()
         let tabbed = tabBars.length > 0 && uiTabSync(ref this)
         if split || scrolled || progressed || tabbed {
             lay(at: w, by: h)
+        }
+        // A split in another's pane, a divider's grip and what scrolls in a pane know their room only now.
+        if split {
+            var i64 depth = 0
+            while depth < splits.length && syncSplit(laid: true) {
+                lay(at: w, by: h)
+                depth += 1
+            }
+            lay(at: w, by: h) if syncScroll(laid: true)
         }
         var round = 0
         while round < 3 {
@@ -5937,11 +6207,19 @@ public struct Ui {
         if laid {
             for v in views {
                 let pad = pipeline.layout.paddingBox(ref table, for: v.id)
-                let size = pipeline.layout.scrollSize(ref table, for: v.id)
                 bars[v.inline].viewport = f64(pad.w) / k
-                bars[v.inline].content = size.inline / k
                 bars[v.block].viewport = f64(pad.h) / k
-                bars[v.block].content = size.block / k
+                if v.fixedExtent {
+                    // A translated grid content box can still overflow above the viewport after rows
+                    // shrink. Its assigned size, not that overflow, bounds the next scroll offset.
+                    let size = pipeline.layout.style(v.content)
+                    bars[v.inline].content = size.inlineSize.value
+                    bars[v.block].content = size.blockSize.value
+                } else {
+                    let size = pipeline.layout.scrollSize(ref table, for: v.id)
+                    bars[v.inline].content = size.inline / k
+                    bars[v.block].content = size.block / k
+                }
             }
             for b in 0..bars.length {
                 let r = pipeline.layout.contentBox(ref table, for: bars[b].id)
@@ -6270,7 +6548,7 @@ public struct Ui {
 
     /// While a spinner is visible (`onScreen`) and motion is allowed, asks the platform to wake the kit at the spinner's next step
     /// (design language 5.13: one wake per 250 ms step), and while the focused field's caret blinks and shows (`caretOnScreen`) at its next blink
-    /// (`TextField.nextBlink`), the sooner of the two, once per wake; asks nothing otherwise.
+    /// (`TextField.nextBlink`), and a focused text view's carets likewise, the soonest, once per wake; asks nothing otherwise.
     void wakeSpinners(ref this, to ref Platform p) uses alloc {
         var shown = false
         if !pipeline.reducedMotion {
@@ -6286,6 +6564,13 @@ public struct Ui {
             continue if !table.contains(fields[i].id) || !caretOnScreen(i)
             let b = fields[i].field.nextBlink(platformSettings)
             next = progressTime + b if b >= 0.0 && (next < 0.0 || progressTime + b < next)
+        }
+        if let n = focused {
+            let v = windowOut ? i64(-1) : textViewAt(n)
+            if v >= 0 && onScreen(n) {
+                let b = textViews[v].blinking.next(platformSettings)
+                next = progressTime + b if b >= 0.0 && (next < 0.0 || progressTime + b < next)
+            }
         }
         if next < 0.0 {
             spinnerWake = -1.0
@@ -6724,9 +7009,22 @@ public struct Ui {
         return false
     }
 
+    /// Whether `n` is a separator that only draws a line, no split view's divider: assistive apps get none, as AppKit's
+    /// separator NSBox is no accessibility element.
+    static bool isLine(AxNode n) => n.role == .separator && n.caps.range is null
+
+    /// Whether `id` is a spinner: a busy indicator in the accessibility tree, as a spinning NSProgressIndicator, its dots
+    /// left out.
+    bool isSpinner(NodeId id) {
+        for s in spinners {
+            return true if s == id
+        }
+        return false
+    }
+
     /// The accessibility tree (`Table.axTree`, with the text fields' values) of the nodes with a box in `boxes`. A text
     /// area's pooled rows are left out: the area node holds its whole value and selection. So are a scroll view's inline
-    /// bar with nothing to scroll (`UiBar.idles`), the descendants of a button, checkbox, radio, switch or tab
+    /// bar with nothing to scroll (`UiBar.idles`), a separator that only draws a line (`isLine`), the descendants of a button, checkbox, radio, switch or tab
     /// (`saysChildren`) and a text input's text label (its value says it). While a modal overlay is
     /// open the content below it is hidden: left out, with every overlay under the top modal, so the tree is the path
     /// from the root to the modal, the modal's subtree and the overlays above it. A grid's rows and cells follow as
@@ -6735,6 +7033,7 @@ public struct Ui {
         let texts = axTexts()
         var all = table.axTree(through: boxes, for: texts)
         moveListFocus(ref all)
+        disableListRows(ref all)
         let m = topModal()
         var pooled = false
         for f in fields {
@@ -6744,8 +7043,9 @@ public struct Ui {
             pooled = pooled || UiBar.idles(b)
         }
         for n in all {
-            pooled = pooled || Ui.saysChildren(n.role) || n.role == .textInput
+            pooled = pooled || Ui.saysChildren(n.role) || n.role == .textInput || Ui.isLine(n)
         }
+        pooled = pooled || spinners.length > 0
         if m < 0 && !pooled {
             uiGridAccess(ref this, to: ref all)
             return all
@@ -6759,14 +7059,18 @@ public struct Ui {
             let i32 up = p >= 0 ? at[i64(p)] : -1
             let role = up >= 0 ? all[i64(up)].role : Role.generic
             // A one-line field's shown text is its value, not a child, as an NSTextField's (spec 016).
-            let said = up >= 0 && (Ui.saysChildren(role) || (role == .textInput && all[i].role == .text))
-            if (p >= 0 && up < 0) || said || (m >= 0 && !shown(all[i].id, at: m)) || areaRow(all[i].id) || idleBar(all[i].id) {
+            let said = up >= 0 && (Ui.saysChildren(role) || (role == .textInput && all[i].role == .text) || isSpinner(all[i64(up)].id))
+            if (p >= 0 && up < 0) || said || (m >= 0 && !shown(all[i].id, at: m)) || areaRow(all[i].id) || idleBar(all[i].id) || Ui.isLine(all[i]) {
                 at.append(-1)
                 continue
             }
             at.append(i32(n))
             all[n] = all[i] if n != i
             all[n].parent = up
+            if isSpinner(all[n].id) {
+                all[n].role = .progress
+                all[n].macRole = "AXBusyIndicator"
+            }
             n += 1
         }
         while all.length > n {
@@ -6791,6 +7095,16 @@ public struct Ui {
             continue unless shown
             for i in 0..all.length {
                 all[i].focused = false if all[i].id == lists[k].id
+            }
+        }
+    }
+
+    /// The rows of a disabled list say so too: a click on one does nothing.
+    void disableListRows(ref this, ref List<AxNode> all) {
+        for k in 0..lists.length {
+            continue unless table.flag(.disabled, for: lists[k].id) catch false
+            for i in 0..all.length {
+                all[i].enabled = false if all[i].role == .listItem && contains(lists[k].id, by: all[i].id)
             }
         }
     }
@@ -6841,11 +7155,23 @@ public struct Ui {
     }
 }
 
+/// Where slot `at` of a list is once slot `gone` was taken out of it; -1 when it is that one, or was -1.
+i64 uiSlotLeft(i64 at, from i64 gone) => at == gone ? -1 : at > gone ? at - 1 : at
+
 /// Whether `a` and `b` are the same node, or both none.
 bool uiSame(NodeId? a, as NodeId? b) {
     let x = a ?? return b is null
     let y = b ?? return false
     return x == y
+}
+
+/// Whether two lists of runs say the same.
+bool uiSameSpans(ReadOnlySpan<LabelSpan> a, as ReadOnlySpan<LabelSpan> b) {
+    return false if a.length != b.length
+    for i in 0..a.length {
+        return false if a[i] != b[i]
+    }
+    return true
 }
 
 /// `line-height` in points for text of `size` points; `normal` is 1.25 times the size.

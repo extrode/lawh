@@ -63,6 +63,15 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   when set. It never reaches another node, even one reusing the slot. (`Ui.text` answers "" there; `View` checks first.)
 - R7 A control with no visible text (icon button, field, slider) has a `name` parameter with no default: leaving it out
   is a compile error.
+- R7b What `View` makes: labels, buttons, checkboxes, fields, lists, grids, icons, images, canvases, progress bars,
+  spinners, the status bar; rows, columns, scroll views and splits that hold others (`Box`, `Split`); dialogs, menus and
+  tips over the window (`Dialog`, `Popup`). `c.close` closes any of the last three. The rest is on `c.ui`.
+- R7c Made in one call (the ports needed two or three): `class:` on every control and box; `label(cut:)`,
+  `field(hint:)`, `button(focusable: false)` for one the pointer alone reaches; `beginButton` … `endButton` for a button
+  that holds an icon and more than one text; `commandButton(id)` for a command's button; `beginDialog(at:, closesOutside:)`;
+  `beginTip(from:, for:)` for one that tells when the user closed it. A `begin…` never ended panics at the next event.
+  `Controls` names (`setName`), styles parts of a label (`setSpans`), selects a field's text (`selectAll`) and says whether
+  a dialog is open (`isOpen`). Setting what is already so asks for no memory (R14).
 - R7a `context:` on a text tells translators what it is; the same words in two contexts are two catalog entries (D8).
 
 ### Actions
@@ -90,7 +99,7 @@ An app declares its controls once, gets its own typed actions, keeps its state i
 ### Lists
 - R15 A keyed list keeps a row's node, focus, caret and scroll place through inserts, removes and moves, its own moves
   included: a moved row is reordered, never removed and put back. When the focused row is removed, focus goes to the
-  next row, else the one before, else the list.
+  next row, else the one before, else the next control in the window.
 - R16 A virtual list makes rows for what is in view, over `IRows`, and asks for no row it doesn't show. Large tables stay
   `Ui.grid`, reached through a `Grid` handle.
 - R16a Which row: a row the app made carries its own action (`.remove(key)`). A virtual list has one action per kind
@@ -98,6 +107,11 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   tried: it can't be wrapped by a parent, since the wrapped one captures and Bayān won't store it (BYN3223).
 - R16b A virtual list may have rows that can't be selected (headings), which the arrows pass over. A field may lead a list:
   focus stays in the field while the arrows, Page Up/Down and Return act on the list (Midad's search and picker).
+  With `setLead(list, by: field, wraps: true)` they go round at the ends, and Ctrl-N and Ctrl-P are arrows. One click opens
+  a row with `rows(oneClick: true)`. `c.renew(list, to: count)` fills the rows in view again after a new search, and
+  `c.reveal(list, at: row)` scrolls a row into view with its heading above it.
+  `rows(select: action)` tells of each move the user makes, for a pane that follows the list; `c.rowsChanged(list, from:, by:)`
+  says that rows came or went there, so the chosen row stays the same item.
 
 ### Tasks
 - R17 Work off the window's thread is a job of a `Jobs<I, O, A>`, one for each kind of work, and its result comes as an
@@ -111,9 +125,12 @@ An app declares its controls once, gets its own typed actions, keeps its state i
 ### Commands and keys
 - R20 A shortcut is written `mod+s`: ⌘ on a Mac, Ctrl elsewhere. `cmd-s` still works, as an old name, until the one rename
   (D9).
+- R20a A command has one action, named where it is added (`v.command("save", as: title, for: .save, by: "mod+s")`). Its
+  shortcut, its menu item and its buttons (`v.commandButton("save")`) all ask for it.
 - R21 Keys follow one rule for every control (D10, doc 023 §7.3): a ⌘ chord (Ctrl on Windows and Linux) or an F-key bound
   to a command goes to the command, enabled or not, except AltGr typing a character; any other key goes to the focused
-  control, then up through its parents, then to a command.
+  control, then up through its parents, then to a command. Two exceptions: a command on plain Return or Space comes before
+  a focused list or grid (spec 017 R13a), and a focused canvas is given every chord and passes on what it doesn't want.
 - R21a A one-line field keeps the ⌘ chords it edits with (⌘⌫, ⌘←, ⌘A), whatever they mean in the rest of the window. A text
   view is the window's content, so there its app's commands win, but for cut, copy, paste and select all.
 - R22 Cut, copy, paste, undo and select all act on the focused control. Each control answers them once, for the keyboard and

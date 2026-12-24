@@ -1,0 +1,77 @@
+# 022 — Tasks
+
+Plan: `022-plan.md`. Proof places: **M** the Mac, **S** Windows over ssh, **U** Windows logged on, unattended. A task is
+done when its proof ran, with the commit named. Each task but the spikes ships tests for its plain functions, and a
+`UiTest` or UI script case when a user would see it (constitution).
+
+## Spikes
+
+- [ ] T1 S1, the pump: written (`tools/windows-spike/pump/main.byn`). Done when: every line says `ok` in S; in U with
+  `--show`, the count goes on while an edge and the title bar are dragged, and the system menu is open. Settles R1.
+- [ ] T2 S2, COM: written (`tools/windows-spike/com/main.byn`). Done when: S prints `Office` and `سلام` with glyphs, the
+  Arabic four units mapped to one font, and `ok`. Settles R18, R21's order.
+- [ ] T3 S3, paint: `tools/windows-spike/paint/`. Done when: S prints milliseconds whole and damaged, private memory,
+  and whether `SetDIBitsToDevice` took the locked bits. Settles R12, R14.
+- [ ] T4 S4, shell: `tools/windows-spike/shell/`. Done when: U shows turns inside a file dialog, a task dialog and a
+  drag onto itself. Settles R6, R40.
+
+## A picture
+
+- [ ] T5 The module: `win32.byn`, `com.byn`, `host.byn`, `src/kit/platform/native/native.byn`; `extern c` blocks in
+  `appkit.byn`. Covers: R7's block, R56. Done when: M, the gallery builds for `windows-x64`, struct sizes hold, the Mac
+  suite is unchanged.
+- [ ] T6 `frame.byn`: shapes, clip, images, snapshot, damage check. Covers: R12, R13, R17. Done when: S, the scene's
+  golden matches, and a planted damage error is caught.
+- [ ] T7 `shape-cuts.byn`, `fonts.byn`, `text.byn`. Covers: R18–R22. Done when: S, the corpus passes, W-c holds over it
+  at every scale, gallery goldens in both languages.
+
+## A window
+
+- [ ] T8 `pump.byn`. Covers: R1–R6. Done when: M, W-a's test over random message orders; S, 10 s idle with no wake, a
+  wake from another thread ends the wait.
+- [ ] T9 `window.byn`, showing. Covers: R8–R11, R14–R16. Done when: M, W-b; S, a sent `WM_DPICHANGED` gives one `resize
+  rescale`; U, the four scales, and the recording of R15.
+- [ ] T10 `keys.byn`. Covers: R23–R27. Done when: M, tables for five layouts, dead keys, AltGr, surrogates, Alt+numpad;
+  U, the same through `SendInput`.
+- [ ] T11 `pointer.byn`, `driven.byn`, `scripts/windows-ui-check.sh`. Covers: R29–R33, R54. Done when: U, the gallery's
+  UI script passes with Windows goldens.
+- [ ] T12 `settings.byn`, `Conventions.running()`. Covers: R28, R51 but its contrast colors. Done when: M, raw values to
+  settings; U, a changed theme gives one `settings`.
+- [ ] T13 Contrast colors: a short design in the kit, then `PlatformSettings.forced`. Covers: R51. Done when: a golden
+  of the gallery in two contrast themes has no color outside the eight.
+- [ ] T14 `title-bar.byn`. Covers: R43, R44. Done when: M, the hit test at every scale, maximized, right to left; U, a
+  capture with Mica, and the snap flyout after a hover.
+
+## Services
+
+- [ ] T15 `clipboard.byn`. Covers: R39. Done when: U, text with an emoji and 10 MB of it, files, there and back with a
+  second process; a held clipboard answers false in 100 ms.
+- [ ] T16 `menu.byn`. Covers: R41, R42. Done when: M, titles, order, chords; U, a bar and a popup picked by keys, light
+  and dark, both directions.
+- [ ] T17 `ime.byn`, and the recordings (Japanese, Pinyin, Korean, a press while composing, touchpad, arrows). Covers:
+  R34–R38, S11. Done when: M, replays give each commit once (L047) and the late Korean result; by hand, the candidate
+  window at the caret at 150% on a second display.
+- [ ] T18 `dialogs.byn`, `session.byn`. Covers: R52, R53. Done when: M, the packed bytes; U, each dialog answered by a
+  script; a sent `WM_QUERYENDSESSION` answered yes, no and not at all.
+- [ ] T19 `drag.byn`, `PlatformDrag.pick`. Covers: R40. Done when: M, the effect table; U, a drag between two grids and
+  to a second process; by hand, Explorer both ways.
+
+## Accessibility
+
+- [ ] T20 `ax.byn`, `PlatformAxNode.kind`. Covers: R45–R47, R50. Done when: M, navigation and hit test over trees; U,
+  `uia-tree.ps1` lists every control of the gallery with its type, name, box, and focus follows Tab.
+- [ ] T21 Actions: `ax press`, `ax value`, on macOS too. Covers: R49. Done when: U, a client presses, toggles, expands,
+  sets a value.
+- [ ] T22 `ax-text.byn`. Covers: R48. Done when: M, unit moves over the corpus against `kit.ui.text`; L052 in U; by
+  hand, Narrator reads a Midad document by line, word and character.
+
+## Shipping
+
+- [ ] T23 `shell.byn`, `files.byn`. Covers: the method table's rows. Done when: U, a note, a badge, an app opened with a
+  file.
+- [ ] T24 `image.byn` through WIC, icons, `icu.dll` for `grid-keys.byn`. Done when: S, image goldens; the collator tests
+  macOS runs.
+- [ ] T25 Apps. Covers: R55. Needs B1, B3. Done when: Dalil and Midad open from Start, open a file by a double click
+  into the running copy, and show no console.
+- [ ] T26 The twin and parity (spec 016 phase 4), the hands-on list, doc 001's Windows section, doc 005's arrow row,
+  decision record for D1–D6.

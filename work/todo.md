@@ -9,6 +9,7 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 ## Now-ish
 
+
 - 2026-12-10 remove Swift host when bayan FFI emits calls (coordination board: lawh → bayan FFI). When bayan posts
   that FFI with items (1)–(6) is on its dev, this is Lawh's next task, before new features: `kit.platform` calls
   CoreText/AppKit itself per `docs/architecture/001-platform-boundary.md`, `demo/bidi-caret/macos/` goes.
@@ -38,6 +39,8 @@ Small, clear, and could be picked up without a design decision.
 
 ## Later
 
+- 2026-12-25 `TextPaint.damage` compares rects only, as the grid's did before `06641113`; fix it before a control uses it.
+
 Real, but needs a decision, a dependency, or more information first. Say which.
 
 - 2026-12-22 (from Dalil's focus-out ask) A held divider, header move, scroll bar, split or field/list drag still survives `focus` "out"; only a grid's armed press and sweep end (`uiGridPressCancel`, src/kit/ui/control/grid-drag.byn).
@@ -56,9 +59,6 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 - Bayān gap: 0.4.4 rejects a non-particle label on a required parameter (BYN5008/BYN5006, e.g. `missing bool missing`), though spec §10 (revised 2026-12-04) says the label is "otherwise its own name"; kit.ui.text works around it with particles and small structs
 - Bayān 0.4.4 gap: a public free function added to `kit.ui.text` (`caretStops`, even a one-line `caretProbe(i64 x)` in bidi.byn) is BYN2001 "not defined" from `tests/`, while `graphemeEnd` resolves; caret stops are a static `CaretLayout.stops(text, for:)` instead. Find the rule and file it upstream.
 - Demo: `bayan run`/`build demo/bidi-caret/main.byn` prints 8 BYN5014 warnings (stderr) for words in bidi.byn that the root `package.byn` grammar already lists; the root grammar does not reach a script outside the package. Harmless; a demo `package.byn` might silence it.
-- MEDIUM (review 2026-12-10, feat/004-layout): spec 004 R6 promises one measure per distinct key per frame, but 3
-  cache slots per node (R6 allows 2–4) re-measure in rows nested 3 deep (85 of 127 measures repeated); 4 slots still
-  repeat. Needs a spec call: a per-frame intrinsic-size memo outside the slots, or R6 relaxed. `layout.byn` `compute`.
 - 013 T17a out of scope: a single 1 MB line (horizontal virtualization); kit.ui.edit lays out a whole line at a time.
 - 013 T17a out of scope: piece-table content for `TextField`, only if T14 shows the per-keystroke content copy matters.
 - torture gap: not planned (spec 008 B103, B116, B177): dictionary line breaking for Thai, Lao and Khmer, kashida justification, tab stops. No spec or plan yet; each needs a design call first.
@@ -274,11 +274,10 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-19 Grid (017 T20): a drag past the grid's edge steps one row per 60 ms wake (no speed by distance, no horizontal auto-scroll); `select` carries active and anchor rows only (the app reads `ui.gridSelection`).
 - 2026-12-19 L056 enacted (017 T8c): identity holds across sorts, reversals, filters, appends and key changes on `GridOrder` (`tests/control-grid-order.test.byn`, 80 seeds, ops 3 and 4 on). Left: the grid side of T10c (`ui.gridReorder`, `ICells.rowId`, the top-row anchor kept on screen, generations).
 - 2026-12-19 017 T8c: R48 merges at 1M with k = 10,000 take 22–27 ms headless (`merge_ms`, budget ≤ 10 ms): binary-search compares through `chunkOf` and the O(n) tail move dominate; a packed-key compare or galloping search, and the pool (T9a), are the next steps. A rename abandons its whole frozen chunk on Bayān 0.5.6 (number: 8 B × ≤ 65,536 rows = ≤ 512 KB; text: arena + 20 B a row, ≈ 2.9 MB for 24-byte keys); batch renames (`GridNumberColumn.setRows`) copy each touched chunk once.
-- Field placeholder is not exposed to accessibility: the AX layer has no placeholder slot (AxText/AxNode, macOS setAccessibilityPlaceholderValue); VoiceOver reads the child label (feat/dalil-2026-12-19)
 - 2026-12-19 Check natively that ⌃-click on a grid arrives as button 0 + ctrl (T20a).
 - 2026-12-19 017 T8c: a rename abandons its whole key chunk (≤ 512 KB number, ~2.9 MB text at 24-byte keys) until compaction; measure under a rename storm and cap it. `holdView` (view kept across a rebuild) has no test that fails without it. A row's group code is assumed never to change in place; check or assert it.
 - 2026-12-19 Midad asks (from the Lawh review of its release/0.2.0, `~/Developer/ikhbat.org/handoff/lawh-midad-2026-12-19/`): AX text attributes (done, spec 018 R19c) + an "assistive tech active" signal (`Platform.axActive`); `CaretLayout.stops` without the per-run `bounds` rescan and `shapeRun` from a span without a copy; CoreText advances that agree with positions; driver out-of-window drags (done), momentum scrolls, menu chords, 1x/2x switch, a periodic wake that lets a script end; a tab bar; `UiTest.live` on the native backend.
-- ⌘/⌃ chords on a non-Latin layout are named by the ASCII-capable layout's key only on macOS (`NativeKey.ascii`), and only macOS fills `PlatformEvent.code`: Windows needs the same from the vk (`MapVirtualKeyEx` against a Latin layout), GTK from the hardware keycode against group 0.
+- ⌘/⌃ chords on a non-Latin layout are named by the ASCII-capable layout's key only on macOS (`NativeKey.ascii`), and only macOS fills `PlatformEvent.code`: Windows needs the same, with the scan code in `code`, not the virtual key (spec 022; `MapVirtualKeyEx` against a Latin layout), GTK from the hardware keycode against group 0.
 - 2026-12-19 Dalil asks still open (review, `~/Developer/ikhbat.org/handoff/lawh-dalil-2026-12-19/`): `process` in `ITaskWork` (Trash runs `/usr/bin/trash` per item on a UI-thread fiber); AX rows and cells for the grid (017 T23b, waits on T23a and the owner's L019/L039 call); column resize and reorder (T17, T18); bidi in cells (T14). Done 2026-12-19 (017 T20c): Space in `find`, cursor look, reveal above the bar, command chords first, model columns, one `uiFrame` for lists and grids.
 - 2026-12-19 C1 (decision 012): record Windows' and GTK's native arrow behaviour in mixed-direction text before their backends ship (`Conventions.arrowStyle` is visual for both until then). Visual arrows in the text view step through a paragraph's visual order, not a wrapped row's, and a long line (over `TextLongLine.threshold()`) steps logically.
 - 2026-12-20 Placeholder hints in text areas and text views are not placed at the text baseline (only single-line fields are, fix/dalil-return-placeholder).
@@ -311,15 +310,42 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-22 Release timing gates (`gridKeyCells`, frame budgets, perf ceilings) fail when other sessions compile (load over 10 on 10 cores); `release-check.sh` should wait for a quiet machine or say the load beside a miss.
 - 2026-12-23 `budget gallery 30 500 typing`: 40.1 G instructions, from 44.6 G (rules merged instead of sorted, accessibility records compacted in place). The library's extra since v0.2.0 was more kit rules per node and larger accessibility records. Left: records still copy as their lists grow (`Access.nodes`, `Table.axTree`, about 1 G; Bayān lists have no capacity). Judge this gate by instructions (0.2% apart under load), not by its 3,500 ms.
 - 2026-12-23 Windows: T9-2..4 and L033 tests return at once there (one worker thread in Bayān 0.5.7); drop the early returns when Bayān spec 027 phase 2 ships. The app driver has no Windows transport.
-- Text view: ⌘⌫ (`deleteToBeginningOfLine`) on a wrapped line deletes to the paragraph's start; TextEdit stops at the row's, as ⌘← now does (`TextEditing.run` has no shaper to lay the row out).
 - 2026-12-23 Input methods (018 T19): a press cancels the text being composed (R16) where TextEdit commits it: compare by hand.
 - 2026-12-23 Marked text on a line over `TextLongLine.threshold()` (64 KB) is not drawn; its commit works.
 - 2026-12-23 Dictation and other clients that ask the input view for text around the caret get only its own last letter
   (`attributedSubstringForProposedRange:` on `LawhInputView`), so they cannot convert text already typed.
-- 2026-12-24 Text view gaps (018 R27a): Page Up/Down moves by lines, so with many blank rows in view it passes unseen lines; a gap can't be tinted or hatched (VS Code hatches its diff filler).
+- 2026-12-24 Text view gaps (018 R27a): a gap can't be tinted or hatched (VS Code hatches its diff filler).
 - `ui.popUpMenu` (011 R31): not opened by hand yet (place, right-to-left menus' side, Return and Esc). Finder's row of tag
   dots isn't in it (NSMenu's palette style may do it), nor Share and Services. The app draws its own menu where the
   system has none; the kit could draw one from the same `MenuBar`.
 - Themes (owner, 2026-12-24): live reload of CSS in development builds, 0.5; the compiler stays in a tool beside the app
   (decision 020). `feat/theme-css` (CSS text read by the app) stays unmerged; its rules-as-data work in `emit.byn` may serve here.
 - 2026-12-24 Grid ⌘C makes the whole TSV inside one frame: 79 ms for 100k rows × 5 cols, about 0.16 s at 200k. Slice it over frames or refuse sooner than 1M cells if an app meets it.
+- 2026-12-24 Spec 020 (complete controls) and 021 (live reload) wait on answers in `tmp/questions.md` (8, 9); the
+  recommended ones are taken until then. Then 020 T1 and 021 T4.
+- 2026-12-24 `Ui.checkbox` has no mixed state, though the design language (5.3) and AX have one.
+- 2026-12-24 The tab bar takes no keyboard; its "Close tab" is hard-coded English; tooltips don't follow a language change.
+- 2026-12-24 Buttons and checkboxes take no action from an assistive app (only grid rows and text views do); `MacRole` calls
+  a switch AXCheckBox where AppKit says AXButton (`node/ax.byn`).
+- 2026-12-24 App layer, left by the review: a split's grip can stand half a pixel off for one frame on a height change;
+  dropping a `Jobs` with work running leaves `Platform.working` up, so `settle` times out; a hidden dialog still blocks the
+  window (`setShown`); closing a menu closes a dialog opened after it; `Cell.now` can be set without showing it.
+- 2026-12-24 The API has no one handle for a labeled field (row and field are two); `Choice` is in spec 019 but not in
+  `View`; `examples/api-l1` plans in `refresh` and should in `act`.
+- 2026-12-24 `examples/proof-batch-rename*` and `proof-find*` aren't in `scripts/demo-check.sh`.
+- 2026-12-24 Spec 023 (accessible everywhere, 0.6) waits on answers in `tmp/questions.md` (10); 32 open findings in `023-audit.md`.
+- 2026-12-24 Grids, left by the review: `editCommit` can name a stale row when rows change before the app reads it (a row id,
+  spec 017 R58, would settle it; `gridReorder` isn't built); `setSelection` holds to the last frame's row count; `beginEdits`
+  stops at 256 rows without saying; scroll view records are never reused; input-method text typed between Return and the
+  editor's opening is dropped.
+- 2026-12-24 Text view, left by the review: on wrapped lines over 64 KB ↑/↓, Home/End and ⌘⌫ lay out the whole line, and its
+  rows can differ from those shown (`textview-select.byn`); undo with `after` makes the first caret primary; gaps or line marks
+  set just before an edit in the same frame land on the old line numbers; a refused edit can move the caret at a later change;
+  `TextWrappedLine.hit` ignores a right-to-left row's inset.
+- 2026-12-24 macOS: plain Page Up/Down does nothing in a text view; TextEdit scrolls and leaves the caret. Ask Midad, then do it.
+- 2026-12-24 Spec 022 (Windows window, 0.7): run its two spikes with the next Windows check, then answer D1–D6 (`tmp/questions.md`).
+- 2026-12-24 (midad ui-fuzz, board line closed as stale): rare `driven window lost script line` panic, seed 267 on `0b3d07b` (`midad/tmp/ui-fuzz/fail-267.txt`); passed on replay, never root-caused.
+- 2026-12-24 context/speed: the generated `tests/*-cases.test.byn` (13.6 MB and 11 MB) compile on every `bayan test`, `--only` too; measure their share of the ~3.5 min, then consider their own gate.
+- 2026-12-24 The guide's notes on the API, `docs/guide/api-notes.md`: 29, some done since (1, 2, 4, 14). Next: `--package lawh` for `tools/style` and `tools/l10n` (the guide needs `sed`), a reload for `Grid`, a press on a menu item closes its menu, a field beside a list in a column shrinks to 14 pt.
+- 2026-12-24 Run `scripts/guide-check.sh` in the release gate; chapter 1 tells readers to use `dev` until 0.4 is out.
+- 2026-12-24 Damage: Dalil's `recents: Reveal in Finder` fails L043's check at a right click (handoff `2026-12-24-2300-session-handoff.md`).
