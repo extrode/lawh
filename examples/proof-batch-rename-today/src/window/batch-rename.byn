@@ -1,0 +1,455 @@
+// Batch rename (milestone 1.5 T8): ⇧⌘B on the active side's selection (or its focused entry) opens a modal panel,
+// Finder's "Rename N Items" sheet: three modes on top, Replace Text (find, replace with), Add Text (text, before or
+// after the name) and Format (Name and Index, Name and Counter or Name and Date; where; custom format; start number),
+// each worked out through the same planner, and a fourth, Advanced, with the rename planner's fields (`src/rename/plan.byn`): find, replace, regex, a name template with the tokens
+// {name}, {ext} and {counter}, and the case mode. Below them a live old → new preview marks each conflict, and Apply
+// stays disabled while one remains. Apply runs the plan through the op log as one op (⌘Z undoes the whole batch),
+// closes the panel and selects the renamed entries; Esc or Cancel closes it and renames nothing.
+import folder
+import ops
+import rename
+import lawh.kit.locale
+import lawh.kit.platform
+import lawh.kit.ui.access
+import lawh.kit.ui.control
+import lawh.kit.ui.node
+
+/// The most preview rows the panel shows; the rest are counted on a line below them.
+i64 batchShown() => 12
+
+/// The panel's modes, Finder's three and Dalil's own planner fields (`advanced`).
+enum BatchMode {
+    replaceText
+    addText
+    format
+    advanced
+}
+
+/// Format mode's name formats, as Finder's.
+enum NameFormat {
+    index
+    counter
+    date
+}
+
+/// The open batch rename panel: what it renames and its controls. Test ids `batch-mode-replace`, `batch-mode-add`,
+/// `batch-mode-format`, `batch-mode-advanced`, `batch-find`, `batch-replace`, `batch-add`, `batch-add-where`,
+/// `batch-format`, `batch-format-where`, `batch-custom`, `batch-start`, `batch-name`, `batch-regex`, `batch-case`,
+/// `batch-row-<i>`, `batch-more`, `batch-summary`, `batch-apply`, `batch-cancel`.
+struct Batch {
+    BatchMode mode = .replaceText
+    List<NodeId> modes = []
+    NodeId add = NodeId { slot: -1, generation: 0 }
+    NodeId addWhere = NodeId { slot: -1, generation: 0 }
+    bool addBefore = false
+    NodeId format = NodeId { slot: -1, generation: 0 }
+    NameFormat nameFormat = .index
+    NodeId formatWhere = NodeId { slot: -1, generation: 0 }
+    bool formatBefore = false
+    NodeId custom = NodeId { slot: -1, generation: 0 }
+    NodeId start = NodeId { slot: -1, generation: 0 }
+    NodeId tokens = NodeId { slot: -1, generation: 0 }
+    NodeId options = NodeId { slot: -1, generation: 0 }
+    /// The time Name and Date writes, Finder's "2026-12-21 at 2.05.09 PM" (the side's clock when the panel opened).
+    string stamp = ""
+    /// Whether the panel is open.
+    bool open = false
+    /// The side it renames in, that side's folder, the entries picked and every name in the folder.
+    i64 side = 0
+    string folder = ""
+    List<folder.Entry> picked = []
+    List<string> existing = []
+    CaseMode caseMode = .keep
+    NodeId panel = NodeId { slot: -1, generation: 0 }
+    NodeId find = NodeId { slot: -1, generation: 0 }
+    NodeId replace = NodeId { slot: -1, generation: 0 }
+    NodeId template = NodeId { slot: -1, generation: 0 }
+    NodeId regex = NodeId { slot: -1, generation: 0 }
+    NodeId caseButton = NodeId { slot: -1, generation: 0 }
+    NodeId more = NodeId { slot: -1, generation: 0 }
+    NodeId summary = NodeId { slot: -1, generation: 0 }
+    NodeId apply = NodeId { slot: -1, generation: 0 }
+    NodeId cancel = NodeId { slot: -1, generation: 0 }
+    /// The preview lines, one per picked entry up to `batchShown()`.
+    List<NodeId> lines = []
+}
+
+/// The panel's events while it is open, and ⇧⌘B opening it. Whether `e` was used: while the panel is open every
+/// event is, so the sides and the other commands do not act under it.
+bool batchEvent(ref Window w, by ref Ui ui, from PlatformEvent e) uses alloc, fs, process, suspend {
+    if !w.batch.open {
+        return false if e.kind != .control || e.key != "command" || e.text != "file.batchRename"
+        for s in w.sides {
+            return true if s.renaming != ""
+        }
+        // Not over the Go to popup (`go-to.byn`).
+        return true if w.goTo.box is not null
+        openBatch(ref w, by: ref ui)
+        return true
+    }
+    if !ui.overlayOpen(w.batch.panel) {
+        // Esc closed it (the kit posts `dismiss`).
+        closeBatch(ref w, by: ref ui)
+        w.sides[w.active].status = "Batch rename cancelled"
+        return true
+    }
+    return true if e.kind != .control
+    if e.source == Access.key(w.batch.cancel) && e.key == "press" {
+        closeBatch(ref w, by: ref ui)
+        w.sides[w.active].status = "Batch rename cancelled"
+    } else if e.source == Access.key(w.batch.apply) && e.key == "press" {
+        applyBatch(ref w, by: ref ui)
+    } else if e.source == Access.key(w.batch.caseButton) && e.key == "press" {
+        w.batch.caseMode = nextCase(w.batch.caseMode)
+        relabel(ref ui, at: w.batch.caseButton, as: caseText(w.batch.caseMode))
+        preview(ref w, by: ref ui)
+    } else if e.key == "press" && batchPress(ref w, by: ref ui, from: e.source) {
+        preview(ref w, by: ref ui)
+    } else if e.key == "submit" {
+        applyBatch(ref w, by: ref ui)
+    } else if e.key == "change" {
+        preview(ref w, by: ref ui)
+    }
+    return true
+}
+
+/// Opens the panel on the active side's chosen entries; with none, says so.
+void openBatch(ref Window w, by ref Ui ui) uses alloc {
+    let k = w.active
+    let names = chosen(ref w, by: ref ui)
+    if names.length == 0 {
+        w.sides[k].status = "Nothing to rename"
+        return
+    }
+    var List<folder.Entry> picked = []
+    for e in w.sides[k].rows {
+        picked.append(e) if holds(names.span, for: e.name)
+    }
+    var List<string> existing = []
+    for e in w.sides[k].cells.entries {
+        existing.append($"{e.name}")
+    }
+    let panel = ui.overlay(for: ui.root, as: .modal)
+    ui.table.setTestId(panel, to: "batch") catch {}
+    ui.table.addClass(panel, to: "batch-panel") catch {}
+    let _ = ui.label(Text.verbatim($"Rename {counted(names.span)}"), to: panel)
+    let modeRow = ui.row(to: panel)
+    var List<NodeId> modes = []
+    for m in [BatchMode.replaceText, BatchMode.addText, BatchMode.format, BatchMode.advanced] {
+        let b = ui.button(Text.verbatim(modeText(m)), to: modeRow)
+        ui.table.setTestId(b, to: $"batch-mode-{modeId(m)}") catch {}
+        modes.append(b)
+    }
+    let find = batchField(ref ui, as: "Find", to: panel, for: "batch-find", by: "")
+    let replace = batchField(ref ui, as: "Replace", to: panel, for: "batch-replace", by: "")
+    let add = batchField(ref ui, as: "Add", to: panel, for: "batch-add", by: "")
+    let addWhere = ui.button(Text.verbatim(whereText(as: false)), to: ui.table.parent(add) catch null ?? panel)
+    ui.table.setTestId(addWhere, to: "batch-add-where") catch {}
+    let formatRow = ui.row(to: panel)
+    let formatLabel = ui.label(Text.verbatim("Format"), to: formatRow)
+    ui.table.addClass(formatLabel, to: "batch-label") catch {}
+    let format = ui.button(Text.verbatim(formatText(.index)), to: formatRow)
+    ui.table.setTestId(format, to: "batch-format") catch {}
+    let formatWhere = ui.button(Text.verbatim(whereText(as: false)), to: formatRow)
+    ui.table.setTestId(formatWhere, to: "batch-format-where") catch {}
+    let custom = batchField(ref ui, as: "Custom", to: panel, for: "batch-custom", by: "File ")
+    let start = batchField(ref ui, as: "Start at", to: panel, for: "batch-start", by: "1")
+    let template = batchField(ref ui, as: "Name", to: panel, for: "batch-name", by: "{name}")
+    let tokens = ui.label(Text.verbatim("Name tokens: {name} {ext} (with its dot) {counter}"), to: panel)
+    ui.table.addClass(tokens, to: "secondary") catch {}
+    let options = ui.row(to: panel)
+    let regex = ui.checkbox(Text.verbatim("Regular expression"), to: options)
+    ui.table.setTestId(regex, to: "batch-regex") catch {}
+    // Advanced only (`showMode`).
+    let caseButton = ui.button(Text.verbatim(caseText(.keep)), to: options)
+    ui.table.setTestId(caseButton, to: "batch-case") catch {}
+    var List<NodeId> lines = []
+    let count = picked.length < batchShown() ? picked.length : batchShown()
+    for i in 0..count {
+        let line = ui.label(Text.verbatim(""), to: panel)
+        ui.table.setTestId(line, to: $"batch-row-{i}") catch {}
+        ui.table.addClass(line, to: "dialog-line") catch {}
+        lines.append(line)
+    }
+    let more = ui.label(Text.verbatim(""), to: panel)
+    ui.table.setTestId(more, to: "batch-more") catch {}
+    ui.table.addClass(more, to: "dialog-line") catch {}
+    let bar = ui.row(to: panel)
+    let summary = ui.label(Text.verbatim(""), to: bar)
+    ui.table.setTestId(summary, to: "batch-summary") catch {}
+    ui.table.addClass(summary, to: "statusMessage") catch {}
+    let cancel = ui.button(Text.verbatim("Cancel"), to: bar)
+    ui.table.setTestId(cancel, to: "batch-cancel") catch {}
+    let apply = ui.button(Text.verbatim("Apply"), to: bar)
+    ui.table.setTestId(apply, to: "batch-apply") catch {}
+    ui.table.addClass(apply, to: "primary") catch {}
+    w.batch = Batch { open: true, side: k, folder: $"{w.sides[k].pane.path}", picked: move picked, existing: move existing,
+                      panel: panel, find: find, replace: replace, template: template, regex: regex, caseButton: caseButton,
+                      more: more, summary: summary, apply: apply, cancel: cancel, lines: move lines, modes: move modes, add: add,
+                      addWhere: addWhere, format: format, formatWhere: formatWhere, custom: custom, start: start, tokens: tokens,
+                      options: options, stamp: folder.stampText(w.sides[k].cells.now) }
+    showMode(ref w, by: ref ui)
+    ui.focus(find, by: true)
+    preview(ref w, by: ref ui)
+    w.sides[k].status = $"Batch rename {counted(names.span)}: Apply renames, Esc cancels"
+}
+
+/// A row under `panel`: the label `name`, then a field with test id `id` holding `text`, which takes the rest.
+NodeId batchField(ref Ui ui, as string name, to NodeId panel, for string id, by string text) uses alloc {
+    let line = ui.row(to: panel)
+    let label = ui.label(Text.verbatim(name), to: line)
+    // A fixed width for the label, so the three fields start in one column (`look.byn`).
+    ui.table.addClass(label, to: "batch-label") catch {}
+    let field = ui.textField(Text.verbatim(name), to: line, text: text)
+    ui.table.setTestId(field, to: id) catch {}
+    ui.table.addClass(field, to: "statusMessage") catch {}
+    return field
+}
+
+/// The mode buttons' words.
+string modeText(BatchMode m) {
+    switch m {
+        case .replaceText: return "Replace Text"
+        case .addText: return "Add Text"
+        case .format: return "Format"
+        case .advanced: return "Advanced"
+    }
+}
+
+/// The mode buttons' test id part.
+string modeId(BatchMode m) {
+    switch m {
+        case .replaceText: return "replace"
+        case .addText: return "add"
+        case .format: return "format"
+        case .advanced: return "advanced"
+    }
+}
+
+/// The where buttons' words.
+string whereText(as bool before) => before ? "before name" : "after name"
+
+/// The name format button's words.
+string formatText(NameFormat f) {
+    switch f {
+        case .index: return "Name and Index"
+        case .counter: return "Name and Counter"
+        case .date: return "Name and Date"
+    }
+}
+
+/// A press on one of the panel's mode, where or format buttons: switches it; whether it was one.
+bool batchPress(ref Window w, by ref Ui ui, from i64 source) uses alloc {
+    let all = [BatchMode.replaceText, BatchMode.addText, BatchMode.format, BatchMode.advanced]
+    for i in 0..w.batch.modes.length {
+        if source == Access.key(w.batch.modes[i]) {
+            w.batch.mode = all[i]
+            showMode(ref w, by: ref ui)
+            return true
+        }
+    }
+    if source == Access.key(w.batch.addWhere) {
+        w.batch.addBefore = !w.batch.addBefore
+        relabel(ref ui, at: w.batch.addWhere, as: whereText(as: w.batch.addBefore))
+        return true
+    }
+    if source == Access.key(w.batch.formatWhere) {
+        w.batch.formatBefore = !w.batch.formatBefore
+        relabel(ref ui, at: w.batch.formatWhere, as: whereText(as: w.batch.formatBefore))
+        return true
+    }
+    if source == Access.key(w.batch.format) {
+        w.batch.nameFormat = w.batch.nameFormat == .index ? .counter : w.batch.nameFormat == .counter ? .date : .index
+        relabel(ref ui, at: w.batch.format, as: formatText(w.batch.nameFormat))
+        return true
+    }
+    return false
+}
+
+/// Shows the rows of the panel's mode, hides the others, marks the mode's button and focuses its first field.
+void showMode(ref Window w, by ref Ui ui) uses alloc {
+    let m = w.batch.mode
+    rowShown(ref ui, at: w.batch.find, as: m == .replaceText || m == .advanced)
+    rowShown(ref ui, at: w.batch.replace, as: m == .replaceText || m == .advanced)
+    rowShown(ref ui, at: w.batch.add, as: m == .addText)
+    rowShown(ref ui, at: w.batch.format, as: m == .format)
+    rowShown(ref ui, at: w.batch.custom, as: m == .format)
+    rowShown(ref ui, at: w.batch.start, as: m == .format)
+    rowShown(ref ui, at: w.batch.template, as: m == .advanced)
+    lookAs(ref ui, at: w.batch.tokens, as: "term-hidden", by: m != .advanced)
+    lookAs(ref ui, at: w.batch.options, as: "term-hidden", by: m != .advanced)
+    let all = [BatchMode.replaceText, BatchMode.addText, BatchMode.format, BatchMode.advanced]
+    for i in 0..w.batch.modes.length {
+        lookAs(ref ui, at: w.batch.modes[i], as: "accent", by: all[i] == m)
+        ui.setAccess(w.batch.modes[i], to: AxCaps { selected: all[i] == m })
+    }
+    let first = m == .addText ? w.batch.add : m == .format ? w.batch.custom : m == .advanced ? w.batch.template : w.batch.find
+    ui.focus(first, by: true) if w.batch.modes.length > 0 && ui.overlayOpen(w.batch.panel)
+}
+
+/// Shows the row holding `n` (its parent) when `shown`, else hides it.
+void rowShown(ref Ui ui, at NodeId n, as bool shown) uses alloc {
+    let row = ui.table.parent(n) catch null ?? return
+    lookAs(ref ui, at: row, as: "term-hidden", by: !shown)
+}
+
+/// The rule the panel's mode and fields say: Replace Text finds and replaces plain text, Add Text puts its text
+/// before or after the name (the extension kept), Format makes the name the custom text with an index (1, 2…), a
+/// counter (00001…) or the date (then " 1", " 2"… when several), before or after it, counted from the start number;
+/// Advanced is the planner's own fields.
+RenameRule batchRule(ref Window w, by ref Ui ui) uses alloc {
+    let m = w.batch.mode
+    if m == .replaceText {
+        return RenameRule { find: $"{ui.text(w.batch.find)}", replacement: $"{ui.text(w.batch.replace)}" }
+    }
+    if m == .addText {
+        let t = $"{ui.text(w.batch.add)}"
+        let tok = "{name}"
+        return RenameRule { template: w.batch.addBefore ? $"{t}{tok}" : $"{tok}{t}" }
+    }
+    if m == .format {
+        let custom = $"{ui.text(w.batch.custom)}"
+        let start = i64.parse($"{ui.text(w.batch.start)}".trimmed()) catch 1
+        let many = w.batch.picked.length > 1
+        let mark = w.batch.nameFormat == .date ? (many ? "{date} {counter}" : "{date}") : "{counter}"
+        // As Finder: no separator between the text and the number or date ("File " gives "File 1").
+        let template = w.batch.formatBefore ? $"{mark}{custom}" : $"{custom}{mark}"
+        return RenameRule { template: template, counterStart: start, counterWidth: w.batch.nameFormat == .counter ? 5 : 1,
+                            date: $"{w.batch.stamp}" }
+    }
+    return RenameRule { template: $"{ui.text(w.batch.template)}", find: $"{ui.text(w.batch.find)}",
+                        replacement: $"{ui.text(w.batch.replace)}", regex: ui.ticked(w.batch.regex), caseMode: w.batch.caseMode }
+}
+
+/// The plan for the panel's fields.
+RenamePlan batchPlan(ref Window w, by ref Ui ui) uses alloc {
+    let rule = batchRule(ref w, by: ref ui)
+    return rename.planned(w.batch.picked.span, by: rule, at: w.batch.existing.span)
+}
+
+/// `batchPlan` with its names copied, so it holds nothing of `w`.
+RenamePlan ownedPlan(ref Window w, by ref Ui ui) uses alloc {
+    let plan = batchPlan(ref w, by: ref ui)
+    var List<RenameRow> rows = []
+    for r in plan.rows {
+        rows.append(RenameRow { oldName: $"{r.oldName}", newName: $"{r.newName}", problem: r.problem })
+    }
+    return RenamePlan { rows: move rows }
+}
+
+/// Shows the plan for the fields: each line "old → new" with its problem, the count of rows not shown, the summary,
+/// and Apply enabled only when the plan has no conflict and renames something.
+void preview(ref Window w, by ref Ui ui) uses alloc {
+    let plan = batchPlan(ref w, by: ref ui)
+    var renamed = 0
+    var conflicts = 0
+    for row in plan.rows {
+        if row.problem == .none {
+            renamed += 1
+        } else if row.problem != .unchanged {
+            conflicts += 1
+        }
+    }
+    for i in 0..w.batch.lines.length {
+        let row = plan.rows[i]
+        let words = $"{row.oldName} → {row.newName}{problemText(row.problem)}"
+        let line = w.batch.lines[i]
+        ui.setText(line, to: Text.verbatim(words)) if (ui.shownWords(line) ?? "") != words
+        // Lawh has no danger color for a label at this pin: a conflict is strong, an unchanged row secondary.
+        let bad = row.problem != .none && row.problem != .unchanged
+        lookAs(ref ui, at: line, as: "strong", by: bad)
+        lookAs(ref ui, at: line, as: "secondary", by: row.problem == .unchanged)
+    }
+    let hidden = plan.rows.length - w.batch.lines.length
+    ui.setText(w.batch.more, to: Text.verbatim(hidden > 0 ? $"… and {hidden} more" : ""))
+    var says = ""
+    if conflicts > 0 {
+        says = conflicts == 1 ? "1 conflict" : $"{conflicts} conflicts"
+    } else if renamed == 0 {
+        says = "Nothing to rename"
+    } else {
+        says = renamed == 1 ? "1 to rename" : $"{renamed} to rename"
+    }
+    ui.setText(w.batch.summary, to: Text.verbatim(says))
+    ui.setEnabled(w.batch.apply, to: conflicts == 0 && renamed > 0)
+}
+
+/// Node `n` has class `look` when `on`, else not.
+void lookAs(ref Ui ui, at NodeId n, as string look, by bool on) uses alloc {
+    if on {
+        ui.table.addClass(n, to: Symbol.intern(look)) catch {}
+    } else {
+        ui.table.removeClass(n, for: Symbol.intern(look)) catch {}
+    }
+}
+
+/// "  ⚠ duplicate" and the like after a preview line; "" for a row with no problem.
+string problemText(RenameProblem p) {
+    switch p {
+        case .none: return ""
+        case .unchanged: return "  (unchanged)"
+        case .empty: return "  ⚠ empty name"
+        case .duplicate: return "  ⚠ duplicate"
+        case .exists: return "  ⚠ already exists"
+        case .invalid: return "  ⚠ invalid name"
+        case .badPattern: return "  ⚠ bad pattern"
+    }
+}
+
+/// Button `b` shows and is named `words` (`setText` on a button does not relabel it).
+void relabel(ref Ui ui, at NodeId b, as string words) uses alloc {
+    let label = ui.table.firstChild(b) catch null ?? return
+    ui.setText(label, to: Text.verbatim(words))
+    ui.table.setName(b, to: words) catch {}
+    ui.table.setNameText(b, to: Text.verbatim(words)) catch {}
+}
+
+/// The case button's words for `m`.
+string caseText(CaseMode m) {
+    switch m {
+        case .keep: return "Case: Keep"
+        case .lower: return "Case: lower"
+        case .upper: return "Case: UPPER"
+        case .title: return "Case: Title"
+        case .kebab: return "Case: kebab-case"
+        case .snake: return "Case: snake_case"
+    }
+}
+
+/// The case mode after `m`, back to keep after the last; the button shows it.
+CaseMode nextCase(CaseMode m) {
+    switch m {
+        case .keep: return .lower
+        case .lower: return .upper
+        case .upper: return .title
+        case .title: return .kebab
+        case .kebab: return .snake
+        case .snake: return .keep
+    }
+}
+
+/// Closes the panel (when still open) and forgets it; focus goes back to where it was.
+void closeBatch(ref Window w, by ref Ui ui) uses alloc {
+    ui.closeOverlay(w.batch.panel) if ui.overlayOpen(w.batch.panel)
+    w.batch = Batch {}
+    w.sides[w.active].focusList(ref ui)
+}
+
+/// Apply (or Return in a field): renames by the plan as one op, closes the panel and selects the renamed entries.
+/// Nothing while Apply is disabled.
+void applyBatch(ref Window w, by ref Ui ui) uses alloc, fs, process, suspend {
+    return if ui.table.flag(.disabled, for: w.batch.apply) catch true
+    return if refused(ref w)
+    let plan = ownedPlan(ref w, by: ref ui)
+    let dir = $"{w.batch.folder}"
+    let op = ops.fromRenamePlan(dir, from: plan) catch {
+        w.sides[w.active].status = "Couldn't rename: the plan has a conflict"
+        return
+    }
+    let count = op.steps.length / 2
+    closeBatch(ref w, by: ref ui)
+    let what = count == 1 ? "1 item" : $"{count} items"
+    let job = Job { kind: .apply, path: dir, disk: diskOf(w.launch.disk), op: move op }
+    let r = Running { line: $"Renaming {what}…", done: $"Renamed {what}", failed: $"Couldn't rename {what}" }
+    startOp(ref w, from: move job, as: move r)
+}
