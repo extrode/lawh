@@ -14,3 +14,7 @@ side by side (docs/architecture/019-app-api-design.md). Each runs headless with 
   app API, and in proposed markup on paper (`batch-rename.l2.txt`) with what that would lower to. One key script, one log:
   `scripts/proof-batch-rename.sh`. Result: `benchmarks/2026-12-24-app-api-proof-dalil.md`.
 - `proof-bug-classes/`: the gate's two mistakes, on the app API and in markup.
+- `proof-find-today/`, `proof-find-l1/`, `proof-find-l2/`, `proof-find-lowered/`: Midad's find in files for the proof gate of
+  spec 019: Midad's own code, the port to L1, the paper version in L2 (`.l2.txt`, not compiled) and what that would lower to.
+  `proof-find-shared/` is what they share. `scripts/proof-find.sh` compares them; the reading is in
+  `benchmarks/2026-12-24-app-api-proof-midad.md`.
