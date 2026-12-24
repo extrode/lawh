@@ -6,9 +6,11 @@
 import kit.locale
 import kit.platform
 import kit.ui.control
+import kit.ui.control.look
 import kit.ui.node
 import kit.ui.raster
 import kit.ui.render.contract
+import kit.ui.style
 import kit.ui.testkit
 
 /// `rows` rows of 6 columns; a cell's text carries `version` when its row is in `bumpRow0..<bumpRow1` and its column
@@ -21,12 +23,18 @@ struct GsCells : ICells {
     public i64 bumpRow1 = 0
     public i64 bumpCol = -1
     public i64 cols = 6
+    /// The row whose cells are busy (`CellStyle.busy`), and the column whose texts are then empty.
+    public i64 busyRow = -1
+    public i64 blankCol = -1
+
+    public CellStyle style(NodeId grid, at i64 row, for i64 col) => CellStyle { busy: row == busyRow }
 
     public i64 rowCount(NodeId grid) => rows
     public i64 columnCount(NodeId grid) => cols
 
     public string text(ref this, NodeId grid, at i64 row, for i64 col) uses alloc {
         texts += 1
+        return "" if row == busyRow && col == blankCol
         if col == bumpCol && row >= bumpRow0 && row < bumpRow1 {
             return $"v{version}r{row}"
         }
@@ -563,4 +571,164 @@ test "015 #5: a grid's default row height follows its font size; a given height,
     ui2.setGridFont(g2, size: 16.0)
     control.uiFrame(ref ui2, to: ref p2, for: ref cells)
     assert (ui2.rowRect(g2, at: 0) ?? panic("no row")).h == 20.0
+}
+
+/// The default look with a grid's `cursor` part a translucent fill and, at the row's start, a 3-point line.
+Sheet gsCursorSheet() uses alloc {
+    var sheet = look.defaultLook()
+    var d = List<Delta>()
+    d.append(Delta { prop: PropId.backgroundColor(), value: StyleValue.tint(Rgba { r: 1, g: 2, b: 3, a: 40 }) })
+    d.append(Delta { prop: PropId.borderColor(), value: StyleValue.tint(Rgba { r: 7, g: 8, b: 9, a: 255 }) })
+    d.append(Delta { prop: PropId.borderInlineStartWidth(), value: StyleValue.points(3.0) })
+    d.append(Delta { prop: PropId.borderInlineEndWidth(), value: StyleValue.points(0.0) })
+    d.append(Delta { prop: PropId.borderBlockStartWidth(), value: StyleValue.points(0.0) })
+    d.append(Delta { prop: PropId.borderBlockEndWidth(), value: StyleValue.points(0.0) })
+    let subject = Compound { role: null, classes: List<Symbol>(), notClasses: List<Symbol>(), hasId: false, id: "",
+                             flags: 0, notFlags: 0, structural: List<StructTest>(), part: "cursor" }
+    sheet.rules.append(StyleRule { matcher: Matcher { subject: move subject, steps: List<Step>() }, specificity: 4096,
+                                   order: i32(sheet.rules.length), target: .own, guards: List<Guard>(), deltas: move d })
+    return sheet
+}
+
+test "the sheet draws the row cursor: a fill and a bar at the row's start, at the right in a right-to-left grid" {
+    for rtl in [false, true] {
+        var ui = Ui.make(gsCursorSheet(), by: GlyphSource.synthetic())
+        ui.keepFrame = true
+        ui.setLocale(Locale.of(["ar"], to: "en", as: "ar")) if rtl
+        let g = ui.grid(to: ui.root, from: gsColumns(), by: 20.0, as: GridMode.rows)
+        ui.setArrowsSelect(g, to: false)
+        ui.focus(g, by: true)
+        var p = gsHost(ref ui)
+        var cells = GsCells { rows: 50 }
+        var c = gsCheck(ref ui, to: ref p, for: ref cells)
+        for k in 0..2 {
+            let _ = ui.handle(PlatformEvent { kind: .key, key: "down" }, to: ref p)
+            // Drawn by its damage alone, the old row's mark goes and the new one's comes.
+            assert gsFrame(ref ui, to: ref p, for: ref cells, by: ref c)
+        }
+        let frames = UiTest.frames(p.calls.span)
+        var fills = List<UiFill>()
+        for f in frames[frames.length - 1].fills {
+            fills.append(f) if f.color == 0x01020328 || f.color == 0x070809FF
+        }
+        assert fills.length == 2 && fills[0].color == 0x01020328
+        let row = fills[0].rect
+        let bar = fills[1].rect
+        assert row.h == 20.0 && bar.w == 3.0 && bar.h == 20.0 && bar.y == row.y
+        assert bar.x == (rtl ? row.x + row.w - 3.0 : row.x)
+    }
+}
+
+test "a grid's cells, titles and cut end take the font-family of the look, and change with it" {
+    var ui = gsUi()
+    let g = gsGrid(ref ui)
+    var p = gsHost(ref ui)
+    var cells = GsCells { rows: 10 }
+    var c = gsCheck(ref ui, to: ref p, for: ref cells)
+    assert gsFrame(ref ui, to: ref p, for: ref cells, by: ref c)
+    assert gsMono(p.calls.span) == 0
+    let before = p.calls.length
+    ui.table.addClass(g, to: "mono") catch {}
+    assert gsFrame(ref ui, to: ref p, for: ref cells, by: ref c)
+    let n = gsMono(p.calls.span)
+    assert n > 10
+    // Everything the grid shaped, it shaped in the new font.
+    for call in p.calls.span[before..p.calls.length] {
+        assert !call.startsWith("shape ")
+    }
+    // A still grid shapes nothing.
+    assert gsFrame(ref ui, to: ref p, for: ref cells, by: ref c)
+    assert gsMono(p.calls.span) == n
+}
+
+/// The `shape-in ui-monospace` calls in `calls`.
+i64 gsMono(ReadOnlySpan<string> calls) {
+    var i64 n = 0
+    for c in calls {
+        n += 1 if c.startsWith("shape-in ui-monospace ")
+    }
+    return n
+}
+
+test "R54: a busy cell shows the spinner's dots, in step with the wakes, and only they are drawn again" {
+    for rtl in [false, true] {
+        var ui = gsUi()
+        ui.setLocale(Locale.of(["ar"], to: "en", as: "ar")) if rtl
+        let g = gsGrid(ref ui)
+        var p = gsHost(ref ui)
+        var cells = GsCells { rows: 50, blankCol: 1 }
+        var c = gsCheck(ref ui, to: ref p, for: ref cells)
+        assert gsWakes(p.calls.span) == 0
+        cells.busyRow = 3
+        ui.cellsChanged(g, at: GridRange { row0: 3, row1: 4, col0: 0, col1: 6 })
+        assert gsFrame(ref ui, to: ref p, for: ref cells, by: ref c)
+        assert gsWakes(p.calls.span) == 1
+        // Beside a text at the cell's end; in place of an empty text at its start.
+        let xs = gsDots(p.calls.span)
+        for i in 0..3 {
+            let step = f64(i) * 8.0
+            assert gsHas(xs.span, at: (rtl ? 316.0 : 64.0) + step)
+            assert gsHas(xs.span, at: (rtl ? 284.0 : 96.0) + step)
+        }
+        // The next step: only two neighboring dots of each cell are drawn again, no text is asked, and the next wake is asked.
+        let asked = cells.texts
+        let _ = ui.handle(PlatformEvent { kind: .tick, x: 0.25 }, to: ref p)
+        assert gsFrame(ref ui, to: ref p, for: ref cells, by: ref c)
+        assert cells.texts == asked && gsWakes(p.calls.span) == 2
+        assert c.damage.length > 0
+        for d in c.damage {
+            assert d.w <= 12 && d.h <= 4
+        }
+        // Scrolled away, then done: nothing asks for wakes.
+        ui.scrollToCell(g, at: GridCell { row: 45, col: 0 })
+        assert gsFrame(ref ui, to: ref p, for: ref cells, by: ref c)
+        let n = gsWakes(p.calls.span)
+        for k in 0..4 {
+            let _ = ui.handle(PlatformEvent { kind: .tick, x: 0.5 + f64(k) * 0.25 }, to: ref p)
+            assert gsFrame(ref ui, to: ref p, for: ref cells, by: ref c)
+        }
+        assert gsWakes(p.calls.span) == n
+    }
+}
+
+/// Whether `xs` holds `x`.
+bool gsHas(ReadOnlySpan<f64> xs, at f64 x) {
+    for v in xs {
+        return true if v == x
+    }
+    return false
+}
+
+/// The left edges of the busy cells' dots in the last frame of `calls`.
+List<f64> gsDots(ReadOnlySpan<string> calls) uses alloc {
+    let frames = UiTest.frames(calls)
+    var found = List<f64>()
+    for f in frames[frames.length - 1].fills {
+        found.append(f.rect.x) if f.rect.w <= 4.0 && f.rect.h <= 4.0
+    }
+    return found
+}
+
+/// The `wake` calls in `calls`.
+i64 gsWakes(ReadOnlySpan<string> calls) {
+    var i64 n = 0
+    for c in calls {
+        n += 1 if c.startsWith("wake ")
+    }
+    return n
+}
+
+test "L043: a selection growing and shrinking a row redraws the corners its end leaves" {
+    var ui = gsUi()
+    let g = gsGrid(ref ui)
+    var p = gsHost(ref ui)
+    var cells = GsCells { rows: 1000 }
+    var c = gsCheck(ref ui, to: ref p, for: ref cells)
+    ui.focusCell(g, at: GridCell { row: 5, col: 0 })
+    assert gsFrame(ref ui, to: ref p, for: ref cells, by: ref c)
+    for k in ["shift-down", "shift-down", "shift-up", "shift-up", "shift-up", "shift-down"] {
+        let _ = ui.handle(PlatformEvent { kind: .key, key: k }, to: ref p)
+        assert gsFrame(ref ui, to: ref p, for: ref cells, by: ref c)
+        assert c.damage.length > 0
+    }
 }

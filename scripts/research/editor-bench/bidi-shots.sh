@@ -4,7 +4,7 @@
 #       (Arabic joined and right-to-left within the line, digits and brackets placed per UBA, ZWJ emoji as one glyph).
 # use:  bidi-shots.sh [file] [editor ...]   # default bidi-ar-en.txt; editors: midad zed vscode sublime textedit
 set -uo pipefail
-R="${R:-$HOME/Developer/research/editors}"; here="$(cd "$(dirname "$0")" && pwd)"
+R="${R:-$HOME/Developer/extrode.com/research/editors}"; here="$(cd "$(dirname "$0")" && pwd)"
 f="${1:-bidi-ar-en.txt}"; [ $# -gt 0 ] && shift
 editors=("$@"); [ ${#editors[@]} -eq 0 ] && editors=(midad zed vscode sublime textedit)
 mkdir -p "$R/bench/shots"

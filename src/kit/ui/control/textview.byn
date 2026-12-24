@@ -49,19 +49,24 @@ public interface ITextViewSource {
 /// All optional. `styles` and `marks` are asked once for each line laid out (the visible ones and 8 more each side),
 /// without its break, and kept; `ui.textChanged` shifts them, so colors hold until the app answers for the new text with
 /// `ui.decorationsChanged` or a new `decorationRevision` (R21). Offsets are bytes of the source as it is now.
+/// They may read the disk (`uses fs`), as the source may: find highlights search the text they mark.
 public interface ITextDecorations {
     /// A new value asks again for every line in view; `ui.decorationsChanged` asks for a range only.
-    u64 decorationRevision(NodeId view) => 0
+    u64 decorationRevision(NodeId view) uses fs => 0
     /// Appends the syntax and semantic spans meeting `[from, until)`, best sorted by start; they may reach outside it.
     /// Where two overlap the later in the list wins.
-    void styles(ref this, NodeId view, from i64 start, until i64 end, to ref List<StyleSpan> spans) uses alloc {}
+    void styles(ref this, NodeId view, from i64 start, until i64 end, to ref List<StyleSpan> spans) uses alloc, fs {}
     /// Appends the highlights, underlines, squiggles and boxes meeting `[from, until)`, as `styles`. Ghost text and
     /// inlays are not drawn yet.
-    void marks(ref this, NodeId view, from i64 start, until i64 end, to ref List<TextMark> found) uses alloc {}
-    /// Gutter marks for lines `[from, until)`.
-    void gutter(ref this, NodeId view, from i64 first, until i64 past, to ref List<GutterMark> found) uses alloc {}
-    /// Foldable and folded line ranges (R27).
-    void folds(ref this, NodeId view, to ref List<FoldRange> found) uses alloc {}
+    void marks(ref this, NodeId view, from i64 start, until i64 end, to ref List<TextMark> found) uses alloc, fs {}
+    /// Appends the gutter marks of lines `[from, until)`, 0-based as the text is now (a diff's changed lines, R26).
+    /// Asked for the lines in view, again as `styles` is, and only while the gutter shows (`ui.setLineNumbers`). At
+    /// the text's end `until` is one more than the line count: a mark there says something came after the last line.
+    void gutter(ref this, NodeId view, from i64 first, until i64 past, to ref List<GutterMark> found) uses alloc, fs {}
+    /// Appends the text's foldable line ranges, folded or not (R27), 0-based as the text is now, in any order. Asked once,
+    /// and again after `ui.foldsChanged` or a new `decorationRevision`, only for a view with `ui.setFolding` on. In
+    /// between the view moves the ranges with the text.
+    void folds(ref this, NodeId view, to ref List<FoldRange> found) uses alloc, fs {}
 }
 
 /// Replace the bytes `[start, until)` with `text`.
@@ -137,6 +142,10 @@ public enum MarkKind {
     underline
     /// A border in the look's color, over the look's background.
     box
+    /// The look's background behind every row of the lines the mark touches, from edge to edge, empty lines too: over the
+    /// current line's tint, under highlights and the selection. A mark that ends where a line starts does not touch it.
+    /// The view asks for an empty line with `from` equal to `until`: give the marks that hold that offset.
+    line
     /// Text drawn after `start`, not in the text.
     ghost
     /// An inline box holding `text`.
@@ -152,11 +161,15 @@ public struct TextMark {
     public string text = ""
 }
 
-/// A gutter mark on `line`: a diagnostic, breakpoint or diff bar.
+/// A gutter mark on `line` in `look`'s color (`ui.textLook(view, "added")`, `"changed"`, `"removed"` are in the default
+/// sheet): a bar between the numbers and the text, as high as all the line's rows. With `isAbove` a small wedge at the
+/// line's top edge instead, for lines removed between it and the one before. A line shows one bar and one wedge, the
+/// later in the list. A mark with a `glyph` is not drawn yet.
 public struct GutterMark {
     public i64 line
     public i32 look
     public string glyph = ""
+    public bool isAbove = false
 }
 
 /// What a line mark in the gutter means (`ui.setLineMarks`); its colour, unless the mark gives one.
@@ -192,7 +205,8 @@ Rgba uiLineMarkColor(LineMarkKind kind) {
     }
 }
 
-/// A foldable line range `[start, until)`, folded or not.
+/// A foldable line range `[start, until)`, at least two lines, folded or not. Folded, line `start` stays and the others
+/// are hidden. Ranges may lie inside each other.
 public struct FoldRange {
     public i64 start
     public i64 until
@@ -210,6 +224,7 @@ public enum TextViewMode {
 /// that row. No index of every line's height is kept.
 public struct TextScrollAnchor {
     public i64 line = 0
+    /// In the blank rows of `ui.setGaps` it goes on after the line's own rows; above the first line it is negative.
     public i64 row = 0
     public f64 offset = 0.0
 }
@@ -283,14 +298,46 @@ public void uiFrame<S, D>(ref Ui ui, to ref Platform p, from ref S source, as re
     ui.endFrame(to: ref p)
 }
 
-/// The shaper's family for a computed `font-family`: its first name, unquoted; "" (the system UI font) for
-/// `system-ui`, `sans-serif` and `-apple-system`.
-string uiFontFamily(string list) uses alloc {
+/// One frame for a window holding text views, lists and grids together: the text views' text from `source` with
+/// `decorations` (the native shaper), the lists' rows from `rows`, the grids' cells from `cells`. Every other overload
+/// draws only its own kind, so such a window calls this one each time. A window without one of the kinds passes
+/// `NoTextDecorations {}`, `NoRows {}` or `NoCells {}`. Lists and grids are filled first, then the text views, at the
+/// size that leaves them; all are recorded and presented once.
+public void uiFrame<S, D, R, C>(ref Ui ui, to ref Platform p, from ref S source, as ref D decorations, through ref R rows, for ref C cells) where S : ITextViewSource where D : ITextDecorations where R : IRows where C : ICells uses alloc, console, suspend, fs {
+    for k in 0..ui.lists.length {
+        ui.setRows(k, to: rows.count(ui.lists[k].id))
+    }
+    uiGridCounts(ref ui, for: ref cells)
+    uiGridTreeKeys(ref ui, to: ref p, for: ref cells)
+    ui.budget.begin("frame", at: .layout)
+    if !ui.beginFrame(through: ref p) {
+        ui.reportBudget(to: ref p)
+        return
+    }
+    uiListBinds(ref ui, to: ref p, through: ref rows)
+    uiGridLayout(ref ui, through: ref p)
+    uiListBinds(ref ui, to: ref p, through: ref rows)
+    uiGridBind(ref ui, to: ref p, for: ref cells)
+    var sh = uiShaperFrom(ref ui, through: ref p)
+    ui.syncTextViews(through: source, by: sh, from: decorations)
+    uiShaperBack(move sh, to: ref ui, through: ref p)
+    uiTextAccess(ref ui, to: ref p, through: source)
+    ui.reportBudget(to: ref p)
+    ui.traceLayout(to: ref p)
+    ui.endFrame(to: ref p)
+}
+
+/// The shaper's font (`Platform.shapeRun`'s `family`) for a computed `font-family` and `font-weight`: "" (the system UI
+/// font) when the list starts with `system-ui`, `sans-serif` or `-apple-system`, the first name unquoted when nothing
+/// after it can be used, else the list; a weight other than 400 goes before it ("600 system-ui").
+string uiFont(string list, by f64 weight) uses alloc {
     var a = 0
     var z = list.bytes.length
+    var more = false
     for i in 0..list.bytes.length {
         if list.bytes[i] == 0x2C {
             z = i
+            more = true
             break
         }
     }
@@ -300,13 +347,16 @@ string uiFontFamily(string list) uses alloc {
     while z > a && (list.bytes[z - 1] == 0x20 || list.bytes[z - 1] == 0x22 || list.bytes[z - 1] == 0x27) {
         z -= 1
     }
-    let name = list[a..z]
-    return "" if name == "system-ui" || name == "sans-serif" || name == "-apple-system"
-    return name
+    var name = list[a..z]
+    if name == "system-ui" || name == "sans-serif" || name == "-apple-system" {
+        name = ""
+    } else if more && name != "ui-monospace" && name != "monospace" {
+        name = list
+    }
+    let w = i64(weight + 0.5)
+    return name if w == 400 || w <= 0
+    return $"{w} {name == "" ? "system-ui" : name}"
 }
-
-/// The gutter's padding on each side of the line numbers, in points.
-const f64 textGutterPad = 8.0
 
 /// The colour halfway between `a` and `b`, channel by channel: the unfocused current line number (decision 015 6c).
 Rgba uiMidColor(Rgba a, to Rgba b) {
@@ -315,8 +365,8 @@ Rgba uiMidColor(Rgba a, to Rgba b) {
 }
 
 /// The gutter width for `lines` lines with digits `advance` points wide: the digits of the largest number (at least
-/// two) and the padding on both sides, rounded up to a whole point.
-f64 uiGutterWidth(i64 lines, by f64 advance) {
+/// two) and `pads`, the padding of both sides, rounded up to a whole point.
+f64 uiGutterWidth(i64 lines, by f64 advance, as f64 pads) {
     var d = 1
     var n = lines < 1 ? i64(1) : lines
     while n >= 10 {
@@ -324,7 +374,7 @@ f64 uiGutterWidth(i64 lines, by f64 advance) {
         d += 1
     }
     d = 2 if d < 2
-    let w = f64(d) * advance + 2.0 * textGutterPad
+    let w = f64(d) * advance + pads
     let whole = f64(i64(w))
     return whole < w ? whole + 1.0 : whole
 }
@@ -395,10 +445,22 @@ struct UiTextView {
     /// Line numbers in the gutter (R26, `setLineNumbers`); the gutter's width (0 when off), whether its styles were
     /// ever set, and the digits 0–9 shaped in the view's font (empty until shaped; dropped when the font changes).
     bool numbered = false
+    /// The app folds this view's text (R27, `setFolding`); the text's changes since the folds were brought up to it, as
+    /// one, and in how many calls.
+    bool folding = false
+    TextChange foldChange = TextChange { start: 0, oldUntil: 0, newLength: 0 }
+    i64 foldChanges = 0
     f64 gutterWidth = 0.0
     bool gutterPlaced = false
+    /// The gutter's padding before and after the numbers (`::part(gutter)`'s `padding-inline`).
+    f64 gutterStart = 0.0
+    f64 gutterEnd = 0.0
+    /// The margin after the band holds tints of whole rows.
+    bool marginTinted = false
     /// The app's styles and marks on the laid lines, and the looks they are drawn in (T15, T16).
     TextMarks deco = TextMarks {}
+    /// The text of a log view (`ui.textLog`): one, else empty.
+    List<TextLog> log = List<TextLog>()
     TextLooks looks = TextLooks {}
     List<ShapedGlyph> digits = List<ShapedGlyph>()
     f64 digitAdvance = 0.0
@@ -410,23 +472,62 @@ struct UiTextView {
     i64 gutterLine = -1
     /// The app's font (`setFont`): a family ("" the style's) and a size (0 the style's).
     string fontFamily = ""
+    /// The family list and weight `font` was made from (`uiFont`), so a still frame makes no string.
+    string fontList = ""
+    f64 fontWeight = 0.0
+    string font = ""
     f64 fontSize = 0.0
     /// What an assistive app reads of the view (`textview-access.byn`): one element while one is on, else empty.
     List<TextAccess> access = List<TextAccess>()
 
-    /// Brings the window up to the source and the band `box` (window points): owed changes, a snap, a reveal, a
-    /// resize, then the frame (only lines not cached are read and shaped, L044; nothing when nothing changed, L050).
-    /// True when the parts must be painted again.
-    bool sync(ref this, Rect band, bool focus, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
-        // A new text the app did not describe: what is kept says nothing about it.
-        deco.expireAll() if batches == 0 && port.revision != source.revision(view())
+    /// The changes reported since the last frame: the folds first, then the window's lines.
+    void takeChanges(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
+        settleFolds(through: source)
         if batches == 1 {
             port.textChanged(pending.span, through: source)
             scroll.ltr.follow(pending.span)
             scroll.rtl.follow(pending.span)
+        } else if batches == 0 && port.revision != source.revision(view()) {
+            // A new text the app did not describe: what is kept says nothing about it.
+            deco.expireAll()
         }
         batches = 0
         pending.clear()
+    }
+
+    /// Moves the folds with the changes reported since: before anything asks for a line of the new text. A text of another
+    /// line count that nobody reported opens them until the app is asked.
+    void settleFolds(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
+        return if foldChanges == 0 && port.folds.heads.length == 0
+        let count = source.lineCount(view())
+        if foldChanges > 0 {
+            let had = port.folds.heads.length > 0
+            port.folds.shift(by: foldChange, for: view(), through: source)
+            // Several edits taken as one say too little of what lay between them.
+            port.folds.stale = true if foldChanges > 1
+            foldChanges = 0
+            keepFolds() if had
+        } else if count != port.folds.total {
+            port.folds.shut.clear()
+            port.folds.heads.clear()
+            port.folds.total = count
+            port.folds.stale = true
+            port.refold(through: source)
+            keepFolds()
+        }
+    }
+
+    /// The selections walk the window's folds.
+    void keepFolds(ref this) uses alloc {
+        ed.selections.folds = port.folds.lines()
+        ed.selections.forget()
+        dirty = true
+    }
+
+    /// Brings the window up to the source and the band `box` (window points), after `takeChanges`: a snap, a reveal, a
+    /// resize, then the frame (only lines not cached are read and shaped, L044; nothing when nothing changed, L050).
+    /// True when the parts must be painted again.
+    bool sync(ref this, Rect band, bool focus, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         if snapping {
             ed.selections.snap(through: source)
             snapping = false
@@ -469,7 +570,7 @@ struct UiTextView {
     /// `textRevealMargin` rows around it (fewer in a short view), `.center` in the middle, `.top` at the top. Without
     /// wrap rows are lines; with wrap the viewport reveals the caret's display row.
     void revealNow(ref this, i64 offset, as TextScrollAlign how, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
-        let line = source.lineOf(view(), at: offset)
+        let line = port.folds.lineOf(view(), at: offset, through: source)
         var rows = port.rowHeight > 0.0 ? i64(port.height / port.rowHeight) : i64(1)
         rows = 1 if rows < 1
         let margin = rows > 2 * textRevealMargin + 1 ? textRevealMargin : (rows - 1) / 2
@@ -477,26 +578,34 @@ struct UiTextView {
             port.revealRow(line, at: offset, to: how, by: rows, for: margin, through: source, as: shaper)
             return
         }
-        let top = port.anchor.line
+        // In rows, the blank ones counted.
+        let own = line + port.gaps.before(line)
+        let top = port.anchorRow()
         var t = top
         if how == TextScrollAlign.top {
-            t = line
+            t = own
         } else if how == TextScrollAlign.center {
-            t = line - rows / 2
-        } else if line < top + margin || (line == top && port.anchor.offset > 0.0) {
-            t = line - margin
-        } else if line > top + rows - 1 - margin {
-            t = line - rows + 1 + margin
+            t = own - rows / 2
+        } else if own < top + margin || (own == top && port.anchor.offset > 0.0) {
+            t = own - margin
+        } else if own > top + rows - 1 - margin {
+            t = own - rows + 1 + margin
         }
         t = 0 if t < 0
-        return if t == top && (port.anchor.offset == 0.0 || t != line)
-        port.scrollTo(at: t, through: source)
+        return if t == top && (port.anchor.offset == 0.0 || t != own)
+        port.placeRow(t, by: 0.0, through: source)
     }
 
     NodeId view() => port.view
 
     /// Asks `app` for the decorations of laid lines not kept (after `sync`); true when a line's changed.
-    bool decorate(ref this, from dyn ref ITextDecorations app) uses alloc => deco.refresh(from: port, through: app)
+    /// `count` is the text's lines.
+    bool decorate(ref this, from dyn ref ITextDecorations app, for i64 count) uses alloc, fs {
+        let marked = deco.refresh(from: port, through: app)
+        deco.changes += 1 if marked
+        let barred = deco.refreshBars(from: port, for: gutterWidth > 0.0 ? count : i64(0), through: app)
+        return marked || barred
+    }
 
     /// Owes the next frame a reveal of the primary caret (R29).
     void revealMain(ref this) {

@@ -1,4 +1,4 @@
 # Next Task
 
-The tab bar's unsaved mark (Midad 0.6), the stale frame in full-screen transitions (Midad; needs the owner's screen), and
-the open Dalil asks (`tmp/path-to-1-0.html`, 0.3 table).
+The next release from `dev`: all checks but the one that takes the mouse can run at any time; that one needs the owner's
+leave (`tmp/questions.md`, question 6).

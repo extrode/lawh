@@ -19,7 +19,7 @@ cd "$root"
 ((BASH_VERSINFO[0] >= 4)) || { echo "parity-check: needs bash 4 or later (brew install bash)" >&2; exit 2; }
 drag=1
 case ${1:-} in "") ;; --no-drag) drag=0 ;; *) echo "usage: parity-check-macos.sh [--no-drag]" >&2; exit 2 ;; esac
-screen=$(osascript -l JavaScript -e 'ObjC.import("CoreGraphics");$.CGDisplayIsAsleep($.CGMainDisplayID())+" "+(ObjC.deepUnwrap($.CGSessionCopyCurrentDictionary())["CGSSessionScreenIsLocked"]||0)')
+screen=$(osascript -l JavaScript -e 'ObjC.import("CoreGraphics");$.CGDisplayIsAsleep($.CGMainDisplayID())+" "+Number((ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()))||{}).CGSSessionScreenIsLocked||0)')
 [[ "$screen" == "0 0" ]] || { echo "parity-check: the display is asleep or the screen locked ($screen); run under caffeinate -dimsu, unlocked" >&2; exit 2; }
 
 dir=tmp/parity

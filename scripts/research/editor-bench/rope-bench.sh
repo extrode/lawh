@@ -2,9 +2,9 @@
 # what: build and run the headless buffer benchmark (rope-bench/) on the research files: ropey (Helix) and xi-rope
 #       (xi/Lapce). Copies the crate to $R/bench/rope-bench (fills in the xi-rope path), builds --release --offline.
 #       Columns: buffer, build_ms, 10k_inserts_ms, 100k_line_lookups_ms, scan_ms (memmem over chunks), clone_us, found, rss_mb.
-# use:  rope-bench.sh [file ...]    # default: big-200m.txt log-10m.log;  R=~/Developer/research/editors
+# use:  rope-bench.sh [file ...]    # default: big-200m.txt log-10m.log;  R=~/Developer/extrode.com/research/editors
 set -euo pipefail
-R="${R:-$HOME/Developer/research/editors}"; here="$(cd "$(dirname "$0")" && pwd)"
+R="${R:-$HOME/Developer/extrode.com/research/editors}"; here="$(cd "$(dirname "$0")" && pwd)"
 rm -rf "$R/bench/rope-bench"; cp -R "$here/rope-bench" "$R/bench/rope-bench"
 sed -i '' "s#XI_ROPE#$R/xi-editor/src/rust/rope#" "$R/bench/rope-bench/Cargo.toml"
 (cd "$R/bench/rope-bench" && CARGO_TARGET_DIR="$R/bench/rope-target" cargo build --release --offline -q)

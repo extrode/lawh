@@ -5,7 +5,7 @@
 # Enable the input method (…Kotoeri.RomajiTyping) before selecting its mode (….Japanese), and read the source back
 # after: keys posted from a terminal child left it at U.S. Keys and AX reads stay on the terminal (Accessibility grant).
 set -euo pipefail
-R="${R:-$HOME/Developer/research/editors}"; app="$R/bench/bin/imeprobe.app"
+R="${R:-$HOME/Developer/extrode.com/research/editors}"; app="$R/bench/bin/imeprobe.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS"
 swiftc -O "$(dirname "$0")/imeprobe.swift" -o "$app/Contents/MacOS/imeprobe"
 cat > "$app/Contents/Info.plist" <<'P'

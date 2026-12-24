@@ -1,4 +1,3 @@
 # Current Task
 
-Release 0.3.0 (`docs/releasing.md`), on `release/0.3.0`: the gates run off-screen, then the two that need the pointer
-(`release-check.sh --screen`, about a minute, with the owner's go-ahead), then ship and tell Midad and Dalil.
+0.4, the app API: spec 019 (`docs/specs/019-app-api/019-spec.md`) waits for the owner's review. Asks on the board come first.

@@ -532,7 +532,7 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   selection (Dalil: the name without its extension).
 - R22 **Commit and cancel.** Return commits and keeps the active cell (`.rows`) or moves down (`.cells`); Tab commits
   and moves right; clicking elsewhere commits; Esc cancels. Commit posts `editCommit`; the app writes and calls
-  `cellsChanged`, or calls `beginEdit` again to refuse. Cancel changes nothing and returns focus to the cell (L042).
+  `cellsChanged`, or calls `refuseEdit` to have the editor back with its text, caret and undo. Cancel changes nothing and returns focus to the cell (L042).
   Commit to drawn frame ≤ 10 ms.
 - R23 **Editor lifetime.** The editor moves with its cell on vertical and horizontal scroll, every frame, clipped to
   the body band; scrolled out of view it stays live and keeps its text, caret and marked text. When its row is
@@ -546,10 +546,14 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   and before 1.5 s, with the pointer still (Finder's rule; a double click activates instead). `editBegin` lets the
   app select the stem (have). Return commits and keeps the row; Esc cancels (L042); **Tab and ⇧Tab commit and post
   `editNext`**, and the app begins the next or previous row's edit with `beginEdit` (Finder's Tab-to-next-name), so
-  a run of renames needs no mouse. A refused commit keeps the editor open with its text, and
-  `ui.setEditInvalid(grid, true)` gives it the `:invalid` look (`::part(editor):invalid`) until the next keystroke.
+  a run of renames needs no mouse. A refused commit (`ui.refuseEdit`) brings the editor back with its text
+  and the class `invalid` until the next change.
   Commit to drawn frame ≤ 10 ms (R22) **including** the re-sort of the renamed row when the grid is sorted by name
   (R48, R58): the row moves to its new place and stays selected and revealed.
+- R51a **Several rows at once.** `ui.beginEdits(grid, at: rows, for: col)` opens a field on each row (256 at most), each
+  with its own selected range. What is typed, deleted, pasted and undone goes to all, each at its own caret; copying
+  gives a line per row, and pasting as many lines gives each row its own. `ui.insertEdits` inserts a text per row
+  (a counter). `ui.editTexts` gives every row's text, after a commit too. One commit, refusal or cancel is for all.
 - R52 **Preview column and proposed looks (grid APIs for batch rename).** Nothing here is rename-specific; it is
   what a live preview over a large selection needs:
   - **A column the app adds and removes** with `setColumns` (Dalil: "New name" after Name), whose cells the app
@@ -637,7 +641,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   lines, in `border-color`), `::part(header)` (background-color, transparent for no fill; color: the titles;
   `border-inline-end-width`: the dividers; `border-block-end-width`: the bottom line; `border-color`),
   `::part(selection)` (background-color, color: selected text), `::part(selection-inactive)` (background-color:
-  the selection while the grid is not focused), `::part(hover)` (background-color). The kit's rules turn row and
+  the selection while the grid is not focused), `::part(hover)` (background-color), `::part(cursor)` (the active
+  row's frame in `.rows` mode: background-color, border widths, border-color, border-radius; one
+  `border-inline-start-width` makes a bar at the row's start). The kit's rules turn row and
   column lines on only for `.cells` grids (class `cells`, added by `ui.grid`). The dark and contrast guards and the
   grid's own classes apply, live. Example: `table.files::part(row) { border-block-end-width: 0 }`,
   `table.files::part(row-alt) { background-color: transparent }`. `border-block-end: none` (and `border`,
@@ -645,7 +651,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   `border-color`) compile too; `border-bottom` is physical and refused with the logical name (L013). Row height and text size are code: `ui.setRowHeight(grid, to:)`,
   `ui.setGridFont(grid, size:)`. The default row height derives from the font size (decision 015 #5:
   `uiGridRowHeight`, 1.5 × the size rounded, 20 at 13 points), so `setGridFont` alone changes it; a height given to
-  `ui.grid(…, by:)` or `setRowHeight` wins.
+  `ui.grid(…, by:)` or `setRowHeight` wins. The font family is the sheet's: `table.code { font-family: ui-monospace }`
+  sets the cells, titles and group headers (read from the `row` part, which inherits it), and may change live.
 - R25 Light and dark themes, focus ring (spec 011 look 3.8), inactive-window selection color as `UiList`.
 - R40 **Hover.** Mouse moves are hit-tested against the grid's geometry (header cell, divider, row, cell; no node
   per cell) and set the hovered row (`.rows`) or cell (`.cells`) and the header's hovered column, for `:hover` rules
@@ -658,6 +665,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   from `ui.gridDotColors`: tags). They go into the band's rects and batched runs like text (plan "Rendering"), are
   inside the cell so R7 holds (text is cut shorter to leave room), and cost no `text` call. AX: the icon and dots
   are not read; the app's `text` stays the cell's value.
+  Built so far (2026-12-23): `CellStyle.busy`, the spinner's three dots (4 pt, 4 apart) where an empty text would be,
+  else at the end edge with the text cut to leave them room; one step per 250 ms wake, damaging the dots alone, no
+  `text` call, no wake while no busy cell is in view or motion is reduced. Not in `.icons` mode.
 - R55 **A growing column.** At most one visible column with `grow = true` takes the grid's width left over by the
   others (never below its `minWidth`; the grid scrolls sideways when the others fill it). Resizing the window
   resizes it alone; a user drag of its divider turns `grow` off for that column (Finder's name column). Each step
@@ -823,7 +833,7 @@ Per metric, the bar is the best measured rival, not the average.
 
 | Rival | Role | Fair settings (recorded with the numbers) |
 |---|---|---|
-| CoreText prototype (`~/Developer/research/grids`) | The speed bar: our own design in Swift, the fastest native result | release `-O`, as in research 015 |
+| CoreText prototype (`~/Developer/extrode.com/research/grids`) | The speed bar: our own design in Swift, the fastest native result | release `-O`, as in research 015 |
 | **NSTableView, view-based**, AppKit twin `native-twins/macos/appkit-grid/` | Behavior, AX and look bar on macOS; second speed reference | `-O`; cell reuse (`makeView(withIdentifier:)`), fixed `rowHeight`, `usesAutomaticRowHeights` off, `.plain` style, layer-backed, `reloadData(forRowIndexes:columnIndexes:)` for edits; the frame-based NSTextField variant run beside it and the better taken per metric |
 | **Glide Data Grid 6** (web) | The web bar: matches the prototype on scroll at 14 MB heap | production build, cells computed on demand, no row objects (research's `web-bench.mjs`) |
 | egui `TableBuilder` | Frame-work reference (scroll only) | release; unpaced frames noted |

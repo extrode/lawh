@@ -1,0 +1,191 @@
+import kit.platform
+import kit.ui.node
+import kit.ui.render
+import kit.ui.render.contract
+
+// Spec 018 R15, drawing half: while an input method composes, each line with a caret is shaped once more with the
+// marked text spliced in (`TextPreeditLine`), and painted in place of the line the cache holds. The source, the cache
+// and the selections never see it.
+//
+// Offsets on such a line are its own: bytes of the spliced line, from the line's start. `map` takes a source offset to
+// one, so the app's styles and marks keep their letters. With wrap the line may take more rows, and the lines below
+// move down while it does (`TextViewv.port.lineTops`, `TvPainter.walk`).
+//
+// Not done: a line over `TextLongLine.threshold()` shows no marked text (work/todo.md).
+
+/// Marked text in one line: it stands for the source bytes `[at, until)` and is `length` bytes long.
+struct TextPreeditRun {
+    i64 at
+    i64 until
+    i64 length
+}
+
+/// A stretch of marked text to underline, in the spliced line's offsets.
+struct TextPreeditMark {
+    i64 start
+    i64 until
+    bool thick
+}
+
+/// A line of the window with the marked text in it.
+struct TextPreeditLine {
+    i64 line
+    i64 start
+    LaidLine laid
+    /// Its rows with wrap; none without.
+    TextWrappedLine rows
+    /// The carets inside the marked text, and other selections on the line.
+    TextSelections selections
+    List<TextPreeditRun> runs
+    List<TextPreeditMark> marks
+
+    i64 rowCount => rows.count > 0 ? rows.count : i64(1)
+
+    /// Source offset `x` in the spliced line. An offset at marked text is before it, or `after` it.
+    i64 map(i64 x, bool after) {
+        var d = i64(0)
+        for r in runs {
+            break if x < r.at || (x == r.at && !after)
+            return r.at + d + (after ? r.length : i64(0)) if x < r.until
+            d += r.length - (r.until - r.at)
+        }
+        return x + d
+    }
+
+    /// The source offset of offset `x` in the spliced line; null inside marked text.
+    i64? unmap(i64 x) {
+        var d = i64(0)
+        for r in runs {
+            break if x < r.at + d
+            return null if x < r.at + d + r.length
+            d += r.length - (r.until - r.at)
+        }
+        return x - d
+    }
+
+    /// `kept` (the app's decorations of the line, in source offsets) in the spliced line's offsets.
+    TextMarks decorations(TextMarks kept) uses alloc {
+        var made = TextMarks {}
+        let i = kept.lineAt(start)
+        return made if i < 0
+        var one = TextMarkLine { start: start, until: laid.until }
+        mapRuns(kept.lines[i].styles.span, to: ref one.styles)
+        mapRuns(kept.lines[i].fills.span, to: ref one.fills)
+        mapRuns(kept.lines[i].lines.span, to: ref one.lines)
+        mapRuns(kept.lines[i].boxes.span, to: ref one.boxes)
+        made.lines.append(move one)
+        return made
+    }
+
+    void mapRuns(ReadOnlySpan<TextMarkRun> from, to ref List<TextMarkRun> made) uses alloc {
+        for r in from {
+            let a = map(r.start, after: true)
+            let b = map(r.until, after: false)
+            made.append(TextMarkRun { start: a, until: b, look: r.look, kind: r.kind }) if b > a
+        }
+    }
+}
+
+/// Sets `v`'s lines with marked text in them, at its selections; none when no input method composes.
+void uiTextPreedit(ref UiTextView v, by dyn ref ITextShaper shaper) uses alloc, console, suspend {
+    v.port.preedit.clear()
+    return if !v.ime.composing
+    let runs = v.ime.runs(v.ed.selections)
+    let segments = v.ime.segments()
+    for line in v.port.first..v.port.past {
+        let k = v.port.indexOf(line)
+        continue if k < 0 || v.port.entries[k].chunked.length > 0
+        let start = v.port.entries[k].start
+        let until = v.port.entries[k].laid.until
+        var here = false
+        for r in runs {
+            here = true if r.at >= start && r.at <= until
+        }
+        continue if !here
+        var bytes = List<u8>()
+        var own = List<TextPreeditRun>()
+        var marks = List<TextPreeditMark>()
+        var chosen = TextSelections {}
+        var at = start
+        for r in runs {
+            continue if r.at < start || r.at > until || r.at < at
+            while at < r.at {
+                bytes.append(v.port.entries[k].bytes[at - start])
+                at += 1
+            }
+            let from = start + bytes.length
+            for b in r.text.bytes {
+                bytes.append(b)
+            }
+            // A selection the commit replaces is not shown beside the text that stands for it.
+            at = r.until < until ? r.until : until
+            own.append(TextPreeditRun { at: r.at, until: at, length: r.text.bytes.length })
+            for s in segments {
+                marks.append(TextPreeditMark { start: from + s.start, until: from + s.until, thick: s.underline == ImeUnderline.thick })
+            }
+            let head = from + r.caret
+            // At its end the caret stays with the marked text, not the letter after it.
+            let Affinity side = r.caret > 0 ? .upstream : .downstream
+            chosen.items.append(Selection { anchor: head, head: head, affinity: side })
+        }
+        while at < until {
+            bytes.append(v.port.entries[k].bytes[at - start])
+            at += 1
+        }
+        let made = TextSelections.lay(bytes.span, at: start, by: v.port.size, for: v.port.tabWidth, through: shaper, family: v.port.family)
+        var rows = TextWrappedLine { start: start, until: start + bytes.length, width: 0.0, rows: List<LaidLine>() }
+        rows = TextWrap.wrap(made, from: bytes.span, at: v.port.width) if v.port.wrap
+        v.port.preedit.append(TextPreeditLine { line: line, start: start, laid: move made, rows: move rows, selections: move chosen,
+                                              runs: move own, marks: move marks })
+    }
+}
+
+/// Scrolls `v` no further than needed to show the primary caret inside its marked text in `band`. The scroll limits
+/// don't know the marked text, so this runs at each frame painted while it is there.
+void uiFollowPreedit(ref UiTextView v, at Rect band) uses alloc {
+    let main = v.ed.selections.primary
+    return if v.port.preedit.length == 0 || main < 0 || main >= v.ed.selections.items.length
+    // The next frame holds the position to its limits again, once the marked text is gone too.
+    v.port.dirty = true
+    let head = v.ed.selections.items[main].head
+    let i = v.port.preeditAt(v.port.preeditLineOf(head))
+    return if i < 0
+    let at = v.port.preedit[i].map(head, after: false)
+    for s in v.port.preedit[i].selections.items {
+        continue if s.head < at
+        let stop = TextStop { offset: s.head, affinity: s.affinity }
+        if !v.port.wrap {
+            let l = TextWrap.copied(v.port.preedit[i].laid)
+            let x = uiTextInset(l.width, by: f64(band.w), rtl: l.baseLevel % 2 == 1, wrap: false) + l.caretX(stop)
+            let w = f64(band.w) - 2.0
+            if x > v.port.inlineOffset + w {
+                v.port.inlineOffset = x - w
+            } else if x < v.port.inlineOffset {
+                v.port.inlineOffset = x
+            }
+            return
+        }
+        let row = v.port.preedit[i].rows.rowOf(stop)
+        for t in v.port.lineTops(0.0) {
+            continue if t.line != v.port.preedit[i].line
+            let below = t.y + f64(row + 1) * v.port.rowHeight - f64(band.h)
+            v.port.anchor.offset += below if below > 0.0
+        }
+        return
+    }
+}
+
+/// Underlines the marked text on row `l`, whose text starts at `left` and whose top is `y`: 1 point, the clause being
+/// converted 2.
+void uiPaintPreedit(ref TvPainter p, for LaidLine l, from ReadOnlySpan<TextPreeditMark> marks, at f64 left, to i32 y) uses alloc {
+    let h = i32(p.rowHeight + 0.5)
+    for m in marks {
+        let thick = m.thick ? 2 : 1
+        var under = y + i32(p.rowHeight * p.look.baseline + 0.5) + 2
+        under = y + h - thick if under > y + h - thick
+        for s in l.paint(from: m.start, until: m.until) {
+            let x0 = i32(left + s.x0)
+            p.tints.append(TvPainter.prim(Rect { x: x0, y: under, w: i32(left + s.x1 + 0.999) - x0, h: thick }, as: p.look.text))
+        }
+    }
+}

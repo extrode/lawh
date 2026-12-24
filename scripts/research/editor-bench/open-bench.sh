@@ -6,9 +6,9 @@
 #       (`vmmap --summary`, "Physical footprint (peak)") and the window titles (AX), to check the file opened. Prints a TSV row per run, appends it to results/open.tsv.
 # use:  open-bench.sh [editor ...]          # editors: vscode zed sublime textedit midad helix lapce (default: all found)
 #       FILES="ts-100k.ts log-10m.log" open-bench.sh midad   # a subset of files (names in $R/files)
-#       R=~/Developer/research/editors (override with R=...). Needs winwait built: swiftc -O winwait.swift -o $R/bench/bin/winwait
+#       R=~/Developer/extrode.com/research/editors (override with R=...). Needs winwait built: swiftc -O winwait.swift -o $R/bench/bin/winwait
 set -uo pipefail
-R="${R:-$HOME/Developer/research/editors}"
+R="${R:-$HOME/Developer/extrode.com/research/editors}"
 F="$R/files"; OUT="$R/bench/results"; mkdir -p "$OUT"
 FILES="${FILES:-ts-100k.ts log-10m.log one-line-1m.json bidi-ar-en.txt emoji.txt big-200m.txt}"
 editors=("$@"); [ ${#editors[@]} -eq 0 ] && editors=(vscode zed sublime textedit midad helix lapce)

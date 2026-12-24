@@ -26,6 +26,12 @@ edit-delete = Delete
 # Accessibility name of the status bar, read by a screen reader when focus is near it. Not drawn; one or two words.
 status-bar-name = Status
 
+## Tab bar
+
+# Accessibility name of a tab whose document has unsaved changes, read by a screen reader; $title is the tab's title.
+# Not drawn; the title and one or two words.
+tab-edited = { $title }, edited
+
 ## Dialog buttons
 
 # Dialog button: accept and close the dialog. Appears at the bottom of a dialog; up to 10 characters.

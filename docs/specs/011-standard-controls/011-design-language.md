@@ -496,7 +496,7 @@ app paints, so the app should keep its edge area clear (a 2 px margin) to hold 3
 
 ### 5.15 Context menu
 Overlay root `.menu` (plan). Parts: `menu` (box), `item`, `check`, `label`, `shortcut`, `submenu-glyph`
-(M3), `separator`. No ring: the highlighted item is the focus.
+(class `chevron`), `separator`. No ring: the highlighted item is the focus.
 
 Box: fill `bg-raised`, 1 px `border-raised`, `radius-lg`, padding `space-2`, min inline size 180, `type-body`.
 Elevation is the border and surface step (section 2), no shadow.
@@ -519,6 +519,13 @@ skipping separators, without wrapping; Return and Space activate; typing selects
 `menuItem` shortcut (`Chord.display`) is `space-6` past the label, at the inline end. RTL: slots mirror: check slot and
 label at the visual right, shortcut at the left, a submenu glyph is `chevron-end` mirrored. A submenu opens toward
 inline-end (visual right in LTR, left in RTL) and flips to inline-start when it would leave the window.
+
+One item of a menu is lit: the highlight is the focus, and the pointer moving over an enabled item takes it. Submenus
+(`submenuItem`, `openSubmenu`): a rest of 200 ms on the item, a press, or the key toward the inline end, Return or Space
+posts `submenu`, and the app opens and fills it. Its first item is level with its parent item, which keeps a `bg-sunken`
+fill (class `open`) while the highlight is in the submenu. The key toward the inline start goes back. Another item of the
+parent menu closes it, but not while the pointer heads for the submenu (300 ms after its last step that way). Escape or an
+outside press closes the whole cascade with one `dismiss`, from the root menu.
 
 ### 5.16 Dialog and alert
 Overlay root `.modal`. Parts: `scrim`, `dialog` (box), `icon` (alert), `title`, `message`, `content`, `actions`.

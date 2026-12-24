@@ -155,7 +155,7 @@ public struct StyleSpan { i64 start; i64 until; i32 look }        // look: ui.te
 public struct TextMark  { i64 start; i64 until; MarkKind kind; i32 look; string text = "" }
 // MarkKind: .highlight (background) | .squiggle (error/warning/info/hint by look) | .underline | .box |
 //           .ghost (text drawn after `start`, not in the text) | .inlay (an inline box holding `text`)
-public struct GutterMark { i64 line; i32 look; string glyph = "" }   // diagnostics, breakpoints, diff bars
+public struct GutterMark { i64 line; i32 look; string glyph = ""; bool isAbove = false }   // diagnostics, breakpoints, diff bars
 public struct FoldRange  { i64 start; i64 until; bool folded }       // lines: [start, until)
 ```
 
@@ -166,7 +166,8 @@ as undo does; null maps them, R9), `ui.decorationsChanged(view, from:, until:)`,
 offset) -> Rect?` (window points; null when not visible), `ui.rangeRects(view, from:, until:)`, `ui.textLook(view,
 name) -> i32`, `ui.setWrap(view, on:)`, `ui.setGutter(view, numbers:, folds:, marks:)`,
 `ui.popover(view, anchor:, content:, kind: .completion | .hover | .signature)` (R33–R35). The frame call is
-`uiFrame(ref ui, to:, through: ref source)`, an overload as for `IRows` and `ICells`.
+`uiFrame(ref ui, to:, through: ref source)`, an overload as for `IRows` and `ICells`. A window that also holds lists or
+grids draws them all with `uiFrame(ref ui, to:, from: ref source, as: ref decorations, through: ref rows, for: ref cells)`.
 
 Events (`control` events, spec 011 R7a, `source` the view; edits are not events but `ITextViewSource.edit` calls):
 `selection` (changed by the user), `command` (a key the view does not take: the app's commands, name
@@ -194,6 +195,12 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   no index of every line's height is needed. Without wrap, rows are uniform and line → y is O(1). With wrap, the
   scroll bar uses an estimate (lines × average rows of laid-out lines) corrected as lines are laid out; an edit or
   a wrap change never moves the anchor line on screen.
+- R4a **Logs.** `ui.textLog(to: parent, by: lines)` is a read-only, wrapping text view that keeps its own text: command
+  or build output. `appendLog` and `appendLogLine` add at its end, in a look if given; past `lines` lines (10,000 by
+  default) the oldest go. Selections and colours stay on their text, and however many appends a frame holds, the view
+  is told once. The last line stays in view while it is in view: scrolling up stops that and the top line then
+  stands still, scrolling back to the end resumes it. Any text view follows its end the same way with
+  `ui.setFollowEnd(view, on: true)`. Escape codes are not read: the app picks looks.
 - R5 **Soft wrap.** Optional per view (`setWrap`). Lines wrap at UAX #14 opportunities (`kit.ui.text.linebreak`)
   at the text width; a wrapped line's rows are laid out with the whole line's bidi levels (Midad's `wrapLine`); a
   resize re-wraps without reshaping (009 R9's two tiers). Lines over 64 KB wrap by chunks (R13).
@@ -214,7 +221,8 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 
 ### Carets and selections
 - R8 **Selection set.** The view holds the live selections: a list of `Selection`, a primary index, kept sorted,
-  merged when they touch or overlap (Midad's `normalized`), every end on a grapheme boundary (L045). When
+  merged when they overlap or a bare caret touches one; two that only touch stay two, so "select all matches" of
+  `ab` in `abab` replaces each (owner, 2026-12-23), every end on a grapheme boundary (L045). When
   selections merge, the primary is the merged selection that contains the old primary. One selection is the common
   case and costs nothing extra; 10 000 selections are supported.
 - R9 **Changes.** `textChanged`'s changes are sorted and non-overlapping in old coordinates (`TextChange`). With
@@ -238,9 +246,13 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   document, page) for each OS convention, applied to every caret; up and down keep a goal x per caret in pixels
   (Midad's `moveVertical`); on a wrapped line Home and End go to the row's edges as the convention says. Bidi: the
   visual or logical walk as the convention says, with affinity and a split caret at run boundaries (spec 015 R's).
+  An app runs any command itself with `uiTextCommand(ref ui, as:, for:, to:, through:)`, and finds an offset on screen
+  with `ui.textBox(view, at:)`, or the offset of the letter at a point with `ui.textOffset(view, at:, by:)`.
 - R11 **Mouse.** Click places the primary caret; ⇧-click extends; double and triple click select word and line
   (spec 006 R3, R4); drag extends by the click's granularity with autoscroll past the edges; ⌥-click adds a caret,
-  ⌥-drag makes a column selection (one selection per row); drag of a selection moves or copies it (`.drop` edit).
+  ⌥-drag adds a column selection (one selection per display row, from the stop nearest the press's x to the stop
+  nearest the pointer's; a caret at the row's end where it is shorter) and ⌥⇧-drag makes one alone, replacing what was
+  selected; both scroll past the edges and pass over a line too long to lay whole (64 KB); drag of a selection moves or copies it (`.drop` edit).
 - R12 **Edits as requests.** Typing, paste, cut, delete and the 006 edit commands become one `TextEditRequest` per
   user action, one `TextEdit` per caret, with the selections before and the proposed after; the source applies
   it, or a changed version of it, and answers with `textChanged`. A refused edit (no `textChanged`) leaves
@@ -304,13 +316,18 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
     changes); AXStringForRange returns the mirrored part of the range (empty when none); AXBoundsForRange an
     estimated rect off screen; AXValue is the mirrored text. Each such answer also queues an `axMiss` event (range
     asked), and the next frame (≤ 1 frame) re-centers the mirror on it, so VoiceOver's next ask there is exact.
-  - Lines are display rows (wrap included), as NSTextView. AXAttributedStringForRange is plain (no misspelling
-    attribute); AXRangeForPosition uses the pushed row rects; AXRangeForIndex is the grapheme; AXStyleRangeForIndex
-    the style span.
+  - Lines are display rows (wrap included), as NSTextView. AXAttributedStringForRange is R19c's; AXRangeForPosition uses the pushed row rects; AXRangeForIndex is the grapheme; AXStyleRangeForIndex
+    R19c's run.
   - Tested on a source over 16 MB (the generated 200 MB): the window, AXStringForRange and AXLineForIndex inside
     (exact) and outside (estimate within the sample interval, then exact after the `axMiss` frame).
   Exact answers everywhere wait for a Bayān way to lend the loop's state to a callback ("Midad fully ready"
   item 18, T20c); what VoiceOver loses until then is listed in the plan.
+- R19c **Text attributes** (asked by Midad). While an assistive app is on, the view pushes how the laid lines are drawn:
+  the text and background colour and the underline of each run of the app's styles, highlights, line backgrounds,
+  underlines and squiggles (`PlatformAxStyle`), and the plain text's colours. Sent only when a run changed.
+  AXAttributedStringForRange carries them as AXForegroundColor, AXBackgroundColor and AXUnderline;
+  AXStyleRangeForIndex is the run at the index. Off screen, text counts as plain: the view asks the app for no more
+  than it draws (L050). A squiggle is not reported as a misspelling, and fonts, bold and boxes are not reported.
 - R19a **Notes.** AXValueChanged after each applied change, AXSelectedTextChanged after each selection change
   (with the AXTextStateChangeType and the selection direction and granularity keys VoiceOver uses to speak
   "word", "line"), focus changes; at most one of each per frame.
@@ -331,6 +348,9 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   selection; squiggles as a wavy underline by look (error, warning, info, hint); underline and box; drawn for
   visible lines only. 460k find matches in a 200 MB file cost the view only the visible ones (`marks` is asked per
   range).
+- R22a **Whole lines** (asked by Midad). A `.line` mark fills every row of the lines it touches with its look's background,
+  from edge to edge, empty lines too: over the current line's tint, under highlights and the selection. The line keeps
+  it through edits until the app answers.
 - R23 **Ghost text.** A `.ghost` mark draws its text after `start` in the ghost look, laid out as part of the row
   (it pushes the rest of the line), not selectable, not in AXValue, copy or the source, skipped by caret moves
   (L048). It may hold line breaks: the extra lines are drawn as rows of the caret's line and move the lines below.
@@ -347,10 +367,16 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 - R26 **Gutter.** On the start side (right in RTL): line numbers (width by digits, Midad's rule), the app's
   `GutterMark`s, the fold column. Clicks post `gutterClick`; a click on a number selects the line (drag selects
   lines).
+  A `GutterMark` (`ITextDecorations.gutter`, asked by Midad) is a bar in its look's color, 3 points wide and 2 before
+  the text, over every row of its line; with `isAbove` a wedge at the line's top edge, for lines removed there. At the
+  text's end the lines asked for include one past the last, whose mark is a wedge under the last line. Marks are asked
+  as styles are (R21), only while the gutter shows, and keep to their line through edits until the app answers. The
+  default sheet has the looks `added`, `changed` and `removed`. A mark's `glyph` and the fold column are not drawn yet.
   Line numbers are a view option, off by default: `ui.setLineNumbers(view, on: true)` (`ui.hasLineNumbers`,
   `ui.gutterWidth`). The gutter is the `gutter` part, at the start edge (mirrored in an RTL view); its width is the
-  digits of the last line's number (at least two) in cells as wide as the font's widest digit, plus 8 points each
-  side. Each logical line's number is drawn on its first wrapped row, flush to the gutter's inner edge less the
+  digits of the last line's number (at least two) in cells as wide as the font's widest digit, plus the part's
+  `padding-inline` (8 points each side in the look; a sheet may set it). The current line's tint runs across the whole
+  view: the gutter, the text and the margin after it. Each logical line's number is drawn on its first wrapped row, flush to the gutter's inner edge less the
   padding, only for the lines in the window, in the gutter part's `color` (the look: `--text-secondary`, the
   secondary label colour). The digits are shaped once per font.
   A press in the gutter (button 0) focuses the view, selects the line under it with its break (Xcode, VS Code), and
@@ -366,11 +392,26 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   `textChanged`: text inserted at or before the start moves it, a removal that swallows the start lands it where the
   removal began. Marks and no numbers: a 16-point gutter. `tooltip` is stored, not shown yet.
   `ui.setFont(view, family:, size:)` sets the font from code over the `text` part's style ("" and 0 keep the style's).
-- R27 **Fold gutter.** From `folds`: a chevron on each foldable range's first line (down when open, side when
-  folded), shown on hover or always (CSS). A click posts `foldToggle`; the app changes its state and calls
-  `decorationsChanged`. A folded range's lines are not drawn: its first line ends in a fold placeholder box
-  (`…`, R24's box) that posts `foldToggle` on click; carets moving down skip the folded lines; a caret the app
-  places inside a fold is drawn on the placeholder. Folds nest. Line → row mapping with folds is O(log folds).
+- R27 **Folds.** `ui.setFolding(view, on: true)` asks the app for its ranges (`ITextDecorations.folds`: lines
+  `[start, until)`, folded or not), once and again after `ui.foldsChanged(view)`, a new `decorationRevision` or a text the
+  app did not describe; in between the view moves them with the edits. The gutter gets a 14-point column after the numbers
+  with a chevron by each range's first line: down when open, to the text's side when folded; always shown. A press on it
+  posts `foldToggle` (`x` the line, 0-based); the app changes its state and calls `ui.foldsChanged`. A folded range's
+  lines after the first are not drawn and take no room. Its first line ends in a placeholder box (`…`) that posts
+  `foldToggle` too. Folds nest: a folded one hides those inside it.
+  - Carets, clicks and page moves pass the hidden lines; a caret the app puts inside a fold stands on the box. A selection
+    over a fold holds, copies and replaces its text; a deletion from beside it takes the line break, not the hidden lines.
+  - Everything the app sees counts the text's own lines: gutter numbers and marks, `gutterClick`, `scrolled`,
+    `ui.textAnchorOf`. AXValue is the whole text; a hidden row's box is the end of the row it is folded behind.
+  - Folding keeps the line at the top in place, or its fold's first line. Line ↔ row is O(log folds), nothing else read.
+  - Not done: a fold column shown on hover only, a caret move or find that opens a fold by itself (the app's to do).
+
+- R27a **Blank rows.** `ui.setGaps(view, to: gaps)` puts `rows` blank rows under line `after` (`-1`: above the first), for
+  texts side by side. Drawn empty: no number, no mark, no selection fill, no caret; a press on one is a press on the line
+  above it. They count in the scroll range, reveals and `ui.scrollOffset`, not in the text, copies or AXValue. The view
+  keeps each under its line through edits; gaps opening above the top line don't move it. In a folded range they are
+  hidden; under its last line they show. A line's gap is rows after its own (`TextScrollAnchor.row`); those above the
+  text are negative rows of line 0. Lookups are O(log gaps).
 
 ### Scrolling
 - R28 **Scroll input.** Wheel (line deltas), trackpad (precise deltas) with the OS's momentum phase forwarded by

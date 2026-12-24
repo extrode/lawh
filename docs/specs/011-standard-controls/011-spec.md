@@ -129,6 +129,8 @@ Menu bar
   scrolls (a scroll over the bar; making a tab active brings it into view). A click selects and posts `tabSelect`,
   the × or a middle click posts `tabClose` (the app removes the tab), a drag moves it and posts `tabMove` (`x` new
   index, `y` old). Order and hit tests are logical, so a right-to-left bar mirrors. ⌘⇧[ and ⌘⇧] are app commands.
+  `setTabEdited(tab, to: true)` marks unsaved changes (asked by Midad): a dot in the ×'s place, the × back on hover, and
+  "edited" in the tab's accessible name.
 
 File context menus (asked by Dalil, 2026-12-20): native entries an app merges into its own drawn menu for files.
 `Platform` gives the data and does the act; the menu, its titles and "Other…"/"Tags…" are the app's. Fake and scripted
@@ -138,13 +140,36 @@ backends write each as a call line and answer from `setFileAnswers`; Windows and
   An app's icon is `ImageFiles.icon(app.path, …)`. `openWith(paths, as: app.path)` opens them with it
   (`openURLs:withApplicationAtURL:configuration:completionHandler:` with no handler: asynchronous, no blocks needed).
 - R24 Share: `share(paths, at: rect)` shows `NSSharingServicePicker` below `rect` (window points) in the content view.
-- R25 Services: `services() -> List<PlatformService>` (name, file types) lists the Services that take files, as the
+- R25 Services: `services() -> List<PlatformService>` (name, file types, send types) lists the Services that take files
+  by type or by name, as the
   pasteboard server lists them (`pbs -dump_pboard`); `performService(name, for: paths)` runs one on a private
   pasteboard of file URLs (`NSPerformService`). Limits: names are the English (`default`) titles, a Service turned off
-  in Keyboard settings may still be listed, and the app filters by the file's type.
+  in Keyboard settings may still be listed. `typeOf(path) -> FileType` (its UTI and all it conforms to) and
+  `PlatformService.takes(type)` say which to offer for a file, as Finder does.
 - R26 Tags: `tags(path)` and `setTags(path, as: tags)` read and write Finder tags (`NSURLTagNamesKey`); the seven
   colours are `PlatformTags.colors()`. `ui.menuTags(to: menu)` adds Finder's row of seven colour dots to a drawn
   menu (named, keyboard reachable as items); picking one posts `menuTag` from the row, `x` the index.
+- R27 Create PDF: `PdfFiles.join(paths, to: path)` writes images and PDFs, in any mix, as one PDF (PDFKit, loaded at the
+  first call). A plain function for a task's work; it fails with `PdfError`, naming the file at fault, and then leaves
+  `path` as it was. macOS only.
+- R28 Content under the title bar (asked by Dalil): with `PlatformOptions.contentUnderTitle` the content fills the window
+  and of the title bar only its buttons show. `Platform.titleBar()` gives the height covered and the buttons' box in
+  window points, all 0 in full screen from the frame drawn for entering it. Nothing up there moves the window but a node
+  marked with `Ui.setWindowDrag`: a press moves it, a double click does what the user set for title bars. Controls and
+  canvases inside keep their presses. macOS only.
+- R29 Image scale (asked by Dalil): `ui.setImageScale(image, to: scale)` sizes an image from its picture, 1 being one
+  picture pixel per screen pixel, over the sheet's size; null returns it to the sheet. In a scroll view the point given
+  (`at:`, `by:`, window points), or the view's middle, stays in place as far as the scroll range lets it, both ways of
+  writing. A label run may be struck through (`LabelSpan.strike`), the line crossing the small letters' middle.
+- R30 Window materials (asked by Dalil): `ui.setMaterial(node, to: .sidebar)` shows the system's sidebar material in place
+  of the node's background, within its clip, and null takes it away. The node has the class `material` while it shows,
+  and grids inside have clear rows and headers. A window that shows no materials keeps the sheet's background. Its
+  corners are square. macOS only.
+- R31 Native context menus (asked by Dalil): `ui.popUpMenu(menu, at: rect, to: ref p)` pops up a `MenuBar`'s entries as the
+  system's own menu under `rect`, with submenus, ticks, disabled items and 16-point pictures, and no shortcuts.
+  `MenuBar.addItem(title, as: id)` gives items no command stands behind. A pick is one `control command <id>`; closing it
+  gives nothing. False where the system has no menus, and the app draws one. The program waits while it is open, so
+  submenus are filled before. macOS only.
 
 Accessibility
 - R11 Accessibility data is modelled as capabilities (toggle, value, range, expand/collapse, selection, position in a

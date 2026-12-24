@@ -11,6 +11,157 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-24
+
+Text input the way the system does it, macOS window features and an editable grid, asked for by Midad and Dalil, and fixes for
+bugs in 0.3.0. If you use `ui.textView` in a native window, take this one: 0.3.0 can lose ⌘C, ⌘X and ⌘V there.
+Lawh now builds with Bayān 0.5.8.
+
+### Fixed
+- Press-and-hold accents in a text view: picking é after holding E left "eé"; it replaces the e now, at every caret, as
+  fields already did. In 0.3.0 too.
+- Growing or shrinking a grid's selection by a row left the old end's rounded corners drawn in the middle of it. In 0.3.0 too.
+- macOS: a drag that leaves the window goes on, and its release outside is told. Before, a selection dragged past the
+  window's edge stopped there, and a button released outside stayed pressed for the program. In 0.3.0 too.
+- Text views in a native window (`uiHandle(ref ui, from:, to:, through:, as:)`): ⌘C, ⌘X, ⌘V and the Edit menu's items
+  now reach the clipboard, a selection held past the edge keeps scrolling, and pointer shapes asked meanwhile are set.
+  They went to an empty stand-in while the native shaper held the platform. Also in 0.3.0; there, call
+  `uiTextClipboard` for these commands.
+- Gutter numbers and marks stood a row off below a line with composed text that had wrapped to more rows.
+- A grid's marquee shows over the rows it selects: it had their colour, and seemed to run under them (patch by Dalil).
+- The first overlay a window opened took room from the root's other children for part of a frame: a grid beside it
+  could get a scroll bar it didn't need, and keep it (found by Midad).
+- A drag that went on after the text changed under the held button could stop the program, in text fields (found by
+  Midad's fuzz) and in a text view's column drags. The press now moves with its text.
+- Publishing the accessibility tree took time with the square of the elements shown; it now grows with their number
+  (macOS; patch by Dalil, whose window with a long list used less than half the CPU per pointer move).
+- A list, grid, text view or scroll view in a modal takes the room the window leaves and scrolls; it ran past the
+  modal's end in a column and squashed the field above it elsewhere. Such a modal stops 8 points from the window's
+  edges, and one placed at the top keeps its place (asked by Dalil).
+- A grid, text view, list, scroll view or column alone in a split view's pane fills it, and a grid in a column takes a
+  share of the room left; they were 2 to 8 points high unless the app's sheet sized them. A grid you give a
+  `block-size` in a `.column` needs `flex-grow: 0` to keep it.
+- With content under the title bar, dragging a button or a tab up there moved the window too.
+- An animated frame change that made a window smaller (zooming back) left it 1 point short of its size.
+- Typing in a large window does about 10% less work: matching style rules are merged, not sorted, for each node, and the
+  accessibility tree is filtered in place.
+- Native menu: ⌘Return ran a ⇧⌘Return item that came first; Return, Esc, arrows and function keys now go to the item with
+  the exact chord. Items on such a key without ⌘ or ⌃ (F5, ⌥Esc) get it in a real window too, as in snapshots (macOS).
+- Split view: a divider hidden by the sheet (`display: none`) takes no room; before, the kit showed it anyway.
+- UI tests failed with `over budget` when the Mac was busy: a handler is now charged its cycles at full speed, not the time
+  they took at a lowered clock (macOS). The limit stays 12 ms. `HandlerBudget.spin(ms)` makes a slow handler for a test.
+- Entering full screen showed the old, small frame in a corner until the animation ended, and leaving showed the wrong
+  lines. The program now draws at the new size first, and the animation uses that frame (macOS).
+- Arabic text: the first letter of a label or line could be cut off, and carets, selections and widths drifted from the letters along a run, by about 3 points in 35 letters (macOS).
+- `Ui.addSheet`: an app breakpoint that sorted before the kit's switched rules at the wrong width, and rules that react to
+  hover or a class on a parent could stop updating.
+- Text view: a caret at a fractional place was a point too wide and covered the next letter; ↑ and ↓ along a wrapped line
+  shaped the whole line at every key; a selection joined to a caret took the caret's direction.
+- A label with an underlined or filled run (`ui.setSpans`) kept old letters on screen when its text changed.
+- An app with a task running took 250 turns a second though nothing happened. It now takes one when something happens, or
+  every 50 ms (`UiLoop.busyTurnMs`) with a `tick`; `busyCapMs` only runs the waiting fibers.
+- A label or a checkbox's inner part made in a removed control's place was still a Tab stop.
+- A node made in a removed canvas's place still counted as a canvas, and a canvas's new size reached the scroll range a
+  frame late.
+
+### Added
+- Grids edit cells in place: `ui.setEditColumn` for renaming as Finder does (Return, F2, a second click, Tab to the next),
+  `ui.setCellEditing` for a sheet of cells. `ui.beginEdits` renames several rows at once, each at its own caret. The app
+  gets `editBegin`, `editChange`, `editCommit`, `editCancel` and `editNext`, reads `ui.editTexts` and refuses a name with
+  `ui.refuseEdit`. Off by default. Spec 017 R21 to R23, R51, R51a (asked by Dalil).
+- Scripts and tests: a drag may end outside the window (`drag:60x80--20x-10`, `mouse-move:` and `mouse-up:` too), `fling:DXxDY@XxY`
+  scrolls on after the fingers lift, `pan:` keeps its phases in a driven window, and a standard menu item's chord (⌘Q, ⌘H,
+  ⌘M) does headless what it does in a window: Quit gives `quitRequest` or `quit`, the others a `menu-role` call line, no `key`.
+- Text views tell an assistive app how text is drawn: the colours and underlines of the app's styles and marks on screen
+  are in the attributed string and the style ranges (macOS). Spec 018 R19c (asked by Midad).
+- `ui.popUpMenu`: the system's own context menu on macOS, from a `MenuBar`'s entries, with submenus, ticks, disabled items
+  and pictures; a pick comes as `control command <id>`. `MenuBar.addItem` adds items no command stands behind. It gives
+  false where the system has no menus. Spec 011 R31 (asked by Dalil).
+- `ui.textLog`: a read-only text view that keeps its own text, for command and build output. `appendLog` and
+  `appendLogLine` add at the end, coloured if asked; the oldest lines go past a limit; the last line stays in view until
+  the user scrolls up. A window whose text views are all logs passes `NoTextSource {}`. `ui.setFollowEnd` does the
+  following alone, for any text view. Spec 018 R4a (asked by Dalil).
+- Blank rows between a text view's lines, or above the first: `ui.setGaps(view, to: [TextGap { after:, rows: }])`, so two
+  texts side by side stay level. No numbers, no carets, and the text is untouched (asked by Midad).
+- Folds in `ui.textView`: `ui.setFolding(view, on: true)`, the app's ranges from `ITextDecorations.folds`, a chevron in
+  the gutter and a `…` box on a folded line, both posting `foldToggle`, and `ui.foldsChanged`. Hidden lines take no room
+  and carets pass them; line numbers, marks, events and accessibility keep the text's own lines (asked by Midad).
+- `MarkKind.line` in `ui.textView`: a mark whose look's background fills every row of the lines it touches, empty ones
+  too (asked by Midad).
+- `ui.setMaterial(node, to: .sidebar)` shows macOS's frosted sidebar behind a node, in place of its background. Where the
+  window can't show it (snapshots, other systems) the sheet's background stays (asked by Dalil).
+- **A spinner in a grid cell**: `CellStyle.busy` draws the three dots in the cell, in place of an empty text or at the
+  end beside one. Only the dots are drawn again at each step, and a cell out of view asks for nothing.
+- `uiFrame(ref ui, to:, as: ref app)` draws lists and grids in one frame when one struct gives both rows and cells; two
+  frames a turn drew, presented and published the accessibility tree twice (reported by Dalil).
+- An ⌥⇧-drag in `ui.textView` selects a rectangle: one selection per display row, and the earlier ones go. An ⌥-drag,
+  which adds columns to them, now goes by display row too on wrapped lines (asked by Midad).
+- `font-family` applies to labels, fields and grids, not only text views: a label with the class `mono` now draws in the
+  system monospaced font, `table.code { font-family: ui-monospace }` sets a whole grid, and a changed family shapes
+  the text again (asked by Dalil, who wrote the label part).
+- `font-weight` is drawn: the default look's buttons (500), strong labels, titles and headings (600) were in the regular
+  weight until now, so their texts are slightly wider. A `font-family` list takes its first installed font, and the
+  system font when none is. `Platform.shapeRun`'s `family` takes both, as in "600 Menlo, monospace"; `ITextShaper` gets
+  the same string.
+- Text view: changed-line bars. `ITextDecorations.gutter` is now asked, for the lines in view, and each `GutterMark` is
+  a bar between the line numbers and the text, or with `isAbove` a wedge where lines were removed; looks `added`,
+  `changed` and `removed` (asked by Midad). It needs the gutter shown (`ui.setLineNumbers`).
+- `LabelSpan.strike`: a line through a run of a label's text (`ui.setSpans`), for an old name (asked by Dalil).
+- `ui.setImageScale(image, to: scale, at: x, by: y)` and `ui.imageScale(image)`: image zoom. At 1 one picture pixel is
+  one screen pixel; in a scroll view the point given, or the view's middle, stays in place; null gives the image back
+  to the sheet (asked by Dalil).
+- **Two-finger swipe between pages** (asked by Dalil): `EventKind.swipe` now also comes for macOS's default "Swipe
+  between pages: scroll with two fingers", when nothing under the pointer scrolled sideways by it; it comes from
+  `Ui.handle` or `uiHandle` as the fingers lift, and only while the user has the setting on. **Changed:** its `x`, `y` are
+  now the pointer (`x` was -1 or 1): read the direction from `key`, `left` for Back. A `scroll` event says where in the
+  gesture it is (`PlatformEvent.phase`). Headless step `pan:DXxDY@XxY`.
+- `ui.setSplitPosition(split, to:)` puts a split view's divider at a position in points, also before the first frame.
+- Content under the title bar (macOS): `PlatformOptions.contentUnderTitle`; `Platform.titleBar()` gives the height covered and
+  the box of the window's buttons, all 0 in full screen; `ui.setWindowDrag(node)` moves the window from a node, and a double
+  click does what the user set for title bars. Controls in it keep their presses. Demo: `demo/title-bar/`.
+- `table::part(cursor)` sets how a row grid marks its active row while it is not selected: a fill, a width per side
+  (`border-inline-start-width: 3px` alone makes a bar), a color and corners. The default is a frame 1 point wide, as Retina
+  screens showed before, and now light enough to see in dark mode.
+- Input methods show the text they compose, underlined at every caret, in text fields and text views, and open their
+  candidates at the caret; so do dead keys, press-and-hold accents and the emoji picker (macOS). An app that draws its own
+  text tells the place with `Platform.setTextCaret`, gets `marked` events, and drops marked text with `Platform.endComposing`.
+- `textInput.textview::part(gutter) { padding-inline: … }` sets the space around line numbers, and the current line's tint
+  now covers the gutter and the margin after the text.
+- One `uiFrame(ref ui, to:, from: source, as: decorations, through: rows, for: cells)` draws text views, lists and grids in
+  the same window; `NoTextDecorations`, `NoRows` and `NoCells` stand in for a kind it has none of.
+- `uiTextCommand(ref ui, as: .moveToBeginningOfLine, for: view, to: ref p, through: ref source)` runs any `EditCommand` in
+  a text view, for an app's own keys, menu or palette.
+- `ui.textBox(view, at: offset)`: where a place in a text view is on screen, and its row's direction, for completions or a
+  hover card.
+- `ui.textOffset(view, at: x, by: y)`: the other way round, the place of the letter under a point; null off the text.
+- macOS: changing the window's title, its unsaved mark or a menu item's state no longer keeps memory each time, and a menu
+  bar set again builds only the menu that changed, or none.
+- `ui.setTabWidth(view, to: 2)` sets a text view's tab width, 1 to 16 spaces.
+- `ui.setPointer(node, to: .hand)` shows a pointer shape over a node; `PointerShape.hand` is new.
+- `Platform.chooseFile(save: false, folders: true)` lets the open panel take folders too.
+- Windows: the whole headless suite builds and passes, and runs before every release (`scripts/windows-check.sh`). Safe
+  saving (`kit.io.save`) works there: links are followed, and a replaced file keeps its attributes, access list and
+  creation date. `Files.sameVolume` compares real volumes.
+- `ui.setTabEdited(tab, to: true)` marks a tab with unsaved changes: a dot where the × is, until the pointer is on the tab,
+  and "edited" for VoiceOver. `ui.tabEdited(tab)` reads it.
+- Submenus in drawn menus: `ui.submenuItem(text, to: menu)` posts `submenu` when its menu is wanted, and
+  `ui.openSubmenu(for: item)` opens it beside the item for the app to fill. Hover, →, ← and Return work as in macOS menus,
+  mirrored right to left.
+- `Platform.typeOf(path)` gives a file's type and all it conforms to (macOS). `Platform.services()` now also lists services
+  that take file names, such as Send File To Bluetooth Device, and `PlatformService.takes(type)` says which to offer.
+- `PdfFiles.join(paths, to: path)` joins images and PDFs into one PDF, as Finder's Create PDF does (macOS).
+- Docs: a task's big result, returned in an `Arc`, reaches the UI thread without a copy (`TaskDone`).
+
+### Changed
+- **Breaking:** Lawh builds with Bayān 0.5.8. The driver's `IHost` is now `IDriverHost`: 0.5.8 has a built-in `IHost`.
+- Text view: two selections that only touch stay two, so replacing every `ab` in `abab` replaces each. A caret touching a
+  selection still joins it.
+- Text view: with wrap on, Home, End, ⌘← and ⌘→ go to the ends of the row on screen, not of the whole line.
+- In a drawn menu the pointer moves the highlight, so only one item is ever lit (it was one for the pointer and one for the
+  keyboard).
+- `ITextDecorations` methods may read the disk (`uses fs`), so an editor can mark find matches in a file it does not hold
+  in memory, in the same frame.
+
 ## [0.3.0] — 2026-12-23
 
 0.3.0 is about the text view and daily use. An editor can now highlight, scroll, copy huge selections and show find

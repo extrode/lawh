@@ -1,5 +1,4 @@
 # Previous Task
 
-T20b, the macOS side of the text view's accessibility: built, and `scripts/ax-text-check-macos.sh` passes on small and
-200 MB text. Left: the owner's VoiceOver session against TextEdit (018 spec, "Hands-on" 2). With it went
-`MenuBar.addFullScreen()` (Midad) and `ui.setRowIcons` (Dalil).
+The 0.3 table (`docs/plans/2026-12-20-012-path-to-1-0.md`): rename in the grid, one row or many (spec 017 T22, T22a), was the
+last large item. Open there: recent items (no app waits for them), CSS text at run time (the constitution, the owner decides).

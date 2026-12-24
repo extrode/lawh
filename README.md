@@ -2,8 +2,8 @@
 
 **A native UI kit for [Bayān](https://github.com/ikhbat-org/bayan), built for Arabic as much as English.**
 
-[![version](https://img.shields.io/badge/version-0.3.0-blue)](CHANGELOG.md)
-[![Bayān](https://img.shields.io/badge/Bay%C4%81n-v0.5.7-6f42c1)](https://github.com/ikhbat-org/bayan)
+[![version](https://img.shields.io/badge/version-0.3.1-blue)](CHANGELOG.md)
+[![Bayān](https://img.shields.io/badge/Bay%C4%81n-v0.5.8-6f42c1)](https://github.com/ikhbat-org/bayan)
 [![platform](https://img.shields.io/badge/platform-macOS-lightgrey)](#status)
 [![license](https://img.shields.io/badge/license-ISL--NC%201.2-orange)](LICENSE.md)
 
@@ -25,42 +25,41 @@ file browser are built on it.
 - **Controls**: buttons, checkbox, text field and area, a 100k-row list, a data grid, a text view, scroll and split
   views, tabs, menus, tooltips, progress, canvas, overlays, open and save panels, and alerts.
 - **Linux**: the library and its headless tests build and pass. No window opens there yet.
-- **Windows**: the core of the library builds and its tests mostly pass; file saving and the app driver do not build
-  there yet, and no window opens.
+- **Windows**: the library and its headless tests build and pass. No window opens there yet.
 
 ## Status
 
-The version in this tree is 0.3.0, released 2026-12-23; builds print it and a build id (`--version`).
+The version in this tree is 0.3.1, released 2026-12-24; builds print it and a build id (`--version`).
 
 > [!WARNING]
-> 0.3.0 is a **macOS developer preview**. The API can change in any 0.x release; the data grid and text view in
+> 0.3.1 is a **macOS developer preview**. The API can change in any 0.x release; the data grid and text view in
 > particular are new.
 
 | | |
 |---|---|
-| Version | 0.3.0 |
-| Bayān | v0.5.7 (pinned) |
+| Version | 0.3.1 |
+| Bayān | v0.5.8 (pinned) |
 | Native window | macOS |
-| Headless build and tests | macOS, Linux (Windows: partly) |
+| Headless build and tests | macOS, Linux, Windows |
 
 Shipped changes are in [CHANGELOG.md](CHANGELOG.md).
 
-### In 0.3.0
+### In 0.3.1
 
-- Text view for editors: syntax colors, find highlights, underlines and squiggles; scroll bars, sideways scroll and
-  scrolling while a selection drag is held past an edge; copy and paste of any length in pieces.
-- Files opened from Finder, Open With, the Dock or `open -a` reach the app, and a save can keep a file's permissions,
-  Finder tags and creation date.
-- Data grid: icon view with images, group headers that stick, sorting keys built from the app's cells, a drag zone on
-  the drawn name.
-- VoiceOver for the grid (rows, cells, columns) and for text an app draws itself (`AxLines`).
-- Labels cut with an ellipsis (end or middle) or with styled runs; fields that scroll to their caret; more than one
-  shortcut per command; keypad key names; a Help menu.
-- An app's own compiled CSS on top of the kit's (`Ui.addSheet`).
+- Text you compose (Japanese, Chinese, accents) shows in place, in fields and text views.
+- Text view: folds, blank rows between lines, rectangular selection, changed-line bars, a scrolling log (`ui.textLog`),
+  fonts and weights, and copy and paste in native windows, which 0.3.0 could lose.
+- Data grid: names edited in place, many rows at once; a spinner in a cell; a cursor drawn from the style sheet.
+- macOS windows: content under the title bar, the frosted sidebar, the system's context menus, two-finger swipe,
+  submenus in drawn menus.
+- The headless test suite passes on Windows, and runs there before every release.
+
+Since 0.3.0: files opened from Finder and safe saving, icon view and group headers, VoiceOver for grids and app-drawn
+text, labels with styled runs, an app's own compiled CSS.
 
 Earlier: the data grid, drag and drop, native menus, tab bar, window modes, tasks and the UI test kit (0.2.0).
 
-### Not in 0.3.0
+### Not in 0.3.1
 
 - Exact VoiceOver answers in `ui.textView` past the 1 MB around the view (they come a frame later). Ghost text and inlays.
 - Native menus on Windows and GTK, sheets, GPU back end, Windows UIA, native Linux and Windows windows: later.
@@ -69,7 +68,7 @@ Earlier: the data grid, drag and drop, native menus, tab bar, window modes, task
 
 ```sh
 git clone https://github.com/extrode/lawh && cd lawh
-export BAYAN=$(bash scripts/install-bayan.sh)   # downloads Bayān v0.5.7 into tmp/bayan/, checks its hash
+export BAYAN=$(bash scripts/install-bayan.sh)   # downloads Bayān v0.5.8 into tmp/bayan/, checks its hash
 bash scripts/gallery-macos.sh                   # every control, with a live language switch
 ```
 
@@ -88,10 +87,10 @@ Add Lawh to your app's `package.byn`:
 ```swift
 Package {
     name: "local/hello",
-    version: "0.3.0",
+    version: "0.3.1",
     edition: 2027,
     kind: .app,
-    deps: [Dep { name: "local/lawh", path: "../lawh" }],   // add rev: "v0.3.0" to pin a release
+    deps: [Dep { name: "local/lawh", path: "../lawh" }],   // add rev: "v0.3.1" to pin a release
 }
 ```
 

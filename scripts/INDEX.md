@@ -87,8 +87,8 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/research/editor-bench/web/cm6-entry.js` | CodeMirror 6 harness: opens ?file=<name> from ./files, exposes window.bench() for web-bench.mjs. |
 | `scripts/research/editor-bench/word-index.sh` | build and run the word-index bench (word-index/word-index.c, docs/architecture/017) on the research files. |
 | `scripts/research/grid-bench/native-bench.sh` | data grid research (docs/architecture/015): builds and benches the native candidates in |
-| `scripts/research/grid-bench/web-bench.mjs` | data grid research (docs/architecture/015): benches each web grid under ~/Developer/research/grids/<name>/ in |
-| `scripts/research/grid-bench/web-serve.sh` | data grid research (docs/architecture/015): builds every web candidate in ~/Developer/research/grids for |
+| `scripts/research/grid-bench/web-bench.mjs` | data grid research (docs/architecture/015): benches each web grid under ~/Developer/extrode.com/research/grids/<name>/ in |
+| `scripts/research/grid-bench/web-serve.sh` | data grid research (docs/architecture/015): builds every web candidate in ~/Developer/extrode.com/research/grids for |
 | `scripts/screen-stop.sh` | stop a screen run: the with-screen.sh job holding /tmp/screen-runner.lock, any other with-screen.sh, every |
 | `scripts/site-build.mjs` | build the website (lawh.extrode.com) from site/content/ into an output directory, default dist/site/. |
 | `scripts/site-build.sh` | build the website (lawh.extrode.com) from site/ into dist/site/, then check every internal link. |
@@ -104,3 +104,4 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/ui-fuzz-macos.py` | ui-fuzz-macos.py [runs] (default 50): drives the caret demo's real window with seeded random scripts (keys and typed text, |
 | `scripts/ui-fuzz-replay-macos.sh` | spec 014 A6, the native half: replays a gallery fuzz line (the `replay:` tests/ui-fuzz.test.byn prints; by |
 | `scripts/with-screen.sh` | run a command that needs the screen (native gates, GUI benches, real mouse or keys) while holding a machine-wide |
+| `scripts/windows-check.sh` | run the full `bayan test` on a Windows x64 host over ssh. Copies this tree's files (tracked, and new ones git does |

@@ -12,7 +12,7 @@ Rules for this file:
   the version in the heading.
 - Learned a gotcha? Append one line to the right section.
 
-## 1. Bayān 0.5.7: language and compiler (verified on 0.5.7; cap 38)
+## 1. Bayān 0.5.8: language and compiler (verified on 0.5.8; cap 38)
 
 - Reserved, never a name, local, field, enum case or label:
   `checked out move select fail fails in with context byte long model`.
@@ -77,6 +77,8 @@ Rules for this file:
   call (`f(g())`): bind it w/ `let` first.
 - Missing: `List.insert` (append & swap), `List<u8> == List<u8>` (BYN2208), `string.split` (walk `.bytes`), channel
   `tryReceive`/`trySend` (sender bumps an `Arc(Atomic(i64))` count). `string` ≠ `Symbol` (`Symbol.intern`, BYN2832).
+- A channel copies its item on both sides (100k strings: 1.2 ms in, 1.9 ms out), and nothing moves out of a `Mutex`
+  (BYN3002). Send big results as `Arc(move value)`: only the handle crosses.
 - Per-OS code: `extern c` blocks in a file-level `comptime if Target.os is .macos`; callers' bodies in a statement-level
   one w/ an `else` stub on every target (BYN2902 names `wasm32`). `@link(os:)` alone still emits the externs.
 - In a `comptime if` branch: no `public` type, const or method (BYN2006/2902; give a per-OS value as a fn), no stub
@@ -84,6 +86,8 @@ Rules for this file:
 - `extern c` takes C types (`c_uchar`, not `u8`: BYN2881); compare `c_long`/`c_ulong` after `i64(…)` (BYN2883); crossing
   structs need `@cLayout`; data symbol = `c_void* name` (no `@cName`); no pointer out of the block (BYN1067: use `i64`).
 - A `///` doc comment w/ ``` fences compiles as code: describe API use inline.
+- `close()` on a `Sender` read by `if let` from a field, then dropping the field: "channel sender dropped twice"
+  (0.5.8). Keep it in a `List`: `links[0].report.close()`, then `links.clear()`.
 
 ## 2. Build, test, goldens (cap 22)
 
@@ -121,11 +125,12 @@ Rules for this file:
 - Fake-host scripts: Return is `text:0a`, Space `text:20`; `return` alone is no chord, only w/ ⌃⌥⌘. A view drawn w/
   `FakeTextShaper` leaves no glyph runs in `UiTest.frames`: use `uiFrame(from:)` / `uiHandle(through:, as:)`.
 - Never assert on time: bound cost w/ an operation count on hostile inputs (`boundaryCost`, `Table.steps`). Budget spans
-  use thread CPU (`HandlerBudget.cpuNow()`): at load 30–70 a 4 ms frame reads 50–90 ms wall.
+  use `HandlerBudget.charged`: at load 30–70 a 4 ms frame reads 50–90 ms wall, and CPU time grows as the clock drops.
 - `bayan format --input-forms` (pin bumps, old branches) skips text that generators emit: fix their literals, run every
   freshness check; `rg 'const [^ "]+: [^ "=]+ = ' tools` finds leftovers.
 - A cancelled `CancelSource` reports cancelled even inside `shield` (seen on 0.5.3): to test a generation check, let the
   older job finish before starting the newer one.
+- `UiTest: over budget` on Windows: check `--jobs` first. Bayān 0.5.8 runs tests in parallel there; `--jobs 1` is ours.
 
 ## 3. Native truth (cap 15)
 
@@ -135,8 +140,10 @@ Rules for this file:
   (~30 s) & `md5`-ing its snapshot. A golden that differs while window & snapshot agree was missed.
 - Run every screen-needing command via `bash scripts/with-screen.sh [--watching] <cmd>` (machine-wide lock; `--watching`
   keeps windows off-screen). Bare, ui-check-macos.sh opens windows on the owner's screen.
-- Display asleep or screen locked → scaled clicks (`61.1 10.9` for `100 60`), "no line from the app in ~4500 ms". Check
-  `pmset -g assertions`, `pmset -g log | grep "Display is turned"` & the lock; wrap in `caffeinate -dimsu`.
+- Display asleep or screen locked → scaled clicks (`61.1 10.9` for `100 60`), every check unmet from one test on. `with-screen.sh`
+  exits 4 when it happened mid-run; `caffeinate` does not stop a lock. A driver timeout names the tree it read.
+- JXA: a CF dictionary needs `ObjC.castRefToObject` before `deepUnwrap`, or every key reads undefined (the lock check always said
+  unlocked). `driver-check` failing every case with `no window` means a locked screen.
 - AXWindows omits windows on other Spaces: "0 nodes" in a driver timeout = someone switched desktops mid-run. Off-screen
   windows join all Spaces for this. Switches: `log show`, process Dock, "finished animating".
 - Release gates run the suite with `LAWH_OFFSCREEN` set: before a release, run it once under `with-screen.sh --watching`, not only bare.

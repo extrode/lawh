@@ -100,6 +100,51 @@ public struct TextPaint {
         return caret
     }
 
+    /// Where `stop` is in `band`, and its row's direction; null when no row on screen holds it.
+    static TextOffsetBox? box(TextViewport viewport, for TextStop stop, as TextLook look, at Rect band) uses alloc {
+        var p = TvPainter.make(look, at: band, focused: true, caretOn: true)
+        p.onlyCarets = true
+        p.asking = true
+        var one = TextSelections {}
+        one.items.append(Selection { anchor: stop.offset, head: stop.offset, affinity: stop.affinity })
+        let none = List<TextSquiggle>()
+        let marks = TextMarks {}
+        let looks = TextLooks {}
+        p.walk(from: viewport, for: one, through: none.span, by: marks, as: looks)
+        return null if p.edges.length == 0
+        return p.edges[stop.affinity == .upstream ? 0 : p.edges.length - 1]
+    }
+
+    /// The start of the letter drawn at window point `point`; null off the letters.
+    static i64? offset(TextViewport viewport, at PlatformPoint point, as TextLook look, by Rect band) uses alloc {
+        return null if point.x < f64(band.x) || point.x >= f64(band.x + band.w) || point.y < f64(band.y) || point.y >= f64(band.y + band.h)
+        var p = TvPainter.make(look, at: band, focused: true, caretOn: false)
+        p.onlyCarets = true
+        p.asking = true
+        p.probe = point
+        let one = TextSelections {}
+        let none = List<TextSquiggle>()
+        let marks = TextMarks {}
+        let looks = TextLooks {}
+        p.walk(from: viewport, for: one, through: none.span, by: marks, as: looks)
+        return p.under
+    }
+
+    /// The start of the line whose fold placeholder is at window point `point`; -1 off them.
+    static i64 foldAt(TextViewport viewport, at PlatformPoint point, as TextLook look, by Rect band) uses alloc {
+        return -1 if point.x < f64(band.x) || point.x >= f64(band.x + band.w) || point.y < f64(band.y) || point.y >= f64(band.y + band.h)
+        var p = TvPainter.make(look, at: band, focused: true, caretOn: false)
+        p.onlyCarets = true
+        p.asking = true
+        p.probe = point
+        let one = TextSelections {}
+        let none = List<TextSquiggle>()
+        let marks = TextMarks {}
+        let looks = TextLooks {}
+        p.walk(from: viewport, for: one, through: none.span, by: marks, as: looks)
+        return p.foldHit
+    }
+
     /// The damage of a paint-only change from `old` to `now` prims (L043): the rect of every prim in one list and not
     /// the other (same rect and fill), in order, old first.
     public static List<Rect> damage(from ReadOnlySpan<RectPrim> old, to ReadOnlySpan<RectPrim> now) uses alloc {
@@ -153,6 +198,14 @@ public struct TextPaint {
     }
 }
 
+/// Where an offset of a text view is on screen (`ui.textBox`).
+public struct TextOffsetBox {
+    /// The edge between the letters beside it, in window points: no width, as tall as the row.
+    public PlatformRect rect
+    /// Whether its row reads right to left.
+    public bool rtl = false
+}
+
 /// The prims built over the visible rows.
 struct TvPainter {
     TextLook look
@@ -171,6 +224,20 @@ struct TvPainter {
     List<PathPrim> paths = List<PathPrim>()
     List<GlyphRun> runs = List<GlyphRun>()
     List<RectPrim> carets = List<RectPrim>()
+    /// Each caret's place between its letters, and its row's direction; kept with `onlyCarets`.
+    List<TextOffsetBox> edges = List<TextOffsetBox>()
+    /// The selections given are offsets asked about (`TextPaint.box`), not carets: marked text has no caret then.
+    bool asking = false
+    /// The window point asked about (`TextPaint.offset`), and the start of the letter found there.
+    PlatformPoint? probe = null
+    i64? under = null
+    /// The line being painted has lines folded behind it: its text's start and end, and the first offset past the fold;
+    /// the end is -1 for any other line.
+    i64 foldStart = 0
+    i64 foldEnd = -1
+    i64 foldPast = 0
+    /// The start of the line whose placeholder is at `probe`; -1 for none.
+    i64 foldHit = -1
 
     static TvPainter make(TextLook look, at Rect band, bool focused, bool caretOn) uses alloc {
         return TvPainter { look: look, band: band, focused: focused, caretOn: caretOn }
@@ -184,12 +251,19 @@ struct TvPainter {
         let rh = v.rowHeight
         let top = f64(band.y)
         if !v.wrap {
+            let own = v.anchorRow()
             for line in v.first..v.past {
                 let k = v.indexOf(line)
                 continue if k < 0
-                let y = top + f64(line - v.anchor.line) * rh - v.anchor.offset
+                let y = top + f64(line + v.gaps.before(line) - own) * rh - v.anchor.offset
+                enter(v, at: k)
                 if v.entries[k].chunked.length > 0 {
                     longLine(v.entries[k].chunked[0], at: y, for: sel, through: squiggles, by: deco, as: looks)
+                    continue
+                }
+                let i = v.preeditAt(line)
+                if i >= 0 {
+                    let _ = preeditLine(v, at: i, from: y, for: sel, by: deco, as: looks)
                     continue
                 }
                 row(v.entries[k].laid, at: y, for: sel, through: squiggles, from: v.entries[k].rows, by: -1, to: deco, as: looks)
@@ -200,14 +274,14 @@ struct TvPainter {
             for line in v.anchor.line..v.past {
                 let k = v.indexOf(line)
                 continue if k < 0
-                y = wrappedLine(v, at: k, from: y, for: sel, through: squiggles, by: deco, as: looks)
+                y = wrappedLine(v, at: k, from: y, for: sel, through: squiggles, by: deco, as: looks) + f64(v.gaps.after(line)) * rh
             }
             var up = top - f64(v.anchor.row) * rh - v.anchor.offset
             var line = v.anchor.line - 1
             while line >= v.first {
                 let k = v.indexOf(line)
                 break if k < 0
-                let n = v.rowsAt(k)
+                let n = v.shownRows(line, at: k) + v.gaps.after(line)
                 up -= f64(n) * rh
                 let _ = wrappedLine(v, at: k, from: up, for: sel, through: squiggles, by: deco, as: looks)
                 line -= 1
@@ -221,12 +295,42 @@ struct TvPainter {
         }
     }
 
+    /// Takes what is folded behind entry `k`, about to be painted.
+    void enter(ref this, TextViewport v, at i64 k) {
+        foldEnd = v.foldEnd(k)
+        return if foldEnd < 0
+        foldStart = v.entries[k].start
+        // An offset at the text's very end is in the fold that reaches it.
+        let isLast = v.folds.shutAt(v.folds.real(v.entries[k].line)) >= v.folds.total
+        foldPast = v.entries[k].next + (isLast ? 1 : 0)
+    }
+
+    /// The placeholder's box after a folded line's last row `l`, whose left end is at `left` and top at `y`.
+    Rect foldBox(ref this, LaidLine l, at f64 left, by f64 y) {
+        let h = i32(rowHeight * 0.6 + 0.5)
+        let x = l.baseLevel % 2 == 1 ? left - 22.0 : left + l.width + 4.0
+        return Rect { x: i32(x + 0.5), y: i32(y + 0.5) + (i32(rowHeight + 0.5) - h) / 2, w: 18, h: h }
+    }
+
+    /// Paints the placeholder: a quiet box with three dots.
+    void placeholder(ref this, Rect b) uses alloc {
+        let t = look.text
+        fills.append(RectPrim { rect: b, fill: Rgba { r: t.r, g: t.g, b: t.b, a: 32 }, radius: 3, borderWidth: 0, border: TextPaint.clear() })
+        for i in 0..3 {
+            let dot = Rect { x: b.x + 4 + i32(i) * 4, y: b.y + b.h / 2 - 1, w: 2, h: 2 }
+            fills.append(RectPrim { rect: dot, fill: Rgba { r: t.r, g: t.g, b: t.b, a: 170 }, radius: 1, borderWidth: 0, border: TextPaint.clear() })
+        }
+    }
+
     /// Paints wrapped line `k` from `y`; the y below it.
     f64 wrappedLine(ref this, TextViewport v, at i64 k, from f64 y, for TextSelections sel, through ReadOnlySpan<TextSquiggle> squiggles, by TextMarks deco, as TextLooks looks) uses alloc {
+        enter(v, at: k)
         if v.entries[k].chunked.length > 0 {
             longLine(v.entries[k].chunked[0], at: y, for: sel, through: squiggles, by: deco, as: looks)
             return y + f64(v.rowsAt(k)) * rowHeight
         }
+        let i = v.preeditAt(v.entries[k].line)
+        return y + f64(preeditLine(v, at: i, from: y, for: sel, by: deco, as: looks)) * rowHeight if i >= 0
         let n = v.entries[k].rows.count
         if n == 0 {
             row(v.entries[k].laid, at: y, for: sel, through: squiggles, from: v.entries[k].rows, by: -1, to: deco, as: looks)
@@ -236,6 +340,44 @@ struct TvPainter {
             row(v.entries[k].rows.rows[r], at: y + f64(r) * rowHeight, for: sel, through: squiggles, from: v.entries[k].rows, by: r, to: deco, as: looks)
         }
         return y + f64(n) * rowHeight
+    }
+
+    /// Paints line `i` of the lines with marked text from `y`; the rows it took.
+    i64 preeditLine(ref this, TextViewport v, at i64 i, from f64 y, for TextSelections sel, by TextMarks deco, as TextLooks looks) uses alloc {
+        let none = List<TextSquiggle>()
+        let marks = v.preedit[i].decorations(deco)
+        var asked = TextSelections {}
+        if asking {
+            for s in sel.items {
+                continue if s.head < v.preedit[i].start || s.head > v.entries[v.indexOf(v.preedit[i].line)].laid.until
+                let at = v.preedit[i].map(s.head, after: false)
+                asked.items.append(Selection { anchor: at, head: at, affinity: s.affinity })
+            }
+        }
+        let n = v.preedit[i].rowCount
+        // The spliced line has offsets of its own, longer by the marked text.
+        foldEnd = v.preedit[i].laid.until if foldEnd >= 0
+        foldPast = foldEnd
+        let wrapped = v.preedit[i].rows.count > 0
+        for r in 0..n {
+            let top = y + f64(r) * rowHeight
+            let l = wrapped ? TextWrap.copied(v.preedit[i].rows.rows[r]) : TextWrap.copied(v.preedit[i].laid)
+            let by = wrapped ? r : i64(-1)
+            if asking {
+                row(l, at: top, for: asked, through: none.span, from: v.preedit[i].rows, by: by, to: marks, as: looks)
+            } else {
+                row(l, at: top, for: v.preedit[i].selections, through: none.span, from: v.preedit[i].rows, by: by, to: marks, as: looks)
+            }
+            if let o = under {
+                // Found in the spliced line: back to the source, where marked text has no place.
+                under = v.preedit[i].unmap(o)
+                return n
+            }
+            continue if onlyCarets || top + rowHeight <= f64(band.y) || top >= f64(band.y + band.h)
+            let left = f64(band.x) + uiTextInset(l.width, by: f64(band.w), rtl: l.baseLevel % 2 == 1, wrap: wrapped) - shiftX
+            uiPaintPreedit(ref this, for: l, from: v.preedit[i].marks.span, at: left, to: i32(top))
+        }
+        return n
     }
 
     /// Paints the shaped chunks of a long line (T9) whose first row is at `y`: side by side, or with wrap each chunk's
@@ -264,6 +406,23 @@ struct TvPainter {
         let left = f64(band.x) + (chunkX ?? own) - shiftX
         let y0 = i32(y)
         let h = i32(rowHeight + 0.5)
+        let folded = foldEnd >= 0 && l.until == foldEnd && (r < 0 || r == wrapped.count - 1)
+        let box = folded ? foldBox(l, at: left, by: y) : Rect { x: 0, y: 0, w: 0, h: 0 }
+        if folded {
+            for s in sel.items {
+                continue if s.head <= foldEnd || s.head >= foldPast
+                // A caret the app put inside the fold stands on the placeholder's far edge.
+                let rtl = l.baseLevel % 2 == 1
+                let x = rtl ? box.x - 1 : box.x + box.w - 1
+                if focused && !onlyCarets {
+                    tints.append(TvPainter.prim(Rect { x: band.x, y: y0, w: band.w, h: h }, as: look.currentLine))
+                }
+                if focused && caretOn {
+                    carets.append(TvPainter.prim(Rect { x: x, y: y0, w: i32(look.caretWidth + 0.5), h: h }, as: look.caret))
+                    edges.append(TextOffsetBox { rect: PlatformRect { x: f64(x), y: y, w: 0.0, h: rowHeight }, rtl: rtl }) if onlyCarets
+                }
+            }
+        }
         for s in sel.items {
             let stop = TextStop { offset: s.head, affinity: s.affinity }
             continue unless TvPainter.onRow(l, at: stop, from: wrapped, by: r)
@@ -272,13 +431,27 @@ struct TvPainter {
             }
             if focused && caretOn {
                 let span = l.caretSpan(stop, by: look.caretWidth)
-                let x0 = i32(left + span.x0)
-                let x1 = i32(left + span.x1 + 0.999)
+                // The start is rounded and the width kept: a caret between two points must not grow over a letter.
+                let x0 = i32(left + span.x0 + 0.5)
+                let x1 = x0 + i32(span.x1 - span.x0 + 0.999)
                 carets.append(TvPainter.prim(Rect { x: x0, y: y0, w: x1 - x0, h: h }, as: look.caret))
+                edges.append(TextOffsetBox { rect: PlatformRect { x: left + l.caretX(stop), y: y, w: 0.0, h: rowHeight }, rtl: l.baseLevel % 2 == 1 }) if onlyCarets
+            }
+        }
+        if let at = probe {
+            if at.y >= y && at.y < y + rowHeight {
+                foldHit = foldStart if folded && at.x >= f64(box.x) && at.x < f64(box.x + box.w)
+                let hit = l.locate(at.x - left)
+                if hit.cluster >= 0 && hit.cluster < l.clusters.length {
+                    let c = l.clusters[hit.cluster]
+                    let x = at.x - left - c.x
+                    under = c.start if x >= 0.0 && x < c.advance
+                }
             }
         }
         return if onlyCarets
         uiPaintRowMarks(ref this, for: l, from: deco, by: looks, at: left, to: y0)
+        placeholder(box) if folded
         let selColor = focused ? look.selection : look.selectionUnfocused
         for s in sel.items {
             let lo = TextSelections.low(s)

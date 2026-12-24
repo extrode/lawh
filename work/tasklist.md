@@ -73,7 +73,7 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   it has `UiTest`s and a `scripts/ui-check-macos.sh` case, and its strings come from a catalog
 - [ ] P6 First Lawh release tag for Midad's `rev` pin — done when: the user tags `main` (user's call)
 - [ ] P7 Windows platform layer (milestone 1, Windows first) — done when: a spec is approved; needs FFI on Windows
-- [ ] P8 macOS callback backend (drawRect, NSTextInputClient, AX pull, zero idle) — plan: `docs/plans/2026-12-11-006-callback-backend.md` — done when: its steps 3-7 land; live-resize redraw waits for a Bayān context pointer
+- [ ] P8 macOS callback backend (drawRect, NSTextInputClient, AX pull, zero idle) — plan: `docs/plans/2026-12-11-006-callback-backend.md` — done when: its steps 3-7 land (input methods: `feat/native-ime`, by decision 019, hands-on check open); live-resize redraw waits for a Bayān context pointer
   - 2026-12-16 step 1 (headless marked text) merged: `EventKind.marked` (`marked <hex> sel <s> <n>`), script words
     `marked:<hex>`/`unmark`, `TextField` marked range (commit and drop are one undo step), `FieldView` underline,
     `Platform.setInput` as a recorded call. Steps 2-7 are native and need ui-check-macos on an active session.
@@ -108,7 +108,7 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   truncation, image decode off the UI thread + file icons, multi-row inline edit, command registry (chords, about,
   group, enumeration), context menu at the pointer + native menu bar, list in a modal taking height, per-row look (T13a), tile view
 - [ ] D5 P3: tooltips, slider, segmented/switch, `line-through`, `box-shadow`, `danger` label, unified title bar + drag region,
-  sidebar material, image zoom, text-view styles painted (018 T15), spinner in a grid cell, trackpad swipe, `Io.run` off the UI thread
+  sidebar material, image zoom, text-view styles painted (018 T15), spinner in a grid cell, `Io.run` off the UI thread
 
 ## Caret (decision 012)
 

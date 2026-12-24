@@ -2,6 +2,7 @@ import kit.platform
 import kit.ui.access
 import kit.ui.edit
 import kit.ui.node
+import kit.ui.render.contract
 import kit.ui.text
 
 // Spec 018 T20a: what a text view tells an assistive app. While one is on (`Platform.axActive`), each view keeps a mirror
@@ -45,6 +46,8 @@ struct TextAccess {
     u64 revision = 0
     /// The view's frame last looked at (`UiTextView.painted`).
     i64 seen = -1
+    /// The decorations last looked at (`TextMarks.changes`).
+    i64 seenMarks = -1
     /// The wrap and font the rows were broken for.
     bool wrapped = false
     f64 width = 0.0
@@ -117,15 +120,17 @@ struct TextAccess {
     /// Brings the mirror up to `v` (laid out and painted) and gives `p` the difference. `factor` is device pixels per
     /// point of the layout.
     void sync(ref this, UiTextView v, by f64 factor, through dyn ref ITextViewSource source, to ref Platform p) uses alloc, fs {
-        return if built && !changed && asked < 0 && seen == v.painted && v.port.wrap == wrapped && v.port.width == width
+        return if built && !changed && asked < 0 && seen == v.painted && seenMarks == v.deco.changes && v.port.wrap == wrapped && v.port.width == width
             && source.revision(v.id) == revision
         seen = v.painted
+        seenMarks = v.deco.changes
         var u = PlatformAxTextUpdate { key: Access.key(v.id) }
         let fresh = !built
         let edited = changed || (built && source.revision(v.id) != revision)
         copyText(v, to: ref u, through: source)
         breakRows(v, to: ref u)
         let f = facts(v, by: factor, to: ref u, through: source)
+        styles(v, to: ref u, through: source)
         u.note.value = edited && !fresh
         u.note.edit = intent.edit
         if !fresh && !TextAccess.sameSpans(u.selections, as: mirror.selections) {
@@ -135,7 +140,7 @@ struct TextAccess {
             u.note.granularity = intent.granularity
         }
         intent = PlatformAxTextNote {}
-        let still = !u.whole && u.steps.length == 0 && !u.resampled && !u.note.value && !u.note.selection
+        let still = !u.whole && !u.restyled && u.steps.length == 0 && !u.resampled && !u.note.value && !u.note.selection
             && f == mirror.facts && TextAccess.sameSpans(u.selections, as: mirror.selections) && TextAccess.sameRects(u.rects, as: mirror.rects)
         return if still
         u.facts = f
@@ -143,6 +148,7 @@ struct TextAccess {
         mirror.selections = u.selections.copy()
         mirror.rects = u.rects.copy()
         u.samples = mirror.samples.copy() if u.resampled
+        mirror.styles = u.styles.copy() if u.restyled
         p.publishText(ref u)
     }
 
@@ -235,13 +241,13 @@ struct TextAccess {
         if k >= 0 && !v.port.wrap && v.port.entries[k].chunked.length > 0 {
             return start + v.port.entries[k].chunked[0].cuts[v.port.entries[k].chunked[0].anchor.chunk]
         }
-        return start >= 0 ? start : source.lineStart(v.id, at: a.line)
+        return start >= 0 ? start : v.port.folds.start(v.id, at: a.line, through: source)
     }
 
     /// The end of the last line shown, at most `axWindowLook` bytes on.
     static i64 lastByte(UiTextView v, from i64 first, by i64 length, through dyn ref ITextViewSource source) uses fs {
         let line = v.port.anchor.line + v.port.visibleLines
-        let end = line < source.lineCount(v.id) ? source.lineStart(v.id, at: line) : length
+        let end = line < v.port.folds.count(v.id, through: source) ? v.port.folds.start(v.id, at: line, through: source) : length
         return end > first + axWindowLook ? first + axWindowLook : end
     }
 
@@ -360,7 +366,7 @@ struct TextAccess {
             var past = v.port.rowsOf(line)
             if v.port.entries[k].chunked.length > 0 {
                 // Of a very long line only the rows on screen are laid out.
-                let skip = line == v.port.anchor.line ? v.port.anchor.row : i64(0)
+                let skip = line == v.port.anchor.line && v.port.anchor.row > 0 ? v.port.anchor.row : i64(0)
                 r = skip if skip > 1
                 past = skip + v.port.visibleLines + 1 if past > skip + v.port.visibleLines + 1
             }
@@ -400,6 +406,8 @@ struct TextAccess {
         let main = f.primary >= 0 && f.primary < v.ed.selections.items.length ? v.ed.selections.items[f.primary] : Selection { anchor: 0, head: 0 }
         f.insertionLine = rowOf(main, from: f, through: source, for: view)
         f.rowHeight = v.port.rowHeight
+        f.color = TextAccess.code(v.looks.base.text)
+        f.fill = TextAccess.code(v.looks.base.background)
         if v.ime.composing {
             let at = u.selections.length > 0 ? u.selections[f.primary].start : i64(0)
             f.marked = PlatformAxSpan { start: at, end: at + PlatformAxText.unitsIn(v.ime.marked.bytes) }
@@ -408,6 +416,70 @@ struct TextAccess {
         boxes(v, by: factor, for: main, to: ref u, as: ref f, through: source)
         return f
     }
+
+    /// The runs of the laid lines the app's decorations are on (`ITextDecorations`), sent when one changed.
+    void styles(ref this, UiTextView v, to ref PlatformAxTextUpdate u, through dyn ref ITextViewSource source) uses alloc, fs {
+        let end = base + mirror.bytes.length
+        for line in v.deco.lines {
+            continue if line.start < base || line.until > end
+            // The run each list is at: its text styles, highlights and underlines.
+            var i64 s = 0
+            var i64 f = 0
+            var i64 l = 0
+            var at = line.start
+            while at < line.until {
+                var past = line.until
+                var run = PlatformAxStyle { start: 0, end: 0 }
+                if line.whole >= 0 {
+                    run.fill = TextAccess.code(v.looks.looks[line.whole].background)
+                }
+                s = TextAccess.reach(line.styles, from: s, at: at, to: ref past)
+                if s < line.styles.length && line.styles[s].start <= at {
+                    let look = v.looks.looks[line.styles[s].look]
+                    run.color = TextAccess.code(look.color)
+                    run.fill = TextAccess.code(look.background) if look.background.a > 0
+                }
+                f = TextAccess.reach(line.fills, from: f, at: at, to: ref past)
+                if f < line.fills.length && line.fills[f].start <= at {
+                    let look = v.looks.looks[line.fills[f].look]
+                    run.fill = TextAccess.code(look.background) if look.background.a > 0
+                }
+                l = TextAccess.reach(line.lines, from: l, at: at, to: ref past)
+                run.underline = l < line.lines.length && line.lines[l].start <= at
+                if run.color >= 0 || run.fill >= 0 || run.underline {
+                    run.start = unitOf(at, through: source, for: v.id)
+                    run.end = unitOf(past, through: source, for: v.id)
+                    let last = u.styles.length - 1
+                    if last >= 0 && u.styles[last].end == run.start && u.styles[last].matches(run) {
+                        u.styles[last].end = run.end
+                    } else {
+                        u.styles.append(run)
+                    }
+                }
+                at = past
+            }
+        }
+        u.restyled = u.styles.length != mirror.styles.length
+        for i in 0..u.styles.length {
+            break if u.restyled
+            u.restyled = u.styles[i] != mirror.styles[i]
+        }
+    }
+
+    /// The first run at or after `from` that ends after `at`; `past` comes down to where it starts or ends.
+    static i64 reach(List<TextMarkRun> runs, from i64 from, at i64 at, to ref i64 past) {
+        var i = from
+        while i < runs.length && runs[i].until <= at {
+            i += 1
+        }
+        return i if i == runs.length
+        let next = runs[i].start > at ? runs[i].start : runs[i].until
+        past = next if next < past
+        return i
+    }
+
+    /// `c` as `0xRRGGBBAA`; -1 for one not seen.
+    static i64 code(Rgba c) => c.a == 0 ? -1 : (i64(c.r) << 24) | (i64(c.g) << 16) | (i64(c.b) << 8) | i64(c.a)
 
     /// The boxes of the rows on screen, the range they show and the primary caret's box.
     void boxes(ref this, UiTextView v, by f64 factor, for Selection main, to ref PlatformAxTextUpdate u, as ref PlatformAxTextFacts f, through dyn ref ITextViewSource source) uses alloc, fs {
@@ -420,9 +492,17 @@ struct TextAccess {
         var i64 from = -1
         var i64 until = -1
         var line = v.port.anchor.line
+        // The last box's row, when lines are folded behind it.
+        var i64 shutRow = -1
         while line < v.port.past && y < top + high {
             let k = v.port.indexOf(line)
             break if k < 0
+            if shutRow >= 0 {
+                // No height, and the rows hidden here as its width (`PlatformAxText.rects`).
+                let gap = rowNumber(v.port.entries[k].start, from: f, through: source, for: v.id) - shutRow - 1
+                u.rects.append(PlatformRect { x: left, y: y, w: f64(gap), h: 0.0 }) if gap > 0
+                shutRow = -1
+            }
             let isLong = v.port.entries[k].chunked.length > 0
             let n = v.port.rowsAt(k)
             var r = y < top ? i64((top - y) / rh) : i64(0)
@@ -448,23 +528,24 @@ struct TextAccess {
                 u.rects.append(box)
                 from = start if from < 0
                 until = next
+                shutRow = rowNumber(start, from: f, through: source, for: v.id) if r == n - 1 && v.port.foldEnd(k) >= 0
                 r += 1
             }
-            y += f64(n) * rh
+            y += f64(n + v.port.gaps.after(line)) * rh
             line += 1
         }
         return if from < 0
         f.visible = PlatformAxSpan { start: unitOf(from, through: source, for: v.id), end: unitOf(until, through: source, for: v.id) }
         // The mirror elsewhere (an ask far off): the boxes name rows it does not hold, so they stand for the rows between.
-        let at = from - base
-        if at >= 0 && at <= mirror.bytes.length {
-            f.rectRow = mirror.rowAt(at)
-        } else if at < 0 && until > base {
-            f.rectRow = 0
-        } else {
-            let l = source.lineOf(v.id, at: from)
-            f.rectRow = at < 0 ? l - f.baseLine : mirror.rows.length - 1 + l - f.lastLine
-        }
+        f.rectRow = from < base && until > base ? i64(0) : rowNumber(from, from: f, through: source, for: v.id)
+    }
+
+    /// The mirror row of source offset `at`; outside the mirror by source lines.
+    i64 rowNumber(i64 at, from PlatformAxTextFacts f, through dyn ref ITextViewSource source, for NodeId view) uses fs {
+        let i = at - base
+        return mirror.rowAt(i) if i >= 0 && i <= mirror.bytes.length
+        let l = source.lineOf(view, at: at)
+        return i < 0 ? l - f.baseLine : mirror.rows.length - 1 + l - f.lastLine
     }
 
     /// The row number of `s`'s caret, in the mirror or by its source line.
@@ -646,7 +727,13 @@ void uiTextAccess(ref Ui ui, to ref Platform p, through dyn ref ITextViewSource 
         // Taken out while it reads the view it belongs to.
         var held = ui.textViews[k].access.take()
         held.append(TextAccess {}) if held.length == 0
-        held[0].sync(ui.textViews[k], by: factor, through: source, to: ref p)
+        if uiHasLog(ui, at: k) {
+            var own = uiLogLend(ref ui, at: k)
+            held[0].sync(ui.textViews[k], by: factor, through: own[0], to: ref p)
+            uiLogBack(move own, to: ref ui, at: k)
+        } else {
+            held[0].sync(ui.textViews[k], by: factor, through: source, to: ref p)
+        }
         ui.textViews[k].access = move held
     }
 }

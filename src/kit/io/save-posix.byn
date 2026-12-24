@@ -1,0 +1,311 @@
+// The steps of `save` (save.byn) on macOS and Linux, over libc.
+
+comptime if Target.os is not .windows {
+    // libc. `mkostemp` is the exclusive create: it makes a new file from a template and never follows an existing path.
+    // `open` is declared with two parameters, never with `O_CREAT`: its mode is a variadic argument that a plain extern
+    // call would not pass. `fcntl` is declared without its variadic argument: the commands used here take none.
+    extern c {
+        c_int mkostemp(u8* template, c_int flags)
+        @cName("open") c_int openNoCreate(readonly u8* path, c_int flags)
+        c_int close(c_int fd)
+        c_int fsync(c_int fd)
+        @cName("fcntl") c_int fcntlNoArg(c_int fd, c_int command)
+        c_int fchmod(c_int fd, c_ushort mode)
+        c_int rename(readonly u8* from, readonly u8* to)
+        c_int unlink(readonly u8* path)
+        c_int stat(readonly u8* path, u8* info)
+        c_int lstat(readonly u8* path, u8* info)
+        @cName("realpath") u8*? resolvePath(readonly u8* path, u8* resolved)
+        c_int statfs(readonly u8* path, u8* info)
+        @cName("write") c_long writeFd(c_int fd, readonly u8* bytes, c_size count)
+        @cName("memcpy") c_void* copyBytes(u8* to, c_int* from, c_size count)
+    }
+
+    // The calling thread's errno slot: `__error` on macOS, `__errno_location` in glibc and musl.
+    comptime if Target.os is .macos {
+        extern c {
+            @cName("__error") c_int* errnoPlace()
+        }
+    } else {
+        extern c {
+            @cName("__errno_location") c_int* errnoPlace()
+        }
+    }
+
+    // The C layouts, per OS. macOS arm64, measured with `cc`: `sizeof(struct stat)` 144, `st_mode` (u16) at offset 4;
+    // `sizeof(struct statfs)` 2168, `f_fstypename` (a name) at offset 72; `PATH_MAX` 1024. Linux glibc x86-64, measured
+    // with `zig cc` on the Linux x64 test host: `struct stat` 144, `st_mode` (u32) at 24; `struct statfs` 120, `f_type` (a magic
+    // number, long) at 0; `PATH_MAX` 4096. Linux arm64 uses the generic layout: `struct stat` 128, `st_mode` at 16.
+    comptime if Target.os is .macos {
+        i64 statSize() => 144
+        i64 statModeAt() => 4
+        i64 statfsSize() => 2168
+        i64 pathMax() => 1024
+    } else {
+        comptime if Target.arch is .arm64 {
+            i64 statSize() => 128
+            i64 statModeAt() => 16
+        } else {
+            i64 statSize() => 144
+            i64 statModeAt() => 24
+        }
+        i64 statfsSize() => 120
+        i64 pathMax() => 4096
+    }
+    /// errno.h `EINTR`.
+    const i64 interrupted = 4
+    /// Permission bits: 0o644 for a new file, and the mask 0o7777.
+    const i64 newMode = 420
+    const i64 modeMask = 4095
+    /// sys/stat.h `S_IFMT` and `S_IFLNK`: the file type bits of `st_mode`, and a symlink's.
+    const i64 typeMask = 61440
+    const i64 typeLink = 40960
+    /// fcntl.h on macOS: `F_FULLFSYNC` and `F_GETFD`.
+    const i64 fullFsync = 51
+    const i64 getFd = 1
+    /// fcntl.h `O_CLOEXEC`: macOS's, else Linux's.
+    comptime if Target.os is .macos {
+        i64 closeOnExec() => 16777216
+    } else {
+        i64 closeOnExec() => 524288
+    }
+
+    /// The calling thread's `errno` (its low byte: the codes used here are under 256).
+    i64 lastError() uses alloc {
+        var buffer = List<u8>()
+        for _ in 0..4 {
+            buffer.append(0)
+        }
+        unsafe because "errno's place is live and the buffer holds the 4 bytes of a c_int" {
+            let _ = copyBytes(buffer.mutableSpan().pointer, errnoPlace(), c_size(u64(4)))
+        }
+        return i64(buffer[0])
+    }
+
+    /// The name of the file system holding `dir`: macOS's `statfs` `f_fstypename` ("apfs", "hfs", "smbfs" …), Linux's
+    /// `f_type` through `linuxFsName`; "" when `statfs` fails or the Linux file system is not one `linuxFsName` knows.
+    string volumeName(at string dir) uses alloc, fs {
+        let path = cBytes(dir)
+        var info = List<u8>()
+        for _ in 0..statfsSize() {
+            info.append(0)
+        }
+        var ok = false
+        unsafe because "path and info are live for the call; statfs writes at most sizeof(struct statfs) bytes" {
+            ok = i64(statfs(path[0..].pointer, info.mutableSpan().pointer)) == 0
+        }
+        return "" unless ok
+        comptime if Target.os is .macos {
+            var name = List<u8>()
+            var at = 72
+            while at < statfsSize() && info[at] != 0 {
+                name.append(info[at])
+                at += 1
+            }
+            return Utf8.tryDecode(name) ?? ""
+        } else {
+            let magic = i64(info[0]) + i64(info[1]) * 256 + i64(info[2]) * 65536 + i64(info[3]) * 16777216
+            return linuxFsName(magic)
+        }
+    }
+
+    /// Creates `<dir>/.<base>.XXXXXX` as a new empty file, close-on-exec, and returns its path with its descriptor (-1
+    /// when it fails).
+    struct Temp {
+        string path
+        i32 fd
+    }
+
+    Temp createTemp(in string dir, for string base) uses alloc, fs {
+        var template = cBytes($"{dir}/.{base}.XXXXXX")
+        var i32 fd = -1
+        unsafe because "template is live and writable for the call; mkostemp rewrites only its X characters" {
+            fd = i32(mkostemp(template.mutableSpan().pointer, c_int(closeOnExec())))
+        }
+        var name = List<u8>()
+        for i in 0..template.length - 1 {
+            name.append(template[i])
+        }
+        return Temp { path: Utf8.tryDecode(name) ?? "", fd: fd }
+    }
+
+    /// The descriptor flags of `fd` (`F_GETFD`): `FD_CLOEXEC` is 1. -1 when the call fails.
+    i64 fdFlags(i32 fd) {
+        var i64 flags = -1
+        unsafe because "a flag read of a descriptor" {
+            flags = i64(fcntlNoArg(c_int(fd), c_int(getFd)))
+        }
+        return flags
+    }
+
+    /// Creates a new empty file `<dir>/.<base>.XXXXXX` (the six X replaced by `mkostemp`), closes it and returns its path.
+    string? newTemp(in string dir, for string base) uses alloc, fs {
+        let temp = createTemp(dir, for: base)
+        return null if temp.fd < 0
+        unsafe because "fd was just opened here" {
+            let _ = close(c_int(temp.fd))
+        }
+        return temp.path
+    }
+
+    /// The `st_mode` of `path` by `stat`, or by `lstat` (a link itself) when `link` is set; -1 when it does not exist.
+    i64 statMode(string path, by bool link) uses alloc, fs {
+        let p = cBytes(path)
+        var info = List<u8>()
+        for _ in 0..statSize() {
+            info.append(0)
+        }
+        var ok = false
+        unsafe because "p and info are live for the call; stat writes at most sizeof(struct stat) bytes" {
+            if link {
+                ok = i64(lstat(p[0..].pointer, info.mutableSpan().pointer)) == 0
+            } else {
+                ok = i64(stat(p[0..].pointer, info.mutableSpan().pointer)) == 0
+            }
+        }
+        return -1 unless ok
+        return i64(info[statModeAt()]) + i64(info[statModeAt() + 1]) * 256
+    }
+
+    /// The permission bits of `path`, or 0o644 (`newMode`) when it does not exist.
+    i64 modeOf(string path) uses alloc, fs {
+        let mode = statMode(path, by: false)
+        return mode < 0 ? newMode : mode & modeMask
+    }
+
+    /// The bytes of the absolute path `path` names with every link followed (`realpath`), or null when it names nothing.
+    List<u8>? resolved(string path) uses alloc, fs {
+        let p = cBytes(path)
+        var buffer = List<u8>()
+        for _ in 0..pathMax() {
+            buffer.append(0)
+        }
+        var ok = false
+        unsafe because "p is live for the call; buffer holds PATH_MAX bytes, which realpath writes at most" {
+            ok = resolvePath(p[0..].pointer, buffer.mutableSpan().pointer) is not null
+        }
+        return null unless ok
+        var name = List<u8>()
+        var i64 at = 0
+        while at < pathMax() && buffer[at] != 0 {
+            name.append(buffer[at])
+            at += 1
+        }
+        return name
+    }
+
+    /// How a flush ended.
+    enum Flushed {
+        full
+        plain
+        failed
+    }
+
+    /// Flushes `fd` to the disk: `F_FULLFSYNC`, or `fsync` when the file system does not take that. Linux has no
+    /// `F_FULLFSYNC` (its `fsync` flushes the drive cache): `fsync` there, reported as `plain`.
+    Flushed flush(c_int fd) uses alloc {
+        var how = Flushed.failed
+        comptime if Target.os is .macos {
+            unsafe because "fd is a descriptor the caller holds open" {
+                if i64(fcntlNoArg(fd, c_int(fullFsync))) == 0 {
+                    how = .full
+                } else if fallsBack(lastError()) && i64(fsync(fd)) == 0 {
+                    how = .plain
+                }
+            }
+        } else {
+            unsafe because "fd is a descriptor the caller holds open" {
+                how = .plain if i64(fsync(fd)) == 0
+            }
+        }
+        return how
+    }
+
+    /// Closes `fd` and removes the file at `path` (a failed or cancelled save's temp).
+    void discard(string path, by i32 fd) uses alloc, fs {
+        let p = cBytes(path)
+        unsafe because "fd is the temp's own descriptor; p is live for the call" {
+            let _ = close(c_int(fd))
+            let _ = unlink(p[0..].pointer)
+        }
+    }
+
+    /// `save`, over a link followed with `realpath`: temp, `fchmod` to the target's bits, flush, `rename`, directory flush.
+    SaveResult replaceFile(to string target, from ReadOnlySpan<u8> data, for CancelSource? cancel) uses alloc, fs {
+        var path = target
+        let own = statMode(path, by: true)
+        if own >= 0 && (own & typeMask) == typeLink {
+            let raw = resolved(path) ?? return failure("realpath")
+            path = Utf8.tryDecode(raw) ?? return failure("decode")
+        }
+        let parts = splitPath(path)
+        return failure("path") if parts.base == ""
+        let dir = parts.dir
+        let made = createTemp(dir, for: parts.base)
+        let temp = made.path
+        let fd = made.fd
+        return failure("create") if fd < 0
+        let mode = modeOf(path)
+        var chmodOk = false
+        unsafe because "fd is the temp's own descriptor" {
+            chmodOk = i64(fchmod(c_int(fd), c_ushort(u64(mode)))) == 0
+        }
+        if !chmodOk {
+            discard(temp, by: fd)
+            return failure("chmod")
+        }
+        var i64 at = 0
+        var wrote = true
+        unsafe because "data is live for the call; write takes at most its remaining length" {
+            while at < data.length {
+                let n = i64(writeFd(c_int(fd), data[at..].pointer, c_size(u64(data.length - at))))
+                if n > 0 {
+                    at += n
+                } else if n == 0 || lastError() != interrupted {
+                    wrote = false
+                    break
+                }
+            }
+        }
+        if !wrote {
+            discard(temp, by: fd)
+            return failure("write")
+        }
+        let synced = flush(c_int(fd))
+        if synced == .failed {
+            discard(temp, by: fd)
+            return failure("fsync")
+        }
+        var asked = false
+        if cancel is not null {
+            asked = cancel.isCanceled
+        }
+        if asked {
+            discard(temp, by: fd)
+            return SaveResult { outcome: .cancelled, error: "" }
+        }
+        let from = cBytes(temp)
+        let to = cBytes(path)
+        var renamed = false
+        unsafe because "fd is the temp's own descriptor; from and to are live for the calls" {
+            let _ = close(c_int(fd))
+            renamed = i64(rename(from[0..].pointer, to[0..].pointer)) == 0
+        }
+        if !renamed {
+            discard(temp, by: -1)
+            return failure("rename")
+        }
+        // The replace has happened; a directory sync that fails is reported but the outcome stays saved.
+        let d = cBytes(dir)
+        var dirSynced = false
+        unsafe because "d is live for the call; the descriptor is closed here" {
+            let dfd = openNoCreate(d[0..].pointer, c_int(0))
+            if i64(dfd) >= 0 {
+                dirSynced = flush(dfd) != .failed
+                let _ = close(dfd)
+            }
+        }
+        let outcome = atomicReplace(at: dir) ? SaveOutcome.saved : SaveOutcome.savedNotAtomic
+        return SaveResult { outcome: outcome, error: dirSynced ? "" : "fsync-dir", fullSync: synced == .full }
+    }
+}

@@ -3,14 +3,15 @@
 #       checksum, print the bayan path.
 # use:  bayan=$(bash scripts/install-bayan.sh)   (on Windows use the installed bayan)
 set -euo pipefail
-ver=0.5.7
-# Asset names and SHA-256 sums from the v0.5.7 release's SHA256SUMS.
+ver=0.5.8
+# Asset names and SHA-256 sums from the v0.5.8 release's SHA256SUMS.
 # Copy both from releases/download/v<ver>/SHA256SUMS on a pin bump; never guess an asset name.
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64)               asset=linux-x64;   sum=86e0f876e6ff2b9eee48deafa3d2d8588c92d2cf4a181114d8ef31ed71b2187d ;;
-  Linux-aarch64|Linux-arm64)  asset=linux-arm64; sum=18feb6ee6f7aaaa99004058b1c72c1333fb3406b014c191babe6efbe949dbbc3 ;;
-  Darwin-arm64)               asset=macos-arm64; sum=ede59a323b9f2efee49ed3b1db50da0cec08b11616ff3242094102b216f5486c ;;
-  Darwin-x86_64)              asset=macos-x64;   sum=d21246d62e431739f0f26de49ae67fcca72e893ccb1c24e9ffa0936219eb998d ;;
+  Linux-x86_64)               asset=linux-x64;   sum=2f568530c49b9cc6600fb227e2fd4114a7195c234d359c3068a0193784bed13d ;;
+  Linux-aarch64|Linux-arm64)  asset=linux-arm64; sum=6e077d9168873f9aef1c9d37b63a58037a10cef119dfc7890a73b2e97c29d2c7 ;;
+  Darwin-arm64)               asset=macos-arm64; sum=4f2924191c48566a24129f2f2e0c0f6f5f9e0f96e981c0bb1e4d365a1f8d0978 ;;
+  Darwin-x86_64)              asset=macos-x64;   sum=d90fed8f83081cd3c32891525d44881b7ed497df650a2d2a6d30220f4a3ff870 ;;
+  # Windows x64, read by scripts/windows-check.sh: sum=50ab27210ccf2c0cc69a2a2fd8d785bf03c3f20f1c1db729fdc84454e51ca18b
   *) echo "no Bayān $ver release for $(uname -s) $(uname -m); install it by hand" >&2; exit 1 ;;
 esac
 name=bayan-$ver-$asset

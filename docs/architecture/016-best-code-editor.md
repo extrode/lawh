@@ -6,7 +6,7 @@ learn from it. Then Midad's gap, a layered design for Midad on Lawh, milestones 
 
 ## Method and limits
 
-- **Read locally** (versions as found): Zed `~/Developer/research/editors/zed/src` (241 crates) and gpui at `ae35287`
+- **Read locally** (versions as found): Zed `~/Developer/extrode.com/research/editors/zed/src` (241 crates) and gpui at `ae35287`
   (`~/.cargo/git/checkouts/gpui-*/ae35287`); VS Code `vscode/src` (code-oss); Helix `helix/src` and the 25.07.1
   binary; Lapce `lapce/src`; xi `xi-editor/src` (code and `docs/docs/*.md`); CM6 `@codemirror/state` 6.7.1, `view`
   6.43.6, `language` 6.12.4 (`~/Developer/viewsrc.com/learn/node_modules/@codemirror`); rhun 0.20.1
@@ -247,7 +247,7 @@ need the layers that syntax will feed.
 
 ## Things to try by hand
 
-Each is about five minutes. Do them on the 014 files (`~/Developer/research/editors/files/`) and then the same thing in
+Each is about five minutes. Do them on the 014 files (`~/Developer/extrode.com/research/editors/files/`) and then the same thing in
 Midad. Notes go in the report, per the Rules.
 
 1. **Sublime: feel.** `⌘P`, type `ts100k:500`, then `ts100k@` and a symbol name: the preview follows each key. `⌘D` twenty times on a word in
@@ -272,7 +272,7 @@ Midad. Notes go in the report, per the Rules.
 12. **Ghostty vs Zed's and VS Code's terminals:** `cat log-10m.log`, run `htop`, resize. Feel the difference.
 13. **rhun:** cold launch, open a folder, the terminal, a remote host. A whole editor in assembly, at what size and
     speed.
-14. **CM6 in a browser** (`~/Developer/research/editors/play.sh one-line-1m.json`): type at the end of the 1 MB line.
+14. **CM6 in a browser** (`~/Developer/extrode.com/research/editors/play.sh one-line-1m.json`): type at the end of the 1 MB line.
     Then the same in Midad after M0.
 
 ## What this note does not claim

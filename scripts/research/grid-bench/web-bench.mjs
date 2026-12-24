@@ -1,4 +1,4 @@
-// what: data grid research (docs/architecture/015): benches each web grid under ~/Developer/research/grids/<name>/ in
+// what: data grid research (docs/architecture/015): benches each web grid under ~/Developer/extrode.com/research/grids/<name>/ in
 //       Playwright's Chromium (headed, real vsync): first paint, fling and scrollbar-drag frame times, sort, filter,
 //       edit, column resize and move, peak JS heap and renderer RSS, ARIA rows. One JSON line per candidate.
 // use:  node scripts/research/grid-bench/web-bench.mjs [name ...] [--rows=1000000|10m] [--rtl] [--append=<runs.jsonl>
@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { execSync } from "node:child_process";
 import os from "node:os";
 import fs from "node:fs";
-const GRIDS = process.env.GRIDS || `${os.homedir()}/Developer/research/grids`;
+const GRIDS = process.env.GRIDS || `${os.homedir()}/Developer/extrode.com/research/grids`;
 const require = createRequire(`${GRIDS}/package.json`);
 const puppeteer = require("puppeteer-core");
 const CHROME = process.env.CHROME ||

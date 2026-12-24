@@ -61,6 +61,8 @@ scripted backends record each as a line in `calls`:
 | `clipboardHasFiles()` → bool | (not recorded) | `canReadObjectForClasses:options:` as above; reads no item |
 | `clipboardChanges()` → count | (not recorded) | `changeCount`; the fake counts its own general-clipboard writes |
 | `setPointer(shape)` | `pointer arrow\|text\|hidden` | `NSCursor arrowCursor`/`IBeamCursor` `set`; `hidden` is `setHiddenUntilMouseMoves:YES` |
+| `setTextCaret(rect)` | none (`textCaret`) | kept on `LawhInputView`, whose `firstRectForCharacterRange:actualRange:` answers it on screen: where candidates and accents open |
+| `endComposing()` | `endComposing` | `-[NSTextInputContext discardMarkedText]`, and the input view emptied |
 | `settings()` → `PlatformSettings` | `settings` | `doubleClickInterval` from `+[NSEvent doubleClickInterval]`; `doubleClickDistance`, `blinkOn`, `blinkOff`, `blinkTimeout` 0 (not read yet). With no window, what `setSettings` gave (all 0 by default) |
 
 ## The native transport (Bayān FFI)
@@ -188,8 +190,10 @@ checks the backend against the stand-in host: equal shaping, and snapshot pixels
   `requestAttention()` is one informational Dock bounce; `setBadge(label)` the Dock tile's badge ("" clears).
   Headless: `notify <title>|<body>`, `attention`, `badge <label>`.
 - **Modes**: `setFloating(on, allSpaces)` sets the floating level (and `CanJoinAllSpaces`); `setOpacity(a)` the
-  window's `alphaValue`. Headless: `floating on|off[ all-spaces]`, `opacity <a>`. No `setMaterial` yet: the content
-  layer is an opaque bitmap, so a visual-effect view behind it would not show until frames can be drawn transparent.
+  window's `alphaValue`. Headless: `floating on|off[ all-spaces]`, `opacity <a>`.
+- **Materials**: `setMaterials(areas)` keeps one `NSVisualEffectView` per area in the window's frame view, just under
+  the content view; `clearRect(rect)` empties the frame there so it shows. `showsMaterials()` is false for a snapshot
+  and outside macOS. Headless: `material sidebar <x> <y> <w> <h>` per area or `material none`, `clear <x> <y> <w> <h>`.
 
 ## The stand-in transport (until P4)
 

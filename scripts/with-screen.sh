@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # what: run a command that needs the screen (native gates, GUI benches, real mouse or keys) while holding a machine-wide
-#       lock, so two such runs never spoil each other. Waits for the lock; refuses an asleep or locked screen.
+#       lock, so two such runs never spoil each other. Waits for the lock; refuses an asleep or locked screen, and exits 4 when
+#       it slept or locked during the run.
 #       --watching: for runs while the owner uses the machine. Exports LAWH_OFFSCREEN=1 (every Lawh window outside all
 #       screens, the app never active; kit.platform.macos offscreen.byn) and refuses a command whose script posts global
 #       input (scripts/ax/fling.swift, an axprobe drag, CGEventPost or CGWarpMouse). Which gates hold off-screen:
@@ -38,9 +39,24 @@ while ! mkdir "$lock" 2>/dev/null; do
 done
 echo $$ > "$lock/pid"
 trap 'rm -rf "$lock"' EXIT
-state=$(osascript -l JavaScript -e 'ObjC.import("CoreGraphics");$.CGDisplayIsAsleep($.CGMainDisplayID())+" "+(ObjC.deepUnwrap($.CGSessionCopyCurrentDictionary())["CGSSessionScreenIsLocked"]||0)')
+screen_state() {
+  osascript -l JavaScript -e 'ObjC.import("CoreGraphics");$.CGDisplayIsAsleep($.CGMainDisplayID())+" "+Number((ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()))||{}).CGSSessionScreenIsLocked||0)'
+}
+state=$(screen_state)
 if [[ "$state" != "0 0" ]]; then echo "with-screen: screen asleep or locked ($state)" >&2; exit 4; fi
 if [[ $watching == 1 ]]; then
   echo "with-screen: watching mode (pid $$): windows off-screen, no focus taken; stop with bash scripts/screen-stop.sh: $*" >&2
 fi
-caffeinate -dimsu "$@"
+# A screen that locks or sleeps during the run empties every app's AX tree: name it, or the failures look like bugs.
+seen=$(mktemp -t with-screen)
+( while sleep 5; do now=$(screen_state 2>/dev/null) || continue
+    [[ "$now" == "0 0" ]] || { echo "$(date +%T) ($now)" > "$seen"; break; }; done ) >/dev/null 2>&1 &
+watcher=$!
+trap 'kill "$watcher" 2>/dev/null || true; rm -rf "$lock" "$seen"' EXIT
+rc=0
+caffeinate -dimsu "$@" || rc=$?
+if [[ -s "$seen" ]]; then
+  echo "with-screen: the screen locked or slept during the run, seen at $(cat "$seen"): its result does not count" >&2
+  exit 4
+fi
+exit "$rc"

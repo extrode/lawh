@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # what: the side-by-side launcher: opens one test file in each editor candidate so they can be tried by hand.
-#       Installed as ~/Developer/research/editors/play.sh by `play.sh --install`. Editors: midad (Lawh), zed (source
+#       Installed as ~/Developer/extrode.com/research/editors/play.sh by `play.sh --install`. Editors: midad (Lawh), zed (source
 #       build if done, else Zed Mini.app), vscode (Monaco's editor core), codemirror (CM6 harness in the browser),
 #       helix (Terminal), lapce (source build), sublime, textedit (NSTextView/TextKit 2), xi (no front end: prints a note).
 # use:  play.sh [file] [editor ...]     # file: a name in $R/files (default ts-100k.ts) or a path; editors default to all
 #       play.sh --list                  # the test files;   play.sh --install   # copy itself to $R/play.sh
 set -uo pipefail
-R="${R:-$HOME/Developer/research/editors}"
+R="${R:-$HOME/Developer/extrode.com/research/editors}"
 case "${1:-}" in
   --install) cp "$0" "$R/play.sh"; chmod +x "$R/play.sh"; echo "installed $R/play.sh"; exit 0 ;;
   --list) ls -la "$R/files"; exit 0 ;;

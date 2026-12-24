@@ -139,9 +139,13 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
     (`textview-marks.byn`, `tests/control-textview-marks.test.byn`); the 460k matches test (R22, R38 headless).
   - **Left:** ghost text and inlays as inline boxes, `inlayClick`, the L048 tests (R23, R24). `.ghost` and `.inlay` marks
     are ignored until then.
-- [ ] T17 Folds: `folds` → hidden rows, chevrons, placeholders, `foldToggle`, nested folds, caret skipping,
+- [x] T17 Folds: `folds` → hidden rows, chevrons, placeholders, `foldToggle`, nested folds, caret skipping,
   O(log folds) line ↔ row. Proves R27, L048 (folds), L051 with folds.
-
+  (`textview-folds.byn`, `tests/control-textview-folds.test.byn`.)
+- [x] T17a Blank rows (R27a, asked by Midad 2026-12-23): `ui.setGaps`. `textview-gaps.byn`,
+  `tests/control-textview-gaps.test.byn`.
+- [x] T17b Logs (R4a, asked by Dalil): `ui.textLog`, `ui.setFollowEnd`. `textview-log.byn`,
+  `textview-log.test.byn` (200 seeds against plain strings), `tests/control-textview-log.test.byn`.
 - [ ] T17b Minimal demo harness `src/demos/textview` (before any screen task): a generated source (sizes 100 KB to
   200 MB, one-line 1 MB and 10 MB), a file source, Midad's `Look.editor`, wrap toggle, a fake highlighter, find
   highlights, a "904 carets" command, folds; `--bench type|find|carets|fling|drag|longline|idle`, `live` frame
@@ -150,13 +154,18 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
 ## Phase 3 — Native: IME, accessibility, scrolling
 - [ ] T18 **screen** Scroll phases in the macOS host (`phase`, `momentumPhase` into `PlatformEvent`); the r2 fling
   and drag against the T17b demo on ts-100k, log-10m and big-200m, wrap off and on. Gate R40 (0 dropped).
-- [ ] T19 **screen** IME in the host: P8 steps 5–6 (NSTextInputClient on `LawhInputView`; `insertText:`,
+- [x] T19 **screen** IME in the host: P8 steps 5–6 (NSTextInputClient on `LawhInputView`; `insertText:`,
   `setMarkedText:`, `unmarkText` push event lines; `markedRange`, `selectedRange`, `firstRectFor…`,
   `characterIndexForPoint:`, `attributedSubstring…` answer from the window store the kit pushes) routed to the
   focused view. Checks: Kotoeri and Pinyin
   by hand (the r2 probe cannot drive an IME, lessons 2026-12-18: select the source from an LSUIElement app), dead
   keys, Press-and-Hold, the candidate window at the caret, the committed text in the source and the saved demo
   file. Proves R15–R17 natively, L047 natively.
+  **Built 2026-12-23** (`feat/native-ime`), another way than P8 planned: the input view stays an NSTextView, whose marked
+  text `NativeHost.collect` reads after each key; its subclass `LawhInputView` overrides only
+  `firstRectForCharacterRange:actualRange:` (decision 019). Dead keys pass in a driven window (`ui-check-macos.sh`
+  compose), drawing and caret in `tests/control-textview-preedit.test.byn`. Tried by hand 2026-12-24 beside a
+  plain NSTextView: Kotoeri, Pinyin and press-and-hold give the same text (press-and-hold after a fix).
 - [x] T20a The AX mirror, headless: the text capability in `PlatformAxNode` (AXNumberOfCharacters,
   AXSelectedTextRanges, AXInsertionPointLineNumber, AXVisibleCharacterRange, AXPlaceholderValue, the search
   subrole), AXSelectedTextChanged and AXValueChanged with VoiceOver's user-info keys; `textview-access.byn` builds

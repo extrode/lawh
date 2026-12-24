@@ -1,0 +1,134 @@
+// Spec 011 R28: the program's content under the title bar (`PlatformOptions.contentUnderTitle`). The window's content
+// fills its frame and the title bar is clear, with no title: only the close, minimize and zoom buttons stay, over the
+// content. A press up there reaches the content view as any other does, and moves the window only when the program asks
+// (`Platform.moveWindow`), so a tab or a button up there keeps its presses.
+
+import kit.platform
+
+/// NSWindow.h `NSWindowStyleMaskFullSizeContentView`.
+const u64 styleFullContent = 32768
+
+comptime if Target.os is .macos {
+    @link(framework: "AppKit")
+    extern c {
+        @cName("class_addMethod") bool addMoves(c_void* cls, c_void* sel, (c_void*, c_void*) -> bool imp, cstr types)
+        @cName("class_addMethod") bool addPress(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*?) -> void imp, cstr types)
+        @cName("class_addMethod") bool addMoveRect(c_void* cls, c_void* sel, (c_void*, c_void*) -> CGRect uses alloc imp, cstr types)
+        @cName("objc_msgSend") c_void*? sendButton(c_void* receiver, c_void* selector, c_long which)
+        @cName("objc_msgSend") CGRect sendToWindow(c_void* receiver, c_void* selector, CGRect rect, c_void*? view)
+    }
+}
+
+/// `mouseDownCanMoveWindow` of the content view: never by itself.
+@exportC("lawh_moves_window") bool contentMovesWindow(c_void* self, c_void* cmd) => false
+
+/// `_opaqueRectForWindowMoveWhenInTitlebar` of the content view: all of it. The window server moves a window by its
+/// title bar on its own, before the program sees the press, except where a view says this (as WebKit's and
+/// Chromium's do).
+@exportC("lawh_holds_title") CGRect contentHoldsTitle(c_void* self, c_void* cmd) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self is the live content view AppKit asks" {
+            return sendForRect(self, sel_registerName(c"bounds"))
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// `mouseDown:` of the content view: nothing, as the program has its events from the queue. NSView's own passes the press
+/// up to the window's frame, which moves the window from its title bar, even under a button of the program's.
+@exportC("lawh_takes_press") void contentTakesPress(c_void* self, c_void* cmd, c_void*? event) {
+}
+
+/// Adds to `cls`, the content view's class being made, what keeps AppKit from moving the window by the content.
+bool addTitleMethods(i64 cls) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "cls is a class pair not yet registered" {
+            let c = bitcast<c_void*>(cls)
+            return addMoves(c, sel_registerName(c"mouseDownCanMoveWindow"), contentMovesWindow, c"B@:")
+                && addPress(c, sel_registerName(c"mouseDown:"), contentTakesPress, c"v@:@")
+                && addMoveRect(c, sel_registerName(c"_opaqueRectForWindowMoveWhenInTitlebar"), contentHoldsTitle, c"{CGRect={CGPoint=dd}{CGSize=dd}}@:")
+        }
+    } else {
+        return false
+    }
+}
+
+/// Makes the title bar of `window` clear and without its title.
+void clearTitle(i64 window) {
+    comptime if Target.os is .macos {
+        unsafe because "window is a live NSWindow" {
+            let w = bitcast<c_void*>(window)
+            callBool(w, sel_registerName(c"setTitlebarAppearsTransparent:"), flag: true)
+            // NSWindowTitleHidden.
+            callLong(w, sel_registerName(c"setTitleVisibility:"), n: c_long(1))
+        }
+    }
+}
+
+/// The title bar of `window`, not in full screen: its height, and the box around its buttons, in window points.
+PlatformTitleBar readTitleBar(i64 window) {
+    comptime if Target.os is .macos {
+        unsafe because "window is a live NSWindow" {
+            let w = bitcast<c_void*>(window)
+            let frame = sendForRect(w, sel_registerName(c"frame"))
+            let free = sendForRect(w, sel_registerName(c"contentLayoutRect"))
+            var box = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            for i in 0..3 {
+                let button = sendButton(w, sel_registerName(c"standardWindowButton:"), c_long(i)) ?? continue
+                let r = sendToWindow(button, sel_registerName(c"convertRect:toView:"), sendForRect(button, sel_registerName(c"bounds")), null)
+                let y = frame.h - r.y - r.h
+                if box.w <= 0.0 {
+                    box = PlatformRect { x: r.x, y: y, w: r.w, h: r.h }
+                } else {
+                    let right = box.x + box.w > r.x + r.w ? box.x + box.w : r.x + r.w
+                    box.x = r.x if r.x < box.x
+                    box.w = right - box.x
+                }
+            }
+            return PlatformTitleBar { height: frame.h - free.y - free.h, buttons: box }
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Starts moving `window` with the mouse press AppKit is handling; the window server does the rest until it is let go.
+void moveByEvent(i64 app, for i64 window) {
+    comptime if Target.os is .macos {
+        unsafe because "both are live AppKit objects" {
+            let event = sendMaybe(bitcast<c_void*>(app), sel_registerName(c"currentEvent")) ?? return
+            // It raises for anything but a left press or drag.
+            let type = i64(sendForLong(event, sel_registerName(c"type")))
+            return if type != eventMouseDown && type != eventMouseDragged
+            callObj(bitcast<c_void*>(window), sel_registerName(c"performWindowDragWithEvent:"), event)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// What a double click on a title bar does by the user's setting ("Double-click a window's title bar to"): zoom,
+/// minimize or nothing.
+void titleDoubleClick(i64 window) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "window is a live NSWindow; the defaults are read once for this click" {
+            let pool = objc_autoreleasePoolPush()
+            let w = bitcast<c_void*>(window)
+            let name = bitcast<c_void*>(nativeString("AppleActionOnDoubleClick"))
+            var asked = ""
+            if let s = sendForObj(send0(objc_getClass(c"NSUserDefaults"), sel_registerName(c"standardUserDefaults")), sel_registerName(c"stringForKey:"), name) {
+                asked = nativeText(bitcast<i64>(s))
+            }
+            CFRelease(name)
+            if asked == "Minimize" {
+                callObj(w, sel_registerName(c"performMiniaturize:"), null)
+            } else if asked != "None" {
+                callObj(w, sel_registerName(c"performZoom:"), null)
+            }
+            objc_autoreleasePoolPop(pool)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
