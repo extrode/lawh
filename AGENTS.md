@@ -17,6 +17,7 @@ Edit this file; never edit the shim.
 | `CONTRIBUTING.md` | For outside readers: contributions not accepted yet, how to report issues, how to build | Repo |
 | `docs/assets/screens/` | README screenshots, from the off-screen `--snapshot` path | Repo |
 | `site/` | The website (lawh.extrode.com): pages, theme, CNAME. Built by `scripts/site-build.sh` into `dist/site/` | Repo |
+| `.pi/skills/` | Project skills, loaded on demand (`board`: the coordination board) | Repo |
 | `.github/workflows/pages.yml` | Builds `site/` and deploys it to GitHub Pages on pushes to `main` | Repo |
 | `work/tasklist.md` | **Every task for the body of work underway.** Start here | Body of work |
 | `work/status/current.md` | The one task being worked on right now | One task |
@@ -103,9 +104,9 @@ When the whole tasklist is done: summarise it into `CHANGELOG.md` under `## [Unr
 ## Coordination with Bayān and Midad
 
 - Dependency direction: bayan → lawh → midad. A repo never edits another repo's files.
-- Shared board: `~/Developer/ikhbat.org/coordination.md`. Read it at session start and after each merge. An ask to
-  another repo goes there as one line: date, from → to, what, why, blocking or not. The owning session moves the
-  line to "taken" or "done" with its branch name.
+- Shared board: `~/Developer/ikhbat.org/coordination.md`. Don't read it at session start and never read it whole:
+  load it on demand (after a merge, before an ask or pin move, when blocked) with the `board` skill
+  (`.pi/skills/board/SKILL.md`), which lists only Lawh's lines.
 - Lawh builds against a pinned Bayān: **tag `v0.5.8`** (`scripts/install-bayan.sh`). Moving the pin is a deliberate
   commit, made after that version's own tests pass.
 

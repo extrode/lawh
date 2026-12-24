@@ -342,3 +342,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
   `TextWrappedLine.hit` ignores a right-to-left row's inset.
 - 2026-12-24 macOS: plain Page Up/Down does nothing in a text view; TextEdit scrolls and leaves the caret. Ask Midad, then do it.
 - 2026-12-24 Spec 022 (Windows window, 0.7): run its two spikes with the next Windows check, then answer D1–D6 (`tmp/questions.md`).
+- 2026-12-24 (midad ui-fuzz, board line closed as stale): rare `driven window lost script line` panic, seed 267 on `0b3d07b` (`midad/tmp/ui-fuzz/fail-267.txt`); passed on replay, never root-caused.
