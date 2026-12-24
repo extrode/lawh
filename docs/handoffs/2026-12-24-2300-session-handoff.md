@@ -22,11 +22,12 @@ Save from `/tmp` (lost on a reboot): `tmp/handoff-tools/` in the main checkout: 
 
 ## Next, in order
 
-1. **Damage bug, cause found, not fixed** (`perf/window-surfaces`). Dalil's `recents: Reveal in Finder` breaks L043 at a
+1. **Damage bug, narrowed down, not fixed** (`perf/window-surfaces`). Dalil's `recents: Reveal in Finder` breaks L043 at a
    right click. A selected row's fill is inset 10 points (200 to 585 in a band from 190 to 595), but its text may run past
    it. When the selection turns from accent to gray the text turns from white to dark, and only the fill's rect is
-   declared as damage (`grid.byn`, `paint`, `GridPaint.damage`), so the text right of 585 keeps its old color. Declare the
-   row's whole width in the band when an inset selection rect changes. Add a Lawh test: a narrow last column whose text
+   declared as damage (`grid.byn`, `paint`, `GridPaint.damage`), so the text right of 585 keeps its old color. `grid-paint.byn`
+   (~:851) already puts a clear prim over the whole strip so that this is covered; find out why it isn't here (perhaps
+   the hidden-fill or compare step drops it, `present.byn`, `strips.byn`: not checked). Add a Lawh test: a narrow last column whose text
    crosses the inset, then a change of the grid's focus.
 2. **Land 0.4:** `scripts/guide-check.sh --run`; the full suite and headless gates (`g4.sh`), alloc-count, check-panics,
    Windows; ui-check off screen; driver-check **only after asking the owner**. Regenerate `scripts/INDEX.md`. Merge
