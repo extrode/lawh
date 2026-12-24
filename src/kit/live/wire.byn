@@ -1,0 +1,667 @@
+/// kit.live wire (spec 021 R5 to R10): compiled sheets as bytes, what the style tool hands to a running development build.
+/// `LiveWire.write` makes them, `LiveWire.read` checks them and gives the sheets back; nothing here reads CSS.
+///
+/// Little endian. A header of 32 bytes: `LAWHLIVE`, `u16` version, `u16` 0, `u32` body length, `u64` vocabulary, `u64`
+/// FNV-1a of the body. The body: `u32` save number, `i64` time of the save, the texts (`u32` count, then `u32` length and
+/// UTF-8 of each; text 0 is ""), `u16` sheet count, then each sheet's name and fields in the order `putSheet` writes them.
+/// Names, ids and families are `u32` places in the texts. The body ends where the last sheet does.
+///
+/// `read` never traps on any bytes. It checks each count against the bytes left before it asks for memory, so a wrong
+/// count can't ask for more than a fixed multiple of the file. A sheet it returns is one the styler takes: every index is
+/// in range, every value is one its property takes (`legal-gen.byn`), every number is finite and as large as the compiler
+/// allows, and the rules are in cascade order.
+import kit.ui.node
+import kit.ui.render
+import kit.ui.render.contract
+import kit.ui.style
+
+type LiveCompound = style.Compound
+type LiveStep     = style.Step
+type LiveTarget   = style.Target
+
+const i64 liveHeader         = 32
+const i64 liveVersion        = 1
+/// The most bytes a file may have; the kit's look takes about 160 KB.
+const i64 liveMaxBytes       = 4194304
+const i64 liveMaxText        = 4096
+const i64 liveMaxSheets      = 64
+/// Ancestor steps in one selector.
+const i64 liveMaxSteps       = 32
+/// `Sheet.append` adds the orders of the sheets before, in an `i32`.
+const i32 liveMaxOrder       = 10000000
+/// As `largestMagnitude` in kit.css.
+const f64 liveMaxNumber      = 1000000000.0
+/// As the compiler's bound on inline-size conditions.
+const i64 liveMaxBreakpoints = 62
+
+/// Why bytes were refused.
+union error LiveError {
+    /// More than `liveMaxBytes`.
+    tooLarge
+    /// Not a file of this kind.
+    foreign
+    /// Written by another version of the format.
+    version(i64 found)
+    /// Written by a tool whose properties, roles or keywords are not this build's.
+    vocabulary
+    /// Cut short or changed after it was written.
+    damaged
+    /// The bytes are whole, but say something no sheet can: `what` is wrong at byte `at`.
+    invalid(string what, i64 at)
+}
+
+/// One save: every watched sheet, in the order the tool was given them. `names[i]` is the CSS file `sheets[i]` was compiled
+/// from; they are two lists because a sheet can be moved out of a list and not out of a struct in one.
+struct LiveSet {
+    /// Counts the saves, from 1.
+    u32          save
+    /// When the newest CSS file was written, in nanoseconds since the Unix epoch.
+    i64          savedNs
+    List<string> names
+    List<Sheet>  sheets
+}
+
+public struct LiveWire {
+    /// Why the app would refuse `bytes`, for the person at the terminal, or "" when it would take them.
+    public static string refusal(List<u8> bytes) uses alloc {
+        let _ = read(bytes.copy()) catch switch {
+            .tooLarge => return $"the styles are over {liveMaxBytes} bytes",
+            .foreign => return "not a styles file",
+            .version(let n) => return $"styles of format {n}, and this app reads {liveVersion}: start scripts/style-live.sh again",
+            .vocabulary => return "the app was built with another Lawh than the style tool: start scripts/style-live.sh again",
+            .damaged => return "the styles were cut short or changed on the way",
+            .invalid(let what, let at) => return $"{what} is wrong at byte {at}: a bug in the style tool",
+        }
+        return ""
+    }
+
+    static List<u8> write(LiveSet set) uses alloc {
+        var w = LiveWriter { body: List<u8>(), texts: List<string>(), places: [] }
+        let _ = w.find("")
+        w.putShort(set.sheets.length)
+        for i in 0..set.sheets.length {
+            w.putText(set.names[i])
+            w.putSheet(set.sheets[i])
+        }
+        var front = LiveWriter { body: List<u8>(), texts: List<string>(), places: [] }
+        front.putInt(i64(set.save))
+        front.putLong(liveBits(set.savedNs))
+        front.putInt(w.texts.length)
+        for t in w.texts {
+            front.putInt(t.length)
+            front.putBytes(t.bytes)
+        }
+        front.putBytes(w.body.span)
+        var all = LiveWriter { body: List<u8>(), texts: List<string>(), places: [] }
+        all.body.reserve(liveHeader + front.body.length)
+        all.putBytes("LAWHLIVE".bytes)
+        all.putShort(liveVersion)
+        all.putShort(0)
+        all.putInt(front.body.length)
+        all.putLong(liveVocabulary())
+        all.putLong(liveSum(front.body.span, from: 0))
+        all.putBytes(front.body.span)
+        return all.body.take()
+    }
+
+    /// The sheets in `bytes`, or why there are none.
+    static LiveSet read(move List<u8> bytes) uses alloc fails LiveError {
+        return fail .tooLarge if bytes.length > liveMaxBytes
+        return fail .foreign if bytes.length < liveHeader || !liveStarts(bytes.span)
+        var r = LiveReader { bytes: move bytes, at: 8, texts: List<string>() }
+        let version = r.readShort()
+        return fail .version(version) if version != liveVersion
+        let spare = r.readShort()
+        let length = r.readInt()
+        let words = r.take(8)
+        let sum = r.take(8)
+        return fail .damaged if spare != 0
+            || length != r.bytes.length - liveHeader
+            || sum != liveSum(r.bytes.span, from: liveHeader)
+        return fail .vocabulary if words != liveVocabulary()
+        let set = r.readSet()
+        return fail .invalid(r.wrong, r.wrongAt) if r.wrong != ""
+        return move set
+    }
+}
+
+bool liveStarts(ReadOnlySpan<u8> bytes) {
+    let want = "LAWHLIVE".bytes
+    for i in 0..want.length {
+        return false if bytes[i] != want[i]
+    }
+    return true
+}
+
+u64 liveMix(u64 h, by u8 b) => (h ^ u64(b)) *% 1099511628211
+
+const u64 liveSeed = 14695981039346656037
+
+/// FNV-1a of `bytes` from `from` on.
+u64 liveSum(ReadOnlySpan<u8> bytes, from i64 from) {
+    var h = liveSeed
+    for i in from..bytes.length {
+        h = liveMix(h, by: bytes[i])
+    }
+    return h
+}
+
+u64 liveSumText(u64 h, by string text) {
+    var x = h
+    for b in text.bytes {
+        x = liveMix(x, by: b)
+    }
+    return liveMix(x, by: 0)
+}
+
+/// A number that changes when a property, keyword, role, state or kind is added, renamed or moved: the wire writes
+/// their places, so both sides must have the same lists.
+u64 liveVocabulary() uses alloc {
+    var h = liveSeed
+    for i in 0..PropId.count() {
+        h = liveSumText(h, by: StyleProps.name(i))
+        h = liveSumText(h, by: liveWords[i])
+        h = liveMix(liveMix(h, by: liveKinds[i]), by: liveParts[i])
+    }
+    for r in Role.values {
+        h = liveSumText(h, by: $"{r}")
+    }
+    for f in StateFlag.values {
+        h = liveSumText(h, by: $"{f}")
+    }
+    for a in Accent.values {
+        h = liveSumText(h, by: $"{a}")
+    }
+    for t in StyleTag.values {
+        h = liveSumText(h, by: $"{t}")
+    }
+    for g in GuardKind.values {
+        h = liveSumText(h, by: $"{g}")
+    }
+    for k in StructKind.values {
+        h = liveSumText(h, by: $"{k}")
+    }
+    for t in LiveTarget.values {
+        h = liveSumText(h, by: $"{t}")
+    }
+    return h
+}
+
+u64 liveBits(i64 v) {
+    unsafe because "an i64 and a u64 are both 8 plain bytes" {
+        return bitcast<u64>(v)
+    }
+}
+
+/// Whether property `prop` takes a value of kind `tag` (a keyword: the `index`th) in a rule for `target`. The styler
+/// panics on what this refuses.
+bool liveTakes(i64 prop, as StyleTag tag, at i32 index, for LiveTarget target) {
+    return false if target == .placeholder && (liveParts[prop] & 1) == 0
+    return false if target == .selection && (liveParts[prop] & 2) == 0
+    let kind = liveKinds[prop]
+    if tag == .keyword {
+        return index >= 0 && i64(index) < liveWordCount(liveWords[prop])
+    }
+    switch kind {
+        case 0: return tag == .points
+        case 1: return tag == .points || tag == .percent || tag == .calc || tag == .auto
+        case 2: return tag == .colour
+        case 4: return tag == .number
+        case 5: return tag == .number || tag == .points
+        case 6: return tag == .integer
+        case 7: return tag == .family
+        default: return false
+    }
+}
+
+i64 liveWordCount(string words) {
+    return 0 if words.length == 0
+    var i64 n = 1
+    for b in words.bytes {
+        n += 1 if b == 32
+    }
+    return n
+}
+
+// ---- writing ----
+
+struct LiveWriter {
+    List<u8>         body
+    List<string>     texts
+    Map<string, i64> places
+
+    void putByte(ref this, i64 v) uses alloc {
+        body.append(u8(v))
+    }
+
+    void putBytes(ref this, ReadOnlySpan<u8> bytes) uses alloc {
+        for b in bytes {
+            body.append(b)
+        }
+    }
+
+    void putShort(ref this, i64 v) uses alloc {
+        putByte(v & 255)
+        putByte(v >> 8)
+    }
+
+    void putInt(ref this, i64 v) uses alloc {
+        putShort(v & 65535)
+        putShort(v >> 16)
+    }
+
+    void putLong(ref this, u64 v) uses alloc {
+        for i in 0..8 {
+            body.append(u8((v >> (8 * i)) & 255))
+        }
+    }
+
+    void putSigned(ref this, i32 v) uses alloc {
+        putInt(i64(v) & 4294967295)
+    }
+
+    void putReal(ref this, f64 v) uses alloc {
+        unsafe because "an f64 and a u64 are both 8 plain bytes" {
+            putLong(bitcast<u64>(v))
+        }
+    }
+
+    void putFlag(ref this, bool v) uses alloc {
+        putByte(v ? 1 : 0)
+    }
+
+    /// The place of `s` in the texts, added when it is new.
+    i64 find(ref this, string s) uses alloc {
+        if let at = places.tryGet(at: s) {
+            return at
+        }
+        texts.append(s)
+        places[s] = texts.length - 1
+        return texts.length - 1
+    }
+
+    void putText(ref this, string s) uses alloc {
+        putInt(find(s))
+    }
+
+    void putNames(ref this, List<Symbol> list) uses alloc {
+        putInt(list.length)
+        for s in list {
+            putText(s.text)
+        }
+    }
+
+    void putSheet(ref this, Sheet s) uses alloc {
+        putNames(s.classes)
+        putNames(s.ids)
+        putInt(s.breakpoints.length)
+        for b in s.breakpoints {
+            putReal(b.min)
+            putReal(b.max)
+        }
+        putInt(s.rules.length)
+        for r in s.rules {
+            putRule(r)
+        }
+        // A sheet made by hand may have fewer lists; the styler reads one for every flag.
+        for f in StateFlag.values {
+            if f.ordinal < s.flagSens.length {
+                putEntries(s.flagSens[f.ordinal])
+            } else {
+                putInt(0)
+            }
+        }
+        putInt(s.classSens.length)
+        for c in s.classSens {
+            putText(c.name.text)
+            putEntries(c.entries)
+        }
+        putFlag(v: s.usesStructural)
+    }
+
+    void putEntries(ref this, List<SensEntry> list) uses alloc {
+        putInt(list.length)
+        for e in list {
+            putSigned(e.rule)
+            putSigned(e.step)
+        }
+    }
+
+    void putRule(ref this, StyleRule r) uses alloc {
+        putSigned(r.specificity)
+        putSigned(r.order)
+        putByte(i64(r.target.ordinal))
+        putShort(r.matcher.steps.length)
+        putShort(r.guards.length)
+        putShort(r.deltas.length)
+        putCompound(r.matcher.subject)
+        for s in r.matcher.steps {
+            putByte(i64(s.relation.ordinal))
+            putCompound(s.compound)
+        }
+        for g in r.guards {
+            putByte(i64(g.kind.ordinal))
+            putSigned(g.index)
+        }
+        for d in r.deltas {
+            putShort(i64(d.prop))
+            putValue(d.value)
+        }
+    }
+
+    void putValue(ref this, StyleValue v) uses alloc {
+        putByte(i64(v.tag.ordinal))
+        switch v.tag {
+            case .points or .percent or .number: putReal(v.a)
+            case .calc:
+                putReal(v.a)
+                putReal(v.b)
+            case .integer or .keyword: putSigned(v.index)
+            case .colour:
+                putByte(i64(v.colour.r))
+                putByte(i64(v.colour.g))
+                putByte(i64(v.colour.b))
+                putByte(i64(v.colour.a))
+            case .auto: return
+            case .family: putText(v.text)
+        }
+    }
+
+    void putCompound(ref this, LiveCompound c) uses alloc {
+        if let r = c.role {
+            putByte(i64(r.ordinal))
+        } else {
+            putByte(255)
+        }
+        putInt(i64(c.flags))
+        putInt(i64(c.notFlags))
+        putFlag(v: c.hasId)
+        putText(c.id.text)
+        putText(c.part)
+        putNames(c.classes)
+        putNames(c.notClasses)
+        putNames(c.notIds)
+        putInt(c.notRoles.length)
+        for r in c.notRoles {
+            putByte(i64(r.ordinal))
+        }
+        putInt(c.structural.length)
+        for t in c.structural {
+            putByte(i64(t.kind.ordinal))
+            putSigned(t.a)
+            putSigned(t.b)
+            putFlag(v: t.negated)
+        }
+    }
+}
+
+// ---- reading ----
+
+/// Reads the bytes in order. The first thing wrong is kept in `wrong`; from then on every read gives 0 and every count is
+/// 0, so the reading ends soon and what it made is dropped.
+struct LiveReader {
+    List<u8>     bytes
+    i64          at
+    List<string> texts
+    string       wrong      = ""
+    i64          wrongAt    = 0
+    /// Whether a rule had a structural test.
+    bool         structural = false
+
+    void refuse(ref this, string what) {
+        return if wrong != ""
+        wrong = what
+        wrongAt = at
+    }
+
+    /// `n` bytes, lowest first.
+    u64 take(ref this, i64 n) {
+        refuse("the end") if bytes.length - at < n
+        return 0 if wrong != ""
+        var u64 v = 0
+        for i in 0..n {
+            v |= u64(bytes[at + i]) << (8 * i)
+        }
+        at += n
+        return v
+    }
+
+    i64 readByte(ref this) => i64(take(1))
+
+    i64 readShort(ref this) => i64(take(2))
+
+    i64 readInt(ref this) => i64(take(4))
+
+    i32 readSigned(ref this) {
+        let v = readInt()
+        return i32(v > 2147483647 ? v - 4294967296 : v)
+    }
+
+    /// A number a sheet may hold: finite, and as large as the compiler takes.
+    f64 readNumber(ref this) {
+        let b = take(8)
+        var v = 0.0
+        unsafe because "an f64 and a u64 are both 8 plain bytes" {
+            v = bitcast<f64>(b)
+        }
+        return v if v >= -liveMaxNumber && v <= liveMaxNumber
+        refuse("a number")
+        return 0.0
+    }
+
+    /// A number below `limit`.
+    i64 checkBelow(ref this, i64 v, by i64 limit, as string what) {
+        return v if v >= 0 && v < limit
+        refuse(what)
+        return 0
+    }
+
+    bool readFlag(ref this) => checkBelow(readByte(), by: 2, as: "a yes or no") == 1
+
+    /// A count of things that take at least `size` bytes each: never more than the bytes left can hold.
+    i64 checkCount(ref this, i64 n, by i64 size, at i64 most = 4194304) {
+        return n if n <= most && n * size <= bytes.length - at && wrong == ""
+        refuse("a count")
+        return 0
+    }
+
+    string readString(ref this) uses alloc {
+        let i = checkBelow(readInt(), by: texts.length, as: "a name")
+        return i == 0 || wrong != "" ? "" : texts[i].copy()
+    }
+
+    Symbol readName(ref this) uses alloc {
+        let i = checkBelow(readInt(), by: texts.length, as: "a name")
+        return i == 0 || wrong != "" ? "" : Symbol.intern(texts[i])
+    }
+
+    List<Symbol> readNames(ref this) uses alloc {
+        var list = List<Symbol>()
+        let n = checkCount(readInt(), by: 4)
+        list.reserve(n)
+        for _ in 0..n {
+            list.append(readName())
+        }
+        return move list
+    }
+
+    LiveSet readSet(ref this) uses alloc {
+        let save = readInt()
+        let saved = take(8)
+        let n = checkCount(readInt(), by: 4)
+        texts.reserve(n)
+        for _ in 0..n {
+            readNext()
+        }
+        refuse("the names") if texts.length == 0 || texts[0] != ""
+        var names = List<string>()
+        var sheets = List<Sheet>()
+        let many = checkCount(readShort(), by: 61, at: liveMaxSheets)
+        for _ in 0..many {
+            names.append(readString())
+            sheets.append(readSheet())
+        }
+        refuse("more than the sheets") if at != bytes.length
+        unsafe because "an i64 and a u64 are both 8 plain bytes" {
+            return LiveSet { save: u32(save), savedNs: bitcast<i64>(saved), names: move names, sheets: move sheets }
+        }
+    }
+
+    /// Adds the next text to `texts`.
+    void readNext(ref this) uses alloc {
+        let n = checkCount(readInt(), by: 1, at: liveMaxText)
+        return if wrong != ""
+        if let s = Utf8.tryDecode(bytes.span[at..at + n]) {
+            texts.append(s.copy())
+            at += n
+        } else {
+            refuse("a name that is not UTF-8")
+        }
+    }
+
+    Sheet readSheet(ref this) uses alloc {
+        structural = false
+        var classes = readNames()
+        var ids = readNames()
+        var breakpoints = List<Breakpoint>()
+        let widths = checkCount(readInt(), by: 16, at: liveMaxBreakpoints)
+        breakpoints.reserve(widths)
+        for _ in 0..widths {
+            let min = readNumber()
+            breakpoints.append(Breakpoint { min: min, max: readNumber() })
+        }
+        var rules = List<StyleRule>()
+        let many = checkCount(readInt(), by: 53)
+        rules.reserve(many)
+        for i in 0..many {
+            rules.append(readRule(widths))
+            break if wrong != ""
+            if i > 0 {
+                let above = rules[i].specificity > rules[i - 1].specificity
+                    || (rules[i].specificity == rules[i - 1].specificity && rules[i].order >= rules[i - 1].order)
+                refuse("the order of the rules") if !above
+            }
+        }
+        var flagSens = List<List<SensEntry>>()
+        for _ in StateFlag.values {
+            flagSens.append(readEntries(rules))
+        }
+        var classSens = List<ClassSens>()
+        let names = checkCount(readInt(), by: 8)
+        classSens.reserve(names)
+        for _ in 0..names {
+            let name = readName()
+            classSens.append(ClassSens { name: name, entries: readEntries(rules) })
+        }
+        let placed = readFlag()
+        refuse("a structural test in a sheet said to have none") if structural && !placed
+        return Sheet { classes: move classes, ids: move ids, breakpoints: move breakpoints, rules: move rules,
+            flagSens: move flagSens, classSens: move classSens, usesStructural: placed }
+    }
+
+    List<SensEntry> readEntries(ref this, List<StyleRule> rules) uses alloc {
+        var list = List<SensEntry>()
+        let n = checkCount(readInt(), by: 8)
+        list.reserve(n)
+        for _ in 0..n {
+            let rule = checkBelow(readInt(), by: rules.length, as: "a rule's place")
+            break if wrong != ""
+            let step = checkBelow(readInt(), by: rules[rule].matcher.steps.length, as: "a step's place")
+            list.append(SensEntry { rule: i32(rule), step: i32(step) })
+        }
+        return move list
+    }
+
+    /// One rule of a sheet with `widths` breakpoints.
+    StyleRule readRule(ref this, i64 widths) uses alloc {
+        let specificity = i32(checkBelow(readInt(), by: 2147483648, as: "a specificity"))
+        let order = i32(checkBelow(readInt(), by: i64(liveMaxOrder) + 1, as: "an order"))
+        let target = LiveTarget.values[checkBelow(readByte(), by: LiveTarget.values.length, as: "a target")]
+        let steps = checkCount(readShort(), by: 39, at: liveMaxSteps)
+        let conditions = checkCount(readShort(), by: 5)
+        let changes = checkCount(readShort(), by: 3)
+        let subject = readCompound()
+        var above = List<LiveStep>()
+        above.reserve(steps)
+        for _ in 0..steps {
+            let relation = readFlag() ? Relation.child : Relation.descendant
+            above.append(LiveStep { relation: relation, compound: readCompound() })
+        }
+        var guards = List<Guard>()
+        guards.reserve(conditions)
+        for _ in 0..conditions {
+            let kind = GuardKind.values[checkBelow(readByte(), by: GuardKind.values.length, as: "a condition")]
+            let limit = kind == .breakpoint ? widths : (kind == .accent ? Accent.values.length : 1)
+            guards.append(Guard { kind: kind, index: i32(checkBelow(readInt(), by: limit, as: "a condition's place")) })
+        }
+        var deltas = List<Delta>()
+        deltas.reserve(changes)
+        for _ in 0..changes {
+            deltas.append(readDelta(target))
+        }
+        return StyleRule { matcher: Matcher {
+            subject: move subject,
+            steps: move above,
+        }, specificity: specificity, order: order,
+            target: target, guards: move guards, deltas: move deltas }
+    }
+
+    Delta readDelta(ref this, LiveTarget target) uses alloc {
+        let prop = checkBelow(readShort(), by: i64(PropId.count()), as: "a property")
+        let tag = StyleTag.values[checkBelow(readByte(), by: StyleTag.values.length, as: "a kind of value")]
+        var v = StyleValue.auto()
+        switch tag {
+            case .points: v = StyleValue.points(readNumber())
+            case .percent: v = StyleValue.percent(readNumber())
+            case .number: v = StyleValue.number(readNumber())
+            case .calc:
+                let share = readNumber()
+                v = StyleValue.calc(share, by: readNumber())
+            case .integer: v = StyleValue.integer(readSigned())
+            case .keyword: v = StyleValue.keyword(readSigned())
+            case .colour:
+                let r = readByte()
+                let g = readByte()
+                let b = readByte()
+                v = StyleValue.tint(Rgba { r: u8(r), g: u8(g), b: u8(b), a: u8(readByte()) })
+            case .auto: v = StyleValue.auto()
+            case .family: v = StyleValue.family(readString())
+        }
+        refuse("a value its property doesn't take") if !liveTakes(prop, as: tag, at: v.index, for: target)
+        return Delta { prop: i32(prop), value: v }
+    }
+
+    LiveCompound readCompound(ref this) uses alloc {
+        let r = readByte()
+        var Role? role = null
+        role = Role.values[checkBelow(r, by: Role.values.length, as: "a role")] if r != 255
+        let flags = checkBelow(readInt(), by: 1 << StateFlag.values.length, as: "a state")
+        let notFlags = checkBelow(readInt(), by: 1 << StateFlag.values.length, as: "a state")
+        let hasId = readFlag()
+        let id = readName()
+        let part = readString()
+        let classes = readNames()
+        let notClasses = readNames()
+        let notIds = readNames()
+        var notRoles = List<Role>()
+        let others = checkCount(readInt(), by: 1)
+        notRoles.reserve(others)
+        for _ in 0..others {
+            notRoles.append(Role.values[checkBelow(readByte(), by: Role.values.length, as: "a role")])
+        }
+        var tests = List<StructTest>()
+        let places = checkCount(readInt(), by: 10)
+        tests.reserve(places)
+        for _ in 0..places {
+            let kind = StructKind.values[checkBelow(readByte(), by: StructKind.values.length, as: "a structural test")]
+            let a = readSigned()
+            let b = readSigned()
+            tests.append(StructTest { kind: kind, a: a, b: b, negated: readFlag() })
+            structural = true
+        }
+        return LiveCompound { role: role, classes: move classes, notClasses: move notClasses, hasId: hasId, id: id, flags: u32(
+            flags,
+        ),
+            notFlags: u32(notFlags), structural: move tests, notRoles: move notRoles, notIds: move notIds, part: part }
+    }
+}
