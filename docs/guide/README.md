@@ -1,11 +1,11 @@
 # Writing your first Lawh app
 
-A guide for people who know some programming and have seen neither Bayān nor Lawh. It builds one small app, a reading list,
-a step at a time. Lawh is a UI kit: it draws windows, buttons, lists and text. Bayān is the language it is written in, and
-the one you write your app in.
+A guide for people who know some programming and have seen neither Bayān nor Lawh. It builds one small app, a reading
+list, a step at a time. Lawh is a UI kit: it draws windows, buttons, lists and text. Bayān is the language it is written
+in, and the one you write your app in.
 
-It covers the app API of 0.4 (`View`, `Controls`, typed handles). Real windows open on macOS only for now; the headless runs
-and the tests need no window.
+It covers the app API of 0.4 (`View`, `Controls`, typed handles). Real windows open on macOS only for now; the headless
+runs and the tests need no window.
 
 | | Chapter | You learn |
 |---|---|---|
@@ -24,8 +24,8 @@ and the tests need no window.
 
 Read 1 to 3 in order: the rest stands on them. After that, take what you need.
 
-Every piece of code here is quoted from a program in [samples/](samples/), one folder a chapter, that compiles and runs. Read
-the whole file when a quote leaves you wondering what is around it. `// …` in a quote marks lines left out.
+Every piece of code here is quoted from a program in [samples/](samples/), one folder a chapter, that compiles and runs.
+Read the whole file when a quote leaves you wondering what is around it. `// …` in a quote marks lines left out.
 
-For people who work on Lawh: `bash scripts/guide-check.sh` checks the quotes and the samples, and [api-notes.md](api-notes.md)
-lists what was hard to explain, and what might be done about it.
+For people who work on Lawh: `bash scripts/guide-check.sh` checks the quotes and the samples, and
+[api-notes.md](api-notes.md) lists what was hard to explain, and what might be done about it.

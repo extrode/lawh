@@ -4,7 +4,8 @@ By the end you have a window with a button that counts its presses, and a way to
 
 ## What you need
 
-A Mac, `git`, and Bayān. Put Lawh beside the folder your app will live in, and let its script fetch the Bayān it is built with:
+A Mac, `git`, and Bayān. Put Lawh beside the folder your app will live in, and let its script fetch the Bayān it is
+built with:
 
 ```console
 $ git clone https://github.com/extrode/lawh
@@ -14,8 +15,8 @@ $ alias bayan="$BAYAN"
 $ cd ..
 ```
 
-Lawh works with one version of Bayān, so use this one even if you have another. The app API of this guide is that of 0.4:
-until it is released, use the `dev` branch (`git switch dev`).
+Lawh works with one version of Bayān, so use this one even if you have another. The app API of this guide is that of
+0.4: until it is released, use the `dev` branch (`git switch dev`).
 
 ## The files
 
@@ -101,11 +102,12 @@ public void run(ref Platform p) uses alloc, console, suspend {
 From the top:
 
 - `union Act` lists everything a user can do in this window. It has one case now.
-- `View` makes the controls and knows what each of them does. `v.button(words, for: .addBook)` makes a button and says what
-  a press means. No function is called when it is pressed: the press comes back to you as the value `.addBook`.
+- `View` makes the controls and knows what each of them does. `v.button(words, for: .addBook)` makes a button and says
+  what a press means. No function is called when it is pressed: the press comes back to you as the value `.addBook`.
 - The loop is yours. Each turn draws the window, waits for an event (a key, a click, a resize), and gives it to the kit
   (`handle`), which moves the focus, presses the button and so on. Nothing runs while it waits.
-- `v.action(from: e)` says what the user asked for with that event, or null, which it is for most events. `a.value` is your `Act`.
+- `v.action(from: e)` says what the user asked for with that event, or null, which it is for most events. `a.value` is
+  your `Act`.
 - `Text.verbatim("…")` makes a `Text`, the type of everything the kit shows. Chapter 9 says why it isn't a `string`.
 
 ## Where it starts
@@ -137,8 +139,8 @@ i32 main(ReadOnlySpan<string> args) uses alloc, console, suspend {
 }
 ```
 
-`Platform` is where events come from and where frames go. `NativePlatform` is a real window; `UiTest.fake` is one in memory.
-`run` can't tell them apart, and that is what makes the app easy to test.
+`Platform` is where events come from and where frames go. `NativePlatform` is a real window; `UiTest.fake` is one in
+memory. `run` can't tell them apart, and that is what makes the app easy to test.
 
 ## Run it
 
@@ -146,9 +148,9 @@ i32 main(ReadOnlySpan<string> args) uses alloc, console, suspend {
 $ bayan run
 ```
 
-The first build compiles all of Lawh and takes a minute or more. It also prints several hundred warnings about Lawh's own
-sources. They are not yours: look for lines that start with `error`, or for `src/` paths without `kit/` in them. An error in
-your code comes last.
+The first build compiles all of Lawh and takes a minute or more. It also prints several hundred warnings about Lawh's
+own sources. They are not yours: look for lines that start with `error`, or for `src/` paths without `kit/` in them. An
+error in your code comes last.
 
 `bayan check` finds the errors without building, in about ten seconds. Use it while you write. `bayan run --mode debug`
 builds faster than plain `bayan run`, and the program runs slower.
@@ -161,9 +163,9 @@ $ bayan run -- --fake-host "tab,text:20,text:20"
 Books: 2
 ```
 
-What follows `--` goes to your program. The list is a script of what a user does: Tab to the button, then Space twice. Typed
-text is written as the hexadecimal bytes of its UTF-8, so `text:20` is a space, `text:4869` is “Hi” and `text:0a` is Return. The
-other words:
+What follows `--` goes to your program. The list is a script of what a user does: Tab to the button, then Space twice.
+Typed text is written as the hexadecimal bytes of its UTF-8, so `text:20` is a space, `text:4869` is “Hi” and `text:0a`
+is Return. The other words:
 
 | Word | What it does |
 |---|---|

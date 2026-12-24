@@ -60,8 +60,8 @@ EditPanel openEdit<A>(ref View<A> v, for string book, by (EditAct -> A) wrap) us
 }
 ```
 
-The window's `View` takes the window's actions, `Act`, and the panel has `EditAct`. So the window has a case that holds a panel's
-action:
+The window's `View` takes the window's actions, `Act`, and the panel has `EditAct`. So the window has a case that holds
+a panel's action:
 
 <!-- quote: samples/06-parts/src/reading/reading.byn -->
 ```bayan
@@ -87,15 +87,16 @@ case .panel(let inner):
     panel = {}
 ```
 
-`<A>` makes `openEdit` work for a window with any action type. It is a function beside the struct, not in it, as Bayān has no
-methods with type parameters.
+`<A>` makes `openEdit` work for a window with any action type. It is a function beside the struct, not in it, as Bayān
+has no methods with type parameters.
 
-The window holds its panel always. When it is closed, `panel` is an empty one, whose handles do nothing, so `refresh` can call
-`panel.refresh` without asking whether it is open.
+The window holds its panel always. When it is closed, `panel` is an empty one, whose handles do nothing, so `refresh`
+can call `panel.refresh` without asking whether it is open.
 
 ## Dialogs
 
-- `beginDialog` must be told what Esc does. The kit has closed the dialog by the time that action comes; closing it again does nothing.
+- `beginDialog` must be told what Esc does. The kit has closed the dialog by the time that action comes; closing it
+  again does nothing.
 - While it is open, the rest of the window can't be clicked or reached with Tab.
 - `c.close(dialog)` removes it with everything in it, and the focus goes back to where it was.
 - `c.focus` puts the caret in the field, so the user can type at once.
@@ -114,19 +115,29 @@ case .sort:
     v.controls.close(menu)
 ```
 
-A menu hangs from a button. Its items are ordinary buttons, and the arrow keys walk through them. Choosing one doesn't close the
-menu: its action has to. `for:` is what Esc or a click elsewhere asks for, after the kit has closed it.
+A menu hangs from a button. Its items are ordinary buttons, and the arrow keys walk through them. Choosing one doesn't
+close the menu: its action has to. `for:` is what Esc, a click elsewhere or a switch to another app asks for, after the
+kit has closed it. That click only closes the menu; it doesn't press what is under it.
 
 ## Tips
 
 <!-- quote: samples/06-parts/src/reading/reading.byn -->
 ```bayan
-tip = v.beginTip(from: help)
-let _ = v.label(Text.verbatim("Press Edit to rename a book."))
-v.endPopup(tip)
+case .help:
+    if v.controls.ui.overlayOpen(tip.node) {
+        v.controls.close(tip)
+        return
+    }
+    tip = v.beginTip(from: help)
+    let _ = v.label(Text.verbatim("Press Edit to rename a book."))
+    v.endPopup(tip)
 ```
 
-`beginTip` shows a small note at a button until you close it. For a hint that comes by itself when the pointer rests on a
+`beginTip` shows a small note at a button. You can close it, but so can Esc, a click anywhere else, or a switch to
+another app, and for a tip none of these gives an action. So ask the kit whether it is open: a flag of your own would be
+wrong after the first Esc.
+
+For a hint that comes by itself when the pointer rests on a
 control, use `v.controls.ui.setTooltip(help.node, to: …)`.
 
 ## Testing a part's logic

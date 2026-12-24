@@ -1,7 +1,7 @@
 # 2. Controls, handles and actions
 
-The app now has a field to type a title in, two buttons and a line of text. This chapter gives it the shape every later one
-keeps: **build** once, then for each thing the user does, **act** and **refresh**.
+The app now has a field to type a title in, two buttons and a line of text. This chapter gives it the shape every later
+one keeps: **build** once, then for each thing the user does, **act** and **refresh**.
 
 ```text
 event ──▶ handle ──▶ action ──▶ act (changes what the app knows) ──▶ refresh (shows it) ──▶ frame
@@ -19,8 +19,8 @@ union Act {
 }
 ```
 
-An action is a value, named for what the user wants (`add`), not for the control they used (`addButtonPressed`): the button
-and Return in the field both ask for `.add`.
+An action is a value, named for what the user wants (`add`), not for the control they used (`addButtonPressed`): the
+button and Return in the field both ask for `.add`.
 
 ## What the app keeps
 
@@ -35,9 +35,9 @@ struct Reading {
     Label  summary = {}
 ```
 
-The first group is the app's own state, in plain fields. The second holds *handles*. A handle is a small value that stands for a
-control in the window: `Field`, `Label`, `Button`, `Check`, and `Box` for a row or column. `{}` is an empty handle, for before
-the control is made.
+The first group is the app's own state, in plain fields. The second holds *handles*. A handle is a small value that
+stands for a control in the window: `Field`, `Label`, `Button`, `Check`, and `Box` for a row or column. `{}` is an empty
+handle, for before the control is made.
 
 Keep a handle only if you will read or change the control again. The two buttons here never change, so their handles are
 dropped with `let _ =`.
@@ -61,13 +61,13 @@ static Reading build(ref View<Act> v) uses alloc {
 }
 ```
 
-- What is made between `beginRow` and `end` goes in the row. `end` takes the box it closes, and stops the program with a message
-  when that isn't the innermost open one.
+- What is made between `beginRow` and `end` goes in the row. `end` takes the box it closes, and stops the program with a
+  message when that isn't the innermost open one.
 - A field shows no words of its own, so it must have a name (`"Title"`), which a screen reader says.
 - `for: .typed` comes after every change of the text, `submit: .add` after Return.
 
-A second kind of thing has appeared: `View` makes controls, and `v.controls`, a `Controls`, reads and changes them. Making one
-needs your action type, reading one doesn't, so most functions can take `ref Controls` alone.
+A second kind of thing has appeared: `View` makes controls, and `v.controls`, a `Controls`, reads and changes them.
+Making one needs your action type, reading one doesn't, so most functions can take `ref Controls` alone.
 
 ## Act
 
@@ -88,8 +88,8 @@ void act(ref this, ref Controls c, for Act a) uses alloc {
 }
 ```
 
-`act` changes what the app knows. A `switch` over a union must handle every case, so when you add an action the compiler shows
-you where it is missing.
+`act` changes what the app knows. A `switch` over a union must handle every case, so when you add an action the compiler
+shows you where it is missing.
 
 `words.copy()` is there because `c.text` lends you the field's own text. What you keep, you copy.
 
@@ -104,8 +104,8 @@ void refresh(ref this, ref Controls c) uses alloc {
 }
 ```
 
-`refresh` sets everything that depends on the state, whatever just happened. You never have to work out which labels an action
-touched, so none is forgotten. Chapter 3 says why this is cheap.
+`refresh` sets everything that depends on the state, whatever just happened. You never have to work out which labels an
+action touched, so none is forgotten. Chapter 3 says why this is cheap.
 
 The loop calls the two in turn, and `refresh` once before the first frame:
 
@@ -143,13 +143,14 @@ $ bayan run -- --fake-host "tab,text:41,text:0a,tab,tab,text:20"
 Books: 1. Typing: (no field)
 ```
 
-Nothing breaks. A stale or empty handle answers null when read and does nothing when set, and it never reaches another control
-that was made in its place. That is why `c.text` gives a `string?` and you write `??`: the compiler makes you say what happens
-without the field. The actions of a removed control go with it.
+Nothing breaks. A stale or empty handle answers null when read and does nothing when set, and it never reaches another
+control that was made in its place. That is why `c.text` gives a `string?` and you write `??`: the compiler makes you
+say what happens without the field. The actions of a removed control go with it.
 
 ## The word `act`
 
-Bayān checks that names read as English, and warns about a verb it doesn't know. `act` is one, so `package.byn` teaches it:
+Bayān checks that names read as English, and warns about a verb it doesn't know. `act` is one, so `package.byn` teaches
+it:
 
 <!-- quote: samples/02-controls/package.byn -->
 ```bayan

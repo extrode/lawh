@@ -1,7 +1,7 @@
 # 4. Layout, styles and themes
 
-The window gets a bar on top, a list of titles that scrolls, and a pane with the chosen book. How things nest is said in Bayān;
-how they look and what room they take is said in CSS.
+The window gets a bar on top, a list of titles that scrolls, and a pane with the chosen book. How things nest is said in
+Bayān; how they look and what room they take is said in CSS.
 
 ## Boxes in boxes
 
@@ -35,11 +35,12 @@ var details = v.beginColumn()
 | `beginScroll` | A part that scrolls when it holds more than fits |
 | `split()` | Two panes and a divider the user can move; `split(stacked: true)` puts one above the other |
 
-A split is made with both its panes, so you fill each with `reopen` and `end`. `reopen` works for any box you closed before,
-which is also how you add to one later.
+A split is made with both its panes, so you fill each with `reopen` and `end`. `reopen` works for any box you closed
+before, which is also how you add to one later.
 
-In the kit's own look, a column straight under the window fills it, with some padding. A list, a table or a scroll view in a
-column takes the room that is left. A text field in a column beside such a list gets squeezed: put it in a row of its own.
+In the kit's own look, a column straight under the window fills it, with some padding. A list, a table or a scroll view
+in a column takes the room that is left. A text field in a column beside such a list gets squeezed: put it in a row of
+its own.
 
 An action can carry data. Each title has its own number, `.choose(i)`:
 
@@ -79,9 +80,9 @@ CanvasPaint coverPaint() uses alloc {
 
 ## Classes the kit has
 
-`v.controls.setClass(r.title, as: "title", to: true)` gives a control a class. The kit's look knows these for text: `title`,
-`heading`, `strong`, `secondary`, `caption`, `small`, `mono`, `danger`; and for buttons: `primary`, `destructive`, `quiet`,
-`large`. They follow the system's light and dark mode.
+`v.controls.setClass(r.title, as: "title", to: true)` gives a control a class. The kit's look knows these for text:
+`title`, `heading`, `strong`, `secondary`, `caption`, `small`, `mono`, `danger`; and for buttons: `primary`,
+`destructive`, `quiet`, `large`. They follow the system's light and dark mode.
 
 A misspelled class is not an error: nothing happens. Look there first when a style doesn't show.
 
@@ -110,20 +111,20 @@ window > .page { padding-inline: 0px; padding-block: 0px; gap: 0px; }
 
 It is CSS, a part of it: flex layout, colors, fonts, borders, `var()`, `@media`. Two differences to know:
 
-- Write `padding-inline-start`, not `padding-left`, and `inline-size`, not `width`. The window then mirrors in Arabic with no
-  more work.
+- Write `padding-inline-start`, not `padding-left`, and `inline-size`, not `width`. The window then mirrors in Arabic
+  with no more work.
 - The more exact rule wins, as in a browser. The kit pads `window > .column`, so `.page` alone would lose to it.
 
-The sheet is compiled into your program, never read while it runs. The compiler refuses a property it doesn't know. Run this
-again after each change of the CSS, in your project's folder:
+The sheet is compiled into your program, never read while it runs. The compiler refuses a property it doesn't know. Run
+this again after each change of the CSS, in your project's folder:
 
 ```console
 $ bash ../lawh/scripts/style-compile.sh src/look/app.css src/look/sheet-gen.byn look
 $ sed -i '' 's/^import kit/import lawh.kit/' src/look/sheet-gen.byn
 ```
 
-The second line is needed for now: the tool writes the module names Lawh itself uses, and in your project they start with
-`lawh`. Without it you get BYN2004, “no module `kit.ui.layout`”.
+The second line is needed for now: the tool writes the module names Lawh itself uses, and in your project they start
+with `lawh`. Without it you get BYN2004, “no module `kit.ui.layout`”.
 
 The folder `src/look/` is a module, `look`, with one function in it, `styleSheet()`.
 
@@ -166,10 +167,10 @@ import lawh.kit.ui.control.look as kitLook
 ```
 
 A theme that changes the kit's own colors everywhere (its accent, its buttons) is made another way. The kit's colors are
-`--accent`, `--bg-window` and others in `src/kit/ui/control/look/tokens.css`, and they are resolved when a sheet is compiled, so
-a sheet added later can't change them. Compile a whole look instead: a CSS file that imports the kit's and overrides the
-colors, given to `setSheet`. The import can't leave the CSS file's folder, so copy the kit's `look` folder beside it or link to it
-(`ln -s ../../../lawh/src/kit/ui/control/look src/night/kit`):
+`--accent`, `--bg-window` and others in `src/kit/ui/control/look/tokens.css`, and they are resolved when a sheet is
+compiled, so a sheet added later can't change them. Compile a whole look instead: a CSS file that imports the kit's and
+overrides the colors, given to `setSheet`. The import can't leave the CSS file's folder, so copy the kit's `look` folder
+beside it or link to it (`ln -s ../../../lawh/src/kit/ui/control/look src/night/kit`):
 
 ```text
 @import "kit/look.css";

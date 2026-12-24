@@ -1,7 +1,7 @@
 # 5. Lists and tables
 
-Three ways to show many things. The app now searches ten thousand books, keeps the ones you pick in a list you can tick, and
-shows them in a table too.
+Three ways to show many things. The app now searches ten thousand books, keeps the ones you pick in a list you can tick,
+and shows them in a table too.
 
 | | Use it for | Who makes the rows |
 |---|---|---|
@@ -50,16 +50,17 @@ for book in books {
 rows.end(ref v.controls)
 ```
 
-- `place` says “the row of this book comes next”. It is true when there is no such row yet: make its controls in `rows.box`
-  and give their handles to `add`.
+- `place` says “the row of this book comes next”. It is true when there is no such row yet: make its controls in
+  `rows.box` and give their handles to `add`.
 - After the `if`, `rows.rows[rows.at]` is the row, new or old. Set there whatever can change.
-- `end` removes the rows you didn't name and moves the others into your order. A row that moves keeps its focus and what is
-  typed in it. When a row with the focus goes, the focus moves to the same control of the next row.
+- `end` removes the rows you didn't name and moves the others into your order. A row that moves keeps its focus and what
+  is typed in it. When a row with the focus goes, the focus moves to the same control of the next row.
 
-The key says which row is whose, so use something that stays with the item. With its place in the list as key, removing the first
-book would take the *last* row away, and every other row would show another book.
+The key says which row is whose, so use something that stays with the item. With its place in the list as key, removing
+the first book would take the *last* row away, and every other row would show another book.
 
-The same goes for actions: they carry the book's id, `.remove(book.id)`, as the row was made once and the book may have moved since.
+The same goes for actions: they carry the book's id, `.remove(book.id)`, as the row was made once and the book may have
+moved since.
 
 <!-- quote: samples/05-lists/src/reading/reading.byn -->
 ```bayan
@@ -75,8 +76,8 @@ case .remove(let id):
 r.results = v.rows(Text.verbatim("Results"), by: 24pt, for: .choose)
 ```
 
-This list makes only the rows in view, all 24 points tall. It asks your data for them, through `IRows`: how many there are, and
-what goes in one.
+This list makes only the rows in view, all 24 points tall. It asks your data for them, through `IRows`: how many there
+are, and what goes in one.
 
 <!-- quote: samples/05-lists/src/reading/reading.byn -->
 ```bayan
@@ -93,11 +94,11 @@ public void bind(ref Ui ui, for NodeId row, at i64 index) uses alloc {
 }
 ```
 
-`bind` works on the layer below `View`, with `Ui` and `NodeId`: a row scrolled out of view comes back for another index, so it may
-have its label already.
+`bind` works on the layer below `View`, with `Ui` and `NodeId`: a row scrolled out of view comes back for another index,
+so it may have its label already.
 
-The list has to meet your data in every frame, so the loop draws with `control.uiFrame` in place of `ui.frame`. `through:` takes the
-rows, `for:` the table's cells:
+The list has to meet your data in every frame, so the loop draws with `control.uiFrame` in place of `ui.frame`.
+`through:` takes the rows, `for:` the table's cells:
 
 <!-- quote: samples/05-lists/src/reading/reading.byn -->
 ```bayan
@@ -115,8 +116,8 @@ case .choose:
 
 ### When the data changes
 
-A row is filled when its *index* comes in view. After a search row 0 is another book, but it is still row 0, so the list would go on
-showing the old title. Tell it that the old rows went and new ones came:
+A row is filled when its *index* comes in view. After a search row 0 is another book, but it is still row 0, so the list
+would go on showing the old title. Tell it that the old rows went and new ones came:
 
 <!-- quote: samples/05-lists/src/reading/reading.byn -->
 ```bayan
@@ -129,8 +130,8 @@ case .search:
     v.controls.setRow(results, to: 0)
 ```
 
-Forget this and the list looks right until someone searches. If one row was added or removed, say just that: `from:` its index,
-`by: 1` or `by: -1`.
+Forget this and the list looks right until someone searches. If one row was added or removed, say just that: `from:` its
+index, `by: 1` or `by: -1`.
 
 ### A field that leads the list
 
@@ -141,7 +142,8 @@ v.controls.setLead(r.results, by: r.find)
 
 Now you type in the search field, and Down, Up, Page Down and Return go to the list while the caret stays where it is.
 
-`v.controls.setHeading(list, at: 0, to: true)` turns a row into a heading that can't be chosen and that the arrows pass over.
+`v.controls.setHeading(list, at: 0, to: true)` turns a row into a heading that can't be chosen and that the arrows pass
+over.
 
 ## A table: `Grid`
 
@@ -154,8 +156,8 @@ let List<GridColumn> columns = [
 r.table = v.grid(Text.verbatim("My books"), from: move columns, by: 24pt, as: .rows)
 ```
 
-Column widths are plain numbers, in points. `as: .rows` selects whole rows, `.cells` single cells, `.icons` shows a grid of icons. The
-kit draws the cells and asks for their text through `ICells`:
+Column widths are plain numbers, in points. `as: .rows` selects whole rows, `.cells` single cells, `.icons` shows a grid
+of icons. The kit draws the cells and asks for their text through `ICells`:
 
 <!-- quote: samples/05-lists/src/reading/reading.byn -->
 ```bayan

@@ -1,6 +1,7 @@
 # 3. Showing state
 
-The app now counts what you have read, shows the next book, and can be locked. Nearly all of it is plain fields and `refresh`.
+The app now counts what you have read, shows the next book, and can be locked. Nearly all of it is plain fields and
+`refresh`.
 
 ## Plain fields first
 
@@ -26,8 +27,8 @@ void refresh(ref this, ref Controls c) uses alloc {
 bool canAdd(Controls c) => !locked.now && (c.text(title) ?? "") != ""
 ```
 
-Keep facts in fields (`read`), and work out the rest where you show it (`canAdd`, “2 of 5 read”). A second field that says the
-same thing in other words is one that can be wrong.
+Keep facts in fields (`read`), and work out the rest where you show it (`canAdd`, “2 of 5 read”). A second field that
+says the same thing in other words is one that can be wrong.
 
 | Setter | Changes |
 |---|---|
@@ -43,8 +44,8 @@ None of them causes an action: only the user does.
 
 ## Why refreshing everything is cheap
 
-Setting what a control already has compares two values and stops. Nothing is laid out or drawn for it. So `refresh` may set
-fifty things after each action. Two things to avoid in it:
+Setting what a control already has compares two values and stops. Nothing is laid out or drawn for it. So `refresh` may
+set fifty things after each action. Two things to avoid in it:
 
 - Heavy work. Sort or search in `act`, once, and keep the result.
 - Making controls. `refresh` changes the ones there are; for rows that come and go, chapter 5 has lists.
@@ -53,8 +54,8 @@ An event without an action, such as the mouse passing over, runs neither `act` n
 
 ## Disabling the control you are on
 
-Press *Add* with the mouse and the focus is on *Add*. The field is empty now, so `refresh` disables *Add*, and the keyboard's
-focus sits on a dead button. The kit doesn't move it for you, so `act` does:
+Press *Add* with the mouse and the focus is on *Add*. The field is empty now, so `refresh` disables *Add*, and the
+keyboard's focus sits on a dead button. The kit doesn't move it for you, so `act` does:
 
 <!-- quote: samples/03-state/src/reading/reading.byn -->
 ```bayan
@@ -87,11 +88,12 @@ r.locked.show(ref v.controls, for: summary, by: (ref c, ref s, on) => c.setClass
             case .lock: locked.set(ref c, to: c.ticked(lock) ?? false)
 ```
 
-`by:` says how a control shows the value; `s` is that control. The two `var` lines are needed because Bayān won't lend `r.title`
-and change `r.locked` in one call.
+`by:` says how a control shows the value; `s` is that control. The two `var` lines are needed because Bayān won't lend
+`r.title` and change `r.locked` in one call.
 
-Use a `Cell` for a value that many controls show, in several parts of the window, where no single `refresh` sees them all. For
-anything else a field and a line in `refresh` is less to read. In an app this small, `locked` would be better off as a plain `bool`.
+Use a `Cell` for a value that many controls show, in several parts of the window, where no single `refresh` sees them
+all. For anything else a field and a line in `refresh` is less to read. In an app this small, `locked` would be better
+off as a plain `bool`.
 
 <!-- run: 03-state -->
 ```console
