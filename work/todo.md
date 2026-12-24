@@ -309,12 +309,11 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-22 Release timing gates (`gridKeyCells`, frame budgets, perf ceilings) fail when other sessions compile (load over 10 on 10 cores); `release-check.sh` should wait for a quiet machine or say the load beside a miss.
 - 2026-12-23 `budget gallery 30 500 typing`: 40.1 G instructions, from 44.6 G (rules merged instead of sorted, accessibility records compacted in place). The library's extra since v0.2.0 was more kit rules per node and larger accessibility records. Left: records still copy as their lists grow (`Access.nodes`, `Table.axTree`, about 1 G; Bayān lists have no capacity). Judge this gate by instructions (0.2% apart under load), not by its 3,500 ms.
 - 2026-12-23 Windows: T9-2..4 and L033 tests return at once there (one worker thread in Bayān 0.5.7); drop the early returns when Bayān spec 027 phase 2 ships. The app driver has no Windows transport.
-- Text view: ⌘⌫ (`deleteToBeginningOfLine`) on a wrapped line deletes to the paragraph's start; TextEdit stops at the row's, as ⌘← now does (`TextEditing.run` has no shaper to lay the row out).
 - 2026-12-23 Input methods (018 T19): a press cancels the text being composed (R16) where TextEdit commits it: compare by hand.
 - 2026-12-23 Marked text on a line over `TextLongLine.threshold()` (64 KB) is not drawn; its commit works.
 - 2026-12-23 Dictation and other clients that ask the input view for text around the caret get only its own last letter
   (`attributedSubstringForProposedRange:` on `LawhInputView`), so they cannot convert text already typed.
-- 2026-12-24 Text view gaps (018 R27a): Page Up/Down moves by lines, so with many blank rows in view it passes unseen lines; a gap can't be tinted or hatched (VS Code hatches its diff filler).
+- 2026-12-24 Text view gaps (018 R27a): a gap can't be tinted or hatched (VS Code hatches its diff filler).
 - `ui.popUpMenu` (011 R31): not opened by hand yet (place, right-to-left menus' side, Return and Esc). Finder's row of tag
   dots isn't in it (NSMenu's palette style may do it), nor Share and Services. The app draws its own menu where the
   system has none; the kit could draw one from the same `MenuBar`.

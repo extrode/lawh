@@ -68,7 +68,8 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   tips over the window (`Dialog`, `Popup`). `c.close` closes any of the last three. The rest is on `c.ui`.
 - R7c Made in one call (the ports needed two or three): `class:` on every control and box; `label(cut:)`,
   `field(hint:)`, `button(focusable: false)` for one the pointer alone reaches; `beginButton` … `endButton` for a button
-  that holds an icon and more than one text; `commandButton(id)` for a command's button; `beginDialog(at:, closesOutside:)`.
+  that holds an icon and more than one text; `commandButton(id)` for a command's button; `beginDialog(at:, closesOutside:)`;
+  `beginTip(from:, for:)` for one that tells when the user closed it. A `begin…` never ended panics at the next event.
   `Controls` names (`setName`), styles parts of a label (`setSpans`), selects a field's text (`selectAll`) and says whether
   a dialog is open (`isOpen`). Setting what is already so asks for no memory (R14).
 - R7a `context:` on a text tells translators what it is; the same words in two contexts are two catalog entries (D8).
@@ -109,6 +110,8 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   With `setLead(list, by: field, wraps: true)` they go round at the ends, and Ctrl-N and Ctrl-P are arrows. One click opens
   a row with `rows(oneClick: true)`. `c.renew(list, to: count)` fills the rows in view again after a new search, and
   `c.reveal(list, at: row)` scrolls a row into view with its heading above it.
+  `rows(select: action)` tells of each move the user makes, for a pane that follows the list; `c.rowsChanged(list, from:, by:)`
+  says that rows came or went there, so the chosen row stays the same item.
 
 ### Tasks
 - R17 Work off the window's thread is a job of a `Jobs<I, O, A>`, one for each kind of work, and its result comes as an
