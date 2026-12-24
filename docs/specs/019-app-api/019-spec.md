@@ -111,10 +111,15 @@ An app declares its controls once, gets its own typed actions, keeps its state i
 ### Commands and keys
 - R20 A shortcut is written `mod+s`: ⌘ on a Mac, Ctrl elsewhere. `cmd-s` still works, as an old name, until the one rename
   (D9).
-- R21 Keys follow one rule for every control (D10, doc 023 §7.3): a chord with ⌘ or Ctrl goes to the commands first, except
-  AltGr typing a character; any other key goes to the focused control, then up through its parents.
-- R22 Cut, copy, paste, undo and select all are commands on the focused control. Each control answers them once, for the
-  keyboard and the menu alike; the grid gains ⌘C. A disabled command still takes its chord (017 R13a).
+- R21 Keys follow one rule for every control (D10, doc 023 §7.3): a ⌘ chord (Ctrl on Windows and Linux) or an F-key bound
+  to a command goes to the command, enabled or not, except AltGr typing a character; any other key goes to the focused
+  control, then up through its parents, then to a command.
+- R21a A one-line field keeps the ⌘ chords it edits with (⌘⌫, ⌘←, ⌘A), whatever they mean in the rest of the window. A text
+  view is the window's content, so there its app's commands win, but for cut, copy, paste and select all.
+- R22 Cut, copy, paste, undo and select all act on the focused control. Each control answers them once, for the keyboard and
+  the menu alike, also when the item is the app's own; the grid gains ⌘C and ⌘V. When a text view has nothing to copy the
+  app's command runs; a delete or a field's copy with nothing to do ends there, so ⌘⌫ in an empty field never moves files
+  to the Trash.
 
 ### Tests
 - R18 A test finds a control by role and name, presses it, and reads the state. The name can be matched by catalog key
@@ -122,7 +127,9 @@ An app declares its controls once, gets its own typed actions, keeps its state i
 - R19 `View` runs with no window, as `Ui` does; `View.detached()` lets a test call `act` alone.
 - R23 A test can hold the clock: `run.advance` moves it, and `ui.settle()` in a live test runs jobs until none is left.
 - R24 `expectWindow(to: .tree(path))` compares the accessibility tree (role, name, value, states, place) with a text golden.
-- R25 Doc 023 §8.2's rules are checked at every step of `UiFuzz`, with hang and damage checks on in live tests.
+- R25 Doc 023 §8.2's rules are checked at every step of `UiFuzz` (one focus, on an enabled control with a size; a name on
+  every control) and, for what only the app's side can see (nodes left behind, stale handles, a second `refresh`, jobs of a
+  closed dialog), in `tests/view-fuzz.test.byn`. Live tests check hangs and each frame's damage.
 
 ## Not in 0.4
 
