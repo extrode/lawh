@@ -29,8 +29,18 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Work off the window's thread for the new app API (spec 019 R17): `Jobs<I, O, A>` runs it and hands each result over as an
   action. A job ends with the dialog or box it was started for; a critical one goes on and its result goes to the nearest
   parent left (`orElse`). `ui.settle()` in a live test waits until no job is left.
+- Shortcuts can be written `mod+s`, `mod+shift+p`: ⌘ on a Mac, Ctrl elsewhere. `cmd-s` still works. `Chord.of` gives the
+  name events use.
+- Grids copy and paste: ⌘C puts the selection on the clipboard as rows and tabs, ⌘V posts `paste` with the text;
+  `copyTooLarge` comes instead for more than a million cells.
+- Live tests check that each frame redraws all it changed (`UiStart.damage`), and `UiFuzz` checks the focus and names after
+  every step. Both fail as the new `UiFailure.broken`.
 
 ### Changed
+- One rule for who gets a key (spec 019 R21, R22): a ⌘ chord or F-key bound to a command is the command's, except a field's
+  own editing. A menu item with the chord of a field's editing (⌘⌫, ⌘←, ⌘C) now lets the focused field have it; apps that
+  sent such chords back to the field themselves can stop. In a text view a bound ⌘ chord is now the command's, but for
+  cut, copy, paste and select all. A `menu` event's `text` tells the chord, "" for a pick with the pointer.
 - Text views redraw only what changed: a caret move the lines it left and reached, a typed letter its line. Before, each
   redrew the whole view, 17 to 24 ms in a 2400 by 1700 window (reported by Midad). `Renderer.setCompared` does it for any
   node, by comparing its paint with the last frame's.

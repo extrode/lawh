@@ -197,6 +197,8 @@ public struct Ui {
     public bool keepFrame = false
     public List<Rect> frameDamage = List<Rect>()
     public List<i32> frameOrder = List<i32>()
+    /// The damage check of a live test (`checkFrame`); empty in every other run.
+    List<UiDamageCheck> damageChecks = List<UiDamageCheck>()
     /// Times `handle` and each phase of a frame (spec 013 R2); a span past it is given to `Platform.report`.
     public HandlerBudget budget = HandlerBudget {}
     f64 splitGrab = 0.0
@@ -455,6 +457,7 @@ public struct Ui {
             }
         }
         if keys != "" {
+            keys = uiChord(keys)
             let s = add(.generic, to: n, as: Chord.display(keys))
             table.addClass(s, to: Symbol.intern("shortcut")) catch {}
             let p = Chord.parts(keys)
@@ -3837,7 +3840,7 @@ public struct Ui {
 
     /// `handle` untimed.
     bool handleEvent(ref this, PlatformEvent e, to ref Platform p) uses alloc {
-        return menuPick(e.key, to: ref p) if e.kind == .menu
+        return menuPick(e, to: ref p) if e.kind == .menu
         if e.kind == .scroll {
             return true if swipe.begin(e)
             let used = route(e, to: ref p)
@@ -3845,16 +3848,55 @@ public struct Ui {
             return uiSwipeEnd(ref this, from: e, to: ref p) || used
         }
         return true if route(e, to: ref p)
+        // A focused text control's delete or copy that had nothing to do ends there: ⌘⌫ in an empty field is not the
+        // app's Move to Trash (spec 019 R22).
+        return false if e.kind == .key && ownsEditing(e.key)
         let c = commands.forEvent(e) ?? return false
         return false unless c.enabled
         p.post(PlatformEvent { kind: .control, key: "command", text: c.id })
         return true
     }
 
-    /// A pick of the menu bar item of command `id` (spec 011 R20): an app command runs once when enabled; a kit Edit
-    /// item with no app command runs as its chord (the focused control's, else a command's). On macOS the menu took
-    /// the chord before the window, so the key never comes too.
-    bool menuPick(ref this, string id, to ref Platform p) uses alloc {
+    /// Whether the focused control is a text control and `chord` is editing it does even when there is nothing to do:
+    /// a delete, and in a field cut, copy, paste and select all.
+    bool ownsEditing(ref this, string chord) uses alloc {
+        let n = focused ?? return false
+        let view = textViewAt(n)
+        return false if view < 0 && fieldAt(n) < 0
+        let does = uiEditing(chord, for: convention, singleLine: view < 0)
+        return does == .deletes || (does == .clipboard && view < 0)
+    }
+
+    /// The chord a pick of the menu bar item of command `id` gives the focused text control instead of the command
+    /// (spec 019 R22), "" for none: the chord `by` the item was picked with when the control edits with it, and for a
+    /// pick with the pointer that of cut, copy, paste, select all, undo or redo. The menu bar takes ⌘⌫ before the window does.
+    string editingPick(ref this, string id, by string chord) uses alloc {
+        let n = focused ?? return ""
+        let view = textViewAt(n)
+        return "" if view < 0 && fieldAt(n) < 0
+        var own = chord
+        if own == "" {
+            if let c = commands.command(id) {
+                own = c.shortcut
+            }
+            let does = uiEditing(own, for: convention)
+            return own if does == .clipboard || (does == .undo && view < 0)
+            return ""
+        }
+        let does = uiEditing(own, for: convention, singleLine: view < 0)
+        // A text view's app chose what its other chords do (R21); a field's app chose them for the rest of the window.
+        return own if does == .clipboard || (does != .none && view < 0)
+        return ""
+    }
+
+    /// Event `e`, a pick of a menu bar item (spec 011 R20): the focused text control's when it is its editing
+    /// (`editingPick`); else an app command runs once when enabled; a kit Edit item with no app command runs as its
+    /// chord (the focused control's, else a command's). On macOS the menu took the chord before the window, so the key
+    /// never comes too.
+    bool menuPick(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        let id = e.key
+        let own = editingPick(id, by: e.text)
+        return handleEvent(PlatformEvent { kind: .key, key: own }, to: ref p) if own != ""
         if let c = commands.command(id) {
             return false unless c.enabled
             p.post(PlatformEvent { kind: .control, key: "command", text: c.id })
@@ -3864,7 +3906,7 @@ public struct Ui {
             p.post(PlatformEvent { kind: .control, key: "command", text: id })
             return true
         }
-        let chord = MenuBar.editChord(id)
+        let chord = MenuBar.editChord(id, for: convention)
         return false if chord == ""
         return handleEvent(PlatformEvent { kind: .key, key: chord }, to: ref p)
     }
@@ -3968,7 +4010,9 @@ public struct Ui {
             // A chord bound to a registered command is the command's, not a focused grid's or list's built-in binding
             // (⌘↑ ⌘↓ ⌘A, spec 017 R13a; Return, which the native host sends as the text "\n"): it goes to the command
             // lookup in `handleEvent`, enabled or not. A field keeps its keys (Return submits).
+            // Every other control gives way in the ⌘ (Ctrl) tier and for F-keys (spec 019 R21).
             return false if (gridAt(n) >= 0 || listAt(n) >= 0) && commands.forEvent(e) is not null
+            return false if e.kind == .key && uiCommandTier(e.key, for: convention) && commands.hasChord(e.key)
             return true if keyFor(n, from: e, to: ref p)
             var up = table.parent(n) catch null
             while true {
@@ -5783,10 +5827,26 @@ public struct Ui {
         budget.begin("frame", at: .commit)
         presenter.present(f, from: pipeline.renderer.chunks.span, by: measurer.fontTable.handles.span, to: ref p,
                           store: pipeline.renderer.store)
+        if p.checksFrames() {
+            let ran = budget.pause()
+            checkFrame(f, to: ref p)
+            budget.resume("frame", at: .commit, by: ran)
+        }
         publish(through: ref p)
         reportBudget(to: ref p)
         p.traceLast(FrameTrace.phase("commit", for: budget.lastNs)) if p.tracing
         traceInputs(to: ref p)
+    }
+
+    /// Gives `p` a `damage` line, which fails a live test, when `f` changed pixels its damage does not name.
+    void checkFrame(ref this, Frame f, to ref Platform p) uses alloc {
+        return if f.width <= 0 || f.height <= 0
+        if damageChecks.length == 0 || damageChecks[0].whole.width != f.width || damageChecks[0].whole.height != f.height {
+            damageChecks.clear()
+            damageChecks.append(UiDamageCheck.make(f.width, by: f.height))
+        }
+        let found = damageChecks[0].broken(f, from: pipeline.renderer.chunks.span, for: pipeline.renderer.store)
+        p.noteFrame(found) if found != ""
     }
 
     /// Tells the window where the focused text's caret is, or the start of the text being composed: where the system
