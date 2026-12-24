@@ -344,3 +344,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-24 Spec 022 (Windows window, 0.7): run its two spikes with the next Windows check, then answer D1–D6 (`tmp/questions.md`).
 - 2026-12-24 (midad ui-fuzz, board line closed as stale): rare `driven window lost script line` panic, seed 267 on `0b3d07b` (`midad/tmp/ui-fuzz/fail-267.txt`); passed on replay, never root-caused.
 - 2026-12-24 context/speed: the generated `tests/*-cases.test.byn` (13.6 MB and 11 MB) compile on every `bayan test`, `--only` too; measure their share of the ~3.5 min, then consider their own gate.
+- 2026-12-24 The guide's notes on the API, `docs/guide/api-notes.md`: 29, some done since (1, 2, 4, 14). Next: `--package lawh` for `tools/style` and `tools/l10n` (the guide needs `sed`), a reload for `Grid`, a press on a menu item closes its menu, a field beside a list in a column shrinks to 14 pt.
+- 2026-12-24 Run `scripts/guide-check.sh` in the release gate; chapter 1 tells readers to use `dev` until 0.4 is out.
+- 2026-12-24 Damage: Dalil's `recents: Reveal in Finder` fails L043's check at a right click (handoff `2026-12-24-2300-session-handoff.md`).
