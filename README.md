@@ -184,6 +184,7 @@ expected, what it found and a `replay:` line you can run against a real window.
 
 Design notes, in more depth:
 
+- [Writing your first Lawh app](docs/guide/README.md): a guide to the 0.4 app API, one small app built step by step
 - [Using Lawh from your app](docs/architecture/010-using-lawh.md): dependency, imports, the loop, documents, testing
 - [Localization](docs/architecture/008-localization.md)
 - [Responsive UI](docs/architecture/009-responsive-ui.md): budgets, watchdog, tasks
