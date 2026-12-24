@@ -68,6 +68,9 @@ public struct Pass {
 
 const i64 cacheSlots = 3
 
+/// No width a content can have: the content width of the node is not known.
+const f64 unknownWidth = -1e300
+
 f64 bigger(f64 a, to f64 b) => a > b ? a : b
 
 f64 smaller(f64 a, to f64 b) => a < b ? a : b
@@ -105,6 +108,11 @@ public struct Layout {
     List<Size> cacheSizes
     List<bool> cacheValid
     List<i64> cacheNext
+    /// Per slot, the content box's min- and max-content inline sizes, `unknownWidth` until asked for. They depend on
+    /// the node's subtree alone, so they stay until a mark reaches it: without them a width asked for at each level of
+    /// nesting asks every level below again, and the work grows by a factor per level.
+    List<f64> narrows
+    List<f64> wides
     List<i32> absHeads
     List<i32> absNexts
     List<i32> cbs
@@ -141,7 +149,7 @@ public struct Layout {
                         anchors: List<i32>(), treeParents: List<i32>(), kidCounts: List<i32>(), kidIndexes: List<i32>(), laid: List<bool>(), shown: List<bool>(),
                         keys: List<Key>(), dirty: List<bool>(), reached: List<i64>(), touched: List<bool>(),
                         changed: List<bool>(), cacheKeys: List<Key>(), cacheSizes: List<Size>(),
-                        cacheValid: List<bool>(), cacheNext: List<i64>(), absHeads: List<i32>(),
+                        cacheValid: List<bool>(), cacheNext: List<i64>(), narrows: List<f64>(), wides: List<f64>(), absHeads: List<i32>(),
                         absNexts: List<i32>(), cbs: List<i32>(), painted: List<NodeId>(),
                         originStamps: List<i64>(), starts: List<f64>(), tops: List<f64>(), veilStamps: List<i64>(),
                         veiled: List<bool>() }
@@ -293,6 +301,8 @@ public struct Layout {
             absNexts.append(-1)
             cbs.append(0)
             cacheNext.append(0)
+            narrows.append(unknownWidth)
+            wides.append(unknownWidth)
             originStamps.append(-1)
             starts.append(0.0)
             tops.append(0.0)
@@ -339,6 +349,8 @@ public struct Layout {
         cacheSizes = List<Size>()
         cacheValid = List<bool>()
         cacheNext = List<i64>()
+        narrows = List<f64>()
+        wides = List<f64>()
         absHeads = List<i32>()
         absNexts = List<i32>()
         cbs = List<i32>()
@@ -384,6 +396,8 @@ public struct Layout {
     NodeId idOf(i32 s) => NodeId { slot: s, generation: gens[s], tag: tag }
 
     void dropCache(ref this, i32 s) {
+        narrows[s] = unknownWidth
+        wides[s] = unknownWidth
         var i64 i = 0
         while i < cacheSlots {
             cacheValid[i64(s) * cacheSlots + i] = false
@@ -550,9 +564,10 @@ public struct Layout {
     /// The node's border-box size for `k`. With `perform` it also arranges the node's children (offsets and sizes
     /// stored) and its absolute descendants; a clean node asked with its last key is skipped (R13). Without it,
     /// the 3-slot cache answers a repeated key (R6).
-    Size compute(ref this, i32 s, for Key k, by bool perform, from ref Table table, through dyn ref IMeasurer m)
+    Size compute(ref this, i32 s, for Key asked, by bool perform, from ref Table table, through dyn ref IMeasurer m)
         uses alloc {
         let base = i64(s) * cacheSlots
+        let k = plain(asked, for: styles[s])
         // The last arranged key answers both kinds of call; the cache holds only measure-only results, so
         // arranging never evicts a probe.
         return Size { inline: ws[s], block: hs[s] } if !dirty[s] && laid[s] && keys[s] == k
@@ -569,35 +584,14 @@ public struct Layout {
         let rtl = rtlOf(st, by: k.parentRtl)
         let pbI = st.padding.inlineSum + st.border.inlineSum
         let pbB = st.padding.blockSum + st.border.blockSum
-        var w = k.forcedW
-        if w < 0.0 {
-            let own = st.inlineSize.resolved(k.pctW)
-            if own is not null && k.fit != .contentMin && k.fit != .contentMax {
-                w = clampInline(st, for: own, at: k.pctW)
-            } else {
-                switch k.fit {
-                    case .fill: w = clampInline(st, for: bigger(k.avail, to: 0.0), at: k.pctW)
-                    case .atMost: {
-                        let lo = intrinsic(s, for: .minContent, by: rtl, from: ref table, through: m) + pbI
-                        let hi = intrinsic(s, for: .maxContent, by: rtl, from: ref table, through: m) + pbI
-                        w = clampInline(st, for: smaller(hi, to: bigger(lo, to: k.avail)), at: k.pctW)
-                    }
-                    case .contentMax: w = intrinsic(s, for: .maxContent, by: rtl, from: ref table, through: m) + pbI
-                    case .maxContent:
-                        w = clampInline(st, for: intrinsic(s, for: .maxContent, by: rtl, from: ref table, through: m) + pbI,
-                                        at: k.pctW)
-                    default:
-                        // .minContent and .contentMin.
-                        w = clampInline(st, for: intrinsic(s, for: .minContent, by: rtl, from: ref table, through: m) + pbI,
-                                        at: k.pctW)
-                }
-            }
-        }
+        let w = inlineOf(s, for: k, from: ref table, through: m)
         var h = k.forcedH
         if h < 0.0 {
             let own = st.blockSize.resolved(k.pctH)
             h = clampBlock(st, for: own, at: k.pctH) if own is not null && !k.rawBlock
         }
+        // What it holds can't change a block size that is known, so nothing is laid out to find it.
+        return Size { inline: w, block: h } if h >= 0.0 && !perform
         let box = Box { slot: s, innerW: bigger(w - pbI, to: 0.0), innerH: h >= 0.0 ? bigger(h - pbB, to: 0.0) : -1.0,
                         rtl: rtl, perform: perform }
         var content = 0.0
@@ -630,6 +624,49 @@ public struct Layout {
         return size
     }
 
+    /// `k` without what can't change the box of a node of style `st`, so that questions with one answer have one key. A
+    /// percentage base counts only for a percentage, and how wide to be only when the width isn't forced.
+    Key plain(Key k, for LayoutStyle st) {
+        var p = k
+        if k.forcedW >= 0.0 {
+            p.avail = 0.0
+            p.fit = .fill
+        }
+        let byWidth = isPercent(st.inlineSize) || isPercent(st.minInlineSize) || isPercent(st.maxInlineSize)
+        p.pctW = -1.0 if k.forcedW >= 0.0 || !byWidth
+        let byHeight = isPercent(st.blockSize) || isPercent(st.minBlockSize) || isPercent(st.maxBlockSize)
+        p.pctH = -1.0 if k.forcedH >= 0.0 || k.rawBlock || !byHeight
+        return p
+    }
+
+    bool isPercent(Length x) => x.unit == .percent
+
+    /// The node's border-box inline size for `k`. It never depends on the block size, so a caller that needs only the
+    /// width asks here and lays nothing out.
+    f64 inlineOf(ref this, i32 s, for Key k, from ref Table table, through dyn ref IMeasurer m) uses alloc {
+        return k.forcedW if k.forcedW >= 0.0
+        let st = styles[s]
+        let pbI = st.padding.inlineSum + st.border.inlineSum
+        let own = st.inlineSize.resolved(k.pctW)
+        if own is not null && k.fit != .contentMin && k.fit != .contentMax {
+            return clampInline(st, for: own, at: k.pctW)
+        }
+        switch k.fit {
+            case .fill: return clampInline(st, for: bigger(k.avail, to: 0.0), at: k.pctW)
+            case .atMost: {
+                let lo = intrinsic(s, for: .minContent, from: ref table, through: m) + pbI
+                let hi = intrinsic(s, for: .maxContent, from: ref table, through: m) + pbI
+                return clampInline(st, for: smaller(hi, to: bigger(lo, to: k.avail)), at: k.pctW)
+            }
+            case .contentMax: return intrinsic(s, for: .maxContent, from: ref table, through: m) + pbI
+            case .maxContent:
+                return clampInline(st, for: intrinsic(s, for: .maxContent, from: ref table, through: m) + pbI, at: k.pctW)
+            default:
+                // .minContent and .contentMin.
+                return clampInline(st, for: intrinsic(s, for: .minContent, from: ref table, through: m) + pbI, at: k.pctW)
+        }
+    }
+
     /// R7, R12: a border-box inline size clamped by min and max (min wins), never below padding plus border.
     f64 clampInline(ref this, LayoutStyle st, for f64 x, at f64 pct) {
         var r = x
@@ -651,8 +688,20 @@ public struct Layout {
 
     /// The min- or max-content inline size of the node's content box: a paragraph's from the measurer, a flex
     /// row's from its items laid end to end, otherwise the widest child contribution.
-    f64 intrinsic(ref this, i32 s, for Fit fit, by bool rtl, from ref Table table, through dyn ref IMeasurer m)
-        uses alloc {
+    f64 intrinsic(ref this, i32 s, for Fit fit, from ref Table table, through dyn ref IMeasurer m) uses alloc {
+        let known = fit == .minContent ? narrows[s] : wides[s]
+        return known if known != unknownWidth
+        measured += 1
+        let w = contentWidth(s, for: fit, from: ref table, through: m)
+        if fit == .minContent {
+            narrows[s] = w
+        } else {
+            wides[s] = w
+        }
+        return w
+    }
+
+    f64 contentWidth(ref this, i32 s, for Fit fit, from ref Table table, through dyn ref IMeasurer m) uses alloc {
         if paras[s] >= 0 {
             let ProbeMode mode = fit == .minContent ? .minContent : .maxContent
             return m.measure(u32(paras[s]), for: Probe { inline: 0.0, mode: mode }).inline
@@ -671,10 +720,9 @@ public struct Layout {
             let cs = ensure(cid)
             let st2 = styles[cs]
             continue if st2.display == .none || st2.position == .absolute
-            let crtl = rtlOf(st2, by: rtl)
-            let key = Key { forcedW: -1.0, forcedH: -1.0, avail: 0.0, fit: fit, pctW: -1.0, pctH: -1.0, parentRtl: rtl }
-            let outer = compute(cs, for: key, by: false, from: ref table, through: m).inline +
-                Physical.startMargin(st2, as: crtl, to: rtl) + Physical.endMargin(st2, as: crtl, to: rtl)
+            // Both margins count, so the direction they are read in does not.
+            let key = Key { forcedW: -1.0, forcedH: -1.0, avail: 0.0, fit: fit, pctW: -1.0, pctH: -1.0, parentRtl: false }
+            let outer = inlineOf(cs, for: key, from: ref table, through: m) + st2.margin.inlineSum
             total += outer
             widest = bigger(widest, to: outer)
             count += 1

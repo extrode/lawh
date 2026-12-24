@@ -56,6 +56,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - The caret blinks on macOS as in native fields (0.65 s shown, 0.35 s hidden, steady while typing), and in text views, where
   it did not blink on any system. The user's own rate and "Prefer non-blinking cursor" count. Asked by Dalil. A driven
   window keeps it steady, so pictures stay the same.
+- Layout takes as long per box however deep boxes sit in one another. Before, each level
+  multiplied the work.
 - An opaque fill under a later opaque one is no longer sent to the window, or only its visible part.
 - Split panes meet at the divider's 1 point line, as in native apps, and the pointer takes the divider 3 points to each
   side. Before, the divider kept 8 points of empty room between them; the panes share 7 of those now.

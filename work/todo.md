@@ -57,9 +57,6 @@ Real, but needs a decision, a dependency, or more information first. Say which.
 - Bayān gap: 0.4.4 rejects a non-particle label on a required parameter (BYN5008/BYN5006, e.g. `missing bool missing`), though spec §10 (revised 2026-12-04) says the label is "otherwise its own name"; kit.ui.text works around it with particles and small structs
 - Bayān 0.4.4 gap: a public free function added to `kit.ui.text` (`caretStops`, even a one-line `caretProbe(i64 x)` in bidi.byn) is BYN2001 "not defined" from `tests/`, while `graphemeEnd` resolves; caret stops are a static `CaretLayout.stops(text, for:)` instead. Find the rule and file it upstream.
 - Demo: `bayan run`/`build demo/bidi-caret/main.byn` prints 8 BYN5014 warnings (stderr) for words in bidi.byn that the root `package.byn` grammar already lists; the root grammar does not reach a script outside the package. Harmless; a demo `package.byn` might silence it.
-- MEDIUM (review 2026-12-10, feat/004-layout): spec 004 R6 promises one measure per distinct key per frame, but 3
-  cache slots per node (R6 allows 2–4) re-measure in rows nested 3 deep (85 of 127 measures repeated); 4 slots still
-  repeat. Needs a spec call: a per-frame intrinsic-size memo outside the slots, or R6 relaxed. `layout.byn` `compute`.
 - 013 T17a out of scope: a single 1 MB line (horizontal virtualization); kit.ui.edit lays out a whole line at a time.
 - 013 T17a out of scope: piece-table content for `TextField`, only if T14 shows the per-keystroke content copy matters.
 - torture gap: not planned (spec 008 B103, B116, B177): dictionary line breaking for Thai, Lao and Khmer, kashida justification, tab stops. No spec or plan yet; each needs a design call first.
