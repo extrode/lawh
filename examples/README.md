@@ -10,3 +10,7 @@ side by side (docs/architecture/019-app-api-design.md). Each runs headless with 
   `--items` runs a third app, in (d) only: an editable keyed list and a load task with progress.
 - `api-l1/`: the shape spec 019 builds in 0.4, on Dalil's rename panel cut to two modes. Its controls are stand-ins, so it
   shows only that the code compiles; the real ones replace them in step 2.
+- `proof-find-today/`, `proof-find-l1/`, `proof-find-l2/`, `proof-find-lowered/`: Midad's find in files for the proof gate of
+  spec 019: Midad's own code, the port to L1, the paper version in L2 (`.l2.txt`, not compiled) and what that would lower to.
+  `proof-find-shared/` is what they share. `scripts/proof-find.sh` compares them; the reading is in
+  `benchmarks/2026-12-24-app-api-proof-midad.md`.
