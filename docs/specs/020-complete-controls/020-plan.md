@@ -39,8 +39,8 @@ spec's tables is one test line with no window, and `ui.convention` picks the col
   `isApp`, set by `Styler.appendSheet`. The node table gets two bits, `native` and `custom`. Where the resolver
   applies a rule's `deltas`: on a native node (or a part of one) an app rule's non-layout deltas are skipped and
   noted; on a custom node the kit rule's paint deltas are. The noted (role, property) pairs are kept in a set and
-  printed once. `calm` proof: with no app sheet the resolver does the same work as now.
-- **Accessibility.** `axTakeAction` (`platform/macos/ax.byn:95`) returns a word and a key; it gains a text for
+  printed once. Proof: with no app sheet the resolver does the same work as now.
+- **Accessibility.** `axTakeAction` (`platform/macos/ax.byn:92`) returns a word and a key; it gains a text for
   `value`. `LawhAxControlElement` is made the way `LawhAxGridElement` is. `Ui.route` sends `ax` events by the key's
   bit 62 to the grid as now, else to the control.
 - **Field.** `UiField` serves search, combo and number. It gains an optional `outer` node its events are posted from,
@@ -57,25 +57,25 @@ goldens and its `View` calls.
 |---|---|---|---|
 | 1 | `v.toggle` and `group.byn` with segments, one and several | Dalil's settings screen builds both by hand (`settings-screen.byn:262-318`) and the gallery's and `api-l1`'s mode buttons are segments | M |
 | 2 | Accessibility actions (R17, R18) for button, checkbox and step 1 | Every later control needs them; it is small while there are few | M |
-| 3 | `popup-list.byn`, the popup button, scrolling menus | Dalil: three buttons that step through choices (`batch-rename.byn:146-165`), and long folder menus (`todo.md:162`) | M |
+| 3 | `popup-list.byn`, the popup button, scrolling menus | Dalil: four buttons that step through choices (`batch-rename.byn:146-165`), and long folder menus (`todo.md:162`) | M |
 | 4 | Radios, menu button, `.tabs` | The same control; little left | S |
-| 5 | Sheet and default button | Dalil opens nine `.modal` panels with hand-made button rows; Midad asks in its status bar | M |
+| 5 | Sheet and default button | Dalil opens 13 `.modal` panels with hand-made button rows; Midad asks in its status bar | M |
 | 6 | Search field, `setHint`, `setTip` and tips that follow the language | Dalil's Filter (`calm.byn:106`), settings search, palette; Midad's find | S |
 | 7 | D7: native controls take layout only | After there are native controls, before an app has styled them. Its message is loud early | M |
 | 8 | Digits, `ICalendarWords`, `Region`; CoreFoundation behind them on macOS | Number and date need them; Dalil's dates are English today (`todo.md:91`) | L |
 | 9 | Number field, hold and repeat | Dalil's start number and the missing counter fields (`todo.md:110`); Midad's go to line | M |
-| 10 | Slider | Dalil's icon size and image zoom; Midad's text size. Neither asks loudly: keys do it today | M |
+| 10 | Slider | Neither app asks: both zoom with keys. The roadmap names it first, and it is what a new app misses | M |
 | 11 | Level | Dalil's drive bars use progress (`places.byn:1037`) | S |
 | 12 | Disclosure, popover on `View` | No app has one by hand | S |
-| 13 | Combo box | Midad's font, one day | M |
-| 14 | Calendars, then the calendar, then date and time fields | The largest, asked for by neither app but as Dalil's date filter; the arithmetic lands first, alone | L |
+| 13 | Combo box | Neither app asks; Midad's spec 015 leaves the font family out today | M |
+| 14 | Calendars, then the calendar, then date and time fields | The largest, and neither app asks; the arithmetic lands first, alone | L |
 | 15 | Document tabs: keys and `View` | Both apps have working bars; the gain is keys and VoiceOver | M |
 | 16 | The proof: gallery page, twins, parity, the two examples, `UiFuzz`, benchmarks, the owner's look at the goldens | | M |
 
 Stops that make sense if 0.5 must be shorter: after 7 (what Dalil needs), or after 11 (all but combo, date and tabs).
 
-Time: writing step 1 to 16 is a matter of turns, not days; what costs is the suite (about 3.5 minutes a run,
-`for-ai.md` section 2), the native runs, which need the screen, and the owner's looks. No date is given here.
+What costs most is not the writing but the runs: the suite compiles everything each time, the native checks need the
+screen, and the look needs the owner.
 
 ## Risks
 

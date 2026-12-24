@@ -70,7 +70,7 @@ app can use is above or here:
 - R5a Some controls hold a field (`NumberField`, `Combo`): the outer node is the control, `c.focus` on it focuses the
   field, and the field posts nothing of its own. `control.field` is there for `c.text` (the draft), `c.fill`,
   `c.setHint` and `c.setLead`.
-- R5b A press gives a control the focus without the ring, as a button (`pointerDown`, `ui.byn:5442`). A label beside a
+- R5b A press gives a control the focus without the ring, as a button (`pointerDown`, `ui.byn:5443`). A label beside a
   control is not part of it: pressing the label does nothing, except a radio button's own.
 - R6 Every shown or spoken word is a `Text`, resolved again when the language changes (L027): items, names, tips and
   the kit's own words ("Clear", "Next month"), which are catalog messages in `src/kit/locales/` with Arabic (list in
@@ -150,8 +150,8 @@ One control, `Choice`, with four looks. The value is an index; -1 is none.
 
 **Parts.** The node has class `popup`, `segments`, `radios` or `tabs`.
 - `.popup`: `label` (the picked item, `min-inline-size` of the widest item, so the button doesn't change width),
-  `chevron` (up and down, on macOS; down elsewhere). Its list is a `menu` overlay whose items have the tick lead they
-  have today.
+  `chevron` (up and down, on macOS; down elsewhere). What opens looks and is announced as a menu, its items with a
+  menu item's `lead` and tick; it makes rows only for what is in view (R60).
 - `.segments`: `segment` for each, of equal width, holding `label`; the picked one has `:selected`. A 1 px
   `border-subtle` line between two that are not picked.
 - `.radios`: `radio` for each, holding `ring-area` > `circle` (16) > `dot` (6, shown when `:checked`), then `label`;
@@ -264,9 +264,9 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   steps don't drift, and rounded to the step's own digits. `low` and `high` can always be reached, the last step being
   shorter when `step` doesn't divide the range. `marks` (0 or 2 and up) draws that many evenly spaced ticks; it
   doesn't change where the value may stop.
-- R42 `change` comes at each value the user passes through (live, [H]), and `settle` once when the thumb is let go or
-  a key is up: for work too heavy to do live. Moves within one step post nothing. What `refresh` sets during a drag
-  shows at once and does not end the drag.
+- R42 `change` comes at each value the user passes through (live, [H]), and `settle` once when the thumb is let go, or
+  a while after the last key (R44): for work too heavy to do live. Moves within one step post nothing. What `refresh`
+  sets during a drag shows at once and does not end the drag.
 - R43 Parts: `track` (4 high, `track` color), `fill` (from the start edge to the thumb, `accent`), `thumb` (16 round,
   `fill-neutral`, 1 px `border-control`), `mark` (1 by 6, below the track). The thumb's center goes from 8 points
   inside one end to 8 inside the other. States: rest, hover (thumb), pressed, focus-visible (ring round the thumb),
@@ -280,14 +280,14 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 | ↑ ↓ | small up, down | small up, down | small up, down |
 | Page Up, Page Down | to the highest, the lowest | go on | page up, down |
 | Home, End | go on | lowest, highest | lowest, highest |
-| Ctrl + arrow | go on | as without | page |
+| Ctrl + arrow | as without (⌥ and ⇧ too [N]) | as without | page |
 | + − | go on | go on | small up, down |
 
   Key repeat is the system's; `settle` comes 500 ms after the last key, by `wakeIn`, or when the focus leaves.
   (`PlatformEvent` has no key-up.)
 - R45 Pointer: a press on the thumb takes hold where it is; a press on the track moves the thumb's center there and
   takes hold. The drag goes on outside the control. Esc during a drag puts the old value back and posts one `change`
-  and `settle`. (GTK pages at a track press; one rule is kept, **Choice**.)
+  and `settle`. (Some systems page at a track press, by a setting; one rule here, **Choice**.)
 - R46 Right to left: lowest at the right; ← makes it larger, → smaller, as measured in AppKit and read in WinUI; ↑ ↓,
   Home and End don't turn.
 - R47 Role AXSlider, value, lowest and highest, AXIncrement and AXDecrement by a small step, settable value. `spoken`
@@ -319,14 +319,14 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 
 | Key | macOS | Windows [W] | Linux [G] |
 |---|---|---|---|
-| ↑ ↓ | a step (**Choice**: AppKit's field does nothing, its stepper does [N]) | a step | a step |
+| ↑ ↓ | a step (**Choice**; in AppKit they are the stepper's [N]) | a step | a step |
 | ⌥↑ ⌥↓ | ten steps (**Choice**) | go on | go on |
 | Page Up, Page Down | go on | ten steps (`LargeChange`) | ten steps |
 | Ctrl + Home, End | go on | text keys | lowest, highest |
 
   A step starts from the draft when it reads as a number, goes to `value ± step` (not to a grid) and stops at the
-  ends. The new text is selected on Windows and Linux, the caret goes to its end on macOS. The arrows are not a Tab
-  stop. Shift-click on an arrow goes ten steps ([H], macOS).
+  ends. The new text is selected on Windows and Linux, the caret goes to its end on macOS (**Choice**). The arrows are
+  not a Tab stop. Shift-click on an arrow goes ten steps ([H], macOS).
 - R54 Right to left: the arrows are at the left of the field; the digits keep their order. Role: the field AXTextField
   with the number's text and `AxCaps.range`; the stepper AXIncrementor with AXIncrement and AXDecrement [N], left out
   of UIA, where the whole is a Spinner with RangeValue and Value. Says "Copies, 3, text field", then "Copies, 3,
@@ -541,7 +541,7 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   in Persian digits.
 - R85a `Calendars` does the arithmetic in the kit, on every system the same: day numbers, weekdays, month lengths,
   Gregorian to Umm al-Qura and back. Its one table is the 301 years of 12 month lengths, 12 bits each. `LocaleTag`
-  takes no `-u-ca-` extension (`tag.byn:51`), so an app sets a calendar with `kind`.
+  takes no `-u-ca-` extension (`tag.byn:55`), so an app sets a calendar with `kind`.
 - R85b "Today" is `Platform.today()`, the day in the user's zone, asked each time a calendar is drawn: no timer turns
   it at midnight. The fake holds the day a test gives it, 1970-01-01 if none.
 - R86 When the language or region changes, values stay, shown text is made again, a draft is taken first (R50).
@@ -588,10 +588,9 @@ For an app on `Ui`; `View` binds them. All come from the control's outer node.
 
 This is the listing of a copy of `src/` at 972ede63 with the declarations added over stub bodies, plus a page that
 makes, reads and sets each control (`act` and `refresh` as in `examples/api-l1`). `bayan check` 0.5.8 passes it. It
-proves the labels, defaults, handles and interfaces are legal, and nothing about behavior. What the compiler refused
-on the way and so shaped it: an enum value as a parameter's default (BYN2219, hence `CalendarKind?`), `short` and
-`switch` as names, and two calls of one name that differ by type (hence `value`, `number`, `picked` and not one
-`value`).
+proves the labels, defaults, handles and interfaces are legal, and nothing about behavior. The compiler refused an
+enum value as a parameter's default (BYN2219, hence `CalendarKind?`) and `short` as a name (BYN0012). Bayān has no
+overloads by type (`for-ai.md` section 1), hence `value`, `number` and `picked` and not one `value`.
 
 ```
 // kit.ui.view, handles: each holds a `node`, and `place()`; an empty one reads null and sets nothing (019 R6)
