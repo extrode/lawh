@@ -5,11 +5,14 @@ description: The coordination board shared with Bayān, Midad and Dalil. Use bef
 
 # Coordination board
 
-`~/Developer/ikhbat.org/coordination.md`. Never read the whole file. List the `Key:` legend (board lines use its shorthand) and Lawh's open and taken lines:
+`~/Developer/ikhbat.org/coordination.md`. Never read the whole file. List the `Key:` legend and the open and taken
+asks to Lawh:
 
 ```bash
-awk '/^## /{d=/Done/} /^- /{p=!d&&/(→[^:]*lawh|lawh →)/} /^Key:/ || p&&/^(- |  )/' ~/Developer/ikhbat.org/coordination.md
+awk '/^## /{d=/Done/} /^- /{p=!d&&/→[^:]*lawh/} /^Key:/ || p&&/^(- |  )/' ~/Developer/ikhbat.org/coordination.md
 ```
+
+Before chasing or adding an ask of Lawh's own, list those too: swap `/→[^:]*lawh/` for `/lawh →/`.
 
 - Finished lines: `coordination-done.md` beside it; search with `rg`, never read it whole.
 - A new ask is one short line under `## Open`: `YYYY-MM-DD lawh → to: what — why — blocking|not blocking`.
