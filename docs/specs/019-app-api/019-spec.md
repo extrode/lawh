@@ -98,7 +98,7 @@ An app declares its controls once, gets its own typed actions, keeps its state i
 ### Lists
 - R15 A keyed list keeps a row's node, focus, caret and scroll place through inserts, removes and moves, its own moves
   included: a moved row is reordered, never removed and put back. When the focused row is removed, focus goes to the
-  next row, else the one before, else the list.
+  next row, else the one before, else the next control in the window.
 - R16 A virtual list makes rows for what is in view, over `IRows`, and asks for no row it doesn't show. Large tables stay
   `Ui.grid`, reached through a `Grid` handle.
 - R16a Which row: a row the app made carries its own action (`.remove(key)`). A virtual list has one action per kind
@@ -126,7 +126,8 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   shortcut, its menu item and its buttons (`v.commandButton("save")`) all ask for it.
 - R21 Keys follow one rule for every control (D10, doc 023 §7.3): a ⌘ chord (Ctrl on Windows and Linux) or an F-key bound
   to a command goes to the command, enabled or not, except AltGr typing a character; any other key goes to the focused
-  control, then up through its parents, then to a command.
+  control, then up through its parents, then to a command. Two exceptions: a command on plain Return or Space comes before
+  a focused list or grid (spec 017 R13a), and a focused canvas is given every chord and passes on what it doesn't want.
 - R21a A one-line field keeps the ⌘ chords it edits with (⌘⌫, ⌘←, ⌘A), whatever they mean in the rest of the window. A text
   view is the window's content, so there its app's commands win, but for cut, copy, paste and select all.
 - R22 Cut, copy, paste, undo and select all act on the focused control. Each control answers them once, for the keyboard and
