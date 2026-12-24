@@ -90,4 +90,10 @@ CLDR 49 agrees but for one thing: its calendar for SA is gregorian first, `islam
 | GTK 4 | GNOME/gtk `gtk/gtk{scale,range,spinbutton,switch,checkbutton,calendar,searchentry,popover,expander,window}.c` |
 | libadwaita ToggleGroup | GNOME/libadwaita `src/adw-toggle-group.c` |
 
-All read from the default branches on 2026-12-24.
+| WinUI SelectorBar, NumberBox, RadioButtons, ContentDialog, ToolTip | the pages in MicrosoftDocs/windows-dev-docs `hub/apps/develop/ui/controls/` |
+| Win32 date picker | MicrosoftDocs/win32 `desktop-src/Controls/date-and-time-picker-controls.md` |
+| UI Automation patterns | MicrosoftDocs/win32 `desktop-src/WinAuto/uiauto-support*controltype.md` |
+| CLDR 49 | unicode-org/cldr-json 49.0.0 `cldr-core/supplemental/`, `cldr-numbers-full`, `cldr-cal-islamic-full` |
+| Umm al-Qura month lengths | unicode-org/icu `icu4c/source/i18n/islamcal.cpp:88` |
+
+The GTK, WinUI and Microsoft files were read, not run. All read from the default branches on 2026-12-24.

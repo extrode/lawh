@@ -107,8 +107,9 @@ app can use is above or here:
   item too long is cut with "…".
 - R14 `OverlayKind` gains `popover`: it holds any controls, takes the focus when it opens (its first control) and
   gives it back when it closes (L026), lets Tab go round inside it, and leaves the window usable: a press outside
-  closes it. `v.beginPopover(anchor, for:)` is its `View` call. The calendar popup and the combo box's list are built
-  on it.
+  closes it. `v.beginPopover(anchor, for:)` is its `View` call. The calendar popup and the combo box's list are
+  popovers of the kit's own; the list leaves the focus in the field, and so does a calendar opened by a click in a
+  segment, until ↓ or Tab goes into it.
 - R15 A held stepper arrow repeats: at once, after 500 ms, then every 100 ms (AppKit's own times [N]; GTK 500 and 50
   ms), by `Platform.wakeIn`, so an idle window has no timer. It stops at release, at the end of the range, when the
   pointer leaves the arrow (and goes on when it comes back), and when the window loses focus.
@@ -119,12 +120,12 @@ app can use is above or here:
 - R17 An assistive app can act on a control. A `control` element (`LawhAxControlElement`, beside `LawhAxGridElement`,
   `platform/macos/ax.byn:50`) answers `AXPress`, `AXIncrement`, `AXDecrement`, `AXShowMenu` and a set `AXValue`, as
   its node says it can. Each is queued as an `ax` event (`press`, `increment`, `decrement`, `menu`, `value` with the
-  text in `text`) with the node's key, and does what the key or press does, posting the same `change`. Today only grid
-  rows and text views take actions (`ui.byn:3926`).
-- R18 `AxCaps` gains `actions` (a set of the five) and `spoken: string?`, the value as said (AXValueDescription):
-  "50%", "21 Rajab 1448". `MacRole` gives the roles and subroles of [N]; `Role` gains `popupButton`, `menuButton`,
-  `radioGroup`, `stepper`, `searchField`, `dateField`, `disclosure`, `level` and `popover` (AXPopover). A role is only
-  added, never renumbered.
+  text in `text`) with the node's key, and does what the key or press does, posting the same `change` (and a slider's
+  `settle` at once). Today only grid rows and text views take actions (`ui.byn:3926`).
+- R18 `AxCaps` gains `acts` (which of them it takes; `step` is both increment and decrement) and `spoken`, the value
+  as said (AXValueDescription): "50%", "21 Rajab 1448". `MacRole` gives the roles and subroles of [N]; `Role` gains
+  `popupButton`, `menuButton`, `radioGroup`, `stepper`, `searchField`, `dateField`, `disclosure`, `level` and
+  `popover` (AXPopover). A role is only added, never renumbered.
 - R19 "VoiceOver says" below is what VoiceOver should say from role, name and value in English, name first. **Not
   heard yet**: [N] measured the attributes, not the speech. 0.6 hears each; a difference is fixed there.
 
@@ -162,13 +163,13 @@ button), disabled (whole or one item), and for a popup expanded. In a window wit
 `select-inactive`.
 
 ### Keys
-- R23 Popup, closed:
+- R23 Popup, closed. The macOS column is a **Choice** but for Space: opening a real menu was not measured.
 
 | Key | macOS | Windows | Linux |
 |---|---|---|---|
 | Space | opens | opens [W] | opens |
 | Return | goes on to the default button | opens [W] | opens |
-| ↑ ↓ | opens (**Choice**; AppKit's not measured) | picks the one before or after, closed [W] | goes on |
+| ↑ ↓ | opens | picks the one before or after, closed [W] | goes on |
 | ⌥↓ ⌥↑ | opens | opens [W] | goes on |
 | F4 | goes on | opens [W] | goes on |
 | Home, End | goes on | picks the first, last [W] | goes on |
@@ -179,24 +180,23 @@ button), disabled (whole or one item), and for a popup expanded. In a window wit
   and changes nothing (Windows: and moves on [W]). On Windows F4, Alt+↑ and Alt+↓ close too [W].
 - R25 Segments and tabs:
 
-| Key | macOS [N] | Windows (`SelectorBar`, `docs …/selector-bar`) | Linux (`AdwToggleGroup` [G]) |
+| Key | macOS [N] | Windows (`SelectorBar` [W]) | Linux (`AdwToggleGroup` [G]) |
 |---|---|---|---|
 | ← → | move the key place, wrapping | move and pick, no wrapping | move the key place, no wrapping |
 | Space | picks | picks | picks |
 | Return | goes on | goes on | picks |
 
   Home and End go on everywhere. For `.tabs`, ← → move and pick on every system, as ARIA's tabs do; on Linux Home and
-  End also go to the first and last tab (`GtkNotebook`). ⌃⇥ stays the app's (`ui.byn:3995`).
-- R26 Radio buttons (all systems): ↑ ↓ ← → move and pick, not wrapping, passing over disabled ones; Space picks the
-  focused one when none is picked. WinUI and GTK do this; on macOS it is a **Choice** ([N] couldn't show AppKit's). On
-  Windows Ctrl+arrow moves without picking [W].
+  End also go to the first and last tab (`GtkNotebook`). ⌃⇥ stays the app's (`ui.byn:3999`).
+- R26 Radio buttons (all systems): ↑ ↓ move and pick, not wrapping, passing over disabled ones; ← → go on, the group
+  being one column; Space picks the focused one when none is picked. WinUI and GTK do this; on macOS it is a
+  **Choice** ([N] couldn't show AppKit's). On Windows Ctrl+arrow moves without picking [W].
 - R27 **Pointer.** Segments, radios and tabs pick at release over the pressed item, as a button; sliding off cancels.
   A popup opens at press; a release over an item after 200 ms or more picks it, so press-drag-release works in one
   move, and a quick click leaves it open. Placement on macOS: the picked item over the button, as an NSPopUpButton;
   else R13's rule. A radio's label is part of its target.
 - R28 **Right to left.** Segments and tabs run from the right; ← goes to the item at the left on screen, so to the
-  next one [N]. In radios the circle is at the right, and ← → go by order: ← next, → before. The popup's chevron is at
-  the left.
+  next one [N]. In radios the circle is at the right. The popup's chevron is at the left.
 - R29 **Accessibility.**
 
 | Style | Role | Items | VoiceOver says |
@@ -313,7 +313,8 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 - R52 Parts: `field` (a text field with its parts), `stepper` with `up` and `down` (each with an icon). On macOS the
   stepper is a separate 13 by 22 block 4 points after the field; elsewhere the arrows are inside the field's border at
   its end (WinUI inline, GTK). States: the field's and the button's; `up` is disabled at the highest, `down` at the
-  lowest. `arrows: false` leaves the stepper out, not the keys.
+  lowest. `arrows: false` leaves the stepper out, not the keys. Width: enough for the longest of the two ends as
+  written, at least 48; an app rule may set it.
 - R53 Keys: the field's own, and
 
 | Key | macOS | Windows [W] | Linux [G] |
@@ -332,7 +333,7 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   stepper".
 - **Tests.** `control-number`: "١٢٫٥", "12,5" in `de`, "1,234.5" in `en`, "-", "", "1e5", 400 digits; every exit
   (Return, Tab, press elsewhere, dialog closed) takes the draft once; hold and repeat with a held clock;
-  read(write(x)) = x for each locale over random values (a law, below).
+  read(write(x)) = x for each locale over random values (law LC).
 
 ## Search field: `v.search`
 
@@ -345,8 +346,8 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 - R57 Keys: the field's. Esc with text empties it and posts `change`, and is used, also inside a dialog or popover:
   the overlay closes at the next Esc. Without text Esc goes on. This needs `routeOverlay` (`ui.byn:3344`) to ask the
   focused control first; a combo box's open list (R59) and a number's draft (R50) use the same door. On Windows and
-  Linux ↓ goes on to the led list. (Esc emptying is AppKit's and WinUI's `AutoSuggestBox` restores the typed text; GTK
-  posts `stop-search` [G].)
+  Linux ↓ goes on to the led list. (Esc emptying is a **Choice**, as browsers and Finder do; AppKit's was not
+  measured, and GTK leaves it to the app with `stop-search` [G].)
 - R58 Right to left: the magnifier at the right, × at the left. Role AXTextField/AXSearchField [N], × a button named
   "Clear" for the pointer and VoiceOver, not a Tab stop. Says "Files, search text field". UIA: Edit with Value.
 - **Tests.** `control-search`: Esc twice in a dialog; × keeps focus; leading a list still works; `script`-mixed text;
@@ -390,11 +391,11 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   is the app's. For "in the last week", use a popup button of words.
 - R63 The value is a `CalendarDate`, always Gregorian (`locale/formats.byn:21`), whatever calendar is shown; a time is
   a `ClockTime`, 0 to 23 hours. A day that doesn't exist (31 February) is brought to its month's last. Days outside
-  `first … last` can't be picked: arrows stop there, typing is brought in.
+  `first … last` can't be picked: arrows stop there, typing is brought in. There is no "no date": put a checkbox
+  before the field.
 - R64 The **calendar** is `kind`, else the format locale's (R85). Umm al-Qura is a table of month lengths for 1300 to
-  1600 AH (ICU's `UMALQURA_MONTHLENGTH`, Unicode license); a field in it keeps to 1882-11-12 … 2174-11-25. In the
-  calendar grid a Hijri month shows the Gregorian day small under each number when `kind` is `ummAlQura`, and the
-  header shows both months. **Choice**, common in Saudi calendars; not sourced.
+  1600 AH (ICU's `UMALQURA_MONTHLENGTH`, Unicode license); a field in it keeps to 1882-11-12 … 2174-11-25. The month
+  shows one calendar's numbers; both side by side is later, if asked.
 - R65 **Field parts**: one `segment` for each number, `literal` for what is between, in the order and with the marks
   of the locale's numeric date; `button` with a calendar icon. Segments show two digits for day and month and four for
   the year; the era is never shown, but read out. The time field has `hour`, `minute`, `second` if asked, and
@@ -406,7 +407,7 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 
 | Key | Does |
 |---|---|
-| ← → | the segment at that side; stops at the ends (macOS, Linux), wraps (Windows) |
+| ← → | the segment at that side, wrapping at the ends (Win32 states it; AppKit's → went from the year to the month [N]) |
 | ↑ ↓ | one more, one less. Day 31 up is 1 of the same month; month carries into the year and keeps the day in range (31 January up is 29 February 2024 [N]); hour and minute wrap within the day and hour |
 | Home, End | Windows, Linux: the segment's lowest, highest; macOS: go on |
 | 0–9, ٠–٩, ۰–۹ | types into the segment; a digit that can't be followed by another moves to the next segment |
@@ -418,14 +419,17 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 | Tab | the whole field is one stop |
 
   `change` comes when a segment is complete and the date differs, not at each digit: a typed year takes effect at four
-  digits or on leaving.
+  digits or on leaving. One or two digits then mean that year in the century shown before (31 typed over 2026 is 2031;
+  AppKit takes a typed 2 as the year 2 [N]).
 - R66a A step with ↑ ↓ on `minute` goes to the next multiple of the call's `minutes`; any minute can be typed. ⌘C
   copies the date as shown; ⌘V reads one in the locale's order or as `2026-12-24`, and does nothing when it can't.
   There is no selection inside a segment and no undo.
 - R67 **Calendar parts**: `header` with `title` ("Rajab 1448"), `previous` and `next`; `weekday` seven times; `day` 42
   times, always six rows, so the popup doesn't change height; days of the months around have the class `outside`,
   today `today`, the picked day `:selected`. 28 by 28 each (24 compact). The first weekday and the weekend are the
-  region's. `title` is a button that opens a popup of the twelve months and a number field for the year.
+  region's. `title` is a button that puts a row in the header's place: a `.popup` choice of the twelve months and a
+  number field for the year, within `first … last` or else 1 to 9999 (1300 to 1600 in Umm al-Qura). Return or a press
+  on a day puts the title back.
 - R68 **Calendar keys**: ← → a day by side, ↑ ↓ a week, crossing months [N][W][G]; Page Up and Page Down a month
   (WinUI; **Choice** on the others), with ⇧ a year; Home and End the first and last day of the month [W]; Return and
   Space pick; Esc closes the popup. In the popup the arrows move a key place and Return picks and closes; in a
@@ -441,8 +445,8 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   AppKit. Says "Due, Thursday, 24 December 2026, date time area".
 - **Tests.** `locale-calendar`: every month of the table against Unicode's; the day pairs in [N]; day → Hijri → day
   over the whole range. `control-date`: each key on en-US, en-GB, ar-SA, ar-EG, he; paste "24/12/2026"; `first` and
-  `last`; DST-free (no zone anywhere). Goldens: the month in en-US, ar-SA (Umm al-Qura, Arabic digits), de-DE. Law
-  below.
+  `last`; DST-free (no zone anywhere). Goldens: the month in en-US, ar-SA (Umm al-Qura, Arabic digits), de-DE. Law LC
+  and LD.
 
 ## Sheet: `v.beginSheet`
 
@@ -454,9 +458,9 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   middle scrolls and its buttons stay. The window's title bar and other windows stay usable. It is drawn in the
   window, so it can't reach past it. A native NSWindow sheet can; that is question 2.
 - R72 `v.endSheet(sheet, by: words, for: action)` ends it with its button row: Cancel, which does what Esc does, and
-  the accept button, which it returns. `cancel:` gives Cancel other words. Order at the end edge: macOS and Linux
-  Cancel then accept; Windows accept then Cancel (WinUI `ContentDialog`, close button last). Tab order is the order on
-  screen.
+  the accept button, which it returns. `cancel:` gives Cancel other words. A third button ("Don't Save") is the app's
+  own, in the last row it makes before. Order at the end edge: macOS and Linux Cancel then accept; Windows accept then
+  Cancel (WinUI `ContentDialog`, close button last). Tab order is the order on screen.
 - R73 The accept button is the sheet's **default button**: class `primary`, and Return presses it from anywhere in the
   sheet where the focused control doesn't use Return. A one-line field with a `submit:` uses it, one without lets it
   through. Today every one-line field posts `submit` (`ui.byn:4014-4017`), so `Ui.setSubmits(field, to: false)` says a
@@ -501,7 +505,7 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 
 - R80 How full something is, now: disk, battery. For work that ends, progress. The HIG has it (Gauges, macOS level
   indicator), GTK too (`LevelBar`); WinUI uses its progress bar. It is the progress bar's parts `track` and `fill`, 8
-  high, class `level`, whose fill is `accent`, and from `warning` `warning`, from `critical` `danger`
+  high, class `level`, whose fill is `accent`, from `warning` on `mark-warning`, from `critical` on `danger`
   (`c.setLevelMarks`; with `critical < warning` low is bad: a battery). Never by color alone: the app shows the number
   beside it. No focus, no keys, no events. RTL fills from the right. Role AXLevelIndicator, value, lowest, highest
   [N], `spoken` "80%". Says "Disk space, 80%, level indicator". GTK role meter; UIA ProgressBar with RangeValue,
@@ -538,6 +542,8 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 - R85a `Calendars` does the arithmetic in the kit, on every system the same: day numbers, weekdays, month lengths,
   Gregorian to Umm al-Qura and back. Its one table is the 301 years of 12 month lengths, 12 bits each. `LocaleTag`
   takes no `-u-ca-` extension (`tag.byn:51`), so an app sets a calendar with `kind`.
+- R85b "Today" is `Platform.today()`, the day in the user's zone, asked each time a calendar is drawn: no timer turns
+  it at midnight. The fake holds the day a test gives it, 1970-01-01 if none.
 - R86 When the language or region changes, values stay, shown text is made again, a draft is taken first (R50).
 
 ## Kept true
@@ -552,8 +558,8 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 
 ### Tokens and messages
 - R90 New tokens: `size-switch-track` 38 by 22, `size-knob` 18, `size-thumb` 16, `size-track` 4, `size-level` 8,
-  `size-day` 28 (24 compact), `size-radio-dot` 6, `warning` in the four color sets, checked at 3:1 against `bg-window`
-  as section 3.2 of the design language does. All else is there.
+  `size-day` 28 (24 compact), `size-radio-dot` 6. `mark-warning` (`tokens.css:65`), so far for text, is checked at 3:1
+  against `track` as section 3.2 of the design language does. All else is there.
 - R91 New kit messages, with Arabic: `clear`, `increase`, `decrease`, `show-calendar`, `previous-month`, `next-month`,
   `today` (`{ $date }, today`), the segment names (`day`, `month`, `year`, `hour`, `minute`, `second`, `day-period`)
   and their placeholders (`dd`, `mm`, `yyyy`), `close-tab`, `search-hint`, `level-spoken`. Cancel and OK exist
@@ -722,15 +728,16 @@ enum CalendarKind { gregorian ummAlQura }
 enum DatePart { day month year hour minute second dayPeriod between }
 struct DatePiece { DatePart part; string mark }                 // `mark` is what a `between` shows
 struct Region { i64 firstWeekday; i64 weekendFrom; i64 weekendTo; bool is24Hour; CalendarKind calendar }   // 0 is Sunday
-Region.Region  of(string tag)
-Digits.string  write(string ascii, for string tag)
-Digits.string?  read(string typed, for string tag)
-Calendars.i64  dayNumber(CalendarDate day)
-Calendars.CalendarDate  date(i64 number)
-Calendars.CalendarDay?  shown(CalendarDate day, as CalendarKind kind)
-Calendars.CalendarDate?  fromShown(CalendarDay day, as CalendarKind kind)
-Calendars.i64  monthLength(i64 year, at i64 month, as CalendarKind kind)
-Calendars.i64  weekday(CalendarDate day)
+static Region Region.of(string tag)
+static string Digits.write(string ascii, for string tag)
+static string? Digits.read(string typed, for string tag)
+struct CalendarDay { i64 year; i64 month; i64 day }              // in the calendar shown
+static i64 Calendars.dayNumber(CalendarDate day)
+static CalendarDate Calendars.date(i64 number)
+static CalendarDay? Calendars.shown(CalendarDate day, as CalendarKind kind)
+static CalendarDate? Calendars.fromShown(CalendarDay day, as CalendarKind kind)
+static i64 Calendars.monthLength(i64 year, at i64 month, as CalendarKind kind)
+static i64 Calendars.weekday(CalendarDate day)
 interface ICalendarWords
     List<DatePiece> dateOrder(string tag, for CalendarKind kind)
     List<DatePiece> timeOrder(string tag, bool seconds)
@@ -740,6 +747,10 @@ interface ICalendarWords
     string dayPeriod(string tag, bool isAfternoon)
     string decimalMark(string tag)
     string groupMark(string tag)
+
+// kit.platform, on Platform
+CalendarDate today(ref this)
+void setToday(ref this, CalendarDate day)                        // the fake's
 ```
 
 A page with it:
