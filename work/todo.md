@@ -9,6 +9,8 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 ## Now-ish
 
+- Finish the preserved grid and text-view reviews, then rerun the integration gates before landing; see the [worker handoff](../docs/handoffs/2026-12-24-worker-integration-handoff.md).
+
 - 2026-12-10 remove Swift host when bayan FFI emits calls (coordination board: lawh → bayan FFI). When bayan posts
   that FFI with items (1)–(6) is on its dev, this is Lawh's next task, before new features: `kit.platform` calls
   CoreText/AppKit itself per `docs/architecture/001-platform-boundary.md`, `demo/bidi-caret/macos/` goes.
