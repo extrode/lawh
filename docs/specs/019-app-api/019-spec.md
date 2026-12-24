@@ -63,6 +63,9 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   when set. It never reaches another node, even one reusing the slot. (`Ui.text` answers "" there; `View` checks first.)
 - R7 A control with no visible text (icon button, field, slider) has a `name` parameter with no default: leaving it out
   is a compile error.
+- R7b What `View` makes: labels, buttons, checkboxes, fields, lists, grids, icons, images, canvases, progress bars,
+  spinners, the status bar; rows, columns, scroll views and splits that hold others (`Box`, `Split`); dialogs, menus and
+  tips over the window (`Dialog`, `Popup`). `c.close` closes any of the last three. The rest is on `c.ui`.
 - R7a `context:` on a text tells translators what it is; the same words in two contexts are two catalog entries (D8).
 
 ### Actions
@@ -111,6 +114,8 @@ An app declares its controls once, gets its own typed actions, keeps its state i
 ### Commands and keys
 - R20 A shortcut is written `mod+s`: ⌘ on a Mac, Ctrl elsewhere. `cmd-s` still works, as an old name, until the one rename
   (D9).
+- R20a A command has one action, named where it is added (`v.command("save", as: title, for: .save, by: "mod+s")`). Its
+  shortcut, its menu item and its buttons (`v.button(for: "save")`) all ask for it.
 - R21 Keys follow one rule for every control (D10, doc 023 §7.3): a ⌘ chord (Ctrl on Windows and Linux) or an F-key bound
   to a command goes to the command, enabled or not, except AltGr typing a character; any other key goes to the focused
   control, then up through its parents, then to a command.
