@@ -322,3 +322,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
   system has none; the kit could draw one from the same `MenuBar`.
 - Themes (owner, 2026-12-24): live reload of CSS in development builds, 0.5; the compiler stays in a tool beside the app
   (decision 020). `feat/theme-css` (CSS text read by the app) stays unmerged; its rules-as-data work in `emit.byn` may serve here.
+- 2026-12-24 Grid ⌘C makes the whole TSV inside one frame: 79 ms for 100k rows × 5 cols, about 0.16 s at 200k. Slice it over frames or refuse sooner than 1M cells if an app meets it.
