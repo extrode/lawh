@@ -100,11 +100,13 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   focus stays in the field while the arrows, Page Up/Down and Return act on the list (Midad's search and picker).
 
 ### Tasks
-- R17 A `Scope` is opened for a part of the window and closed when that part is dropped or refilled. A task belongs to the
-  scope that started it and is cancelled with it. Its result comes as an action. Starting a second with the same key
-  replaces, waits or is refused, as asked.
-- R17a A critical task (a save) outlives its scope. Its result, already wrapped for each parent (R11), goes to the nearest
-  one still there; with none, it is dropped and logged.
+- R17 Work off the window's thread is a job of a `Jobs<I, O, A>`, one for each kind of work, and its result comes as an
+  action. A job belongs to the control it is started for (`jobs.start(input, for: dialog, by: r => .read(r))`), most often
+  a dialog or a box, and is cancelled when that is gone; with no control named it belongs to the window. Starting a second
+  with the same `key` replaces, waits, is refused or runs beside, as the `Jobs` was made. The app asks `jobs.next` after
+  every event.
+- R17a A critical job (a save) outlives its control. `jobs.orElse(for: box, by: …)` names each parent and what wraps the
+  result for it, the nearest first; the result goes to the first still there, and with none it is dropped and logged.
 
 ### Commands and keys
 - R20 A shortcut is written `mod+s`: ⌘ on a Mac, Ctrl elsewhere. `cmd-s` still works, as an old name, until the one rename
@@ -118,7 +120,7 @@ An app declares its controls once, gets its own typed actions, keeps its state i
 - R18 A test finds a control by role and name, presses it, and reads the state. The name can be matched by catalog key
   (`el.role(.button).saying("save")`), so one test runs in every language. No match, or two, fails and lists the names there were.
 - R19 `View` runs with no window, as `Ui` does; `View.detached()` lets a test call `act` alone.
-- R23 A test can hold the clock: `advance` moves it, `settle` runs tasks until none is left.
+- R23 A test can hold the clock: `run.advance` moves it, and `ui.settle()` in a live test runs jobs until none is left.
 - R24 `expectWindow(to: .tree(path))` compares the accessibility tree (role, name, value, states, place) with a text golden.
 - R25 Doc 023 §8.2's rules are checked at every step of `UiFuzz`, with hang and damage checks on in live tests.
 

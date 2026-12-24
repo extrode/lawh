@@ -26,6 +26,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   in it), `Ui.setTitle(node, to:)` for a label's, button's or checkbox's words, `Ui.setName(node, to:)`, and `Text.same`.
 - Tests: `el.role(.button).saying("save")` finds a control by its catalog message, in any language, and
   `ui.expectWindow(to: .tree("testdata/…/window.txt"))` compares the accessibility tree with a text golden.
+- Work off the window's thread for the new app API (spec 019 R17): `Jobs<I, O, A>` runs it and hands each result over as an
+  action. A job ends with the dialog or box it was started for; a critical one goes on and its result goes to the nearest
+  parent left (`orElse`). `ui.settle()` in a live test waits until no job is left.
 
 ### Changed
 - Text views redraw only what changed: a caret move the lines it left and reached, a typed letter its line. Before, each
