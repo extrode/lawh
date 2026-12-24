@@ -63,7 +63,7 @@ scripted backends record each as a line in `calls`:
 | `setPointer(shape)` | `pointer arrow\|text\|hidden` | `NSCursor arrowCursor`/`IBeamCursor` `set`; `hidden` is `setHiddenUntilMouseMoves:YES` |
 | `setTextCaret(rect)` | none (`textCaret`) | kept on `LawhInputView`, whose `firstRectForCharacterRange:actualRange:` answers it on screen: where candidates and accents open |
 | `endComposing()` | `endComposing` | `-[NSTextInputContext discardMarkedText]`, and the input view emptied |
-| `settings()` → `PlatformSettings` | `settings` | `doubleClickInterval` from `+[NSEvent doubleClickInterval]`; `doubleClickDistance`, `blinkOn`, `blinkOff`, `blinkTimeout` 0 (not read yet). With no window, what `setSettings` gave (all 0 by default) |
+| `settings()` → `PlatformSettings` | `settings` | `doubleClickInterval` from `+[NSEvent doubleClickInterval]`; `blinkOn`/`blinkOff` 0.65/0.35 or the user's defaults, 0 with "Prefer non-blinking cursor" and in driven windows (`caretBlink`); `doubleClickDistance`, `blinkTimeout` 0 (not read). With no window, what `setSettings` gave (all 0 by default) |
 
 ## The native transport (Bayān FFI)
 
