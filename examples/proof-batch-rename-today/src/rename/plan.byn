@@ -1,0 +1,403 @@
+// Batch rename planner: tokens, find/replace, case modes, and conflict checks (architecture 001, "Modules").
+
+import folder
+import std.regex
+
+/// How to transform letter case on the stem part of a renamed entry.
+public enum CaseMode {
+    keep
+    lower
+    upper
+    title
+    kebab
+    snake
+}
+
+/// Problem detected on a single planned rename row.
+public enum RenameProblem {
+    none
+    empty
+    unchanged
+    duplicate
+    exists
+    invalid
+    badPattern
+}
+
+/// Configuration for a batch rename operation. `date` is passed in rather than read from the clock so plans are
+/// deterministic.
+public struct RenameRule {
+    public string template = "{name}"
+    public string find = ""
+    public string replacement = ""
+    public bool regex = false
+    public CaseMode caseMode = .keep
+    public bool keepSuffix = true
+    public i64 counterStart = 1
+    public i64 counterWidth = 2
+    public string date = ""
+    /// Whether names that differ only in ASCII case are the same file, as on macOS (APFS and HFS+ by default) and
+    /// Windows. Off for Linux. A rename to the same name in another case is never a conflict with itself.
+    public bool caseless = true
+    /// When true, also reject Windows-disallowed characters (`\ : * ? " < > |`) and trailing dots or spaces.
+    public bool windows = false
+}
+
+/// One row in a batch rename plan.
+public struct RenameRow {
+    public string oldName
+    public string newName
+    public RenameProblem problem = .none
+}
+
+/// The planned result of a batch rename: one row per selected entry.
+public struct RenamePlan {
+    public List<RenameRow> rows
+
+    /// True when no row has a problem other than `unchanged`.
+    public bool isOk() {
+        for row in rows {
+            return false if row.problem != .none && row.problem != .unchanged
+        }
+        return true
+    }
+}
+
+/// Plans a batch rename of `selection` using `rule`, checking conflicts against `existing` (the folder's full list of
+/// names).
+///
+/// A rename chain within `selection` (for example `a` to `b` while `b` goes to `c`) is not a conflict.
+/// Case-only renames (for example `a.txt` to `A.txt`) are allowed and flagged neither `unchanged` nor `exists`;
+/// case-insensitive file systems are the common case on macOS, so the executor handles two-step renames when needed.
+public RenamePlan planned(ReadOnlySpan<Entry> selection, by RenameRule rule, at ReadOnlySpan<string> existing) uses alloc {
+    var List<RenameRow> rows = []
+
+    if rule.regex && rule.find != "" {
+        let compiled = Regex.parse(rule.find) catch {
+            for e in selection {
+                rows.append(RenameRow { oldName: e.name, newName: e.name, problem: .badPattern })
+            }
+            return RenamePlan { rows: move rows }
+        }
+        for i in 0..selection.length {
+            let e = selection[i]
+            let target = computeName(e, by: rule, at: i, as: compiled)
+            rows.append(RenameRow { oldName: e.name, newName: target })
+        }
+    } else {
+        for i in 0..selection.length {
+            let e = selection[i]
+            let target = computeNamePlain(e, by: rule, at: i)
+            rows.append(RenameRow { oldName: e.name, newName: target })
+        }
+    }
+
+    classifyProblems(ref rows, by: rule, at: existing)
+    return RenamePlan { rows: move rows }
+}
+
+/// Computes the target name for `e` using a compiled regex for find/replace.
+string computeName(Entry e, by RenameRule rule, at i64 index, as Regex re) uses alloc {
+    var stem = splitStem(e)
+    let suffix = splitSuffix(e)
+    stem = regexReplace(re, from: stem, by: rule.replacement)
+    return finishName(stem, from: suffix, by: rule, at: index)
+}
+
+/// Replaces every match of `re` in `text` with `replacement`, expanding `$0`..`$9` capture groups and `$$`.
+string regexReplace(Regex re, from string text, by string replacement) uses alloc {
+    let matches = re.findAll(text)
+    return text if matches.length == 0
+    var sb = StrBuf()
+    var cursor = 0
+    for m in matches {
+        let at = m.span
+        sb.append(text[cursor..at.start]) if at.start > cursor
+        appendReplacement(ref sb, from: replacement, by: m)
+        cursor = at.end
+    }
+    sb.append(text[cursor..text.length]) if cursor < text.length
+    return sb.finish()
+}
+
+/// Appends `replacement` to `sb`, expanding `$0`..`$9` from `m` and `$$` to a literal `$`.
+void appendReplacement(ref StrBuf sb, from string replacement, by Match m) uses alloc {
+    let b = replacement.bytes
+    var i = 0
+    while i < b.length {
+        if b[i] == u8(36) && i + 1 < b.length {
+            let next = b[i + 1]
+            if next == u8(36) {
+                sb.append("$")
+                i += 2
+                continue
+            }
+            if next >= u8(48) && next <= u8(57) {
+                let idx = i64(next - u8(48))
+                let grp = m.group(idx) ?? ""
+                sb.append(grp)
+                i += 2
+                continue
+            }
+        }
+        sb.append(pieceAt(replacement, at: i))
+        i += 1
+    }
+}
+
+/// Computes the target name for `e` using plain substring find/replace (or none).
+string computeNamePlain(Entry e, by RenameRule rule, at i64 index) uses alloc {
+    var stem = splitStem(e)
+    let suffix = splitSuffix(e)
+    if rule.find != "" {
+        stem = stem.replaced(rule.find, by: rule.replacement)
+    }
+    return finishName(stem, from: suffix, by: rule, at: index)
+}
+
+/// Applies template expansion, case mode, and optional suffix re-attachment.
+string finishName(string stem, from string suffix, by RenameRule rule, at i64 index) uses alloc {
+    let counter = formatCounter(rule.counterStart + index, to: rule.counterWidth)
+    let usedExt = rule.template.contains("{ext}")
+    let expanded = expandTemplate(rule.template, from: stem, to: suffix, at: counter, for: rule.date)
+    let cased = applyCase(expanded, by: rule.caseMode)
+    if rule.keepSuffix && suffix != "" && !usedExt {
+        var sb = StrBuf()
+        sb.append(cased)
+        sb.append(".")
+        sb.append(suffix)
+        return sb.finish()
+    }
+    return cased
+}
+
+/// Returns the stem of `e`: everything before the last dot for a regular file with an extension, or the full name for
+/// folders, dot files (like `.zshrc`), and names without a dot.
+string splitStem(Entry e) uses alloc {
+    return e.name if e.kind == .folder
+    let dot = e.name.lastPosition(".") ?? return e.name
+    return e.name if dot == 0 || dot == e.name.length - 1
+    return e.name[0..dot]
+}
+
+/// Returns the original-case suffix of `e` without its dot, or "" for folders, dot files, and names without a dot.
+string splitSuffix(Entry e) uses alloc {
+    return "" if e.kind == .folder
+    let dot = e.name.lastPosition(".") ?? return ""
+    return "" if dot == 0 || dot == e.name.length - 1
+    return e.name[dot + 1..e.name.length]
+}
+
+/// Replaces `{name}`, `{ext}` (with its leading dot, empty without an extension), `{counter}`, and `{date}` in `tmpl` in a single pass.
+string expandTemplate(string tmpl, from string stem, to string suffix, at string counter, for string date) uses alloc {
+    var sb = StrBuf()
+    let b = tmpl.bytes
+    var i = 0
+    while i < b.length {
+        if b[i] == u8(123) {
+            let rest = tmpl[i..tmpl.length]
+            if rest.startsWith("{name}") {
+                sb.append(stem)
+                i += 6
+                continue
+            }
+            if rest.startsWith("{ext}") {
+                if suffix != "" {
+                    sb.append(".")
+                    sb.append(suffix)
+                }
+                i += 5
+                continue
+            }
+            if rest.startsWith("{counter}") {
+                sb.append(counter)
+                i += 9
+                continue
+            }
+            if rest.startsWith("{date}") {
+                sb.append(date)
+                i += 6
+                continue
+            }
+        }
+        sb.append(pieceAt(tmpl, at: i))
+        i += 1
+    }
+    return sb.finish()
+}
+
+/// Formats `value` as decimal, zero-padded on the left to at least `width` digits.
+string formatCounter(i64 value, to i64 width) uses alloc {
+    let raw = $"{value}"
+    return raw if raw.length >= width
+    var sb = StrBuf()
+    let pad = width - raw.length
+    for _ in 0..pad {
+        sb.append("0")
+    }
+    sb.append(raw)
+    return sb.finish()
+}
+
+/// Applies `mode` to ASCII letters in `text`.
+string applyCase(string text, by CaseMode mode) uses alloc {
+    switch mode {
+        case .keep: return text
+        case .lower: return text.lowercased()
+        case .upper: return text.uppercased()
+        case .title: return toTitle(text)
+        case .kebab: return toSeparated(text, by: "-")
+        case .snake: return toSeparated(text, by: "_")
+    }
+}
+
+/// Capitalizes the first ASCII letter of each word and lowercases the rest.
+string toTitle(string text) uses alloc {
+    var sb = StrBuf()
+    let b = text.bytes
+    var wordStart = true
+    for i in 0..b.length {
+        let c = b[i]
+        if isWordSep(c) {
+            sb.append(pieceAt(text, at: i))
+            wordStart = true
+        } else if wordStart {
+            sb.append(c < u8(128) ? pieceAt(text, at: i).uppercased() : pieceAt(text, at: i))
+            wordStart = false
+        } else {
+            sb.append(c < u8(128) ? pieceAt(text, at: i).lowercased() : pieceAt(text, at: i))
+        }
+    }
+    return sb.finish()
+}
+
+/// Splits `text` on spaces, hyphens, underscores, and camelCase boundaries, lowercases, and joins with `sep`.
+string toSeparated(string text, by string sep) uses alloc {
+    var sb = StrBuf()
+    let b = text.bytes
+    var needSep = false
+    var wroteAny = false
+    for i in 0..b.length {
+        let c = b[i]
+        if c == u8(32) || c == u8(45) || c == u8(95) {
+            if wroteAny {
+                needSep = true
+            }
+            continue
+        }
+        if wroteAny && !needSep && i > 0 && isLower(b[i - 1]) && isUpper(c) {
+            needSep = true
+        }
+        if needSep {
+            sb.append(sep)
+            needSep = false
+        }
+        sb.append(c < u8(128) ? pieceAt(text, at: i).lowercased() : pieceAt(text, at: i))
+        wroteAny = true
+    }
+    return sb.finish()
+}
+
+/// Populates `problem` on every row: empty, invalid, unchanged, duplicate, or exists.
+void classifyProblems(ref List<RenameRow> rows, by RenameRule rule, at ReadOnlySpan<string> existing) {
+    // First pass: per-row syntax checks.
+    for i in 0..rows.length {
+        let target = rows[i].newName
+        if target == "" {
+            rows[i].problem = .empty
+        } else if isInvalidName(target, by: rule.windows) {
+            rows[i].problem = .invalid
+        } else if target == rows[i].oldName {
+            rows[i].problem = .unchanged
+        }
+    }
+
+    // Second pass: duplicate targets across rows.
+    for i in 0..rows.length {
+        continue if rows[i].problem == .empty || rows[i].problem == .invalid
+        let target = rows[i].newName
+        var count = 0
+        for j in 0..rows.length {
+            if sameName(rows[j].newName, as: target, by: rule.caseless) {
+                count += 1
+            }
+        }
+        if count > 1 {
+            rows[i].problem = .duplicate
+        }
+    }
+
+    // Third pass: target already exists in the folder and is not being renamed away.
+    for i in 0..rows.length {
+        continue if rows[i].problem != .none
+        let target = rows[i].newName
+        // A case-only rename finds its own old name in the folder: that one is not a conflict.
+        continue if sameName(target, as: rows[i].oldName, by: rule.caseless)
+        if containsName(existing, for: target, by: rule.caseless) && !isRenamedAway(rows.span, for: target, by: rule.caseless) {
+            rows[i].problem = .exists
+        }
+    }
+}
+
+/// True if `name` is rejected by the OS (POSIX always; Windows rules added when `windows` is true).
+bool isInvalidName(string name, by bool windows) {
+    return true if name == "." || name == ".."
+    let b = name.bytes
+    for i in 0..b.length {
+        let c = b[i]
+        return true if c == u8(47) || c == u8(0)
+        if windows {
+            return true if c == u8(92) || c == u8(58) || c == u8(42) || c == u8(63)
+            return true if c == u8(34) || c == u8(60) || c == u8(62) || c == u8(124)
+        }
+    }
+    if windows && b.length > 0 {
+        let last = b[b.length - 1]
+        return true if last == u8(46) || last == u8(32)
+    }
+    return false
+}
+
+bool containsName(ReadOnlySpan<string> names, for string target, by bool caseless) {
+    for n in names {
+        return true if sameName(n, as: target, by: caseless)
+    }
+    return false
+}
+
+/// Whether two names are the same file: equal bytes, or with `caseless` equal after ASCII case folding.
+bool sameName(string a, as string b, by bool caseless) {
+    return true if a == b
+    return false if !caseless || a.length != b.length
+    let x = a.bytes
+    let y = b.bytes
+    for i in 0..x.length {
+        return false if fold(x[i]) != fold(y[i])
+    }
+    return true
+}
+
+u8 fold(u8 c) => c >= u8(65) && c <= u8(90) ? c + u8(32) : c
+
+bool isRenamedAway(ReadOnlySpan<RenameRow> rows, for string name, by bool caseless) {
+    for r in rows {
+        return true if sameName(r.oldName, as: name, by: caseless) && !sameName(r.newName, as: name, by: caseless)
+    }
+    return false
+}
+
+/// The character that starts at byte `i` of `text`, whole ("" at a continuation byte, so a byte-wise loop copies a
+/// non-ASCII letter once): slicing one byte at a time panics inside a multi-byte letter.
+string pieceAt(string text, at i64 i) {
+    let c = text.bytes[i]
+    return "" if c >= u8(128) && c < u8(192)
+    var end = i + 1
+    while end < text.length && text.bytes[end] >= u8(128) && text.bytes[end] < u8(192) {
+        end += 1
+    }
+    return text[i..end]
+}
+
+bool isWordSep(u8 c) => c == u8(32) || c == u8(45) || c == u8(95) || c == u8(46)
+bool isLower(u8 c) => c >= u8(97) && c <= u8(122)
+bool isUpper(u8 c) => c >= u8(65) && c <= u8(90)
