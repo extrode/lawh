@@ -11,7 +11,15 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-24
+
+Text input the way the system does it, macOS window features and an editable grid, asked for by Midad and Dalil, and fixes for
+bugs in 0.3.0. If you use `ui.textView` in a native window, take this one: 0.3.0 can lose ⌘C, ⌘X and ⌘V there.
+Lawh now builds with Bayān 0.5.8.
+
 ### Fixed
+- Press-and-hold accents in a text view: picking é after holding E left "eé"; it replaces the e now, at every caret, as
+  fields already did. In 0.3.0 too.
 - Growing or shrinking a grid's selection by a row left the old end's rounded corners drawn in the middle of it. In 0.3.0 too.
 - macOS: a drag that leaves the window goes on, and its release outside is told. Before, a selection dragged past the
   window's edge stopped there, and a button released outside stayed pressed for the program. In 0.3.0 too.

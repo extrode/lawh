@@ -154,7 +154,7 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
 ## Phase 3 — Native: IME, accessibility, scrolling
 - [ ] T18 **screen** Scroll phases in the macOS host (`phase`, `momentumPhase` into `PlatformEvent`); the r2 fling
   and drag against the T17b demo on ts-100k, log-10m and big-200m, wrap off and on. Gate R40 (0 dropped).
-- [ ] T19 **screen** IME in the host: P8 steps 5–6 (NSTextInputClient on `LawhInputView`; `insertText:`,
+- [x] T19 **screen** IME in the host: P8 steps 5–6 (NSTextInputClient on `LawhInputView`; `insertText:`,
   `setMarkedText:`, `unmarkText` push event lines; `markedRange`, `selectedRange`, `firstRectFor…`,
   `characterIndexForPoint:`, `attributedSubstring…` answer from the window store the kit pushes) routed to the
   focused view. Checks: Kotoeri and Pinyin
@@ -164,8 +164,8 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   **Built 2026-12-23** (`feat/native-ime`), another way than P8 planned: the input view stays an NSTextView, whose marked
   text `NativeHost.collect` reads after each key; its subclass `LawhInputView` overrides only
   `firstRectForCharacterRange:actualRange:` (decision 019). Dead keys pass in a driven window (`ui-check-macos.sh`
-  compose), drawing and caret in `tests/control-textview-preedit.test.byn`. **Open: the checks by hand** with Kotoeri, Pinyin
-  and press-and-hold.
+  compose), drawing and caret in `tests/control-textview-preedit.test.byn`. Tried by hand 2026-12-24 beside a
+  plain NSTextView: Kotoeri, Pinyin and press-and-hold give the same text (press-and-hold after a fix).
 - [x] T20a The AX mirror, headless: the text capability in `PlatformAxNode` (AXNumberOfCharacters,
   AXSelectedTextRanges, AXInsertionPointLineNumber, AXVisibleCharacterRange, AXPlaceholderValue, the search
   subrole), AXSelectedTextChanged and AXValueChanged with VoiceOver's user-info keys; `textview-access.byn` builds
