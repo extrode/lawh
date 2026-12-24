@@ -12,6 +12,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- A guide to writing a first app, `docs/guide/`, its samples checked by `scripts/guide-check.sh`.
 - **Changing theme while the app runs:** `ui.setSheet(sheet)` swaps the whole look for another one built into the app.
   Typed text, focus and scroll places stay (decision 020).
 - `kit.ui.view`, the first part of the new way to write an app (spec 019): `View<A>` makes controls that say what they do

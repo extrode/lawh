@@ -1,7 +1,7 @@
 #!/bin/bash
 # what: build every main.byn tracked by git outside tests/ (the drivers, demos and tools that `bayan test` never builds)
-#       into tmp/build-check/, JOBS (default 4) at a time. Prints "ok <path>" or "FAIL <path>" with the first error line,
-#       in a fixed order. Exit 0 when all build, 1 otherwise.
+#       and docs/guide/ (scripts/guide-check.sh) into tmp/build-check/, JOBS (default 4) at a time.
+#       Prints "ok <path>" or "FAIL <path>" with the first error line, in a fixed order. Exit 0 when all build, 1 otherwise.
 # use:  [JOBS=4] bash scripts/build-check.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -33,7 +33,7 @@ spawn() {
   while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n 2>/dev/null || sleep 0.2; done
   build_one "$@" &
 }
-for f in $(git ls-files '*main.byn' | grep -v '^tests/'); do
+for f in $(git ls-files '*main.byn' | grep -Ev '^(tests|docs/guide)/'); do
   name=$(dirname "$f" | tr / -)
   src=$f
   if [ "$f" = driver/look-goldens/main.byn ]; then
