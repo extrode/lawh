@@ -1,6 +1,6 @@
 # The proof gate on Dalil's batch rename
 
-2026-12-24, Lawh `47ad3873`, Bayān 0.5.8, M1 Max. The method is `docs/specs/019-app-api/019-spec.md`, "The proof gate",
+2026-12-24, Lawh `05ef15f4`, Bayān 0.5.8, M1 Max. The method is `docs/specs/019-app-api/019-spec.md`, "The proof gate",
 unchanged. Source, named before work started: Dalil `a137d7d`, `src/window/batch-rename.byn`.
 
 ## Result
