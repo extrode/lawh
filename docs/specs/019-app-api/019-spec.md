@@ -1,6 +1,7 @@
 # 019 — The app API (L1)
-Status: draft (2026-12-24), for the owner's review; nothing built in `src/`. Reviewed by Neon the same day: 13 findings,
-all taken in.
+Status: approved to build (2026-12-24); the shape may still change with the owner's notes. Code: `examples/api-l1`.
+Reviewed by Neon the same day, twice: 13 findings on the text, all taken in, and 9 on the shape of the code, taken in but for the stored row action (R16a).
+The owner agreed to the plan on 2026-12-24.
 Created: 2026-12-24
 
 The owner's decisions are taken as given: 013 (D1 to D10 of doc 023) and 015 (actions are plain data, no closures, no app
@@ -43,9 +44,20 @@ An app declares its controls once, gets its own typed actions, keeps its state i
 - R3 `Ui`'s own calls keep `f64`. A second set of labels there would break both apps for no gain yet.
 
 ### View and handles
-- R4 `View<A>` holds a `Ui` (public, so an app may use it directly) and the actions of its controls.
+- R4 `Controls` holds a `Ui` (public, so an app may use it directly) and does everything that reads or changes a control.
+  `View<A>` holds the `Controls` (`v.controls`) and the actions, and makes controls. Only making one needs the action
+  type, so a part's `act` and `refresh` take `ref Controls` and work the same at any depth of nesting.
+- R4a Every handle has an empty value (`Field {}`), which behaves as a stale one (R6). A part is made first and its
+  handles are filled in as the controls are (`p.find = v.field(…)`), so none is written three times. A window holds its
+  parts always, not as nullables (Bayān doesn't change an optional in place, BYN2211); closing one puts an empty one back.
+- R4b `beginRow`, `beginColumn` and `beginDialog` return a handle (`Box`, `Dialog`), and `end` takes it: closing another
+  one than the innermost panics and names both. A `Box` can be shown and hidden, so a field goes with its label.
+  `beginDialog` takes the action of Esc as its `for:`, so leaving
+  it out is a compile error (Bayān allows no required `dismiss:`), and is closed by `endDialog`.
 - R5 Each control's call returns a handle of its own type (`Field`, `Check`, `Button`, `Label`, `Choice`, `Rows`,
-  `TextArea`, `Grid`). Operations are on the view with the handle as object: `v.text(name)`, `v.set(greeting, to: x)`.
+  `TextArea`, `Grid`). Operations are on `Controls` with the handle as object: `c.text(name)`,
+  `c.setText(greeting, to: x)`. Every setter is `set` and what it sets: `setText`, `setShown`, `setEnabled`, `setSelected`,
+  `setClass`.
   A call a control doesn't have is a compile error. All shown or spoken text is `Text`, never `string` (L027).
 - R6 What a handle reads is optional (`string?`, `bool?`): a handle into something dropped answers null, or does nothing
   when set. It never reaches another node, even one reusing the slot. (`Ui.text` answers "" there; `View` checks first.)
@@ -64,11 +76,14 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   (`.panel(inner)`) as the control is made; the parent's `act` hands the inner action back to the part.
 
 ### Showing state (D2)
-- R12 The app's state is its own struct. One turn is `act` (changes the state), `sync` (updates what shows a changed
-  cell), then `review` (sets the rest from the state). Setting an equal value is a compare and nothing else: no catalog
-  lookup, no node change, no allocation, no repaint. An event with no action runs none of the three.
-- R13 `Cell<T>` is for one value shown in several places. Setting it marks what shows it; `sync` updates those only.
-- R14 `sync` allocates nothing when nothing changed, and nothing for a changed number or bool. A changed text allocates
+- R12 The app's state is its own struct. One turn is `act` (changes the state), then `refresh` (sets what shows it); the kit
+  updates what shows a changed cell between them, which an app never calls. Setting an equal value is a compare and nothing
+  else: no catalog lookup, no node change, no allocation, no repaint. An event with no action runs none of them.
+- R12a `focus` asked for in `act` happens after `refresh`, so it reaches a control that `refresh` has just shown.
+- R12b A part that ends gives its parent the outcome as a union (`stay`, `cancelled`, `apply(plan)`) from `act`. The parent
+  closes the dialog (`c.close(dialog)`); focus goes back to where it was (law L026). No `closed` flag.
+- R13 `Cell<T>` is for one value shown in several places. Setting it marks what shows it; the kit updates those only.
+- R14 `refresh` and the cells allocate nothing when nothing changed, and nothing for a changed number or bool. A changed text allocates
   that text only.
 
 ### Lists
@@ -77,6 +92,11 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   next row, else the one before, else the list.
 - R16 A virtual list makes rows for what is in view, over `IRows`, and asks for no row it doesn't show. Large tables stay
   `Ui.grid`, reached through a `Grid` handle.
+- R16a Which row: a row the app made carries its own action (`.remove(key)`). A virtual list has one action per kind
+  (`.open`), and `act` asks the list (`c.opened(list)`), so scrolling makes no actions. A stored `i => .open(i)` was
+  tried: it can't be wrapped by a parent, since the wrapped one captures and Bayān won't store it (BYN3223).
+- R16b A virtual list may have rows that can't be selected (headings), which the arrows pass over. A field may lead a list:
+  focus stays in the field while the arrows, Page Up/Down and Return act on the list (Midad's search and picker).
 
 ### Tasks
 - R17 A `Scope` is opened for a part of the window and closed when that part is dropped or refilled. A task belongs to the
@@ -140,8 +160,7 @@ The method is fixed here, before any port, and isn't changed after.
 R14). 5. Lists (R15, R16). 6. Scopes and tasks (R17). 7. Commands and keys (R20 to R22), the fuzz rules (R25). 8. The
 gallery. 9. The two ports and the gate.
 
-## Open for the owner
+## Answered by the owner (2026-12-24)
 
-1. Unit names: `Points` (`24pt`) follows doc 023. The 1/64 needs a name too; `Extent` (`ptu`) is a placeholder.
-   `Length` is taken by layout.
-2. R3: leave `Ui` on `f64` until the one rename, as proposed, or change both at once.
+"Looks about right" to the plan, which proposed both: the 1/64 unit is `Extent` (`ptu`), and `Ui` stays on `f64` until the
+one rename (R3).
