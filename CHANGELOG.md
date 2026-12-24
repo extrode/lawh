@@ -11,6 +11,14 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+### Added
+- `kit.ui.view`, the first part of the new way to write an app (spec 019): `View<A>` makes controls that say what they do
+  (`v.button(text, for: .send)`), `v.action(from: event)` returns what the user asked for, and `Controls` reads and changes
+  them through typed handles (`Field`, `Check`, `Button`, `Label`, `Box`, `Dialog`). Beside `Ui`, which stays.
+  See `examples/api-l1/`.
+- `Ui.setShown(node, to:)` and `Ui.shown(node)`, `Ui.remove(node)` (focus inside goes on, and the kit lets go of everything
+  in it), `Ui.setTitle(node, to:)` for a label's, button's or checkbox's words, `Ui.setName(node, to:)`, and `Text.same`.
+
 ## [0.3.1] — 2026-12-24
 
 Text input the way the system does it, macOS window features and an editable grid, asked for by Midad and Dalil, and fixes for

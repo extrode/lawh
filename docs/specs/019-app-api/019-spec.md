@@ -55,7 +55,7 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   `beginDialog` takes the action of Esc as its `for:`, so leaving
   it out is a compile error (Bayān allows no required `dismiss:`), and is closed by `endDialog`.
 - R5 Each control's call returns a handle of its own type (`Field`, `Check`, `Button`, `Label`, `Choice`, `Rows`,
-  `TextArea`, `Grid`). Operations are on `Controls` with the handle as object: `c.text(name)`,
+  `Grid`; a text area is a `Field` too). Operations are on `Controls` with the handle as object: `c.text(name)`,
   `c.setText(greeting, to: x)`. Every setter is `set` and what it sets: `setText`, `setShown`, `setEnabled`, `setSelected`,
   `setClass`.
   A call a control doesn't have is a compile error. All shown or spoken text is `Text`, never `string` (L027).
@@ -79,7 +79,7 @@ An app declares its controls once, gets its own typed actions, keeps its state i
 - R12 The app's state is its own struct. One turn is `act` (changes the state), then `refresh` (sets what shows it); the kit
   updates what shows a changed cell between them, which an app never calls. Setting an equal value is a compare and nothing
   else: no catalog lookup, no node change, no allocation, no repaint. An event with no action runs none of them.
-- R12a `focus` asked for in `act` happens after `refresh`, so it reaches a control that `refresh` has just shown.
+- R12a `focus` asked for in `act` reaches a control still hidden, which `refresh` then shows.
 - R12b A part that ends gives its parent the outcome as a union (`stay`, `cancelled`, `apply(plan)`) from `act`. The parent
   closes the dialog (`c.close(dialog)`); focus goes back to where it was (law L026). No `closed` flag.
 - R13 `Cell<T>` is for one value shown in several places. Setting it marks what shows it; the kit updates those only.
