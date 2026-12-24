@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Fixed
+- Press-and-hold accents in a text view: picking é after holding E left "eé"; it replaces the e now, at every caret, as
+  fields already did. In 0.3.0 too.
 - Growing or shrinking a grid's selection by a row left the old end's rounded corners drawn in the middle of it. In 0.3.0 too.
 - macOS: a drag that leaves the window goes on, and its release outside is told. Before, a selection dragged past the
   window's edge stopped there, and a button released outside stayed pressed for the program. In 0.3.0 too.
