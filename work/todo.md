@@ -97,7 +97,7 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Review 831ccac..912b41f (question for Bayan): does Bayan's `suspend` keep `main` on the process main thread? AppKit needs it.
 - `src/kit/ui/testkit/ui.byn` `UiFrame.raster`: every glyph box takes the height of the frame's first shaped text (10pt when none), so headless UI goldens cannot catch a wrong font size; carry per-run sizes through `UiTest.frames` (review of feat/p5-ui-tests, 2026-12-11)
 - Caret demo `CaretEditor` (src/demos/caret/caret.byn): undo keeps a full copy of the line per step with no limit; cap it if the editor outlives the demo (review 2026-12-11, feat/caret-editing)
-- Press-and-hold accents, the emoji picker and a CJK input method are checked only by reasoning: ui-check cannot post key repeats or drive the palette; try them by hand in the caret demo (feat/text-input, 2026-12-11)
+- The emoji picker is not tried by hand in a window (press-and-hold, Kotoeri and Pinyin were, 2026-12-24).
 - Input view (src/kit/platform/appkit.byn, src/demos/caret/caret.byn): `type` cuts `back` to a cluster start and may remove more bytes than the mirror assumes, and `text "" back N` from a mirror/view desync deletes text the user never deleted; resync the mirror from the editor instead (review of feat/text-input, 2026-12-11)
 - `NativeHost.poll` waits 0.1s per pass, so an idle window wakes 10 times a second to read the input view; wake on the view's text-did-change notification instead once Bayān has callbacks (review of feat/text-input, 2026-12-11)
 - With the window key, an input method composing takes Return/Tab: if it inserts a control character into the input view, `CaretEditor.type` drops it after the mirror already moved on; unverified with a real IME (review of feat/text-input, 2026-12-11)
@@ -309,12 +309,10 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-22 Text view accessibility: a wrapped line over 64 KB mirrors only its rows on screen, so its earlier rows count as one and `AXLineForIndex` shifts while scrolling (`TextAccess.breakRows`).
 - 2026-12-22 `TextAccess.resample` counts UTF-16 from byte 0 for each sample when a source has no `utf16Of` (quadratic on a big file): count from the last sample, or require `utf16Of` in the docs.
 - 2026-12-22 Release timing gates (`gridKeyCells`, frame budgets, perf ceilings) fail when other sessions compile (load over 10 on 10 cores); `release-check.sh` should wait for a quiet machine or say the load beside a miss.
-- 2026-12-22 Windows tests (run on wlt1, Bayān 0.5.7, zig 0.17.0, `%USERPROFILE%\lawh-windows`): the suite does not link: `kit.io`, `kit.driver` and `kit.platform.macos` call POSIX there. Without them and their tests 2,408 of 2,426 pass; the rest: 3 need threads (Bayān spec 027 phase 2), 1 writes `/tmp`, 14 mostly miss 15 ms budgets. Then `scripts/windows-check.sh` as a release gate, like linux-check.
 - 2026-12-23 `budget gallery 30 500 typing`: 40.1 G instructions, from 44.6 G (rules merged instead of sorted, accessibility records compacted in place). The library's extra since v0.2.0 was more kit rules per node and larger accessibility records. Left: records still copy as their lists grow (`Access.nodes`, `Table.axTree`, about 1 G; Bayān lists have no capacity). Judge this gate by instructions (0.2% apart under load), not by its 3,500 ms.
 - 2026-12-23 Windows: T9-2..4 and L033 tests return at once there (one worker thread in Bayān 0.5.7); drop the early returns when Bayān spec 027 phase 2 ships. The app driver has no Windows transport.
 - Text view: ⌘⌫ (`deleteToBeginningOfLine`) on a wrapped line deletes to the paragraph's start; TextEdit stops at the row's, as ⌘← now does (`TextEditing.run` has no shaper to lay the row out).
-- 2026-12-23 Input methods (018 T19): a real one (Kotoeri, Pinyin) and press-and-hold are not tried by hand yet: selecting an input source
-  changes the owner's keyboard. A press cancels the text being composed (R16) where TextEdit commits it: compare by hand.
+- 2026-12-23 Input methods (018 T19): a press cancels the text being composed (R16) where TextEdit commits it: compare by hand.
 - 2026-12-23 Marked text on a line over `TextLongLine.threshold()` (64 KB) is not drawn; its commit works.
 - 2026-12-23 Dictation and other clients that ask the input view for text around the caret get only its own last letter
   (`attributedSubstringForProposedRange:` on `LawhInputView`), so they cannot convert text already typed.
