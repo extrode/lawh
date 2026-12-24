@@ -25,6 +25,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
   The gallery is written with it.
 - `Ui.setLead(list, by: field)`: a search field that keeps the focus while the arrows and Return act on its results.
   `Ui.setPlace(node, at:)` moves a control among its neighbours, `Ui.holdsFocus(node)`, `Ui.passFocus(old, to: node)`.
+- What porting two real screens to the new API asked for (spec 019 R7c, R16b): `class:` on every `View` control and box,
+  `v.beginButton`, `v.commandButton(id)`, dialogs at the top that close on a click outside, lists that open on one click,
+  a leading field that wraps and takes Ctrl-N and Ctrl-P, `c.renew(list, to:)`, `c.reveal(list, at:)`, `c.selectAll`,
+  `c.setName`, `c.setSpans`, `c.isOpen`. On `Ui`: `setOpensOnClick`, `renewRows`, `revealRow`, `buttonBox`,
+  `setClosesOutside`, `setLead(…, wraps:)`. `setName`, `setTruncate` and `setSpans` do nothing when nothing changes.
 - `Ui.setShown(node, to:)` and `Ui.shown(node)`, `Ui.remove(node)` (focus inside goes on, and the kit lets go of everything
   in it), `Ui.setTitle(node, to:)` for a label's, button's or checkbox's words, `Ui.setName(node, to:)`, and `Text.same`.
 - Tests: `el.role(.button).saying("save")` finds a control by its catalog message, in any language, and
