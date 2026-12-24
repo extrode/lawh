@@ -1,5 +1,6 @@
 # 019 — The app API (L1)
-Status: draft (2026-12-24), for the owner's review; nothing built in `src/`
+Status: draft (2026-12-24), for the owner's review; nothing built in `src/`. Reviewed by Neon the same day: 13 findings,
+all taken in.
 Created: 2026-12-24
 
 The owner's decisions are taken as given: 013 (D1 to D10 of doc 023) and 015 (actions are plain data, no closures, no app
@@ -23,6 +24,10 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   so an event allocates nothing here, and `act` may add or drop controls while it holds the action.
 - Bayān has units: `unit Points(pt) = 64 ptu` over an `i32`. `24pt` is a literal, a bare `24` is a compile error, sums
   are exact, and nothing is left of it at run time.
+- A nested part's action is wrapped as it is made: `buildPanel(ref v, for: p, by: x => Act.panel(x))` calls
+  `wrap(.save)` for each control. The function is only called while building, so nothing is stored. Bayān has no generic
+  methods yet (BYN2022), so a part's builder is a free function.
+- Allocations can be counted exactly on macOS (`malloc_logger`): 1,000 of 1,000 in a C trial. Bayān has no counter.
 - Not there: a parameter labelled by its own name (Q1312, decided, not built), a literal that turns into `Text`.
 
 ## Requirements
@@ -30,6 +35,8 @@ An app declares its controls once, gets its own typed actions, keeps its state i
 ### Units (decision 013, D4)
 - R1 L1 takes and gives lengths as units: `Extent`, 1/64 point in an `i32`, and `Points`, written `24pt`. A fraction is
   written `12pt + 32ptu`. Layout and painting keep `f64`; the conversion is exact both ways for any 1/64.
+  Any other `f64` goes to the nearest 1/64, ties to even; past the range it stops at the end; NaN is 0. Places may be
+  negative; a negative size or gap is taken as 0.
 - R2 An `Extent` is for sizes, gaps and places in a window. A place in a document or a grid's content never is one: an
   `i32` of 1/64 points ends at about 33 million points, which 1.4 million rows of 24 points pass. Those keep row and
   line anchors, as the grid and text view have.
@@ -39,43 +46,67 @@ An app declares its controls once, gets its own typed actions, keeps its state i
 - R4 `View<A>` holds a `Ui` (public, so an app may use it directly) and the actions of its controls.
 - R5 Each control's call returns a handle of its own type (`Field`, `Check`, `Button`, `Label`, `Choice`, `Rows`,
   `TextArea`, `Grid`). Operations are on the view with the handle as object: `v.text(name)`, `v.set(greeting, to: x)`.
-  A call a control doesn't have is a compile error.
-- R6 A handle into something dropped answers null, or does nothing when set; it never reaches another node, even one
-  reusing the slot.
-- R7 A control with no visible text can't be made without a name for assistive apps.
+  A call a control doesn't have is a compile error. All shown or spoken text is `Text`, never `string` (L027).
+- R6 What a handle reads is optional (`string?`, `bool?`): a handle into something dropped answers null, or does nothing
+  when set. It never reaches another node, even one reusing the slot. (`Ui.text` answers "" there; `View` checks first.)
+- R7 A control with no visible text (icon button, field, slider) has a `name` parameter with no default: leaving it out
+  is a compile error.
+- R7a `context:` on a text tells translators what it is; the same words in two contexts are two catalog entries (D8).
 
 ### Actions
-- R8 `for: .action` gives a control its action. An event returns at most one action, by value of the app's union; an
-  event with none (hover, resize) returns null.
+- R8 `for: .action` gives a control its action. An event returns at most one action, shared and not copied (`Arc<A>?`), so
+  an action owning a string costs nothing to return; an event with none (hover, resize) returns null.
+- R8a Dropping a control drops its action. Finding an event's action doesn't get slower with more controls.
 - R9 One control may have actions for more than one thing it does (a list's select and open); the kind is named at the
   call, never guessed from the payload.
 - R10 Actions are data: no closure is stored. `do: KitAction` (015, 1) is added only if a port needs it.
-- R11 A nested part with its own union is mapped by its parent (`.panel(inner)`).
+- R11 A nested part has its own union. Its builder takes a function that wraps each action in the parent's
+  (`.panel(inner)`) as the control is made; the parent's `act` hands the inner action back to the part.
 
 ### Showing state (D2)
-- R12 The app's state is its own struct. After an action, `review` sets what the state says; setting an equal value is a
-  compare and nothing else: no node changes, no allocation, no repaint.
+- R12 The app's state is its own struct. One turn is `act` (changes the state), `sync` (updates what shows a changed
+  cell), then `review` (sets the rest from the state). Setting an equal value is a compare and nothing else: no catalog
+  lookup, no node change, no allocation, no repaint. An event with no action runs none of the three.
 - R13 `Cell<T>` is for one value shown in several places. Setting it marks what shows it; `sync` updates those only.
 - R14 `sync` allocates nothing when nothing changed, and nothing for a changed number or bool. A changed text allocates
   that text only.
 
 ### Lists
-- R15 A keyed list keeps a row's node, focus, caret and scroll place through inserts, removes and moves of others.
+- R15 A keyed list keeps a row's node, focus, caret and scroll place through inserts, removes and moves, its own moves
+  included: a moved row is reordered, never removed and put back. When the focused row is removed, focus goes to the
+  next row, else the one before, else the list.
 - R16 A virtual list makes rows for what is in view, over `IRows`, and asks for no row it doesn't show. Large tables stay
   `Ui.grid`, reached through a `Grid` handle.
 
 ### Tasks
-- R17 A task belongs to the screen that started it and is cancelled when that screen is dropped, unless marked critical.
-  Its result comes as an action. Starting a second with the same key replaces, waits or is refused, as asked.
+- R17 A `Scope` is opened for a part of the window and closed when that part is dropped or refilled. A task belongs to the
+  scope that started it and is cancelled with it. Its result comes as an action. Starting a second with the same key
+  replaces, waits or is refused, as asked.
+- R17a A critical task (a save) outlives its scope. Its result, already wrapped for each parent (R11), goes to the nearest
+  one still there; with none, it is dropped and logged.
+
+### Commands and keys
+- R20 A shortcut is written `mod+s`: ⌘ on a Mac, Ctrl elsewhere. `cmd-s` still works, as an old name, until the one rename
+  (D9).
+- R21 Keys follow one rule for every control (D10, doc 023 §7.3): a chord with ⌘ or Ctrl goes to the commands first, except
+  AltGr typing a character; any other key goes to the focused control, then up through its parents.
+- R22 Cut, copy, paste, undo and select all are commands on the focused control. Each control answers them once, for the
+  keyboard and the menu alike; the grid gains ⌘C. A disabled command still takes its chord (017 R13a).
 
 ### Tests
-- R18 A test finds a control by role and name, presses it, and reads the state. Not found lists the names there were.
-- R19 `View` runs with no window, as `Ui` does.
+- R18 A test finds a control by role and name, presses it, and reads the state. The name is matched by catalog key, so one
+  test runs in every language. No match, or two, fails and lists the names there were.
+- R19 `View` runs with no window, as `Ui` does; `View.detached()` lets a test call `act` alone.
+- R23 A test can hold the clock: `advance` moves it, `settle` runs tasks until none is left.
+- R24 `ui.tree()` (role, name, place) can be kept as a text golden.
+- R25 Doc 023 §8.2's rules are checked at every step of `UiFuzz`, with hang and damage checks on in live tests.
 
 ## Not in 0.4
 
-Markup (L2), closures, new labels for `Ui`'s calls (one rename, when Q1312 ships), `mod+s` chords and the key routing of
-D10 (with that rename), typed class names from the CSS compiler.
+- Markup (L2) and closures.
+- New labels for `Ui`'s calls, and the end of `cmd-s`: one rename, when Q1312 ships.
+- Typed class names from the CSS compiler.
+- D7, native controls taking layout only: with the native controls of 0.5.
 
 ## The proof gate (decisions 013 D1 and 015 2b)
 
@@ -85,25 +116,29 @@ The method is fixed here, before any port, and isn't changed after.
   work starts, copied into `examples/` as read-only sources. Same behavior: one key script gives the same log and the
   same last picture in the original and the L1 port.
 - **Lines:** `bayan format`, then count lines that are neither blank nor only a comment, in the port's own files. The L2
-  version is written on paper by the rules of doc 023 §4, formatted by hand to the same style, and counted by the same
-  script. L2 needs at least 30% fewer than L1 on **each** port.
+  version is written on paper by the rules of doc 023 §4. No parser reads it yet, so it is formatted by hand to `bayan
+  format`'s style, then counted by the same script; both files are kept, so the count can be checked. L2
+  needs at least 30% fewer than L1 on **each** port.
 - **Bug classes:** for a stale handle into a dropped region, and a binding that allocates, one small wrong program each.
   L2 passes if doc 023's rules make both compile errors.
-- **Allocations:** counted by the allocator over 1,000 keystrokes and 1,000 idle frames after a warm-up of 100, in a
-  `fast` build. L1 and what L2 would lower to must be equal.
+- **Allocations:** counted with `malloc_logger` over 1,000 keystrokes and 1,000 idle frames after a warm-up of 100, in a
+  `fast` build. L1 updates in the places L2's `sync` would (compare, then set). What L2 would lower to is written by hand
+  as a third program, compiled, and run with the same script. The counts must be equal.
 - All three, on both ports, or L1 is the API.
 
 ## Done when
 
-1. R1 to R19 have tests, and R12 to R16 are proven by counting allocations and nodes, not by reading the code.
+1. R1 to R25 have tests, and R12 to R16 are proven by counting allocations and nodes, not by reading the code.
 2. The gallery runs on L1 with its goldens unchanged.
 3. One Dalil screen and one Midad screen are ported as examples; their own repos change only if they choose.
 4. The gate is run and its numbers are in `benchmarks/`.
 
 ## Order of work
 
-1. Units (R1 to R3). 2. `View<A>`, handles and actions (R4 to R11). 3. State and cells (R12 to R14). 4. Lists (R15, R16).
-5. Tasks (R17). 6. Test queries (R18, R19). 7. The gallery. 8. The two ports and the gate.
+0. The allocation counter, tried on a Bayān program. 1. Units (R1 to R3). 2. `View<A>`, handles and actions (R4 to R11).
+3. Test queries, clock and tree goldens (R18, R19, R23, R24), so the rest is tested with them. 4. State and cells (R12 to
+R14). 5. Lists (R15, R16). 6. Scopes and tasks (R17). 7. Commands and keys (R20 to R22), the fuzz rules (R25). 8. The
+gallery. 9. The two ports and the gate.
 
 ## Open for the owner
 
