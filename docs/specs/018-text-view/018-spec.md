@@ -367,8 +367,8 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 - R26 **Gutter.** On the start side (right in RTL): line numbers (width by digits, Midad's rule), the app's
   `GutterMark`s, the fold column. Clicks post `gutterClick`; a click on a number selects the line (drag selects
   lines).
-  A `GutterMark` (`ITextDecorations.gutter`, asked by Midad) is a bar in its look's color, 3 points wide and 2 before
-  the text, over every row of its line; with `isAbove` a wedge at the line's top edge, for lines removed there. At the
+  A `GutterMark` (`ITextDecorations.gutter`, asked by Midad) is a bar in its look's color, 3 points wide at
+  the gutter's outer edge (before the numbers, as Zed has them), over every row of its line; with `isAbove` a wedge at the line's top edge, for lines removed there. At the
   text's end the lines asked for include one past the last, whose mark is a wedge under the last line. Marks are asked
   as styles are (R21), only while the gutter shows, and keep to their line through edits until the app answers. The
   default sheet has the looks `added`, `changed` and `removed`. A mark's `glyph` and the fold column are not drawn yet.
