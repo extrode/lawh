@@ -326,3 +326,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
   (decision 020). `feat/theme-css` (CSS text read by the app) stays unmerged; its rules-as-data work in `emit.byn` may serve here.
 - 2026-12-24 Grid ⌘C makes the whole TSV inside one frame: 79 ms for 100k rows × 5 cols, about 0.16 s at 200k. Slice it over frames or refuse sooner than 1M cells if an app meets it.
 - 2026-12-24 (midad ui-fuzz, board line closed as stale): rare `driven window lost script line` panic, seed 267 on `0b3d07b` (`midad/tmp/ui-fuzz/fail-267.txt`); passed on replay, never root-caused.
+- 2026-12-24 context/speed: the generated `tests/*-cases.test.byn` (13.6 MB and 11 MB) compile on every `bayan test`, `--only` too; measure their share of the ~3.5 min, then consider their own gate.
