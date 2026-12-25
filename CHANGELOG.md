@@ -28,6 +28,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - **The Umm al-Qura calendar** (spec 020 R64, R85a): `Calendars` in `kit.locale` has day numbers, weekdays and month lengths,
   and turns a Gregorian day into a Hijri one and back for 1300 to 1600 AH, the same on every system. The month lengths are
   ICU 79.1's (Unicode License V3).
+- **What day it is** (spec 020 R85b). `Platform.today()` gives the day in the user's time zone, read from the system each
+  time it is asked. Without a window it is the day `Platform.setToday` gave, 1970-01-01 if none.
 - **A dialog's default button** (spec 020 R73): `c.setDefault(dialog, to: button)`, or `ui.setDefault(overlay, to: button)`,
   gives it the primary look, and Return presses it from every control that has no use of its own for Return. Return in a field
   without a `submit` action presses it too; `ui.setSubmits(field, to: false)` says so on `Ui`. Esc goes first to what the
