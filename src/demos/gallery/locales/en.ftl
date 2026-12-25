@@ -56,6 +56,9 @@ sample-label = A label wraps when the window narrows, and mixed text such as Ù…Ø
 # Accessibility name of a one-line text field for a person's name. One or two words.
 field-name = Name
 
+# Accessibility name of a search field that would find files. Not drawn; one or two words.
+search-files = Files
+
 # Accessibility name of a multi-line text field for notes. One or two words.
 area-notes = Notes
 
@@ -158,6 +161,15 @@ open-dialog = Open a dialog
 
 # The question in the dialog, answered with OK or Cancel. One short sentence.
 dialog-question = Discard the changes?
+
+# Button that opens a sheet, a dialog hung from the window's top edge, and the sheet's name. Up to 16 characters.
+open-sheet = Open a sheet
+
+# Label and accessibility name of the field in the sheet. One or two words.
+sheet-name = New name
+
+# Button in the sheet that takes the new name, beside Cancel. Up to 12 characters.
+sheet-accept = Rename
 
 ## Status bar
 

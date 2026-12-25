@@ -140,6 +140,8 @@ public struct Ui {
     List<Behaviour> kinds
     /// How many times nodes were removed (`remove`, `closeOverlay`): when it moves, something may be gone.
     public i64 removals = 0
+    /// How far down the window's title bar reaches over the content, in points, as an open sheet last saw it.
+    f64 titleHeight = 0.0
     /// The last overlays the user dismissed, whose `dismiss` events may still be to come.
     List<NodeId> dismissed = List<NodeId>()
     /// The generation of the node each of `kinds` was given to: a later node in its slot has none.
@@ -265,6 +267,8 @@ public struct Ui {
     List<UiChoice> choiceList = List<UiChoice>()
     /// The kit's own open list, a popup button's.
     UiPopup popup = UiPopup {}
+    /// The held press on a menu button (`menu-button.byn`).
+    UiMenuPress menuPress = UiMenuPress {}
     /// The measurer's paragraph `lineWidth` uses, once made.
     u32? lineProbe = null
     NodeId? tabDrag = null
@@ -275,10 +279,11 @@ public struct Ui {
     NodeId? tipOpen = null
     f64 tipWarm = -1.0
     bool tipBlocked = false
+    /// The focus asked for the tip, by key, not the pointer; and the tips are in the language before `relocalize`.
+    bool tipByKey = false
+    bool tipsStale = false
     f64 tipX = 0.0
     f64 tipY = 0.0
-    /// A grid cell has given a tooltip: the tip state follows the pointer from then on (`uiTipEvent`).
-    bool gridTips = false
     /// Drawn menus and the pointer (`submenu.byn`): the item it rests on that is to act at `menuDue` seconds, where
     /// its heading was last measured, and whether a key asked for the submenu the app is about to open.
     NodeId? menuNext = null
@@ -1557,6 +1562,17 @@ public struct Ui {
         return n
     }
 
+    /// A button labelled `text` that opens a menu (spec 020 R30): a `menuButton` node holding its label and a `chevron`
+    /// part. It posts one `press` control event when the pointer goes down on it, and at Space, Return, ↓ and ⌥↓; the
+    /// app then opens `overlay(for: node, as: .menu)`. While that is open the button has the `expanded` flag, and letting
+    /// the held pointer go over an item presses the item.
+    public NodeId menuButton(ref this, Text text, to NodeId parent) uses alloc {
+        let n = add(.menuButton, to: parent, as: catalogs.resolve(text, for: locale).text)
+        table.setNameText(n, to: uiCopyText(text)) catch {}
+        uiMenuButtonMake(ref this, for: n, as: text)
+        return n
+    }
+
     /// A button named `name` with no label of its own, for the app to fill: an icon, or several labels in a row.
     public NodeId buttonBox(ref this, Text name, to NodeId parent) uses alloc {
         let n = add(.button, to: parent, as: catalogs.resolve(name, for: locale).text)
@@ -1833,6 +1849,13 @@ public struct Ui {
     /// and selection edit it; each edit that changes the text posts one `change` control event from it, and Return
     /// posts `submit`. Its value and selection are in the accessibility tree.
     public NodeId textField(ref this, Text name, to NodeId parent, string text = "") uses alloc {
+        let k = lineField(name, to: parent, by: text)
+        syncRows(k)
+        return fields[k].id
+    }
+
+    /// A one-line text field without its rows yet; returns its slot.
+    i64 lineField(ref this, Text name, to NodeId parent, by string text) uses alloc {
         let words = catalogs.resolve(name, for: locale).text
         let n = add(.textInput, to: parent, as: words)
         table.setNameText(n, to: uiCopyText(name)) catch {}
@@ -1840,8 +1863,16 @@ public struct Ui {
         var made = uiFieldMake(text, for: convention)
         made.setArrowStyle(to: arrowStyle)
         fields.append(UiField { id: n, rows: List<UiRow>(), field: move made })
-        syncRows(fields.length - 1)
-        return n
+        return fields.length - 1
+    }
+
+    /// A field to find or filter (spec 020 R55 to R58), named `name`: a `textField` with a `magnifier` before its text and,
+    /// while it has text, a round × after it (part `clear`) that empties it. Esc empties it too, before it closes the dialog
+    /// the field is in. Both post `change`. It shows "Search" while empty, until `setPlaceholder` gives other words.
+    public NodeId searchField(ref this, Text name, to NodeId parent, string text = "") uses alloc {
+        let k = lineField(name, to: parent, by: text)
+        uiSearchMake(ref this, at: k)
+        return fields[k].id
     }
 
     /// A text area holding `text`, named `name`: as `textField`, but several lines; Return inserts a line break and
@@ -2475,6 +2506,7 @@ public struct Ui {
     public void relocalize(ref this) {
         table.relocalize()
         menusStale = hasMenus
+        tipsStale = true
         for k in 0..choiceList.length {
             // Its widest item, and what its open list says (`uiPopupFit`).
             choiceList[k].wide = -1.0
@@ -2537,7 +2569,6 @@ public struct Ui {
 
     /// Resolves the recorded texts a locale change made stale, writing them where the builders did; nothing when none is.
     void resolveTexts(ref this) uses alloc {
-        return if table.staleTexts == 0
         for n in table.stale() {
             let name = table.nameWords(n, from: catalogs, for: locale) catch null
             if name is not null {
@@ -2550,6 +2581,7 @@ public struct Ui {
             table.settleTexts(n) catch {}
             textsResolved += 1
         }
+        uiTipResolve(ref this) if tipsStale
     }
 
     /// Gives field or area `node` a new text, its caret at the end and no undo steps, though the text be the same.
@@ -2640,7 +2672,7 @@ public struct Ui {
         let words = catalogs.resolve(text, for: locale).text
         if fields[k].hint is null {
             return if words == ""
-            let label = labelWords(words, to: node)
+            let label = labelWords(words, to: fields[k].frame ?? node)
             table.setContentText(label, to: uiCopyText(text)) catch {}
             fields[k].hint = label
             pipeline.hints.append(label)
@@ -2683,11 +2715,12 @@ public struct Ui {
             let display = fields[i].hintShown ? (shown == .none ? Display.block : shown) : Display.none
             // Inside the field's padding, where its text starts: a single-line field's one row is centred, so the hint
             // is too (its height is known from the layout before this one, else the next round places it).
-            let fs = pipeline.layout.style(fields[i].id)
+            let within = fields[i].frame ?? fields[i].id
+            let fs = pipeline.layout.style(within)
             var top = fs.padding.blockStart
             if fields[i].view < 0 {
                 let tall = f64(pipeline.layout.borderBox(ref table, for: label).h)
-                let inner = f64(pipeline.layout.borderBox(ref table, for: fields[i].id).h) - fs.border.blockSum
+                let inner = f64(pipeline.layout.borderBox(ref table, for: within).h) - fs.border.blockSum
                 top = tall > 0.0 ? (inner - tall) / 2.0 : s.inset.blockStart.value
             }
             let start = Length.points(fs.padding.inlineStart)
@@ -2712,10 +2745,11 @@ public struct Ui {
         noteText(n, as: fields[k].field.content)
         fields[k].stale = true
         showHint(k)
+        uiSearchShow(ref this, at: k)
         if fields[k].view < 0 {
             let words = uiShown(fields[k].field.content)
             if fields[k].rows.length == 0 {
-                let row = labelWords(words, to: n)
+                let row = labelWords(words, to: fields[k].frame ?? n)
                 let t = textAt(row)
                 texts[t].row = true if t >= 0
                 fields[k].rows.append(UiRow { id: row, index: 0, shown: 0 })
@@ -2881,6 +2915,8 @@ public struct Ui {
             uiChoiceShow(ref this, at: k)
         }
         setFlag(.disabled, for: node, to: !enabled)
+        let f = fieldAt(node)
+        uiSearchShow(ref this, at: f) if f >= 0
     }
 
     /// Moves focus to `node`; `visible` (keyboard moves) sets `focusVisible`, a pointer move clears it.
@@ -2988,7 +3024,7 @@ public struct Ui {
     // ---- overlays (plan "Overlay facility", `overlay.byn`) ----
 
     /// Gives `node` the tooltip `text` (an empty text removes it), shown after the pointer rests on the node about a
-    /// second, and published as its accessibility help (AXHelp). The tip's overlay is a `tooltip` node the sheet styles.
+    /// second, or on Windows also after the focus comes to it by key, and published as its accessibility help (AXHelp). The tip's overlay is a `tooltip` node the sheet styles.
     public void setTooltip(ref this, NodeId node, to Text text) uses alloc {
         let words = catalogs.resolve(text, for: locale).text
         var k = -1
@@ -2996,9 +3032,10 @@ public struct Ui {
             k = i if tips[i].node == node
         }
         if k >= 0 {
-            tips[k].text = words.copy()
+            tips[k].text = uiCopyText(text)
+            tips[k].words = words.copy()
         } else {
-            tips.append(UiTip { node: node, text: words.copy() })
+            tips.append(UiTip { node: node, text: uiCopyText(text), words: words.copy() })
         }
         table.setHelp(node, to: words) catch {}
     }
@@ -3123,6 +3160,7 @@ public struct Ui {
             o.scrim = scrim
         }
         overlays.append(o)
+        setFlag(.expanded, for: anchor, to: true) if kind == .menu && uiIsMenuButton(ref this, at: anchor)
         return n
     }
 
@@ -3180,12 +3218,98 @@ public struct Ui {
     /// 8; an app with its own toolbar passes the toolbar's height plus a gap), centred across the
     /// window and growing down, the same in a right-to-left window: a command palette is
     /// `overlay(for: ui.root, as: .modal)` then `setOverlayPlacement(box, to: .top)`. `.anchored` puts it back where
-    /// `overlay` or `overlayAt` placed it. Nothing when `id` is no open overlay.
-    public void setOverlayPlacement(ref this, NodeId id, to OverlayPlacement placement, by f64 top = uiOverlayTopPoints) {
+    /// `overlay` or `overlayAt` placed it. `.sheet` is `.top` for a sheet: it has the class `sheet`, starts `by` points
+    /// below the title bar, and keeps 8 points clear of the window's edges. A window has one sheet: placed while another is
+    /// open, it is a dialog in the middle of the window, over the first. Nothing when `id` is no open overlay.
+    public void setOverlayPlacement(ref this, NodeId id, to OverlayPlacement placement, by f64 top = uiOverlayTopPoints) uses alloc {
         let k = overlaySlot(id)
         return if k < 0
-        overlays[k].placement = placement
+        var place = placement
+        if placement == .sheet {
+            for i in 0..overlays.length {
+                place = .anchored if i != k && overlays[i].placement == .sheet
+            }
+        }
+        setClass(id, as: "sheet", to: placement == .sheet)
+        overlays[k].placement = place
         overlays[k].top = top < 0.0 ? 0.0 : top
+    }
+
+    /// The button that closes dialog `dialog` as Esc does, so the app hears of both the same way (its `dismiss`): it goes in
+    /// the dialog's `actions` part when it has one, else at its end. Null when `dialog` is no open overlay.
+    public NodeId? cancelButton(ref this, Text text, to NodeId dialog) uses alloc {
+        let k = overlaySlot(dialog)
+        return null if k < 0
+        let n = button(text, to: part(dialog, as: "actions") ?? dialog)
+        overlays[k].canceller = n
+        return n
+    }
+
+    /// Whether `n` is the button that closes the top dialog as Esc does.
+    bool cancels(NodeId n) {
+        var k = overlays.length - 1
+        while k >= 0 && overlays[k].kind == .tip {
+            k -= 1
+        }
+        return k >= 0 && uiSame(n, as: overlays[k].canceller)
+    }
+
+    /// Puts the focus in dialog `overlay` as it opens (spec 020 R74): on its first field, with its text selected; without
+    /// one on the default button, or on macOS on the first control. Nothing when `overlay` is no open overlay.
+    public void focusFirst(ref this, NodeId overlay) uses alloc {
+        let k = overlaySlot(overlay)
+        return if k < 0
+        let visible = overlays[k].visible
+        var NodeId? first = null
+        var NodeId? c = overlay
+        while true {
+            let n = c ?? break
+            c = uiAfter(table, for: n, until: overlay)
+            let s = i64(n.slot)
+            let kind = behaviour(n)
+            continue if kind == .none || kind == .scroll || kind == .range || kind == .split || !takesFocus(n)
+            continue if s < untabbed.length && untabbed[s]
+            if fieldAt(n) >= 0 {
+                focus(n, by: visible)
+                selectAll(n)
+                return
+            }
+            if kind == .textView {
+                focus(n, by: visible)
+                return
+            }
+            first = n if first is null
+        }
+        let ok = overlays[k].preferred
+        if convention != .mac && ok is not null && takesFocus(ok ?? overlay) {
+            first = ok
+        }
+        focus(first ?? return, by: visible)
+    }
+
+    /// Makes `button` the default button of dialog `overlay` (spec 020 R73): it has the class `primary`, and Return presses
+    /// it wherever the focused control has no use for Return, while that dialog is the top one. Null, or a node that is
+    /// gone, takes the default away. A disabled default button does nothing, and Return goes no further. Nothing when
+    /// `overlay` is no open overlay.
+    public void setDefault(ref this, NodeId overlay, to NodeId? button) uses alloc {
+        let k = overlaySlot(overlay)
+        return if k < 0
+        if let old = overlays[k].preferred {
+            setClass(old, as: "primary", to: false) if table.contains(old)
+        }
+        overlays[k].preferred = null
+        let n = button ?? return
+        return if !table.contains(n)
+        overlays[k].preferred = n
+        setClass(n, as: "primary", to: true)
+    }
+
+    /// Whether Return in one-line field `field` posts `submit` (the default). With `to: false` Return presses the default
+    /// button of the dialog the field is in; where there is none it still posts `submit`. Nothing for any other node.
+    public void setSubmits(ref this, NodeId field, to bool on) {
+        let i = fieldAt(field)
+        return if i < 0
+        fields[i].submits = on
     }
 
     /// Closes overlay `id` and every overlay opened after it, the top first, removing their nodes; a modal gives focus
@@ -3300,6 +3424,10 @@ public struct Ui {
         pipeline.styler.childrenChanged(ref table, for: up ?? table.root)
         prune()
         uiPopupClosed(ref this, for: o.id)
+        if o.kind == .menu && uiIsMenuButton(ref this, at: o.anchor) {
+            setFlag(.expanded, for: o.anchor, to: false)
+            menuPress.node = null
+        }
         if let item = o.opener {
             if table.contains(item) {
                 setFlag(.expanded, for: item, to: false)
@@ -3702,8 +3830,14 @@ public struct Ui {
     /// blocks goes no further; the window losing focus closes the `menu` and `tip` overlays above the top modal (and is
     /// not used up). True when an overlay used `e`.
     bool routeOverlay(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        // The kit's own tooltip goes at any key, which is for what is under it.
+        if (e.kind == .key || e.kind == .text) && overlays.length > 0 && uiSame(tipOpen, as: overlays[overlays.length - 1].id) {
+            closeTop()
+            tipOpen = null
+        }
         return false if overlays.length == 0
-        if e.kind == .key && e.key == "escape" {
+        if uiEscapeKey(e, by: convention) {
+            return false if uiEscapeHeld(ref this)
             dismissTop(to: ref p)
             return true
         }
@@ -3849,8 +3983,11 @@ public struct Ui {
         let window = Rect { x: 0, y: 0, w: i32(width * f), h: i32(height * f) }
         let a = overlays[k].anchor
         var at = Rect { x: 0, y: 0, w: 0, h: 0 }
-        if overlays[k].placement == .top {
-            at = uiOverlayPlaceTop(box(id), through: window, by: i32(overlays[k].top * f + 0.5))
+        // A sheet starts below the title bar.
+        let top = overlays[k].placement == .sheet ? overlays[k].top + titleHeight : overlays[k].top
+        let sheet = overlays[k].placement == .sheet
+        if sheet || overlays[k].placement == .top {
+            at = uiOverlayPlaceTop(box(id), through: window, by: i32(top * f + 0.5))
         } else if let r = overlays[k].area {
             let area = Rect { x: i32(r.x * f + 0.5), y: i32(r.y * f + 0.5), w: i32(r.w * f + 0.5), h: i32(r.h * f + 0.5) }
             at = uiOverlayPlaceAt(area, for: box(id), through: window, rtl: rtlAt(overlays[k].kind == .menu ? id : l))
@@ -3869,12 +4006,13 @@ public struct Ui {
         let origin = box(l)
         let x = layerStart(at, from: origin)
         let y = Length.points(f64(at.y - origin.y) / f)
-        let mw = Length.points(width)
+        let wide = width - 2.0 * uiOverlayTopPoints
+        let mw = Length.points(sheet && wide > 0.0 ? wide : width)
         // A modal that can scroll keeps clear of the window's edges, and of what is above its top when placed there. One
         // that cannot keeps the whole window: it moves up rather than being cut.
         var room = height
         if overlays[k].kind == .modal && scrollsIn(id) {
-            room -= (overlays[k].placement == .top ? overlays[k].top : uiOverlayTopPoints) + uiOverlayTopPoints
+            room -= (sheet || overlays[k].placement == .top ? top : uiOverlayTopPoints) + uiOverlayTopPoints
             room = room < 0.0 ? 0.0 : room
         }
         if overlays[k].kind == .menu && overlays[k].area is null && overlays[k].opener is null && !overlays[k].beside && a != table.root {
@@ -4218,8 +4356,9 @@ public struct Ui {
             p.inputTraced = false
         }
         budget.begin(HandlerBudget.handleWord(e.kind), at: .input)
+        let had = focused
         let used = handleEvent(e, to: ref p)
-        uiTipEvent(ref this, from: e, to: ref p) if tips.length > 0 || gridTips
+        uiTipEvent(ref this, from: e, by: had, to: ref p)
         reportBudget(to: ref p)
         p.trace(FrameTrace.handler(HandlerBudget.handleWord(e.kind), for: budget.lastNs)) if p.tracing
         return used
@@ -4241,7 +4380,7 @@ public struct Ui {
             swipe.moved = true if overlays.length > 0 && overlays[overlays.length - 1].kind != .tip
             return uiSwipeEnd(ref this, from: e, to: ref p) || used
         }
-        return true if route(e, to: ref p)
+        return true if route(e, to: ref p) || uiDefaultKeyed(ref this, from: e, to: ref p)
         // A focused text control's delete or copy that had nothing to do ends there: ⌘⌫ in an empty field is not the
         // app's Move to Trash (spec 019 R22).
         return false if e.kind == .key && ownsEditing(e.key)
@@ -4408,7 +4547,12 @@ public struct Ui {
                     }
                 }
                 if uiSubmitKey(e) && fields[fieldAt(n)].field.singleLine {
+                    return true if !fields[fieldAt(n)].submits && uiDefaultKeyed(ref this, from: e, to: ref p)
                     Ui.post("submit", from: n, to: ref p)
+                    return true
+                }
+                if uiEscapeKey(e, by: convention) && uiSearchHolds(ref this, at: n) {
+                    uiSearchEmpty(ref this, at: fieldAt(n), to: ref p)
                     return true
                 }
                 return edit(n, from: e, to: ref p) || e.kind == .text || e.kind == .marked
@@ -4446,7 +4590,8 @@ public struct Ui {
         if uiIsSwitch(ref this, at: n) {
             return !(table.flag(.disabled, for: n) catch true) && uiToggleKeyed(ref this, at: n, from: e, to: ref p)
         }
-        return false if !((kind == .press && uiPressKey(e)) || (kind == .toggle && uiToggleKey(e)))
+        let opens = uiMenuButtonKey(e) && uiIsMenuButton(ref this, at: n)
+        return false if !(opens || (kind == .press && uiPressKey(e)) || (kind == .toggle && uiToggleKey(e)))
         return false if table.flag(.disabled, for: n) catch true
         perform(n, to: ref p)
         return true
@@ -5884,7 +6029,11 @@ public struct Ui {
         let id = boundTo(n)
         let tag = tagDotIndex(n)
         let row = uiPopupItem(ref this, at: n)
-        if row >= 0 {
+        if uiSearchCleared(ref this, by: n, to: ref p) {
+            return
+        } else if cancels(n) {
+            dismissTop(to: ref p)
+        } else if row >= 0 {
             uiPopupTake(ref this, for: row, to: ref p)
         } else if uiIsSubmenuItem(ref this, at: n) {
             uiSubmenuAsk(ref this, for: n, enter: false, to: ref p)
@@ -5933,7 +6082,7 @@ public struct Ui {
             uiGridPress(ref this, at: gridAt(n), from: e, to: ref p)
             return true
         }
-        return true if uiPopupPress(ref this, at: n, from: e)
+        return true if uiPopupPress(ref this, at: n, from: e) || uiMenuButtonPress(ref this, at: n, from: e, to: ref p)
         if behaviour(n) == .press || behaviour(n) == .toggle {
             armed = n
             setFlag(.pressed, for: n, to: true)
@@ -5994,7 +6143,7 @@ public struct Ui {
             editing = null
             return true
         }
-        return true if uiPopupRelease(ref this, from: e, to: ref p)
+        return true if uiPopupRelease(ref this, from: e, to: ref p) || uiMenuButtonRelease(ref this, from: e, to: ref p)
         let a = armed ?? return false
         armed = null
         setFlag(.pressed, for: a, to: false)
@@ -6274,6 +6423,9 @@ public struct Ui {
             }
             lay(at: w, by: h) if syncScroll(laid: true)
         }
+        for o in overlays {
+            titleHeight = p.titleBar().height if o.placement == .sheet
+        }
         var round = 0
         while round < 3 {
             let ringed = placeRing()
@@ -6292,6 +6444,8 @@ public struct Ui {
             }
             lay(at: w, by: h)
             lay(at: w, by: h) if popped && shapeText(through: ref p)
+            // An overlay held to the window's height leaves what scrolls in it less room.
+            lay(at: w, by: h) if placed && syncScroll(laid: true)
             round += 1
         }
         return true
@@ -7041,7 +7195,7 @@ public struct Ui {
         let row = fields[i].rows[0].id
         let t = textAt(row)
         return false if t < 0
-        let view = pipeline.layout.contentBox(ref table, for: fields[i].id)
+        let view = pipeline.layout.contentBox(ref table, for: fields[i].frame ?? fields[i].id)
         let box = pipeline.layout.contentBox(ref table, for: row)
         let base = f64(box.x - view.x) / k + (fields[i].lefts.length > 0 ? fields[i].lefts[0] : 0.0)
         let width = fields[i].field.layout.line(0).geometry.width
@@ -7253,7 +7407,7 @@ public struct Ui {
 
     /// Whether a node of `role` shows the accessibility tree none of its descendants: its name says them (WAI-ARIA's
     /// "children presentational"), as an AppKit button has no children (spec 016).
-    public static bool saysChildren(Role role) => role == .button || role == .popupButton || role == .checkbox || role == .radio || role == .toggle || role == .tab || role == .segment || role == .toggleSegment
+    public static bool saysChildren(Role role) => role == .button || role == .popupButton || role == .menuButton || role == .checkbox || role == .radio || role == .toggle || role == .tab || role == .segment || role == .toggleSegment
 
     /// Whether `id` is a bar `UiBar.idles` says is left out of the accessibility tree.
     bool idleBar(NodeId id) {
@@ -7319,7 +7473,7 @@ public struct Ui {
             let role = up >= 0 ? all[i64(up)].role : Role.generic
             // A one-line field's shown text is its value, not a child, as an NSTextField's (spec 016).
             let said = up >= 0 && (Ui.saysChildren(role) || (role == .textInput && all[i].role == .text) || isSpinner(all[i64(up)].id))
-            if (p >= 0 && up < 0) || said || (m >= 0 && !shown(all[i].id, at: m)) || areaRow(all[i].id) || idleBar(all[i].id) || Ui.isLine(all[i]) {
+            if (p >= 0 && up < 0) || said || (m >= 0 && !shown(all[i].id, at: m)) || areaRow(all[i].id) || uiSearchFrame(ref this, at: all[i].id) || idleBar(all[i].id) || Ui.isLine(all[i]) {
                 at.append(-1)
                 continue
             }

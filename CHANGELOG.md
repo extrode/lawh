@@ -16,6 +16,23 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `v.toggle(name, for:)` is a switch, `v.choice(name, from: items, as: .segments, for:)` one of several, also as `.radios`
   and `.tabs`, and `v.choices(name, from: items, for:)` joined buttons that each stay down. `c.picked`, `c.setPicked`,
   `c.isPicked`, `c.setItems` and `c.setItemEnabled` read and change them; `Ui` has the same calls.
+- **A dialog's default button** (spec 020 R73): `c.setDefault(dialog, to: button)`, or `ui.setDefault(overlay, to: button)`,
+  gives it the primary look, and Return presses it from every control that has no use of its own for Return. Return in a field
+  without a `submit` action presses it too; `ui.setSubmits(field, to: false)` says so on `Ui`. Esc goes first to what the
+  focused control holds (an input method's text, a cell being edited), then closes the dialog; on macOS ⌘. does as Esc.
+- **Sheets** (spec 020 R70 to R75): `v.beginSheet(name, for:)` and `v.endSheet(sheet, by: words, for:)` make a dialog for a
+  short task of the window, below its title bar, with Cancel and the default button in the order of the user's system. It
+  opens with the first field focused and its text selected, and in a low window its middle scrolls while the buttons stay. On
+  `Ui`: the placement `.sheet`, `ui.cancelButton` and `ui.focusFirst`.
+- **A search field** (spec 020 R55 to R58): `v.search(name, for:)` has a magnifier, a × that empties it, and Esc, which
+  empties it before it closes the dialog around it. It is a `Field`, so it leads a list as any other. `c.setHint(field, to:)`
+  changes the words an empty field shows. `ui.searchField` is the same on `Ui`.
+- `c.setTip(control, to:)` gives a control its tooltip (spec 020 R81). Tips now follow a change of language, even while
+  open; on Windows one also shows when the focus comes by keyboard; and a label or item cut with … has its whole text as its
+  tip unless the app gave one.
+- A menu button (spec 020 R30): `v.menuButton(words, for:)` asks for its menu at the press, so one press, a drag and letting
+  go over an item runs it; Space, Return, ↓ and ⌥↓ do the same, and assistive apps get AXShowMenu. The action opens the menu
+  with `v.beginMenu(from:)`.
 - A popup button (spec 020 R20 to R29): `v.choice(name, from: items, as: .popup, for:)` shows the picked item and opens a list
   of them all, for 4 to about 15 items or little room. A press, a drag and letting go over an item picks it in one move; the
   keys are those of each system. Its list makes rows only for what is in view.

@@ -31,6 +31,41 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         return b
     }
 
+    func sheetButton() -> NSButton {
+        let b = button("open-sheet")
+        b.action = #selector(openSheet(_:))
+        return b
+    }
+
+    /// A sheet of the window: a field, Cancel and the default button.
+    @objc func openSheet(_ sender: NSButton) {
+        guard let window = sender.window else { return }
+        let field = NSTextField(string: "hello")
+        field.setAccessibilityLabel(c.t("sheet-name"))
+        field.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        let cancel = NSButton(title: kitWords[c.rtl ? "ar" : "en"]!["cancel"]!, target: self, action: #selector(closeSheet(_:)))
+        cancel.keyEquivalent = "\u{1b}"
+        let ok = NSButton(title: c.t("sheet-accept"), target: self, action: #selector(closeSheet(_:)))
+        ok.keyEquivalent = "\r"
+        let row = NSStackView(views: [cancel, ok])
+        let body = NSStackView(views: [label("sheet-name"), field, row])
+        body.orientation = .vertical
+        body.alignment = .leading
+        body.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        row.trailingAnchor.constraint(equalTo: field.trailingAnchor).isActive = true
+        body.userInterfaceLayoutDirection = c.rtl ? .rightToLeft : .leftToRight
+        let sheet = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.contentView = body
+        sheet.initialFirstResponder = field
+        window.beginSheet(sheet)
+    }
+
+    @objc func closeSheet(_ sender: NSButton) {
+        guard let sheet = sender.window else { return }
+        sheet.sheetParent?.endSheet(sheet)
+        pressed(sender)
+    }
+
     func label(_ key: String) -> NSTextField { NSTextField(labelWithString: c.t(key)) }
 
     func column(_ heading: String, _ views: [NSView]) -> NSStackView {
@@ -55,6 +90,8 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         sample.preferredMaxLayoutWidth = 0
         let field = NSTextField(string: "hello")
         field.setAccessibilityLabel(c.t("field-name"))
+        let search = NSSearchField()
+        search.setAccessibilityLabel(c.t("search-files"))
         let areaScroll = NSTextView.scrollableTextView()
         let area = areaScroll.documentView as! NSTextView
         area.string = "line one\nline two"
@@ -62,7 +99,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         area.setAccessibilityLabel(c.t("area-notes"))
         areaScroll.borderType = .bezelBorder
         areaScroll.heightAnchor.constraint(equalToConstant: 70).isActive = true
-        let text = column("section-text", [sample, field, areaScroll])
+        let text = column("section-text", [sample, field, search, areaScroll])
 
         let wrap = NSButton(checkboxWithTitle: c.t("checkbox-wrap"), target: self, action: #selector(pressed(_:)))
         let choices = column("section-choices", [button("button-press"), wrap, word(kitWords[c.rtl ? "ar" : "en"]!["undo"]!)])
@@ -118,7 +155,12 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         bar.isEnabled = true
         let feedback = column("section-feedback", [progress, spinner, bar])
 
-        let overlays = column("section-overlays", [button("open-menu"), button("open-tip"), button("open-dialog")])
+        let edit = NSPopUpButton(frame: .zero, pullsDown: true)
+        // A pull-down button shows its first item as its title.
+        edit.addItems(withTitles: [c.t("open-menu"), c.t("open-menu")])
+        edit.target = self
+        edit.action = #selector(pressed(_:))
+        let overlays = column("section-overlays", [edit, button("open-tip"), button("open-dialog"), sheetButton()])
 
         let preview = NSSwitch()
         preview.state = .on
@@ -158,7 +200,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         sections.spacing = 24
         sections.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 12, right: 12)
         for s in [text, collections] { fill(s, in: sections) }
-        for v in [sample, field, areaScroll] { fill(v, in: text) }
+        for v in [sample, field, search, areaScroll] { fill(v, in: text) }
         for v in [list, split] { fill(v, in: collections) }
         sections.translatesAutoresizingMaskIntoConstraints = false
         let doc = Flipped()
