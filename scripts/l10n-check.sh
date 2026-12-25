@@ -1,7 +1,8 @@
 #!/bin/bash
 # what: check the generated localization data (spec 012, R2, R3, R4, R12; spec 020, R82, R83, R85): the vendored CLDR files match
 #       SHA256SUMS, and a fresh run of tools/l10n/gen-cldr.byn gives cldr-gen.byn, region-gen.byn and words-gen.byn in
-#       src/kit/locale/ byte for byte.
+#       src/kit/locale/ byte for byte; the same for the vendored ICU file (spec 020, R85a), gen-umm-al-qura.byn and
+#       umm-al-qura-gen.byn.
 #       Writes only under tmp/. Exit 0 when all hold, 1 otherwise.
 #       Then the catalogs (R5, R6): tools/l10n/compile.byn --check per package fails a stale generated l10n-gen.byn
 #       and any R6 error.
@@ -22,14 +23,18 @@ have=$("$bayan" --version | awk "{print \$2}")
 status=0
 
 cldr=testdata/cldr/49.0.0
+icu=testdata/icu/79.1
 sha=sha256sum
 command -v sha256sum >/dev/null || sha="shasum -a 256"
-(cd "$cldr" && $sha -c --quiet SHA256SUMS) || { echo "$cldr/SHA256SUMS: mismatch"; status=1; }
+for d in "$cldr" "$icu"; do
+  (cd "$d" && $sha -c --quiet SHA256SUMS) || { echo "$d/SHA256SUMS: mismatch"; status=1; }
+done
 
 fresh=tmp/l10n-check
 mkdir -p "$fresh"
 "$bayan" run tools/l10n/gen-cldr.byn -- "$cldr" "$fresh" >/dev/null
-for f in cldr-gen.byn region-gen.byn words-gen.byn; do
+"$bayan" run tools/l10n/gen-umm-al-qura.byn -- "$icu" "$fresh" >/dev/null
+for f in cldr-gen.byn region-gen.byn words-gen.byn umm-al-qura-gen.byn; do
   cmp -s "$fresh/$f" "src/kit/locale/$f" || { echo "src/kit/locale/$f differs from a fresh run"; status=1; }
 done
 

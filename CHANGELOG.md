@@ -25,6 +25,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `c.setRange`, and `c.setSpoken` for what assistive apps say in place of the number.
 - **Level indicators** (spec 020 R80): `v.level(name, whole:)` shows how full something is; `c.setLevelMarks` says where its
   color warns, and with the critical mark below the warning one, little is bad, as in a battery.
+- **The Umm al-Qura calendar** (spec 020 R64, R85a): `Calendars` in `kit.locale` has day numbers, weekdays and month lengths,
+  and turns a Gregorian day into a Hijri one and back for 1300 to 1600 AH, the same on every system. The month lengths are
+  ICU 79.1's (Unicode License V3).
 - **A dialog's default button** (spec 020 R73): `c.setDefault(dialog, to: button)`, or `ui.setDefault(overlay, to: button)`,
   gives it the primary look, and Return presses it from every control that has no use of its own for Return. Return in a field
   without a `submit` action presses it too; `ui.setSubmits(field, to: false)` says so on `Ui`. Esc goes first to what the
