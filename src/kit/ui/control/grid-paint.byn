@@ -2,6 +2,7 @@ import kit.platform
 import kit.ui.node
 import kit.ui.render
 import kit.ui.render.contract
+import kit.ui.text
 
 // Spec 017 T11: the grid's paint (R6 rect sets, R7, R26 alignment, R30). A pure function of the window cache
 // (`GridWindow`, after its `frame`), the geometry, the selection, the hover and the look: it asks no `ICells` and
@@ -105,6 +106,13 @@ public struct GridCursor {
 struct GridMiddleCut {
     i64 head
     i64 tail
+}
+
+/// Where a label's first line ends and its second begins (`GridPainter.labelBreak`), grapheme stops: the spaces between
+/// them are in neither.
+struct GridLabelBreak {
+    i64 end
+    i64 next
 }
 
 /// What a grid's paint reads besides the window, the geometry, the selection and the look.
@@ -272,9 +280,7 @@ public struct GridPaint {
                 }
                 continue if window.holdsGroup(c.row)
                 let ic = geo.iconColumn(c.row)
-                let icon = GridPaint.pixels(geo.iconRect(ir, at: ic), at: box)
-                let label = GridPaint.pixels(geo.iconLabelRect(ir, at: ic), at: box)
-                let r = Rect { x: icon.x, y: icon.y, w: icon.w, h: icon.h + label.h }.intersection(br)
+                let r = GridPaint.pixels(geo.iconItemRect(ir, at: ic), at: box).intersection(br)
                 d.append(r) unless r.isEmpty
                 continue
             }
@@ -654,7 +660,7 @@ struct GridPainter {
                 let isHover = mr == st.hoverRow
                 let isSelected = GridSelect.rowPicked(ref sel, at: mr)
                 // Selection and hover cover the icon and its label, so selected white text never sits on a white label.
-                let item = Rect { x: iconRect.x, y: iconRect.y, w: iconRect.w, h: iconRect.h + labelRect.h }
+                let item = GridPaint.pixels(geo.iconItemRect(ir, at: iconCol), at: box)
                 let bg = isSelected ? (st.focused ? look.selection : look.selectionUnfocused) : (isHover ? look.hover : look.background)
                 let picked = st.focused && isSelected
                 addSelected(item, as: bg, by: picked ? look.selectedText : GridPaint.clear()) if bg.a > 0 || picked
@@ -676,7 +682,17 @@ struct GridPainter {
                 continue if k < 0 || !w.runs.entries[k].live
                 let color = st.focused && isSelected ? look.selectedText : look.text
                 let none = List<CellSpan>()
-                text(w.runs.entries[k], at: labelRect, end: false, center: true, as: color, through: geo, from: st, by: none.span, middle: true)
+                let broken = geo.iconLabelLines > 1 ? GridPainter.labelBreak(w.runs.entries[k], for: f64(labelRect.w) - 2.0 * look.padding) : null
+                var line = labelRect
+                line.h = labelRect.h / i32(geo.iconLabelLines)
+                if let b = broken {
+                    text(w.runs.entries[k], at: line, end: false, center: true, as: color, through: geo, from: st, by: none.span, until: b.end)
+                    line.y += line.h
+                    text(w.runs.entries[k], at: line, end: false, center: true, as: color, through: geo, from: st, by: none.span,
+                         middle: true, first: b.next) if b.next < w.runs.entries[k].stops.length - 1
+                } else {
+                    text(w.runs.entries[k], at: line, end: false, center: true, as: color, through: geo, from: st, by: none.span, middle: true)
+                }
             }
         }
     }
@@ -720,13 +736,13 @@ struct GridPainter {
     /// A middle cut of `run` into `room` points (`Truncation.middle`): the grapheme stops `head` and `tail` (head <=
     /// tail) whose text `..<head` and `tail..` fits. The tail takes half the room, or the extension (from the last `.`
     /// after the first grapheme) if wider and it fits in the room; the head takes what is left. Null when nothing need
-    /// go or no stop pair fits.
-    static GridMiddleCut? middleCut(GridRun run, for f64 room) {
+    /// go or no stop pair fits. With `first` only the text from that stop on is cut, and counted.
+    static GridMiddleCut? middleCut(GridRun run, for f64 room, from i64 first = 0) {
         let n = run.stops.length - 1
-        return null if n < 2 || room <= 0.0
+        return null if n - first < 2 || room <= 0.0
         var tailRoom = room / 2.0
         var i64 dot = -1
-        for i in 1..n {
+        for i in first + 1..n {
             let b = run.stops[i]
             dot = i if b < run.bytes.length && run.bytes[b] == 46
         }
@@ -736,18 +752,47 @@ struct GridPainter {
         }
         // the tail: the most graphemes from the end that fit in `tailRoom`
         var tail = n
-        while tail > 1 && run.width - run.widths[tail - 1] <= tailRoom {
+        while tail > first + 1 && run.width - run.widths[tail - 1] <= tailRoom {
             tail -= 1
         }
         let tw = run.width - run.widths[tail]
-        var i64 head = 0
-        for i in 0..tail {
-            break if run.widths[i] + tw > room
+        var head = first
+        for i in first..tail {
+            break if run.widths[i] - run.widths[first] + tw > room
             head = i
         }
         return null if head >= tail
         return GridMiddleCut { head: head, tail: tail }
     }
+
+    /// Where `run`, wider than `room`, breaks into two lines: at the last break opportunity (UAX #14) whose line fits,
+    /// spaces at its end not counted, else after the last grapheme that fits. Null for one line, or no room for one.
+    static GridLabelBreak? labelBreak(GridRun run, for f64 room) uses alloc {
+        let n = run.stops.length - 1
+        return null if n < 2 || run.width <= room
+        var i64 fit = 0
+        while fit < n && run.widths[fit + 1] <= room {
+            fit += 1
+        }
+        return null if fit == 0
+        var next = fit
+        while next < n && GridPainter.blankAt(run, at: next) {
+            next += 1
+        }
+        // Whether a line may end at a stop depends on what follows it: two graphemes more.
+        let kinds = LineBreaks.find(run.bytes[0..run.stops[next + 2 < n ? next + 2 : n]])
+        while next > 0 && kinds[run.stops[next]] == .none {
+            next -= 1
+        }
+        var end = next
+        while end > 0 && GridPainter.blankAt(run, at: end - 1) {
+            end -= 1
+        }
+        return end > 0 ? GridLabelBreak { end: end, next: next } : GridLabelBreak { end: fit, next: fit }
+    }
+
+    /// Whether the grapheme at stop `i` is a space, or a control byte, shaped as one.
+    static bool blankAt(GridRun run, at i64 i) => run.bytes[run.stops[i]] <= 0x20
 
     /// The index of the first span holding byte `at`; -1 for none.
     static i64 spanOf(ReadOnlySpan<CellSpan> spans, at i64 b) {
@@ -924,8 +969,10 @@ struct GridPainter {
     /// direction; a run too wide is cut at a cluster boundary and ends in the ellipsis.
     /// `spans` (T13a) colour and embolden the glyphs whose source bytes they hold, in whatever visual order and cut;
     /// the ellipsis takes `color`. Bold is synthetic: each glyph drawn again a hair to the right, so no width changes.
+    /// With `first` and `until` only the text between those grapheme stops is placed (a wrapped label's line).
     void text(ref this, GridRun run, at Rect cell, bool end, bool center, as Rgba color, through GridGeometry geo, from GridPaintState st,
-              by ReadOnlySpan<CellSpan> spans, bool selected = false, f64 opacity = 1.0, bool middle = false) uses alloc {
+              by ReadOnlySpan<CellSpan> spans, bool selected = false, f64 opacity = 1.0, bool middle = false,
+              i64 first = 0, i64 until = -1) uses alloc {
         let pad = look.padding
         let avail = f64(cell.w) - 2.0 * pad
         return if avail <= 0.0 || run.glyphs.length == 0
@@ -936,24 +983,30 @@ struct GridPainter {
         // the ellipsis's glyphs in `placed`: `e0..<e1`
         var i64 e0 = 0
         var i64 e1 = 0
-        if run.width <= avail && !run.cut {
+        let part = first > 0 || until >= 0
+        let b0 = part ? run.stops[first] : i64(0)
+        let b1 = until >= 0 ? run.stops[until] : run.bytes.length
+        let before = part ? run.widths[first] : 0.0
+        let whole = (until >= 0 ? run.widths[until] : run.width) - before
+        if whole <= avail && (!run.cut || until >= 0) {
             for g in run.glyphs {
-                placed.append(g)
+                placed.append(g) if !part || g.cluster >= b0 && g.cluster < b1
             }
-            width = run.width
+            width = whole
         } else {
             var f64 ell = 0.0
             for g in st.ellipsis {
                 ell += g.advance
             }
             return if ell > avail
-            let cut = middle && !run.cut && run.stops.length > 2 ? GridPainter.middleCut(run, for: avail - ell) : null
+            let cut = middle && !run.cut && run.stops.length > 2 ? GridPainter.middleCut(run, for: avail - ell, from: first) : null
             if let m = cut {
                 // keep graphemes `..<head` and `tail..`, the ellipsis where the first dropped glyph sat (visual order)
                 let hb = run.stops[m.head]
                 let tb = run.stops[m.tail]
                 var put = false
                 for g in run.glyphs {
+                    continue if g.cluster < b0
                     let kept = g.cluster < hb || g.cluster >= tb
                     if !kept && !put {
                         e0 = placed.length
@@ -972,13 +1025,13 @@ struct GridPainter {
                     }
                     e1 = placed.length
                 }
-                width = run.widths[m.head] + (run.width - run.widths[m.tail]) + ell
+                width = run.widths[m.head] - before + (run.width - run.widths[m.tail]) + ell
             }
             if cut is null {
                 // keep the longest logical prefix of whole graphemes that fits with the ellipsis, in visual order
-                var i64 keep = 0
-                for i in 0..run.stops.length {
-                    break if run.widths[i] + ell > avail
+                var keep = first
+                for i in first..run.stops.length {
+                    break if run.widths[i] - before + ell > avail
                     keep = i
                 }
                 let last = run.stops.length > 0 ? run.stops[keep] : i64(0)
@@ -989,7 +1042,7 @@ struct GridPainter {
                     e1 = placed.length
                 }
                 for g in run.glyphs {
-                    placed.append(g) if g.cluster < last
+                    placed.append(g) if g.cluster >= b0 && g.cluster < last
                 }
                 if !run.rtl {
                     e0 = placed.length
@@ -998,7 +1051,7 @@ struct GridPainter {
                     }
                     e1 = placed.length
                 }
-                width = (run.stops.length > 0 ? run.widths[keep] : 0.0) + ell
+                width = (run.stops.length > 0 ? run.widths[keep] - before : 0.0) + ell
             }
             // a cut run sits on its own start edge, the ellipsis on its end edge (its logical end)
             atEnd = geo.rtl != run.rtl

@@ -135,7 +135,8 @@ it gives every node a physical rectangle, redoing only what changed.
 - R16 Per node: its border-box rectangle in window coordinates, its content-box rectangle, and its overflow (how far
   its children extend past its padding box, per physical side). Window coordinates are the sum of offsets down from
   the root, computed on output and by hit-testing, so they are never stale. A scroll view's content size is its
-  overflow plus its padding box.
+  padding box plus what its content, as if not scrolled, extends past its inline and block ends; the part scrolled off
+  its start is not counted a second time.
 - R16a Pixel snapping, one rule shared with spec 003: each edge is snapped on its own, never a size. An edge's
   position is measured in `f64` from the root's inline-start edge along the inline axis (from the top along the
   block axis), rounded half up to a whole pixel, then mapped to physical x (`x` in LTR, `windowWidth − x` in RTL).
