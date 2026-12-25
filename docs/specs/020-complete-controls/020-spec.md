@@ -234,7 +234,8 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 - R34 For a setting that acts at once, beside its label in a row of a settings list [H]. In a form that is sent as a
   whole, and for many options one below the other, use a checkbox. It shows no words, so its name is required; put a
   label before it.
-- R35 Parts: `track` (38 by 22, `radius-full`), `knob` (18, 2 from the edge). Off: `track` color with a
+- R35 Parts: `track` (38 by 22, `radius-full`), `knob` (18, 2 from the edge). On macOS (2026-12-25,
+  `-lawh-platform: macos`): 36 by 16 with a 21 by 13 knob that is white off and on (not in dark with increased contrast). Off: `track` color with a
   `border-control` border, knob `text-secondary`; on: `accent`, knob `on-accent`. The place of the knob tells on from
   off without color. States: rest, hover, pressed, focus-visible (ring round the track), disabled, each on and off.
 - R36 Keys:
@@ -557,7 +558,7 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   limit until then.
 
 ### Tokens and messages
-- R90 New tokens: `size-switch-track` 38 by 22, `size-knob` 18, `size-thumb` 16, `size-track` 4, `size-level` 8,
+- R90 New tokens: `size-switch-track` 38 by 22, `size-knob` 18 (macOS values: R35), `size-thumb` 16, `size-track` 4, `size-level` 8,
   `size-day` 28 (24 compact), `size-radio-dot` 6. `mark-warning` (`tokens.css:65`), so far for text, is checked at 3:1
   against `track` as section 3.2 of the design language does. All else is there.
 - R91 New kit messages, with Arabic: `clear`, `increase`, `decrease`, `show-calendar`, `previous-month`, `next-month`,
