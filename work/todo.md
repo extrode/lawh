@@ -173,9 +173,9 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-12 (Midad FYI): a no-op `resize:` (to the current size) and a `focus:in` while focused are logged by the snapshot (`--keys`) but not by a driven window, so the two event logs differ for such scripts.
 - 2026-12-12: `Native.typing`'s newline-to-Return case is no longer reached from a driven window's `text` step (fix/driven-control-text puts control text into the input view); only its test uses it.
 - Driven window, rare (1 in ~300, Midad at f4b646d): `mouse-down:695x217,text:68656c6c6f20` once logged `text` before `mouse down`. Both are posted with postEvent:atStart:NO, the mouse one as an NSEvent with timestamp 0 and the text one through a CGEvent with the current timestamp; a possible cause, unchecked.
-- 012 T7: `numberDecimal("en", for: ".5")` gives `.5`, CLDR gives `0.5` (formatsRound drops the leading zero); `Platform.formats()` returns `FakeFormats?`, must become the interface when the macOS formats land.
+- 012 T7: `numberDecimal("en", for: ".5")` gives `.5`, CLDR gives `0.5` (formatsRound drops the leading zero).
+- 020 T19: `list` as `.disjunction` on macOS comes from the tables of `FakeFormats` (English for a language they do not have): Foundation has no public formatter for "or" lists.
 - 012 R12: add a measured no-allocation test for `Catalogs.shown` once Bayān has an allocation counter (the compiler's missing `uses alloc` is the proof until then, owner 2026-12-12).
-- 012 T6b: `Arg.writeInto` (src/kit/locale/text.byn) calls `FakeFormats.table()` directly; pass an `IFormats` handle so a real macOS formatter (T18) can replace the CLDR table. (Neon review, 2026-12-12)
 - `Ui.resolveTexts` (spec 012 T13) finds each label slot by a linear scan, so a relocalize is O(text nodes squared); index it if large windows show it.
 - A command whose title is changed by `commands.add` after a button/checkbox is bound shows the new title only at the next `relocalize()` (spec 012 T13).
 - R7: announce a locale change to assistive technology (spec 012; not built in T13).

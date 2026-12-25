@@ -1,6 +1,7 @@
 #!/bin/bash
-# what: check the generated localization data (spec 012, R2, R3, R4, R12): the vendored CLDR files match
-#       SHA256SUMS, and a fresh run of tools/l10n/gen-cldr.byn gives src/kit/locale/cldr-gen.byn byte for byte.
+# what: check the generated localization data (spec 012, R2, R3, R4, R12; spec 020, R82, R83, R85): the vendored CLDR files match
+#       SHA256SUMS, and a fresh run of tools/l10n/gen-cldr.byn gives cldr-gen.byn, region-gen.byn and words-gen.byn in
+#       src/kit/locale/ byte for byte.
 #       Writes only under tmp/. Exit 0 when all hold, 1 otherwise.
 #       Then the catalogs (R5, R6): tools/l10n/compile.byn --check per package fails a stale generated l10n-gen.byn
 #       and any R6 error.
@@ -27,8 +28,10 @@ command -v sha256sum >/dev/null || sha="shasum -a 256"
 
 fresh=tmp/l10n-check
 mkdir -p "$fresh"
-"$bayan" run tools/l10n/gen-cldr.byn -- "$cldr" "$fresh/cldr-gen.byn" >/dev/null
-cmp -s "$fresh/cldr-gen.byn" src/kit/locale/cldr-gen.byn || { echo "src/kit/locale/cldr-gen.byn differs from a fresh run"; status=1; }
+"$bayan" run tools/l10n/gen-cldr.byn -- "$cldr" "$fresh" >/dev/null
+for f in cldr-gen.byn region-gen.byn words-gen.byn; do
+  cmp -s "$fresh/$f" "src/kit/locale/$f" || { echo "src/kit/locale/$f differs from a fresh run"; status=1; }
+done
 
 # One compile --check per package. Today only the kit; an app package gets its own line here (its catalogs, its
 # l10n-gen.byn, --use for its sources, --library/--prefix for the overrides).
