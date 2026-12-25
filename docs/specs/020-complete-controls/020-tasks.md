@@ -35,7 +35,7 @@ and enacts them.
   cut — R81 — `tests/control-tip.test.byn`
 - [x] T15 D7: `StyleRule.isApp`, bits `native` and `custom`, the message, height limits, `c.setCustom` — R7 to R9,
   L012, L023 — `tests/style-native.test.byn`; `tools/budget` before and after
-- [ ] T16 `examples/settings`: a settings page as Dalil's, on `View`. Count its lines beside `settings-screen.byn`
+- [x] T16 `examples/settings`: a settings page as Dalil's, on `View`. Count its lines beside `settings-screen.byn`
 
 ## Numbers
 - [ ] T17 Vendor CLDR `weekData`, `timeData`, `calendarPreferenceData`, `numberingSystems` and
