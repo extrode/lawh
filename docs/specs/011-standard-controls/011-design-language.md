@@ -157,7 +157,7 @@ Font: the OS system font (`font-family: system-ui`, resolved by the platform: SF
 | `type-small` | 12 | 400 | 1.33 (16) | status bar, secondary labels |
 | `type-body` | 13 | 400 | 1.38 (18) | default text, fields, list rows, menu items |
 | `type-body-strong` | 13 | 600 | 1.38 (18) | row titles, emphasis |
-| `type-control` | 13 | 500 | 1.38 (18) | button labels |
+| `type-control` | 13 | 500 (macOS 400) | 1.38 (18) | button labels |
 | `type-title` | 15 | 600 | 1.33 (20) | dialog title, section heading |
 | `type-heading` | 20 | 600 | 1.30 (26) | window or page heading |
 | `type-mono` | 12 | 400 | 1.50 (18) | code, paths, numbers in columns |

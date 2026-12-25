@@ -61,6 +61,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   every step. Both fail as the new `UiFailure.broken`.
 
 ### Changed
+- The switch on macOS is the system's size, 36 by 16, with a white knob off and on. A style sheet can tell the macOS
+  look with `@media (-lawh-platform: macos)`.
+- On macOS, buttons, segments and popup buttons write their text in the regular weight, as AppKit does, not medium.
 - One rule for who gets a key (spec 019 R21, R22): a ⌘ chord or F-key bound to a command is the command's, except a field's
   own editing. A menu item with the chord of a field's editing (⌘⌫, ⌘←, ⌘C) now lets the focused field have it; apps that
   sent such chords back to the field themselves can stop. In a text view a bound ⌘ chord is now the command's, but for
