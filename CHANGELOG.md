@@ -27,6 +27,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - **A search field** (spec 020 R55 to R58): `v.search(name, for:)` has a magnifier, a × that empties it, and Esc, which
   empties it before it closes the dialog around it. It is a `Field`, so it leads a list as any other. `c.setHint(field, to:)`
   changes the words an empty field shows. `ui.searchField` is the same on `Ui`.
+- `c.setTip(control, to:)` gives a control its tooltip (spec 020 R81). Tips now follow a change of language, even while
+  open; on Windows one also shows when the focus comes by keyboard; and a label or item cut with … has its whole text as its
+  tip unless the app gave one.
 - A menu button (spec 020 R30): `v.menuButton(words, for:)` asks for its menu at the press, so one press, a drag and letting
   go over an item runs it; Space, Return, ↓ and ⌥↓ do the same, and assistive apps get AXShowMenu. The action opens the menu
   with `v.beginMenu(from:)`.
