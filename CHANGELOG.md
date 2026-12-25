@@ -65,6 +65,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - The bars of changed lines in a text view's gutter stand at its outer edge, before the line numbers.
 
 ### Fixed
+- Memory: an app leaked about 110 bytes for every frame drawn while a control named by the kit's own catalog was on screen,
+  a turning spinner's frames too (new since 0.3.1); and a one-line field leaked a little each time it was laid out again.
 - A selected grid row's text past the selection's inset kept its old color when the grid gained or lost focus.
 - The app layer, from a hostile review: focus never stays on a disabled or hidden control; a click on a control showing its
   tooltip is no longer lost; closing a tip no longer closes a dialog above it; a button disabled while held down doesn't
