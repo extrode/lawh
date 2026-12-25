@@ -23,7 +23,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - **Sheets** (spec 020 R70 to R75): `v.beginSheet(name, for:)` and `v.endSheet(sheet, by: words, for:)` make a dialog for a
   short task of the window, below its title bar, with Cancel and the default button in the order of the user's system. It
   opens with the first field focused and its text selected, and in a low window its middle scrolls while the buttons stay. On
-  `Ui`: the placement `.sheet`, `ui.cancelButton` and `ui.focusFirst`.
+  `Ui`: the placement `.sheet`, `ui.cancelButton` and `ui.focusFirst`. A sheet that destroys something, its default button
+  taken away with `c.setDefault(sheet, to: Button {})`, opens at Cancel.
 - **A search field** (spec 020 R55 to R58): `v.search(name, for:)` has a magnifier, a × that empties it, and Esc, which
   empties it before it closes the dialog around it. It is a `Field`, so it leads a list as any other. `c.setHint(field, to:)`
   changes the words an empty field shows. `ui.searchField` is the same on `Ui`.
