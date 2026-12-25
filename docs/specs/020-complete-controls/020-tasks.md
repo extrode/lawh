@@ -28,7 +28,7 @@ and enacts them.
 - [x] T10 `v.menuButton` — R30 — `src/kit/ui/control/menu-button.test.byn`, `testdata/golden/look/menu-button-*`
 - [x] T11 `Ui.setDefault`, `setSubmits`, Esc to the focused control first — R57 (the door), R73, R74 — Return and Esc
   from each kind of control in a dialog
-- [ ] T12 `v.beginSheet`, `v.endSheet`, placement `.sheet` — R70 to R75 — `tests/control-sheet.test.byn`,
+- [x] T12 `v.beginSheet`, `v.endSheet`, placement `.sheet` — R70 to R75 — `tests/control-sheet.test.byn`,
   `tests/view-sheet.test.byn`; L026 with a sheet over a sheet
 - [ ] T13 `v.search`, `c.setHint` — R55 to R58 — `tests/control-search.test.byn`
 - [ ] T14 `c.setTip`; tips are `Text`s and follow the language; keyboard tips on Windows; the whole text of what is

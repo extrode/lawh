@@ -159,6 +159,15 @@ open-dialog = Open a dialog
 # The question in the dialog, answered with OK or Cancel. One short sentence.
 dialog-question = Discard the changes?
 
+# Button that opens a sheet, a dialog hung from the window's top edge, and the sheet's name. Up to 16 characters.
+open-sheet = Open a sheet
+
+# Label and accessibility name of the field in the sheet. One or two words.
+sheet-name = New name
+
+# Button in the sheet that takes the new name, beside Cancel. Up to 12 characters.
+sheet-accept = Rename
+
 ## Status bar
 
 # Status bar text before anything happened. One or two words.

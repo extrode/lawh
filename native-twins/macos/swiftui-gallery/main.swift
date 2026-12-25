@@ -16,6 +16,8 @@ final class Model: ObservableObject {
     @Published var italic = false
     @Published var underline = false
     @Published var paper = "page-letter"
+    @Published var sheet = false
+    @Published var newName = "hello"
     init(_ ready: String) { status = ready }
 }
 
@@ -75,6 +77,7 @@ struct GalleryView: View {
                         Menu(c.t("open-menu")) { Button(c.t("open-menu"), action: press) }.fixedSize()
                         Button(c.t("open-tip"), action: press)
                         Button(c.t("open-dialog"), action: press)
+                        Button(c.t("open-sheet")) { m.sheet = true }
                     }
                     section("section-options") {
                         Toggle(c.t("toggle-preview"), isOn: $m.preview).toggleStyle(.switch)
@@ -102,6 +105,19 @@ struct GalleryView: View {
             Text(m.status).padding(.horizontal, 12).padding(.vertical, 2)
         }
         .padding(.top, 12)
+        .sheet(isPresented: $m.sheet) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(c.t("sheet-name"))
+                TextField(c.t("sheet-name"), text: $m.newName).frame(width: 380).accessibilityLabel(c.t("sheet-name"))
+                HStack {
+                    Spacer()
+                    Button(kitWords[c.rtl ? "ar" : "en"]!["cancel"]!) { m.sheet = false; press() }.keyboardShortcut(.cancelAction)
+                    Button(c.t("sheet-accept")) { m.sheet = false; press() }.keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+            .environment(\.layoutDirection, c.rtl ? .rightToLeft : .leftToRight)
+        }
         .environment(\.layoutDirection, c.rtl ? .rightToLeft : .leftToRight)
     }
 }

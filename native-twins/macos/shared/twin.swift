@@ -98,8 +98,8 @@ struct Catalog {
 
 /// The kit's edit and dialog words, which Lawh takes from its own catalog (src/kit/locale).
 let kitWords: [String: [String: String]] = [
-    "en": ["undo": "Undo"],
-    "ar": ["undo": "تراجع"],
+    "en": ["undo": "Undo", "cancel": "Cancel"],
+    "ar": ["undo": "تراجع", "cancel": "إلغاء"],
 ]
 
 /// The window and the scripted run. `make` builds the content view for the catalog; `status` sets the status text.

@@ -20,6 +20,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   gives it the primary look, and Return presses it from every control that has no use of its own for Return. Return in a field
   without a `submit` action presses it too; `ui.setSubmits(field, to: false)` says so on `Ui`. Esc goes first to what the
   focused control holds (an input method's text, a cell being edited), then closes the dialog; on macOS ⌘. does as Esc.
+- **Sheets** (spec 020 R70 to R75): `v.beginSheet(name, for:)` and `v.endSheet(sheet, by: words, for:)` make a dialog for a
+  short task of the window, below its title bar, with Cancel and the default button in the order of the user's system. It
+  opens with the first field focused and its text selected, and in a low window its middle scrolls while the buttons stay. On
+  `Ui`: the placement `.sheet`, `ui.cancelButton` and `ui.focusFirst`.
 - A menu button (spec 020 R30): `v.menuButton(words, for:)` asks for its menu at the press, so one press, a drag and letting
   go over an item runs it; Space, Return, ↓ and ⌥↓ do the same, and assistive apps get AXShowMenu. The action opens the menu
   with `v.beginMenu(from:)`.

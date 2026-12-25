@@ -31,6 +31,41 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         return b
     }
 
+    func sheetButton() -> NSButton {
+        let b = button("open-sheet")
+        b.action = #selector(openSheet(_:))
+        return b
+    }
+
+    /// A sheet of the window: a field, Cancel and the default button.
+    @objc func openSheet(_ sender: NSButton) {
+        guard let window = sender.window else { return }
+        let field = NSTextField(string: "hello")
+        field.setAccessibilityLabel(c.t("sheet-name"))
+        field.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        let cancel = NSButton(title: kitWords[c.rtl ? "ar" : "en"]!["cancel"]!, target: self, action: #selector(closeSheet(_:)))
+        cancel.keyEquivalent = "\u{1b}"
+        let ok = NSButton(title: c.t("sheet-accept"), target: self, action: #selector(closeSheet(_:)))
+        ok.keyEquivalent = "\r"
+        let row = NSStackView(views: [cancel, ok])
+        let body = NSStackView(views: [label("sheet-name"), field, row])
+        body.orientation = .vertical
+        body.alignment = .leading
+        body.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        row.trailingAnchor.constraint(equalTo: field.trailingAnchor).isActive = true
+        body.userInterfaceLayoutDirection = c.rtl ? .rightToLeft : .leftToRight
+        let sheet = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.contentView = body
+        sheet.initialFirstResponder = field
+        window.beginSheet(sheet)
+    }
+
+    @objc func closeSheet(_ sender: NSButton) {
+        guard let sheet = sender.window else { return }
+        sheet.sheetParent?.endSheet(sheet)
+        pressed(sender)
+    }
+
     func label(_ key: String) -> NSTextField { NSTextField(labelWithString: c.t(key)) }
 
     func column(_ heading: String, _ views: [NSView]) -> NSStackView {
@@ -123,7 +158,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         edit.addItems(withTitles: [c.t("open-menu"), c.t("open-menu")])
         edit.target = self
         edit.action = #selector(pressed(_:))
-        let overlays = column("section-overlays", [edit, button("open-tip"), button("open-dialog")])
+        let overlays = column("section-overlays", [edit, button("open-tip"), button("open-dialog"), sheetButton()])
 
         let preview = NSSwitch()
         preview.state = .on
