@@ -40,6 +40,14 @@ dialog-ok = OK
 # Dialog button: close the dialog and discard the change. Appears at the bottom of a dialog; up to 10 characters.
 dialog-cancel = Cancel
 
+## Search field
+
+# Shown in gray in an empty search field, by its magnifying glass; up to 12 characters.
+search-hint = Search
+
+# Accessibility name of the round × in a search field that empties it. Not drawn; one or two words.
+search-clear = Clear
+
 ## Announcements
 
 # Announced by a screen reader when the app's language changes while it runs; $name is the new language named in itself

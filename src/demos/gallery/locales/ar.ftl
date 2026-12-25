@@ -14,6 +14,7 @@ section-overlays = القوائم والحوارات
 section-options = الإعدادات
 sample-label = يلتفّ النص حين تضيق النافذة، ويحفظ النص المختلط مثل Hello world ترتيبه.
 field-name = الاسم
+search-files = الملفات
 area-notes = ملاحظات
 button-press = اضغطني
 checkbox-wrap = لفّ الأسطر الطويلة

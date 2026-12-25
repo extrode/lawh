@@ -30,7 +30,7 @@ and enacts them.
   from each kind of control in a dialog
 - [x] T12 `v.beginSheet`, `v.endSheet`, placement `.sheet` — R70 to R75 — `tests/control-sheet.test.byn`,
   `tests/view-sheet.test.byn`; L026 with a sheet over a sheet
-- [ ] T13 `v.search`, `c.setHint` — R55 to R58 — `tests/control-search.test.byn`
+- [x] T13 `v.search`, `c.setHint` — R55 to R58 — `tests/control-search.test.byn`
 - [ ] T14 `c.setTip`; tips are `Text`s and follow the language; keyboard tips on Windows; the whole text of what is
   cut — R81
 - [ ] T15 D7: `StyleRule.isApp`, bits `native` and `custom`, the message, height limits, `c.setCustom` — R7 to R9,

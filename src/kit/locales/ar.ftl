@@ -21,6 +21,11 @@ tab-edited = { $title }، غير محفوظ
 dialog-ok = موافق
 dialog-cancel = إلغاء
 
+## Search field
+
+search-hint = بحث
+search-clear = مسح
+
 ## Announcements
 
 language-changed = تغيّرت اللغة إلى { $name }

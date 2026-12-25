@@ -56,6 +56,9 @@ sample-label = A label wraps when the window narrows, and mixed text such as Ù…Ø
 # Accessibility name of a one-line text field for a person's name. One or two words.
 field-name = Name
 
+# Accessibility name of a search field that would find files. Not drawn; one or two words.
+search-files = Files
+
 # Accessibility name of a multi-line text field for notes. One or two words.
 area-notes = Notes
 

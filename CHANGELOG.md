@@ -24,6 +24,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   short task of the window, below its title bar, with Cancel and the default button in the order of the user's system. It
   opens with the first field focused and its text selected, and in a low window its middle scrolls while the buttons stay. On
   `Ui`: the placement `.sheet`, `ui.cancelButton` and `ui.focusFirst`.
+- **A search field** (spec 020 R55 to R58): `v.search(name, for:)` has a magnifier, a × that empties it, and Esc, which
+  empties it before it closes the dialog around it. It is a `Field`, so it leads a list as any other. `c.setHint(field, to:)`
+  changes the words an empty field shows. `ui.searchField` is the same on `Ui`.
 - A menu button (spec 020 R30): `v.menuButton(words, for:)` asks for its menu at the press, so one press, a drag and letting
   go over an item runs it; Space, Return, ↓ and ⌥↓ do the same, and assistive apps get AXShowMenu. The action opens the menu
   with `v.beginMenu(from:)`.

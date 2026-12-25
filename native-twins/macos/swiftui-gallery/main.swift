@@ -21,6 +21,17 @@ final class Model: ObservableObject {
     init(_ ready: String) { status = ready }
 }
 
+/// AppKit's search field: SwiftUI has one only in a toolbar or sidebar (`searchable`).
+struct SearchField: NSViewRepresentable {
+    let name: String
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.setAccessibilityLabel(name)
+        return field
+    }
+    func updateNSView(_ field: NSSearchField, context: Context) { field.setAccessibilityLabel(name) }
+}
+
 struct GalleryView: View {
     let c: Catalog
     @ObservedObject var m: Model
@@ -45,6 +56,7 @@ struct GalleryView: View {
                     section("section-text") {
                         Text(c.t("sample-label")).fixedSize(horizontal: false, vertical: true)
                         TextField(c.t("field-name"), text: $m.name).accessibilityLabel(c.t("field-name"))
+                        SearchField(name: c.t("search-files"))
                         TextEditor(text: $m.notes).frame(height: 70).border(Color.secondary)
                             .accessibilityLabel(c.t("area-notes"))
                     }

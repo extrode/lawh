@@ -90,6 +90,8 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         sample.preferredMaxLayoutWidth = 0
         let field = NSTextField(string: "hello")
         field.setAccessibilityLabel(c.t("field-name"))
+        let search = NSSearchField()
+        search.setAccessibilityLabel(c.t("search-files"))
         let areaScroll = NSTextView.scrollableTextView()
         let area = areaScroll.documentView as! NSTextView
         area.string = "line one\nline two"
@@ -97,7 +99,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         area.setAccessibilityLabel(c.t("area-notes"))
         areaScroll.borderType = .bezelBorder
         areaScroll.heightAnchor.constraint(equalToConstant: 70).isActive = true
-        let text = column("section-text", [sample, field, areaScroll])
+        let text = column("section-text", [sample, field, search, areaScroll])
 
         let wrap = NSButton(checkboxWithTitle: c.t("checkbox-wrap"), target: self, action: #selector(pressed(_:)))
         let choices = column("section-choices", [button("button-press"), wrap, word(kitWords[c.rtl ? "ar" : "en"]!["undo"]!)])
@@ -198,7 +200,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         sections.spacing = 24
         sections.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 12, right: 12)
         for s in [text, collections] { fill(s, in: sections) }
-        for v in [sample, field, areaScroll] { fill(v, in: text) }
+        for v in [sample, field, search, areaScroll] { fill(v, in: text) }
         for v in [list, split] { fill(v, in: collections) }
         sections.translatesAutoresizingMaskIntoConstraints = false
         let doc = Flipped()
