@@ -72,7 +72,7 @@ struct GalleryView: View {
                         ProgressView().controlSize(.small)
                     }
                     section("section-overlays") {
-                        Button(c.t("open-menu"), action: press)
+                        Menu(c.t("open-menu")) { Button(c.t("open-menu"), action: press) }.fixedSize()
                         Button(c.t("open-tip"), action: press)
                         Button(c.t("open-dialog"), action: press)
                     }

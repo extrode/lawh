@@ -118,7 +118,12 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         bar.isEnabled = true
         let feedback = column("section-feedback", [progress, spinner, bar])
 
-        let overlays = column("section-overlays", [button("open-menu"), button("open-tip"), button("open-dialog")])
+        let edit = NSPopUpButton(frame: .zero, pullsDown: true)
+        // A pull-down button shows its first item as its title.
+        edit.addItems(withTitles: [c.t("open-menu"), c.t("open-menu")])
+        edit.target = self
+        edit.action = #selector(pressed(_:))
+        let overlays = column("section-overlays", [edit, button("open-tip"), button("open-dialog")])
 
         let preview = NSSwitch()
         preview.state = .on
