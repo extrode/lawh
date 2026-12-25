@@ -26,7 +26,7 @@ and enacts them.
   edge — `tests/control-menu-scroll.test.byn`
 - [x] T9 Radios and `.tabs` — R22, R25, R26, R29 (AXPress with T5) — `tests/control-choice.test.byn`
 - [x] T10 `v.menuButton` — R30 — `src/kit/ui/control/menu-button.test.byn`, `testdata/golden/look/menu-button-*`
-- [ ] T11 `Ui.setDefault`, `setSubmits`, Esc to the focused control first — R57 (the door), R73, R74 — Return and Esc
+- [x] T11 `Ui.setDefault`, `setSubmits`, Esc to the focused control first — R57 (the door), R73, R74 — Return and Esc
   from each kind of control in a dialog
 - [ ] T12 `v.beginSheet`, `v.endSheet`, placement `.sheet` — R70 to R75 — `tests/control-sheet.test.byn`,
   `tests/view-sheet.test.byn`; L026 with a sheet over a sheet
