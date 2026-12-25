@@ -14,6 +14,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Added
 - `ui.setIconLabelLines(grid, to: 2, by: width)` puts icon-view names on two lines, wider than the picture if you like. A
   name too long for both is cut in the middle of the second, so its ending still shows (asked by Dalil).
+- **⇧Return can be told apart from Return.** It is still the text "\n", so a field and a text view start a line as before, but its
+  event has `key` "shift-return" and `shift` set, and a command can be bound to it (reported by Midad).
 
 ### Fixed
 - A scrolled list, text area or scroll view whose content gets shorter goes back to what is left. Before, it stayed scrolled
