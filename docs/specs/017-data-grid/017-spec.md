@@ -668,6 +668,15 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   Built so far (2026-12-23): `CellStyle.busy`, the spinner's three dots (4 pt, 4 apart) where an empty text would be,
   else at the end edge with the text cut to leave them room; one step per 250 ms wake, damaging the dots alone, no
   `text` call, no wake while no busy cell is in view or motion is reduced. Not in `.icons` mode.
+- R54a **Icon-view names on two lines** (Dalil, Finder's). `ui.setIconLabelLines(grid, to: 2, by: points)` lets a name in
+  `.icons` mode take two lines, each `points` wide; one line as wide as the picture is the start. A name wider than its
+  line breaks at the last place UAX #14 allows and that fits (spaces at the line's end need no room), else inside the word
+  after the last whole grapheme that fits; what the second line cannot hold is cut in the middle, the ending kept
+  (`Truncation.middle`'s rule, R7). Each line is centered; a name of one line stands on the first. `points` above the
+  picture's width makes the item that wide, its picture centered over the label, and the items per row follow; selection,
+  hover, a drop's mark, a sweep, a press and the AX frame take the whole item. The drag zone's "icon and text" are the
+  picture and the lines a name fills. `setIconLabelHeight` is the height of both lines, shared evenly. A rename's field
+  covers both, its one line on the first.
 - R55 **A growing column.** At most one visible column with `grow = true` takes the grid's width left over by the
   others (never below its `minWidth`; the grid scrolls sideways when the others fill it). Resizing the window
   resizes it alone; a user drag of its divider turns `grow` off for that column (Finder's name column). Each step

@@ -45,6 +45,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `copyTooLarge` comes instead for more than a million cells.
 - Live tests check that each frame redraws all it changed (`UiStart.damage`), and `UiFuzz` checks the focus and names after
   every step. Both fail as the new `UiFailure.broken`.
+- `ui.setIconLabelLines(grid, to: 2, by: width)` puts icon-view names on two lines, wider than the picture if you like. A
+  name too long for both is cut in the middle of the second, so its ending still shows (asked by Dalil).
 
 ### Changed
 - One rule for who gets a key (spec 019 R21, R22): a ⌘ chord or F-key bound to a command is the command's, except a field's
