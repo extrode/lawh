@@ -349,3 +349,8 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-24 The guide's notes on the API, `docs/guide/api-notes.md`: 29, some done since (1, 2, 4, 14). Next: `--package lawh` for `tools/style` and `tools/l10n` (the guide needs `sed`), a reload for `Grid`, a press on a menu item closes its menu, a field beside a list in a column shrinks to 14 pt.
 - 2026-12-24 Run `scripts/guide-check.sh` in the release gate; chapter 1 tells readers to use `dev` until 0.4 is out.
 - 2026-12-24 Damage: Dalil's `recents: Reveal in Finder` fails L043's check at a right click (handoff `2026-12-24-2300-session-handoff.md`).
+
+- [ ] spec 020: popup button and tall menu in the gallery, both macOS twins and goldens (light, dark, high contrast, Arabic)
+- [ ] spec 020: measure popup opening time and memory per control (R87 to R89)
+- [ ] spec 020: measure AppKit's popup keys in a key window (plan step 16)
+- [ ] spec 020: every menu or popup opening grows memory (strings Bayān 0.5.8 does not free); measure on the native host
