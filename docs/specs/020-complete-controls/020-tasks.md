@@ -38,7 +38,7 @@ and enacts them.
 - [ ] T16 `examples/settings`: a settings page as Dalil's, on `View`. Count its lines beside `settings-screen.byn`
 
 ## Numbers
-- [ ] T17 Vendor CLDR `weekData`, `timeData`, `calendarPreferenceData`, `numberingSystems` and
+- [x] T17 Vendor CLDR `weekData`, `timeData`, `calendarPreferenceData`, `numberingSystems` and
   `main/{en-GB,ar-SA,ar-EG,he}`; `gen-cldr.byn` writes `region-gen.byn`; `Region.of`, `Digits` — R82, R85 —
   `scripts/l10n-check.sh`
 - [ ] T18 `ICalendarWords`; `FakeFormats` answers it for the vendored locales — R83 — `tests/locale-words.test.byn`

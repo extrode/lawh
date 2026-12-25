@@ -46,6 +46,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   pointer rests on the first or last item in view. An app does nothing for it.
 - `ui.setIconLabelLines(grid, to: 2, by: width)` puts icon-view names on two lines, wider than the picture if you like. A
   name too long for both is cut in the middle of the second, so its ending still shows (asked by Dalil).
+- What a locale settles for numbers and dates (spec 020 R82, R85), from CLDR 49: `Region.of(tag)` has the first weekday, the
+  weekend, the 12- or 24-hour clock and the calendar (Umm al-Qura in Saudi Arabia); `Digits.write` and `Digits.read` turn ASCII
+  digits into the locale's, "١٢" in `ar-SA`, and back.
 
 ### Fixed
 - A scrolled list, text area or scroll view whose content gets shorter goes back to what is left. Before, it stayed scrolled

@@ -101,7 +101,7 @@ Decision 008 (`docs/decisions/2026-12-18-008-test-layout.md`) is the rule; in sh
 ## Generated-file checks
 
 Before a merge that touches localization catalogs or `src/kit/locale/`, run `bash scripts/l10n-check.sh`: it fails
-a stale generated file (`cldr-gen.byn`, `l10n-gen.byn`) and any catalog error. `tools/l10n/watch.byn` regenerates
+a stale generated file (`cldr-gen.byn`, `region-gen.byn`, `l10n-gen.byn`) and any catalog error. `tools/l10n/watch.byn` regenerates
 `l10n-gen.byn` on save.
 
 ## Version

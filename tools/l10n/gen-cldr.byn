@@ -1,10 +1,13 @@
 #!/usr/bin/env bayan
-// Generates src/kit/locale/cldr-gen.byn from the vendored CLDR JSON (spec 012, R2, R3, R4, R12).
+// Generates src/kit/locale/cldr-gen.byn and region-gen.byn from the vendored CLDR JSON (spec 012, R2, R3, R4, R12;
+// spec 020, R82, R85).
 //
-// use: bayan run tools/l10n/gen-cldr.byn -- <cldr dir> <out file>
-//      from the repository root, e.g. testdata/cldr/49.0.0 src/kit/locale/cldr-gen.byn.
-// Reads plurals.json, ordinals.json, parentLocales.json and likelySubtags.json. The same files give the same output,
-// byte for byte: nothing in it depends on the clock, the machine or the order of a map (every key is sorted).
+// use: bayan run tools/l10n/gen-cldr.byn -- <cldr dir> <out dir>
+//      from the repository root, e.g. testdata/cldr/49.0.0 src/kit/locale.
+// cldr-gen.byn comes from plurals.json, ordinals.json, parentLocales.json and likelySubtags.json; region-gen.byn from
+// weekData.json, timeData.json, calendarPreferenceData.json, numberingSystems.json and defaultNumberingSystems.json.
+// The same files give the same output, byte for byte: nothing in it depends on the clock, the machine or the order of
+// a map (every key is sorted).
 //
 // Plural rules cannot be a table of closures (Bayān function values in tables, plan "Risks"), so each CLDR rule is
 // compiled to Bayān code: one function per rule set, one `case` per set of languages that share it.
@@ -25,17 +28,21 @@ const string[5] categories = ["zero", "one", "two", "few", "many"]
 /// The most sample values taken from one `a~b` range.
 const i64 maxRange = 20
 
-/// Every string leaf of `v` as `path<TAB>text`, in file order.
+/// Every string leaf of `v` as `path<TAB>text`, in file order; the items of a list are named 0, 1, ….
 void collect(ref List<string> rows, from JsonValue v, at string path) uses alloc {
     switch v {
         case .object(let ms):
             for i in 0..ms.length {
                 collect(ref rows, from: ms[i].value, at: $"{path}/{ms[i].key}")
             }
+        case .list(let items):
+            for i in 0..items.length {
+                collect(ref rows, from: items[i], at: $"{path}/{i}")
+            }
         case .text(let s):
             rows.append($"{path}\t{s}")
         default:
-            panic($"not an object or a string at {path}")
+            panic($"not an object, a list or a string at {path}")
     }
 }
 
@@ -261,6 +268,20 @@ void appendStrings(ref StrBuf sb, from List<string> values) uses alloc {
     sb.append("\n")
 }
 
+/// Appends `values`, numbers as text, as the body of a constant array, wrapped as `appendStrings` does.
+void appendNumbers(ref StrBuf sb, from List<string> values) uses alloc {
+    var width = 0
+    for i in 0..values.length {
+        if width == 0 || width + values[i].length + 2 > 116 {
+            sb.append("\n   ")
+            width = 3
+        }
+        sb.append($" {values[i]},")
+        width = width + values[i].length + 2
+    }
+    sb.append("\n")
+}
+
 /// Panics unless `values` is strictly increasing in byte order.
 void assertSorted(List<string> values, for string name) {
     for i in 1..values.length {
@@ -389,9 +410,161 @@ void appendAccess(ref StrBuf sb) {
     sb.append("            category: cldrCategory(sampleCategories[index]),\n            values: sampleValues[index],\n        }\n    }\n}\n")
 }
 
+/// The text of the row named exactly `path`, or null.
+string? valueAt(List<string> rows, at string path) {
+    for i in 0..rows.length {
+        return after(rows[i], at: "\t") if before(rows[i], at: "\t") == path
+    }
+    return null
+}
+
+/// The number of CLDR's weekday `name`, 0 for Sunday.
+i64 weekdayNumber(string name) {
+    let names = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+    for i in 0..names.length {
+        return i if names[i] == name
+    }
+    panic($"no weekday `{name}`")
+}
+
+/// The calendar of `region`, 0 for the Gregorian and 1 for Umm al-Qura: the first of CLDR's list the kit has.
+i64 calendarOf(string region, from List<string> rows) uses alloc {
+    // CLDR 49 puts Gregorian first for SA; the kit follows macOS, which uses Umm al-Qura there (spec 020 R85).
+    return 1 if region == "SA"
+    for k in 0..16 {
+        let name = valueAt(rows, at: $"{region}/{k}") ?? break
+        return 0 if name == "gregorian"
+        return 1 if name == "islamic-umalqura"
+    }
+    return 0
+}
+
+/// Writes region-gen.byn: the week, clock and calendar of each region and the digits of each locale (spec 020 R82, R85).
+bool writeRegions(string dir, to string target, as string version) uses alloc, fs, console {
+    let week = under(readRows(dir, from: "weekData.json"), at: "/supplemental/weekData")
+    let time = under(readRows(dir, from: "timeData.json"), at: "/supplemental/timeData")
+    let calendars = under(readRows(dir, from: "calendarPreferenceData.json"), at: "/supplemental/calendarPreferenceData")
+    let systems = under(readRows(dir, from: "numberingSystems.json"), at: "/supplemental/numberingSystems")
+    let defaults = under(readRows(dir, from: "defaultNumberingSystems.json"), at: "/supplemental/defaultNumberingSystems")
+    panic("no week, time, calendar or digit data read") if week.length * time.length * calendars.length * systems.length * defaults.length == 0
+
+    // Every region any of the files names. `timeData` also has rows for a language in a region ("fr-CA").
+    var names = List<string>()
+    var hourRows = List<string>()
+    for i in 0..week.length {
+        let path = before(week[i], at: "\t")
+        let kind = before(path, at: "/")
+        let name = after(path, at: "/")
+        names.append(name) if (kind == "firstDay" || kind == "weekendStart" || kind == "weekendEnd") && name.position("-") is null
+    }
+    for i in 0..time.length {
+        let path = before(time[i], at: "\t")
+        continue unless after(path, at: "/") == "_preferred"
+        let name = before(path, at: "/")
+        if name.position("-") is null {
+            names.append(name)
+        } else {
+            hourRows.append($"{name}\t{after(time[i], at: "\t") == "H" ? "1" : "0"}")
+        }
+    }
+    for i in 0..calendars.length {
+        names.append(before(calendars[i], at: "/"))
+    }
+    names.sort()
+    var codes = List<string>()
+    var facts = List<string>()
+    for i in 0..names.length {
+        let name = names[i]
+        continue if i > 0 && names[i - 1] == name
+        let first = valueAt(week, at: $"firstDay/{name}") ?? valueAt(week, at: "firstDay/001") ?? panic("no first weekday for 001")
+        let from = valueAt(week, at: $"weekendStart/{name}") ?? valueAt(week, at: "weekendStart/001") ?? panic("no weekend for 001")
+        let to = valueAt(week, at: $"weekendEnd/{name}") ?? valueAt(week, at: "weekendEnd/001") ?? panic("no weekend for 001")
+        let clock = valueAt(time, at: $"{name}/_preferred") ?? valueAt(time, at: "001/_preferred") ?? panic("no clock for 001")
+        panic($"{name}: the clock is `{clock}`") if clock != "H" && clock != "h"
+        codes.append(name)
+        facts.append($"{weekdayNumber(first)}{weekdayNumber(from)}{weekdayNumber(to)}{clock == "H" ? 1 : 0}{calendarOf(name, from: calendars)}")
+    }
+    hourRows.sort()
+    let hourLocales = column(hourRows, at: 0)
+    assertSorted(codes, for: "regionCodes")
+    assertSorted(hourLocales, for: "regionHourLocales")
+
+    // The locales whose digits are not ASCII, and those that are but share a language with one of them ("ar" beside
+    // "ar-SA"): any other locale has ASCII digits.
+    var languages = List<string>()
+    for i in 0..defaults.length {
+        languages.append(before(before(defaults[i], at: "\t"), at: "-")) if after(defaults[i], at: "\t") != "latn"
+    }
+    var digitRows = List<string>()
+    for i in 0..defaults.length {
+        let name = before(defaults[i], at: "\t")
+        var kept = false
+        for k in 0..languages.length {
+            kept = true if languages[k] == before(name, at: "-")
+        }
+        continue unless kept
+        let system = after(defaults[i], at: "\t")
+        let digits = valueAt(systems, at: $"{system}/_digits") ?? panic($"{system} is not a set of digits")
+        var i64 zero = -1
+        var i64 count = 0
+        for r in digits.runes {
+            zero = i64(r) if zero < 0
+            panic($"the digits of {system} are not in a row") if i64(r) != zero + count
+            count += 1
+        }
+        panic($"{system} has {count} digits") if count != 10
+        digitRows.append($"{name}\t{zero}")
+    }
+    digitRows.sort()
+    let digitLocales = column(digitRows, at: 0)
+    let digitZeros = column(digitRows, at: 1)
+    assertSorted(digitLocales, for: "digitLocales")
+
+    var sb = StrBuf()
+    sb.append($"// Generated by tools/l10n/gen-cldr.byn from the CLDR {version} JSON files weekData.json, timeData.json,\n")
+    sb.append("// calendarPreferenceData.json, numberingSystems.json and defaultNumberingSystems.json (testdata/cldr/README.md).\n")
+    sb.append("// Do not edit; rerun the generator.\n\n")
+    sb.append("/// The regions CLDR has week, clock or calendar data for, sorted; 001 is the world.\n")
+    sb.append($"const string[{codes.length}] regionCodes = [")
+    appendStrings(ref sb, from: codes)
+    sb.append("]\n\n")
+    sb.append("/// For each of `regionCodes` five digits: the first weekday, the weekend's first and last day (0 is Sunday), 1 for\n")
+    sb.append("/// a 24-hour clock, 1 for the Umm al-Qura calendar.\n")
+    sb.append($"const string[{facts.length}] regionFacts = [")
+    appendStrings(ref sb, from: facts)
+    sb.append("]\n\n")
+    sb.append("/// The locales whose clock is not their region's, sorted, and 1 in `regionHours` for a 24-hour one.\n")
+    sb.append($"const string[{hourLocales.length}] regionHourLocales = [")
+    appendStrings(ref sb, from: hourLocales)
+    sb.append("]\n\n")
+    sb.append($"const string[{hourLocales.length}] regionHours = [")
+    appendStrings(ref sb, from: column(hourRows, at: 1))
+    sb.append("]\n\n")
+    sb.append("/// The locales whose digits are not ASCII and the others of their languages, sorted; the rest have ASCII digits.\n")
+    sb.append($"const string[{digitLocales.length}] digitLocales = [")
+    appendStrings(ref sb, from: digitLocales)
+    sb.append("]\n\n")
+    sb.append("/// The code point of the digit zero of each of `digitLocales`; one to nine follow it.\n")
+    sb.append($"const i64[{digitZeros.length}] digitZeros = [")
+    appendNumbers(ref sb, from: digitZeros)
+    sb.append("]\n")
+    return write(sb.finish(), to: target)
+}
+
+/// Writes `text` to `target`; false, saying so, when it cannot.
+bool write(string text, to string target) uses fs, console {
+    Io.writeFile(target, text.bytes) catch {
+        print($"cannot write {target}")
+        return false
+    }
+    print($"{target}: {text.bytes.length} bytes")
+    return true
+}
+
 i32 main(ReadOnlySpan<string> args) {
     let dir = args.length > 0 ? args[0] : "testdata/cldr/49.0.0"
-    let target = args.length > 1 ? args[1] : "src/kit/locale/cldr-gen.byn"
+    let folder = args.length > 1 ? args[1] : "src/kit/locale"
+    let target = $"{folder}/cldr-gen.byn"
     let slash = dir.lastPosition("/") ?? -1
     let version = dir[slash + 1..dir.length]
 
@@ -545,5 +718,6 @@ i32 main(ReadOnlySpan<string> args) {
         return 1
     }
     print($"{target}: {text.bytes.length} bytes, {childRows.length} parents, {likelyFrom.length} likely subtags, {sampleValues.length} sample rows")
+    return 1 if !writeRegions(dir, to: $"{folder}/region-gen.byn", as: version)
     return 0
 }
