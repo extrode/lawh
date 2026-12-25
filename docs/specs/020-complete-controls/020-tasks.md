@@ -18,12 +18,12 @@ and enacts them.
 - [x] T5 Accessibility actions: `AxActs`, `spoken`, the new roles, `LawhAxControlElement`, `ax` events to controls;
   button and checkbox first, then T2 to T4 — R17, R18, law LE — `tests/control-ax-act.test.byn`,
   `src/kit/platform/macos/ax-control.test.byn`
-- [ ] T6 `popup-list.byn`: a list of the kit's own in an overlay, rows for what is in view — R13 — 10,000 items make
-  at most the rows in view plus the overscan
-- [ ] T7 `v.choice(…, as: .popup)` — R23, R24, R27 to R29 — each row of both tables on each `Convention`;
-  press-drag-release
-- [ ] T8 Menus taller than their room scroll — R12 — 200 items in a window 300 high: wheel, arrows, resting at the
-  edge
+- [x] T6 `popup-list.byn`: a list of the kit's own in an overlay, rows for what is in view — R13 — 10,000 items make
+  at most the rows in view plus the overscan — `src/kit/ui/control/popup-list.test.byn`
+- [x] T7 `v.choice(…, as: .popup)` — R23, R24, R27 to R29 — each row of both tables on each `Convention`;
+  press-drag-release — `src/kit/ui/control/popup.test.byn`
+- [x] T8 Menus taller than their room scroll — R12 — 200 items in a window 300 high: wheel, arrows, resting at the
+  edge — `tests/control-menu-scroll.test.byn`
 - [x] T9 Radios and `.tabs` — R22, R25, R26, R29 (AXPress with T5) — `tests/control-choice.test.byn`
 - [ ] T10 `v.menuButton` — R30
 - [ ] T11 `Ui.setDefault`, `setSubmits`, Esc to the focused control first — R57 (the door), R73, R74 — Return and Esc
