@@ -41,7 +41,7 @@ and enacts them.
 - [x] T17 Vendor CLDR `weekData`, `timeData`, `calendarPreferenceData`, `numberingSystems` and
   `main/{en-GB,ar-SA,ar-EG,he}`; `gen-cldr.byn` writes `region-gen.byn`; `Region.of`, `Digits` — R82, R85 —
   `scripts/l10n-check.sh`
-- [ ] T18 `ICalendarWords`; `FakeFormats` answers it for the vendored locales — R83 — `tests/locale-words.test.byn`
+- [x] T18 `ICalendarWords`; `FakeFormats` answers it for the vendored locales — R83 — `tests/locale-words.test.byn`
 - [ ] T19 CoreFoundation behind `IFormats` and `ICalendarWords` on macOS, held by `Ui`; the user's own week, clock and
   calendar — R84, R85 — native test beside `appkit.byn`; the fake stays in headless runs
 - [ ] T20 Hold and repeat — R15 — with a held clock

@@ -49,6 +49,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - What a locale settles for numbers and dates (spec 020 R82, R85), from CLDR 49: `Region.of(tag)` has the first weekday, the
   weekend, the 12- or 24-hour clock and the calendar (Umm al-Qura in Saudi Arabia); `Digits.write` and `Digits.read` turn ASCII
   digits into the locale's, "١٢" in `ar-SA`, and back.
+- `ICalendarWords` takes a locale's dates and times apart (spec 020 R83): the order and marks of a numeric date and of a time,
+  month and weekday names, the long date, day halves, decimal and group marks. `FakeFormats` answers it, and `IFormats`, from
+  CLDR 49 for `en`, `en-GB`, `de`, `ar`, `ar-SA`, `ar-EG` and `he`; `ar-SA` and `ar-EG` text now has their own digits.
 
 ### Fixed
 - A scrolled list, text area or scroll view whose content gets shorter goes back to what is left. Before, it stayed scrolled

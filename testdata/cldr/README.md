@@ -9,5 +9,5 @@ Umm al-Qura calendar names and `en-GB`, `ar-SA`, `ar-EG` and `he` on 2026-12-25 
 locale's `numbers.json` in the npm package `cldr-numbers-full` 49.0.0.
 
 License: Unicode License V3 (SPDX `Unicode-3.0`), in `49.0.0/LICENSE`; the notice must go with copies of the data.
-SHA-256: see `49.0.0/SHA256SUMS`. `tools/l10n/gen-cldr.byn` turns them into `src/kit/locale/cldr-gen.byn` and
-`region-gen.byn`; `scripts/l10n-check.sh` checks that those are fresh.
+SHA-256: see `49.0.0/SHA256SUMS`. `tools/l10n/gen-cldr.byn` turns them into `src/kit/locale/cldr-gen.byn`, `region-gen.byn`
+and `words-gen.byn`; `scripts/l10n-check.sh` checks that those are fresh.
