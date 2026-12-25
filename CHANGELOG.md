@@ -15,8 +15,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Standard controls, the first part (spec 020), with the keys and roles of the user's system, in Arabic too:
   `v.toggle(name, for:)` is a switch, `v.choice(name, from: items, as: .segments, for:)` one of several, also as `.radios`
   and `.tabs`, and `v.choices(name, from: items, for:)` joined buttons that each stay down. `c.picked`, `c.setPicked`,
-  `c.isPicked`, `c.setItems` and `c.setItemEnabled` read and change them; `Ui` has the same calls. Assistive apps can't act
-  on them yet.
+  `c.isPicked`, `c.setItems` and `c.setItemEnabled` read and change them; `Ui` has the same calls.
+- **Assistive apps can press things** on macOS (spec 020 R17): buttons, checkboxes, menu items, switches,
+  segments, radio buttons and tabs take AXPress and do what a click does. A control the app draws says what it takes with
+  `setAccess(node, to: AxCaps { acts: AxActs { step: true, value: true }, spoken: "50%" })` and gets each act as an `ax`
+  event (`press`, `increment`, `decrement`, `menu`, `value` with the text); `spoken` is the value as it is said. `Role`
+  gains `popupButton`, `menuButton`, `stepper`, `searchField`, `dateField`, `disclosure`, `level` and `popover`.
 - A guide to writing a first app, `docs/guide/`, its samples checked by `scripts/guide-check.sh`.
 - **Changing theme while the app runs:** `ui.setSheet(sheet)` swaps the whole look for another one built into the app.
   Typed text, focus and scroll places stay (decision 020).

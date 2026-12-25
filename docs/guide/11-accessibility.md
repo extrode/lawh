@@ -7,6 +7,7 @@ page is what is left to you.
 
 - Every control is in the system's accessibility tree with its kind, name and state, in the user's language. VoiceOver
   reads them. (Windows and Linux are not there yet.)
+- What a click does to a button, checkbox, switch or choice, an assistive app can do too, and your action comes the same.
 - Tab goes through the controls in the order you made them. Space and Return press, arrows move in lists and menus.
 - A dialog keeps the focus inside it and gives it back when it closes.
 - The kit's look follows dark mode, increased contrast and “Reduce motion”.
@@ -40,7 +41,8 @@ v.controls.ui.setName(remove.node, to: Msg.removeBook(book.title))
 - [ ] Color is never the only sign. A row in red also says what is wrong.
 - [ ] Your own colors can be read in light and in dark mode, and in a theme. The kit's classes (`secondary`, `danger`)
   are chosen for this; a color you write yourself is yours to check.
-- [ ] What you draw on a canvas is also said: its name, and with `v.controls.ui.setAccess` its value.
+- [ ] What you draw on a canvas is also said: its name, and with `v.controls.ui.setAccess` its value. If it
+  takes input, give it `acts` there too, and answer the `ax` events they bring.
 - [ ] A hint in a tip says nothing you can't do without.
 
 **What changes**
