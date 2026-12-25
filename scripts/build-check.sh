@@ -46,8 +46,11 @@ for f in $(git ls-files '*main.byn' | grep -Ev '^(tests|docs/guide)/'); do
     { echo '#!/usr/bin/env bayan'; grep -h '^import ' $parts | sort -u; grep -hv '^import ' $parts; } >"$stage/gen.byn"
     src=$stage/gen.byn
   fi
+  # The Windows spikes (spec 022) are all `comptime if Target.os is .windows`: they build for Windows only.
+  target=
+  case $f in tools/windows-spike/*) target=windows-x64 ;; esac
   n=$((n + 1))
-  spawn $n "$f" "$src" "$out/$name"
+  spawn $n "$f" "$src" "$out/$name" $target
 done
 # Everything outside kit.platform.macos must build for the other targets (plan 2026-12-12-007).
 for target in linux-x64 windows-x64; do

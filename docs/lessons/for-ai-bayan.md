@@ -33,8 +33,8 @@ Part of `for-ai.md` (its editing rules apply). Key: →2001 = error BYN2001.
 - Fn values: storing capturing lambda →3223, `dyn` fns →1004, lambda type w/ `fails` →2218, struct w/ fn field isn't sendable (→6017). Take work as a param; never store the closure.
 - Fn type carries no `uses` (→1003); only `suspend` is enforced across one (→6005). Declare `uses suspend` up the whole call chain (→6002 names one fn per build).
 - Pkg capabilities are `[.fs]`: body calling `Io.run` →6004, even in tests/; signature only declaring `uses process` is fine. Never add `.process` (every app inherits it); test process work from driver/.
-- Strings leak: emitted C frees none (old values, `$"…"`, `Utf8.tryDecode`, `List<string>` elements). Never grow a str in a loop (100k-line probe hit 71.5 GB): `StrBuf` or list, join once; per event compare numbers.
-- Other leaks: `let arena = Arena()` never freed (`using let`); nor an owned result passed straight into a call (`f(g())`): `let` it first.
+- Strings leak once stored: `List<string>` elements & strings in a list's structs are never freed, nor `Utf8.tryDecode` results, nor old values (0.5.8 does free locals & returned ones). Nothing rebuilt per frame (AX tree) may make a string. Never grow a str in a loop (100k-line probe hit 71.5 GB): `StrBuf` or list, join once; per event compare numbers.
+- Other leaks: `let arena = Arena()` never freed (`using let`); nor an owned result passed straight into a call (`f(g())`): `let` it first; nor `f(move x)` where `f` borrows: drop the `move`.
 - Missing: `List.insert` (append & swap), `List<u8> == List<u8>` (→2208), `string.split` (walk `.bytes`), channel `tryReceive`/`trySend` (sender bumps an `Arc(Atomic(i64))` count). `string` ≠ `Symbol` (`Symbol.intern`, →2832).
 - Channels copy items both sides (100k strings: 1.2 ms in, 1.9 out); nothing moves out of a `Mutex` (→3002). Big results: `Arc(move value)`, only the handle crosses.
 - Per-OS code: `extern c` blocks in file-level `comptime if Target.os is .macos`; callers' bodies in statement-level one w/ `else` stub on every target (→2902 names `wasm32`). `@link(os:)` alone still emits externs.
