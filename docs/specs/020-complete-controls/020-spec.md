@@ -470,7 +470,8 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   `c.setDefault(dialog, to: button)` gives any dialog one; an empty handle takes it away. A button that destroys
   should not be the default: end with `c.setDefault(sheet, to: Button {})` and class `destructive`.
 - R74 At opening the focus goes to the first field, its text selected; without one, to the accept button (Windows,
-  Linux) or the first control (macOS). Esc, and ⌘. on macOS, do the sheet's action after the kit closed it (019 R4b);
+  Linux) or the first control (macOS). With the default taken away (R73) it goes to Cancel, on every system, so Return
+  or Space can't destroy. Esc, and ⌘. on macOS, do the sheet's action after the kit closed it (019 R4b);
   a held list, draft or search text takes Esc first (R57).
 - R75 Parts: `dialog.sheet`, `body`, `actions`. Role as a dialog's today, AXGroup/AXDialog, with its name: AXSheet is
   for a child window, which this isn't. Says "Rename, dialog". UIA: Window, modal.
