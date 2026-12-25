@@ -31,6 +31,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - `c.setTip(control, to:)` gives a control its tooltip (spec 020 R81). Tips now follow a change of language, even while
   open; on Windows one also shows when the focus comes by keyboard; and a label or item cut with … has its whole text as its
   tip unless the app gave one.
+- **The new controls look as the kit's sheet says** (spec 020 R7 to R9): an app's sheet (`Ui.addSheet`) places and sizes a
+  switch, a choice or a menu button, within the kit's heights and smallest width. Anything else it asks for is dropped and
+  said once on stderr. `c.setCustom(control, to: true)`, or `ui.setCustom`, leaves the look to the app; keys, focus, value
+  and what assistive apps read stay. Buttons, checkboxes and fields, search fields among them, take any rule as before.
 - A menu button (spec 020 R30): `v.menuButton(words, for:)` asks for its menu at the press, so one press, a drag and letting
   go over an item runs it; Space, Return, ↓ and ⌥↓ do the same, and assistive apps get AXShowMenu. The action opens the menu
   with `v.beginMenu(from:)`.
