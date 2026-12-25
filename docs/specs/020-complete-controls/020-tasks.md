@@ -22,8 +22,8 @@ and enacts them.
   at most the rows in view plus the overscan
 - [ ] T7 `v.choice(…, as: .popup)` — R23, R24, R27 to R29 — each row of both tables on each `Convention`;
   press-drag-release
-- [ ] T8 Menus taller than their room scroll — R12 — 200 items in a window 300 high: wheel, arrows, resting at the
-  edge
+- [x] T8 Menus taller than their room scroll — R12 — 200 items in a window 300 high: wheel, arrows, resting at the
+  edge — `tests/control-menu-scroll.test.byn`
 - [x] T9 Radios and `.tabs` — R22, R25, R26, R29 (AXPress with T5) — `tests/control-choice.test.byn`
 - [ ] T10 `v.menuButton` — R30
 - [ ] T11 `Ui.setDefault`, `setSubmits`, Esc to the focused control first — R57 (the door), R73, R74 — Return and Esc

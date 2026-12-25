@@ -21,6 +21,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `setAccess(node, to: AxCaps { acts: AxActs { step: true, value: true }, spoken: "50%" })` and gets each act as an `ax`
   event (`press`, `increment`, `decrement`, `menu`, `value` with the text); `spoken` is the value as it is said. `Role`
   gains `popupButton`, `menuButton`, `stepper`, `searchField`, `dateField`, `disclosure`, `level` and `popover`.
+- Drawn menus taller than their room scroll (spec 020 R12): by the wheel, by the keys that move the highlight, and while the
+  pointer rests on the first or last item in view. An app does nothing for it.
 - A guide to writing a first app, `docs/guide/`, its samples checked by `scripts/guide-check.sh`.
 - **Changing theme while the app runs:** `ui.setSheet(sheet)` swaps the whole look for another one built into the app.
   Typed text, focus and scroll places stay (decision 020).
