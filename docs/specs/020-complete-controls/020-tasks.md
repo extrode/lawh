@@ -42,7 +42,7 @@ and enacts them.
   `main/{en-GB,ar-SA,ar-EG,he}`; `gen-cldr.byn` writes `region-gen.byn`; `Region.of`, `Digits` — R82, R85 —
   `scripts/l10n-check.sh`
 - [x] T18 `ICalendarWords`; `FakeFormats` answers it for the vendored locales — R83 — `tests/locale-words.test.byn`
-- [ ] T19 CoreFoundation behind `IFormats` and `ICalendarWords` on macOS, held by `Ui`; the user's own week, clock and
+- [x] T19 CoreFoundation behind `IFormats` and `ICalendarWords` on macOS, held by `Ui`; the user's own week, clock and
   calendar — R84, R85 — native test beside `appkit.byn`; the fake stays in headless runs
 - [ ] T20 Hold and repeat — R15 — with a held clock
 - [ ] T21 `v.number` — R49 to R54, R16, laws LA to LC for numbers — `tests/control-number.test.byn`

@@ -49,6 +49,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - What a locale settles for numbers and dates (spec 020 R82, R85), from CLDR 49: `Region.of(tag)` has the first weekday, the
   weekend, the 12- or 24-hour clock and the calendar (Umm al-Qura in Saudi Arabia); `Digits.write` and `Digits.read` turn ASCII
   digits into the locale's, "١٢" in `ar-SA`, and back.
+- **On macOS, numbers in an app's texts are written by the system** (spec 020 R84, R85), in any locale and with the digits,
+  week, clock and calendar the user chose in System Settings; they are read again when the language or region changes. `Ui.formats`
+  holds them, `ui.setFormats` gives others, and `Platform.formats()` now returns `LocaleFormats`, never null. Headless and
+  driven runs, and other systems, keep the CLDR tables. `Catalogs.resolve` takes the formats as an optional `by:`.
 - `ICalendarWords` takes a locale's dates and times apart (spec 020 R83): the order and marks of a numeric date and of a time,
   month and weekday names, the long date, day halves, decimal and group marks. `FakeFormats` answers it, and `IFormats`, from
   CLDR 49 for `en`, `en-GB`, `de`, `ar`, `ar-SA`, `ar-EG` and `he`; `ar-SA` and `ar-EG` text now has their own digits.

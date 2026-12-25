@@ -1,0 +1,615 @@
+/// kit.platform.macos formats (spec 020, R84, R85): numbers, dates and times as CoreFoundation writes them, for any
+/// locale, with the settings the user chose in System Settings where a tag names the user's own locale or region.
+///
+/// Nothing is made before a call needs it; each formatter is then kept until the host gives new formats, which it does
+/// after a change of language or region (`Platform.formats`).
+
+import kit.locale
+
+comptime if Target.os is .macos {
+    @link(framework: "Foundation")
+    extern c {
+        // CFLocale.h
+        c_void* CFLocaleCopyCurrent()
+        c_void* CFLocaleGetIdentifier(c_void* locale)
+        c_void*? CFLocaleGetValue(c_void* locale, c_void* key)
+        c_void* kCFLocaleCalendar
+        c_void* kCFLocaleCalendarIdentifier
+        // CFCalendar.h
+        c_long CFCalendarGetFirstWeekday(c_void* calendar)
+        // CFTimeZone.h, CFDate.h
+        c_void*? CFTimeZoneCreateWithTimeIntervalFromGMT(c_void*? alloc, c_double seconds)
+        c_void*? CFDateCreate(c_void*? alloc, c_double at)
+        // CFDateFormatter.h
+        c_void*? CFDateFormatterCreate(c_void*? alloc, c_void* locale, c_long dateStyle, c_long timeStyle)
+        c_void*? CFDateFormatterCreateDateFormatFromTemplate(c_void*? alloc, c_void* skeleton, c_ulong options, c_void* locale)
+        void CFDateFormatterSetFormat(c_void* formatter, c_void* format)
+        c_void*? CFDateFormatterCreateStringWithAbsoluteTime(c_void*? alloc, c_void* formatter, c_double at)
+        void CFDateFormatterSetProperty(c_void* formatter, c_void* key, c_void* value)
+        c_void*? CFDateFormatterCopyProperty(c_void* formatter, c_void* key)
+        c_void* kCFDateFormatterTimeZone
+        c_void* kCFDateFormatterGregorianStartDate
+        c_void* kCFDateFormatterAMSymbol
+        c_void* kCFDateFormatterPMSymbol
+        c_void* kCFDateFormatterStandaloneMonthSymbols
+        c_void* kCFDateFormatterStandaloneWeekdaySymbols
+        c_void* kCFDateFormatterVeryShortStandaloneWeekdaySymbols
+        // CFNumberFormatter.h
+        c_void*? CFNumberFormatterCreate(c_void*? alloc, c_void* locale, c_long style)
+        void CFNumberFormatterSetProperty(c_void* formatter, c_void* key, c_void* value)
+        c_void*? CFNumberFormatterCopyProperty(c_void* formatter, c_void* key)
+        c_void*? CFNumberFormatterCreateStringWithNumber(c_void*? alloc, c_void* formatter, c_void* number)
+        c_void* kCFNumberFormatterMinFractionDigits
+        c_void* kCFNumberFormatterCurrencyCode
+        c_void* kCFNumberFormatterDecimalSeparator
+        c_void* kCFNumberFormatterGroupingSeparator
+        @cName("objc_msgSend") void formatsSetObj(c_void* receiver, c_void* selector, c_void* value, c_void* key)
+        @cName("objc_msgSend") c_void*? formatsObj(c_void* receiver, c_void* selector, c_void* value)
+    }
+}
+
+// CFDateFormatterStyle, CFNumberFormatterStyle and kCFNumberSInt64Type.
+const i64 formatsNone = 0
+const i64 formatsLong = 3
+const i64 formatsFull = 4
+const i64 formatsDecimal = 1
+const i64 formatsCurrency = 2
+const i64 formatsInteger = 4
+
+/// The seconds of a day.
+const f64 formatsDaySeconds = 86400.0
+
+/// A text a formatter holds.
+enum FormatsSymbol {
+    month
+    weekday
+    narrowDay
+    morning
+    afternoon
+    decimal
+    group
+}
+
+/// `IFormats` and `ICalendarWords` from CoreFoundation. `user` is the CFLocale with the user's settings and `kept` an
+/// NSMutableDictionary of the formatters made so far; both are owned.
+struct unique NativeFormats : IFormats, ICalendarWords {
+    i64 user
+    i64 kept
+
+    /// The formats of the user's settings as they are now.
+    static LocaleFormats current() uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the copied locale is released once both formats hold it" {
+                let user = CFLocaleCopyCurrent()
+                let made = NativeFormats.pair(bitcast<i64>(user))
+                CFRelease(user)
+                return made
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// The formats for a user whose settings are those of the CFLocale `user`.
+    static LocaleFormats pair(i64 user) uses alloc {
+        let Owned<dyn IFormats> numbers = Owned<NativeFormats>(NativeFormats.make(user))
+        let Owned<dyn ICalendarWords> words = Owned<NativeFormats>(NativeFormats.make(user))
+        return LocaleFormats { numbers: move numbers, words: move words }
+    }
+
+    static NativeFormats make(i64 user) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "user is a live CFLocale; dispose gives the retain back" {
+                let _ = CFRetain(bitcast<c_void*>(user))
+            }
+            return NativeFormats { user: user, kept: nativeDictionary() }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    public void dispose(move this) {
+        comptime if Target.os is .macos {
+            unsafe because "both were retained or made by make" {
+                CFRelease(bitcast<c_void*>(user))
+                CFRelease(bitcast<c_void*>(kept))
+            }
+        }
+    }
+
+    // ---- what is kept ----
+
+    /// The object kept under `key` (borrowed from `kept`), 0 when none is.
+    i64 find(string key) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "kept is a live dictionary; the key is released here" {
+                let k = bitcast<c_void*>(nativeString(key))
+                let found = CFDictionaryGetValue(bitcast<c_void*>(kept), k)
+                CFRelease(k)
+                if let object = found {
+                    return bitcast<i64>(object)
+                }
+                return 0
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Keeps `object` under `key` and gives up the caller's hold on it; the object, borrowed from `kept`.
+    i64 keep(i64 object, at string key) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the dictionary copies the key and retains the object; the caller's references are released here" {
+                let k = bitcast<c_void*>(nativeString(key))
+                formatsSetObj(bitcast<c_void*>(kept), sel_registerName(c"setObject:forKey:"), bitcast<c_void*>(object), k)
+                CFRelease(k)
+                CFRelease(bitcast<c_void*>(object))
+            }
+            return object
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    // ---- locales ----
+
+    /// The identifier of the user's locale ("ar_SA@calendar=gregorian").
+    string userName() uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the identifier is borrowed from the live locale" {
+                return nativeText(bitcast<i64>(CFLocaleGetIdentifier(bitcast<c_void*>(user))))
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// Whether `tag` names the user's own locale: the same language, script and region.
+    bool isUsers(string tag) uses alloc {
+        let own = LocaleTag.parse(formatsTag(userName())).maximized()
+        let asked = LocaleTag.parse(tag).maximized()
+        return asked.region == own.region && asked.language == own.language && asked.script == own.script
+    }
+
+    /// Whether `tag` names the region the user lives in, whatever its language.
+    bool isUsersRegion(string tag) uses alloc {
+        return LocaleTag.parse(tag).maximized().region == LocaleTag.parse(formatsTag(userName())).maximized().region
+    }
+
+    /// The CFLocale of `tag`: the user's own, settings and all, where it names that one.
+    i64 locale(string tag) uses alloc {
+        return user if isUsers(tag)
+        return named(formatsId(tag))
+    }
+
+    /// The CFLocale of `tag` with dates in the calendar `kind`, keeping the digits the user chose.
+    i64 dated(string tag, for CalendarKind kind) uses alloc {
+        let calendar = kind == .ummAlQura ? "islamic-umalqura" : "gregorian"
+        let digits = isUsers(tag) ? formatsKeyword(userName(), at: "numbers") : ""
+        return named($"{formatsId(tag)}@calendar={calendar}{digits == "" ? "" : $";numbers={digits}"}")
+    }
+
+    /// The CFLocale with identifier `id`.
+    i64 named(string id) uses alloc {
+        let key = $"locale {id}"
+        let found = find(key)
+        return found if found != 0
+        comptime if Target.os is .macos {
+            unsafe because "keep takes the new locale; its name is released here" {
+                let name = bitcast<c_void*>(nativeString(id))
+                let made = CFLocaleCreate(null, name) ?? panic("kit.platform: no CFLocale")
+                CFRelease(name)
+                return keep(bitcast<i64>(made), at: key)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    // ---- date formatters ----
+
+    /// The formatter of `tag`'s dates in the calendar `kind`: `style`, or the pattern `pattern` when there is one. It
+    /// reads times as UTC and counts Gregorian days before 1582 as after it, as `CalendarDate` does.
+    i64 dateFormatter(string tag, for CalendarKind kind, as i64 style, by string pattern) uses alloc {
+        let key = $"date {tag} {kind == .ummAlQura ? "hijri" : "gregorian"} {style} {pattern}"
+        let found = find(key)
+        return found if found != 0
+        comptime if Target.os is .macos {
+            unsafe because "keep takes the new formatter, which retains the objects set on it; they are released here" {
+                let made = CFDateFormatterCreate(null, bitcast<c_void*>(dated(tag, for: kind)), c_long(style), c_long(formatsNone)) ?? panic("kit.platform: no CFDateFormatter")
+                if let zone = CFTimeZoneCreateWithTimeIntervalFromGMT(null, 0.0) {
+                    CFDateFormatterSetProperty(made, kCFDateFormatterTimeZone, zone)
+                    CFRelease(zone)
+                }
+                if kind == .gregorian {
+                    if let start = CFDateCreate(null, c_double(formatsSeconds(CalendarDate { year: 1, month: 1, day: 1 }))) {
+                        CFDateFormatterSetProperty(made, kCFDateFormatterGregorianStartDate, start)
+                        CFRelease(start)
+                    }
+                }
+                if pattern != "" {
+                    let format = bitcast<c_void*>(nativeString(pattern))
+                    CFDateFormatterSetFormat(made, format)
+                    CFRelease(format)
+                }
+                return keep(bitcast<i64>(made), at: key)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// What `formatter` writes for the time `at`, in seconds since 2001 (CFAbsoluteTime).
+    string writeTime(i64 formatter, at f64 at) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "formatter is live; the new string is released here" {
+                let made = CFDateFormatterCreateStringWithAbsoluteTime(null, bitcast<c_void*>(formatter), c_double(at)) ?? return ""
+                let text = nativeText(bitcast<i64>(made))
+                CFRelease(made)
+                return text
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// The pattern `locale` has for the fields of `skeleton` ("yMd").
+    string pattern(string skeleton, for i64 locale) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "locale is live; the strings made here are released here" {
+                let fields = bitcast<c_void*>(nativeString(skeleton))
+                let made = CFDateFormatterCreateDateFormatFromTemplate(null, fields, c_ulong(0), bitcast<c_void*>(locale))
+                CFRelease(fields)
+                let format = made ?? return ""
+                let text = nativeText(bitcast<i64>(format))
+                CFRelease(format)
+                return text
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// The pattern of `tag`'s time, with `seconds` or without, on the 12- or 24-hour clock `region` settles.
+    string clock(string tag, bool seconds) uses alloc {
+        let hours = region(tag).is24Hour ? "Hmm" : "hmma"
+        return pattern($"{hours}{seconds ? "ss" : ""}", for: dated(tag, for: .gregorian))
+    }
+
+    // ---- number formatters ----
+
+    /// The formatter of `tag`'s numbers with `least` fraction digits or more; of amounts in `code` when there is one,
+    /// with the fraction digits the currency has.
+    i64 numberFormatter(string tag, by i64 least, as string code) uses alloc {
+        let key = $"number {tag} {least} {code}"
+        let found = find(key)
+        return found if found != 0
+        comptime if Target.os is .macos {
+            unsafe because "keep takes the new formatter, which retains the objects set on it; they are released here" {
+                let made = CFNumberFormatterCreate(null, bitcast<c_void*>(locale(tag)), c_long(code == "" ? formatsDecimal : formatsCurrency)) ?? panic("kit.platform: no CFNumberFormatter")
+                if code != "" {
+                    let name = bitcast<c_void*>(nativeString(code))
+                    CFNumberFormatterSetProperty(made, kCFNumberFormatterCurrencyCode, name)
+                    CFRelease(name)
+                }
+                if least > 0 {
+                    let digits = bitcast<c_void*>(formatsNumber(least))
+                    CFNumberFormatterSetProperty(made, kCFNumberFormatterMinFractionDigits, digits)
+                    CFRelease(digits)
+                }
+                return keep(bitcast<i64>(made), at: key)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// What `formatter` writes for the decimal `text`, every digit of it.
+    string writeDecimal(i64 formatter, for string text) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the decimal number is autoreleased into the pool popped here; the strings are released here" {
+                let pool = objc_autoreleasePoolPush()
+                let digits = bitcast<c_void*>(nativeString(text))
+                var shown = ""
+                // NSDecimalNumber is an NSNumber, which is a CFNumber.
+                if let number = formatsObj(objc_getClass(c"NSDecimalNumber"), sel_registerName(c"decimalNumberWithString:"), digits) {
+                    if let made = CFNumberFormatterCreateStringWithNumber(null, bitcast<c_void*>(formatter), number) {
+                        shown = nativeText(bitcast<i64>(made))
+                        CFRelease(made)
+                    }
+                }
+                CFRelease(digits)
+                objc_autoreleasePoolPop(pool)
+                return shown
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// The text `formatter` holds for `kind`; of a list of names the one at `at`.
+    string symbol(FormatsSymbol kind, from i64 formatter, at i64 at = 0) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "formatter is live and of the kind the symbol belongs to; the copied property is released here" {
+                let f = bitcast<c_void*>(formatter)
+                var c_void*? copied = null
+                switch kind {
+                    case .month: copied = CFDateFormatterCopyProperty(f, kCFDateFormatterStandaloneMonthSymbols)
+                    case .weekday: copied = CFDateFormatterCopyProperty(f, kCFDateFormatterStandaloneWeekdaySymbols)
+                    case .narrowDay: copied = CFDateFormatterCopyProperty(f, kCFDateFormatterVeryShortStandaloneWeekdaySymbols)
+                    case .morning: copied = CFDateFormatterCopyProperty(f, kCFDateFormatterAMSymbol)
+                    case .afternoon: copied = CFDateFormatterCopyProperty(f, kCFDateFormatterPMSymbol)
+                    case .decimal: copied = CFNumberFormatterCopyProperty(f, kCFNumberFormatterDecimalSeparator)
+                    case .group: copied = CFNumberFormatterCopyProperty(f, kCFNumberFormatterGroupingSeparator)
+                }
+                let value = copied ?? return ""
+                let isList = kind == .month || kind == .weekday || kind == .narrowDay
+                let text = isList ? CFArrayGetValueAtIndex(value, c_long(at)) : value
+                let shown = nativeText(bitcast<i64>(text))
+                CFRelease(value)
+                return shown
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    // ---- IFormats ----
+
+    public string number(string tag, for i64 value) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the number and the new string are released here" {
+                let n = bitcast<c_void*>(formatsNumber(value))
+                var shown = ""
+                if let made = CFNumberFormatterCreateStringWithNumber(null, bitcast<c_void*>(numberFormatter(tag, by: 0, as: "")), n) {
+                    shown = nativeText(bitcast<i64>(made))
+                    CFRelease(made)
+                }
+                CFRelease(n)
+                return shown
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    public string numberDecimal(string tag, for string value) uses alloc {
+        var digits = 0
+        var past = false
+        for r in value.runes {
+            digits += 1 if past
+            past = true if r == '.'
+        }
+        return writeDecimal(numberFormatter(tag, by: digits < 3 ? digits : 3, as: ""), for: value)
+    }
+
+    public string currency(string tag, for string amount, as string code) uses alloc {
+        return writeDecimal(numberFormatter(tag, by: 0, as: code), for: amount)
+    }
+
+    public string date(string tag, for CalendarDate day, as DateStyle style) uses alloc {
+        let written = style == .numeric ? pattern("yMd", for: dated(tag, for: .gregorian)) : ""
+        return writeTime(dateFormatter(tag, for: .gregorian, as: formatsLong, by: written), at: formatsSeconds(day))
+    }
+
+    public string time(string tag, at i64 hour, by i64 minute) uses alloc {
+        let day = CalendarDate { year: 2001, month: 1, day: 1 }
+        let at = formatsSeconds(day) + f64(hour * 3600 + minute * 60) - formatsDaySeconds / 2.0
+        return writeTime(dateFormatter(tag, for: .gregorian, as: formatsNone, by: clock(tag, seconds: false)), at: at)
+    }
+
+    public bool uses24Hour(string tag) uses alloc => region(tag).is24Hour
+
+    /// macOS has a public formatter for "and" lists only: an "or" list comes from the tables of `FakeFormats`.
+    public string list(string tag, for List<string> items, as ListKind kind) uses alloc {
+        return "" if items.length == 0
+        return FakeFormats.table().list(tag, for: items, as: kind) if kind == .disjunction
+        comptime if Target.os is .macos {
+            unsafe because "the array and the formatter are released here; what they give is autoreleased into the pool" {
+                let pool = objc_autoreleasePoolPush()
+                let all = send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array"))
+                for item in items {
+                    let text = bitcast<c_void*>(nativeString(item))
+                    callObj(all, sel_registerName(c"addObject:"), text)
+                    CFRelease(text)
+                }
+                let formatter = bitcast<c_void*>(namedFormatter("NSListFormatter", for: tag))
+                var shown = ""
+                if let made = formatsObj(formatter, sel_registerName(c"stringFromItems:"), all) {
+                    shown = nativeText(bitcast<i64>(made))
+                }
+                objc_autoreleasePoolPop(pool)
+                return shown
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    public string relativeTime(string tag, for i64 amount, as RelativeUnit unit) uses alloc {
+        comptime if Target.os is .macos {
+            unsafe because "the components are released here; the text is autoreleased into the pool popped here" {
+                let pool = objc_autoreleasePoolPush()
+                let parts = send0(send0(objc_getClass(c"NSDateComponents"), sel_registerName(c"alloc")), sel_registerName(c"init"))
+                let field = unit == .day ? sel_registerName(c"setDay:") : unit == .hour ? sel_registerName(c"setHour:") : sel_registerName(c"setMinute:")
+                callLong(parts, field, c_long(amount))
+                let formatter = bitcast<c_void*>(namedFormatter("NSRelativeDateTimeFormatter", for: tag))
+                var shown = ""
+                if let made = formatsObj(formatter, sel_registerName(c"localizedStringFromDateComponents:"), parts) {
+                    shown = nativeText(bitcast<i64>(made))
+                }
+                CFRelease(parts)
+                objc_autoreleasePoolPop(pool)
+                return shown
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// The Foundation formatter of class `name` for `tag`: these two have no CoreFoundation call.
+    i64 namedFormatter(string name, for string tag) uses alloc {
+        let key = $"{name} {tag}"
+        let found = find(key)
+        return found if found != 0
+        comptime if Target.os is .macos {
+            unsafe because "keep takes the new formatter, which retains or copies the locale" {
+                let cls = name == "NSListFormatter" ? objc_getClass(c"NSListFormatter") : objc_getClass(c"NSRelativeDateTimeFormatter")
+                let made = send0(send0(cls, sel_registerName(c"alloc")), sel_registerName(c"init"))
+                callObj(made, sel_registerName(c"setLocale:"), bitcast<c_void*>(locale(tag)))
+                return keep(bitcast<i64>(made), at: key)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    // ---- ICalendarWords ----
+
+    public List<DatePiece> dateOrder(string tag, for CalendarKind kind) uses alloc {
+        let own = dated(tag, for: kind)
+        var shown = pattern("yMd", for: own)
+        // Some locales spell the month of a Hijri date unless the era is asked for by name.
+        shown = pattern("GyMd", for: own) if shown.contains("MMM")
+        return DatePiece.split(formatsNoEra(shown))
+    }
+
+    public List<DatePiece> timeOrder(string tag, bool seconds) uses alloc => DatePiece.split(clock(tag, seconds: seconds))
+
+    public string monthName(string tag, at i64 month, for CalendarKind kind) uses alloc {
+        return symbol(.month, from: dateFormatter(tag, for: kind, as: formatsLong, by: ""), at: month - 1)
+    }
+
+    public string weekdayName(string tag, at i64 weekday, bool narrow) uses alloc {
+        return symbol(narrow ? .narrowDay : .weekday, from: dateFormatter(tag, for: .gregorian, as: formatsLong, by: ""), at: weekday)
+    }
+
+    public string longDate(string tag, for CalendarDate day, as CalendarKind kind) uses alloc {
+        return writeTime(dateFormatter(tag, for: kind, as: formatsFull, by: ""), at: formatsSeconds(day))
+    }
+
+    public string dayPeriod(string tag, bool isAfternoon) uses alloc {
+        return symbol(isAfternoon ? .afternoon : .morning, from: dateFormatter(tag, for: .gregorian, as: formatsLong, by: ""))
+    }
+
+    public string decimalMark(string tag) uses alloc => symbol(.decimal, from: numberFormatter(tag, by: 0, as: ""))
+
+    public string groupMark(string tag) uses alloc => symbol(.group, from: numberFormatter(tag, by: 0, as: ""))
+
+    public Region region(string tag) uses alloc {
+        var r = Region.of(tag)
+        let own = isUsersRegion(tag)
+        let from = own ? user : locale(tag)
+        r.is24Hour = formatsHours24(pattern("j", for: from))
+        return r if !own
+        comptime if Target.os is .macos {
+            unsafe because "both values are borrowed from the live locale" {
+                if let calendar = CFLocaleGetValue(bitcast<c_void*>(user), kCFLocaleCalendar) {
+                    r.firstWeekday = i64(CFCalendarGetFirstWeekday(calendar)) - 1
+                }
+                if let name = CFLocaleGetValue(bitcast<c_void*>(user), kCFLocaleCalendarIdentifier) {
+                    r.calendar = nativeText(bitcast<i64>(name)) == "islamic-umalqura" ? .ummAlQura : .gregorian
+                }
+            }
+        }
+        return r
+    }
+}
+
+/// The language tag of the CFLocale identifier `id`: "ar_SA@calendar=gregorian" is "ar-SA". A region set apart from
+/// the language ("en_US@rg=sazzzz") is the region.
+string formatsTag(string id) uses alloc {
+    let own = formatsKeyword(id, at: "rg")
+    var tag = StrBuf(capacity: id.length)
+    for r in id.runes {
+        break if r == '@'
+        tag.append(r == '_' ? '-' : r)
+    }
+    let base = tag.finish().copy()
+    return base if own.length < 2
+    let t = LocaleTag.parse(base)
+    let region = Utf8.tryDecode(own.bytes[0..2]) ?? ""
+    return LocaleTag { language: t.language, script: t.script, region: LocaleTag.parse($"und-{region}").region, variants: "", reason: "" }.text()
+}
+
+/// The CFLocale identifier of the language tag `tag`.
+string formatsId(string tag) uses alloc {
+    var id = StrBuf(capacity: tag.length)
+    for r in tag.runes {
+        id.append(r == '-' ? '_' : r)
+    }
+    return id.finish().copy()
+}
+
+/// The value of the keyword `name` in the CFLocale identifier `id`, "" when it has none.
+string formatsKeyword(string id, at string name) uses alloc {
+    var key = StrBuf(capacity: id.length)
+    var value = StrBuf(capacity: id.length)
+    var part = 0
+    for r in id.runes {
+        if r == '@' || r == ';' {
+            break if part == 2 && key.finish() == name
+            key = StrBuf(capacity: id.length)
+            value = StrBuf(capacity: id.length)
+            part = 1
+        } else if r == '=' && part == 1 {
+            part = 2
+        } else if part == 1 {
+            key.append(r)
+        } else if part == 2 {
+            value.append(r)
+        }
+    }
+    return part == 2 && key.finish() == name ? value.finish().copy() : ""
+}
+
+/// Noon UTC of the Gregorian `day` in seconds since 2001-01-01 (CFAbsoluteTime).
+f64 formatsSeconds(CalendarDate day) {
+    let y = day.month < 3 ? day.year - 1 : day.year
+    let m = day.month < 3 ? day.month + 9 : day.month - 3
+    // Days since 0000-03-01; 2001-01-01 is day 730791.
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day.day - 1
+    return f64(days - 730791) * formatsDaySeconds + formatsDaySeconds / 2.0
+}
+
+/// `n` as a new CFNumber (released by the caller).
+i64 formatsNumber(i64 n) uses alloc {
+    comptime if Target.os is .macos {
+        var held = List<c_long>()
+        held.append(c_long(n))
+        unsafe because "CFNumberCreate copies the value" {
+            return bitcast<i64>(CFNumberCreate(null, c_long(formatsInteger), held.span.pointer) ?? panic("kit.platform: no CFNumber"))
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// The date pattern `pattern` without its era and the space that sets it apart.
+string formatsNoEra(string pattern) uses alloc {
+    var kept = StrBuf(capacity: pattern.length)
+    var gap = false
+    var started = false
+    for r in pattern.runes {
+        continue if r == 'G'
+        if r == ' ' {
+            gap = started
+            continue
+        }
+        kept.append(' ') if gap
+        gap = false
+        started = true
+        kept.append(r)
+    }
+    return kept.finish().copy()
+}
+
+/// Whether the hour in the time pattern `pattern` is a 24-hour one; what stands in quotes is text.
+bool formatsHours24(string pattern) {
+    var quoted = false
+    for r in pattern.runes {
+        quoted = !quoted if r == '\''
+        return true if !quoted && (r == 'H' || r == 'k')
+    }
+    return false
+}
