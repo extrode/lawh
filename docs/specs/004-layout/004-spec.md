@@ -94,8 +94,9 @@ it gives every node a physical rectangle, redoing only what changed.
 
 - R6 Layout has two passes: measure (a node's size for a given probe) and arrange (its position inside its parent).
   The measure cache key is (available inline, available block, mode), where mode is definite, at-most, min-content
-  or max-content; each node keeps 2 to 4 slots (the plan picks the number). A node is measured at most once per
-  distinct key per frame.
+  or max-content; each node keeps 2 to 4 slots (the plan picks the number). A node also keeps its
+  min-content and max-content widths until something in it changes, and a key leaves out what can't change the answer. So the
+  measures of a layout grow with the number of nodes, not with how deep they sit: at most 8 per node at any depth.
 - R7 Box sizing is border-box always: `inline-size` includes padding and border. Margins of neighbours add; they never
   collapse.
 - R8 `display: block` stacks children along the block axis, each as wide as the container's content box minus its

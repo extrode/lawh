@@ -385,6 +385,12 @@ const i64 cfNumberLong = 10
 /// NSAccessibilityConstants.h `NSAccessibilityPriorityHigh`.
 const i64 priorityHigh = 90
 
+/// How long a caret shows and hides, in seconds; 0 steady.
+struct NativeBlink {
+    f64 on
+    f64 off
+}
+
 /// One shaped glyph before the runs are put in visual order: its position in the line, as CoreText gives it.
 struct NativeGlyph {
     f64 x
@@ -425,7 +431,9 @@ struct NativeHost : IPlatformHost {
     i64 app = 0
     public i64 window = 0
     i64 layer = 0
+    /// The bitmap context drawn with: a window's changes with each frame (`surfaces`), a snapshot's with its size.
     i64 ctx = 0
+    WindowSurfaces surfaces
     /// A `CGContextSaveGState` for a clip is still open on `ctx`.
     bool clipped = false
     f64 width = 0.0
@@ -631,7 +639,7 @@ struct NativeHost : IPlatformHost {
     i64 asciiLayout = 0
 
     static NativeHost none() uses alloc {
-        return NativeHost { fonts: List<i64>(), uiSizes: List<f64>(), uiFamilies: List<string>(), uiFonts: List<i64>(), replies: List<PlatformEvent>(), script: List<string>(), said: List<string>(), overLanguages: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
+        return NativeHost { surfaces: WindowSurfaces.none(), fonts: List<i64>(), uiSizes: List<f64>(), uiFamilies: List<string>(), uiFonts: List<i64>(), replies: List<PlatformEvent>(), script: List<string>(), said: List<string>(), overLanguages: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
     }
 
     /// `key`'s character on the current ASCII-capable layout (`NativeKey.ascii`), shifted when `key` is. The source's
@@ -787,6 +795,8 @@ struct NativeHost : IPlatformHost {
             }
             releaseCloser()
             releaseBoard()
+            surfaces.release()
+            ctx = 0
             releaseFonts()
             releaseTexts()
         } else {
@@ -1026,10 +1036,13 @@ struct NativeHost : IPlatformHost {
         comptime if Target.os is .macos {
             width = newWidth
             height = newHeight
-            // At least one pixel each way: a window can be dragged to no content height, and CoreGraphics has no empty
-            // bitmap.
-            let pw = c_size(u64(newWidth * scale + 0.5 < 1.0 ? 1.0 : newWidth * scale + 0.5))
-            let ph = c_size(u64(newHeight * scale + 0.5 < 1.0 ? 1.0 : newHeight * scale + 0.5))
+            let pw = c_size(u64(pixels(newWidth)))
+            let ph = c_size(u64(pixels(newHeight)))
+            wholePixels = f64(u64(pw)) == newWidth * scale && f64(u64(ph)) == newHeight * scale
+            fresh = true
+            holding = false
+            // A window's next frame makes its own (`turn`).
+            return if layer != 0
             unsafe because "the old context is released once; the new one is owned here until the next resize" {
                 CGContextRelease(bitcast<c_void*>(ctx)) if ctx != 0
                 clipped = false
@@ -1040,22 +1053,32 @@ struct NativeHost : IPlatformHost {
                 CGContextScaleCTM(made, c_double(scale), c_double(0.0 - scale))
                 ctx = bitcast<i64>(made)
             }
-            wholePixels = f64(u64(pw)) == newWidth * scale && f64(u64(ph)) == newHeight * scale
-            fresh = true
-            holding = false
         } else {
             panic("kit.platform.macos: macOS only")
         }
     }
 
+    /// `points` in whole pixels. At least one: a window can be dragged to no content height, and CoreGraphics has no empty
+    /// bitmap.
+    i64 pixels(f64 points) => points * scale + 0.5 < 1.0 ? 1 : i64(points * scale + 0.5)
+
+    /// A window's frame starts: `ctx` is a bitmap nothing shows, holding the last frame when `keeping`.
+    void turn(ref this, bool keeping) uses alloc {
+        return if layer == 0
+        ctx = surfaces.begin(pixels(width), by: pixels(height), at: scale, for: height, keeping: keeping)
+        clipped = false
+    }
+
     /// Clears the bitmap when this is the first draw since `present`: a frame starts empty, as in the stand-in. A frame
     /// whose first draw is an opaque `fill` of every pixel skips the clear (`fill`).
-    void startFrame(ref this) {
+    void startFrame(ref this) uses alloc {
         comptime if Target.os is .macos {
             return if !fresh
             fresh = false
+            turn(keeping: false)
             unsafe because "ctx is this host's live bitmap context" {
-                CGContextClearRect(bitcast<c_void*>(ctx), CGRect { x: 0.0, y: 0.0, w: width, h: height })
+                // A point more each way: all of the last pixel when the size has a fraction of one.
+                CGContextClearRect(bitcast<c_void*>(ctx), CGRect { x: 0.0, y: -1.0, w: width + 1.0, h: height + 2.0 })
             }
         } else {
             panic("kit.platform.macos: macOS only")
@@ -1064,9 +1087,10 @@ struct NativeHost : IPlatformHost {
 
     /// `Platform.repaint`: when the bitmap still holds the last frame shown, keeps it (no clear) for a frame that draws
     /// only its damage, and says so; false, changing nothing, when it does not.
-    public bool repaint(ref this) {
+    public bool repaint(ref this) uses alloc {
         return false if !holding || !fresh
         fresh = false
+        turn(keeping: true)
         return true
     }
 
@@ -1157,8 +1181,12 @@ struct NativeHost : IPlatformHost {
         comptime if Target.os is .macos {
             // A frame that starts with an opaque fill (0xRRGGBBAA, alpha 255) of every pixel needs no clear: the fill
             // replaces each pixel, so the frame is the same as when cleared first.
-            fresh = false if fresh && (color & u32(255)) == u32(255) && wholePixels && rect.x <= 0.0 && rect.y <= 0.0 && rect.x + rect.w >= width && rect.y + rect.h >= height
+            if fresh && (color & u32(255)) == u32(255) && wholePixels && rect.x <= 0.0 && rect.y <= 0.0 && rect.x + rect.w >= width && rect.y + rect.h >= height {
+                fresh = false
+                turn(keeping: false)
+            }
             startFrame()
+            surfaces.draws(rect) if !clipped
             let c = Native.channels(color)
             unsafe because "ctx is this host's live bitmap context" {
                 let g = bitcast<c_void*>(ctx)
@@ -1181,6 +1209,7 @@ struct NativeHost : IPlatformHost {
                     clipped = false
                 }
                 if let r = rect {
+                    surfaces.draws(r)
                     CGContextSaveGState(g)
                     CGContextClipToRect(g, CGRect { x: r.x, y: r.y, w: r.w, h: r.h })
                     clipped = true
@@ -1361,7 +1390,7 @@ struct NativeHost : IPlatformHost {
 
     /// Shows the frame: the bitmap becomes the layer's contents (a snapshot only counts it). A frame with no draw
     /// shows empty, as in the stand-in.
-    public void show(ref this) {
+    public void show(ref this) uses alloc {
         comptime if Target.os is .macos {
             putOff = false
             startFrame()
@@ -1380,15 +1409,14 @@ struct NativeHost : IPlatformHost {
             }
             timeScroll()
             return if layer == 0
-            unsafe because "the image is retained by the layer and released here" {
+            let shown = surfaces.end()
+            unsafe because "the layer retains the surface" {
                 if slowFrame {
                     let _ = usleep(30000)
                 }
-                let image = CGBitmapContextCreateImage(bitcast<c_void*>(ctx)) ?? panic("kit.platform.present: no image from the bitmap")
                 // Unstretched contents show at their pixels over this scale: the bitmap's, so a point is a point.
                 callDouble(bitcast<c_void*>(layer), sel_registerName(c"setContentsScale:"), c_double(scale))
-                callObj(bitcast<c_void*>(layer), sel_registerName(c"setContents:"), image)
-                CGImageRelease(image)
+                callObj(bitcast<c_void*>(layer), sel_registerName(c"setContents:"), bitcast<c_void*>(shown))
             }
             commitLive()
         } else {
@@ -2237,7 +2265,9 @@ struct NativeHost : IPlatformHost {
                     if !marked && menuTakesKey(mainMenu, for: bitcast<i64>(event)) {
                         // The menu bar's key equivalents run before the window, as AppKit's `sendEvent:` would: the
                         // item picked queued its `menu` event, and the key is not given too (spec 011 R20).
-                        return takeDrop(menuTarget)
+                        var pick = takeDrop(menuTarget) ?? PlatformEvent { kind: .menu }
+                        pick.text = (Native.keyEvent(key) ?? PlatformEvent { kind: .key }).key
+                        return pick
                     }
                     let typedNs = i64(f64(sendForDouble(event, sel_registerName(c"timestamp"))) * 1e9)
                     if input != 0 && Native.composes(key, marked: marked) {
@@ -3156,9 +3186,10 @@ struct NativeHost : IPlatformHost {
         placeMaterials(ref effects, for: areas, at: contentView())
     }
 
-    public void clearRect(ref this, PlatformRect rect) {
+    public void clearRect(ref this, PlatformRect rect) uses alloc {
         comptime if Target.os is .macos {
             startFrame()
+            surfaces.draws(rect) if !clipped
             unsafe because "ctx is this host's live bitmap context" {
                 CGContextClearRect(bitcast<c_void*>(ctx), CGRect { x: rect.x, y: rect.y, w: rect.w, h: rect.h })
             }
@@ -3380,7 +3411,8 @@ struct NativeHost : IPlatformHost {
 
     /// The user's settings AppKit tells: the double-click interval; dark from `NSApp.effectiveAppearance` (a dark
     /// aqua name), contrast and reduced motion from NSWorkspace's accessibility display options, the accent from
-    /// `NSColor.controlAccentColor` in sRGB mapped to the nearest compiled one; the rest 0 (not known yet).
+    /// `NSColor.controlAccentColor` in sRGB mapped to the nearest compiled one; the caret's blink (`caretBlink`); the
+    /// rest 0 (not known yet).
     public PlatformSettings settings(ref this) uses alloc {
         comptime if Target.os is .macos {
             unsafe because "class getters and AppKit's shared objects, read inside a pool that drains what they autorelease" {
@@ -3401,11 +3433,42 @@ struct NativeHost : IPlatformHost {
                     let b = f64(sendForDouble(c, sel_registerName(c"blueComponent"))) * 255.0
                     accent = PlatformSettings.nearestAccent(r, by: g, as: b)
                 }
+                let blink = caretBlink()
                 objc_autoreleasePoolPop(pool)
-                return PlatformSettings { doubleClickInterval: interval, dark: name.contains("Dark"), contrast: contrast, reducedMotion: motion, accent: accent }
+                return PlatformSettings { doubleClickInterval: interval, blinkOn: blink.on, blinkOff: blink.off, dark: name.contains("Dark"), contrast: contrast, reducedMotion: motion, accent: accent }
             }
         } else {
             panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// How long a caret shows and hides, in seconds. NSTextView's on macOS 26.6 shows for 0.65 and hides for 0.35 (read
+    /// from its layer's animation), or for the milliseconds in the defaults `NSTextInsertionPointBlinkPeriodOn` and
+    /// `Off`, where 0 means the usual. Both 0 (steady) with "Prefer non-blinking cursor" on in the Accessibility
+    /// settings (what `AXPrefersNonBlinkingTextInsertionIndicator`, macOS 15, reads), and where pictures are compared.
+    NativeBlink caretBlink(ref this) uses alloc {
+        comptime if Target.os is .macos {
+            return NativeBlink { on: 0.0, off: 0.0 } if driven || channel.on || png != "" || window == 0
+            var steady = false
+            var f64 on = 0.0
+            var f64 off = 0.0
+            unsafe because "the keys and the copied value are released here; the defaults object lives as long as the program" {
+                let domain = bitcast<c_void*>(nativeString("com.apple.Accessibility"))
+                let key = bitcast<c_void*>(nativeString("PrefersNonBlinkingCursorIndicator"))
+                if let v = CFPreferencesCopyAppValue(key, domain) {
+                    steady = sendForBool(v, sel_registerName(c"boolValue")) if u64(CFGetTypeID(v)) != u64(CFStringGetTypeID())
+                    CFRelease(v)
+                }
+                CFRelease(key)
+                CFRelease(domain)
+                let defaults = bitcast<i64>(send0(objc_getClass(c"NSUserDefaults"), sel_registerName(c"standardUserDefaults")))
+                on = nativeSetting("NSTextInsertionPointBlinkPeriodOn", from: defaults)
+                off = nativeSetting("NSTextInsertionPointBlinkPeriodOff", from: defaults)
+            }
+            return NativeBlink { on: 0.0, off: 0.0 } if steady
+            return NativeBlink { on: on > 0.0 ? on / 1000.0 : 0.65, off: off > 0.0 ? off / 1000.0 : 0.35 }
+        } else {
+            return NativeBlink { on: 0.0, off: 0.0 }
         }
     }
 
@@ -4047,5 +4110,22 @@ List<string> boardFiles(i64 board) uses alloc {
         return paths
     } else {
         panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// The number the user's defaults (`from`, NSUserDefaults) give for `key`, 0 when they give none.
+f64 nativeSetting(string key, from i64 defaults) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the key is released here; a number and a string both answer doubleValue" {
+            let k = bitcast<c_void*>(nativeString(key))
+            var f64 n = 0.0
+            if let v = sendForObj(bitcast<c_void*>(defaults), sel_registerName(c"objectForKey:"), k) {
+                n = f64(sendForDouble(v, sel_registerName(c"doubleValue")))
+            }
+            CFRelease(k)
+            return n
+        }
+    } else {
+        return 0.0
     }
 }

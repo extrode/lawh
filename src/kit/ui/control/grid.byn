@@ -1,6 +1,7 @@
 import kit.locale
 import kit.platform
 import kit.ui.layout
+import kit.ui.access
 import kit.ui.node
 import kit.ui.render
 import kit.ui.render.contract
@@ -10,6 +11,12 @@ import kit.ui.render.contract
 
 /// Most row ranges a `.rows` selection holds before it becomes a row bitset (spec 017 R12).
 const i64 gridRangeMax = 65536
+
+/// Most row changes a grid keeps between two frames for `UiGrid.rowNow`.
+const i64 gridShiftMax = 256
+
+/// The row of a hit on a row that has been removed since the frame drew it (`uiGridHit`).
+const i64 gridRowGone = -2
 
 /// Where a grid's cells come from (spec 017 "Data source"). `grid` lets one app object serve several grids. Rows and
 /// columns are *view* rows and *model* columns: the app applies its own sort and filter (R18) and answers for the
@@ -309,6 +316,12 @@ struct UiGrid {
     i64 findAt = 0
     /// A tree key (`right`, `left`, `alt-right`, `alt-left`, logical) waiting for the next frame's cells (R59).
     string treeKey = ""
+    /// ⌘C was pressed: the next frame copies the selection (R16).
+    bool copies = false
+    /// What was selected at that press; none after a `gridReset` (`copyKept` false), when the app gives the selection
+    /// back in the new order.
+    GridSelection copySelection = GridSelection {}
+    bool copyKept = false
     /// The direction of the last key move, used to move an active group row to the nearest data row after the frame (R27).
     i64 groupNavDir = 1
     bool groupNavShift = false
@@ -355,6 +368,9 @@ struct UiGrid {
     GridPaintState state = GridPaintState {}
     GridGeometry geo = GridGeometry {}
     Rect box = Rect { x: 0, y: 0, w: 0, h: 0 }
+    /// Rows that came or went since that frame, so a press on it finds the row it was made on (`rowNow`): each the index
+    /// (`row`) and how many (`col`). Past `gridShiftMax` (a window drawing no frames) every row counts as gone.
+    List<GridCell> shifts = List<GridCell>()
     /// The bands must be painted again: a setter, the selection or the look changed.
     bool dirty = true
     /// Whether the last paint drew a busy cell's dots in view (`CellStyle.busy`): they ask for the spinner's wakes.
@@ -424,9 +440,11 @@ struct UiGrid {
         if names.length > 0 || state.titles.length != columns.length {
             state.titles.clear()
             let font = window.font
-            for n in names {
-                state.titles.append(window.runs.run(n.bytes, as: font, by: sh))
+            // `names` are by model column, the titles by display column.
+            for d in order {
+                state.titles.append(d < names.length ? window.runs.run(names[d].bytes, as: font, by: sh) : i64(-1))
             }
+            window.kept = state.titles.copy()
             // Copied glyph by glyph: a list a `dyn ref` shaper call returns reads as a borrow of the shaper.
             let e = GridPaint.ellipsis(window.font, by: sh)
             state.ellipsis.clear()
@@ -462,6 +480,7 @@ struct UiGrid {
         let retestHover = moved && (g.pinnedRow >= 0 || geo.pinnedRow >= 0 || g.iconGroups is not null)
         box = at
         geo = move g
+        shifts.clear()
         if retestHover {
             let _ = hover(at: hoverX, by: hoverY)
         }
@@ -521,6 +540,9 @@ struct UiGrid {
             for i in 0..columns.length {
                 order.append(i)
             }
+            // R14: the selection is held to the new columns, and an edit of one that went is cancelled.
+            GridSelect.clamp(ref selection, for: GridShape { mode: mode, rows: rowCount, cols: order.length, rtl: geo.rtl })
+            edit.lost = true if edit.live > 0 && edit.col >= columns.length
         }
         state.titles.clear()
         window.reset()
@@ -537,13 +559,45 @@ struct UiGrid {
         window.rowsFrom(window.tree && index > 0 ? index - 1 : index)
         groupsDirty = true
         pinnedSource = -1 if pinnedSource >= index
+        // An append moves no row the last frame drew.
+        shifts.append(GridCell { row: index, col: delta }) if (delta < 0 || index < rowCount) && shifts.length <= gridShiftMax
         let n = rowCount + delta
         rowCount = n < 0 ? 0 : n
         let g = GridShape { mode: mode, rows: rowCount, cols: order.length, rtl: geo.rtl }
         GridSelect.rowsChanged(ref selection, from: index, by: delta, for: g)
+        GridSelect.rowsChanged(ref copySelection, from: index, by: delta, for: g) if copyKept
         groupNavPending = true
         state.hoverRow = -1 if state.hoverRow >= index
+        if dropRow >= 0 {
+            let row = uiListShift(dropRow, from: index, by: delta)
+            dropRow = row < 0 ? i64(-2) : row
+        }
+        if let c = reveal {
+            let row = uiListShift(c.row, from: index, by: delta)
+            reveal = row < 0 && c.row >= 0 ? null : GridCell { row: row, col: c.col }
+        }
+        tipRow = uiListShift(tipRow, from: index, by: delta)
+        dropTip() if tipRow < 0
         dirty = true
+    }
+
+    /// Where view row `row` of the last frame is now; `gridRowGone` when it was removed since.
+    i64 rowNow(i64 row) {
+        return gridRowGone if shifts.length > gridShiftMax
+        var r = row
+        for s in shifts {
+            r = uiListShift(r, from: s.row, by: s.col)
+            return gridRowGone if r < 0
+        }
+        return r
+    }
+
+    /// Forgets the cell the pointer's tooltip is for: its row went or is not known (`gridReset`). The next move asks.
+    void dropTip(ref this) {
+        tipRow = -1
+        tipCol = -1
+        tipText = ""
+        tipAsked = true
     }
 
     /// Sets the hovered row (and in `.cells` mode column) to the cell under content point (`x`, `y`), device pixels
@@ -623,6 +677,13 @@ struct UiGrid {
                 for r in GridPaint.entered(window, for: band, through: geo, at: box) {
                     d.append(r)
                 }
+                // The strips of rows past a shorter end: their texts and fills are no prims, and nothing entered there.
+                if geo.rowCount < paintedGeo.rowCount && band != .header {
+                    let y = geo.rowY(geo.rowCount)
+                    let strip = GridPaint.pixels(GridBox { x: 0.0, y: y, w: geo.width, h: geo.rowY(paintedGeo.rowCount) - y }, at: box)
+                    let cut = strip.intersection(bandBox)
+                    d.append(cut) unless cut.isEmpty
+                }
                 keep = d.length == 0
                 damages.append(move d)
             } else {
@@ -656,7 +717,7 @@ void uiGridGroupSelectionOne<C>(ref Ui ui, at i64 k, to ref Platform p, for ref 
     return if !ui.grids[k].groupNavPending
     ui.grids[k].groupNavPending = false
     let post = ui.grids[k].groupNavPost
-    let cursor = ui.grids[k].groupNavCursor
+    var cursor = ui.grids[k].groupNavCursor
     ui.grids[k].groupNavPost = false
     ui.grids[k].groupNavCursor = false
     let active = ui.grids[k].selection.active
@@ -670,6 +731,10 @@ void uiGridGroupSelectionOne<C>(ref Ui ui, at i64 k, to ref Platform p, for ref 
         return
     }
     let g = uiGridShape(ref ui, at: k)
+    // No key moved here: the row was removed, ⌘A began at the header, or the rows changed. Only the active row steps
+    // off the header; what is selected stays, and nothing else becomes selected.
+    let landed = !post && !cursor && !GridSelect.isOnly(ref ui.grids[k].selection, at: active, for: g)
+    cursor = cursor || landed
     let dir = ui.grids[k].groupNavDir < 0 ? i64(-1) : i64(1)
     var target = i64(-1)
     if indexed {
@@ -702,7 +767,7 @@ void uiGridGroupSelectionOne<C>(ref Ui ui, at i64 k, to ref Platform p, for ref 
     var changed = true
     if cursor {
         ui.grids[k].selection.active = cell
-        ui.grids[k].selection.anchor = cell
+        ui.grids[k].selection.anchor = cell if !landed || ui.grids[k].selection.anchor.row == active.row
     } else {
         changed = ui.grids[k].groupNavShift ? uiGridExtend(ref ui, at: k, to: cell, for: g)
             : GridSelect.click(ref ui.grids[k].selection, at: cell, for: g)
@@ -799,7 +864,12 @@ public void uiFrame<A>(ref Ui ui, to ref Platform p, as ref A app) where A : IRo
 void uiGridCounts<C>(ref Ui ui, for ref C cells) where C : ICells uses alloc {
     var i64 at = 0
     while at < ui.grids.length {
-        if ui.table.contains(ui.grids[at].id) { at += 1 } else { ui.grids.remove(from: at, until: at + 1) }
+        if ui.table.contains(ui.grids[at].id) {
+            at += 1
+            continue
+        }
+        ui.grids.remove(from: at, until: at + 1)
+        uiGridGone(ref ui, at: at)
     }
     for k in 0..ui.grids.length {
         let id = ui.grids[k].id
@@ -834,6 +904,20 @@ void uiGridCounts<C>(ref Ui ui, for ref C cells) where C : ICells uses alloc {
             ui.grids[k].dirty = true
         }
     }
+}
+
+/// Grid slot `at` is gone and those after it moved down: a press or drag held in it ends, one in a later grid follows.
+void uiGridGone(ref Ui ui, at i64 at) {
+    if ui.gridDrag == at {
+        ui.gridSweep = false
+        ui.gridDragDir = 0
+    }
+    ui.gridHeadMoving = false if ui.gridHead == at
+    ui.gridDrag = ui.gridDrag == at ? i64(-1) : (ui.gridDrag > at ? ui.gridDrag - 1 : ui.gridDrag)
+    ui.gridOut = ui.gridOut == at ? i64(-1) : (ui.gridOut > at ? ui.gridOut - 1 : ui.gridOut)
+    ui.gridResize = ui.gridResize == at ? i64(-1) : (ui.gridResize > at ? ui.gridResize - 1 : ui.gridResize)
+    ui.gridHead = ui.gridHead == at ? i64(-1) : (ui.gridHead > at ? ui.gridHead - 1 : ui.gridHead)
+    ui.dropGrid = ui.dropGrid == at ? i64(-1) : (ui.dropGrid > at ? ui.dropGrid - 1 : ui.dropGrid)
 }
 
 /// Read the optional boundary index only after a structural notification. Reject it as a unit when malformed.
@@ -965,8 +1049,29 @@ void uiGridBind<C>(ref Ui ui, to ref Platform p, for ref C cells) where C : ICel
     }
     uiShaperBack(move sh, to: ref ui, through: ref p)
     for k in 0..ui.grids.length {
+        continue unless ui.grids[k].copies
+        ui.grids[k].copies = false
+        let id = ui.grids[k].id
+        let now = uiGridSelectionCopy(ref ui.grids[k].selection)
+        if ui.grids[k].copyKept {
+            let g = uiGridShape(ref ui, at: k)
+            GridSelect.clamp(ref ui.grids[k].copySelection, for: g)
+            ui.grids[k].selection = uiGridSelectionCopy(ref ui.grids[k].copySelection)
+            ui.grids[k].copySelection = GridSelection {}
+            ui.grids[k].copyKept = false
+        }
+        let made = uiGridTsvCopy(ref ui, for: id, through: ref cells)
+        ui.grids[k].selection = move now
+        if made.tooLarge {
+            p.post(PlatformEvent { kind: .control, key: "copyTooLarge", source: Access.key(id), x: f64(made.cells) })
+        } else if made.text != "" {
+            p.setClipboard(made.text, primary: false)
+        }
+    }
+    for k in 0..ui.grids.length {
         continue if ui.grids[k].tipAsked
         ui.grids[k].tipAsked = true
+        continue if ui.grids[k].tipRow < 0 || ui.grids[k].tipRow >= ui.grids[k].rowCount
         let tip = cells.tooltip(ui.grids[k].id, at: ui.grids[k].tipRow, for: ui.grids[k].tipCol)
         // Copied: a string a `ref this` interface method returns may borrow the cells.
         ui.grids[k].tipText = tip.copy()
@@ -1349,6 +1454,8 @@ bool uiGridSameGeometry(GridGeometry a, as GridGeometry b) {
         || a.groupRevision != b.groupRevision || a.indexedTable != b.indexedTable
         || a.iconSize != b.iconSize || a.iconSpacingHorizontal != b.iconSpacingHorizontal
         || a.iconSpacingVertical != b.iconSpacingVertical || a.iconLabelHeight != b.iconLabelHeight
+    // Rows fewer than the frozen ones move the bands.
+    return false if a.frozenHeight() != b.frozenHeight()
     for i in 0..a.edges.length {
         return false if a.edges[i] != b.edges[i]
     }

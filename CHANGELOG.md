@@ -11,6 +11,90 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-25
+
+A second way to write an app (`kit.ui.view`), theme changes while running, a first-app guide, faster drawing and many fixes.
+
+### Added
+- A guide to writing a first app, `docs/guide/`, its samples checked by `scripts/guide-check.sh`.
+- **Changing theme while the app runs:** `ui.setSheet(sheet)` swaps the whole look for another one built into the app.
+  Typed text, focus and scroll places stay (decision 020).
+- `kit.ui.view`, the first part of the new way to write an app (spec 019): `View<A>` makes controls that say what they do
+  (`v.button(text, for: .send)`), `v.action(from: event)` returns what the user asked for, and `Controls` reads and changes
+  them through typed handles (`Field`, `Check`, `Button`, `Label`, `Box`, `Dialog`). Beside `Ui`, which stays.
+  See `examples/api-l1/`. `Cell<T>` keeps a value shown in several places. Setting what is already so asks for no memory.
+  `Keyed<R>` keeps short lists by key, so a row that moves keeps its focus and caret, and `v.rows(…)` is a list that makes
+  only the rows in view.
+  `v.command("save", as: title, for: .save, by: "mod+s")` gives a shortcut, its menu item and its buttons one action.
+  Also scroll views, splits, menus, tips, grids, icons, images, canvases, progress bars, spinners and the status bar.
+  The gallery is written with it.
+- `Ui.setLead(list, by: field)`: a search field that keeps the focus while the arrows and Return act on its results.
+  `Ui.setPlace(node, at:)` moves a control among its neighbours, `Ui.holdsFocus(node)`, `Ui.passFocus(old, to: node)`.
+- What porting two real screens to the new API asked for (spec 019 R7c, R16b): `class:` on every `View` control and box,
+  `v.beginButton`, `v.commandButton(id)`, dialogs at the top that close on a click outside, lists that open on one click,
+  `rows(select:)` for a pane that follows the list, `c.rowsChanged`, tips that say when they close, a leading field that wraps
+  and takes Ctrl-N and Ctrl-P, `c.renew(list, to:)`, `c.reveal(list, at:)`, `c.selectAll`,
+  `c.setName`, `c.setSpans`, `c.isOpen`. On `Ui`: `setOpensOnClick`, `renewRows`, `revealRow`, `buttonBox`,
+  `setClosesOutside`, `setLead(…, wraps:)`. `setName`, `setTruncate` and `setSpans` do nothing when nothing changes.
+- `Ui.setShown(node, to:)` and `Ui.shown(node)`, `Ui.remove(node)` (focus inside goes on, and the kit lets go of everything
+  in it), `Ui.setTitle(node, to:)` for a label's, button's or checkbox's words, `Ui.setName(node, to:)`, and `Text.same`.
+- Tests: `el.role(.button).saying("save")` finds a control by its catalog message, in any language, and
+  `ui.expectWindow(to: .tree("testdata/…/window.txt"))` compares the accessibility tree with a text golden.
+- Work off the window's thread for the new app API (spec 019 R17): `Jobs<I, O, A>` runs it and hands each result over as an
+  action. A job ends with the dialog or box it was started for; a critical one goes on and its result goes to the nearest
+  parent left (`orElse`). `ui.settle()` in a live test waits until no job is left.
+- Shortcuts can be written `mod+s`, `mod+shift+p`: ⌘ on a Mac, Ctrl elsewhere. `cmd-s` still works. `Chord.of` gives the
+  name events use.
+- Grids copy and paste: ⌘C puts the selection on the clipboard as rows and tabs, ⌘V posts `paste` with the text;
+  `copyTooLarge` comes instead for more than a million cells.
+- Live tests check that each frame redraws all it changed (`UiStart.damage`), and `UiFuzz` checks the focus and names after
+  every step. Both fail as the new `UiFailure.broken`.
+
+### Changed
+- One rule for who gets a key (spec 019 R21, R22): a ⌘ chord or F-key bound to a command is the command's, except a field's
+  own editing. A menu item with the chord of a field's editing (⌘⌫, ⌘←, ⌘C) now lets the focused field have it; apps that
+  sent such chords back to the field themselves can stop. In a text view a bound ⌘ chord is now the command's, but for
+  cut, copy, paste and select all. A `menu` event's `text` tells the chord, "" for a pick with the pointer.
+- Text views redraw only what changed: a caret move the lines it left and reached, a typed letter its line. Before, each
+  redrew the whole view, 17 to 24 ms in a 2400 by 1700 window (reported by Midad). `Renderer.setCompared` does it for any
+  node, by comparing its paint with the last frame's.
+- The caret blinks on macOS as in native fields (0.65 s shown, 0.35 s hidden, steady while typing), and in text views, where
+  it did not blink on any system. The user's own rate and "Prefer non-blinking cursor" count. Asked by Dalil. A driven
+  window keeps it steady, so pictures stay the same.
+- Layout takes as long per box however deep boxes sit in one another. Before, each level
+  multiplied it: ten rows inside one another measured each box 39,000 times, now 4.
+- An opaque fill under a later opaque one is no longer sent to the window, or only its visible part.
+- Split panes meet at the divider's 1 point line, as in native apps, and the pointer takes the divider 3 points to each
+  side. Before, the divider kept 8 points of empty room between them; the panes share 7 of those now.
+- The bars of changed lines in a text view's gutter stand at its outer edge, before the line numbers.
+- `AxNode.message` and `PlatformAxNode.message` hold the message id alone, without the package; `Table.messageOf` is gone.
+
+### Fixed
+- Memory: an app leaked about 110 bytes for every frame drawn while a control named by the kit's own catalog was on screen,
+  a turning spinner's frames too (new since 0.3.1); and a one-line field leaked a little each time it was laid out again.
+- A selected grid row's text past the selection's inset kept its old color when the grid gained or lost focus.
+- The app layer, from a hostile review: focus never stays on a disabled or hidden control; a click on a control showing its
+  tooltip is no longer lost; closing a tip no longer closes a dialog above it; a button disabled while held down doesn't
+  fire; what is kept of removed lists, grids, splits and scroll views is let go of.
+- Grids, from a hostile review: a rename, a held press, a sweep and a drag stay with their rows when rows come or go; ⌘C
+  copies what was selected when pressed; the arrows pass over hidden columns; rows removed at the end leave no text behind
+  and the scroll place stays inside what is left.
+- Text views, from a hostile review: Page Up and Down move by the rows shown; a click on a very long line lands on the letter
+  clicked; a double click on a word's last letter takes the word; ⌘⌫ on a wrapped line stops at its row; keys and clicks that
+  come between an edit and its frame meet the new text; wrap turned on or off shows at once; a log goes on showing its last
+  line when a scroll bar comes in under it.
+- Assistive apps are told a menu item's tick, the active tab, a field's placeholder, that a spinner is busy and that rows of a
+  disabled grid or list are disabled; separator lines and spinner dots are no longer read out. Tab scrolls the control it
+  goes to into view.
+- A label run that is only struck through has its line (found by Midad).
+- A number column's title in a grid stands over its numbers, on the end edge (patch from Dalil).
+- macOS: a frame that redraws the whole window takes about 1.4 ms of drawing instead of 6 at 1512 × 945 points on a Retina
+  screen: windows are drawn into surfaces that take turns, for the memory of one more bitmap.
+- A split view inside another one followed a window resize a frame late, so its divider stood in the wrong place until the
+  next event. The grip a divider shows on keyboard focus is centered on it.
+- A wrapped text view scrolled to its end jumped to the top for one frame at window heights that whole rows fill exactly.
+- `ui.setSplitPosition(split, to:)` gives back the position asked for, to 1/64 point.
+
 ## [0.3.1] — 2026-12-24
 
 Text input the way the system does it, macOS window features and an editable grid, asked for by Midad and Dalil, and fixes for

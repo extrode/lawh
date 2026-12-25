@@ -2,10 +2,11 @@
 # what: memory and speed release gate: measures each metric in testdata/perf/budgets.txt and fails any over its
 #       ceiling. Headless: the controls gallery's own loop, 30 runs of 500 typed frames on UiTest.fake (peak resident
 #       size and wall time, tools/budget `gallery`), Pipeline.frame of 1,000 nodes and the input bench's commits
-#       (tools/budget `frame`, `input`). Native (macOS, awake unlocked screen): the gallery in a driven window on a
-#       fixed --ui-script of 3,103 events (Tab, text, arrows, a resize every tenth): peak footprint and wall time
-#       (/usr/bin/time -l), and leaked bytes per event (`leaks --atExit`). One line per metric: value, ceiling, ok or
-#       FAIL. Builds into tmp/perf/. About 1 to 2 minutes.
+#       (tools/budget `frame`, `input`), and on macOS the bytes each frame leaks while the gallery's spinner turns
+#       (`leaks --atExit` at 200 and 500 frames, the difference per frame: start-up cancels out). Native (macOS, awake
+#       unlocked screen): the gallery in a driven window on a fixed --ui-script of 3,103 events (Tab, text, arrows, a
+#       resize every tenth): peak footprint and wall time (/usr/bin/time -l), and leaked bytes per event (`leaks
+#       --atExit`). One line per metric: value, ceiling, ok or FAIL. Builds into tmp/perf/. About 1 to 2 minutes.
 # use:  bash scripts/perf-check.sh             # headless, and native on macOS
 #       bash scripts/perf-check.sh --headless  # headless only (release-check gate `perf`)
 #       bash scripts/perf-check.sh --native    # native only (release-check gate `perf-native`)
@@ -55,6 +56,9 @@ peak() {
 # field <key> <line…>: the value of `key=<value>` in the lines.
 field() { tr ' ' '\n' <<<"$2" | awk -F= -v k="$1" '$1 == k { print $2; exit }'; }
 
+# leaked <file>: the total leaked bytes of a `leaks` report; it exits 1 when it finds any, so only the report counts.
+leaked() { awk '/leaks for [0-9]+ total leaked bytes/ { for (i = 1; i <= NF; i++) if ($i == "for") { print $(i + 1); exit } }' "$1"; }
+
 if [[ $mode != --native ]]; then
   build tools/budget/main.byn "$dir/budget"
   if [[ $(uname) == Darwin ]]; then timing=(-l); else timing=(-v); fi
@@ -68,6 +72,13 @@ if [[ $mode != --native ]]; then
   check speed.input-area-key-commit-ms "$(field commit_median_ms "$(grep '^kind=area-key ' <<<"$out")")"
   check speed.input-resize-commit-ms "$(field commit_median_ms "$(grep '^kind=resize ' <<<"$out")")"
   check speed.input-first-ms "$(field first_ms "$(grep '^first_ms=' <<<"$out")")"
+  if [[ $(uname) == Darwin ]]; then
+    leaks --atExit -- "$dir/budget" gallery 1 200 >"$dir/leaks-200.out" 2>&1
+    leaks --atExit -- "$dir/budget" gallery 1 500 >"$dir/leaks-500.out" 2>&1
+    few=$(leaked "$dir/leaks-200.out")
+    many=$(leaked "$dir/leaks-500.out")
+    check headless.frame-leaked-bytes "$([[ -n $few && -n $many ]] && awk -v a="$few" -v b="$many" 'BEGIN { printf "%.0f", (b - a) / 300 }')"
+  fi
 fi
 
 if [[ $mode != --headless && $(uname) == Darwin ]]; then
@@ -94,9 +105,8 @@ if [[ $mode != --headless && $(uname) == Darwin ]]; then
     check native.gallery-peak-footprint-mb ""
     check native.gallery-wall-s ""
   fi
-  # `leaks` exits 1 when it finds leaks; its report is what counts.
   leaks --atExit -- "${run[@]}" >"$dir/leaks.out" 2>&1
-  bytes=$(awk '/leaks for [0-9]+ total leaked bytes/ { for (i = 1; i <= NF; i++) if ($i == "for") { print $(i + 1); exit } }' "$dir/leaks.out")
+  bytes=$(leaked "$dir/leaks.out")
   check native.gallery-leaked-bytes-per-event "$([[ -n $bytes ]] && awk -v b="$bytes" -v n="$events" 'BEGIN { printf "%.0f", b / n }')"
 elif [[ $mode == --native ]]; then
   echo "perf-check: the native part needs macOS" >&2

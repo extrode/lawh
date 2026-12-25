@@ -1,3 +1,5 @@
 # Current Task
 
-0.4, the app API: spec 019 (`docs/specs/019-app-api/019-spec.md`) waits for the owner's review. Asks on the board come first.
+Release 0.4.0 from `dev`. `release-check.sh --headless` gates pass (2026-12-25; perf budgets were raised for the app-API
+gallery, `testdata/perf/budgets.txt`). Left: the screen gates, which need the owner's leave (`tmp/questions.md` §12),
+then CHANGELOG, `scripts/release/cut.sh 0.4.0`, `dev` -> `main`, tag, push. Asks on the board come first.

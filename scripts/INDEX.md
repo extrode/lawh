@@ -5,10 +5,13 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 
 | Script | What it does, key params |
 |---|---|
+| `scripts/alloc-count.sh` | run a program with its heap allocations counted (spec 019, "The proof gate"); it reads the count with |
+| `scripts/ax-text-check-macos.sh` | a text view answers another process through the accessibility API (spec 018 T20b): text, lines, ranges, boxes and |
 | `scripts/bench-compare.mjs` | compare two runs of one benchmark suite from benchmarks/runs/*-<suite>.jsonl. Per case, a table of app, |
 | `scripts/budget-macos.sh` | spec 011 T1 (R15): the budget measurement run, on what exists today. Measures, on this Mac: |
 | `scripts/build-check.sh` | build every main.byn tracked by git outside tests/ (the drivers, demos and tools that `bayan test` never builds) |
 | `scripts/build-driver.sh` | builds lawh-driver (driver/main.byn, spec 007 T11), the protocol v1 server on stdin and stdout, into |
+| `scripts/bundle-dev.sh` | wrap a built binary in a minimal, ad-hoc signed macOS app bundle so APIs that need a bundle id (user |
 | `scripts/catalog-load-check.sh` | check run-time catalog loading through tools/l10n/load.byn (spec 012, R11): a truncated, a bad-UTF-8 and a missing |
 | `scripts/check-ahem.sh` | spec 008 T4. testdata/fonts/ahem/Ahem.ttf matches its SHA256SUMS, and a fresh run of tools/fonts/gen-ahem.byn |
 | `scripts/check-budget-fail.sh` | spec 013 R2 negative test: a UI test with a handler over budget fails. Stages under tmp/budget-fail/ beside a |
@@ -26,6 +29,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/check-torture.sh` | spec 008 R1. Every row id of the failure taxonomy has exactly one test (a `test "B0NN ..."` in |
 | `scripts/check-ui-send.sh` | spec 013 R5 negative compile test. Stages a control program under tmp/ui-send/ beside a link to src/kit that |
 | `scripts/check-unicode-tables.sh` | check the generated files (spec 002, R7, R8; spec 001 R10): the vendored Unicode files match SHA256SUMS, |
+| `scripts/contrast-check.mjs` | compute the WCAG 2.2 contrast ratios of the default look's color pairs from the tokens themselves |
 | `scripts/coretext-compare.sh` | spec 008 R6 (T12). Lays every corpus text (testdata/torture/corpus/*/*.txt) out with CoreText and with Lawh |
 | `scripts/demo-check.sh` | build the BiDi caret demo (demo/bidi-caret/main.byn) to tmp/demo/bidi-caret and run its event loop on the |
 | `scripts/demo-macos.sh` | Lawh demos on macOS: builds the demo and opens its window. The window, text and input go through Bayān FFI |
@@ -48,11 +52,10 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/driver-wake-macos.sh` | spec 013 T4 real-window wake check: builds driver/wake (a 200 by 100 window, a compute task served with |
 | `scripts/fetch-cldr.sh` | download the CLDR 49.0.0 JSON files kit.locale needs (plural and ordinal rules, parent locales, likely |
 | `scripts/fetch-unicode.sh` | download the Unicode 18.0.0 data files kit.ui.text needs into testdata/unicode/18.0.0/ and write SHA256SUMS |
-| `scripts/bundle-dev.sh` | Wrap a built binary in an ad-hoc signed `.app` with a bundle id (dev builds that need one, e.g. notifications) |
-| `scripts/bundle-dev.test.sh` | Tests `bundle-dev.sh`: Info.plist keys, `codesign -v` |
 | `scripts/gallery-macos.sh` | The controls gallery on macOS: builds demo/gallery/main.byn and opens its window, every kit control with a live |
 | `scripts/gen-goldens.sh` | run tools/golden/gen-goldens.byn (spec 003 R21). Bayān 0.4.4 scripts find modules only next to the entry |
 | `scripts/gen-torture.sh` | run tools/torture/gen-corpus.byn (spec 008 T9): the torture corpus under testdata/torture/corpus/, its geometry |
+| `scripts/guide-check.sh` | check docs/guide/ against its samples: each quote (a code block after `<!-- quote: <file> -->`) stands in that |
 | `scripts/host-check.sh` | checks the macOS stand-in host's CoreText shaping replies (glyph order and offsets) without opening a window. |
 | `scripts/install-bayan.sh` | download the pinned Bayān release for this host (Linux or macOS, x64 or arm64) into tmp/bayan/, verify its |
 | `scripts/l10n-check.sh` | check the generated localization data (spec 012, R2, R3, R4, R12): the vendored CLDR files match |
@@ -60,8 +63,12 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/look-check-macos.sh` | real-window checks of driver/look from outside the process (docs/architecture/004-ui-testing.md, "Outside |
 | `scripts/native-check.sh` | checks kit.platform's native backend (Bayān FFI, src/kit/platform/macos/appkit.byn) against the Swift stand-in host: |
 | `scripts/native-rounded-macos.sh` | spec 011 T10 native rounded corners: builds driver/rounded (one fillRoundedRect through the AppKit host: a |
+| `scripts/open-files-check-macos.sh` | files the OS asks an app to open reach it (`EventKind.openFiles`), on a real app bundle through Launch Services: |
 | `scripts/parity-check-macos.sh` | native parity, spec 016 (macOS slice): Lawh's controls gallery against its AppKit and SwiftUI twins |
 | `scripts/perf-check.sh` | memory and speed release gate: measures each metric in testdata/perf/budgets.txt and fails any over its |
+| `scripts/proof-batch-rename.sh` | the batch rename panel of the proof gate (spec 019) as it is in Dalil today, on the app API (L1), and as markup |
+| `scripts/proof-find.sh` | the proof gate on Midad's find in files (spec 019, benchmarks/2026-12-24-app-api-proof-midad.md): builds the screen as it is |
+| `scripts/proof-lines.sh` | count the lines of code in files: neither blank nor only a comment (spec 019, "The proof gate"). |
 | `scripts/release-check.sh` | every release gate on the checked-out commit (plan docs/plans/2026-12-18-010-release-0-1-0.md): the full |
 | `scripts/release/cut.sh` | prepares release X.Y.Z in the working tree (docs/releasing.md): CHANGELOG.md's `## [Unreleased]` body becomes |
 | `scripts/release/notes.sh` | prints release X.Y.Z's GitHub notes: a short header (what Lawh is, how to pin vX.Y.Z, the Bayān it needs, the |
@@ -98,10 +105,16 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/site-preview.sh` | build the website and serve it at http://localhost:8000 (or the port given) until Ctrl-C. |
 | `scripts/stamp-build.sh` | writes the build id (git short SHA, plus `-dirty` when the tree has changes) into src/kit/version/build-gen.byn, |
 | `scripts/style-compile.sh` | run tools/style/compile.byn (spec 005 R12a). Bayān 0.4.4 scripts find modules only next to the entry file, |
+| `scripts/task-process-check.sh` | asks-audit row 6 headless check: builds driver/task-process (a compute task whose work runs `/bin/echo`, |
 | `scripts/torture-golden.sh` | spec 008 R4 (T12) native goldens: one picture per script area, the area's `line` corpus text as Lawh lays it |
 | `scripts/torture.sh` | spec 008 R10. Runs scripts/check-torture.sh, then the row tests (`bayan test --json`, tests whose |
 | `scripts/ui-check-macos.sh` | UI checks on the real macOS event path (docs/architecture/004-ui-testing.md, layer 3). Each case runs a demo |
 | `scripts/ui-fuzz-macos.py` | ui-fuzz-macos.py [runs] (default 50): drives the caret demo's real window with seeded random scripts (keys and typed text, |
 | `scripts/ui-fuzz-replay-macos.sh` | spec 014 A6, the native half: replays a gallery fuzz line (the `replay:` tests/ui-fuzz.test.byn prints; by |
-| `scripts/with-screen.sh` | run a command that needs the screen (native gates, GUI benches, real mouse or keys) while holding a machine-wide |
+| `scripts/version-check.sh` | checks that package.byn and src/kit/version/version.byn (Lawh.version()) report the same version. |
+| `scripts/visual-pass.sh` | the 2026-12-20 visual pass: builds demo/dalil-parts and snapshots each scene off-screen (light mode, 2x) into |
 | `scripts/windows-check.sh` | run the full `bayan test` on a Windows x64 host over ssh. Copies this tree's files (tracked, and new ones git does |
+| `scripts/with-screen.sh` | run a command that needs the screen (native gates, GUI benches, real mouse or keys) while holding a machine-wide |
+| `tools/caret-compare/browser-probe.py` | Browser reference for the caret (decision 010): headless Chromium, Firefox or WebKit, a pre-wrap |
+| `tools/caret-compare/run.sh` | Builds the caret comparison in docs/assets/research/caret-compare-2026-12-19/: the macOS NSTextView probe, |
+| `tools/caret-compare/textedit-demo.sh` | Drives TextEdit slowly to show where macOS draws the caret in mixed English and Arabic text, one step per |

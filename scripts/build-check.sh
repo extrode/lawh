@@ -1,7 +1,7 @@
 #!/bin/bash
 # what: build every main.byn tracked by git outside tests/ (the drivers, demos and tools that `bayan test` never builds)
-#       into tmp/build-check/, JOBS (default 4) at a time. Prints "ok <path>" or "FAIL <path>" with the first error line,
-#       in a fixed order. Exit 0 when all build, 1 otherwise.
+#       and docs/guide/ (scripts/guide-check.sh) into tmp/build-check/, JOBS (default 4) at a time.
+#       Prints "ok <path>" or "FAIL <path>" with the first error line, in a fixed order. Exit 0 when all build, 1 otherwise.
 # use:  [JOBS=4] bash scripts/build-check.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -33,7 +33,7 @@ spawn() {
   while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n 2>/dev/null || sleep 0.2; done
   build_one "$@" &
 }
-for f in $(git ls-files '*main.byn' | grep -v '^tests/'); do
+for f in $(git ls-files '*main.byn' | grep -Ev '^(tests|docs/guide)/'); do
   name=$(dirname "$f" | tr / -)
   src=$f
   if [ "$f" = driver/look-goldens/main.byn ]; then
@@ -46,8 +46,11 @@ for f in $(git ls-files '*main.byn' | grep -v '^tests/'); do
     { echo '#!/usr/bin/env bayan'; grep -h '^import ' $parts | sort -u; grep -hv '^import ' $parts; } >"$stage/gen.byn"
     src=$stage/gen.byn
   fi
+  # The Windows spikes (spec 022) are all `comptime if Target.os is .windows`: they build for Windows only.
+  target=
+  case $f in tools/windows-spike/*) target=windows-x64 ;; esac
   n=$((n + 1))
-  spawn $n "$f" "$src" "$out/$name"
+  spawn $n "$f" "$src" "$out/$name" $target
 done
 # Everything outside kit.platform.macos must build for the other targets (plan 2026-12-12-007).
 for target in linux-x64 windows-x64; do

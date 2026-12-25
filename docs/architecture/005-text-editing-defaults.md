@@ -162,7 +162,7 @@ not scroll yet, so those rows are deferred: the keys do nothing, as on a Mac the
 | Drag a selection | moves the text inside the field, one undo step | [M] | implemented |
 | ⌥-drag a selection | copies instead of moves | none | unsourced |
 | Double-click interval | `+[NSEvent doubleClickInterval]`, the system value | [H] | implemented |
-| Caret blink | blinks; stops while typing | [H] | implemented, rate unsourced: the field does not blink on macOS until a rate is sourced |
+| Caret blink | shown 0.65 s, hidden 0.35 s, with a short fade; steady while typing. Measured from NSTextView's caret layer, macOS 26.6 (2026-12-24); the defaults `NSTextInsertionPointBlinkPeriodOn`/`Off` (ms) override it | [H] | implemented, without the fade; "Prefer non-blinking cursor" keeps it steady |
 | Kill buffer | ⌃K cuts to the end of the paragraph into a buffer private to the app; ⌃Y inserts it | [A] | implemented |
 | Typing undo coalescing | a run of typing is one undo step | none | unsourced: Lawh's rule, kept from the demo |
 | Pointer over text | I-beam | [M] | implemented |

@@ -1,0 +1,213 @@
+// Work whose result is an action, belonging to a control (spec 019 R17, R17a), and `settle` (R23). On Io.Simulated: a
+// job's `ms` is virtual time.
+import kit.locale
+import kit.platform
+import kit.ui.control
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.run
+import kit.ui.testkit
+import kit.ui.testkit.el
+import kit.ui.view
+
+struct VjWork {
+    string text
+    i64    ms = 100
+}
+
+union VjAct {
+    ask
+    close
+    loaded(string text)
+    inner(string text)
+    saved(string text)
+}
+
+string? vjUpper(VjWork w, at TaskProgress progress) uses alloc, suspend {
+    Fiber.sleep(for: w.ms * 1ms)
+    Fiber.checkCanceled()
+    return null if w.text == "none"
+    return w.text.uppercased()
+}
+
+string vjText(VjAct a) uses alloc {
+    switch a {
+        case .ask: return "ask"
+        case .close: return "close"
+        case .loaded(let t): return $"loaded {t}"
+        case .inner(let t): return $"inner {t}"
+        case .saved(let t): return $"saved {t}"
+    }
+}
+
+type VjJobs = view.Jobs<VjWork, string, VjAct>
+
+/// What every job gives until `ms` passed, joined by `,`.
+string vjTake(ref VjJobs jobs, from ref View<VjAct> v, i64 ms = 0) uses alloc, console, suspend {
+    run.advance(ms)
+    var got = List<string>()
+    while let a = jobs.next(ref v.controls) {
+        got.append(vjText(a))
+    }
+    return got.joined(by: ",")
+}
+
+test "019 R17: a job's result is an action, once" {
+    var p = Platform.fake([])
+    var v = View<VjAct>.detached()
+    var jobs = VjJobs.make(.replace, at: ref p)
+    var got = List<string>()
+    scope {
+        spawn run.serve(jobs.server(), by: vjUpper, at: p.waker())
+        assert jobs.start(VjWork { text: "a" }, by: t => .loaded(t))
+        got.append(vjTake(ref jobs, from: ref v, ms: 50))
+        got.append(vjTake(ref jobs, from: ref v, ms: 100))
+        got.append(vjTake(ref jobs, from: ref v, ms: 100))
+        // Work that gives nothing brings no action and leaves nothing behind.
+        assert jobs.start(VjWork { text: "none" }, by: t => .loaded(t))
+        got.append(vjTake(ref jobs, from: ref v, ms: 200))
+        jobs.stop()
+    }
+    assert got.joined(by: "|") == "|loaded A||"
+    assert jobs.count == 0 && p.working.value.load() == 0
+}
+
+/// Starts "a", then "b" with the same key and "c" with another, under `policy`; what came, `-` for a refused one.
+string vjPolicy(TaskPolicy policy) uses alloc, console, suspend {
+    var p = Platform.fake([])
+    var v = View<VjAct>.detached()
+    var jobs = VjJobs.make(policy, at: ref p)
+    var got = ""
+    scope {
+        spawn run.serve(jobs.server(), by: vjUpper, at: p.waker())
+        let _ = jobs.start(VjWork { text: "a" }, by: t => .loaded(t))
+        got = "-" if !jobs.start(VjWork { text: "b" }, by: t => .loaded(t))
+        let _ = jobs.start(VjWork { text: "c", ms: 150 }, by: t => .loaded(t), key: "c")
+        got = $"{got}{vjTake(ref jobs, from: ref v, ms: 120)}|{vjTake(ref jobs, from: ref v, ms: 200)}"
+        jobs.stop()
+    }
+    assert jobs.count == 0 && p.working.value.load() == 0
+    return got
+}
+
+test "019 R17: a second job with the same key replaces, waits, is refused or runs beside; another key is apart" {
+    assert vjPolicy(.replace) == "loaded B|loaded C"
+    assert vjPolicy(.queue) == "loaded A|loaded C,loaded B"
+    assert vjPolicy(.drop) == "-loaded A|loaded C"
+    assert vjPolicy(.concurrent) == "loaded A,loaded B|loaded C"
+}
+
+test "019 R17: a job ends with the control it is for, and one for a gone control gives nothing" {
+    var p = Platform.fake([])
+    var v = View<VjAct>.detached()
+    var jobs = VjJobs.make(.concurrent, at: ref p)
+    var got = ""
+    var late = "?"
+    scope {
+        spawn run.serve(jobs.server(), by: vjUpper, at: p.waker())
+        var d = v.beginDialog(Text.verbatim("Ask"), for: .close)
+        v.endDialog(d)
+        assert jobs.start(VjWork { text: "a" }, for: d, by: t => .inner(t))
+        assert jobs.start(VjWork { text: "b" }, by: t => .loaded(t))
+        v.controls.close(d)
+        got = vjTake(ref jobs, from: ref v, ms: 200)
+        assert jobs.start(VjWork { text: "c" }, for: d, by: t => .inner(t))
+        late = vjTake(ref jobs, from: ref v, ms: 200)
+        jobs.stop()
+    }
+    assert got == "loaded B"
+    assert late == ""
+    assert jobs.count == 0 && p.working.value.load() == 0
+}
+
+/// A critical job for a dialog in a box in the window, with `gone` of the two removed before it ends.
+string vjCritical(i64 gone, bool window) uses alloc, console, suspend {
+    var p = Platform.fake([])
+    var v = View<VjAct>.detached()
+    var jobs = VjJobs.make(.concurrent, at: ref p)
+    var got = ""
+    scope {
+        spawn run.serve(jobs.server(), by: vjUpper, at: p.waker())
+        var box = v.beginRow()
+        v.end(box)
+        var d = v.beginDialog(Text.verbatim("Ask"), for: .close)
+        v.endDialog(d)
+        assert jobs.start(VjWork { text: "a" }, for: d, by: t => .inner(t), critical: true)
+        jobs.orElse(for: box, by: t => .loaded(t))
+        jobs.orElse(by: t => .saved(t)) if window
+        v.controls.close(d) if gone > 0
+        v.controls.remove(box) if gone > 1
+        got = vjTake(ref jobs, from: ref v, ms: 200)
+        jobs.stop()
+    }
+    assert jobs.count == 0 && p.working.value.load() == 0
+    return $"{got} {jobs.lost}"
+}
+
+test "019 R17a: a critical job outlives its control; its result goes to the nearest parent left, wrapped for it" {
+    assert vjCritical(0, window: true) == "inner A 0"
+    assert vjCritical(1, window: true) == "loaded A 0"
+    assert vjCritical(2, window: true) == "saved A 0"
+    assert vjCritical(2, window: false) == " 1"
+}
+
+test "019 R17: closing the window's scope ends its jobs but the critical one, which holds it" {
+    var p = Platform.fake([])
+    var v = View<VjAct>.detached()
+    var app = run.TaskScope.make()
+    var window = app.child()
+    var jobs = VjJobs.make(.concurrent, at: ref p)
+    var got = ""
+    var held = false
+    scope {
+        spawn run.serve(jobs.server(), by: vjUpper, at: p.waker())
+        jobs.bind(to: ref window)
+        let _ = jobs.start(VjWork { text: "a" }, by: t => .loaded(t))
+        let _ = jobs.start(VjWork { text: "b" }, by: t => .saved(t), critical: true)
+        window.close()
+        held = window.holding
+        got = vjTake(ref jobs, from: ref v, ms: 200)
+        jobs.stop()
+    }
+    assert held && !window.holding
+    assert got == "saved B"
+    assert jobs.count == 0 && p.working.value.load() == 0
+}
+
+/// A button that loads one thing, whose result loads another.
+void vjRun(ref Platform p) uses alloc, console, suspend {
+    var v = View<VjAct>.make(Ui.makeDefault(by: GlyphSource.synthetic()))
+    let _ = v.button(Text.verbatim("Load"), for: .ask)
+    var status = v.label(Text.verbatim("Ready"))
+    var jobs = VjJobs.make(.replace, at: ref p)
+    scope {
+        spawn run.serve(jobs.server(), by: vjUpper, at: p.waker())
+        while true {
+            let e = p.nextEvent()
+            break if e.kind == .quit
+            let _ = v.controls.ui.handle(e, to: ref p)
+            if v.action(from: e) is not null {
+                let _ = jobs.start(VjWork { text: "one", ms: 900 }, by: t => .loaded(t))
+            }
+            while let a = jobs.next(ref v.controls) {
+                switch a {
+                    case .loaded(let t):
+                        let _ = jobs.start(VjWork { text: $"{t} two", ms: 900 }, by: x => .saved(x))
+                    case .saved(let t): v.controls.setText(status, to: Text.verbatim(t))
+                    default: {}
+                }
+            }
+            v.controls.ui.frame(to: ref p)
+        }
+        jobs.stop()
+    }
+}
+
+test "019 R23: settle runs until no job is left, those a result starts too" {
+    UiTest.live(UiStart { width: 400.0, height: 300.0 }, by: (ref p) => vjRun(ref p), for: (ref ui) => {
+        ui.settle()
+        ui.click(el.button("Load"))
+        ui.settle()
+        ui.expect(el.label("ONE TWO"), to: .count(1), now: true)
+    })
+}

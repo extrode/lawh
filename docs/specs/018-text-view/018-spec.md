@@ -244,10 +244,14 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   view never edits text itself (L046).
 - R10 **Moves.** The spec 006 catalogue's moves and selections (character, word by UAX #29, line, paragraph,
   document, page) for each OS convention, applied to every caret; up and down keep a goal x per caret in pixels
-  (Midad's `moveVertical`); on a wrapped line Home and End go to the row's edges as the convention says. Bidi: the
+  (Midad's `moveVertical`); on a wrapped line Home and End go to the row's edges as the convention says,
+  and ⌘⌫ deletes to the row's start. Bidi: the
   visual or logical walk as the convention says, with affinity and a split caret at run boundaries (spec 015 R's).
   An app runs any command itself with `uiTextCommand(ref ui, as:, for:, to:, through:)`, and finds an offset on screen
   with `ui.textBox(view, at:)`, or the offset of the letter at a point with `ui.textOffset(view, at:, by:)`.
+- R10a **Pages.** Page Up and Page Down go by the rows shown: the rows of the band less one, each wrapped row and each
+  blank one (R27a) counted, hidden lines (R27) not. A move that ends on a blank row ends on the line above it; one that
+  would stay on its line for that goes to the next.
 - R11 **Mouse.** Click places the primary caret; ⇧-click extends; double and triple click select word and line
   (spec 006 R3, R4); drag extends by the click's granularity with autoscroll past the edges; ⌥-click adds a caret,
   ⌥-drag adds a column selection (one selection per display row, from the stop nearest the press's x to the stop
@@ -367,8 +371,8 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 - R26 **Gutter.** On the start side (right in RTL): line numbers (width by digits, Midad's rule), the app's
   `GutterMark`s, the fold column. Clicks post `gutterClick`; a click on a number selects the line (drag selects
   lines).
-  A `GutterMark` (`ITextDecorations.gutter`, asked by Midad) is a bar in its look's color, 3 points wide and 2 before
-  the text, over every row of its line; with `isAbove` a wedge at the line's top edge, for lines removed there. At the
+  A `GutterMark` (`ITextDecorations.gutter`, asked by Midad) is a bar in its look's color, 3 points wide at
+  the gutter's outer edge (before the numbers, as Zed has them), over every row of its line; with `isAbove` a wedge at the line's top edge, for lines removed there. At the
   text's end the lines asked for include one past the last, whose mark is a wedge under the last line. Marks are asked
   as styles are (R21), only while the gutter shows, and keep to their line through edits until the app answers. The
   default sheet has the looks `added`, `changed` and `removed`. A mark's `glyph` and the fold column are not drawn yet.
@@ -418,6 +422,9 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   the host (new: `PlatformEvent` scroll phase and momentum phase), rubber-banding at the ends as NSScrollView,
   horizontal scroll for unwrapped lines, scroll bars that drag and page. Scroll is damage by band; the gutter
   scrolls with the text.
+- R28a **Damage.** What changed is found by comparing the view's paint with the last frame's, row strip by row strip
+  (`Renderer.setCompared`), whatever caused it: a caret move repaints the lines it left and reached, a letter its line. The
+  frame equals a whole redraw (L043).
 - R29 **Reveal.** After a user edit or move the primary caret is revealed with the least scroll (and a margin of
   3 rows, the convention's); a copy-only chord does not scroll (Midad's `copiesOnly`); `scrollTo` for the app.
 

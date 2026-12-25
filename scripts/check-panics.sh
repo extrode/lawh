@@ -16,6 +16,7 @@ mkdir -p tmp/panics
 # <program in tools/panics/>|<text its panic must contain>
 cases=(
   "bidi-line-reversed|panic: BidiParagraph.line: from 5 is after until 3"
+  "view-wrong-end|the innermost open one is"
 )
 
 failed=0
@@ -23,7 +24,9 @@ for c in "${cases[@]}"; do
   name=${c%%|*}
   want=${c#*|}
   bin=tmp/panics/$name
-  "$bayan" build "tools/panics/$name.byn" -o "$bin" >"tmp/panics/$name.build.log" 2>&1 \
+  # A folder is one module, so a second program has a folder of its own.
+  source=tools/panics/$name.byn; [ -f "$source" ] || source=tools/panics/$name/main.byn
+  "$bayan" build "$source" -o "$bin" >"tmp/panics/$name.build.log" 2>&1 \
     || { cat "tmp/panics/$name.build.log" >&2; exit 1; }
   # Run in a command substitution so bash's own "Aborted" line goes to /dev/null, not the output.
   status=$( { "$bin" >"tmp/panics/$name.out" 2>"tmp/panics/$name.err"; echo $?; } 2>/dev/null )

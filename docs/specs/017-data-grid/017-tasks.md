@@ -168,8 +168,8 @@ in review keep their neighbors' numbers with a letter (T10a, T12a, …).
   Done: `Ui.gridContext` → `uiGridContext` (button 1 or ⌃ with button 0); `select` first when unselected, then
   `contextMenu` (x view row, y model column; −1, −1 off the cells). A drag held past the top or bottom edge extends one
   row per `wakeIn(60)` tick (`uiGridDragStep`), no tick loop.
-- [ ] T21 ⌘C and ⌘V through the platform clipboard (`copyTooLarge` over 1M cells, `paste` event). Proves R16, R17
-  natively; records `copy_100k_ms`.
+- [x] T21 ⌘C and ⌘V through the platform clipboard (`copyTooLarge` over 1M cells, `paste` event). Proves R16, R17
+  natively. `copy_100k_ms`: 79 ms for 100k rows × 5 cols (`benchmarks/runs/2026-12-24-grid.jsonl`).
 - [x] T22 `grid-edit.byn` on `UiField` as it is: overlaid field, begin rules per mode, `editBegin` / `editCommit` /
   `editCancel`, Return, Tab, Esc, click away, refuse by `beginEdit`. Tests:
   - **while scrolling:** the field's rect follows the cell over a scripted scroll each frame, is clipped to the body

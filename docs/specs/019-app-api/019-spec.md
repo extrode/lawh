@@ -1,6 +1,7 @@
 # 019 — The app API (L1)
-Status: draft (2026-12-24), for the owner's review; nothing built in `src/`. Reviewed by Neon the same day: 13 findings,
-all taken in.
+Status: approved to build (2026-12-24); the shape may still change with the owner's notes. Code: `examples/api-l1`.
+Reviewed by Neon the same day, twice: 13 findings on the text, all taken in, and 9 on the shape of the code, taken in but for the stored row action (R16a).
+The owner agreed to the plan on 2026-12-24.
 Created: 2026-12-24
 
 The owner's decisions are taken as given: 013 (D1 to D10 of doc 023) and 015 (actions are plain data, no closures, no app
@@ -43,14 +44,34 @@ An app declares its controls once, gets its own typed actions, keeps its state i
 - R3 `Ui`'s own calls keep `f64`. A second set of labels there would break both apps for no gain yet.
 
 ### View and handles
-- R4 `View<A>` holds a `Ui` (public, so an app may use it directly) and the actions of its controls.
+- R4 `Controls` holds a `Ui` (public, so an app may use it directly) and does everything that reads or changes a control.
+  `View<A>` holds the `Controls` (`v.controls`) and the actions, and makes controls. Only making one needs the action
+  type, so a part's `act` and `refresh` take `ref Controls` and work the same at any depth of nesting.
+- R4a Every handle has an empty value (`Field {}`), which behaves as a stale one (R6). A part is made first and its
+  handles are filled in as the controls are (`p.find = v.field(…)`), so none is written three times. A window holds its
+  parts always, not as nullables (Bayān doesn't change an optional in place, BYN2211); closing one puts an empty one back.
+- R4b `beginRow`, `beginColumn` and `beginDialog` return a handle (`Box`, `Dialog`), and `end` takes it: closing another
+  one than the innermost panics and names both. A `Box` can be shown and hidden, so a field goes with its label.
+  `beginDialog` takes the action of Esc as its `for:`, so leaving
+  it out is a compile error (Bayān allows no required `dismiss:`), and is closed by `endDialog`.
 - R5 Each control's call returns a handle of its own type (`Field`, `Check`, `Button`, `Label`, `Choice`, `Rows`,
-  `TextArea`, `Grid`). Operations are on the view with the handle as object: `v.text(name)`, `v.set(greeting, to: x)`.
+  `Grid`; a text area is a `Field` too). Operations are on `Controls` with the handle as object: `c.text(name)`,
+  `c.setText(greeting, to: x)`. Every setter is `set` and what it sets: `setText`, `setShown`, `setEnabled`, `setSelected`,
+  `setClass`.
   A call a control doesn't have is a compile error. All shown or spoken text is `Text`, never `string` (L027).
 - R6 What a handle reads is optional (`string?`, `bool?`): a handle into something dropped answers null, or does nothing
   when set. It never reaches another node, even one reusing the slot. (`Ui.text` answers "" there; `View` checks first.)
 - R7 A control with no visible text (icon button, field, slider) has a `name` parameter with no default: leaving it out
   is a compile error.
+- R7b What `View` makes: labels, buttons, checkboxes, fields, lists, grids, icons, images, canvases, progress bars,
+  spinners, the status bar; rows, columns, scroll views and splits that hold others (`Box`, `Split`); dialogs, menus and
+  tips over the window (`Dialog`, `Popup`). `c.close` closes any of the last three. The rest is on `c.ui`.
+- R7c Made in one call (the ports needed two or three): `class:` on every control and box; `label(cut:)`,
+  `field(hint:)`, `button(focusable: false)` for one the pointer alone reaches; `beginButton` … `endButton` for a button
+  that holds an icon and more than one text; `commandButton(id)` for a command's button; `beginDialog(at:, closesOutside:)`;
+  `beginTip(from:, for:)` for one that tells when the user closed it. A `begin…` never ended panics at the next event.
+  `Controls` names (`setName`), styles parts of a label (`setSpans`), selects a field's text (`selectAll`) and says whether
+  a dialog is open (`isOpen`). Setting what is already so asks for no memory (R14).
 - R7a `context:` on a text tells translators what it is; the same words in two contexts are two catalog entries (D8).
 
 ### Actions
@@ -64,42 +85,68 @@ An app declares its controls once, gets its own typed actions, keeps its state i
   (`.panel(inner)`) as the control is made; the parent's `act` hands the inner action back to the part.
 
 ### Showing state (D2)
-- R12 The app's state is its own struct. One turn is `act` (changes the state), `sync` (updates what shows a changed
-  cell), then `review` (sets the rest from the state). Setting an equal value is a compare and nothing else: no catalog
-  lookup, no node change, no allocation, no repaint. An event with no action runs none of the three.
-- R13 `Cell<T>` is for one value shown in several places. Setting it marks what shows it; `sync` updates those only.
-- R14 `sync` allocates nothing when nothing changed, and nothing for a changed number or bool. A changed text allocates
+- R12 The app's state is its own struct. One turn is `act` (changes the state), then `refresh` (sets what shows it). Setting an equal value is a compare and nothing
+  else: no catalog lookup, no node change, no allocation, no repaint. An event with no action runs none of them.
+- R12a `focus` asked for in `act` reaches a control still hidden, which `refresh` then shows.
+- R12b A part that ends gives its parent the outcome as a union (`stay`, `cancelled`, `apply(plan)`) from `act`. The parent
+  closes the dialog (`c.close(dialog)`); focus goes back to where it was (law L026). No `closed` flag.
+- R13 `Cell<T>` is for one value shown in several places. `cell.show(ref c, for: control, by: setter)`
+  adds a control; `cell.set(ref c, to: value)` changes those that show it, at once, and forgets one that is gone. It lives in the
+  app's state like any field, and the setter is one of `Controls`, so `refresh` and cells speak the same words.
+- R14 `refresh` and the cells allocate nothing when nothing changed, and nothing for a changed number or bool. A changed text allocates
   that text only.
 
 ### Lists
 - R15 A keyed list keeps a row's node, focus, caret and scroll place through inserts, removes and moves, its own moves
   included: a moved row is reordered, never removed and put back. When the focused row is removed, focus goes to the
-  next row, else the one before, else the list.
+  next row, else the one before, else the next control in the window.
 - R16 A virtual list makes rows for what is in view, over `IRows`, and asks for no row it doesn't show. Large tables stay
   `Ui.grid`, reached through a `Grid` handle.
+- R16a Which row: a row the app made carries its own action (`.remove(key)`). A virtual list has one action per kind
+  (`.open`), and `act` asks the list (`c.opened(list)`), so scrolling makes no actions. A stored `i => .open(i)` was
+  tried: it can't be wrapped by a parent, since the wrapped one captures and Bayān won't store it (BYN3223).
+- R16b A virtual list may have rows that can't be selected (headings), which the arrows pass over. A field may lead a list:
+  focus stays in the field while the arrows, Page Up/Down and Return act on the list (Midad's search and picker).
+  With `setLead(list, by: field, wraps: true)` they go round at the ends, and Ctrl-N and Ctrl-P are arrows. One click opens
+  a row with `rows(oneClick: true)`. `c.renew(list, to: count)` fills the rows in view again after a new search, and
+  `c.reveal(list, at: row)` scrolls a row into view with its heading above it.
+  `rows(select: action)` tells of each move the user makes, for a pane that follows the list; `c.rowsChanged(list, from:, by:)`
+  says that rows came or went there, so the chosen row stays the same item.
 
 ### Tasks
-- R17 A `Scope` is opened for a part of the window and closed when that part is dropped or refilled. A task belongs to the
-  scope that started it and is cancelled with it. Its result comes as an action. Starting a second with the same key
-  replaces, waits or is refused, as asked.
-- R17a A critical task (a save) outlives its scope. Its result, already wrapped for each parent (R11), goes to the nearest
-  one still there; with none, it is dropped and logged.
+- R17 Work off the window's thread is a job of a `Jobs<I, O, A>`, one for each kind of work, and its result comes as an
+  action. A job belongs to the control it is started for (`jobs.start(input, for: dialog, by: r => .read(r))`), most often
+  a dialog or a box, and is cancelled when that is gone; with no control named it belongs to the window. Starting a second
+  with the same `key` replaces, waits, is refused or runs beside, as the `Jobs` was made. The app asks `jobs.next` after
+  every event.
+- R17a A critical job (a save) outlives its control. `jobs.orElse(for: box, by: …)` names each parent and what wraps the
+  result for it, the nearest first; the result goes to the first still there, and with none it is dropped and logged.
 
 ### Commands and keys
 - R20 A shortcut is written `mod+s`: ⌘ on a Mac, Ctrl elsewhere. `cmd-s` still works, as an old name, until the one rename
   (D9).
-- R21 Keys follow one rule for every control (D10, doc 023 §7.3): a chord with ⌘ or Ctrl goes to the commands first, except
-  AltGr typing a character; any other key goes to the focused control, then up through its parents.
-- R22 Cut, copy, paste, undo and select all are commands on the focused control. Each control answers them once, for the
-  keyboard and the menu alike; the grid gains ⌘C. A disabled command still takes its chord (017 R13a).
+- R20a A command has one action, named where it is added (`v.command("save", as: title, for: .save, by: "mod+s")`). Its
+  shortcut, its menu item and its buttons (`v.commandButton("save")`) all ask for it.
+- R21 Keys follow one rule for every control (D10, doc 023 §7.3): a ⌘ chord (Ctrl on Windows and Linux) or an F-key bound
+  to a command goes to the command, enabled or not, except AltGr typing a character; any other key goes to the focused
+  control, then up through its parents, then to a command. Two exceptions: a command on plain Return or Space comes before
+  a focused list or grid (spec 017 R13a), and a focused canvas is given every chord and passes on what it doesn't want.
+- R21a A one-line field keeps the ⌘ chords it edits with (⌘⌫, ⌘←, ⌘A), whatever they mean in the rest of the window. A text
+  view is the window's content, so there its app's commands win, but for cut, copy, paste and select all.
+- R22 Cut, copy, paste, undo and select all act on the focused control. Each control answers them once, for the keyboard and
+  the menu alike, also when the item is the app's own; the grid gains ⌘C and ⌘V. When a text view has nothing to copy the
+  app's command runs; a delete or a field's copy with nothing to do ends there, so ⌘⌫ in an empty field never moves files
+  to the Trash.
 
 ### Tests
-- R18 A test finds a control by role and name, presses it, and reads the state. The name is matched by catalog key, so one
-  test runs in every language. No match, or two, fails and lists the names there were.
+- R18 A test finds a control by role and name, presses it, and reads the state. The name can be matched by catalog key
+  (`el.role(.button).saying("save")`), so one test runs in every language. No match, or two, fails and lists the names there were.
 - R19 `View` runs with no window, as `Ui` does; `View.detached()` lets a test call `act` alone.
-- R23 A test can hold the clock: `advance` moves it, `settle` runs tasks until none is left.
-- R24 `ui.tree()` (role, name, place) can be kept as a text golden.
-- R25 Doc 023 §8.2's rules are checked at every step of `UiFuzz`, with hang and damage checks on in live tests.
+- R23 A test can hold the clock: `run.advance` moves it, and `ui.settle()` in a live test runs jobs until none is left.
+- R24 `expectWindow(to: .tree(path))` compares the accessibility tree (role, name, value, states, place) with a text golden.
+- R25 Doc 023 §8.2's rules are checked at every step of `UiFuzz` (one focus, on an enabled control with a size; a name on
+  every control) and, for what only the app's side can see (nodes left behind, stale handles, a second `refresh`, jobs of a
+  closed dialog), in `tests/view-fuzz.test.byn`. Live tests check hangs and each frame's damage.
 
 ## Not in 0.4
 
@@ -140,8 +187,7 @@ The method is fixed here, before any port, and isn't changed after.
 R14). 5. Lists (R15, R16). 6. Scopes and tasks (R17). 7. Commands and keys (R20 to R22), the fuzz rules (R25). 8. The
 gallery. 9. The two ports and the gate.
 
-## Open for the owner
+## Answered by the owner (2026-12-24)
 
-1. Unit names: `Points` (`24pt`) follows doc 023. The 1/64 needs a name too; `Extent` (`ptu`) is a placeholder.
-   `Length` is taken by layout.
-2. R3: leave `Ui` on `f64` until the one rename, as proposed, or change both at once.
+"Looks about right" to the plan, which proposed both: the 1/64 unit is `Extent` (`ptu`), and `Ui` stays on `f64` until the
+one rename (R3).

@@ -97,6 +97,13 @@ grid-file-archive = Archive.zip
 # The second column's kind for every file in the grid demo. One word.
 grid-detail = Document
 
+# Names VoiceOver says for controls that show no words of their own. A few words each.
+list-name = Numbered rows
+grouped-grid-name = Files by day
+icon-grid-name = Files as icons
+progress-name = Example progress
+spinner-name = Busy
+
 ## Overlays
 
 # Button that opens the edit menu below it. Up to 16 characters.
