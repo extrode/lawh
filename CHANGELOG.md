@@ -11,6 +11,14 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+### Added
+- `ui.setIconLabelLines(grid, to: 2, by: width)` puts icon-view names on two lines, wider than the picture if you like. A
+  name too long for both is cut in the middle of the second, so its ending still shows (asked by Dalil).
+
+### Fixed
+- A scrolled list, text area or scroll view whose content gets shorter goes back to what is left. Before, it stayed scrolled
+  past the end and looked empty (reported by Dalil).
+
 ## [0.4.0] — 2026-12-25
 
 A second way to write an app (`kit.ui.view`), theme changes while running, a first-app guide, faster drawing and many fixes.
@@ -49,8 +57,6 @@ A second way to write an app (`kit.ui.view`), theme changes while running, a fir
   `copyTooLarge` comes instead for more than a million cells.
 - Live tests check that each frame redraws all it changed (`UiStart.damage`), and `UiFuzz` checks the focus and names after
   every step. Both fail as the new `UiFailure.broken`.
-- `ui.setIconLabelLines(grid, to: 2, by: width)` puts icon-view names on two lines, wider than the picture if you like. A
-  name too long for both is cut in the middle of the second, so its ending still shows (asked by Dalil).
 
 ### Changed
 - One rule for who gets a key (spec 019 R21, R22): a ⌘ chord or F-key bound to a command is the command's, except a field's
@@ -96,8 +102,6 @@ A second way to write an app (`kit.ui.view`), theme changes while running, a fir
   next event. The grip a divider shows on keyboard focus is centered on it.
 - A wrapped text view scrolled to its end jumped to the top for one frame at window heights that whole rows fill exactly.
 - `ui.setSplitPosition(split, to:)` gives back the position asked for, to 1/64 point.
-- A scrolled list, text area or scroll view whose content gets shorter goes back to what is left. Before, it stayed scrolled
-  past the end and looked empty (reported by Dalil).
 
 ## [0.3.1] — 2026-12-24
 
