@@ -12,7 +12,7 @@
 #       greets on Return and on a click, diffed with testdata/demo/hello.txt. The API examples (examples/api-today/,
 #       examples/api-a/, examples/api-d/) run one script each, diffed with testdata/demo/api-today.txt; api-d's --items
 #       app is diffed with testdata/demo/api-d-items.txt. examples/api-l1/ renames a file in its dialog (its last line is
-#       checked). Writes only under tmp/.
+#       checked), and examples/settings/ finds an option and turns its switch. Writes only under tmp/.
 #       Exit 0 on a match, 1 otherwise. With --linux it only builds demo/platform-fake (kit.platform without
 #       kit.platform.macos) for linux-x64 to tmp/p3/platform-fake: exit 0 when it links.
 # use:  bash scripts/demo-check.sh [--linux]
@@ -159,3 +159,9 @@ fi
 last=$(tmp/demo/api-l1 --fake-host "tab,text:20,wait:20,tab,tab,text:20,wait:20,text:62,wait:20,text:0a,wait:20" | tail -1)
 [ "$last" = "Renaming 1" ] || { echo "demo-check: examples/api-l1 ended with \"$last\", not \"Renaming 1\"" >&2; exit 1; }
 echo "demo-check: examples/api-l1 renames through its dialog"
+# The settings page of spec 020: finds the options with "hover" in them and turns the switch of the one there is.
+"$bayan" build examples/settings/main.byn -o tmp/demo/settings >tmp/demo/settings-build.log 2>&1 \
+  || { cat tmp/demo/settings-build.log >&2; exit 1; }
+last=$(tmp/demo/settings --fake-host "tab,text:686f766572,wait:20,tab,tab,tab,tab,tab,tab,tab,tab,tab,text:20,wait:20" | tail -1)
+[ "$last" = "Highlight under the pointer: 0" ] || { echo "demo-check: examples/settings ended with \"$last\"" >&2; exit 1; }
+echo "demo-check: examples/settings finds an option and turns its switch"

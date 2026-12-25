@@ -179,3 +179,12 @@ status-ready = Ready
 # Status bar text after a control was used; $event is the control's event name (press, select, scroll, command). Up to
 # 40 characters.
 status-event = Last event: { $event }
+
+# Name of a slider that sets how large the page is drawn. Not drawn; one or two words.
+zoom-name = Zoom
+
+# Name of a number field that says how many copies to print. Not drawn; one or two words.
+copies-name = Copies
+
+# Name of a level indicator that shows how much of the disk is used. Not drawn; one to three words.
+disk-name = Disk space

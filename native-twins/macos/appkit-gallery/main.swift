@@ -192,7 +192,34 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         panes.setAccessibilityLabel(c.t("pane-name"))
         panes.widthAnchor.constraint(equalToConstant: 240).isActive = true
         panes.heightAnchor.constraint(equalToConstant: 60).isActive = true
-        let options = column("section-options", [previewLine, theme, style, paper, panes])
+        let zoom = NSSlider(value: 0.5, minValue: 0, maxValue: 1, target: self, action: #selector(pressed(_:)))
+        zoom.numberOfTickMarks = 5
+        zoom.setAccessibilityLabel(c.t("zoom-name"))
+        zoom.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        let copies = NSTextField(string: "1")
+        let whole = NumberFormatter()
+        whole.minimum = 1
+        whole.maximum = 99
+        copies.formatter = whole
+        copies.setAccessibilityLabel(c.t("copies-name"))
+        let copiesArrows = NSStepper()
+        copiesArrows.minValue = 1
+        copiesArrows.maxValue = 99
+        copiesArrows.integerValue = 1
+        copiesArrows.setAccessibilityLabel(c.t("copies-name"))
+        copiesArrows.target = copies
+        copiesArrows.action = #selector(NSTextField.takeIntegerValueFrom(_:))
+        let copiesLine = NSStackView(views: [copies, copiesArrows])
+        copiesLine.spacing = 4
+        let disk = NSLevelIndicator()
+        disk.levelIndicatorStyle = .continuousCapacity
+        disk.maxValue = 100
+        disk.warningValue = 70
+        disk.criticalValue = 90
+        disk.doubleValue = 80
+        disk.setAccessibilityLabel(c.t("disk-name"))
+        disk.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        let options = column("section-options", [previewLine, theme, style, paper, panes, zoom, copiesLine, disk])
 
         let sections = NSStackView(views: [text, choices, media, collections, feedback, overlays, options])
         sections.orientation = .vertical

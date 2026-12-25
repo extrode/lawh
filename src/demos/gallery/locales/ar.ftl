@@ -64,3 +64,6 @@ sheet-name = الاسم الجديد
 sheet-accept = إعادة تسمية
 status-ready = جاهز
 status-event = آخر حدث: { $event }
+zoom-name = التكبير
+copies-name = عدد النسخ
+disk-name = مساحة القرص

@@ -11,6 +11,8 @@ final class Model: ObservableObject {
     @Published var notes = "line one\nline two"
     @Published var wrap = false
     @Published var preview = true
+    @Published var zoom = 0.5
+    @Published var copies = 1
     @Published var theme = "theme-light"
     @Published var bold = false
     @Published var italic = false
@@ -108,6 +110,13 @@ struct GalleryView: View {
                             Text("").tabItem { Text(c.t("pane-general")) }
                             Text("").tabItem { Text(c.t("pane-advanced")) }
                         }.frame(width: 240, height: 60).accessibilityLabel(c.t("pane-name"))
+                        Slider(value: $m.zoom, in: 0...1).frame(width: 200).accessibilityLabel(c.t("zoom-name"))
+                        HStack(spacing: 4) {
+                            TextField(c.t("copies-name"), value: $m.copies, format: .number).labelsHidden().frame(width: 48)
+                            Stepper(c.t("copies-name"), value: $m.copies, in: 1...99).labelsHidden()
+                        }
+                        Gauge(value: 0.8) { Text(c.t("disk-name")) }.gaugeStyle(.accessoryLinearCapacity).tint(.yellow)
+                            .labelsHidden().frame(width: 200)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

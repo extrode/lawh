@@ -33,9 +33,9 @@ and enacts them.
 - [x] T13 `v.search`, `c.setHint` — R55 to R58 — `tests/control-search.test.byn`
 - [x] T14 `c.setTip`; tips are `Text`s and follow the language; keyboard tips on Windows; the whole text of what is
   cut — R81 — `tests/control-tip.test.byn`
-- [ ] T15 D7: `StyleRule.isApp`, bits `native` and `custom`, the message, height limits, `c.setCustom` — R7 to R9,
+- [x] T15 D7: `StyleRule.isApp`, bits `native` and `custom`, the message, height limits, `c.setCustom` — R7 to R9,
   L012, L023 — `tests/style-native.test.byn`; `tools/budget` before and after
-- [ ] T16 `examples/settings`: a settings page as Dalil's, on `View`. Count its lines beside `settings-screen.byn`
+- [x] T16 `examples/settings`: a settings page as Dalil's, on `View`. Count its lines beside `settings-screen.byn`
 
 ## Numbers
 - [x] T17 Vendor CLDR `weekData`, `timeData`, `calendarPreferenceData`, `numberingSystems` and
@@ -44,10 +44,10 @@ and enacts them.
 - [x] T18 `ICalendarWords`; `FakeFormats` answers it for the vendored locales — R83 — `tests/locale-words.test.byn`
 - [x] T19 CoreFoundation behind `IFormats` and `ICalendarWords` on macOS, held by `Ui`; the user's own week, clock and
   calendar — R84, R85 — native test beside `appkit.byn`; the fake stays in headless runs
-- [ ] T20 Hold and repeat — R15 — with a held clock
-- [ ] T21 `v.number` — R49 to R54, R16, laws LA to LC for numbers — `tests/control-number.test.byn`
-- [ ] T22 `v.slider` — R40 to R48, law LA — `tests/control-slider.test.byn`
-- [ ] T23 `v.level` — R80 — `tests/control-level.test.byn`
+- [x] T20 Hold and repeat — R15 — with a held clock
+- [x] T21 `v.number` — R49 to R54, R16, laws LA to LC for numbers — `tests/control-number.test.byn`
+- [x] T22 `v.slider` — R40 to R48, law LA — `tests/control-slider.test.byn`
+- [x] T23 `v.level` — R80 — `tests/control-level.test.byn`
 
 ## The rest
 - [ ] T24 `OverlayKind.popover`, `v.beginPopover` — R14

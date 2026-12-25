@@ -16,6 +16,15 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `v.toggle(name, for:)` is a switch, `v.choice(name, from: items, as: .segments, for:)` one of several, also as `.radios`
   and `.tabs`, and `v.choices(name, from: items, for:)` joined buttons that each stay down. `c.picked`, `c.setPicked`,
   `c.isPicked`, `c.setItems` and `c.setItemEnabled` read and change them; `Ui` has the same calls.
+- **Number fields** (spec 020 R49): `v.number(name, for:, from:, to:, by:, value:, places:)` is a field for a number in the
+  format locale's digits and signs, with the system's own arrows. What is typed counts at Return, Tab or when the focus
+  leaves, and Esc drops it; a held arrow repeats; numbers in Arabic-Indic and Persian digits are read in every locale.
+  `c.number`, `c.setNumber` and `c.setRange` read and set it.
+- **Sliders** (spec 020 R40): `v.slider(name, for:, from:, to:, by:, value:, marks:, settled:)`, with the keys of each
+  system and turned right to left. `settled` comes once, after a drag or when the keys rest. `c.value`, `c.setValue`,
+  `c.setRange`, and `c.setSpoken` for what assistive apps say in place of the number.
+- **Level indicators** (spec 020 R80): `v.level(name, whole:)` shows how full something is; `c.setLevelMarks` says where its
+  color warns, and with the critical mark below the warning one, little is bad, as in a battery.
 - **A dialog's default button** (spec 020 R73): `c.setDefault(dialog, to: button)`, or `ui.setDefault(overlay, to: button)`,
   gives it the primary look, and Return presses it from every control that has no use of its own for Return. Return in a field
   without a `submit` action presses it too; `ui.setSubmits(field, to: false)` says so on `Ui`. Esc goes first to what the
@@ -31,6 +40,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - `c.setTip(control, to:)` gives a control its tooltip (spec 020 R81). Tips now follow a change of language, even while
   open; on Windows one also shows when the focus comes by keyboard; and a label or item cut with … has its whole text as its
   tip unless the app gave one.
+- **The new controls look as the kit's sheet says** (spec 020 R7 to R9): an app's sheet (`Ui.addSheet`) places and sizes a
+  switch, a choice or a menu button, within the kit's heights and smallest width. Anything else it asks for is dropped and
+  said once on stderr. `c.setCustom(control, to: true)`, or `ui.setCustom`, leaves the look to the app; keys, focus, value
+  and what assistive apps read stay. Buttons, checkboxes and fields, search fields among them, take any rule as before.
 - A menu button (spec 020 R30): `v.menuButton(words, for:)` asks for its menu at the press, so one press, a drag and letting
   go over an item runs it; Space, Return, ↓ and ⌥↓ do the same, and assistive apps get AXShowMenu. The action opens the menu
   with `v.beginMenu(from:)`.
