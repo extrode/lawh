@@ -16,6 +16,15 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `v.toggle(name, for:)` is a switch, `v.choice(name, from: items, as: .segments, for:)` one of several, also as `.radios`
   and `.tabs`, and `v.choices(name, from: items, for:)` joined buttons that each stay down. `c.picked`, `c.setPicked`,
   `c.isPicked`, `c.setItems` and `c.setItemEnabled` read and change them; `Ui` has the same calls.
+- **Number fields** (spec 020 R49): `v.number(name, for:, from:, to:, by:, value:, places:)` is a field for a number in the
+  format locale's digits and signs, with the system's own arrows. What is typed counts at Return, Tab or when the focus
+  leaves, and Esc drops it; a held arrow repeats; numbers in Arabic-Indic and Persian digits are read in every locale.
+  `c.number`, `c.setNumber` and `c.setRange` read and set it.
+- **Sliders** (spec 020 R40): `v.slider(name, for:, from:, to:, by:, value:, marks:, settled:)`, with the keys of each
+  system and turned right to left. `settled` comes once, after a drag or when the keys rest. `c.value`, `c.setValue`,
+  `c.setRange`, and `c.setSpoken` for what assistive apps say in place of the number.
+- **Level indicators** (spec 020 R80): `v.level(name, whole:)` shows how full something is; `c.setLevelMarks` says where its
+  color warns, and with the critical mark below the warning one, little is bad, as in a battery.
 - **A dialog's default button** (spec 020 R73): `c.setDefault(dialog, to: button)`, or `ui.setDefault(overlay, to: button)`,
   gives it the primary look, and Return presses it from every control that has no use of its own for Return. Return in a field
   without a `submit` action presses it too; `ui.setSubmits(field, to: false)` says so on `Ui`. Esc goes first to what the

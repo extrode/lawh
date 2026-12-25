@@ -61,3 +61,4 @@ tag-blue = أزرق
 tag-purple = أرجواني
 tag-gray = رمادي
 tag-colors = الوسوم
+level-spoken = { NUMBER($percent) }٪

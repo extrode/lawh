@@ -129,3 +129,6 @@ tag-gray = Gray
 
 # Accessibility name of the row of Finder tag colour dots in a file's context menu. Not drawn; one or two words.
 tag-colors = Tags
+
+# What an assistive app says for a level indicator, how full something is. $percent is a whole number. Not drawn.
+level-spoken = { NUMBER($percent) }%
