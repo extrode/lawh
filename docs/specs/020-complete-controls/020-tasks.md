@@ -18,8 +18,8 @@ and enacts them.
 - [x] T5 Accessibility actions: `AxActs`, `spoken`, the new roles, `LawhAxControlElement`, `ax` events to controls;
   button and checkbox first, then T2 to T4 — R17, R18, law LE — `tests/control-ax-act.test.byn`,
   `src/kit/platform/macos/ax-control.test.byn`
-- [ ] T6 `popup-list.byn`: a list of the kit's own in an overlay, rows for what is in view — R13 — 10,000 items make
-  at most the rows in view plus the overscan
+- [x] T6 `popup-list.byn`: a list of the kit's own in an overlay, rows for what is in view — R13 — 10,000 items make
+  at most the rows in view plus the overscan — `src/kit/ui/control/popup-list.test.byn`
 - [ ] T7 `v.choice(…, as: .popup)` — R23, R24, R27 to R29 — each row of both tables on each `Convention`;
   press-drag-release
 - [x] T8 Menus taller than their room scroll — R12 — 200 items in a window 300 high: wheel, arrows, resting at the
