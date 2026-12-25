@@ -2,11 +2,11 @@
 # what: memory and speed release gate: measures each metric in testdata/perf/budgets.txt and fails any over its
 #       ceiling. Headless: the controls gallery's own loop, 30 runs of 500 typed frames on UiTest.fake (peak resident
 #       size and wall time, tools/budget `gallery`), Pipeline.frame of 1,000 nodes and the input bench's commits
-#       (tools/budget `frame`, `input`), and on macOS the bytes each frame leaks while the gallery's spinner
-#       turns (`leaks --atExit` at 200 and 500 frames, the difference per frame: start-up cancels out). Native (macOS, awake unlocked screen): the gallery in a driven window on a
-#       fixed --ui-script of 3,103 events (Tab, text, arrows, a resize every tenth): peak footprint and wall time
-#       (/usr/bin/time -l), and leaked bytes per event (`leaks --atExit`). One line per metric: value, ceiling, ok or
-#       FAIL. Builds into tmp/perf/. About 1 to 2 minutes.
+#       (tools/budget `frame`, `input`), and on macOS the bytes each frame leaks while the gallery's spinner turns
+#       (`leaks --atExit` at 200 and 500 frames, the difference per frame: start-up cancels out). Native (macOS, awake
+#       unlocked screen): the gallery in a driven window on a fixed --ui-script of 3,103 events (Tab, text, arrows, a
+#       resize every tenth): peak footprint and wall time (/usr/bin/time -l), and leaked bytes per event (`leaks
+#       --atExit`). One line per metric: value, ceiling, ok or FAIL. Builds into tmp/perf/. About 1 to 2 minutes.
 # use:  bash scripts/perf-check.sh             # headless, and native on macOS
 #       bash scripts/perf-check.sh --headless  # headless only (release-check gate `perf`)
 #       bash scripts/perf-check.sh --native    # native only (release-check gate `perf-native`)
