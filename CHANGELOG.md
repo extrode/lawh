@@ -11,6 +11,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-25
+
+A second way to write an app (`kit.ui.view`), theme changes while running, a first-app guide, faster drawing and many fixes.
+
 ### Added
 - A guide to writing a first app, `docs/guide/`, its samples checked by `scripts/guide-check.sh`.
 - **Changing theme while the app runs:** `ui.setSheet(sheet)` swaps the whole look for another one built into the app.
@@ -63,6 +67,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Split panes meet at the divider's 1 point line, as in native apps, and the pointer takes the divider 3 points to each
   side. Before, the divider kept 8 points of empty room between them; the panes share 7 of those now.
 - The bars of changed lines in a text view's gutter stand at its outer edge, before the line numbers.
+- `AxNode.message` and `PlatformAxNode.message` hold the message id alone, without the package; `Table.messageOf` is gone.
 
 ### Fixed
 - Memory: an app leaked about 110 bytes for every frame drawn while a control named by the kit's own catalog was on screen,
