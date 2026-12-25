@@ -16,6 +16,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `v.toggle(name, for:)` is a switch, `v.choice(name, from: items, as: .segments, for:)` one of several, also as `.radios`
   and `.tabs`, and `v.choices(name, from: items, for:)` joined buttons that each stay down. `c.picked`, `c.setPicked`,
   `c.isPicked`, `c.setItems` and `c.setItemEnabled` read and change them; `Ui` has the same calls.
+- A popup button (spec 020 R20 to R29): `v.choice(name, from: items, as: .popup, for:)` shows the picked item and opens a list
+  of them all, for 4 to about 15 items or little room. A press, a drag and letting go over an item picks it in one move; the
+  keys are those of each system. Its list makes rows only for what is in view.
 - **Assistive apps can press things** on macOS (spec 020 R17): buttons, checkboxes, menu items, switches,
   segments, radio buttons and tabs take AXPress and do what a click does. A control the app draws says what it takes with
   `setAccess(node, to: AxCaps { acts: AxActs { step: true, value: true }, spoken: "50%" })` and gets each act as an `ax`
