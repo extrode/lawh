@@ -190,4 +190,9 @@ $ bayan run -- --fake-host "tab,text:426f6f6b20373737,text:0a"
 Book 777
 ```
 
+In an `.icons` grid the first column is the name under the picture. `ui.setIconSize`, `ui.setIconSpacing` and
+`ui.setIconLabelHeight` size it, and `ui.setIconLabelLines(grid, to: 2, by: 112.0)` lets a name wrap onto a second line, here
+112 points wide and so wider than a smaller picture. A name still too long is cut in the middle of the second line. The
+label height is for both lines.
+
 Next: [Dialogs, menus and parts](06-dialogs-and-parts.md)

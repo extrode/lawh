@@ -43,6 +43,23 @@ sections that apply; drop the empty ones rather than leaving them blank.
   gains `popupButton`, `menuButton`, `stepper`, `searchField`, `dateField`, `disclosure`, `level` and `popover`.
 - Drawn menus taller than their room scroll (spec 020 R12): by the wheel, by the keys that move the highlight, and while the
   pointer rests on the first or last item in view. An app does nothing for it.
+- `ui.setIconLabelLines(grid, to: 2, by: width)` puts icon-view names on two lines, wider than the picture if you like. A
+  name too long for both is cut in the middle of the second, so its ending still shows (asked by Dalil).
+
+### Fixed
+- A scrolled list, text area or scroll view whose content gets shorter goes back to what is left. Before, it stayed scrolled
+  past the end and looked empty (reported by Dalil).
+
+### Changed
+- The switch on macOS is the system's size, 36 by 16, with a white knob off and on. A style sheet can tell the macOS
+  look with `@media (-lawh-platform: macos)`.
+- On macOS, buttons, segments and popup buttons write their text in the regular weight, as AppKit does, not medium.
+
+## [0.4.0] — 2026-12-25
+
+A second way to write an app (`kit.ui.view`), theme changes while running, a first-app guide, faster drawing and many fixes.
+
+### Added
 - A guide to writing a first app, `docs/guide/`, its samples checked by `scripts/guide-check.sh`.
 - **Changing theme while the app runs:** `ui.setSheet(sheet)` swaps the whole look for another one built into the app.
   Typed text, focus and scroll places stay (decision 020).
@@ -78,9 +95,6 @@ sections that apply; drop the empty ones rather than leaving them blank.
   every step. Both fail as the new `UiFailure.broken`.
 
 ### Changed
-- The switch on macOS is the system's size, 36 by 16, with a white knob off and on. A style sheet can tell the macOS
-  look with `@media (-lawh-platform: macos)`.
-- On macOS, buttons, segments and popup buttons write their text in the regular weight, as AppKit does, not medium.
 - One rule for who gets a key (spec 019 R21, R22): a ⌘ chord or F-key bound to a command is the command's, except a field's
   own editing. A menu item with the chord of a field's editing (⌘⌫, ⌘←, ⌘C) now lets the focused field have it; apps that
   sent such chords back to the field themselves can stop. In a text view a bound ⌘ chord is now the command's, but for
@@ -97,6 +111,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - Split panes meet at the divider's 1 point line, as in native apps, and the pointer takes the divider 3 points to each
   side. Before, the divider kept 8 points of empty room between them; the panes share 7 of those now.
 - The bars of changed lines in a text view's gutter stand at its outer edge, before the line numbers.
+- `AxNode.message` and `PlatformAxNode.message` hold the message id alone, without the package; `Table.messageOf` is gone.
 
 ### Fixed
 - Memory: an app leaked about 110 bytes for every frame drawn while a control named by the kit's own catalog was on screen,
