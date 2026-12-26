@@ -11,6 +11,18 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+### Added
+- `ui.setDisclosureIcons(grid, to: DisclosureIcons { collapsed: …, expanded: … })` draws your own icons for a tree's
+  disclosure. They take the arrow's color: right in dark, high contrast and on a selected row; clicks and keys stay as
+  they are. `null` brings the arrow back (asked by Dalil).
+- `ui.setPathField(field, to: true)`: a text field holding a file path keeps its parts in order. Before, two Arabic names
+  next to each other changed places across the `/`. The caret, clicks and arrows follow, and nothing is added to the
+  text (asked by Midad).
+
+### Changed
+- The arrows of trees, folded text and submenus are one drawing now: a smooth 1.5-point stroke with round ends, the size of
+  the Mac's own. A tree's were made of small squares (asked by Midad and Dalil).
+
 ## [0.4.1] — 2026-12-26
 
 What Midad and Dalil asked for since 0.4.0, and less memory on macOS. Nothing in the API breaks.
