@@ -77,7 +77,8 @@ module because on Bayān v0.5.2 `@link(os: .macos)` only drops the link flag, so
 Linux. A demo parses its command line with `PlatformOptions` (`src/kit/platform/options.byn`) and opens the backend
 with `NativePlatform.open` (`src/kit/platform/macos/native.byn`): no arguments open a window
 (`NativePlatform.window`), `--snapshot <png> --keys k,…` renders off-screen and writes the last frame
-(`NativePlatform.snapshot`), `--stdio` uses the stand-in host.
+(`NativePlatform.snapshot`). `--snapshot-scale 1|3` sets pixels per point without changing the point size;
+without it the snapshot uses the display scale. `--stdio` uses the stand-in host.
 
 | Call | Native implementation |
 |---|---|
