@@ -20,6 +20,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Fixed
 - A scrolled list, text area or scroll view whose content gets shorter goes back to what is left. Before, it stayed scrolled
   past the end and looked empty (reported by Dalil).
+- `ui.textView`: a wrapped right-to-left row that fits only without the space at its end no longer loses its first letters
+  at the right edge (reported by Midad).
 
 ## [0.4.0] — 2026-12-25
 
