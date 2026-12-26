@@ -694,7 +694,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   as with sort (R18), and answers `expand` / `collapse` by inserting or removing the rows under it (`rowsChanged`).
   Once a row asked has a depth or a disclosure the grid draws as a tree for the window's life: in the first visible
   column every row gets `depth × indent` from the start edge, then a disclosure box one indent wide (`GridLook.indent`,
-  16 pt as NSOutlineView), a chevron in it unless a leaf (NSOutlineView's: › collapsed, ⌄ expanded, ‹ in RTL; grey,
+  16 pt as NSOutlineView), a chevron in it unless a leaf (as NSOutlineView's: a 1.5 pt stroke with round ends, 4.75 by 8 pt, the
+  outline text folds and submenus use: › collapsed, ⌄ expanded, ‹ in RTL; grey,
   `::part(disclosure)`'s `color`, the secondary text's, so it follows dark and high contrast and an app's sheet can set it; the selection's text colour on a selected row), and the cell text after it, cut with the ellipsis to the room left (R7). In `.rows`
   mode → on a collapsed row posts `expand` (x row, y 0), on an expanded one moves to its first child; ← on an
   expanded row posts `collapse`, on a collapsed row or a leaf moves to its parent; ⌥→ and ⌥← post `expand` and
@@ -703,7 +704,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   `expand` or `collapse` (⌥ for all below) and leaves the selection. AX: `ui.gridRowPlace` gives a row's depth as
   AXDisclosureLevel and `ui.gridRowExpanded` its AXDisclosing, from the window cache (the AXRow records of T23b
   publish them). A flat grid asks the two hooks only for the first visible column's entered cells and keeps its
-  paint, its ← → (scroll) and its frame budget.
+  paint, its ← → (scroll) and its frame budget. `ui.setDisclosureIcons(grid, to: DisclosureIcons { collapsed, expanded,
+  points })` draws the app's own `IconPath`s in the chevron's place and color, fitted in a square `points` wide (16) no
+  larger than the box or the row, flipped in RTL when they mirror; `null` brings the chevron back (Dalil's ask).
 
 ### Text, RTL and bidi
 - R26 **Bidi cell text.** Each cell is one bidi paragraph (kit `text/bidi`), base direction from its first strong
