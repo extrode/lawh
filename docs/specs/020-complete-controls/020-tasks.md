@@ -71,7 +71,7 @@ and enacts them.
 - [ ] T36 **screen** The twin in a key window tells AppKit's keys for the popup, radio buttons, combo box and search
   field's Esc; each **Choice** in R23, R26, R57 and R60 is confirmed or changed
 - [ ] T37 **screen** The owner looks at the goldens and the gallery page (011 R14)
-- [ ] T38 `examples/rename-sheet`; the guide `docs/architecture/010-using-lawh.md` gains a page on choosing a control,
+- [x] T38 `examples/rename-sheet`; the guide `docs/architecture/010-using-lawh.md` gains a page on choosing a control,
   from each control's first requirement
 - [ ] T39 Tick 011's T34 to T37 where this covers them (not link, toolbar or T38's menu bar);
   `docs/plans/2026-12-20-012-path-to-1-0.md` row 0.5
