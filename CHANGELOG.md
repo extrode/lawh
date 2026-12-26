@@ -22,6 +22,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   point window on a Retina screen, more for a larger one (asked by Midad).
 - A window with a text area no longer keeps a little more memory with each frame on macOS (about 250 bytes per
   scroll event).
+- Typing ASCII text on macOS keeps about half as much memory per key: 24 bytes, was 56.
 
 ## [0.4.0] — 2026-12-25
 
