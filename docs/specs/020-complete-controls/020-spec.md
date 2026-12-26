@@ -234,26 +234,31 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 - R34 For a setting that acts at once, beside its label in a row of a settings list [H]. In a form that is sent as a
   whole, and for many options one below the other, use a checkbox. It shows no words, so its name is required; put a
   label before it.
-- R35 Parts: `track` (38 by 22, `radius-full`), `knob` (18, 2 from the edge). Off: `track` color with a
-  `border-control` border, knob `text-secondary`; on: `accent`, knob `on-accent`. The place of the knob tells on from
-  off without color. States: rest, hover, pressed, focus-visible (ring round the track), disabled, each on and off.
-- R36 Keys:
+- R35 On macOS, the compact switch for a settings row has a 36 × 16 pt capsule track and a white 21 × 13 pt
+  capsule knob inset 1.5 pt at its endpoints. The off track tints the surface behind it; on uses the macOS accent
+  palette, not the kit's accent for text. Dark mode reverses the neutral tint. Pressed changes the shading; disabled
+  uses a muted neutral track on or off. Increased contrast outlines the track, and keyboard focus rings its outside.
+  The knob's position distinguishes the states without color. Other platforms use the kit's 38 × 22 pt track with an
+  18 pt knob; their native appearance is not specified here.
+- R36 Space flips on all platforms. Left and Right choose off and on on macOS and Windows (reversed in RTL).
+  On Windows, Up/End choose on and Down/Home choose off. Other keys pass through, including Return for the window's
+  default action. A key that asks for the current state is consumed without posting a change.
+- R37 A primary click flips on release inside the switch. At 3 pt of horizontal travel, a press becomes a drag and the
+  knob follows, clamped to the track. Release commits the side of the midpoint it is on (at the midpoint, keep the
+  old state), even outside the track. Losing window focus, hiding, removal or disabling cancels the drag. Only a committed
+  change posts `change`, with `x` 0 or 1. `setOn`/`setTicked` posts nothing.
+- R38 In RTL the off knob sits at the right and the on knob at the left. The drag direction and arrow keys mirror it.
+- R39 macOS reports AXButton/AXSwitch and value 0 or 1. AXPress is part of the control action work in T5.
+  UIA: Button with Toggle.
+- **Tests.** `control-toggle`: click, keyboard, drag preview/commit/cancel, RTL and an equal set; `switch-*.png`: the
+  four appearance modes and a non-blue accent in RTL.
 
-| Key | macOS [N] | Windows [W] | Linux |
-|---|---|---|---|
-| Space | flips | flips | flips |
-| Return | goes on | goes on | goes on (the window's default, `gtkwindow.c:1341`) |
-| → / ← | on / off | on / off | go on |
-| ↑, End / ↓, Home | go on | on / off | go on |
+### Native look: open
 
-  A key that asks for the state it has does nothing and is used.
-- R37 A click flips. A drag moves the knob along and flips on release past the middle, else goes back; a drag of under
-  3 points is a click.
-- R38 Right to left: off is at the right, on at the left; ← is on [W]. AppKit's own is not measured.
-- R39 Role AXButton/AXSwitch [N] (today's `MacRole` gives AXCheckBox, `node/ax.byn:196`: change it), value 0 or 1,
-  AXPress. Says "Wi-Fi, on, switch". UIA: Button with Toggle.
-- **Tests.** `control-toggle`: the key table; drag past, short of and back over the middle; RTL; an equal set marks
-  nothing.
+The compact reference is the switch in Dalil's settings comparison. The off-screen AppKit probe on macOS 26.6.2
+reported a 54 × 24 pt intrinsic switch with a 32 × 20 pt knob; at compact scale it has the same proportions.
+Match the current AppKit switch's lift, shadow, animation and soft focus treatment only when the renderer can do so
+without idle work, honoring Reduce Motion. The switch is static between input events today.
 
 ## Slider: `v.slider`
 
@@ -557,7 +562,7 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   limit until then.
 
 ### Tokens and messages
-- R90 New tokens: `size-switch-track` 38 by 22, `size-knob` 18, `size-thumb` 16, `size-track` 4, `size-level` 8,
+- R90 New tokens: `size-thumb` 16, `size-track` 4, `size-level` 8,
   `size-day` 28 (24 compact), `size-radio-dot` 6. `mark-warning` (`tokens.css:65`), so far for text, is checked at 3:1
   against `track` as section 3.2 of the design language does. All else is there.
 - R91 New kit messages, with Arabic: `clear`, `increase`, `decrease`, `show-calendar`, `previous-month`, `next-month`,
