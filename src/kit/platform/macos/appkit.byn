@@ -78,6 +78,7 @@ comptime if Target.os is .macos {
         c_void* kCFLocaleIdentifier
         c_ulong CFGetTypeID(c_void* object)
         c_ulong CFStringGetTypeID()
+        c_long CFStringGetLength(c_void* text)
         c_ulong CFArrayGetTypeID()
         // A VoiceOver announcement's user info: CFNumber.h, CFDictionary.h. The key and value arrays are `const void **`,
         // passed as a span of handles.
@@ -556,6 +557,8 @@ struct NativeHost : IPlatformHost {
     PlatformSettings? looked = null
     /// The languages and region as the last idle wake read them (`ar,en SA`); "" before the first.
     string spoken = ""
+    /// Compare the native preferences before making the strings for a locale event.
+    NativeLocale spokenNative = NativeLocale {}
     /// When the idle wake last read the languages and region (`nativeNow`); 0 before the first.
     f64 spokenAt = 0.0
     /// A `--driver` `locale` request's languages and region, given instead of the OS preferences from then on.
@@ -2204,11 +2207,13 @@ struct NativeHost : IPlatformHost {
                     wait = left if left < wait
                     wait = 0.0 if wait < 0.0
                 }
-                // A surface left over from scrolling is let go within a wake of when it may be.
-                surfaces.rest(at: nativeUptime())
+                // A minimized or hidden window can drop its back buffer once it stops drawing. An obscured but
+                // visible window keeps the same buffers as before.
+                let hidden = sendForBool(bitcast<c_void*>(window), sel_registerName(c"isMiniaturized")) || sendForBool(app, sel_registerName(c"isHidden"))
+                surfaces.rest(at: nativeUptime(), hidden: hidden)
                 // An animated frame change (`animateFrame`) takes a step about every display frame.
                 wait = 0.008 if (framing.active() || turning.active()) && wait > 0.008
-                let blocks = !ticks && wakeAt == 0.0 && pollAt == 0.0 && !driven && !channel.on && nativeNow() >= recheckUntil && !framing.active() && !turning.active() && !surfaces.spare()
+                let blocks = !ticks && wakeAt == 0.0 && pollAt == 0.0 && !driven && !channel.on && nativeNow() >= recheckUntil && !framing.active() && !turning.active() && !surfaces.spare(hidden)
                 idler = idleObserver(window, for: input) if blocks && idler == 0
                 let until = blocks ? send0(objc_getClass(c"NSDate"), sel_registerName(c"distantFuture")) : sendDouble(objc_getClass(c"NSDate"), sel_registerName(c"dateWithTimeIntervalSinceNow:"), c_double(wait))
                 let event = sendNext(app, sel_registerName(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), u64(0xffffffffffffffff), date: until, mode: mode, dequeue: true) ?? return idle()
@@ -2630,18 +2635,9 @@ struct NativeHost : IPlatformHost {
         let clock = nativeNow()
         if overPending || spokenAt == 0.0 || clock - spokenAt >= 1.0 {
             spokenAt = clock
-            var tags = ""
-            for t in languages() {
-                tags = tags == "" ? t : $"{tags},{t}"
+            if let locale = readLocale() {
+                return locale
             }
-            let place = region()
-            let heard = $"{tags} {place}"
-            if overPending || (spoken != "" && heard != spoken) {
-                overPending = false
-                spoken = heard
-                return PlatformEvent { kind: .locale, key: tags, text: place }
-            }
-            spoken = heard
         }
         let now = nativeNow()
         let woken = wakeAt > 0.0 && now >= wakeAt
@@ -2653,6 +2649,28 @@ struct NativeHost : IPlatformHost {
         return null if !ticks && !woken
         tickedAt = now
         return PlatformEvent { kind: .tick, x: now - started }
+    }
+
+    /// Reads the OS preferences even on a bounded poll, but only decodes text when their native values change.
+    PlatformEvent? readLocale(ref this) uses alloc {
+        var tags = ""
+        var place = ""
+        if overridden {
+            return null if !overPending
+            tags = localeTags(overLanguages)
+            place = overRegion
+        } else {
+            let sample = NativeLocale.read()
+            return null if spoken != "" && spokenNative.same(sample)
+            tags = localeTags(sample.languages())
+            place = sample.region()
+            spokenNative = move sample
+        }
+        let heard = $"{tags} {place}"
+        let changed = overPending || (spoken != "" && heard != spoken)
+        overPending = false
+        spoken = heard
+        return changed ? PlatformEvent { kind: .locale, key: tags, text: place } : null
     }
 
     /// The pasteboard this host uses: the general one, or the one named `pasteboard`. Autoreleased: call it inside a pool.
@@ -3429,7 +3447,9 @@ struct NativeHost : IPlatformHost {
                 let interval = f64(sendForDouble(objc_getClass(c"NSEvent"), sel_registerName(c"doubleClickInterval")))
                 let app = send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication"))
                 let look = send0(app, sel_registerName(c"effectiveAppearance"))
-                let name = nativeText(bitcast<i64>(send0(look, sel_registerName(c"name"))))
+                let name = send0(look, sel_registerName(c"name"))
+                let darkName = sendStr(objc_getClass(c"NSString"), sel_registerName(c"stringWithUTF8String:"), c"Dark")
+                let dark = sendBoolObj(name, sel_registerName(c"containsString:"), darkName)
                 let space = send0(objc_getClass(c"NSWorkspace"), sel_registerName(c"sharedWorkspace"))
                 let contrast = sendForBool(space, sel_registerName(c"accessibilityDisplayShouldIncreaseContrast"))
                 let motion = sendForBool(space, sel_registerName(c"accessibilityDisplayShouldReduceMotion"))
@@ -3444,7 +3464,7 @@ struct NativeHost : IPlatformHost {
                 }
                 let blink = caretBlink()
                 objc_autoreleasePoolPop(pool)
-                return PlatformSettings { doubleClickInterval: interval, blinkOn: blink.on, blinkOff: blink.off, dark: name.contains("Dark"), contrast: contrast, reducedMotion: motion, accent: accent }
+                return PlatformSettings { doubleClickInterval: interval, blinkOn: blink.on, blinkOff: blink.off, dark: dark, contrast: contrast, reducedMotion: motion, accent: accent }
             }
         } else {
             panic("kit.platform.macos: macOS only")
@@ -3488,26 +3508,8 @@ struct NativeHost : IPlatformHost {
     public List<string> languages(ref this) uses alloc {
         comptime if Target.os is .macos {
             return overLanguages.copy() if overridden
-            var tags = List<string>()
-            unsafe because "CF objects copied or created here are released here; array elements are borrowed from it" {
-                let domain = kCFPreferencesCurrentApplication
-                // False only when the preferences daemon cannot be reached; the cached values are read then.
-                let _ = CFPreferencesAppSynchronize(domain)
-                let key = bitcast<c_void*>(nativeString("AppleLanguages"))
-                if let list = CFPreferencesCopyAppValue(key, domain) {
-                    nativeTags(bitcast<i64>(list), to: ref tags)
-                    CFRelease(list)
-                }
-                CFRelease(key)
-                if tags.length == 0 {
-                    if let list = CFLocaleCopyPreferredLanguages() {
-                        nativeTags(bitcast<i64>(list), to: ref tags)
-                        CFRelease(list)
-                    }
-                }
-            }
-            tags.append("en") if tags.length == 0
-            return tags
+            let sample = NativeLocale { tags: nativeLanguages() }
+            return sample.languages()
         } else {
             panic("kit.platform.macos: macOS only")
         }
@@ -3518,20 +3520,8 @@ struct NativeHost : IPlatformHost {
     public string region(ref this) uses alloc {
         comptime if Target.os is .macos {
             return overRegion if overridden
-            var id = ""
-            unsafe because "the key and the copied value are released here" {
-                let domain = kCFPreferencesCurrentApplication
-                // False only when the preferences daemon cannot be reached; the cached value is read then.
-                let _ = CFPreferencesAppSynchronize(domain)
-                let key = bitcast<c_void*>(nativeString("AppleLocale"))
-                if let value = CFPreferencesCopyAppValue(key, domain) {
-                    id = nativeText(bitcast<i64>(value)) if u64(CFGetTypeID(value)) == u64(CFStringGetTypeID())
-                    CFRelease(value)
-                }
-                CFRelease(key)
-            }
-            let parts = PlatformOptions.split(PlatformOptions.split(id, at: 64)[0], at: 95)
-            return parts.length >= 2 ? parts[parts.length - 1] : ""
+            let sample = NativeLocale { id: nativeRegion() }
+            return sample.region()
         } else {
             panic("kit.platform.macos: macOS only")
         }
@@ -3739,6 +3729,116 @@ f64 nativeUptime() {
     } else {
         panic("kit.platform.macos: macOS only")
     }
+}
+
+/// An owned sample of the locale's native values. CFEqual compares content (including the order of the languages),
+/// so a poll that finds no change can release the new sample without ever decoding a Bayān string.
+struct unique NativeLocale {
+    i64 tags = 0
+    i64 id = 0
+
+    static NativeLocale read() uses alloc {
+        return NativeLocale { tags: nativeLanguages(), id: nativeRegion() }
+    }
+
+    bool same(NativeLocale other) {
+        return sameLocaleValue(tags, as: other.tags) && sameLocaleValue(id, as: other.id)
+    }
+
+    List<string> languages() uses alloc {
+        var result = List<string>()
+        nativeTags(tags, to: ref result) if tags != 0
+        result.append("en") if result.length == 0
+        return result
+    }
+
+    string region() uses alloc {
+        comptime if Target.os is .macos {
+            return "" if id == 0
+            unsafe because "the preference copy is live and is a string" {
+                let value = bitcast<c_void*>(id)
+                return localeRegion(nativeText(id)) if u64(CFGetTypeID(value)) == u64(CFStringGetTypeID())
+            }
+        }
+        return ""
+    }
+
+    void dispose(move this) {
+        comptime if Target.os is .macos {
+            unsafe because "the nonzero handles are owned copies" {
+                CFRelease(bitcast<c_void*>(tags)) if tags != 0
+                CFRelease(bitcast<c_void*>(id)) if id != 0
+            }
+        }
+    }
+}
+
+bool sameLocaleValue(i64 a, as i64 b) {
+    comptime if Target.os is .macos {
+        unsafe because "nonzero handles are live preference copies" {
+            return a == b || (a != 0 && b != 0 && CFEqual(bitcast<c_void*>(a), bitcast<c_void*>(b)))
+        }
+    } else {
+        return a == b
+    }
+}
+
+/// A copied preference (+1), or 0. If the preferences daemon cannot be reached this reads the cached value.
+i64 copyLocalePreference(string name) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "release the created key, hand the copied value to the caller" {
+            let domain = kCFPreferencesCurrentApplication
+            let _ = CFPreferencesAppSynchronize(domain)
+            let key = bitcast<c_void*>(nativeString(name))
+            let value = CFPreferencesCopyAppValue(key, domain)
+            CFRelease(key)
+            return bitcast<i64>(value) if value is not null
+        }
+    }
+    return 0
+}
+
+i64 nativeRegion() uses alloc => copyLocalePreference("AppleLocale")
+
+i64 nativeLanguages() uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the copied array is returned to the caller or released before falling back" {
+            let tags = copyLocalePreference("AppleLanguages")
+            if tags != 0 {
+                let list = bitcast<c_void*>(tags)
+                if u64(CFGetTypeID(list)) == u64(CFArrayGetTypeID()) {
+                    for i in 0..i64(CFArrayGetCount(list)) {
+                        let tag = CFArrayGetValueAtIndex(list, c_long(i))
+                        return tags if u64(CFGetTypeID(tag)) == u64(CFStringGetTypeID()) && i64(CFStringGetLength(tag)) > 0
+                    }
+                }
+                CFRelease(list)
+            }
+            if let list = CFLocaleCopyPreferredLanguages() {
+                return bitcast<i64>(list)
+            }
+        }
+    }
+    return 0
+}
+
+/// The part after the last underscore before the optional keywords.
+string localeRegion(string id) {
+    var start = -1
+    let bytes = id.bytes
+    for i in 0..bytes.length {
+        return start < 0 ? "" : id[start..i] if bytes[i] == 64
+        start = i + 1 if bytes[i] == 95
+    }
+    return start < 0 ? "" : id[start..]
+}
+
+string localeTags(List<string> items) uses alloc {
+    var tags = ""
+    for t in items {
+        tags = tags == "" ? t : $"{tags},{t}"
+    }
+    return tags
 }
 
 /// Appends the strings of CFArray `list` to `tags`; a value that is no array, or an element that is no string, adds
