@@ -34,6 +34,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   calendar, first weekday and digits of the user's region, with the keys of each system and turned right to left. The title
   gives way to a choice of the month and a field for the year. `c.day`, `c.setDay` and `c.setDays` read and set it, always
   as Gregorian dates.
+- **The first style of a window is about three times faster**: rules for other states and parts of a control are turned
+  away before they are read, so the controls gallery's first frame spends 3.5 ms on style instead of 11.
 - **A dialog's default button** (spec 020 R73): `c.setDefault(dialog, to: button)`, or `ui.setDefault(overlay, to: button)`,
   gives it the primary look, and Return presses it from every control that has no use of its own for Return. Return in a field
   without a `submit` action presses it too; `ui.setSubmits(field, to: false)` says so on `Ui`. Esc goes first to what the
