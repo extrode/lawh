@@ -30,6 +30,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   ICU 79.1's (Unicode License V3).
 - **What day it is** (spec 020 R85b). `Platform.today()` gives the day in the user's time zone, read from the system each
   time it is asked. Without a window it is the day `Platform.setToday` gave, 1970-01-01 if none.
+- **Calendars** (spec 020 R67 to R69): `v.calendar(name, for:, at:, from:, to:, as:)` shows a month to pick a day in, in the
+  calendar, first weekday and digits of the user's region, with the keys of each system and turned right to left. The title
+  gives way to a choice of the month and a field for the year. `c.day`, `c.setDay` and `c.setDays` read and set it, always
+  as Gregorian dates.
 - **A dialog's default button** (spec 020 R73): `c.setDefault(dialog, to: button)`, or `ui.setDefault(overlay, to: button)`,
   gives it the primary look, and Return presses it from every control that has no use of its own for Return. Return in a field
   without a `submit` action presses it too; `ui.setSubmits(field, to: false)` says so on `Ui`. Esc goes first to what the

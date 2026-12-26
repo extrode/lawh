@@ -132,3 +132,20 @@ tag-colors = Tags
 
 # What an assistive app says for a level indicator, how full something is. $percent is a whole number. Not drawn.
 level-spoken = { NUMBER($percent) }%
+
+## Calendar
+
+# Accessibility name of the arrow that goes to the month before in a calendar. Not drawn; two words.
+previous-month = Previous month
+
+# Accessibility name of the arrow that goes to the month after in a calendar. Not drawn; two words.
+next-month = Next month
+
+# What an assistive app says for today in a calendar. $date is the whole date, "Thursday, 24 December 2026". Not drawn.
+today = { $date }, today
+
+# Accessibility name of the list of months in a calendar, and of the month in a date field. Not drawn; one word.
+month = Month
+
+# Accessibility name of the field for the year in a calendar, and of the year in a date field. Not drawn; one word.
+year = Year
