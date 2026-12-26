@@ -634,12 +634,13 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   (the prototypes' rounded, inset highlight). Styles are
   resolved once per (part, state, look) combination and when the sheet or theme changes, never per cell. An
   unsupported property on a grid part is a diagnostic (L012).
-  **Built (T13 part 1, 2026-12-20):** seven hidden probe parts under the `table` node (`display: none`), read
+  **Built (T13 part 1, 2026-12-20):** hidden probe parts under the `table` node (`display: none`), read
   each frame (`uiGridLookRead`; a change repaints the bands whole): `::part(row)` (background-color: the row fill;
   color: the cell text; `border-block-end-width` > 0: the row lines, in `border-color`), `::part(row-alt)`
   (background-color: the stripes; transparent: none), `::part(cell)` (`border-inline-end-width` > 0: the column
   lines, in `border-color`), `::part(header)` (background-color, transparent for no fill; color: the titles;
   `border-inline-end-width`: the dividers; `border-block-end-width`: the bottom line; `border-color`),
+  `::part(header-hover)` and `::part(header-pressed)` (background-color overlays below the title and borders),
   `::part(selection)` (background-color, color: selected text), `::part(selection-inactive)` (background-color:
   the selection while the grid is not focused), `::part(hover)` (background-color), `::part(cursor)` (the active
   row's frame in `.rows` mode: background-color, border widths, border-color, border-radius; one
@@ -655,9 +656,10 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   sets the cells, titles and group headers (read from the `row` part, which inherits it), and may change live.
 - R25 Light and dark themes, focus ring (spec 011 look 3.8), inactive-window selection color as `UiList`.
 - R40 **Hover.** Mouse moves are hit-tested against the grid's geometry (header cell, divider, row, cell; no node
-  per cell) and set the hovered row (`.rows`) or cell (`.cells`) and the header's hovered column, for `:hover` rules
-  and the resize cursor over a divider. A hover change damages only the old and new hovered row or cell (R6) and
-  costs ≤ 1 ms of frame work; leaving the grid clears it. No hover change, no damage.
+  per cell) and set the hovered row (`.rows`), cell (`.cells`) or header column. A divider uses the resize
+  cursor instead. A press takes precedence over hover until release or cancellation, including while the dragged
+  header follows the pointer. A hover change damages only the old and new hovered rows, cells or header cells
+  (R6) and costs ≤ 1 ms of frame work; leaving the grid clears it. No hover change, no damage.
 - R54 **Cell decorations (v1, drawn, no nodes).** `ICells.marks` gives a cell an **icon** (a glyph from an icon font
   or a symbol, registered once with `ui.gridIcon`, drawn before the text at the start edge, mirrored in RTL), a
   **bar** (a fill of the given share of the cell's width from its end edge, behind the text, colour

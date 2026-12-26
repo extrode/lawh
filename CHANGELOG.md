@@ -22,6 +22,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   text (asked by Midad).
 
 ### Changed
+- Grid and table column headers show hover and pressed states in light, dark and high contrast (asked by Dalil).
 - The arrows of trees, folded text and submenus are one drawing now: a smooth 1.5-point stroke with round ends, the size of
   the Mac's own. A tree's were made of small squares (asked by Midad and Dalil).
 
