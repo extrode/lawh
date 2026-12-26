@@ -239,16 +239,17 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   points, which would set that off center.) The colors are those measured in AppKit's NSSwitch for each accent, in
   light, dark and increased contrast, not the kit's accent for text. The off track tints the surface behind it; pressed
   shades the track; disabled fades the track and keeps the accent when on; the knob stays the same. Increased contrast
-  outlines the track. Keyboard focus puts a 3 pt ring against its outside. The knob's position distinguishes the states
-  without color. Other platforms use the kit's 38 × 22 pt track with an 18 pt knob; their native appearance is not
-  specified here.
+  outlines the track and the knob. Keyboard focus puts a 3 pt ring against the track's outside. The knob's position
+  distinguishes the states without color. Other platforms use the kit's 38 × 22 pt track with an 18 pt knob; their
+  native appearance is not specified here.
 - R36 Space flips on all platforms. Left and Right choose off and on on macOS and Windows (reversed in RTL).
   On Windows, Up/End choose on and Down/Home choose off. Other keys pass through, including Return for the window's
   default action. A key that asks for the current state is consumed without posting a change.
 - R37 A primary click flips on release inside the switch. At 3 pt of horizontal travel, a press becomes a drag and the
   knob follows, clamped to the track. Release commits the side of the midpoint it is on (at the midpoint, keep the
-  old state), even outside the track. Losing window focus, hiding, removal or disabling cancels the drag. Only a committed
-  change posts `change`, with `x` 0 or 1. `setOn`/`setTicked` posts nothing.
+  old state), even outside the track. Losing window focus, hiding, removal or disabling
+  (of the switch or what holds it), a menu or modal that opens, and a new state (set by the app or a key) cancel the
+  drag. Only a committed change posts `change`, with `x` 0 or 1. `setOn`/`setTicked` posts nothing.
 - R38 In RTL the off knob sits at the right and the on knob at the left. The drag direction and arrow keys mirror it.
 - R39 macOS reports AXButton/AXSwitch and value 0 or 1. AXPress is part of the control action work in T5.
   UIA: Button with Toggle.
@@ -264,7 +265,6 @@ mini, the one in a settings row, 36 × 16 (21 × 13). Still different from it:
 - the knob's soft shadow, and its lift into glass while pressed;
 - the slide from one side to the other: the switch is static between input events. Add it only without idle work,
   honoring Reduce Motion;
-- the knob's own outline in increased contrast;
 - the gray on track in a window that isn't active.
 
 ## Slider: `v.slider`
