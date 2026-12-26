@@ -12,6 +12,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- `ui.setGridDragDistance(grid, to: points)` changes how far a row or header must move before dragging (asked by Dalil).
+- `--snapshot-scale 1|3` and `NativePlatform.snapshot(…, scale: …)` set offscreen PNG density (asked by Dalil).
+- `Platform.fake(events, recordDraws: false)` skips building and recording drawing lines in tests (asked by Midad).
 - `ui.setDisclosureIcons(grid, to: DisclosureIcons { collapsed: …, expanded: … })` draws your own icons for a tree's
   disclosure. They take the arrow's color: right in dark, high contrast and on a selected row; clicks and keys stay as
   they are. `null` brings the arrow back (asked by Dalil).
@@ -20,6 +23,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
   text (asked by Midad).
 
 ### Changed
+- Grid and table column headers show hover and pressed states in light, dark and high contrast (asked by Dalil).
 - The arrows of trees, folded text and submenus are one drawing now: a smooth 1.5-point stroke with round ends, the size of
   the Mac's own. A tree's were made of small squares (asked by Midad and Dalil).
 
