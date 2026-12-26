@@ -212,6 +212,11 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   again, and a still frame asks nothing. An edit asks again for the lines it touched only: when it changes the shape
   of others (the first letter of a paragraph), the app says so with `decorationsChanged`. ← and → still follow the whole
   text's direction (decision 010).
+  - **Isolates** (plan 025, L2). `ITextViewSource.isolates(view, at: line, to: ref found)`, asked with `shape` and
+    giving none by default, lists parts of the line laid out by themselves, in source bytes: the line is laid as with LRI, RLI or FSI before each and PDI after it (UAX #9), and those characters taken out. The
+    source, offsets, copy and what assistive apps read have nothing added. Isolates nest; of two that cross, the one
+    starting later is ignored. Marked text typed inside one is part of it, at its edge is not. In a line laid by chunks an
+    isolate is cut with it, one with no direction of its own finding it once, from its first 8 KB, and any edit of such a line that has isolates lays its visible chunks again.
 - R6 **Tabs and controls.** Tab stops every `tabWidth` spaces from the row's start edge (Midad's tab cluster
   widths, R5 of its plan); a soft-wrapped row counts from its own start edge (left for LTR, right for RTL), not the
   line's, as NSTextView does (decision 014); control characters and invalid UTF-8 draw as a visible stand-in (Midad's `shapeable`:
