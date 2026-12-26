@@ -24,6 +24,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   at the right edge (reported by Midad).
 - The disclosure arrows of trees and grouped lists are visible in dark mode: they follow the appearance and high contrast, as
   other secondary text does. A sheet can color them, `table::part(disclosure) { color: … }` (reported by Midad).
+- A blinking caret or a spinner no longer stops when a tick comes a little early, as after an app's own `Platform.wakeIn`
+  (reported by Midad).
 
 ## [0.4.0] — 2026-12-25
 
