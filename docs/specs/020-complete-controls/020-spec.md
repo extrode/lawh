@@ -657,7 +657,7 @@ void setDay(ref this, DateField field, to CalendarDate day)
 void setDays(ref this, DateField field, from CalendarDate? first, to CalendarDate? last)
 ClockTime? time(TimeField field)
 void setTime(ref this, TimeField field, to ClockTime time)
-bool? isOpen(Disclosure part)
+bool isOpen(dyn ref IOpens what)     // Disclosure, Dialog, Popup
 void setOpen(ref this, Disclosure part, to bool on)
 void setSpoken(ref this, Slider slider, to Text words)
 void openItems(ref this, Combo combo)

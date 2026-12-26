@@ -12,6 +12,8 @@ final class Model: ObservableObject {
     @Published var wrap = false
     @Published var preview = true
     @Published var zoom = 0.5
+    @Published var more = true
+    @Published var hiddenFiles = false
     @Published var copies = 1
     @Published var theme = "theme-light"
     @Published var bold = false
@@ -124,6 +126,10 @@ struct GalleryView: View {
                         }
                         Gauge(value: 0.8) { Text(c.t("disk-name")) }.gaugeStyle(.accessoryLinearCapacity).tint(.yellow)
                             .labelsHidden().frame(width: 200)
+                        DisclosureGroup(c.t("more-options"), isExpanded: $m.more) {
+                            Toggle(c.t("hidden-files"), isOn: $m.hiddenFiles)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

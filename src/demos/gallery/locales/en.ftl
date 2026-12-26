@@ -191,3 +191,9 @@ copies-name = Copies
 
 # Name of a level indicator that shows how much of the disk is used. Not drawn; one to three words.
 disk-name = Disk space
+
+# Title that shows and hides seldom needed settings below it. Up to 24 characters.
+more-options = Advanced
+
+# Label of a checkbox under "Advanced": whether hidden files are listed. Up to 28 characters.
+hidden-files = Show hidden files

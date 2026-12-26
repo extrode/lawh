@@ -67,6 +67,10 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     /// A popover at its button: a switch and a slider.
+    var moreInside: NSView?
+
+    @objc func turnMore(_ sender: NSButton) { moreInside?.isHidden = sender.state == .off }
+
     @objc func openPopover(_ sender: NSButton) {
         let toggle = NSSwitch()
         toggle.state = .on
@@ -247,7 +251,18 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         disk.doubleValue = 80
         disk.setAccessibilityLabel(c.t("disk-name"))
         disk.widthAnchor.constraint(equalToConstant: 200).isActive = true
-        let options = column("section-options", [previewLine, theme, style, paper, panes, zoom, copiesLine, disk])
+        let hiddenFiles = NSButton(checkboxWithTitle: c.t("hidden-files"), target: nil, action: nil)
+        let triangle = NSButton(title: "", target: self, action: #selector(turnMore(_:)))
+        triangle.setButtonType(.pushOnPushOff)
+        triangle.bezelStyle = .disclosure
+        triangle.state = .on
+        triangle.setAccessibilityLabel(c.t("more-options"))
+        let moreLine = NSStackView(views: [triangle, label("more-options")])
+        moreLine.spacing = 4
+        let inside = NSStackView(views: [hiddenFiles])
+        inside.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 0)
+        moreInside = inside
+        let options = column("section-options", [previewLine, theme, style, paper, panes, zoom, copiesLine, disk, moreLine, inside])
 
         let sections = NSStackView(views: [text, choices, media, collections, feedback, overlays, options])
         sections.orientation = .vertical
