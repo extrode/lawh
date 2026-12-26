@@ -20,6 +20,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   past the end and looked empty (reported by Dalil).
 - A window lets go of its third drawing surface a second after scrolling stops: about 6 MB less at rest for a 720 by 520
   point window on a Retina screen, more for a larger one (asked by Midad).
+- A window with a text area no longer keeps a little more memory with each frame on macOS (about 250 bytes per
+  scroll event).
 
 ## [0.4.0] — 2026-12-25
 
