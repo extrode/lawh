@@ -22,6 +22,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   past the end and looked empty (reported by Dalil).
 - `ui.textView`: a wrapped right-to-left row that fits only without the space at its end no longer loses its first letters
   at the right edge (reported by Midad).
+- The disclosure arrows of trees and grouped lists are visible in dark mode: they follow the appearance and high contrast, as
+  other secondary text does. A sheet can color them, `table::part(disclosure) { color: … }` (reported by Midad).
 
 ## [0.4.0] — 2026-12-25
 
