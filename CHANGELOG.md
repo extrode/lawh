@@ -12,6 +12,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- `v.toggle` adds a settings switch. On macOS it has a compact track, a white oval knob, and the system accent.
+  Click, drag, Space, or the horizontal arrow keys work in either reading direction (asked by Dalil).
 - `ui.setDisclosureIcons(grid, to: DisclosureIcons { collapsed: …, expanded: … })` draws your own icons for a tree's
   disclosure. They take the arrow's color: right in dark, high contrast and on a selected row; clicks and keys stay as
   they are. `null` brings the arrow back (asked by Dalil).
