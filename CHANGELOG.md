@@ -36,8 +36,6 @@ sections that apply; drop the empty ones rather than leaving them blank.
   Retina screen. A visible window keeps two, as before (asked by Midad).
 - `serveCompute`: a job replaced or cancelled while its work runs always reports back, so `Task.isRunning` ends. Before, its
   report could be lost and the app waited for it for good (reported by Dalil).
-- `Task.start` after `stop` is refused and changes nothing. Before, with `replace` it cancelled the job still running and
-  dropped its result.
 
 ## [0.4.1] — 2026-12-26
 
