@@ -26,6 +26,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Fixed
 - Grid icon view with drags on: a plain press on an item's picture or name, then a drag, posts `dragStart`; before, it
   only swept (reported by Dalil).
+- An idle window on macOS no longer keeps a little more memory with each wake: about 27 KB a minute at ten wakes a second
+  (reported by Midad).
+- A hidden or minimized window on macOS keeps one drawing surface, not two: 22 MB less for a 1512 by 945 point window on a
+  Retina screen. A visible window keeps two, as before (asked by Midad).
+- `serveCompute`: a job replaced or cancelled while its work runs always reports back, so `Task.isRunning` ends. Before, its
+  report could be lost and the app waited for it for good (reported by Dalil).
 
 ## [0.4.1] — 2026-12-26
 
