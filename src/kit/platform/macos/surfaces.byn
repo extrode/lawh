@@ -16,6 +16,10 @@ struct WindowSurface {
 
 /// The most surfaces a window keeps. Two are enough while the window server lets go of a frame before the next one ends.
 const i64 surfaceMax = 3
+/// The surfaces a window keeps at rest: the one shown and the next.
+const i64 surfaceRest = 2
+/// How long (seconds) a surface past `surfaceRest` stays after the last frame that needed it.
+const f64 surfaceKeep = 1.0
 /// 'BGRA', the pixels `bitmapNative` names.
 const i64 surfaceFormat = 1111970369
 
@@ -56,6 +60,8 @@ struct WindowSurfaces {
     /// The pixel rows this frame has drawn, as in `WindowSurface`.
     i64 from = 0
     i64 until = 0
+    /// When (`nativeUptime`) a frame last found the surface of the frame before still shown, so that two were too few.
+    f64 needed = 0.0
 
     static WindowSurfaces none() uses alloc => WindowSurfaces { all: List<WindowSurface>() }
 
@@ -134,17 +140,42 @@ struct WindowSurfaces {
     /// The index of a surface nothing shows, made when there is none: the one after the last drawn first, so that each
     /// rests the longest. With all of them shown, that one all the same: a frame late by two is not worth waiting for.
     i64 free(ref this) uses alloc {
+        var i64 found = -1
+        var i64 resting = 0
         comptime if Target.os is .macos {
             for k in 1..(all.length < 1 ? 1 : all.length) {
                 let i = (at + k) % all.length
                 unsafe because "the surface is live, owned here" {
-                    return i if !IOSurfaceIsInUse(bitcast<c_void*>(all[i].surface))
+                    continue if IOSurfaceIsInUse(bitcast<c_void*>(all[i].surface))
                 }
+                found = i if found < 0
+                resting += 1
             }
+            // The one drawn before `at` is still shown: two surfaces would have been too few.
+            needed = nativeUptime() if resting <= all.length - surfaceRest
         }
+        return found if found >= 0
         return (at + 1) % all.length if all.length >= surfaceMax
         all.append(WindowSurfaces.made(width, by: height, at: scale, for: points))
         return all.length - 1
+    }
+
+    /// More surfaces than a window at rest needs: `rest` has one to let go.
+    bool spare() => all.length > surfaceRest
+
+    /// Lets go of the surface past `surfaceRest` when no frame has needed it for `surfaceKeep` seconds, at `now`
+    /// (`nativeUptime`). By need, not by the time between frames: a blinking caret or slow typing lets it go too, and
+    /// frames two can carry never make it again.
+    void rest(ref this, at f64 now) {
+        return if drawing || !spare() || now - needed < surfaceKeep
+        // The last two drawn stay in turn: the one after `at` is the oldest.
+        let old = (at + 1) % all.length
+        WindowSurfaces.drop(all[old])
+        for i in old..all.length - 1 {
+            all[i] = all[i + 1]
+        }
+        let _ = all.removeLast()
+        at -= 1 if at > old
     }
 
     /// A surface with a cleared bitmap: it missed every row.
@@ -186,18 +217,27 @@ struct WindowSurfaces {
         }
     }
 
+    /// Lets go of `s`.
+    static void drop(WindowSurface s) {
+        comptime if Target.os is .macos {
+            unsafe because "the context and surface are owned by the caller and released once" {
+                CGContextRelease(bitcast<c_void*>(s.ctx))
+                CFRelease(bitcast<c_void*>(s.surface))
+            }
+        }
+    }
+
     /// Lets go of every surface; the one a layer shows lives on in the layer.
     void release(ref this) {
         comptime if Target.os is .macos {
-            unsafe because "each context and surface is owned here and released once" {
-                if drawing {
+            if drawing {
+                unsafe because "the surface is live and was locked by `begin`" {
                     let _ = IOSurfaceUnlock(bitcast<c_void*>(all[at].surface), options: c_uint(0), seed: null)
                 }
-                for s in all {
-                    CGContextRelease(bitcast<c_void*>(s.ctx))
-                    CFRelease(bitcast<c_void*>(s.surface))
-                }
             }
+        }
+        for s in all {
+            WindowSurfaces.drop(s)
         }
         all.clear()
         at = -1

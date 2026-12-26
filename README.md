@@ -2,7 +2,7 @@
 
 **A native UI kit for [Bayān](https://github.com/ikhbat-org/bayan), built for Arabic as much as English.**
 
-[![version](https://img.shields.io/badge/version-0.4.0-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.4.1-blue)](CHANGELOG.md)
 [![Bayān](https://img.shields.io/badge/Bay%C4%81n-v0.5.8-6f42c1)](https://github.com/ikhbat-org/bayan)
 [![platform](https://img.shields.io/badge/platform-macOS-lightgrey)](#status)
 [![license](https://img.shields.io/badge/license-ISL--NC%201.2-orange)](LICENSE.md)
@@ -29,22 +29,25 @@ file browser are built on it.
 
 ## Status
 
-The version in this tree is 0.4.0, released 2026-12-25; builds print it and a build id (`--version`).
+The version in this tree is 0.4.1, released 2026-12-26; builds print it and a build id (`--version`).
 
 > [!WARNING]
-> 0.4.0 is a **macOS developer preview**. The API can change in any 0.x release; the data grid and text view in
+> 0.4.1 is a **macOS developer preview**. The API can change in any 0.x release; the data grid and text view in
 > particular are new.
 
 | | |
 |---|---|
-| Version | 0.4.0 |
+| Version | 0.4.1 |
 | Bayān | v0.5.8 (pinned) |
 | Native window | macOS |
 | Headless build and tests | macOS, Linux, Windows |
 
 Shipped changes are in [CHANGELOG.md](CHANGELOG.md).
 
-### In 0.4.0
+### In 0.4.1
+
+0.4.1 answers Midad's and Dalil's reports: line direction and insets in text views, ⇧Return, two-line icon names, less
+memory and several fixes. Since 0.3.0:
 
 - `kit.ui.view`, a second way to write an app: controls say what they do, and typed handles read and change them.
 - Theme changes while the app runs; a [first-app guide](docs/guide/).
@@ -54,7 +57,7 @@ Shipped changes are in [CHANGELOG.md](CHANGELOG.md).
 Since 0.3.0: composed text in place, folds and rectangular selection in text views, in-place renaming in grids,
 system context menus, files opened from Finder and safe saving.
 
-### Not in 0.4.0
+### Not in 0.4.1
 
 - Exact VoiceOver answers in `ui.textView` past the 1 MB around the view (they come a frame later). Ghost text and inlays.
 - Native menus on Windows and GTK, sheets, GPU back end, Windows UIA, native Linux and Windows windows: later.
@@ -82,10 +85,10 @@ Add Lawh to your app's `package.byn`:
 ```swift
 Package {
     name: "local/hello",
-    version: "0.4.0",
+    version: "0.4.1",
     edition: 2027,
     kind: .app,
-    deps: [Dep { name: "local/lawh", path: "../lawh" }],   // add rev: "v0.4.0" to pin a release
+    deps: [Dep { name: "local/lawh", path: "../lawh" }],   // add rev: "v0.4.1" to pin a release
 }
 ```
 

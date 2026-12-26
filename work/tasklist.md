@@ -132,3 +132,11 @@ order: Windows first (owner, 2026-12-10); milestones unchanged.
   when shifted menu items and synthetic NSEvents use normalized shifted twins, canonical chord names and the legacy
   Control-Shift-quote binding stay intact, competing letter/bracket chords route exactly once in direct AppKit and
   fake/snapshot tests, driven/snapshot logs and pixels agree, and the full gates plus Neon review pass
+
+## Midad asks (2026-12-26)
+
+- [x] N1 ⇧Return told apart from Return
+- [x] N2 A wrapped right-to-left row keeps its first letters when its space hangs
+- [x] N3 Disclosure arrows follow the appearance
+- [x] N4 The caret keeps blinking after an early tick
+- [x] N5 A line's direction, starting side and insets (spec 018 R5a, Midad 023 L1)

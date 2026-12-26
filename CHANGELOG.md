@@ -89,8 +89,6 @@ sections that apply; drop the empty ones rather than leaving them blank.
   gains `popupButton`, `menuButton`, `stepper`, `searchField`, `dateField`, `disclosure`, `level` and `popover`.
 - Drawn menus taller than their room scroll (spec 020 R12): by the wheel, by the keys that move the highlight, and while the
   pointer rests on the first or last item in view. An app does nothing for it.
-- `ui.setIconLabelLines(grid, to: 2, by: width)` puts icon-view names on two lines, wider than the picture if you like. A
-  name too long for both is cut in the middle of the second, so its ending still shows (asked by Dalil).
 - What a locale settles for numbers and dates (spec 020 R82, R85), from CLDR 49: `Region.of(tag)` has the first weekday, the
   weekend, the 12- or 24-hour clock and the calendar (Umm al-Qura in Saudi Arabia); `Digits.write` and `Digits.read` turn ASCII
   digits into the locale's, "١٢" in `ar-SA`, and back.
@@ -102,14 +100,42 @@ sections that apply; drop the empty ones rather than leaving them blank.
   month and weekday names, the long date, day halves, decimal and group marks. `FakeFormats` answers it, and `IFormats`, from
   CLDR 49 for `en`, `en-GB`, `de`, `ar`, `ar-SA`, `ar-EG` and `he`; `ar-SA` and `ar-EG` text now has their own digits.
 
-### Fixed
-- A scrolled list, text area or scroll view whose content gets shorter goes back to what is left. Before, it stayed scrolled
-  past the end and looked empty (reported by Dalil).
-
 ### Changed
 - The switch on macOS is the system's size, 36 by 16, with a white knob off and on. A style sheet can tell the macOS
   look with `@media (-lawh-platform: macos)`.
 - On macOS, buttons, segments and popup buttons write their text in the regular weight, as AppKit does, not medium.
+
+### Fixed
+- Grid icon view with drags on: a plain press on an item's picture or name, then a drag, posts `dragStart`; before, it
+  only swept (reported by Dalil).
+
+## [0.4.1] — 2026-12-26
+
+What Midad and Dalil asked for since 0.4.0, and less memory on macOS. Nothing in the API breaks.
+
+### Added
+- `ui.setIconLabelLines(grid, to: 2, by: width)` puts icon-view names on two lines, wider than the picture if you like. A
+  name too long for both is cut in the middle of the second, so its ending still shows (asked by Dalil).
+- **⇧Return can be told apart from Return.** It is still the text "\n", so a field and a text view start a line as before, but its
+  event has `key` "shift-return" and `shift` set, and a command can be bound to it (reported by Midad).
+- **A text view's lines can be given their direction, starting side and insets:** `ITextViewSource.shape` answers a `LineShape` for
+  a line, so `- [x]` before Arabic text runs right to left, a paragraph has one direction, and wrapped rows hang under
+  their item's text (reported by Midad).
+
+### Fixed
+- A scrolled list, text area or scroll view whose content gets shorter goes back to what is left. Before, it stayed scrolled
+  past the end and looked empty (reported by Dalil).
+- A window lets go of its third drawing surface a second after scrolling stops: about 6 MB less at rest for a 720 by 520
+  point window on a Retina screen, more for a larger one (asked by Midad).
+- A window with a text area no longer keeps a little more memory with each frame on macOS (about 250 bytes per
+  scroll event).
+- Typing ASCII text on macOS keeps about half as much memory per key: 24 bytes, was 56.
+- `ui.textView`: a wrapped right-to-left row that fits only without the space at its end no longer loses its first letters
+  at the right edge (reported by Midad).
+- The disclosure arrows of trees and grouped lists are visible in dark mode: they follow the appearance and high contrast, as
+  other secondary text does. A sheet can color them, `table::part(disclosure) { color: … }` (reported by Midad).
+- A blinking caret or a spinner no longer stops when a tick comes a little early, as after an app's own `Platform.wakeIn`
+  (reported by Midad).
 
 ## [0.4.0] — 2026-12-25
 
