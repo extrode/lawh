@@ -14,7 +14,7 @@ with a `UiTest`; a change to the windowed path also with a `scripts/ui-check-mac
 The script is the `--keys` list (`PlatformOptions.appendEvents`): key chords `[ctrl-][alt-][shift-][cmd-]<key>`, the
 key one of `left right up down home end pageup pagedown backspace delete return tab escape insert f10 menu` or, with
 `ctrl-` or `cmd-`, one lowercase character (`cmd-left`, `shift-cmd-z`, `ctrl-a`; `return` alone is text, so it needs
-`ctrl-`, `alt-` or `cmd-`), `text:<hex UTF-8>`, `click:XxY` (`click:XxY*2`, `*3`: `mouse down X Y clicks 2`),
+`ctrl-`, `alt-` or `cmd-`; `shift-return` is text too, and its event has the key `shift-return`), `text:<hex UTF-8>`, `click:XxY` (`click:XxY*2`, `*3`: `mouse down X Y clicks 2`),
 `right-click:XxY` (`button 1`), `middle-click:XxY` (`button 2`), `shift-click:XxY` (Shift held:
 `mouse down X Y shift`; `ctrl-click:`, `alt-click:`, `cmd-click:` likewise, the word after `shift` in event lines),
 `scroll:DXxDY@XxY` (a pixel scroll of DX, DY points, signed as `scrollingDeltaX/Y`, the pointer at X, Y: `scroll DX DY at X Y precise`), `drag:X1xY1-X2xY2[*N]` (a down, with click count N, at the first point, moves to halfway and to the second, an up

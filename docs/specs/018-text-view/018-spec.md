@@ -204,6 +204,14 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 - R5 **Soft wrap.** Optional per view (`setWrap`). Lines wrap at UAX #14 opportunities (`kit.ui.text.linebreak`)
   at the text width; a wrapped line's rows are laid out with the whole line's bidi levels (Midad's `wrapLine`); a
   resize re-wraps without reshaping (009 R9's two tiers). Lines over 64 KB wrap by chunks (R13).
+- R5a **A line's shape** (asked by Midad, for Markdown). `ITextViewSource.shape(view, at: line)` gives a line's base
+  direction (`.detect` as without it, `.ltr`, `.rtl`), the side it starts from apart from that, and the inset of its
+  first row and of the rows it wraps to; an inset takes at most half the view's width from a wrapped row. Drawing,
+  hit tests, moves, wrapping, scrolling sideways and accessibility boxes all use it. The source is asked when a line is
+  laid, and again after `decorationsChanged` or a new `decorationRevision`; only lines whose answer changed are laid
+  again, and a still frame asks nothing. An edit asks again for the lines it touched only: when it changes the shape
+  of others (the first letter of a paragraph), the app says so with `decorationsChanged`. ← and → still follow the whole
+  text's direction (decision 010).
 - R6 **Tabs and controls.** Tab stops every `tabWidth` spaces from the row's start edge (Midad's tab cluster
   widths, R5 of its plan); a soft-wrapped row counts from its own start edge (left for LTR, right for RTL), not the
   line's, as NSTextView does (decision 014); control characters and invalid UTF-8 draw as a visible stand-in (Midad's `shapeable`:
