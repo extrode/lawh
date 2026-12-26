@@ -18,6 +18,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - `ui.setPathField(field, to: true)`: a text field holding a file path keeps its parts in order. Before, two Arabic names
   next to each other changed places across the `/`. The caret, clicks and arrows follow, and nothing is added to the
   text (asked by Midad).
+- `platform.userFormats()` writes dates, times, numbers, amounts, lists and "3 days ago" as the user's Mac does: their
+  region, calendar and 12- or 24-hour clock, in your app's language. It follows System Settings while the app runs
+  (asked by Midad).
 
 ### Changed
 - The arrows of trees, folded text and submenus are one drawing now: a smooth 1.5-point stroke with round ends, the size of
