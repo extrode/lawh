@@ -62,6 +62,7 @@ dialog-question = أأتخلّص من التغييرات؟
 open-sheet = افتح ورقة
 sheet-name = الاسم الجديد
 sheet-accept = إعادة تسمية
+open-popover = افتح نافذة منبثقة
 status-ready = جاهز
 status-event = آخر حدث: { $event }
 zoom-name = التكبير

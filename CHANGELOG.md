@@ -29,6 +29,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   gives it the primary look, and Return presses it from every control that has no use of its own for Return. Return in a field
   without a `submit` action presses it too; `ui.setSubmits(field, to: false)` says so on `Ui`. Esc goes first to what the
   focused control holds (an input method's text, a cell being edited), then closes the dialog; on macOS ⌘. does as Esc.
+- **Popovers** (spec 020 R14): `v.beginPopover(anchor, for:)`, or `ui.overlay(for: anchor, as: .popover)` on `Ui`, holds any
+  controls at another. Its first control gets the focus, Tab goes round in it, and Esc, a press outside or the window losing
+  focus closes it and posts `dismiss`. Return in it never presses the default button of a dialog or sheet below.
 - **Sheets** (spec 020 R70 to R75): `v.beginSheet(name, for:)` and `v.endSheet(sheet, by: words, for:)` make a dialog for a
   short task of the window, below its title bar, with Cancel and the default button in the order of the user's system. It
   opens with the first field focused and its text selected, and in a low window its middle scrolls while the buttons stay. On

@@ -171,6 +171,9 @@ sheet-name = New name
 # Button in the sheet that takes the new name, beside Cancel. Up to 12 characters.
 sheet-accept = Rename
 
+# Button that opens a popover, a small box of controls below it. Up to 20 characters.
+open-popover = Open a popover
+
 ## Status bar
 
 # Status bar text before anything happened. One or two words.

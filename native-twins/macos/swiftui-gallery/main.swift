@@ -19,6 +19,7 @@ final class Model: ObservableObject {
     @Published var underline = false
     @Published var paper = "page-letter"
     @Published var sheet = false
+    @Published var popover = false
     @Published var newName = "hello"
     init(_ ready: String) { status = ready }
 }
@@ -92,6 +93,12 @@ struct GalleryView: View {
                         Button(c.t("open-tip"), action: press)
                         Button(c.t("open-dialog"), action: press)
                         Button(c.t("open-sheet")) { m.sheet = true }
+                        Button(c.t("open-popover")) { m.popover = true }.popover(isPresented: $m.popover, arrowEdge: .bottom) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Toggle(c.t("toggle-preview"), isOn: $m.preview).toggleStyle(.switch)
+                                Slider(value: $m.zoom, in: 0...1).frame(width: 200).accessibilityLabel(c.t("zoom-name"))
+                            }.padding(12)
+                        }
                     }
                     section("section-options") {
                         Toggle(c.t("toggle-preview"), isOn: $m.preview).toggleStyle(.switch)

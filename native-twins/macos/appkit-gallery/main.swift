@@ -60,6 +60,34 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         window.beginSheet(sheet)
     }
 
+    func popoverButton() -> NSButton {
+        let b = button("open-popover")
+        b.action = #selector(openPopover(_:))
+        return b
+    }
+
+    /// A popover at its button: a switch and a slider.
+    @objc func openPopover(_ sender: NSButton) {
+        let toggle = NSSwitch()
+        toggle.state = .on
+        toggle.setAccessibilityLabel(c.t("toggle-preview"))
+        let zoom = NSSlider(value: 0.5, minValue: 0, maxValue: 1, target: self, action: #selector(pressed(_:)))
+        zoom.setAccessibilityLabel(c.t("zoom-name"))
+        zoom.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        let body = NSStackView(views: [toggle, zoom])
+        body.orientation = .vertical
+        body.alignment = .leading
+        body.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        body.userInterfaceLayoutDirection = c.rtl ? .rightToLeft : .leftToRight
+        let holder = NSViewController()
+        holder.view = body
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = holder
+        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
+        pressed(sender)
+    }
+
     @objc func closeSheet(_ sender: NSButton) {
         guard let sheet = sender.window else { return }
         sheet.sheetParent?.endSheet(sheet)
@@ -160,7 +188,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         edit.addItems(withTitles: [c.t("open-menu"), c.t("open-menu")])
         edit.target = self
         edit.action = #selector(pressed(_:))
-        let overlays = column("section-overlays", [edit, button("open-tip"), button("open-dialog"), sheetButton()])
+        let overlays = column("section-overlays", [edit, button("open-tip"), button("open-dialog"), sheetButton(), popoverButton()])
 
         let preview = NSSwitch()
         preview.state = .on

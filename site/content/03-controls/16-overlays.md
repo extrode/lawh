@@ -23,7 +23,9 @@ let cancel = ui.button(KitMsg.dialogCancel(), to: dialog)
 
 **Modal:** a `.modal` overlay takes focus, keeps Tab inside it, dims the window under it and blocks the pointer there. When it closes, focus goes back to where it was.
 
-**Closing:** Escape closes the top overlay. A click outside a menu or tip closes it, and so does the window losing focus. Each of these **posts** `dismiss` from the overlay. Close one yourself with `ui.closeOverlay(menu)`, typically when one of its buttons is pressed.
+**Popover:** a `.popover` holds any controls, as `v.beginPopover(anchor, for:)` does in a view. Its first control gets the focus and Tab stays inside it, but the window under it is not dimmed or blocked, and Return in it never presses the default button of a dialog or sheet below.
+
+**Closing:** Escape closes the top overlay. A click outside a menu, popover or tip closes it, and so does the window losing focus. Each of these **posts** `dismiss` from the overlay. Close one yourself with `ui.closeOverlay(menu)`, typically when one of its buttons is pressed.
 
 The gallery's [overlay code](../../../src/demos/gallery/gallery.byn) opens all three.
 
