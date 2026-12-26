@@ -19,7 +19,7 @@ gets its ends from `t.server()`.
 | Call | Does |
 |---|---|
 | `Task.make(policy)` | A task with a `TaskPolicy`. |
-| `start(input)` | Launches a job, or not, per the policy; returns false when `drop` refused it or after `stop`, changing nothing. |
+| `start(input)` | Launches a job, or not, per the policy; returns false only when `drop` refused it. |
 | `cancel()` | Cancels every running job and forgets the queued inputs. |
 | `take()` | The jobs that finished, in completion order; never parks. |
 | `progress()` | The newest reported number when it moved since the last call, else null. |
