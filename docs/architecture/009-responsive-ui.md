@@ -19,12 +19,12 @@ gets its ends from `t.server()`.
 | Call | Does |
 |---|---|
 | `Task.make(policy)` | A task with a `TaskPolicy`. |
-| `start(input)` | Launches a job, or not, per the policy; returns false only when `drop` refused it. |
+| `start(input)` | Launches a job, or not, per the policy; returns false when `drop` refused it or after `stop`, changing nothing. |
 | `cancel()` | Cancels every running job and forgets the queued inputs. |
 | `take()` | The jobs that finished, in completion order; never parks. |
 | `progress()` | The newest reported number when it moved since the last call, else null. |
 | `stop()` | Ends the executor. |
-| `status` | `TaskStatus`: `idle`, `running`, `succeeded`, `failed`, `cancelled`. |
+| `status` | `TaskStatus`: `idle`, `running`, `succeeded`, `failed`, `cancelled`. `running` while any job is out, a cancelled one too; then how the newest finished job ended, in whatever order they finished. |
 
 The executor is `run.serve(t.server(), by: work, at: waker)`, spawned in a scope, with `work` a function
 `(I, TaskProgress) -> O?` that may suspend: it runs as a fiber, for I/O. `run.serveCompute(t.server(), by: work, at:

@@ -453,6 +453,87 @@ test "T5: a late cancelled result does not overwrite the newest success" {
     assert(t.dropped == 1)
 }
 
+/// Starts three jobs that take `times` ms and sit out a cancel, cancels job `cut` (0: none), and takes after
+/// each one ends (`each`) or once at the end. Gives the last status, how many results came, and the newest of them.
+TaskEnd threeJobs(run.TaskPolicy policy, for List<i64> times, from i64 cut, bool each) uses alloc, suspend {
+    var p = Platform.fake([])
+    var t = QueryTask.make(policy)
+    let commits = Arc(Atomic(i64(0)))
+    var end = TaskEnd {}
+    scope {
+        spawn run.serve(t.server(), by: ignoresCancel, at: p.waker())
+        for ms in times {
+            let _ = t.start(query("a", at: ms, by: commits))
+        }
+        run.advance(5)
+        if cut > 0 {
+            let _ = t.cancelJob(cut)
+        }
+        for k in 0..3 {
+            run.advance(10)
+            continue if !each && k < 2
+            for d in t.take() {
+                end.count += 1
+                end.newest = d.generation if d.generation > end.newest
+            }
+            // While any job still runs, a cancelled one too, the task is running.
+            end.ranOn = end.ranOn && (k == 2 || t.status == .running)
+        }
+        t.stop()
+    }
+    end.status = t.status
+    end.dropped = t.dropped
+    return end
+}
+
+struct TaskEnd {
+    run.TaskStatus status = .idle
+    i64 count = 0
+    i64 newest = 0
+    i64 dropped = 0
+    bool ranOn = true
+}
+
+test "T5: the newest job alone gives the last status, in any finishing order" {
+    let List<List<i64>> orders = [[10, 20, 30], [10, 30, 20], [20, 10, 30], [20, 30, 10], [30, 10, 20], [30, 20, 10]]
+    for ms in orders {
+        for each in [true, false] {
+            // Replaced jobs end before or after the newest: they count as dropped and leave its success alone.
+            let r = threeJobs(.replace, for: ms, from: 0, each: each)
+            assert(r.status == .succeeded && r.count == 1 && r.newest == 3 && r.dropped == 2 && r.ranOn)
+            let all = threeJobs(.concurrent, for: ms, from: 0, each: each)
+            assert(all.status == .succeeded && all.count == 3 && all.dropped == 0 && all.ranOn)
+            // An older job cancelled: the newest one's success stands.
+            let old = threeJobs(.concurrent, for: ms, from: 1, each: each)
+            assert(old.status == .succeeded && old.count == 2 && old.newest == 3 && old.dropped == 1 && old.ranOn)
+            // The newest cancelled: that is the status, though the older results still come.
+            let cut = threeJobs(.concurrent, for: ms, from: 3, each: each)
+            assert(cut.status == .cancelled && cut.count == 2 && cut.newest == 2 && cut.dropped == 1 && cut.ranOn)
+        }
+    }
+}
+
+test "T6: a replace start after stop does not cancel the job that runs or drop its result" {
+    var p = Platform.fake([])
+    var t = QueryTask.make(.replace)
+    let commits = Arc(Atomic(i64(0)))
+    var refused = false
+    var count = -1
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        let _ = t.start(query("a", at: 20, by: commits))
+        run.advance(5)
+        t.stop()
+        refused = !t.start(query("b", at: 20, by: commits))
+        run.advance(50)
+        count = t.take().length
+    }
+    assert(refused)
+    assert(t.status == .succeeded)
+    assert(count == 1)
+    assert(t.dropped == 0)
+}
+
 test "T5: a stale success does not mask the newest cancel" {
     var p = Platform.fake([])
     var t = QueryTask.make(.replace)
