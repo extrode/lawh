@@ -773,7 +773,7 @@ silent CSS: R7's message), L019 (published tree equals the nodes), L023 (restyli
 comes back: R14, R70), L027 (every text from a catalog), L030 (a change of language equals a fresh start), L031
 (handler budget), L043 (damage covers the change).
 
-Proposed; the numbers are given when they are written to `docs/laws/`:
+Proposed, in `docs/laws/` as L058 (LA), L059 (LB), L060 (LC), L061 (LD) and L062 (LE):
 - **LA, a value stays in range.** After any series of keys, presses, drags, typing, accessibility actions and setters,
   the value of a slider or number field is finite, in its range and on a step it can reach; a choice's index is -1 or
   that of an item; a date exists and lies in its bounds.
