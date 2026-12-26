@@ -207,7 +207,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   10 ms. Double-clicking the divider fits the column to the widest of the header and the cells in the window.
   `columnResize` is posted at drag end.
 - R9 **Reorder.** Dragging a header moves the column; the others make room; drop posts `columnMove`. A column cannot
-  be dragged across the frozen boundary. Each step drawn within 10 ms. `col` in `ICells` stays the model column.
+  be dragged across the frozen boundary. A press starts reordering after horizontal travel of at least the grid's
+  drag-start distance (R60). Each step drawn within 10 ms. `col` in `ICells` stays the model column.
 - R10 **Hide.** A column with `visible = false` takes no space and is not in copy, AX or navigation.
 
 ### Selection and keys
@@ -781,7 +782,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
 - R38 **Idle.** A still grid does nothing per frame (L003, L008, L011 hold) and uses no CPU between events.
 
 - R60 **Drag and drop** (Dalil ask #3). Off until `ui.setGridDrags(grid, to: true)`.
-  - *Source* (`.rows` mode): a plain press on a row and a move of 3 points (AppKit's threshold) posts `dragStart` (x the
+  - `ui.setGridDragDistance(grid, to: points)` changes the 3-point threshold for dragging rows out and reordering
+    columns on that grid. A negative value restores 3 points. A header divider resize and a selection sweep are unchanged.
+  - *Source* (`.rows` mode): a plain press on a row and a move that reaches the threshold posts `dragStart` (x the
     pressed view row, y the selected count); the app answers `ui.beginDrag(paths, as: payload, for: ops, to: ref p)`.
     A press on an unselected row selects it alone first; on a selected row the selection is kept, and a release with no
     drag selects that row alone (Finder). Only a press in the *drag zone* arms it, `ui.setGridDragZone(grid, to:)`:
