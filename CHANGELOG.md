@@ -55,6 +55,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
   items as given, at most ten high, and highlights the first that starts with the text. `c.setItems` gives others and
   `c.openItems` shows them, to suggest as the user types; on `Ui`, `ui.comboBox`, `ui.setItems` and `ui.openItems`. Assistive
   apps get `menu` and `confirm` (`AxActs.confirm`), as AXShowMenu and AXConfirm.
+- **Document tabs** (spec 020 R78, R79): `v.tabs(name, moved:)` and `v.addTab(title, to:, for:, closing:)` are a bar of tabs
+  for documents the user opens and closes; without `closing:` a tab has no ×. `c.setTab`, `c.isShown`, `c.setEdited`,
+  `c.index` and `c.remove` work on them. The bar, `ui.tabBar` too, now has keys: it is one Tab stop, ← → pick the tab on
+  their side (Home and End on Linux), and the menu key posts `contextMenu` from the tab. A drag that ends elsewhere posts
+  `tabMoved` once. The × is named in the user's language and is a custom action of the tab (`AxActs.custom`), and closing
+  the focused tab gives the focus to the next.
 - **Sheets** (spec 020 R70 to R75): `v.beginSheet(name, for:)` and `v.endSheet(sheet, by: words, for:)` make a dialog for a
   short task of the window, below its title bar, with Cancel and the default button in the order of the user's system. It
   opens with the first field focused and its text selected, and in a low window its middle scrolls while the buttons stay. On

@@ -103,6 +103,15 @@ pane-general = General
 # Tab: settings few people need. Up to 14 characters.
 pane-advanced = Advanced
 
+# Accessibility name of the tabs of the open documents. Not drawn; one or two words.
+documents-name = Documents
+# Tab: a document the user may close. Up to 14 characters.
+document-report = Report
+# Tab: a document with unsaved changes. Up to 14 characters.
+document-budget = Budget
+# Tab: a document that stays open. Up to 14 characters.
+document-notes = Notes
+
 # Accessibility name of a small square icon. Not drawn; one or two words.
 icon-name = Square
 

@@ -15,6 +15,7 @@ status-bar-name = الحالة
 ## Tab bar
 
 tab-edited = { $title }، غير محفوظ
+close-tab = إغلاق علامة التبويب
 
 ## Dialog buttons
 

@@ -135,6 +135,11 @@ struct GalleryView: View {
                             Text("").tabItem { Text(c.t("pane-general")) }
                             Text("").tabItem { Text(c.t("pane-advanced")) }
                         }.frame(width: 240, height: 60).accessibilityLabel(c.t("pane-name"))
+                        TabView {
+                            Text("").tabItem { Text(c.t("document-report")) }
+                            Text("").tabItem { Text(c.t("document-budget")) }
+                            Text("").tabItem { Text(c.t("document-notes")) }
+                        }.frame(width: 320, height: 60).accessibilityLabel(c.t("documents-name"))
                         Slider(value: $m.zoom, in: 0...1).frame(width: 200).accessibilityLabel(c.t("zoom-name"))
                         HStack(spacing: 4) {
                             TextField(c.t("copies-name"), value: $m.copies, format: .number).labelsHidden().frame(width: 48)

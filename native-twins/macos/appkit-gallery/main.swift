@@ -224,6 +224,16 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         panes.setAccessibilityLabel(c.t("pane-name"))
         panes.widthAnchor.constraint(equalToConstant: 240).isActive = true
         panes.heightAnchor.constraint(equalToConstant: 60).isActive = true
+        // AppKit has no closable tab outside its window tabs; a tab view has the same roles.
+        let documents = NSTabView()
+        for key in ["document-report", "document-budget", "document-notes"] {
+            let item = NSTabViewItem(identifier: key)
+            item.label = c.t(key)
+            documents.addTabViewItem(item)
+        }
+        documents.setAccessibilityLabel(c.t("documents-name"))
+        documents.widthAnchor.constraint(equalToConstant: 320).isActive = true
+        documents.heightAnchor.constraint(equalToConstant: 60).isActive = true
         let zoom = NSSlider(value: 0.5, minValue: 0, maxValue: 1, target: self, action: #selector(pressed(_:)))
         zoom.numberOfTickMarks = 5
         zoom.setAccessibilityLabel(c.t("zoom-name"))
@@ -281,7 +291,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         alarm.datePickerElements = .hourMinute
         alarm.dateValue = Calendar.current.date(bySettingHour: 17, minute: 41, second: 0, of: day.dateValue)!
         alarm.setAccessibilityLabel(c.t("alarm-name"))
-        let options = column("section-options", [previewLine, theme, style, paper, panes, zoom, copiesLine, font, disk, day, due, alarm, moreLine, inside])
+        let options = column("section-options", [previewLine, theme, style, paper, panes, documents, zoom, copiesLine, font, disk, day, due, alarm, moreLine, inside])
 
         let sections = NSStackView(views: [text, choices, media, collections, feedback, overlays, options])
         sections.orientation = .vertical

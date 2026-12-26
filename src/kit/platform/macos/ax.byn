@@ -19,6 +19,7 @@ comptime if Target.os is .macos {
         @cName("class_addMethod") bool axAddBoolForSel(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*) -> bool uses alloc imp, cstr types)
         @cName("class_addMethod") bool axAddImp(c_void* cls, c_void* sel, c_void* imp, cstr types)
         @cName("class_getMethodImplementation") c_void*? axImpOf(c_void* cls, c_void* sel)
+        @cName("objc_msgSend") c_void* axInitCustomAction(c_void* receiver, c_void* selector, c_void* name, c_void* target, c_void* action)
         @cName("objc_msgSend") c_void* axNumberOfLong(c_void* receiver, c_void* selector, c_long n)
         @cName("objc_msgSend") c_void*? axObjectAt(c_void* receiver, c_void* selector, c_ulong index)
     }
@@ -99,6 +100,7 @@ i64 axControlClass(bool sets) {
                 ok = ok && axAddAct(made, sel_registerName(c"accessibilityPerformDecrement"), axControlDecrement, c"B@:")
                 ok = ok && axAddAct(made, sel_registerName(c"accessibilityPerformShowMenu"), axControlMenu, c"B@:")
                 ok = ok && axAddAct(made, sel_registerName(c"accessibilityPerformConfirm"), axControlConfirm, c"B@:")
+                ok = ok && axAddAct(made, sel_registerName(c"lawhCustomAct:"), axControlCustom, c"B@:@")
                 // NSAccessibilityElement's own answer stays reachable under a second name.
                 let allowed = sel_registerName(c"isAccessibilitySelectorAllowed:")
                 ok = ok && axAddImp(made, sel_registerName(c"lawhSelectorAllowed:"), axImpOf(base, allowed) ?? panic("kit.platform: no selector check"), c"B@::")
@@ -122,7 +124,7 @@ bool axShowsText(PlatformAxNode node) => node.role == "AXTextField" || node.role
 /// The setter the sink gives `node`'s element its value with.
 cstr axValueSetter(PlatformAxNode node) => axIsControl(node) && node.acts.value ? c"lawhSetValue:" : c"setAccessibilityValue:"
 
-/// Queues action `code` (1 select, 2 focus, 3 show; on a control 4 press, 5 increment, 6 decrement, 7 menu, 8 value, 9 confirm) on
+/// Queues action `code` (1 select, 2 focus, 3 show; on a control 4 press, 5 increment, 6 decrement, 7 menu, 8 value, 9 confirm, 10 custom) on
 /// element `element`'s key for the host's poll, with NSString `text` (0 for none). False for an element dropped since.
 bool axQueue(i64 object, as i64 code, with i64 text = 0) uses alloc {
     comptime if Target.os is .macos {
@@ -163,6 +165,7 @@ struct AxAsked {
             case 6: return "decrement"
             case 7: return "menu"
             case 9: return "confirm"
+            case 10: return "custom"
             default: return "value"
         }
     }
@@ -252,7 +255,7 @@ i64 axActsOf(i64 element) {
 }
 
 /// `acts` as a number: 1 press, 2 step, 4 menu, 8 value.
-i64 axActBits(PlatformAxActs acts) => (acts.press ? 1 : 0) + (acts.step ? 2 : 0) + (acts.menu ? 4 : 0) + (acts.value ? 8 : 0) + (acts.confirm ? 16 : 0)
+i64 axActBits(PlatformAxActs acts) => (acts.press ? 1 : 0) + (acts.step ? 2 : 0) + (acts.menu ? 4 : 0) + (acts.value ? 8 : 0) + (acts.confirm ? 16 : 0) + (acts.custom != "" ? 32 : 0)
 
 /// Queues `code` for control element `element` when it has act `bit`; whether it did.
 bool axControlAct(i64 element, by i64 bit, as i64 code) uses alloc {
@@ -286,6 +289,32 @@ bool axControlAct(i64 element, by i64 bit, as i64 code) uses alloc {
 @exportC("lawh_ax_control_confirm") bool axControlConfirm(c_void* self, c_void* cmd) uses alloc {
     unsafe because "self is a live control element" {
         return axControlAct(bitcast<i64>(self), by: 16, as: 9)
+    }
+}
+
+/// The element's one custom action, which AppKit calls with the action, not needed here.
+@exportC("lawh_ax_control_custom") bool axControlCustom(c_void* self, c_void* cmd) uses alloc {
+    unsafe because "self is a live control element" {
+        return axControlAct(bitcast<i64>(self), by: 32, as: 10)
+    }
+}
+
+/// The custom actions of control element `element`: one named `name`, or none for "".
+void axSetCustom(i64 element, to string name) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "element is live and outlives the action it holds, whose target is not retained" {
+            let e = bitcast<c_void*>(element)
+            let list = send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array"))
+            if name != "" {
+                let words = bitcast<c_void*>(nativeString(name))
+                let act = send0(objc_getClass(c"NSAccessibilityCustomAction"), sel_registerName(c"alloc"))
+                let made = axInitCustomAction(act, sel_registerName(c"initWithName:target:selector:"), words, e, sel_registerName(c"lawhCustomAct:"))
+                callObj(list, sel_registerName(c"addObject:"), made)
+                CFRelease(made)
+                CFRelease(words)
+            }
+            callObj(e, sel_registerName(c"setAccessibilityCustomActions:"), list)
+        }
     }
 }
 
@@ -520,7 +549,10 @@ struct NativeAxSink : IAxSink {
                     case .identifier: setText(objectOf(handle), for: c"setAccessibilityIdentifier:", to: AxPublisher.identifier(node))
                     case .help: setText(objectOf(handle), for: c"setAccessibilityHelp:", to: node.help)
                     case .placeholder: setText(objectOf(handle), for: c"setAccessibilityPlaceholderValue:", to: node.placeholder)
-                    case .acts: objc_setAssociatedObject(e, sel_registerName(c"lawhAxActs"), axNumberOfLong(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithLong:"), c_long(axActBits(node.acts))), c_ulong(associationRetain))
+                    case .acts: {
+                        objc_setAssociatedObject(e, sel_registerName(c"lawhAxActs"), axNumberOfLong(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithLong:"), c_long(axActBits(node.acts))), c_ulong(associationRetain))
+                        axSetCustom(handle, to: node.acts.custom) if axIsControl(node)
+                    }
                     case .spoken: {
                         if node.spoken == "" {
                             callObj(e, sel_registerName(c"setAccessibilityValueDescription:"), null)
