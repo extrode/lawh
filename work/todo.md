@@ -16,6 +16,10 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 Small, clear, and could be picked up without a design decision.
 
+- 2026-12-26 lines over 64 KB (older than 0.4.1): with wrap on, `revealRow` (`textview-cache.byn`) scrolls to the
+  first row of the caret's 8 KB chunk, not the caret's row; with `.detect`, an edit to the first strong letter
+  keeps the old direction until the line is laid again (seen in code, untested).
+
 - LOW (review 2026-12-10, fbdb4c5..15f3f84): the host drops Option, so ⌥←/⌥⌫ arrive as plain `left`/`backspace`;
   word moves need `alt-` names in the key set (`demo/bidi-caret/macos/main.swift` keyDown, contract 001).
 - Replace kit.ui.node's `u32` state word with `Set<StateFlag>` when Bayān ships `Set<T>` (not in 0.4.4).
