@@ -21,6 +21,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - `ui.setPathField(field, to: true)`: a text field holding a file path keeps its parts in order. Before, two Arabic names
   next to each other changed places across the `/`. The caret, clicks and arrows follow, and nothing is added to the
   text (asked by Midad).
+- Images from the clipboard, as PNG: `platform.clipboardHasImage()`, `platform.pastedImage()` and `platform.copyImage(png)`.
+  A screenshot copied as TIFF is converted; past 64 MB or 64 megapixels nothing is given (asked by Midad).
+- Images dragged from other apps: after `platform.wantImageDrops(on: true)` drag events say `image`, and
+  `platform.droppedImage()` gives the dropped PNG. Script step: `drag-enter:XxY@image:<hex PNG>` (asked by Midad).
 
 ### Changed
 - Grid and table column headers show hover and pressed states in light, dark and high contrast (asked by Dalil).
