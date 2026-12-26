@@ -11,6 +11,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+### Fixed
+- Grid icon view with drags on: a plain press on an item's picture or name, then a drag, posts `dragStart`; before, it
+  only swept (reported by Dalil).
+
 ## [0.4.1] — 2026-12-26
 
 What Midad and Dalil asked for since 0.4.0, and less memory on macOS. Nothing in the API breaks.
