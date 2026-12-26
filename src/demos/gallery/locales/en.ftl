@@ -197,3 +197,12 @@ more-options = Advanced
 
 # Label of a checkbox under "Advanced": whether hidden files are listed. Up to 28 characters.
 hidden-files = Show hidden files
+
+# Name of a calendar to pick a day in. Not drawn; one or two words.
+day-name = Day
+
+# Name of a date field: the day a task is due. Not drawn; one to three words.
+due-name = Due date
+
+# Name of a time field: when an alarm rings. Not drawn; one to three words.
+alarm-name = Alarm

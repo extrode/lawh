@@ -53,12 +53,12 @@ and enacts them.
 - [x] T24 `OverlayKind.popover`, `v.beginPopover` — R14
 - [ ] T25 `v.beginDisclosure` — R76, R77 — `tests/control-disclosure.test.byn`
 - [ ] T26 `v.combo` — R59 to R61 — `tests/control-combo.test.byn`
-- [ ] T27 `Calendars` and the Umm al-Qura table, generated from ICU's with its license noted — R63, R64, R85a, law LD
+- [x] T27 `Calendars` and the Umm al-Qura table, generated from ICU's with its license noted — R63, R64, R85a, law LD
   — `tests/locale-calendar.test.byn`: all 301 years
-- [ ] T28 `Platform.today` — R85b
-- [ ] T29 `v.calendar` — R67 to R69 — `tests/control-calendar.test.byn`; goldens en-US, de-DE, ar-SA
-- [ ] T30 `v.date` — R62 to R66a — `tests/control-date.test.byn` on en-US, en-GB, ar-SA, ar-EG, he
-- [ ] T31 `v.time` — R65, R66, R66a — 12- and 24-hour clocks
+- [x] T28 `Platform.today` — R85b — `tests/platform-settings.test.byn`
+- [x] T29 `v.calendar` — R67 to R69 — `tests/control-calendar.test.byn`; goldens en-US, de-DE, ar-SA
+- [x] T30 `v.date` — R62 to R66a — `tests/control-date.test.byn` on en-US, en-GB, ar-SA, ar-EG, he
+- [x] T31 `v.time` — R65, R66, R66a — 12- and 24-hour clocks
 - [ ] T32 `v.tabs`, `v.addTab`, keys, the × named from the catalog — R78, R79 — `tests/control-tab-bar.test.byn`
 
 ## The proof

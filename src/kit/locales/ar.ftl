@@ -62,3 +62,21 @@ tag-purple = أرجواني
 tag-gray = رمادي
 tag-colors = الوسوم
 level-spoken = { NUMBER($percent) }٪
+
+## Calendar
+
+previous-month = الشهر السابق
+next-month = الشهر التالي
+today = { $date }، اليوم
+month = الشهر
+year = السنة
+show-calendar = إظهار التقويم
+day = اليوم
+hour = الساعة
+minute = الدقيقة
+second = الثانية
+day-period = صباحًا أو مساءً
+segment-spoken = { $name }، { $value }
+day-placeholder = يي
+month-placeholder = شش
+year-placeholder = سسسس

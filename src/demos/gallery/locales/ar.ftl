@@ -70,3 +70,6 @@ copies-name = عدد النسخ
 disk-name = مساحة القرص
 more-options = خيارات متقدمة
 hidden-files = إظهار الملفات المخفية
+day-name = اليوم
+due-name = تاريخ الاستحقاق
+alarm-name = المنبه
