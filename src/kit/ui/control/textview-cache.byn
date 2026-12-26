@@ -42,6 +42,8 @@ struct TextCachedLine {
     u64 stamp
     /// The line laid by chunks when it is long (one element), else empty.
     List<TextLongLine> chunked
+    /// How the app says to lay it (`ITextViewSource.shape`).
+    LineShape shape
 }
 
 /// The text view's window over the source and its line cache.
@@ -86,6 +88,11 @@ public struct TextViewport {
     u64 clock = 0
     u64 revision = 0
     bool dirty = true
+    /// The text `[reshapeFrom, reshapeUntil)` whose lines' shapes are asked for again by the next frame (none when empty),
+    /// and the `decorationRevision` the kept ones are of.
+    i64 reshapeFrom = 0
+    i64 reshapeUntil = -1
+    u64 shapeRevision = 0
     /// The app's folds (T17): the window, its cache and the anchor count shown lines.
     TextFolds folds = TextFolds {}
     /// The blank rows between lines (R27a).
@@ -521,7 +528,7 @@ public struct TextViewport {
     }
 
     /// Applies `changes` to long entry `k` in place when every change touching it lies inside its text (break
-    /// excluded) and it stays one long line: the touched chunks are re-cut, the rest kept (T9). False to drop it.
+    /// excluded), it stays one long line and its shape is as it was: the touched chunks are re-cut, the rest kept (T9). False to drop it.
     bool relong(ref this, i64 k, by ReadOnlySpan<TextChange> changes, through dyn ref ITextViewSource source) uses alloc, fs {
         let s0 = entries[k].start
         let e0 = s0 + entries[k].chunked[0].length
@@ -549,6 +556,8 @@ public struct TextViewport {
         let nnext = line + 1 < count ? folds.start(view, at: line + 1, through: source) : source.length(view)
         let nstop = nnext - folds.breakOf(view, at: line, through: source)
         return false if nstop - ns != e0 - s0 + inside || nstop - ns <= TextLongLine.threshold()
+        // Told otherwise, the line is opened anew, as a short one is laid.
+        return false if !source.shape(view, at: folds.real(line)).matches(entries[k].shape)
         entries[k].chunked[0].relocate(by: before)
         entries[k].chunked[0].line = line
         let merged = TextChange { start: lo + before, oldUntil: hi + before, newLength: hi - lo + inside }
@@ -741,15 +750,13 @@ public struct TextViewport {
         let j = ensure(line, by: count, through: source, as: shaper)
         if entries[j].chunked.length > 0 {
             return entries[j].chunked[0].hitRow(row, at: x, through: source, as: shaper) if wrap
-            let rtl = entries[j].chunked[0].baseLevel % 2 == 1
-            return entries[j].chunked[0].hit(x - uiTextInset(entries[j].chunked[0].total, by: width, rtl: rtl, wrap: false), through: source, by: shaper)
+            return entries[j].chunked[0].hit(x - entries[j].chunked[0].inset(by: width), through: source, by: shaper)
         }
         if wrap && entries[j].rows.count > 0 {
             let r = row < 0 ? i64(0) : (row >= entries[j].rows.count ? entries[j].rows.count - 1 : row)
-            let ins = entries[j].rows.rows[r].baseLevel % 2 == 0 || width <= entries[j].rows.rows[r].width ? 0.0 : width - entries[j].rows.rows[r].width
-            return entries[j].rows.rows[r].hit(x - ins)
+            return entries[j].rows.rows[r].hit(x - entries[j].rows.inset(r))
         }
-        return entries[j].laid.hit(x - uiTextInset(entries[j].laid.width, by: width, rtl: entries[j].laid.baseLevel % 2 == 1, wrap: wrap))
+        return entries[j].laid.hit(x - entries[j].laid.inset(by: width))
     }
 
     /// Frames the window's long lines: the horizontal window without wrap, else the rows on screen (the anchor's row
@@ -848,7 +855,9 @@ public struct TextViewport {
         source.read(view, from: start, until: ownEnd, to: ref got)
         reads += 1
         bytesRead += ownEnd - start
-        let made = TextSelections.lay(got.span[0..(stop - start)], at: start, by: size, for: tabWidth, through: shaper, family: family)
+        let shape = source.shape(view, at: folds.real(line))
+        var made = TextSelections.lay(got.span[0..(stop - start)], at: start, as: shape.base, by: size, for: tabWidth, through: shaper, family: family)
+        made.place(by: shape)
         laid += 1
         shapedBytes += stop - start
         // Copied: a list filled by the `dyn` source would be taken to borrow it.
@@ -857,7 +866,7 @@ public struct TextViewport {
             own.append(b)
         }
         let none = TextWrappedLine { start: start, until: stop, width: 0.0, rows: List<LaidLine>() }
-        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: move own, laid: move made, rows: move none, stamp: clock, chunked: List<TextLongLine>() })
+        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: move own, laid: move made, rows: move none, stamp: clock, chunked: List<TextLongLine>(), shape: shape })
         let j = entries.length - 1
         entries[j].rows = wrapOf(j) if wrap
         return j
@@ -866,7 +875,9 @@ public struct TextViewport {
     /// Caches long line `line` (`[start, next)`): opened by chunks (read once, nothing shaped), framed by `frame`.
     i64 ensureLong(ref this, i64 line, at i64 start, until i64 next, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         average = TextLongLine.averageAdvance(by: shaper, at: size, family: family) if average <= 0.0
-        var l = TextLongLine.open(folds.real(line), through: source, at: view, by: average, size: size, family: family)
+        let shape = source.shape(view, at: folds.real(line))
+        var l = TextLongLine.open(folds.real(line), through: source, at: view, by: average, as: shape.base, size: size, family: family)
+        l.place(by: shape)
         l.line = line
         l.tabWidth = tabWidth
         l.width = width if width > 0.0
@@ -874,12 +885,48 @@ public struct TextViewport {
         reads += 1
         bytesRead += l.length
         let none = List<u8>()
-        let stub = TextSelections.lay(none.span, at: start, by: size, for: tabWidth, through: shaper, family: family)
+        let stub = TextSelections.lay(none.span, at: start, as: shape.base, by: size, for: tabWidth, through: shaper, family: family)
         let rows = TextWrappedLine { start: start, until: start, width: 0.0, rows: List<LaidLine>() }
         var longs = List<TextLongLine>()
         longs.append(move l)
-        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: List<u8>(), laid: move stub, rows: move rows, stamp: clock, chunked: move longs })
+        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: List<u8>(), laid: move stub, rows: move rows, stamp: clock, chunked: move longs, shape: shape })
         return entries.length - 1
+    }
+
+    /// The app's answers for the text `[start, end)` may have changed: `reshape` asks for its lines again.
+    void expireShapes(ref this, from i64 start, until i64 end) {
+        if reshapeUntil < reshapeFrom {
+            reshapeFrom = start
+            reshapeUntil = end
+            return
+        }
+        reshapeFrom = start if start < reshapeFrom
+        reshapeUntil = end if end > reshapeUntil
+    }
+
+    /// Asks for the shapes `expireShapes` named and drops the cached lines laid otherwise, to be laid again. True when any
+    /// was named. Nothing is asked in a frame that follows none.
+    bool reshape(ref this, by u64 deco, through dyn ref ITextViewSource source) uses alloc, fs {
+        if deco != shapeRevision {
+            shapeRevision = deco
+            expireShapes(from: 0, until: 9223372036854775807)
+        }
+        return false if reshapeUntil < reshapeFrom
+        var k = entries.length - 1
+        while k >= 0 {
+            let start = entries[k].start
+            if (start < reshapeUntil || start == reshapeFrom) && entries[k].next >= reshapeFrom {
+                let now = source.shape(view, at: folds.real(entries[k].line))
+                if !now.matches(entries[k].shape) {
+                    entries.remove(from: k, until: k + 1)
+                    dirty = true
+                }
+            }
+            k -= 1
+        }
+        reshapeFrom = 0
+        reshapeUntil = -1
+        return true
     }
 
     /// Drops the least recently used lines outside the window beyond `capacity`.

@@ -643,7 +643,7 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   `::part(selection)` (background-color, color: selected text), `::part(selection-inactive)` (background-color:
   the selection while the grid is not focused), `::part(hover)` (background-color), `::part(cursor)` (the active
   row's frame in `.rows` mode: background-color, border widths, border-color, border-radius; one
-  `border-inline-start-width` makes a bar at the row's start). The kit's rules turn row and
+  `border-inline-start-width` makes a bar at the row's start), `::part(disclosure)` (color: a tree row's arrow). The kit's rules turn row and
   column lines on only for `.cells` grids (class `cells`, added by `ui.grid`). The dark and contrast guards and the
   grid's own classes apply, live. Example: `table.files::part(row) { border-block-end-width: 0 }`,
   `table.files::part(row-alt) { background-color: transparent }`. `border-block-end: none` (and `border`,
@@ -668,6 +668,15 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   Built so far (2026-12-23): `CellStyle.busy`, the spinner's three dots (4 pt, 4 apart) where an empty text would be,
   else at the end edge with the text cut to leave them room; one step per 250 ms wake, damaging the dots alone, no
   `text` call, no wake while no busy cell is in view or motion is reduced. Not in `.icons` mode.
+- R54a **Icon-view names on two lines** (Dalil, Finder's). `ui.setIconLabelLines(grid, to: 2, by: points)` lets a name in
+  `.icons` mode take two lines, each `points` wide; one line as wide as the picture is the start. A name wider than its
+  line breaks at the last place UAX #14 allows and that fits (spaces at the line's end need no room), else inside the word
+  after the last whole grapheme that fits; what the second line cannot hold is cut in the middle, the ending kept
+  (`Truncation.middle`'s rule, R7). Each line is centered; a name of one line stands on the first. `points` above the
+  picture's width makes the item that wide, its picture centered over the label, and the items per row follow; selection,
+  hover, a drop's mark, a sweep, a press and the AX frame take the whole item. The drag zone's "icon and text" are the
+  picture and the lines a name fills. `setIconLabelHeight` is the height of both lines, shared evenly. A rename's field
+  covers both, its one line on the first.
 - R55 **A growing column.** At most one visible column with `grow = true` takes the grid's width left over by the
   others (never below its `minWidth`; the grid scrolls sideways when the others fill it). Resizing the window
   resizes it alone; a user drag of its divider turns `grow` off for that column (Finder's name column). Each step
@@ -686,7 +695,7 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   Once a row asked has a depth or a disclosure the grid draws as a tree for the window's life: in the first visible
   column every row gets `depth × indent` from the start edge, then a disclosure box one indent wide (`GridLook.indent`,
   16 pt as NSOutlineView), a chevron in it unless a leaf (NSOutlineView's: › collapsed, ⌄ expanded, ‹ in RTL; grey,
-  `GridLook.disclosure`, AppKit's secondary label colour; the selection's text colour on a selected row), and the cell text after it, cut with the ellipsis to the room left (R7). In `.rows`
+  `::part(disclosure)`'s `color`, the secondary text's, so it follows dark and high contrast and an app's sheet can set it; the selection's text colour on a selected row), and the cell text after it, cut with the ellipsis to the room left (R7). In `.rows`
   mode → on a collapsed row posts `expand` (x row, y 0), on an expanded one moves to its first child; ← on an
   expanded row posts `collapse`, on a collapsed row or a leaf moves to its parent; ⌥→ and ⌥← post `expand` and
   `collapse` with y 1 (all below); RTL swaps the arrows (decision 012, the Mac convention). The keys are read on the
