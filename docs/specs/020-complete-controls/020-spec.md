@@ -234,12 +234,14 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 - R34 For a setting that acts at once, beside its label in a row of a settings list [H]. In a form that is sent as a
   whole, and for many options one below the other, use a checkbox. It shows no words, so its name is required; put a
   label before it.
-- R35 On macOS, the compact switch for a settings row has a 36 × 16 pt capsule track and a white 21 × 13 pt
-  capsule knob inset 1.5 pt at its endpoints. The off track tints the surface behind it; on uses the macOS accent
-  palette, not the kit's accent for text. Dark mode reverses the neutral tint. Pressed changes the shading; disabled
-  uses a muted neutral track on or off. Increased contrast outlines the track, and keyboard focus rings its outside.
-  The knob's position distinguishes the states without color. Other platforms use the kit's 38 × 22 pt track with an
-  18 pt knob; their native appearance is not specified here.
+- R35 On macOS, the compact switch for a settings row has a 36 × 16 pt capsule track and a white 20 × 12 pt
+  capsule knob, 2 pt from the edge. (AppKit's mini switch: 21 × 13 pt, 1.5 pt from the edge. Layout snaps to whole
+  points, which would set that off center.) The colors are those measured in AppKit's NSSwitch for each accent, in
+  light, dark and increased contrast, not the kit's accent for text. The off track tints the surface behind it; pressed
+  shades the track; disabled fades the track and keeps the accent when on; the knob stays the same. Increased contrast
+  outlines the track. Keyboard focus puts a 3 pt ring against its outside. The knob's position distinguishes the states
+  without color. Other platforms use the kit's 38 × 22 pt track with an 18 pt knob; their native appearance is not
+  specified here.
 - R36 Space flips on all platforms. Left and Right choose off and on on macOS and Windows (reversed in RTL).
   On Windows, Up/End choose on and Down/Home choose off. Other keys pass through, including Return for the window's
   default action. A key that asks for the current state is consumed without posting a change.
@@ -255,10 +257,15 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 
 ### Native look: open
 
-The compact reference is the switch in Dalil's settings comparison. The off-screen AppKit probe on macOS 26.6.2
-reported a 54 × 24 pt intrinsic switch with a 32 × 20 pt knob; at compact scale it has the same proportions.
-Match the current AppKit switch's lift, shadow, animation and soft focus treatment only when the renderer can do so
-without idle work, honoring Reduce Motion. The switch is static between input events today.
+Measured on macOS 26 by rendering NSSwitch off-screen: regular is 54 × 24 pt (knob 32 × 20), small 44 × 20 (26 × 16),
+mini, the one in a settings row, 36 × 16 (21 × 13). Still different from it:
+
+- the knob's half points (above), which need layout or paint in fractions of a point;
+- the knob's soft shadow, and its lift into glass while pressed;
+- the slide from one side to the other: the switch is static between input events. Add it only without idle work,
+  honoring Reduce Motion;
+- the knob's own outline in increased contrast;
+- the gray on track in a window that isn't active.
 
 ## Slider: `v.slider`
 
