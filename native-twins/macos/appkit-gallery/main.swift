@@ -60,6 +60,38 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         window.beginSheet(sheet)
     }
 
+    func popoverButton() -> NSButton {
+        let b = button("open-popover")
+        b.action = #selector(openPopover(_:))
+        return b
+    }
+
+    /// A popover at its button: a switch and a slider.
+    var moreInside: NSView?
+
+    @objc func turnMore(_ sender: NSButton) { moreInside?.isHidden = sender.state == .off }
+
+    @objc func openPopover(_ sender: NSButton) {
+        let toggle = NSSwitch()
+        toggle.state = .on
+        toggle.setAccessibilityLabel(c.t("toggle-preview"))
+        let zoom = NSSlider(value: 0.5, minValue: 0, maxValue: 1, target: self, action: #selector(pressed(_:)))
+        zoom.setAccessibilityLabel(c.t("zoom-name"))
+        zoom.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        let body = NSStackView(views: [toggle, zoom])
+        body.orientation = .vertical
+        body.alignment = .leading
+        body.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        body.userInterfaceLayoutDirection = c.rtl ? .rightToLeft : .leftToRight
+        let holder = NSViewController()
+        holder.view = body
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = holder
+        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
+        pressed(sender)
+    }
+
     @objc func closeSheet(_ sender: NSButton) {
         guard let sheet = sender.window else { return }
         sheet.sheetParent?.endSheet(sheet)
@@ -160,7 +192,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         edit.addItems(withTitles: [c.t("open-menu"), c.t("open-menu")])
         edit.target = self
         edit.action = #selector(pressed(_:))
-        let overlays = column("section-overlays", [edit, button("open-tip"), button("open-dialog"), sheetButton()])
+        let overlays = column("section-overlays", [edit, button("open-tip"), button("open-dialog"), sheetButton(), popoverButton()])
 
         let preview = NSSwitch()
         preview.state = .on
@@ -219,6 +251,17 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         disk.doubleValue = 80
         disk.setAccessibilityLabel(c.t("disk-name"))
         disk.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        let hiddenFiles = NSButton(checkboxWithTitle: c.t("hidden-files"), target: nil, action: nil)
+        let triangle = NSButton(title: "", target: self, action: #selector(turnMore(_:)))
+        triangle.setButtonType(.pushOnPushOff)
+        triangle.bezelStyle = .disclosure
+        triangle.state = .on
+        triangle.setAccessibilityLabel(c.t("more-options"))
+        let moreLine = NSStackView(views: [triangle, label("more-options")])
+        moreLine.spacing = 4
+        let inside = NSStackView(views: [hiddenFiles])
+        inside.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 0)
+        moreInside = inside
         let day = NSDatePicker()
         day.datePickerStyle = .clockAndCalendar
         day.datePickerElements = .yearMonthDay
@@ -234,7 +277,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         alarm.datePickerElements = .hourMinute
         alarm.dateValue = Calendar.current.date(bySettingHour: 17, minute: 41, second: 0, of: day.dateValue)!
         alarm.setAccessibilityLabel(c.t("alarm-name"))
-        let options = column("section-options", [previewLine, theme, style, paper, panes, zoom, copiesLine, disk, day, due, alarm])
+        let options = column("section-options", [previewLine, theme, style, paper, panes, zoom, copiesLine, disk, day, due, alarm, moreLine, inside])
 
         let sections = NSStackView(views: [text, choices, media, collections, feedback, overlays, options])
         sections.orientation = .vertical

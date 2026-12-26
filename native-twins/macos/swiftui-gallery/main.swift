@@ -12,6 +12,8 @@ final class Model: ObservableObject {
     @Published var wrap = false
     @Published var preview = true
     @Published var zoom = 0.5
+    @Published var more = true
+    @Published var hiddenFiles = false
     @Published var copies = 1
     @Published var day = DateComponents(calendar: Calendar(identifier: .gregorian), year: 2026, month: 12, day: 24).date!
     @Published var alarm = Calendar.current.date(bySettingHour: 17, minute: 41, second: 0, of: Date())!
@@ -21,6 +23,7 @@ final class Model: ObservableObject {
     @Published var underline = false
     @Published var paper = "page-letter"
     @Published var sheet = false
+    @Published var popover = false
     @Published var newName = "hello"
     init(_ ready: String) { status = ready }
 }
@@ -94,6 +97,12 @@ struct GalleryView: View {
                         Button(c.t("open-tip"), action: press)
                         Button(c.t("open-dialog"), action: press)
                         Button(c.t("open-sheet")) { m.sheet = true }
+                        Button(c.t("open-popover")) { m.popover = true }.popover(isPresented: $m.popover, arrowEdge: .bottom) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Toggle(c.t("toggle-preview"), isOn: $m.preview).toggleStyle(.switch)
+                                Slider(value: $m.zoom, in: 0...1).frame(width: 200).accessibilityLabel(c.t("zoom-name"))
+                            }.padding(12)
+                        }
                     }
                     section("section-options") {
                         Toggle(c.t("toggle-preview"), isOn: $m.preview).toggleStyle(.switch)
@@ -122,6 +131,10 @@ struct GalleryView: View {
                         DatePicker(c.t("day-name"), selection: $m.day, displayedComponents: .date).datePickerStyle(.graphical).labelsHidden()
                         DatePicker(c.t("due-name"), selection: $m.day, displayedComponents: .date).datePickerStyle(.field).labelsHidden()
                         DatePicker(c.t("alarm-name"), selection: $m.alarm, displayedComponents: .hourAndMinute).datePickerStyle(.field).labelsHidden()
+                        DisclosureGroup(c.t("more-options"), isExpanded: $m.more) {
+                            Toggle(c.t("hidden-files"), isOn: $m.hiddenFiles)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
