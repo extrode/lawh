@@ -63,6 +63,9 @@ window, todo, lessons, structure audit, laws, generated files.
   path that exists in his checkout (a file merged to `dev` is missing while his tree is on another branch), or a
   copy in `/tmp`.
 - **Releases.** Tag, push and publish a Lawh release once its checks pass, without asking.
+- **Platform-bug sweeps.** After each release, and before starting on a new platform or OS version, a `research`
+  worker looks for known OS and framework bugs in what we use, into `~/research/<date>-lawh-platform-bugs/`; findings
+  that touch our code go to `work/todo.md`.
 - **Other machines.** ghosthive (Linux) and the Windows box may be used unattended, carefully: no installs or settings
   changes beyond the task, close what you open, write down what you touched.
 
