@@ -64,7 +64,7 @@ and enacts them.
 ## The proof
 - [ ] T33 `UiFuzz` and `tests/view-fuzz.test.byn` make and use every new control; laws LA to LE written to
   `docs/laws/` as proposed, then proven
-- [ ] T34 200 of each control in a page: handle, frame, memory, allocations of an equal set — R87 to R89 —
+- [x] T34 200 of each control in a page: handle, frame, memory, allocations of an equal set — R87 to R89 —
   `benchmarks/runs/`
 - [ ] T35 **screen** `ui-check-macos.sh`, `driver-check-macos.sh`, `parity-check-macos.sh` with the new page; the AX
   differences are only those the spec names
