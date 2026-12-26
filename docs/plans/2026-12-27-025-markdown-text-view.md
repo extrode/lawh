@@ -6,7 +6,7 @@ is spec 019.
 
 **What was built differs from the design below:** A6 composes the frame's changes into one list as they are reported
 (`TextViewport.composed`), so `lineOf` is asked once, at the frame; the top line is still found through each report in
-turn. A7 is `tests/control-textview-large-file.test.byn`, gated by `LAWH_1GB_TEST`; its source is fixed-width lines
+turn. A7 is `tests/control-textview-large-file.test.byn`, `@nightly` (`bayan test --nightly`); its source is fixed-width lines
 read with `File.read`, not a testkit helper.
 
 ### 1. Feature Designs (L2–L7, A6, A7)
