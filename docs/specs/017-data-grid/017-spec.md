@@ -783,7 +783,7 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
 
 - R60 **Drag and drop** (Dalil ask #3). Off until `ui.setGridDrags(grid, to: true)`.
   - `ui.setGridDragDistance(grid, to: points)` changes the 3-point threshold for dragging rows out and reordering
-    columns on that grid. A negative value restores 3 points. A header divider resize and a selection sweep are unchanged.
+    columns on that grid. A negative or non-finite value restores 3 points. A header divider resize and a selection sweep are unchanged.
   - *Source* (`.rows` mode): a plain press on a row and a move that reaches the threshold posts `dragStart` (x the
     pressed view row, y the selected count); the app answers `ui.beginDrag(paths, as: payload, for: ops, to: ref p)`.
     A press on an unselected row selects it alone first; on a selected row the selection is kept, and a release with no
