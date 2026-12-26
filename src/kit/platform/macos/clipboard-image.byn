@@ -1,0 +1,168 @@
+// A pasteboard's picture as PNG, the clipboard's or a drag's: `public.png` as it is, else `public.tiff` (what AppKit
+// apps and the screenshot tool write) encoded by ImageIO, which reads a picture's size before its pixels, so one past
+// `PlatformImage`'s limits is refused undecoded. docs/architecture/001-platform-boundary.md, "Images".
+
+import kit.platform
+
+const string boardPng = "public.png"
+const string boardTiff = "public.tiff"
+
+/// The longest TIFF read, in bytes: `PlatformImage.maxPixels` uncompressed at 4 bytes each.
+const i64 boardMaxTiff = 268435456
+
+/// The most pictures looked at in one TIFF (an NSImage writes one for each scale).
+const i64 boardMaxPages = 16
+
+comptime if Target.os is .macos {
+    @link(framework: "ImageIO")
+    extern c {
+        c_void*? CGImageSourceCreateWithData(c_void* data, c_void*? options)
+        c_size CGImageSourceGetCount(c_void* source)
+        c_void*? CGImageSourceCopyPropertiesAtIndex(c_void* source, c_size index, c_void*? options)
+        c_void*? CGImageDestinationCreateWithData(c_void* data, c_void* type, c_size count, c_void*? options)
+        void CGImageDestinationAddImageFromSource(c_void* dest, c_void* source, c_size index, c_void*? properties)
+        c_void* kCGImagePropertyPixelWidth
+        c_void* kCGImagePropertyPixelHeight
+    }
+}
+
+/// An autoreleased NSArray of the strings `names`: call it inside a pool.
+i64 nativeTypes(List<string> names) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the array is autoreleased into the caller's pool and retains the strings released here" {
+            let types = send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array"))
+            for name in names {
+                let s = bitcast<c_void*>(nativeString(name))
+                callObj(types, sel_registerName(c"addObject:"), s)
+                CFRelease(s)
+            }
+            return bitcast<i64>(types)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Whether pasteboard `board` offers a PNG or a TIFF. Asks for its types only: no data is read or made.
+bool nativeBoardHasImage(i64 board) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "board is a live NSPasteboard; what it answers is autoreleased, drained here" {
+            let pool = objc_autoreleasePoolPush()
+            let types = bitcast<c_void*>(nativeTypes([boardPng, boardTiff]))
+            let has = sendForObj(bitcast<c_void*>(board), sel_registerName(c"availableTypeFromArray:"), types) is not null
+            objc_autoreleasePoolPop(pool)
+            return has
+        }
+    } else {
+        return false
+    }
+}
+
+/// Pasteboard `board`'s picture as a retained NSData, a PNG within the limits else a TIFF; 0 for none.
+i64 nativeBoardImage(from i64 board) uses alloc {
+    comptime if Target.os is .macos {
+        var i64 kept = 0
+        unsafe because "board is a live NSPasteboard; its data is autoreleased, drained here, the kept one retained" {
+            let pool = objc_autoreleasePoolPush()
+            for name in [boardPng, boardTiff] {
+                continue if kept != 0
+                let type = bitcast<c_void*>(nativeString(name))
+                if let data = sendForObj(bitcast<c_void*>(board), sel_registerName(c"dataForType:"), type) {
+                    let n = nativeDataLength(bitcast<i64>(data))
+                    let limit = name == boardPng ? PlatformImage.maxBytes() : boardMaxTiff
+                    kept = bitcast<i64>(CFRetain(data)) if n > 0 && n <= limit
+                }
+                CFRelease(type)
+            }
+            objc_autoreleasePoolPop(pool)
+        }
+        return kept
+    } else {
+        return 0
+    }
+}
+
+/// The picture in the retained NSData `data` as PNG bytes, and releases `data`: its own bytes when they are a PNG, else
+/// its largest picture encoded. Empty for 0, for what ImageIO cannot read and past `PlatformImage`'s limits.
+List<u8> nativeImagePng(i64 data) uses alloc {
+    var png = List<u8>()
+    return png if data == 0
+    var head = List<u8>()
+    nativeDataRead(data, from: 0, until: 24, to: ref head)
+    if head.length > 0 && head[0] == 0x89 {
+        nativeDataRead(data, from: 0, until: nativeDataLength(data), to: ref png) if nativeDataLength(data) <= PlatformImage.maxBytes()
+    } else {
+        let made = nativeEncodePng(data)
+        nativeDataRead(made, from: 0, until: nativeDataLength(made), to: ref png) if nativeDataLength(made) <= PlatformImage.maxBytes()
+        nativeDataDrop(made)
+    }
+    nativeDataDrop(data)
+    return PlatformImage.fits(png.span) ? move png : List<u8>()
+}
+
+/// The largest picture within the limits in NSData `data`, encoded as PNG in a retained NSData; 0 when there is none.
+i64 nativeEncodePng(i64 data) uses alloc {
+    comptime if Target.os is .macos {
+        var i64 made = 0
+        unsafe because "data is a live NSData; every Create and Copy result is released here, the rest drained" {
+            let pool = objc_autoreleasePoolPush()
+            if let source = CGImageSourceCreateWithData(bitcast<c_void*>(data), null) {
+                let page = nativeLargestPage(bitcast<i64>(source))
+                if page >= 0 {
+                    let coded = nativeDataMake(0)
+                    let type = bitcast<c_void*>(nativeString(boardPng))
+                    var done = false
+                    if let dest = CGImageDestinationCreateWithData(bitcast<c_void*>(coded), type, c_size(1), null) {
+                        CGImageDestinationAddImageFromSource(dest, source, c_size(u64(page)), null)
+                        done = CGImageDestinationFinalize(dest)
+                        CFRelease(dest)
+                    }
+                    CFRelease(type)
+                    if done {
+                        made = coded
+                    } else {
+                        nativeDataDrop(coded)
+                    }
+                }
+                CFRelease(source)
+            }
+            objc_autoreleasePoolPop(pool)
+        }
+        return made
+    } else {
+        return 0
+    }
+}
+
+/// The index of the picture with the most pixels within the limits in the CGImageSource `source`, from its headers;
+/// -1 for none.
+i64 nativeLargestPage(i64 source) uses alloc {
+    comptime if Target.os is .macos {
+        var i64 best = -1
+        var i64 most = 0
+        unsafe because "source is a live CGImageSource; the properties copied are released here" {
+            let src = bitcast<c_void*>(source)
+            let count = i64(u64(CGImageSourceGetCount(src)))
+            for i in 0..(count > boardMaxPages ? boardMaxPages : count) {
+                if let about = CGImageSourceCopyPropertiesAtIndex(src, c_size(u64(i)), null) {
+                    var i64 w = 0
+                    var i64 h = 0
+                    if let n = CFDictionaryGetValue(about, kCGImagePropertyPixelWidth) {
+                        w = i64(sendForLong(n, sel_registerName(c"longValue")))
+                    }
+                    if let n = CFDictionaryGetValue(about, kCGImagePropertyPixelHeight) {
+                        h = i64(sendForLong(n, sel_registerName(c"longValue")))
+                    }
+                    if PlatformImage.sized(w, by: h) && w * h > most {
+                        most = w * h
+                        best = i
+                    }
+                    CFRelease(about)
+                }
+            }
+        }
+        return best
+    } else {
+        return -1
+    }
+}

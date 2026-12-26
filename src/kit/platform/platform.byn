@@ -237,6 +237,9 @@ public struct PlatformEvent {
     /// For a drag event: the operations offered (`dragEnter`, `dragOver`, `drop`) or done (`dragEnd`), `PlatformDrag`
     /// bits.
     public i64       ops = 0
+    /// For a drag event: whether it carries an image and no files (`Platform.wantImageDrops`); on `drop` read it with
+    /// `Platform.droppedImage`. Its line part is `image`, last; a script's may add the PNG in hex.
+    public bool      image = false
 
     /// A drag event's files (`text` split at its newlines) or `openFiles`' (split at its zero bytes: a file name may
     /// hold a newline); none when empty.
@@ -291,7 +294,7 @@ public struct PlatformEvent {
                 let dragMods = $"{alt ? " alt" : ""}{cmd ? " cmd" : ""}"
                 let files = text != "" ? $" files {platformHex(text)}" : ""
                 let payload = key != "" ? $" payload {platformHex(key)}" : ""
-                return $"drag {word} {platformNumber(x)} {platformNumber(y)} ops {ops}{dragMods}{files}{payload}"
+                return $"drag {word} {platformNumber(x)} {platformNumber(y)} ops {ops}{dragMods}{files}{payload}{image ? " image" : ""}"
             }
             case .dragExit: return "drag exit"
             case .dragEnd: return $"drag end {PlatformDrag.word(ops)}"
@@ -573,6 +576,13 @@ public interface IPlatformHost {
     void acceptDrag(ref this, i64 op) uses alloc
     bool clipboardHasFiles(ref this) uses alloc
     i64 clipboardChanges(ref this) uses alloc
+    /// `Platform.clipboardHasImage`, `Platform.pastedImage`, `Platform.copyImage`, `Platform.wantImageDrops` and
+    /// `Platform.droppedImage`. A host without images keeps these defaults.
+    bool clipboardHasImage(ref this) uses alloc => false
+    List<u8> pastedImage(ref this) uses alloc => List<u8>()
+    bool copyImage(ref this, ReadOnlySpan<u8> png) uses alloc => false
+    void wantImageDrops(ref this, bool on) uses alloc {}
+    List<u8> droppedImage(ref this) uses alloc => List<u8>()
     void setPointer(ref this, PointerShape shape) uses alloc
     /// `Platform.setTextCaret` and `Platform.endComposing`.
     void setTextCaret(ref this, PlatformRect? caret) uses alloc
@@ -720,6 +730,8 @@ public struct Platform {
     List<u8> boardOut = List<u8>()
     /// The file paths on the clipboard when there is no window (`copyFiles`), and how many times it changed.
     List<string> boardFiles = List<string>()
+    /// The PNG on the clipboard when there is no window (`copyImage`).
+    List<u8> boardImage = List<u8>()
     i64 boardChanges = 0
     /// Without a window: the drag `beginDrag` started (paths one per line, payload), the files and payload of the
     /// last `dragEnter`, and the operation `acceptDrag` last accepted.
@@ -727,6 +739,12 @@ public struct Platform {
     string dragPayload = ""
     string enteredFiles = ""
     string enteredPayload = ""
+    /// Without a window: whether the last `dragEnter` had an image and its bytes, and the bytes the last `drop` left
+    /// for `droppedImage`; and whether the program takes image drops (`wantImageDrops`).
+    bool enteredHasImage = false
+    List<u8> enteredImage = List<u8>()
+    List<u8> droppedBytes = List<u8>()
+    bool dropsImages = false
     i64 dragAccepted = 0
     /// What `settings` gives when there is no window (`setSettings`).
     PlatformSettings given
@@ -789,6 +807,8 @@ public struct Platform {
                              pending: pending.take(), presents: presents, recordDraws: recordDraws, framesKept: framesKept, host: host.take(),
                              general: general, primarySelection: primarySelection, boardBytes: boardBytes.take(),
                              boardHeld: boardHeld, boardOut: boardOut.take(), boardFiles: boardFiles.take(),
+                             boardImage: boardImage.take(), enteredHasImage: enteredHasImage, enteredImage: enteredImage.take(),
+                             droppedBytes: droppedBytes.take(), dropsImages: dropsImages,
                              boardChanges: boardChanges, given: given, givenFrame: givenFrame,
                              materials: materials.take(), fakeMaterials: fakeMaterials, fakeMenus: fakeMenus,
                              givenLanguages: givenLanguages.take(), givenRegion: givenRegion, fileAnswers: fileAnswers.take(), posted: posted.take(),
@@ -832,6 +852,11 @@ public struct Platform {
         boardHeld = f.boardHeld
         boardOut = f.boardOut.take()
         boardFiles = f.boardFiles.take()
+        boardImage = f.boardImage.take()
+        enteredHasImage = f.enteredHasImage
+        enteredImage = f.enteredImage.take()
+        droppedBytes = f.droppedBytes.take()
+        dropsImages = f.dropsImages
         boardChanges = f.boardChanges
         given = f.given
         givenFrame = f.givenFrame
@@ -1763,6 +1788,7 @@ public struct Platform {
         boardBytes = boardOut.take()
         boardHeld = true
         boardFiles = List<string>()
+        boardImage = List<u8>()
         boardChanges += 1
         return true
     }
@@ -1833,6 +1859,7 @@ public struct Platform {
             general = s
             dropBoardBytes()
             boardFiles = List<string>()
+            boardImage = List<u8>()
             boardChanges += 1
         }
     }
@@ -1860,6 +1887,7 @@ public struct Platform {
         general = paths.joined(by: "\n")
         dropBoardBytes()
         boardFiles = move kept
+        boardImage = List<u8>()
         boardChanges += 1
     }
 
@@ -1905,10 +1933,11 @@ public struct Platform {
 
     /// A scripted drag event's files and payload: an enter with no files takes the drag `beginDrag` started here (an
     /// in-app drag), a move or a drop the files and payload of its enter. A native host fills them itself.
-    void fillDrag(ref this, ref PlatformEvent e) uses alloc {
+    void fillDrag(ref this, ref PlatformEvent e, from string line) uses alloc {
+        fillDragImage(ref e, from: line)
         if e.kind == .dragEnter {
             dragAccepted = 0
-            if e.text == "" && e.key == "" {
+            if e.text == "" && e.key == "" && !e.image {
                 e.text = dragFiles.copy()
                 e.key = dragPayload.copy()
             }
@@ -1923,6 +1952,99 @@ public struct Platform {
             dragFiles = ""
             dragPayload = ""
         }
+    }
+
+    /// The image half of `fillDrag`: a move or a drop has its enter's image, and a drop leaves the bytes for
+    /// `droppedImage`. Files win over an image, and a program that did not ask for image drops sees none.
+    void fillDragImage(ref this, ref PlatformEvent e, from string line) uses alloc {
+        return if e.kind != .dragEnter && e.kind != .dragOver && e.kind != .drop
+        return if hostWindow()
+        e.image = false if !dropsImages || e.text != ""
+        if e.kind == .dragEnter {
+            droppedBytes = List<u8>()
+            enteredHasImage = e.image
+            enteredImage = e.image ? platformDragImage(line) : List<u8>()
+            return
+        }
+        let given = e.image ? platformDragImage(line) : List<u8>()
+        e.image = true if enteredHasImage && e.text == "" && e.key == ""
+        return if e.kind != .drop || !e.image
+        let entered = enteredImage.take()
+        droppedBytes = given.length > 0 ? move given : move entered
+    }
+
+    /// Whether the clipboard holds an image (a screenshot, a picture copied in a browser), without reading it: cheap
+    /// enough to enable a Paste item. False when it holds files: a file copied in Finder comes with its icon, and is
+    /// `pastedFiles`' to read. Text copied in some apps (spreadsheets) comes with a picture of itself: a program that
+    /// pastes text too looks for that first. Not recorded in `calls`.
+    public bool clipboardHasImage(ref this) uses alloc {
+        if hostWindow() {
+            if let h = host {
+                return h.clipboardHasImage()
+            }
+        }
+        return boardImage.length > 0
+    }
+
+    /// The clipboard's image as the bytes of a PNG file (a TIFF, which many Mac apps copy, is converted); empty when
+    /// it holds none, or one that cannot be read or is past the limits of `PlatformImage`. Read it when the user
+    /// pastes: a large picture is copied, and a TIFF encoded, before this returns. Call `pasted-image`.
+    public List<u8> pastedImage(ref this) uses alloc {
+        note("pasted-image")
+        if hostWindow() {
+            if let h = host {
+                return h.pastedImage()
+            }
+        }
+        return boardImage.copy()
+    }
+
+    /// Puts the PNG file bytes `png` on the clipboard as its only content. False when they are no PNG or
+    /// are past the limits of `PlatformImage` (the clipboard is then left as it was), or when the system refused them.
+    /// Call `copy-image <byte count>`.
+    public bool copyImage(ref this, ReadOnlySpan<u8> png) uses alloc {
+        note($"copy-image {png.length}") if noting
+        return false if !PlatformImage.fits(png)
+        if hostWindow() {
+            if let h = host {
+                return h.copyImage(png)
+            }
+        }
+        return false if fakeClipboardRefuses
+        var kept = List<u8>()
+        kept.appendAll(png)
+        general = ""
+        dropBoardBytes()
+        boardFiles = List<string>()
+        boardImage = move kept
+        boardChanges += 1
+        return true
+    }
+
+    /// Whether the window takes images dragged from other apps (off by default: a program that knows only file drops
+    /// is then never offered one). While on, a drag of an image with no files gives the drag events with `image` set;
+    /// accept it with `acceptDrag` as any drag. Not recorded in `calls`.
+    public void wantImageDrops(ref this, bool on) uses alloc {
+        dropsImages = on
+        if hostWindow() {
+            if let h = host {
+                h.wantImageDrops(on)
+            }
+        }
+    }
+
+    /// The image of the last `drop` with `image` set, as `pastedImage` gives it; empty when there is none or it cannot
+    /// be read. Reading takes it: a second call gives nothing. Unread, it is kept until the next drag enters the
+    /// window. Call `dropped-image`.
+    public List<u8> droppedImage(ref this) uses alloc {
+        note("dropped-image")
+        if hostWindow() {
+            if let h = host {
+                return h.droppedImage()
+            }
+        }
+        let png = droppedBytes.take()
+        return PlatformImage.fits(png.span) ? move png : List<u8>()
     }
 
     /// The paths of the files on the clipboard (Finder's ⌘C, `copyFiles`), in order; empty when it holds none. Only
@@ -2386,7 +2508,7 @@ public struct Platform {
         if let h = host {
             if h.window != 0 {
                 var e = h.next()
-                fillDrag(ref e)
+                fillDrag(ref e, from: "")
                 return e
             }
         }
@@ -2406,7 +2528,7 @@ public struct Platform {
             line = readLine() ?? return PlatformEvent { kind: .quit }
         }
         var e = platformEvent(line) ?? panic($"kit.platform.nextEvent: unknown event `{line}`")
-        fillDrag(ref e)
+        fillDrag(ref e, from: line)
         if e.kind == .locale && e.key != "" && host is null {
             givenLanguages = platformTags(e.key)
             givenRegion = e.text
@@ -2533,6 +2655,14 @@ public PlatformEvent? platformEvent(string line) uses alloc {
         if i + 1 < f.length && f[i] == "payload" {
             e.key = platformHexText(f[i + 1])
             i += 2
+        }
+        if i < f.length && f[i] == "image" {
+            e.image = true
+            i += 1
+            if i < f.length {
+                let _ = platformHexRaw(f[i]) ?? return null
+                i += 1
+            }
         }
         return e if i == f.length
     }
@@ -2779,6 +2909,29 @@ public string platformHexText(string hex) uses alloc {
         i += 2
     }
     return Utf8.tryDecode(bytes.span) ?? panic($"kit.platform.nextEvent: text `{hex}` is not UTF-8")
+}
+
+/// The bytes `hex` gives, null when it is not an even, non-zero count of hex digits.
+List<u8>? platformHexRaw(string hex) uses alloc {
+    let b = hex.bytes
+    return null if b.length == 0 || b.length % 2 != 0
+    var bytes = List<u8>()
+    var i64 i = 0
+    while i < b.length {
+        let hi = platformHexDigit(b[i]) ?? return null
+        let lo = platformHexDigit(b[i + 1]) ?? return null
+        bytes.append(u8(hi * 16 + lo))
+        i += 2
+    }
+    return bytes
+}
+
+/// The bytes after `image` in drag event line `line`; empty when it gives none.
+List<u8> platformDragImage(string line) uses alloc {
+    let parts = PlatformOptions.split(line, at: 32)
+    let n = parts.length
+    return List<u8>() if n < 2 || parts[n - 2] != "image"
+    return platformHexRaw(parts[n - 1]) ?? List<u8>()
 }
 
 i64? platformHexDigit(u8 c) {
