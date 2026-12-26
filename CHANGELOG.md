@@ -16,6 +16,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   name too long for both is cut in the middle of the second, so its ending still shows (asked by Dalil).
 - **⇧Return can be told apart from Return.** It is still the text "\n", so a field and a text view start a line as before, but its
   event has `key` "shift-return" and `shift` set, and a command can be bound to it (reported by Midad).
+- **A text view's lines can be given their direction, starting side and insets:** `ITextViewSource.shape` answers a `LineShape` for
+  a line, so `- [x]` before Arabic text runs right to left, a paragraph has one direction, and wrapped rows hang under
+  their item's text (reported by Midad).
 
 ### Fixed
 - A scrolled list, text area or scroll view whose content gets shorter goes back to what is left. Before, it stayed scrolled
