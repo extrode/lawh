@@ -12,6 +12,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- `Platform.fake(events, recordDraws: false)` skips building and recording drawing lines in tests (asked by Midad).
 - `ui.setDisclosureIcons(grid, to: DisclosureIcons { collapsed: …, expanded: … })` draws your own icons for a tree's
   disclosure. They take the arrow's color: right in dark, high contrast and on a selected row; clicks and keys stay as
   they are. `null` brings the arrow back (asked by Dalil).

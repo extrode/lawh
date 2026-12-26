@@ -45,6 +45,9 @@ the time `T` in seconds since the window opened; `focus in`/`focus out` the wind
 and focus come only after `wantTicks(on: true)` (off by default, so a program that draws per event does not draw
 for time passing); a script's `wait:` and `focus:` give them either way.
 
+`Platform.fake(events, recordDraws: false)` skips building and recording draw, clip and present lines.
+Events, shaping, accessibility and other platform calls are unchanged; presents still count as frames.
+
 Calls with no stand-in host protocol, kept in memory with no window (fake, scripted, snapshot, stdio); the fake and
 scripted backends record each as a line in `calls`:
 
