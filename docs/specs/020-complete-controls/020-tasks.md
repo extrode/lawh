@@ -62,7 +62,7 @@ and enacts them.
 - [x] T32 `v.tabs`, `v.addTab`, keys, the × named from the catalog — R78, R79 — `tests/control-tab-bar.test.byn`
 
 ## The proof
-- [ ] T33 `UiFuzz` and `tests/view-fuzz.test.byn` make and use every new control; laws LA to LE written to
+- [x] T33 `UiFuzz` and `tests/view-fuzz.test.byn` make and use every new control; laws LA to LE written to
   `docs/laws/` as proposed, then proven
 - [x] T34 200 of each control in a page: handle, frame, memory, allocations of an equal set — R87 to R89 —
   `benchmarks/runs/`
