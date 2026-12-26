@@ -43,6 +43,7 @@ read with `File.read`, not a testkit helper.
 ---
 
 #### L2 — Bidi Isolates Over Byte Ranges (No Control Characters in Text)
+- **As built (differs from the design below):** the isolates are not on `LineShape` but come from a method of their own with an empty default, `ITextViewSource.isolates(view, at: line, to: ref List<BidiIsolate> found)`, asked wherever `shape` is. A list on `LineShape` made it a type that is not copied implicitly, which broke apps that keep shapes; as a method, `LineShape` stays as it was and an app without isolates changes nothing. The range type is `BidiIsolate` in `kit.ui.text`, and the resolver's function is `Bidi.resolveIsolated`. Of two ranges that cross, the one starting later is ignored.
 - **Smallest additive public API:**
   Extend `LineShape` (`src/kit/ui/control/textview.byn:87`) with an optional list of isolates for the line:
 
@@ -70,7 +71,7 @@ read with `File.read`, not a testkit helper.
 - **Dependencies:** None.
 - **TextKit 2 / CodeMirror 6:** CM6 uses `Decoration.mark({ attributes: { dir: "ltr" } })` (CSS `unicode-bidi: isolate` in the DOM). TextKit 2 relies on `NSWritingDirectionAttributeName` (`NSTextWritingDirectionEmbedding`/`Override`, or explicit isolate characters). Virtual UAX #9 isolates in `bidi.byn` are cleaner than both: zero DOM overhead and zero invisible characters polluting offsets.
 - **Owner decisions:**
-  1. Put `isolates` on `LineShape` (fetched via `ITextViewSource.shape`) or on `ITextDecorations`? (`LineShape` is recommended because it already triggers re-layout on change, whereas `ITextDecorations` is paint-only today.)
+  1. *(Decided: neither; `ITextViewSource.isolates`, see "As built".)* Put `isolates` on `LineShape` (fetched via `ITextViewSource.shape`) or on `ITextDecorations`? (`LineShape` is recommended because it already triggers re-layout on change, whereas `ITextDecorations` is paint-only today.)
   2. Policy for overlapping (improperly nested) isolate ranges: ignore the later overlapping one, or split? (Recommend: ignore/drop non-nested overlaps, documented in contract.)
 
 ---
@@ -252,7 +253,7 @@ Each slice is independently testable, shippable, and keeps all existing laws (L0
    *Why second:* Establishes the 1 GB regression gate before touching layout, marks, or vertical geometry.
 3. **Slice 3 — L6 (Platform PNG clipboard & drop + fake host)** `[M]`
    *Why third:* Fully independent of `textview-layout` / `textview-cache`; unblocks Midad's image paste/drop workflow early.
-4. **Slice 4 — L2 (Virtual bidi isolates in `bidi.byn` + `LineShape.isolates`)** `[M]`
+4. **Slice 4 — L2 (Virtual bidi isolates in `bidi.byn` + `ITextViewSource.isolates`)** `[M]`
    *Why fourth:* Cleanly contained in `bidi.byn` and `textview-layout.byn`; unblocks Arabic + code/URL/table rendering before adding inline boxes and style runs.
 5. **Slice 5 — L4 (Spec 018 T16 `.ghost`/`.inlay` + `inlayClick` + `MarkKind.hidden`)** `[L]`
    *Why fifth:* Completes T16 and adds hidden Markdown syntax marks; builds on `TextInlineBox` and must precede L7 so wrapped-row box layout is already solid.
