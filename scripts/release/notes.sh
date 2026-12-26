@@ -9,7 +9,7 @@ die() { echo "notes: $*" >&2; exit 1; }
 
 v=${1:?usage: notes.sh X.Y.Z}
 file() { if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then git show "v$v:$1"; else cat "$1"; fi; }
-section=$(file CHANGELOG.md | awk -v h="## [$v]" 'index($0, h) == 1 {on=1; next} on && /^## \[/ {exit} on')
+section=$(file CHANGELOG.md | awk -v h="## [$v]" 'index($0, h) == 1 {on=1; next} /^## \[/ {on=0} on')
 [[ -n ${section//[[:space:]]/} ]] || die "CHANGELOG.md has no [$v] section"
 bayan=$(file scripts/install-bayan.sh | sed -nE 's/^ver=([0-9.]+)$/\1/p')
 preview=""; [[ $v == 0.* ]] && preview=" A 0.x release: the API can still change."
