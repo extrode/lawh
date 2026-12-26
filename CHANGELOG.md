@@ -18,6 +18,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Fixed
 - A scrolled list, text area or scroll view whose content gets shorter goes back to what is left. Before, it stayed scrolled
   past the end and looked empty (reported by Dalil).
+- A window lets go of its third drawing surface a second after scrolling stops: about 6 MB less at rest for a 720 by 520
+  point window on a Retina screen, more for a larger one (asked by Midad).
 
 ## [0.4.0] — 2026-12-25
 
