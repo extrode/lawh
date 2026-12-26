@@ -23,6 +23,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Fixed
 - A scrolled list, text area or scroll view whose content gets shorter goes back to what is left. Before, it stayed scrolled
   past the end and looked empty (reported by Dalil).
+- A window lets go of its third drawing surface a second after scrolling stops: about 6 MB less at rest for a 720 by 520
+  point window on a Retina screen, more for a larger one (asked by Midad).
+- A window with a text area no longer keeps a little more memory with each frame on macOS (about 250 bytes per
+  scroll event).
+- Typing ASCII text on macOS keeps about half as much memory per key: 24 bytes, was 56.
 - `ui.textView`: a wrapped right-to-left row that fits only without the space at its end no longer loses its first letters
   at the right edge (reported by Midad).
 - The disclosure arrows of trees and grouped lists are visible in dark mode: they follow the appearance and high contrast, as
