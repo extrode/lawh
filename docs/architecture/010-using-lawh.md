@@ -101,6 +101,59 @@ that shows it; the focused row's node is the focused one in the accessibility tr
 the getters `activeRow(list)`, `topRow(list)`, `scrollOffset(list)`. The setters post nothing and hold the scroll to
 the range of the last layout, so call them after the frame that sized the list.
 
+## Choosing a control
+
+By what the user has to do. Each comes from the control's first requirement in spec 020 (`docs/specs/020-complete-controls/`);
+`v` is a `View`.
+
+**One of a few**
+
+| Use | When | Not when |
+| --- | --- | --- |
+| `v.choice(…, as: .segments)` | 2 to 5 short, close choices that act at once: a view, an alignment | more than 7, or long words: a popup |
+| `v.choice(…, as: .radios)` | 2 to 5 choices with longer words, in a form or sheet | on or off: a checkbox or toggle |
+| `v.choice(…, as: .popup)` | 4 to about 15 choices, or little room | all should be seen at once: radios; another answer may be typed: a combo box; items do things: a menu button |
+| `v.choice(…, as: .tabs)` | up to 6 panes of one window part; show the picked one with `setShown` | the user opens and closes them: document tabs |
+
+**On or off**
+
+| Use | When | Not when |
+| --- | --- | --- |
+| `v.toggle` | a setting that acts at once, beside its label in a settings row (R34) | a form sent as a whole, or many options in a column: a checkbox |
+| `v.check` | an option in a form | it acts at once in a settings row: a toggle |
+| `v.choices` | a few that go together, each on or off by itself: Bold, Italic, Underline (R31) | choices in a form: checkboxes |
+
+**A number, a date, a time**
+
+| Use | When | Not when |
+| --- | --- | --- |
+| `v.slider` | its place in a range matters more than its digits: zoom, volume (R40) | the user has a number in mind: a number field; for a wide range, put one beside it |
+| `v.number` | a number that is typed, with arrows to step it (R49) | a number that is a name, as a port or a postcode: a plain field |
+| `v.level` | a value that is only shown: room on a disk | how far a job has come: a progress bar |
+| `v.date` | a day the user knows (R62) | "in the last week": a popup of words |
+| `v.calendar` | a day picked by its weekday, the month always in sight (R62) | room is short: a date field, whose popup it is |
+| `v.time` | hours and minutes; a moment is a date and a time side by side, and its time zone is the app's (R62) | |
+
+**Text**
+
+| Use | When | Not when |
+| --- | --- | --- |
+| `v.search` | to filter or find (R55) | anything else that is typed: a field |
+| `v.combo` | text with a list of likely answers where another is fine: a font, a size (R59) | only the items count: a popup |
+
+**Commands, and what opens**
+
+| Use | When | Not when |
+| --- | --- | --- |
+| `v.menuButton` | a set of commands under words that don't change with what is picked (R30) | the words show the choice: a popup |
+| `v.beginSheet` | a short task tied to the window: name a thing, set an export (R70) | a warning or one question: `Platform.alert` |
+| `v.beginPopover` | something used beside the document, which stays usable (R14) | always in use: a pane |
+| `v.beginDisclosure` | what is seldom needed, under a title: "Advanced" (R76) | one of several panes: tabs; a list's levels: the grid's tree rows |
+| `v.tabs` | documents the user opens, moves and closes (R78) | panes of one window: `v.choice(…, as: .tabs)` |
+
+`examples/rename-sheet/` uses segments, radios, a popup, a number field and a sheet; `examples/settings/` toggles, segments
+and a search field.
+
 ## Testing your app
 
 **Preview.** The UI test kit (`lawh.kit.ui.testkit`, `lawh.kit.ui.testkit.el`) is new in v0.1.0 and its API may change

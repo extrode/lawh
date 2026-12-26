@@ -15,6 +15,10 @@ side by side (docs/architecture/019-app-api-design.md). Each runs headless with 
   of code after `bayan format` (`scripts/proof-lines.sh`): the page 92, against 351 for Dalil's screen without its table
   of options; the table 233 against 231. Dalil's also has a picked row that ↑ and ↓ move and Tab through the groups, and
   runs commands; here Tab goes from control to control, and the page holds the values.
+- `rename-sheet/`: Dalil's batch rename as a sheet of spec 020, cut to three ways to make a name: segments choose the way,
+  a popup the digits, radios the place, a number field the start; each row shows its name before and after, and Rename is on
+  only while the plan can be done. It renames nothing on the disk. `plan.byn` is the planner, without regular expressions
+  and letter case.
 - `proof-batch-rename-today/`, `-l1/`, `-l2/`: the proof gate of spec 019 on Dalil's batch rename: as it is in Dalil, on the
   app API, and in proposed markup on paper (`batch-rename.l2.txt`) with what that would lower to. One key script, one log:
   `scripts/proof-batch-rename.sh`. Result: `benchmarks/2026-12-24-app-api-proof-dalil.md`.
