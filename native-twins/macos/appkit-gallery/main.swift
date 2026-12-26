@@ -219,7 +219,22 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         disk.doubleValue = 80
         disk.setAccessibilityLabel(c.t("disk-name"))
         disk.widthAnchor.constraint(equalToConstant: 200).isActive = true
-        let options = column("section-options", [previewLine, theme, style, paper, panes, zoom, copiesLine, disk])
+        let day = NSDatePicker()
+        day.datePickerStyle = .clockAndCalendar
+        day.datePickerElements = .yearMonthDay
+        day.dateValue = DateComponents(calendar: Calendar(identifier: .gregorian), year: 2026, month: 12, day: 24).date!
+        day.setAccessibilityLabel(c.t("day-name"))
+        let due = NSDatePicker()
+        due.datePickerStyle = .textFieldAndStepper
+        due.datePickerElements = .yearMonthDay
+        due.dateValue = day.dateValue
+        due.setAccessibilityLabel(c.t("due-name"))
+        let alarm = NSDatePicker()
+        alarm.datePickerStyle = .textFieldAndStepper
+        alarm.datePickerElements = .hourMinute
+        alarm.dateValue = Calendar.current.date(bySettingHour: 17, minute: 41, second: 0, of: day.dateValue)!
+        alarm.setAccessibilityLabel(c.t("alarm-name"))
+        let options = column("section-options", [previewLine, theme, style, paper, panes, zoom, copiesLine, disk, day, due, alarm])
 
         let sections = NSStackView(views: [text, choices, media, collections, feedback, overlays, options])
         sections.orientation = .vertical

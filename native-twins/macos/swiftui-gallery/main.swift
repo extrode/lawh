@@ -13,6 +13,8 @@ final class Model: ObservableObject {
     @Published var preview = true
     @Published var zoom = 0.5
     @Published var copies = 1
+    @Published var day = DateComponents(calendar: Calendar(identifier: .gregorian), year: 2026, month: 12, day: 24).date!
+    @Published var alarm = Calendar.current.date(bySettingHour: 17, minute: 41, second: 0, of: Date())!
     @Published var theme = "theme-light"
     @Published var bold = false
     @Published var italic = false
@@ -117,6 +119,9 @@ struct GalleryView: View {
                         }
                         Gauge(value: 0.8) { Text(c.t("disk-name")) }.gaugeStyle(.accessoryLinearCapacity).tint(.yellow)
                             .labelsHidden().frame(width: 200)
+                        DatePicker(c.t("day-name"), selection: $m.day, displayedComponents: .date).datePickerStyle(.graphical).labelsHidden()
+                        DatePicker(c.t("due-name"), selection: $m.day, displayedComponents: .date).datePickerStyle(.field).labelsHidden()
+                        DatePicker(c.t("alarm-name"), selection: $m.alarm, displayedComponents: .hourAndMinute).datePickerStyle(.field).labelsHidden()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

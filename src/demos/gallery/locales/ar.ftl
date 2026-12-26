@@ -67,3 +67,6 @@ status-event = آخر حدث: { $event }
 zoom-name = التكبير
 copies-name = عدد النسخ
 disk-name = مساحة القرص
+day-name = اليوم
+due-name = تاريخ الاستحقاق
+alarm-name = المنبه

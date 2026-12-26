@@ -25,6 +25,21 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `c.setRange`, and `c.setSpoken` for what assistive apps say in place of the number.
 - **Level indicators** (spec 020 R80): `v.level(name, whole:)` shows how full something is; `c.setLevelMarks` says where its
   color warns, and with the critical mark below the warning one, little is bad, as in a battery.
+- **The Umm al-Qura calendar** (spec 020 R64, R85a): `Calendars` in `kit.locale` has day numbers, weekdays and month lengths,
+  and turns a Gregorian day into a Hijri one and back for 1300 to 1600 AH, the same on every system. The month lengths are
+  ICU 79.1's (Unicode License V3).
+- **What day it is** (spec 020 R85b). `Platform.today()` gives the day in the user's time zone, read from the system each
+  time it is asked. Without a window it is the day `Platform.setToday` gave, 1970-01-01 if none.
+- **Calendars** (spec 020 R67 to R69): `v.calendar(name, for:, at:, from:, to:, as:)` shows a month to pick a day in, in the
+  calendar, first weekday and digits of the user's region, with the keys of each system and turned right to left. The title
+  gives way to a choice of the month and a field for the year. `c.day`, `c.setDay` and `c.setDays` read and set it, always
+  as Gregorian dates.
+- **Date and time fields.** `v.date` is a field with a day in it, whose calendar opens under it, and `v.time` one with
+  hours and minutes on the 12- or 24-hour clock of the region. Both are typed and stepped part by part, in the order,
+  digits and calendar of the format locale; `Controls` reads and sets the day or `ClockTime`. The gallery shows them and
+  the calendar beside the system's own (spec 020 T29 to T31).
+- **The first style of a window is about three times faster**: rules for other states and parts of a control are turned
+  away before they are read, so the controls gallery's first frame spends 3.5 ms on style instead of 11.
 - **A dialog's default button** (spec 020 R73): `c.setDefault(dialog, to: button)`, or `ui.setDefault(overlay, to: button)`,
   gives it the primary look, and Return presses it from every control that has no use of its own for Return. Return in a field
   without a `submit` action presses it too; `ui.setSubmits(field, to: false)` says so on `Ui`. Esc goes first to what the

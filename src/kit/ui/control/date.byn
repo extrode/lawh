@@ -1,0 +1,847 @@
+import kit
+import kit.locale
+import kit.platform
+import kit.ui.access
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.text
+
+// The date field and the time field (spec 020 R62 to R66a): a node of class `date-field` whose row holds a `segment` part
+// for each number and a `literal` part for each mark between, in the order the locale's own text would be drawn, and for a
+// date a `button` part that opens a calendar. The whole field is one Tab stop; one segment takes the keys. A date is held
+// as its day number (`Calendars.dayNumber`), a time as the second of its day.
+
+/// A time of day on a clock of 24 hours, whatever clock shows it.
+public struct ClockTime {
+    /// 0 to 23.
+    public i64 hour = 0
+    public i64 minute = 0
+    public i64 second = 0
+}
+
+/// The second of the day `time` is, each part brought to what a clock has.
+i64 uiClockSecond(ClockTime time) => uiDayHeld(time.hour, from: 0, to: 23) * 3600 + uiDayHeld(time.minute, from: 0, to: 59) * 60 + uiDayHeld(time.second, from: 0, to: 59)
+
+/// What a date or time field counts in.
+struct UiDateForm {
+    /// A time, not a date; whether its clock has 24 hours, and what an arrow steps its minutes by.
+    bool         clock   = false
+    bool         is24    = true
+    i64          minutes = 1
+    /// The calendar of a date.
+    CalendarKind kind    = .gregorian
+    i64          low     = 0
+    i64          high    = 86399
+}
+
+struct UiDateSegment {
+    DatePart part
+    string   mark
+    NodeId   node
+}
+
+struct UiDate {
+    NodeId              id
+    NodeId              row
+    NodeId?             button  = null
+    /// In the order they are read; `shown` has their numbers from left to right.
+    List<UiDateSegment> parts   = List<UiDateSegment>()
+    List<i64>           shown   = List<i64>()
+    UiDateForm          form    = UiDateForm {}
+    i64                 value   = 0
+    /// What the app asked for.
+    CalendarKind?       asked   = null
+    CalendarDate?       first   = null
+    CalendarDate?       last    = null
+    bool                seconds = false
+    /// The segment the keys go to, the digits typed in it, and whether it was emptied.
+    i64                 at      = 0
+    string              typed   = ""
+    bool                cleared = false
+    /// The day typed when its month has fewer, for the month typed next: 31, then 12.
+    i64                 want    = 0
+    /// Whether it had the focus when its segments were last marked.
+    bool                held    = false
+    /// The language or region changed since the segments were made.
+    bool                stale   = false
+    /// The open calendar's overlay and the calendar in it, and how far the wheel went over it.
+    NodeId?             popup   = null
+    NodeId?             month   = null
+    f64                 wheeled = 0.0
+    /// What an assistive app is told, and the value it was written for.
+    string              text    = ""
+    string              said    = ""
+    i64?                saidOf  = null
+}
+
+/// What a key does in a date or time field.
+union DateKey {
+    goesOn
+    /// To the segment that many places to the right, around the ends.
+    side(i64 count)
+    /// To the next segment in reading order, if there is one.
+    onward
+    step(i64 count)
+    lowest
+    highest
+    digit(i64 value)
+    half(i64 value)
+    clear
+    drop
+    opens
+    copy
+    paste
+    /// Return: what is typed counts, and the key goes on to a default button.
+    submit
+}
+
+/// The key table of R66 for the system `os`.
+DateKey uiDateKey(PlatformEvent e, by Convention os) uses alloc {
+    return .submit if uiSubmitKey(e)
+    return .drop if uiEscapeKey(e, by: os)
+    if e.kind == .text {
+        for r in e.text.runes {
+            if r >= '0' && r <= '9' || r >= '٠' && r <= '٩' || r >= '۰' && r <= '۹' {
+                let d = Digits.read(e.text, for: "en") ?? return .goesOn
+                return .digit(i64(d.bytes[0]) - 48)
+            }
+            return .onward if r == '/' || r == '-' || r == '.' || r == ':' || r == ',' || r == '،' || r == '٫'
+            return .half(0) if r == 'a' || r == 'A' || r == 'ص'
+            return .half(1) if r == 'p' || r == 'P' || r == 'م'
+            return .goesOn
+        }
+        return .goesOn
+    }
+    return .goesOn if e.kind != .key
+    return .side(-1) if e.key == "left"
+    return .side(1) if e.key == "right"
+    return .step(1) if e.key == "up"
+    return .step(-1) if e.key == "down"
+    return .clear if e.key == "backspace" || e.key == "delete"
+    return .opens if e.key == "alt-down" || (e.key == "f4" && os == .windows)
+    return .copy if e.key == (os == .mac ? "cmd-c" : "ctrl-c")
+    return .paste if e.key == (os == .mac ? "cmd-v" : "ctrl-v")
+    return .goesOn if os == .mac
+    return .lowest if e.key == "home"
+    return .highest if e.key == "end"
+    return .goesOn
+}
+
+/// The number segment `part` of `value` shows; 0 or 1 for the half of the day.
+i64 uiDatePart(i64 value, at DatePart part, by UiDateForm f) {
+    if f.clock {
+        let hour = value / 3600
+        switch part {
+            case .hour: return f.is24 ? hour : hour % 12 == 0 ? 12 : hour % 12
+            case .minute: return value / 60 % 60
+            case .second: return value % 60
+            case .dayPeriod: return hour / 12
+            case _: return 0
+        }
+    }
+    let c = Calendars.shown(Calendars.date(value), as: f.kind) ?? return 0
+    return part == .year ? c.year : part == .month ? c.month : part == .day ? c.day : 0
+}
+
+/// The lowest and highest number segment `part` takes.
+i64 uiDateLeast(DatePart part, by UiDateForm f) {
+    return uiDatePart(f.low, at: .year, by: f) if part == .year
+    return part == .day || part == .month || (part == .hour && !f.is24) ? 1 : 0
+}
+
+i64 uiDateMost(DatePart part, for i64 value, by UiDateForm f) {
+    switch part {
+        case .day: return uiDatePart(uiDayMonthEnd(value, as: f.kind), at: .day, by: f)
+        case .month: return 12
+        case .year: return uiDatePart(f.high, at: .year, by: f)
+        case .hour: return f.is24 ? 23 : 12
+        case .dayPeriod: return 1
+        case _: return 59
+    }
+}
+
+/// `value` with segment `part` at `n`, a day past its month's end the last, held to the limits. `want` is a day wanted
+/// should the month have it, 0 for the one there is.
+i64 uiDateWith(i64 value, at DatePart part, to i64 n, by UiDateForm f, i64 want = 0) {
+    if f.clock {
+        let hour = value / 3600
+        let minute = value / 60 % 60
+        let second = value % 60
+        let most = f.is24 ? n : n % 12 + hour / 12 * 12
+        let toHour = part == .hour ? most : part == .dayPeriod ? hour % 12 + n * 12 : hour
+        return toHour * 3600 + (part == .minute ? n : minute) * 60 + (part == .second ? n : second)
+    }
+    let c = Calendars.shown(Calendars.date(value), as: f.kind) ?? return value
+    let year = part == .year ? n : c.year
+    let month = part == .month ? n : c.month
+    let day = part == .day ? n : want > 0 ? want : c.day
+    let most = Calendars.monthLength(year, at: month, as: f.kind)
+    let made = CalendarDay { year: year, month: month, day: day > most ? most : day }
+    let date = Calendars.fromShown(made, as: f.kind) ?? return (part == .year && n < c.year ? f.low : f.high)
+    return uiDayHeld(Calendars.dayNumber(date), from: f.low, to: f.high)
+}
+
+/// `value` with segment `part` `by` steps on: the day within its month, the month on into the year, the hour and minute
+/// around, the minute at the next multiple of the field's step (R66, R66a).
+i64 uiDateStep(i64 value, at DatePart part, by i64 by, as UiDateForm f) {
+    let now = uiDatePart(value, at: part, by: f)
+    switch part {
+        case .day:
+            let most = uiDateMost(.day, for: value, by: f)
+            return uiDateWith(value, at: .day, to: uiTurned(now - 1 + by, by: most) + 1, by: f)
+        case .month: return uiDayHeld(uiDayMonths(value, by: by, as: f.kind) ?? (by < 0 ? f.low : f.high), from: f.low, to: f.high)
+        case .year: return uiDayHeld(uiDayMonths(value, by: by * 12, as: f.kind) ?? (by < 0 ? f.low : f.high), from: f.low, to: f.high)
+        case .hour: return uiTurned(value + by * 3600, by: 86400)
+        case .minute:
+            let s = f.minutes
+            let goal = by > 0 ? (now / s + by) * s : ((now + s - 1) / s + by) * s
+            // Past the hour's end the first or the last multiple of the step.
+            return uiDateWith(value, at: .minute, to: goal > 59 ? 0 : goal < 0 ? 59 / s * s : goal, by: f)
+        case .second: return uiDateWith(value, at: .second, to: uiTurned(now + by, by: 60), by: f)
+        case .dayPeriod: return uiDateWith(value, at: .dayPeriod, to: 1 - now, by: f)
+        case .between: return value
+    }
+}
+
+i64 uiTurned(i64 n, by i64 by) => (n % by + by) % by
+
+/// Whether the digits `typed` in segment `part` can't be followed by another.
+bool uiDateFull(string typed, at DatePart part, by UiDateForm f) {
+    let width = part == .year ? 4 : 2
+    return true if typed.length >= width
+    let most = part == .day ? 31 : uiDateMost(part, for: 0, by: f)
+    return part != .year && uiDigitsRead(typed) * 10 > most
+}
+
+/// The number segment `part` of `value` gets from the digits `typed`: one or two for a year are of the century shown. Null
+/// when it takes none such.
+i64? uiDateTyped(string typed, at DatePart part, for i64 value, by UiDateForm f) {
+    return null if typed == ""
+    let n = uiDigitsRead(typed)
+    return n + uiDatePart(value, at: .year, by: f) / 100 * 100 if part == .year && typed.length < 3
+    let most = part == .day ? 31 : part == .year ? 9999 : uiDateMost(part, for: value, by: f)
+    let least = part == .year ? 1 : uiDateLeast(part, by: f)
+    // On a 12-hour clock 0 is typed for 12.
+    return 12 if part == .hour && !f.is24 && n == 0
+    return n < least || n > most ? null : n
+}
+
+/// The number ASCII digits `s` say.
+i64 uiDigitsRead(string s) {
+    var n = 0
+    for b in s.bytes {
+        n = n * 10 + i64(b) - 48
+    }
+    return n
+}
+
+/// `n` in at least `width` ASCII digits.
+string uiDigitsPad(i64 n, to i64 width) uses alloc {
+    var s = StrBuf()
+    var least = 10
+    for _ in 1..width {
+        s.append("0") if n < least
+        least *= 10
+    }
+    // The zeros stand before the number, one for each power of ten it does not reach.
+    return $"{s.finish()}{n}"
+}
+
+/// The date or time `text` says for a field that writes its parts in the order `order`: numbers in that order, or a date as
+/// `2026-12-24` in the Gregorian calendar; null when it says none. A time may leave out its seconds. `am` and `pm` are the
+/// locale's words for the halves of the day.
+i64? uiDateRead(string text, from ReadOnlySpan<DatePart> order, for i64 value, by UiDateForm f, with string am, through string pm) uses alloc {
+    let plain = Digits.read(text, for: "en") ?? return null
+    var numbers = List<i64>()
+    var first = 0
+    var length = 0
+    var dashes = 0
+    var n = 0
+    for b in plain.bytes {
+        if b >= u8(48) && b <= u8(57) {
+            n = n * 10 + i64(b) - 48
+            length += 1
+            return null if length > 4
+            continue
+        }
+        dashes += 1 if b == u8(45)
+        if length > 0 {
+            first = length if numbers.length == 0
+            numbers.append(n)
+        }
+        n = 0
+        length = 0
+    }
+    numbers.append(n) if length > 0
+    if !f.clock {
+        return null if numbers.length != 3
+        var c = CalendarDay { year: numbers[0], month: numbers[1], day: numbers[2] }
+        let iso = first == 4 && dashes == 2
+        if !iso {
+            var i = 0
+            for p in order {
+                continue if p == .between
+                c.year = numbers[i] if p == .year
+                c.month = numbers[i] if p == .month
+                c.day = numbers[i] if p == .day
+                i += 1
+            }
+        }
+        let date = Calendars.fromShown(c, as: iso ? .gregorian : f.kind) ?? return null
+        return uiDayHeld(Calendars.dayNumber(date), from: f.low, to: f.high)
+    }
+    return null if numbers.length < 2 || numbers.length > 3
+    var hour = numbers[0]
+    let low = text.lowercased()
+    let late = low.contains("pm") || low.contains("p.m") || text.contains("م") || (pm != "" && text.contains(pm))
+    let early = low.contains("am") || low.contains("a.m") || text.contains("ص") || (am != "" && text.contains(am))
+    if late || early {
+        return null if hour < 1 || hour > 12
+        hour = hour % 12 + (late ? 12 : 0)
+    }
+    let second = numbers.length == 3 ? numbers[2] : 0
+    return null if hour > 23 || numbers[1] > 59 || second > 59
+    return hour * 3600 + numbers[1] * 60 + second
+}
+
+/// The numbers of `parts` from left to right, as the text they make is drawn (the bidi order of the whole).
+List<i64> uiDateOrder(ReadOnlySpan<string> parts) uses alloc {
+    var all = StrBuf()
+    var starts = List<i64>()
+    for s in parts {
+        starts.append(all.length)
+        all.append(s)
+    }
+    let text = all.finish()
+    let p = Bidi.resolve(text.bytes, as: BidiBase.detect)
+    let line = p.line(from: 0, until: text.length)
+    var order = List<i64>()
+    var places = List<i64>()
+    for i in 0..parts.length {
+        var place = i64(0)
+        for k in 0..p.length {
+            if p.start(k) >= starts[i] {
+                place = line.visual(k)
+                break
+            }
+        }
+        var j = places.length
+        while j > 0 && places[j - 1] > place {
+            j -= 1
+        }
+        places.append(place)
+        order.append(i)
+        var last = places.length - 1
+        while last > j {
+            places[last] = places[last - 1]
+            order[last] = order[last - 1]
+            last -= 1
+        }
+        places[j] = place
+        order[j] = i
+    }
+    return move order
+}
+
+/// The index of the date or time field whose own node or button is `n`; -1 for none.
+i64 uiDateAt(ref Ui ui, at NodeId n) {
+    for k in 0..ui.dates.length {
+        return k if ui.dates[k].id == n || uiSame(ui.dates[k].button, as: n)
+    }
+    return -1
+}
+
+/// The index of the field whose calendar is open in overlay `n`; -1 for none.
+i64 uiDateOver(ref Ui ui, at NodeId n) {
+    for k in 0..ui.dates.length {
+        return k if uiSame(ui.dates[k].popup, as: n)
+    }
+    return -1
+}
+
+/// Adds a box `w` by `h` with its corner at (`x`, `y`) to the path.
+void uiIconBox(ref List<IconCommand> c, at f64 x, by f64 y, through f64 w, to f64 h) uses alloc {
+    c.append(IconCommand { verb: .moveTo, x: x, y: y })
+    c.append(IconCommand { verb: .lineTo, x: x + w, y: y })
+    c.append(IconCommand { verb: .lineTo, x: x + w, y: y + h })
+    c.append(IconCommand { verb: .lineTo, x: x, y: y + h })
+    c.append(IconCommand { verb: .close })
+}
+
+/// A small month: a frame with a bar over it and six days.
+IconPath uiDateIcon() uses alloc {
+    var c = List<IconCommand>()
+    uiIconBox(ref c, at: 0.0, by: 1.0, through: 13.0, to: 3.0)
+    uiIconBox(ref c, at: 0.0, by: 4.0, through: 1.0, to: 8.0)
+    uiIconBox(ref c, at: 12.0, by: 4.0, through: 1.0, to: 8.0)
+    uiIconBox(ref c, at: 0.0, by: 12.0, through: 13.0, to: 1.0)
+    uiIconBox(ref c, at: 3.0, by: 6.0, through: 2.0, to: 2.0)
+    uiIconBox(ref c, at: 6.0, by: 6.0, through: 2.0, to: 2.0)
+    uiIconBox(ref c, at: 9.0, by: 6.0, through: 2.0, to: 2.0)
+    uiIconBox(ref c, at: 3.0, by: 9.0, through: 2.0, to: 2.0)
+    uiIconBox(ref c, at: 6.0, by: 9.0, through: 2.0, to: 2.0)
+    return IconPath { width: 13.0, height: 13.0, commands: move c }
+}
+
+/// Makes the row and the button of the field `d.id` and keeps it.
+void uiDateMake(ref Ui ui, from move UiDate made) uses alloc {
+    var d = move made
+    ui.setClass(d.id, as: "date-field", to: true)
+    ui.setClass(d.row, as: "date-segments", to: true)
+    if !d.form.clock {
+        let b = ui.buttonBox(Msg.showCalendar(), to: d.id)
+        ui.table.setPart(b, to: "button") catch {}
+        ui.setClass(b, as: "date-button", to: true)
+        ui.setFocusable(b, to: false)
+        let _ = ui.icon(to: b, path: uiDateIcon(), decorative: true)
+        d.button = b
+    }
+    ui.dates.append(move d)
+    uiDateLocal(ref ui, at: ui.dates.length - 1)
+}
+
+/// Takes the format locale's calendar, clock and order, and makes the segments again.
+void uiDateLocal(ref Ui ui, at i64 k) uses alloc {
+    ui.dates[k].stale = false
+    let tag = ui.locale.format
+    for i in 0..ui.dates[k].parts.length {
+        let old = ui.dates[k].parts[i].node
+        ui.remove(old)
+    }
+    ui.dates[k].parts.clear()
+    if !ui.dates[k].form.clock {
+        let kind = ui.dates[k].asked ?? ui.formats.words.region(tag).calendar
+        ui.dates[k].form.kind = kind
+        uiDateLimit(ref ui, at: k)
+    }
+    var is24 = true
+    let order = ui.dates[k].form.clock ? ui.formats.words.timeOrder(tag, seconds: ui.dates[k].seconds)
+                                       : ui.formats.words.dateOrder(tag, for: ui.dates[k].form.kind)
+    for p in order {
+        is24 = false if p.part == .dayPeriod
+        let n = ui.labelWords("", to: ui.dates[k].row)
+        ui.table.setPart(n, to: p.part == .between ? "literal" : "segment") catch {}
+        ui.setClass(n, as: p.part == .between ? "date-literal" : "date-segment", to: true)
+        ui.dates[k].parts.append(UiDateSegment { part: p.part, mark: p.mark.copy(), node: n })
+    }
+    ui.dates[k].form.is24 = is24
+    ui.dates[k].saidOf = null
+    uiDateAim(ref ui, at: k, to: 0)
+    var words = List<string>()
+    for i in 0..ui.dates[k].parts.length {
+        words.append(uiDateText(ref ui, at: k, by: i, raw: true))
+    }
+    // The row runs from the left whatever the language: its order is the one the text is drawn in.
+    ui.dates[k].shown = uiDateOrder(words.span)
+    for i in 0..ui.dates[k].shown.length {
+        ui.table.relocate(ui.dates[k].parts[ui.dates[k].shown[i]].node, to: ui.dates[k].row, at: i) catch {}
+    }
+    ui.childrenMoved(ui.dates[k].row)
+    uiDateShow(ref ui, at: k)
+}
+
+/// Brings the limits of a date up to what the app gave and the calendar has, and the date between them.
+void uiDateLimit(ref Ui ui, at i64 k) {
+    return if ui.dates[k].form.clock
+    let kind = ui.dates[k].form.kind
+    let low = uiDayLow(ui.dates[k].first, for: kind)
+    let high = uiDayHigh(ui.dates[k].last, from: low, for: kind)
+    ui.dates[k].form.low = low
+    ui.dates[k].form.high = high
+    ui.dates[k].value = uiDayHeld(ui.dates[k].value, from: low, to: high)
+}
+
+/// Makes segment `i` the one the keys go to, or the first one after it that is a segment.
+void uiDateAim(ref Ui ui, at i64 k, to i64 i) {
+    var at = i
+    while at < ui.dates[k].parts.length - 1 && ui.dates[k].parts[at].part == .between {
+        at += 1
+    }
+    ui.dates[k].at = at
+    ui.dates[k].typed = ""
+    ui.dates[k].cleared = false
+}
+
+/// What segment `i` of field `ui.dates[k]` shows: its number in the locale's digits, what is typed, or a placeholder.
+/// `raw` keeps the marks of direction a literal has.
+string uiDateText(ref Ui ui, at i64 k, by i64 i, bool raw = false) uses alloc {
+    let s = ui.dates[k].parts[i]
+    let tag = ui.locale.format
+    if s.part == .between {
+        return s.mark if raw
+        var kept = StrBuf()
+        for r in s.mark.runes {
+            let c = i64(r)
+            kept.append(r) if c != 0x200E && c != 0x200F && c != 0x061C
+        }
+        return kept.finish().copy()
+    }
+    if i == ui.dates[k].at && ui.dates[k].cleared {
+        let words = s.part == .day ? Msg.dayPlaceholder() : s.part == .month ? Msg.monthPlaceholder()
+                                   : s.part == .year ? Msg.yearPlaceholder() : Text.verbatim("--")
+        return ui.catalogs.resolve(words, for: ui.locale, by: ui.formats).text
+    }
+    if i == ui.dates[k].at && ui.dates[k].typed != "" {
+        return Digits.write(ui.dates[k].typed, for: tag)
+    }
+    let n = uiDatePart(ui.dates[k].value, at: s.part, by: ui.dates[k].form)
+    return ui.formats.words.dayPeriod(tag, isAfternoon: n == 1) if s.part == .dayPeriod
+    // An hour is written as the locale writes it, so 12-hour ones have no zero before them.
+    let width = s.part == .year ? 4 : s.part == .hour && !ui.dates[k].form.is24 ? 1 : 2
+    return Digits.write(uiDigitsPad(n, to: width), for: tag)
+}
+
+/// Writes every segment, and marks the one the keys go to while the field has the focus.
+void uiDateShow(ref Ui ui, at i64 k) uses alloc {
+    let held = uiSame(ui.focused, as: ui.dates[k].id)
+    for i in 0..ui.dates[k].parts.length {
+        let n = ui.dates[k].parts[i].node
+        let words = uiDateText(ref ui, at: k, by: i)
+        ui.setWords(n, to: words)
+        let on = held && i == ui.dates[k].at
+        if (ui.table.hasClass(n, for: Symbol.intern("active")) catch false) != on {
+            ui.setClass(n, as: "active", to: on)
+        }
+    }
+}
+
+/// Gives field `ui.dates[k]` the user's `value`: its open calendar follows, and `change` is posted when it is another.
+void uiDateGo(ref Ui ui, at i64 k, to i64 value, through ref Platform p) uses alloc {
+    let differs = value != ui.dates[k].value
+    ui.dates[k].value = value
+    uiDateFollow(ref ui, at: k)
+    uiDateShow(ref ui, at: k)
+    Ui.post("change", from: ui.dates[k].id, to: ref p) if differs
+}
+
+/// Puts the app's `value` in field `ui.dates[k]`, dropping what is typed.
+void uiDatePut(ref Ui ui, at i64 k, to i64 value) uses alloc {
+    let goal = ui.dates[k].form.clock ? value : uiDayHeld(value, from: ui.dates[k].form.low, to: ui.dates[k].form.high)
+    return if goal == ui.dates[k].value && ui.dates[k].typed == "" && !ui.dates[k].cleared
+    ui.dates[k].value = goal
+    ui.dates[k].typed = ""
+    ui.dates[k].cleared = false
+    ui.dates[k].want = 0
+    uiDateFollow(ref ui, at: k)
+    uiDateShow(ref ui, at: k)
+}
+
+/// The open calendar shows the field's day.
+void uiDateFollow(ref Ui ui, at i64 k) uses alloc {
+    let month = ui.dates[k].month ?? return
+    let c = uiCalendarAt(ref ui, at: month)
+    uiCalendarPut(ref ui, at: c, to: ui.dates[k].value) if c >= 0
+}
+
+/// Takes what is typed in the segment, if anything; an emptied segment gets its number back.
+void uiDateTake(ref Ui ui, at i64 k, to ref Platform p) uses alloc {
+    return if ui.dates[k].typed == "" && !ui.dates[k].cleared
+    let part = ui.dates[k].parts[ui.dates[k].at].part
+    let got = uiDateTyped(ui.dates[k].typed, at: part, for: ui.dates[k].value, by: ui.dates[k].form)
+    ui.dates[k].typed = ""
+    ui.dates[k].cleared = false
+    var value = ui.dates[k].value
+    if let n = got {
+        value = uiDateWith(value, at: part, to: n, by: ui.dates[k].form, want: ui.dates[k].want)
+        ui.dates[k].want = n if part == .day
+    }
+    uiDateGo(ref ui, at: k, to: value, through: ref p)
+}
+
+/// Takes the draft of each field the focus is not in.
+void uiDateLeft(ref Ui ui, to ref Platform p) uses alloc {
+    for k in 0..ui.dates.length {
+        continue if uiSame(ui.focused, as: ui.dates[k].id)
+        ui.dates[k].want = 0
+        uiDateTake(ref ui, at: k, to: ref p)
+    }
+}
+
+/// Goes to segment `i` and has it said ("month, 7").
+void uiDateMove(ref Ui ui, at i64 k, to i64 i, through ref Platform p) uses alloc {
+    uiDateTake(ref ui, at: k, to: ref p)
+    uiDateAim(ref ui, at: k, to: i)
+    uiDateShow(ref ui, at: k)
+    return if !p.axActive()
+    let part = ui.dates[k].parts[ui.dates[k].at].part
+    let name = part == .day ? Msg.day() : part == .month ? Msg.month() : part == .year ? Msg.year() : part == .hour ? Msg.hour()
+             : part == .minute ? Msg.minute() : part == .second ? Msg.second() : Msg.dayPeriod()
+    let words = ui.catalogs.resolve(name, for: ui.locale, by: ui.formats).text
+    let value = uiDateText(ref ui, at: k, by: ui.dates[k].at)
+    p.announce(ui.catalogs.resolve(Msg.segmentSpoken(MsgSegmentSpokenArgs { name: words, value: value }), for: ui.locale, by: ui.formats).text)
+}
+
+/// The next segment in reading order after the current; the current when it is the last.
+i64 uiDateNext(ref Ui ui, at i64 k) {
+    for i in ui.dates[k].at + 1..ui.dates[k].parts.length {
+        return i if ui.dates[k].parts[i].part != .between
+    }
+    return ui.dates[k].at
+}
+
+/// The segment `by` places to the right of the current, around the ends.
+i64 uiDateSide(ref Ui ui, at i64 k, by i64 by) {
+    let count = ui.dates[k].shown.length
+    var i = 0
+    for j in 0..count {
+        i = j if ui.dates[k].shown[j] == ui.dates[k].at
+    }
+    for _ in 0..count {
+        i = uiTurned(i + by, by: count)
+        break if ui.dates[k].parts[ui.dates[k].shown[i]].part != .between
+    }
+    return ui.dates[k].shown[i]
+}
+
+/// A key for field `ui.dates[k]`, which has the focus; true when it used it.
+bool uiDateKeyed(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p) uses alloc {
+    return false if ui.table.flag(.disabled, for: ui.dates[k].id) catch true
+    let part = ui.dates[k].parts[ui.dates[k].at].part
+    let form = ui.dates[k].form
+    switch uiDateKey(e, by: ui.convention) {
+        case .goesOn: return false
+        case .submit:
+            uiDateTake(ref ui, at: k, to: ref p)
+            return uiDefaultKeyed(ref ui, from: e, to: ref p)
+        case .drop:
+            return false if ui.dates[k].typed == "" && !ui.dates[k].cleared
+            ui.dates[k].typed = ""
+            ui.dates[k].cleared = false
+            uiDateShow(ref ui, at: k)
+        case .side(let by): uiDateMove(ref ui, at: k, to: uiDateSide(ref ui, at: k, by: by), through: ref p)
+        case .onward: uiDateMove(ref ui, at: k, to: uiDateNext(ref ui, at: k), through: ref p)
+        case .step(let by):
+            uiDateTake(ref ui, at: k, to: ref p)
+            ui.dates[k].want = 0
+            uiDateGo(ref ui, at: k, to: uiDateStep(ui.dates[k].value, at: part, by: by, as: form), through: ref p)
+        case .lowest:
+            uiDateTake(ref ui, at: k, to: ref p)
+            uiDateGo(ref ui, at: k, to: uiDateWith(ui.dates[k].value, at: part, to: uiDateLeast(part, by: form), by: form), through: ref p)
+        case .highest:
+            uiDateTake(ref ui, at: k, to: ref p)
+            let most = uiDateMost(part, for: ui.dates[k].value, by: form)
+            uiDateGo(ref ui, at: k, to: uiDateWith(ui.dates[k].value, at: part, to: most, by: form), through: ref p)
+        case .half(let half):
+            return true if part != .dayPeriod
+            uiDateGo(ref ui, at: k, to: uiDateWith(ui.dates[k].value, at: .dayPeriod, to: half, by: form), through: ref p)
+        case .digit(let d): uiDateDigit(ref ui, at: k, by: d, to: ref p)
+        case .clear:
+            return true if part == .dayPeriod
+            ui.dates[k].typed = ""
+            ui.dates[k].cleared = true
+            uiDateShow(ref ui, at: k)
+        case .opens:
+            return false if form.clock
+            uiDateOpen(ref ui, at: k, to: ref p, enter: true)
+        case .copy:
+            uiDateTake(ref ui, at: k, to: ref p)
+            p.setClipboard(uiDateWhole(ref ui, at: k), primary: false)
+        case .paste:
+            var order = List<DatePart>()
+            for s in ui.dates[k].parts {
+                order.append(s.part)
+            }
+            let tag = ui.locale.format
+            let am = ui.formats.words.dayPeriod(tag, isAfternoon: false)
+            let pm = ui.formats.words.dayPeriod(tag, isAfternoon: true)
+            let board = p.clipboard(primary: false)
+            let got = uiDateRead(board, from: order.span, for: ui.dates[k].value, by: form, with: am, through: pm) ?? return true
+            uiDateAim(ref ui, at: k, to: ui.dates[k].at)
+            uiDateGo(ref ui, at: k, to: got, through: ref p)
+    }
+    return true
+}
+
+/// The date or time as it is shown, with the locale's marks.
+string uiDateWhole(ref Ui ui, at i64 k) uses alloc {
+    var all = StrBuf()
+    for i in 0..ui.dates[k].parts.length {
+        let words = uiDateText(ref ui, at: k, by: i, raw: true)
+        all.append(words)
+    }
+    return all.finish().copy()
+}
+
+/// Types digit `d` in the segment: one no other can follow ends it, and the next one takes the keys.
+void uiDateDigit(ref Ui ui, at i64 k, by i64 d, to ref Platform p) uses alloc {
+    let part = ui.dates[k].parts[ui.dates[k].at].part
+    return if part == .dayPeriod
+    var typed = $"{ui.dates[k].typed}{d}"
+    // 1 and 5 are no month: the 5 begins it again.
+    typed = $"{d}" if typed.length == 2 && part != .year && uiDateTyped(typed, at: part, for: ui.dates[k].value, by: ui.dates[k].form) is null
+    ui.dates[k].typed = typed
+    ui.dates[k].cleared = false
+    if uiDateFull(typed, at: part, by: ui.dates[k].form) {
+        let next = uiDateNext(ref ui, at: k)
+        if next == ui.dates[k].at {
+            uiDateTake(ref ui, at: k, to: ref p)
+        } else {
+            uiDateMove(ref ui, at: k, to: next, through: ref p)
+        }
+    } else {
+        uiDateShow(ref ui, at: k)
+    }
+}
+
+/// A press on the field: the segment under it gets the keys, and on macOS the calendar opens; the button opens and closes
+/// it. False when `n` is no date or time field's.
+bool uiDatePress(ref Ui ui, at NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+    let k = uiDateAt(ref ui, at: n)
+    return false if k < 0
+    ui.focus(ui.dates[k].id, by: false)
+    if uiSame(ui.dates[k].button, as: n) {
+        if ui.dates[k].popup is null {
+            uiDateOpen(ref ui, at: k, to: ref p, enter: true)
+        } else {
+            uiDateClose(ref ui, at: k)
+        }
+        return true
+    }
+    if let hit = ui.hitAt(e.x, by: e.y) {
+        for i in 0..ui.dates[k].parts.length {
+            if ui.dates[k].parts[i].part != .between && ui.contains(ui.dates[k].parts[i].node, by: hit) && i != ui.dates[k].at {
+                uiDateMove(ref ui, at: k, to: i, through: ref p)
+                break
+            }
+        }
+    }
+    uiDateShow(ref ui, at: k)
+    uiDateOpen(ref ui, at: k, to: ref p, enter: false) if ui.convention == .mac && !ui.dates[k].form.clock
+    return true
+}
+
+/// Opens the calendar of field `ui.dates[k]` under it; `enter` puts the focus on its day.
+void uiDateOpen(ref Ui ui, at i64 k, to ref Platform p, bool enter) uses alloc {
+    uiDateTake(ref ui, at: k, to: ref p)
+    if ui.dates[k].popup is null {
+        let id = ui.dates[k].id
+        let over = ui.openOverlay(for: id, as: .menu, beside: false, by: .popover)
+        ui.setClass(over, as: "date-popup", to: true)
+        ui.setMenuDirection(over, to: ui.rtlAt(id) ? .rtl : .ltr)
+        let name = Text.verbatim(ui.table.name(id) catch "")
+        let form = ui.dates[k].form
+        let month = ui.calendar(name, to: over, at: Calendars.date(ui.dates[k].value), from: Calendars.date(form.low),
+                                until: Calendars.date(form.high), as: form.kind)
+        ui.calendars[ui.calendars.length - 1].popup = true
+        ui.dates[k].popup = over
+        ui.dates[k].month = month
+        ui.dates[k].wheeled = 0.0
+    }
+    ui.focus(ui.dates[k].month ?? return, by: true) if enter
+}
+
+/// Closes the calendar of field `ui.dates[k]`, the focus back in the field when it was in there.
+void uiDateClose(ref Ui ui, at i64 k) uses alloc {
+    let over = ui.dates[k].popup ?? return
+    ui.dates[k].popup = null
+    ui.dates[k].month = null
+    let id = ui.dates[k].id
+    let slot = ui.overlaySlot(over)
+    return if slot < 0
+    let f = ui.focused ?? ui.table.root
+    let inside = ui.contains(over, by: f)
+    let visible = ui.table.flag(.focusVisible, for: f) catch false
+    while ui.overlays.length > slot {
+        ui.closeTop()
+    }
+    ui.focus(id, by: visible) if inside && ui.table.contains(id)
+}
+
+/// The user picked `day` in calendar `month`: the field whose popup it is takes it and closes it. False when it is no
+/// field's.
+bool uiDateChosen(ref Ui ui, by NodeId month, to i64 day, through ref Platform p) uses alloc {
+    for k in 0..ui.dates.length {
+        continue if !uiSame(ui.dates[k].month, as: month)
+        uiDateClose(ref ui, at: k)
+        ui.dates[k].want = 0
+        uiDateGo(ref ui, at: k, to: day, through: ref p)
+        return true
+    }
+    return false
+}
+
+/// Whether the top overlay is a field's calendar, whose keys are its own controls'.
+bool uiDateIsOpen(ref Ui ui) => ui.overlays.length > 0 && uiDateOver(ref ui, at: ui.overlays[ui.overlays.length - 1].id) >= 0
+
+/// Whether a press on `n` leaves the open calendar open: it is in the field the calendar is of.
+bool uiDateKeeps(ref Ui ui, at NodeId? n) {
+    return false if ui.dates.length == 0 || ui.overlays.length == 0
+    let k = uiDateOver(ref ui, at: ui.overlays[ui.overlays.length - 1].id)
+    return k >= 0 && ui.contains(ui.dates[k].id, by: n)
+}
+
+/// The wheel over a field's open calendar goes by months (R68), 40 points each; true when `n` is in one.
+bool uiDateWheel(ref Ui ui, at NodeId? n, from PlatformEvent e) uses alloc {
+    return false if ui.dates.length == 0 || ui.overlays.length == 0
+    let over = ui.overlays[ui.overlays.length - 1].id
+    let k = uiDateOver(ref ui, at: over)
+    return false if k < 0 || !ui.contains(over, by: n)
+    let c = uiCalendarAt(ref ui, at: ui.dates[k].month ?? return false)
+    return false if c < 0
+    ui.dates[k].wheeled += e.dy
+    while ui.dates[k].wheeled >= 40.0 || ui.dates[k].wheeled <= -40.0 {
+        let back = ui.dates[k].wheeled > 0.0
+        ui.dates[k].wheeled += back ? -40.0 : 40.0
+        uiCalendarGo(ref ui, at: c, to: uiCalendarGoal(.months(back ? -1 : 1), from: ui.calendars[c].at, by: ui.calendars[c]) ?? break)
+    }
+    return true
+}
+
+/// An act of an assistive app on field `ui.dates[k]`: a step of the segment, or its calendar.
+void uiDateAct(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p) uses alloc {
+    if e.key == "menu" {
+        uiDateOpen(ref ui, at: k, to: ref p, enter: true) if !ui.dates[k].form.clock
+        return
+    }
+    return if e.key != "increment" && e.key != "decrement"
+    uiDateTake(ref ui, at: k, to: ref p)
+    let part = ui.dates[k].parts[ui.dates[k].at].part
+    let by = i64(e.key == "increment" ? 1 : -1)
+    uiDateGo(ref ui, at: k, to: uiDateStep(ui.dates[k].value, at: part, by: by, as: ui.dates[k].form), through: ref p)
+}
+
+/// Brings the fields up to the format locale and the focus, before layout; a calendar whose field is left closes.
+void uiDateSync(ref Ui ui, to ref Platform p) uses alloc {
+    for k in 0..ui.dates.length {
+        if ui.dates[k].stale {
+            // What was typed was typed in the old one (R86).
+            uiDateTake(ref ui, at: k, to: ref p)
+            uiDateClose(ref ui, at: k)
+            uiDateLocal(ref ui, at: k)
+        }
+        if let over = ui.dates[k].popup {
+            let f = ui.focused ?? ui.dates[k].id
+            let gone = ui.overlaySlot(over) < 0
+            let away = !gone && f != ui.dates[k].id && !ui.contains(over, by: f) && uiSame(ui.overlays[ui.overlays.length - 1].id, as: over)
+            uiDateClose(ref ui, at: k) if gone || away
+        }
+        if let b = ui.dates[k].button {
+            // On macOS a press in the field opens the calendar (R68).
+            let on = ui.convention != .mac
+            ui.setShown(b, to: on) if ui.shown(b) != on
+        }
+        let held = uiSame(ui.focused, as: ui.dates[k].id)
+        if held != ui.dates[k].held {
+            ui.dates[k].held = held
+            uiDateShow(ref ui, at: k)
+        }
+    }
+}
+
+/// Tells what each field shows, and its whole date in the calendar it is shown in (R69).
+void uiDateWords(ref Ui ui, to ref List<AxNode> all) uses alloc {
+    for i in 0..all.length {
+        continue if all[i].role != .dateField
+        let k = uiDateAt(ref ui, at: all[i].id)
+        continue if k < 0
+        if ui.dates[k].saidOf != ui.dates[k].value {
+            let value = ui.dates[k].value
+            ui.dates[k].saidOf = value
+            ui.dates[k].text = uiDateWhole(ref ui, at: k)
+            ui.dates[k].said = ui.dates[k].form.clock ? ui.dates[k].text
+                             : ui.formats.words.longDate(ui.locale.format, for: Calendars.date(value), as: ui.dates[k].form.kind)
+        }
+        all[i].caps.value = ui.dates[k].text
+        all[i].caps.spoken = ui.dates[k].said
+    }
+}
