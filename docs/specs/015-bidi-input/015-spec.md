@@ -57,6 +57,12 @@ Inputs:
     - `src/kit/ui/edit/field.byn`: add `public FieldDirection direction = .auto` and `public bool defaultRtl = false` on `TextField`; invalidate `layout` cache when changed.
     - `src/kit/ui/control/ui.byn`: add `setFieldDirection(NodeId, to: FieldDirection)` and pass the node's resolved inherited direction into `UiField.field.defaultRtl`.
 
+- **R1a — A field holding a path (built).** `ui.setPathField(field, to: true)` resolves the field's line with
+  `Bidi.resolvePath`: a left-to-right paragraph whose parts between `/` and `\` are each resolved alone, by their first
+  strong character, as UAX #9 HL4 allows; the same as isolating each part, with no marks in the text. So Arabic
+  names next to each other keep the path's order. Shaping, caret stops, clicks, selection and arrows all use it; a word
+  move goes as in left-to-right text. The field's place stays its `direction`'s. Fields only, not areas (Midad's ask).
+
 - **R2 — Logical `start`/`end` alignment per paragraph.**
   In a field or area, `text-align: start` (default) aligns each paragraph to the left when its resolved `baseLevel` is even (0) and to the right when odd (1). `text-align: end` aligns to the opposite edge. `left`/`right`/`center` stay physical.
   - *Changes:*
