@@ -1,0 +1,183 @@
+// Spec 018 A7: the text view over a real 1 GB file on disk, read through `File.read` (L044, L050). It writes 1 GB
+// under $TMPDIR and removes it, so it is `@nightly`: `bayan test --nightly` runs it. macOS only.
+import kit.platform
+import kit.ui.control
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.testkit
+
+comptime if Target.os is .macos {
+    extern c {
+        c_void*? getenv(cstr name)
+        c_ulong strlcpy(u8* into, c_void* from, c_ulong size)
+    }
+}
+
+/// The environment's `name`, null when unset or off macOS. Read through libc: the package does not declare the `env`
+/// capability.
+string? tvfEnv(cstr name) uses alloc {
+    comptime if Target.os is .macos {
+        var buf = List<u8>()
+        for _ in 0..4096 {
+            buf.append(0)
+        }
+        var i64 n = 0
+        unsafe because "getenv reads the environment; strlcpy writes within buf" {
+            let v = getenv(name) ?? return null
+            n = i64(strlcpy(buf.mutableSpan().pointer, v, 4096))
+        }
+        return Utf8.tryDecode(buf.span[0..(n < 4096 ? n : 4095)])
+    } else {
+        return null
+    }
+}
+
+/// Every line of the file is this long, its break included, so the line index is arithmetic.
+const i64 tvfWidth = 100
+/// Lines written at once: 1 MB.
+const i64 tvfChunk = 10000
+
+/// A file of fixed-width lines with what was typed since held beside it: one run of bytes without breaks at one offset.
+struct TvfSource : ITextViewSource {
+    File file
+    i64 lines
+    i64 at = 0
+    List<u8> typed = List<u8>()
+    u64 version = 1
+
+    public u64 revision(NodeId view) => version
+    public i64 length(NodeId view) => lines * tvfWidth + typed.length
+    public i64 lineCount(NodeId view) => lines + 1
+
+    public i64 lineStart(NodeId view, at i64 line) {
+        let start = line * tvfWidth
+        return start > at ? start + typed.length : start
+    }
+
+    public i64 lineOf(NodeId view, at i64 offset) {
+        let filed = offset <= at ? offset : (offset < at + typed.length ? at : offset - typed.length)
+        return filed / tvfWidth
+    }
+
+    public i32 breakLength(NodeId view, at i64 line) => line < lines ? i32(1) : i32(0)
+
+    public void read(ref this, NodeId view, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc, fs {
+        let n = typed.length
+        readFile(from: start, until: end < at ? end : at, to: ref bytes)
+        for i in (start > at ? start : at)..(end < at + n ? end : at + n) {
+            bytes.append(typed[i - at])
+        }
+        readFile(from: (start > at + n ? start : at + n) - n, until: end - n, to: ref bytes)
+    }
+
+    /// The file's bytes `[start, end)`; nothing when the range is empty.
+    void readFile(ref this, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc, fs {
+        return if end <= start
+        var buf = List<u8>()
+        for _ in start..end {
+            buf.append(0)
+        }
+        let got = file.read(at: start, to: buf.mutableSpan()) catch panic("read failed")
+        panic($"read {got} of {end - start} at {start}") if got != end - start
+        bytes.appendAll(buf.span)
+    }
+
+    public i64 utf16Of(NodeId view, at i64 offset) => offset // the text is ASCII
+    public i64 offsetOfUtf16(NodeId view, at i64 units) => units
+    public bool editable(NodeId view) => true
+    public void edit(ref this, NodeId view, as ref TextEditRequest request) {}
+
+    /// Types `text` (no breaks) at `offset`, the first time, or right after what was typed before.
+    void type(ref this, string text, at i64 offset) uses alloc {
+        at = offset if typed.length == 0
+        typed.appendAll(text.bytes)
+        version += 1
+    }
+}
+
+/// Writes `lines` lines, each its number and dots, to `path`.
+void tvfWrite(string path, with i64 lines) uses alloc, fs {
+    var chunk = List<u8>()
+    for i in 0..(tvfChunk * tvfWidth) {
+        chunk.append(i % tvfWidth == tvfWidth - 1 ? u8(10) : u8(46))
+    }
+    var file = Io.create(path) catch panic($"cannot create {path}")
+    var i64 line = 0
+    while line < lines {
+        let count = lines - line < tvfChunk ? lines - line : tvfChunk
+        for i in 0..count {
+            var d = line + i
+            var k = i64(9)
+            while k >= 0 {
+                chunk[i * tvfWidth + k] = u8(48 + d % 10)
+                d = d / 10
+                k -= 1
+            }
+        }
+        file.write(chunk.span[0..(count * tvfWidth)]) catch panic("write failed")
+        line += count
+    }
+}
+
+/// Opens a file of `lines` lines, jumps to its start, middle, nine tenths and end, then types twice in one frame at
+/// nine tenths; returns the view's work counts.
+string tvfScript(string path, with i64 lines) uses alloc, console, suspend, fs {
+    tvfWrite(path, with: lines)
+    let file = Io.open(path) catch panic($"cannot open {path}")
+    var src = TvfSource { file: move file, lines: lines }
+    var ui = Ui.makeDefault(by: GlyphSource.synthetic())
+    let view = ui.textView(to: ui.root)
+    var p = UiTest.fake("", at: 400.0, by: 300.0)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    control.uiFrame(ref ui, to: ref p, from: ref src)
+    let length = src.length(view)
+    for target in [length / 2, length, i64(0), length / 10 * 9] {
+        ui.scrollTo(view, at: target, as: TextScrollAlign.top)
+        control.uiFrame(ref ui, to: ref p, from: ref src)
+    }
+    // The line holding the last target: not `lines / 10 * 9`, which truncates elsewhere.
+    let line = length / 10 * 9 / tvfWidth
+    assert ui.textAnchorOf(view).line == line
+    // Three lines below the top, so revealing the caret after the edits scrolls nothing (R29).
+    let edit = (line + 3) * tvfWidth + 20
+    var caret = List<Selection>()
+    caret.append(Selection { anchor: edit, head: edit })
+    ui.setSelections(view, to: caret)
+    control.uiFrame(ref ui, to: ref p, from: ref src)
+    let before = ui.textWork(view)
+    for i in 0..2 {
+        src.type("Q", at: edit)
+        var changes = List<TextChange>()
+        changes.append(TextChange { start: edit + i, oldUntil: edit + i, newLength: 1 })
+        ui.textChanged(view, by: changes.span)
+    }
+    control.uiFrame(ref ui, to: ref p, from: ref src)
+    let work = ui.textWork(view)
+    assert work.laid == before.laid + 1
+    assert ui.textAnchorOf(view).line == line
+    assert ui.textBox(view, at: edit + 2) is not null
+    var got = List<u8>()
+    src.read(view, from: edit - 1, until: edit + 3, to: ref got)
+    assert got.length == 4 && got[1] == 81 && got[2] == 81 && got[0] == 46 && got[3] == 46
+    return $"reads {work.reads} bytes {work.bytesRead} laid {work.laid} shaped {work.shapedBytes} cached {work.cached}"
+}
+
+comptime if Target.os is .macos {
+    @nightly
+    test "A7: a real 1 GB file costs the view what a 100 KB one does (L044)" {
+        let dir = tvfEnv(c"TMPDIR") ?? "/tmp"
+        let small = $"{dir}/lawh-a7-small-{Io.monotonicNanos()}.txt"
+        let big = $"{dir}/lawh-a7-big-{Io.monotonicNanos()}.txt"
+        defer Io.remove(small) catch {}
+        defer Io.remove(big) catch {}
+        defer panicking {
+            Io.remove(small) catch {}
+            Io.remove(big) catch {}
+        }
+        let a = tvfScript(small, with: 1000)
+        let b = tvfScript(big, with: 10737419)
+        print($"A7: 100 KB {a}; 1 GB {b}")
+        assert a == b
+    }
+}
