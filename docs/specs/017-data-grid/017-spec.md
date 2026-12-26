@@ -643,7 +643,7 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   `::part(selection)` (background-color, color: selected text), `::part(selection-inactive)` (background-color:
   the selection while the grid is not focused), `::part(hover)` (background-color), `::part(cursor)` (the active
   row's frame in `.rows` mode: background-color, border widths, border-color, border-radius; one
-  `border-inline-start-width` makes a bar at the row's start). The kit's rules turn row and
+  `border-inline-start-width` makes a bar at the row's start), `::part(disclosure)` (color: a tree row's arrow). The kit's rules turn row and
   column lines on only for `.cells` grids (class `cells`, added by `ui.grid`). The dark and contrast guards and the
   grid's own classes apply, live. Example: `table.files::part(row) { border-block-end-width: 0 }`,
   `table.files::part(row-alt) { background-color: transparent }`. `border-block-end: none` (and `border`,
@@ -695,7 +695,7 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   Once a row asked has a depth or a disclosure the grid draws as a tree for the window's life: in the first visible
   column every row gets `depth × indent` from the start edge, then a disclosure box one indent wide (`GridLook.indent`,
   16 pt as NSOutlineView), a chevron in it unless a leaf (NSOutlineView's: › collapsed, ⌄ expanded, ‹ in RTL; grey,
-  `GridLook.disclosure`, AppKit's secondary label colour; the selection's text colour on a selected row), and the cell text after it, cut with the ellipsis to the room left (R7). In `.rows`
+  `::part(disclosure)`'s `color`, the secondary text's, so it follows dark and high contrast and an app's sheet can set it; the selection's text colour on a selected row), and the cell text after it, cut with the ellipsis to the room left (R7). In `.rows`
   mode → on a collapsed row posts `expand` (x row, y 0), on an expanded one moves to its first child; ← on an
   expanded row posts `collapse`, on a collapsed row or a leaf moves to its parent; ⌥→ and ⌥← post `expand` and
   `collapse` with y 1 (all below); RTL swaps the arrows (decision 012, the Mac convention). The keys are read on the

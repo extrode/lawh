@@ -19,6 +19,9 @@ Small, clear, and could be picked up without a design decision.
 - 2026-12-26 platform-bug sweep (`~/research/2026-12-26-lawh-platform-bugs/README.md`), check our code: a window
   closed with IME marked text still live (winit #4626 aborts); timers during menu tracking and under App Nap; saves
   need `F_FULLFSYNC` to survive power loss (snippet only; also Midad). Read its §B before the Windows spec.
+- 2026-12-26 lines over 64 KB (older than 0.4.1): with wrap on, `revealRow` (`textview-cache.byn`) scrolls to the
+  first row of the caret's 8 KB chunk, not the caret's row; with `.detect`, an edit to the first strong letter
+  keeps the old direction until the line is laid again (seen in code, untested).
 
 - LOW (review 2026-12-10, fbdb4c5..15f3f84): the host drops Option, so ⌥←/⌥⌫ arrive as plain `left`/`backspace`;
   word moves need `alt-` names in the key set (`demo/bidi-caret/macos/main.swift` keyDown, contract 001).

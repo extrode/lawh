@@ -47,6 +47,7 @@ const pairs = [
   ["destructive menu highlight", ["on-accent"], ["danger"], 4.5],
   ["destructive text", ["danger"], ["bg-window", "bg-surface", "bg-raised", "fill-neutral", "fill-neutral-hover"], 4.5],
   ["grid cell", ["grid-text"], ["grid-row", "grid-stripe", "grid-hover", "grid-selection-inactive"], 4.5],
+  ["grid disclosure arrow", ["text-secondary"], ["grid-row", "grid-stripe", "grid-hover"], 3],
   ["grid cell, selected", ["grid-selected-text"], ["grid-selection"], 4.5],
   ["grid header", ["grid-header-text"], ["grid-header"], 4.5],
   ["text view, text", ["text"], ["view-selection", "view-selection-inactive", "view-current-line", "mark-match", "mark-match-current",
