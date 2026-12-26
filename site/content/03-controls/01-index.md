@@ -22,6 +22,9 @@ Every control is one builder call on `Ui`. It takes the parent node and returns 
 | [Status bar](15-status-bar.md) | `control.statusBar(ref ui, to:, as:)` | nothing |
 | [Menus, tips and dialogs](16-overlays.md) | `ui.overlay(for:, as:)` | `dismiss` |
 | [Alerts and file panels](18-alerts-and-file-panels.md) | `p.alert(…)`, `p.chooseFile(…)` | `alertReply`, `fileChosen` |
+| [Disclosure](19-disclosure.md) | `ui.disclosure(title, to:)` | `toggle` |
+| [Combo box](20-combo-box.md) | `ui.comboBox(name, to:, from:, text:)` | `change`, `submit` |
+| [Document tabs](21-document-tabs.md) | `ui.tabBar(to:)`, `ui.addTab(title, to:)` | `tabSelect`, `tabClose`, `tabMoved` |
 
 `ui.row` and `ui.column` lay controls out, and `ui.separator(to:)` draws a line between groups; see [Layout and styles](../02-guides/01-layout-and-styles.md). [Commands](17-commands.md) tie buttons and shortcuts to one action.
 

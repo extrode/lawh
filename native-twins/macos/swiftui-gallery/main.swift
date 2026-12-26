@@ -39,6 +39,20 @@ struct SearchField: NSViewRepresentable {
     func updateNSView(_ field: NSSearchField, context: Context) { field.setAccessibilityLabel(name) }
 }
 
+/// AppKit's combo box: SwiftUI has none.
+struct ComboBox: NSViewRepresentable {
+    let name: String
+    let items: [String]
+    func makeNSView(context: Context) -> NSComboBox {
+        let box = NSComboBox()
+        box.addItems(withObjectValues: items)
+        box.stringValue = "Menlo"
+        box.setAccessibilityLabel(name)
+        return box
+    }
+    func updateNSView(_ box: NSComboBox, context: Context) { box.setAccessibilityLabel(name) }
+}
+
 struct GalleryView: View {
     let c: Catalog
     @ObservedObject var m: Model
@@ -121,11 +135,17 @@ struct GalleryView: View {
                             Text("").tabItem { Text(c.t("pane-general")) }
                             Text("").tabItem { Text(c.t("pane-advanced")) }
                         }.frame(width: 240, height: 60).accessibilityLabel(c.t("pane-name"))
+                        TabView {
+                            Text("").tabItem { Text(c.t("document-report")) }
+                            Text("").tabItem { Text(c.t("document-budget")) }
+                            Text("").tabItem { Text(c.t("document-notes")) }
+                        }.frame(width: 320, height: 60).accessibilityLabel(c.t("documents-name"))
                         Slider(value: $m.zoom, in: 0...1).frame(width: 200).accessibilityLabel(c.t("zoom-name"))
                         HStack(spacing: 4) {
                             TextField(c.t("copies-name"), value: $m.copies, format: .number).labelsHidden().frame(width: 48)
                             Stepper(c.t("copies-name"), value: $m.copies, in: 1...99).labelsHidden()
                         }
+                        ComboBox(name: c.t("font-name"), items: ["Courier", "Menlo", "Monaco"]).fixedSize()
                         Gauge(value: 0.8) { Text(c.t("disk-name")) }.gaugeStyle(.accessoryLinearCapacity).tint(.yellow)
                             .labelsHidden().frame(width: 200)
                         DatePicker(c.t("day-name"), selection: $m.day, displayedComponents: .date).datePickerStyle(.graphical).labelsHidden()

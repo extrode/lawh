@@ -103,6 +103,15 @@ pane-general = General
 # Tab: settings few people need. Up to 14 characters.
 pane-advanced = Advanced
 
+# Accessibility name of the tabs of the open documents. Not drawn; one or two words.
+documents-name = Documents
+# Tab: a document the user may close. Up to 14 characters.
+document-report = Report
+# Tab: a document with unsaved changes. Up to 14 characters.
+document-budget = Budget
+# Tab: a document that stays open. Up to 14 characters.
+document-notes = Notes
+
 # Accessibility name of a small square icon. Not drawn; one or two words.
 icon-name = Square
 
@@ -188,6 +197,9 @@ zoom-name = Zoom
 
 # Name of a number field that says how many copies to print. Not drawn; one or two words.
 copies-name = Copies
+
+# Name of a combo box that says which font to write in. Not drawn; one or two words.
+font-name = Font
 
 # Name of a level indicator that shows how much of the disk is used. Not drawn; one to three words.
 disk-name = Disk space

@@ -32,6 +32,9 @@ status-bar-name = Status
 # Not drawn; the title and one or two words.
 tab-edited = { $title }, edited
 
+# Accessibility name of the × on a tab, and of the action a screen reader lists for the tab. Not drawn; two or three words.
+close-tab = Close tab
+
 ## Dialog buttons
 
 # Dialog button: accept and close the dialog. Appears at the bottom of a dialog; up to 10 characters.
