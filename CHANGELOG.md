@@ -34,6 +34,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
   calendar, first weekday and digits of the user's region, with the keys of each system and turned right to left. The title
   gives way to a choice of the month and a field for the year. `c.day`, `c.setDay` and `c.setDays` read and set it, always
   as Gregorian dates.
+- **Date and time fields.** `v.date` is a field with a day in it, whose calendar opens under it, and `v.time` one with
+  hours and minutes on the 12- or 24-hour clock of the region. Both are typed and stepped part by part, in the order,
+  digits and calendar of the format locale; `Controls` reads and sets the day or `ClockTime`. The gallery shows them and
+  the calendar beside the system's own (spec 020 T29 to T31).
 - **The first style of a window is about three times faster**: rules for other states and parts of a control are turned
   away before they are read, so the controls gallery's first frame spends 3.5 ms on style instead of 11.
 - **A dialog's default button** (spec 020 R73): `c.setDefault(dialog, to: button)`, or `ui.setDefault(overlay, to: button)`,
