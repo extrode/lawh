@@ -45,6 +45,9 @@ the time `T` in seconds since the window opened; `focus in`/`focus out` the wind
 and focus come only after `wantTicks(on: true)` (off by default, so a program that draws per event does not draw
 for time passing); a script's `wait:` and `focus:` give them either way.
 
+`Platform.fake(events, recordDraws: false)` skips building and recording draw, clip and present lines.
+Events, shaping, accessibility and other platform calls are unchanged; presents still count as frames.
+
 Calls with no stand-in host protocol, kept in memory with no window (fake, scripted, snapshot, stdio); the fake and
 scripted backends record each as a line in `calls`:
 
@@ -74,7 +77,8 @@ module because on Bayān v0.5.2 `@link(os: .macos)` only drops the link flag, so
 Linux. A demo parses its command line with `PlatformOptions` (`src/kit/platform/options.byn`) and opens the backend
 with `NativePlatform.open` (`src/kit/platform/macos/native.byn`): no arguments open a window
 (`NativePlatform.window`), `--snapshot <png> --keys k,…` renders off-screen and writes the last frame
-(`NativePlatform.snapshot`), `--stdio` uses the stand-in host.
+(`NativePlatform.snapshot`). `--snapshot-scale 1|2|3` sets pixels per point without changing the point size;
+without it the snapshot uses the display scale. `--stdio` uses the stand-in host.
 
 | Call | Native implementation |
 |---|---|
