@@ -61,7 +61,8 @@ Inputs:
   `Bidi.resolvePath`: a left-to-right paragraph whose parts between `/` and `\` are each resolved alone, by their first
   strong character, as UAX #9 HL4 allows; the same as isolating each part, with no marks in the text. So Arabic
   names next to each other keep the path's order. Shaping, caret stops, clicks, selection and arrows all use it; a word
-  move goes as in left-to-right text. The field's place stays its `direction`'s. Fields only, not areas (Midad's ask).
+  arrow goes the way it points in every part. The line starts at the start edge of the field's `direction`, whatever its
+  names: at the right in an RTL window, at the left with `direction: ltr`. Fields only, not areas (Midad's ask).
 
 - **R2 — Logical `start`/`end` alignment per paragraph.**
   In a field or area, `text-align: start` (default) aligns each paragraph to the left when its resolved `baseLevel` is even (0) and to the right when odd (1). `text-align: end` aligns to the opposite edge. `left`/`right`/`center` stay physical.
