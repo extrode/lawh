@@ -63,6 +63,11 @@ scripted backends record each as a line in `calls`:
 | `pastedFiles()` → paths | `pasted-files` | `readObjectsForClasses: @[NSURL] options: @{NSPasteboardURLReadingFileURLsOnlyKey: @YES}`, each URL's `path` |
 | `clipboardHasFiles()` → bool | (not recorded) | `canReadObjectForClasses:options:` as above; reads no item |
 | `clipboardChanges()` → count | (not recorded) | `changeCount`; the fake counts its own general-clipboard writes |
+| `clipboardHasImage()` → bool | (not recorded) | false when `clipboardHasFiles`; else `availableTypeFromArray:` of `public.png`, `public.tiff`; reads no data |
+| `pastedImage()` → PNG bytes | `pasted-image` | `dataForType:` `public.png`, else `public.tiff` encoded by ImageIO ("Images") |
+| `copyImage(png)` → bool | `copy-image <byte count>` | `clearContents`, `setData:forType:` `public.png` |
+| `wantImageDrops(on)` | (not recorded) | `registerForDraggedTypes:` with or without `public.png` and `public.tiff` |
+| `droppedImage()` → PNG bytes, once | `dropped-image` | the `NSData` the drop kept on the content view |
 | `setPointer(shape)` | `pointer arrow\|text\|hidden` | `NSCursor arrowCursor`/`IBeamCursor` `set`; `hidden` is `setHiddenUntilMouseMoves:YES` |
 | `setTextCaret(rect)` | none (`textCaret`) | kept on `LawhInputView`, whose `firstRectForCharacterRange:actualRange:` answers it on screen: where candidates and accents open |
 | `endComposing()` | `endComposing` | `-[NSTextInputContext discardMarkedText]`, and the input view emptied |
@@ -119,6 +124,27 @@ checks the backend against the stand-in host: equal shaping, and snapshot pixels
   `drag exit`, `drag end <op>`; calls `begin-drag <ops> <hex payload or -> <hex path>…` and `accept-drag <op>`.
   Needs a screen to check: the drag image, Finder taking the files, the session's operation, a drop from Finder and
   an in-app drag between two grids (whether the app gets turns during its own session).
+
+### Images
+
+An app pastes a screenshot or takes a picture dragged from a browser as the bytes of a PNG file (asked by Midad).
+
+- **One format out.** A PNG is given as it is. A TIFF, which AppKit apps and screenshots put on the pasteboard, is
+  encoded by ImageIO (`CGImageSource` to `CGImageDestination`), its largest picture when it holds several.
+  `NSBitmapImageRep` was not used: it decodes before its size can be asked.
+- **Limits** (`PlatformImage`): 64 MB of PNG and 64 megapixels, a TIFF of 256 MB. The size is read from the header, so a
+  picture that claims more is refused undecoded. Past a limit, or unreadable, gives empty bytes.
+- **Read only when asked.** `clipboardHasImage` asks for the types alone, and no focus or wake reads the pasteboard. A
+  TIFF is encoded in `pastedImage` or `droppedImage`, on the caller's thread.
+- **Files win.** Finder's copy of a file carries its icon as a picture, so a clipboard or a drag with files is no image.
+- **Drops are asked for** (`wantImageDrops`): a program that knows only files would otherwise be offered drags whose
+  `files()` is empty. The event has `image`; the bytes stay out of the event line. `performDragOperation:` keeps the
+  pasteboard's `NSData` on the view when the drop is accepted, since the source may take its data back afterwards;
+  `droppedImage` takes it, and the next drag's enter lets go of one left unread.
+- **Headless**: `drag-enter:XxY@image:<hex PNG>`, or an event line ending `image[ <hex PNG>]`. For the clipboard a test
+  calls `copyImage`.
+- **Not covered**: a picture a source only promises as a file (`NSFilePromiseReceiver`) or gives in another type alone
+  (JPEG, HEIC, PDF). Needs a screen to check: a real screenshot pasted, and a picture dragged from a browser.
 
 ### Menu bar (spec 011 R20)
 

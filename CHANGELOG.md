@@ -26,6 +26,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - `platform.userFormats()` writes dates, times, numbers, amounts, lists and "3 days ago" as the user's Mac does: their
   region, calendar and 12- or 24-hour clock, in your app's language. It follows System Settings while the app runs
   (asked by Midad).
+- Images from the clipboard, as PNG: `platform.clipboardHasImage()`, `platform.pastedImage()` and `platform.copyImage(png)`.
+  A screenshot copied as TIFF is converted; past 64 MB or 64 megapixels nothing is given (asked by Midad).
+- Images dragged from other apps: after `platform.wantImageDrops(on: true)` drag events say `image`, and
+  `platform.droppedImage()` gives the dropped PNG. Script step: `drag-enter:XxY@image:<hex PNG>` (asked by Midad).
 
 ### Changed
 - Grid and table column headers show hover and pressed states in light, dark and high contrast (asked by Dalil).
