@@ -47,7 +47,7 @@ where there is no native host; `formats()`, the fake's table, stays as it was.
   wall clock and not a moment. Numbers: CFNumberFormatter, decimal text by way of NSDecimalNumber, not a double. Relative
   times: NSRelativeDateTimeFormatter. Lists: ICU's `ulistfmt` (`libicucore`), as NSListFormatter has no "or".
 - Formatters are kept per tag (64 at most, then made again) and shared by all a host gives. Each call reads the settings again
-  (cached by CFPreferences) and drops the formatters only when one changed.
+  (cached by CFPreferences) and drops the formatters only when one changed. Closing the host releases them.
 
 ## Tech / dependencies
 
