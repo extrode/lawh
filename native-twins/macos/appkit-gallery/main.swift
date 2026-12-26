@@ -243,6 +243,10 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         copiesArrows.action = #selector(NSTextField.takeIntegerValueFrom(_:))
         let copiesLine = NSStackView(views: [copies, copiesArrows])
         copiesLine.spacing = 4
+        let font = NSComboBox()
+        font.addItems(withObjectValues: ["Courier", "Menlo", "Monaco"])
+        font.stringValue = "Menlo"
+        font.setAccessibilityLabel(c.t("font-name"))
         let disk = NSLevelIndicator()
         disk.levelIndicatorStyle = .continuousCapacity
         disk.maxValue = 100
@@ -277,7 +281,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         alarm.datePickerElements = .hourMinute
         alarm.dateValue = Calendar.current.date(bySettingHour: 17, minute: 41, second: 0, of: day.dateValue)!
         alarm.setAccessibilityLabel(c.t("alarm-name"))
-        let options = column("section-options", [previewLine, theme, style, paper, panes, zoom, copiesLine, disk, day, due, alarm, moreLine, inside])
+        let options = column("section-options", [previewLine, theme, style, paper, panes, zoom, copiesLine, font, disk, day, due, alarm, moreLine, inside])
 
         let sections = NSStackView(views: [text, choices, media, collections, feedback, overlays, options])
         sections.orientation = .vertical

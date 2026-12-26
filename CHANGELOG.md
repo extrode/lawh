@@ -50,6 +50,11 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - **Disclosures** (spec 020 R76, R77): `v.beginDisclosure(title, for:, shown:)` and `v.endDisclosure(part)` hide what is
   seldom needed under a title. A click on it, Space and the arrows open and shut it (Return too on Windows). Shut, what is
   inside keeps its state. `c.isOpen` and `c.setOpen` read and set it; on `Ui`, `ui.disclosure`, `ui.isOpen`, `ui.setOpen`.
+- **Combo boxes** (spec 020 R59 to R61): `v.combo(name, from: items, for:, submit:)` is a text field with a list of likely
+  answers, which ↓ (F4 too on Windows) and its button open. Its value is the text, `c.text(combo.field)`; the list shows the
+  items as given, at most ten high, and highlights the first that starts with the text. `c.setItems` gives others and
+  `c.openItems` shows them, to suggest as the user types; on `Ui`, `ui.comboBox`, `ui.setItems` and `ui.openItems`. Assistive
+  apps get `menu` and `confirm` (`AxActs.confirm`), as AXShowMenu and AXConfirm.
 - **Sheets** (spec 020 R70 to R75): `v.beginSheet(name, for:)` and `v.endSheet(sheet, by: words, for:)` make a dialog for a
   short task of the window, below its title bar, with Cancel and the default button in the order of the user's system. It
   opens with the first field focused and its text selected, and in a low window its middle scrolls while the buttons stay. On
@@ -74,7 +79,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - **Assistive apps can press things** on macOS (spec 020 R17): buttons, checkboxes, menu items, switches,
   segments, radio buttons and tabs take AXPress and do what a click does. A control the app draws says what it takes with
   `setAccess(node, to: AxCaps { acts: AxActs { step: true, value: true }, spoken: "50%" })` and gets each act as an `ax`
-  event (`press`, `increment`, `decrement`, `menu`, `value` with the text); `spoken` is the value as it is said. `Role`
+  event (`press`, `increment`, `decrement`, `menu`, `confirm`, `value` with the text); `spoken` is the value as it is said. `Role`
   gains `popupButton`, `menuButton`, `stepper`, `searchField`, `dateField`, `disclosure`, `level` and `popover`.
 - Drawn menus taller than their room scroll (spec 020 R12): by the wheel, by the keys that move the highlight, and while the
   pointer rests on the first or last item in view. An app does nothing for it.

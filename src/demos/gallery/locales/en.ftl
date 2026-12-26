@@ -189,6 +189,9 @@ zoom-name = Zoom
 # Name of a number field that says how many copies to print. Not drawn; one or two words.
 copies-name = Copies
 
+# Name of a combo box that says which font to write in. Not drawn; one or two words.
+font-name = Font
+
 # Name of a level indicator that shows how much of the disk is used. Not drawn; one to three words.
 disk-name = Disk space
 

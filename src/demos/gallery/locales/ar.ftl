@@ -67,6 +67,7 @@ status-ready = جاهز
 status-event = آخر حدث: { $event }
 zoom-name = التكبير
 copies-name = عدد النسخ
+font-name = الخط
 disk-name = مساحة القرص
 more-options = خيارات متقدمة
 hidden-files = إظهار الملفات المخفية
