@@ -11,6 +11,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-12-26
+
+What Midad and Dalil asked for since 0.4.0, and less memory on macOS. Nothing in the API breaks.
+
 ### Added
 - `ui.setIconLabelLines(grid, to: 2, by: width)` puts icon-view names on two lines, wider than the picture if you like. A
   name too long for both is cut in the middle of the second, so its ending still shows (asked by Dalil).
