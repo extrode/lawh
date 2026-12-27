@@ -377,7 +377,9 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 - R24a **Hidden bytes** (asked by Midad). A `.hidden` mark's bytes are not drawn and take no room: the line is laid, its
   bidi levels resolved and its rows wrapped as if they were not in it. Copy, edits, the selection and AX see them (L048,
   L052). A caret move passes them in one step; Backspace and Delete, by letter or by
-  word, delete the visible neighbor and leave the range; one inside what is deleted goes whole, never in part. The app shows them
+  word, delete the visible neighbor and leave the range; one inside what is deleted goes whole, never in part. When the marks
+  of a line they touch are not known (it is out of view), the view asks for them in the next frame, posts the key and those
+  after it again, and deletes then. The app shows them
   on the caret's line by leaving the mark out and calling `decorationsChanged`. A line over 64 KB shows its
   bytes, and draws no ghost or inlay.
 - R25 **Selection, caret, current line.** Selection fill (focused and unfocused colors), caret (width, color,

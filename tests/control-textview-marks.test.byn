@@ -42,6 +42,16 @@ const u32 tvmMatch = 0xffe58fff
 const u32 tvmCurrent = 0xffb340ff
 const u32 tvmDanger = 0xc42b2bff
 
+/// Takes no command and counts those it is asked for.
+struct TvmCommands : ITextViewCommands {
+    i64 asked = 0
+
+    bool command(ref this, NodeId view, as string name) uses alloc {
+        asked += 1
+        return false
+    }
+}
+
 /// A text view in a 400 by 300 window with its source, marks and shaper.
 struct TvmApp {
     Ui ui
@@ -50,7 +60,7 @@ struct TvmApp {
     FakeTextSource source
     TvmDecorations deco = TvmDecorations {}
     FakeTextShaper shaper = FakeTextShaper { unit: 8.0 }
-    TextNoCommands app = TextNoCommands {}
+    TvmCommands app = TvmCommands {}
     /// The control events the view posted, as "key x".
     List<string> heard = List<string>()
     /// The `y` of its `inlayClick` events, each with a space.
@@ -141,6 +151,24 @@ struct TvmApp {
 
     void key(ref this, string chord) uses alloc, console, suspend, fs {
         send(PlatformEvent { kind: .key, key: chord })
+    }
+
+    /// `key` as an app's loop runs it: the events the view posts are handled too, a frame after each.
+    void loop(ref this, string chord) uses alloc, console, suspend, fs {
+        p.post(PlatformEvent { kind: .key, key: chord })
+        pump()
+    }
+
+    /// Handles what is posted, a frame after each event; none when `lazy`.
+    void pump(ref this, bool lazy = false) uses alloc, console, suspend, fs {
+        while true {
+            let e = p.nextEvent()
+            break if e.kind == .quit
+            let v = source.version
+            let _ = control.uiHandle(ref ui, from: e, to: ref p, through: ref source, by: ref shaper, as: ref app)
+            ui.textChanged(view, by: source.changes.span) if source.version != v
+            frame() if !lazy
+        }
     }
 
     void press(ref this, at f64 x, by f64 y) uses alloc, console, suspend, fs {
@@ -945,4 +973,94 @@ test "018 R24: a click tells two inlays at one offset apart by their marks' ids"
     a.press(at: 60.0, by: 10.0)
     a.press(at: 100.0, by: 10.0)
     assert a.ids == "7 9 "
+}
+
+/// A line with a link and a pair of hidden marks between twice 60 lines, `at` to `head` in it selected, and the view
+/// scrolled away from it.
+TvmApp tvmAway(i64 at, until i64 head) uses alloc, console, suspend, fs {
+    var s = ""
+    for i in 0..60 {
+        s = $"{s}line {i % 10}\n"
+    }
+    var a = TvmApp.make($"{s}[text](http://x.com) _b_ z\n{s}")
+    let o = i64(420)
+    a.hide(o, until: o + 1)
+    a.hide(o + 5, until: o + 20)
+    a.hide(o + 21, until: o + 22)
+    a.hide(o + 23, until: o + 24)
+    a.frame()
+    a.choose(o + at, to: o + head)
+    a.ui.scrollTo(a.view, at: 0, as: .top)
+    a.frame()
+    a.ui.decorationsChanged(a.view)
+    a.frame()
+    return a
+}
+
+/// The text the 60 lines before and after stand around.
+string tvmOwn(string text) uses alloc {
+    let b = text.bytes
+    var own = List<u8>()
+    for i in 420..(b.length - 420) {
+        own.append(b[i])
+    }
+    return Utf8.tryDecode(own.span) ?? panic("cut in a letter")
+}
+
+test "018 L4: a delete out of view asks for its lines' marks first, and splits no hidden range" {
+    let cases = [
+        TvmDelete { at: 20, key: "alt-backspace", left: "[](http://x.com) _b_ z\n" },
+        TvmDelete { at: 1, key: "alt-delete", left: "[](http://x.com) _b_ z\n" },
+        TvmDelete { at: 21, key: "alt-backspace", left: "[_b_ z\n" },
+        TvmDelete { at: 20, key: "backspace", left: "[tex](http://x.com) _b_ z\n" },
+        TvmDelete { at: 20, key: "ctrl-backspace", left: "[tex](http://x.com) _b_ z\n" },
+        TvmDelete { at: 5, key: "delete", left: "[text](http://x.com)_b_ z\n" },
+        TvmDelete { at: 20, key: "ctrl-t", left: "[tex ](http://x.com)t_b_ z\n" },
+        // Into the line from the next one's start, and by a letter into its break.
+        TvmDelete { at: 27, key: "backspace", left: "[text](http://x.com) _b_ z" },
+    ]
+    for q in cases {
+        var a = tvmAway(q.at, until: q.at)
+        a.loop(q.key)
+        assert tvmOwn(a.source.text()) == q.left
+        assert a.source.version == 2 && a.app.asked == 1
+    }
+}
+
+test "018 L4: a word delete that reaches another line out of view asks for that one too" {
+    var a = tvmAway(27, until: 27)
+    // The line's last word is hidden.
+    a.deco.found.append(TextMark { start: 445, until: 446, kind: .hidden, look: -1 })
+    a.ui.decorationsChanged(a.view)
+    a.frame()
+    a.loop("alt-backspace")
+    assert tvmOwn(a.source.text()) == "[text](http://x.com) _"
+}
+
+test "018 L4: a selection out of view that ends in hidden bytes takes the whole range" {
+    var a = tvmAway(3, until: 10)
+    a.loop("backspace")
+    assert tvmOwn(a.source.text()) == "[te _b_ z\n"
+}
+
+test "018 L4: keys behind a waiting delete keep their order" {
+    var a = tvmAway(20, until: 20)
+    a.p.post(PlatformEvent { kind: .key, key: "backspace" })
+    a.p.post(PlatformEvent { kind: .text, text: "u" })
+    a.p.post(PlatformEvent { kind: .text, text: "v" })
+    // No frame between them.
+    a.pump(lazy: true)
+    assert a.source.version == 1
+    a.frame()
+    a.pump()
+    assert tvmOwn(a.source.text()) == "[texuv](http://x.com) _b_ z\n"
+}
+
+test "018 L4: a frame with no marks to ask for lets a delete out of view go at once" {
+    var a = TvmApp.make("one\ntwo\n")
+    a.plain()
+    a.ui.focus(a.view, by: true)
+    a.p.post(PlatformEvent { kind: .key, key: "delete" })
+    a.pump(lazy: true)
+    assert a.source.text() == "ne\ntwo\n"
 }
