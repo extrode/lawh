@@ -75,7 +75,7 @@ struct UiText {
     u32 cut = 0
     bool cutShaped = false
     bool cutOn = false
-    i32 cutWidth = -1
+    f64 cutWidth = -1.0
     string shown = ""
     /// Device pixels its glyph runs are placed right of its content box: a single-line field's row scrolled
     /// horizontally to its caret (`UiField.shift`).
@@ -2565,7 +2565,7 @@ public struct Ui {
         let box = pipeline.layout.contentBox(ref table, for: node)
         let para = texts[t].paragraph
         let wide = measurer.measure(para, for: Probe { inline: 0.0, mode: .minContent }).inline
-        let tall = measurer.measure(para, for: Probe { inline: f64(box.w), mode: .definite }).block
+        let tall = measurer.measure(para, for: Probe { inline: pipeline.layout.contentRoom(node), mode: .definite }).block
         return UiTextFit { width: wide / k, height: tall / k, boxWidth: f64(box.w) / k, boxHeight: f64(box.h) / k }
     }
 
@@ -2744,6 +2744,9 @@ public struct Ui {
             uiTextBarAsked(ref this, at: t, by: barAt(textViews[t].inlineBar), to: left < 0.0 ? 0.0 : left)
             uiTextBarAsked(ref this, at: t, by: barAt(textViews[t].blockBar), to: y < 0.0 ? 0.0 : y)
         }
+        // A caret reveal queued by the focus gives way to the app's place.
+        let f = fieldAt(view)
+        fields[f].reveal = false if f >= 0
         let v = viewAt(view)
         return if v < 0
         for i in 0..2 {
@@ -4024,7 +4027,10 @@ public struct Ui {
     /// Tells the field or area at `node`, if it is one, whether it has the keyboard.
     void focusField(ref this, NodeId node, to bool on) {
         let k = fieldAt(node)
-        fields[k].field.focused = on && !windowOut if k >= 0
+        if k >= 0 {
+            fields[k].reveal = on && !uiSame(focused, as: node)
+            fields[k].field.focused = on && !windowOut
+        }
         // A focused text view has a caret: at 0 until a click or a move places it elsewhere.
         let t = textViewAt(node)
         if on && t >= 0 && textViews[t].ed.selections.items.length == 0 {
@@ -4114,6 +4120,8 @@ public struct Ui {
     bool editPointer(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
         let j = fieldAt(n)
         return false if j < 0
+        // The press puts the caret where it is seen already.
+        fields[j].reveal = false
         let k = pipeline.layout.factor
         var i64 line = 0
         var x = f64(pipeline.layout.contentBox(ref table, for: n).x) / k
@@ -5721,6 +5729,10 @@ public struct Ui {
         let viewport = bars[b].viewport
         return changed if viewport <= 0.0
         fields[k].field.pageLines = uiListPage(viewport, by: lh)
+        if fields[k].reveal {
+            fields[k].reveal = false
+            follow(k)
+        }
         let n = fields[k].field.layout.lineCount
         let visible = uiListVisible(viewport, by: lh) + 2 * uiListOverscan
         let want = visible < n ? visible : n
@@ -5905,6 +5917,9 @@ public struct Ui {
             // A grid's bar scrolls under an open cell editor, which keeps focus.
             let k = uiGridOfEditor(ref this, by: focused)
             focus(owner, by: false) if k < 0 || grids[k].id != owner
+            // A press on a bar scrolls; the focus it gives must not move a text area to its caret.
+            let field = fieldAt(owner)
+            fields[field].reveal = false if field >= 0
             let pos = along(b, at: e)
             if uiSame(hit, as: bars[b].thumb) {
                 dragging = b
@@ -6014,6 +6029,46 @@ public struct Ui {
             uiGridContext(ref this, at: k, from: e, to: ref p)
         }
         return true
+    }
+
+    /// Ends the pointer's press or drag without its action, for a host whose release was lost (a terminal's mouse
+    /// reporting stopped, a system gesture took the pointer): no button is pressed, no text moved, no switch turned,
+    /// and later moves drag nothing. What a drag already did stays: the selection, the scroll offset, a divider's or a
+    /// column's place (its `columnResize` is not posted). A canvas that had the press gets no `up`. Posts nothing.
+    public void cancelPointer(ref this) uses alloc {
+        uiGridPressCancel(ref this)
+        for k in 0..grids.length {
+            grids[k].edit.renameDue = -1.0
+        }
+        uiGridHeadCancel(ref this, at: gridHead) if gridHead >= 0
+        gridResize = -1
+        uiToggleCancel(ref this)
+        tabDrag = null
+        canvasHeld = null
+        if dragging >= 0 {
+            setFlag(.pressed, for: bars[dragging].id, to: false)
+            dragging = -1
+        }
+        if splitDrag >= 0 {
+            setFlag(.pressed, for: splits[splitDrag].divider, to: false)
+            splits[splitDrag].dragging = false
+            splitDrag = -1
+        }
+        if let n = editing {
+            let k = fieldAt(n)
+            fields[k].field.cancelPress() if k >= 0
+            editing = null
+        }
+        if let n = armed {
+            setFlag(.pressed, for: n, to: false)
+            armed = null
+        }
+        for k in 0..textViews.length {
+            textViews[k].ed.selections.release()
+            textViews[k].gutterLine = -1
+            textViews[k].scroll.pulling = false
+            textViews[k].scroll.held = 0.0
+        }
     }
 
     /// Letting go over the control the press armed performs it; anywhere else cancels it.
@@ -6985,7 +7040,7 @@ public struct Ui {
             texts[i].ellipsis = ellipsis
             texts[i].nowrap = nowrap
             pipeline.renderer.setContained(ref table, for: texts[i].id, to: nowrap && !ellipsis && !texts[i].row) catch {}
-            texts[i].cutWidth = -1
+            texts[i].cutWidth = -1.0
             texts[i].cutOn = false
             texts[i].changed = false
             texts[i].unplaced = true
@@ -7144,15 +7199,15 @@ public struct Ui {
     void cutMiddles(ref this, through ref Platform p) uses alloc, console, suspend {
         for i in 0..texts.length {
             continue if !texts[i].shaped || (texts[i].truncate ?? Truncation.none) != .middle
-            let box = pipeline.layout.contentBox(ref table, for: texts[i].id)
-            continue if box.w == texts[i].cutWidth
-            texts[i].cutWidth = box.w
+            let room = pipeline.layout.contentRoom(texts[i].id)
+            continue if room == texts[i].cutWidth
+            texts[i].cutWidth = room
             texts[i].unplaced = true
             let h = texts[i].paragraph
             let full = measurer.measure(h, for: Probe { inline: 0.0, mode: .maxContent }).inline
             let ell = measurer.measure(h, for: Probe { inline: 0.0, mode: .minContent }).inline
             texts[i].cutOn = false
-            continue if full <= f64(box.w) + 1.0
+            continue if full <= room + 0.0001
             let bytes = texts[i].content.bytes
             var adv = List<f64>()
             var starts = List<bool>()
@@ -7179,7 +7234,7 @@ public struct Ui {
             run.stops.append(bytes.length)
             run.widths.append(w)
             run.width = w
-            if let c = GridPainter.middleCut(run, for: f64(box.w) - ell) {
+            if let c = GridPainter.middleCut(run, for: room - ell) {
                 var sb = StrBuf(capacity: bytes.length + 3)
                 sb.append(texts[i].content[0..run.stops[c.head]])
                 sb.append("\u{2026}")
@@ -7214,20 +7269,22 @@ public struct Ui {
             texts[i].unplaced = false
             var at = pipeline.layout.contentBox(ref table, for: id)
             at.x += texts[i].shift
+            let room = pipeline.layout.contentRoom(id)
             let h = texts[i].cutOn ? texts[i].cut : texts[i].paragraph
             let ink = pipeline.styler.computed(id).text.color
             let styled = texts[i].spans.length > 0 && !texts[i].row
             if styled || texts[i].spanPlaced {
                 var bands = List<RectPrim>()
                 let runs = measurer.placeStyled(ref bands, for: h, at: at, as: ink,
-                                                by: texts[i].cutOn ? texts[i].cutSpans.span : texts[i].spans.span)
+                                                by: texts[i].cutOn ? texts[i].cutSpans.span : texts[i].spans.span,
+                                                until: room)
                 texts[i].spanPlaced = styled
                 pipeline.renderer.setRects(ref table, for: id, to: move bands) catch {}
                 pipeline.renderer.setRuns(ref table, for: id, to: move runs) catch {}
                 texts[i].ink = ink
                 continue
             }
-            pipeline.setRuns(ref table, for: id, to: measurer.place(h, at: at, as: ink))
+            pipeline.setRuns(ref table, for: id, to: measurer.place(h, at: at, as: ink, until: room))
         }
     }
 
