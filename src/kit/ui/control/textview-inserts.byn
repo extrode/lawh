@@ -7,6 +7,10 @@ import kit.ui.text
 // out before the bidi levels are resolved, and every offset of the layout is then put back in the source's: so a hidden
 // `**` cannot turn an Arabic line, and between two clusters of a laid line there may be bytes that no cluster holds.
 //
+// A style whose look has another font (`TextTokenLook.shapes`) changes the layout too (plan 025 L3), so its ranges travel
+// the same way as `fonts`. A line is shaped in one run per font: letters do not join across a change of font, as in
+// CoreText and browsers. Colors, backgrounds and lines through or under the text never cut a run.
+//
 // The marks are asked after a line is laid (`TextMarks.refresh`, once per line). `UiTextView.placeInserts` gives them to
 // the viewport and the selections and drops the lines laid otherwise; the same frame lays those again.
 //
@@ -29,12 +33,32 @@ struct TextInlayHit {
     i64 id = 0
 }
 
-/// Hidden ranges (sorted, apart) and inline texts (by offset): the window's in the text's offsets, or one line's from its start.
+/// A range of text in a font of its own: `font` as `uiFont` writes it, `size` in points.
+struct TextFontRun {
+    i64 start
+    i64 until
+    string font
+    f64 size
+}
+
+/// Hidden ranges (sorted, apart), fonts (likewise) and inline texts (by offset): the window's in the text's offsets, or one line's from its start.
 struct TextInserts {
     List<TextMarkRun> hides = List<TextMarkRun>()
     List<TextInlay> inlays = List<TextInlay>()
+    List<TextFontRun> fonts = List<TextFontRun>()
 
-    bool isEmpty => hides.length == 0 && inlays.length == 0
+    bool isEmpty => hides.length == 0 && inlays.length == 0 && fonts.length == 0
+
+    /// Gives `[start, until)` a font; ranges come sorted and apart. Neighbors in one font are one range, so letters join.
+    void addFont(ref this, from i64 start, until i64 end, as string font, at f64 size) uses alloc {
+        return if start >= end
+        let last = fonts.length - 1
+        if last >= 0 && fonts[last].until == start && fonts[last].size == size && fonts[last].font == font {
+            fonts[last].until = end
+            return
+        }
+        fonts.append(TextFontRun { start: start, until: end, font: font, size: size })
+    }
 
     /// Hides `[start, until)`; ranges come sorted.
     void hide(ref this, from i64 start, until i64 end) uses alloc {
@@ -62,22 +86,30 @@ struct TextInserts {
             continue if q.at < start || q.at > end
             made.inlays.append(TextInlay { at: q.at - start, look: q.look, ghost: q.ghost, text: q.text, source: q.source, id: q.id })
         }
+        for f in fonts {
+            continue if f.until <= start
+            break if f.start >= end
+            made.addFont(from: (f.start > start ? f.start : start) - start, until: (f.until < end ? f.until : end) - start, as: f.font, at: f.size)
+        }
         return made
     }
 
     /// Whether a line is laid the same with `other`.
     bool matches(TextInserts other) {
-        return false if hides.length != other.hides.length || inlays.length != other.inlays.length
+        return false if hides.length != other.hides.length || inlays.length != other.inlays.length || fonts.length != other.fonts.length
         for i in 0..hides.length {
             return false if hides[i].start != other.hides[i].start || hides[i].until != other.hides[i].until
         }
         for i in 0..inlays.length {
             return false if inlays[i].at != other.inlays[i].at || inlays[i].ghost != other.inlays[i].ghost || inlays[i].text != other.inlays[i].text
         }
+        for i in 0..fonts.length {
+            return false if fonts[i].start != other.fonts[i].start || fonts[i].until != other.fonts[i].until || fonts[i].size != other.fonts[i].size || fonts[i].font != other.fonts[i].font
+        }
         return true
     }
 
-    TextInserts copied() uses alloc => TextInserts { hides: hides.copy(), inlays: inlays.copy() }
+    TextInserts copied() uses alloc => TextInserts { hides: hides.copy(), inlays: inlays.copy(), fonts: fonts.copy() }
 
     /// `p` out of a hidden range: to its end from its start or inside it, going forward; to its start from its end or
     /// inside it, going back.
@@ -155,18 +187,25 @@ struct TextShown {
     }
 }
 
-/// Lays lines with hidden bytes and inline texts.
+/// Lays lines with hidden bytes, inline texts and styles in other fonts.
 struct TextInsertLayout {
     /// `TextSelections.lay` with `marks` (from the line's start).
     static LaidLine lay(ReadOnlySpan<u8> bytes, at i64 start, as BidiBase base, from ReadOnlySpan<BidiIsolate> isolates, by f64 size, for i64 tabs, through dyn ref ITextShaper shaper, to TextInserts marks, string family = "") uses alloc, console, suspend {
         let none = List<TextInlineBox>()
-        return TextSelections.layBoxed(bytes, at: start, as: base, from: isolates, by: size, for: tabs, through: shaper, to: none.span, family: family) if marks.isEmpty
+        if marks.hides.length == 0 && marks.inlays.length == 0 {
+            return TextSelections.layBoxed(bytes, at: start, as: base, from: isolates, by: size, for: tabs, through: shaper, to: none.span, with: marks.fonts.span, family: family)
+        }
         let cut = TextShown.make(bytes, by: marks.hides.span)
         var apart = List<BidiIsolate>()
         for g in isolates {
             let a = cut.shown(g.start)
             let b = cut.shown(g.until)
             apart.append(BidiIsolate { start: a, until: b, base: g.base }) if a < b
+        }
+        // Two parts in one font with only hidden bytes between them are one run.
+        var faces = TextInserts {}
+        for f in marks.fonts {
+            faces.addFont(from: cut.shown(f.start), until: cut.shown(f.until), as: f.font, at: f.size)
         }
         var boxes = List<TextInlineBox>()
         var glyphs = List<LaidGlyph>()
@@ -178,7 +217,7 @@ struct TextInsertLayout {
                 glyphs.append(LaidGlyph { font: g.font, glyph: g.glyph, x: g.x + pad, dx: g.dx, dy: g.dy, cluster: k })
             }
         }
-        var made = TextSelections.layBoxed(cut.bytes.span, at: 0, as: base, from: apart.span, by: size, for: tabs, through: shaper, to: boxes.span, family: family)
+        var made = TextSelections.layBoxed(cut.bytes.span, at: 0, as: base, from: apart.span, by: size, for: tabs, through: shaper, to: boxes.span, with: faces.fonts.span, family: family)
         for i in 0..made.clusters.length {
             made.clusters[i].start = start + cut.back(made.clusters[i].start, ends: false)
             made.clusters[i].until = start + cut.back(made.clusters[i].until, ends: true)
@@ -224,7 +263,8 @@ struct TextInsertLayout {
         }
         let apart = List<BidiIsolate>()
         let none = List<TextInlineBox>()
-        return TextSelections.layBoxed(bytes.span, at: 0, as: BidiBase.detect, from: apart.span, by: size, for: tabs, through: shaper, to: none.span, family: family)
+        let faces = List<TextFontRun>()
+        return TextSelections.layBoxed(bytes.span, at: 0, as: BidiBase.detect, from: apart.span, by: size, for: tabs, through: shaper, to: none.span, with: faces.span, family: family)
     }
 
     /// The line breaks in `text`: the rows a ghost text takes under its line.
