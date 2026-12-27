@@ -16,6 +16,9 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 Small, clear, and could be picked up without a design decision.
 
+- 2026-12-27 a wrapped `textView(as: .area)` (and maybe `textArea`) judges overflow at the width beside its bar: text
+  that fits only at full width keeps the bar, or not, by history (ask L25; `uiTextBars` in `textview-scroll.byn`).
+  Decide overflow at full width when wrapping; test five rows of exactly 10 cells in a 10 by 5 window.
 - 2026-12-26 platform-bug sweep (`~/research/2026-12-26-lawh-platform-bugs/README.md`), check our code: a window
   closed with IME marked text still live (winit #4626 aborts); timers during menu tracking and under App Nap; saves
   need `F_FULLFSYNC` to survive power loss (snippet only; also Midad). Read its §B before the Windows spec.

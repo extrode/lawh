@@ -109,6 +109,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   scrolling, edits and folds, and stays in place when long lines scroll sideways; Tab reaches the controls in blocks out
   of view and scrolls them in (asked by Midad).
 - `ITextViewSource.isolates` (none by default) lays parts of a text view's line out by themselves (`BidiIsolate`: a byte range and a direction): code, links or table cells in Arabic text, with no character added to the source (asked by Midad). `Bidi.resolveIsolated` does the same for a plain text.
+- `ui.setControlMetrics(ControlMetrics { … })` fits scroll bars to a coarse host such as a terminal: the shortest thumb, a
+  whole step for thumb and drag, a text view bar's width under the pointer, and room for a text area's bar beside its text
+  while it scrolls. The defaults change nothing (asked by Harf).
 - `ui.setGridDragDistance(grid, to: points)` changes how far a row or header must move before dragging (asked by Dalil).
 - `--snapshot-scale 1|2|3` and `NativePlatform.snapshot(…, scale: …)` set offscreen PNG density (asked by Dalil).
 - `Platform.fake(events, recordDraws: false)` skips building and recording drawing lines in tests (asked by Midad).
