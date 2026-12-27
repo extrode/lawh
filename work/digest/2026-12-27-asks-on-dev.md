@@ -41,7 +41,8 @@ Meanwhile: L4 starts. Note:
 
 ### 4. A visible but unchanging window keeps two drawing buffers. Free one (about 22 MB)?
 - [ ] Keep both (recommended: first redraw stays instant)
-- [ ] Free one after a few idle seconds
+- [x] Free one after a few idle seconds
+Answer: owner, in chat: "Assist Midad in this". Free the spare buffer; queued as the next job.
 Meanwhile: both kept. Note:
 
 ### 5. Spec 020 radio buttons: keep arrows in one Tab stop? (AppKit gives each radio its own Tab stop; arrows do nothing)
