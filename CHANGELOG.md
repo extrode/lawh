@@ -65,6 +65,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - A label wraps, or ends in "…", at the width it was measured at. Before, text up to a pixel too wide stayed on the
   line, and in a terminal, where a pixel is a cell, lost its last letter (asked by Harf).
 - Text on the last row is drawn when a row is one pixel high, as in a terminal (asked by Harf).
+- `textArea` scrolls to its caret when it takes the focus, not only at the first key (asked by Harf).
 
 ## [0.4.1] — 2026-12-26
 
