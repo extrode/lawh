@@ -129,10 +129,24 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `platform.droppedImage()` gives the dropped PNG. Script step: `drag-enter:XxY@image:<hex PNG>` (asked by Midad).
 
 ### Changed
+- **Shadows and glass** (decision 022): style sheets take `box-shadow` (several, with spread) and `backdrop-filter`
+  (`blur()`, `saturate()`). On macOS menus, popup lists, popovers, dialogs, sheets and tips are see-through over a blur of
+  the window, with a hairline and a shadow. Under Reduce Transparency they turn solid; under Increase Contrast they are
+  opaque with an edge. `--bg-menu`, `--glass-menu`, `--shadow-menu` and the like (`-popover`, `-sheet`) restyle them.
+- **More system materials**: `ui.setMaterial(node, to:)` also takes `.window`, `.underWindow`, `.content`, `.header`,
+  `.titleBar`, `.menu`, `.popover`, `.sheet` and `.hud`.
+- **Split views that collapse** (decision 022): `ui.setSplitLimits(split, to: SplitLimits { … })` gives the panes' least and
+  most lengths, which of them collapse when dragged past half their least length or by a double click on the line, and which
+  one keeps its length when the window is resized.
+- **Control sizes are AppKit's on macOS**: buttons, fields and rows are 24 points high, large ones 28, compact ones 20.
+  `--size-control` and the other size tokens change them in a look of your own.
+- **Grids on macOS look like the system's tables**: a 28 point header in small type with short dividers, rounded stripes
+  set in from the sides. `table::part(row)` and `table::part(header)` take a `block-size`; `ui.setHeaderHeight` sets one
+  grid's, and 0 keeps it as tall as a row.
 - **The default look on macOS is drawn as AppKit draws it**: its accent colors (all eight), gray borderless buttons,
-  popups, segments, check boxes and radios, no change under the pointer, a soft 3-point focus ring outside the control,
-  pane tabs as centered segments, `selectedContentBackgroundColor` for a focused list's row. An app's own CSS still
-  overrides all of it; control heights did not change. Measured in `docs/research/mac-look-audit-2026-12-27.md`.
+  popups, segments, check boxes and radios, no change under the pointer, a soft 3-point focus ring outside the control
+  or field, pane tabs as centered segments, `selectedContentBackgroundColor` for a focused list's row. An app's own CSS
+  still overrides all of it. Measured in `docs/research/mac-look-audit-2026-12-27.md`.
 - A style sheet can tell the macOS look with `@media (-lawh-platform: macos)`.
 - The calendar's arrow to the month before was drawn garbled; on macOS, scroll bars are a neutral gray and a level has the
   system's green, yellow and red.
@@ -152,7 +166,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - An idle window on macOS no longer keeps a little more memory with each wake: about 27 KB a minute at ten wakes a second
   (reported by Midad).
 - A hidden or minimized window on macOS keeps one drawing surface, not two: 22 MB less for a 1512 by 945 point window on a
-  Retina screen. A visible window keeps two, as before (asked by Midad).
+  Retina screen (asked by Midad).
+- A visible window on macOS that draws nothing for a tenth of a second counts one drawing surface as its memory, not two:
+  59 to 37 MB for a 1512 by 945 point window on a Retina screen. The other is left to macOS, which may take it when memory is
+  short; the next frame then draws it whole again (asked by Midad).
+- A label's shaped text is freed when the label goes (`Ui.remove`, `Ui.closeOverlay`). Before, about 7 KB
+  stayed for each label of 44 letters, so a menu or list opened again and again made the app grow. An app that shapes with
+  its own `PlatformMeasurer` gives a paragraph back with `measurer.release(handle)` (asked by Midad).
 - `serveCompute`: a job replaced or cancelled while its work runs always reports back, so `Task.isRunning` ends. Before, its
   report could be lost and the app waited for it for good (reported by Dalil).
 

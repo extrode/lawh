@@ -32,6 +32,8 @@ public struct Renderer {
     /// with the last (`setCompared`); 0 for the rest. Its last paint's strips are in `strips`.
     List<f64> compared = List<f64>()
     List<PaintStrips> strips = List<PaintStrips>()
+    /// Whether a chunk may hold a backdrop: until one does, no frame looks for them.
+    bool backdropsHeld = false
     /// Lists `render` has copied from paint inputs into chunks (an allocation count, spec 018 T2b): an unchanged list at
     /// the same opacity is kept, a changed one at opacity 1 is moved, so only a faded one is copied.
     public i64 listCopies = 0
@@ -139,8 +141,10 @@ public struct Renderer {
             || input.clips && !(paddingBox(inputs[s]) == paddingBox(input))
         let paint = !(inputs[s].background == input.background) || inputs[s].borderWidth != input.borderWidth
             || !(inputs[s].borderColor == input.borderColor) || inputs[s].radius != input.radius
-            || !sameSides(inputs[s], to: input)
+            || !sameSides(inputs[s], to: input) || !sameEffects(inputs[s], to: input)
         return if !(geometry || paint)
+        inputs[s].shadows = input.shadows.copy()
+        inputs[s].backdrop = input.backdrop
         inputs[s].background = input.background
         inputs[s].borderWidth = input.borderWidth
         inputs[s].borderTop = input.borderTop
@@ -361,6 +365,7 @@ public struct Renderer {
                 childOpacity[s] = opacity
                 let known = compared[s] > 0.0 && !wide[s] && chunks[s].clip == chunkClip(s, at: clip) && before == opacity
                     && strips[s].hashes.length > 0 && chunks[s].cleared is null && !inputs[s].material
+                    && !hasEffects(inputs[s]) && chunks[s].shadows.length == 0 && chunks[s].backdrop is null
                 if declared && !known {
                     for r in inputs[s].damage ?? List<Rect>() {
                         let cut = r.intersection(clip)
@@ -385,7 +390,18 @@ public struct Renderer {
                 childClips[s] = clip
             }
         }
-        let damage = Damage.normalized(pending.span, for: window)
+        widenForBackdrops(for: window) if backdropsHeld && pending.length > 0
+        var damage = Damage.normalized(pending.span, for: window)
+        if backdropsHeld && damage.length > 1 {
+            // Joining rects can make one that meets a backdrop none of them met: widen until none does.
+            var count = i64(0)
+            while count != damage.length {
+                count = damage.length
+                pending = move damage
+                widenForBackdrops(for: window)
+                damage = Damage.normalized(pending.span, for: window)
+            }
+        }
         pending = List<Rect>()
         var list = List<i32>()
         if damage.length > 0 {
@@ -424,7 +440,7 @@ public struct Renderer {
             fresh[s] = allLists
             return
         }
-        let cut = chunkClip(s, at: clip)
+        var cut = chunkClip(s, at: clip)
         let material = inputs[s].material && !r.intersection(cut).isEmpty
         let fill = material ? Rgba { r: 0, g: 0, b: 0, a: 0 } : faded(inputs[s].background, by: opacity)
         let ring = faded(inputs[s].borderColor, by: opacity)
@@ -492,12 +508,67 @@ public struct Renderer {
         }
         // A contained node's paint stays inside its rect: no walk over its primitives (spec 017 T10b).
         let extent = inputs[s].contained ? r : paintExtent(s, by: paints || strips || material || !inputs[s].hollow)
-        chunks[s].extent = extent.intersection(cut)
+        placeEffects(s, by: opacity)
+        // A shadow falls outside the node, so what cuts it is the clip its ancestors give, contained or not.
+        var shade = Rect { x: 0, y: 0, w: 0, h: 0 }
+        for sh in chunks[s].shadows {
+            shade = shade.join(sh.bounds())
+        }
+        if !shade.isEmpty {
+            cut = clip
+        }
+        chunks[s].extent = extent.join(shade).intersection(cut)
         chunks[s].clip = cut
         chunks[s].box = box
         chunks[s].cleared = material ? r.intersection(cut) : null
         madeAt[s] = opacity
         fresh[s] = strips ? lentRects : u8(0)
+    }
+
+    /// Fills in the shadows and the backdrop of slot `s`'s chunk from its input, faded by `opacity`.
+    void placeEffects(ref this, i64 s, by f64 opacity) uses alloc {
+        chunks[s].shadows.clear() if chunks[s].shadows.length > 0
+        chunks[s].backdrop = null
+        let r = inputs[s].rect
+        return if r.isEmpty || !hasEffects(inputs[s])
+        for sh in inputs[s].shadows {
+            let tint = faded(sh.color, by: opacity)
+            continue if tint.a == 0
+            chunks[s].shadows.append(ShadowPrim { rect: r, radius: inputs[s].radius, dx: sh.dx, dy: sh.dy, blur: sh.blur,
+                                                  spread: sh.spread, color: tint })
+        }
+        if let b = inputs[s].backdrop {
+            if opacity > 0.0 && !inputs[s].material {
+                chunks[s].backdrop = BackdropPrim { rect: r, radius: inputs[s].radius, blur: b.blur, saturation: b.saturation }
+                backdropsHeld = true
+            }
+        }
+    }
+
+    /// A backdrop is made from every pixel under its node, so damage that meets one becomes damage over all of it, joined
+    /// to one rect: drawn in two parts, the second would blur what the first already blurred.
+    void widenForBackdrops(ref this, for Rect window) {
+        var any = false
+        var again = true
+        while again {
+            again = false
+            var i64 s = 0
+            while s < chunks.length {
+                let b = chunks[s].backdrop
+                s += 1
+                continue if b is null
+                any = true
+                let area = b.rect.intersection(chunks[s - 1].clip).intersection(window)
+                continue if area.isEmpty
+                for i in 0..pending.length {
+                    let d = pending[i].intersection(window)
+                    continue if !d.intersects(area) || d.intersection(area) == area
+                    pending[i] = d.join(area)
+                    again = true
+                }
+            }
+        }
+        backdropsHeld = any
     }
 
     /// Moves the lists of slot `s` named by `bits` that its chunk holds back into its input.
@@ -527,7 +598,7 @@ public struct Renderer {
     bool samePaintAt(i64 s, to PaintInput b) {
         let same = inputs[s].background == b.background && inputs[s].borderWidth == b.borderWidth
             && inputs[s].borderColor == b.borderColor && inputs[s].radius == b.radius
-        return false if !same || !sameSides(inputs[s], to: b)
+        return false if !same || !sameSides(inputs[s], to: b) || !sameEffects(inputs[s], to: b)
         return sameRuns(runsOf(s), to: b.runs.span) && sameImages(imagesOf(s), to: b.images.span)
             && samePaths(pathsOf(s), to: b.paths.span) && sameRects(rectsOf(s), to: b.rects.span)
     }
@@ -704,6 +775,21 @@ void stripIn(ref List<RectPrim> rects, at Rect strip, for Rect r, as Rgba color)
 bool sameSides(PaintInput a, to PaintInput b) {
     return a.borderTop == b.borderTop && a.borderRight == b.borderRight && a.borderBottom == b.borderBottom
         && a.borderLeft == b.borderLeft
+}
+
+/// Whether `input` has a shadow or a backdrop.
+bool hasEffects(PaintInput input) => input.shadows.length > 0 || input.backdrop is not null
+
+/// Whether `a` and `b` have the same shadows and backdrop, their rects apart.
+bool sameEffects(PaintInput a, to PaintInput b) {
+    return false if a.shadows.length != b.shadows.length
+    for i in 0..a.shadows.length {
+        return false unless a.shadows[i] == b.shadows[i]
+    }
+    let x = a.backdrop
+    let y = b.backdrop
+    return x is null && y is null if x is null || y is null
+    return x == y
 }
 
 bool sameRects(ReadOnlySpan<RectPrim> a, to ReadOnlySpan<RectPrim> b) {
