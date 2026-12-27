@@ -40,6 +40,7 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ### Fixed
 - A wrapped text view's line over 64 KB: `ui.scrollTo` and cmd-down now show the target's own row; before, it could
   stay off screen.
+- The same line no longer jumps under you after an edit, or when rows above the view's top are first laid.
 - A text view told of several changes before a frame (`ui.textChanged` called more than once) keeps its cached lines
   and lays only the ones the changes touch, as for one change; before, it dropped them all (asked by Midad).
 - Grid icon view with drags on: a plain press on an item's picture or name, then a drag, posts `dragStart`; before, it
