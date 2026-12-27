@@ -89,6 +89,28 @@ NSStepper's periodic delay is 0.5 s, then every 0.1 s (`getPeriodicDelay`). NSCo
 | NSButton, disclosure | AXDisclosureTriangle | | disclosure triangle | 0 or 1 | AXPress |
 | NSTabView | AXTabGroup | | tab group | the tab | |
 
+### The gallery's tree against the twins' (2026-12-27)
+
+`parity-check-macos.sh`, macOS 26.6.2, `role|label` lines. The twins had no Grids section and left the list, the progress
+bar, the spinner and SwiftUI's Copies field unnamed; they now have them. What is left:
+
+| Lawh | AppKit | SwiftUI | Named in spec 020 |
+|---|---|---|---|
+| calendar: a group of day buttons, weekday names, month buttons | one AXDateTimeArea | the same | yes |
+| search field and combo box: no button in the tree | AXButton "Search", "Font" | the same | R61 gives the combo box AXShowMenu; the missing buttons are not named |
+| "Budget, edited" | "Budget": its tabs have no edited mark | the same | no |
+| switch: its label is its name | the label is a text beside it too | the same, and the switch, an AXCheckBox, has no name | no |
+| disclosure: its title is its name | the title is a text beside it too | as Lawh | no |
+| level: AXLevelIndicator "Disk space" | the same | `Gauge` gives no line | no |
+| status bar: AXGroup "Status" | a text only | the same | no |
+| scroll bars, steppers: no unnamed buttons | 26 unnamed AXButtons | 14 | no |
+| list: AXList | AXTable | AXOutline | no, older than 020 |
+| table: AXTable, header AXCell, group row AXGroup, a cell's text is its value | AXTable, header AXButton, texts inside | AXOutline, the same | no, not a 020 control |
+| icon grid: AXTable | AXList | AXScrollArea | no, not a 020 control |
+
+A Lawh node's children come front to back (`appkit.byn`, `publish`), so the tree reads last to first; whether VoiceOver
+walks it by place instead was not checked.
+
 ### Sizes (`fittingSize`, points)
 
 Slider 16 high; switch 54 by 24; segments, popup button, combo box, search field 24 high; stepper 20 by 26; date field 26 high;

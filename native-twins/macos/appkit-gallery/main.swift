@@ -5,13 +5,59 @@ import AppKit
 
 final class Flipped: NSView { override var isFlipped: Bool { true } }
 
+/// The files of the two grids: by day in a table with group rows, and as icons.
+final class Files: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSCollectionViewDataSource {
+    static let icon = NSUserInterfaceItemIdentifier("file")
+    let c: Catalog
+    /// A group row's title, or a file's name and kind.
+    let rows: [[String]]
+    let names: [String]
+
+    init(_ c: Catalog) {
+        self.c = c
+        names = ["grid-file-report", "grid-file-notes", "grid-file-picture", "grid-file-archive"].map { c.t($0) }
+        let kind = c.t("grid-detail")
+        rows = [[c.t("grid-group-today")], [names[0], kind], [names[1], kind],
+                [c.t("grid-group-yesterday")], [names[2], kind], [names[3], kind]]
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { rows[row].count == 1 }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let column = tableColumn else { return NSTextField(labelWithString: rows[row][0]) }
+        return NSTextField(labelWithString: rows[row][column.identifier.rawValue == "name" ? 0 : 1])
+    }
+
+    func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int { names.count }
+    func collectionView(_ view: NSCollectionView, itemForRepresentedObjectAt at: IndexPath) -> NSCollectionViewItem {
+        let item = view.makeItem(withIdentifier: Files.icon, for: at)
+        item.textField?.stringValue = names[at.item]
+        return item
+    }
+}
+
+/// An icon with the file's name under it.
+final class FileItem: NSCollectionViewItem {
+    override func loadView() {
+        let picture = NSImageView(image: checkerboard())
+        picture.setAccessibilityElement(false)
+        let name = NSTextField(labelWithString: "")
+        let stack = NSStackView(views: [picture, name])
+        stack.orientation = .vertical
+        textField = name
+        view = stack
+    }
+}
+
 /// The list's 20 rows, "Row N", and the buttons' action: the status bar shows the last event.
 final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     let c: Catalog
     let status: NSTextField
+    let files: Files
 
     init(_ c: Catalog) {
         self.c = c
+        files = Files(c)
         status = NSTextField(labelWithString: c.t("status-ready"))
     }
 
@@ -161,6 +207,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         table.rowHeight = 20
         table.dataSource = self
         table.delegate = self
+        table.setAccessibilityLabel(c.t("list-name"))
         let list = NSScrollView()
         list.documentView = table
         list.hasVerticalScroller = true
@@ -173,12 +220,42 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         split.heightAnchor.constraint(equalToConstant: 60).isActive = true
         let collections = column("section-collections", [list, split])
 
+        let byDay = NSTableView()
+        for (id, title, width) in [("name", "grid-name", 180.0), ("kind", "grid-kind", 120.0)] {
+            let column = NSTableColumn(identifier: .init(id))
+            column.title = c.t(title)
+            column.width = width
+            byDay.addTableColumn(column)
+        }
+        byDay.rowHeight = 22
+        byDay.dataSource = files
+        byDay.delegate = files
+        byDay.setAccessibilityLabel(c.t("grouped-grid-name"))
+        let byDayScroll = NSScrollView()
+        byDayScroll.documentView = byDay
+        byDayScroll.hasVerticalScroller = true
+        byDayScroll.heightAnchor.constraint(equalToConstant: 160).isActive = true
+        let flow = NSCollectionViewFlowLayout()
+        flow.itemSize = NSSize(width: 100, height: 60)
+        let icons = NSCollectionView()
+        icons.collectionViewLayout = flow
+        icons.register(FileItem.self, forItemWithIdentifier: Files.icon)
+        icons.dataSource = files
+        icons.setAccessibilityLabel(c.t("icon-grid-name"))
+        let iconScroll = NSScrollView()
+        iconScroll.documentView = icons
+        iconScroll.hasVerticalScroller = true
+        iconScroll.heightAnchor.constraint(equalToConstant: 160).isActive = true
+        let grids = column("section-grids", [byDayScroll, iconScroll])
+
         let progress = NSProgressIndicator()
+        progress.setAccessibilityLabel(c.t("progress-name"))
         progress.isIndeterminate = false
         progress.doubleValue = 0
         progress.widthAnchor.constraint(equalToConstant: 200).isActive = true
         let spinner = NSProgressIndicator()
         spinner.style = .spinning
+        spinner.setAccessibilityLabel(c.t("spinner-name"))
         spinner.controlSize = .small
         spinner.startAnimation(nil)
         let bar = NSScroller()
@@ -293,7 +370,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         alarm.setAccessibilityLabel(c.t("alarm-name"))
         let options = column("section-options", [previewLine, theme, style, paper, panes, documents, zoom, copiesLine, font, disk, day, due, alarm, moreLine, inside])
 
-        let sections = NSStackView(views: [text, choices, media, collections, feedback, overlays, options])
+        let sections = NSStackView(views: [text, choices, media, collections, grids, feedback, overlays, options])
         sections.orientation = .vertical
         sections.alignment = .leading
         sections.spacing = 24
