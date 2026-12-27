@@ -363,3 +363,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Harf asks L1–L27: `docs/research/harf-asks-2026-12-27.md`. L25 first; bugs L12, L13, L17, L24 and `formats` without a default (L5) next.
 - Adoptable controls from Midad and Dalil (path bar, path field with completion, quick-open picker, call tip, prompt with error): `docs/research/adoptable-controls-2026-12-27.md`.
 - macOS look, owner list (menus, tabs, grid, split, materials, full sweep): `docs/research/mac-look-gaps-2026-12-27.md`. Next after the control audit.
+- macOS look: a focused field's ring is thinner on the left than elsewhere (looks clipped) and its corners are not concentric with the field (owner, 2026-12-28, gallery).
