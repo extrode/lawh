@@ -373,6 +373,10 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   (L048). It may hold line breaks: the extra lines are drawn as rows of the caret's line and move the lines below.
 - R24 **Inlay hints.** An `.inlay` mark is an inline box holding `text` in the inlay look, with padding, at an
   offset; same rules as ghost text for AX, copy and carets (L048); a click on it posts `inlayClick` (x offset). Hit testing maps a point on an inlay to the nearer side.
+- R24a **Hidden bytes** (asked by Midad). A `.hidden` mark's bytes are not drawn and take no room: the line is laid, its
+  bidi levels resolved and its rows wrapped as if they were not in it. Copy, edits, the selection and AX see them (L048,
+  L052). A caret move passes them in one step; Backspace and Delete beside them take the whole range. The app shows them
+  on the caret's line by leaving the mark out and calling `decorationsChanged`. A line over 64 KB shows its bytes.
 - R25 **Selection, caret, current line.** Selection fill (focused and unfocused colors), caret (width, color,
   blink at the system rate, solid while typing, spec 006 R9), current-line tint. The carets are **their own part
   node** (`caret`, child of the text band), so a blink changes only that node's paint: it damages only the caret
