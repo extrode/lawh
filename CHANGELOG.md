@@ -57,7 +57,10 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - An idle window on macOS no longer keeps a little more memory with each wake: about 27 KB a minute at ten wakes a second
   (reported by Midad).
 - A hidden or minimized window on macOS keeps one drawing surface, not two: 22 MB less for a 1512 by 945 point window on a
-  Retina screen. A visible window keeps two, as before (asked by Midad).
+  Retina screen (asked by Midad).
+- A visible window on macOS that draws nothing for a tenth of a second counts one drawing surface as its memory, not two:
+  59 to 37 MB for a 1512 by 945 point window on a Retina screen. The other is left to macOS, which may take it when memory is
+  short; the next frame then draws it whole again (asked by Midad).
 - `serveCompute`: a job replaced or cancelled while its work runs always reports back, so `Task.isRunning` ends. Before, its
   report could be lost and the app waited for it for good (reported by Dalil).
 
