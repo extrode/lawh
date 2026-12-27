@@ -51,6 +51,7 @@ fails when they grow. Apart from 12a and 16 the look of other platforms did not 
 | Slider, switch | whole-point sizes: AppKit's thumbs are 21 wide and 21x13 | half-point layout |
 | Gallery sample, dialog | OK and Cancel are stacked, full width, neither one the default | a choice for the kit's `beginDialog`: `endSheet` already puts them in a row |
 | Field and table cell, picked in a grid | a hard dark edge round the picked cell | not compared with `NSTableView` |
+| Segments, focus ring | the ring round one segment is partly covered by a picked one after it | the ring painted over its siblings |
 | Destructive text | `#C42B2B` / `#FF8A85`; the system's red is `#FF383C` / `#FF4245` | whether to go under WCAG AA for text (3.6) |
 | All | states change at once; the switch and scroll bars fade in AppKit | transitions (spec 020 R10 put them off) |
 
