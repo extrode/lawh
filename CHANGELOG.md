@@ -99,15 +99,62 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - `ICalendarWords` takes a locale's dates and times apart (spec 020 R83): the order and marks of a numeric date and of a time,
   month and weekday names, the long date, day halves, decimal and group marks. `FakeFormats` answers it, and `IFormats`, from
   CLDR 49 for `en`, `en-GB`, `de`, `ar`, `ar-SA`, `ar-EG` and `he`; `ar-SA` and `ar-EG` text now has their own digits.
+- `MarkKind.hidden` hides bytes of a text view's line, such as Markdown's `**`: they take no room and turn no Arabic line,
+  while copying, edits and VoiceOver keep them. `.ghost` and `.inlay` marks are now drawn, on wrapped lines too; a click
+  on an inlay posts `inlayClick`, with the mark's `id` in `y`. Backspace and Delete beside hidden bytes delete the visible
+  text next to them and leave the bytes; out of view, the view asks for the line's marks first and deletes after the next
+  frame (say so with `ITextDecorations.hidesText`; the view also knows once it was given a hidden mark) (asked by Midad).
+- `ui.setTextBlocks(view, to: blocks)` puts app nodes in blocks between a text view's lines, such as an image under the
+  Markdown line that names it (`TextBlock`: the line, the node and a height in points). Each moves with its line through
+  scrolling, edits and folds, and stays in place when long lines scroll sideways; Tab reaches the controls in blocks out
+  of view and scrolls them in (asked by Midad).
+- `ITextViewSource.isolates` (none by default) lays parts of a text view's line out by themselves (`BidiIsolate`: a byte range and a direction): code, links or table cells in Arabic text, with no character added to the source (asked by Midad). `Bidi.resolveIsolated` does the same for a plain text.
+- `ui.setGridDragDistance(grid, to: points)` changes how far a row or header must move before dragging (asked by Dalil).
+- `--snapshot-scale 1|2|3` and `NativePlatform.snapshot(…, scale: …)` set offscreen PNG density (asked by Dalil).
+- `Platform.fake(events, recordDraws: false)` skips building and recording drawing lines in tests (asked by Midad).
+- `v.toggle` adds a settings switch. On macOS it has a compact track, a white oval knob, and the system accent.
+  Click, drag, Space, or the horizontal arrow keys work in either reading direction (asked by Dalil).
+- `ui.setDisclosureIcons(grid, to: DisclosureIcons { collapsed: …, expanded: … })` draws your own icons for a tree's
+  disclosure. They take the arrow's color: right in dark, high contrast and on a selected row; clicks and keys stay as
+  they are. `null` brings the arrow back (asked by Dalil).
+- `ui.setPathField(field, to: true)`: a text field holding a file path keeps its parts in order. Before, two Arabic names
+  next to each other changed places across the `/`. The caret, clicks and arrows follow, and nothing is added to the
+  text (asked by Midad).
+- `platform.userFormats()` writes dates, times, numbers, amounts, lists and "3 days ago" as the user's Mac does: their
+  region, calendar and 12- or 24-hour clock, in your app's language. It follows System Settings while the app runs
+  (asked by Midad).
+- Images from the clipboard, as PNG: `platform.clipboardHasImage()`, `platform.pastedImage()` and `platform.copyImage(png)`.
+  A screenshot copied as TIFF is converted; past 64 MB or 64 megapixels nothing is given (asked by Midad).
+- Images dragged from other apps: after `platform.wantImageDrops(on: true)` drag events say `image`, and
+  `platform.droppedImage()` gives the dropped PNG. Script step: `drag-enter:XxY@image:<hex PNG>` (asked by Midad).
 
 ### Changed
-- The switch on macOS is the system's size, 36 by 16, with a white knob off and on. A style sheet can tell the macOS
-  look with `@media (-lawh-platform: macos)`.
+- **The default look on macOS is drawn as AppKit draws it**: its accent colors (all eight), gray borderless buttons,
+  popups, segments, check boxes and radios, no change under the pointer, a soft 3-point focus ring outside the control,
+  pane tabs as centered segments, `selectedContentBackgroundColor` for a focused list's row. An app's own CSS still
+  overrides all of it; control heights did not change. Measured in `docs/research/mac-look-audit-2026-12-27.md`.
+- A style sheet can tell the macOS look with `@media (-lawh-platform: macos)`.
+- The calendar's arrow to the month before was drawn garbled; on macOS, scroll bars are a neutral gray and a level has the
+  system's green, yellow and red.
 - On macOS, buttons, segments and popup buttons write their text in the regular weight, as AppKit does, not medium.
+- Grid and table column headers show hover and pressed states in light, dark and high contrast (asked by Dalil).
+- The arrows of trees, folded text and submenus are one drawing now: a smooth 1.5-point stroke with round ends, the size of
+  the Mac's own. A tree's were made of small squares (asked by Midad and Dalil).
 
 ### Fixed
+- A wrapped text view's line over 64 KB: `ui.scrollTo` and cmd-down now show the target's own row; before, it could
+  stay off screen.
+- The same line no longer jumps under you after an edit, or when rows above the view's top are first laid.
+- A text view told of several changes before a frame (`ui.textChanged` called more than once) keeps its cached lines
+  and lays only the ones the changes touch, as for one change; before, it dropped them all (asked by Midad).
 - Grid icon view with drags on: a plain press on an item's picture or name, then a drag, posts `dragStart`; before, it
   only swept (reported by Dalil).
+- An idle window on macOS no longer keeps a little more memory with each wake: about 27 KB a minute at ten wakes a second
+  (reported by Midad).
+- A hidden or minimized window on macOS keeps one drawing surface, not two: 22 MB less for a 1512 by 945 point window on a
+  Retina screen. A visible window keeps two, as before (asked by Midad).
+- `serveCompute`: a job replaced or cancelled while its work runs always reports back, so `Task.isRunning` ends. Before, its
+  report could be lost and the app waited for it for good (reported by Dalil).
 
 ## [0.4.1] — 2026-12-26
 

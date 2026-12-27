@@ -35,6 +35,20 @@ a `Formats` interface on `Platform`: macOS implements it with CoreFoundation for
 CFDateFormatter) over FFI; `Platform.fake` implements a small, exact table for `en`, `de-DE`, `ar` used in tests.
 Binary cost of OS formatting is zero; the bundled tables are measured against R12 budgets.
 
+**D-F1 macOS formats (2026-12-27, asked by Midad).** An app calls `Platform.userFormats()` and gets an `IFormats`, or null
+where there is no native host; `formats()`, the fake's table, stays as it was.
+- The tag gives the language; the user's settings give the region, calendar, digits and clock. In the user's own language
+  the locale is `AppleLocale` as it stands, so a text reads as in the system's apps. In another it is the tag in the user's
+  region: `de` for `ar_SA` is `de_SA`, `en-GB` is `en_GB@rg=sazzzz`. So a region in the tag never overrides the user's.
+- Dates are in the user's calendar: Umm al-Qura by default in Saudi Arabia, as macOS has it, unlike CLDR 49 and the fake
+  (Gregorian). The `CalendarDate` passed in is Gregorian always.
+- "24-hour time" and "12-hour time" in System Settings (`AppleICUForce24HourTime`, `…12HourTime`) win over the region's clock.
+- Dates and times: CFDateFormatter with the `yMd`, `yMMMMd` and `jm` skeletons, in GMT, since the caller passes a day or a
+  wall clock and not a moment. Numbers: CFNumberFormatter, decimal text by way of NSDecimalNumber, not a double. Relative
+  times: NSRelativeDateTimeFormatter. Lists: ICU's `ulistfmt` (`libicucore`), as NSListFormatter has no "or".
+- Formatters are kept per tag (64 at most, then made again) and shared by all a host gives. Each call reads the settings again
+  (cached by CFPreferences) and drops the formatters only when one changed. Closing the host releases them.
+
 ## Tech / dependencies
 
 - Bayān v0.5.2 (pinned; the 0.5.3 pin is separate work). No third-party libraries.

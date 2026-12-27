@@ -207,7 +207,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   10 ms. Double-clicking the divider fits the column to the widest of the header and the cells in the window.
   `columnResize` is posted at drag end.
 - R9 **Reorder.** Dragging a header moves the column; the others make room; drop posts `columnMove`. A column cannot
-  be dragged across the frozen boundary. Each step drawn within 10 ms. `col` in `ICells` stays the model column.
+  be dragged across the frozen boundary. A press starts reordering after horizontal travel of at least the grid's
+  drag-start distance (R60). Each step drawn within 10 ms. `col` in `ICells` stays the model column.
 - R10 **Hide.** A column with `visible = false` takes no space and is not in copy, AX or navigation.
 
 ### Selection and keys
@@ -634,12 +635,13 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   (the prototypes' rounded, inset highlight). Styles are
   resolved once per (part, state, look) combination and when the sheet or theme changes, never per cell. An
   unsupported property on a grid part is a diagnostic (L012).
-  **Built (T13 part 1, 2026-12-20):** seven hidden probe parts under the `table` node (`display: none`), read
+  **Built (T13 part 1, 2026-12-20):** hidden probe parts under the `table` node (`display: none`), read
   each frame (`uiGridLookRead`; a change repaints the bands whole): `::part(row)` (background-color: the row fill;
   color: the cell text; `border-block-end-width` > 0: the row lines, in `border-color`), `::part(row-alt)`
   (background-color: the stripes; transparent: none), `::part(cell)` (`border-inline-end-width` > 0: the column
   lines, in `border-color`), `::part(header)` (background-color, transparent for no fill; color: the titles;
   `border-inline-end-width`: the dividers; `border-block-end-width`: the bottom line; `border-color`),
+  `::part(header-hover)` and `::part(header-pressed)` (background-color overlays below the title and borders),
   `::part(selection)` (background-color, color: selected text), `::part(selection-inactive)` (background-color:
   the selection while the grid is not focused), `::part(hover)` (background-color), `::part(cursor)` (the active
   row's frame in `.rows` mode: background-color, border widths, border-color, border-radius; one
@@ -655,9 +657,10 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   sets the cells, titles and group headers (read from the `row` part, which inherits it), and may change live.
 - R25 Light and dark themes, focus ring (spec 011 look 3.8), inactive-window selection color as `UiList`.
 - R40 **Hover.** Mouse moves are hit-tested against the grid's geometry (header cell, divider, row, cell; no node
-  per cell) and set the hovered row (`.rows`) or cell (`.cells`) and the header's hovered column, for `:hover` rules
-  and the resize cursor over a divider. A hover change damages only the old and new hovered row or cell (R6) and
-  costs ≤ 1 ms of frame work; leaving the grid clears it. No hover change, no damage.
+  per cell) and set the hovered row (`.rows`), cell (`.cells`) or header column. A divider uses the resize
+  cursor instead. A press takes precedence over hover until release or cancellation, including while the dragged
+  header follows the pointer. A hover change damages only the old and new hovered rows, cells or header cells
+  (R6) and costs ≤ 1 ms of frame work; leaving the grid clears it. No hover change, no damage.
 - R54 **Cell decorations (v1, drawn, no nodes).** `ICells.marks` gives a cell an **icon** (a glyph from an icon font
   or a symbol, registered once with `ui.gridIcon`, drawn before the text at the start edge, mirrored in RTL), a
   **bar** (a fill of the given share of the cell's width from its end edge, behind the text, colour
@@ -694,7 +697,8 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   as with sort (R18), and answers `expand` / `collapse` by inserting or removing the rows under it (`rowsChanged`).
   Once a row asked has a depth or a disclosure the grid draws as a tree for the window's life: in the first visible
   column every row gets `depth × indent` from the start edge, then a disclosure box one indent wide (`GridLook.indent`,
-  16 pt as NSOutlineView), a chevron in it unless a leaf (NSOutlineView's: › collapsed, ⌄ expanded, ‹ in RTL; grey,
+  16 pt as NSOutlineView), a chevron in it unless a leaf (as NSOutlineView's: a 1.5 pt stroke with round ends, 4.75 by 8 pt, the
+  outline text folds and submenus use: › collapsed, ⌄ expanded, ‹ in RTL; grey,
   `::part(disclosure)`'s `color`, the secondary text's, so it follows dark and high contrast and an app's sheet can set it; the selection's text colour on a selected row), and the cell text after it, cut with the ellipsis to the room left (R7). In `.rows`
   mode → on a collapsed row posts `expand` (x row, y 0), on an expanded one moves to its first child; ← on an
   expanded row posts `collapse`, on a collapsed row or a leaf moves to its parent; ⌥→ and ⌥← post `expand` and
@@ -703,7 +707,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
   `expand` or `collapse` (⌥ for all below) and leaves the selection. AX: `ui.gridRowPlace` gives a row's depth as
   AXDisclosureLevel and `ui.gridRowExpanded` its AXDisclosing, from the window cache (the AXRow records of T23b
   publish them). A flat grid asks the two hooks only for the first visible column's entered cells and keeps its
-  paint, its ← → (scroll) and its frame budget.
+  paint, its ← → (scroll) and its frame budget. `ui.setDisclosureIcons(grid, to: DisclosureIcons { collapsed, expanded,
+  points })` draws the app's own `IconPath`s in the chevron's place and color, fitted in a square `points` wide (16) no
+  larger than the box or the row, flipped in RTL when they mirror; `null` brings the chevron back (Dalil's ask).
 
 ### Text, RTL and bidi
 - R26 **Bidi cell text.** Each cell is one bidi paragraph (kit `text/bidi`), base direction from its first strong
@@ -776,7 +782,9 @@ dataset (`cell(r, c)`, 1M × 30), release build, warm.
 - R38 **Idle.** A still grid does nothing per frame (L003, L008, L011 hold) and uses no CPU between events.
 
 - R60 **Drag and drop** (Dalil ask #3). Off until `ui.setGridDrags(grid, to: true)`.
-  - *Source* (`.rows` mode): a plain press on a row and a move of 3 points (AppKit's threshold) posts `dragStart` (x the
+  - `ui.setGridDragDistance(grid, to: points)` changes the 3-point threshold for dragging rows out and reordering
+    columns on that grid. A negative or non-finite value restores 3 points. A header divider resize and a selection sweep are unchanged.
+  - *Source* (`.rows` mode): a plain press on a row and a move that reaches the threshold posts `dragStart` (x the
     pressed view row, y the selected count); the app answers `ui.beginDrag(paths, as: payload, for: ops, to: ref p)`.
     A press on an unselected row selects it alone first; on a selected row the selection is kept, and a release with no
     drag selects that row alone (Finder). Only a press in the *drag zone* arms it, `ui.setGridDragZone(grid, to:)`:
