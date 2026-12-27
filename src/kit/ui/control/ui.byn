@@ -78,7 +78,7 @@ struct UiText {
     u32 cut = 0
     bool cutShaped = false
     bool cutOn = false
-    i32 cutWidth = -1
+    f64 cutWidth = -1.0
     string shown = ""
     /// Device pixels its glyph runs are placed right of its content box: a single-line field's row scrolled
     /// horizontally to its caret (`UiField.shift`).
@@ -181,6 +181,8 @@ public struct Ui {
     ScrollOffsets scroll
     /// The scroll bars, standalone and a scroll view's, and the scroll views.
     List<UiBar> bars
+    /// Set with `setControlMetrics`.
+    ControlMetrics metrics = ControlMetrics {}
     List<UiView> views
     /// The split views, the one whose divider the primary pointer is dragging (-1 for none) and where in the divider it
     /// took hold.
@@ -2579,7 +2581,7 @@ public struct Ui {
         let box = pipeline.layout.contentBox(ref table, for: node)
         let para = texts[t].paragraph
         let wide = measurer.measure(para, for: Probe { inline: 0.0, mode: .minContent }).inline
-        let tall = measurer.measure(para, for: Probe { inline: f64(box.w), mode: .definite }).block
+        let tall = measurer.measure(para, for: Probe { inline: pipeline.layout.contentRoom(node), mode: .definite }).block
         return UiTextFit { width: wide / k, height: tall / k, boxWidth: f64(box.w) / k, boxHeight: f64(box.h) / k }
     }
 
@@ -2706,6 +2708,16 @@ public struct Ui {
         pipeline.styler.flagChanged(ref table, for: node, at: f)
     }
 
+    /// Sets the sizes the kit gives the window's controls, such as a scroll bar's shortest thumb; a negative or
+    /// non-finite one is set to its default. Call it at any time: the next frame shows them.
+    public void setControlMetrics(ref this, ControlMetrics metrics) {
+        this.metrics = metrics.held()
+        for k in 0..textViews.length {
+            textViews[k].scroll.step = 0.0
+        }
+        scrollDirty = true
+    }
+
     /// Sets the content and viewport lengths (points) of a standalone scroll bar; the offset stays held to the new range.
     public void setScrollRange(ref this, NodeId bar, for f64 length, by f64 viewport) uses alloc {
         let b = barAt(bar)
@@ -2748,6 +2760,9 @@ public struct Ui {
             uiTextBarAsked(ref this, at: t, by: barAt(textViews[t].inlineBar), to: left < 0.0 ? 0.0 : left)
             uiTextBarAsked(ref this, at: t, by: barAt(textViews[t].blockBar), to: y < 0.0 ? 0.0 : y)
         }
+        // A caret reveal queued by the focus gives way to the app's place.
+        let f = fieldAt(view)
+        fields[f].reveal = false if f >= 0
         let v = viewAt(view)
         return if v < 0
         for i in 0..2 {
@@ -3374,7 +3389,13 @@ public struct Ui {
     void prune(ref this) {
         var i64 i = 0
         while i < texts.length {
-            if table.contains(texts[i].id) { i += 1 } else { texts.remove(from: i, until: i + 1) }
+            if table.contains(texts[i].id) {
+                i += 1
+            } else {
+                measurer.release(texts[i].paragraph) if texts[i].shaped
+                measurer.release(texts[i].cut) if texts[i].cutShaped
+                texts.remove(from: i, until: i + 1)
+            }
         }
         i = 0
         while i < fields.length {
@@ -4022,7 +4043,10 @@ public struct Ui {
     /// Tells the field or area at `node`, if it is one, whether it has the keyboard.
     void focusField(ref this, NodeId node, to bool on) {
         let k = fieldAt(node)
-        fields[k].field.focused = on && !windowOut if k >= 0
+        if k >= 0 {
+            fields[k].reveal = on && !uiSame(focused, as: node)
+            fields[k].field.focused = on && !windowOut
+        }
         // A focused text view has a caret: at 0 until a click or a move places it elsewhere.
         let t = textViewAt(node)
         if on && t >= 0 && textViews[t].ed.selections.items.length == 0 {
@@ -4112,6 +4136,8 @@ public struct Ui {
     bool editPointer(ref this, NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
         let j = fieldAt(n)
         return false if j < 0
+        // The press puts the caret where it is seen already.
+        fields[j].reveal = false
         let k = pipeline.layout.factor
         var i64 line = 0
         var x = f64(pipeline.layout.contentBox(ref table, for: n).x) / k
@@ -4954,6 +4980,10 @@ public struct Ui {
                     again = uiTextBlockReveal(ref this, at: k, through: source, by: shaper) || again
                 }
             }
+            // A bar that came, went or changed its thickness moved its band after the band was wrapped and painted.
+            for k in 0..textViews.length {
+                again = again || !(pipeline.layout.contentBox(ref table, for: textViews[k].textBand) == textViews[k].box)
+            }
             round += 1
             break if !again || round == 5
         }
@@ -5720,6 +5750,10 @@ public struct Ui {
         let viewport = bars[b].viewport
         return changed if viewport <= 0.0
         fields[k].field.pageLines = uiListPage(viewport, by: lh)
+        if fields[k].reveal {
+            fields[k].reveal = false
+            follow(k)
+        }
         let n = fields[k].field.layout.lineCount
         let visible = uiListVisible(viewport, by: lh) + 2 * uiListOverscan
         let want = visible < n ? visible : n
@@ -5768,19 +5802,47 @@ public struct Ui {
         return changed
     }
 
-    /// Gives area `k`'s content its lines' height, at the line height of the last frame, and the area's full width (a
-    /// positioned box, so the rows are placed in it); true when that set a layout style.
+    /// The room view `v` keeps beside its text for its block bar (`ControlMetrics.areaBarRoom`); 0 when it is not a text
+    /// area's, or when all fits.
+    f64 areaRoom(UiView v) {
+        return 0.0 if metrics.areaBarRoom <= 0.0 || behaviour(v.id) != .field
+        return 0.0 if pipeline.styler.computed(bars[v.block].id).layout.display == .none
+        return bars[v.block].content > bars[v.block].viewport ? metrics.areaBarRoom : 0.0
+    }
+
+    /// Gives area `k`'s content its lines' height, at the line height of the last frame, and the area's full width less
+    /// its bar's room (a positioned box, so the rows are placed in it), and takes a bar that has a room out of the
+    /// layout while all fits; true when that set a layout style.
     bool sizeArea(ref this, i64 k) uses alloc {
         let id = fields[k].content ?? return false
+        let view = views[fields[k].view]
+        let room = areaRoom(view)
+        var wide = Length.percent(100.0)
+        if room > 0.0 {
+            let own = f64(pipeline.layout.contentBox(ref table, for: view.id).w) / pipeline.layout.factor - room
+            wide = Length.points(own > 0.0 ? own : 0.0)
+        }
+        // Without a room the bar lies over the text and always shows, also one a room had taken out.
+        let shown = showBar(view.block, to: metrics.areaBarRoom <= 0.0 || room > 0.0)
         var s = pipeline.layout.style(id)
         let h = f64(fields[k].field.layout.lineCount) * fields[k].lineHeight
-        return false if s.position == .relative && s.blockSize.unit == .points && s.blockSize.value == h
-                        && s.inlineSize.unit == .percent && s.inlineSize.value == 100.0 && s.flexShrink == 0.0
+        return shown if s.position == .relative && s.blockSize.unit == .points && s.blockSize.value == h
+                        && s.inlineSize == wide && s.flexShrink == 0.0
         s.position = .relative
         s.blockSize = Length.points(h)
-        s.inlineSize = Length.percent(100.0)
+        s.inlineSize = wide
         s.flexShrink = 0.0
         pipeline.layout.setStyle(ref table, for: id, to: s) catch {}
+        return true
+    }
+
+    /// Shows bar `b` as its sheet does, or takes it out of the layout; true when that set a layout style.
+    bool showBar(ref this, i64 b, to bool on) uses alloc {
+        let display = on ? pipeline.styler.computed(bars[b].id).layout.display : Display.none
+        var s = pipeline.layout.style(bars[b].id)
+        return false if s.display == display
+        s.display = display
+        setLayoutStyle(bars[b].id, to: s)
         return true
     }
 
@@ -5876,6 +5938,9 @@ public struct Ui {
             // A grid's bar scrolls under an open cell editor, which keeps focus.
             let k = uiGridOfEditor(ref this, by: focused)
             focus(owner, by: false) if k < 0 || grids[k].id != owner
+            // A press on a bar scrolls; the focus it gives must not move a text area to its caret.
+            let field = fieldAt(owner)
+            fields[field].reveal = false if field >= 0
             let pos = along(b, at: e)
             if uiSame(hit, as: bars[b].thumb) {
                 dragging = b
@@ -5903,9 +5968,14 @@ public struct Ui {
     /// thumb has.
     void dragTo(ref this, PlatformEvent e, to ref Platform p) uses alloc {
         let b = dragging
-        let start = along(b, at: e) - grab
-        let _ = moveBar(b, to: uiThumbOffset(start, by: uiScrollMax(bars[b].content, by: bars[b].viewport),
-                                             through: bars[b].track - bars[b].shownLen), through: ref p)
+        let step = metrics.thumbStep
+        let start = uiStepped(along(b, at: e) - grab, by: step)
+        let max = uiScrollMax(bars[b].content, by: bars[b].viewport)
+        let room = bars[b].track - bars[b].shownLen
+        // A thumb that stays on its step scrolls nothing.
+        return if step > 0.0 && start == uiThumbStart(bars[b].offset, by: max, through: room, as: step)
+        // The end is the end, also when it is no whole number of steps.
+        let _ = moveBar(b, to: step > 0.0 && room > 0.0 && start >= room ? max : uiStepped(uiThumbOffset(start, by: max, through: room), by: step), through: ref p)
     }
 
     /// Does what a click or key does to control `n`: a button posts `press` (a `menuTags` dot `menuTag`); a checkbox flips its tick and posts
@@ -5980,6 +6050,46 @@ public struct Ui {
             uiGridContext(ref this, at: k, from: e, to: ref p)
         }
         return true
+    }
+
+    /// Ends the pointer's press or drag without its action, for a host whose release was lost (a terminal's mouse
+    /// reporting stopped, a system gesture took the pointer): no button is pressed, no text moved, no switch turned,
+    /// and later moves drag nothing. What a drag already did stays: the selection, the scroll offset, a divider's or a
+    /// column's place (its `columnResize` is not posted). A canvas that had the press gets no `up`. Posts nothing.
+    public void cancelPointer(ref this) uses alloc {
+        uiGridPressCancel(ref this)
+        for k in 0..grids.length {
+            grids[k].edit.renameDue = -1.0
+        }
+        uiGridHeadCancel(ref this, at: gridHead) if gridHead >= 0
+        gridResize = -1
+        uiToggleCancel(ref this)
+        tabDrag = null
+        canvasHeld = null
+        if dragging >= 0 {
+            setFlag(.pressed, for: bars[dragging].id, to: false)
+            dragging = -1
+        }
+        if splitDrag >= 0 {
+            setFlag(.pressed, for: splits[splitDrag].divider, to: false)
+            splits[splitDrag].dragging = false
+            splitDrag = -1
+        }
+        if let n = editing {
+            let k = fieldAt(n)
+            fields[k].field.cancelPress() if k >= 0
+            editing = null
+        }
+        if let n = armed {
+            setFlag(.pressed, for: n, to: false)
+            armed = null
+        }
+        for k in 0..textViews.length {
+            textViews[k].ed.selections.release()
+            textViews[k].gutterLine = -1
+            textViews[k].scroll.pulling = false
+            textViews[k].scroll.held = 0.0
+        }
     }
 
     /// Letting go over the control the press armed performs it; anywhere else cancels it.
@@ -6482,6 +6592,13 @@ public struct Ui {
                     bars[v.inline].content = size.inline / k
                     bars[v.block].content = size.block / k
                 }
+                let room = areaRoom(v)
+                if room > 0.0 {
+                    // The text ends beside the bar, so its last column scrolls into view there.
+                    let own = f64(pipeline.layout.contentBox(ref table, for: v.id).w) / k
+                    bars[v.inline].viewport -= room
+                    bars[v.inline].content = f64(pipeline.layout.scrollSize(ref table, for: v.content, from: v.content).inline) / k + f64(pad.w) / k - own
+                }
             }
             for b in 0..bars.length {
                 let r = pipeline.layout.contentBox(ref table, for: bars[b].id)
@@ -6491,8 +6608,8 @@ public struct Ui {
         for b in 0..bars.length {
             let max = uiScrollMax(bars[b].content, by: bars[b].viewport)
             bars[b].offset = uiScrollClamp(bars[b].offset, by: max)
-            let len = uiThumbLength(bars[b].track, for: bars[b].content, by: bars[b].viewport)
-            let start = uiThumbStart(bars[b].offset, by: max, through: bars[b].track - len)
+            let len = uiThumbLength(bars[b].track, for: bars[b].content, by: bars[b].viewport, as: metrics)
+            let start = uiThumbStart(bars[b].offset, by: max, through: bars[b].track - len, as: metrics.thumbStep)
             restyled = placeThumb(b, at: start, by: len) || restyled
             table.setRange(bars[b].id, to: uiRange(max, by: bars[b].offset)) catch {}
             let fits = max <= 0.0
@@ -6949,7 +7066,7 @@ public struct Ui {
             texts[i].ellipsis = ellipsis
             texts[i].nowrap = nowrap
             pipeline.renderer.setContained(ref table, for: texts[i].id, to: nowrap && !ellipsis && !texts[i].row) catch {}
-            texts[i].cutWidth = -1
+            texts[i].cutWidth = -1.0
             texts[i].cutOn = false
             texts[i].changed = false
             texts[i].unplaced = true
@@ -7108,15 +7225,15 @@ public struct Ui {
     void cutMiddles(ref this, through ref Platform p) uses alloc, console, suspend {
         for i in 0..texts.length {
             continue if !texts[i].shaped || (texts[i].truncate ?? Truncation.none) != .middle
-            let box = pipeline.layout.contentBox(ref table, for: texts[i].id)
-            continue if box.w == texts[i].cutWidth
-            texts[i].cutWidth = box.w
+            let room = pipeline.layout.contentRoom(texts[i].id)
+            continue if room == texts[i].cutWidth
+            texts[i].cutWidth = room
             texts[i].unplaced = true
             let h = texts[i].paragraph
             let full = measurer.measure(h, for: Probe { inline: 0.0, mode: .maxContent }).inline
             let ell = measurer.measure(h, for: Probe { inline: 0.0, mode: .minContent }).inline
             texts[i].cutOn = false
-            continue if full <= f64(box.w) + 1.0
+            continue if full <= room + 0.0001
             let bytes = texts[i].content.bytes
             var adv = List<f64>()
             var starts = List<bool>()
@@ -7143,7 +7260,7 @@ public struct Ui {
             run.stops.append(bytes.length)
             run.widths.append(w)
             run.width = w
-            if let c = GridPainter.middleCut(run, for: f64(box.w) - ell) {
+            if let c = GridPainter.middleCut(run, for: room - ell) {
                 var sb = StrBuf(capacity: bytes.length + 3)
                 sb.append(texts[i].content[0..run.stops[c.head]])
                 sb.append("\u{2026}")
@@ -7178,6 +7295,7 @@ public struct Ui {
             texts[i].unplaced = false
             var at = pipeline.layout.contentBox(ref table, for: id)
             at.x += texts[i].shift
+            let room = pipeline.layout.contentRoom(id)
             let h = texts[i].cutOn ? texts[i].cut : texts[i].paragraph
             let ink = pipeline.styler.computed(id).text.color
             let lined = texts[i].line != .none && !texts[i].row
@@ -7187,14 +7305,15 @@ public struct Ui {
                 var own = List<LabelSpan>()
                 own = uiLinedSpans(texts[i].cutOn ? texts[i].cutSpans : texts[i].spans, by: texts[i].line) if lined
                 let runs = measurer.placeStyled(ref bands, for: h, at: at, as: ink,
-                                                by: lined ? own.span : (texts[i].cutOn ? texts[i].cutSpans.span : texts[i].spans.span))
+                                                by: lined ? own.span : (texts[i].cutOn ? texts[i].cutSpans.span : texts[i].spans.span),
+                                                until: room)
                 texts[i].spanPlaced = styled
                 pipeline.renderer.setRects(ref table, for: id, to: move bands) catch {}
                 pipeline.renderer.setRuns(ref table, for: id, to: move runs) catch {}
                 texts[i].ink = ink
                 continue
             }
-            pipeline.setRuns(ref table, for: id, to: measurer.place(h, at: at, as: ink))
+            pipeline.setRuns(ref table, for: id, to: measurer.place(h, at: at, as: ink, until: room))
         }
     }
 

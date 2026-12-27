@@ -29,6 +29,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   scrolling, edits and folds, and stays in place when long lines scroll sideways; Tab reaches the controls in blocks out
   of view and scrolls them in (asked by Midad).
 - `ITextViewSource.isolates` (none by default) lays parts of a text view's line out by themselves (`BidiIsolate`: a byte range and a direction): code, links or table cells in Arabic text, with no character added to the source (asked by Midad). `Bidi.resolveIsolated` does the same for a plain text.
+- `ui.setControlMetrics(ControlMetrics { … })` fits scroll bars to a coarse host such as a terminal: the shortest thumb, a
+  whole step for thumb and drag, a text view bar's width under the pointer, and room for a text area's bar beside its text
+  while it scrolls. The defaults change nothing (asked by Harf).
 - `ui.setGridDragDistance(grid, to: points)` changes how far a row or header must move before dragging (asked by Dalil).
 - `--snapshot-scale 1|2|3` and `NativePlatform.snapshot(…, scale: …)` set offscreen PNG density (asked by Dalil).
 - `Platform.fake(events, recordDraws: false)` skips building and recording drawing lines in tests (asked by Midad).
@@ -47,6 +50,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   A screenshot copied as TIFF is converted; past 64 MB or 64 megapixels nothing is given (asked by Midad).
 - Images dragged from other apps: after `platform.wantImageDrops(on: true)` drag events say `image`, and
   `platform.droppedImage()` gives the dropped PNG. Script step: `drag-enter:XxY@image:<hex PNG>` (asked by Midad).
+- `ui.cancelPointer()` ends a press or drag without its action, for a host whose mouse release was lost: no click, no moved
+  text, and later moves drag nothing (asked by Harf).
 
 ### Changed
 - Grid and table column headers show hover and pressed states in light, dark and high contrast (asked by Dalil).
@@ -67,9 +72,21 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - An idle window on macOS no longer keeps a little more memory with each wake: about 27 KB a minute at ten wakes a second
   (reported by Midad).
 - A hidden or minimized window on macOS keeps one drawing surface, not two: 22 MB less for a 1512 by 945 point window on a
-  Retina screen. A visible window keeps two, as before (asked by Midad).
+  Retina screen (asked by Midad).
+- A visible window on macOS that draws nothing for a tenth of a second counts one drawing surface as its memory, not two:
+  59 to 37 MB for a 1512 by 945 point window on a Retina screen. The other is left to macOS, which may take it when memory is
+  short; the next frame then draws it whole again (asked by Midad).
+- A label's shaped text is freed when the label goes (`Ui.remove`, `Ui.closeOverlay`). Before, about 7 KB
+  stayed for each label of 44 letters, so a menu or list opened again and again made the app grow. An app that shapes with
+  its own `PlatformMeasurer` gives a paragraph back with `measurer.release(handle)` (asked by Midad).
 - `serveCompute`: a job replaced or cancelled while its work runs always reports back, so `Task.isRunning` ends. Before, its
   report could be lost and the app waited for it for good (reported by Dalil).
+- A host of your own compiles again: `IPlatformHost` methods beyond the core, such as `formats`, files, menus and window
+  state, now have defaults that do nothing (asked by Harf).
+- A label wraps, or ends in "…", at the width it was measured at. Before, text up to a pixel too wide stayed on the
+  line, and in a terminal, where a pixel is a cell, lost its last letter (asked by Harf).
+- Text on the last row is drawn when a row is one pixel high, as in a terminal (asked by Harf).
+- `textArea` scrolls to its caret when it takes the focus, not only at the first key (asked by Harf).
 
 ## [0.4.1] — 2026-12-26
 

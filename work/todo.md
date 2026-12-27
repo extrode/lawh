@@ -16,6 +16,9 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 Small, clear, and could be picked up without a design decision.
 
+- 2026-12-27 a wrapped `textView(as: .area)` (and maybe `textArea`) judges overflow at the width beside its bar: text
+  that fits only at full width keeps the bar, or not, by history (ask L25; `uiTextBars` in `textview-scroll.byn`).
+  Decide overflow at full width when wrapping; test five rows of exactly 10 cells in a 10 by 5 window.
 - 2026-12-26 platform-bug sweep (`~/research/2026-12-26-lawh-platform-bugs/README.md`), check our code: a window
   closed with IME marked text still live (winit #4626 aborts); timers during menu tracking and under App Nap; saves
   need `F_FULLFSYNC` to survive power loss (snippet only; also Midad). Read its §B before the Windows spec.
@@ -356,3 +359,7 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-24 The guide's notes on the API, `docs/guide/api-notes.md`: 29, some done since (1, 2, 4, 14). Next: `--package lawh` for `tools/style` and `tools/l10n` (the guide needs `sed`), a reload for `Grid`, a press on a menu item closes its menu, a field beside a list in a column shrinks to 14 pt.
 - 2026-12-24 Run `scripts/guide-check.sh` in the release gate; chapter 1 tells readers to use `dev` until 0.4 is out.
 - 2026-12-24 Damage: Dalil's `recents: Reveal in Finder` fails L043's check at a right click (handoff `2026-12-24-2300-session-handoff.md`).
+
+- Harf asks L1–L27: `docs/research/harf-asks-2026-12-27.md`. L25 first; bugs L12, L13, L17, L24 and `formats` without a default (L5) next.
+- Adoptable controls from Midad and Dalil (path bar, path field with completion, quick-open picker, call tip, prompt with error): `docs/research/adoptable-controls-2026-12-27.md`.
+- macOS look, owner list (menus, tabs, grid, split, materials, full sweep): `docs/research/mac-look-gaps-2026-12-27.md`. Next after the control audit.

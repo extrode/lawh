@@ -41,7 +41,8 @@ Meanwhile: L4 starts. Note:
 
 ### 4. A visible but unchanging window keeps two drawing buffers. Free one (about 22 MB)?
 - [ ] Keep both (recommended: first redraw stays instant)
-- [ ] Free one after a few idle seconds
+- [x] Free one after a few idle seconds
+Answer: owner, in chat: "Assist Midad in this". Free the spare buffer; queued as the next job.
 Meanwhile: both kept. Note:
 
 ### 5. Spec 020 radio buttons: keep arrows in one Tab stop? (AppKit gives each radio its own Tab stop; arrows do nothing)
@@ -51,3 +52,9 @@ Meanwhile: ours kept. Note:
 
 ### 6. Spec 020 T37: look at the gallery pictures (`tmp/review-020/index.md`); combo box now closes on Tab as AppKit does
 Answer:
+Done: T36 (`816a66bc` on `feat/020-controls`); T35's three scripts pass on screen (`ce9c034a`).
+
+### 7. T35: accept the remaining VoiceOver-tree differences from the Apple twins (extra button in search and combo fields, "Budget, edited", switch label read separately, list/table/grid roles)?
+- [ ] Accept: name them in spec 020 and tick T35 (recommended)
+- [ ] Fix the control ones first
+Meanwhile: T35 unticked, the branch waits. Note:
