@@ -75,6 +75,14 @@ struct TextLineTop {
     f64 y
 }
 
+/// A wrapped long line's row as its chunk (by its cut, a byte offset in the line) and the rows into it; `past` the
+/// rows beyond the line's last (negative inside it).
+struct TextRowPin {
+    i64 cut = 0
+    i64 into = 0
+    i64 past = -1
+}
+
 public struct TextViewport {
     public TextScrollAnchor anchor = TextScrollAnchor {}
     public f64 height = 800.0
@@ -582,11 +590,17 @@ public struct TextViewport {
         // the chunks it leaves.
         return false if entries[k].isolates.length > 0 || !source.shape(view, at: folds.real(line)).matches(entries[k].shape)
         return false if uiTextIsolates(view, at: folds.real(line), from: ns, through: source).length > 0
+        let was = entries[k].line
         entries[k].chunked[0].relocate(by: before)
         entries[k].chunked[0].line = line
         let merged = TextChange { start: lo + before, oldUntil: hi + before, newLength: hi - lo + inside }
+        let pinned = wrap && anchor.line == was && anchor.row >= 0
+        var at = pinned ? pin(k) : TextRowPin {}
+        // A cut after the change moves with the text.
+        at.cut += merged.newLength - (merged.oldUntil - merged.start) if at.cut >= merged.oldUntil - ns
         let wasReads = entries[k].chunked[0].bytesRead
         let _ = entries[k].chunked[0].edit(merged, by: nstop - ns, through: source)
+        unpin(k, at: at) if pinned
         reads += 1
         bytesRead += entries[k].chunked[0].bytesRead - wasReads
         entries[k].laid.relocate(to: ns)
@@ -709,15 +723,18 @@ public struct TextViewport {
     }
 
     /// With wrap: scrolls so the display row holding `offset` (in `line`) shows as `how` says, `margin` rows from the
-    /// edges at most; rows come from the cache (`rowsAt`, a long line's `rowSum`), so a wrapped line reveals the row
-    /// the caret is on, not its first. A caret already inside the margins does not scroll.
+    /// edges at most; rows come from the cache (`rowsAt`; a long line's rows around the caret are shaped first,
+    /// `settleRow`), so a wrapped line reveals the row the caret is on, not its first. A caret already inside the margins
+    /// does not scroll.
     public void revealRow(ref this, i64 line, at i64 offset, to TextScrollAlign how, by i64 rows, for i64 margin, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         let count = folds.count(view, through: source)
         let j = ensure(line, by: count, through: source, as: shaper)
         var crow = i64(0)
         if entries[j].chunked.length > 0 {
-            let ck = entries[j].chunked[0].chunkOf(TextStop { offset: offset })
-            crow = i64(entries[j].chunked[0].rowSum.prefix(ck) + 0.5)
+            // Shaping changes estimated counts: the anchor in this line keeps its chunk and the row in it.
+            let was = pin(j)
+            crow = settle(j, at: TextStop { offset: offset }, by: rows, through: source, as: shaper)
+            unpin(j, at: was) if line == anchor.line
         } else if entries[j].rows.count > 0 {
             crow = entries[j].rows.rowOf(TextStop { offset: offset })
         }
@@ -758,6 +775,10 @@ public struct TextViewport {
             } else if tl > 0 {
                 tl -= 1
                 let k = ensure(tl, by: count, through: source, as: shaper)
+                if wrap && entries[k].chunked.length > 0 {
+                    // Its last rows come into view: exact ones, or the target moves when they are shaped.
+                    let _ = settle(k, at: TextStop { offset: entries[k].start + entries[k].chunked[0].length }, by: n, through: source, as: shaper)
+                }
                 tr = rowsAt(k) + gaps.after(tl) - 1
             } else {
                 break
@@ -823,6 +844,39 @@ public struct TextViewport {
         return entries[j].laid.hit(x - entries[j].laid.inset(by: width))
     }
 
+    /// `anchor.row` in long entry `j`'s line as a chunk and the rows into it, to take again when row counts change.
+    TextRowPin pin(i64 j) {
+        let n = entries[j].chunked[0].rowCount
+        let c = entries[j].chunked[0].chunkAtRow(anchor.row)
+        return TextRowPin { cut: entries[j].chunked[0].cuts[c], into: anchor.row - entries[j].chunked[0].chunkRow(c), past: anchor.row - n }
+    }
+
+    /// Puts `anchor.row` back at `p`. A row in the blank ones before or after the line stays as far out.
+    void unpin(ref this, i64 j, at TextRowPin p) {
+        return if anchor.row < 0
+        if p.past >= 0 {
+            anchor.row = entries[j].chunked[0].rowCount + p.past
+            return
+        }
+        let c = entries[j].chunked[0].chunkOf(TextStop { offset: entries[j].chunked[0].start + p.cut })
+        let most = i64(entries[j].chunked[0].rowSum.value(c)) - 1
+        anchor.row = entries[j].chunked[0].chunkRow(c) + (p.into > most ? most : p.into)
+    }
+
+    /// `TextLongLine.settleRow` of long entry `j`, its work joining the counters.
+    i64 settle(ref this, i64 j, at TextStop stop, by i64 above, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+        let wasShaped = entries[j].chunked[0].shaped
+        let wasBytes = entries[j].chunked[0].shapedBytes
+        let wasReads = entries[j].chunked[0].reads
+        let wasRead = entries[j].chunked[0].bytesRead
+        let row = entries[j].chunked[0].settleRow(at: stop, by: above, through: source, as: shaper)
+        laid += entries[j].chunked[0].shaped - wasShaped
+        shapedBytes += entries[j].chunked[0].shapedBytes - wasBytes
+        reads += entries[j].chunked[0].reads - wasReads
+        bytesRead += entries[j].chunked[0].bytesRead - wasRead
+        return row
+    }
+
     /// Frames the window's long lines: the horizontal window without wrap, else the rows on screen (the anchor's row
     /// in the anchor line, the last rows above it, the first below). Their work joins the counters.
     void frameLongs(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
@@ -838,6 +892,16 @@ public struct TextViewport {
                 let _ = entries[k].chunked[0].frame(through: source, by: shaper)
             } else {
                 let l = entries[k].line
+                if l == anchor.line && anchor.row >= 0 {
+                    // The anchor's chunk and the one before, shaped first: their exact counts would move its text.
+                    let was = pin(k)
+                    let c = entries[k].chunked[0].chunkAtRow(anchor.row)
+                    let _ = entries[k].chunked[0].ensure(c, through: source, by: shaper)
+                    if c > 0 {
+                        let _ = entries[k].chunked[0].ensure(c - 1, through: source, by: shaper)
+                    }
+                    unpin(k, at: was)
+                }
                 let total = entries[k].chunked[0].rowCount
                 var row = i64(0)
                 if l == anchor.line {
