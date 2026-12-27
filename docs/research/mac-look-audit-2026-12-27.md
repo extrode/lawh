@@ -28,11 +28,15 @@ and on how AppKit is known to behave. What was not covered is listed at the end.
 | 12a | Settings' column of groups | the picked group did not show: no rule for a selected quiet button | a sidebar's row is filled | filled gray, on every platform |
 | 13 | Menu, a destructive item | red fill when highlighted | the accent, as any item | the same |
 | 14 | Combo box | a bare chevron | a small gray button inside the field | the same |
-| 15 | Stepper, progress, level | edges; 4 pt progress; accent-colored level | borderless stepper; thicker bar; green level | borderless 16x24; 8 pt; `#34C759` |
+| 15 | Stepper, progress, level | edges; 4 pt progress; accent-colored level, brown when in warning | borderless stepper; thicker bar; level green `#34C759`, yellow `#FFCC00`, red `#FF383D`; dark `#30D158`, `#FFD601`, `#FF4245` | borderless 16x24; 8 pt; the same level colors |
+| 16 | Calendar, the arrow to the month before | garbled: its corners were mirrored, its curves' handles were not | a plain chevron | mirrored whole, on every platform |
+| 17 | Scroll bar | bluish `#7C808A` | gray (not measured) | `#7F7F7F` / `#868686` |
+| 18 | Settings sample | "As macOS does" cut to "As macOS d…"; the column of groups changed width while searching | - | the words beside a control give way; the column keeps 200 pt |
+| 19 | Gallery sample, icon grid | names cut to "….pdf" | - | names 80 pt wide |
 
 Under increased contrast the kit keeps its strong colors and edges. With standard contrast it now follows AppKit even
 where that is under WCAG AA (white on AppKit's blue is 4.2); `scripts/contrast-check.mjs` counts those pairs apart and
-fails when they grow. Apart from 12a the look of other platforms did not change.
+fails when they grow. Apart from 12a and 16 the look of other platforms did not change.
 
 ## Left, each needs a decision or more engine
 
@@ -45,6 +49,17 @@ fails when they grow. Apart from 12a the look of other platforms did not change.
 | Menus, popovers | opaque; AppKit's are system materials | spec 024 Q4 |
 | Field focus | the ring grows inward; AppKit's stands outside | an outside ring for fields |
 | Slider, switch | whole-point sizes: AppKit's thumbs are 21 wide and 21x13 | half-point layout |
+| Gallery sample, dialog | OK and Cancel are stacked, full width, neither one the default | a choice for the kit's `beginDialog`: `endSheet` already puts them in a row |
+| Field and table cell, picked in a grid | a hard dark edge round the picked cell | not compared with `NSTableView` |
 | Destructive text | `#C42B2B` / `#FF8A85`; the system's red is `#FF383C` / `#FF4245` | whether to go under WCAG AA for text (3.6) |
 | All | states change at once; the switch and scroll bars fade in AppKit | transitions (spec 020 R10 put them off) |
 
+## Not covered
+
+- **The sample apps in dark**: off-screen runs stayed light with `-AppleInterfaceStyle Dark`. Dark was seen in the look
+  goldens only.
+- **Hover and the focus ring in AppKit**: not measured, see Method. The ring's width of 3 pt is an estimate.
+- **Not opened side by side with AppKit**: open menus, popovers, sheets, tooltips and the calendar. Ours were looked at.
+- **Accents other than blue, and increased contrast**: colors come from the measurements; only a few of ours were seen.
+- **Arabic**: the gallery's first screen and a few goldens.
+- **Motion**: nothing was compared while it moved.
