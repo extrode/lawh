@@ -134,6 +134,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   pane tabs as centered segments, `selectedContentBackgroundColor` for a focused list's row. An app's own CSS still
   overrides all of it; control heights did not change. Measured in `docs/research/mac-look-audit-2026-12-27.md`.
 - A style sheet can tell the macOS look with `@media (-lawh-platform: macos)`.
+- The calendar's arrow to the month before was drawn garbled; on macOS, scroll bars are a neutral gray and a level has the
+  system's green, yellow and red.
 - On macOS, buttons, segments and popup buttons write their text in the regular weight, as AppKit does, not medium.
 - Grid and table column headers show hover and pressed states in light, dark and high contrast (asked by Dalil).
 - The arrows of trees, folded text and submenus are one drawing now: a smooth 1.5-point stroke with round ends, the size of
