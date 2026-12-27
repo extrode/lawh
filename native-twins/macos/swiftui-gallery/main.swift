@@ -28,6 +28,10 @@ final class Model: ObservableObject {
     init(_ ready: String) { status = ready }
 }
 
+/// A file of the two grids, by the message of its name.
+struct FileRow: Identifiable { let id: String }
+let files = ["grid-file-report", "grid-file-notes", "grid-file-picture", "grid-file-archive"].map { FileRow(id: $0) }
+
 /// AppKit's search field: SwiftUI has one only in a toolbar or sidebar (`searchable`).
 struct SearchField: NSViewRepresentable {
     let name: String
@@ -98,13 +102,31 @@ struct GalleryView: View {
                     }
                     section("section-collections") {
                         List(1...20, id: \.self) { n in Text(c.t("list-row", ["number": String(n)])) }
-                            .frame(height: 130)
+                            .frame(height: 130).accessibilityLabel(c.t("list-name"))
                         HSplitView { Text(c.t("pane-first")).frame(maxWidth: .infinity); Text(c.t("pane-second")).frame(maxWidth: .infinity) }
                             .frame(height: 60)
                     }
+                    section("section-grids") {
+                        Table(of: FileRow.self) {
+                            TableColumn(c.t("grid-name")) { Text(c.t($0.id)) }.width(180)
+                            TableColumn(c.t("grid-kind")) { _ in Text(c.t("grid-detail")) }.width(120)
+                        } rows: {
+                            Section(c.t("grid-group-today")) { TableRow(files[0]); TableRow(files[1]) }
+                            Section(c.t("grid-group-yesterday")) { TableRow(files[2]); TableRow(files[3]) }
+                        }
+                        .frame(height: 160).accessibilityLabel(c.t("grouped-grid-name"))
+                        ScrollView {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100))]) {
+                                ForEach(files) { file in
+                                    VStack { Image(nsImage: checkerboard()).accessibilityHidden(true); Text(c.t(file.id)) }
+                                }
+                            }
+                        }
+                        .frame(height: 160).accessibilityElement(children: .contain).accessibilityLabel(c.t("icon-grid-name"))
+                    }
                     section("section-feedback") {
-                        ProgressView(value: 0.0).frame(width: 200)
-                        ProgressView().controlSize(.small)
+                        ProgressView(value: 0.0).frame(width: 200).accessibilityLabel(c.t("progress-name"))
+                        ProgressView().controlSize(.small).accessibilityLabel(c.t("spinner-name"))
                     }
                     section("section-overlays") {
                         Menu(c.t("open-menu")) { Button(c.t("open-menu"), action: press) }.fixedSize()
@@ -143,6 +165,7 @@ struct GalleryView: View {
                         Slider(value: $m.zoom, in: 0...1).frame(width: 200).accessibilityLabel(c.t("zoom-name"))
                         HStack(spacing: 4) {
                             TextField(c.t("copies-name"), value: $m.copies, format: .number).labelsHidden().frame(width: 48)
+                                .accessibilityLabel(c.t("copies-name"))
                             Stepper(c.t("copies-name"), value: $m.copies, in: 1...99).labelsHidden()
                         }
                         ComboBox(name: c.t("font-name"), items: ["Courier", "Menlo", "Monaco"]).fixedSize()
