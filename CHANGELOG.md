@@ -129,6 +129,20 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `platform.droppedImage()` gives the dropped PNG. Script step: `drag-enter:XxY@image:<hex PNG>` (asked by Midad).
 
 ### Changed
+- **Shadows and glass** (decision 022): style sheets take `box-shadow` (several, with spread) and `backdrop-filter`
+  (`blur()`, `saturate()`). On macOS menus, popup lists, popovers, dialogs, sheets and tips are see-through over a blur of
+  the window, with a hairline and a shadow. Under Reduce Transparency they turn solid; under Increase Contrast they are
+  opaque with an edge. `--bg-menu`, `--glass-menu`, `--shadow-menu` and the like (`-popover`, `-sheet`) restyle them.
+- **More system materials**: `ui.setMaterial(node, to:)` also takes `.window`, `.underWindow`, `.content`, `.header`,
+  `.titleBar`, `.menu`, `.popover`, `.sheet` and `.hud`.
+- **Split views that collapse** (decision 022): `ui.setSplitLimits(split, to: SplitLimits { … })` gives the panes' least and
+  most lengths, which of them collapse when dragged past half their least length or by a double click on the line, and which
+  one keeps its length when the window is resized.
+- **Control sizes are AppKit's on macOS**: buttons, fields and rows are 24 points high, large ones 28, compact ones 20.
+  `--size-control` and the other size tokens change them in a look of your own.
+- **Grids on macOS look like the system's tables**: a 28 point header in small type with short dividers, rounded stripes
+  set in from the sides. `table::part(row)` and `table::part(header)` take a `block-size`; `ui.setHeaderHeight` sets one
+  grid's, and 0 keeps it as tall as a row.
 - **The default look on macOS is drawn as AppKit draws it**: its accent colors (all eight), gray borderless buttons,
   popups, segments, check boxes and radios, no change under the pointer, a soft 3-point focus ring outside the control,
   pane tabs as centered segments, `selectedContentBackgroundColor` for a focused list's row. An app's own CSS still

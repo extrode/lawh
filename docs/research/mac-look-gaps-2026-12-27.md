@@ -18,3 +18,20 @@ user's accent color; inactive-window graying; Reduce Transparency and Increase C
 
 This request approves system materials and translucency. Toolbar and control sizes: the app chooses, Lawh offers both
 (decision 022). Measure memory: the visible-window budget does not move without the owner.
+
+## Audits against AppKit (features, by reading; nothing here was asked of an app)
+
+**`NSSplitView`.** Same: thin line, drag from a wider area than the line, least and most lengths, collapse by drag past
+half and by double click, a pane that keeps its length on resize (`SplitLimits`), collapse from code, keyboard steps.
+Missing: more than two panes in one view (nest them), holding priorities finer than "this one keeps its length",
+remembering positions by name (`autosaveName`), an animated collapse, and the inset, full-height sidebar of
+`NSSplitViewController`.
+
+**`NSTableView`, `NSOutlineView`.** Same: header sort, column resize, reorder and hiding, fit to content, stripes, inset
+rounded selection, groups with floating titles, tree with disclosure, type to find, cell editing, row and cell drag, row
+icons, right to left. More than AppKit: cell ranges as in a sheet, an icon grid.
+Missing: rows of different heights, swipe actions on rows, remembering columns by name, animated insert and remove,
+a menu of columns on the header (an app builds it), a source-list style that sits on the sidebar material.
+
+**`NSToolbar`.** Lawh has no bridge to it. An app draws its toolbar in the title bar's row (`demo/title-bar`), with
+`.titleBar` as the material behind it.

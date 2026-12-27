@@ -91,6 +91,7 @@ const knownMac = {
   "selected row or tab against the rest": 2,
   "selected tab": 1,
   "selected grid row": 2,
+  "grid cell, selected": 2,
   "selected text": 3,
   "tag dot": 7,
   "progress track": 1,
