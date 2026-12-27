@@ -16,5 +16,5 @@ The sweep must cover at least: toolbar and title bar; Settings window; sheets, p
 materials per surface; shadows; 0.5 pt hairlines; focus glow; animations; overlay scroll bars; symbols and fonts; the
 user's accent color; inactive-window graying; Reduce Transparency and Increase Contrast; cursors and scrolling feel.
 
-This request approves system materials and translucency. Still the owner's call: own-drawn toolbar, macOS 26 control
-heights. Measure memory: the visible-window budget does not move without the owner.
+This request approves system materials and translucency. Toolbar and control sizes: the app chooses, Lawh offers both
+(decision 022). Measure memory: the visible-window budget does not move without the owner.
