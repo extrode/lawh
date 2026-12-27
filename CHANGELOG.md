@@ -144,9 +144,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   set in from the sides. `table::part(row)` and `table::part(header)` take a `block-size`; `ui.setHeaderHeight` sets one
   grid's, and 0 keeps it as tall as a row.
 - **The default look on macOS is drawn as AppKit draws it**: its accent colors (all eight), gray borderless buttons,
-  popups, segments, check boxes and radios, no change under the pointer, a soft 3-point focus ring outside the control,
-  pane tabs as centered segments, `selectedContentBackgroundColor` for a focused list's row. An app's own CSS still
-  overrides all of it; control heights did not change. Measured in `docs/research/mac-look-audit-2026-12-27.md`.
+  popups, segments, check boxes and radios, no change under the pointer, a soft 3-point focus ring outside the control
+  or field, pane tabs as centered segments, `selectedContentBackgroundColor` for a focused list's row. An app's own CSS
+  still overrides all of it. Measured in `docs/research/mac-look-audit-2026-12-27.md`.
 - A style sheet can tell the macOS look with `@media (-lawh-platform: macos)`.
 - The calendar's arrow to the month before was drawn garbled; on macOS, scroll bars are a neutral gray and a level has the
   system's green, yellow and red.

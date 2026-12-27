@@ -38,16 +38,15 @@ Under increased contrast the kit keeps its strong colors and edges. With standar
 where that is under WCAG AA (white on AppKit's blue is 4.2); `scripts/contrast-check.mjs` counts those pairs apart and
 fails when they grow. Apart from 12a and 16 the look of other platforms did not change.
 
+Fixed since, after decision 022 (the list is `mac-look-gaps-2026-12-27.md`): control heights are AppKit's 24 pt; menus,
+popovers and sheets have glass, a hairline and a shadow; a field's focus ring stands round it; an app can put any system
+material behind any node, the title bar's row included.
+
 ## Left, each needs a decision or more engine
 
 | Control | Difference | Needs |
 |---|---|---|
-| All | our controls are 28 pt high, AppKit's 24 | spec 024 Q2 |
-| Popovers, menus, sheets, knobs | no shadow, no soft edge: the engine draws no shadows or gradients | spec 024 (`ShadowPrim`) |
 | Popovers | drawn in the window, so cut at its edge | spec 024 Q3 |
-| Toolbar | drawn as plain content | spec 024 Q1 |
-| Menus, popovers | opaque; AppKit's are system materials | spec 024 Q4 |
-| Field focus | the ring grows inward; AppKit's stands outside | an outside ring for fields |
 | Slider, switch | whole-point sizes: AppKit's thumbs are 21 wide and 21x13 | half-point layout |
 | Gallery sample, dialog | OK and Cancel are stacked, full width, neither one the default | a choice for the kit's `beginDialog`: `endSheet` already puts them in a row |
 | Field and table cell, picked in a grid | a hard dark edge round the picked cell | not compared with `NSTableView` |
@@ -57,8 +56,8 @@ fails when they grow. Apart from 12a and 16 the look of other platforms did not 
 
 ## Not covered
 
-- **The sample apps in dark**: off-screen runs stayed light with `-AppleInterfaceStyle Dark`. Dark was seen in the look
-  goldens only.
+- **The sample apps in dark** were opened with `Platform.setAppearance(.dark)`: `-AppleInterfaceStyle Dark` does nothing
+  to our windows. The sidebar's material itself is not in our captures: AppKit draws it behind our bitmap.
 - **Hover and the focus ring in AppKit**: not measured, see Method. The ring's width of 3 pt is an estimate.
 - **Not opened side by side with AppKit**: open menus, popovers, sheets, tooltips and the calendar. Ours were looked at.
 - **Accents other than blue, and increased contrast**: colors come from the measurements; only a few of ours were seen.
