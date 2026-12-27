@@ -16,15 +16,17 @@ for (const m of css.matchAll(/(?:@media ([^{]+)\{\s*)?:root\s*\{([^}]*)\}/g)) {
   const vars = {};
   for (const d of m[2].matchAll(/--([\w-]+):\s*([^;]+);/g)) vars[d[1]] = d[2].trim();
   const q = m[1] ?? "";
-  blocks.push({ dark: q.includes("dark"), more: q.includes("contrast: more"), accent: q.match(/-lawh-accent: (\w+)/)?.[1], vars });
+  blocks.push({ dark: q.includes("dark"), more: q.includes("contrast: more"), mac: q.includes("platform: macos"), accent: q.match(/-lawh-accent: (\w+)/)?.[1], vars });
 }
 const accents = ["blue", ...new Set(blocks.map(b => b.accent).filter(Boolean))];
 const modes = { light: [false, false], dark: [true, false], "hc-light": [false, true], "hc-dark": [true, true] };
 
+// Off macOS there is one accent, blue; macOS has its own values, those of AppKit (standard contrast) or the kit's (increased).
+let mac = false;
 function tokens(dark, more, accent) {
   const v = {};
   for (const b of blocks) {
-    if ((b.dark && !dark) || (b.more && !more) || (b.accent && b.accent !== accent)) continue;
+    if ((b.mac && !mac) || (b.dark && !dark) || (b.more && !more) || (b.accent && b.accent !== accent)) continue;
     Object.assign(v, b.vars);
   }
   return v;
@@ -74,33 +76,55 @@ const known = {
   "text view, code": 54, "selected row or tab against the rest": 2, "selected tab": 1, "selected grid row": 2,
   "selected text": 3, "tag dot": 7, "progress track": 1,
 };
+// The same on macOS: AppKit's own fills, accents and soft focus ring have less contrast than WCAG AA asks for (white on
+// its blue is 4.1), and System Settings' Increase contrast brings the kit's strong colors back.
+const knownMac = {
+  "text": 6,
+  "tab title": 1,
+  "primary button, menu highlight": 3,
+  "destructive menu highlight": 1,
+  "text view, code": 54,
+  "control edge": 5,
+  "focus ring": 6,
+  "selected icon, split line": 3,
+  "progress fill": 1,
+  "selected row or tab against the rest": 2,
+  "selected tab": 1,
+  "selected grid row": 2,
+  "selected text": 3,
+  "tag dot": 7,
+  "progress track": 1,
+};
 
 const all = process.argv.includes("--all");
 let bad = 0;
 const found = {};
-for (const [what, fronts, backs, need] of pairs)
-  for (const f of fronts)
-    for (const b of backs) {
-      const row = {};
-      for (const [mode, [dark, more]] of Object.entries(modes)) {
-        let worst = Infinity, at = "";
-        for (const a of accents) {
-          const t = tokens(dark, more, a);
-          const color = n => (n.startsWith("#") ? n : t[n] ?? (() => { throw new Error(`no token ${n}`); })());
-          const r = ratio(color(f), color(b));
-          if (r < worst - 0.005) { worst = r; at = a; }
+for (mac of [false, true]) {
+  for (const [what, fronts, backs, need] of pairs)
+    for (const f of fronts)
+      for (const b of backs) {
+        const row = {};
+        for (const [mode, [dark, more]] of Object.entries(modes)) {
+          let worst = Infinity, at = "";
+          for (const a of mac ? accents : ["blue"]) {
+            const t = tokens(dark, more, a);
+            const color = n => (n.startsWith("#") ? n : t[n] ?? (() => { throw new Error(`no token ${n}`); })());
+            const r = ratio(color(f), color(b));
+            if (r < worst - 0.005) { worst = r; at = a; }
+          }
+          row[mode] = { worst, at };
         }
-        row[mode] = { worst, at };
+        const fails = Object.entries(row).filter(([, r]) => r.worst < need);
+        if (fails.length) {
+          bad += 1;
+          const key = mac ? `macos ${what}` : what;
+          found[key] = (found[key] ?? 0) + 1;
+        }
+        if (all || fails.length)
+          console.log(`${mac ? "macos" : "other"} ${fails.length ? "FAIL" : "ok  "} ${need} | ${what} | ${f} on ${b} | ` + Object.entries(row)
+            .map(([m, r]) => `${m} ${(Math.floor(r.worst * 100) / 100).toFixed(2)}${r.worst < need ? "*" : ""}${r.at !== "blue" ? ` (${r.at})` : ""}`).join(", "));
       }
-      const fails = Object.entries(row).filter(([, r]) => r.worst < need);
-      if (fails.length) {
-        bad += 1;
-        found[what] = (found[what] ?? 0) + 1;
-      }
-      if (all || fails.length)
-        console.log(`${fails.length ? "FAIL" : "ok  "} ${need} | ${what} | ${f} on ${b} | ` + Object.entries(row)
-          .map(([m, r]) => `${m} ${(Math.floor(r.worst * 100) / 100).toFixed(2)}${r.worst < need ? "*" : ""}${r.at !== "blue" ? ` (${r.at})` : ""}`).join(", "));
-    }
-const grown = Object.keys(found).filter(k => found[k] > (known[k] ?? 0));
+}
+const grown = Object.keys(found).filter(k => found[k] > ((k.startsWith("macos ") ? knownMac[k.slice(6)] : known[k]) ?? 0));
 console.log(`${bad} pairs under their least ratio; more than known in: ${grown.join("; ") || "none"}`);
 process.exit(process.argv.includes("--check") && grown.length ? 1 : 0);
