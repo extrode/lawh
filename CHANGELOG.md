@@ -60,6 +60,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   Retina screen. A visible window keeps two, as before (asked by Midad).
 - `serveCompute`: a job replaced or cancelled while its work runs always reports back, so `Task.isRunning` ends. Before, its
   report could be lost and the app waited for it for good (reported by Dalil).
+- A host of your own compiles again: `IPlatformHost` methods beyond the core, such as `formats`, files, menus and window
+  state, now have defaults that do nothing (asked by Harf).
 
 ## [0.4.1] — 2026-12-26
 
