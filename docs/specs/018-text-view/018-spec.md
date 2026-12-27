@@ -379,7 +379,8 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   L052). A caret move passes them in one step; Backspace and Delete, by letter or by
   word, delete the visible neighbor and leave the range; one inside what is deleted goes whole, never in part. When the marks
   of a line they touch are not known (it is out of view), the view asks for them in the next frame, posts the key and those
-  after it again, and deletes then. The app shows them
+  after it again, and deletes then: only in a view that was given a
+  hidden mark before or whose app says it hides text (`ITextDecorations.hidesText`); in any other a delete never waits. The app shows them
   on the caret's line by leaving the mark out and calling `decorationsChanged`. A line over 64 KB shows its
   bytes, and draws no ghost or inlay.
 - R25 **Selection, caret, current line.** Selection fill (focused and unfocused colors), caret (width, color,
