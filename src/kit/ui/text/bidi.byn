@@ -34,6 +34,9 @@ const u8 classPdi = 22
 /// The deepest explicit embedding level (BD2).
 const u8 maxDepth = 125
 
+/// `BidiParagraph.gap` where no isolate starts or ends.
+const u8 noGap = 255
+
 /// The most bracket openings N0 tracks at once (BD16).
 const i64 maxBrackets = 63
 
@@ -70,6 +73,68 @@ public union BidiBase {
     ltr
     rtl
     detect
+}
+
+/// Bytes `[start, until)` of a text laid out by themselves, as between LRI (`.ltr`), RLI (`.rtl`) or FSI (`.detect`, the
+/// default) and PDI, with no character added: a piece of code or a link in Arabic text, a cell of a table. Bounds past the
+/// text are held to it, one inside a character takes in all of it, and an empty range is ignored. Isolates nest; of two
+/// that overlap otherwise, the one starting later is ignored, whatever their order in the list. Isolate characters in the
+/// text itself still count: a PDI without its opening ends the isolate it is in.
+public struct BidiIsolate {
+    public i64 start
+    public i64 until
+    public BidiBase base = BidiBase.detect
+
+    /// `list` in `[0, until)`: held to it, sorted by start with the outer one first, and those left out that are ignored.
+    public static List<BidiIsolate> sorted(ReadOnlySpan<BidiIsolate> list, until i64 limit) uses alloc {
+        var xs = List<BidiIsolate>()
+        var other = List<BidiIsolate>()
+        for g in list {
+            let a = g.start < 0 ? 0 : g.start
+            let b = g.until > limit ? limit : g.until
+            continue if a >= b
+            xs.append(BidiIsolate { start: a, until: b, base: g.base })
+            other.append(g)
+        }
+        // A stable bottom-up merge sort: equal ranges nest in the list's order.
+        let n = xs.length
+        var i64 w = 1
+        while w < n {
+            var i64 lo = 0
+            while lo < n {
+                let mid = lo + w < n ? lo + w : n
+                let hi = mid + w < n ? mid + w : n
+                var i = lo
+                var j = mid
+                for k in lo..hi {
+                    let second = i >= mid || (j < hi && (xs[j].start < xs[i].start || (xs[j].start == xs[i].start && xs[j].until > xs[i].until)))
+                    other[k] = second ? xs[j] : xs[i]
+                    if second {
+                        j += 1
+                    } else {
+                        i += 1
+                    }
+                }
+                lo = hi
+            }
+            for k in 0..n {
+                xs[k] = other[k]
+            }
+            w *= 2
+        }
+        var kept = List<BidiIsolate>()
+        // The ends of the isolates around the next one, innermost last.
+        var ends = List<i64>()
+        for g in xs {
+            while ends.length > 0 && ends[ends.length - 1] <= g.start {
+                let _ = ends.removeLast()
+            }
+            continue if ends.length > 0 && g.until > ends[ends.length - 1]
+            kept.append(g)
+            ends.append(g.until)
+        }
+        return kept
+    }
 }
 
 /// One run of a line in visual order: the bytes `[start, until)` of the paragraph, all at `level`. Inside the run the
@@ -121,6 +186,9 @@ public struct BidiParagraph {
     List<u8>  classes
     /// The resolved embedding level of each character.
     List<u8>  levels
+    /// The lowest level between each character and the one before it, where a `BidiIsolate` starts or ends, else
+    /// `noGap`; empty without isolates.
+    List<u8>  gaps = List<u8>()
 
     /// The number of characters.
     public i64 length => classes.length
@@ -130,6 +198,10 @@ public struct BidiParagraph {
 
     /// The resolved embedding level of character `index`.
     public u8 level(i64 index) => levels[index]
+
+    /// The lowest level between character `index` and the one before it where a `BidiIsolate` starts or ends there, as its
+    /// LRI, RLI, FSI and PDI would have; 255 elsewhere. A run of a higher level does not go on over it.
+    public u8 gap(i64 index) => gaps.length == 0 ? noGap : gaps[index]
 
     /// The Bidi_Class of character `index` as the tables give it.
     public BidiClass bidiClass(i64 index) => classFromCode(classes[index])
@@ -193,6 +265,7 @@ public struct BidiParagraph {
             let level = lineLevels[k]
             highest = level if level > highest
             lowest = level if level < lowest
+            lowest = gap(first + k) if k > 0 && gap(first + k) < lowest
         }
         // The lowest odd level is the lowest level on the line, rounded up to odd.
         let lowestOdd = lowest | 1
@@ -204,7 +277,8 @@ public struct BidiParagraph {
                 cost.units += 1
                 if lineLevels[toLogical[k]] >= lv {
                     var e = k
-                    while e < n && lineLevels[toLogical[e]] >= lv {
+                    // Turned runs hold the same characters they did, so the gap before place `e` is still character `e`'s.
+                    while e < n && lineLevels[toLogical[e]] >= lv && (e == k || gap(first + e) >= lv) {
                         cost.units += 1
                         e += 1
                     }
@@ -276,14 +350,56 @@ public struct Bidi {
     /// one character each, of class ON.
     public static BidiParagraph resolve(ReadOnlySpan<u8> text, as BidiBase base) uses alloc {
         var cost = Cost {}
-        return resolveParagraph(text, as: base, by: ref cost)
+        let none = List<BidiIsolate>()
+        return resolveParagraph(text, as: base, by: ref cost, for: none.span)
+    }
+
+    /// `resolve` with `isolates` laid out by themselves: the levels `text` has with LRI, RLI or FSI before each and PDI
+    /// after it, those characters then taken out.
+    public static BidiParagraph resolveIsolated(ReadOnlySpan<u8> text, as BidiBase base, for ReadOnlySpan<BidiIsolate> isolates) uses alloc {
+        var cost = Cost {}
+        return resolveParagraph(text, as: base, by: ref cost, for: isolates)
+    }
+
+    /// The embedding levels of the file path `text`: a left-to-right paragraph where each part between separators (`/` and
+    /// `\`) is resolved alone, its direction its first strong character's, as UAX #9 HL4 allows; the same as each part
+    /// between FSI and PDI. So Arabic names next to each other keep the path's order, and each reads its own way.
+    public static BidiParagraph resolvePath(ReadOnlySpan<u8> text) uses alloc {
+        var whole = BidiParagraph { baseLevel: 0, starts: List<i64>(), codes: List<u32>(), classes: List<u8>(), levels: List<u8>() }
+        var i64 at = 0
+        while at < text.length {
+            var end = at
+            while end < text.length && text[end] != 0x2F && text[end] != 0x5C {
+                end += 1
+            }
+            if end > at {
+                let part = Bidi.resolve(text[at..end], as: .detect)
+                for i in 0..part.length {
+                    whole.starts.append(at + part.starts[i])
+                    whole.codes.append(part.codes[i])
+                    whole.classes.append(part.classes[i])
+                    whole.levels.append(part.levels[i])
+                }
+            }
+            if end < text.length {
+                whole.starts.append(end)
+                whole.codes.append(u32(text[end]))
+                whole.classes.append(u8(lookupClass(u32(text[end]))))
+                whole.levels.append(0)
+                end += 1
+            }
+            at = end
+        }
+        whole.starts.append(text.length)
+        return whole
     }
 
     /// The steps `resolve` takes over `text`: one per loop turn of rules P2–I2. For tests (spec 008 R8 bounds it);
     /// not part of the shape.
     public static i64 resolveCost(ReadOnlySpan<u8> text, as BidiBase base) uses alloc {
         var cost = Cost {}
-        let _ = resolveParagraph(text, as: base, by: ref cost)
+        let none = List<BidiIsolate>()
+        let _ = resolveParagraph(text, as: base, by: ref cost, for: none.span)
         return cost.units
     }
 
@@ -497,8 +613,8 @@ i64 decodeAt(ReadOnlySpan<u8> text, at i64 at) {
     return 0
 }
 
-/// Rules P2–I2 over `text`.
-BidiParagraph resolveParagraph(ReadOnlySpan<u8> text, as BidiBase base, by ref Cost cost) uses alloc {
+/// Rules P2–I2 over `text`, its `isolates` as if their controls stood in it.
+BidiParagraph resolveParagraph(ReadOnlySpan<u8> text, as BidiBase base, by ref Cost cost, for ReadOnlySpan<BidiIsolate> isolates) uses alloc {
     var r = Resolver {
         starts: List<i64>(),
         codes: List<u32>(),
@@ -515,6 +631,7 @@ BidiParagraph resolveParagraph(ReadOnlySpan<u8> text, as BidiBase base, by ref C
         pairClose: List<i64>(),
     }
     r.decode(text)
+    r.insertControls(isolates) if isolates.length > 0
     r.matchIsolates()
     switch base {
         case .ltr: r.baseLevel = 0
@@ -524,12 +641,15 @@ BidiParagraph resolveParagraph(ReadOnlySpan<u8> text, as BidiBase base, by ref C
     r.resolveExplicit()
     r.resolveSequences()
     cost.units += r.steps
+    var gaps = List<u8>()
+    r.removeControls(to: ref gaps) if r.woven.length > 0
     return BidiParagraph {
         baseLevel: r.baseLevel,
         starts: r.starts.take(),
         codes: r.codes.take(),
         classes: r.classes.take(),
         levels: r.levels.take(),
+        gaps: move gaps,
     }
 }
 
@@ -560,6 +680,8 @@ struct Resolver {
     i64       n         = 0
     /// The sos type of the sequence being resolved.
     u8        sos       = 0
+    /// Whether each character is one `insertControls` put in; empty when it put in none.
+    List<bool> woven = List<bool>()
     /// Loop turns taken, for `Bidi.resolveCost`.
     i64       steps     = 0
 
@@ -582,6 +704,91 @@ struct Resolver {
             }
         }
         starts.append(text.length)
+        n = classes.length
+    }
+
+    /// Puts the controls of `isolates` among the characters; `starts` stays the text's.
+    void insertControls(ref this, ReadOnlySpan<BidiIsolate> isolates) uses alloc {
+        // In characters, whole ones.
+        var ranges = List<BidiIsolate>()
+        for g in isolates {
+            // Before its ends move to whole characters: an empty one inside a character would become that character.
+            continue if g.start >= g.until || g.until <= 0 || g.start >= starts[n]
+            let a = firstFrom(g.start)
+            ranges.append(BidiIsolate { start: a > 0 && starts[a] > g.start ? a - 1 : a, until: firstFrom(g.until), base: g.base })
+        }
+        let nested = BidiIsolate.sorted(ranges.span, until: n)
+        return if nested.length == 0
+        let ownCodes = codes.take()
+        let ownClasses = classes.take()
+        codes = List<u32>()
+        classes = List<u8>()
+        var ends = List<i64>()
+        var i64 next = 0
+        for i in 0..n + 1 {
+            while ends.length > 0 && ends[ends.length - 1] == i {
+                put(0x2069, as: classPdi)
+                let _ = ends.removeLast()
+            }
+            while next < nested.length && nested[next].start == i {
+                switch nested[next].base {
+                    case .ltr: put(0x2066, as: classLri)
+                    case .rtl: put(0x2067, as: classRli)
+                    case .detect: put(0x2068, as: classFsi)
+                }
+                ends.append(nested[next].until)
+                next += 1
+            }
+            if i < n {
+                codes.append(ownCodes[i])
+                classes.append(ownClasses[i])
+                woven.append(false)
+            }
+        }
+        n = classes.length
+    }
+
+    void put(ref this, u32 code, as u8 kind) uses alloc {
+        codes.append(code)
+        classes.append(kind)
+        woven.append(true)
+    }
+
+    /// The first character starting at or after byte `offset`; `n` when none does.
+    i64 firstFrom(i64 offset) {
+        var i64 lo = 0
+        var hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if starts[mid] < offset {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// Takes out what `insertControls` put in, leaving `gaps` (`BidiParagraph.gaps`) in its place.
+    void removeControls(ref this, to ref List<u8> gaps) uses alloc {
+        let allCodes = codes.take()
+        let allClasses = classes.take()
+        let allLevels = levels.take()
+        codes = List<u32>()
+        classes = List<u8>()
+        levels = List<u8>()
+        var u8 gap = noGap
+        for i in 0..n {
+            if woven[i] {
+                gap = allLevels[i] if allLevels[i] < gap
+                continue
+            }
+            codes.append(allCodes[i])
+            classes.append(allClasses[i])
+            levels.append(allLevels[i])
+            gaps.append(gap)
+            gap = noGap
+        }
         n = classes.length
     }
 

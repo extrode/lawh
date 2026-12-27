@@ -2,6 +2,83 @@
 
 Spec: `022-spec.md`. Tasks: `022-tasks.md`.
 
+## Start now
+
+Proposed 2026-12-27, waiting for the owner. Windows starts beside the macOS releases instead of after 0.6: slices 1–5
+merge to `dev` as they are done, and 0.7 stays the release that promises Windows. The spec's design holds; this section
+says what to do first. Choices: Bayān FFI first, with a C bridge as the fallback; IMM32, not TSF; Direct2D in software;
+the standard title bar (R43 and R44 come after slice 5).
+
+### What works on Windows today
+
+| Works | Evidence |
+|---|---|
+| The kit without a window: controls, layout, text, raster, saving files | `scripts/windows-check.sh` on `wlt1` during the 0.4.1 release check, 2026-12-26: 3,217 passed, 48 for other targets skipped |
+| Building for Windows from the Mac | 2026-12-27, Bayān 0.5.8: `demo/hello`, `demo/platform-fake` and `demo/gallery` link for `windows-x64` (the gallery is 6.2 MB in 111 s). They have no host, so nothing opens; not run there |
+| Both spikes link and need nothing installed | `pump` and `com`, 0.45 MB each, import only DLLs that are part of Windows |
+
+Not proven: a Bayān window procedure, a COM call either way and small structs by value have never run on Windows.
+Bayān's own tests of function fields in structs are `// os: unix` (B8). Slice 1 settles this.
+
+### What blocks on Bayān
+
+| Need | State | Blocks |
+|---|---|---|
+| FFI: function pointers in structs, COM, `@exportC`, `@link` | in 0.5.8, with work-arounds B4–B7 | nothing, once slice 1 passes |
+| Worker threads (B1) | still panic at v0.5.8 and on Bayān `dev` (`4093e2e04c`); not in the 0.5.9 roadmap, no date found | Dalil and Midad, and any app that uses `run/task.byn` or the watchdog; **no slice below** |
+| `bayan cc`, `--link-object` | on Bayān `dev` for 0.5.9, not in 0.5.8 | only the C bridge. `bayan test` does not take the option (Q1419), so with a bridge the suite could not link the host: a reason to stay in Bayān |
+| Windowed program, manifest, icon (B2, B3) | not built; B3 can use `--link-object` | release only. Until then a console shows, and DPI awareness is set by a call |
+| `Io.Hosted` (Q1403) | panics on Windows | nothing: Lawh does not use it |
+
+The handoff `lawh-bayan-2026-12-26-windows-ffi` has no answer yet. Do not wait for one: slice 1 answers its questions 1
+to 3, and only the date for B1 matters.
+
+### The first five slices
+
+Each is one branch that merges alone, with the Mac's suite unchanged. M, S and U are defined under Order.
+
+| # | Slice | Tasks | Accepted when |
+|---|---|---|---|
+| 1 | **A window opens.** Run both spikes. First give `pump --show` an end with nobody there (it now waits for a click on close), and `com` a method that takes `D2D1_POINT_2F` and a rectangle by value. Write the smallest `scripts/windows-ui-check.sh` | T1, T2 | S: both exit 0, every line `ok`, and `com` prints glyphs for `Office` and `سلام`. U: a screenshot shows the window with its standard title bar; the turn count grows during a real move, a real edge drag and the system menu; no process, task or file is left. The answers are written here |
+| 2 | **The host's skeleton, and paint timed.** `kit.platform.windows` with empty answers, `kit.platform.native`, demos import it; the paint spike | T3, T5 | M: the gallery links with the Windows host, the Mac's UI scripts are unchanged. S: milliseconds for a whole and a damaged 1920×1080 frame, against 16 ms |
+| 3 | **The gallery as a picture.** Direct2D shapes and DirectWrite text into a PNG | T6, T7 | S: the gallery's `--snapshot` in English and Arabic equals its Windows golden twice; the text corpus passes |
+| 4 | **The gallery in a window.** Pump, showing, DPI, pointer, `--ui-script` | T8, T9, T11 | U: it opens at 100, 125, 150 and 200%, a script clicks through it, and frames equal goldens; a recorded edge drag has no undrawn strip. S: 10 s idle with no wake |
+| 5 | **Typing.** Keys, then IMM32 | T10, T17 | M: key tables for five layouts; recorded Japanese, Pinyin and Korean input commits once. U: keys through `SendInput`. By hand, once: the candidate window sits at the caret |
+
+After slice 5: clipboard, settings, menus and dialogs (T4 first), then the order under Steps.
+
+**To keep it short:** a spike answers yes or no and is not polished. If the pump fails, take R1's fallback (own edge
+tracking) and go on. If COM fails for a reason other than a mistake in our tables, move the pin to 0.5.9 and write that
+part in C. Mica, title-bar content, dragging, UI Automation, TSF and the GPU stay out of these five.
+
+### What slice 1 needs on `wlt1`
+
+Looked at over ssh on 2026-12-27, read-only: Windows 11 (build 26300), 3840×2160 display, Ryzen 9 5900HX, 31 GB. Direct2D,
+DirectWrite, WIC, IMM32 and UI Automation are there; no compiler is needed, as the programs are built on the Mac.
+
+- **To install:** nothing. **To change in settings:** nothing.
+- **S half:** ssh as `sy`, as the suite uses it. Copy two programs to `%USERPROFILE%\lawh-windows\spike\`, run them,
+  delete them. Needs no one at the box.
+- **U half, from the owner once:** sign in at the box's own screen as `agent` (a standard user, already there) and leave
+  it signed in, unlocked and with the display connected. On 2026-12-27 both `sy` and `agent` were signed in but
+  disconnected, automatic logon was off, and a disconnected session does not count. A restart needs a new sign-in.
+- **U half, from the script:** copy to `C:\Users\Public\lawh-ui\` (`agent` cannot read `sy`'s folder), start with one
+  scheduled task `lawh-ui` as `agent` ("only when signed in", so no password is stored), copy the log and screenshot
+  back, delete the task and the folder. The display turns off after 10 minutes, so the program asks to keep it on while
+  it runs. That `sy` can start a task for `agent` this way is unproven.
+- **Timing:** slice 2's numbers wait for a quiet box; Bayān's 0.5.9 checks run there for about 4.5 hours.
+- **Before slice 5:** the Microsoft Japanese, Pinyin and Korean input methods. Only the US keyboard was listed.
+
+### For the owner
+
+| # | Decide | Recommended | Needed before |
+|---|---|---|---|
+| W1 | Start now, beside the macOS releases, or at 0.7? | Now, slices 1–5; no release promises Windows before 0.7 | slice 1 |
+| W2 | Which session on `wlt1` may be used unattended? | `agent`, signed in at the screen, as above | slice 1, U half |
+| W3 | B1 has no date. Ask Bayān to schedule it now? | Yes, for the release after 0.5.9. If it slips, 0.7 is a preview for apps without background tasks | Dalil and Midad |
+| W4 | Approve spec 022 with D1–D6 as drafted? | Yes; D3 (gray text) and D4 (a press while composing commits) matter first | D3: slice 3. D4: slice 5 |
+| W5 | May the three input methods be added on `wlt1`? | Yes, for `agent` only | slice 5 |
+
 ## Order
 
 The unknowns that could change the design go first, as spikes that need no kit code. Then a picture with no window, then
@@ -105,6 +182,8 @@ struct WindowBlock {
   test that runs in S.
 
 ## Steps
+
+The first five slices above take T1–T3 and T5–T11 and T17 from this list; T4 comes before T16.
 
 1. **T1–T4 Spikes.** Run S1 and S2 in S, S1 with `--show` in U. Write and run S3, S4. Each answer goes into this plan
    before step 2.

@@ -60,8 +60,9 @@ comptime if Target.os is .macos {
     }
 }
 
-/// The stand-in's pasteboard.
+/// The stand-in's pasteboard, and the one of the image test, so that neither sees the other's.
 const string dropTestBoard = "org.extrode.lawh.test-drop"
+const string imageTestBoard = "org.extrode.lawh.test-drop-image"
 
 @exportC("lawh_test_dragging_location") CGPoint testDraggingLocation(c_void* self, c_void* cmd) {
     return CGPoint { x: 30.0, y: 40.0 }
@@ -73,11 +74,9 @@ const string dropTestBoard = "org.extrode.lawh.test-drop"
 
 @exportC("lawh_test_dragging_pasteboard") c_void*? testDraggingPasteboard(c_void* self, c_void* cmd) uses alloc {
     comptime if Target.os is .macos {
-        unsafe because "a named pasteboard is AppKit's shared object; the name is released here" {
-            let name = bitcast<c_void*>(nativeString(dropTestBoard))
-            let found = sendForObj(objc_getClass(c"NSPasteboard"), sel_registerName(c"pasteboardWithName:"), name)
-            CFRelease(name)
-            return found
+        unsafe because "a named pasteboard is AppKit's shared object; the stand-in retains its name" {
+            let name = objc_getAssociatedObject(self, sel_registerName(c"lawhTestBoard")) ?? panic("no pasteboard name")
+            return sendForObj(objc_getClass(c"NSPasteboard"), sel_registerName(c"pasteboardWithName:"), name)
         }
     } else {
         panic("kit.platform.macos: macOS only")
@@ -86,6 +85,32 @@ const string dropTestBoard = "org.extrode.lawh.test-drop"
 
 @exportC("lawh_test_dragging_source") c_void*? testDraggingSource(c_void* self, c_void* cmd) uses alloc {
     return null
+}
+
+/// A dragging info whose pasteboard is the one named `board`.
+i64 testDraggingInfo(string board) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the class is registered once for the test program" {
+            var found = objc_lookUpClass(c"LawhTestDraggingInfo")
+            if found is null {
+                let made = objc_allocateClassPair(objc_getClass(c"NSObject"), c"LawhTestDraggingInfo", c_size(0)) ?? panic("no class")
+                assert addInfoPoint(made, sel_registerName(c"draggingLocation"), testDraggingLocation, c"{CGPoint=dd}@:")
+                assert addInfoMask(made, sel_registerName(c"draggingSourceOperationMask"), testDraggingMask, c"Q@:")
+                assert addInfoObj(made, sel_registerName(c"draggingPasteboard"), testDraggingPasteboard, c"@@:")
+                assert addInfoObj(made, sel_registerName(c"draggingSource"), testDraggingSource, c"@@:")
+                objc_registerClassPair(made)
+                found = made
+            }
+            let infoClass = found
+            let info = send0(send0(infoClass, sel_registerName(c"alloc")), sel_registerName(c"init"))
+            let name = bitcast<c_void*>(nativeString(board))
+            objc_setAssociatedObject(info, sel_registerName(c"lawhTestBoard"), name, c_ulong(associationRetain))
+            CFRelease(name)
+            return bitcast<i64>(info)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
 }
 
 comptime if Target.os is .macos {
@@ -103,18 +128,7 @@ comptime if Target.os is .macos {
             CFRelease(payload)
             CFRelease(type)
 
-            var found = objc_lookUpClass(c"LawhTestDraggingInfo")
-            if found is null {
-                let made = objc_allocateClassPair(objc_getClass(c"NSObject"), c"LawhTestDraggingInfo", c_size(0)) ?? panic("no class")
-                assert addInfoPoint(made, sel_registerName(c"draggingLocation"), testDraggingLocation, c"{CGPoint=dd}@:")
-                assert addInfoMask(made, sel_registerName(c"draggingSourceOperationMask"), testDraggingMask, c"Q@:")
-                assert addInfoObj(made, sel_registerName(c"draggingPasteboard"), testDraggingPasteboard, c"@@:")
-                assert addInfoObj(made, sel_registerName(c"draggingSource"), testDraggingSource, c"@@:")
-                objc_registerClassPair(made)
-                found = made
-            }
-            let infoClass = found
-            let info = send0(send0(infoClass, sel_registerName(c"alloc")), sel_registerName(c"init"))
+            let info = bitcast<c_void*>(testDraggingInfo(dropTestBoard))
 
             let view = sendRect(send0(objc_getClass(c"NSView"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: 0.0, y: 0.0, w: 200.0, h: 100.0 })
             let v = bitcast<i64>(view)
@@ -160,6 +174,70 @@ comptime if Target.os is .macos {
             let end = takeDrop(v) ?? panic("no end")
             assert end.kind == .dragEnd && end.ops == PlatformDrag.relocate()
             assert takeDrop(v) is null
+        }
+        host.releaseBoard()
+    }
+}
+
+comptime if Target.os is .macos {
+    /// How many dragged types `view` takes.
+    i64 testDropTypes(i64 view) {
+        unsafe because "view is the test's live view; the array is autoreleased" {
+            return i64(sendForUlong(send0(bitcast<c_void*>(view), sel_registerName(c"registeredDraggedTypes")), sel_registerName(c"count")))
+        }
+    }
+
+    test "image drop: the view takes images only once asked, and gives an accepted one as PNG, once" {
+        var host = NativeHost.none()
+        host.configure(pasteboard: imageTestBoard, logPointer: false)
+        unsafe because "AppKit objects made for this test; the pool drains what the calls autorelease" {
+            let pool = objc_autoreleasePoolPush()
+            let info = bitcast<c_void*>(testDraggingInfo(imageTestBoard))
+            let view = sendRect(send0(objc_getClass(c"NSView"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: 0.0, y: 0.0, w: 200.0, h: 100.0 })
+            let v = bitcast<i64>(view)
+            installDrop(v)
+            host.dropView = v
+            assert testDropTypes(v) == 2
+            bitPut(ref host, as: "public.tiff", from: bitBytes(bitTiff))
+
+            // Not asked for: no flag, and the picture is not read.
+            host.acceptDrag(PlatformDrag.copy())
+            assert dropTestBool(view, sel_registerName(c"performDragOperation:"), info)
+            assert !(takeDrop(v) ?? panic("no drop")).image
+            assert takeDropImage(v) == 0
+
+            host.wantImageDrops(on: true)
+            assert testDropTypes(v) == 4
+            let _ = dropTestOp(view, sel_registerName(c"draggingEntered:"), info)
+            let enter = takeDrop(v) ?? panic("no enter")
+            assert enter.kind == .dragEnter && enter.image && enter.text == ""
+            assert takeDropImage(v) == 0
+            // Refused: the drop reads nothing.
+            assert !dropTestBool(view, sel_registerName(c"performDragOperation:"), info)
+            assert (takeDrop(v) ?? panic("no drop")).image
+            assert takeDropImage(v) == 0
+            host.acceptDrag(PlatformDrag.copy())
+            assert dropTestBool(view, sel_registerName(c"performDragOperation:"), info)
+            assert (takeDrop(v) ?? panic("no drop")).image
+            // The source takes its data away: the drop kept its own.
+            host.setClipboard("gone", primary: false)
+            assert PlatformImage.fits(host.droppedImage().span)
+            assert host.droppedImage().length == 0
+
+            // Unread, it goes when the next drag enters; and files win over a picture.
+            bitPut(ref host, as: "public.png", from: bitBytes(bitPng))
+            host.acceptDrag(PlatformDrag.copy())
+            assert dropTestBool(view, sel_registerName(c"performDragOperation:"), info)
+            host.copyFiles(["/tmp/a.png"])
+            let _ = dropTestOp(view, sel_registerName(c"draggingEntered:"), info)
+            assert host.droppedImage().length == 0
+            let _ = takeDrop(v)
+            let files = takeDrop(v) ?? panic("no enter")
+            assert !files.image && files.files().length == 1
+
+            host.wantImageDrops(on: false)
+            assert testDropTypes(v) == 2
+            objc_autoreleasePoolPop(pool)
         }
         host.releaseBoard()
     }

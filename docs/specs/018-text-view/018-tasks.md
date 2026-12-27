@@ -133,13 +133,14 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
     looks set `color`, `background-color`, `font-weight` (bold is a second strike).
   - **Left:** `font-style` and `text-decoration` in a look (R20): Lawh's CSS computes neither yet (an `.underline` mark
     draws a line today); decorations on a line over 16 KB, whose glyphs the view does not paint yet.
-- [ ] T16 Marks: highlights, squiggles, underline, box; ghost text (incl. multi-line) and inlays as inline boxes;
+- [x] T16 Marks: highlights, squiggles, underline, box; ghost text (incl. multi-line) and inlays as inline boxes;
   `inlayClick`. Tests: 460k generated matches cost only visible ones (≤ 1 ms); AXValue, copy and caret moves equal
   with and without ghost and inlays. Proves R22, R23, R24, R38 (headless), L048.
   - **Done:** highlights, underline, box and squiggles by look; asked per laid line, shifted through edits
     (`textview-marks.byn`, `tests/control-textview-marks.test.byn`); the 460k matches test (R22, R38 headless).
-  - **Left:** ghost text and inlays as inline boxes, `inlayClick`, the L048 tests (R23, R24). `.ghost` and `.inlay` marks
-    are ignored until then.
+  - **Done (L4 of plan 025):** `.ghost`, `.inlay`, `inlayClick` and `.hidden` (`textview-inserts.byn`): laid as inline
+    boxes, on wrapped rows too; a ghost's further lines are rows under its line (R23, R24, L048).
+  - **Left:** lines over 64 KB show their hidden bytes and no ghost or inlay.
 - [x] T17 Folds: `folds` → hidden rows, chevrons, placeholders, `foldToggle`, nested folds, caret skipping,
   O(log folds) line ↔ row. Proves R27, L048 (folds), L051 with folds.
   (`textview-folds.byn`, `tests/control-textview-folds.test.byn`.)
@@ -149,6 +150,8 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   `textview-log.test.byn` (200 seeds against plain strings), `tests/control-textview-log.test.byn`.
 - [x] T17c A line's shape (R5a, asked by Midad): `ITextViewSource.shape`, `LineShape`.
   `tests/control-textview-shape.test.byn`.
+- [x] T17d Blocks (R27b, asked by Midad): `ui.setTextBlocks`. `textview-blocks.byn`,
+  `tests/control-textview-blocks.test.byn`.
 - [ ] T17b Minimal demo harness `src/demos/textview` (before any screen task): a generated source (sizes 100 KB to
   200 MB, one-line 1 MB and 10 MB), a file source, Midad's `Look.editor`, wrap toggle, a fake highlighter, find
   highlights, a "904 carets" command, folds; `--bench type|find|carets|fling|drag|longline|idle`, `live` frame

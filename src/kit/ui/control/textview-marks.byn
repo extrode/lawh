@@ -14,8 +14,8 @@ import kit.ui.render.contract
 // - Painting walks a row's clusters in visual order and finds each one's range, so a range over mixed-direction text
 //   paints in its visual pieces, in O(clusters × log ranges).
 //
-// A line over `TextLongLine.threshold()` paints no glyphs yet, so it is not asked for. `.ghost` and `.inlay` marks are
-// skipped (T16's inline boxes).
+// A line over `TextLongLine.threshold()` paints no glyphs yet, so it is not asked for. `.hidden`, `.ghost` and `.inlay`
+// marks change the layout: `textview-inserts.byn`.
 
 /// A decorated range of a line; `kind` only for underlines and squiggles, which share a list.
 struct TextMarkRun {
@@ -35,6 +35,9 @@ struct TextMarkLine {
     List<TextMarkRun> fills = List<TextMarkRun>()
     List<TextMarkRun> lines = List<TextMarkRun>()
     List<TextMarkRun> boxes = List<TextMarkRun>()
+    List<TextMarkRun> hides = List<TextMarkRun>()
+    /// Its ghost texts and inlays, by offset.
+    List<TextInlay> inlays = List<TextInlay>()
     /// The look behind the whole line (`MarkKind.line`), the last given; -1 for none.
     i32 whole = -1
 }
@@ -61,6 +64,12 @@ struct TextMarkSpan {
 /// A text view's kept decorations, one entry per laid line in text order after `refresh`.
 struct TextMarks {
     List<TextMarkLine> lines = List<TextMarkLine>()
+    /// Lines asked for a delete out of view (`TextEditing.waits`), in text order, with their hidden ranges only.
+    List<TextMarkLine> away = List<TextMarkLine>()
+    /// The app says it hides bytes (`ITextDecorations.hidesText`), or gave a `.hidden` mark once: a delete then waits for
+    /// the marks of lines out of view. No delete of any other app waits.
+    bool declared = false
+    bool hidden = false
     /// The laid lines' gutter marks, in text order; none while the gutter is hidden.
     List<TextBarLine> bars = List<TextBarLine>()
     u64 revision = 0
@@ -80,6 +89,9 @@ struct TextMarks {
         for i in 0..lines.length {
             lines[i].stale = true if (lines[i].start < end || lines[i].start == start) && lines[i].until >= start
         }
+        for i in 0..away.length {
+            away[i].stale = true if (away[i].start < end || away[i].start == start) && away[i].until >= start
+        }
         for i in 0..bars.length {
             bars[i].stale = true if (bars[i].start < end || bars[i].start == start) && bars[i].until >= start
         }
@@ -90,6 +102,9 @@ struct TextMarks {
         for i in 0..lines.length {
             lines[i].stale = true
         }
+        for i in 0..away.length {
+            away[i].stale = true
+        }
         for i in 0..bars.length {
             bars[i].stale = true
         }
@@ -97,7 +112,7 @@ struct TextMarks {
 
     /// Shifts every kept range through `changes` (R21).
     void shift(ref this, by ReadOnlySpan<TextChange> changes) uses alloc {
-        return if (lines.length == 0 && bars.length == 0) || changes.length == 0
+        return if (lines.length == 0 && bars.length == 0 && away.length == 0) || changes.length == 0
         if !TextSelections.isOrdered(changes) {
             expireAll()
             return
@@ -117,6 +132,18 @@ struct TextMarks {
             uiShiftRuns(ref lines[i].fills, by: changes, for: deltas.span, grows: false)
             uiShiftRuns(ref lines[i].lines, by: changes, for: deltas.span, grows: false)
             uiShiftRuns(ref lines[i].boxes, by: changes, for: deltas.span, grows: false)
+            uiShiftRuns(ref lines[i].hides, by: changes, for: deltas.span, grows: false)
+            for j in 0..lines[i].inlays.length {
+                let at = uiMarkStart(lines[i].inlays[j].at, by: changes, for: deltas.span, after: true)
+                lines[i].inlays[j].at = at
+                lines[i].inlays[j].source = at
+            }
+        }
+        for i in 0..away.length {
+            continue if away[i].until < changes[0].start
+            away[i].start = uiMarkStart(away[i].start, by: changes, for: deltas.span, after: false)
+            away[i].until = uiMarkUntil(away[i].until, by: changes, for: deltas.span, after: true, covers: true)
+            uiShiftRuns(ref away[i].hides, by: changes, for: deltas.span, grows: false)
         }
         for i in 0..bars.length {
             continue if bars[i].until < changes[0].start
@@ -202,6 +229,7 @@ struct TextMarks {
         touched.clear()
         restyled = false
         let now = app.decorationRevision(port.view)
+        declared = app.hidesText(port.view)
         if now != revision {
             revision = now
             expireAll()
@@ -234,7 +262,7 @@ struct TextMarks {
             let exact = j < lines.length && lines[j].start == s && lines[j].until == u
             if exact && !lines[j].stale {
                 next.append(TextMarkLine { start: s, until: u, styles: lines[j].styles.take(), fills: lines[j].fills.take(),
-                                           lines: lines[j].lines.take(), boxes: lines[j].boxes.take(), whole: lines[j].whole })
+                                           lines: lines[j].lines.take(), boxes: lines[j].boxes.take(), hides: lines[j].hides.take(), inlays: lines[j].inlays.take(), whole: lines[j].whole })
                 j += 1
                 continue
             }
@@ -248,6 +276,10 @@ struct TextMarks {
                     uiClipRuns(lines[i].fills.span, to: ref made.fills, from: s, until: u)
                     uiClipRuns(lines[i].lines.span, to: ref made.lines, from: s, until: u)
                     uiClipRuns(lines[i].boxes.span, to: ref made.boxes, from: s, until: u)
+                    uiClipRuns(lines[i].hides.span, to: ref made.hides, from: s, until: u)
+                    for q in lines[i].inlays {
+                        uiAddInlay(ref made.inlays, for: q) if q.at >= s && q.at <= u
+                    }
                 }
             } else {
                 asked += 1
@@ -265,13 +297,20 @@ struct TextMarks {
                         case .underline or .squiggle: uiAddRun(ref made.lines, for: r)
                         case .box: uiAddRun(ref made.boxes, for: r)
                         case .line: made.whole = q.look if q.start <= u && (q.until > s || q.start == s)
-                        case .ghost or .inlay: {}
+                        case .hidden: {
+                            hidden = true
+                            uiAddRun(ref made.hides, for: TextMarkRun { start: r.start, until: r.until, look: 0, kind: .hidden })
+                        }
+                        case .ghost or .inlay: {
+                            uiAddInlay(ref made.inlays, for: TextInlay { at: q.start, look: q.look, ghost: q.kind == .ghost, text: q.text, source: q.start, id: q.id }) if q.text != "" && q.start >= s && q.start <= u
+                        }
                     }
                 }
             }
             let plain = exact && uiSameRuns(made.styles.span, as: lines[j].styles.span)
-            restyled = true if !plain
-            let kept = plain && uiSameRuns(made.fills.span, as: lines[j].fills.span)
+            let inlaid = exact && uiSameInlays(made.inlays.span, as: lines[j].inlays.span)
+            restyled = true if !plain || !inlaid
+            let kept = plain && inlaid && uiSameRuns(made.hides.span, as: lines[j].hides.span) && uiSameRuns(made.fills.span, as: lines[j].fills.span)
                 && uiSameRuns(made.lines.span, as: lines[j].lines.span) && uiSameRuns(made.boxes.span, as: lines[j].boxes.span)
                 && made.whole == lines[j].whole
             touched.append(line) if !kept
@@ -279,6 +318,85 @@ struct TextMarks {
         }
         lines = move next
         return touched.length > 0
+    }
+
+    /// The kept lines' hidden ranges and inline texts, in the text's offsets.
+    TextInserts inserts() uses alloc {
+        var made = TextInserts {}
+        for l in lines {
+            for h in l.hides {
+                made.hide(from: h.start, until: h.until)
+            }
+            for q in l.inlays {
+                made.add(q)
+            }
+        }
+        return made
+    }
+
+    /// `inserts`, and the hidden ranges of the lines `away`: what the selections know.
+    TextInserts edited() uses alloc {
+        return inserts() if away.length == 0
+        var made = TextInserts {}
+        var j = 0
+        for l in lines {
+            while j < away.length && away[j].start < l.start {
+                for h in away[j].hides {
+                    made.hide(from: h.start, until: h.until)
+                }
+                j += 1
+            }
+            // In view by now.
+            j += 1 if j < away.length && away[j].start == l.start
+            for h in l.hides {
+                made.hide(from: h.start, until: h.until)
+            }
+            for q in l.inlays {
+                made.add(q)
+            }
+        }
+        for i in j..away.length {
+            for h in away[i].hides {
+                made.hide(from: h.start, until: h.until)
+            }
+        }
+        return made
+    }
+
+    /// Asks `app` for the hidden ranges of the lines `wanted` of `view`, a text of `length` bytes, and keeps them in `away`.
+    void askAway(ref this, List<TextMarkRun> wanted, for NodeId view, until i64 length, through dyn ref ITextDecorations app) uses alloc, fs {
+        away.clear()
+        var found = List<TextMark>()
+        for w in wanted {
+            // The text was cut since: the delete finds its lines again.
+            continue if w.until > length
+            var made = TextMarkLine { start: w.start, until: w.until }
+            asked += 1
+            found.clear()
+            app.marks(view, from: w.start, until: w.until, to: ref found)
+            for q in found {
+                continue if q.kind != .hidden
+                uiAddRun(ref made.hides, for: TextMarkRun { start: q.start > w.start ? q.start : w.start, until: q.until < w.until ? q.until : w.until, look: 0, kind: .hidden })
+            }
+            away.append(move made)
+        }
+    }
+
+    /// Whether a line `away` must be asked again.
+    bool isAwayStale() {
+        for l in away {
+            return true if l.stale
+        }
+        return false
+    }
+
+    /// The ranges of `list` the app need not be asked for again.
+    static List<TextMarkRun> fresh(List<TextMarkLine> list) uses alloc {
+        var made = List<TextMarkRun>()
+        for l in list {
+            made.append(TextMarkRun { start: l.start, until: l.until, look: 0 }) if !l.stale
+        }
+        return made
     }
 
     /// How many kept lines from `j` on cover `[s, u]` together, none expired; 0 when they do not.
@@ -514,6 +632,40 @@ void uiPaintRowGlyphs(ref TvPainter p, for LaidLine l, from TextMarks deco, by T
         let y = i32(base - g.dy * 64.0)
         p.runs[at].glyphs.append(PlacedGlyph { glyph: g.glyph, x: x, y: y })
         p.runs[at].glyphs.append(PlacedGlyph { glyph: g.glyph, x: x + strike, y: y }) if bold
+    }
+}
+
+/// Paints row `l`'s ghost texts and inlays: a background under an inlay, and their glyphs in the look's color.
+void uiPaintInlays(ref TvPainter p, for LaidLine l, from TextMarks deco, by TextLooks looks, at f64 left, to f64 y) uses alloc {
+    return if l.boxes.length == 0
+    let i = deco.lineAt(l.start)
+    return if i < 0
+    let base = (y + p.rowHeight * p.look.baseline) * 64.0
+    for b in l.boxes {
+        continue if b.id < 0 || b.id >= deco.lines[i].inlays.length
+        let look = deco.lines[i].inlays[b.id].look
+        let known = look >= 0 && i64(look) < looks.looks.length
+        if known && !deco.lines[i].inlays[b.id].ghost && looks.looks[look].background.a > 0 {
+            let x0 = i32(left + b.x + 0.5)
+            let x1 = i32(left + b.x + b.width + 0.5)
+            let h = i32(p.rowHeight * 0.8 + 0.5)
+            let top = i32(y + (p.rowHeight - f64(h)) / 2.0 + 0.5)
+            p.fills.append(RectPrim { rect: Rect { x: x0, y: top, w: x1 - x0, h: h }, fill: looks.looks[look].background, radius: 3, borderWidth: 0, border: TextPaint.clear() })
+        }
+        uiPaintInlayGlyphs(ref p, for: l.boxGlyphs.span, by: b.id, at: left + b.x, to: base, as: known ? looks.looks[look].color : p.look.text)
+    }
+}
+
+/// Paints the glyphs of `glyphs` whose cluster is `of` from x `left` on, in one color.
+void uiPaintInlayGlyphs(ref TvPainter p, for ReadOnlySpan<LaidGlyph> glyphs, by i64 id, at f64 left, to f64 base, as Rgba color) uses alloc {
+    for g in glyphs {
+        continue if g.cluster != id
+        var at = 0
+        while at < p.runs.length && !(i64(p.runs[at].font) == g.font && p.runs[at].color == color) {
+            at += 1
+        }
+        p.runs.append(GlyphRun { font: u16(g.font), size: p.size, color: color, glyphs: List<PlacedGlyph>() }) if at == p.runs.length
+        p.runs[at].glyphs.append(PlacedGlyph { glyph: g.glyph, x: i32((left + g.x + g.dx) * 64.0), y: i32(base - g.dy * 64.0) })
     }
 }
 
