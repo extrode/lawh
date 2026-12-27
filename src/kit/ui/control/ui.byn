@@ -155,6 +155,11 @@ public struct Ui {
     List<PlatformMaterialArea> materialAreas = List<PlatformMaterialArea>()
     /// Per slot, whether the node is kept out of tab order (`setFocusable`); a node with a behaviour is in it unless set.
     List<bool> untabbed = List<bool>()
+    /// Per slot, whether the node is out of the layout only because its text view scrolled it away (`textview-blocks.byn`):
+    /// Tab still goes through it.
+    List<bool> aside = List<bool>()
+    /// A block with a list or a grid came into view: they take their rows again before the frame is drawn.
+    bool blockShown = false
     /// The text fields and text areas.
     List<UiField> fields
     ScrollOffsets scroll
@@ -2814,14 +2819,16 @@ public struct Ui {
         focused = node
         setFlag(.focused, for: node, to: true)
         setFlag(.focusVisible, for: node, to: visible)
+        uiTextBlockShow(ref this, for: node) if uiTextBlockAside(ref this, for: node)
     }
 
     /// Moves focus to the next control in tab order (`back`, the previous one), as Tab and ⇧Tab do; a text view takes
     /// ⌃Tab and ⌃⇧Tab to this, its Tab typing a tab. False when there is no other stop.
     public bool focusStep(ref this, by bool back) uses alloc {
         let next = uiTabTarget(table, through: kinds.span, as: untabbed.span, to: pipeline.layout, from: focused, by: back,
-                               until: scope()) ?? return false
+                               until: scope(), with: aside.span) ?? return false
         focus(next, by: true)
+        uiTextBlockShow(ref this, for: next)
         return true
     }
 
@@ -4154,7 +4161,10 @@ public struct Ui {
             swipe.moved = true if overlays.length > 0 && overlays[overlays.length - 1].kind != .tip
             return uiSwipeEnd(ref this, from: e, to: ref p) || used
         }
-        return true if route(e, to: ref p)
+        if route(e, to: ref p) {
+            uiTextBlockTyped(ref this, for: e)
+            return true
+        }
         // A focused text control's delete or copy that had nothing to do ends there: ⌘⌫ in an empty field is not the
         // app's Move to Trash (spec 019 R22).
         return false if e.kind == .key && ownsEditing(e.key)
@@ -4307,7 +4317,10 @@ public struct Ui {
             // ⌃⇥ bound to an app command (tab switching) is the command's, as a menu key equivalent wins in AppKit.
             return false if (e.key == "ctrl-tab" || e.key == "ctrl-shift-tab") && commands.forChord(e.key) is not null
             return false unless focusStep(by: e.key == "shift-tab" || e.key == "ctrl-shift-tab")
-            bringInView(focused ?? table.root, to: ref p)
+            let to = focused ?? table.root
+            // One in a block scrolled away has no box yet: its text view stands for it.
+            let v = uiTextBlockAside(ref this, for: to) ? uiTextBlockView(ref this, for: to) : i64(-1)
+            bringInView(v >= 0 ? textViews[v].id : to, to: ref p)
             return true
         } else if e.kind == .key || e.kind == .text || e.kind == .marked {
             let n = focused ?? return false
@@ -4358,6 +4371,11 @@ public struct Ui {
         return splitKey(n, from: e, to: ref p) if kind == .split
         return listKey(n, from: e, to: ref p) if kind == .list
         return false if !own
+        if (uiPressKey(e) || uiToggleKey(e)) && (kind == .press || kind == .toggle) && uiTextBlockAside(ref this, for: n) {
+            // Scrolled away in a text view's block: it shows first, and the next press is its.
+            uiTextBlockShow(ref this, for: n)
+            return true
+        }
         if uiIsSwitch(ref this, at: n) {
             return !(table.flag(.disabled, for: n) catch true) && uiToggleKeyed(ref this, at: n, from: e, to: ref p)
         }
@@ -4865,7 +4883,7 @@ public struct Ui {
     }
 
     /// The slot in `textViews` of `node`; -1 when it is not a text view.
-    i64 textViewAt(ref this, NodeId node) {
+    i64 textViewAt(NodeId node) {
         for i in 0..textViews.length {
             return i if textViews[i].id == node
         }
@@ -4876,42 +4894,61 @@ public struct Ui {
     /// background, tints and selections, the text's runs and the carets, each on its own node so a caret change
     /// damages only the caret node.
     void syncTextViews(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper, from dyn ref ITextDecorations decorations) uses alloc, console, suspend, fs {
-        var placed = false
-        for k in 0..textViews.length {
-            if uiHasLog(this, at: k) {
-                var own = uiLogLend(ref this, at: k)
-                placed = gutterOf(k, through: own[0], by: shaper) || placed
-                uiLogBack(move own, to: ref this, at: k)
-            } else {
-                placed = gutterOf(k, through: source, by: shaper) || placed
+        var round = 0
+        while true {
+            var placed = false
+            for k in 0..textViews.length {
+                if uiHasLog(this, at: k) {
+                    var own = uiLogLend(ref this, at: k)
+                    placed = gutterOf(k, through: own[0], by: shaper) || placed
+                    uiLogBack(move own, to: ref this, at: k)
+                } else {
+                    placed = gutterOf(k, through: source, by: shaper) || placed
+                }
             }
-        }
-        lay(at: i32(width), by: i32(height)) if placed
-        for k in 0..textViews.length {
-            if uiHasLog(this, at: k) {
-                var own = uiLogLend(ref this, at: k)
-                var looks = textViews[k].log[0].looks.take()
-                syncTextView(k, through: own[0], by: shaper, from: looks[0])
-                textViews[k].log[0].seen = own[0].length(textViews[k].id)
-                textViews[k].log[0].seenDropped = 0
-                textViews[k].log[0].looks = move looks
-                uiLogBack(move own, to: ref this, at: k)
-            } else {
-                syncTextView(k, through: source, by: shaper, from: decorations)
-                textViews[k].askHeld(from: decorations, until: source.length(textViews[k].id))
+            lay(at: i32(width), by: i32(height)) if placed
+            for k in 0..textViews.length {
+                if uiHasLog(this, at: k) {
+                    var own = uiLogLend(ref this, at: k)
+                    var looks = textViews[k].log[0].looks.take()
+                    syncTextView(k, through: own[0], by: shaper, from: looks[0])
+                    textViews[k].log[0].seen = own[0].length(textViews[k].id)
+                    textViews[k].log[0].seenDropped = 0
+                    textViews[k].log[0].looks = move looks
+                    uiLogBack(move own, to: ref this, at: k)
+                } else {
+                    syncTextView(k, through: source, by: shaper, from: decorations)
+                    textViews[k].askHeld(from: decorations, until: source.length(textViews[k].id)) if round == 0
+                }
             }
+            uiTextBars(ref this)
+            // Again when a text view in a block got its room only now, or a block with the focus has to show.
+            var again = uiTextBlocks(ref this) && uiTextBlockNests(ref this)
+            for k in 0..textViews.length {
+                continue if textViews[k].blockReveal is null
+                if uiHasLog(this, at: k) {
+                    var own = uiLogLend(ref this, at: k)
+                    again = uiTextBlockReveal(ref this, at: k, through: own[0], by: shaper) || again
+                    uiLogBack(move own, to: ref this, at: k)
+                } else {
+                    again = uiTextBlockReveal(ref this, at: k, through: source, by: shaper) || again
+                }
+            }
+            round += 1
+            break if !again || round == 5
         }
-        uiTextBars(ref this)
     }
 
     /// Brings text view `k` up to `source` and its band, and paints its parts if anything moved.
     void syncTextView(ref this, i64 k, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper, from dyn ref ITextDecorations decorations) uses alloc, console, suspend, fs {
         let band = pipeline.layout.contentBox(ref table, for: textViews[k].textBand)
-        let focus = uiSame(focused, as: textViews[k].id)
         uiTextLooksRead(ref this, at: k)
         textViews[k].takeChanges(through: source)
         uiTextFolds(ref textViews[k], from: decorations, through: source)
+        uiTextBlocksCheck(ref this, at: k) if textViews[k].holders.length > 0
         textViews[k].placeGaps(through: source)
+        uiTextBlocksFolded(ref this, at: k) if textViews[k].holders.length > 0
+        let focus = uiSame(focused, as: textViews[k].id)
         if textViews[k].port.reshape(by: decorations.decorationRevision(textViews[k].id), through: source) {
             textViews[k].ed.selections.forget()
             uiTextForgetWide(ref textViews[k], through: source)
@@ -4937,6 +4974,7 @@ public struct Ui {
         }
         textViews[k].blinking.restart()
         textViews[k].blinked = false
+        textViews[k].blocksMoved = true
         uiTextPreedit(ref textViews[k], by: shaper)
         uiFollowPreedit(ref textViews[k], at: band)
         let none = List<TextSquiggle>()
@@ -5016,6 +5054,42 @@ public struct Ui {
         textViews[k].port.gaps.set(from: gaps)
         textViews[k].dirty = true
         table.invalidate(node, by: .content) catch {}
+    }
+
+    /// Puts app nodes in blocks between text view `node`'s lines (spec 018 R27b), replacing the last list, in any order: an
+    /// image (`image`) or any other control under line `after`, or above the first line with `after: -1`. Make each node
+    /// anywhere in the window; the view moves it into its text, which clips it, and it scrolls with its line. The block is
+    /// as wide as the text's band, stays there when long lines scroll sideways, and takes the whole rows that hold `height` points; a node the sheet gives no height is
+    /// as tall as the block. Presses and the pointer reach a control in a block; a press on an image is one on the line
+    /// above it, and the wheel over a block scrolls the text unless what is under the pointer scrolls. Carets, selections,
+    /// copies and the text's offsets know nothing of blocks. The view keeps each block under its line through
+    /// `textChanged`, hides one inside a folded range (one under its last line shows under the fold; the focus in a hidden
+    /// one goes to the view) and lays out only those in view. Tab reaches the others too and scrolls them in, as typing in
+    /// one that was scrolled away does; Return or Space on a button scrolled away only shows it. Under one line, blocks stand in the list's order, above its blank rows (`setGaps`).
+    /// The nodes stay the app's: one left out of the next list, or given no height, is hidden and keeps its state until it
+    /// is listed again or the app takes it out with `remove`, which takes its block too. Removing the view removes them.
+    /// Does nothing for a node that is not a text view.
+    public void setTextBlocks(ref this, NodeId node, to ReadOnlySpan<TextBlock> blocks) uses alloc {
+        let k = textViewAt(node)
+        return if k < 0
+        uiTextBlocksSet(ref this, at: k, to: blocks)
+    }
+
+    /// Marks `node` as only scrolled away in its text view (`aside`), or not.
+    void setAside(ref this, NodeId node, to bool on) uses alloc {
+        let s = i64(node.slot)
+        return if s >= aside.length && !on
+        while aside.length <= s {
+            aside.append(false)
+        }
+        aside[s] = on
+    }
+
+    /// Gives `node` layout style `style` for this frame; false when it has it.
+    bool placeStyle(ref this, NodeId node, to LayoutStyle style) uses alloc {
+        return false if pipeline.layout.style(node) == style
+        pipeline.layout.setStyle(ref table, for: node, to: style) catch {}
+        return true
     }
 
     /// Text view `node`'s line marks as the last frame placed them (lines moved by edits); empty for any other node.
@@ -6104,11 +6178,15 @@ public struct Ui {
     /// else the arrow.
     PointerShape pointerOver(NodeId? hit) {
         var k = hit
+        var over = false
         while true {
             let n = k ?? break
             let b = barAt(n)
             return .arrow if b >= 0 && !bars[b].fits
+            // A control in a text view's block, up to that view.
+            return .arrow if over && textViewAt(n) >= 0
             return .text if (table.role(n) catch Role.generic) == .textInput
+            over = over || behaviour(n) != .none
             let d = splitAt(n)
             return splitShape(d) if d >= 0
             for s in pointers {
@@ -7301,6 +7379,7 @@ public struct Ui {
         let s = i64(n.slot)
         kinds[s] = .none if s < kinds.length
         untabbed[s] = false if s < untabbed.length
+        aside[s] = false if s < aside.length
         pipeline.styler.childrenChanged(ref table, for: parent)
         keepLayerLast() if parent == table.root
         return n
