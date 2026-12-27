@@ -357,4 +357,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-24 Run `scripts/guide-check.sh` in the release gate; chapter 1 tells readers to use `dev` until 0.4 is out.
 - 2026-12-24 Damage: Dalil's `recents: Reveal in Finder` fails L043's check at a right click (handoff `2026-12-24-2300-session-handoff.md`).
 
-- Harf asks L2, L8, L25, L4, L27 (host hooks, cell-sized scroll bars and metrics, control marks): `docs/research/harf-asks-2026-12-27.md`. L25 first.
+- Harf asks L1–L27: `docs/research/harf-asks-2026-12-27.md`. L25 first; bugs L12, L13, L17, L24 and `formats` without a default (L5) next.
