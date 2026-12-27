@@ -18,6 +18,9 @@ import kit.ui.text
 // each in that order, any other count the whole text at each (decision 014). A pending request is dropped by a move or `setSelections`. Composite rows ("insert + move",
 // ⌃O) run their edit and keep the moves after it; `follow` runs them once the request's `textChanged` came (T12b).
 
+/// The lines a move waits for at most (`TextEditing.waitsToMove`): more carets than that measure theirs in the view's font.
+const i64 textWaitMost = 512
+
 /// The app's side of keys (R12): `command` first, true when the app took it.
 public interface ITextViewCommands {
     bool command(ref this, NodeId view, as string name) uses alloc => false
@@ -46,10 +49,12 @@ public struct TextEditing {
     u64 pendingRevision = 0
     /// The app hides bytes (`TextMarks.declared`, `.hidden`): a delete waits until it knows its lines' hidden bytes.
     bool needsMarks = false
-    /// The lines whose hidden bytes are known, in text order: those in view, and those asked for a delete.
+    /// A look has a font of its own (`TextLooks.shapes`): a move up, down or to a row's end waits until it knows its lines'.
+    bool needsFonts = false
+    /// The lines whose marks are known, in text order: those in view, and those asked for a command.
     List<TextMarkRun> known = List<TextMarkRun>()
     List<TextMarkRun> knownAway = List<TextMarkRun>()
-    /// The last command was a delete that must wait: nothing was asked, and the marks of the lines `wanted` come first.
+    /// The last command was a delete or a move that must wait: nothing was done, and the marks of the lines `wanted` come first.
     bool held = false
     List<TextMarkRun> wanted = List<TextMarkRun>()
     /// The name of the held command: the app has declined it, and is not asked about it twice.
@@ -102,6 +107,10 @@ public struct TextEditing {
         for k in 0..found.length {
             let c = found[k]
             if TextSelections.isMove(c) {
+                if k == 0 && waitsToMove(c, through: source) {
+                    declined = name
+                    return true
+                }
                 pending = false
                 selects = false
                 owned.clear()
@@ -439,15 +448,59 @@ public struct TextEditing {
         return held
     }
 
+    /// Whether move `c` must wait (`held`): it measures a line whose fonts are not known, as that line is not in view, and
+    /// the caret would not be where its letters are drawn. With more lines than `textWaitMost` it goes at once.
+    bool waitsToMove(ref this, EditCommand c, through dyn ref ITextViewSource source) uses alloc, fs {
+        return false if !needsFonts
+        let paging = c == .pageUp || c == .pageUpAndModifySelection || c == .pageDown || c == .pageDownAndModifySelection
+        let up = c == .moveUp || c == .moveUpAndModifySelection || c == .pageUp || c == .pageUpAndModifySelection
+        let down = c == .moveDown || c == .moveDownAndModifySelection || c == .pageDown || c == .pageDownAndModifySelection
+        let home = c == .moveToBeginningOfLine || c == .moveToBeginningOfLineAndModifySelection
+        let end = c == .moveToEndOfLine || c == .moveToEndOfLineAndModifySelection
+        let wraps = selections.wrapWidth > 0.0
+        return false if !(up || down || (wraps && (home || end))) || (paging && selections.pageLines <= 0)
+        let extends = c == .moveUpAndModifySelection || c == .moveDownAndModifySelection || c == .pageUpAndModifySelection || c == .pageDownAndModifySelection
+            || c == .moveToBeginningOfLineAndModifySelection || c == .moveToEndOfLineAndModifySelection
+        let last = selections.folds.count(selections.view, through: source) - 1
+        wanted.clear()
+        for i in 0..selections.items.length {
+            let x = selections.items[i]
+            let at = extends ? x.head : (up || home ? TextSelections.low(x) : TextSelections.high(x))
+            let line = selections.folds.lineOf(selections.view, at: at, through: source)
+            var target = line
+            if up || down {
+                let by = (up ? i64(-1) : i64(1)) * (paging ? selections.pageLines : i64(1))
+                target = paging ? selections.gaps.page(line, by: by) : line + by
+                target = target < 0 ? i64(0) : (target > last ? last : target)
+            }
+            // Wrapped, the rows of the lines between are counted.
+            let lo = target < line ? target : line
+            let hi = target < line ? line : target
+            for l in lo..=hi {
+                note(selections.folds.start(selections.view, at: l, through: source), until: selections.endOf(l, through: source)) if wraps || l == line || l == target
+                if wanted.length > textWaitMost {
+                    held = false
+                    return false
+                }
+            }
+        }
+        return held
+    }
+
     /// Notes the line of offset `at`, unless it is at an edge of it and not `always`: nothing hidden is split there.
     void want(ref this, i64 at, through dyn ref ITextViewSource source, bool always) uses alloc, fs {
         let line = source.lineOf(selections.view, at: at)
         let start = source.lineStart(selections.view, at: line)
         let until = selections.endOf(line, through: source)
         return if !always && (at <= start || at >= until)
-        // A line this long shows its hidden bytes.
-        return if until - start > TextLongLine.threshold()
-        held = true if !TextEditing.holds(known.span, from: start, until: until) && !TextEditing.holds(knownAway.span, from: start, until: until)
+        note(start, until: until)
+    }
+
+    /// Adds the line `[start, until]` to `wanted`, and holds the command when its marks are not known.
+    void note(ref this, i64 start, until i64 end) uses alloc {
+        // A line this long takes no marks.
+        return if end - start > TextLongLine.threshold()
+        held = true if !TextEditing.holds(known.span, from: start, until: end) && !TextEditing.holds(knownAway.span, from: start, until: end)
         var lo = 0
         var hi = wanted.length
         while lo < hi {
@@ -455,7 +508,7 @@ public struct TextEditing {
             if wanted[mid].start < start { lo = mid + 1 } else { hi = mid }
         }
         return if lo < wanted.length && wanted[lo].start == start
-        let one = TextMarkRun { start: start, until: until, look: 0 }
+        let one = TextMarkRun { start: start, until: end, look: 0 }
         wanted.append(one)
         var i = wanted.length - 1
         while i > lo {

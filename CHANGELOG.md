@@ -54,6 +54,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   the Mac's own. A tree's were made of small squares (asked by Midad and Dalil).
 
 ### Fixed
+- Text view lines with a look in another font: scrolling away and back no longer shapes them twice, a page or arrow move to a
+  line out of view puts the caret by that line's own fonts, and the sideways range follows a font change of the widest line
+  out of view. A label's underline or strike goes on under its ellipsis and hyphen.
 - A wrapped text view's line over 64 KB: `ui.scrollTo` and cmd-down now show the target's own row; before, it could
   stay off screen.
 - The same line no longer jumps under you after an edit, or when rows above the view's top are first laid.
