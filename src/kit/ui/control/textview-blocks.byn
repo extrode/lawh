@@ -1,10 +1,12 @@
+import kit.platform
 import kit.ui.layout
 import kit.ui.node
 
 // Spec 018 T17d (R27b): the app's nodes in blocks under a text view's lines, such as a Markdown image under the line
 // that names it. `ui.setTextBlocks` puts each node in a holder of its own in the text band, which clips it; the block's
 // rows are blank rows (`textview-gaps.byn`), so carets, wrap, folds and scrolling know nothing else of it. A frame gives
-// a place to the holders in view only and takes the others out of the layout (L044).
+// a place to the holders in view only and takes the others out of the layout (L044); the focus still reaches those, and
+// scrolls them in (`uiTextBlockReveal`).
 
 /// `node` in a block `height` points tall under line `after` (0-based), or above the first line with `after: -1`
 /// (`ui.setTextBlocks`).
@@ -42,7 +44,7 @@ void uiTextBlocksSet(ref Ui ui, at i64 k, to ReadOnlySpan<TextBlock> blocks) use
     for b in blocks {
         let up = (ui.table.parent(b.node) catch null) ?? continue
         var holder = up
-        if !uiSame(ui.table.parent(up) catch null, as: band) {
+        if !uiTextBlockHeld(ref ui, at: k, by: up) {
             holder = ui.add(.generic, to: band, as: "")
             ui.table.setPart(holder, to: "block") catch {}
             var held = true
@@ -90,7 +92,7 @@ void uiTextBlocksSet(ref Ui ui, at i64 k, to ReadOnlySpan<TextBlock> blocks) use
         let s = i64(h.slot)
         continue if s < taken.length && taken[s]
         ui.leaveFocus(h)
-        let _ = uiTextBlockHide(ref ui, for: h)
+        let _ = uiTextBlockHide(ref ui, for: h, as: false)
     }
     ui.textViews[k].port.gaps.blocks = move list
     ui.textViews[k].port.gaps.stale = true
@@ -123,14 +125,14 @@ void uiTextBlocksCheck(ref Ui ui, at i64 k) uses alloc {
 }
 
 /// Puts every view's blocks at their lines, after the views are settled (`syncTextViews`), and lays them out. Does
-/// nothing when no view with blocks moved.
-void uiTextBlocks(ref Ui ui) uses alloc {
+/// nothing, and gives false, when no view with blocks moved.
+bool uiTextBlocks(ref Ui ui) uses alloc {
     var changed = false
     for k in 0..ui.textViews.length {
         continue if ui.textViews[k].holders.length == 0
         changed = uiTextBlocksPlace(ref ui, at: k) || changed
     }
-    return if !changed
+    return false if !changed
     let w = i32(ui.width)
     let h = i32(ui.height)
     ui.lay(at: w, by: h)
@@ -138,6 +140,7 @@ void uiTextBlocks(ref Ui ui) uses alloc {
     let ringed = ui.placeRing()
     let placed = ui.placeOverlays()
     ui.lay(at: w, by: h) if ringed || placed
+    return true
 }
 
 /// `uiTextBlocks` for view `k`: true when a style was set.
@@ -147,7 +150,7 @@ bool uiTextBlocksPlace(ref Ui ui, at i64 k) uses alloc {
         let h = ui.textViews[k].holders[i]
         // New, or the sheet's style was given to it again.
         if ui.pipeline.layout.style(h).position != .absolute {
-            changed = uiTextBlockHide(ref ui, for: h) || changed
+            changed = uiTextBlockHide(ref ui, for: h, as: false) || changed
             ui.textViews[k].blocksMoved = true
         } else if ui.pipeline.layout.style(h).display != .none {
             // The sheet's style was given to the node again.
@@ -157,10 +160,6 @@ bool uiTextBlocksPlace(ref Ui ui, at i64 k) uses alloc {
     }
     return changed if !ui.textViews[k].blocksMoved
     ui.textViews[k].blocksMoved = false
-    let wrap = ui.textViews[k].port.wrap
-    let rows = ui.textViews[k].port.rowHeight
-    let across = wrap ? 0.0 : ui.textViews[k].port.inlineOffset
-    let start = ui.rtlAt(ui.textViews[k].id) ? across : -across
     let tops = ui.textViews[k].port.lineTops(0.0)
     var t = i64(0)
     for i in 0..ui.textViews[k].port.gaps.blocks.length {
@@ -171,25 +170,23 @@ bool uiTextBlocksPlace(ref Ui ui, at i64 k) uses alloc {
         }
         var y = ui.textViews[k].port.height
         if b.under >= -1 && t < tops.length && tops[t].line == line {
-            var past = i64(1)
-            if b.under < 0 {
-                past = -ui.textViews[k].port.gaps.lead
-            } else if wrap {
-                past = ui.textViews[k].port.shownRows(line, at: ui.textViews[k].port.indexOf(line))
-            }
-            y = tops[t].y + f64(past + b.skip) * rows
+            y = uiTextBlockTop(ref ui.textViews[k], for: b, from: tops[t].y)
         }
         if y >= ui.textViews[k].port.height || y + b.height <= 0.0 {
-            changed = uiTextBlockHide(ref ui, for: b.holder) || changed
+            changed = uiTextBlockHide(ref ui, for: b.holder, as: b.under >= -1) || changed
             continue
         }
         var s = ui.pipeline.layout.style(b.holder)
+        if s.display == .none || s.position != .absolute {
+            ui.setAside(b.holder, to: false)
+            ui.blockShown = ui.blockShown || uiTextBlockRows(ref ui, by: b.holder)
+        }
         s.display = .block
         s.position = .absolute
         s.inset = Insets.auto()
         s.inset.blockStart = Length.points(y)
-        s.inset.inlineStart = Length.points(start)
-        s.inset.inlineEnd = Length.points(-start)
+        s.inset.inlineStart = Length.points(0.0)
+        s.inset.inlineEnd = Length.points(0.0)
         s.blockSize = Length.points(b.height)
         changed = ui.placeStyle(b.holder, to: s) || changed
         // A node the sheet gives no height is as tall as its block.
@@ -202,8 +199,21 @@ bool uiTextBlocksPlace(ref Ui ui, at i64 k) uses alloc {
     return changed
 }
 
-/// Takes holder `node` out of the layout; true when that set a style.
-bool uiTextBlockHide(ref Ui ui, for NodeId node) uses alloc {
+/// Where block `b` of view `v` starts below the band's top, its line's first row being at `top`.
+f64 uiTextBlockTop(ref UiTextView v, for TextBlockAt b, from f64 top) {
+    var past = i64(1)
+    if b.under < 0 {
+        past = -v.port.gaps.lead
+    } else if v.port.wrap {
+        past = v.port.shownRows(b.under, at: v.port.indexOf(b.under))
+    }
+    return top + f64(past + b.skip) * v.port.rowHeight
+}
+
+/// Takes holder `node` out of the layout; true when that set a style. `aside`: it is only scrolled away, so Tab still
+/// goes through it.
+bool uiTextBlockHide(ref Ui ui, for NodeId node, as bool aside) uses alloc {
+    ui.setAside(node, to: aside)
     var s = ui.pipeline.layout.style(node)
     s.display = .none
     s.position = .absolute
@@ -220,7 +230,7 @@ bool uiTextBlockFills(ref Ui ui, for NodeId node) {
     return true
 }
 
-/// The slot of the text view with a block that holds `node`; -1 for none.
+/// The slot of the text view with a block that holds `node`, the innermost one; -1 for none.
 i64 uiTextBlockView(ref Ui ui, for NodeId node) {
     var any = false
     for k in 0..ui.textViews.length {
@@ -231,10 +241,18 @@ i64 uiTextBlockView(ref Ui ui, for NodeId node) {
     while true {
         let up = (ui.table.parent(c) catch null) ?? return -1
         for k in 0..ui.textViews.length {
-            return k if ui.textViews[k].textBand == up && c != ui.textViews[k].text && c != ui.textViews[k].caret
+            return k if ui.textViews[k].textBand == up && uiTextBlockHeld(ref ui, at: k, by: c)
         }
         c = up
     }
+}
+
+/// Whether `node` is a holder of view `k`.
+bool uiTextBlockHeld(ref Ui ui, at i64 k, by NodeId node) {
+    for h in ui.textViews[k].holders {
+        return true if h == node
+    }
+    return false
 }
 
 /// The text view a wheel over control `node` scrolls: the one whose block holds it, unless what is under the pointer
@@ -245,7 +263,146 @@ i64 uiTextBlockWheel(ref Ui ui, for NodeId node) {
     var c = node
     while c != ui.textViews[k].textBand {
         return -1 if ui.viewAt(c) >= 0 || ui.barAt(c) >= 0 || ui.behaviour(c) == .canvas
+        let v = ui.textViewAt(c)
+        if v >= 0 {
+            return -1 if ui.textViews[v].scroll.blockLength > ui.textViews[v].port.height
+            return -1 if !ui.textViews[v].port.wrap && ui.textViews[v].scroll.inlineLength > f64(ui.textViews[v].box.w)
+        }
         c = (ui.table.parent(c) catch null) ?? return -1
     }
     return k
+}
+
+/// Whether a text view stands in a block.
+bool uiTextBlockNests(ref Ui ui) {
+    for k in 0..ui.textViews.length {
+        return true if uiTextBlockView(ref ui, for: ui.textViews[k].id) >= 0
+    }
+    return false
+}
+
+/// Whether holder `node` holds a list or a grid.
+bool uiTextBlockRows(ref Ui ui, by NodeId node) {
+    for l in ui.lists {
+        return true if ui.contains(node, by: l.id)
+    }
+    for i in 0..ui.grids.length {
+        return true if ui.contains(node, by: ui.grids[i].id)
+    }
+    return false
+}
+
+// ---- the focus ----
+
+/// Whether `node` is in a block that is scrolled away, in any of the text views around it.
+bool uiTextBlockAside(ref Ui ui, for NodeId node) {
+    return false if ui.aside.length == 0
+    var NodeId? k = node
+    while true {
+        let n = k ?? return false
+        let s = i64(n.slot)
+        return true if s < ui.aside.length && ui.aside[s]
+        k = ui.table.parent(n) catch null
+    }
+}
+
+/// Has the next frame scroll every text view with a block around `node` so that it shows.
+void uiTextBlockShow(ref Ui ui, for NodeId node) uses alloc {
+    var k = uiTextBlockView(ref ui, for: node)
+    while k >= 0 {
+        ui.textViews[k].blockReveal = node
+        ui.table.invalidate(ui.textViews[k].id, by: .content) catch {}
+        k = uiTextBlockView(ref ui, for: ui.textViews[k].id)
+    }
+}
+
+/// Shows the focused control when it used key or typing `e` while scrolled away.
+void uiTextBlockTyped(ref Ui ui, for PlatformEvent e) uses alloc {
+    return if e.kind != .key && e.kind != .text && e.kind != .marked && e.kind != .commit
+    let n = ui.focused ?? return
+    uiTextBlockShow(ref ui, for: n) if uiTextBlockAside(ref ui, for: n)
+}
+
+/// Gives the focus in a block of view `k` that a fold hides to the view, once its gaps are placed.
+void uiTextBlocksFolded(ref Ui ui, at i64 k) uses alloc {
+    let f = ui.focused ?? return
+    for i in 0..ui.textViews[k].port.gaps.blocks.length {
+        let b = ui.textViews[k].port.gaps.blocks[i]
+        continue if b.under >= -1 || !ui.contains(b.holder, by: f)
+        let visible = ui.table.flag(.focusVisible, for: f) catch false
+        let v = ui.textViews[k].id
+        if ui.takesFocus(v) {
+            ui.focus(v, by: visible)
+        } else {
+            ui.leaveFocus(b.holder)
+        }
+        let w = i32(ui.width)
+        let h = i32(ui.height)
+        ui.lay(at: w, by: h)
+        ui.lay(at: w, by: h) if ui.placeRing()
+        return
+    }
+}
+
+/// Scrolls view `k` the least that shows the node in `blockReveal`: first its block, when that is out of view and so has
+/// no box, then the node itself. True when the view moved, for its parts to be made again.
+bool uiTextBlockReveal(ref Ui ui, at i64 k, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    let node = ui.textViews[k].blockReveal ?? return false
+    var at = i64(-1)
+    for i in 0..ui.textViews[k].port.gaps.blocks.length {
+        at = i if ui.table.contains(node) && ui.contains(ui.textViews[k].port.gaps.blocks[i].holder, by: node)
+    }
+    if at < 0 || ui.textViews[k].port.gaps.blocks[at].under < -1 {
+        ui.textViews[k].blockReveal = null
+        return false
+    }
+    let b = ui.textViews[k].port.gaps.blocks[at]
+    let was = ui.textViews[k].port.anchor
+    if ui.pipeline.layout.style(b.holder).display == .none {
+        uiTextBlockGo(ref ui.textViews[k], to: b, through: source, by: shaper)
+    } else {
+        ui.textViews[k].blockReveal = null
+        let r = ui.box(node)
+        let part = ui.textViews[k].textBand
+        let band = ui.box(part)
+        let d = r.isEmpty ? i32(0) : uiInView(r.y, by: r.h, from: band.y, through: band.h)
+        return false if d == 0
+        let _ = uiTextMove(ref ui.textViews[k], by: 0.0, as: f64(d) / ui.pipeline.layout.factor, through: source, at: shaper)
+    }
+    if uiSameAnchor(was, as: ui.textViews[k].port.anchor) {
+        ui.textViews[k].blockReveal = null
+        return false
+    }
+    // `uiTextResume` posts it.
+    let moved = uiTextScrolledEvent(ref ui, at: k, through: source)
+    ui.textViews[k].heldEvents.append(moved)
+    return true
+}
+
+/// Scrolls view `v` the least that shows block `b`, or its start when it is taller than the view.
+void uiTextBlockGo(ref UiTextView v, to TextBlockAt b, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+    let line = b.under < 0 ? i64(0) : b.under
+    let down = line > v.port.anchor.line
+    var top = uiTextBlockLineTop(ref v, for: line)
+    if top is null {
+        // Its line is not laid out: go there, and from there to where the block just shows.
+        v.scroll.tail = false
+        v.port.place(at: b.under < 0 ? v.port.topAnchor : TextScrollAnchor { line: line }, through: source)
+        let _ = uiTextSettle(ref v, for: -1, through: source, by: shaper)
+        v.dirty = true
+        top = uiTextBlockLineTop(ref v, for: line)
+    }
+    let y = uiTextBlockTop(ref v, for: b, from: top ?? return)
+    let over = y + b.height - v.port.height
+    let to = b.height > v.port.height ? y : (down ? over : y)
+    return if to == 0.0
+    let _ = uiTextMove(ref v, by: 0.0, as: to, through: source, at: shaper)
+}
+
+/// Where the first row of shown line `line` of view `v` is below the band's top; null when it is not laid out.
+f64? uiTextBlockLineTop(ref UiTextView v, for i64 line) uses alloc {
+    for t in v.port.lineTops(0.0) {
+        return t.y if t.line == line
+    }
+    return null
 }

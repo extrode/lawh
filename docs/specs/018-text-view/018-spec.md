@@ -443,8 +443,11 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
   under line `after` (`-1`: above the first). The view moves the node into its band, which clips it; the block is as wide
   as the band, moves with its line and takes the whole rows that hold its height, blank as R27a's: after a line's ghost
   rows, before its `setGaps` rows. A control in it takes presses; on an image a press is one on the line above, and the
-  wheel scrolls the text. Only blocks in view are in the layout and the accessibility tree. The nodes stay the app's: one
-  left out of the next list is hidden, one the app removes closes its block, and removing the view removes them.
+  wheel scrolls the text unless what is under it scrolls itself, a text view included. A block stays at the band's width
+  and place when long lines scroll sideways. Only blocks in view are in the layout and the accessibility tree. Tab reaches
+  controls in the others too and scrolls them in; so does typing in one that was scrolled away, where Return or Space on a
+  button only shows it. A fold that hides the focus gives it to the view. The nodes stay the app's:
+  one left out of the next list is hidden, one the app removes closes its block, and removing the view removes them.
 
 ### Scrolling
 - R28 **Scroll input.** Wheel (line deltas), trackpad (precise deltas) with the OS's momentum phase forwarded by
