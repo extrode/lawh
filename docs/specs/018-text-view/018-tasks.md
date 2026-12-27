@@ -150,6 +150,8 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   `textview-log.test.byn` (200 seeds against plain strings), `tests/control-textview-log.test.byn`.
 - [x] T17c A line's shape (R5a, asked by Midad): `ITextViewSource.shape`, `LineShape`.
   `tests/control-textview-shape.test.byn`.
+- [x] T17d Blocks (R27b, asked by Midad): `ui.setTextBlocks`. `textview-blocks.byn`,
+  `tests/control-textview-blocks.test.byn`.
 - [ ] T17b Minimal demo harness `src/demos/textview` (before any screen task): a generated source (sizes 100 KB to
   200 MB, one-line 1 MB and 10 MB), a file source, Midad's `Look.editor`, wrap toggle, a fake highlighter, find
   highlights, a "904 carets" command, folds; `--bench type|find|carets|fling|drag|longline|idle`, `live` frame
