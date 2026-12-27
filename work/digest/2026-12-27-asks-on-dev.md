@@ -51,3 +51,9 @@ Meanwhile: ours kept. Note:
 
 ### 6. Spec 020 T37: look at the gallery pictures (`tmp/review-020/index.md`); combo box now closes on Tab as AppKit does
 Answer:
+Done: T36 (`816a66bc` on `feat/020-controls`); T35's three scripts pass on screen (`ce9c034a`).
+
+### 7. T35: accept the remaining VoiceOver-tree differences from the Apple twins (extra button in search and combo fields, "Budget, edited", switch label read separately, list/table/grid roles)?
+- [ ] Accept: name them in spec 020 and tick T35 (recommended)
+- [ ] Fix the control ones first
+Meanwhile: T35 unticked, the branch waits. Note:
