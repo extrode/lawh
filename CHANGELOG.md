@@ -40,6 +40,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   A screenshot copied as TIFF is converted; past 64 MB or 64 megapixels nothing is given (asked by Midad).
 - Images dragged from other apps: after `platform.wantImageDrops(on: true)` drag events say `image`, and
   `platform.droppedImage()` gives the dropped PNG. Script step: `drag-enter:XxY@image:<hex PNG>` (asked by Midad).
+- `ui.cancelPointer()` ends a press or drag without its action, for a host whose mouse release was lost: no click, no moved
+  text, and later moves drag nothing (asked by Harf).
 
 ### Changed
 - Grid and table column headers show hover and pressed states in light, dark and high contrast (asked by Dalil).
@@ -60,6 +62,12 @@ sections that apply; drop the empty ones rather than leaving them blank.
   Retina screen. A visible window keeps two, as before (asked by Midad).
 - `serveCompute`: a job replaced or cancelled while its work runs always reports back, so `Task.isRunning` ends. Before, its
   report could be lost and the app waited for it for good (reported by Dalil).
+- A host of your own compiles again: `IPlatformHost` methods beyond the core, such as `formats`, files, menus and window
+  state, now have defaults that do nothing (asked by Harf).
+- A label wraps, or ends in "…", at the width it was measured at. Before, text up to a pixel too wide stayed on the
+  line, and in a terminal, where a pixel is a cell, lost its last letter (asked by Harf).
+- Text on the last row is drawn when a row is one pixel high, as in a terminal (asked by Harf).
+- `textArea` scrolls to its caret when it takes the focus, not only at the first key (asked by Harf).
 
 ## [0.4.1] — 2026-12-26
 
