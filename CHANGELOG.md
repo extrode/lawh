@@ -15,7 +15,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - `MarkKind.hidden` hides bytes of a text view's line, such as Markdown's `**`: they take no room and turn no Arabic line,
   while copying, edits and VoiceOver keep them. `.ghost` and `.inlay` marks are now drawn, on wrapped lines too; a click
   on an inlay posts `inlayClick`, with the mark's `id` in `y`. Backspace and Delete beside hidden bytes delete the visible
-  text next to them and leave the bytes (asked by Midad).
+  text next to them and leave the bytes; out of view, the view asks for the line's marks first and deletes after the next
+  frame (asked by Midad).
 - `ITextViewSource.isolates` (none by default) lays parts of a text view's line out by themselves (`BidiIsolate`: a byte range and a direction): code, links or table cells in Arabic text, with no character added to the source (asked by Midad). `Bidi.resolveIsolated` does the same for a plain text.
 - `ui.setGridDragDistance(grid, to: points)` changes how far a row or header must move before dragging (asked by Dalil).
 - `--snapshot-scale 1|2|3` and `NativePlatform.snapshot(…, scale: …)` set offscreen PNG density (asked by Dalil).
