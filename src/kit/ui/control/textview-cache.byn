@@ -46,6 +46,9 @@ struct TextCachedLine {
     /// How the app says to lay it (`ITextViewSource.shape`), and `ITextViewSource.isolates`, from the line's start.
     LineShape shape
     List<BidiIsolate> isolates
+    /// The hidden ranges and inline texts it was laid with, from its start, and the ghost texts' rows under it.
+    TextInserts inserts
+    List<TextGhostRow> ghosts
 }
 
 /// The isolates `source` gives for its line `line`, which starts at byte `start`, counted from there.
@@ -127,6 +130,8 @@ public struct TextViewport {
     TextFolds folds = TextFolds {}
     /// The blank rows between lines (R27a).
     TextGaps gaps = TextGaps {}
+    /// The window's hidden ranges and inline texts, in the text's offsets, for the lines laid next.
+    TextInserts inserts = TextInserts {}
     /// The anchor line's start offset, mapped through changes.
     i64 anchorStart = 0
 
@@ -361,7 +366,7 @@ public struct TextViewport {
     /// Brings the gaps up to the text and the folds; false when they are. The top line keeps its place; a text at its top
     /// stays there.
     bool placeGaps(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
-        return false if !gaps.stale && (gaps.items.length == 0 || gaps.revision == source.revision(view))
+        return false if !gaps.stale && ((gaps.items.length == 0 && gaps.ghosts.length == 0) || gaps.revision == source.revision(view))
         let top = topAnchor
         let isTop = anchor.line == 0 && anchor.row == top.row && anchor.offset == 0.0
         gaps.place(for: view, by: folds, through: source)
@@ -985,8 +990,19 @@ public struct TextViewport {
         bytesRead += ownEnd - start
         let shape = source.shape(view, at: folds.real(line))
         let isolates = uiTextIsolates(view, at: folds.real(line), from: start, through: source)
-        var made = TextSelections.lay(got.span[0..(stop - start)], at: start, as: shape.base, from: isolates.span, by: size, for: tabWidth, through: shaper, family: family)
+        let marks = inserts.of(start, until: stop)
+        var made = TextInsertLayout.lay(got.span[0..(stop - start)], at: start, as: shape.base, from: isolates.span, by: size, for: tabWidth, through: shaper, to: marks, family: family)
         made.place(by: shape)
+        var ghosts = List<TextGhostRow>()
+        for q in 0..marks.inlays.length {
+            continue if !marks.inlays[q].ghost
+            for n in 0..TextInsertLayout.breaks(marks.inlays[q].text) {
+                var under = TextInsertLayout.text(marks.inlays[q].text, at: n + 1, by: size, for: tabWidth, through: shaper, family: family)
+                under.fromRight = made.fromRight
+                under.indent = made.indent
+                ghosts.append(TextGhostRow { of: q, laid: move under })
+            }
+        }
         laid += 1
         shapedBytes += stop - start
         // Copied: a list filled by the `dyn` source would be taken to borrow it.
@@ -995,7 +1011,7 @@ public struct TextViewport {
             own.append(b)
         }
         let none = TextWrappedLine { start: start, until: stop, width: 0.0, rows: List<LaidLine>() }
-        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: move own, laid: move made, rows: move none, stamp: clock, chunked: List<TextLongLine>(), shape: shape, isolates: move isolates })
+        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: move own, laid: move made, rows: move none, stamp: clock, chunked: List<TextLongLine>(), shape: shape, isolates: move isolates, inserts: move marks, ghosts: move ghosts })
         let j = entries.length - 1
         entries[j].rows = wrapOf(j) if wrap
         return j
@@ -1021,7 +1037,7 @@ public struct TextViewport {
         let rows = TextWrappedLine { start: start, until: start, width: 0.0, rows: List<LaidLine>() }
         var longs = List<TextLongLine>()
         longs.append(move l)
-        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: List<u8>(), laid: move stub, rows: move rows, stamp: clock, chunked: move longs, shape: shape, isolates: move isolates })
+        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: List<u8>(), laid: move stub, rows: move rows, stamp: clock, chunked: move longs, shape: shape, isolates: move isolates, inserts: TextInserts {}, ghosts: List<TextGhostRow>() })
         return entries.length - 1
     }
 
@@ -1060,6 +1076,64 @@ public struct TextViewport {
         reshapeFrom = 0
         reshapeUntil = -1
         return true
+    }
+
+    /// Drops the window's lines laid with other hidden ranges or inline texts than `inserts`; true when there was one. A
+    /// line outside it with any goes too: the app is not asked for its marks, so it could come back with old ones.
+    bool dropOther(ref this) uses alloc {
+        var any = false
+        var k = entries.length - 1
+        while k >= 0 {
+            if entries[k].line >= first && entries[k].line < past && entries[k].chunked.length == 0 {
+                let now = inserts.of(entries[k].laid.start, until: entries[k].laid.until)
+                if !now.matches(entries[k].inserts) {
+                    entries.remove(from: k, until: k + 1)
+                    any = true
+                }
+            } else if !entries[k].inserts.isEmpty {
+                entries.remove(from: k, until: k + 1)
+            }
+            k -= 1
+        }
+        dirty = true if any
+        return any
+    }
+
+    /// Makes room under the window's lines whose ghost text has more than one line; true when that changed the rows. Lines
+    /// outside the window keep theirs, so that scrolling past them moves nothing.
+    bool placeGhosts(ref this) uses alloc {
+        var list = List<TextGapAt>()
+        for g in gaps.ghosts {
+            list.append(g) if !isLaid(g.at)
+        }
+        for q in inserts.inlays {
+            continue if !q.ghost
+            let n = TextInsertLayout.breaks(q.text)
+            continue if n == 0
+            list.append(TextGapAt { line: 0, rows: n, at: q.at })
+            var i = list.length - 1
+            while i > 0 && list[i - 1].at > q.at {
+                list[i] = list[i - 1]
+                i -= 1
+            }
+            list[i] = TextGapAt { line: 0, rows: n, at: q.at }
+        }
+        var same = list.length == gaps.ghosts.length
+        for i in 0..list.length {
+            same = same && list[i].at == gaps.ghosts[i].at && list[i].rows == gaps.ghosts[i].rows
+        }
+        return false if same
+        gaps.ghosts = move list
+        gaps.stale = true
+        return true
+    }
+
+    /// Whether offset `at` is in a line of the window.
+    bool isLaid(i64 at) {
+        for e in entries {
+            return true if e.line >= first && e.line < past && at >= e.start && at <= e.laid.until
+        }
+        return false
     }
 
     /// Drops the least recently used lines outside the window beyond `capacity`.

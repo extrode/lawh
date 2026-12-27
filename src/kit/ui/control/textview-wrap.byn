@@ -22,8 +22,8 @@ import kit.ui.text
 // left for an LTR row, right for an RTL one. The first row's tabs keep their advances; a line with no tab is filled
 // in one pass as before. Nothing is shaped again.
 //
-// Decisions: inline boxes and pieces are not carried into rows (T11 paints from the rows' glyphs; boxes on wrapped
-// rows come with their users, T10/T12a); a width ≤ 0 or an empty line gives one row.
+// Decisions: pieces are not carried into rows (T11 paints from the rows' glyphs); a box (an inlay, a ghost text) fills a
+// row as one letter and stands in the row it falls in; a width ≤ 0 or an empty line gives one row.
 
 /// A line wrapped at a width: its rows, top to bottom.
 public struct TextWrappedLine {
@@ -143,15 +143,29 @@ public struct TextWrap {
             let o = c.start - laid.start
             advances[o] += c.advance if o >= 0 && o < bytes.length
         }
-        let breaks = LineBreaks.find(bytes)
+        // With hidden bytes or boxes the rows are filled from what is shown, a box as one letter: `from` is where each byte
+        // is in the line, `stands` where each box is (`textview-inserts.byn`).
+        var own = List<u8>()
+        var from = List<i64>()
+        var stands = List<i64>()
+        let special = TextWrap.isCut(laid, by: logical.span)
+        if special {
+            advances = TextWrap.shown(laid, for: bytes, by: logical.span, to: ref own, at: ref from, as: ref stands)
+        } else {
+            for b in bytes {
+                own.append(b)
+            }
+        }
+        let count = own.length
+        let breaks = LineBreaks.find(own.span)
         var hasTab = false
         if laid.tabStop > 0.0 {
             for c in logical {
                 hasTab = true if c.kind == TextPieceKind.tab
             }
         }
-        let spans = hasTab ? TextWrap.filledWithTabs(bytes, by: breaks.span, from: ref advances, at: width - indent, to: width - wrapIndent, for: laid.tabStop)
-            : TextWrap.filled(bytes, by: breaks.span, from: advances.span, at: width - indent, to: width - wrapIndent)
+        let spans = hasTab ? TextWrap.filledWithTabs(own.span, by: breaks.span, from: ref advances, at: width - indent, to: width - wrapIndent, for: laid.tabStop)
+            : TextWrap.filled(own.span, by: breaks.span, from: advances.span, at: width - indent, to: width - wrapIndent)
         // The glyphs sorted by their logical cluster, in their order within one: cluster `c`'s are `places[heads[c]..heads[c + 1]]`.
         var owner = List<i64>()
         var heads = List<i64>()
@@ -174,16 +188,26 @@ public struct TextWrap {
             fill[c] += 1
         }
         var i64 i = 0
+        var head = 0
         for s in spans {
-            let from = laid.start + s.from
-            let next = s.next >= bytes.length ? laid.until : laid.start + s.next
-            let hang = laid.start + s.until
+            let start = laid.start + (special && s.from > 0 ? from[s.from] : s.from)
+            let next = s.next >= count ? laid.until : laid.start + (special ? from[s.next] : s.next)
+            let hang = s.until >= count ? laid.until : laid.start + (special ? from[s.until] : s.until)
             let first = i
             while i < n && logical[i].start < next {
                 i += 1
             }
-            var made = TextWrap.row(laid, by: logical.span[first..i], at: from, until: next, as: hang, for: heads.span, through: first, with: places.span)
+            // The row's boxes: they come in the text's order.
+            let boxed = head
+            while head < stands.length && (stands[head] < s.next || s.next >= count) {
+                head += 1
+            }
+            var made = TextWrap.row(laid, by: logical.span[first..i], at: start, until: next, as: hang, for: heads.span, through: first, with: places.span, into: laid.boxes.span[boxed..head])
             made.indent = rows.length == 0 ? indent : wrapIndent
+            for k in boxed..head {
+                TextWrap.insert(laid.boxes[k], to: ref made)
+            }
+            made.boxGlyphs = laid.boxGlyphs.copy() if made.boxes.length > 0
             var past = 0.0
             for c in made.clusters {
                 past += c.advance if c.start >= hang
@@ -200,6 +224,91 @@ public struct TextWrap {
             rows.append(TextWrap.copied(laid))
         }
         return TextWrappedLine { start: laid.start, until: laid.until, width: width, rows: move rows }
+    }
+
+    /// Whether `laid` has boxes, or bytes no cluster holds.
+    static bool isCut(LaidLine laid, by ReadOnlySpan<TextCluster> logical) {
+        return true if laid.boxes.length > 0
+        var at = laid.start
+        for c in logical {
+            return true if c.start != at
+            at = c.until
+        }
+        return at != laid.until
+    }
+
+    /// The shown bytes of `bytes` with a letter for each box, and the advance of each.
+    static List<f64> shown(LaidLine laid, for ReadOnlySpan<u8> bytes, by ReadOnlySpan<TextCluster> logical, to ref List<u8> made, at ref List<i64> from, as ref List<i64> stands) uses alloc {
+        var advances = List<f64>()
+        var b = 0
+        for i in 0..logical.length + 1 {
+            while b < laid.boxes.length && (i == logical.length || laid.boxes[b].at <= logical[i].start) {
+                stands.append(made.length)
+                made.append(0x78)
+                from.append(laid.boxes[b].at - laid.start)
+                advances.append(laid.boxes[b].width)
+                b += 1
+            }
+            continue if i == logical.length
+            let c = logical[i]
+            for o in (c.start - laid.start)..(c.until - laid.start) {
+                made.append(bytes[o])
+                from.append(o)
+                advances.append(o == c.start - laid.start ? c.advance : 0.0)
+            }
+        }
+        return advances
+    }
+
+    /// Puts `box` in row `made` beside the cluster it follows, moving what is right of it (as `TextLayout.planned` does in
+    /// an unwrapped line).
+    static void insert(TextInlineBox box, to ref LaidLine made) uses alloc {
+        let n = made.clusters.length
+        var after = -1
+        while after + 1 < n && made.clusters[made.logical[after + 1]].until <= box.at {
+            after += 1
+        }
+        // The first visual cluster right of the box.
+        var slot = 0
+        if after >= 0 {
+            let v = made.logical[after]
+            slot = made.clusters[v].isRtl ? v : v + 1
+        } else if n > 0 {
+            let v = made.logical[0]
+            slot = made.clusters[v].isRtl ? v + 1 : v
+        }
+        var x = slot < n ? made.clusters[slot].x : made.width
+        // Boxes there before this one: in the row's order.
+        for g in 0..made.boxes.length {
+            let q = made.boxes[g]
+            let same = (slot == 0 || q.x >= made.clusters[slot - 1].x) && (slot >= n || q.x < made.clusters[slot].x)
+            x = q.x if same && made.baseLevel % 2 == 1 && q.x < x
+        }
+        for g in 0..made.glyphs.length {
+            let c = made.logical[TextWrap.clusterOf(made, at: made.glyphs[g].cluster)]
+            made.glyphs[g].x += box.width if c >= slot
+        }
+        for v in slot..n {
+            made.clusters[v].x += box.width
+        }
+        for g in 0..made.boxes.length {
+            made.boxes[g].x += box.width if made.boxes[g].x >= x
+        }
+        var own = box
+        own.x = x
+        made.boxes.append(own)
+        made.width += box.width
+    }
+
+    /// The logical index of the row's cluster holding `offset`.
+    static i64 clusterOf(LaidLine made, at i64 offset) {
+        var lo = 0
+        var hi = made.logical.length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if made.clusters[made.logical[mid]].start <= offset { lo = mid + 1 } else { hi = mid }
+        }
+        return lo > 0 ? lo - 1 : i64(0)
     }
 
     /// `LineFill.lines` with a first row `width` wide and the others `then`.
@@ -266,13 +375,19 @@ public struct TextWrap {
 
     /// One row: `clusters` (logical order, the line's levels) from `from` until `next`, those at or after `hang` set
     /// to the base level (UAX #9 L1), reordered and placed from x 0; the glyphs follow their clusters. A row after
-    /// the line's first measures its tabs from its own start (`filledWithTabs`).
-    static LaidLine row(LaidLine laid, by ReadOnlySpan<TextCluster> clusters, at i64 from, until i64 next, as i64 hang, for ReadOnlySpan<i64> heads, through i64 first, with ReadOnlySpan<i64> places) uses alloc {
+    /// the line's first measures its tabs from its own start (`filledWithTabs`), past the row's `boxes` before them, which
+    /// `insert` puts in later.
+    static LaidLine row(LaidLine laid, by ReadOnlySpan<TextCluster> clusters, at i64 from, until i64 next, as i64 hang, for ReadOnlySpan<i64> heads, through i64 first, with ReadOnlySpan<i64> places, into ReadOnlySpan<TextInlineBox> boxes) uses alloc {
         let n = clusters.length
         var mine = List<TextCluster>()
         var f64 pos = 0.0
+        var b = 0
         for c in clusters {
             var d = c
+            while b < boxes.length && boxes[b].at <= c.start {
+                pos += boxes[b].width
+                b += 1
+            }
             d.level = laid.baseLevel if d.start >= hang
             if d.kind == TextPieceKind.tab && laid.tabStop > 0.0 && from > laid.start {
                 d.advance = TextLayout.tabFill(pos, by: laid.tabStop)
@@ -348,6 +463,7 @@ public struct TextWrap {
             pieces: laid.pieces.copy(),
             glyphs: laid.glyphs.copy(),
             boxes: laid.boxes.copy(),
+            boxGlyphs: laid.boxGlyphs.copy(),
             width: laid.width,
             logical: laid.logical.copy(),
             tabStop: laid.tabStop,

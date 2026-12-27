@@ -371,8 +371,18 @@ can't. Numbers are on the reference host: MacBook Pro M1 Max, macOS 26.6, 60 Hz,
 - R23 **Ghost text.** A `.ghost` mark draws its text after `start` in the ghost look, laid out as part of the row
   (it pushes the rest of the line), not selectable, not in AXValue, copy or the source, skipped by caret moves
   (L048). It may hold line breaks: the extra lines are drawn as rows of the caret's line and move the lines below.
+  A caret at its offset stands before it.
 - R24 **Inlay hints.** An `.inlay` mark is an inline box holding `text` in the inlay look, with padding, at an
-  offset; same rules as ghost text for AX, copy and carets (L048); a click on it posts `inlayClick` (x offset). Hit testing maps a point on an inlay to the nearer side.
+  offset; same rules as ghost text for AX, copy and carets (L048); a click on it posts `inlayClick` (x offset, y the mark's `id`). Hit testing maps a point on an inlay to the nearer side.
+- R24a **Hidden bytes** (asked by Midad). A `.hidden` mark's bytes are not drawn and take no room: the line is laid, its
+  bidi levels resolved and its rows wrapped as if they were not in it. Copy, edits, the selection and AX see them (L048,
+  L052). A caret move passes them in one step; Backspace and Delete, by letter or by
+  word, delete the visible neighbor and leave the range; one inside what is deleted goes whole, never in part. When the marks
+  of a line they touch are not known (it is out of view), the view asks for them in the next frame, posts the key and those
+  after it again, and deletes then: only in a view that was given a
+  hidden mark before or whose app says it hides text (`ITextDecorations.hidesText`); in any other a delete never waits. The app shows them
+  on the caret's line by leaving the mark out and calling `decorationsChanged`. A line over 64 KB shows its
+  bytes, and draws no ghost or inlay.
 - R25 **Selection, caret, current line.** Selection fill (focused and unfocused colors), caret (width, color,
   blink at the system rate, solid while typing, spec 006 R9), current-line tint. The carets are **their own part
   node** (`caret`, child of the text band), so a blink changes only that node's paint: it damages only the caret
