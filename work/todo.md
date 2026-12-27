@@ -358,3 +358,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-24 Damage: Dalil's `recents: Reveal in Finder` fails L043's check at a right click (handoff `2026-12-24-2300-session-handoff.md`).
 
 - Harf asks L1–L27: `docs/research/harf-asks-2026-12-27.md`. L25 first; bugs L12, L13, L17, L24 and `formats` without a default (L5) next.
+- Adoptable controls from Midad and Dalil (path bar, path field with completion, quick-open picker, call tip, prompt with error): `docs/research/adoptable-controls-2026-12-27.md`.
