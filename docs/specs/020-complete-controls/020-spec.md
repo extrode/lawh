@@ -163,7 +163,8 @@ button), disabled (whole or one item), and for a popup expanded. In a window wit
 `select-inactive`.
 
 ### Keys
-- R23 Popup, closed. The macOS column is a **Choice** but for Space: opening a real menu was not measured.
+- R23 Popup, closed. The macOS column is AppKit's, measured in a key window [N]; only the letters are a **Choice**:
+  AppKit keeps a letter and does nothing with it, the kit lets it go on.
 
 | Key | macOS | Windows | Linux |
 |---|---|---|---|
@@ -190,7 +191,8 @@ button), disabled (whole or one item), and for a popup expanded. In a window wit
   End also go to the first and last tab (`GtkNotebook`). ⌃⇥ stays the app's (`ui.byn:3999`).
 - R26 Radio buttons (all systems): ↑ ↓ move and pick, not wrapping, passing over disabled ones; ← → go on, the group
   being one column; Space picks the focused one when none is picked. WinUI and GTK do this; on macOS it is a
-  **Choice** ([N] couldn't show AppKit's). On Windows Ctrl+arrow moves without picking [W].
+  **Choice**: in AppKit each radio button is its own stop for Tab, the arrows do nothing and Space picks [N]. The kit's
+  group is one stop (R11), so without the arrows its other items could not be reached. On Windows Ctrl+arrow moves without picking [W].
 - R27 **Pointer.** Segments, radios and tabs pick at release over the pressed item, as a button; sliding off cancels.
   A popup opens at press; a release over an item after 200 ms or more picks it, so press-drag-release works in one
   move, and a quick click leaves it open. Placement on macOS: the picked item over the button, as an NSPopUpButton;
@@ -347,8 +349,8 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 - R57 Keys: the field's. Esc with text empties it and posts `change`, and is used, also inside a dialog or popover:
   the overlay closes at the next Esc. Without text Esc goes on. This needs `routeOverlay` (`ui.byn:3344`) to ask the
   focused control first; a combo box's open list (R59) and a number's draft (R50) use the same door. On Windows and
-  Linux ↓ goes on to the led list. (Esc emptying is a **Choice**, as browsers and Finder do; AppKit's was not
-  measured, and GTK leaves it to the app with `stop-search` [G].)
+  Linux ↓ goes on to the led list. (NSSearchField does the same, also beside a Cancel button
+  with Esc as its key [N]; GTK leaves it to the app with `stop-search` [G].)
 - R58 Right to left: the magnifier at the right, × at the left. Role AXTextField/AXSearchField [N], × a button named
   "Clear" for the pointer and VoiceOver, not a Tab stop. Says "Files, search text field". UIA: Edit with Value.
 - **Tests.** `control-search`: Esc twice in a dialog; × keeps focus; leading a list still works; `script`-mixed text;
@@ -365,14 +367,15 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   that suggests as the user types gives new items with `c.setItems`, and `c.openItems(combo)` shows them. The list
   holds rows for what is in view only (R8 of 011), so 10,000 fonts cost as 10.
 
-| Key | macOS (**Choice** where [N] is silent) | Windows [W] | Linux |
+| Key | macOS [N] | Windows [W] | Linux |
 |---|---|---|---|
-| ↓, ⌥↓ | opens | opens, also ↑ | opens |
+| ↓ | opens [N] | opens, also ↑ | opens |
+| ⌥↓ | goes on, to the field [N] | opens, also ⌥↑ | opens |
 | F4 | goes on | opens, closes | goes on |
 | Open: ↑ ↓ | highlight, the text stays | highlight and fill the text | highlight, the text stays |
 | Open: Return | takes the item, closes | takes, closes | takes, closes |
 | Open: Esc | closes, the text as typed | closes, the text as before opening | closes, as typed |
-| Open: Tab | takes the highlighted item if an arrow put it there, closes, goes on | takes, goes on | closes, goes on |
+| Open: Tab | closes, goes on, the text as typed | takes, goes on | closes, goes on |
 
   All text keys stay the field's: ← → Home End, ⌘A, the input method. While text is being composed the arrows and
   Return are the input method's. Nothing is completed inside the field (`NSComboBox.completes` is false by default

@@ -9,6 +9,7 @@ The gallery's first page rebuilt in each OS's own toolkit, so Lawh can be measur
 | `macos/appkit-gallery/` | The AppKit twin (Swift) |
 | `macos/swiftui-gallery/` | The SwiftUI twin, hosted in an NSWindow |
 | `macos/tools/parity-probe.swift` | AX tree dump, image diff, CPU at idle |
+| `macos/tools/keys-probe.swift` | What each key does to real AppKit controls in a key window (spec 020 R23, R26, R57, R60) |
 | `macos/build.sh` | `swiftc -O` builds of all three into `tmp/parity/`; no Xcode project |
 | `linux/`, `windows/` | Later: GTK 4 and Qt 6; Win32 + Direct2D/DirectWrite (C++) |
 
