@@ -68,7 +68,7 @@ and enacts them.
   `benchmarks/runs/`
 - [ ] T35 **screen** `ui-check-macos.sh`, `driver-check-macos.sh`, `parity-check-macos.sh` with the new page; the AX
   differences are only those the spec names
-- [ ] T36 **screen** The twin in a key window tells AppKit's keys for the popup, radio buttons, combo box and search
+- [x] T36 **screen** The twin in a key window tells AppKit's keys for the popup, radio buttons, combo box and search
   field's Esc; each **Choice** in R23, R26, R57 and R60 is confirmed or changed
 - [ ] T37 **screen** The owner looks at the goldens and the gallery page (011 R14)
 - [x] T38 `examples/rename-sheet`; the guide `docs/architecture/010-using-lawh.md` gains a page on choosing a control,
