@@ -4,6 +4,9 @@ Plan: `022-plan.md`. Proof places: **M** the Mac, **S** Windows over ssh, **U** 
 done when its proof ran, with the commit named. Each task but the spikes ships tests for its plain functions, and a
 `UiTest` or UI script case when a user would see it (constitution).
 
+The first five merges (`022-plan.md`, Start now): 1 = T1, T2; 2 = T3, T5; 3 = T6, T7; 4 = T8, T9, T11; 5 = T10, T17.
+T4 follows them, before T16.
+
 ## Spikes
 
 - [ ] T1 S1, the pump: written (`tools/windows-spike/pump/main.byn`). Done when: every line says `ok` in S; in U with
