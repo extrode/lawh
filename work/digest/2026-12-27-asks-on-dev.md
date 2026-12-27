@@ -43,3 +43,11 @@ Meanwhile: L4 starts. Note:
 - [ ] Keep both (recommended: first redraw stays instant)
 - [ ] Free one after a few idle seconds
 Meanwhile: both kept. Note:
+
+### 5. Spec 020 radio buttons: keep arrows in one Tab stop? (AppKit gives each radio its own Tab stop; arrows do nothing)
+- [ ] Keep ours: one stop, arrows move (recommended: as on Windows and the web)
+- [ ] Follow AppKit
+Meanwhile: ours kept. Note:
+
+### 6. Spec 020 T37: look at the gallery pictures (`tmp/review-020/index.md`); combo box now closes on Tab as AppKit does
+Answer:
