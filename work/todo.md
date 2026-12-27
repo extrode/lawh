@@ -361,4 +361,6 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - [ ] spec 020: measure popup opening time and memory per control (R87 to R89)
 - [ ] spec 020: measure AppKit's popup keys in a key window (plan step 16)
 - [ ] spec 020: every menu or popup opening grows memory (strings Bayān 0.5.8 does not free); measure on the native host
-- Harf asks L2, L8, L25, L4, L27 (host hooks, cell-sized scroll bars and metrics, control marks): `docs/research/harf-asks-2026-12-27.md`. L25 first.
+- Harf asks L1–L27: `docs/research/harf-asks-2026-12-27.md`. L25 first; bugs L12, L13, L17, L24 and `formats` without a default (L5) next.
+- Adoptable controls from Midad and Dalil (path bar, path field with completion, quick-open picker, call tip, prompt with error): `docs/research/adoptable-controls-2026-12-27.md`.
+- macOS look, owner list (menus, tabs, grid, split, materials, full sweep): `docs/research/mac-look-gaps-2026-12-27.md`. Next after the control audit.
