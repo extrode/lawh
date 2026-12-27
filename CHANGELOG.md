@@ -62,6 +62,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   report could be lost and the app waited for it for good (reported by Dalil).
 - A host of your own compiles again: `IPlatformHost` methods beyond the core, such as `formats`, files, menus and window
   state, now have defaults that do nothing (asked by Harf).
+- A label wraps, or ends in "…", at the width it was measured at. Before, text up to a pixel too wide stayed on the
+  line, and in a terminal, where a pixel is a cell, lost its last letter (asked by Harf).
 
 ## [0.4.1] — 2026-12-26
 
