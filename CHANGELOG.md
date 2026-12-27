@@ -61,6 +61,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
 - A visible window on macOS that draws nothing for a tenth of a second counts one drawing surface as its memory, not two:
   59 to 37 MB for a 1512 by 945 point window on a Retina screen. The other is left to macOS, which may take it when memory is
   short; the next frame then draws it whole again (asked by Midad).
+- A label's shaped text is freed when the label goes (`Ui.remove`, `Ui.closeOverlay`). Before, about 7 KB
+  stayed for each label of 44 letters, so a menu or list opened again and again made the app grow. An app that shapes with
+  its own `PlatformMeasurer` gives a paragraph back with `measurer.release(handle)` (asked by Midad).
 - `serveCompute`: a job replaced or cancelled while its work runs always reports back, so `Task.isRunning` ends. Before, its
   report could be lost and the app waited for it for good (reported by Dalil).
 
