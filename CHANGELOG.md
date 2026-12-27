@@ -12,6 +12,13 @@ sections that apply; drop the empty ones rather than leaving them blank.
 ## [Unreleased]
 
 ### Added
+- A text view's looks (`ui.textLook`, `StyleSpan`) can change the font: a `token-<name>` part takes `font-weight` (a real
+  bold now, not a double strike), `font-style`, `font-family` and `font-size`, and `text-decoration-line` for an underline
+  or a strike. Carets, clicks, selections and wrapping follow the letters. A size over the row's height is drawn at that
+  height, and a line over 64 KB takes no looks (asked by Midad).
+- The CSS properties `font-style` (`normal`, `italic`) and `text-decoration-line` (`none`, `underline`, `line-through`),
+  for labels too; grid rows take `font-style`. An `ITextShaper` gets italic in its family, before the weight:
+  `italic 600 Menlo` (`Native.fontItalic`).
 - `MarkKind.hidden` hides bytes of a text view's line, such as Markdown's `**`: they take no room and turn no Arabic line,
   while copying, edits and VoiceOver keep them. `.ghost` and `.inlay` marks are now drawn, on wrapped lines too; a click
   on an inlay posts `inlayClick`, with the mark's `id` in `y`. Backspace and Delete beside hidden bytes delete the visible
@@ -52,6 +59,9 @@ sections that apply; drop the empty ones rather than leaving them blank.
   the Mac's own. A tree's were made of small squares (asked by Midad and Dalil).
 
 ### Fixed
+- Text view lines with a look in another font: scrolling away and back no longer shapes them twice, a page or arrow move to a
+  line out of view puts the caret by that line's own fonts, and the sideways range follows a font change of the widest line
+  out of view. A label's underline or strike goes on under its ellipsis and hyphen.
 - A wrapped text view's line over 64 KB: `ui.scrollTo` and cmd-down now show the target's own row; before, it could
   stay off screen.
 - The same line no longer jumps under you after an edit, or when rows above the view's top are first laid.
