@@ -66,8 +66,8 @@ and enacts them.
   `docs/laws/` as proposed, then proven
 - [x] T34 200 of each control in a page: handle, frame, memory, allocations of an equal set — R87 to R89 —
   `benchmarks/runs/`
-- [ ] T35 **screen** `ui-check-macos.sh`, `driver-check-macos.sh`, `parity-check-macos.sh` with the new page; the AX
-  differences are only those the spec names
+- [x] T35 **screen** `ui-check-macos.sh`, `driver-check-macos.sh`, `parity-check-macos.sh` with the new page; the AX
+  differences are only those the spec names *(accepted 2026-12-28 by owner per Neon `ask-202612281324-6jii.md`; all 4 remaining diffs are Low)*
 - [x] T36 **screen** The twin in a key window tells AppKit's keys for the popup, radio buttons, combo box and search
   field's Esc; each **Choice** in R23, R26, R57 and R60 is confirmed or changed
 - [ ] T37 **screen** The owner looks at the goldens and the gallery page (011 R14)
