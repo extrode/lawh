@@ -63,6 +63,8 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/l10n-check.sh` | check the generated localization data (spec 012, R2, R3, R4, R12; spec 020, R82, R83, R85): the vendored CLDR files match |
 | `scripts/linux-check.sh` | run the full `bayan test` on a Linux x64 host over ssh. Copies this tree (no .git, tmp, caches or build output) |
 | `scripts/look-check-macos.sh` | real-window checks of driver/look from outside the process (docs/architecture/004-ui-testing.md, "Outside |
+| `scripts/look-matrix-macos.py` | render and check the off-screen captures for look-matrix-macos.sh (Python 3 + Pillow). |
+| `scripts/look-matrix-macos.sh` | render gallery controls and their real AppKit twins into off-screen bitmaps, then check geometry and state changes. |
 | `scripts/native-check.sh` | checks kit.platform's native backend (Bayān FFI, src/kit/platform/macos/appkit.byn) against the Swift stand-in host: |
 | `scripts/native-rounded-macos.sh` | spec 011 T10 native rounded corners: builds driver/rounded (one fillRoundedRect through the AppKit host: a |
 | `scripts/open-files-check-macos.sh` | files the OS asks an app to open reach it (`EventKind.openFiles`), on a real app bundle through Launch Services: |

@@ -49,6 +49,72 @@ Small, clear, and could be picked up without a design decision.
 - 2026-12-14 (review 013 A6) `io.save` keeps the permission bits only: owner, group, xattrs and ACLs are not carried over.
 - 2026-12-14 (review 013 A7) a base name over 247 bytes always fails `create` (the temp name adds 8); temps `.name.XXXXXX` orphaned by a crash are never cleaned.
 
+### macOS look matrix
+
+Fixed: the ordinary field's 3-point focus ring now stays concentric at scroll and window edges. The owner's dated report below is kept as a record. The items here are still open.
+
+- The first Lawh push button at the scroll edge loses the outer focus stroke on the top and left, even though its bezel fits. Compare scroll-edge geometry to the field's concentric fallback.
+- The first segment's outer focus stroke also clips on the top and left at the scroll edge; check the group clip independently of the accent choice.
+- The AppKit grouped-grid fixture clips the first row of its second group and hides its last row; size the viewport against the full native table geometry.
+- The native segmented control does not highlight the unselected segment in the static pressed probe; use AppKit tracking for that pressed reference.
+- The Lawh switch is smaller than the AppKit switch in the matrix. Match the native control size before comparing the track and thumb.
+- The AppKit switch focus sample shows no ring; obtain the native keyboard-focus mask before comparing it with Lawh.
+- The AppKit switch press sample does not highlight; capture native tracking before comparing the pressed colors.
+- The AppKit switch shows a neutral checked track in the unordered bitmap; verify the active tint.
+- The Lawh time field has no visible stepper, while the native time twin has one; match picker affordances before comparing geometry.
+- The native slider focus sample shows no ring around its thumb; capture the keyboard-focus mask separately from the track.
+- The Lawh disclosure rings its label and chevron, while the native disclosure rings the chevron alone; choose the intended focus target.
+- The native calendar remains US-formatted in the Arabic probe; use a native reference with matched locale and date formatting.
+- The native list draws item labels at the left in the Arabic probe; match RTL alignment before measuring row positions.
+- The mixed Arabic and Latin label wraps differently in AppKit. Match the available text width and set the native label's alignment before judging wrapping.
+
+- AppKit popup and combo-box menus have no off-screen open reference yet; they need a native tracking loop.
+- AppKit tooltips have no off-screen open reference yet; they need native tracking.
+- AppKit dialogs have no off-screen open reference yet; the probe never orders a panel.
+- AppKit sheets have no off-screen open reference yet; the probe never orders a window.
+- AppKit popovers have no off-screen open reference yet; the probe never shows a window.
+- macOS look matrix: the AppKit bitmap field editor clips the leading edge of its focus ring; use a native focus-mask reference independent of field-editor compositing.
+- macOS look matrix: cover native hover and controls whose pressed state is only available during AppKit's native tracking loop.
+- macOS look matrix: compare the disabled document tab bar with a semantically equivalent disabled AppKit reference.
+- macOS look matrix: compare the disabled grouped grid with a semantically equivalent disabled AppKit table; disabling an NSControl descendant does not disable the container.
+- macOS look matrix: NSTabView tab strips for pane and document tabs render black in the unordered bitmap; get a native tab-strip capture before comparing parity.
+- macOS look matrix: the native NSScroller thumb does not draw in an unordered bitmap, even in legacy style; get a native visual reference.
+- macOS look matrix: compare selected radio and segmented-control accent fills using a verified active native capture; the unordered native image shows neutral selected fills.
+- The native progress fill is neutral in the unordered bitmap; compare its tint and track with the active AppKit progress bar.
+- The native slider track is neutral and its knob uses a shadow where Lawh uses a stroke; compare equal-length tracks with an active AppKit slider.
+- The native disabled slider knob jumps to the leading corner in the unordered bitmap while the track still shows 50%; obtain a valid disabled reference.
+- macOS look matrix: spinner versus three-dot progress uses different artwork; decide whether the macOS look should use the AppKit spinner.
+- macOS look matrix: level indicator height and square ends differ from AppKit; verify with identical widths and accent thresholds.
+- macOS look matrix: match grouped-grid row/icon geometry and icon-grid tile fixtures before measuring bitmap parity.
+- macOS look matrix: Lawh's search field has squarer corners than NSSearchField; check the current native control variants and their focus masks before changing the shared look.
+- The native RTL search glyph stays on the left while the placeholder moves right; verify AppKit's live RTL layout and use the same placeholder in both fixtures.
+- Lawh dims both the disabled search glyph and placeholder; the native fixture dims the glyph but its placeholder remains darker. Compare matched placeholder strings before tuning contrast.
+- macOS look matrix: Lawh's multiline area rounds its edge while the AppKit scroll-view fixture is square; compare against the equivalent text view bezel.
+- The native multiline focus mask does not appear in the off-screen scroll-view fixture; capture it from the text view itself.
+- The native multiline disabled sample still shows enabled text; compare against an AppKit text view with editing and selection disabled.
+- macOS look matrix: a disabled virtual list has no visible dimming in either fixture; verify what disabling the list should communicate.
+- macOS look matrix: the disabled icon-grid view has no visible change; compare to an AppKit collection with selection and editing disabled.
+- macOS look matrix: several AppKit controls (checkbox/radio, disclosure, pull-down, segments, slider and split) still show LTR contents in the Arabic probe; verify native mirroring before treating those differences as Lawh defects.
+- The radio group's pressed sample needs a native tracking reference; compare changing an unselected radio before mouse-up.
+- The disclosure's pressed sample needs a native tracking reference; the static highlighted cell is not equivalent.
+- macOS look matrix: AppKit's checkbox glyph stays on the left in the off-screen Arabic probe even though the Lawh RTL glyph is on the right; verify the native control's actual RTL appearance.
+- macOS look matrix: macOS date field uses a calendar popup in Lawh but AppKit's gallery twin uses a stepper; compare each against a native picker with the same affordance.
+- macOS look matrix: AppKit's off-screen bitmap does not show the active accent on the checked checkbox; confirm the key-window reference without interacting with the owner's desktop.
+- The Lawh RTL checkbox focus ring is visibly off-center around the glyph; compare the `ring-area` and glyph centers.
+- The Lawh RTL radio focus ring is four device pixels left of the glyph center at 2×; compare the `ring-area` and circle widths and origins.
+- macOS look matrix: the pull-down trigger's steady pressed sample is unchanged in Lawh, but AppKit highlights its cell; compare equivalent mouse-tracking transitions before changing the trigger.
+- The Lawh pull-down chevron is heavier and taller than the native chevron at the same control height.
+- macOS look matrix: match split pane heights before comparing divider geometry.
+- The native split focus fixture rings a pane instead of its divider; capture the actual native keyboard-focus affordance.
+- The focused Lawh split divider stays blue when the window goes inactive; the native fixture suppresses its focus highlight.
+- The slider's static pressed sample is unchanged in both renderers; compare a thumb drag with the pointer held.
+- The split's pressed sample is unchanged in Lawh and unavailable in AppKit; compare the divider during an actual drag.
+- The split's disabled sample is unchanged in both renderers; check that a disabled split prevents moving the divider without dimming its panes.
+- The unordered AppKit list does not show selection changes; obtain an active selected-row reference.
+- The unordered AppKit grouped table does not show selection changes; obtain an active selected-group-row reference.
+- The unordered AppKit icon collection shows no selection change; obtain an active collection selection reference.
+- The unordered AppKit icon collection shows no keyboard-focus change; verify the focus target and mask.
+
 ## Later
 
 - 2026-12-25 `TextPaint.damage` compares rects only, as the grid's did before `06641113`; fix it before a control uses it.

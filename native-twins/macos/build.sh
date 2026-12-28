@@ -17,6 +17,6 @@ build() {
   swiftc -O -o "$bin" "$@" 2>"$out/$name.log" || { tail -30 "$out/$name.log" >&2; echo "build.sh: cannot build $name" >&2; exit 1; }
 }
 build keys-probe native-twins/macos/tools/keys-probe.swift
-build appkit-gallery native-twins/macos/shared/twin.swift native-twins/macos/appkit-gallery/main.swift
+build appkit-gallery native-twins/macos/shared/twin.swift native-twins/macos/appkit-gallery/{main,look-probe}.swift
 build swiftui-gallery native-twins/macos/shared/twin.swift native-twins/macos/swiftui-gallery/main.swift
 build parity-probe native-twins/macos/tools/parity-probe.swift

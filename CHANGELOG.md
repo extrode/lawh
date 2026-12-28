@@ -168,6 +168,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
   the Mac's own. A tree's were made of small squares (asked by Midad and Dalil).
 
 ### Fixed
+- On macOS, a focused text field keeps a complete 3-point ring when it touches a scroll edge. Disabled search fields
+  dim their placeholder and magnifier.
 - Text view lines with a look in another font: scrolling away and back no longer shapes them twice, a page or arrow move to a
   line out of view puts the caret by that line's own fonts, and the sideways range follows a font change of the widest line
   out of view. A label's underline or strike goes on under its ellipsis and hyphen.

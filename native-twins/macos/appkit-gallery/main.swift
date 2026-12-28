@@ -54,6 +54,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     let c: Catalog
     let status: NSTextField
     let files: Files
+    var probes: [String: NSView] = [:]
 
     init(_ c: Catalog) {
         self.c = c
@@ -269,7 +270,8 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         edit.addItems(withTitles: [c.t("open-menu"), c.t("open-menu")])
         edit.target = self
         edit.action = #selector(pressed(_:))
-        let overlays = column("section-overlays", [edit, button("open-tip"), button("open-dialog"), sheetButton(), popoverButton()])
+        let tip = button("open-tip"), dialog = button("open-dialog"), sheet = sheetButton(), popover = popoverButton()
+        let overlays = column("section-overlays", [edit, tip, dialog, sheet, popover])
 
         let preview = NSSwitch()
         preview.state = .on
@@ -320,6 +322,8 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         whole.minimum = 1
         whole.maximum = 99
         copies.formatter = whole
+        copies.integerValue = 1
+        copies.widthAnchor.constraint(equalToConstant: 48).isActive = true
         copies.setAccessibilityLabel(c.t("copies-name"))
         let copiesArrows = NSStepper()
         copiesArrows.minValue = 1
@@ -405,10 +409,28 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         header.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
         for v in [scroll, statusBar] { fill(v, in: page) }
         page.userInterfaceLayoutDirection = c.rtl ? .rightToLeft : .leftToRight
+        probes = ["heading": header.arrangedSubviews[0], "sample-label": sample,
+                  "switch-english": header.arrangedSubviews[1], "switch-arabic": header.arrangedSubviews[2],
+                  "switch-pseudo-long": header.arrangedSubviews[3], "switch-pseudo-rtl": header.arrangedSubviews[4],
+                  "command-undo": choices.arrangedSubviews[3],
+                  "pane-first": split.arrangedSubviews[0], "pane-second": split.arrangedSubviews[1],
+                  "field-name": field, "field-window": field, "field-free": field, "search-files": search, "area-notes": areaScroll,
+                  "button-press": choices.arrangedSubviews[1], "checkbox-wrap": wrap,
+                  "icon-name": square, "image-name": picture, "canvas-name": canvas,
+                  "list": list, "split": split, "grouped-grid": byDayScroll, "icon-grid": iconScroll,
+                  "progress": progress, "spinner": spinner, "scroll-bar": bar,
+                  "toggle-preview": preview, "theme": theme, "style": style, "page": paper, "panes": panes,
+                  "documents": documents, "zoom": zoom, "copies": copiesLine, "font": font, "disk": disk,
+                  "day": day, "due": due, "alarm": alarm, "more": moreLine, "hidden-files": hiddenFiles,
+                  "open-menu": edit, "open-tip": tip, "open-dialog": dialog, "open-sheet": sheet, "open-popover": popover,
+                  "status-text": status]
         return page
     }
 }
 
+if CommandLine.arguments.dropFirst().first == "--look-probe" {
+    runLookProbe(Array(CommandLine.arguments.dropFirst(2)))
+}
 let options = TwinOptions.parse(CommandLine.arguments)
 let catalog = Catalog(options)
 let gallery = Gallery(catalog)
