@@ -219,6 +219,8 @@ public struct GridColumn {
     public f64 maxWidth = 0.0
     public ColumnKind kind = ColumnKind.text
     public bool visible = true
+    /// Hide on narrow grids, highest positive priority first. Nonpositive priorities never auto-hide.
+    public i64 hidePriority = 0
     public SortMark sort = SortMark.none
     public Truncation truncate = Truncation.end
     /// When this is the last shown column, it widens or narrows (not under `minWidth`) so the columns fit the grid's
@@ -488,6 +490,16 @@ struct UiGrid {
             lanes.append(d)
         }
         var g = move now
+        // Responsive columns can reappear inside the same cached window, without changing its row or column spans.
+        window.dirty = true if g.autoHidden.length != geo.autoHidden.length
+        if !window.dirty {
+            for d in 0..g.autoHidden.length {
+                if g.autoHidden[d] != geo.autoHidden[d] {
+                    window.dirty = true
+                    break
+                }
+            }
+        }
         let before = window.texts
         let worked = window.frame(ref g, by: lanes.span, through: cells, as: sh)
         fillPinned(g.pinnedRow, through: cells, as: sh)
@@ -1176,7 +1188,7 @@ bool uiGridReveal(ref Ui ui, at i64 k) uses alloc {
     var ni = oi
     let n = geo.columns()
     let kc = geo.frozenColumns < n ? geo.frozenColumns : n
-    if geo.iconSize <= 0.0 && c.col >= kc && c.col < n {
+    if geo.iconSize <= 0.0 && c.col >= kc && c.col < n && !geo.columnAutoHidden(c.col) {
         // The column's span in the scrolling area with the lead each side, so a revealed first or last column shows
         // its inset too.
         let start = geo.edges[c.col] - geo.edges[kc] + (kc == 0 ? geo.lead : 0.0) - geo.lead
@@ -1252,46 +1264,85 @@ bool uiGridPlace(ref Ui ui, at i64 k) uses alloc {
     return changed
 }
 
+/// Resolve narrow-window hiding on the geometry's local columns, in points for both layout and paint. Fixed columns
+/// keep their given widths; only the last shown column can fill, so only it can shrink to its minimum.
+List<bool> uiGridHideColumns(ref List<GridColumn> cols, by ReadOnlySpan<i64> order, at f64 width, with f64 lead) uses alloc {
+    var hidden = List<bool>()
+    while true {
+        var total = 2.0 * lead
+        var i64 last = -1
+        var i64 next = -1
+        var i64 priority = 0
+        for d in 0..order.length {
+            let m = order[d]
+            continue unless cols[m].visible
+            total += cols[m].width
+            last = m
+            if cols[m].hidePriority > priority {
+                next = d
+                priority = cols[m].hidePriority
+            }
+        }
+        break if next < 0
+        total += cols[last].minWidth - cols[last].width if cols[last].fill
+        break if total <= width
+        if hidden.length == 0 {
+            for _ in order {
+                hidden.append(false)
+            }
+        }
+        hidden[next] = true
+        cols[order[next]].visible = false
+    }
+    return hidden
+}
+
 /// Grid `k`'s geometry at `scale` (1 for points, the layout factor for device pixels): its padding box, the header
 /// and row heights, the frozen counts, the display order's prefix sums and the bars' offsets.
 GridGeometry uiGridGeometry(ref Ui ui, at i64 k, by f64 scale) uses alloc {
     let f = ui.pipeline.layout.factor
     let pad = ui.box(ui.grids[k].id)
+    let width = f64(pad.w) / f
+    let mode = ui.grids[k].mode
+    let lead = mode == .rows ? uiGridLead : 0.0
     var cols = List<GridColumn>()
+    var responsive = false
     for c in ui.grids[k].columns {
-        cols.append(GridColumn { title: Text.verbatim(""), width: c.width * scale, minWidth: c.minWidth * scale, kind: c.kind,
-                                 visible: c.visible })
+        cols.append(GridColumn { title: Text.verbatim(""), width: c.width, minWidth: c.minWidth, fill: c.fill,
+                                 visible: c.visible, hidePriority: c.hidePriority })
+        responsive = responsive || (c.visible && c.hidePriority > 0)
     }
-    var order = List<i64>()
-    for d in ui.grids[k].order {
-        order.append(d)
+    var order = ui.grids[k].order.copy()
+    let hidden = responsive && mode != .icons ? uiGridHideColumns(ref cols, by: order.span, at: width, with: lead) : List<bool>()
+    for m in 0..cols.length {
+        cols[m].width *= scale
     }
     let v = ui.grids[k].view
     let rh = ui.grids[k].rowHeight * scale
     let hh = ui.grids[k].headerHeight > 0.0 ? ui.grids[k].headerHeight * scale : rh
     let rtl = ui.pipeline.styler.computed(ui.grids[k].id).layout.direction == .rtl
-    var geo = GridGeometry { width: f64(pad.w) / f * scale, height: f64(pad.h) / f * scale, headerHeight: hh, rowHeight: rh,
+    var geo = GridGeometry { width: width * scale, height: f64(pad.h) / f * scale, headerHeight: hh, rowHeight: rh,
                           rowCount: ui.grids[k].rowCount, modelRowCount: ui.grids[k].rowCount,
                           frozenRows: ui.grids[k].frozenRows,
                           frozenColumns: ui.grids[k].frozenColumns, rtl: rtl,
                           offsetInline: v >= 0 ? ui.bars[ui.views[v].inline].offset * scale : 0.0,
                           offsetBlock: v >= 0 ? ui.bars[ui.views[v].block].offset * scale : 0.0,
-                          edges: GridGeometry.prefixSums(ref cols, by: ref order) }
+                          edges: GridGeometry.prefixSums(ref cols, by: ref order), autoHidden: move hidden }
     if !ui.grids[k].headerShown {
         geo.headerHeight = 0.0
     }
-    // `.rows` grids inset their columns as NSTableView's inset style does (`GridGeometry.lead`).
-    geo.lead = ui.grids[k].mode == .rows ? uiGridLead * scale : 0.0
     // A fill column last in display order takes the room the columns leave (or gives back what they lack).
     var i64 last = -1
     for d in 0..order.length {
-        last = d if ui.grids[k].columns[order[d]].visible
+        last = d if cols[order[d]].visible
     }
+    // `.rows` grids inset their columns as NSTableView's inset style does (`GridGeometry.lead`).
+    geo.lead = last < 0 && geo.autoHidden.length > 0 ? 0.0 : lead * scale
     let n = geo.columns()
-    if last >= 0 && ui.grids[k].columns[order[last]].fill && n > 0 && geo.contentWidth() != geo.width {
+    if last >= 0 && cols[order[last]].fill && n > 0 && geo.contentWidth() != geo.width {
         // Wider or narrower to fit, never under its minimum width.
         var slack = geo.width - geo.contentWidth()
-        let least = ui.grids[k].columns[order[last]].minWidth * scale - geo.columnWidth(last)
+        let least = cols[order[last]].minWidth * scale - geo.columnWidth(last)
         slack = least if slack < least
         for d in last + 1..n + 1 {
             geo.edges[d] += slack
@@ -1506,6 +1557,7 @@ GridGeometry uiGridGeometryCopy(GridGeometry g) uses alloc {
                           gutter: g.gutter, lead: g.lead, rowCount: g.rowCount, modelRowCount: g.modelRowCount,
                           frozenRows: g.frozenRows, frozenColumns: g.frozenColumns,
                           offsetInline: g.offsetInline, offsetBlock: g.offsetBlock, rtl: g.rtl, edges: g.edges.copy(),
+                          autoHidden: g.autoHidden.copy(),
                           iconSize: g.iconSize, iconSpacingHorizontal: g.iconSpacingHorizontal,
                           iconSpacingVertical: g.iconSpacingVertical, iconLabelHeight: g.iconLabelHeight,
                           iconLabelWidth: g.iconLabelWidth, iconLabelLines: g.iconLabelLines,
