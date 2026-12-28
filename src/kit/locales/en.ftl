@@ -32,6 +32,9 @@ status-bar-name = Status
 # Not drawn; the title and one or two words.
 tab-edited = { $title }, edited
 
+# Accessibility name of the × on a tab, and of the action a screen reader lists for the tab. Not drawn; two or three words.
+close-tab = Close tab
+
 ## Dialog buttons
 
 # Dialog button: accept and close the dialog. Appears at the bottom of a dialog; up to 10 characters.
@@ -39,6 +42,14 @@ dialog-ok = OK
 
 # Dialog button: close the dialog and discard the change. Appears at the bottom of a dialog; up to 10 characters.
 dialog-cancel = Cancel
+
+## Search field
+
+# Shown in gray in an empty search field, by its magnifying glass; up to 12 characters.
+search-hint = Search
+
+# Accessibility name of the round × in a search field that empties it. Not drawn; one or two words.
+search-clear = Clear
 
 ## Announcements
 
@@ -121,3 +132,53 @@ tag-gray = Gray
 
 # Accessibility name of the row of Finder tag colour dots in a file's context menu. Not drawn; one or two words.
 tag-colors = Tags
+
+# What an assistive app says for a level indicator, how full something is. $percent is a whole number. Not drawn.
+level-spoken = { NUMBER($percent) }%
+
+## Calendar
+
+# Accessibility name of the arrow that goes to the month before in a calendar. Not drawn; two words.
+previous-month = Previous month
+
+# Accessibility name of the arrow that goes to the month after in a calendar. Not drawn; two words.
+next-month = Next month
+
+# What an assistive app says for today in a calendar. $date is the whole date, "Thursday, 24 December 2026". Not drawn.
+today = { $date }, today
+
+# Accessibility name of the list of months in a calendar, and of the month in a date field. Not drawn; one word.
+month = Month
+
+# Accessibility name of the field for the year in a calendar, and of the year in a date field. Not drawn; one word.
+year = Year
+
+# Accessibility name of the button that opens a date field's calendar. Not drawn; two words.
+show-calendar = Show calendar
+
+# Accessibility name of the day in a date field. Not drawn; one word.
+day = Day
+
+# Accessibility name of the hour in a time field. Not drawn; one word.
+hour = Hour
+
+# Accessibility name of the minutes in a time field. Not drawn; one word.
+minute = Minute
+
+# Accessibility name of the seconds in a time field. Not drawn; one word.
+second = Second
+
+# Accessibility name of the half of the day, AM or PM, in a time field. Not drawn; one or two words.
+day-period = AM or PM
+
+# What an assistive app says when the user goes to a part of a date or time field: "month, 7". $name is the part, $value what it shows.
+segment-spoken = { $name }, { $value }
+
+# Stands where the day was in a date field while the user types another. Two letters: the first of the word "day", twice.
+day-placeholder = dd
+
+# Stands where the month was in a date field while the user types another. Two letters: the first of the word "month", twice.
+month-placeholder = mm
+
+# Stands where the year was in a date field while the user types another. Four letters: the first of the word "year", four times.
+year-placeholder = yyyy

@@ -80,6 +80,14 @@ public struct Software {
                 if let gone = chunks[k].cleared {
                     clearRect(gone.intersection(area), to: ref buffer)
                 }
+                if let bd = chunks[k].backdrop {
+                    drawBackdrop(bd, at: area, to: ref buffer)
+                }
+                var i64 n = chunks[k].shadows.length
+                while n > 0 {
+                    n -= 1
+                    drawShadow(chunks[k].shadows[n], at: area, to: ref buffer)
+                }
                 if box is not null {
                     drawBox(box, at: area, to: ref buffer)
                 }
@@ -150,6 +158,70 @@ public struct Software {
                 x += 1
             }
             y += 1
+        }
+    }
+
+    /// `ShadowPrim`: the box's coverage grown, moved and blurred, scaled by the shadow's colour, outside the box only.
+    void drawShadow(ref this, ShadowPrim s, at Rect area, to ref PixelBuffer buffer) uses alloc {
+        let region = s.bounds().intersection(area)
+        return if region.isEmpty
+        let shape = Rect { x: s.rect.x + s.dx - s.spread, y: s.rect.y + s.dy - s.spread,
+                           w: s.rect.w + 2 * s.spread, h: s.rect.h + 2 * s.spread }
+        return if shape.isEmpty
+        let radius = roundedTo(shape, by: s.radius > 0 ? s.radius + s.spread : 0)
+        let own = roundedTo(s.rect, by: s.radius)
+        // The mask covers what the blur reads for `region`.
+        let pad = 3 * (blurBox(f64(s.blur) / 2.0) / 2 + 1)
+        let m = Rect { x: region.x - pad, y: region.y - pad, w: region.w + 2 * pad, h: region.h + 2 * pad }
+        var mask = List<i32>()
+        for y in m.y..m.bottom {
+            for x in m.x..m.right {
+                mask.append(i32((samplesInside(shape, by: radius, at: x, for: y) * 255 + 32) / 64))
+            }
+        }
+        blurred(ref mask, for: m.w, by: m.h, at: 1, as: blurBox(f64(s.blur) / 2.0))
+        let ink = Blend.premultiplied(s.color)
+        for y in region.y..region.bottom {
+            for x in region.x..region.right {
+                let outside = i32(((64 - samplesInside(s.rect, by: own, at: x, for: y)) * 255 + 32) / 64)
+                let cover = Blend.product(mask[i64(y - m.y) * i64(m.w) + i64(x - m.x)], by: outside)
+                continue if cover == 0
+                buffer.put(Blend.over(Blend.scaled(ink, by: cover), to: buffer.pixel(x, at: y)), at: x, by: y)
+                pixelsWritten += 1
+            }
+        }
+    }
+
+    /// `BackdropPrim`: the pixels under its rect blurred and saturated, edge pixels repeated outwards, put back inside its
+    /// corners. It reads only what `area` lets it: the recorder widens the damage to the whole rect.
+    void drawBackdrop(ref this, BackdropPrim b, at Rect area, to ref PixelBuffer buffer) uses alloc {
+        let region = b.rect.intersection(area)
+        return if region.isEmpty
+        var px = List<i32>()
+        for y in region.y..region.bottom {
+            for x in region.x..region.right {
+                let p = buffer.pixel(x, at: y)
+                px.append(p.r)
+                px.append(p.g)
+                px.append(p.b)
+                px.append(p.a)
+            }
+        }
+        blurred(ref px, for: region.w, by: region.h, at: 4, as: blurBox(f64(b.blur)))
+        let radius = roundedTo(b.rect, by: b.radius)
+        var i64 i = 0
+        for y in region.y..region.bottom {
+            for x in region.x..region.right {
+                let p = saturated(Premul { r: px[i], g: px[i + 1], b: px[i + 2], a: px[i + 3] }, by: b.saturation)
+                i += 4
+                let cover = i32((samplesInside(b.rect, by: radius, at: x, for: y) * 255 + 32) / 64)
+                continue if cover == 0
+                let old = Blend.scaled(buffer.pixel(x, at: y), by: 255 - cover)
+                let now = Blend.scaled(p, by: cover)
+                buffer.put(Premul { r: clamped(old.r + now.r), g: clamped(old.g + now.g), b: clamped(old.b + now.b),
+                                    a: clamped(old.a + now.a) }, at: x, by: y)
+                pixelsWritten += 1
+            }
         }
     }
 
@@ -478,6 +550,70 @@ Premul imagePixel(ReadOnlySpan<u8> pixels, at i32 x, by i32 y, for i32 width, th
     let cy = y < 0 ? 0 : (y >= height ? height - 1 : y)
     let i = (i64(cy) * i64(width) + i64(cx)) * 4
     return Premul { r: i32(pixels[i]), g: i32(pixels[i + 1]), b: i32(pixels[i + 2]), a: i32(pixels[i + 3]) }
+}
+
+/// `radius`, no more than half of `r`'s shorter side.
+i32 roundedTo(Rect r, by i32 radius) {
+    let half = (r.w < r.h ? r.w : r.h) / 2
+    return radius < half ? radius : half
+}
+
+/// The width of the box that, applied three times, blurs as a Gaussian of `deviation` does (the filter effects
+/// specification's), made odd so that nothing moves; 1 is no blur.
+i32 blurBox(f64 deviation) {
+    return 1 if deviation <= 0.0
+    let d = i32(floorOf(deviation * 1.8799712059732503 + 0.5))
+    return d < 1 ? 1 : (d % 2 == 0 ? d + 1 : d)
+}
+
+/// Blurs `v`, `w` by `h` places of `parts` numbers each, by three boxes `box` wide along each axis, edges repeated.
+void blurred(ref List<i32> v, for i32 w, by i32 h, at i32 parts, as i32 box) uses alloc {
+    return if box <= 1
+    var line = List<i32>()
+    for _ in 0..(w > h ? w : h) {
+        line.append(0)
+    }
+    for _ in 0..3 {
+        for part in 0..parts {
+            for y in 0..h {
+                blurLine(ref v, at: (i64(y) * i64(w)) * i64(parts) + i64(part), with: i64(parts), for: w, by: box, through: ref line)
+            }
+            for x in 0..w {
+                blurLine(ref v, at: i64(x) * i64(parts) + i64(part), with: i64(w) * i64(parts), for: h, by: box, through: ref line)
+            }
+        }
+    }
+}
+
+void blurLine(ref List<i32> v, at i64 from, with i64 step, for i32 n, by i32 box, through ref List<i32> line) {
+    for i in 0..n {
+        line[i] = v[from + i64(i) * step]
+    }
+    let half = box / 2
+    let last = n - 1
+    var sum = line[0] * (half + 1)
+    for i in 1..half + 1 {
+        sum += line[i < last ? i : last]
+    }
+    for i in 0..n {
+        v[from + i64(i) * step] = (sum + half) / box
+        let next = i + half + 1
+        let gone = i - half
+        sum += line[next < last ? next : last] - line[gone > 0 ? gone : 0]
+    }
+}
+
+/// `p` with its colours `percent` as strong around their luminance; 100 changes nothing.
+Premul saturated(Premul p, by i32 percent) {
+    return p if percent == 100
+    let grey = (p.r * 213 + p.g * 715 + p.b * 72 + 500) / 1000
+    return Premul { r: strengthened(p.r, from: grey, by: percent, to: p.a), g: strengthened(p.g, from: grey, by: percent, to: p.a),
+                    b: strengthened(p.b, from: grey, by: percent, to: p.a), a: p.a }
+}
+
+i32 strengthened(i32 c, from i32 grey, by i32 percent, to i32 under) {
+    let v = grey + (c - grey) * percent / 100
+    return v < 0 ? 0 : (v > under ? under : v)
 }
 
 /// `a` moved toward `b` by `w` (0 to 256), rounded.
