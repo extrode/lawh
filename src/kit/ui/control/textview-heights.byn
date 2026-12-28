@@ -1,0 +1,235 @@
+import kit.ui.node
+import kit.ui.text
+
+// Per-row height support for `ui.textView`: lets an app give individual lines (such as headings) their own row height
+// instead of the uniform `TextViewport.rowHeight`. When no custom heights are set (`isUniform`), every query falls
+// through to the uniform O(1) fast path with zero overhead. When custom heights are set, a sorted sparse list of
+// shown-line runs with cumulative sums gives O(log M) height/y queries and O(log N * log M) y-to-row lookups.
+
+/// A custom row height `height` (in points) for logical line `line` (0-based, `ui.setRowHeights`).
+/// A non-positive `height` clears the custom height so the line uses the default `rowHeight`.
+public struct TextRowHeight {
+    public i64 line
+    public f64 height
+}
+
+/// An app's custom row height and its line's start byte in the text (-1 until a frame resolves it).
+struct TextHeightAt {
+    i64 line
+    f64 height
+    i64 at = -1
+}
+
+/// A custom row height as shown: on shown line `line`, `height` points tall; `sum` is the cumulative sum of custom
+/// heights from `runs[0]` through this entry.
+struct TextHeightRun {
+    i64 line
+    f64 height
+    f64 sum
+}
+
+struct TextHeights {
+    List<TextHeightAt> items = List<TextHeightAt>()
+    List<TextHeightRun> runs = List<TextHeightRun>()
+    /// Minimum custom height in `runs` (0.0 when `runs` is empty), for O(1) lower-bound queries.
+    f64 minCustom = 0.0
+    /// `runs` must be resolved against the source and folds.
+    bool stale = false
+    u64 revision = 0
+
+    /// True when every line uses the default uniform `rowHeight`.
+    bool isEmpty => runs.length == 0
+
+    /// The smallest row height in use (at most `base`).
+    f64 minHeight(by f64 base) => runs.length == 0 || minCustom >= base ? base : minCustom
+
+    /// Replaces the custom heights with `heights` (in any order; for duplicate lines the last entry wins, non-positive
+    /// heights or negative lines are ignored).
+    void set(ref this, from ReadOnlySpan<TextRowHeight> heights, by TextFolds folds) uses alloc {
+        items.clear()
+        for h in heights {
+            continue if h.line < 0 || h.height <= 0.0
+            var j = items.length
+            while j > 0 && items[j - 1].line > h.line {
+                j -= 1
+            }
+            if j > 0 && items[j - 1].line == h.line {
+                items[j - 1].height = h.height
+                continue
+            }
+            items.append(TextHeightAt { line: h.line, height: h.height })
+            var i = items.length - 1
+            while i > j {
+                items[i] = items[i - 1]
+                i -= 1
+            }
+            items[j] = TextHeightAt { line: h.line, height: h.height }
+        }
+        stale = items.length > 0
+        rebuild(by: folds)
+    }
+
+    /// Sets a single source line's height; a non-positive `height` clears it back to the default `rowHeight`.
+    void setLine(ref this, at i64 line, to f64 height, by TextFolds folds) uses alloc {
+        return if line < 0
+        var i64 lo = 0
+        var hi = items.length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if items[mid].line < line { lo = mid + 1 } else { hi = mid }
+        }
+        let found = lo < items.length && items[lo].line == line
+        if height <= 0.0 {
+            items.remove(from: lo, until: lo + 1) if found
+        } else if found {
+            items[lo].height = height
+            items[lo].at = -1
+        } else {
+            items.append(TextHeightAt { line: line, height: height })
+            var i = items.length - 1
+            while i > lo {
+                items[i] = items[i - 1]
+                i -= 1
+            }
+            items[lo] = TextHeightAt { line: line, height: height }
+        }
+        stale = items.length > 0
+        rebuild(by: folds)
+    }
+
+    /// Clears all custom row heights.
+    void clear(ref this) {
+        items.clear()
+        runs.clear()
+        minCustom = 0.0
+        stale = false
+    }
+
+    /// Moves the custom heights with their lines through `changes`.
+    void shift(ref this, by ReadOnlySpan<TextChange> changes) {
+        return if items.length == 0
+        stale = true
+        for i in 0..items.length {
+            items[i].at = uiShiftMark(items[i].at, by: changes) if items[i].at >= 0
+        }
+    }
+
+    /// Resolves the custom heights' lines against `source` and projects them through `folds`.
+    void place(ref this, for NodeId view, by TextFolds folds, through dyn ref ITextViewSource source) uses alloc, fs {
+        stale = false
+        revision = source.revision(view)
+        if items.length == 0 {
+            runs.clear()
+            minCustom = 0.0
+            return
+        }
+        let count = source.lineCount(view)
+        let length = source.length(view)
+        for i in 0..items.length {
+            if items[i].at < 0 {
+                items[i].line = count - 1 if items[i].line >= count
+                items[i].at = source.lineStart(view, at: items[i].line)
+            } else {
+                items[i].at = length if items[i].at > length
+                items[i].line = source.lineOf(view, at: items[i].at)
+            }
+        }
+        rebuild(by: folds)
+    }
+
+    /// Projects `items` onto shown lines through `folds` and computes cumulative sums.
+    void rebuild(ref this, by TextFolds folds) uses alloc {
+        runs.clear()
+        minCustom = 0.0
+        for item in items {
+            let shown = folds.shown(item.line)
+            continue if folds.real(shown) != item.line
+            if runs.length > 0 && runs[runs.length - 1].line == shown {
+                let prev = runs.length > 1 ? runs[runs.length - 2].sum : 0.0
+                runs[runs.length - 1].height = item.height
+                runs[runs.length - 1].sum = prev + item.height
+            } else {
+                let prev = runs.length > 0 ? runs[runs.length - 1].sum : 0.0
+                runs.append(TextHeightRun { line: shown, height: item.height, sum: prev + item.height })
+            }
+        }
+        for r in runs {
+            minCustom = r.height if minCustom == 0.0 || r.height < minCustom
+        }
+    }
+
+    /// First index in `runs` with `runs[i].line >= line`.
+    i64 indexOf(i64 line) {
+        var i64 lo = 0
+        var hi = runs.length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if runs[mid].line < line { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    /// Height of shown line `line` (`base` when unset).
+    f64 heightOf(i64 line, by f64 base) {
+        return base if runs.length == 0
+        let i = indexOf(line)
+        return i < runs.length && runs[i].line == line ? runs[i].height : base
+    }
+
+    /// Total height of shown lines `[0, line)` (excluding gaps, 1 row per line).
+    f64 yBefore(i64 line, by f64 base) {
+        return f64(line) * base if runs.length == 0 || line <= 0
+        let i = indexOf(line)
+        let custom = i > 0 ? runs[i - 1].sum : 0.0
+        return custom + f64(line - i) * base
+    }
+
+    /// Y-top of shown line `line` without wrap, including gaps.
+    f64 yOf(i64 line, by f64 base, with TextGaps gaps) {
+        return f64(line + gaps.before(line)) * base if runs.length == 0
+        return yBefore(line, by: base) + f64(gaps.before(line)) * base
+    }
+
+    /// Shown line containing content y `y` (excluding gaps, clamped to `[0, count - 1]`).
+    i64 lineAtY(f64 y, until i64 count, by f64 base) {
+        return 0 if y <= 0.0 || count <= 1
+        if runs.length == 0 {
+            let i = i64(y / base)
+            return i >= count ? count - 1 : i
+        }
+        var i64 lo = 0
+        var hi = count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if yBefore(mid, by: base) <= y {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return lo
+    }
+
+    /// Shown line containing content y `y` (including gaps, clamped to `[0, count - 1]`).
+    i64 lineAtYWithGaps(f64 y, until i64 count, by f64 base, with TextGaps gaps) {
+        return 0 if count <= 1 || y < f64(gaps.lead) * base
+        if runs.length == 0 {
+            let line = gaps.find(i64(y / base)).line
+            return line >= count ? count - 1 : line
+        }
+        var i64 lo = 0
+        var hi = count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if yOf(mid, by: base, with: gaps) <= y {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return lo
+    }
+
+    /// The heights as shown, for `TextSelections`.
+    TextHeights shown() uses alloc => TextHeights { runs: runs.copy(), minCustom: minCustom }
+}
