@@ -1,8 +1,13 @@
 # 022 — A native window on Windows
 
-Status: draft, waiting for the owner's review (2026-12-24). Release: Lawh 0.7 (plan 012), first slices sooner (proposed
-2026-12-27, `022-plan.md`, Start now). Plan: `022-plan.md`. Tasks: `022-tasks.md`. Sources are listed at the end as [S1]…; "unverified" marks what no source or run backs yet, with the
-task that settles it.
+Status: approved for slices 1–5 (2026-12-28, W1–W3 & W5 answered in `work/digest/2026-12-27-windows-plan.md`). Release: Lawh 0.7 (plan 012), first slices sooner (`022-plan.md`, Start now). Plan: `022-plan.md`. Tasks: `022-tasks.md`. Sources are listed at the end as [S1]…; "unverified" marks what no source or run backs yet, with the task that settles it.
+
+> **Owner + Neon note (2026-12-28):**
+> - **D1:** Keep the Windows 10 22H2 floor (Mica on 11 22H2+); mark Win10 untested until a Win10 VM is provisioned.
+> - **D2:** Also call `FlushMenuThemes` (ordinal 136) when toggling dark/light at runtime (`setAppearance` / `WM_SETTINGCHANGE`).
+> - **D3:** Keep grayscale text for 0.7; revisit ClearType mismatch once real OS controls mix with drawn controls (Decision 023).
+> - **Decision 023 / WinUI 3:** Start slices 1–5 with Win32 + Direct2D/DirectWrite + drawn Fluent 2 theme (pure C/COM, no Windows App SDK runtime). After slice 5 proves the window, run a spike comparing **Win32 common controls** vs. **WinUI 3 Islands** (plus airspace/Z-order under Mica/DirectComposition) before committing Decision 023's OS-control mode on Windows.
+> - **Stale text to refresh during implementation:** R49 `ax` acts (`press`, `value`, etc.) already exist in `platform.byn`/`ax.byn`; the method table omits clipboard/image, `today`/`formats`, and `blurRect`/`shadeRect`. Guard alpha under Mica (`BitBlt`/`AlphaBlend` vs. `SetDIBitsToDevice`), never `ConvertFiberToThread` on `ERROR_ALREADY_FIBER`, and use `u32` subtraction for `GetMessageTime` wraparound.
 
 ## Problem
 
