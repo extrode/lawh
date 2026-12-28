@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# what: builds the macOS native twins of the controls gallery (appkit-gallery, swiftui-gallery) and parity-probe with
+# what: builds the macOS gallery twins, parity-probe, and the AppKit showcase with
 #       swiftc -O, no Xcode project, into tmp/parity/ (or <out>). Rebuilds only what changed.
 # use:  bash native-twins/macos/build.sh [<out dir>]   # exit 0 built, 1 a compile failed (its log on stderr)
 set -euo pipefail
@@ -20,3 +20,4 @@ build keys-probe native-twins/macos/tools/keys-probe.swift
 build appkit-gallery native-twins/macos/shared/twin.swift native-twins/macos/appkit-gallery/{main,look-probe}.swift
 build swiftui-gallery native-twins/macos/shared/twin.swift native-twins/macos/swiftui-gallery/main.swift
 build parity-probe native-twins/macos/tools/parity-probe.swift
+build appkit-showcase native-twins/macos/appkit-showcase/*.swift native-twins/macos/appkit-showcase/pages/*.swift

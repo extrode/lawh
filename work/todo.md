@@ -436,3 +436,15 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - Adoptable controls from Midad and Dalil (path bar, path field with completion, quick-open picker, call tip, prompt with error): `docs/research/adoptable-controls-2026-12-27.md`.
 - macOS look, owner list (menus, tabs, grid, split, materials, full sweep): `docs/research/mac-look-gaps-2026-12-27.md`. Next after the control audit.
 - macOS look: a focused field's ring is thinner on the left than elsewhere (looks clipped) and its corners are not concentric with the field (owner, 2026-12-28, gallery).
+
+## Owner's review, 2026-12-28
+
+- [ ] Real toolbar, sidebar and search field on macOS (Dalil beside Finder): inset rounded sidebar, grouped toolbar
+      items, window corners, scroll bar hidden at rest.
+- [ ] Toolbar items adapt to width, as Finder's view switcher does: a pop-up when narrow, segments when wide, overflow
+      menu last.
+- [ ] Table and pane support Dalil needs: middle truncation, column minimum width, columns that hide when narrow, dimmed
+      inactive pane.
+- [ ] OS controls are first-class (decision 023): every control in `native-twins/macos/appkit-showcase/` reachable from
+      Bayān/Lawh with its features, plus a way to mount any `NSView`.
+- [ ] One design system for the drawn controls; choice pending (owner). Spec 011's tokens are the start.
