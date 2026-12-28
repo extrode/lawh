@@ -27,11 +27,12 @@ struct ShowcaseState {
 final class Action: NSObject {
     let run: (Any) -> Void
     init(_ run: @escaping (Any) -> Void) { self.run = run }
-    @objc func perform(_ sender: Any) { run(sender) }
+    @objc func invokeDemoAction(_ sender: Any) { run(sender) }
 }
 
 final class DemoContext {
     private var objects: [AnyObject] = []
+    private var colorPanel: NSColorPanel?
     var update: (String) -> Void
     let isSnapshot: Bool
     var afterLayout: [() -> Void] = []
@@ -41,11 +42,24 @@ final class DemoContext {
     }
 
     func reset() {
+        // The shared panel can stay open after navigation and does not retain its target.
+        colorPanel?.setTarget(nil)
+        colorPanel?.setAction(nil)
+        colorPanel = nil
         for object in objects {
             if let popover = object as? NSPopover { popover.close() }
             if let window = object as? NSWindow { window.close() }
         }
         afterLayout.removeAll(); updateHosted.removeAll(); objects.removeAll()
+    }
+
+    func bindColorPanel(_ panel: NSColorPanel, onChange: @escaping (NSColorPanel) -> Void) {
+        let action = retain(Action { sender in
+            if let panel = sender as? NSColorPanel { onChange(panel) }
+        })
+        panel.setTarget(action)
+        panel.setAction(#selector(Action.invokeDemoAction(_:)))
+        colorPanel = panel
     }
 
     func retain<T: AnyObject>(_ object: T) -> T { objects.append(object); return object }
@@ -67,7 +81,7 @@ final class DemoContext {
             self?.update("\(title) → \(value.isEmpty ? "action" : value)")
             action?(sender)
         })
-        control.target = binding; control.action = #selector(Action.perform(_:))
+        control.target = binding; control.action = #selector(Action.invokeDemoAction(_:))
         control.setAccessibilityLabel(title)
         return control
     }
@@ -80,7 +94,7 @@ final class DemoContext {
         let menu = NSMenu(title: title)
         menu.autoenablesItems = false
         for name in entries {
-            let item = NSMenuItem(title: name, action: #selector(Action.perform(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: name, action: #selector(Action.invokeDemoAction(_:)), keyEquivalent: "")
             item.target = retain(Action { [weak self] _ in self?.update("\(title) → \(name)") })
             menu.addItem(item)
         }

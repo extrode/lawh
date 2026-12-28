@@ -21,13 +21,13 @@ final class ExampleToolbar: NSObject, NSToolbarDelegate {
                 if let group = sender as? NSToolbarItemGroup { c?.update("Toolbar view → \(group.selectedIndex == 0 ? "List" : "Grid")") }
             })
             let item = NSToolbarItemGroup(itemIdentifier: id, titles: ["List", "Grid"], selectionMode: .selectOne,
-                                          labels: ["List", "Grid"], target: binding, action: #selector(Action.perform(_:)))
+                                          labels: ["List", "Grid"], target: binding, action: #selector(Action.invokeDemoAction(_:)))
             item.label = "View"; item.selectedIndex = 0; return item
         default:
             let item = NSToolbarItem(itemIdentifier: id); item.label = "Done"
             item.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Done")
             let binding = c.retain(Action { [weak c] _ in c?.update("Toolbar → Done") })
-            item.target = binding; item.action = #selector(Action.perform(_:))
+            item.target = binding; item.action = #selector(Action.invokeDemoAction(_:))
             if #available(macOS 26, *) { item.style = .prominent }
             return item
         }
@@ -91,7 +91,7 @@ let chromePage = Page("chrome", "Window Chrome, Toolbars & Menus", [
                 if let item = sender as? NSMenuItem { c?.update("Palette → \(item.title)") }
             })
             for (name, color) in [("Red", NSColor.systemRed), ("Yellow", .systemYellow), ("Green", .systemGreen)] {
-                let item = NSMenuItem(title: name, action: #selector(Action.perform(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: name, action: #selector(Action.invokeDemoAction(_:)), keyEquivalent: "")
                 item.target = action
                 item.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: name)?
                     .withSymbolConfiguration(.init(paletteColors: [color]))

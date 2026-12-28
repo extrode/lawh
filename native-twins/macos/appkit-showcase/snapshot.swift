@@ -5,6 +5,22 @@ struct SnapshotError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+func checkOffscreenColorPanelReset() throws {
+    let context = DemoContext(isSnapshot: true)
+    let panel = NSColorPanel.shared
+    let original = panel.color
+    defer { context.reset(); panel.color = original }
+    panel.color = .white
+    var changes = 0
+    context.bindColorPanel(panel) { _ in changes += 1 }
+    panel.color = .red
+    guard changes == 1 else { throw SnapshotError("shared color panel did not deliver its action") }
+    context.reset()
+    // This used to send an action to the released target. The panel is never ordered.
+    panel.color = .blue
+    guard changes == 1 else { throw SnapshotError("shared color panel kept its action after reset") }
+}
+
 // The window is never ordered, activated, moved to a display, or read by a screen capture API.
 func snapshots(to directory: URL) throws {
     let width: CGFloat = 900, inset: CGFloat = 20

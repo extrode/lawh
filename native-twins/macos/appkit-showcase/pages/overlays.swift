@@ -33,7 +33,7 @@ let overlaysPage = Page("overlays", "Popovers, Sheets, Alerts & Panels", [
             }
         }
     },
-    ControlSpec("Alert", "NSAlert", "Interrupt for a significant confirmation or an error, not routine updates.") { c in
+    ControlSpec("Alert", "NSAlert", "Interrupt for a significant confirmation or an error, not routine updates.", .partial("overlay.byn · modal dialog, not native alert")) { c in
         launchRow(c, ["Informational…", "Warning…", "Critical…"]) { index, sender, result in
             let alert = NSAlert(); alert.alertStyle = [.informational, .warning, .critical][index]
             alert.messageText = ["Export completed", "Replace the existing file?", "Delete this example?"][index]
@@ -69,11 +69,11 @@ let overlaysPage = Page("overlays", "Popovers, Sheets, Alerts & Panels", [
     ControlSpec("Color Panel", "NSColorPanel", "Expose the shared system color picker for detailed color selection.") { c in
         launchRow(c, ["Show Colors…"]) { _, _, result in
             let panel = NSColorPanel.shared; panel.showsAlpha = true
-            let binding = c.retain(Action { [weak panel] _ in
-                guard let color = panel?.color.usingColorSpace(.sRGB) else { return }
+            c.bindColorPanel(panel) { panel in
+                guard let color = panel.color.usingColorSpace(.sRGB) else { return }
                 result.stringValue = String(format: "RGB %.2f / %.2f / %.2f · alpha %.2f", color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent)
-            })
-            panel.setTarget(binding); panel.setAction(#selector(Action.perform(_:))); panel.orderFront(nil)
+            }
+            panel.orderFront(nil)
             result.stringValue = "Color panel opened"
         }
     },
@@ -82,6 +82,7 @@ let overlaysPage = Page("overlays", "Popovers, Sheets, Alerts & Panels", [
         preview.font = .systemFont(ofSize: 13); preview.isRichText = true; preview.usesFontPanel = true
         preview.delegate = c.retain(TextEvents(c.update))
         return stack([launchRow(c, ["Show Fonts…"]) { _, sender, result in
+            // Font actions follow the responder chain; no page-owned target is installed.
             sender.window?.makeFirstResponder(preview)
             preview.selectAll(nil); NSFontManager.shared.orderFrontFontPanel(nil)
             result.stringValue = "Font panel opened · changes apply to the sample"

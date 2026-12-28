@@ -71,7 +71,7 @@ let textPage = Page("text", "Text & Search", [
         token.tokenizingCharacterSet = CharacterSet(charactersIn: ",;")
         return sized(textFieldEvents(token, c), 330)
     },
-    ControlSpec("Text View", "NSTextView", "Edit multiple lines or rich text. Use ⌘F in either editor to see the find bar.", .yes("area.byn / textview.byn")) { c in
+    ControlSpec("Text View", "NSTextView", "Edit multiple lines or rich text. Use ⌘F in either editor to see the find bar.", .partial("area.byn / textview.byn · plain text with app styling")) { c in
         func editor(_ rich: Bool) -> NSView {
             let scroll = NSTextView.scrollableTextView(); scroll.borderType = .bezelBorder
             scroll.clipsToBounds = true; scroll.contentView.clipsToBounds = true

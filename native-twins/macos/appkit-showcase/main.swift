@@ -297,7 +297,11 @@ if args == ["--help"] {
     print("Usage: appkit-showcase [--locale ar | --snapshot <directory>]")
 } else if args.count == 2, args[0] == "--snapshot" {
     _ = NSApplication.shared
-    do { try Showcase().checkOffscreenLayout(); try snapshots(to: URL(fileURLWithPath: args[1], isDirectory: true)) }
+    do {
+        try checkOffscreenColorPanelReset()
+        try Showcase().checkOffscreenLayout()
+        try snapshots(to: URL(fileURLWithPath: args[1], isDirectory: true))
+    }
     catch { fputs("appkit-showcase: \(error.localizedDescription)\n", stderr); exit(1) }
 } else if args.isEmpty || args == ["--locale", "ar"] {
     if !args.isEmpty {
