@@ -223,7 +223,10 @@ An app pastes a screenshot or takes a picture dragged from a browser as the byte
   window's `alphaValue`. Headless: `floating on|off[ all-spaces]`, `opacity <a>`.
 - **Materials**: `setMaterials(areas)` keeps one `NSVisualEffectView` per area in the window's frame view, just under
   the content view; `clearRect(rect)` empties the frame there so it shows. `showsMaterials()` is false for a snapshot
-  and outside macOS. Headless: `material sidebar <x> <y> <w> <h>` per area or `material none`, `clear <x> <y> <w> <h>`.
+  and outside macOS. Headless: `material <name> <x> <y> <w> <h>` per area or `material none`, `clear <x> <y> <w> <h>`.
+  The names are `PlatformMaterial`'s, each for the part of a window it is for (`sidebar`, `menu`, `sheet`…).
+- **Shadows and blur inside the window**: `shadeRect` draws a rounded box's shadow outside the box only; `blurRect`
+  blurs and saturates what the frame already holds under a rounded box (Accelerate). Headless: `shadow …`, `blur …`.
 
 ## The stand-in transport (until P4)
 

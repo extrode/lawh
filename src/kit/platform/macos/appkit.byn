@@ -415,8 +415,54 @@ comptime if Target.os is .macos {
         c_void*? CGImageCreate(c_size width, c_size height, c_size bits, c_size pixelBits, c_size row, c_void* space, c_uint info, c_void* provider, c_void*? decode, bool interpolate, c_int intent)
         void CGContextDrawImage(c_void* ctx, CGRect rect, c_void* image)
         void CGContextSetAlpha(c_void* ctx, c_double alpha)
+        void CGContextBeginPath(c_void* ctx)
+        void CGContextAddRect(c_void* ctx, CGRect rect)
+        void CGContextAddPath(c_void* ctx, c_void* path)
+        void CGContextClip(c_void* ctx)
+        void CGContextEOClip(c_void* ctx)
+        void CGContextFillPath(c_void* ctx)
+        void CGContextSetBlendMode(c_void* ctx, c_int mode)
+        c_void*? CGPathCreateWithRoundedRect(CGRect rect, c_double cornerWidth, c_double cornerHeight, c_void*? transform)
+        void CGPathRelease(c_void* path)
+        c_void*? CGColorCreate(c_void* space, readonly c_double* parts)
+        void CGColorRelease(c_void* color)
+        void CGContextSetShadowWithColor(c_void* ctx, CGSize offset, c_double blur, c_void* color)
     }
 }
+
+/// vImage_Types.h `vImage_Buffer`.
+@cLayout
+struct ImagePlane {
+    u8* data
+    c_ulong height
+    c_ulong width
+    c_size rowBytes
+}
+
+// The blur of `blurRect`.
+comptime if Target.os is .macos {
+    @link(framework: "Accelerate")
+    extern c {
+        c_long vImageBoxConvolve_ARGB8888(readonly ImagePlane* src, readonly ImagePlane* dest, c_void*? temp, c_ulong x, c_ulong y, c_uint high, c_uint wide, readonly u8*? background, c_uint flags)
+        c_long vImageMatrixMultiply_ARGB8888(readonly ImagePlane* src, readonly ImagePlane* dest, readonly i16* matrix, i32 divisor, readonly i16*? before, readonly i32*? after, c_uint flags)
+    }
+}
+
+comptime if Target.os is .macos {
+    /// `r` with corners of `radius`, no more than half its shorter side (CoreGraphics faults on more). The caller releases it.
+    i64 roundedPath(CGRect r, by f64 radius) {
+        let half = (r.w < r.h ? r.w : r.h) / 2.0
+        let k = radius < 0.0 ? 0.0 : (radius < half ? radius : half)
+        unsafe because "the path is returned owned" {
+            return bitcast<i64>(CGPathCreateWithRoundedRect(r, c_double(k), c_double(k), null) ?? panic("kit.platform: no path"))
+        }
+    }
+}
+
+/// vImage_Types.h `kvImageEdgeExtend`.
+const u32 blurEdgeExtend = 8
+/// CGContext.h `kCGBlendModeCopy`.
+const i32 blendCopy = 17
 
 comptime if Target.os is .macos {
     @link(framework: "AppKit")
@@ -459,6 +505,11 @@ struct NativeHost : IPlatformHost {
     WindowSurfaces surfaces
     /// A `CGContextSaveGState` for a clip is still open on `ctx`.
     bool clipped = false
+    /// The pixels `blurRect` works in, kept between frames; empty until something blurs.
+    List<u8> blurOne = List<u8>()
+    List<u8> blurTwo = List<u8>()
+    /// The clip open on `ctx` while `clipped`, in points.
+    PlatformRect clipArea = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     f64 width = 0.0
     f64 height = 0.0
     f64 scale = 1.0
@@ -583,13 +634,16 @@ struct NativeHost : IPlatformHost {
     NativeLocale spokenNative = NativeLocale {}
     /// When the idle wake last read the languages and region (`nativeNow`); 0 before the first.
     f64 spokenAt = 0.0
+    /// The user opened this window: it writes with the system's formats and the user's own settings (`formats`). A
+    /// driven, scripted or hidden one keeps `FakeFormats`, so what it shows is the same on every Mac.
+    bool ownFormats = false
     /// A `--driver` `locale` request's languages and region, given instead of the OS preferences from then on.
     bool overridden = false
     /// A `--driver` `locale` request came and its event has not been given yet.
     bool overPending = false
     List<string> overLanguages
     string overRegion = ""
-    /// The formatters `formats` shares out (formats.byn).
+    /// The formatters `userFormats` shares out (formats.byn).
     Arc<Mutex<FormatCache>> formatCache = Arc(Mutex(FormatCache {}))
     /// `--driver`: the test channel on stdin and stdout, and the accessibility tree published for it.
     DriverChannel channel
@@ -922,7 +976,9 @@ struct NativeHost : IPlatformHost {
 
     /// A window `width` by `height` points titled `title`, shown and active.
     static NativeHost opened(string title, at f64 width, by f64 height, PlatformPoint? origin = null, bool underTitle = false) uses alloc {
-        return NativeHost.make(title, at: width, by: height, front: true, origin: origin, underTitle: underTitle)
+        var h = NativeHost.make(title, at: width, by: height, front: true, origin: origin, underTitle: underTitle)
+        h.ownFormats = true
+        return h
     }
 
     /// A window driven by `script` (event lines): shown but not made active, so typing goes on to the app in front;
@@ -1254,6 +1310,7 @@ struct NativeHost : IPlatformHost {
                     CGContextSaveGState(g)
                     CGContextClipToRect(g, CGRect { x: r.x, y: r.y, w: r.w, h: r.h })
                     clipped = true
+                    clipArea = r
                 }
             }
         } else {
@@ -1840,9 +1897,11 @@ struct NativeHost : IPlatformHost {
                     return asked
                 }
             }
-            // VoiceOver's sets and actions on grid elements, queued by their methods (`axGridClass`).
-            let act = axTakeAction()
-            return PlatformEvent { kind: .ax, key: act.word, source: act.key } if act.word != ""
+            // VoiceOver's sets and actions on grid and control elements, queued by their methods (`axGridClass`,
+            // `axControlClass`).
+            if let act = axTakeAction() {
+                return PlatformEvent { kind: .ax, key: act.word, source: act.key, text: act.text }
+            }
             if asking {
                 let quits = closeRequests(closer, quit: true)
                 if quits != quitsSeen {
@@ -3330,6 +3389,124 @@ struct NativeHost : IPlatformHost {
         }
     }
 
+    /// `Platform.shadeRect`: CoreGraphics draws the shadow of the box alone: the box itself is filled far to the left of the
+    /// bitmap, its shadow moved back, with the box's own place clipped out.
+    public void shadeRect(ref this, PlatformRect rect, at f64 radius, by PlatformShadow shadow) uses alloc {
+        comptime if Target.os is .macos {
+            startFrame()
+            let s = shadow.spread
+            let w = rect.w + 2.0 * s
+            let h = rect.h + 2.0 * s
+            return if w <= 0.0 || h <= 0.0 || rect.w <= 0.0 || rect.h <= 0.0
+            let away = width + w + rect.x * 2.0 + 4000.0
+            let reach = shadow.blur + (s > 0.0 ? s : 0.0) + 2.0
+            let c = Native.channels(shadow.color)
+            unsafe because "ctx is this host's live bitmap context; every path, colour and space made here is released here" {
+                let g = bitcast<c_void*>(ctx)
+                CGContextSaveGState(g)
+                CGContextBeginPath(g)
+                CGContextAddRect(g, CGRect { x: rect.x + shadow.dx - reach, y: rect.y + shadow.dy - reach, w: rect.w + 2.0 * reach, h: rect.h + 2.0 * reach })
+                CGContextClip(g)
+                CGContextBeginPath(g)
+                CGContextAddRect(g, CGRect { x: rect.x - reach - 2000.0, y: rect.y - reach - 2000.0, w: rect.w + 2.0 * reach + 4000.0, h: rect.h + 2.0 * reach + 4000.0 })
+                let own = bitcast<c_void*>(roundedPath(CGRect { x: rect.x, y: rect.y, w: rect.w, h: rect.h }, by: radius))
+                CGContextAddPath(g, own)
+                CGContextEOClip(g)
+                CGPathRelease(own)
+                let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) ?? panic("kit.platform: no sRGB colour space")
+                let parts = [c_double(c[0]), c_double(c[1]), c_double(c[2]), c_double(c[3])]
+                let color = CGColorCreate(space, parts.span.pointer) ?? panic("kit.platform: no shadow colour")
+                // The offset and the blur are in the bitmap's pixels, y up, whatever the transform.
+                CGContextSetShadowWithColor(g, CGSize { width: (away + shadow.dx) * scale, height: (0.0 - shadow.dy) * scale }, c_double(shadow.blur * scale), color)
+                CGContextSetRGBFillColor(g, r: c_double(0.0), g: c_double(0.0), b: c_double(0.0), a: c_double(1.0))
+                let shape = bitcast<c_void*>(roundedPath(CGRect { x: rect.x - s - away, y: rect.y - s, w: w, h: h }, by: radius > 0.0 ? radius + s : 0.0))
+                CGContextBeginPath(g)
+                CGContextAddPath(g, shape)
+                CGContextFillPath(g)
+                CGPathRelease(shape)
+                CGColorRelease(color)
+                CGColorSpaceRelease(space)
+                CGContextRestoreGState(g)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
+    /// `Platform.blurRect`: the bitmap's pixels under `rect` through three box blurs (vImage), drawn back inside its corners.
+    public void blurRect(ref this, PlatformRect rect, at f64 radius, by f64 deviation, as f64 saturation) uses alloc {
+        comptime if Target.os is .macos {
+            startFrame()
+            var x0 = rect.x > 0.0 ? rect.x : 0.0
+            var y0 = rect.y > 0.0 ? rect.y : 0.0
+            var x1 = rect.x + rect.w < width ? rect.x + rect.w : width
+            var y1 = rect.y + rect.h < height ? rect.y + rect.h : height
+            if clipped {
+                x0 = clipArea.x if clipArea.x > x0
+                y0 = clipArea.y if clipArea.y > y0
+                x1 = clipArea.x + clipArea.w if clipArea.x + clipArea.w < x1
+                y1 = clipArea.y + clipArea.h if clipArea.y + clipArea.h < y1
+            }
+            return if x1 <= x0 || y1 <= y0
+            let left = i64(x0 * scale + 0.5)
+            let top = i64(y0 * scale + 0.5)
+            let wide = i64(x1 * scale + 0.5) - left
+            let high = i64(y1 * scale + 0.5) - top
+            return if wide <= 0 || high <= 0
+            surfaces.draws(rect) if !clipped
+            let d = i64(deviation * scale * 1.8799712059732503 + 0.5)
+            let box = u32(d < 1 ? 1 : (d % 2 == 0 ? d + 1 : d))
+            let count = wide * high * 4
+            while blurOne.length < count {
+                blurOne.append(0)
+                blurTwo.append(0)
+            }
+            unsafe because "both planes hold `count` bytes and outlive the calls; the bitmap's rows are read inside its bounds; the image is released before the planes change" {
+                let g = bitcast<c_void*>(ctx)
+                let row = i64(CGBitmapContextGetBytesPerRow(g))
+                let from = bitcast<i64>(CGBitmapContextGetData(g) ?? panic("kit.platform: a bitmap without pixels")) + top * row + left * 4
+                let planes = [ImagePlane { data: bitcast<u8*>(from), height: c_ulong(high), width: c_ulong(wide), rowBytes: c_size(row) },
+                              ImagePlane { data: blurOne.mutableSpan().pointer, height: c_ulong(high), width: c_ulong(wide), rowBytes: c_size(wide * 4) },
+                              ImagePlane { data: blurTwo.mutableSpan().pointer, height: c_ulong(high), width: c_ulong(wide), rowBytes: c_size(wide * 4) }]
+                let under = planes.span.pointer
+                let a = planes.span[1..].pointer
+                let b = planes.span[2..].pointer
+                let soft = i64(vImageBoxConvolve_ARGB8888(under, a, null, c_ulong(0), c_ulong(0), c_uint(box), c_uint(box), null, c_uint(blurEdgeExtend))) == 0
+                    && i64(vImageBoxConvolve_ARGB8888(a, b, null, c_ulong(0), c_ulong(0), c_uint(box), c_uint(box), null, c_uint(blurEdgeExtend))) == 0
+                    && i64(vImageBoxConvolve_ARGB8888(b, a, null, c_ulong(0), c_ulong(0), c_uint(box), c_uint(box), null, c_uint(blurEdgeExtend))) == 0
+                // Bytes are B, G, R, A; row i of the matrix is what source byte i gives each byte.
+                let k = saturation * 256.0
+                let r = i16(0.2126 * (256.0 - k))
+                let n = i16(0.7152 * (256.0 - k))
+                let u = i16(0.0722 * (256.0 - k))
+                let one = i16(256) - r - n - u
+                let matrix = [u + one, u, u, i16(0), n, n + one, n, i16(0), r, r, r + one, i16(0), i16(0), i16(0), i16(0), i16(256)]
+                return if !soft || i64(vImageMatrixMultiply_ARGB8888(a, b, matrix.span.pointer, i32(256), null, null, c_uint(0))) != 0
+                let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) ?? panic("kit.platform: no sRGB colour space")
+                let provider = CGDataProviderCreateWithData(null, blurTwo.span.pointer, c_size(count), null) ?? panic("kit.platform.blurRect: no data provider")
+                let image = CGImageCreate(c_size(wide), c_size(high), c_size(8), c_size(32), c_size(wide * 4), space, c_uint(bitmapNative), provider, null, interpolate: false, intent: c_int(0)) ?? panic("kit.platform.blurRect: no image")
+                CGContextSaveGState(g)
+                let own = bitcast<c_void*>(roundedPath(CGRect { x: rect.x, y: rect.y, w: rect.w, h: rect.h }, by: radius))
+                CGContextBeginPath(g)
+                CGContextAddPath(g, own)
+                CGContextClip(g)
+                CGPathRelease(own)
+                CGContextSetBlendMode(g, c_int(blendCopy))
+                let dw = f64(wide) / scale
+                let dh = f64(high) / scale
+                CGContextTranslateCTM(g, c_double(f64(left) / scale), c_double(f64(top) / scale + dh))
+                CGContextScaleCTM(g, c_double(1.0), c_double(0.0 - 1.0))
+                CGContextDrawImage(g, CGRect { x: 0.0, y: 0.0, w: dw, h: dh }, image)
+                CGContextRestoreGState(g)
+                CGImageRelease(image)
+                CGDataProviderRelease(provider)
+                CGColorSpaceRelease(space)
+            }
+        } else {
+            panic("kit.platform.macos: macOS only")
+        }
+    }
+
     /// `Platform.titleBar`: in full screen nothing covers the content, from the frame drawn for entering it until the one
     /// drawn for leaving.
     public PlatformTitleBar titleBar(ref this) {
@@ -3569,9 +3746,10 @@ struct NativeHost : IPlatformHost {
                     let b = f64(sendForDouble(c, sel_registerName(c"blueComponent"))) * 255.0
                     accent = PlatformSettings.nearestAccent(r, by: g, as: b)
                 }
+                let solid = sendForBool(space, sel_registerName(c"accessibilityDisplayShouldReduceTransparency"))
                 let blink = caretBlink()
                 objc_autoreleasePoolPop(pool)
-                return PlatformSettings { doubleClickInterval: interval, blinkOn: blink.on, blinkOff: blink.off, dark: dark, contrast: contrast, reducedMotion: motion, accent: accent }
+                return PlatformSettings { doubleClickInterval: interval, blinkOn: blink.on, blinkOff: blink.off, dark: dark, contrast: contrast, reducedMotion: motion, accent: accent, reducedTransparency: solid }
             }
         } else {
             panic("kit.platform.macos: macOS only")
@@ -3624,6 +3802,8 @@ struct NativeHost : IPlatformHost {
 
     /// The user's region: the part after `_` of the `AppleLocale` preference (`ar_SA` gives `SA`; any `@…` keywords
     /// dropped), "" when there is none. A `--driver` `locale` request's region instead, once one came.
+    public CalendarDate today(ref this) => nativeToday()
+
     public string region(ref this) uses alloc {
         comptime if Target.os is .macos {
             return overRegion if overridden
@@ -3632,6 +3812,11 @@ struct NativeHost : IPlatformHost {
         } else {
             panic("kit.platform.macos: macOS only")
         }
+    }
+
+    /// CoreFoundation's formats, read anew with the settings the user has now (formats.byn).
+    public LocaleFormats formats(ref this) uses alloc {
+        return ownFormats ? NativeFormats.current() : LocaleFormats.fake()
     }
 
     /// Has VoiceOver say `text` at high priority: `NSAccessibilityAnnouncementRequestedNotification` posted for the
@@ -3714,7 +3899,7 @@ struct NativeHost : IPlatformHost {
     }
 
     /// The user's formats (formats.byn), over this host's formatters.
-    public Owned<dyn IFormats>? formats(ref this) uses alloc {
+    public Owned<dyn IFormats>? userFormats(ref this) uses alloc {
         comptime if Target.os is .macos {
             let Owned<dyn IFormats> made = Owned<MacFormats>(MacFormats { cache: formatCache.share() })
             return move made

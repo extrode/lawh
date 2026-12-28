@@ -1,0 +1,291 @@
+import kit.locale
+import kit.platform
+import kit.ui.access
+import kit.ui.edit
+import kit.ui.layout
+import kit.ui.node
+
+// The slider (spec 020 R40 to R48): a `slider` node holding a `track` part, in it the `fill` from the start edge to the
+// thumb's center and the `thumb`, and a `mark` part for each tick. Its value is always on a step and in range.
+
+/// Half the thumb, in points: how far its center stays from the ends of the track (R43).
+const f64 uiSliderInset = 8.0
+/// How long after its last key a slider is settled, in seconds (R44).
+const f64 uiSliderRest = 0.5
+
+struct UiSlider {
+    NodeId       id
+    NodeId       track
+    NodeId       fill
+    NodeId       thumb
+    List<NodeId> marks
+    UiScale      scale
+    /// The step asked for, which a range too wide for it leaves out.
+    f64          by     = 0.0
+    f64          value
+    /// The value in the app's words (`Ui.setSpoken`); null for the number.
+    Text?        spoken = null
+    /// What assistive apps read for the value `saidOf`; null before and after a change of its words, range or language.
+    string?      said   = null
+    f64          saidOf = 0.0
+    /// When a change by key is settled, on the clock of `Platform.seconds`; -1 for none.
+    f64          due    = -1.0
+}
+
+/// A press held on a slider: how far from the thumb's center it took hold, in points, and what the value was.
+struct UiSliderHold {
+    NodeId id
+    f64    grab
+    f64    before
+    bool   changed = false
+}
+
+/// What a key does to a slider.
+enum SliderMove {
+    goesOn
+    up
+    down
+    pageUp
+    pageDown
+    highest
+    lowest
+}
+
+/// The key table of R44 for the system `os`; `rtl` when the lowest is at the right.
+SliderMove uiSliderMoveKey(PlatformEvent e, by Convention os, bool rtl) {
+    if e.kind == .text {
+        return .goesOn if os != .gtk
+        return e.text == "+" ? .up : e.text == "-" ? .down : .goesOn
+    }
+    return .goesOn if e.kind != .key
+    let key = e.key
+    if os == .gtk && (key == "+" || key == "-") {
+        return key == "+" ? .up : .down
+    }
+    if key == "pageup" || key == "pagedown" {
+        return .goesOn if os == .windows
+        return key == "pageup" ? os == .mac ? .highest : .pageUp : os == .mac ? .lowest : .pageDown
+    }
+    if key == "home" || key == "end" {
+        return os == .mac ? .goesOn : key == "home" ? .lowest : .highest
+    }
+    let ctrl = key.startsWith("ctrl-")
+    var base = ctrl ? key[5..key.length] : key
+    if os == .mac {
+        base = base[4..base.length] if base.startsWith("alt-")
+        base = base[6..base.length] if base.startsWith("shift-")
+    }
+    let up = base == "up" || base == (rtl ? "left" : "right")
+    return .goesOn if !up && base != "down" && base != (rtl ? "right" : "left")
+    return up ? .pageUp : .pageDown if ctrl && os == .gtk
+    return up ? .up : .down
+}
+
+/// The index of slider `n`, -1 when it is none.
+i64 uiSliderAt(ref Ui ui, at NodeId n) {
+    for k in 0..ui.sliders.length {
+        return k if ui.sliders[k].id == n
+    }
+    return -1
+}
+
+/// Gives slider `ui.sliders[k]` the user's value `v`, held to its steps and range, and posts `change` when that is
+/// another; true when it did.
+bool uiSliderGo(ref Ui ui, at i64 k, to f64 v, through ref Platform p) uses alloc {
+    let now = uiScaleSnap(ui.sliders[k].scale, to: v)
+    return false if now == ui.sliders[k].value
+    ui.sliders[k].value = now
+    p.post(PlatformEvent { kind: .control, key: "change", x: now, source: Access.key(ui.sliders[k].id) })
+    return true
+}
+
+/// Posts `settle` from slider `ui.sliders[k]`: its value stays for now.
+void uiSliderSettle(ref Ui ui, at i64 k, to ref Platform p) uses alloc {
+    ui.sliders[k].due = -1.0
+    p.post(PlatformEvent { kind: .control, key: "settle", x: ui.sliders[k].value, source: Access.key(ui.sliders[k].id) })
+}
+
+/// The value the move `m` takes slider `ui.sliders[k]` to.
+f64 uiSliderTarget(ref Ui ui, at i64 k, by SliderMove m) {
+    let s = ui.sliders[k].scale
+    let v = ui.sliders[k].value
+    return m switch { .goesOn => v, .up => uiScaleStep(s, from: v, by: 1), .down => uiScaleStep(s, from: v, by: -1),
+                      .pageUp => uiScaleStep(s, from: v, by: uiScalePage(s)),
+                      .pageDown => uiScaleStep(s, from: v, by: -uiScalePage(s)), .highest => s.high, .lowest => s.low, }
+}
+
+/// A key for the enabled slider `n`; true when it used it.
+bool uiSliderKeyed(ref Ui ui, at NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+    let k = uiSliderAt(ref ui, at: n)
+    let m = uiSliderMoveKey(e, by: ui.convention, rtl: ui.rtlAt(n))
+    return false if k < 0 || m == .goesOn
+    if uiSliderGo(ref ui, at: k, to: uiSliderTarget(ref ui, at: k, by: m), through: ref p) {
+        if ui.sliderHold is null {
+            ui.sliders[k].due = p.seconds() + uiSliderRest
+            p.wakeIn(ms: i64(uiSliderRest * 1000.0))
+        }
+    }
+    return true
+}
+
+/// Settles what is due at `now`: a slider after its last key.
+void uiSliderTick(ref Ui ui, at f64 now, to ref Platform p) uses alloc {
+    for k in 0..ui.sliders.length {
+        let due = ui.sliders[k].due
+        continue if due < 0.0
+        if now >= due - 0.002 {
+            uiSliderSettle(ref ui, at: k, to: ref p)
+        } else {
+            // An earlier wake was another's.
+            p.wakeIn(ms: i64((due - now) * 1000.0 + 0.5))
+        }
+    }
+}
+
+/// Settles a slider changed by key that the focus has left.
+void uiSliderLeft(ref Ui ui, to ref Platform p) uses alloc {
+    for k in 0..ui.sliders.length {
+        uiSliderSettle(ref ui, at: k, to: ref p) if ui.sliders[k].due >= 0.0 && !uiSame(ui.focused, as: ui.sliders[k].id)
+    }
+}
+
+/// Where something starts and how wide it is, in points.
+struct UiSpan {
+    f64 x
+    f64 w
+}
+
+/// The left edge of slider `k`'s track in the window and its width, in points.
+UiSpan uiSliderSpan(ref Ui ui, at i64 k) {
+    let f = ui.pipeline.layout.factor
+    let r = ui.box(ui.sliders[k].track)
+    var x = r.x
+    var up = ui.table.parent(ui.sliders[k].id) catch null
+    while true {
+        let a = up ?? break
+        x -= ui.scroll.x(a) if (ui.table.role(a) catch Role.generic) == .scrollView
+        up = ui.table.parent(a) catch null
+    }
+    return UiSpan { x: f64(x) / f, w: f64(r.w) / f }
+}
+
+/// How far along the way from the lowest to the highest slider `k` stands, 0 to 1.
+f64 uiSliderShare(ref Ui ui, at i64 k) {
+    let s = ui.sliders[k].scale
+    return s.high > s.low ? (ui.sliders[k].value - s.low) / (s.high - s.low) : 0.0
+}
+
+/// Where the thumb's center of slider `k` is in the window, in points.
+f64 uiSliderCenter(ref Ui ui, at i64 k) {
+    let span = uiSliderSpan(ref ui, at: k)
+    let share = uiSliderShare(ref ui, at: k)
+    return span.x + uiSliderInset + (ui.rtlAt(ui.sliders[k].id) ? 1.0 - share : share) * (span.w - 2.0 * uiSliderInset)
+}
+
+/// Moves slider `k`'s thumb so that its center is nearest `x` points.
+bool uiSliderDragTo(ref Ui ui, at i64 k, to f64 x, through ref Platform p) uses alloc {
+    let span = uiSliderSpan(ref ui, at: k)
+    let room = span.w - 2.0 * uiSliderInset
+    return false if room <= 0.0
+    let along = (x - span.x - uiSliderInset) / room
+    let share = ui.pipeline.layout.style(ui.sliders[k].id).direction == .rtl ? 1.0 - along : along
+    let s = ui.sliders[k].scale
+    return uiSliderGo(ref ui, at: k, to: s.low + share * (s.high - s.low), through: ref p)
+}
+
+/// A press at `e` on the enabled control `n`: when it is a slider it takes hold of the thumb, which comes to a press
+/// beside it.
+bool uiSliderPress(ref Ui ui, at NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+    let k = uiSliderAt(ref ui, at: n)
+    return false if k < 0
+    // What the keys before it changed is settled with this hold.
+    let owed = ui.sliders[k].due >= 0.0
+    ui.sliders[k].due = -1.0
+    let off = e.x - uiSliderCenter(ref ui, at: k)
+    let on = off <= uiSliderInset && off >= -uiSliderInset
+    let before = ui.sliders[k].value
+    let moved = !on && uiSliderDragTo(ref ui, at: k, to: e.x, through: ref p)
+    ui.sliderHold = UiSliderHold { id: n, grab: on ? off : 0.0, before: before, changed: moved || owed }
+    ui.setFlag(.pressed, for: n, to: true)
+    return true
+}
+
+/// The held slider's index, or -1: one disabled or gone under the press lets go and posts nothing (R5).
+i64 uiSliderHeld(ref Ui ui) uses alloc {
+    let h = ui.sliderHold ?? return -1
+    let k = uiSliderAt(ref ui, at: h.id)
+    return k if k >= 0 && !(ui.table.flag(.disabled, for: h.id) catch true)
+    ui.setFlag(.pressed, for: h.id, to: false) if k >= 0
+    ui.sliderHold = null
+    return -1
+}
+
+/// The pointer at `e` with a press held: the thumb goes along. True when a slider has the press.
+bool uiSliderDragged(ref Ui ui, from PlatformEvent e, to ref Platform p) uses alloc {
+    return false if ui.sliderHold is null
+    let k = uiSliderHeld(ref ui)
+    return true if k < 0
+    var h = ui.sliderHold ?? return true
+    if uiSliderDragTo(ref ui, at: k, to: e.x - h.grab, through: ref p) {
+        h.changed = true
+        ui.sliderHold = h
+    }
+    return true
+}
+
+/// The press let go: the value is settled when the hold changed it. False when no slider had it.
+bool uiSliderDropped(ref Ui ui, to ref Platform p) uses alloc {
+    return false if ui.sliderHold is null
+    let k = uiSliderHeld(ref ui)
+    return true if k < 0
+    let h = ui.sliderHold ?? return true
+    ui.sliderHold = null
+    ui.setFlag(.pressed, for: h.id, to: false)
+    uiSliderSettle(ref ui, at: k, to: ref p) if h.changed
+    return true
+}
+
+/// Esc during a drag: the value from before it comes back, and the press is over. False when no slider is held.
+bool uiSliderEscaped(ref Ui ui, to ref Platform p) uses alloc {
+    return false if ui.sliderHold is null
+    let k = uiSliderHeld(ref ui)
+    return false if k < 0
+    let h = ui.sliderHold ?? return false
+    let _ = uiSliderGo(ref ui, at: k, to: h.before, through: ref p)
+    return uiSliderDropped(ref ui, to: ref p)
+}
+
+/// An assistive app's act on slider `ui.sliders[k]`, settled at once.
+void uiSliderAct(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p) uses alloc {
+    var v = ui.sliders[k].value
+    if e.key == "value" {
+        v = uiNumberRead(e.text, by: uiNumberFormOf(ui.locale.format, by: ui.formats), to: 9) ?? return
+    } else {
+        v = uiScaleStep(ui.sliders[k].scale, from: v, by: e.key == "increment" ? 1 : -1)
+    }
+    uiSliderSettle(ref ui, at: k, to: ref p) if uiSliderGo(ref ui, at: k, to: v, through: ref p)
+}
+
+/// Puts each slider's thumb and marks where they belong; true when that set a layout style.
+bool uiSliderSync(ref Ui ui) uses alloc {
+    var changed = false
+    for k in 0..ui.sliders.length {
+        let w = uiSliderSpan(ref ui, at: k).w
+        let room = w > 2.0 * uiSliderInset ? w - 2.0 * uiSliderInset : 0.0
+        let center = uiSliderInset + uiSliderShare(ref ui, at: k) * room
+        changed = ui.placeSplit(ui.sliders[k].fill, horizontal: true, at: null, by: center, flex: false) || changed
+        let n = ui.sliders[k].marks.length
+        for i in 0..n {
+            let at = uiSliderInset + room * f64(i) / f64(n - 1) - 0.5
+            let mark = ui.sliders[k].marks[i]
+            var s = ui.pipeline.layout.style(mark)
+            continue if s.inset.inlineStart.unit == .points && s.inset.inlineStart.value == at
+            s.inset.inlineStart = Length.points(at)
+            ui.setLayoutStyle(mark, to: s)
+            changed = true
+        }
+        let c = ui.sliders[k].scale
+        ui.table.setRange(ui.sliders[k].id, to: uiRangeFrom(c.low, to: c.high, at: ui.sliders[k].value)) catch {}
+    }
+    return changed
+}

@@ -15,7 +15,11 @@ comptime if Target.os is .macos {
         @cName("objc_msgSend") void filesOpen(c_void* receiver, c_void* selector, c_void* urls, c_void* app, c_void* config, c_void*? handler)
         @cName("objc_msgSend") void filesShow(c_void* receiver, c_void* selector, CGRect rect, c_void* view, c_ulong edge)
         @cName("objc_msgSend") bool filesGet(c_void* receiver, c_void* selector, i64* value, c_void* key, c_void*? error)
-        @cName("objc_msgSend") bool filesSet(c_void* receiver, c_void* selector, c_void* value, c_void* key, c_void*? error)
+        @cName("objc_msgSend") c_void*? filesEncodeTags(c_void* receiver, c_void* selector, c_void* array, c_ulong format, c_ulong options, c_void*? error)
+        @cName("setxattr") c_int filesPutTagAttribute(c_void* path, cstr name, c_void* value, c_size size, c_uint position, c_int options)
+        @cName("removexattr") c_int filesDropTagAttribute(c_void* path, cstr name, c_int options)
+        @cName("__error") c_int* filesTagErrno()
+        @cName("memcpy") c_void* filesCopyTagErrno(u8* to, c_int* from, c_size count)
         @cName("objc_msgSend") c_void*? filesObjUlong(c_void* receiver, c_void* selector, c_void* obj, c_ulong n)
         @cName("objc_msgSend") c_void*? filesPlist(c_void* receiver, c_void* selector, c_void* data, c_ulong options, c_void*? format, c_void*? error)
         @cName("objc_msgSend") bool filesWriteFile(c_void* receiver, c_void* selector, c_void* path, bool atomically, c_ulong encoding, c_void*? failure)
@@ -335,25 +339,61 @@ struct FileActions {
         return got
     }
 
-    /// Sets the Finder tags of the file at `path` to `tags` (empty removes them all); false when refused. A standard
-    /// colour's name (`Red`, `Orange`, `Yellow`, `Green`, `Blue`, `Purple`, `Gray`) shows that colour in Finder.
+    /// Sets the Finder tags of the file at `path` to `tags` (empty removes them all); false when refused. Write
+    /// Finder's binary plist attribute directly: NSURL's setter can wait indefinitely for Spotlight's metadata
+    /// service, even for an ordinary local temp file. The NSURL getter reads the resulting tags in Finder's order.
     static bool setTags(string path, as List<string> tags) uses alloc {
         comptime if Target.os is .macos {
-            unsafe because "objects are autoreleased into the pool popped here; each tag string is released here" {
+            unsafe because "the URL and serialized data are live in this pool; each owned tag string is released" {
                 let pool = objc_autoreleasePoolPush()
                 let url = bitcast<c_void*>(FileActions.fileUrl(path))
-                let list = send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array"))
-                for t in tags {
-                    let s = bitcast<c_void*>(nativeString(t))
-                    callObj(list, sel_registerName(c"addObject:"), s)
-                    CFRelease(s)
+                var ok = false
+                if let file = sendMaybe(url, sel_registerName(c"fileSystemRepresentation")) {
+                    let key = c"com.apple.metadata:_kMDItemUserTags"
+                    if tags.isEmpty {
+                        // ENOATTR: the requested empty list already holds. Other failures still surface.
+                        var List<u8> code = [0, 0, 0, 0]
+                        ok = i32(filesDropTagAttribute(file, key, c_int(0))) == 0
+                        if !ok {
+                            let _ = filesCopyTagErrno(code.mutableSpan().pointer, filesTagErrno(), c_size(4))
+                            ok = code[0] == 93
+                        }
+                    } else {
+                        let list = send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array"))
+                        for t in tags {
+                            let s = bitcast<c_void*>(nativeString($"{t}\n{tagColor(t)}"))
+                            callObj(list, sel_registerName(c"addObject:"), s)
+                            CFRelease(s)
+                        }
+                        // NSPropertyListBinaryFormat_v1_0 (200).
+                        if let data = filesEncodeTags(objc_getClass(c"NSPropertyListSerialization"),
+                                                     sel_registerName(c"dataWithPropertyList:format:options:error:"),
+                                                     list, c_ulong(200), c_ulong(0), null) {
+                            let bytes = send0(data, sel_registerName(c"bytes"))
+                            let n = sendForUlong(data, sel_registerName(c"length"))
+                            ok = i32(filesPutTagAttribute(file, key, bytes, c_size(n), c_uint(0), c_int(0))) == 0
+                        }
+                    }
                 }
-                let done = filesSet(url, sel_registerName(c"setResourceValue:forKey:error:"), list, NSURLTagNamesKey, null)
                 objc_autoreleasePoolPop(pool)
-                return done
+                return ok
             }
         } else {
             return false
+        }
+    }
+
+    /// Finder label numbers, appended to each tag name after a newline in the attribute.
+    static i64 tagColor(string tag) {
+        switch tag {
+            case "Gray": return 1
+            case "Green": return 2
+            case "Purple": return 3
+            case "Blue": return 4
+            case "Yellow": return 5
+            case "Red": return 6
+            case "Orange": return 7
+            default: return 0
         }
     }
 

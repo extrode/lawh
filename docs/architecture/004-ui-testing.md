@@ -100,6 +100,15 @@ both visible and invisible: marks alone, ZWJ sequences, flags, BiDi controls, BO
 checks each like a ui-check case, minus the golden. Its in-process twin is `tests/edit-fuzz.test.byn`, which
 checks the field's invariants after every step.
 
+## Off-screen macOS control matrix
+
+Run `BAYAN=<pinned bayan> bash scripts/look-matrix-macos.sh --out /tmp/lawh-look-matrix` (Python 3 with Pillow).
+Use `--only field-name` for a single control. Open `index.html` for the zoomed Lawh/AppKit contact sheets;
+`checks.txt` reports geometry failures and `states.tsv` lists pixel changes from rest for both backends.
+The gallery uses the native bitmap backend and sends state changes directly to `Ui`. The AppKit twin draws
+actual views in an unordered window. It never opens native menus, popovers or sheets that need a displayed
+window, and marks those references unavailable. The matrix does not post events or require capture permissions.
+
 ## Outside the window: focus and resize (spec 011)
 
 `scripts/look-check-macos.sh` checks `driver/look` from another process, as VoiceOver and the window server see it,

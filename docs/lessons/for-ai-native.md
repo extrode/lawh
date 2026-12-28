@@ -30,5 +30,7 @@ Part of `for-ai.md` (its editing rules apply). Key: →2001 = error BYN2001.
 - AppKit live-resize loops inside `sendEvent:` until mouse-up, so a pull loop draws nothing then; host resizes per drag itself (`NativeHost.grab`/`follow`). macOS 26 zones: 3 pt in from edge, 10–12 pt bottom corner.
 - `postEvent:atStart:` of an app-defined event from a compute thread wakes main's wait (100/100, ~6 ms apart, worst 9.7). Fiber timers don't shorten the AppKit wait; only a posted event does.
 - Never call `NSSharingServicePicker` or other tracking-loop UI from an unattended native run: waits for the pointer.
+- AppKit can draw actual controls into a bitmap in an unordered `NSWindow`; this does not exercise popup/hover tracking, and field-editor compositing can clip the native focus mask. Mark those reference gaps rather than passing a rest image off as that state.
 - Shifted menu chord needs the shifted twin (`G`, `{`) in item & both NSEvent char fields, else AppKit picks unshifted (`G`/`g` → ⌘G). Map back to canonical chord name in `Native.keyEvent`.
+- `NSURL.setResourceValue` on Finder tags can block in synchronous Spotlight XPC, even on a local temp file. Write the binary Finder tag xattr and verify it through the normal URL getter.
 - ICU links from `libicucore` w/ lawh's own `extern c` decls under `comptime if Target.os is .macos`.

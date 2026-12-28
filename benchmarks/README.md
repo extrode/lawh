@@ -38,3 +38,8 @@ run ids it compares the two latest runs.
   front and their keys reached test editors. This affects runs `2026-12-18-r2` (editor) and the parity and resize runs
   of that evening. Medians stand. Treat p95 and max as upper bounds, and re-run on an idle machine before quoting.
   Details: `docs/handoffs/2026-12-18-session-report.md`, section 2.
+- **2026-12-27, about 12:41–13:40:** the spec 020 screen runs. The owner's input was seconds old at some checks (14 s
+  before the 12:47 key probe), and by 13:25 the screen was locked. No parity numbers were taken. The key probe posts to
+  its own process and checks before each key that its window is key; its readings stand.
+- **2026-12-27, 14:01–14:15:** spec 020 T35. The last input was 0–7 s old at most checks between scripts; the
+  scripts' own posted events may count, so whether the owner was typing isn't known. Don't compare these parity times. The AX lines and frames don't depend on it.
