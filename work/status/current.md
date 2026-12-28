@@ -1,35 +1,29 @@
-# Current Task
+# Current state (2026-12-28)
 
-OS controls plus a drawn theme (decision 023). The three queued workers (`156a`, `bo7a`, `i3tp`) and the Dalil
-`NativeHost.grab` fix are now merged on `dev`.
+## Landed on `dev` this session
+- `42ca5758` `builder-gpt-156a`: AppKit showcase text alignment & native tab snapshots
+- `1cc193c1` `builder-gpt-bo7a`: AppKit controls prototype + kit hooks (`prototypes/native-controls/`)
+- `fd119d7c` `lead-gpt-i3tp`: `feat/mac-controls-look` merge + off-screen macOS control state matrix + focus ring fix
+- `d78fd802`: `NativeHost.grab` ignores other windows' mouse-downs (Dalil V9)
+- `711f0a0e` `builder-gpt-rvic`: Searchable native `popUpMenu` (Dalil G5 blocking)
+- `f1c98f74` `builder-gem-neon-6lcd`: Off-screen native-menu driver ops (Dalil #7)
+- `27bedec6` `builder-gem-neon-lrvf`: Per-row heights in `ui.textView` (Midad L7)
+- `2be03ed9`: Spec 022 approval (W1–W3, W5, D1–D6) + Neon/WinUI 3 post-slice-5 spike note
+- `f143b8e1`: Spec 020 Q1/Q2 + accepted T35 AX diffs (4 Low diffs per `ask-202612281324-6jii.md`)
+- `fd8f2d4a` `builder-gpt-gir1`: Fluent 2 comparison prototype (`prototypes/fluent2-demo/`)
+- `3770bd45` `builder-gem-neon-i3d2`: Re-scoped `docs/specs/024-mac-look/024-spec.md` (Decision 023, macOS 26 flat fills, opt-in sidebar material, destructive red `#C42B2B` / `#FF383C`)
 
-## Merged this session
+## Parked branches (wrapped up early at ChatGPT 5h 6–7%, resets 04:53)
+- `worker/builder-gpt-kr1c` (`4a11066f`) — Dalil's **#3** (`GridColumn.hidePriority` + `GridWindow.frame` dirty invalidation; 5/5 tests pass). Needs: break-test, then `reviewer-gem-neon` re-review, then `land`.
+- `worker/builder-gpt-3p9p` — Midad's **90° turned text** (`label`/`button` `turn: .clockwise | .counterclockwise`; 4/4 tests + `bayan check .` + Swift demo typecheck + break-test pass). Needs: resume to finish cleanly, then cross-model review, then `land`.
 
-- `builder-gpt-156a` → `42ca5758` (AppKit showcase text alignment & native tab snapshots; `reviewer-gem-neon-teuf` pass).
-- `builder-gpt-bo7a` → `1cc193c1` (AppKit controls prototype in `prototypes/native-controls/` + minimal kit hooks;
-  `reviewer-gem-neon-ng1c` pass; 2 minor prototype nits left: clear `target`/`delegate` before `CFRelease`, wrap
-  `probeKeyboard` in autorelease pool).
-- `lead-gpt-i3tp` → `fd119d7c` (`feat/mac-controls-look` merge + off-screen macOS control state matrix + field focus
-  ring fix; L043 passed 13/13 → law gate 36/36; `reviewer-gem-neon-9yaq` pass).
-- Direct fix → `d78fd802` (`NativeHost.grab` ignores other windows' mouse-downs; Dalil V9 ask moved to Done on board;
-  124/124 tests pass, break-tested).
+## Owner decisions settled (2026-12-28)
+- Open/Save panel ownership: Dalil owns file listing/safety/naming; Lawh provides modal/sheet host + primitives (posted on `coordination.md`).
+- Destructive red contrast: `#C42B2B` text/icons (AA >= 4.5:1), `#FF383C` large fills only.
+- Sidebars: opt-in translucent material.
+- Windows: slices 1–5 approved on `wlt1` (`agent`); post-slice-5 spike comparing Win32 common controls vs. WinUI 3 Islands; W3 asked Bayān on board.
 
 ## Next
-
-1. Fluent 2 demo, before any commitment (owner): drawn Fluent 2 theme side by side with today's look, and mixed in one
-   window with real OS controls (uses `prototypes/native-controls/` from `bo7a`).
-2. Dalil board asks: searchable `popUpMenu` native menu (**blocking G5**), driver op for native menus (off-screen).
-3. Backlog "Owner's review, 2026-12-28" in `work/todo.md`; Harf L9, L10; Midad asks (90° text, L7 per-row height).
-
-## Open with owner
-
-- `work/digest/2026-12-28-macos-look-ready.md` (Q1 live look check, Q2 sidebar translucent material default); older
-  digests `2026-12-27-*` (asks, Windows W1-W5).
-- `docs/research/Screenshot 2026-12-27 at 10.02.12 PM.png` (untracked): accidental copy; original in
-  `~/Pictures/screenshots`.
-
-## Traps
-
-- Screen and input are the owner's: ask first. At most 4 jobs; `memguard run --` for heavy commands.
-- `export BAYAN=$PWD/tmp/bayan/bayan-0.5.8-macos-arm64/bayan`.
-- Review rule: `reviewer-gpt` shares the model of `*-gpt` workers; use `reviewer-gem-neon` (`asRequested: true`).
+1. After ChatGPT 5h reset (04:53): finish + review + land `builder-gpt-kr1c` (Dalil #3) and `builder-gpt-3p9p` (Midad 90° text).
+2. Next safe work: Spec 024 **S1** (`:window-inactive`, live accent, contrast check) or Windows **slice 1** spike on `wlt1` (`agent`).
+3. Leave owner's uncommitted `work/digest/*.md` edits untouched.
