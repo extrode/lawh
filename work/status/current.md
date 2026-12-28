@@ -5,8 +5,8 @@ The owner may restart the Mac: the 13:10 scheduled prompt dies with the session,
 
 ## Workers (resume by id; nothing lands without a review)
 
-- `lead-gpt-i3tp`: look-branch merge into dev + visual state checks. Was at its final gates; work uncommitted in
-  `~/.pi/workers/worktrees/lawh-lead-gpt-i3tp`. Don't discard it.
+- `lead-gpt-i3tp`: look-branch merge into dev + visual state checks. Hit the GPT limit at its final gates; partial work
+  is committed on `worker/lead-gpt-i3tp`, unreviewed, checks not confirmed.
 - `builder-gpt-bo7a`: move the spike demo to `prototypes/native-controls/`, fix Tab and ⌘Z/⌘C/⌘V. Hit the GPT limit
   before changing anything; earlier work is committed on its branch.
 - `builder-gpt-156a`: AppKit showcase text alignment (ours or AppKit's; snapshot must match live). Did nothing yet.
