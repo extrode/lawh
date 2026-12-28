@@ -1,0 +1,142 @@
+// Local NSEvents passed directly to the prototype; never posted. Redirect the AppKit text commands'
+// general pasteboard getter in this process only, then restore it before returning.
+import lawh.kit.platform
+import lawh.kit.ui.control
+
+comptime if Target.os is .macos {
+    extern c {
+        c_void* class_getClassMethod(c_void* cls, c_void* selector)
+        @cName("method_setImplementation") c_void* ncSwapBoard(c_void* method, (c_void*, c_void*) -> c_void* imp)
+        @cName("method_setImplementation") c_void* ncRestoreBoard(c_void* method, c_void* imp)
+    }
+}
+
+@exportC("lawh_nc_private_board") c_void* privateBoard(c_void* cls, c_void* cmd) {
+    comptime if Target.os is .macos {
+        unsafe because "the probe retains the board for as long as the replacement is installed" {
+            return objc_getAssociatedObject(cls, sel_registerName(c"lawhProbeBoard")) ?? panic("missing probe pasteboard")
+        }
+    } else {
+        panic("AppKit only")
+    }
+}
+
+i64 probeKey(i64 window, with string chars, by u64 flags, as u16 code) {
+    comptime if Target.os is .macos {
+        unsafe because "the window and strings are alive for NSEvent initialization" {
+            let str = bitcast<c_void*>(nativeString(chars))
+            defer CFRelease(str)
+            let number = sendForLong(bitcast<c_void*>(window), sel_registerName(c"windowNumber"))
+            let e = sendKeyEvent(objc_getClass(c"NSEvent"), sel_registerName(c"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:"), c_ulong(10), CGPoint { x: 0.0, y: 0.0 }, flags: c_ulong(flags), time: c_double(0.0), window: number, ctx: null, characters: str, plain: str, repeat: false, code: c_ushort(code)) ?? panic("no probe NSEvent")
+            return bitcast<i64>(e)
+        }
+    } else {
+        return 0
+    }
+}
+
+bool probeRoute(ref NativeControlsSpike spike, with i64 event) {
+    comptime if Target.os is .macos {
+        unsafe because "the probe uses the registered selector and only its own window" {
+            let w = bitcast<c_void*>(spike.window)
+            let target = objc_getAssociatedObject(w, sel_registerName(c"lawhNativeEventTarget")) ?? return false
+            return sendBoolObjObj(target, sel_registerName(c"lawhHandleEvent:inWindow:"), bitcast<c_void*>(event), w)
+        }
+    } else {
+        return false
+    }
+}
+
+bool probeTab(ref Ui ui, with ref NativeControlsSpike spike, for ref DemoNodes nodes, by bool back) uses alloc, console {
+    let count = nodes.stops.length
+    let event = probeKey(spike.window, with: back ? "\u{19}" : "\t", by: back ? ncShift : 0, as: 48)
+    let translated = Native.keyEvent(NativeKey { code: 48, shift: back }) ?? return false
+    for i in 0..count {
+        let expected = back ? count - 1 - i : i
+        if probeRoute(ref spike, with: event) || !handleMixedTab(translated, through: ref ui, with: ref spike, for: ref nodes) ||
+            focusedStop(ref ui, with: ref spike, for: ref nodes) != expected {
+            print($"mixed tab mismatch: back={back}, expected={expected}, got={focusedStop(ref ui, with: ref spike, for: ref nodes)}")
+            return false
+        }
+    }
+    // Cycle across the end as well, then reset for the opposite direction.
+    let wrapped = !probeRoute(ref spike, with: event) && handleMixedTab(translated, through: ref ui, with: ref spike, for: ref nodes) &&
+        focusedStop(ref ui, with: ref spike, for: ref nodes) == (back ? count - 1 : 0)
+    let _ = spike.takeFocus(0)
+    ui.unfocus()
+    return wrapped
+}
+
+bool probeEditing(ref NativeControlsSpike spike, for i64 tag) uses alloc, console {
+    comptime if Target.os is .macos {
+        unsafe because "only this probe's editor and private board are used; the getter is restored before cleanup" {
+            let cls = objc_getClass(c"NSPasteboard")
+            let board = send0(cls, sel_registerName(c"pasteboardWithUniqueName"))
+            defer call0(board, sel_registerName(c"releaseGlobally"))
+            let boardKey = sel_registerName(c"lawhProbeBoard")
+            objc_setAssociatedObject(cls, boardKey, board, c_ulong(associationRetain))
+            defer objc_setAssociatedObject(cls, boardKey, null, c_ulong(associationRetain))
+            let getter = sel_registerName(c"generalPasteboard")
+            let method = class_getClassMethod(cls, getter)
+            let old = ncSwapBoard(method, privateBoard)
+            defer { let _ = ncRestoreBoard(method, old) }
+            return false if send0(cls, getter) != board
+            let view = bitcast<c_void*>(ncControlView(ref spike, as: tag))
+            let window = bitcast<c_void*>(spike.window)
+            let saved = bitcast<c_void*>(nativeString(ncText(bitcast<i64>(view), for: c"stringValue")))
+            defer CFRelease(saved)
+            defer {
+                let _ = spike.takeFocus(0)
+                callObj(view, sel_registerName(c"setStringValue:"), saved)
+            }
+            let base = bitcast<c_void*>(nativeString("local baseline"))
+            defer CFRelease(base)
+            let changed = bitcast<c_void*>(nativeString("local edited"))
+            defer CFRelease(changed)
+            callObj(view, sel_registerName(c"setStringValue:"), base)
+            return false if !spike.takeFocus(tag)
+            let editor = sendMaybe(view, sel_registerName(c"currentEditor")) ?? return false
+            let editorId = bitcast<i64>(editor)
+            callObj(editor, sel_registerName(c"selectAll:"), null)
+            callObj(editor, sel_registerName(c"insertText:"), changed)
+            let z = probeKey(spike.window, with: "z", by: ncCommand, as: 6)
+            let bare = sendBoolObj(window, sel_registerName(c"performKeyEquivalent:"), bitcast<c_void*>(z))
+            let unchanged = ncText(editorId, for: c"string") == "local edited"
+            let undo = probeRoute(ref spike, with: z) && ncText(editorId, for: c"string") == "local baseline"
+            let redo = probeRoute(ref spike, with: probeKey(spike.window, with: "Z", by: ncCommand | ncShift, as: 6)) && ncText(editorId, for: c"string") == "local edited"
+            let all = probeRoute(ref spike, with: probeKey(spike.window, with: "a", by: ncCommand, as: 0)) && u64(ncRange(editor, sel_registerName(c"selectedRange")).length) == 12
+            let type = bitcast<c_void*>(nativeString("public.utf8-plain-text"))
+            defer CFRelease(type)
+            let copied = probeRoute(ref spike, with: probeKey(spike.window, with: "c", by: ncCommand, as: 8))
+            let copy = copied && ncBoardText(bitcast<i64>(board), as: bitcast<i64>(type)) == "local edited"
+            call0(board, sel_registerName(c"clearContents"))
+            let cut = probeRoute(ref spike, with: probeKey(spike.window, with: "x", by: ncCommand, as: 7)) &&
+                ncText(editorId, for: c"string") == "" && ncBoardText(bitcast<i64>(board), as: bitcast<i64>(type)) == "local edited"
+            let paste = probeRoute(ref spike, with: probeKey(spike.window, with: "v", by: ncCommand, as: 9)) && ncText(editorId, for: c"string") == "local edited"
+            print($"edit keys kind={tag}: bare undo={bare}, unchanged={unchanged}, undo={undo}, redo={redo}, select={all}, copy={copy}, cut={cut}, paste={paste}")
+            return !bare && unchanged && undo && redo && all && copy && cut && paste
+        }
+    } else {
+        return false
+    }
+}
+
+string ncBoardText(i64 board, as i64 type) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the probe board and pasteboard type are live" {
+            let text = sendForObj(bitcast<c_void*>(board), sel_registerName(c"stringForType:"), bitcast<c_void*>(type)) ?? return ""
+            return nativeText(bitcast<i64>(text))
+        }
+    } else {
+        return ""
+    }
+}
+
+bool probeKeyboard(ref Ui ui, with ref NativeControlsSpike spike, for ref DemoNodes nodes) uses alloc, console {
+    let next = probeTab(ref ui, with: ref spike, for: ref nodes, by: false)
+    let prior = probeTab(ref ui, with: ref spike, for: ref nodes, by: true)
+    print($"mixed tab: forward={next}, backward={prior}, stops={nodes.stops.length}")
+    let text = probeEditing(ref spike, for: ncTextField)
+    let search = probeEditing(ref spike, for: ncSearchField)
+    return next && prior && text && search
+}
