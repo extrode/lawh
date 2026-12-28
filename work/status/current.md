@@ -13,9 +13,16 @@
 - `fd8f2d4a` `builder-gpt-gir1`: Fluent 2 comparison prototype (`prototypes/fluent2-demo/`)
 - `3770bd45` `builder-gem-neon-i3d2`: Re-scoped `docs/specs/024-mac-look/024-spec.md` (Decision 023, macOS 26 flat fills, opt-in sidebar material, destructive red `#C42B2B` / `#FF383C`)
 
-## Parked branches (wrapped up early at ChatGPT 5h 6–7%, resets 04:53)
-- `worker/builder-gpt-kr1c` (`4a11066f`) — Dalil's **#3** (`GridColumn.hidePriority` + `GridWindow.frame` dirty invalidation; 5/5 tests pass). Needs: break-test, then `reviewer-gem-neon` re-review, then `land`.
-- `worker/builder-gpt-3p9p` — Midad's **90° turned text** (`label`/`button` `turn: .clockwise | .counterclockwise`; 4/4 tests + `bayan check .` + Swift demo typecheck + break-test pass). Needs: resume to finish cleanly, then cross-model review, then `land`.
+- `028f79ed` `builder-gem-neon-d1q0`: `:window-inactive` state propagation and HC accent hues + `css-emit` flagSens check
+- `d153a98c` `builder-gem-neon-2t8a`: Dalil #3 responsive grid columns (`GridColumn.hidePriority` + `window.dirty` invalidation; reviewed pass by `reviewer-ol-dspro-j964`)
+- `b0c17137` `builder-gem-neon-v1it`: Midad 90° turned text (`label`/`button` `turn: .clockwise | .counterclockwise`; reviewed pass by `reviewer-ol-dspro-ylf3`)
+
+## Follow-ups & notes
+- Pre-existing on `028f79ed`: 12 failures in `look-goldens.test.byn` and `look-states.test.byn` (stale goldens / host color profile; confirmed on base before merging `d153a98c` and `b0c17137`).
+- Minor follow-ups from `reviewer-ol-dspro-ylf3` (non-blocking):
+  - `src/kit/ui/testkit/ui.byn:218-220`: turned-glyph box uses heuristic offsets (`cw ? 2.0 : -8.0`, depth `6.0`).
+  - `tests/control-turned-text.test.byn:165-177`: CoreText test checks verticality (`h > w`), not cw vs ccw direction.
+- Parked `worker/builder-gpt-kr1c` and `worker/builder-gpt-3p9p` are superseded by `d153a98c` and `b0c17137`.
 
 ## Owner decisions settled (2026-12-28)
 - Open/Save panel ownership: Dalil owns file listing/safety/naming; Lawh provides modal/sheet host + primitives (posted on `coordination.md`).
@@ -24,6 +31,6 @@
 - Windows: slices 1–5 approved on `wlt1` (`agent`); post-slice-5 spike comparing Win32 common controls vs. WinUI 3 Islands; W3 asked Bayān on board.
 
 ## Next
-1. After ChatGPT 5h reset (04:53): finish + review + land `builder-gpt-kr1c` (Dalil #3) and `builder-gpt-3p9p` (Midad 90° text).
-2. Next safe work: Spec 024 **S1** (`:window-inactive`, live accent, contrast check) or Windows **slice 1** spike on `wlt1` (`agent`).
+1. Spec 024 **S1** remaining (live `NSColor.controlAccentColor` in `kit.ui.style`) or **S2** (demand-driven `AnimClock`, `prefers-reduced-motion`, overlay scrollbars) or Windows **slice 1** spike on `wlt1` (`agent`).
+2. Investigate/refresh the 12 pre-existing `look-goldens`/`look-states` failures (likely stale after `:window-inactive`/`macos.css` or color profile).
 3. Leave owner's uncommitted `work/digest/*.md` edits untouched.
