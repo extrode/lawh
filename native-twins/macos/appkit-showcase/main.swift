@@ -98,6 +98,7 @@ final class Showcase: NSObject, NSApplicationDelegate, NSOutlineViewDataSource, 
                   detail.documentView?.frame.height ?? 0 >= list.frame.height else {
                 throw SnapshotError("invalid live shell layout for \(page.id): list \(String(describing: currentList?.frame)), detail \(detail.frame), sidebar \(tree.numberOfRows) rows")
             }
+            try checkControlAlignment(in: list)
         }
         state.query = "NSSearchField"; reloadSidebar(); showPage()
         guard tree.numberOfRows == 2, (currentList as? NSStackView)?.arrangedSubviews.count == 1,

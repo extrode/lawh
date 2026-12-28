@@ -9,11 +9,11 @@ let buttonsPage = Page("buttons", "Buttons & Toggles", [
         let delete = bezel("Delete", .push); delete.hasDestructiveAction = true
         let tint = bezel("Tinted", .push); tint.bezelColor = .systemPurple
         var extras: [NSView] = [primary, delete, tint]
-        if #available(macOS 26, *) { extras.append(bezel(c.isSnapshot ? "Glass (live)" : "Glass", c.isSnapshot ? .push : .glass)) }
+        if #available(macOS 26, *) { extras.append(bezel("Glass", c.isSnapshot ? .push : .glass)) }
         return stack([
             stack([bezel("Push", .push), bezel("Rounded", .rounded), bezel("Flexible", .flexiblePush),
-                   bezel("Accessory", .accessoryBar), bezel("Action", .accessoryBarAction), bezel("12", .badge)]),
-            stack(extras),
+                   bezel("Accessory", .accessoryBar), bezel("Action", .accessoryBarAction), bezel("12", .badge)], alignment: .firstBaseline),
+            stack(extras, alignment: .firstBaseline),
             label("Use Size in the toolbar to compare Mini through Extra Large.", size: 11, color: .secondaryLabelColor)
         ], .vertical)
     },

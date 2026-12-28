@@ -21,6 +21,33 @@ func checkOffscreenColorPanelReset() throws {
     guard changes == 1 else { throw SnapshotError("shared color panel kept its action after reset") }
 }
 
+// Check the actual layout in both the live shell and the image-only page.
+func checkControlAlignment(in view: NSView) throws {
+    if let row = view as? NSStackView, row.orientation == .horizontal {
+        let samples = row.arrangedSubviews.compactMap { $0 as? CaptionedSample }
+        let baselines = samples.map { sample in
+            let caption = sample.caption
+            let rect = row.convert(caption.alignmentRect(forFrame: caption.frame), from: sample)
+            return row.isFlipped ? rect.minY + caption.firstBaselineOffsetFromTop
+                                 : rect.maxY - caption.firstBaselineOffsetFromTop
+        }
+        if let first = baselines.first, baselines.contains(where: { abs($0 - first) > 0.5 }) {
+            throw SnapshotError("misaligned captions: \(samples.map { $0.caption.stringValue })")
+        }
+    }
+    if let picker = view as? NSDatePicker, picker.datePickerStyle != .clockAndCalendar {
+        let native = NSDatePicker()
+        native.datePickerStyle = picker.datePickerStyle; native.datePickerElements = picker.datePickerElements
+        native.dateValue = picker.dateValue; native.controlSize = picker.controlSize
+        let size = native.intrinsicContentSize
+        let rect = picker.alignmentRect(forFrame: picker.frame)
+        guard rect.width >= size.width + 8, abs(rect.height - size.height) <= 0.5 else {
+            throw SnapshotError("date picker needs horizontal padding at native height: \(rect.size), native \(size)")
+        }
+    }
+    for child in view.subviews { try checkControlAlignment(in: child) }
+}
+
 // The window is never ordered, activated, moved to a display, or read by a screen capture API.
 func snapshots(to directory: URL) throws {
     let width: CGFloat = 900, inset: CGFloat = 20
@@ -34,7 +61,10 @@ func snapshots(to directory: URL) throws {
                 let context = DemoContext(isSnapshot: true); defer { context.reset() }
                 let root = Canvas(frame: NSRect(x: 0, y: 0, width: width, height: 640))
                 let window = NSWindow(contentRect: root.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-                window.isReleasedWhenClosed = false; window.contentView = root; root.wantsLayer = true
+                window.isReleasedWhenClosed = false; window.contentView = root
+                // Layer-backed scroll views and rulers can be blank in an unordered window
+                // unless the ancestor is layer-backed and the layer tree is flushed before caching.
+                root.wantsLayer = true
                 window.appearance = NSAppearance(named: appearance)
                 var outcome: Result<Void, Error> = .success(())
                 window.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -48,6 +78,7 @@ func snapshots(to directory: URL) throws {
                         window.setContentSize(NSSize(width: width, height: height))
                         pin(content, in: root, inset: inset)
                         root.layoutSubtreeIfNeeded(); context.afterLayout.forEach { $0() }
+                        try checkControlAlignment(in: cards)
                         let bg = NSColor.windowBackgroundColor
                         root.layer?.backgroundColor = bg.cgColor
                         // Flush on-demand view layout for collections, field cells, and hosting views.
@@ -70,9 +101,8 @@ func snapshots(to directory: URL) throws {
                             layer.displayIfNeeded(); layer.sublayers?.forEach(redraw)
                         }
                         if let layer = root.layer { redraw(layer) }
-                        graphics.cgContext.translateBy(x: 0, y: root.bounds.height)
-                        graphics.cgContext.scaleBy(x: 1, y: -1)
-                        root.layer?.render(in: graphics.cgContext)
+                        // Ask AppKit to capture its view drawing, not the layer tree's approximation.
+                        root.cacheDisplay(in: root.bounds, to: bitmap)
                         // Some native materials clear alpha while drawing. Fill those holes only, without touching content.
                         graphics.cgContext.setBlendMode(.destinationOver)
                         graphics.cgContext.setFillColor(bg.cgColor)

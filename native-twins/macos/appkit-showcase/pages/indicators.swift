@@ -2,17 +2,15 @@ import AppKit
 
 let indicatorsPage = Page("indicators", "Sliders, Steppers & Indicators", [
     ControlSpec("Slider", "NSSlider", "Adjust a continuous range, or add tick marks for discrete values.") { c in
-        func slider(_ title: String, _ w: CGFloat, _ h: CGFloat, ticks: Int = 0, circular: Bool = false) -> NSView {
+        func slider(_ title: String, length: CGFloat? = nil, vertical: Bool = false, ticks: Int = 0, circular: Bool = false) -> NSView {
             let s = NSSlider(value: 0.65, minValue: 0, maxValue: 1, target: nil, action: nil)
-            s.frame.size = NSSize(width: w, height: h)
-            s.isVertical = h > w
-
+            s.isVertical = vertical
             if circular { s.sliderType = .circular }
             s.numberOfTickMarks = ticks; s.allowsTickMarkValuesOnly = ticks > 0; s.isContinuous = true
-            return sample(title, sized(c.wire(s, "Slider · \(title)"), w, h))
+            return sample(title, sized(c.wire(s, "Slider · \(title)"), vertical ? nil : length, vertical ? length : nil))
         }
-        return stack([stack([slider("Linear", 200, 31), slider("Discrete", 200, 40, ticks: 6)], spacing: 20),
-                      stack([slider("Vertical", 35, 92), slider("Circular", 58, 58, circular: true)], spacing: 24)], .vertical)
+        return stack([stack([slider("Linear", length: 200), slider("Discrete", length: 200, ticks: 6)], spacing: 20),
+                      stack([slider("Vertical", length: 92, vertical: true), slider("Circular", circular: true)], spacing: 24)], .vertical)
     },
     ControlSpec("Stepper", "NSStepper", "Increment or decrement a precise value without typing.") { c in
         let step = NSStepper(); step.minValue = 0; step.maxValue = 100; step.integerValue = 42
@@ -25,19 +23,19 @@ let indicatorsPage = Page("indicators", "Sliders, Steppers & Indicators", [
         stack([false, true].map { indeterminate in
             let p = NSProgressIndicator(); p.style = .bar; p.isIndeterminate = indeterminate
             p.doubleValue = 64; if indeterminate { p.startAnimation(nil) }
-            return sample(indeterminate ? "Indeterminate" : "Determinate · 64%", sized(p, 230, 25))
+            return sample(indeterminate ? "Indeterminate" : "Determinate · 64%", sized(p, 230))
         }, spacing: 22)
     },
     ControlSpec("Spinner", "NSProgressIndicator", "Indicate activity where there is little space.", .yes("progress.byn")) { _ in
         let view = NSProgressIndicator(); view.style = .spinning; view.startAnimation(nil)
-        return sample("Indeterminate · Size is set in the toolbar", sized(view, 44, 44))
+        return sample("Indeterminate · Size is set in the toolbar", view)
     },
     ControlSpec("Level Indicator", "NSLevelIndicator", "Show capacity, rating, or relevance. Thresholds distinguish warning and critical levels.") { c in
         let variants: [(String, NSLevelIndicator.Style, Double)] = [("Continuous capacity", .continuousCapacity, 3), ("Discrete capacity", .discreteCapacity, 5), ("Rating", .rating, 4), ("Relevancy", .relevancy, 2)]
         let demos = variants.map { title, style, value in
             let control = NSLevelIndicator(); control.levelIndicatorStyle = style; control.maxValue = 5
             control.warningValue = 3; control.criticalValue = 4; control.doubleValue = value; control.isEditable = style == .rating
-            return sample(title, sized(c.wire(control, title), 195, 24))
+            return sample(title, sized(c.wire(control, title), 195))
         }
         return stack([stack(Array(demos[0...1]), spacing: 24), stack(Array(demos[2...3]), spacing: 24)], .vertical)
     },

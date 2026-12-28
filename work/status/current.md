@@ -1,30 +1,30 @@
 # Current Task
 
-Unattended run toward the next version. Claude workers only (`asRequested`); Neon reviews, else Claude `reviewer`.
-Digests in `work/digest/`. 0.4.1 is released; `dev` holds unreleased work.
+OS controls plus a drawn theme (decision 023). Claude 7-day window nearly out on 2026-12-28; resume after Thu 18:00.
+The owner asked for no new scheduled prompts.
 
-## State (2026-12-28)
+## Workers (all stopped, none merged; resume by id; each needs a review before `land`)
 
-- On `dev`: Midad memory fixes, Harf scroll bar fix, Harf L5/L12/L13/L17/L24, text view looks (Midad L3). Full checks
-  passed on each branch before its merge.
-- `feat/mac-controls-look` (`.worktrees/look`): checks passed with `dev` as of `1a03c90b`; not merged, waiting for the
-  owner to judge live apps (`work/digest/2026-12-28-macos-look-ready.md`).
+- `builder-gpt-156a`: READY, commit `211c346362` (showcase text alignment).
+- `builder-gpt-bo7a`: READY, commit `30d8866d45` (prototype in `prototypes/native-controls/`, touches the kit).
+- `lead-gpt-i3tp`: look branch merged on its own branch only; seven gates pass, law gate 35/36 (rerun the timed-out
+  L043 test). Then review.
 
 ## Next
 
-1. Owner's answer on the digest. Then merge `dev` into the look branch (text view looks came in after its checks;
-   expect conflicts in `ui.byn`, `shape.byn`), run `tmp/full-checks.sh .worktrees/look`, merge.
-2. Harf L9, L10, design `docs/research/harf-asks-design.md`; adoptable controls
-   `docs/research/adoptable-controls-2026-12-27.md`; Markdown L7.
-3. Release once the look work is in.
+1. Review and land `156a`, `bo7a`; finish L043 on `i3tp`, review, land.
+2. Fluent 2 demo, before any commitment (owner): drawn Fluent 2 theme side by side with today's look, and mixed in one
+   window with real OS controls. Needs the prototype from `bo7a`.
+3. Then the backlog "Owner's review, 2026-12-28" in `work/todo.md`; Harf L9, L10.
 
 ## Open with owner
 
-Digests `2026-12-28-macos-look-ready.md` (Q1, Q2), `2026-12-27-asks-on-dev.md` (Q2-Q3, Q5-Q7) and `-windows-plan.md`
-(W1-W5; no Windows build until W1). Owner is at the machine: ask before screen or input use.
+- Look branch merge (`work/digest/2026-12-28-macos-look-ready.md`); older digests `2026-12-27-*` (asks, Windows W1-W5).
+- New ask on the board, dalil -> lawh: `NativeHost.grab` and events of another window. Not looked at.
+- `docs/research/Screenshot 2026-12-27 at 10.02.12 PM.png` (untracked): copied there by accident at 09:10 while in
+  Dalil; original is in `~/Pictures/screenshots`. Dalil bug or a keypress: not known.
 
 ## Traps
 
-- Claude's weekly allowance was at 6% on 2026-12-28: avoid new workers where possible.
-- Neon `neon-think1` fails (ProcessSingleton); use a `reviewer` worker.
-- At most 4 jobs; `memguard run --` for heavy commands; `export BAYAN=$PWD/tmp/bayan/bayan-0.5.8-macos-arm64/bayan`.
+- Screen and input are the owner's: ask first. At most 4 jobs; `memguard run --` for heavy commands.
+- `export BAYAN=$PWD/tmp/bayan/bayan-0.5.8-macos-arm64/bayan`. Neon `neon_code` can run only its verify command.
