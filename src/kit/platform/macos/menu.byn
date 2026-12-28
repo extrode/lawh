@@ -8,6 +8,7 @@
 
 import kit.platform
 import kit.ui.text
+import std.json
 
 comptime if Target.os is .macos {
     @link(framework: "AppKit")
@@ -19,6 +20,8 @@ comptime if Target.os is .macos {
         @cName("objc_msgSend") bool menuTitleContains(c_void* title, c_void* selector, c_void* query)
         @cName("objc_msgSend") c_void*? menuImageMake(c_void* receiver, c_void* selector, c_void* image, CGSize size)
         @cName("objc_msgSend") bool menuPop(c_void* receiver, c_void* selector, c_void*? item, CGPoint at, c_void* view)
+        @cName("objc_msgSend") c_void*? menuTargetForAction(c_void* app, c_void* selector, c_void* action, c_void*? target, c_void*? sender)
+        @cName("objc_msgSend") bool menuSendAction(c_void* app, c_void* selector, c_void* action, c_void*? target, c_void*? sender)
     }
 
     @link(framework: "CoreGraphics")
@@ -114,8 +117,8 @@ i64 menuTargetMake() uses alloc {
             var found = objc_lookUpClass(c"LawhMenuTarget")
             if found is null {
                 let made = objc_allocateClassPair(objc_getClass(c"NSObject"), c"LawhMenuTarget", c_size(0)) ?? panic("kit.platform: no menu target class")
-                var ok = addMenuPick(made, sel_registerName(c"lawhMenuPick:"), menuPick, c"v@:@")
-                ok = ok && addMenuValidate(made, sel_registerName(c"validateMenuItem:"), menuValidate, c"B@:@")
+                var ok = addMenuPick(made, sel_registerName(c"lawhMenuPick:"), menuPickCallback, c"v@:@")
+                ok = ok && addMenuValidate(made, sel_registerName(c"validateMenuItem:"), menuValidateCallback, c"B@:@")
                 ok = ok && addMenuPick(made, sel_registerName(c"lawhMenuSearch:"), menuSearch, c"v@:@")
                 panic("kit.platform: class_addMethod refused a menu method") if !ok
                 objc_registerClassPair(made)
@@ -560,7 +563,7 @@ comptime if Target.os is .macos {
 }
 
 /// `lawhMenuPick:`: queues `menu <command>` for `poll`, the command the sender item names.
-@exportC("lawh_menu_pick") void menuPick(c_void* self, c_void* cmd, c_void*? sender) uses alloc {
+@exportC("lawh_menu_pick") void menuPickCallback(c_void* self, c_void* cmd, c_void*? sender) uses alloc {
     comptime if Target.os is .macos {
         unsafe because "self and sender are the live objects of this call" {
             let item = sender ?? return
@@ -573,7 +576,7 @@ comptime if Target.os is .macos {
 }
 
 /// `validateMenuItem:`: the item's command was enabled when last synced (its tag).
-@exportC("lawh_menu_validate") bool menuValidate(c_void* self, c_void* cmd, c_void*? item) {
+@exportC("lawh_menu_validate") bool menuValidateCallback(c_void* self, c_void* cmd, c_void*? item) {
     comptime if Target.os is .macos {
         unsafe because "item is the live NSMenuItem of this call" {
             let it = item ?? return false
@@ -581,5 +584,330 @@ comptime if Target.os is .macos {
         }
     } else {
         panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// One inspected item of an `NSMenu`, with its submenu's items nested in `children`.
+public struct unique MenuItemSnapshot {
+    public string title = ""
+    public string command = ""
+    public bool enabled = false
+    public bool ticked = false
+    public bool hidden = false
+    public bool separator = false
+    public List<MenuItemSnapshot> children
+
+    public static MenuItemSnapshot make() uses alloc => MenuItemSnapshot { children: List<MenuItemSnapshot>() }
+}
+
+/// The validated state of a resolved `NSMenuItem`.
+public struct MenuValidation {
+    public bool found = false
+    public bool enabled = false
+    public bool ticked = false
+    public string title = ""
+    public string command = ""
+}
+
+struct MenuResolved {
+    bool found = false
+    i64 parent = 0
+    i64 item = 0
+}
+
+comptime if Target.os is .macos {
+    /// The string command stored in `item.representedObject`, or "" when absent or not an NSString.
+    string menuItemCommand(i64 itemHandle) uses alloc {
+        unsafe because "item is a live NSMenuItem; representedObject lives as long as item" {
+            let item = bitcast<c_void*>(itemHandle)
+            let rep = sendMaybe(item, sel_registerName(c"representedObject")) ?? return ""
+            let nsString = objc_getClass(c"NSString")
+            return "" if !sendBoolObj(rep, sel_registerName(c"isKindOfClass:"), nsString)
+            return nativeText(bitcast<i64>(rep))
+        }
+    }
+
+    /// Whether `item` in `menu` is enabled after invoking `validateMenuItem:` on its resolved target,
+    /// matching AppKit's menu validation without opening the menu or activating the app.
+    bool menuItemEnabled(i64 menuHandle, for i64 itemHandle) {
+        unsafe because "menu and item are live AppKit objects of the caller" {
+            let menu = bitcast<c_void*>(menuHandle)
+            let item = bitcast<c_void*>(itemHandle)
+            return false if sendForBool(item, sel_registerName(c"isSeparatorItem"))
+            if sendMaybe(item, sel_registerName(c"submenu")) is not null {
+                return sendForBool(item, sel_registerName(c"isEnabled"))
+            }
+            let action = sendMaybe(item, sel_registerName(c"action"))
+            if action is null {
+                return !sendForBool(menu, sel_registerName(c"autoenablesItems")) && sendForBool(item, sel_registerName(c"isEnabled"))
+            }
+            var target = sendMaybe(item, sel_registerName(c"target"))
+            if target is null {
+                let app = send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication"))
+                target = menuTargetForAction(app, sel_registerName(c"targetForAction:to:from:"), action, null, item)
+            }
+            if let t = target {
+                if sendBoolObj(t, sel_registerName(c"respondsToSelector:"), sel_registerName(c"validateMenuItem:")) {
+                    return sendBoolObj(t, sel_registerName(c"validateMenuItem:"), item)
+                }
+                if sendBoolObj(t, sel_registerName(c"respondsToSelector:"), action) {
+                    return sendForBool(item, sel_registerName(c"isEnabled"))
+                }
+            }
+            return false
+        }
+    }
+
+    /// Walks `m`'s items recursively into `MenuItemSnapshot`s (depth-capped at 32).
+    List<MenuItemSnapshot> menuInspectItems(i64 menuHandle, at i64 depth) uses alloc {
+        var result = List<MenuItemSnapshot>()
+        return result if depth > 32
+        unsafe because "m is a live NSMenu; its items and submenus live as long as it" {
+            let m = bitcast<c_void*>(menuHandle)
+            let n = i64(sendForLong(m, sel_registerName(c"numberOfItems")))
+            for k in 0..n {
+                let item = menuItemAt(m, sel_registerName(c"itemAtIndex:"), c_long(k)) ?? continue
+                let itemHandle = bitcast<i64>(item)
+                var snap = MenuItemSnapshot.make()
+                snap.separator = sendForBool(item, sel_registerName(c"isSeparatorItem"))
+                snap.hidden = sendForBool(item, sel_registerName(c"isHidden"))
+                if !snap.separator {
+                    snap.title = nativeText(bitcast<i64>(send0(item, sel_registerName(c"title"))))
+                    snap.command = menuItemCommand(itemHandle)
+                    snap.ticked = i64(sendForLong(item, sel_registerName(c"state"))) != 0
+                }
+                snap.enabled = menuItemEnabled(menuHandle, for: itemHandle)
+                if let sub = sendMaybe(item, sel_registerName(c"submenu")) {
+                    snap.children = menuInspectItems(bitcast<i64>(sub), at: depth + 1)
+                }
+                result.append(move snap)
+            }
+        }
+        return result
+    }
+
+    /// Searches `m` and its submenus depth-first for an item whose `representedObject` equals `command`.
+    MenuResolved menuFindCommand(i64 menuHandle, for string command, at i64 depth) uses alloc {
+        return MenuResolved {} if depth > 32 || command == ""
+        unsafe because "m is a live NSMenu; its items and submenus live as long as it" {
+            let m = bitcast<c_void*>(menuHandle)
+            let n = i64(sendForLong(m, sel_registerName(c"numberOfItems")))
+            for k in 0..n {
+                let item = menuItemAt(m, sel_registerName(c"itemAtIndex:"), c_long(k)) ?? continue
+                continue if sendForBool(item, sel_registerName(c"isSeparatorItem"))
+                let itemHandle = bitcast<i64>(item)
+                if menuItemCommand(itemHandle) == command {
+                    return MenuResolved { found: true, parent: menuHandle, item: itemHandle }
+                }
+                if let sub = sendMaybe(item, sel_registerName(c"submenu")) {
+                    let hit = menuFindCommand(bitcast<i64>(sub), for: command, at: depth + 1)
+                    return hit if hit.found
+                }
+            }
+        }
+        return MenuResolved {}
+    }
+
+    /// Resolves an `NSMenuItem` in `menu` by title `path` (e.g. `["File", "Save"]`) or `command` id.
+    /// A single-element `path` that matches no top-level title also checks command ids.
+    MenuResolved menuResolveItem(i64 menu, at ReadOnlySpan<string> path, for string command) uses alloc {
+        return MenuResolved {} if menu == 0
+        if path.length > 0 {
+            unsafe because "menu is a live NSMenu; its items and submenus live as long as it" {
+                var cur = bitcast<c_void*>(menu)
+                var c_void*? matched = null
+                var ok = true
+                for step in 0..path.length {
+                    let wanted = path[step]
+                    let n = i64(sendForLong(cur, sel_registerName(c"numberOfItems")))
+                    var c_void*? hit = null
+                    for k in 0..n {
+                        let item = menuItemAt(cur, sel_registerName(c"itemAtIndex:"), c_long(k)) ?? continue
+                        continue if sendForBool(item, sel_registerName(c"isSeparatorItem"))
+                        let title = nativeText(bitcast<i64>(send0(item, sel_registerName(c"title"))))
+                        if title == wanted {
+                            hit = item
+                            break
+                        }
+                    }
+                    if let found = hit {
+                        if step + 1 < path.length {
+                            if let sub = sendMaybe(found, sel_registerName(c"submenu")) {
+                                cur = sub
+                            } else {
+                                ok = false
+                                break
+                            }
+                        } else {
+                            matched = found
+                        }
+                    } else {
+                        ok = false
+                        break
+                    }
+                }
+                if ok {
+                    if let item = matched {
+                        return MenuResolved { found: true, parent: bitcast<i64>(cur), item: bitcast<i64>(item) }
+                    }
+                }
+            }
+            if path.length == 1 && command == "" {
+                return menuFindCommand(menu, for: path[0], at: 0)
+            }
+            return MenuResolved {}
+        }
+        return menuFindCommand(menu, for: command, at: 0) if command != ""
+        return MenuResolved {}
+    }
+}
+
+/// Inspects `menu` (an `NSMenu` handle, or 0 for empty) without opening it or activating the app.
+/// Each item's `enabled` state is validated via its target's `validateMenuItem:`.
+public List<MenuItemSnapshot> menuInspect(i64 menu) uses alloc {
+    comptime if Target.os is .macos {
+        return List<MenuItemSnapshot>() if menu == 0
+        unsafe because "menu is a live NSMenu; the pool drains temporary autoreleased objects" {
+            let pool = objc_autoreleasePoolPush()
+            defer objc_autoreleasePoolPop(pool)
+            return menuInspectItems(menu, at: 0)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Validates the item at `path` (or `command`) in `menu` via its target's `validateMenuItem:`.
+public MenuValidation menuValidate(i64 menu, at ReadOnlySpan<string> path, string command = "") uses alloc {
+    comptime if Target.os is .macos {
+        return MenuValidation {} if menu == 0 || (path.length == 0 && command == "")
+        unsafe because "menu is a live NSMenu; the pool drains temporary autoreleased objects" {
+            let pool = objc_autoreleasePoolPush()
+            defer objc_autoreleasePoolPop(pool)
+            let resolved = menuResolveItem(menu, at: path, for: command)
+            return MenuValidation {} if !resolved.found
+            let item = bitcast<c_void*>(resolved.item)
+            return MenuValidation {
+                found: true,
+                enabled: menuItemEnabled(resolved.parent, for: resolved.item),
+                ticked: i64(sendForLong(item, sel_registerName(c"state"))) != 0,
+                title: nativeText(bitcast<i64>(send0(item, sel_registerName(c"title")))),
+                command: menuItemCommand(resolved.item)
+            }
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Resolves the item at `path` (or `command`) in `menu`, validates that it is enabled, and invokes its
+/// target/action directly without activating the app or popping up the menu. Returns null on success or
+/// an error message when the menu/item is missing, disabled, a separator, or has no action.
+public string? menuPick(i64 menu, at ReadOnlySpan<string> path, string command = "") uses alloc {
+    comptime if Target.os is .macos {
+        return "no menu" if menu == 0
+        return "empty menu path" if path.length == 0 && command == ""
+        unsafe because "menu is a live NSMenu; the pool drains temporary autoreleased objects" {
+            let pool = objc_autoreleasePoolPush()
+            defer objc_autoreleasePoolPop(pool)
+            let resolved = menuResolveItem(menu, at: path, for: command)
+            return "menu item not found" if !resolved.found
+            let item = bitcast<c_void*>(resolved.item)
+            return "menu item is a separator" if sendForBool(item, sel_registerName(c"isSeparatorItem"))
+            return "menu item is a submenu" if sendMaybe(item, sel_registerName(c"submenu")) is not null
+            return "menu item is disabled" if !menuItemEnabled(resolved.parent, for: resolved.item)
+            let action = sendMaybe(item, sel_registerName(c"action")) ?? return "menu item has no action"
+            let target = sendMaybe(item, sel_registerName(c"target"))
+            let app = send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication"))
+            let sent = menuSendAction(app, sel_registerName(c"sendAction:to:from:"), action, target, item)
+            return "menu action was not handled" if !sent
+            return null
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Converts a `MenuItemSnapshot` to a `JsonValue` for the driver channel.
+JsonValue menuSnapshotJson(MenuItemSnapshot s) uses alloc {
+    var ms = List<JsonMember>()
+    ms.append(JsonMember { key: "title", value: .text(value: s.title) })
+    ms.append(JsonMember { key: "command", value: .text(value: s.command) })
+    ms.append(JsonMember { key: "enabled", value: .flag(value: s.enabled) })
+    ms.append(JsonMember { key: "ticked", value: .flag(value: s.ticked) })
+    ms.append(JsonMember { key: "hidden", value: .flag(value: s.hidden) })
+    ms.append(JsonMember { key: "separator", value: .flag(value: s.separator) })
+    if s.children.length > 0 {
+        var kids = List<JsonValue>()
+        for c in s.children {
+            kids.append(menuSnapshotJson(c))
+        }
+        ms.append(JsonMember { key: "children", value: .list(items: move kids) })
+    }
+    return .object(members: move ms)
+}
+
+/// Single-line JSON array of `menuInspect(menu)` for the driver channel (`menu <json>`).
+string menuInspectJson(i64 menu) uses alloc {
+    let items = menuInspect(menu)
+    var list = List<JsonValue>()
+    for it in items {
+        list.append(menuSnapshotJson(it))
+    }
+    return Json.encode(.list(items: move list)) catch "[]"
+}
+
+/// Single-line JSON object of `MenuValidation` for the driver channel (`menu <json>`).
+string menuValidateJson(MenuValidation v) uses alloc {
+    var ms = List<JsonMember>()
+    ms.append(JsonMember { key: "found", value: .flag(value: v.found) })
+    ms.append(JsonMember { key: "enabled", value: .flag(value: v.enabled) })
+    ms.append(JsonMember { key: "ticked", value: .flag(value: v.ticked) })
+    ms.append(JsonMember { key: "title", value: .text(value: v.title) })
+    ms.append(JsonMember { key: "command", value: .text(value: v.command) })
+    return Json.encode(.object(members: move ms)) catch "{\"found\":false}"
+}
+
+struct unique MenuSelector {
+    bool ok = false
+    List<string> path
+    string command = ""
+    string error = ""
+
+    static MenuSelector failed(string why) uses alloc => MenuSelector { ok: false, path: List<string>(), error: why }
+}
+
+/// Parses a driver channel menu selector JSON object (`{"path":[...],"command":"..."}`).
+MenuSelector menuParseSelector(string json) uses alloc {
+    let parsed = Json.parse(json) catch return MenuSelector.failed("menu: invalid selector json")
+    let root = (move parsed).trustUnchecked() because "every member below is checked for its shape"
+    switch root {
+        case .object(let ms): {
+            var path = List<string>()
+            var command = ""
+            for m in ms {
+                if m.key == "path" {
+                    switch m.value {
+                        case .list(let items): {
+                            for it in items {
+                                switch it {
+                                    case .text(let s): path.append(s)
+                                    default: return MenuSelector.failed("menu: path must be strings")
+                                }
+                            }
+                        }
+                        default: return MenuSelector.failed("menu: path must be a list")
+                    }
+                } else if m.key == "command" {
+                    switch m.value {
+                        case .text(let s): command = s
+                        default: return MenuSelector.failed("menu: command must be a string")
+                    }
+                }
+            }
+            return MenuSelector.failed("menu: selector needs path or command") if path.length == 0 && command == ""
+            return MenuSelector { ok: true, path: move path, command: command }
+        }
+        default: return MenuSelector.failed("menu: selector must be a json object")
     }
 }

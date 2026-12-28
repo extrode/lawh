@@ -1,0 +1,181 @@
+/// Tests for Dalil's off-screen native menu driver operation: protocol round-trip, `ChannelAnswers` for `menu `
+/// answers, `DriverRequest.parse` for app-channel menu lines, and `Server`/`Client` menu inspect/validate/pick.
+import kit.driver
+import kit.platform
+
+Response menuTestLost() {
+    panic("driver-menu test: client transport failed")
+}
+
+Client<InProcess<FakeHost>> menuTestClient(List<string> lines) uses alloc {
+    var h = FakeHost.make()
+    for l in lines {
+        h.lines.append(l)
+    }
+    return Client<InProcess<FakeHost>>.over(InProcess<FakeHost>.over(move h, as: "fake"))
+}
+
+bool menuTestBadRequest(string line) uses alloc {
+    let _ = Request.parse(line) catch return true
+    return false
+}
+
+test "driver menu: Op.menu requests and responses round-trip cleanly" {
+    // Inspect (main & popup).
+    var inspectMain = Request.make(1, as: .menu)
+    inspectMain.action = "inspect"
+    let first = inspectMain.line()
+    let parsedMain = Request.parse(first) catch panic("inspect main did not parse")
+    assert parsedMain.op == .menu && parsedMain.action == "inspect" && parsedMain.menuTarget == "main"
+    assert parsedMain.line() == first
+
+    var inspectPopup = Request.make(2, as: .menu)
+    inspectPopup.action = "inspect"
+    inspectPopup.menuTarget = "popup"
+    let popupLine = inspectPopup.line()
+    let parsedPopup = Request.parse(popupLine) catch panic("inspect popup did not parse")
+    assert parsedPopup.menuTarget == "popup" && parsedPopup.line() == popupLine
+
+    // Validate by path (with spaces and Unicode).
+    var validateReq = Request.make(3, as: .menu)
+    validateReq.action = "validate"
+    validateReq.menuPath.append("File")
+    validateReq.menuPath.append("Save As…")
+    let valLine = validateReq.line()
+    let parsedVal = Request.parse(valLine) catch panic("validate did not parse")
+    assert parsedVal.action == "validate" && parsedVal.menuPath.length == 2 && parsedVal.menuPath[1] == "Save As…"
+    assert parsedVal.line() == valLine
+
+    // Pick by command id.
+    var pickReq = Request.make(4, as: .menu)
+    pickReq.action = "pick"
+    pickReq.menuTarget = "popup"
+    pickReq.command = "file.save"
+    let pickLine = pickReq.line()
+    let parsedPick = Request.parse(pickLine) catch panic("pick did not parse")
+    assert parsedPick.action == "pick" && parsedPick.menuTarget == "popup" && parsedPick.command == "file.save"
+    assert parsedPick.line() == pickLine
+
+    // Malformed Op.menu requests are refused.
+    for bad in [
+        "{\"v\":1,\"id\":5,\"op\":\"menu\",\"action\":\"open\"}",
+        "{\"v\":1,\"id\":5,\"op\":\"menu\",\"action\":\"inspect\",\"target\":\"tray\"}",
+        "{\"v\":1,\"id\":5,\"op\":\"menu\",\"action\":\"pick\"}",
+        "{\"v\":1,\"id\":5,\"op\":\"menu\",\"action\":\"validate\"}"
+    ] {
+        assert menuTestBadRequest(bad)
+    }
+
+    // Response with nested menu items round-trips.
+    var resp = Response.accept(1)
+    var file = MenuItem.make()
+    file.title = "File"
+    file.enabled = true
+    var save = MenuItem.make()
+    save.title = "Save"
+    save.command = "file.save"
+    save.enabled = true
+    var sep = MenuItem.make()
+    sep.separator = true
+    file.children.append(move save)
+    file.children.append(move sep)
+    resp.menu.append(move file)
+    let rLine = resp.line()
+    let rBack = Response.parse(rLine) catch panic("menu response did not parse")
+    assert rBack.ok && rBack.menu.length == 1
+    assert rBack.menu[0].title == "File" && rBack.menu[0].children.length == 2
+    assert rBack.menu[0].children[0].command == "file.save" && rBack.menu[0].children[1].separator
+    assert rBack.line() == rLine
+
+    // Response with single validated menuItem round-trips.
+    var vResp = Response.accept(3)
+    var item = MenuItem.make()
+    item.title = "Save"
+    item.command = "file.save"
+    item.enabled = true
+    item.ticked = true
+    vResp.menuItem = move item
+    let vLine = vResp.line()
+    let vBack = Response.parse(vLine) catch panic("menuItem response did not parse")
+    if let got = vBack.menuItem {
+        assert got.title == "Save" && got.enabled && got.ticked
+    } else {
+        panic("expected menuItem")
+    }
+    assert vBack.line() == vLine
+}
+
+test "driver menu: ChannelAnswers recognizes menu responses and drops stale ones" {
+    assert ChannelAnswers.isAnswer("menu []")
+    assert ChannelAnswers.isAnswer("menu {\"found\":true}")
+    assert !ChannelAnswers.isAnswer("idle 1 0")
+    assert !ChannelAnswers.isAnswer("menu")
+
+    var ca = ChannelAnswers {}
+    ca.wrote("menu inspect main")
+    ca.wrote("menu validate main {\"command\":\"file.save\"}")
+    // First answer belongs to the earlier timed-out request -> stale.
+    assert ca.stale("menu []")
+    // Second answer belongs to the latest request -> current.
+    assert !ca.stale("menu {\"found\":true,\"enabled\":true,\"ticked\":false,\"title\":\"Save\",\"command\":\"file.save\"}")
+}
+
+test "driver menu: DriverRequest.parse reads app-channel menu lines" {
+    let i1 = DriverRequest.parse("menu inspect")
+    assert i1.kind == .menu && i1.path == "inspect" && i1.region == "main"
+    let i2 = DriverRequest.parse("menu inspect popup")
+    assert i2.kind == .menu && i2.path == "inspect" && i2.region == "popup"
+    let v = DriverRequest.parse("menu validate main {\"path\":[\"File\",\"Save As…\"]}")
+    assert v.kind == .menu && v.path == "validate" && v.region == "main" && v.text == "{\"path\":[\"File\",\"Save As…\"]}"
+    let p = DriverRequest.parse("menu pick popup {\"command\":\"edit.copy\"}")
+    assert p.kind == .menu && p.path == "pick" && p.region == "popup" && p.text == "{\"command\":\"edit.copy\"}"
+    assert DriverChannel.menu("[]") == "menu []"
+
+    for bad in [
+        "menu",
+        "menu bogus",
+        "menu inspect tray",
+        "menu validate main",
+        "menu pick tray {\"command\":\"x\"}",
+        "menu inspect main\rquit"
+    ] {
+        assert DriverRequest.parse(bad).kind == .malformed
+    }
+}
+
+test "driver menu: Server and Client inspect, validate, and pick over the app channel" {
+    var c = menuTestClient([
+        "menu [{\"title\":\"File\",\"command\":\"\",\"enabled\":true,\"ticked\":false,\"hidden\":false,\"separator\":false,\"children\":[{\"title\":\"Save\",\"command\":\"file.save\",\"enabled\":true,\"ticked\":false,\"hidden\":false,\"separator\":false}]}]",
+        "menu {\"found\":true,\"enabled\":true,\"ticked\":true,\"title\":\"Auto Save\",\"command\":\"file.auto\"}",
+        "menu {\"found\":false,\"enabled\":false,\"ticked\":false,\"title\":\"\",\"command\":\"\"}",
+        "ok",
+        "idle 4 0",
+        "err menu item is disabled"
+    ])
+
+    let insp = c.menuInspect() catch menuTestLost()
+    assert insp.ok && insp.menu.length == 1 && insp.menu[0].children.length == 1
+    assert insp.menu[0].children[0].command == "file.save"
+    assert c.transport.host.written[0] == "menu inspect main"
+
+    let List<string> autoPath = ["File", "Auto Save"]
+    let val = c.menuValidate(autoPath) catch menuTestLost()
+    assert val.ok
+    if let vi = val.menuItem {
+        assert vi.enabled && vi.ticked && vi.command == "file.auto"
+    } else {
+        panic("expected validated menuItem")
+    }
+
+    let List<string> missingPath = ["File", "Missing"]
+    let miss = c.menuValidate(missingPath) catch menuTestLost()
+    assert !miss.ok && miss.code == .notFound
+
+    let List<string> emptyPath = []
+    let picked = c.menuPick(emptyPath, command: "file.save", target: "popup") catch menuTestLost()
+    assert picked.ok
+    assert c.transport.host.written[3] == "menu pick popup {\"command\": \"file.save\"}"
+
+    let disabled = c.menuPick(emptyPath, command: "file.revert") catch menuTestLost()
+    assert !disabled.ok && disabled.code == .notActionable
+}
