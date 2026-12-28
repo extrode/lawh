@@ -6,10 +6,11 @@ import kit.platform
 comptime if Target.os is .macos {
     @link(framework: "AppKit")
     extern c {
+        @cName("objc_msgSend") c_void*? ncHit(c_void* receiver, c_void* selector, CGPoint point)
+        @cName("objc_msgSend") c_void* ncPopup(c_void* receiver, c_void* selector, CGRect frame, bool pullsDown)
         @cName("class_addMethod") bool ncAddAction(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*?) -> void uses alloc imp, cstr types)
         @cName("objc_msgSend") void ncCallSel(c_void* receiver, c_void* selector, c_void* sel)
         @cName("objc_msgSend") void ncCallObjLong(c_void* receiver, c_void* selector, c_void* obj, c_long n)
-        @cName("objc_msgSend") void ncCallDoubleLong(c_void* receiver, c_void* selector, c_double v, c_long n)
         @cName("objc_msgSend") c_void*? ncSendObjAt(c_void* receiver, c_void* selector, c_ulong index)
         @cName("objc_msgSend") void ncRemoveAt(c_void* receiver, c_void* selector, c_ulong index)
     }
@@ -158,13 +159,68 @@ void ncMount(i64 ctrl, to i64 contentView, for i64 target, as i64 tag) {
             callObj(c, sel_registerName(c"setTarget:"), bitcast<c_void*>(target))
             ncCallSel(c, sel_registerName(c"setAction:"), sel_registerName(c"lawhControlAct:"))
             callObj(bitcast<c_void*>(contentView), sel_registerName(c"addSubview:"), c)
+            CFRelease(c) // Balance alloc; contentView owns the view now.
         }
+    }
+}
+
+/// Nil on an ordinary Lawh window: only the spike opts in to AppKit control event routing.
+bool ncRoutes(i64 window) {
+    comptime if Target.os is .macos {
+        return false if window == 0
+        unsafe because "window is the host's live NSWindow" {
+            return objc_getAssociatedObject(bitcast<c_void*>(window), sel_registerName(c"lawhNativeControls")) is not null
+        }
+    } else {
+        return false
+    }
+}
+
+/// Called for the spike only: a real control or its field editor owns this responder.
+bool ncOwnsFocus(i64 window, as i64 input) {
+    comptime if Target.os is .macos {
+        unsafe because "window, first responder and hidden Lawh editor are live" {
+            let w = bitcast<c_void*>(window)
+            let first = sendMaybe(w, sel_registerName(c"firstResponder")) ?? return false
+            return false if bitcast<i64>(first) == window || bitcast<i64>(first) == input
+            return sendBoolObj(first, sel_registerName(c"isKindOfClass:"), objc_getClass(c"NSControl")) ||
+                sendBoolObj(first, sel_registerName(c"isKindOfClass:"), objc_getClass(c"NSTextView"))
+        }
+    } else {
+        return false
+    }
+}
+
+bool ncHitsView(i64 window, at CGPoint point) {
+    comptime if Target.os is .macos {
+        unsafe because "window and hit views are live" {
+            let view = send0(bitcast<c_void*>(window), sel_registerName(c"contentView"))
+            var hit = ncHit(view, sel_registerName(c"hitTest:"), point)
+            while let h = hit {
+                return true if sendBoolObj(h, sel_registerName(c"isKindOfClass:"), objc_getClass(c"NSControl"))
+                hit = sendMaybe(h, sel_registerName(c"superview"))
+            }
+        }
+    }
+    return false
+}
+
+bool ncHitsControl(i64 window, at i64 event) {
+    comptime if Target.os is .macos {
+        unsafe because "event is the host's current mouse event in the demo's content coordinates" {
+            return ncHitsView(window, at: sendForPoint(bitcast<c_void*>(event), sel_registerName(c"locationInWindow")))
+        }
+    } else {
+        return false
     }
 }
 
 /// Spike host holding the 9 real AppKit controls mounted in a Lawh window.
 public struct NativeControlsSpike {
+    i64 window = 0
+    i64 lawhInput = 0
     i64 contentView = 0
+    i64 clip = 0
     i64 target = 0
     i64 pushButton = 0
     i64 defaultButton = 0
@@ -184,12 +240,21 @@ public struct NativeControlsSpike {
             unsafe because "window is a live NSWindow; each created view is owned by contentView" {
                 let pool = objc_autoreleasePoolPush()
                 defer objc_autoreleasePoolPop(pool)
+                s.window = window
                 let cv = send0(bitcast<c_void*>(window), sel_registerName(c"contentView"))
                 s.contentView = bitcast<i64>(cv)
+                s.lawhInput = bitcast<i64>(send0(bitcast<c_void*>(window), sel_registerName(c"firstResponder")))
+                let clip = send0(send0(objc_getClass(c"NSView"), sel_registerName(c"alloc")), sel_registerName(c"init"))
+                callBool(clip, sel_registerName(c"setWantsLayer:"), flag: true)
+                callBool(send0(clip, sel_registerName(c"layer")), sel_registerName(c"setMasksToBounds:"), flag: true)
+                callObj(cv, sel_registerName(c"addSubview:"), clip)
+                s.clip = bitcast<i64>(clip)
+                CFRelease(clip)
                 s.target = ncTargetMake()
+                objc_setAssociatedObject(bitcast<c_void*>(window), sel_registerName(c"lawhNativeControls"), bitcast<c_void*>(s.target), c_ulong(associationRetain))
                 let zero = CGRect { x: 0.0, y: 0.0, w: 120.0, h: 28.0 }
 
-                // 1. Push button (NSButton, NSBezelStyleRounded = 1)
+                // 1. Push button (NSButton, NSBezelStylePush = 1)
                 let pb = sendRect(send0(objc_getClass(c"NSButton"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), zero)
                 callLong(pb, sel_registerName(c"setBezelStyle:"), c_long(1))
                 let pbTitle = nativeString("Push Button")
@@ -207,6 +272,7 @@ public struct NativeControlsSpike {
                 let retKey = nativeString("\r")
                 callObj(db, sel_registerName(c"setKeyEquivalent:"), bitcast<c_void*>(retKey))
                 CFRelease(bitcast<c_void*>(retKey))
+                callLong(db, sel_registerName(c"setKeyEquivalentModifierMask:"), c_long(0))
                 s.defaultButton = bitcast<i64>(db)
                 ncMount(s.defaultButton, to: s.contentView, for: s.target, as: ncDefaultButton)
 
@@ -226,6 +292,9 @@ public struct NativeControlsSpike {
 
                 // 5. Text field (NSTextField)
                 let tf = sendRect(send0(objc_getClass(c"NSTextField"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), zero)
+                callBool(tf, sel_registerName(c"setEditable:"), flag: true)
+                callBool(tf, sel_registerName(c"setBezeled:"), flag: true)
+                callBool(tf, sel_registerName(c"setDrawsBackground:"), flag: true)
                 let tfPh = nativeString("Type here...")
                 callObj(tf, sel_registerName(c"setPlaceholderString:"), bitcast<c_void*>(tfPh))
                 CFRelease(bitcast<c_void*>(tfPh))
@@ -259,7 +328,7 @@ public struct NativeControlsSpike {
                 ncMount(s.segmented, to: s.contentView, for: s.target, as: ncSegmented)
 
                 // 8. Pop-up button (NSPopUpButton)
-                let pu = sendRect(send0(objc_getClass(c"NSPopUpButton"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), zero)
+                let pu = ncPopup(send0(objc_getClass(c"NSPopUpButton"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:pullsDown:"), zero, pullsDown: false)
                 let p0 = nativeString("Alpha")
                 let p1 = nativeString("Beta")
                 let p2 = nativeString("Gamma")
@@ -279,14 +348,14 @@ public struct NativeControlsSpike {
                 callDouble(sl, sel_registerName(c"setDoubleValue:"), c_double(50.0))
                 callBool(sl, sel_registerName(c"setContinuous:"), flag: true)
                 s.slider = bitcast<i64>(sl)
-                ncMount(s.slider, to: s.contentView, for: s.target, as: ncSlider)
+                ncMount(s.slider, to: s.clip, for: s.target, as: ncSlider)
             }
         }
         return s
     }
 
     /// Updates all 9 AppKit subview frames from Lawh layout boxes (in points, y down).
-    public void sync(ref this, ReadOnlySpan<PlatformRect> frames) {
+    public void sync(ref this, ReadOnlySpan<PlatformRect> frames, through PlatformRect viewport, with PlatformRect? overlay) {
         return if contentView == 0 || frames.length < 9
         ncPlace(pushButton, for: contentView, at: frames[0])
         ncPlace(defaultButton, for: contentView, at: frames[1])
@@ -296,7 +365,48 @@ public struct NativeControlsSpike {
         ncPlace(searchField, for: contentView, at: frames[5])
         ncPlace(segmented, for: contentView, at: frames[6])
         ncPlace(popUp, for: contentView, at: frames[7])
-        ncPlace(slider, for: contentView, at: frames[8])
+        ncPlace(clip, for: contentView, at: viewport)
+        let last = frames[8]
+        ncPlace(slider, for: clip, at: PlatformRect { x: last.x - viewport.x, y: last.y - viewport.y, w: last.w, h: last.h })
+        comptime if Target.os is .macos {
+            let views = [pushButton, defaultButton, checkbox, toggleSwitch, textField, searchField, segmented, popUp, slider]
+            unsafe because "all views are owned by this window" {
+                for i in 0..9 {
+                    var hide = false
+                    if let r = overlay {
+                        let f = frames[i]
+                        hide = f.x < r.x + r.w && r.x < f.x + f.w && f.y < r.y + r.h && r.y < f.y + f.h
+                    }
+                    callBool(bitcast<c_void*>(views[i]), sel_registerName(c"setHidden:"), flag: hide)
+                }
+            }
+        }
+    }
+
+    /// Tests hit routing without sending an event. Coordinates are Lawh points, down from the top left.
+    public bool controlAt(ref this, f64 x, by f64 y) {
+        comptime if Target.os is .macos {
+            return false if contentView == 0
+            unsafe because "contentView belongs to this window" {
+                let bounds = sendForRect(bitcast<c_void*>(contentView), sel_registerName(c"bounds"))
+                return ncHitsView(window, at: CGPoint { x: x, y: bounds.h - y })
+            }
+        } else {
+            return false
+        }
+    }
+
+    /// Clears the retained action target after the event loop has ended.
+    public void releaseTarget(ref this) {
+        comptime if Target.os is .macos {
+            unsafe because "the caller no longer dispatches AppKit events to these controls" {
+                if target != 0 {
+                    objc_setAssociatedObject(bitcast<c_void*>(window), sel_registerName(c"lawhNativeControls"), null, c_ulong(associationRetain))
+                    CFRelease(bitcast<c_void*>(target))
+                }
+            }
+        }
+        target = 0
     }
 
     /// Returns the next queued event message from any mounted AppKit control, or null.

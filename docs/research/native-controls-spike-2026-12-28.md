@@ -1,112 +1,58 @@
-# Spike Report: Real AppKit Controls Inside a Lawh Window (2026-12-28)
+# AppKit controls inside a Lawh window — spike (2026-12-28)
 
-**Question:** Can Lawh keep its own API, layout, and renderer while having the macOS host mount real AppKit controls for selected control kinds?
+**Result:** Lawh kept its control API, layout, and bitmap renderer while a real macOS host mounted nine AppKit controls over layout slots. The normal host does not opt in. This answers the mounting question in [decision 011](../decisions/2026-12-19-011-native-look-by-default.md), not the parity question. All nine bindings produced their expected action summaries when invoked through AppKit APIs. Mixed keyboard navigation and accessibility integration are not ready to ship.
 
-**Short answer:** Yes, mechanically it is straightforward via Bayān's `extern c` + Objective-C runtime (`src/kit/platform/macos/native-controls.byn`, ~260 lines for 9 control kinds). The hard parts are not creating or positioning controls—they are **z-order**, **focus/event routing**, **accessibility deduplication**, **scrolling/clipping**, and **off-screen snapshot parity**.
+## Reproduce
 
-> **Verification note:** This spike was compiled and verified with `bayan build demo/native-controls/main.byn -o out/demo/native-controls`, but **no screen or live GUI session was available** during this run. Everything below explicitly separates what the code does from what remains unverified visually/interactively.
+From the repository root on macOS, with Bayān 0.5.8:
 
----
+```sh
+export BAYAN=/Users/sy/Developer/extrode.com/lawh/tmp/bayan/bayan-0.5.8-macos-arm64/bayan
+"$BAYAN" build demo/native-controls/main.byn -o /tmp/lawh-native-controls-spike
+demo/native-controls/check.sh /tmp/lawh-native-controls-spike /tmp/lawh-native-controls-evidence
+```
 
-## 1. Z-Order (Lawh Overlays vs. Real AppKit Subviews)
+The smoke test forces off-screen mode; it uses in-process view, responder, and rendering APIs, not posted input events or screen capture. The fake-host run uses only Lawh model events. The evidence directory has `demo.png` (side by side), `demo-cache.png`, `demo-menu-{raw,repaired}.png`, `demo-scroll.png`, `drawn.png` (no window), and the probe logs. The run below was on arm64 macOS 26.6.2 (25G83), backing scale 2.
 
-- **What the code does:** Lawh renders its entire display list into a `CGBitmapContext` and sets it as the `contentView`'s backing `CALayer.contents`. In `native-controls.byn`, the 9 AppKit controls are added as subviews of `contentView` via `addSubview:`. Any drawn Lawh overlay (menu, popover, tooltip, dialog sheet) is painted into `contentView`'s layer, so **AppKit subviews always composite on top of it**.
-- **Unverified:** Visual overlap and hit-testing order when toggling the overlay in `demo/native-controls/main.byn` on a live display.
-- **What fixes it, and at what cost:**
-  1. **Use native popovers/menus (`NSMenu`, `NSPopover`, child `NSWindow`) for overlays:** Lawh already has `menuShow` (`NSMenu`) in `src/kit/platform/macos/menu.byn`. Child `NSWindow`s (`addChildWindow:ordered:NSWindowAbove`) float above all subviews with zero layer hacks. *Cost:* Drawn popovers/tooltips must either become child windows or native `NSPopover`s; adds window-lifecycle and focus-ring management.
-  2. **Overlay sibling `NSView` above all control subviews:** Split Lawh's renderer into two layers: a base `contentView` layer (behind controls) and a transparent `LawhOverlayView` subview kept topmost (`addSubview:positioned:NSWindowAbove`) that draws only overlays. *Cost:* Two bitmap/layer surfaces (or a second `CALayer` with `zPosition`), plus hit-test forwarding (`hitTest:` returns `nil` outside overlay rects) so clicks pass through to controls below.
-  3. **Hide/snapshot controls while an overlay is open:** Fragile and breaks live animations/focus rings; not recommended.
+**Owner's live command** (opens a normal window): `"$BAYAN" run demo/native-controls/main.byn`. Try both menu buttons, scroll the last row, and click the drawn and AppKit fields. Then try Tab/Shift-Tab, Return, ⌘Z, and ⌘C in the active window; the off-screen run cannot settle those key paths.
 
-## 2. Focus, Tab Order, Key Equivalents, and Menu Commands
+## Tried, result, unverified
 
-- **What the code does:**
-  - `NativeHost` keeps a hidden `LawhInputView` (`NSTextView`) as first responder and intercepts `eventKeyDown` in its polling `nextEventMatchingMask:` loop (`src/kit/platform/macos/appkit.byn:2286`).
-  - Because `appkit.byn` consumes `eventKeyDown` directly (sending it to `menuTakesKey`, `LawhInputView`, or `Native.keyEvent`) and **does not** call `[NSApp sendEvent:]` for normal key events, **typing into a real `NSTextField` or `NSSearchField` or pressing Space on a focused `NSButton` will be intercepted by Lawh's loop unless `appkit.byn` forwards key events when `window.firstResponder` is a mounted native control**.
-  - Mouse clicks *do* pass through `[NSApp sendEvent:]` (`appkit.byn:2380`), so clicking a real `NSButton`, `NSSwitch`, `NSPopUpButton`, `NSSegmentedControl`, or dragging `NSSlider` triggers `LawhControlTarget.lawhControlAct:`. However, `appkit.byn` *also* forwards the mouse event to Lawh's `mouseEvent()`, which means a click on a native control currently hits both AppKit and Lawh unless hit-tested/filtered.
-  - Default button (`keyEquivalent = "\r"`) requires AppKit's `performKeyEquivalent:` path, which `appkit.byn` currently only runs for the main menu (`menuTakesKey`), not `window.contentView`.
-- **Unverified:** Live Tab traversal between drawn controls and real subviews, Return-key activation of the default button, and ⌘C/⌘V inside `NSTextField` with Lawh's menu bar.
-- **What a real design needs:**
-  - In `appkit.byn`'s `eventKeyDown`: if `window.firstResponder` is a hosted native control (not `LawhInputView`), forward the event via `[NSApp sendEvent:]` (after menu key equivalents), and intercept `Tab` / `Shift-Tab` at the boundary to hand focus back to Lawh's drawn focus ring.
-  - In `eventMouseDown`: if `[contentView hitTest:]` hits a hosted native control, let `[NSApp sendEvent:]` handle it and suppress Lawh's `mouseDown` (or only notify Lawh of focus transfer).
-
-## 3. Accessibility Tree (Duplicates and Order)
-
-- **What the code does:** `src/kit/platform/macos/ax.byn` publishes Lawh's entire node tree as `NSAccessibilityElement`s on `contentView` (`accessibilityChildren`). Mounting real `NSControl` subviews on `contentView` means AppKit's own accessibility machinery *also* exposes those `NSControl`s—resulting in **duplicate AX elements** (one from `ax.byn`, one from AppKit) unless `ax.byn` omits or substitutes nodes that are backed by a real subview.
-- **Unverified:** Inspecting the live AX tree with Accessibility Inspector / `axprobe.swift`.
-- **What a real design needs:**
-  - When a node is mounted as a real AppKit control, `AxPublisher` / `ax.byn` must **not** synthesize an `NSAccessibilityElement` for it; instead, `contentView.accessibilityChildren` should interleave the real `NSView` at that node's exact index in Lawh's layout/reading order so VoiceOver navigation order matches visual order with zero duplicates.
-
-## 4. Off-Screen Snapshot, Golden Tests, and the Fake Backend
-
-- **What the code does:**
-  - `NativePlatform.snapshot` has `window == 0` (bitmap context only, no `NSWindow`). `NativeControlsSpike.attach(0)` is a no-op, so snapshots and `--fake-host` (`UiTest.fake`) continue to run without crashing and render only Lawh's drawn controls.
-  - `NativePlatform.driven` opens a real `NSWindow` and writes `CGBitmapContextCreateImage` of Lawh's bitmap—which **will not include AppKit subviews**.
-- **Unverified:** `cacheDisplayInRect:toBitmapImageRep:` or `CGWindowListCreateImage` capture of mounted subviews on macOS.
-- **What a real design needs:**
-  - **Fake backend & unit tests:** Always report "native controls not supported" so all existing `UiTest.fake` tests stay 100% deterministic and cross-platform.
-  - **Off-screen snapshots / goldens with real controls:** Composite `contentView` via `-[NSView cacheDisplayInRect:toBitmapImageRep:]` (or `bitmapImageRepForCachingDisplayInRect:` + `cacheDisplayInRect:`) into the output PNG when a window exists. Note that OS-version-dependent pixels (macOS 15 vs 26) mean native-control goldens should be parity/smoke checks rather than strict cross-OS-version pixel locks.
-
-## 5. Scrolling and Clipping a Real Control Inside a Lawh Scroll View
-
-- **What the code does:** The spike places controls in a non-scrolling column. Every frame, `spike.sync(frames)` sets each subview's `frame` from `ui.box(node)`.
-- **Unverified:** Clipping a real `NSControl` partially scrolled out of a Lawh `scrollView`.
-- **What happens & what fixes it:**
-  - Setting `frame` alone lets a scrolled-out `NSControl` overflow outside the Lawh `scrollView`'s viewport and cover headers/toolbars.
-  - **Fix:** Mount controls inside a clipping container `NSView` (with `wantsLayer = true`, `layer.masksToBounds = true`) whose frame matches the Lawh `scrollView`'s viewport rect, and position the control relative to that container. Hide (`setHidden:true`) controls scrolled completely outside the viewport. *Cost:* One clip-container `NSView` per active `scrollView` that contains native controls, updated each frame on scroll.
-
-## 6. RTL and BiDi Text in `NSTextField` vs. Lawh's Logical Caret (Decision 010)
-
-- **What the code does:** `NSTextField` uses AppKit's field editor (`NSTextView`), which implements **macOS visual BiDi caret movement and split carets** (and `userInterfaceLayoutDirection` for RTL alignment).
-- **Conflict with Decision 010:** `docs/decisions/2026-12-19-010-logical-bidi-caret.md` specifies **logical-order caret movement** (arrow direction from the text's first strong character, single leftmost caret at bidi boundaries) across all platforms. A real `NSTextField` will **not** obey Decision 010—it will use macOS's native visual caret.
-- **Unverified:** Live Arabic/Latin mixed input in the mounted `NSTextField` and `NSSearchField`.
-- **Recommendation:** Either explicitly exempt single-line native `NSTextField`/`NSSearchField` from Decision 010 (accepting native macOS caret behavior for short form inputs while keeping Decision 010 for Lawh's drawn `TextView`/editor), **or** keep `TextField` drawn if strict Decision 010 parity is required everywhere.
-
-## 7. Proposed Design
-
-### Host Capability Architecture (Drawn Fallback by Default)
-Add an optional capability query to `IPlatformHost` (defaulting to `false` for all kinds):
-- `bool supportsNativeControl(ControlKind kind)` → `false` by default (fake backend, Harf terminal UI, Linux/Windows until implemented, snapshots, and custom-themed apps).
-- When `theme == .native` **and** `host.supportsNativeControl(kind)` is `true`, `Ui` still runs its normal layout and state machine, skips painting that control's chrome, and emits a `NativeControlSpec` (id, kind, frame, clipRect, enabled, value/title, rtl) to `host.syncNativeControls(...)` during `frame()`.
-- Native control callbacks queue standard `PlatformEvent`s (`.control`) through the existing `dropMark` / `takeDrop` queue so app code (`demo/hello`, Dalil, etc.) sees **zero API change**.
-
-### Which Controls Should Be Real vs. Drawn
-
-| Control Kind | Real Native or Drawn? | Rationale |
+| Area | Tried and observed | Unverified / consequence |
 |---|---|---|
-| Push button / Default button | **Real** (`NSButton`) | Native bezel, liquid/vibrancy press animation, default-button pulse, AX. |
-| Checkbox / Radio | **Real** (`NSButton`) | Native checkmark animation, focus ring, high-contrast adaptation. |
-| Switch | **Real** (`NSSwitch`) | Native spring animation and track material. |
-| Pop-up button | **Real** (`NSPopUpButton`) | Native pull-down/pop-up menu positioning, type-ahead, and chevron. |
-| Segmented control | **Real** (`NSSegmentedControl`) | Native sliding selection pill and separator behavior. |
-| Slider | **Real** (`NSSlider`) | Native tick marks, knob shadow, and track fill. |
-| Search field | **Real** (`NSSearchField`) | Native magnifying glass, clear button, recent-searches menu. |
-| Single-line text field | **Real** (`NSTextField`) *if* Decision 010 exemption is accepted; else **Drawn** | Native focus ring, autofill, Dictation/IME, context menu. |
-| Multi-line `TextView` / code editor | **Drawn** | Custom virtualization, decorations, syntax, Decision 010 caret, millions of lines. |
-| `Grid` / data table | **Drawn** | Custom virtualization, inline editing, Lawh laws 034–042. |
-| Custom content / `Canvas` / `SplitView` | **Drawn** | App-owned rendering and layout. |
+| 1. Z-order | Opened an actual drawn `Ui.overlayAt(.menu)` over the AppKit push and default buttons. Their native pixels appeared over the menu; AppKit hit testing still found the button in the overlap. The repair hid intersecting native subviews until the menu closed. The menu then rendered unobstructed and the AppKit hit was gone. | The repair hides the entire intersecting control, not only the overlap. Did not build a separate overlay surface or child window, or test mouse activation and restoration with a real pointer. |
+| 2. Focus and keys | `makeFirstResponder:` activated the AppKit field editor; the spike's dispatcher recognized native ownership. `selectNextKeyView:` did **not** take that editor to the search field. Explicitly restoring the original Lawh responder worked; Lawh's own `focusStep` moved focus independently. The default button reported Return with no modifiers; the push target fired by `performClick:`. Direct field-editor insertion and `NSUndoManager.undo` restored the text. The editor selected all 11 UTF-16 units, but `writeSelectionToPasteboard:types:` returned false on an isolated pasteboard and yielded no matching text. | No active-window Tab/Shift-Tab, key-equivalent dispatch, ⌘Z or ⌘C delivery was attempted. A working undo API is not a working ⌘Z shortcut; the copy API probe did not pass. No clipboard belonging to the owner was used. |
+| 3. Accessibility | Queried AppKit's in-process window and content AX children **after** Lawh published. The content had one synthetic Lawh group; its direct row groups ran from scroll/slider back up to push and header. Only one published push-button entry appeared, the drawn one. Its real peer answered title `Push Button` directly but role `AXUnknown`; it was absent from the published hierarchy. No published duplicate was seen: the native peer was missing, not merged. | External AX clients, VoiceOver traversal, native-only AX ordering, and a merged ordered tree with single ownership per slot were not tested. |
+| 4. Off-screen snapshots and fake | `CALayer.renderInContext:` and `cacheDisplayInRect:toBitmapImageRep:` both produced 1560×1120 PNGs showing the native views and the Lawh bitmap without screen capture. `UiTest.fake("tab,tab")` presented 3 frames with window handle 0, no native events. The separate Lawh `--snapshot` produced a drawn-only image with no window. | No byte parity claim for the two AppKit capture methods or the active-window appearance. The fake host did not emulate AppKit. |
+| 5. Scroll and clipping | Mounted the slider as a child of a masking `NSView` framed by a real Lawh scroll viewport. After `ui.scrollTo` advanced 13 points, the slider's y-up origin within its parent moved from 56 to 69 points. The 28-point control extended past the 84-point viewport; the PNG showed it cut at the same top edge as the drawn slider row. | No hardware scrolling, nested/horizontal clipping, or hit testing at a scroll clip edge. |
+| 6. RTL/mixed caret | Both fields displayed `ABC אבג 123` with the Latin run, digits, then Hebrew run from left to right. Starting at the gap after `ABC `, AppKit editor commands `moveLeft:` then `moveRight:` produced UTF-16 offsets `4 → 5 → 11`. Lawh's field handling yielded UTF-8 offsets `4 → 6 → 4` on Left then Right. The first Left goes to the same logical gap (after the first Hebrew character); Right does not. | One mixed string and one start gap. Pure RTL, mouse placement, graphemes with accents, IME, selection affinity, and selection round-trips were not verified. Do not share caret indices directly. |
 
-### Incremental Implementation Plan (Smallest First)
-1. **Event & focus boundary in `appkit.byn`:** Route `keyDown` to `firstResponder` when it is a hosted control; filter `mouseDown` hit-tested to hosted controls; handle `Tab` handoff at boundaries.
-2. **Host capability & `syncNativeControls` hook on `IPlatformHost`:** Default no-op/false; start with **Push Button + Default Button** only.
-3. **AX interleaving in `ax.byn`:** Omit synthesized `NSAccessibilityElement` for mounted nodes and insert the real `NSView` in `accessibilityChildren` order.
-4. **Overlay z-order:** Add topmost transparent `LawhOverlayView` (or child `NSWindow` for popovers) so drawn overlays appear above native controls.
-5. **Scroll clipping:** Add per-`scrollView` clipping container `NSView` (`masksToBounds = true`).
-6. **Roll out remaining control kinds:** Checkbox, Switch, Pop-up, Segmented, Slider, Search Field, and (pending Decision 010 ruling) Text Field.
-7. **Snapshot capture:** Add `cacheDisplayInRect:` compositing path for native-control parity tests.
+The full test run after removing the duplicate window hook reported 3,491 passed and one 60-second timeout, the existing macOS R26 Finder-tags test (`src/kit/platform/macos/files.test.byn:25`); an isolated retry also hung. An independent Swift Foundation probe on a fresh `/tmp` file stopped at `URL.setResourceValues` for the same tags and hit its 15-second alarm. The spike does not touch that path. The final source also passed the existing macOS first-responder restoration test and the off-screen demo smoke test. Logs: `/tmp/lawh-native-controls-tests.log` and `/tmp/lawh-nc-tag-baseline.log`.
 
-## 8. Lines of Code per Control Kind (Spike)
+## 7. Proposed sequence, smallest first
 
-Measured in `src/kit/platform/macos/native-controls.byn` (total file: ~260 lines, including ~115 lines of shared target/queue/mount/frame plumbing):
+Keep the public `Ui` API, Lawh nodes, layout, commands, and renderer. Ask the host for a **per-kind, default-unsupported** capability. Adopt only with the system theme, in an eligible slot; otherwise keep the same drawn control. Custom themes, Harf's terminal UI, fake and snapshot hosts, and other OSes stay on that fallback until their hosts explicitly opt in. One Lawh node owns state, bounds, tab order, and its AX slot; an adopted control replaces its drawing and AX proxy rather than adding a second peer. When an overlay or a new theme forces fallback, transfer ownership, state, and focus together.
 
-| Control Kind | AppKit Class | Setup + Event LOC | Notes |
-|---|---|---:|---|
-| Shared plumbing (target class, queue, `ncPlace`, `ncMount`, `sync`) | `LawhControlTarget` | ~115 | Paid once for all controls |
-| Push button | `NSButton` | ~11 | `bezelStyle = 1`, title, action |
-| Default button | `NSButton` | ~14 | Same + `setKeyEquivalent:"\r"` |
-| Checkbox | `NSButton` | ~12 | `buttonType = 3`, title, `state` |
-| Switch | `NSSwitch` | ~7 | `state` |
-| Text field | `NSTextField` | ~13 | Placeholder, `delegate` (`controlTextDidChange:`), `stringValue` |
-| Search field | `NSSearchField` | ~13 | Placeholder, `delegate`, `stringValue` |
-| Segmented control | `NSSegmentedControl` | ~18 | `segmentCount`, `setLabel:forSegment:`, `selectedSegment` |
-| Pop-up button | `NSPopUpButton` | ~18 | `addItemWithTitle:`, `indexOfSelectedItem`, `titleOfSelectedItem` |
-| Slider | `NSSlider` | ~11 | `minValue`, `maxValue`, `doubleValue`, `continuous` |
+1. **Push button first** (~400–650 lines including shared capability, lifecycle, clipping eligibility, one AX owner, snapshot/fake checks and tests). Start with non-scroll slots and drawn fallback when overlapped. Adopt the Return-default variant only after command precedence and key delivery pass live.
+2. **Checkbox, switch** (~120–220 more). Test model-to-host state updates, activation, mixed state where available, and AX labels/order. These are also good default candidates.
+3. **Segmented and slider** (~250–450). Require equivalent Lawh selection/range contracts first. Pilot the slider only after clip, focus, and click tracking tests; retain drawn variants for custom presentation.
+4. **Pop-up** (~250–450). Keep it drawn by default until menu ownership, overlay hit testing, keyboard behavior, and dismissal pass.
+5. **Text and search fields last** (~600–1,000, exploratory). Keep them drawn until the application has one coherent mixed focus ring, edit command dispatch, IME, selection/undo semantics, and an explicit UTF-8/UTF-16 and caret-affinity boundary. Do not adopt a general text area on the strength of this spike.
+
+These are rough production estimates, not measured development times. Separately compare a dedicated overlay surface to the spike's hide-on-overlap fallback if hiding would be visible or move focus.
+
+## 8. Per-kind adapter size
+
+Nonblank, noncomment lines of mount/configuration plus action body in `src/kit/platform/macos/native-controls.byn`; common FFI, tag/handle declarations, dispatch scaffolding, layout, lifecycle, sample UI, and probes excluded. Default is a push-button configuration, counted separately.
+
+| Variant | Mount | Action | Total |
+|---|---:|---:|---:|
+| Push button | 7 | 1 | 8 |
+| Default push button | 11 | 1 | 12 |
+| Checkbox | 7 | 2 | 9 |
+| Switch | 3 | 2 | 5 |
+| Text field | 10 | 2 | 12 |
+| Search field | 7 | 2 | 9 |
+| Segmented | 14 | 2 | 16 |
+| Pop-up | 12 | 6 | 18 |
+| Slider | 7 | 2 | 9 |

@@ -1,0 +1,190 @@
+// Off-screen, in-process diagnostics for the native-controls demo. No NSEvents or global pasteboard access.
+comptime if Target.os is .macos {
+    extern c {
+        @cName("objc_msgSend") NSRange ncRange(c_void* receiver, c_void* selector)
+        @cName("objc_msgSend") void ncCache(c_void* receiver, c_void* selector, CGRect rect, c_void* bitmap)
+        @cName("objc_msgSend") c_void*? ncBitmapForRect(c_void* receiver, c_void* selector, CGRect rect)
+    }
+}
+
+bool ncSaveImage(i64 image, to string file) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "image is borrowed; Core Foundation objects created here are released here" {
+            let path = file.bytes
+            let url = CFURLCreateFromFileSystemRepresentation(null, path.pointer, c_long(path.length), directory: false) ?? return false
+            defer CFRelease(url)
+            let type = bitcast<c_void*>(nativeString("public.png"))
+            defer CFRelease(type)
+            let dest = CGImageDestinationCreateWithURL(url, type, c_size(1), null) ?? return false
+            defer CFRelease(dest)
+            CGImageDestinationAddImage(dest, bitcast<c_void*>(image), null)
+            return CGImageDestinationFinalize(dest)
+        }
+    } else {
+        return false
+    }
+}
+
+/// Captures the content view locally (no WindowServer capture). Both routes are deliberately exercised.
+public bool captureControls(ref NativeControlsSpike spike, to string path, bool cache = false) uses alloc {
+    comptime if Target.os is .macos {
+        return false if spike.contentView == 0
+        unsafe because "the content view and its layer are live; the pool covers AppKit temporaries" {
+            let pool = objc_autoreleasePoolPush()
+            defer objc_autoreleasePoolPop(pool)
+            let view = bitcast<c_void*>(spike.contentView)
+            let bounds = sendForRect(view, sel_registerName(c"bounds"))
+            call0(view, sel_registerName(c"layoutSubtreeIfNeeded"))
+            call0(view, sel_registerName(c"displayIfNeeded"))
+            call0(objc_getClass(c"CATransaction"), sel_registerName(c"flush"))
+            if cache {
+                let bitmap = ncBitmapForRect(view, sel_registerName(c"bitmapImageRepForCachingDisplayInRect:"), bounds) ?? return false
+                ncCache(view, sel_registerName(c"cacheDisplayInRect:toBitmapImageRep:"), bounds, bitmap)
+                let image = sendMaybe(bitmap, sel_registerName(c"CGImage")) ?? return false
+                return ncSaveImage(bitcast<i64>(image), to: path)
+            }
+            let scale = sendForDouble(bitcast<c_void*>(spike.window), sel_registerName(c"backingScaleFactor"))
+            let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) ?? return false
+            defer CGColorSpaceRelease(space)
+            let ctx = CGBitmapContextCreate(null, c_size(u64(bounds.w * f64(scale))), c_size(u64(bounds.h * f64(scale))), c_size(8), c_size(0), space, c_uint(bitmapNative)) ?? return false
+            defer CGContextRelease(ctx)
+            CGContextScaleCTM(ctx, scale, scale)
+            callObj(send0(view, sel_registerName(c"layer")), sel_registerName(c"renderInContext:"), ctx)
+            let image = CGBitmapContextCreateImage(ctx) ?? return false
+            defer CGImageRelease(image)
+            return ncSaveImage(bitcast<i64>(image), to: path)
+        }
+    } else {
+        return false
+    }
+}
+
+string ncText(i64 obj, for cstr sel) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "obj is a live AppKit object, sel returns a string or nil" {
+            let o = bitcast<c_void*>(obj)
+            let selector = sel_registerName(sel)
+            return "" unless sendBoolObj(o, sel_registerName(c"respondsToSelector:"), selector)
+            let value = sendMaybe(o, selector) ?? return ""
+            return nativeText(bitcast<i64>(value))
+        }
+    } else {
+        return ""
+    }
+}
+
+/// Prints actual in-process AX children, in the order AppKit returns them.
+void ncPrintChildren(i64 parent, as string group, at i64 depth = 0) uses alloc, console {
+    comptime if Target.os is .macos {
+        return if depth > 2
+        unsafe because "all objects are borrowed from the AppKit accessibility tree" {
+            let o = bitcast<c_void*>(parent)
+            let selector = sel_registerName(c"accessibilityChildren")
+            return unless sendBoolObj(o, sel_registerName(c"respondsToSelector:"), selector)
+            let children = sendMaybe(o, selector) ?? return
+            let count = i64(sendForLong(children, sel_registerName(c"count")))
+            print($"ax {group}: {count} children")
+            for i in 0..count {
+                let item = ncSendObjAt(children, sel_registerName(c"objectAtIndex:"), c_ulong(i)) ?? continue
+                let role = ncText(bitcast<i64>(item), for: c"accessibilityRole")
+                let label = ncText(bitcast<i64>(item), for: c"accessibilityLabel")
+                let title = ncText(bitcast<i64>(item), for: c"accessibilityTitle")
+                print($"ax {group}/{i}: {role}|{label}|{title}")
+                ncPrintChildren(bitcast<i64>(item), as: $"{group}/{i}", at: depth + 1) if role == "AXGroup" || role == "AXScrollArea"
+            }
+        }
+    }
+}
+
+/// Reads the scroll wrapper and the control's actual geometry, not just the Lawh layout input.
+public void printControlClip(ref NativeControlsSpike spike) uses alloc, console {
+    comptime if Target.os is .macos {
+        unsafe because "clip and slider belong to this window" {
+            let clip = bitcast<c_void*>(spike.clip)
+            let bounds = sendForRect(clip, sel_registerName(c"bounds"))
+            let slider = sendForRect(bitcast<c_void*>(spike.slider), sel_registerName(c"frame"))
+            let masks = sendForBool(send0(clip, sel_registerName(c"layer")), sel_registerName(c"masksToBounds"))
+            print($"clip: viewport={bounds.h}, slider-y-up={slider.y}, slider-height={slider.h}, masks={masks}")
+        }
+    }
+}
+
+/// Calls AppKit responder and editor APIs directly; this does not test delivery of hardware key events.
+public void probeControlResponder(ref NativeControlsSpike spike, with string mixed) uses alloc, console {
+    comptime if Target.os is .macos {
+        unsafe because "window and controls are live; the process only reads/writes its private pasteboard" {
+            let pool = objc_autoreleasePoolPush()
+            defer objc_autoreleasePoolPop(pool)
+            let w = bitcast<c_void*>(spike.window)
+            let cv = bitcast<c_void*>(spike.contentView)
+            let button = bitcast<c_void*>(spike.pushButton)
+            let defaultButton = bitcast<c_void*>(spike.defaultButton)
+            let field = bitcast<c_void*>(spike.textField)
+            let search = bitcast<c_void*>(spike.searchField)
+            ncPrintChildren(bitcast<i64>(w), as: "window")
+            ncPrintChildren(bitcast<i64>(cv), as: "content")
+            print($"ax native (direct): {ncText(bitcast<i64>(button), for: c"accessibilityRole")}|{ncText(bitcast<i64>(button), for: c"accessibilityTitle")}")
+            callObj(button, sel_registerName(c"performClick:"), null)
+            let action = spike.pollEvent() ?? "(none)"
+            print($"action: {action}")
+            // Invoke the bindings without clicking or changing their initial values.
+            let kinds = [spike.defaultButton, spike.checkbox, spike.toggleSwitch, spike.textField,
+                         spike.searchField, spike.segmented, spike.popUp, spike.slider]
+            for k in kinds {
+                let control = bitcast<c_void*>(k)
+                let _ = sendBoolObjObj(control, sel_registerName(c"sendAction:to:"), sel_registerName(c"lawhControlAct:"), bitcast<c_void*>(spike.target))
+                let next = spike.pollEvent() ?? "(none)"
+                print($"action: {next}")
+            }
+            let key = ncText(bitcast<i64>(defaultButton), for: c"keyEquivalent")
+            let mods = i64(sendForLong(defaultButton, sel_registerName(c"keyEquivalentModifierMask")))
+            print($"key equivalent: return={key == "\r"}, modifiers={mods}")
+            let value = bitcast<c_void*>(nativeString(mixed))
+            defer CFRelease(value)
+            callObj(field, sel_registerName(c"setStringValue:"), value)
+            let accepted = sendBoolObj(w, sel_registerName(c"makeFirstResponder:"), field)
+            print($"responder: makeFirstResponder(text)={accepted}, routes={ncRoutes(spike.window) && ncOwnsFocus(spike.window, as: spike.lawhInput)}")
+            callObj(field, sel_registerName(c"selectText:"), null)
+            if let editor = sendMaybe(field, sel_registerName(c"currentEditor")) {
+                callRange(editor, sel_registerName(c"setSelectedRange:"), NSRange { location: c_ulong(4), length: c_ulong(0) })
+                let start = ncRange(editor, sel_registerName(c"selectedRange"))
+                callObj(editor, sel_registerName(c"moveLeft:"), null)
+                let left = ncRange(editor, sel_registerName(c"selectedRange"))
+                callObj(editor, sel_registerName(c"moveRight:"), null)
+                let right = ncRange(editor, sel_registerName(c"selectedRange"))
+                print($"native caret UTF-16: start={u64(start.location)} left={u64(left.location)} right={u64(right.location)}")
+                let textLen = sendForUlong(value, sel_registerName(c"length"))
+                callRange(editor, sel_registerName(c"setSelectedRange:"), NSRange { location: c_ulong(0), length: textLen })
+                let pb = send0(objc_getClass(c"NSPasteboard"), sel_registerName(c"pasteboardWithUniqueName"))
+                defer call0(pb, sel_registerName(c"releaseGlobally"))
+                let type = bitcast<c_void*>(nativeString("public.utf8-plain-text"))
+                defer CFRelease(type)
+                let types = sendForObj(objc_getClass(c"NSArray"), sel_registerName(c"arrayWithObject:"), type) ?? panic("no pasteboard type array")
+                let copied = sendBoolObjObj(editor, sel_registerName(c"writeSelectionToPasteboard:types:"), pb, types)
+                var exact = false
+                if let actual = sendForObj(pb, sel_registerName(c"stringForType:"), type) {
+                    exact = nativeText(bitcast<i64>(actual)) == mixed
+                }
+                print($"copy API: wrote={copied}, exact={exact}, selection={u64(ncRange(editor, sel_registerName(c"selectedRange")).length)} UTF-16 units")
+                let edit = bitcast<c_void*>(nativeString("edited"))
+                defer CFRelease(edit)
+                callObj(editor, sel_registerName(c"insertText:"), edit)
+                if let undo = sendMaybe(editor, sel_registerName(c"undoManager")) {
+                    let can = sendForBool(undo, sel_registerName(c"canUndo"))
+                    call0(undo, sel_registerName(c"undo")) if can
+                    print($"undo API: canUndo={can}, restored={ncText(bitcast<i64>(editor), for: c"string") == mixed}")
+                } else {
+                    print("undo API: no undo manager")
+                }
+            } else {
+                print("responder: no field editor")
+            }
+            callObj(w, sel_registerName(c"selectNextKeyView:"), null)
+            let reached = sendMaybe(search, sel_registerName(c"currentEditor")) is not null
+            print($"responder: selectNextKeyView reaches search={reached}")
+            let moved = sendBoolObj(w, sel_registerName(c"makeFirstResponder:"), bitcast<c_void*>(spike.lawhInput))
+            let owns = ncOwnsFocus(spike.window, as: spike.lawhInput)
+            print($"responder: restored Lawh input={moved}, native owns={owns}")
+        }
+    }
+}
