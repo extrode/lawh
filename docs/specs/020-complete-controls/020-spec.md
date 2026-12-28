@@ -807,13 +807,17 @@ Proposed, in `docs/laws/` as L058 (LA), L059 (LB), L060 (LC), L061 (LD) and L062
    `edit/convention.byn:15`).
 2. LA to LE hold in `UiFuzz` with the new controls among its nodes.
 3. The gallery has a page of them; the AppKit and SwiftUI twins have it too; `parity-check-macos.sh` shows no
-   accessibility difference but those this spec names (the calendar grid, the sheet).
+   accessibility difference but those this spec names (the calendar grid, the sheet, plus the 4 low AX diffs accepted
+   by the owner on 2026-12-28 per Neon report `ask-202612281324-6jii.md`: extra search/combo buttons, `"Budget, edited"`
+   label phrasing, switch label, and list/table/grid role mapping).
 4. Goldens: each control, each state, light, dark, high contrast both, and one right to left in Arabic.
 5. A settings page and a rename sheet are written with them in `examples/`, the first after Dalil's screen, the second
    after its batch rename.
 6. The owner has seen and approved the look (011 R14).
 
 ## Questions for the owner
+
+*(Answered 2026-12-28: Q1 settled by Decision 023 — OS default look first, plus Lawh's own default design system/theme, and developers may swap/design their own. Q2 approved as recommended: in-window in 0.5, child windows with 0.7.)*
 
 1. **Whose look?** Decision 011 wants each system's own look by default; the kit has only the Lawh theme, and the
    style compiler has no shadow or gradient. This spec builds the controls in the Lawh theme and holds behavior and
