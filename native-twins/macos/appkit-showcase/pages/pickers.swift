@@ -1,5 +1,15 @@
 import AppKit
 
+// AppKit's intrinsic width for the segmented text styles can clip the last glyph.
+// Leave extra horizontal room without overriding the native height or drawing the text ourselves.
+final class ShowcaseDatePicker: NSDatePicker {
+    override var intrinsicContentSize: NSSize {
+        var size = super.intrinsicContentSize
+        if datePickerStyle != .clockAndCalendar { size.width += ceil(font?.pointSize ?? NSFont.systemFontSize) }
+        return size
+    }
+}
+
 let pickersPage = Page("pickers", "Selection & Pickers", [
     ControlSpec("Pop-Up Button", "NSPopUpButton", "Choose one value from a list when space is limited.") { c in
         let b = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -32,7 +42,7 @@ let pickersPage = Page("pickers", "Selection & Pickers", [
     },
     ControlSpec("Date Picker", "NSDatePicker", "Enter a precise date or time, or browse a calendar.") { c in
         func picker(_ style: NSDatePicker.Style, _ elements: NSDatePicker.ElementFlags) -> NSDatePicker {
-            let view = NSDatePicker(); view.datePickerStyle = style; view.datePickerElements = elements
+            let view = ShowcaseDatePicker(); view.datePickerStyle = style; view.datePickerElements = elements
             view.dateValue = Date(timeIntervalSince1970: 1_802_650_500)
             return c.wire(view, "Date picker") { c.update("Date picker → \($0.dateValue.formatted())") }
         }
@@ -48,7 +58,7 @@ let pickersPage = Page("pickers", "Selection & Pickers", [
             if #unavailable(macOS 13), index > 0 { return nil }
             let well = NSColorWell(); well.color = [.systemBlue, .systemOrange, .systemPurple][index]
             if #available(macOS 13, *) { well.colorWellStyle = [.default, .minimal, .expanded][index] }
-            return sample(title, sized(c.wire(well, "Color well · \(title)") { c.update("Color well → \($0.color)") }, index == 2 ? 92 : 58, 42))
+            return sample(title, sized(c.wire(well, "Color well · \(title)") { c.update("Color well → \($0.color)") }, index == 2 ? 92 : 58))
         }, spacing: 20)
     },
     ControlSpec("Path Control", "NSPathControl", "Show the location of an item and let users navigate its hierarchy.") { c in
@@ -57,7 +67,7 @@ let pickersPage = Page("pickers", "Selection & Pickers", [
             path.url = URL(fileURLWithPath: "/System/Library/Fonts")
             return sample(pop ? "Pop-up" : "Standard breadcrumbs", sized(c.wire(path, "Path") {
                 c.update("Path → \($0.clickedPathItem?.url?.path ?? $0.url?.path ?? "")")
-            }, 360, 28))
+            }, 360))
         }, .vertical)
     }
 ])

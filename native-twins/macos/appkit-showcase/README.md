@@ -22,11 +22,12 @@ swipe row actions (`swipe.byn` recognizes page gestures), and Lawh overlays supp
 anchored and modal behavior but not native popovers and document sheets.
 
 Snapshots validate the live shell's layout and metadata search in an unordered
-window, then write one full-height PNG per page to `light/` and `dark/`. They do
-not use screen capture or input events. Transient windows, menus, and panels
-stay closed. Live glass, desktop blending, and the built-in glass tab bezel have
-static proxies or use equivalent within-window material in PNGs. View those
-variants in the running app for the compositor's actual effect.
+window, then write one full-height PNG per page to `light/` and `dark/` using
+AppKit's view display cache. They do not use screen capture or input events.
+Transient windows, menus, and panels stay closed. Glass demos that would
+otherwise be blank use static previews; desktop blending uses within-window
+material. Built-in tabs are captured directly. Compositor effects and
+active-window colors require the running app.
 
 The design's `.roundedDisclosure` is exposed by current AppKit as
 `.pushDisclosure`; `.prominent` is a toolbar **item** style. The catalog uses

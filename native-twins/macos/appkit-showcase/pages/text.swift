@@ -45,7 +45,7 @@ let textPage = Page("text", "Text & Search", [
         return stack([
             stack([sample("Square", sized(textFieldEvents(square, c), 145)), sample("Rounded / placeholder", sized(textFieldEvents(round, c), 145)),
                    sample("Integer formatter", sized(textFieldEvents(number, c), 115))]),
-            sample("Validation", stack([sized(invalid, 145), clear, error]))
+            sample("Validation", stack([sized(invalid, 145), clear, error], alignment: .firstBaseline))
         ], .vertical)
     },
     ControlSpec("Secure Text Field", "NSSecureTextField", "Mask passwords and other secrets as they are entered.") { c in

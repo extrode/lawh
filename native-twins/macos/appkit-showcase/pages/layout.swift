@@ -20,16 +20,16 @@ final class TabEvents: NSObject, NSTabViewDelegate {
 let layoutPage = Page("layout", "Containers, Tabs & Splits", [
     ControlSpec("Tab View", "NSTabView", "Switch between peer views in a shared content area.", .yes("tab-bar.byn")) { c in
         func tabs(_ segmented: Bool) -> NSView {
-            let view = NSTabView(); view.clipsToBounds = true; view.tabViewType = segmented || c.isSnapshot ? .noTabsBezelBorder : .topTabsBezelBorder
+            let view = NSTabView(); view.clipsToBounds = true; view.tabViewType = segmented ? .noTabsBezelBorder : .topTabsBezelBorder
             for title in ["General", "Advanced"] {
                 let item = NSTabViewItem(identifier: title); item.label = title
                 item.view = pane("\(title) settings", tint: segmented ? .systemPurple : .systemBlue); view.addTabViewItem(item)
             }
             view.delegate = c.retain(TabEvents(c.update)); view.selectTabViewItem(at: 0)
-            if segmented || c.isSnapshot {
+            if segmented {
                 let segment = NSSegmentedControl(labels: ["General", "Advanced"], trackingMode: .selectOne, target: nil, action: nil)
                 segment.selectedSegment = 0
-                return sample(segmented ? "External segmented selector" : "Built-in top tabs · snapshot proxy", stack([c.wire(segment, "Tabs") {
+                return sample("External segmented selector", stack([c.wire(segment, "Tabs") {
                     view.selectTabViewItem(at: $0.selectedSegment)
                 }, sized(view, 245, 86)], .vertical, spacing: 3))
             }
@@ -62,7 +62,7 @@ let layoutPage = Page("layout", "Containers, Tabs & Splits", [
         pin(stack([label("Related content"), label("Another line")], .vertical, spacing: 6), in: box.contentView!, inset: 10)
         let h = NSBox(); h.boxType = .separator
         let v = NSBox(); v.boxType = .separator
-        return stack([box, sample("Horizontal separator", sized(h, 150, 1)), sample("Vertical", sized(v, 1, 45))], spacing: 25)
+        return stack([box, sample("Horizontal separator", sized(h, 150, 1)), sample("Vertical", sized(v, 1, 45))], spacing: 25, alignment: .top)
     },
     ControlSpec("Stack View", "NSStackView", "Arrange views along one axis with consistent spacing and distribution.", .partial("ui.byn · row / column primitives")) { c in
         let row = stack([c.button("One"), c.button("Two"), c.button("Three")]); row.distribution = .fillEqually

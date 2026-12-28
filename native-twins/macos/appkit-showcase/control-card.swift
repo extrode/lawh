@@ -9,10 +9,12 @@ func label(_ text: String, size: CGFloat = 13, weight: NSFont.Weight = .regular,
 }
 
 func stack(_ views: [NSView], _ axis: NSUserInterfaceLayoutOrientation = .horizontal,
-           spacing: CGFloat = 10) -> NSStackView {
+           spacing: CGFloat = 10, alignment: NSLayoutConstraint.Attribute? = nil) -> NSStackView {
     let view = NSStackView(views: views)
     view.orientation = axis
-    view.alignment = axis == .horizontal ? .centerY : .leading
+    // A row of samples aligns the captions, not the centers of the demos beneath them.
+    view.alignment = alignment ?? (axis == .vertical ? .leading
+        : views.allSatisfy { $0 is CaptionedSample } ? .firstBaseline : .centerY)
     view.spacing = spacing
     return view
 }
@@ -34,8 +36,23 @@ func pin(_ view: NSView, in parent: NSView, inset: CGFloat = 0) {
     ])
 }
 
-func sample(_ name: String, _ view: NSView) -> NSView {
-    stack([label(name, size: 11, weight: .medium, color: .secondaryLabelColor), view], .vertical, spacing: 4)
+final class CaptionedSample: NSStackView {
+    let caption: NSTextField
+
+    init(_ name: String, demo: NSView) {
+        caption = label(name, size: 11, weight: .medium, color: .secondaryLabelColor)
+        super.init(frame: .zero)
+        orientation = .vertical; alignment = .leading; spacing = 4
+        addArrangedSubview(caption); addArrangedSubview(demo)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var firstBaselineOffsetFromTop: CGFloat { caption.firstBaselineOffsetFromTop }
+}
+
+func sample(_ name: String, _ view: NSView) -> CaptionedSample {
+    CaptionedSample(name, demo: view)
 }
 
 func card(_ spec: ControlSpec, context: DemoContext) -> NSView {
@@ -48,14 +65,14 @@ func card(_ spec: ControlSpec, context: DemoContext) -> NSView {
     let badge = label(spec.lawh.text, size: 11, weight: .semibold, color: spec.lawh.color)
     let spacer = NSView()
     spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    let heading = stack([name, spacer, badge])
+    let heading = stack([name, spacer, badge], alignment: .firstBaseline)
     var meta: [NSView] = [type]
     if spec.new { meta.append(label("New in 26", size: 11, weight: .semibold, color: .controlAccentColor)) }
     let note = NSTextField(wrappingLabelWithString: spec.note)
     note.font = .systemFont(ofSize: 12)
     note.textColor = .secondaryLabelColor
     let demo = spec.make(context)
-    let body = stack([heading, stack(meta), note, demo], .vertical, spacing: 7)
+    let body = stack([heading, stack(meta, alignment: .firstBaseline), note, demo], .vertical, spacing: 7)
     body.setCustomSpacing(12, after: note)
     pin(body, in: box.contentView!, inset: 14)
     for view in [heading, note] { view.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true }
