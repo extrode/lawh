@@ -1,9 +1,11 @@
 import kit.locale
 import kit.platform
 import kit.ui.access
+import kit.ui.anim
 import kit.ui.edit
 import kit.ui.layout
 import kit.ui.node
+import kit.ui.render.contract
 
 // Choosing one of several, and turning several on (spec 020 R20 to R33): segments, radio buttons, tabs and joined
 // buttons. The control's node holds one node for each item. The item with the key place is the control's one Tab stop
@@ -38,6 +40,13 @@ struct UiChoice {
     string     font   = ""
     f64        factor = 0.0
     Convention? arrows = null
+    /// Sliding pill state for `.segments` transitions (spec 024 S2), drawn via `Renderer.setRects`.
+    bool       sliding    = false
+    f64        pillStart  = 0.0
+    f64        pillWidth  = 0.0
+    Rgba       pillFill   = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    i32        pillRadius = 0
+    Rect?      pillRect   = null
 }
 
 /// The slot in `ui.choiceList` of the choice `n` is, or is an item of; -1 for none.
@@ -94,6 +103,7 @@ void uiChoiceFill(ref Ui ui, at i64 k, with move List<Text> words) uses alloc {
         uiPopupFill(ref ui, at: k, with: move words)
         return
     }
+    uiChoiceEndSlide(ref ui, at: k) if ui.choiceList[k].sliding
     let had = ui.table.children(ui.choiceList[k].id) catch List<NodeId>()
     for i in 0..words.length {
         if i < had.length {
@@ -185,12 +195,13 @@ void uiChoiceShow(ref Ui ui, at i64 k) uses alloc {
     }
     var before = true
     for i in 0..kids.length {
-        ui.setFlag(.ticked, for: kids[i], to: i == ui.choiceList[k].picked) if ui.choiceList[k].kind != .several
+        let c = kids[i]
+        ui.setFlag(.ticked, for: c, to: i == ui.choiceList[k].picked) if ui.choiceList[k].kind != .several
         let off = ui.choiceList[k].off || i < ui.choiceList[k].items.off.length && ui.choiceList[k].items.off[i]
-        ui.setFlag(.disabled, for: kids[i], to: off)
-        ui.setFocusable(kids[i], to: i == ui.choiceList[k].items.at)
-        let on = ui.ticked(kids[i])
-        ui.setClass(kids[i], as: "ruled", to: !before && !on)
+        ui.setFlag(.disabled, for: c, to: off)
+        ui.setFocusable(c, to: i == ui.choiceList[k].items.at)
+        let on = ui.ticked(c)
+        ui.setClass(c, as: "ruled", to: !before && !on)
         before = on
     }
 }
@@ -219,16 +230,67 @@ NodeId uiChoiceStop(ref Ui ui, from NodeId? old, to NodeId node) uses alloc {
 
 /// The user's pick of item `i` of choice `k`: posts one `change`, `x` the item, when it changes something.
 void uiChoicePick(ref Ui ui, at i64 k, for i64 i, to ref Platform p) uses alloc {
+    var prev = i64(-1)
     if ui.choiceList[k].kind == .several {
         let n = uiChoiceItem(ref ui, by: k, at: i) ?? return
         ui.setFlag(.ticked, for: n, to: !ui.ticked(n))
     } else {
         return if ui.choiceList[k].picked == i
+        prev = ui.choiceList[k].picked
         ui.choiceList[k].picked = i
     }
     uiChoiceShow(ref ui, at: k)
+    if ui.choiceList[k].kind == .segments && prev >= 0 && prev != i && !ui.pipeline.reducedMotion {
+        uiChoiceStartSlide(ref ui, at: k, from: prev, to: i, through: ref p)
+    }
     return if uiCalendarChosen(ref ui, by: ui.choiceList[k].id)
     p.post(PlatformEvent { kind: .control, key: "change", x: f64(i), source: Access.key(ui.choiceList[k].id) })
+}
+
+/// Starts or retargets the 150 ms sliding pill transition between segment `prev` and `next` of choice `k`.
+void uiChoiceStartSlide(ref Ui ui, at i64 k, from i64 prev, to i64 next, through ref Platform p) uses alloc {
+    let parent = ui.choiceList[k].id
+    let prevNode = uiChoiceItem(ref ui, by: k, at: prev) ?? return
+    let nextNode = uiChoiceItem(ref ui, by: k, at: next) ?? return
+    let prevBox = ui.box(prevNode)
+    let nextBox = ui.box(nextNode)
+    return if prevBox.w <= 0 || nextBox.w <= 0
+    let origin = ui.paddingBox(parent)
+    let rtl = ui.rtlAt(parent)
+    let f = ui.pipeline.layout.factor
+    let fromStart = f64(rtl ? (origin.x + origin.w) - (prevBox.x + prevBox.w) : prevBox.x - origin.x) / f
+    let toStart = f64(rtl ? (origin.x + origin.w) - (nextBox.x + nextBox.w) : nextBox.x - origin.x) / f
+    let fromW = f64(prevBox.w) / f
+    let toW = f64(nextBox.w) / f
+    let nowMs = ui.animNow(through: ref p) * 1000.0
+    let keyStart = AnimId.make(i64(parent.slot), channel: 2)
+    let keyWidth = AnimId.make(i64(parent.slot), channel: 3)
+    let s1 = ui.anim.start(keyStart, from: fromStart, to: toStart, for: 150.0, by: .easeOut, at: nowMs, reduceMotion: ui.pipeline.reducedMotion)
+    let s2 = ui.anim.start(keyWidth, from: fromW, to: toW, for: 150.0, by: .easeOut, at: nowMs, reduceMotion: ui.pipeline.reducedMotion)
+    return if !s1 && !s2
+    ui.choiceList[k].pillStart = toStart
+    ui.choiceList[k].pillWidth = toW
+    if !ui.choiceList[k].sliding {
+        let comp = ui.pipeline.styler.computed(prevNode)
+        ui.choiceList[k].pillFill = comp.paint.background
+        let rad = comp.paint.radius * f
+        ui.choiceList[k].pillRadius = rad > 0.0 ? i32(rad + 0.5) : 0
+    }
+    ui.choiceList[k].sliding = true
+    ui.setClass(parent, as: "sliding", to: true)
+}
+
+/// Ends any active pill slide on choice `k`, clearing the pill rect and `sliding` class.
+void uiChoiceEndSlide(ref Ui ui, at i64 k) uses alloc {
+    let parent = ui.choiceList[k].id
+    ui.anim.cancel(AnimId.make(i64(parent.slot), channel: 2))
+    ui.anim.cancel(AnimId.make(i64(parent.slot), channel: 3))
+    ui.choiceList[k].sliding = false
+    ui.choiceList[k].pillRect = null
+    if ui.table.contains(parent) {
+        ui.setClass(parent, as: "sliding", to: false)
+        ui.clearPillRect(for: parent)
+    }
 }
 
 /// A press let go over item `n`; false when it is no choice's.
@@ -266,14 +328,23 @@ bool uiChoiceKeyed(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p)
     return true
 }
 
-/// Gives the segments of each choice the width of its widest words, so all are as wide; true when that set a layout
-/// style. A place too narrow for them cuts each alike.
+/// Gives the segments of each choice the width of its widest words, so all are as wide, and positions any sliding
+/// pill; true when that set a layout style. A place too narrow for them cuts each alike.
 bool uiChoiceSync(ref Ui ui) uses alloc {
     var changed = false
     let f = ui.pipeline.layout.factor
     for k in 0..ui.choiceList.length {
         continue if ui.choiceList[k].kind != .segments && ui.choiceList[k].kind != .several
-        let kids = ui.table.children(ui.choiceList[k].id) catch continue
+        let parent = ui.choiceList[k].id
+        if ui.choiceList[k].sliding {
+            let sv = ui.anim.value(AnimId.make(i64(parent.slot), channel: 2))
+            let wv = ui.anim.value(AnimId.make(i64(parent.slot), channel: 3))
+            if !ui.table.contains(parent) || ui.pipeline.reducedMotion || (sv is null && wv is null) {
+                uiChoiceEndSlide(ref ui, at: k)
+                changed = true
+            }
+        }
+        let kids = ui.table.children(parent) catch continue
         var f64 wide = 0.0
         for n in kids {
             let w = ui.fullWidth(ui.titleLabel(n) ?? continue)
