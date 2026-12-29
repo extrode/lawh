@@ -20,6 +20,7 @@
 - `c614237a` `builder-gem-neon-7nr5`: Spec 024 S2 standalone demand-driven `AnimClock` (reviewed pass by `reviewer-ol-dspro-gu8l`)
 - `b7f5961c` `builder-gem-neon-vhje`: Regenerated 26 stale macOS look goldens + updated 7 stale assertions (`dev` full suite: **3808 passed, 0 failed**; reviewed pass by `reviewer-ol-dspro-vib0`)
 - Spec 024 S2 wiring (`feat/spec-024-s2-anim-wiring`): wired `AnimClock` into `Ui`, `Platform.wakeIn`, `prefers-reduced-motion`, switch knob slide, segmented pill slide (`RectPrim`), sheet presentation, and overlay scrollbar hold/fade + hover reveal (`3829 passed, 0 failed`)
+- Spec 024 S1 live accent (`feat/spec-024-s1-live-accent`): live `NSColor.controlAccentColor` RGB in `PlatformSettings`, `AccentSlot` emission in `kit.css`/`look-gen.byn`, hue-preserving WCAG AA `AccentPalette` in `kit.ui.style`, and `Ui.readSettings` wiring (`3833 passed, 0 failed`)
 
 ## Follow-ups & notes
 - Owner routing preference (2026-12-29): build on Gemini Neon when not waiting on ChatGPT; for cross-model reviews use `reviewer-gpt` (Sol/Astra) when available, paid Ollama (`reviewer-ol-dspro`) only when other models are exhausted.
@@ -37,6 +38,7 @@
 - Windows: slices 1–5 approved on `wlt1` (`agent`); post-slice-5 spike comparing Win32 common controls vs. WinUI 3 Islands; W3 asked Bayān on board.
 
 ## Next
-1. Spec 024 **S3** remaining: borderless child `NSWindow` popovers (`LawhOffscreenWindow` under `LAWH_OFFSCREEN=1`), plus **S1** remaining (live `NSColor.controlAccentColor` in `kit.ui.style`).
-2. Windows **slice 1** spike on `wlt1` (`agent`).
-3. Leave owner's uncommitted `work/digest/*.md` edits untouched.
+1. Spec 024 **S3** remaining: borderless child `NSWindow` popovers (`LawhOffscreenWindow` under `LAWH_OFFSCREEN=1`).
+2. Spec 024 **S4–S5**: drawn theme polish, AppKit parity twin, and `v0.5.0` release.
+3. Windows **slice 1** spike on `wlt1` (`agent`).
+4. Leave owner's uncommitted `work/digest/*.md` edits untouched.
