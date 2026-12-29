@@ -15,6 +15,11 @@ comptime if Target.os is .macos {
         @cName("class_addMethod") bool axAddBool(c_void* cls, c_void* sel, (c_void*, c_void*) -> bool imp, cstr types)
         @cName("class_addMethod") bool axAddVoidForObj(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*?) -> void uses alloc imp, cstr types)
         @cName("class_addMethod") bool axAddObj(c_void* cls, c_void* sel, (c_void*, c_void*) -> c_void*? uses alloc imp, cstr types)
+        @cName("class_addMethod") bool axAddAct(c_void* cls, c_void* sel, (c_void*, c_void*) -> bool uses alloc imp, cstr types)
+        @cName("class_addMethod") bool axAddBoolForSel(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*) -> bool uses alloc imp, cstr types)
+        @cName("class_addMethod") bool axAddImp(c_void* cls, c_void* sel, c_void* imp, cstr types)
+        @cName("class_getMethodImplementation") c_void*? axImpOf(c_void* cls, c_void* sel)
+        @cName("objc_msgSend") c_void* axInitCustomAction(c_void* receiver, c_void* selector, c_void* name, c_void* target, c_void* action)
         @cName("objc_msgSend") c_void* axNumberOfLong(c_void* receiver, c_void* selector, c_long n)
         @cName("objc_msgSend") c_void*? axObjectAt(c_void* receiver, c_void* selector, c_ulong index)
     }
@@ -71,44 +76,125 @@ i64 axGridClass() {
 /// Whether key `key` is a grid row's or cell's (`uiGridAxKey`: bit 62, a row that is no header or column record).
 bool axGridKey(i64 key) => key >= 0 && ((key >> 62) & 1) == 1 && ((key >> 12) & 4294967295) < 4294967294
 
-/// Queues action `code` (1 select, 2 focus, 3 show) on element `element`'s key for the host's poll.
-void axQueue(i64 object, as i64 code) {
+/// The class of a control's element (`PlatformAxNode.acts`, spec 020 R17): an NSAccessibilityElement made at run time
+/// whose AXPress, AXIncrement, AXDecrement and AXShowMenu only queue an `ax` event (`axQueue`); they never call the
+/// program. AppKit asks `isAccessibilitySelectorAllowed:` which of them the element has, and gets what the sink stored
+/// (`lawhAxActs`). `sets` gives the subclass whose AXValue can be set too: AppKit calls a value settable as soon as the
+/// class has its setter, whatever the element allows. There the sink's own value goes through `lawhSetValue:`.
+i64 axControlClass(bool sets) {
     comptime if Target.os is .macos {
-        unsafe because "the element and the shared application are live; the array and numbers are retained by the app" {
-            let k = objc_getAssociatedObject(bitcast<c_void*>(object), sel_registerName(c"lawhAxKey")) ?? return
+        unsafe because "the classes are registered once and kept for the program's life" {
+            if let found = objc_lookUpClass(sets ? c"LawhAxValueElement" : c"LawhAxControlElement") {
+                return bitcast<i64>(found)
+            }
+            let base = sets ? bitcast<c_void*>(axControlClass(sets: false)) : objc_getClass(c"NSAccessibilityElement")
+            let made = objc_allocateClassPair(base, sets ? c"LawhAxValueElement" : c"LawhAxControlElement", c_size(0)) ?? panic("kit.platform: no control element class")
+            var ok = true
+            if sets {
+                let setter = sel_registerName(c"setAccessibilityValue:")
+                ok = axAddImp(made, sel_registerName(c"lawhSetValue:"), axImpOf(base, setter) ?? panic("kit.platform: no value setter"), c"v@:@")
+                ok = ok && axAddVoidForObj(made, setter, axControlSetValue, c"v@:@")
+            } else {
+                ok = axAddAct(made, sel_registerName(c"accessibilityPerformPress"), axControlPress, c"B@:")
+                ok = ok && axAddAct(made, sel_registerName(c"accessibilityPerformIncrement"), axControlIncrement, c"B@:")
+                ok = ok && axAddAct(made, sel_registerName(c"accessibilityPerformDecrement"), axControlDecrement, c"B@:")
+                ok = ok && axAddAct(made, sel_registerName(c"accessibilityPerformShowMenu"), axControlMenu, c"B@:")
+                ok = ok && axAddAct(made, sel_registerName(c"accessibilityPerformConfirm"), axControlConfirm, c"B@:")
+                ok = ok && axAddAct(made, sel_registerName(c"lawhCustomAct:"), axControlCustom, c"B@:@")
+                // NSAccessibilityElement's own answer stays reachable under a second name.
+                let allowed = sel_registerName(c"isAccessibilitySelectorAllowed:")
+                ok = ok && axAddImp(made, sel_registerName(c"lawhSelectorAllowed:"), axImpOf(base, allowed) ?? panic("kit.platform: no selector check"), c"B@::")
+                ok = ok && axAddBoolForSel(made, allowed, axControlAllowed, c"B@::")
+            }
+            panic("kit.platform: class_addMethod refused a control element method") if !ok
+            objc_registerClassPair(made)
+            return bitcast<i64>(made)
+        }
+    } else {
+        panic("kit.platform.macos: macOS only")
+    }
+}
+
+/// Whether `node` gets a control's element (`axControlClass`).
+bool axIsControl(PlatformAxNode node) => node.acts.hasAny && !node.mirrored && node.charCount < 0 && !axGridKey(node.key)
+
+/// Whether `node`'s value is the text it shows, whatever range it has: a one-line field has no `charCount`.
+bool axShowsText(PlatformAxNode node) => node.role == "AXTextField" || node.role == "AXComboBox" || node.charCount >= 0
+
+/// The setter the sink gives `node`'s element its value with.
+cstr axValueSetter(PlatformAxNode node) => axIsControl(node) && node.acts.value ? c"lawhSetValue:" : c"setAccessibilityValue:"
+
+/// Queues action `code` (1 select, 2 focus, 3 show; on a control 4 press, 5 increment, 6 decrement, 7 menu, 8 value, 9 confirm, 10 custom) on
+/// element `element`'s key for the host's poll, with NSString `text` (0 for none). False for an element dropped since.
+bool axQueue(i64 object, as i64 code, with i64 text = 0) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "the element and the shared application are live; the array, numbers and text are retained by the app" {
+            let k = objc_getAssociatedObject(bitcast<c_void*>(object), sel_registerName(c"lawhAxKey")) ?? return false
             let app = send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication"))
             if objc_getAssociatedObject(app, sel_registerName(c"lawhAxActions")) is null {
                 objc_setAssociatedObject(app, sel_registerName(c"lawhAxActions"), send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array")), c_ulong(associationRetain))
             }
-            let q = objc_getAssociatedObject(app, sel_registerName(c"lawhAxActions")) ?? return
+            let q = objc_getAssociatedObject(app, sel_registerName(c"lawhAxActions")) ?? return false
             callObj(q, sel_registerName(c"addObject:"), axNumberOfLong(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithLong:"), c_long(code)))
             callObj(q, sel_registerName(c"addObject:"), k)
+            let words = text != 0 ? send0(bitcast<c_void*>(text), sel_registerName(c"copy")) : bitcast<c_void*>(nativeString(""))
+            callObj(q, sel_registerName(c"addObject:"), words)
+            CFRelease(words)
         }
         postIdleMark()
+        return true
+    } else {
+        return false
     }
 }
 
-/// The oldest queued AX action as its `ax` event word (`select`, `focus`, `show`) and element key; "" when none.
-(string word, i64 key) axTakeAction() {
+/// An action an assistive app asked for: its `ax` event word, the element's key and, for `value`, the text.
+struct AxAsked {
+    string word
+    i64 key
+    string text
+
+    /// The word of `axQueue`'s `code`.
+    static string wordOf(i64 code) {
+        switch code {
+            case 1: return "select"
+            case 2: return "focus"
+            case 3: return "show"
+            case 4: return "press"
+            case 5: return "increment"
+            case 6: return "decrement"
+            case 7: return "menu"
+            case 9: return "confirm"
+            case 10: return "custom"
+            default: return "value"
+        }
+    }
+}
+
+/// The oldest queued AX action; null when none.
+AxAsked? axTakeAction() uses alloc {
     comptime if Target.os is .macos {
-        unsafe because "the queue is the application's retained array; the numbers it holds are retained by it until removed" {
+        unsafe because "the queue is the application's retained array; what it holds is retained by it until removed" {
             let app = send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication"))
-            let q = objc_getAssociatedObject(app, sel_registerName(c"lawhAxActions")) ?? return (word: "", key: -1)
-            return (word: "", key: -1) if i64(sendForUlong(q, sel_registerName(c"count"))) < 2
-            let code = i64(sendForLong(axObjectAt(q, sel_registerName(c"objectAtIndex:"), c_ulong(0)) ?? return (word: "", key: -1), sel_registerName(c"longValue")))
-            let key = i64(sendForLong(axObjectAt(q, sel_registerName(c"objectAtIndex:"), c_ulong(1)) ?? return (word: "", key: -1), sel_registerName(c"longLongValue")))
-            callLong(q, sel_registerName(c"removeObjectAtIndex:"), c_long(0))
-            callLong(q, sel_registerName(c"removeObjectAtIndex:"), c_long(0))
-            return (word: code == 1 ? "select" : code == 2 ? "focus" : "show", key: key)
+            let q = objc_getAssociatedObject(app, sel_registerName(c"lawhAxActions")) ?? return null
+            return null if i64(sendForUlong(q, sel_registerName(c"count"))) < 3
+            let code = i64(sendForLong(axObjectAt(q, sel_registerName(c"objectAtIndex:"), c_ulong(0)) ?? return null, sel_registerName(c"longValue")))
+            let key = i64(sendForLong(axObjectAt(q, sel_registerName(c"objectAtIndex:"), c_ulong(1)) ?? return null, sel_registerName(c"longLongValue")))
+            let text = nativeText(bitcast<i64>(axObjectAt(q, sel_registerName(c"objectAtIndex:"), c_ulong(2)) ?? return null))
+            for _ in 0..3 {
+                callLong(q, sel_registerName(c"removeObjectAtIndex:"), c_long(0))
+            }
+            return AxAsked { word: AxAsked.wordOf(code), key: key, text: text }
         }
     } else {
-        return (word: "", key: -1)
+        return null
     }
 }
 
 @exportC("lawh_ax_grid_set_selected") void axGridSetSelected(c_void* self, c_void* cmd, bool on) uses alloc {
     unsafe because "self is a live grid element" {
-        axQueue(bitcast<i64>(self), as: 1) if on
+        return if !on
+        let _ = axQueue(bitcast<i64>(self), as: 1)
     }
 }
 
@@ -124,7 +210,8 @@ void axQueue(i64 object, as i64 code) {
 
 @exportC("lawh_ax_grid_set_focused") void axGridSetFocused(c_void* self, c_void* cmd, bool on) uses alloc {
     unsafe because "self is a live grid element" {
-        axQueue(bitcast<i64>(self), as: 2) if on
+        return if !on
+        let _ = axQueue(bitcast<i64>(self), as: 2)
     }
 }
 
@@ -135,7 +222,8 @@ void axQueue(i64 object, as i64 code) {
             let name = bitcast<c_void*>(nativeString("AXScrollToVisible"))
             let same = sendBoolObj(a, sel_registerName(c"isEqualToString:"), name)
             CFRelease(name)
-            axQueue(bitcast<i64>(self), as: 3) if same
+            return if !same
+            let _ = axQueue(bitcast<i64>(self), as: 3)
         }
     }
 }
@@ -151,6 +239,122 @@ void axQueue(i64 object, as i64 code) {
         }
     } else {
         return null
+    }
+}
+
+/// The acts the sink stored on control element `element` (`axActBits`).
+i64 axActsOf(i64 element) {
+    comptime if Target.os is .macos {
+        unsafe because "element is a live element; the number is retained by it" {
+            let bits = objc_getAssociatedObject(bitcast<c_void*>(element), sel_registerName(c"lawhAxActs")) ?? return 0
+            return i64(sendForLong(bits, sel_registerName(c"longValue")))
+        }
+    } else {
+        return 0
+    }
+}
+
+/// `acts` as a number: 1 press, 2 step, 4 menu, 8 value.
+i64 axActBits(PlatformAxActs acts) => (acts.press ? 1 : 0) + (acts.step ? 2 : 0) + (acts.menu ? 4 : 0) + (acts.value ? 8 : 0) + (acts.confirm ? 16 : 0) + (acts.custom != "" ? 32 : 0)
+
+/// Queues `code` for control element `element` when it has act `bit`; whether it did.
+bool axControlAct(i64 element, by i64 bit, as i64 code) uses alloc {
+    return (axActsOf(element) & bit) != 0 && axQueue(element, as: code)
+}
+
+@exportC("lawh_ax_control_press") bool axControlPress(c_void* self, c_void* cmd) uses alloc {
+    unsafe because "self is a live control element" {
+        return axControlAct(bitcast<i64>(self), by: 1, as: 4)
+    }
+}
+
+@exportC("lawh_ax_control_increment") bool axControlIncrement(c_void* self, c_void* cmd) uses alloc {
+    unsafe because "self is a live control element" {
+        return axControlAct(bitcast<i64>(self), by: 2, as: 5)
+    }
+}
+
+@exportC("lawh_ax_control_decrement") bool axControlDecrement(c_void* self, c_void* cmd) uses alloc {
+    unsafe because "self is a live control element" {
+        return axControlAct(bitcast<i64>(self), by: 2, as: 6)
+    }
+}
+
+@exportC("lawh_ax_control_menu") bool axControlMenu(c_void* self, c_void* cmd) uses alloc {
+    unsafe because "self is a live control element" {
+        return axControlAct(bitcast<i64>(self), by: 4, as: 7)
+    }
+}
+
+@exportC("lawh_ax_control_confirm") bool axControlConfirm(c_void* self, c_void* cmd) uses alloc {
+    unsafe because "self is a live control element" {
+        return axControlAct(bitcast<i64>(self), by: 16, as: 9)
+    }
+}
+
+/// The element's one custom action, which AppKit calls with the action, not needed here.
+@exportC("lawh_ax_control_custom") bool axControlCustom(c_void* self, c_void* cmd) uses alloc {
+    unsafe because "self is a live control element" {
+        return axControlAct(bitcast<i64>(self), by: 32, as: 10)
+    }
+}
+
+/// The custom actions of control element `element`: one named `name`, or none for "".
+void axSetCustom(i64 element, to string name) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "element is live and outlives the action it holds, whose target is not retained" {
+            let e = bitcast<c_void*>(element)
+            let list = send0(objc_getClass(c"NSMutableArray"), sel_registerName(c"array"))
+            if name != "" {
+                let words = bitcast<c_void*>(nativeString(name))
+                let act = send0(objc_getClass(c"NSAccessibilityCustomAction"), sel_registerName(c"alloc"))
+                let made = axInitCustomAction(act, sel_registerName(c"initWithName:target:selector:"), words, e, sel_registerName(c"lawhCustomAct:"))
+                callObj(list, sel_registerName(c"addObject:"), made)
+                CFRelease(made)
+                CFRelease(words)
+            }
+            callObj(e, sel_registerName(c"setAccessibilityCustomActions:"), list)
+        }
+    }
+}
+
+/// AXValue set by an assistive app: a string, a number (told as `0.5`, whatever the language) or an attributed string's
+/// text; anything else is let go.
+@exportC("lawh_ax_control_set_value") void axControlSetValue(c_void* self, c_void* cmd, c_void*? value) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "self is a live control element; the caller holds the value; the queue copies the text" {
+            let v = value ?? return
+            return if (axActsOf(bitcast<i64>(self)) & 8) == 0
+            let isA = sel_registerName(c"isKindOfClass:")
+            var text = v
+            if sendBoolObj(v, isA, objc_getClass(c"NSNumber")) {
+                text = send0(v, sel_registerName(c"stringValue"))
+            } else if sendBoolObj(v, isA, objc_getClass(c"NSAttributedString")) {
+                text = send0(v, sel_registerName(c"string"))
+            } else {
+                return if !sendBoolObj(v, isA, objc_getClass(c"NSString"))
+            }
+            let _ = axQueue(bitcast<i64>(self), as: 8, with: bitcast<i64>(text))
+        }
+    }
+}
+
+/// Which acts control element `self` has; the rest is NSAccessibilityElement's answer.
+@exportC("lawh_ax_control_allowed") bool axControlAllowed(c_void* self, c_void* cmd, c_void* selector) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "selectors are unique, so equal ones are the same pointer; self is a live element" {
+            let asked = bitcast<i64>(selector)
+            let acts = axActsOf(bitcast<i64>(self))
+            return (acts & 1) != 0 if asked == bitcast<i64>(sel_registerName(c"accessibilityPerformPress"))
+            return (acts & 2) != 0 if asked == bitcast<i64>(sel_registerName(c"accessibilityPerformIncrement"))
+            return (acts & 2) != 0 if asked == bitcast<i64>(sel_registerName(c"accessibilityPerformDecrement"))
+            return (acts & 4) != 0 if asked == bitcast<i64>(sel_registerName(c"accessibilityPerformShowMenu"))
+            return (acts & 16) != 0 if asked == bitcast<i64>(sel_registerName(c"accessibilityPerformConfirm"))
+            return (acts & 8) != 0 if asked == bitcast<i64>(sel_registerName(c"setAccessibilityValue:"))
+            return sendBoolObj(self, sel_registerName(c"lawhSelectorAllowed:"), selector)
+        }
+    } else {
+        return false
     }
 }
 
@@ -271,12 +475,12 @@ struct NativeAxSink : IAxSink {
                 let role = bitcast<c_void*>(nativeString(node.role))
                 let label = bitcast<c_void*>(nativeString(node.name))
                 let grid = axGridKey(node.key)
-                let cls = node.mirrored ? bitcast<c_void*>(axMirrorClass()) : node.charCount >= 0 ? bitcast<c_void*>(axTextClass()) : grid ? bitcast<c_void*>(axGridClass()) : objc_getClass(c"NSAccessibilityElement")
+                let cls = node.mirrored ? bitcast<c_void*>(axMirrorClass()) : node.charCount >= 0 ? bitcast<c_void*>(axTextClass()) : grid ? bitcast<c_void*>(axGridClass()) : axIsControl(node) ? bitcast<c_void*>(axControlClass(sets: node.acts.value)) : objc_getClass(c"NSAccessibilityElement")
                 let made = sendElement(cls, sel_registerName(c"accessibilityElementWithRole:frame:label:parent:"), role, CGRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, label, bitcast<c_void*>(objectOf(parent))) ?? panic("kit.platform: no accessibility element")
                 CFRelease(label)
                 CFRelease(role)
                 let element = CFRetain(made)
-                if grid {
+                if grid || axIsControl(node) {
                     objc_setAssociatedObject(element, sel_registerName(c"lawhAxKey"), axNumberOfLong(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithLongLong:"), c_long(node.key)), c_ulong(associationRetain))
                 }
                 if node.mirrored {
@@ -304,16 +508,17 @@ struct NativeAxSink : IAxSink {
                 switch field {
                     case .frame: callRect(e, sel_registerName(c"setAccessibilityFrameInParentSpace:"), CGRect { x: local.x, y: local.y, w: local.w, h: local.h })
                     case .enabled: callBool(e, sel_registerName(c"setAccessibilityEnabled:"), flag: node.enabled)
-                    case .value: setText(objectOf(handle), for: c"setAccessibilityValue:", to: node.value)
+                    case .value: setText(objectOf(handle), for: axValueSetter(node), to: node.value)
                     case .selection: callRange(e, sel_registerName(c"setAccessibilitySelectedTextRange:"), NSRange { location: c_ulong(node.selStart), length: c_ulong(node.selEnd - node.selStart) })
-                    case .tick: callObj(e, sel_registerName(c"setAccessibilityValue:"), sendInt(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithInt:"), c_int(node.tick)))
+                    case .tick: callObj(e, sel_registerName(axValueSetter(node)), sendInt(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithInt:"), c_int(node.tick)))
                     case .range: {
                         if node.hasRange {
                             callObj(e, sel_registerName(c"setAccessibilityMinValue:"), sendDouble(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithDouble:"), c_double(node.rangeLow)))
                             callObj(e, sel_registerName(c"setAccessibilityMaxValue:"), sendDouble(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithDouble:"), c_double(node.rangeHigh)))
-                            callObj(e, sel_registerName(c"setAccessibilityValue:"), sendDouble(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithDouble:"), c_double(node.rangeNow)))
-                        } else {
-                            setText(objectOf(handle), for: c"setAccessibilityValue:", to: "")
+                            // A number field's value is its text, as shown.
+                            callObj(e, sel_registerName(axValueSetter(node)), sendDouble(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithDouble:"), c_double(node.rangeNow))) if !axShowsText(node)
+                        } else if !axShowsText(node) {
+                            setText(objectOf(handle), for: axValueSetter(node), to: "")
                         }
                     }
                     case .place: {
@@ -344,6 +549,17 @@ struct NativeAxSink : IAxSink {
                     case .identifier: setText(objectOf(handle), for: c"setAccessibilityIdentifier:", to: AxPublisher.identifier(node))
                     case .help: setText(objectOf(handle), for: c"setAccessibilityHelp:", to: node.help)
                     case .placeholder: setText(objectOf(handle), for: c"setAccessibilityPlaceholderValue:", to: node.placeholder)
+                    case .acts: {
+                        objc_setAssociatedObject(e, sel_registerName(c"lawhAxActs"), axNumberOfLong(objc_getClass(c"NSNumber"), sel_registerName(c"numberWithLong:"), c_long(axActBits(node.acts))), c_ulong(associationRetain))
+                        axSetCustom(handle, to: node.acts.custom) if axIsControl(node)
+                    }
+                    case .spoken: {
+                        if node.spoken == "" {
+                            callObj(e, sel_registerName(c"setAccessibilityValueDescription:"), null)
+                        } else {
+                            setText(objectOf(handle), for: c"setAccessibilityValueDescription:", to: node.spoken)
+                        }
+                    }
                     case .text: {
                         callLong(e, sel_registerName(c"setAccessibilityNumberOfCharacters:"), c_long(node.charCount))
                         callLong(e, sel_registerName(c"setAccessibilityInsertionPointLineNumber:"), c_long(node.insertionLine))

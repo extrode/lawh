@@ -1,0 +1,331 @@
+import kit.locale
+import kit.platform
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.render.contract
+
+// A combo box (spec 020 R59 to R61): text with a list of likely answers, where another is fine. A node of class
+// `combo-box` holds the text field and a button; ↓ or the button opens the kit's own list (`popup-list.byn`), and the focus
+// stays in the field. The control's value is the text. What it posts comes from the outer node.
+
+/// How many rows the list shows at most; past that it scrolls.
+const i64 uiComboRows = 10
+
+struct UiCombo {
+    NodeId     id
+    NodeId     field
+    NodeId     button
+    List<Text> items = List<Text>()
+    /// Which items are disabled; one past the end is enabled.
+    List<bool> off = List<bool>()
+    /// The text as it was when the list opened: Esc on Windows brings it back.
+    string     before = ""
+    /// The kit is putting an item in the field, which looks for no other item.
+    bool       filling = false
+}
+
+/// What a key does to a combo box.
+union ComboMove {
+    /// The key is the field's, or the window's.
+    goesOn
+    /// The key is the combo box's and changes nothing.
+    stays
+    opens
+    /// The list closes and the text stays; the second also brings back the text of before.
+    closes
+    restores
+    /// The highlight goes to an item.
+    place(i64 item)
+    /// The highlighted item becomes the text, and the list closes.
+    takes
+    /// As `closes` and `takes`, and the key goes on to the window.
+    leaves
+    takesOn
+}
+
+/// A key while the list is closed.
+ComboMove uiComboClosedKey(PlatformEvent e, by Convention os) {
+    return .goesOn if e.kind != .key || e.cmd || e.ctrl
+    return .opens if e.key == "down"
+    // ⌥↓ is the field's on macOS: it goes to the end of the paragraph, as in an NSComboBox.
+    return os == .mac ? .goesOn : .opens if e.key == "alt-down"
+    let more = e.key == "up" || e.key == "alt-up" || e.key == "f4"
+    return more && os == .windows ? .opens : .goesOn
+}
+
+/// A key while the list is open, item `at` of `items` having the highlight (-1 for none).
+ComboMove uiComboOpenKey(PlatformEvent e, by Convention os, to GroupItems items, from i64 at) {
+    return .closes if uiEscapeKey(e, by: os) && os != .windows
+    return .restores if uiEscapeKey(e, by: os)
+    return items.isOpen(at) ? .takes : .closes if uiSubmitKey(e)
+    return .goesOn if e.kind != .key || e.cmd || e.ctrl
+    if e.key == "tab" || e.key == "shift-tab" {
+        return os == .windows && items.isOpen(at) ? .takesOn : .leaves
+    }
+    if e.key == "alt-down" || e.key == "alt-up" {
+        return os == .windows ? .closes : .stays
+    }
+    return .closes if e.key == "f4" && os == .windows
+    let back = e.key == "up"
+    return .goesOn if !back && e.key != "down"
+    let k = items.next(from: back && at < 0 ? items.count : at, by: back, wraps: false) ?? return .stays
+    return .place(k)
+}
+
+/// Gives combo box `n`, just made, its field and button.
+void uiComboMake(ref Ui ui, for NodeId n, as Text name, with string text) uses alloc {
+    ui.table.setLook(n, by: Table.native(), to: true) catch {}
+    ui.setClass(n, as: "combo-box", to: true)
+    let field = ui.textField(name, to: n, text: text)
+    ui.table.setPart(field, to: "field") catch {}
+    let button = ui.add(.button, to: n, as: "")
+    ui.table.setPart(button, to: "button") catch {}
+    ui.setClass(button, as: "combo-button", to: true)
+    ui.attach(.press, to: button)
+    ui.setFocusable(button, to: false)
+    let mark = ui.icon(to: button, path: uiPopupChevron(.gtk), decorative: true)
+    ui.table.setPart(mark, to: "chevron") catch {}
+    ui.combos.append(UiCombo { id: n, field: field, button: button })
+}
+
+/// The slot in `ui.combos` of the combo box that `n` is, or whose field or button it is; -1 for none.
+i64 uiComboAt(ref Ui ui, at NodeId? n) {
+    let id = n ?? return -1
+    for k in 0..ui.combos.length {
+        return k if ui.combos[k].id == id || ui.combos[k].field == id || ui.combos[k].button == id
+    }
+    return -1
+}
+
+/// The field of combo box `n`; `n` itself when it is no combo box.
+NodeId uiComboField(ref Ui ui, for NodeId n) {
+    for k in 0..ui.combos.length {
+        return ui.combos[k].field if ui.combos[k].id == n
+    }
+    return n
+}
+
+/// The slot in `ui.combos` of the combo box whose list is open; -1 for none.
+i64 uiComboOpen(ref Ui ui) => ui.combos.length == 0 || ui.popup.id is null ? -1 : uiComboAt(ref ui, at: ui.popup.owner)
+
+/// The node field `n` posts from: its combo box, or itself.
+NodeId uiComboPoster(ref Ui ui, for NodeId n) {
+    let k = uiComboAt(ref ui, at: n)
+    return k >= 0 ? ui.combos[k].id : n
+}
+
+/// What the items of combo box `k` say in the current language.
+List<string> uiComboWords(ref Ui ui, at i64 k) uses alloc {
+    var said = List<string>()
+    for i in 0..ui.combos[k].items.length {
+        said.append(ui.catalogs.resolve(ui.combos[k].items[i], for: ui.locale, by: ui.formats).text)
+    }
+    return said
+}
+
+/// The first enabled item of `said` that starts with `text`, whatever the case; -1 for none, or for no text.
+i64 uiComboMatch(List<string> said, by List<bool> off, for string text) uses alloc {
+    return -1 if text == ""
+    let want = text.lowercased()
+    for i in 0..said.length {
+        return i if !(i < off.length && off[i]) && said[i].lowercased().startsWith(want)
+    }
+    return -1
+}
+
+/// Opens the list of combo box `k` with the focus in its field, the first item that starts with the text highlighted.
+void uiComboShow(ref Ui ui, at i64 k) uses alloc {
+    let id = ui.combos[k].id
+    return if ui.combos[k].items.length == 0 || !ui.takesFocus(id) || uiComboOpen(ref ui) == k
+    let field = ui.combos[k].field
+    ui.focus(field, by: false) if !uiSame(ui.focused, as: field)
+    let now = ui.text(field).copy()
+    let said = uiComboWords(ref ui, at: k)
+    let at = uiComboMatch(said, by: ui.combos[k].off, for: now)
+    ui.combos[k].before = now
+    let _ = uiPopupOpen(ref ui, for: id, from: move said, by: ui.combos[k].off.copy(), at: at, over: false)
+    // No item is the picked one: the value is the text.
+    ui.popup.picked = -1
+    ui.popup.shows = uiComboRows
+}
+
+/// Has the highlighted item of the open list said.
+void uiComboSay(ref Ui ui, to ref Platform p) uses alloc {
+    let i = ui.popup.active
+    p.announce(ui.popup.items[i]) if p.axActive() && i >= 0 && i < ui.popup.items.length
+}
+
+/// Makes `text` what combo box `k` says, as an edit of the user's: undo brings the old text back, and `change` is posted.
+/// Nothing when it says that already.
+void uiComboFill(ref Ui ui, at i64 k, with string text, to ref Platform p) uses alloc {
+    let f = ui.fieldAt(ui.combos[k].field)
+    return if f < 0 || ui.fields[f].field.content == text
+    ui.fields[f].field.selectBytes(from: 0, until: ui.fields[f].field.content.bytes.length)
+    ui.combos[k].filling = true
+    let e = text == "" ? PlatformEvent { kind: .key, key: "backspace" } : PlatformEvent { kind: .text, text: text }
+    let _ = ui.editOne(ui.combos[k].field, from: e, to: ref p)
+    ui.combos[k].filling = false
+}
+
+/// The user took item `i` of the open list of combo box `k`: it closes, and the item is the text.
+void uiComboTake(ref Ui ui, at i64 k, for i64 i, to ref Platform p) uses alloc {
+    let open = uiPopupIsOpen(ref ui, at: i)
+    let words = open ? ui.popup.items[i].copy() : ""
+    uiPopupClose(ref ui)
+    uiComboFill(ref ui, at: k, with: words, to: ref p) if open
+}
+
+/// The text of `n` changed by the user: when `n` is a combo box's field, the change is posted from the combo box, and
+/// the open list highlights the first item that starts so. False when it is none.
+bool uiComboTyped(ref Ui ui, at NodeId n, to ref Platform p) uses alloc {
+    let k = uiComboAt(ref ui, at: n)
+    return false if k < 0
+    Ui.post("change", from: ui.combos[k].id, to: ref p)
+    return true if ui.combos[k].filling || uiComboOpen(ref ui) != k
+    let was = ui.popup.active
+    ui.popup.active = uiComboMatch(ui.popup.items, by: ui.popup.off, for: ui.text(n))
+    uiPopupGo(ref ui, to: ui.popup.active)
+    uiComboSay(ref ui, to: ref p) if ui.popup.active != was
+    return true
+}
+
+/// A key or text while the list of combo box `k` is open; false when it goes on, to the field or the window.
+bool uiComboListKeyed(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p) uses alloc {
+    let f = ui.fieldAt(ui.combos[k].field)
+    // While text is composed the keys are the input method's.
+    return false if f < 0 || ui.fields[f].field.hasMarked
+    let at = ui.popup.active
+    let items = GroupItems { count: ui.popup.items.length, off: ui.popup.off.copy() }
+    switch uiComboOpenKey(e, by: ui.convention, to: items, from: at) {
+        case .goesOn: return false
+        case .stays: return true
+        case .opens: return true
+        case .closes: uiPopupClose(ref ui)
+        case .restores:
+            uiPopupClose(ref ui)
+            uiComboFill(ref ui, at: k, with: ui.combos[k].before.copy(), to: ref p)
+        case .place(let i):
+            uiPopupGo(ref ui, to: i)
+            uiComboSay(ref ui, to: ref p)
+            uiComboFill(ref ui, at: k, with: ui.popup.items[i].copy(), to: ref p) if ui.convention == .windows
+        case .takes: uiComboTake(ref ui, at: k, for: at, to: ref p)
+        case .leaves:
+            uiPopupClose(ref ui)
+            return false
+        case .takesOn:
+            uiComboTake(ref ui, at: k, for: at, to: ref p)
+            return false
+    }
+    return true
+}
+
+/// A key for field `n`, which has the focus: opens the list when `n` is a combo box's with items. False when it goes on.
+bool uiComboKeyed(ref Ui ui, at NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+    let k = uiComboAt(ref ui, at: n)
+    return false if k < 0 || uiComboOpen(ref ui) == k || ui.combos[k].items.length == 0
+    let f = ui.fieldAt(n)
+    return false if f < 0 || ui.fields[f].field.hasMarked
+    switch uiComboClosedKey(e, by: ui.convention) {
+        case .opens:
+            uiComboShow(ref ui, at: k)
+            uiComboSay(ref ui, to: ref p)
+        default: return false
+    }
+    return true
+}
+
+/// A press on `n`: a combo box's button puts the focus in the field and opens the list. (With the list open the press is
+/// outside it, which closed it before this.) False when it is none.
+bool uiComboPress(ref Ui ui, at NodeId n, from PlatformEvent e, to ref Platform p) uses alloc {
+    let k = uiComboAt(ref ui, at: n)
+    return false if k < 0 || ui.combos[k].button != n
+    ui.focus(ui.combos[k].field, by: false)
+    uiComboShow(ref ui, at: k)
+    uiComboSay(ref ui, to: ref p)
+    uiPopupHeld(ref ui, from: e)
+    return true
+}
+
+/// Closes a combo box's list once its field has no focus.
+void uiComboLeft(ref Ui ui) uses alloc {
+    let k = uiComboOpen(ref ui)
+    uiPopupClose(ref ui) if k >= 0 && !uiSame(ui.focused, as: ui.combos[k].field)
+}
+
+/// Gives combo box `k` the items `items`. In the open list the highlight stays on the item of the same words, else goes
+/// to the first that starts with the text; without items it closes.
+void uiComboItems(ref Ui ui, at i64 k, to move List<Text> items) uses alloc {
+    ui.combos[k].items = move items
+    while ui.combos[k].off.length > ui.combos[k].items.length {
+        let _ = ui.combos[k].off.removeLast()
+    }
+    uiComboAgain(ref ui, at: k)
+}
+
+/// Brings the open list of combo box `k`, if it is, up to its items.
+void uiComboAgain(ref Ui ui, at i64 k) uses alloc {
+    return if uiComboOpen(ref ui) != k
+    if ui.combos[k].items.length == 0 {
+        uiPopupClose(ref ui)
+        return
+    }
+    let was = ui.popup.active
+    let held = was >= 0 && was < ui.popup.items.length ? ui.popup.items[was].copy() : ""
+    let said = uiComboWords(ref ui, at: k)
+    var at = i64(-1)
+    for i in 0..said.length {
+        if at < 0 && was >= 0 && said[i] == held && !(i < ui.combos[k].off.length && ui.combos[k].off[i]) {
+            at = i
+        }
+    }
+    at = uiComboMatch(said, by: ui.combos[k].off, for: ui.text(ui.combos[k].field)) if at < 0
+    ui.popup.items = move said
+    ui.popup.off = ui.combos[k].off.copy()
+    ui.popup.active = at
+    ui.popup.start = at
+    ui.popup.settled = false
+    ui.popup.stale = true
+}
+
+/// Act `e` of an assistive app on the field of combo box `k`: `menu` opens and closes the list, `confirm` is Return, and
+/// `value` sets the text.
+void uiComboAct(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p) uses alloc {
+    let open = uiComboOpen(ref ui) == k
+    if e.key == "value" {
+        uiComboFill(ref ui, at: k, with: e.text, to: ref p)
+    } else if e.key == "menu" && open || e.key == "confirm" && open && ui.popup.active < 0 {
+        uiPopupClose(ref ui)
+    } else if e.key == "menu" {
+        uiComboShow(ref ui, at: k)
+        uiComboSay(ref ui, to: ref p)
+    } else if open {
+        uiComboTake(ref ui, at: k, for: ui.popup.active, to: ref p)
+    } else {
+        Ui.post("submit", from: ui.combos[k].id, to: ref p)
+    }
+}
+
+/// Whether `n` is a combo box's button, which says nothing to assistive apps: the field opens the list.
+bool uiComboMute(ref Ui ui, at NodeId n) {
+    for c in ui.combos {
+        return true if c.button == n
+    }
+    return false
+}
+
+/// Publishes the field of each combo box as the combo box, with whether its list is open, and that list as a list.
+void uiComboAccess(ref Ui ui, to ref List<AxNode> all) {
+    let open = uiComboOpen(ref ui)
+    for i in 0..all.length {
+        let k = uiComboAt(ref ui, at: all[i].id)
+        if k >= 0 && ui.combos[k].field == all[i].id {
+            all[i].role = .comboBox
+            all[i].caps.expanded = k == open
+        } else if open >= 0 && uiSame(ui.popup.id, as: all[i].id) {
+            all[i].role = .list
+        } else if open >= 0 && uiPopupItem(ref ui, at: all[i].id) >= 0 {
+            all[i].role = .listItem
+            all[i].caps.selected = uiPopupItem(ref ui, at: all[i].id) == ui.popup.active
+        }
+    }
+}

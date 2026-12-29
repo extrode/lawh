@@ -1,0 +1,119 @@
+comptime if Target.os is .macos {
+    extern c {
+        @cName("class_addMethod") bool ncAddEvent(c_void* cls, c_void* sel, (c_void*, c_void*, c_void*, c_void*) -> bool imp, cstr types)
+        @cName("objc_msgSend") c_void* ncInitMenuItem(c_void* receiver, c_void* selector, c_void* title, c_void* action, c_void* key)
+    }
+}
+
+const u64 ncShift = 1 << 17
+const u64 ncControl = 1 << 18
+const u64 ncOption = 1 << 19
+const u64 ncCommand = 1 << 20
+
+void ncEditItem(i64 menu, as string title, for cstr action, by string key, bool shift = false) {
+    comptime if Target.os is .macos {
+        unsafe because "the menu owns added items and initialization copies the strings" {
+            let label = bitcast<c_void*>(nativeString(title))
+            defer CFRelease(label)
+            let equivalent = bitcast<c_void*>(nativeString(key))
+            defer CFRelease(equivalent)
+            let raw = send0(objc_getClass(c"NSMenuItem"), sel_registerName(c"alloc"))
+            let item = ncInitMenuItem(raw, sel_registerName(c"initWithTitle:action:keyEquivalent:"), label, sel_registerName(action), equivalent)
+            callLong(item, sel_registerName(c"setKeyEquivalentModifierMask:"), c_long(ncCommand | (shift ? ncShift : 0)))
+            callObj(bitcast<c_void*>(menu), sel_registerName(c"addItem:"), item)
+            CFRelease(item)
+        }
+    }
+}
+
+// Window-local equivalents, not an app-wide Edit menu: Lawh still owns the drawn editor's commands.
+i64 ncEditMenu() {
+    comptime if Target.os is .macos {
+        unsafe because "the caller owns the created menu" {
+            let menu = send0(send0(objc_getClass(c"NSMenu"), sel_registerName(c"alloc")), sel_registerName(c"init"))
+            callBool(menu, sel_registerName(c"setAutoenablesItems:"), flag: false)
+            let id = bitcast<i64>(menu)
+            ncEditItem(id, as: "Undo", for: c"lawhUndo:", by: "z")
+            ncEditItem(id, as: "Redo", for: c"lawhRedo:", by: "Z", shift: true)
+            ncEditItem(id, as: "Cut", for: c"cut:", by: "x")
+            ncEditItem(id, as: "Copy", for: c"copy:", by: "c")
+            ncEditItem(id, as: "Paste", for: c"paste:", by: "v")
+            ncEditItem(id, as: "Select All", for: c"selectAll:", by: "a")
+            return id
+        }
+    } else {
+        return 0
+    }
+}
+
+// NSTextView doesn't implement undo:/redo:; the field editor's undo manager owns its edits.
+@exportC("lawh_nc_undo_action") void ncUndoAction(c_void* self, c_void* cmd, c_void*? sender) {
+    comptime if Target.os is .macos {
+        unsafe because "only our edit menu sends these selectors, while a live editor is associated" {
+            let editor = objc_getAssociatedObject(self, sel_registerName(c"lawhEditResponder")) ?? return
+            let manager = sendMaybe(editor, sel_registerName(c"undoManager")) ?? return
+            call0(editor, sel_registerName(c"breakUndoCoalescing"))
+            let redo = cmd == sel_registerName(c"lawhRedo:")
+            if sendForBool(manager, sel_registerName(redo ? c"canRedo" : c"canUndo")) {
+                call0(manager, sel_registerName(redo ? c"redo" : c"undo"))
+            }
+        }
+    }
+}
+
+@exportC("lawh_nc_route_event") bool ncRouteEvent(c_void* self, c_void* cmd, c_void* event, c_void* window) {
+    comptime if Target.os is .macos {
+        unsafe because "the event, target, window and current responders belong to the prototype" {
+            let input = objc_getAssociatedObject(self, sel_registerName(c"lawhInput")) ?? return false
+            let native = ncOwnsFocus(bitcast<i64>(window), as: bitcast<i64>(input))
+            let kind = u64(sendForUlong(event, sel_registerName(c"type")))
+            if kind != 10 {
+                let hit = ncHitsControl(bitcast<i64>(window), at: bitcast<i64>(event))
+                if hit {
+                    let app = send0(objc_getClass(c"NSApplication"), sel_registerName(c"sharedApplication"))
+                    callObj(app, sel_registerName(c"sendEvent:"), event)
+                } else if kind == 1 && native {
+                    callObj(window, sel_registerName(c"makeFirstResponder:"), input)
+                }
+                return hit
+            }
+            // Let Lawh translate Tab and Shift-Tab into its normal key events for the mixed ring.
+            let flags = u64(sendForUlong(event, sel_registerName(c"modifierFlags")))
+            let code = u16(sendForUshort(event, sel_registerName(c"keyCode")))
+            return false if code == 48 && (flags & (ncCommand | ncControl | ncOption)) == 0
+            return false if !native
+            let first = send0(window, sel_registerName(c"firstResponder"))
+            if (flags & ncCommand) != 0 && sendBoolObj(first, sel_registerName(c"isKindOfClass:"), objc_getClass(c"NSTextView")) {
+                if let menu = objc_getAssociatedObject(self, sel_registerName(c"lawhEditMenu")) {
+                    let editorKey = sel_registerName(c"lawhEditResponder")
+                    objc_setAssociatedObject(self, editorKey, first, c_ulong(associationRetain))
+                    defer objc_setAssociatedObject(self, editorKey, null, c_ulong(associationRetain))
+                    for i in 0..6 {
+                        if let item = ncSendObjAt(menu, sel_registerName(c"itemAtIndex:"), c_ulong(i)) {
+                            callObj(item, sel_registerName(c"setTarget:"), i < 2 ? self : first)
+                        }
+                    }
+                    let handled = sendBoolObj(menu, sel_registerName(c"performKeyEquivalent:"), event)
+                    for i in 0..6 {
+                        if let item = ncSendObjAt(menu, sel_registerName(c"itemAtIndex:"), c_ulong(i)) {
+                            callObj(item, sel_registerName(c"setTarget:"), null)
+                        }
+                    }
+                    return true if handled
+                }
+            }
+            if !sendBoolObj(window, sel_registerName(c"performKeyEquivalent:"), event) {
+                callObj(window, sel_registerName(c"sendEvent:"), event)
+            }
+            return true
+        }
+    } else {
+        return false
+    }
+}
+
+i64 ncControlView(ref NativeControlsSpike spike, as i64 tag) {
+    let views = [spike.pushButton, spike.defaultButton, spike.checkbox, spike.toggleSwitch, spike.textField,
+                 spike.searchField, spike.segmented, spike.popUp, spike.slider]
+    return tag >= 1 && tag <= 9 ? views[tag - 1] : spike.lawhInput
+}

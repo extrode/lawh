@@ -1,0 +1,361 @@
+import kit.locale
+import kit.platform
+import kit.ui.access
+import kit.ui.anim
+import kit.ui.edit
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.render.contract
+
+// Choosing one of several, and turning several on (spec 020 R20 to R33): segments, radio buttons, tabs and joined
+// buttons. The control's node holds one node for each item. The item with the key place is the control's one Tab stop
+// (`Ui.untabbed` keeps the others out), and it has the focus when the control does. The keys are `uiGroupKey`'s.
+
+/// How a choice of one looks.
+public enum ChoiceStyle {
+    /// Joined buttons of equal width, for 2 to 5 short items that act at once.
+    segments
+    /// Round boxes one below the other, for 2 to 5 longer items in a form.
+    radios
+    /// The heads of panes in one part of a window, up to 6.
+    tabs
+    /// A button that shows the picked item and opens a list of them all, for 4 to about 15 items, or little room.
+    popup
+}
+
+/// A choice the kit keeps.
+struct UiChoice {
+    NodeId     id
+    GroupKind  kind
+    GroupItems items  = GroupItems {}
+    /// The picked item, -1 for none; `.several` keeps its own in each item's tick.
+    i64        picked = -1
+    /// Whether the whole control is disabled.
+    bool       off    = false
+    /// `.popup` only (`popup.byn`): the items, for which it has no nodes; the width of the widest, points, below 0 until
+    /// measured, and what it was measured at; and whose arrows it shows.
+    List<Text> words  = List<Text>()
+    f64        wide   = -1.0
+    f64        size   = 0.0
+    string     font   = ""
+    f64        factor = 0.0
+    Convention? arrows = null
+    /// Sliding pill state for `.segments` transitions (spec 024 S2), drawn via `Renderer.setRects`.
+    bool       sliding    = false
+    f64        pillStart  = 0.0
+    f64        pillWidth  = 0.0
+    Rgba       pillFill   = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    i32        pillRadius = 0
+    Rect?      pillRect   = null
+}
+
+/// The slot in `ui.choiceList` of the choice `n` is, or is an item of; -1 for none.
+i64 uiChoiceOf(ref Ui ui, at NodeId n) {
+    return -1 if ui.choiceList.length == 0
+    let up = ui.table.parent(n) catch null
+    for k in 0..ui.choiceList.length {
+        return k if ui.choiceList[k].id == n || uiSame(up, as: ui.choiceList[k].id)
+    }
+    return -1
+}
+
+/// The node of item `i` of choice `k`.
+/// Asks for no memory: setting an equal value runs it (spec 020 R88).
+NodeId? uiChoiceItem(ref Ui ui, by i64 k, at i64 i) {
+    return null if i < 0
+    var c = ui.table.firstChild(ui.choiceList[k].id) catch null
+    for _ in 0..i {
+        let n = c ?? return null
+        c = ui.table.nextSibling(n) catch null
+    }
+    return c
+}
+
+/// Which item of choice `k` node `n` is; -1 for none.
+i64 uiChoiceIndex(ref Ui ui, by i64 k, for NodeId n) uses alloc {
+    let kids = ui.table.children(ui.choiceList[k].id) catch List<NodeId>()
+    for i in 0..kids.length {
+        return i if kids[i] == n
+    }
+    return -1
+}
+
+/// Makes the control for `kind` under `parent`; its items come with `uiChoiceFill`.
+NodeId uiChoiceMake(ref Ui ui, for GroupKind kind, to NodeId parent, as Text name) uses alloc {
+    let role = kind switch { .several => Role.group, .tabs => Role.tabList, .segments => Role.radioGroup, .radios => Role.radioGroup,
+                             .popup => Role.popupButton, }
+    let n = ui.add(role, to: parent, as: ui.catalogs.resolve(name, for: ui.locale, by: ui.formats).text)
+    ui.table.setNameText(n, to: uiCopyText(name)) catch {}
+    ui.table.setLook(n, by: Table.native(), to: true) catch {}
+    let look = kind switch { .several => "segments", .tabs => "tabs", .segments => "segments", .radios => "radios",
+                             .popup => "popup", }
+    ui.table.addClass(n, to: Symbol.intern(look)) catch {}
+    ui.table.addClass(n, to: Symbol.intern("several")) catch {} if kind == .several
+    ui.table.addClass(n, to: Symbol.intern("inactive")) catch {} if ui.windowOut
+    ui.choiceList.append(UiChoice { id: n, kind: kind })
+    uiPopupMake(ref ui, for: n) if kind == .popup
+    return n
+}
+
+/// Gives choice `k` the item texts `words`: an item that stays keeps its node, tick and whether it is enabled.
+void uiChoiceFill(ref Ui ui, at i64 k, with move List<Text> words) uses alloc {
+    if ui.choiceList[k].kind == .popup {
+        uiPopupFill(ref ui, at: k, with: move words)
+        return
+    }
+    uiChoiceEndSlide(ref ui, at: k) if ui.choiceList[k].sliding
+    let had = ui.table.children(ui.choiceList[k].id) catch List<NodeId>()
+    for i in 0..words.length {
+        if i < had.length {
+            ui.setTitle(had[i], to: words[i])
+        } else {
+            uiChoiceAdd(ref ui, to: k, as: words[i])
+        }
+    }
+    return if words.length == had.length
+    let held = ui.focused is not null && uiChoiceOf(ref ui, at: ui.focused ?? had[0]) == k
+    var i = had.length
+    while i > words.length {
+        i -= 1
+        if uiSame(ui.focused, as: had[i]) {
+            // The control keeps the focus, which its last items had.
+            ui.focused = null
+        }
+        ui.remove(had[i])
+    }
+    ui.choiceList[k].items.count = words.length
+    uiChoicePlaces(ref ui, at: k)
+    while ui.choiceList[k].items.off.length > words.length {
+        let _ = ui.choiceList[k].items.off.removeLast()
+    }
+    ui.choiceList[k].picked = -1 if ui.choiceList[k].picked >= words.length
+    ui.choiceList[k].items.at = -1 if !ui.choiceList[k].items.isOpen(ui.choiceList[k].items.at)
+    uiChoiceShow(ref ui, at: k)
+    if held && ui.focused is null {
+        if let stop = uiChoiceItem(ref ui, by: k, at: ui.choiceList[k].items.at) {
+            ui.focus(stop, by: false)
+        }
+    }
+}
+
+/// Tells assistive apps the place of each item of choice `k`, "2 of 3" (R29); joined buttons have none (R33).
+void uiChoicePlaces(ref Ui ui, at i64 k) uses alloc {
+    return if ui.choiceList[k].kind == .several
+    let kids = ui.table.children(ui.choiceList[k].id) catch return
+    for i in 0..kids.length {
+        ui.table.setPlace(kids[i], to: AxPlace { index: i, count: kids.length, level: 0 }) catch {}
+    }
+}
+
+/// The window took or lost the keyboard (`ui.windowOut`): the sheet grays the picked segments of one without it.
+void uiChoiceWindow(ref Ui ui) uses alloc {
+    for k in 0..ui.choiceList.length {
+        ui.setClass(ui.choiceList[k].id, as: "inactive", to: ui.windowOut)
+    }
+}
+
+/// Adds the node of one more item of choice `k`, saying `words`.
+void uiChoiceAdd(ref Ui ui, to i64 k, as Text words) uses alloc {
+    let kind = ui.choiceList[k].kind
+    let title = ui.catalogs.resolve(words, for: ui.locale, by: ui.formats).text
+    let role = kind switch { .several => Role.toggleSegment, .segments => Role.segment, .radios => Role.radio, .tabs => Role.tab,
+                             // It has rows only, in its list.
+                             .popup => Role.menuItem, }
+    let n = ui.add(role, to: ui.choiceList[k].id, as: title)
+    ui.table.setNameText(n, to: uiCopyText(words)) catch {}
+    if kind == .radios {
+        let area = ui.add(.generic, to: n, as: "")
+        ui.table.setPart(area, to: "ring-area") catch {}
+        let circle = ui.add(.generic, to: area, as: "")
+        ui.table.setPart(circle, to: "circle") catch {}
+        let dot = ui.add(.generic, to: circle, as: "")
+        ui.table.setPart(dot, to: "dot") catch {}
+    } else {
+        let line = ui.add(.generic, to: n, as: "")
+        ui.table.setPart(line, to: "line") catch {}
+    }
+    let l = ui.labelWords(title, to: n)
+    ui.table.setPart(l, to: "label") catch {}
+    ui.table.setContentText(l, to: uiCopyText(words)) catch {}
+    ui.attach(.press, to: n)
+    ui.table.addCapability(.toggle, for: n) catch {}
+    ui.setFlag(.disabled, for: n, to: true) if ui.choiceList[k].off
+}
+
+/// Shows choice `k` as it stands: ticks, the one Tab stop, what is disabled, and the lines between two items neither of
+/// which is picked. Sets only what differs.
+void uiChoiceShow(ref Ui ui, at i64 k) uses alloc {
+    if ui.choiceList[k].kind == .popup {
+        uiPopupShow(ref ui, at: k)
+        return
+    }
+    let kids = ui.table.children(ui.choiceList[k].id) catch return
+    if !ui.choiceList[k].items.isOpen(ui.choiceList[k].items.at) {
+        ui.choiceList[k].items.at = ui.choiceList[k].items.entry(for: ui.choiceList[k].picked)
+    }
+    var before = true
+    for i in 0..kids.length {
+        let c = kids[i]
+        ui.setFlag(.ticked, for: c, to: i == ui.choiceList[k].picked) if ui.choiceList[k].kind != .several
+        let off = ui.choiceList[k].off || i < ui.choiceList[k].items.off.length && ui.choiceList[k].items.off[i]
+        ui.setFlag(.disabled, for: c, to: off)
+        ui.setFocusable(c, to: i == ui.choiceList[k].items.at)
+        let on = ui.ticked(c)
+        ui.setClass(c, as: "ruled", to: !before && !on)
+        before = on
+    }
+}
+
+/// Before the focus goes from `old` to `node`: where it goes instead when that is a choice, the item with the key
+/// place. A choice left gives the key place back to its picked item, where Tab comes in again (R11).
+NodeId uiChoiceStop(ref Ui ui, from NodeId? old, to NodeId node) uses alloc {
+    let k = uiChoiceOf(ref ui, at: node)
+    if let left = old {
+        let was = uiChoiceOf(ref ui, at: left)
+        if was >= 0 && was != k {
+            ui.choiceList[was].items.at = -1
+            uiChoiceShow(ref ui, at: was)
+        }
+    }
+    return node if k < 0
+    return ui.choiceList[k].id if ui.choiceList[k].kind == .popup
+    let i = uiChoiceIndex(ref ui, by: k, for: node)
+    return uiChoiceItem(ref ui, by: k, at: ui.choiceList[k].items.at) ?? node if i < 0
+    if ui.choiceList[k].items.at != i {
+        ui.choiceList[k].items.at = i
+        uiChoiceShow(ref ui, at: k)
+    }
+    return node
+}
+
+/// The user's pick of item `i` of choice `k`: posts one `change`, `x` the item, when it changes something.
+void uiChoicePick(ref Ui ui, at i64 k, for i64 i, to ref Platform p) uses alloc {
+    var prev = i64(-1)
+    if ui.choiceList[k].kind == .several {
+        let n = uiChoiceItem(ref ui, by: k, at: i) ?? return
+        ui.setFlag(.ticked, for: n, to: !ui.ticked(n))
+    } else {
+        return if ui.choiceList[k].picked == i
+        prev = ui.choiceList[k].picked
+        ui.choiceList[k].picked = i
+    }
+    uiChoiceShow(ref ui, at: k)
+    if ui.choiceList[k].kind == .segments && prev >= 0 && prev != i && !ui.pipeline.reducedMotion {
+        uiChoiceStartSlide(ref ui, at: k, from: prev, to: i, through: ref p)
+    }
+    return if uiCalendarChosen(ref ui, by: ui.choiceList[k].id)
+    p.post(PlatformEvent { kind: .control, key: "change", x: f64(i), source: Access.key(ui.choiceList[k].id) })
+}
+
+/// Starts or retargets the 150 ms sliding pill transition between segment `prev` and `next` of choice `k`.
+void uiChoiceStartSlide(ref Ui ui, at i64 k, from i64 prev, to i64 next, through ref Platform p) uses alloc {
+    let parent = ui.choiceList[k].id
+    let prevNode = uiChoiceItem(ref ui, by: k, at: prev) ?? return
+    let nextNode = uiChoiceItem(ref ui, by: k, at: next) ?? return
+    let prevBox = ui.box(prevNode)
+    let nextBox = ui.box(nextNode)
+    return if prevBox.w <= 0 || nextBox.w <= 0
+    let origin = ui.paddingBox(parent)
+    let rtl = ui.rtlAt(parent)
+    let f = ui.pipeline.layout.factor
+    let fromStart = f64(rtl ? (origin.x + origin.w) - (prevBox.x + prevBox.w) : prevBox.x - origin.x) / f
+    let toStart = f64(rtl ? (origin.x + origin.w) - (nextBox.x + nextBox.w) : nextBox.x - origin.x) / f
+    let fromW = f64(prevBox.w) / f
+    let toW = f64(nextBox.w) / f
+    let nowMs = ui.animNow(through: ref p) * 1000.0
+    let keyStart = AnimId.make(i64(parent.slot), channel: 2)
+    let keyWidth = AnimId.make(i64(parent.slot), channel: 3)
+    let s1 = ui.anim.start(keyStart, from: fromStart, to: toStart, for: 150.0, by: .easeOut, at: nowMs, reduceMotion: ui.pipeline.reducedMotion)
+    let s2 = ui.anim.start(keyWidth, from: fromW, to: toW, for: 150.0, by: .easeOut, at: nowMs, reduceMotion: ui.pipeline.reducedMotion)
+    return if !s1 && !s2
+    ui.choiceList[k].pillStart = toStart
+    ui.choiceList[k].pillWidth = toW
+    if !ui.choiceList[k].sliding {
+        let comp = ui.pipeline.styler.computed(prevNode)
+        ui.choiceList[k].pillFill = comp.paint.background
+        let rad = comp.paint.radius * f
+        ui.choiceList[k].pillRadius = rad > 0.0 ? i32(rad + 0.5) : 0
+    }
+    ui.choiceList[k].sliding = true
+    ui.setClass(parent, as: "sliding", to: true)
+}
+
+/// Ends any active pill slide on choice `k`, clearing the pill rect and `sliding` class.
+void uiChoiceEndSlide(ref Ui ui, at i64 k) uses alloc {
+    let parent = ui.choiceList[k].id
+    ui.anim.cancel(AnimId.make(i64(parent.slot), channel: 2))
+    ui.anim.cancel(AnimId.make(i64(parent.slot), channel: 3))
+    ui.choiceList[k].sliding = false
+    ui.choiceList[k].pillRect = null
+    if ui.table.contains(parent) {
+        ui.setClass(parent, as: "sliding", to: false)
+        ui.clearPillRect(for: parent)
+    }
+}
+
+/// A press let go over item `n`; false when it is no choice's.
+bool uiChoicePressed(ref Ui ui, at NodeId n, to ref Platform p) uses alloc {
+    let k = uiChoiceOf(ref ui, at: n)
+    return false if k < 0
+    if ui.choiceList[k].kind == .popup {
+        uiPopupShowList(ref ui, at: k)
+        return true
+    }
+    uiChoicePick(ref ui, at: k, for: uiChoiceIndex(ref ui, by: k, for: n), to: ref p)
+    return true
+}
+
+/// A key for item `n` of choice `k`, which has the focus; true when it used it.
+bool uiChoiceKeyed(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p) uses alloc {
+    return false if ui.choiceList[k].off
+    return uiPopupKeyed(ref ui, at: k, from: e, to: ref p) if ui.choiceList[k].kind == .popup
+    let rtl = ui.rtlAt(ui.choiceList[k].id)
+    var i64 pick = -1
+    var i64 place = -1
+    switch uiGroupKey(e, for: ui.choiceList[k].kind, by: ui.convention, to: ui.choiceList[k].items, rtl: rtl) {
+        case .goesOn: return false
+        case .stays: return true
+        case .place(let i): place = i
+        case .pick(let i):
+            place = i
+            pick = i
+    }
+    if let n = uiChoiceItem(ref ui, by: k, at: place) {
+        ui.focus(n, by: true)
+        ui.bringInView(n, to: ref p)
+    }
+    uiChoicePick(ref ui, at: k, for: pick, to: ref p) if pick >= 0
+    return true
+}
+
+/// Gives the segments of each choice the width of its widest words, so all are as wide, and positions any sliding
+/// pill; true when that set a layout style. A place too narrow for them cuts each alike.
+bool uiChoiceSync(ref Ui ui) uses alloc {
+    var changed = false
+    let f = ui.pipeline.layout.factor
+    for k in 0..ui.choiceList.length {
+        continue if ui.choiceList[k].kind != .segments && ui.choiceList[k].kind != .several
+        let parent = ui.choiceList[k].id
+        if ui.choiceList[k].sliding {
+            let sv = ui.anim.value(AnimId.make(i64(parent.slot), channel: 2))
+            let wv = ui.anim.value(AnimId.make(i64(parent.slot), channel: 3))
+            if !ui.table.contains(parent) || ui.pipeline.reducedMotion || (sv is null && wv is null) {
+                uiChoiceEndSlide(ref ui, at: k)
+                changed = true
+            }
+        }
+        let kids = ui.table.children(parent) catch continue
+        var f64 wide = 0.0
+        for n in kids {
+            let w = ui.fullWidth(ui.titleLabel(n) ?? continue)
+            wide = w if w > wide
+        }
+        let whole = f64(i64(wide))
+        wide = whole < wide ? whole + 1.0 : whole
+        for n in kids {
+            let l = ui.titleLabel(n) ?? continue
+            changed = ui.placeSplit(l, horizontal: true, at: null, by: wide / f, flex: false) || changed
+        }
+    }
+    return changed
+}

@@ -53,6 +53,8 @@ public struct TextCluster {
     public f64 x = 0.0
     public f64 advance = 0.0
     public TextPieceKind kind = TextPieceKind.text
+    /// `BidiParagraph.gap` of its first character: below 255 where an isolate starts or ends before it.
+    u8 gap = 255
 
     public bool isRtl => level % 2 == 1
 
@@ -71,6 +73,8 @@ public struct TextInlineBox {
     public i64 id = 0
     /// Set by layout: the box's left x.
     public f64 x = 0.0
+    /// A caret at `at` stands before the box, whatever its affinity (ghost text), not after it.
+    public bool isAfterCaret = false
 }
 
 /// A shaped glyph placed on the line: `x` the pen's left, `cluster` a byte offset of the source.
@@ -81,6 +85,8 @@ public struct LaidGlyph {
     public f64 dx = 0.0
     public f64 dy = 0.0
     public i64 cluster
+    /// Its font size in points where a style has one of its own; 0 for the line's.
+    public f64 size = 0.0
 }
 
 /// A stretch of the line drawn as one: bytes `[start, until)`, glyphs `[glyphFrom, glyphUntil)`, at `[x, x + width)`.
@@ -95,6 +101,9 @@ public struct TextPiece {
     public i64 glyphFrom = 0
     public i64 glyphUntil = 0
     public i64 box = -1
+    /// The font of its own it is shaped in, an index into the plan's fonts, and its size; -1 and 0 for the line's.
+    i64 face = -1
+    f64 size = 0.0
 }
 
 /// A bidi run of the line: a maximal visual stretch of one level whose clusters follow each other in the text.
@@ -143,6 +152,8 @@ public struct LaidLine {
     public f64 indent = 0.0
     public f64 wrapIndent = 0.0
     public f64 hang = 0.0
+    /// The inline texts' glyphs: `cluster` the id of its box, `x` from the box's left.
+    List<LaidGlyph> boxGlyphs = List<LaidGlyph>()
 
     /// Starts the line where `shape` says.
     public void place(ref this, by LineShape shape) {
@@ -218,6 +229,10 @@ public struct LaidLine {
         var i = lo
         var inside = false
         if (i < n && clusters[logical[i]].start != o) || (i == n && o < until) {
+            // Hidden bytes are in no cluster (`textview-inserts.byn`): drawn where the text before them ends.
+            return clusters[logical[0]].isRtl ? logical[0] + 1 : logical[0] if i == 0
+            let k = logical[i - 1]
+            return clusters[k].isRtl ? k : k + 1 if o >= clusters[k].until
             i -= 1
             o = clusters[logical[i]].start
             inside = true
@@ -231,8 +246,30 @@ public struct LaidLine {
         return clusters[k].isRtl ? k + 1 : k
     }
 
-    /// The x where `stop` is drawn: slot `slotOf(stop)`'s left side when `stop` is the stop there, else its right.
+    /// The first box at `stop` a caret stands before; -1 for none.
+    i64 boxAfter(TextStop stop) {
+        for k in 0..boxes.length {
+            return k if boxes[k].isAfterCaret && boxes[k].at == stop.offset
+        }
+        return -1
+    }
+
+    /// Whether the text around a box at `at` runs right to left: the cluster before it, else the first.
+    bool isLeftward(i64 at) {
+        return baseLevel % 2 == 1 if clusters.length == 0
+        var lo = 0
+        var hi = logical.length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if clusters[logical[mid]].until <= at { lo = mid + 1 } else { hi = mid }
+        }
+        return clusters[logical[lo > 0 ? lo - 1 : 0]].isRtl
+    }
+
+    /// The x where `stop` is drawn: before a ghost text at its offset, else slot `slotOf(stop)`'s left side when `stop` is the stop there, else its right.
     public f64 caretX(TextStop stop) {
+        let g = boxAfter(stop)
+        return isLeftward(boxes[g].at) ? boxes[g].x + boxes[g].width : boxes[g].x if g >= 0
         let k = slotOf(stop)
         return leftX(k) if k > 0 && sameStop(leftStop(k), as: stop) && !sameStop(rightStop(k), as: stop)
         return leftX(k) if k >= clusters.length
@@ -243,6 +280,13 @@ public struct LaidLine {
     /// the left cluster's edge (and at the line's right end), right of it otherwise. Its middle hit-tests back to
     /// `stop` (L049) when `w` is under every cluster's advance.
     public TextSpan caretSpan(TextStop stop, by f64 w) {
+        let g = boxAfter(stop)
+        if g >= 0 {
+            // On the side of the letter before the box; at the line's start, over the box.
+            let edge = caretX(stop)
+            let isLed = clusters.length > 0 && clusters[logical[0]].until <= boxes[g].at
+            return isLed == isLeftward(boxes[g].at) ? TextSpan { x0: edge, x1: edge + w } : TextSpan { x0: edge - w, x1: edge }
+        }
         let k = slotOf(stop)
         let leftSide = k >= clusters.length || (k > 0 && sameStop(leftStop(k), as: stop) && !sameStop(rightStop(k), as: stop))
         if clusters.length > 0 && leftSide {
@@ -403,7 +447,15 @@ public struct TextLayout {
     /// Cuts line `bytes` (no line break), which starts at source offset `start`, into grapheme clusters in visual
     /// order and pieces, with `boxes` placed between them. An invalid UTF-8 byte is a cluster of its own.
     public static TextLinePlan plan(ReadOnlySpan<u8> bytes, at i64 start, as BidiBase base, through ReadOnlySpan<TextInlineBox> boxes) uses alloc {
-        let paragraph = Bidi.resolve(bytes, as: base)
+        let none = List<BidiIsolate>()
+        let faces = List<TextFontRun>()
+        return TextLayout.planIsolated(bytes, at: start, as: base, by: none.span, through: boxes, with: faces.span)
+    }
+
+    /// `plan` with `isolates` (offsets relative to the line) laid out by themselves, and a piece cut where one of `faces`
+    /// (parts in other fonts, relative too) starts or ends.
+    static TextLinePlan planIsolated(ReadOnlySpan<u8> bytes, at i64 start, as BidiBase base, by ReadOnlySpan<BidiIsolate> isolates, through ReadOnlySpan<TextInlineBox> boxes, with ReadOnlySpan<TextFontRun> faces) uses alloc {
+        let paragraph = Bidi.resolveIsolated(bytes, as: base, for: isolates)
         let line = paragraph.line(from: 0, until: bytes.length)
         // Clusters in logical order, offsets relative to the line.
         var logicalClusters = List<TextCluster>()
@@ -427,7 +479,7 @@ public struct TextLayout {
             while ch + 1 < line.length && line.start(ch + 1) <= i {
                 ch += 1
             }
-            logicalClusters.append(TextCluster { start: i, until: e, level: line.level(ch), kind: TextLayout.kindOf(bytes[i..e]) })
+            logicalClusters.append(TextCluster { start: i, until: e, level: line.level(ch), kind: TextLayout.kindOf(bytes[i..e]), gap: paragraph.gap(ch) })
             i = e
         }
         // Visual order: the runs left to right; a run's clusters are those starting in it, reversed when it is RTL.
@@ -448,11 +500,11 @@ public struct TextLayout {
                 }
             }
         }
-        return TextLayout.planned(bytes, at: start, by: logicalClusters.span, as: order.span, for: paragraph.baseLevel, through: boxes)
+        return TextLayout.planned(bytes, at: start, by: logicalClusters.span, as: order.span, for: paragraph.baseLevel, through: boxes, with: faces)
     }
 
     /// The plan of clusters given in logical order (offsets relative to the line) drawn in `order`.
-    static TextLinePlan planned(ReadOnlySpan<u8> bytes, at i64 start, by ReadOnlySpan<TextCluster> logicalClusters, as ReadOnlySpan<i64> order, for u8 baseLevel, through ReadOnlySpan<TextInlineBox> boxes) uses alloc {
+    static TextLinePlan planned(ReadOnlySpan<u8> bytes, at i64 start, by ReadOnlySpan<TextCluster> logicalClusters, as ReadOnlySpan<i64> order, for u8 baseLevel, through ReadOnlySpan<TextInlineBox> boxes, with ReadOnlySpan<TextFontRun> faces) uses alloc {
         let n = logicalClusters.length
         var clusters = List<TextCluster>()
         var logical = List<i64>()
@@ -465,6 +517,15 @@ public struct TextLayout {
             c.until += start
             clusters.append(c)
             logical[order[v]] = v
+        }
+        // The font of each visual cluster, where some have their own: the one its first byte has.
+        var owners = List<i64>()
+        if faces.length > 0 {
+            var f = i64(-1)
+            for v in 0..n {
+                f = TextLayout.faceAt(logicalClusters[order[v]].start, by: faces, from: f)
+                owners.append(f)
+            }
         }
         // Each box's place: before (`side` 0) or after (1) a visual cluster; -1 on an empty line.
         var anchors = List<i64>()
@@ -509,7 +570,7 @@ public struct TextLayout {
             let c = clusters[v]
             var e = v + 1
             if c.kind == TextPieceKind.text {
-                while e < n && clusters[e].kind == TextPieceKind.text && clusters[e].level == c.level && TextLayout.follows(clusters[e], from: clusters[e - 1]) && !TextLayout.boxAfter(e - 1, by: anchors.span, as: sides.span) {
+                while e < n && clusters[e].kind == TextPieceKind.text && clusters[e].level == c.level && TextLayout.follows(clusters[e], from: clusters[e - 1]) && !TextLayout.parted(clusters[e], from: clusters[e - 1]) && !TextLayout.boxAfter(e - 1, by: anchors.span, as: sides.span) && (faces.length == 0 || owners[e] == owners[v]) {
                     e += 1
                 }
             }
@@ -519,7 +580,8 @@ public struct TextLayout {
                 lo = clusters[j].start if clusters[j].start < lo
                 hi = clusters[j].until if clusters[j].until > hi
             }
-            pieces.append(TextPiece { start: lo, until: hi, level: c.level, kind: c.kind })
+            let own = faces.length == 0 ? i64(-1) : owners[v]
+            pieces.append(TextPiece { start: lo, until: hi, level: c.level, kind: c.kind, face: own, size: own < 0 ? 0.0 : faces[own].size })
             firsts.append(v)
             for j in v..e {
                 for k in 0..boxes.length {
@@ -553,6 +615,18 @@ public struct TextLayout {
             shapedFrom: move shapedFrom,
             shapedUntil: move shapedUntil,
         }
+    }
+
+    /// The one of `faces` holding line offset `at`, -1 for none; `hint` (the last answer) is tried first.
+    static i64 faceAt(i64 at, by ReadOnlySpan<TextFontRun> faces, from i64 hint) {
+        return hint if hint >= 0 && faces[hint].start <= at && at < faces[hint].until
+        var lo = 0
+        var hi = faces.length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if faces[mid].until <= at { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < faces.length && faces[lo].start <= at ? lo : i64(-1)
     }
 
     /// Appends box `k` as a piece before visual cluster `v`.
@@ -648,7 +722,7 @@ public struct TextLayout {
             for g in plan.shapedFrom[p]..gEnd {
                 let s = plan.shaped[g]
                 let o = piece.kind == TextPieceKind.text ? piece.start + s.cluster : piece.start
-                glyphs.append(LaidGlyph { font: s.font, glyph: s.glyph, x: pen, dx: s.dx, dy: s.dy, cluster: o })
+                glyphs.append(LaidGlyph { font: s.font, glyph: s.glyph, x: pen, dx: s.dx, dy: s.dy, cluster: o, size: piece.size })
                 pen += s.advance
                 let k = owners[g]
                 if (g + 1 == gEnd || owners[g + 1] != k) && sums[k] <= 0.0 {
@@ -797,6 +871,9 @@ public struct TextLayout {
     /// Whether `c`, drawn right after `before` at the same level, continues it in the text.
     static bool follows(TextCluster c, from TextCluster before) => before.isRtl ? c.until == before.start : c.start == before.until
 
+    /// Whether an isolate starts or ends between `c` and `before`, next to each other in the text: letters do not join over it.
+    static bool parted(TextCluster c, from TextCluster before) => (before.isRtl ? before.gap : c.gap) != 255
+
     /// Maximal visual stretches of one level whose clusters follow each other in the text.
     static List<TextRun> runsOf(ReadOnlySpan<TextCluster> visual, by ReadOnlySpan<i64> logical) uses alloc {
         var runs = List<TextRun>()
@@ -837,7 +914,8 @@ public struct TextLayout {
         }
         let order = TextLayout.reordered(logicalClusters.span)
         let noBoxes = List<TextInlineBox>()
-        var plan = TextLayout.planned(bytes, at: start, by: logicalClusters.span, as: order.span, for: baseLevel, through: noBoxes.span)
+        let noFaces = List<TextFontRun>()
+        var plan = TextLayout.planned(bytes, at: start, by: logicalClusters.span, as: order.span, for: baseLevel, through: noBoxes.span, with: noFaces.span)
         var f64 x = 0.0
         for k in 0..n {
             plan.clusters[k].x = x
@@ -871,6 +949,7 @@ public struct TextLayout {
             let level = clusters[k].level
             highest = level if level > highest
             lowest = level if level < lowest
+            lowest = clusters[k].gap if k > 0 && clusters[k].gap < lowest
         }
         return order if n == 0
         let lowestOdd = lowest | 1
@@ -880,7 +959,8 @@ public struct TextLayout {
             while k < n {
                 if clusters[order[k]].level >= lv {
                     var e = k
-                    while e < n && clusters[order[e]].level >= lv {
+                    // Turned runs hold the same clusters they did, so the gap before place `e` is still cluster `e`'s.
+                    while e < n && clusters[order[e]].level >= lv && (e == k || clusters[e].gap >= lv) {
                         e += 1
                     }
                     var p = k

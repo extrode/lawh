@@ -6,7 +6,9 @@ import kit.ui.node
 // has rested on the node `uiTipDelay` seconds (the macOS delay); a tip opened within `uiTipGrace` seconds of the last
 // one closing shows at once. It goes below the pointer, flipped and shifted to stay in the window, mirrored in a
 // right-to-left window (`uiOverlayPlaceAt`); it closes when the pointer leaves the node, on a press or a key, and when
-// the window loses focus. The text is also the node's help (AXHelp).
+// the window loses focus. The text is also the node's help (AXHelp), and follows a change of language.
+// A label cut with "…" has its whole text as its tip unless the app gave one (spec 020 R81); as that is its name to
+// assistive apps already, it is no help text. On Windows the focus coming by key shows a tip too, below its control.
 
 /// Seconds the pointer rests on a tipped node before its tip shows.
 const f64 uiTipDelay = 1.0
@@ -15,26 +17,81 @@ const f64 uiTipGrace = 0.5
 /// Points from the pointer's hot spot to the top of a tip: under the arrow, as AppKit places one.
 const f64 uiTipDrop = 20.0
 
-/// A tipped node and its tip's text.
+/// A tipped node, its tip and the words it is in the locale shown.
 struct UiTip {
     NodeId node
-    string text
+    Text   text
+    string words
 }
 
-/// The tip text of `n` or its nearest tipped ancestor, and that node; null when none has one.
-UiTip? uiTipOf(ref Ui ui, at NodeId? n) uses alloc {
+/// The node whose tip shows for `n`: itself or its nearest ancestor with one the app gave, else the cut label `n` is, or
+/// is on a control with (spec 020 R81).
+NodeId? uiTipNode(ref Ui ui, at NodeId? n) {
     var k = n
     while true {
         let a = k ?? break
         for t in ui.tips {
-            return UiTip { node: t.node, text: t.text.copy() } if t.node == a && t.text != ""
+            return a if t.node == a && t.words != ""
         }
         for g in ui.grids {
-            return UiTip { node: g.id, text: g.tipText.copy() } if g.id == a && g.tipText != ""
+            return a if g.id == a && g.tipText != ""
         }
         k = ui.table.parent(a) catch null
     }
-    return null
+    return uiTipCut(ref ui, at: n)
+}
+
+/// The label that is cut where `n` is: `n` itself, or one in the control `n` is or is in.
+NodeId? uiTipCut(ref Ui ui, at NodeId? n) {
+    var k = n
+    while true {
+        let a = k ?? return null
+        return a if uiTextCut(ref ui, at: a)
+        if ui.behaviour(a) != .none {
+            var c = ui.table.firstChild(a) catch null
+            while true {
+                let child = c ?? return null
+                return child if uiTextCut(ref ui, at: child)
+                c = ui.table.nextSibling(child) catch null
+            }
+        }
+        k = ui.table.parent(a) catch null
+    }
+}
+
+/// Whether label `n` shows less than its text, "…" in place of the rest.
+bool uiTextCut(ref Ui ui, at NodeId n) {
+    let i = ui.textAt(n)
+    return false if i < 0 || !ui.texts[i].shaped
+    return ui.texts[i].cutOn if !ui.texts[i].ellipsis || ui.texts[i].truncate == .middle
+    return ui.fullWidth(n) > f64(ui.innerBox(n, padded: false).w) + 1.0
+}
+
+/// What the tip of `n` says: the words the app gave, a grid cell's, or a cut label's whole text; null for no tip.
+string? uiTipWords(ref Ui ui, for NodeId n) uses alloc {
+    for t in ui.tips {
+        return t.words.copy() if t.node == n && t.words != ""
+    }
+    for g in ui.grids {
+        return g.tipText.copy() if g.id == n && g.tipText != ""
+    }
+    let i = ui.textAt(n)
+    return null if i < 0
+    return ui.texts[i].content.copy()
+}
+
+/// Resolves the tips again after a change of language: each one's words, its node's help, and the open one's label.
+void uiTipResolve(ref Ui ui) uses alloc {
+    ui.tipsStale = false
+    for k in 0..ui.tips.length {
+        ui.tips[k].words = ui.catalogs.resolve(ui.tips[k].text, for: ui.locale, by: ui.formats).text
+        let words = ui.tips[k].words.copy()
+        ui.table.setHelp(ui.tips[k].node, to: words) catch {}
+    }
+    let o = ui.tipOpen ?? return
+    let label = (ui.table.firstChild(o) catch null) ?? return
+    let words = uiTipWords(ref ui, for: ui.tipNode ?? return) ?? return
+    ui.setWords(label, to: words)
 }
 
 /// Grid `k`'s hovered cell has just given a tooltip (`uiGridBind`): the grid becomes the tipped node and the tip shows
@@ -42,9 +99,9 @@ UiTip? uiTipOf(ref Ui ui, at NodeId? n) uses alloc {
 /// (`uiGridAccess`).
 void uiTipGridArm(ref Ui ui, at i64 k, to ref Platform p) uses alloc {
     let now = p.seconds()
-    ui.gridTips = true
     uiTipClose(ref ui, at: now, warm: true) if ui.tipNode == ui.grids[k].id
     ui.tipNode = ui.grids[k].id
+    ui.tipByKey = false
     ui.tipBlocked = false
     ui.tipX = ui.grids[k].tipX
     ui.tipY = ui.grids[k].tipY
@@ -61,21 +118,34 @@ void uiTipClose(ref Ui ui, at f64 now, bool warm) uses alloc {
     ui.tipWarm = now + uiTipGrace if warm
 }
 
-/// Moves the tip state on for event `e`, after the Ui handled it.
-void uiTipEvent(ref Ui ui, from PlatformEvent e, to ref Platform p) uses alloc {
+/// Asks for the tip of the control that a key has just given the focus, on Windows only (spec 020 R81).
+void uiTipFocused(ref Ui ui, at f64 now, to ref Platform p) uses alloc {
+    return if ui.convention != .windows
+    let f = ui.focused ?? return
+    return unless ui.table.flag(.focusVisible, for: f) catch false
+    let at = uiTipNode(ref ui, at: f) ?? return
+    ui.tipNode = at
+    ui.tipByKey = true
+    ui.tipBlocked = false
+    ui.tipDue = now + uiTipDelay
+    p.wakeIn(ms: i64(uiTipDelay * 1000.0 + 0.5))
+}
+
+/// Moves the tip state on for event `e`, after the Ui handled it; `had` had the focus before.
+void uiTipEvent(ref Ui ui, from PlatformEvent e, by NodeId? had, to ref Platform p) uses alloc {
     let now = e.kind == .tick ? e.x : p.seconds()
     if e.kind == .mouseDown || e.kind == .key || e.kind == .text || e.kind == .scroll || (e.kind == .focus && e.key == "out") {
         uiTipClose(ref ui, at: now, warm: false)
         ui.tipDue = -1.0
         ui.tipBlocked = ui.tipNode is not null
+        uiTipFocused(ref ui, at: now, to: ref p) if (e.kind == .key || e.kind == .text) && ui.focused != had
         return
     }
     if e.kind == .mouseMove {
-        let t = uiTipOf(ref ui, at: ui.hovered)
-        var NodeId? at = null
-        if let found = t {
-            at = found.node
-        }
+        let at = uiTipNode(ref ui, at: ui.hovered)
+        // A tip the focus asked for stays while the pointer is on nothing with one.
+        return if ui.tipByKey && at is null
+        ui.tipByKey = false
         if at != ui.tipNode {
             uiTipClose(ref ui, at: now, warm: true)
             ui.tipNode = at
@@ -96,10 +166,11 @@ void uiTipEvent(ref Ui ui, from PlatformEvent e, to ref Platform p) uses alloc {
             return
         }
         ui.tipDue = -1.0
-        let t = uiTipOf(ref ui, at: ui.tipNode) ?? return
+        let n = ui.tipNode ?? return
+        let words = uiTipWords(ref ui, for: n) ?? return
         let area = PlatformRect { x: ui.tipX, y: ui.tipY, w: 0.0, h: uiTipDrop }
-        let o = ui.overlayAt(area, as: .tip)
-        let _ = ui.labelWords(t.text, to: o)
+        let o = ui.tipByKey ? ui.overlay(for: n, as: .tip) : ui.overlayAt(area, as: .tip)
+        let _ = ui.labelWords(words, to: o)
         ui.tipOpen = o
         ui.spinnerWake = -1.0
     }

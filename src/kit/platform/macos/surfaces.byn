@@ -1,7 +1,8 @@
 // The bitmaps a window's frames are drawn into. The layer shows a surface itself, not an image made of it: an image shares
 // the bitmap's memory, so the next frame's first draw had to copy every page it touched (about 4 ms for a fill of
 // 3024 × 1890 pixels, 0.7 into a surface). Frames take turns between surfaces, as the window server may still read the
-// last one; a frame that draws only its damage first brings over the rows its surface missed.
+// last one; a frame that draws only its damage first brings over the rows its surface missed. Between frames only the one
+// shown counts as the program's memory: the others are lent to the system (volatile), which takes them when it is short.
 
 import kit.platform
 
@@ -12,6 +13,8 @@ struct WindowSurface {
     i64 ctx = 0
     i64 from = 0
     i64 until = 0
+    /// Volatile: the system may take its memory, and what it held with it, while nothing draws into it.
+    bool lent = false
 }
 
 /// The most surfaces a window keeps. Two are enough while the window server lets go of a frame before the next one ends.
@@ -20,6 +23,13 @@ const i64 surfaceMax = 3
 const i64 surfaceRest = 2
 /// How long (seconds) a surface past `surfaceRest` stays after the last frame that needed it.
 const f64 surfaceKeep = 1.0
+/// How long (seconds) after the last frame the surfaces not shown are lent to the system. Longer than the time between
+/// the frames of a scroll or an animation, so that those never pay for it; shorter than a caret's blink.
+const f64 surfaceLull = 0.1
+/// `IOSurfacePurgeabilityState`.
+const i64 purgeKeep = 0
+const i64 purgeLend = 1
+const i64 purgeEmpty = 2
 /// 'BGRA', the pixels `bitmapNative` names.
 const i64 surfaceFormat = 1111970369
 
@@ -37,6 +47,7 @@ comptime if Target.os is .macos {
         c_void* IOSurfaceGetBaseAddress(c_void* surface)
         c_size IOSurfaceGetBytesPerRow(c_void* surface)
         bool IOSurfaceIsInUse(c_void* surface)
+        c_int IOSurfaceSetPurgeable(c_void* surface, c_uint state, c_uint*? old)
         void IOSurfaceSetValue(c_void* surface, c_void* key, c_void* value)
     }
     @link(framework: "CoreGraphics")
@@ -62,6 +73,10 @@ struct WindowSurfaces {
     i64 until = 0
     /// When (`nativeUptime`) a frame last found the surface of the frame before still shown, so that two were too few.
     f64 needed = 0.0
+    /// Keep the back buffer while a hidden window still draws frequently.
+    f64 painted = 0.0
+    /// `rest` has a surface to lend soon: call it again, do not block.
+    bool lending = false
 
     static WindowSurfaces none() uses alloc => WindowSurfaces { all: List<WindowSurface>() }
 
@@ -77,6 +92,7 @@ struct WindowSurfaces {
         }
         let last = at
         at = free()
+        takeBack(at)
         drawing = true
         from = 0
         until = 0
@@ -124,6 +140,7 @@ struct WindowSurfaces {
         return 0 if !drawing
         drawing = false
         comptime if Target.os is .macos {
+            painted = nativeUptime()
             unsafe because "the surface is live and was locked by `begin`" {
                 let _ = IOSurfaceUnlock(bitcast<c_void*>(all[at].surface), options: c_uint(0), seed: null)
             }
@@ -160,22 +177,70 @@ struct WindowSurfaces {
         return all.length - 1
     }
 
-    /// More surfaces than a window at rest needs: `rest` has one to let go.
-    bool spare() => all.length > surfaceRest
+    /// The window is not at rest yet: a surface is still to be lent, or there are more than it needs (one while hidden,
+    /// two while visible).
+    bool spare(bool hidden) => lending || all.length > (hidden ? 1 : surfaceRest)
 
-    /// Lets go of the surface past `surfaceRest` when no frame has needed it for `surfaceKeep` seconds, at `now`
-    /// (`nativeUptime`). By need, not by the time between frames: a blinking caret or slow typing lets it go too, and
-    /// frames two can carry never make it again.
-    void rest(ref this, at f64 now) {
-        return if drawing || !spare() || now - needed < surfaceKeep
-        // The last two drawn stay in turn: the one after `at` is the oldest.
-        let old = (at + 1) % all.length
-        WindowSurfaces.drop(all[old])
-        for i in old..all.length - 1 {
-            all[i] = all[i + 1]
+    /// Returns the third surface after no frame has needed it for `surfaceKeep` seconds. When hidden and no frame
+    /// was drawn for that long, keep just the last one: it still holds the whole image and can seed the next frame.
+    void rest(ref this, at f64 now, bool hidden = false) {
+        lending = false
+        return if drawing
+        lend(at: now)
+        return if all.length <= (hidden ? 1 : surfaceRest)
+        let keep = hidden && now - painted >= surfaceKeep ? 1 : surfaceRest
+        return if keep == surfaceRest && now - needed < surfaceKeep
+        while all.length > keep {
+            // The one after `at` is the oldest; never discard the last complete frame.
+            let old = (at + 1) % all.length
+            WindowSurfaces.drop(all[old])
+            for i in old..all.length - 1 {
+                all[i] = all[i + 1]
+            }
+            let _ = all.removeLast()
+            at -= 1 if at > old
         }
-        let _ = all.removeLast()
-        at -= 1 if at > old
+    }
+
+    /// `surfaceLull` seconds after the last frame, lets the system take the memory of the surfaces not shown: it counts no
+    /// longer as the program's, and what they hold stays until the system is short of memory. One the window server still
+    /// reads is asked about again (`lending`) for `surfaceKeep` seconds, then left until the next event.
+    void lend(ref this, at f64 now) {
+        comptime if Target.os is .macos {
+            for i in 0..all.length {
+                continue if i == at || all[i].lent
+                unsafe because "the surface is live, owned here, not shown and not locked" {
+                    let s = bitcast<c_void*>(all[i].surface)
+                    if now - painted < surfaceLull || IOSurfaceIsInUse(s) {
+                        lending = true if now - painted < surfaceKeep
+                        continue
+                    }
+                    all[i].lent = i32(IOSurfaceSetPurgeable(s, state: c_uint(u32(purgeLend)), old: null)) == 0
+                }
+            }
+        }
+    }
+
+    /// Takes surface `i` back from the system before a frame draws into it. When its memory was taken, it missed every row.
+    void takeBack(ref this, i64 i) uses alloc {
+        return if !all[i].lent
+        comptime if Target.os is .macos {
+            var List<c_uint> old = [c_uint(u32(purgeEmpty))]
+            var ok = false
+            unsafe because "the surface is live and owned here; `old` outlives the call" {
+                ok = i32(IOSurfaceSetPurgeable(bitcast<c_void*>(all[i].surface), state: c_uint(u32(purgeKeep)), old: old.mutableSpan().pointer)) == 0
+            }
+            if !ok {
+                WindowSurfaces.drop(all[i])
+                all[i] = WindowSurfaces.made(width, by: height, at: scale, for: points)
+                return
+            }
+            all[i].lent = false
+            if i64(u32(old[0])) == purgeEmpty {
+                all[i].from = 0
+                all[i].until = height
+            }
+        }
     }
 
     /// A surface with a cleared bitmap: it missed every row.
@@ -242,6 +307,7 @@ struct WindowSurfaces {
         all.clear()
         at = -1
         drawing = false
+        lending = false
         from = 0
         until = 0
     }

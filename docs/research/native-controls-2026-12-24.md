@@ -32,7 +32,39 @@ the same, right to left: A picked; right=A space=C right=C space=B right=B space
 
 So a slider's arrow goes a twentieth of the range and Page Up goes to the end; a segmented control's arrow moves a key place that
 Space picks, and it wraps; a date field's month arrow keeps the day in range and carries into the year. The radio row says
-"does nothing" for every key; a window that is not key may be the cause, so spec 020 doesn't rest on it.
+"does nothing" for every key; a window that is not key may be the cause, so spec 020 doesn't rest on it (the next section does).
+
+### Keys in a key window (2026-12-27)
+
+macOS 26.6.2 (25G83), Keyboard navigation on. `native-twins/macos/tools/keys-probe.swift` shows real controls in a key
+window, posts each key to its own process with `CGEvent.postToPid`, and prints the state after it. This answers what the
+section above could not.
+
+| Control | Key | AppKit |
+|---|---|---|
+| NSPopUpButton, shut | Space, ↑, ↓, ⌥↑, ⌥↓ | opens, the picked item highlighted |
+| | Return | goes on to the default button |
+| | F4, Home, End, Esc | goes on |
+| | a letter (A, L) | is kept, and picks nothing |
+| NSPopUpButton, open | ↑ ↓, Home, End, a letter | moves the highlight, not wrapping |
+| | Return, Space | picks and closes |
+| | Tab | nothing: the menu stays open (the kit's closes, spec 020 R24) |
+| NSButton, radio, in a column or a row | ↑ ↓ ← →, Home, End | goes on, nothing picked |
+| | Space | picks the focused one |
+| | Return | goes on to the default button |
+| | Tab | goes to the next radio button: each is a stop |
+| NSComboBox, shut | ↓ | opens, the item equal to the text highlighted |
+| | ⌥↓, ↑, ⌥↑, F4 | does not open |
+| | Return, Esc | the action; goes on |
+| NSComboBox, open | ↑ ↓ | moves the highlight, not wrapping; the text stays |
+| | Return | takes the item and closes; the next Return sends the action |
+| | Esc | closes, the text stays; the next Esc goes on |
+| | Tab | the focus moves on, the text stays, after an arrow too |
+| NSSearchField | Esc with text | empties it and sends the action; the next Esc goes on |
+| | Esc with text, beside a Cancel button with Esc as its key | the same: the button gets the second Esc |
+
+Not measured: SwiftUI's radio group (Tab stops at it once; its arrows were not read), and whether an NSComboBox's list
+closes some time after Tab (0.4 s after it, the list was still up).
 
 NSStepper's periodic delay is 0.5 s, then every 0.1 s (`getPeriodicDelay`). NSComboBox: `completes` false, 5 visible items.
 
@@ -56,6 +88,28 @@ NSStepper's periodic delay is 0.5 s, then every 0.1 s (`getPeriodicDelay`). NSCo
 | NSLevelIndicator | AXLevelIndicator | | level indicator | number, min, max | |
 | NSButton, disclosure | AXDisclosureTriangle | | disclosure triangle | 0 or 1 | AXPress |
 | NSTabView | AXTabGroup | | tab group | the tab | |
+
+### The gallery's tree against the twins' (2026-12-27)
+
+`parity-check-macos.sh`, macOS 26.6.2, `role|label` lines. The twins had no Grids section and left the list, the progress
+bar, the spinner and SwiftUI's Copies field unnamed; they now have them. What is left:
+
+| Lawh | AppKit | SwiftUI | Named in spec 020 |
+|---|---|---|---|
+| calendar: a group of day buttons, weekday names, month buttons | one AXDateTimeArea | the same | yes |
+| search field and combo box: no button in the tree | AXButton "Search", "Font" | the same | R61 gives the combo box AXShowMenu; the missing buttons are not named |
+| "Budget, edited" | "Budget": its tabs have no edited mark | the same | no |
+| switch: its label is its name | the label is a text beside it too | the same, and the switch, an AXCheckBox, has no name | no |
+| disclosure: its title is its name | the title is a text beside it too | as Lawh | no |
+| level: AXLevelIndicator "Disk space" | the same | `Gauge` gives no line | no |
+| status bar: AXGroup "Status" | a text only | the same | no |
+| scroll bars, steppers: no unnamed buttons | 26 unnamed AXButtons | 14 | no |
+| list: AXList | AXTable | AXOutline | no, older than 020 |
+| table: AXTable, header AXCell, group row AXGroup, a cell's text is its value | AXTable, header AXButton, texts inside | AXOutline, the same | no, not a 020 control |
+| icon grid: AXTable | AXList | AXScrollArea | no, not a 020 control |
+
+A Lawh node's children come front to back (`appkit.byn`, `publish`), so the tree reads last to first; whether VoiceOver
+walks it by place instead was not checked.
 
 ### Sizes (`fittingSize`, points)
 

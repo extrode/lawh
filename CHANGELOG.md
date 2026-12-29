@@ -11,6 +11,212 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-29
+
+### Added
+- A text view's looks (`ui.textLook`, `StyleSpan`) can change the font: a `token-<name>` part takes `font-weight` (a real
+  bold now, not a double strike), `font-style`, `font-family` and `font-size`, and `text-decoration-line` for an underline
+  or a strike. Carets, clicks, selections and wrapping follow the letters. A size over the row's height is drawn at that
+  height, and a line over 64 KB takes no looks (asked by Midad).
+- The CSS properties `font-style` (`normal`, `italic`) and `text-decoration-line` (`none`, `underline`, `line-through`),
+  for labels too; grid rows take `font-style`. An `ITextShaper` gets italic in its family, before the weight:
+  `italic 600 Menlo` (`Native.fontItalic`).
+- Standard controls, the first part (spec 020), with the keys and roles of the user's system, in Arabic too:
+  `v.toggle(name, for:)` is a switch, `v.choice(name, from: items, as: .segments, for:)` one of several, also as `.radios`
+  and `.tabs`, and `v.choices(name, from: items, for:)` joined buttons that each stay down. `c.picked`, `c.setPicked`,
+  `c.isPicked`, `c.setItems` and `c.setItemEnabled` read and change them; `Ui` has the same calls.
+- **Number fields** (spec 020 R49): `v.number(name, for:, from:, to:, by:, value:, places:)` is a field for a number in the
+  format locale's digits and signs, with the system's own arrows. What is typed counts at Return, Tab or when the focus
+  leaves, and Esc drops it; a held arrow repeats; numbers in Arabic-Indic and Persian digits are read in every locale.
+  `c.number`, `c.setNumber` and `c.setRange` read and set it.
+- **Sliders** (spec 020 R40): `v.slider(name, for:, from:, to:, by:, value:, marks:, settled:)`, with the keys of each
+  system and turned right to left. `settled` comes once, after a drag or when the keys rest. `c.value`, `c.setValue`,
+  `c.setRange`, and `c.setSpoken` for what assistive apps say in place of the number.
+- **Level indicators** (spec 020 R80): `v.level(name, whole:)` shows how full something is; `c.setLevelMarks` says where its
+  color warns, and with the critical mark below the warning one, little is bad, as in a battery.
+- **The Umm al-Qura calendar** (spec 020 R64, R85a): `Calendars` in `kit.locale` has day numbers, weekdays and month lengths,
+  and turns a Gregorian day into a Hijri one and back for 1300 to 1600 AH, the same on every system. The month lengths are
+  ICU 79.1's (Unicode License V3).
+- **What day it is** (spec 020 R85b). `Platform.today()` gives the day in the user's time zone, read from the system each
+  time it is asked. Without a window it is the day `Platform.setToday` gave, 1970-01-01 if none.
+- **Calendars** (spec 020 R67 to R69): `v.calendar(name, for:, at:, from:, to:, as:)` shows a month to pick a day in, in the
+  calendar, first weekday and digits of the user's region, with the keys of each system and turned right to left. The title
+  gives way to a choice of the month and a field for the year. `c.day`, `c.setDay` and `c.setDays` read and set it, always
+  as Gregorian dates.
+- **Date and time fields.** `v.date` is a field with a day in it, whose calendar opens under it, and `v.time` one with
+  hours and minutes on the 12- or 24-hour clock of the region. Both are typed and stepped part by part, in the order,
+  digits and calendar of the format locale; `Controls` reads and sets the day or `ClockTime`. The gallery shows them and
+  the calendar beside the system's own (spec 020 T29 to T31).
+- **The first style of a window is about three times faster**: rules for other states and parts of a control are turned
+  away before they are read, so the controls gallery's first frame spends 3.5 ms on style instead of 11.
+- **A dialog's default button** (spec 020 R73): `c.setDefault(dialog, to: button)`, or `ui.setDefault(overlay, to: button)`,
+  gives it the primary look, and Return presses it from every control that has no use of its own for Return. Return in a field
+  without a `submit` action presses it too; `ui.setSubmits(field, to: false)` says so on `Ui`. Esc goes first to what the
+  focused control holds (an input method's text, a cell being edited), then closes the dialog; on macOS ⌘. does as Esc.
+- **Popovers** (spec 020 R14): `v.beginPopover(anchor, for:)`, or `ui.overlay(for: anchor, as: .popover)` on `Ui`, holds any
+  controls at another. Its first control gets the focus, Tab goes round in it, and Esc, a press outside or the window losing
+  focus closes it and posts `dismiss`. Return in it never presses the default button of a dialog or sheet below.
+- **Disclosures** (spec 020 R76, R77): `v.beginDisclosure(title, for:, shown:)` and `v.endDisclosure(part)` hide what is
+  seldom needed under a title. A click on it, Space and the arrows open and shut it (Return too on Windows). Shut, what is
+  inside keeps its state. `c.isOpen` and `c.setOpen` read and set it; on `Ui`, `ui.disclosure`, `ui.isOpen`, `ui.setOpen`.
+- **Combo boxes** (spec 020 R59 to R61): `v.combo(name, from: items, for:, submit:)` is a text field with a list of likely
+  answers, which ↓ (F4 too on Windows) and its button open. Its value is the text, `c.text(combo.field)`; the list shows the
+  items as given, at most ten high, and highlights the first that starts with the text. `c.setItems` gives others and
+  `c.openItems` shows them, to suggest as the user types; on `Ui`, `ui.comboBox`, `ui.setItems` and `ui.openItems`. Assistive
+  apps get `menu` and `confirm` (`AxActs.confirm`), as AXShowMenu and AXConfirm.
+- **Document tabs** (spec 020 R78, R79): `v.tabs(name, moved:)` and `v.addTab(title, to:, for:, closing:)` are a bar of tabs
+  for documents the user opens and closes; without `closing:` a tab has no ×. `c.setTab`, `c.isShown`, `c.setEdited`,
+  `c.index` and `c.remove` work on them. The bar, `ui.tabBar` too, now has keys: it is one Tab stop, ← → pick the tab on
+  their side (Home and End on Linux), and the menu key posts `contextMenu` from the tab. A drag that ends elsewhere posts
+  `tabMoved` once. The × is named in the user's language and is a custom action of the tab (`AxActs.custom`), and closing
+  the focused tab gives the focus to the next.
+- **Sheets** (spec 020 R70 to R75): `v.beginSheet(name, for:)` and `v.endSheet(sheet, by: words, for:)` make a dialog for a
+  short task of the window, below its title bar, with Cancel and the default button in the order of the user's system. It
+  opens with the first field focused and its text selected, and in a low window its middle scrolls while the buttons stay. On
+  `Ui`: the placement `.sheet`, `ui.cancelButton` and `ui.focusFirst`. A sheet that destroys something, its default button
+  taken away with `c.setDefault(sheet, to: Button {})`, opens at Cancel.
+- **A search field** (spec 020 R55 to R58): `v.search(name, for:)` has a magnifier, a × that empties it, and Esc, which
+  empties it before it closes the dialog around it. It is a `Field`, so it leads a list as any other. `c.setHint(field, to:)`
+  changes the words an empty field shows. `ui.searchField` is the same on `Ui`.
+- `c.setTip(control, to:)` gives a control its tooltip (spec 020 R81). Tips now follow a change of language, even while
+  open; on Windows one also shows when the focus comes by keyboard; and a label or item cut with … has its whole text as its
+  tip unless the app gave one.
+- **The new controls look as the kit's sheet says** (spec 020 R7 to R9): an app's sheet (`Ui.addSheet`) places and sizes a
+  switch, a choice or a menu button, within the kit's heights and smallest width. Anything else it asks for is dropped and
+  said once on stderr. `c.setCustom(control, to: true)`, or `ui.setCustom`, leaves the look to the app; keys, focus, value
+  and what assistive apps read stay. Buttons, checkboxes and fields, search fields among them, take any rule as before.
+- A menu button (spec 020 R30): `v.menuButton(words, for:)` asks for its menu at the press, so one press, a drag and letting
+  go over an item runs it; Space, Return, ↓ and ⌥↓ do the same, and assistive apps get AXShowMenu. The action opens the menu
+  with `v.beginMenu(from:)`.
+- A popup button (spec 020 R20 to R29): `v.choice(name, from: items, as: .popup, for:)` shows the picked item and opens a list
+  of them all, for 4 to about 15 items or little room. A press, a drag and letting go over an item picks it in one move; the
+  keys are those of each system. Its list makes rows only for what is in view.
+- **Assistive apps can press things** on macOS (spec 020 R17): buttons, checkboxes, menu items, switches,
+  segments, radio buttons and tabs take AXPress and do what a click does. A control the app draws says what it takes with
+  `setAccess(node, to: AxCaps { acts: AxActs { step: true, value: true }, spoken: "50%" })` and gets each act as an `ax`
+  event (`press`, `increment`, `decrement`, `menu`, `confirm`, `value` with the text); `spoken` is the value as it is said. `Role`
+  gains `popupButton`, `menuButton`, `stepper`, `searchField`, `dateField`, `disclosure`, `level` and `popover`.
+- Drawn menus taller than their room scroll (spec 020 R12): by the wheel, by the keys that move the highlight, and while the
+  pointer rests on the first or last item in view. An app does nothing for it.
+- What a locale settles for numbers and dates (spec 020 R82, R85), from CLDR 49: `Region.of(tag)` has the first weekday, the
+  weekend, the 12- or 24-hour clock and the calendar (Umm al-Qura in Saudi Arabia); `Digits.write` and `Digits.read` turn ASCII
+  digits into the locale's, "١٢" in `ar-SA`, and back.
+- **On macOS, numbers in an app's texts are written by the system** (spec 020 R84, R85), in any locale and with the digits,
+  week, clock and calendar the user chose in System Settings; they are read again when the language or region changes. `Ui.formats`
+  holds them, `ui.setFormats` gives others, and `Platform.formats()` now returns `LocaleFormats`, never null. Headless and
+  driven runs, and other systems, keep the CLDR tables. `Catalogs.resolve` takes the formats as an optional `by:`.
+- `ICalendarWords` takes a locale's dates and times apart (spec 020 R83): the order and marks of a numeric date and of a time,
+  month and weekday names, the long date, day halves, decimal and group marks. `FakeFormats` answers it, and `IFormats`, from
+  CLDR 49 for `en`, `en-GB`, `de`, `ar`, `ar-SA`, `ar-EG` and `he`; `ar-SA` and `ar-EG` text now has their own digits.
+- `MarkKind.hidden` hides bytes of a text view's line, such as Markdown's `**`: they take no room and turn no Arabic line,
+  while copying, edits and VoiceOver keep them. `.ghost` and `.inlay` marks are now drawn, on wrapped lines too; a click
+  on an inlay posts `inlayClick`, with the mark's `id` in `y`. Backspace and Delete beside hidden bytes delete the visible
+  text next to them and leave the bytes; out of view, the view asks for the line's marks first and deletes after the next
+  frame (say so with `ITextDecorations.hidesText`; the view also knows once it was given a hidden mark) (asked by Midad).
+- `ui.setTextBlocks(view, to: blocks)` puts app nodes in blocks between a text view's lines, such as an image under the
+  Markdown line that names it (`TextBlock`: the line, the node and a height in points). Each moves with its line through
+  scrolling, edits and folds, and stays in place when long lines scroll sideways; Tab reaches the controls in blocks out
+  of view and scrolls them in (asked by Midad).
+- `ITextViewSource.isolates` (none by default) lays parts of a text view's line out by themselves (`BidiIsolate`: a byte range and a direction): code, links or table cells in Arabic text, with no character added to the source (asked by Midad). `Bidi.resolveIsolated` does the same for a plain text.
+- `ui.setControlMetrics(ControlMetrics { … })` fits scroll bars to a coarse host such as a terminal: the shortest thumb, a
+  whole step for thumb and drag, a text view bar's width under the pointer, and room for a text area's bar beside its text
+  while it scrolls. The defaults change nothing (asked by Harf).
+- `ui.setGridDragDistance(grid, to: points)` changes how far a row or header must move before dragging (asked by Dalil).
+- `--snapshot-scale 1|2|3` and `NativePlatform.snapshot(…, scale: …)` set offscreen PNG density (asked by Dalil).
+- `Platform.fake(events, recordDraws: false)` skips building and recording drawing lines in tests (asked by Midad).
+- `v.toggle` adds a settings switch. On macOS it has a compact track, a white oval knob, and the system accent.
+  Click, drag, Space, or the horizontal arrow keys work in either reading direction (asked by Dalil).
+- `ui.setDisclosureIcons(grid, to: DisclosureIcons { collapsed: …, expanded: … })` draws your own icons for a tree's
+  disclosure. They take the arrow's color: right in dark, high contrast and on a selected row; clicks and keys stay as
+  they are. `null` brings the arrow back (asked by Dalil).
+- `ui.setPathField(field, to: true)`: a text field holding a file path keeps its parts in order. Before, two Arabic names
+  next to each other changed places across the `/`. The caret, clicks and arrows follow, and nothing is added to the
+  text (asked by Midad).
+- `platform.userFormats()` writes dates, times, numbers, amounts, lists and "3 days ago" as the user's Mac does: their
+  region, calendar and 12- or 24-hour clock, in your app's language. It follows System Settings while the app runs
+  (asked by Midad).
+- Images from the clipboard, as PNG: `platform.clipboardHasImage()`, `platform.pastedImage()` and `platform.copyImage(png)`.
+  A screenshot copied as TIFF is converted; past 64 MB or 64 megapixels nothing is given (asked by Midad).
+- Images dragged from other apps: after `platform.wantImageDrops(on: true)` drag events say `image`, and
+  `platform.droppedImage()` gives the dropped PNG. Script step: `drag-enter:XxY@image:<hex PNG>` (asked by Midad).
+- `ui.cancelPointer()` ends a press or drag without its action, for a host whose mouse release was lost: no click, no moved
+  text, and later moves drag nothing (asked by Harf).
+- **Turned text (90°)**: `label` and `button` take `turn: .clockwise | .counterclockwise` for vertical sidebar tabs and
+  strip labels (asked by Midad).
+- **Responsive grid columns**: `GridColumn.hidePriority` drops lower-priority columns first when a grid narrows (asked by Dalil).
+- **Per-row heights in `ui.textView`**: rows with larger fonts or blocks can vary in height without clipping (asked by Midad).
+- **Searchable native `popUpMenu`** and off-screen native-menu driver operations (asked by Dalil).
+- **Borderless child `NSWindow` popovers** (spec 024 S3): popovers on macOS open in a real borderless child window so they
+  extend past the parent window's bounds.
+
+### Changed
+- **Live macOS accent colour and demand-driven animations** (spec 024 S1, S2): `PlatformSettings` reads the live
+  `NSColor.controlAccentColor` RGB and derives a hue-preserving WCAG AA `AccentPalette`; `AnimClock` drives switch knob
+  slides, segmented pill slides, sheet presentation, and overlay scrollbar hold/fade with hover reveal, respecting
+  `prefers-reduced-motion` and burning 0% CPU when idle.
+- **macOS 26 chrome polish and AppKit parity** (spec 024 S4, S5): flat macOS 26 fills, `:window-inactive` dimming,
+  AA destructive red (`#C42B2B` text/icons, `#FF383C` fills), opt-in translucent sidebar material, and an automated
+  AppKit parity twin covering every control state and popup size.
+- **Faster style resolution**: `RuleIndex` gates `@media` queries with a bitmask and deduplicates consecutive identical
+  selector matchers (-85% matcher evaluations on the controls gallery).
+- **Shadows and glass** (decision 022): style sheets take `box-shadow` (several, with spread) and `backdrop-filter`
+  (`blur()`, `saturate()`). On macOS menus, popup lists, popovers, dialogs, sheets and tips are see-through over a blur of
+  the window, with a hairline and a shadow. Under Reduce Transparency they turn solid; under Increase Contrast they are
+  opaque with an edge. `--bg-menu`, `--glass-menu`, `--shadow-menu` and the like (`-popover`, `-sheet`) restyle them.
+- **More system materials**: `ui.setMaterial(node, to:)` also takes `.window`, `.underWindow`, `.content`, `.header`,
+  `.titleBar`, `.menu`, `.popover`, `.sheet` and `.hud`.
+- **Split views that collapse** (decision 022): `ui.setSplitLimits(split, to: SplitLimits { … })` gives the panes' least and
+  most lengths, which of them collapse when dragged past half their least length or by a double click on the line, and which
+  one keeps its length when the window is resized.
+- **Control sizes are AppKit's on macOS**: buttons, fields and rows are 24 points high, large ones 28, compact ones 20.
+  `--size-control` and the other size tokens change them in a look of your own.
+- **Grids on macOS look like the system's tables**: a 28 point header in small type with short dividers, rounded stripes
+  set in from the sides. `table::part(row)` and `table::part(header)` take a `block-size`; `ui.setHeaderHeight` sets one
+  grid's, and 0 keeps it as tall as a row.
+- **The default look on macOS is drawn as AppKit draws it**: its accent colors (all eight), gray borderless buttons,
+  popups, segments, check boxes and radios, no change under the pointer, a soft 3-point focus ring outside the control
+  or field, pane tabs as centered segments, `selectedContentBackgroundColor` for a focused list's row. An app's own CSS
+  still overrides all of it. Measured in `docs/research/mac-look-audit-2026-12-27.md`.
+- A style sheet can tell the macOS look with `@media (-lawh-platform: macos)`.
+- The calendar's arrow to the month before was drawn garbled; on macOS, scroll bars are a neutral gray and a level has the
+  system's green, yellow and red.
+- On macOS, buttons, segments and popup buttons write their text in the regular weight, as AppKit does, not medium.
+- Grid and table column headers show hover and pressed states in light, dark and high contrast (asked by Dalil).
+- The arrows of trees, folded text and submenus are one drawing now: a smooth 1.5-point stroke with round ends, the size of
+  the Mac's own. A tree's were made of small squares (asked by Midad and Dalil).
+
+### Fixed
+- On macOS, a focused text field keeps a complete 3-point ring when it touches a scroll edge. Disabled search fields
+  dim their placeholder and magnifier.
+- Text view lines with a look in another font: scrolling away and back no longer shapes them twice, a page or arrow move to a
+  line out of view puts the caret by that line's own fonts, and the sideways range follows a font change of the widest line
+  out of view. A label's underline or strike goes on under its ellipsis and hyphen.
+- A wrapped text view's line over 64 KB: `ui.scrollTo` and cmd-down now show the target's own row; before, it could
+  stay off screen.
+- The same line no longer jumps under you after an edit, or when rows above the view's top are first laid.
+- A text view told of several changes before a frame (`ui.textChanged` called more than once) keeps its cached lines
+  and lays only the ones the changes touch, as for one change; before, it dropped them all (asked by Midad).
+- Grid icon view with drags on: a plain press on an item's picture or name, then a drag, posts `dragStart`; before, it
+  only swept (reported by Dalil).
+- An idle window on macOS no longer keeps a little more memory with each wake: about 27 KB a minute at ten wakes a second
+  (reported by Midad).
+- A hidden or minimized window on macOS keeps one drawing surface, not two: 22 MB less for a 1512 by 945 point window on a
+  Retina screen (asked by Midad).
+- A visible window on macOS that draws nothing for a tenth of a second counts one drawing surface as its memory, not two:
+  59 to 37 MB for a 1512 by 945 point window on a Retina screen. The other is left to macOS, which may take it when memory is
+  short; the next frame then draws it whole again (asked by Midad).
+- A label's shaped text is freed when the label goes (`Ui.remove`, `Ui.closeOverlay`). Before, about 7 KB
+  stayed for each label of 44 letters, so a menu or list opened again and again made the app grow. An app that shapes with
+  its own `PlatformMeasurer` gives a paragraph back with `measurer.release(handle)` (asked by Midad).
+- `serveCompute`: a job replaced or cancelled while its work runs always reports back, so `Task.isRunning` ends. Before, its
+  report could be lost and the app waited for it for good (reported by Dalil).
+- A host of your own compiles again: `IPlatformHost` methods beyond the core, such as `formats`, files, menus and window
+  state, now have defaults that do nothing (asked by Harf).
+- A label wraps, or ends in "…", at the width it was measured at. Before, text up to a pixel too wide stayed on the
+  line, and in a terminal, where a pixel is a cell, lost its last letter (asked by Harf).
+- Text on the last row is drawn when a row is one pixel high, as in a terminal (asked by Harf).
+- `textArea` scrolls to its caret when it takes the focus, not only at the first key (asked by Harf).
+
 ## [0.4.1] — 2026-12-26
 
 What Midad and Dalil asked for since 0.4.0, and less memory on macOS. Nothing in the API breaks.

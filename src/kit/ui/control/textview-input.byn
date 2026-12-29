@@ -11,7 +11,7 @@ import kit.ui.text
 // first, then the view's 006 defaults (T7); the input method's events to `TextIme` (T10); presses and drags to
 // `TextSelections` (T6). Control events from the view (spec 018 "Events"): `selection` (the user changed it),
 // `command` (text: the name, a key neither the app nor the view took), `scrolled` (x first visible line, y last),
-// `contextMenu` (x offset), `imeState` (x 1 composing, 0 not), and in `.singleLine` `submit` and `change`.
+// `contextMenu` (x offset), `inlayClick` (x the inlay's offset, y its `id`), `imeState` (x 1 composing, 0 not), and in `.singleLine` `submit` and `change`.
 //
 // Decisions: a key the view does not take falls through to `Ui.handle`, so ⇥ in a single-line view moves focus and
 // an app's command chord still posts; `command` is posted only when no `Ui` command has the chord. A copy-only chord
@@ -36,7 +36,10 @@ public bool uiHandle<S, H, C>(ref Ui ui, from PlatformEvent e, to ref Platform p
             used = uiTextInput(ref ui, at: k, from: own, to: ref p, through: source, by: shaper, as: app)
             used = uiTextOwed(ref ui, at: k, to: ref p, through: source) || used
         }
-        return true if used
+        if used {
+            uiTextBlockTyped(ref ui, for: own)
+            return true
+        }
     }
     return ui.handle(e, to: ref p)
 }
@@ -64,7 +67,10 @@ public bool uiHandle<S, C>(ref Ui ui, from PlatformEvent e, to ref Platform p, t
         } else {
             used = uiTextOwed(ref ui, at: k, to: ref p, through: source) || used
         }
-        return true if used
+        if used {
+            uiTextBlockTyped(ref ui, for: own)
+            return true
+        }
     }
     return ui.handle(e, to: ref p)
 }
@@ -86,7 +92,11 @@ i64 uiTextTarget(ref Ui ui, for PlatformEvent e) uses alloc {
         }
     }
     return -1 if !(e.kind == .mouseDown || e.kind == .scroll)
-    let n = ui.controlAt(e.x, by: e.y) ?? return -1
+    var n = ui.controlAt(e.x, by: e.y) ?? return -1
+    if e.kind == .scroll {
+        let over = uiTextBlockWheel(ref ui, for: n)
+        n = ui.textViews[over].id if over >= 0
+    }
     return -1 if ui.table.flag(.disabled, for: n) catch true
     return ui.textViewAt(n)
 }
@@ -105,6 +115,11 @@ bool uiTextOwed(ref Ui ui, at i64 k, to ref Platform p, through dyn ref ITextVie
 
 /// Event `e` for text view `k`: true when the view used it. A copy, cut or paste is left in `owed`, for `uiTextOwed`.
 bool uiTextInput(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper, as dyn ref ITextViewCommands app) uses alloc, console, suspend, fs {
+    if ui.textViews[k].heldEvents.length > 0 {
+        // Behind a delete that waits for the next frame.
+        ui.textViews[k].heldEvents.append(e)
+        return true
+    }
     ui.textViews[k].catchUp(through: source)
     return true if uiTextBarInput(ref ui, at: k, from: e, to: ref p, through: source, by: shaper)
     let n = ui.textViews[k].id
@@ -138,7 +153,16 @@ bool uiTextInput(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p, t
                 let os = ui.textViews[k].ed.selections.convention
                 return false if uiCommandTier(e.key, for: os) && ui.commands.hasChord(e.key)
                     && uiEditing(e.key, for: os, singleLine: false) != .clipboard
+                ui.textViews[k].ed.needsMarks = ui.textViews[k].deco.declared || ui.textViews[k].deco.hidden
+                ui.textViews[k].ed.needsFonts = ui.textViews[k].looks.shapes
+                ui.textViews[k].ed.known = TextMarks.fresh(ui.textViews[k].deco.lines)
+                ui.textViews[k].ed.knownAway = TextMarks.fresh(ui.textViews[k].deco.away)
                 used = ui.textViews[k].ed.key(e.key, through: source, by: shaper, as: app)
+                if ui.textViews[k].ed.held {
+                    ui.textViews[k].ed.held = false
+                    ui.textViews[k].heldEvents.append(e)
+                    return true
+                }
                 let _ = ui.textViews[k].ed.follow(through: source, by: shaper)
                 // A copy, cut or paste waits for `uiTextOwed`: the shaper may hold the platform now.
                 return false if ui.textViews[k].ed.owed is not null
@@ -162,7 +186,11 @@ bool uiTextInput(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p, t
             let line = gutter ? uiGutterLine(ref ui, at: k, from: e, through: source, by: shaper) : i64(0)
             let own = ui.textViews[k].port.folds.real(line)
             let shut = e.button == 0 && !gutter && !e.shift && !e.alt ? uiFoldBoxAt(ref ui, at: k, from: e, through: source) : i64(-1)
-            if shut >= 0 {
+            let inlay = e.button == 0 && !gutter && !e.shift && !e.alt && shut < 0 ? uiInlayAt(ref ui, at: k, from: e) : TextInlayHit {}
+            if inlay.at >= 0 {
+                p.post(PlatformEvent { kind: .control, key: "inlayClick", x: f64(inlay.at), y: f64(inlay.id), shift: e.shift, ctrl: e.ctrl, alt: e.alt,
+                                       cmd: e.cmd, clicks: e.clicks, source: Access.key(n) })
+            } else if shut >= 0 {
                 uiPostFold(n, at: shut, to: ref p)
             } else if gutter && uiInFoldColumn(ref ui, at: k, from: e) && ui.textViews[k].port.folds.headAt(own) is not null {
                 uiPostFold(n, at: own, to: ref p)
@@ -227,6 +255,7 @@ bool uiTextInput(ref Ui ui, at i64 k, from PlatformEvent e, to ref Platform p, t
     let moved = !TextSelections.same(before, as: ui.textViews[k].ed.selections.items) || primary != ui.textViews[k].ed.selections.primary
     let asked = ui.textViews[k].ed.requests != requests
     uiTextIntent(ref ui, at: k, from: e, moved: moved, asked: asked)
+    ui.textViews[k].dropAway() if moved || asked
     if moved {
         Ui.post("selection", from: n, to: ref p)
     }
@@ -308,4 +337,22 @@ TextPoint uiTextBandPoint(ref Ui ui, at i64 k, from PlatformEvent e) uses alloc 
 struct TextPoint {
     f64 x
     f64 y
+}
+
+/// Posts the events held behind a delete or a move again: `syncTextViews` has asked for the marks it waited for.
+void uiTextResume(ref Ui ui, to ref Platform p) uses alloc {
+    for k in 0..ui.textViews.length {
+        continue if ui.textViews[k].heldEvents.length == 0
+        for e in ui.textViews[k].heldEvents {
+            p.post(e)
+        }
+        ui.textViews[k].heldEvents.clear()
+    }
+}
+
+/// The inlay under pointer `e` in view `k`.
+TextInlayHit uiInlayAt(ref Ui ui, at i64 k, from PlatformEvent e) uses alloc {
+    return TextInlayHit {} if ui.textViews[k].port.inserts.inlays.length == 0
+    let band = ui.bandOf(k)
+    return TextPaint.inlayAt(ui.textViews[k].port, at: PlatformPoint { x: e.x, y: e.y }, as: ui.textViews[k].looks.base, by: band, from: ui.textViews[k].deco)
 }

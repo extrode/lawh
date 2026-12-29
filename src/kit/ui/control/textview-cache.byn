@@ -14,6 +14,7 @@ import kit.ui.text
 //   relocated, not redone: its start mapped and its line found again (`lineOf`, O(log n) in the app's index); a
 //   touched one is dropped. The anchor's line start is mapped the same way (an end before a change stays), so an edit
 //   never moves the anchor line on screen (R4).
+//   Several reports before a frame are composed into one (`composed`) and relocated the same way.
 // - A frame with nothing changed (no scroll, resize, change or new revision) reads and shapes nothing (L050). A new
 //   revision with no `textChanged` drops the cache (the view cannot know what moved).
 //
@@ -42,8 +43,32 @@ struct TextCachedLine {
     u64 stamp
     /// The line laid by chunks when it is long (one element), else empty.
     List<TextLongLine> chunked
-    /// How the app says to lay it (`ITextViewSource.shape`).
+    /// How the app says to lay it (`ITextViewSource.shape`), and `ITextViewSource.isolates`, from the line's start.
     LineShape shape
+    List<BidiIsolate> isolates
+    /// The hidden ranges and inline texts it was laid with, from its start, and the ghost texts' rows under it.
+    TextInserts inserts
+    List<TextGhostRow> ghosts
+}
+
+/// The isolates `source` gives for its line `line`, which starts at byte `start`, counted from there.
+List<BidiIsolate> uiTextIsolates(NodeId view, at i64 line, from i64 start, through dyn ref ITextViewSource source) uses alloc, fs {
+    var found = List<BidiIsolate>()
+    source.isolates(view, at: line, to: ref found)
+    var made = List<BidiIsolate>()
+    for g in found {
+        made.append(BidiIsolate { start: g.start - start, until: g.until - start, base: g.base })
+    }
+    return made
+}
+
+/// Whether the two lists lay a line alike.
+bool uiTextAlike(ReadOnlySpan<BidiIsolate> a, to ReadOnlySpan<BidiIsolate> b) {
+    return false if a.length != b.length
+    for k in 0..a.length {
+        return false if a[k].start != b[k].start || a[k].until != b[k].until || LineShape.code(a[k].base) != LineShape.code(b[k].base)
+    }
+    return true
 }
 
 /// The text view's window over the source and its line cache.
@@ -51,6 +76,14 @@ struct TextCachedLine {
 struct TextLineTop {
     i64 line
     f64 y
+}
+
+/// A wrapped long line's row as its chunk (by its cut, a byte offset in the line) and the rows into it; `past` the
+/// rows beyond the line's last (negative inside it).
+struct TextRowPin {
+    i64 cut = 0
+    i64 into = 0
+    i64 past = -1
 }
 
 public struct TextViewport {
@@ -97,6 +130,10 @@ public struct TextViewport {
     TextFolds folds = TextFolds {}
     /// The blank rows between lines (R27a).
     TextGaps gaps = TextGaps {}
+    /// Per-line row heights (overrides of the uniform `rowHeight`).
+    TextHeights heights = TextHeights {}
+    /// The window's hidden ranges and inline texts, in the text's offsets, for the lines laid next.
+    TextInserts inserts = TextInserts {}
     /// The anchor line's start offset, mapped through changes.
     i64 anchorStart = 0
 
@@ -106,7 +143,34 @@ public struct TextViewport {
     public i64 cached => entries.length
 
     /// Lines shown in the viewport from the anchor (a partly shown one counts).
-    public i64 visibleLines => i64((anchor.offset + height + rowHeight - 1.0) / rowHeight)
+    public i64 visibleLines => i64((anchor.offset + height + heights.minHeight(by: rowHeight) - 1.0) / heights.minHeight(by: rowHeight))
+
+    /// The row height of shown line `line` (`rowHeight` when unset).
+    public f64 rowHeightOf(i64 line) => heights.heightOf(line, by: rowHeight)
+
+    /// Sets shown/source line `line`'s row height in points; non-positive clears it back to `rowHeight`.
+    public void setRowHeight(ref this, at i64 line, to f64 points) uses alloc {
+        heights.setLine(at: line, to: points, by: folds)
+        let cur = rowHeightOf(anchor.line)
+        anchor.offset = 0.0 if anchor.row == 0 && anchor.offset >= cur
+        dirty = true
+    }
+
+    /// Replaces all custom row heights (`items`); empty restores the uniform `rowHeight`.
+    public void setRowHeights(ref this, from ReadOnlySpan<TextRowHeight> items) uses alloc {
+        heights.set(from: items, by: folds)
+        let cur = rowHeightOf(anchor.line)
+        anchor.offset = 0.0 if anchor.row == 0 && anchor.offset >= cur
+        dirty = true
+    }
+
+    /// Clears all custom row heights back to the uniform `rowHeight`.
+    public void clearRowHeights(ref this) {
+        return if heights.items.length == 0 && heights.runs.length == 0
+        heights.clear()
+        anchor.offset = 0.0 if anchor.offset >= rowHeight
+        dirty = true
+    }
 
     /// The display rows of line `line`: its wrapped rows when cached, else the estimate (1 without wrap).
     public i64 rowsOf(i64 line) {
@@ -133,10 +197,18 @@ public struct TextViewport {
     }
 
     /// The estimated height of the whole text, for the scroll bar (R4): lines × average rows.
-    public f64 contentHeight(through dyn ref ITextViewSource source) uses fs => (f64(folds.count(view, through: source)) * averageRows() + f64(gaps.all)) * rowHeight
+    public f64 contentHeight(through dyn ref ITextViewSource source) uses fs {
+        let count = folds.count(view, through: source)
+        return (f64(count) * averageRows() + f64(gaps.all)) * rowHeight if heights.isEmpty
+        return heights.yBefore(count, by: rowHeight) * averageRows() + f64(gaps.all) * rowHeight
+    }
 
     /// The estimated y of the anchor in the text, for the scroll bar (R4).
-    public f64 scrollTop() => (f64(anchor.line) * averageRows() + f64(gaps.before(anchor.line) + anchor.row)) * rowHeight + anchor.offset
+    public f64 scrollTop() {
+        return (f64(anchor.line) * averageRows() + f64(gaps.before(anchor.line) + anchor.row)) * rowHeight + anchor.offset if heights.isEmpty
+        return anchorY() unless wrap
+        return heights.yBefore(anchor.line, by: rowHeight) * averageRows() + f64(gaps.before(anchor.line)) * rowHeight + anchorRowOffsetOf(anchor.line, at: anchor.row) + anchor.offset
+    }
 
     /// The start offset of display row `row` of line `line`, or -1 when the line is not laid (or has no such row).
     public i64 rowStart(i64 line, at i64 row) {
@@ -156,9 +228,11 @@ public struct TextViewport {
         family = name
         size = points
         rowHeight = rows
+        // The blocks take other rows.
+        gaps.stale = true if gaps.blocks.length > 0
         entries.clear()
         average = 0.0
-        anchor.offset = 0.0 if anchor.offset >= rowHeight
+        anchor.offset = 0.0 if anchor.offset >= rowHeightOf(anchor.line)
         dirty = true
         return true
     }
@@ -202,21 +276,28 @@ public struct TextViewport {
         var tops = List<TextLineTop>()
         let rh = rowHeight
         if !wrap {
-            let own = anchorRow()
+            if heights.isEmpty {
+                let own = anchorRow()
+                for line in first..past {
+                    continue if indexOf(line) < 0
+                    tops.append(TextLineTop { line: line, y: top + f64(line + gaps.before(line) - own) * rh - anchor.offset })
+                }
+                return tops
+            }
+            let ay = anchorY()
             for line in first..past {
                 continue if indexOf(line) < 0
-                tops.append(TextLineTop { line: line, y: top + f64(line + gaps.before(line) - own) * rh - anchor.offset })
+                tops.append(TextLineTop { line: line, y: top + heights.yOf(line, by: rh, with: gaps) - ay })
             }
             return tops
         }
         var up = List<TextLineTop>()
-        var y = top - f64(anchor.row) * rh - anchor.offset
+        var y = top - anchorRowOffset() - anchor.offset
         var line = anchor.line - 1
         while line >= first {
             let k = indexOf(line)
             break if k < 0
-            let n = shownRows(line, at: k) + gaps.after(line)
-            y -= f64(n) * rh
+            y -= f64(shownRows(line, at: k)) * rowHeightOf(line) + f64(gaps.after(line)) * rh
             up.append(TextLineTop { line: line, y: y })
             line -= 1
         }
@@ -225,13 +306,12 @@ public struct TextViewport {
             tops.append(up[i])
             i -= 1
         }
-        y = top - f64(anchor.row) * rh - anchor.offset
+        y = top - anchorRowOffset() - anchor.offset
         for l in anchor.line..past {
             let k = indexOf(l)
             continue if k < 0
             tops.append(TextLineTop { line: l, y: y })
-            let n = shownRows(l, at: k) + gaps.after(l)
-            y += f64(n) * rh
+            y += f64(shownRows(l, at: k)) * rowHeightOf(l) + f64(gaps.after(l)) * rh
         }
         return tops
     }
@@ -306,15 +386,86 @@ public struct TextViewport {
             scrollWrapped(by: dy, through: source)
             return
         }
-        var y = f64(anchorRow()) * rowHeight + anchor.offset + dy
-        let most = f64(count + gaps.all - 1) * rowHeight
+        if heights.isEmpty {
+            var y = f64(anchorRow()) * rowHeight + anchor.offset + dy
+            let most = f64(count + gaps.all - 1) * rowHeight
+            y = y < 0.0 ? 0.0 : (y > most ? most : y)
+            let row = i64(y / rowHeight)
+            placeRow(row, by: y - f64(row) * rowHeight, through: source)
+            return
+        }
+        var y = anchorY() + dy
+        let total = heights.yBefore(count, by: rowHeight) + f64(gaps.all) * rowHeight
+        let lastH = gaps.after(count - 1) > 0 ? rowHeight : rowHeightOf(count - 1)
+        let most = total > lastH ? total - lastH : 0.0
         y = y < 0.0 ? 0.0 : (y > most ? most : y)
-        let row = i64(y / rowHeight)
-        placeRow(row, by: y - f64(row) * rowHeight, through: source)
+        placeY(y, through: source)
     }
 
     /// Without wrap: the anchor's row among all rows, blank ones counted.
     i64 anchorRow() => anchor.line + gaps.before(anchor.line) + anchor.row
+
+    /// Without wrap: the anchor's y offset in points from the very top of the text.
+    f64 anchorY() {
+        return f64(anchorRow()) * rowHeight + anchor.offset if heights.isEmpty
+        return f64(gaps.lead + anchor.row) * rowHeight + anchor.offset if anchor.row < 0
+        let base = heights.yOf(anchor.line, by: rowHeight, with: gaps)
+        return base + anchor.offset if anchor.row == 0
+        return base + rowHeightOf(anchor.line) + f64(anchor.row - 1) * rowHeight + anchor.offset
+    }
+
+    /// The y offset in points of display row `row` within `line` (negative in leading gaps, past text rows in trailing gaps).
+    f64 anchorRowOffsetOf(i64 line, at i64 row) {
+        return f64(row) * rowHeight if heights.isEmpty || row < 0
+        let k = indexOf(line)
+        let own = k >= 0 ? shownRows(line, at: k) : rowsOf(line)
+        let lh = rowHeightOf(line)
+        return f64(row) * lh if row <= own
+        return f64(own) * lh + f64(row - own) * rowHeight
+    }
+
+    /// The y offset in points of `anchor.row` from `anchor.line`'s top.
+    f64 anchorRowOffset() => anchorRowOffsetOf(anchor.line, at: anchor.row)
+
+    /// Without wrap: the anchor for content y `y` (points from the very top of a text of `count` shown lines).
+    TextScrollAnchor anchorAtY(f64 y, until i64 count) {
+        if heights.isEmpty {
+            let row = y <= 0.0 ? i64(0) : i64(y / rowHeight)
+            let last = count + gaps.all - 1
+            let clamped = row > last ? last : row
+            let at = gaps.find(clamped)
+            return TextScrollAnchor { line: at.line, row: at.row, offset: y <= 0.0 ? 0.0 : y - f64(clamped) * rowHeight }
+        }
+        if y <= 0.0 {
+            return topAnchor
+        }
+        let leadY = f64(gaps.lead) * rowHeight
+        if y < leadY {
+            let r = i64(y / rowHeight)
+            return TextScrollAnchor { line: 0, row: r - gaps.lead, offset: y - f64(r) * rowHeight }
+        }
+        let line = heights.lineAtYWithGaps(y, until: count, by: rowHeight, with: gaps)
+        let rem = y - heights.yOf(line, by: rowHeight, with: gaps)
+        let hl = rowHeightOf(line)
+        let after = gaps.after(line)
+        if rem < hl || after == 0 {
+            let off = rem < 0.0 ? 0.0 : (rem >= hl ? 0.0 : rem)
+            return TextScrollAnchor { line: line, row: 0, offset: off }
+        }
+        let g = rem - hl
+        var gr = i64(g / rowHeight)
+        gr = after - 1 if gr >= after
+        return TextScrollAnchor { line: line, row: 1 + gr, offset: g - f64(gr) * rowHeight }
+    }
+
+    /// Without wrap: puts content y `y` at the top of the viewport.
+    void placeY(ref this, f64 y, through dyn ref ITextViewSource source) uses fs {
+        let count = folds.count(view, through: source)
+        let at = anchorAtY(y, until: count)
+        anchor = at
+        anchorStart = folds.start(view, at: at.line, through: source)
+        dirty = true
+    }
 
     /// Without wrap: puts row `row` of all rows at the top, `offset` points of it above.
     void placeRow(ref this, i64 row, by f64 offset, through dyn ref ITextViewSource source) uses fs {
@@ -331,40 +482,67 @@ public struct TextViewport {
     /// Brings the gaps up to the text and the folds; false when they are. The top line keeps its place; a text at its top
     /// stays there.
     bool placeGaps(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
-        return false if !gaps.stale && (gaps.items.length == 0 || gaps.revision == source.revision(view))
+        return false if !gaps.stale && ((gaps.items.length == 0 && gaps.ghosts.length == 0 && gaps.blocks.length == 0) || gaps.revision == source.revision(view))
         let top = topAnchor
         let isTop = anchor.line == 0 && anchor.row == top.row && anchor.offset == 0.0
+        gaps.measure(to: rowHeight)
         gaps.place(for: view, by: folds, through: source)
         anchor = topAnchor if isTop
         dirty = true
         return true
     }
 
+    /// Brings the custom row heights up to the text and the folds; false when they already are.
+    bool placeHeights(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
+        return false if !heights.stale && (heights.items.length == 0 || heights.revision == source.revision(view))
+        heights.place(for: view, by: folds, through: source)
+        dirty = true
+        return true
+    }
+
     /// The last shown line with a row in the viewport, by one row a line under wrap.
     i64 lastLine(through dyn ref ITextViewSource source) uses fs {
-        let end = folds.count(view, through: source) - 1
-        let line = wrap ? anchor.line + visibleLines - 1 : gaps.find(anchorRow() + visibleLines - 1).line
-        return line > end ? end : line
+        let count = folds.count(view, through: source)
+        let end = count - 1
+        if heights.isEmpty {
+            let line = wrap ? anchor.line + visibleLines - 1 : gaps.find(anchorRow() + visibleLines - 1).line
+            return line > end ? end : line
+        }
+        if !wrap {
+            let line = heights.lineAtYWithGaps(anchorY() + height - 0.001, until: count, by: rowHeight, with: gaps)
+            return line > end ? end : line
+        }
+        var y = 0.0 - anchorRowOffset() - anchor.offset
+        var line = anchor.line
+        while line < end {
+            let h = f64(rowsOf(line)) * rowHeightOf(line) + f64(gaps.after(line)) * rowHeight
+            break if y + h >= height
+            y += h
+            line += 1
+        }
+        return line
     }
 
     void scrollWrapped(ref this, by f64 dy, through dyn ref ITextViewSource source) uses fs {
         let count = folds.count(view, through: source)
         var line = anchor.line
-        var y = f64(anchor.row) * rowHeight + anchor.offset + dy
+        var y = anchorRowOffsetOf(anchor.line, at: anchor.row) + anchor.offset + dy
         let per = f64(rowsOf(-1)) * rowHeight
         while y < 0.0 && line > 0 {
             if indexOf(line - 1) < 0 {
-                // Lines not laid: jump by the estimate.
+                // Lines not laid: jump by the estimate when no custom heights lie in the jumped range.
                 let j = i64(-y / per)
                 if j >= 2 {
                     let m = j - 1 > line ? line : j - 1
-                    y += f64(m) * per + f64(gaps.before(line) - gaps.before(line - m)) * rowHeight
-                    line -= m
-                    continue
+                    if heights.isEmpty || heights.indexOf(line - m) == heights.indexOf(line) {
+                        y += f64(m) * per + f64(gaps.before(line) - gaps.before(line - m)) * rowHeight
+                        line -= m
+                        continue
+                    }
                 }
             }
             line -= 1
-            y += f64(rowsOf(line) + gaps.after(line)) * rowHeight
+            y += f64(rowsOf(line)) * rowHeightOf(line) + f64(gaps.after(line)) * rowHeight
         }
         // Only the first line has rows above it.
         let above = line == 0 ? f64(gaps.lead) * rowHeight : 0.0
@@ -374,29 +552,47 @@ public struct TextViewport {
                 let j = i64(y / per)
                 if j >= 2 {
                     var m = j - 1 > count - 1 - line ? count - 1 - line : j - 1
-                    var by = f64(m) * per + f64(gaps.before(line + m) - gaps.before(line)) * rowHeight
-                    while m > 1 && by > y {
-                        m /= 2
-                        by = f64(m) * per + f64(gaps.before(line + m) - gaps.before(line)) * rowHeight
-                    }
-                    if by <= y {
-                        line += m
-                        y -= by
-                        continue
+                    if heights.isEmpty || heights.indexOf(line) == heights.indexOf(line + m) {
+                        var by = f64(m) * per + f64(gaps.before(line + m) - gaps.before(line)) * rowHeight
+                        while m > 1 && by > y {
+                            m /= 2
+                            by = f64(m) * per + f64(gaps.before(line + m) - gaps.before(line)) * rowHeight
+                        }
+                        if by <= y {
+                            line += m
+                            y -= by
+                            continue
+                        }
                     }
                 }
             }
-            let h = f64(rowsOf(line) + gaps.after(line)) * rowHeight
+            let h = f64(rowsOf(line)) * rowHeightOf(line) + f64(gaps.after(line)) * rowHeight
             break if y < h
             y -= h
             line += 1
         }
-        let most = f64(rowsOf(line) + gaps.after(line) - 1) * rowHeight
+        let own = rowsOf(line)
+        let lh = rowHeightOf(line)
+        let after = gaps.after(line)
+        let lineTotal = f64(own) * lh + f64(after) * rowHeight
+        let lastH = after > 0 ? rowHeight : lh
+        let most = lineTotal - lastH
         y = most if line == count - 1 && y > most
-        // Rounded down above the first line too.
-        let lift = y < 0.0 ? gaps.lead : i64(0)
-        let row = i64(y / rowHeight + f64(lift)) - lift
-        anchor = TextScrollAnchor { line: line, row: row, offset: y - f64(row) * rowHeight }
+        if y < 0.0 {
+            // Rounded down above the first line too.
+            let lift = gaps.lead
+            let row = i64(y / rowHeight + f64(lift)) - lift
+            anchor = TextScrollAnchor { line: line, row: row, offset: y - f64(row) * rowHeight }
+        } else if y < f64(own) * lh || after == 0 {
+            var row = i64(y / lh)
+            row = own - 1 if row >= own
+            anchor = TextScrollAnchor { line: line, row: row, offset: y - f64(row) * lh }
+        } else {
+            let g = y - f64(own) * lh
+            var gr = i64(g / rowHeight)
+            gr = after - 1 if gr >= after
+            anchor = TextScrollAnchor { line: line, row: own + gr, offset: g - f64(gr) * rowHeight }
+        }
         anchorStart = folds.start(view, at: line, through: source)
         dirty = true
     }
@@ -499,6 +695,7 @@ public struct TextViewport {
     void refold(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
         dirty = true
         gaps.stale = true
+        heights.stale = true
         entries.clear() if revision != source.revision(view)
         let count = folds.count(view, through: source)
         let n = source.length(view)
@@ -556,13 +753,21 @@ public struct TextViewport {
         let nnext = line + 1 < count ? folds.start(view, at: line + 1, through: source) : source.length(view)
         let nstop = nnext - folds.breakOf(view, at: line, through: source)
         return false if nstop - ns != e0 - s0 + inside || nstop - ns <= TextLongLine.threshold()
-        // Told otherwise, the line is opened anew, as a short one is laid.
-        return false if !source.shape(view, at: folds.real(line)).matches(entries[k].shape)
+        // Told otherwise, the line is opened anew, as a short one is laid. So is one with isolates: the edit moves them in
+        // the chunks it leaves.
+        return false if entries[k].isolates.length > 0 || !source.shape(view, at: folds.real(line)).matches(entries[k].shape)
+        return false if uiTextIsolates(view, at: folds.real(line), from: ns, through: source).length > 0
+        let was = entries[k].line
         entries[k].chunked[0].relocate(by: before)
         entries[k].chunked[0].line = line
         let merged = TextChange { start: lo + before, oldUntil: hi + before, newLength: hi - lo + inside }
+        let pinned = wrap && anchor.line == was && anchor.row >= 0
+        var at = pinned ? pin(k) : TextRowPin {}
+        // A cut after the change moves with the text.
+        at.cut += merged.newLength - (merged.oldUntil - merged.start) if at.cut >= merged.oldUntil - ns
         let wasReads = entries[k].chunked[0].bytesRead
         let _ = entries[k].chunked[0].edit(merged, by: nstop - ns, through: source)
+        unpin(k, at: at) if pinned
         reads += 1
         bytesRead += entries[k].chunked[0].bytesRead - wasReads
         entries[k].laid.relocate(to: ns)
@@ -585,6 +790,46 @@ public struct TextViewport {
             return c.start + d
         }
         return p + d
+    }
+
+    /// `first` (old text to middle) then `then` (middle to new) as one list from the old text to the new, both sorted and
+    /// non-overlapping; changes that meet or overlap become one.
+    static List<TextChange> composed(ReadOnlySpan<TextChange> first, by ReadOnlySpan<TextChange> then) uses alloc {
+        var made = List<TextChange>()
+        var i64 i = 0
+        var i64 j = 0
+        var i64 shift = 0 // what `first`'s changes taken so far grew the text by
+        while i < first.length || j < then.length {
+            // The next cluster's span `[lo, hi)` in the middle text.
+            var i64 lo = i < first.length ? first[i].start + shift : then[j].start
+            lo = then[j].start if j < then.length && then[j].start < lo
+            var hi = lo
+            let before = shift
+            var i64 grown = 0
+            while true {
+                if i < first.length && first[i].start + shift <= hi {
+                    let end = first[i].start + shift + first[i].newLength
+                    hi = end > hi ? end : hi
+                    shift += first[i].newLength - (first[i].oldUntil - first[i].start)
+                    i += 1
+                } else if j < then.length && then[j].start <= hi {
+                    hi = then[j].oldUntil > hi ? then[j].oldUntil : hi
+                    grown += then[j].newLength - (then[j].oldUntil - then[j].start)
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            made.append(TextChange { start: lo - before, oldUntil: hi - shift, newLength: hi - lo + grown })
+        }
+        return move made
+    }
+
+    /// Puts the line holding byte `at` at the top, the row and the points staying.
+    void holdTop(ref this, at i64 offset, through dyn ref ITextViewSource source) uses fs {
+        let n = source.length(view)
+        anchor.line = folds.lineOf(view, at: offset > n ? n : offset, through: source)
+        anchorStart = folds.start(view, at: anchor.line, through: source)
     }
 
     i64 clampLine(ref this, i64 l, through dyn ref ITextViewSource source) uses fs {
@@ -620,19 +865,39 @@ public struct TextViewport {
             for line in first..(anchor.line + 1) {
                 let _ = ensure(line, by: count, through: source, as: shaper)
             }
-            var below = rows - anchor.row
-            let need = visibleLines + overscan
-            var line = anchor.line + 1
-            while below < need && line < count {
-                let j = ensure(line, by: count, through: source, as: shaper)
-                below += rowsAt(j) + gaps.after(line)
-                line += 1
+            if heights.isEmpty {
+                var below = rows - anchor.row
+                let need = visibleLines + overscan
+                var line = anchor.line + 1
+                while below < need && line < count {
+                    let j = ensure(line, by: count, through: source, as: shaper)
+                    below += rowsAt(j) + gaps.after(line)
+                    line += 1
+                }
+                past = line
+            } else {
+                let aRows = k >= 0 ? rowsAt(k) : i64(1)
+                var belowY = f64(aRows) * rowHeightOf(anchor.line) + f64(gaps.after(anchor.line)) * rowHeight - anchorRowOffset() - anchor.offset
+                var line = anchor.line + 1
+                var extra = i64(0)
+                while line < count && (belowY < height || extra < overscan) {
+                    let j = ensure(line, by: count, through: source, as: shaper)
+                    belowY += f64(rowsAt(j)) * rowHeightOf(line) + f64(gaps.after(line)) * rowHeight
+                    extra += 1 if belowY >= height
+                    line += 1
+                }
+                past = line
             }
-            past = line
             frameLongs(through: source, by: shaper)
         } else {
-            let end = anchor.line + visibleLines + overscan
-            past = end > count ? count : end
+            if heights.isEmpty {
+                let end = anchor.line + visibleLines + overscan
+                past = end > count ? count : end
+            } else {
+                let last = heights.lineAtYWithGaps(anchorY() + height, until: count, by: rowHeight, with: gaps)
+                let end = last + 1 + overscan
+                past = end > count ? count : end
+            }
             for line in first..past {
                 let _ = ensure(line, by: count, through: source, as: shaper)
             }
@@ -645,15 +910,18 @@ public struct TextViewport {
     }
 
     /// With wrap: scrolls so the display row holding `offset` (in `line`) shows as `how` says, `margin` rows from the
-    /// edges at most; rows come from the cache (`rowsAt`, a long line's `rowSum`), so a wrapped line reveals the row
-    /// the caret is on, not its first. A caret already inside the margins does not scroll.
+    /// edges at most; rows come from the cache (`rowsAt`; a long line's rows around the caret are shaped first,
+    /// `settleRow`), so a wrapped line reveals the row the caret is on, not its first. A caret already inside the margins
+    /// does not scroll.
     public void revealRow(ref this, i64 line, at i64 offset, to TextScrollAlign how, by i64 rows, for i64 margin, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         let count = folds.count(view, through: source)
         let j = ensure(line, by: count, through: source, as: shaper)
         var crow = i64(0)
         if entries[j].chunked.length > 0 {
-            let ck = entries[j].chunked[0].chunkOf(TextStop { offset: offset })
-            crow = i64(entries[j].chunked[0].rowSum.prefix(ck) + 0.5)
+            // Shaping changes estimated counts: the anchor in this line keeps its chunk and the row in it.
+            let was = pin(j)
+            crow = settle(j, at: TextStop { offset: offset }, by: rows, through: source, as: shaper)
+            unpin(j, at: was) if line == anchor.line
         } else if entries[j].rows.count > 0 {
             crow = entries[j].rows.rowOf(TextStop { offset: offset })
         }
@@ -694,6 +962,10 @@ public struct TextViewport {
             } else if tl > 0 {
                 tl -= 1
                 let k = ensure(tl, by: count, through: source, as: shaper)
+                if wrap && entries[k].chunked.length > 0 {
+                    // Its last rows come into view: exact ones, or the target moves when they are shaped.
+                    let _ = settle(k, at: TextStop { offset: entries[k].start + entries[k].chunked[0].length }, by: n, through: source, as: shaper)
+                }
                 tr = rowsAt(k) + gaps.after(tl) - 1
             } else {
                 break
@@ -716,29 +988,35 @@ public struct TextViewport {
     public TextRowPos rowAt(ref this, f64 y, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         let count = folds.count(view, through: source)
         if !wrap {
-            let ry = f64(anchorRow()) * rowHeight + anchor.offset + y
-            var line = ry < 0.0 ? i64(0) : gaps.find(i64(ry / rowHeight)).line
-            line = count - 1 if line >= count
+            if heights.isEmpty {
+                let ry = f64(anchorRow()) * rowHeight + anchor.offset + y
+                var line = ry < 0.0 ? i64(0) : gaps.find(i64(ry / rowHeight)).line
+                line = count - 1 if line >= count
+                return TextRowPos { line: line, row: 0 }
+            }
+            let ry = anchorY() + y
+            let line = heights.lineAtYWithGaps(ry, until: count, by: rowHeight, with: gaps)
             return TextRowPos { line: line, row: 0 }
         }
         var line = anchor.line
-        var ry = f64(anchor.row) * rowHeight + anchor.offset + y
+        var ry = anchorRowOffsetOf(anchor.line, at: anchor.row) + anchor.offset + y
         while ry < 0.0 && line > 0 {
             line -= 1
             let j = ensure(line, by: count, through: source, as: shaper)
-            ry += f64(rowsAt(j) + gaps.after(line)) * rowHeight
+            ry += f64(rowsAt(j)) * rowHeightOf(line) + f64(gaps.after(line)) * rowHeight
         }
         ry = 0.0 if ry < 0.0
         while line < count - 1 {
             let j = ensure(line, by: count, through: source, as: shaper)
-            let h = f64(rowsAt(j) + gaps.after(line)) * rowHeight
+            let h = f64(rowsAt(j)) * rowHeightOf(line) + f64(gaps.after(line)) * rowHeight
             break if ry < h
             ry -= h
             line += 1
         }
         let j = ensure(line, by: count, through: source, as: shaper)
         let rcount = rowsAt(j)
-        var row = i64(ry / rowHeight)
+        let lh = rowHeightOf(line)
+        var row = i64(ry / lh)
         row = rcount - 1 if row >= rcount
         row = 0 if row < 0
         return TextRowPos { line: line, row: row }
@@ -759,6 +1037,39 @@ public struct TextViewport {
         return entries[j].laid.hit(x - entries[j].laid.inset(by: width))
     }
 
+    /// `anchor.row` in long entry `j`'s line as a chunk and the rows into it, to take again when row counts change.
+    TextRowPin pin(i64 j) {
+        let n = entries[j].chunked[0].rowCount
+        let c = entries[j].chunked[0].chunkAtRow(anchor.row)
+        return TextRowPin { cut: entries[j].chunked[0].cuts[c], into: anchor.row - entries[j].chunked[0].chunkRow(c), past: anchor.row - n }
+    }
+
+    /// Puts `anchor.row` back at `p`. A row in the blank ones before or after the line stays as far out.
+    void unpin(ref this, i64 j, at TextRowPin p) {
+        return if anchor.row < 0
+        if p.past >= 0 {
+            anchor.row = entries[j].chunked[0].rowCount + p.past
+            return
+        }
+        let c = entries[j].chunked[0].chunkOf(TextStop { offset: entries[j].chunked[0].start + p.cut })
+        let most = i64(entries[j].chunked[0].rowSum.value(c)) - 1
+        anchor.row = entries[j].chunked[0].chunkRow(c) + (p.into > most ? most : p.into)
+    }
+
+    /// `TextLongLine.settleRow` of long entry `j`, its work joining the counters.
+    i64 settle(ref this, i64 j, at TextStop stop, by i64 above, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
+        let wasShaped = entries[j].chunked[0].shaped
+        let wasBytes = entries[j].chunked[0].shapedBytes
+        let wasReads = entries[j].chunked[0].reads
+        let wasRead = entries[j].chunked[0].bytesRead
+        let row = entries[j].chunked[0].settleRow(at: stop, by: above, through: source, as: shaper)
+        laid += entries[j].chunked[0].shaped - wasShaped
+        shapedBytes += entries[j].chunked[0].shapedBytes - wasBytes
+        reads += entries[j].chunked[0].reads - wasReads
+        bytesRead += entries[j].chunked[0].bytesRead - wasRead
+        return row
+    }
+
     /// Frames the window's long lines: the horizontal window without wrap, else the rows on screen (the anchor's row
     /// in the anchor line, the last rows above it, the first below). Their work joins the counters.
     void frameLongs(ref this, through dyn ref ITextViewSource source, by dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
@@ -774,6 +1085,16 @@ public struct TextViewport {
                 let _ = entries[k].chunked[0].frame(through: source, by: shaper)
             } else {
                 let l = entries[k].line
+                if l == anchor.line && anchor.row >= 0 {
+                    // The anchor's chunk and the one before, shaped first: their exact counts would move its text.
+                    let was = pin(k)
+                    let c = entries[k].chunked[0].chunkAtRow(anchor.row)
+                    let _ = entries[k].chunked[0].ensure(c, through: source, by: shaper)
+                    if c > 0 {
+                        let _ = entries[k].chunked[0].ensure(c - 1, through: source, by: shaper)
+                    }
+                    unpin(k, at: was)
+                }
                 let total = entries[k].chunked[0].rowCount
                 var row = i64(0)
                 if l == anchor.line {
@@ -856,8 +1177,20 @@ public struct TextViewport {
         reads += 1
         bytesRead += ownEnd - start
         let shape = source.shape(view, at: folds.real(line))
-        var made = TextSelections.lay(got.span[0..(stop - start)], at: start, as: shape.base, by: size, for: tabWidth, through: shaper, family: family)
+        let isolates = uiTextIsolates(view, at: folds.real(line), from: start, through: source)
+        let marks = inserts.of(start, until: stop)
+        var made = TextInsertLayout.lay(got.span[0..(stop - start)], at: start, as: shape.base, from: isolates.span, by: size, for: tabWidth, through: shaper, to: marks, family: family)
         made.place(by: shape)
+        var ghosts = List<TextGhostRow>()
+        for q in 0..marks.inlays.length {
+            continue if !marks.inlays[q].ghost
+            for n in 0..TextInsertLayout.breaks(marks.inlays[q].text) {
+                var under = TextInsertLayout.text(marks.inlays[q].text, at: n + 1, by: size, for: tabWidth, through: shaper, family: family)
+                under.fromRight = made.fromRight
+                under.indent = made.indent
+                ghosts.append(TextGhostRow { of: q, laid: move under })
+            }
+        }
         laid += 1
         shapedBytes += stop - start
         // Copied: a list filled by the `dyn` source would be taken to borrow it.
@@ -866,7 +1199,7 @@ public struct TextViewport {
             own.append(b)
         }
         let none = TextWrappedLine { start: start, until: stop, width: 0.0, rows: List<LaidLine>() }
-        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: move own, laid: move made, rows: move none, stamp: clock, chunked: List<TextLongLine>(), shape: shape })
+        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: move own, laid: move made, rows: move none, stamp: clock, chunked: List<TextLongLine>(), shape: shape, isolates: move isolates, inserts: move marks, ghosts: move ghosts })
         let j = entries.length - 1
         entries[j].rows = wrapOf(j) if wrap
         return j
@@ -876,7 +1209,9 @@ public struct TextViewport {
     i64 ensureLong(ref this, i64 line, at i64 start, until i64 next, through dyn ref ITextViewSource source, as dyn ref ITextShaper shaper) uses alloc, console, suspend, fs {
         average = TextLongLine.averageAdvance(by: shaper, at: size, family: family) if average <= 0.0
         let shape = source.shape(view, at: folds.real(line))
+        let isolates = uiTextIsolates(view, at: folds.real(line), from: start, through: source)
         var l = TextLongLine.open(folds.real(line), through: source, at: view, by: average, as: shape.base, size: size, family: family)
+        l.isolate(by: isolates.span, as: shape.base, through: source)
         l.place(by: shape)
         l.line = line
         l.tabWidth = tabWidth
@@ -885,11 +1220,12 @@ public struct TextViewport {
         reads += 1
         bytesRead += l.length
         let none = List<u8>()
-        let stub = TextSelections.lay(none.span, at: start, as: shape.base, by: size, for: tabWidth, through: shaper, family: family)
+        let apart = List<BidiIsolate>()
+        let stub = TextSelections.lay(none.span, at: start, as: shape.base, from: apart.span, by: size, for: tabWidth, through: shaper, family: family)
         let rows = TextWrappedLine { start: start, until: start, width: 0.0, rows: List<LaidLine>() }
         var longs = List<TextLongLine>()
         longs.append(move l)
-        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: List<u8>(), laid: move stub, rows: move rows, stamp: clock, chunked: move longs, shape: shape })
+        entries.append(TextCachedLine { line: line, start: start, next: next, bytes: List<u8>(), laid: move stub, rows: move rows, stamp: clock, chunked: move longs, shape: shape, isolates: move isolates, inserts: TextInserts {}, ghosts: List<TextGhostRow>() })
         return entries.length - 1
     }
 
@@ -917,7 +1253,10 @@ public struct TextViewport {
             let start = entries[k].start
             if (start < reshapeUntil || start == reshapeFrom) && entries[k].next >= reshapeFrom {
                 let now = source.shape(view, at: folds.real(entries[k].line))
-                if !now.matches(entries[k].shape) {
+                let isolates = uiTextIsolates(view, at: folds.real(entries[k].line), from: start, through: source)
+                // Out of view the styles are not asked for: a line with fonts of its own comes back with those of then.
+                let styled = entries[k].inserts.fonts.length > 0 && !(entries[k].line >= first && entries[k].line < past)
+                if styled || !now.matches(entries[k].shape) || !uiTextAlike(isolates.span, to: entries[k].isolates.span) {
                     entries.remove(from: k, until: k + 1)
                     dirty = true
                 }
@@ -927,6 +1266,66 @@ public struct TextViewport {
         reshapeFrom = 0
         reshapeUntil = -1
         return true
+    }
+
+    /// Drops the window's lines laid with other hidden ranges, inline texts or fonts than `inserts`; true when there was
+    /// one. A line outside it with hidden ranges or inline texts goes too: the app is not asked for its marks, so it could
+    /// come back with old ones. One with only styles' fonts stays, to scroll back unshaped: `reshape` drops it when they may
+    /// have changed.
+    bool dropOther(ref this) uses alloc {
+        var any = false
+        var k = entries.length - 1
+        while k >= 0 {
+            if entries[k].line >= first && entries[k].line < past && entries[k].chunked.length == 0 {
+                let now = inserts.of(entries[k].laid.start, until: entries[k].laid.until)
+                if !now.matches(entries[k].inserts) {
+                    entries.remove(from: k, until: k + 1)
+                    any = true
+                }
+            } else if entries[k].inserts.hides.length > 0 || entries[k].inserts.inlays.length > 0 {
+                entries.remove(from: k, until: k + 1)
+            }
+            k -= 1
+        }
+        dirty = true if any
+        return any
+    }
+
+    /// Makes room under the window's lines whose ghost text has more than one line; true when that changed the rows. Lines
+    /// outside the window keep theirs, so that scrolling past them moves nothing.
+    bool placeGhosts(ref this) uses alloc {
+        var list = List<TextGapAt>()
+        for g in gaps.ghosts {
+            list.append(g) if !isLaid(g.at)
+        }
+        for q in inserts.inlays {
+            continue if !q.ghost
+            let n = TextInsertLayout.breaks(q.text)
+            continue if n == 0
+            list.append(TextGapAt { line: 0, rows: n, at: q.at })
+            var i = list.length - 1
+            while i > 0 && list[i - 1].at > q.at {
+                list[i] = list[i - 1]
+                i -= 1
+            }
+            list[i] = TextGapAt { line: 0, rows: n, at: q.at }
+        }
+        var same = list.length == gaps.ghosts.length
+        for i in 0..list.length {
+            same = same && list[i].at == gaps.ghosts[i].at && list[i].rows == gaps.ghosts[i].rows
+        }
+        return false if same
+        gaps.ghosts = move list
+        gaps.stale = true
+        return true
+    }
+
+    /// Whether offset `at` is in a line of the window.
+    bool isLaid(i64 at) {
+        for e in entries {
+            return true if e.line >= first && e.line < past && at >= e.start && at <= e.laid.until
+        }
+        return false
     }
 
     /// Drops the least recently used lines outside the window beyond `capacity`.

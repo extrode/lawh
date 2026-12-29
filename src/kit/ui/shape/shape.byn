@@ -46,6 +46,8 @@ public struct TextOptions {
     /// Lines break only at mandatory breaks, uncut (`white-space: nowrap`, spec 011 R6b); its min-content width is
     /// its widest line.
     public bool nowrap = false
+    /// The text is a file path: its parts stay in order, each in its own direction (`Bidi.resolvePath`).
+    public bool path = false
 }
 
 /// Line alignment: from the start edge, or justified (inter-word, not the last line nor one ended by a mandatory
@@ -120,6 +122,8 @@ struct ShapedParagraph {
     /// The ellipsis's glyphs (cluster 0) and advance; empty unless `options.ellipsis`.
     List<CachedGlyph> ellipsisGlyphs
     f64 ellipsisAdvance
+    /// Its handle was released: it holds nothing and the next `paragraph` takes its place.
+    bool released = false
 }
 
 /// The platform-backed measurer (spec 004 R2): layout gets sizes from glyph advances the host shaped.
@@ -130,18 +134,42 @@ public struct PlatformMeasurer : IMeasurer {
     /// `shapeRun` calls made (A7: once per level run, cut at hard breaks, per text change).
     public i64 shapes = 0
     List<ShapedParagraph> paras
+    /// Released handles, the last one reused first.
+    List<u32> spare
 
     public static PlatformMeasurer make(f64 scale = 1.0) uses alloc {
-        return PlatformMeasurer { fontTable: FontTable.make(), scale: scale, paras: List<ShapedParagraph>() }
+        return PlatformMeasurer { fontTable: FontTable.make(), scale: scale, paras: List<ShapedParagraph>(), spare: List<u32>() }
     }
 
     /// Resolves and shapes `content` at `size` points with lines `lineHeight` points apart, in the platform's font
-    /// `family` ("" the system UI font); returns its handle.
+    /// `family` ("" the system UI font); returns its handle, good until `release`.
     public u32 paragraph(ref this, string content, through ref Platform p, at f64 size, by f64 lineHeight,
                          TextOptions? options = null, string family = "") uses alloc, console, suspend {
-        paras.append(shape(content, through: ref p, at: size, by: lineHeight, for: options ?? TextOptions {}, from: family))
+        var made = shape(content, through: ref p, at: size, by: lineHeight, for: options ?? TextOptions {}, from: family)
+        if spare.length > 0 {
+            let handle = spare.removeLast()
+            paras[i64(handle)] = move made
+            return handle
+        }
+        paras.append(move made)
         return u32(paras.length - 1)
     }
+
+    /// Frees the paragraph behind `handle`, whose text is gone. The handle must not be used again: a later `paragraph`
+    /// returns it for another text. Releasing it twice before that does nothing.
+    public void release(ref this, u32 handle) uses alloc {
+        return if paras[i64(handle)].released
+        paras[i64(handle)] = ShapedParagraph { text: List<u8>(), parts: List<BidiPart>(), size: 0.0, lineHeight: 0.0,
+                                               glyphs: List<CachedGlyph>(), spans: List<ShapedSpan>(), spanAt: List<i64>(),
+                                               glyphFirst: List<i64>(), glyphLast: List<i64>(), breaks: List<BreakKind>(),
+                                               advances: List<f64>(), total: 0.0, options: TextOptions {},
+                                               hyphen: List<CachedGlyph>(), hyphenAdvance: 0.0,
+                                               ellipsisGlyphs: List<CachedGlyph>(), ellipsisAdvance: 0.0, released: true }
+        spare.append(handle)
+    }
+
+    /// The paragraphs held: made and not released.
+    public i64 held => paras.length - spare.length
 
     /// Re-shapes the paragraph behind `handle` with new text or size (a text change, A7).
     public void reshape(ref this, u32 handle, to string content, through ref Platform p, at f64 size,
@@ -161,7 +189,7 @@ public struct PlatformMeasurer : IMeasurer {
                 z += 1
             }
             z = z < n ? z + 3 : n
-            parts.append(BidiPart { start: a, until: z, bidi: Bidi.resolve(text[a..z], as: .detect) })
+            parts.append(BidiPart { start: a, until: z, bidi: options.path ? Bidi.resolvePath(text[a..z]) : Bidi.resolve(text[a..z], as: .detect) })
             a = z
         }
         var glyphs = List<CachedGlyph>()
@@ -348,10 +376,13 @@ public struct PlatformMeasurer : IMeasurer {
     /// paragraph's base direction is right to left. The baseline sits at 80% of the line height. Each line reads
     /// only the glyphs of its own bytes, found through the per-byte span and glyph indexes. A hyphenated line ends in
     /// the hyphen, and a cut line the ellipsis, as a run of its own at the line's end edge (the left one for a
-    /// right-to-left paragraph). A justified line spans the box: each of its spaces advances `spacing` more.
-    public List<GlyphRun> place(u32 handle, at Rect box, as Rgba color) uses alloc {
+    /// right-to-left paragraph). A justified line spans the box: each of its spaces advances `spacing` more. `lean` is the
+    /// share of a line's spare room put before it: 0.5 centers it, 1 sets it at its end edge.
+    /// `width` is the width the layout measured the paragraph at (`Layout.contentRoom`), so its lines break and are
+    /// cut where they were measured to; below 0 it is not known, and a line may be up to a pixel wider than `box`.
+    public List<GlyphRun> place(u32 handle, at Rect box, as Rgba color, f64 lean = 0.0, until f64 width = -1.0) uses alloc {
         var none = List<RectPrim>()
-        return placeInner(handle, at: box, as: color, by: List<LabelSpan>().span, to: ref none)
+        return placeInner(handle, at: box, as: color, by: List<LabelSpan>().span, to: ref none, with: lean, until: width)
     }
 
     /// As `place`, each glyph taking the style of the first `styles` run holding its first byte (plan 012 item 12):
@@ -360,8 +391,8 @@ public struct PlatformMeasurer : IMeasurer {
     /// under the runs: the fill covers the line, the underline (the run's ink) is an eighteenth of the line height
     /// thick (a pixel at least), set 0.15 of the line height below the baseline (0.8 of it).
     public List<GlyphRun> placeStyled(ref List<RectPrim> bands, for u32 handle, at Rect box, as Rgba color,
-                                      by ReadOnlySpan<LabelSpan> styles) uses alloc {
-        return placeInner(handle, at: box, as: color, by: styles, to: ref bands)
+                                      by ReadOnlySpan<LabelSpan> styles, f64 lean = 0.0, until f64 width = -1.0) uses alloc {
+        return placeInner(handle, at: box, as: color, by: styles, to: ref bands, with: lean, until: width)
     }
 
     /// The first `styles` run holding byte `b` that draws something; -1 for none.
@@ -377,16 +408,17 @@ public struct PlatformMeasurer : IMeasurer {
     }
 
     List<GlyphRun> placeInner(u32 handle, at Rect box, as Rgba color, by ReadOnlySpan<LabelSpan> styles,
-                             to ref List<RectPrim> bands) uses alloc {
+                             to ref List<RectPrim> bands, with f64 lean, until f64 width) uses alloc {
         let h = i64(handle)
         var runs = List<GlyphRun>()
         // Layout rounds each box edge to a whole pixel, so the box can be up to a pixel narrower than the width
-        // `measure` gave; breaking or cutting at the bare width would wrap or cut a line that was measured as
-        // fitting. Justification fills the box itself.
+        // `measure` gave; breaking or cutting at the box's width would wrap or cut a line that was measured as
+        // fitting. Where a pixel is a cell, a whole pixel more would lose a letter. Justification fills the box itself.
+        let fits = width < 0.0 ? f64(box.w) + 1.0 : width
         var found = LineFill.lines(paras[h].text.span, by: paras[h].breaks.span, from: paras[h].advances.span,
-                                   for: fillOptions(h, for: f64(box.w) + 1.0))
+                                   for: fillOptions(h, for: fits))
         for i in 0..found.length {
-            found[i] = setLine(found[i], for: h, to: paras[h].options.ellipsis ? f64(box.w) + 1.0 : f64(box.w))
+            found[i] = setLine(found[i], for: h, to: paras[h].options.ellipsis ? fits : f64(box.w))
         }
         let lh = paras[h].lineHeight
         let size = u16(paras[h].size * scale + 0.5)
@@ -406,7 +438,15 @@ public struct PlatformMeasurer : IMeasurer {
             let lineY = f64(box.y) + f64(row) * lh
             let baseline = lineY + lh * 0.8
             var pen = rtl ? f64(box.x) + f64(box.w) - l.width : f64(box.x)
+            if lean > 0.0 && l.width < f64(box.w) {
+                // Whole pixels, as the box's own edge.
+                let room = f64(i64((f64(box.w) - l.width) * lean))
+                pen += rtl ? -room : room
+            }
             row += 1
+            // A style that goes on past the text (`text-decoration-line`) draws its lines at the hyphen and the ellipsis too.
+            let whole = styles.length > 0 && styles[styles.length - 1].start <= 0 && styles[styles.length - 1].end > paras[h].text.length ? styles.length - 1 : i64(-1)
+            let first = pen
             if l.hyphenated && rtl {
                 runs.append(endRun(h, ellipsis: false, at: pen, by: baseline, as: color))
                 pen += paras[h].hyphenAdvance
@@ -415,8 +455,10 @@ public struct PlatformMeasurer : IMeasurer {
                 runs.append(endRun(h, ellipsis: true, at: pen, by: baseline, as: color))
                 pen += paras[h].ellipsisAdvance
             }
+            closeBand(ref bands, for: whole, by: styles, as: color, from: first, until: pen, at: lineY, through: lh)
             if l.until == l.from {
                 runs.append(endRun(h, ellipsis: true, at: pen, by: baseline, as: color)) if l.ellipsis && !rtl
+                closeBand(ref bands, for: whole, by: styles, as: color, from: pen, until: pen + paras[h].ellipsisAdvance, at: lineY, through: lh) if l.ellipsis && !rtl
                 continue
             }
             let visual = paras[h].parts[part].bidi.line(from: l.from - base, until: l.until - base)
@@ -482,6 +524,10 @@ public struct PlatformMeasurer : IMeasurer {
             spanOpen = -1
             runs.append(endRun(h, ellipsis: false, at: pen, by: baseline, as: color)) if l.hyphenated && !rtl
             runs.append(endRun(h, ellipsis: true, at: pen, by: baseline, as: color)) if l.ellipsis && !rtl
+            if !rtl {
+                let ends = (l.hyphenated ? paras[h].hyphenAdvance : 0.0) + (l.ellipsis ? paras[h].ellipsisAdvance : 0.0)
+                closeBand(ref bands, for: whole, by: styles, as: color, from: pen, until: pen + ends, at: lineY, through: lh)
+            }
         }
         return runs
     }

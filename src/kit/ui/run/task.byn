@@ -400,43 +400,26 @@ O? runWork<I, O, K>(move TaskJob<I> job, by K work, as TaskProgress progress) wh
     return null
 }
 
-/// Runs on the compute pool: the work, then the result is sent, counted and the waker called from this thread, so the
-/// UI thread can wake before its fiber for the job runs. `claim` makes exactly one side (this or `runComputeJob`) send.
-bool computeWork<I, O, W, K>(move TaskJob<I> job, by K work, as TaskProgress progress, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, for W waker, from Arc<Atomic<i64>> claim) where W : IWaker where K : ITaskWork<I, O> uses alloc, fs, process, suspend {
+/// Runs and reports on the compute pool, so the UI can wake before the job's owner fiber runs again. A job's cancel
+/// source is *not* the worker's scope: `send` could otherwise unwind just after the work finishes and lose the report.
+void computeWork<I, O, W, K>(move TaskJob<I> job, by K work, as TaskProgress progress, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, for W waker) where W : IWaker where K : ITaskWork<I, O> uses alloc, fs, process, suspend {
     let generation = job.generation
-    // A delivering job's result says whether it was cancelled; another's cancel is seen by `take`.
-    let watched = job.deliver
     let source = job.cancel.share()
-    let got = runWork<I, O, K>(move job, by: work, as: progress)
-    let first = claim.value.add(1)
-    return false if first != 0
-    done.send(TaskDone<O> { generation: generation, value: move got, cancelled: watched && source.isCanceled }) catch {}
+    var O? got = null
+    // Ordinary jobs skip work already cancelled at dispatch. Once running, work cannot suspend; it can read the
+    // source through `progress`. Delivering jobs run even if already cancelled so they can report what they did.
+    if job.deliver || !source.isCanceled {
+        got = runWork<I, O, K>(move job, by: work, as: progress)
+    }
+    done.send(TaskDone<O> { generation: generation, value: move got, cancelled: source.isCanceled }) catch return
     let _ = count.value.add(1)
     waker.wake()
-    return true
 }
 
 void runComputeJob<I, O, W, K>(move TaskJob<I> job, by K work, to move Sender<TaskDone<O>> done, at Arc<Atomic<i64>> count, as TaskProgress progress, for W waker) where W : IWaker where K : ITaskWork<I, O> uses alloc, fs, process, suspend {
-    let generation = job.generation
-    let claim = Arc(Atomic(i64(0)))
     let mine = progress.forSource(by: job.cancel.share())
-    if job.deliver {
-        // Not cut short by a cancel: `computeWork` always sends.
-        scope(workers: .compute) {
-            let c = spawn computeWork<I, O, W, K>(move job, by: work, as: mine.share(), to: done.share(), at: count.share(), for: waker, from: claim.share())
-            let _ = c.join()
-        }
-        return
+    scope(workers: .compute) {
+        let c = spawn computeWork<I, O, W, K>(move job, by: work, as: mine.share(), to: done.share(), at: count.share(), for: waker)
+        c.join()
     }
-    scope(cancel: job.cancel.share()) {
-        scope(workers: .compute) {
-            let c = spawn computeWork<I, O, W, K>(move job, by: work, as: mine.share(), to: done.share(), at: count.share(), for: waker, from: claim.share())
-            let _ = c.join()
-        }
-    }
-    let first = claim.value.add(1)
-    return if first != 0
-    done.send(TaskDone<O> { generation: generation, value: null, cancelled: true }) catch {}
-    let _ = count.value.add(1)
-    waker.wake()
 }

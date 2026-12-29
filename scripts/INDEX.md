@@ -30,6 +30,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/check-ui-send.sh` | spec 013 R5 negative compile test. Stages a control program under tmp/ui-send/ beside a link to src/kit that |
 | `scripts/check-unicode-tables.sh` | check the generated files (spec 002, R7, R8; spec 001 R10): the vendored Unicode files match SHA256SUMS, |
 | `scripts/contrast-check.mjs` | compute the WCAG 2.2 contrast ratios of the default look's color pairs from the tokens themselves |
+| `scripts/controls-bench.sh` | measure 200 of each control of spec 020 in one page (R87 to R89): making, frames, handling an input, the |
 | `scripts/coretext-compare.sh` | spec 008 R6 (T12). Lays every corpus text (testdata/torture/corpus/*/*.txt) out with CoreText and with Lawh |
 | `scripts/demo-check.sh` | build the BiDi caret demo (demo/bidi-caret/main.byn) to tmp/demo/bidi-caret and run its event loop on the |
 | `scripts/demo-macos.sh` | Lawh demos on macOS: builds the demo and opens its window. The window, text and input go through Bayān FFI |
@@ -50,7 +51,8 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/driver-split-macos.sh` | spec 011 T9 driver case on a real window: builds driver/split (one horizontal split view, 400 by 200 points, |
 | `scripts/driver-trace-macos.sh` | spec 013 T12 driver case on a real window: builds driver/button (one button "Save") and runs it as a driven |
 | `scripts/driver-wake-macos.sh` | spec 013 T4 real-window wake check: builds driver/wake (a 200 by 100 window, a compute task served with |
-| `scripts/fetch-cldr.sh` | download the CLDR 49.0.0 JSON files kit.locale needs (plural and ordinal rules, parent locales, likely |
+| `scripts/fetch-cldr.sh` | download the CLDR 49.0.0 JSON files kit.locale needs into testdata/cldr/49.0.0/ and write SHA256SUMS there: |
+| `scripts/fetch-icu.sh` | download ICU 79.1's islamcal.cpp, which holds the Umm al-Qura month lengths (spec 020 R64, R85a), and ICU's |
 | `scripts/fetch-unicode.sh` | download the Unicode 18.0.0 data files kit.ui.text needs into testdata/unicode/18.0.0/ and write SHA256SUMS |
 | `scripts/gallery-macos.sh` | The controls gallery on macOS: builds demo/gallery/main.byn and opens its window, every kit control with a live |
 | `scripts/gen-goldens.sh` | run tools/golden/gen-goldens.byn (spec 003 R21). Bayān 0.4.4 scripts find modules only next to the entry |
@@ -58,9 +60,11 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/guide-check.sh` | check docs/guide/ against its samples: each quote (a code block after `<!-- quote: <file> -->`) stands in that |
 | `scripts/host-check.sh` | checks the macOS stand-in host's CoreText shaping replies (glyph order and offsets) without opening a window. |
 | `scripts/install-bayan.sh` | download the pinned Bayān release for this host (Linux or macOS, x64 or arm64) into tmp/bayan/, verify its |
-| `scripts/l10n-check.sh` | check the generated localization data (spec 012, R2, R3, R4, R12): the vendored CLDR files match |
+| `scripts/l10n-check.sh` | check the generated localization data (spec 012, R2, R3, R4, R12; spec 020, R82, R83, R85): the vendored CLDR files match |
 | `scripts/linux-check.sh` | run the full `bayan test` on a Linux x64 host over ssh. Copies this tree (no .git, tmp, caches or build output) |
 | `scripts/look-check-macos.sh` | real-window checks of driver/look from outside the process (docs/architecture/004-ui-testing.md, "Outside |
+| `scripts/look-matrix-macos.py` | render and check the off-screen captures for look-matrix-macos.sh (Python 3 + Pillow). |
+| `scripts/look-matrix-macos.sh` | render gallery controls and their real AppKit twins into off-screen bitmaps, then check geometry and state changes. |
 | `scripts/native-check.sh` | checks kit.platform's native backend (Bayān FFI, src/kit/platform/macos/appkit.byn) against the Swift stand-in host: |
 | `scripts/native-rounded-macos.sh` | spec 011 T10 native rounded corners: builds driver/rounded (one fillRoundedRect through the AppKit host: a |
 | `scripts/open-files-check-macos.sh` | files the OS asks an app to open reach it (`EventKind.openFiles`), on a real app bundle through Launch Services: |

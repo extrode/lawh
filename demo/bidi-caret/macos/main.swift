@@ -25,7 +25,7 @@ func fail(_ message: String) -> Never {
 
 enum Command {
     case fill(CGRect, CGColor)
-    case glyphs(CTFont, [CGGlyph], [CGPoint], CGColor)
+    case glyphs(CTFont, [CGGlyph], [CGPoint], CGColor, CGAffineTransform?)
 }
 
 func color(_ hex: String) -> CGColor {
@@ -190,7 +190,7 @@ final class Host {
                 guard f.count == 6 else { fail("bad call `\(line)`") }
                 pending.append(.fill(CGRect(x: number(Substring(f[1])), y: number(Substring(f[2])), width: number(Substring(f[3])), height: number(Substring(f[4]))), color(f[5])))
             case "draw":
-                guard f.count == 4, let h = Int(f[1]), h >= 0, h < shaper.fonts.count, let n = Int(f[3]), n >= 0
+                guard f.count == 4 || f.count == 7, let h = Int(f[1]), h >= 0, h < shaper.fonts.count, let n = Int(f[3]), n >= 0
                 else { fail("bad call `\(line)`") }
                 var glyphs: [CGGlyph] = []
                 var points: [CGPoint] = []
@@ -201,7 +201,13 @@ final class Host {
                     glyphs.append(id)
                     points.append(CGPoint(x: number(p[1]), y: number(p[2])))
                 }
-                pending.append(.glyphs(shaper.fonts[h], glyphs, points, color(f[2])))
+                var turn: CGAffineTransform?
+                if f.count == 7 {
+                    guard f[4] == "90" || f[4] == "270" else { fail("bad call `\(line)`") }
+                    let sign: CGFloat = f[4] == "90" ? 1 : -1
+                    turn = CGAffineTransform(a: 0, b: sign, c: -sign, d: 0, tx: number(Substring(f[5])), ty: number(Substring(f[6])))
+                }
+                pending.append(.glyphs(shaper.fonts[h], glyphs, points, color(f[2]), turn))
             case "present":
                 let commands = pending
                 pending = []
@@ -238,8 +244,9 @@ final class Surface: NSView {
             case let .fill(rect, color):
                 ctx.setFillColor(color)
                 ctx.fill(rect)
-            case let .glyphs(font, glyphs, points, color):
+            case let .glyphs(font, glyphs, points, color, turn):
                 ctx.saveGState()
+                if let turn = turn { ctx.concatenate(turn) }
                 ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
                 ctx.setFillColor(color)
                 // Positions are in text space, which the flipped text matrix maps y to -y.

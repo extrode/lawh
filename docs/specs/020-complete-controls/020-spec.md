@@ -1,5 +1,5 @@
 # 020 — Complete controls (0.5)
-Status: draft (2026-12-24); nothing built. Plan `020-plan.md`, tasks `020-tasks.md`.
+Status: draft (2026-12-24); T1 to T4 and T9 built. Plan `020-plan.md`, tasks `020-tasks.md`.
 Created: 2026-12-24
 
 Evidence: `docs/research/native-controls-2026-12-24.md` (AppKit measured, WinUI and GTK read in their source), called
@@ -152,18 +152,19 @@ One control, `Choice`, with four looks. The value is an index; -1 is none.
 - `.popup`: `label` (the picked item, `min-inline-size` of the widest item, so the button doesn't change width),
   `chevron` (up and down, on macOS; down elsewhere). What opens looks and is announced as a menu, its items with a
   menu item's `lead` and tick; it makes rows only for what is in view (R60).
-- `.segments`: `segment` for each, of equal width, holding `label`; the picked one has `:selected`. A 1 px
+- `.segments`: `segment` for each, of equal width, holding `line` and `label`; the picked one has `:checked`. A 1 px
   `border-subtle` line between two that are not picked.
 - `.radios`: `radio` for each, holding `ring-area` > `circle` (16) > `dot` (6, shown when `:checked`), then `label`;
   one below the other, gap `space-3`. Look as the checkbox's table (011 design language 5.3), round.
-- `.tabs`: `tab` for each, holding `label`; the picked one has `:selected` and a 2 px `accent` line at its end edge.
+- `.tabs`: `tab` for each, holding `line` and `label`; the picked one has `:checked` and a 2 px `accent` line at its end edge.
 
 **States.** rest, hover, pressed, focus-visible (the ring round the item with the key place; round the whole popup
 button), disabled (whole or one item), and for a popup expanded. In a window without focus the picked segment is
 `select-inactive`.
 
 ### Keys
-- R23 Popup, closed. The macOS column is a **Choice** but for Space: opening a real menu was not measured.
+- R23 Popup, closed. The macOS column is AppKit's, measured in a key window [N]; only the letters are a **Choice**:
+  AppKit keeps a letter and does nothing with it, the kit lets it go on.
 
 | Key | macOS | Windows | Linux |
 |---|---|---|---|
@@ -190,7 +191,8 @@ button), disabled (whole or one item), and for a popup expanded. In a window wit
   End also go to the first and last tab (`GtkNotebook`). ⌃⇥ stays the app's (`ui.byn:3999`).
 - R26 Radio buttons (all systems): ↑ ↓ move and pick, not wrapping, passing over disabled ones; ← → go on, the group
   being one column; Space picks the focused one when none is picked. WinUI and GTK do this; on macOS it is a
-  **Choice** ([N] couldn't show AppKit's). On Windows Ctrl+arrow moves without picking [W].
+  **Choice**: in AppKit each radio button is its own stop for Tab, the arrows do nothing and Space picks [N]. The kit's
+  group is one stop (R11), so without the arrows its other items could not be reached. On Windows Ctrl+arrow moves without picking [W].
 - R27 **Pointer.** Segments, radios and tabs pick at release over the pressed item, as a button; sliding off cancels.
   A popup opens at press; a release over an item after 200 ms or more picks it, so press-drag-release works in one
   move, and a quick click leaves it open. Placement on macOS: the picked item over the button, as an NSPopUpButton;
@@ -234,26 +236,38 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 - R34 For a setting that acts at once, beside its label in a row of a settings list [H]. In a form that is sent as a
   whole, and for many options one below the other, use a checkbox. It shows no words, so its name is required; put a
   label before it.
-- R35 Parts: `track` (38 by 22, `radius-full`), `knob` (18, 2 from the edge). Off: `track` color with a
-  `border-control` border, knob `text-secondary`; on: `accent`, knob `on-accent`. The place of the knob tells on from
-  off without color. States: rest, hover, pressed, focus-visible (ring round the track), disabled, each on and off.
-- R36 Keys:
+- R35 On macOS, the compact switch for a settings row has a 36 × 16 pt capsule track and a white 20 × 12 pt
+  capsule knob, 2 pt from the edge. (AppKit's mini switch: 21 × 13 pt, 1.5 pt from the edge. Layout snaps to whole
+  points, which would set that off center.) The colors are those measured in AppKit's NSSwitch for each accent, in
+  light, dark and increased contrast, not the kit's accent for text. The off track tints the surface behind it; pressed
+  shades the track; disabled fades the track and keeps the accent when on; the knob stays the same. Increased contrast
+  outlines the track and the knob. Keyboard focus puts a 3 pt ring against the track's outside. The knob's position
+  distinguishes the states without color. Other platforms use the kit's 38 × 22 pt track with an 18 pt knob; their
+  native appearance is not specified here.
+- R36 Space flips on all platforms. Left and Right choose off and on on macOS and Windows (reversed in RTL).
+  On Windows, Up/End choose on and Down/Home choose off. Other keys pass through, including Return for the window's
+  default action. A key that asks for the current state is consumed without posting a change.
+- R37 A primary click flips on release inside the switch. At 3 pt of horizontal travel, a press becomes a drag and the
+  knob follows, clamped to the track. Release commits the side of the midpoint it is on (at the midpoint, keep the
+  old state), even outside the track. Losing window focus, hiding, removal or disabling
+  (of the switch or what holds it), a menu or modal that opens, and a new state (set by the app or a key) cancel the
+  drag. Only a committed change posts `change`, with `x` 0 or 1. `setOn`/`setTicked` posts nothing.
+- R38 In RTL the off knob sits at the right and the on knob at the left. The drag direction and arrow keys mirror it.
+- R39 macOS reports AXButton/AXSwitch and value 0 or 1, and turns by AXPress (R17).
+  UIA: Button with Toggle.
+- **Tests.** `control-toggle`: click, keyboard, drag preview/commit/cancel, RTL and an equal set; `switch-*.png`: the
+  four appearance modes and a non-blue accent in RTL.
 
-| Key | macOS [N] | Windows [W] | Linux |
-|---|---|---|---|
-| Space | flips | flips | flips |
-| Return | goes on | goes on | goes on (the window's default, `gtkwindow.c:1341`) |
-| → / ← | on / off | on / off | go on |
-| ↑, End / ↓, Home | go on | on / off | go on |
+### Native look: open
 
-  A key that asks for the state it has does nothing and is used.
-- R37 A click flips. A drag moves the knob along and flips on release past the middle, else goes back; a drag of under
-  3 points is a click.
-- R38 Right to left: off is at the right, on at the left; ← is on [W]. AppKit's own is not measured.
-- R39 Role AXButton/AXSwitch [N] (today's `MacRole` gives AXCheckBox, `node/ax.byn:196`: change it), value 0 or 1,
-  AXPress. Says "Wi-Fi, on, switch". UIA: Button with Toggle.
-- **Tests.** `control-toggle`: the key table; drag past, short of and back over the middle; RTL; an equal set marks
-  nothing.
+Measured on macOS 26 by rendering NSSwitch off-screen: regular is 54 × 24 pt (knob 32 × 20), small 44 × 20 (26 × 16),
+mini, the one in a settings row, 36 × 16 (21 × 13). Still different from it:
+
+- the knob's half points (above), which need layout or paint in fractions of a point;
+- the knob's soft shadow, and its lift into glass while pressed;
+- the slide from one side to the other: the switch is static between input events. Add it only without idle work,
+  honoring Reduce Motion;
+- the gray on track in a window that isn't active.
 
 ## Slider: `v.slider`
 
@@ -346,8 +360,8 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
 - R57 Keys: the field's. Esc with text empties it and posts `change`, and is used, also inside a dialog or popover:
   the overlay closes at the next Esc. Without text Esc goes on. This needs `routeOverlay` (`ui.byn:3344`) to ask the
   focused control first; a combo box's open list (R59) and a number's draft (R50) use the same door. On Windows and
-  Linux ↓ goes on to the led list. (Esc emptying is a **Choice**, as browsers and Finder do; AppKit's was not
-  measured, and GTK leaves it to the app with `stop-search` [G].)
+  Linux ↓ goes on to the led list. (NSSearchField does the same, also beside a Cancel button
+  with Esc as its key [N]; GTK leaves it to the app with `stop-search` [G].)
 - R58 Right to left: the magnifier at the right, × at the left. Role AXTextField/AXSearchField [N], × a button named
   "Clear" for the pointer and VoiceOver, not a Tab stop. Says "Files, search text field". UIA: Edit with Value.
 - **Tests.** `control-search`: Esc twice in a dialog; × keeps focus; leading a list still works; `script`-mixed text;
@@ -364,14 +378,15 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   that suggests as the user types gives new items with `c.setItems`, and `c.openItems(combo)` shows them. The list
   holds rows for what is in view only (R8 of 011), so 10,000 fonts cost as 10.
 
-| Key | macOS (**Choice** where [N] is silent) | Windows [W] | Linux |
+| Key | macOS [N] | Windows [W] | Linux |
 |---|---|---|---|
-| ↓, ⌥↓ | opens | opens, also ↑ | opens |
+| ↓ | opens [N] | opens, also ↑ | opens |
+| ⌥↓ | goes on, to the field [N] | opens, also ⌥↑ | opens |
 | F4 | goes on | opens, closes | goes on |
 | Open: ↑ ↓ | highlight, the text stays | highlight and fill the text | highlight, the text stays |
 | Open: Return | takes the item, closes | takes, closes | takes, closes |
 | Open: Esc | closes, the text as typed | closes, the text as before opening | closes, as typed |
-| Open: Tab | takes the highlighted item if an arrow put it there, closes, goes on | takes, goes on | closes, goes on |
+| Open: Tab | closes, goes on, the text as typed | takes, goes on | closes, goes on |
 
   All text keys stay the field's: ← → Home End, ⌘A, the input method. While text is being composed the arrows and
   Return are the input method's. Nothing is completed inside the field (`NSComboBox.completes` is false by default
@@ -469,7 +484,8 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   `c.setDefault(dialog, to: button)` gives any dialog one; an empty handle takes it away. A button that destroys
   should not be the default: end with `c.setDefault(sheet, to: Button {})` and class `destructive`.
 - R74 At opening the focus goes to the first field, its text selected; without one, to the accept button (Windows,
-  Linux) or the first control (macOS). Esc, and ⌘. on macOS, do the sheet's action after the kit closed it (019 R4b);
+  Linux) or the first control (macOS). With the default taken away (R73) it goes to Cancel, on every system, so Return
+  or Space can't destroy. Esc, and ⌘. on macOS, do the sheet's action after the kit closed it (019 R4b);
   a held list, draft or search text takes Esc first (R57).
 - R75 Parts: `dialog.sheet`, `body`, `actions`. Role as a dialog's today, AXGroup/AXDialog, with its name: AXSheet is
   for a child window, which this isn't. Says "Rename, dialog". UIA: Window, modal.
@@ -557,7 +573,7 @@ press-drag-release. `look-goldens`: each style in light, dark and high contrast,
   limit until then.
 
 ### Tokens and messages
-- R90 New tokens: `size-switch-track` 38 by 22, `size-knob` 18, `size-thumb` 16, `size-track` 4, `size-level` 8,
+- R90 New tokens: `size-thumb` 16, `size-track` 4, `size-level` 8,
   `size-day` 28 (24 compact), `size-radio-dot` 6. `mark-warning` (`tokens.css:65`), so far for text, is checked at 3:1
   against `track` as section 3.2 of the design language does. All else is there.
 - R91 New kit messages, with Arabic: `clear`, `increase`, `decrease`, `show-calendar`, `previous-month`, `next-month`,
@@ -655,7 +671,7 @@ void setDay(ref this, DateField field, to CalendarDate day)
 void setDays(ref this, DateField field, from CalendarDate? first, to CalendarDate? last)
 ClockTime? time(TimeField field)
 void setTime(ref this, TimeField field, to ClockTime time)
-bool? isOpen(Disclosure part)
+bool isOpen(dyn ref IOpens what)     // Disclosure, Dialog, Popup
 void setOpen(ref this, Disclosure part, to bool on)
 void setSpoken(ref this, Slider slider, to Text words)
 void openItems(ref this, Combo combo)
@@ -771,7 +787,7 @@ silent CSS: R7's message), L019 (published tree equals the nodes), L023 (restyli
 comes back: R14, R70), L027 (every text from a catalog), L030 (a change of language equals a fresh start), L031
 (handler budget), L043 (damage covers the change).
 
-Proposed; the numbers are given when they are written to `docs/laws/`:
+Proposed, in `docs/laws/` as L058 (LA), L059 (LB), L060 (LC), L061 (LD) and L062 (LE):
 - **LA, a value stays in range.** After any series of keys, presses, drags, typing, accessibility actions and setters,
   the value of a slider or number field is finite, in its range and on a step it can reach; a choice's index is -1 or
   that of an item; a date exists and lies in its bounds.
@@ -791,13 +807,17 @@ Proposed; the numbers are given when they are written to `docs/laws/`:
    `edit/convention.byn:15`).
 2. LA to LE hold in `UiFuzz` with the new controls among its nodes.
 3. The gallery has a page of them; the AppKit and SwiftUI twins have it too; `parity-check-macos.sh` shows no
-   accessibility difference but those this spec names (the calendar grid, the sheet).
+   accessibility difference but those this spec names (the calendar grid, the sheet, plus the 4 low AX diffs accepted
+   by the owner on 2026-12-28 per Neon report `ask-202612281324-6jii.md`: extra search/combo buttons, `"Budget, edited"`
+   label phrasing, switch label, and list/table/grid role mapping).
 4. Goldens: each control, each state, light, dark, high contrast both, and one right to left in Arabic.
 5. A settings page and a rename sheet are written with them in `examples/`, the first after Dalil's screen, the second
    after its batch rename.
 6. The owner has seen and approved the look (011 R14).
 
 ## Questions for the owner
+
+*(Answered 2026-12-28: Q1 settled by Decision 023 — OS default look first, plus Lawh's own default design system/theme, and developers may swap/design their own. Q2 approved as recommended: in-window in 0.5, child windows with 0.7.)*
 
 1. **Whose look?** Decision 011 wants each system's own look by default; the kit has only the Lawh theme, and the
    style compiler has no shadow or gradient. This spec builds the controls in the Lawh theme and holds behavior and

@@ -11,6 +11,9 @@ Names are CSS custom properties in kebab-case, declared in `:root`. Sizes are CS
 no other unit (`values.byn:459`). Colours are hex. Contrast ratios are WCAG 2.x relative luminance, computed from the
 hex values below.
 
+Decision 022 (2026-12-27) replaces "no shadow, blur or translucency" below for macOS, where floating surfaces have all
+three (`look/tokens.css`, `look/macos.css`). It still holds for the look on other systems.
+
 ## 1. Principles
 1. **Quiet.** Neutral surfaces, one accent colour, hairline borders. Colour carries meaning (selected, checked,
    focused, destructive), never decoration.
@@ -157,7 +160,7 @@ Font: the OS system font (`font-family: system-ui`, resolved by the platform: SF
 | `type-small` | 12 | 400 | 1.33 (16) | status bar, secondary labels |
 | `type-body` | 13 | 400 | 1.38 (18) | default text, fields, list rows, menu items |
 | `type-body-strong` | 13 | 600 | 1.38 (18) | row titles, emphasis |
-| `type-control` | 13 | 500 | 1.38 (18) | button labels |
+| `type-control` | 13 | 500 (macOS 400) | 1.38 (18) | button labels |
 | `type-title` | 15 | 600 | 1.33 (20) | dialog title, section heading |
 | `type-heading` | 20 | 600 | 1.30 (26) | window or page heading |
 | `type-mono` | 12 | 400 | 1.50 (18) | code, paths, numbers in columns |

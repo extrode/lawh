@@ -1,13 +1,86 @@
-// Spec 011 R30: the system's materials behind the content (`Platform.setMaterials`). Each area is an NSVisualEffectView
-// just under the content view: presses and drops still reach the content, and the material is seen where the program's
-// frame is clear. Both lie in a plain view that takes the content view's place in the window at the first material. A view
-// put in the window's own frame view instead makes AppKit draw the title bar the old way, the title over its buttons. The system blurs what lies under the window, greys the material while the
-// window is inactive and makes it solid under Reduce Transparency.
+// Spec 011 R30 / Spec 024 R4: the system's materials behind the content (`Platform.setMaterials`). Each visible area is
+// an NSVisualEffectView just under the content view: presses and drops still reach the content, and the material is seen
+// where the program's frame is clear. Both lie in a plain view that takes the content view's place in the window at the
+// first visible material. A view put in the window's own frame view instead makes AppKit draw the title bar the old way,
+// the title over its buttons. The system blurs what lies under the window, greys the material while the window is
+// inactive and makes it solid under Reduce Transparency.
 
 import kit.platform
 
-/// NSVisualEffectView.h `NSVisualEffectMaterialSidebar`; the default blending mode is behind the window.
-const i64 materialSidebar = 7
+/// NSVisualEffectView.h's `NSVisualEffectMaterial` for `material`; the default blending mode is behind the window.
+public i64 materialCode(PlatformMaterial material) {
+    switch material {
+        case .sidebar: return 7
+        case .window: return 12
+        case .underWindow: return 21
+        case .content: return 18
+        case .header: return 10
+        case .titleBar: return 3
+        case .menu: return 5
+        case .popover: return 6
+        case .sheet: return 11
+        case .hud: return 13
+    }
+}
+
+/// Areas with positive width and height; zero- or negative-size surfaces need no live effect view.
+public List<PlatformMaterialArea> visibleMaterialAreas(ReadOnlySpan<PlatformMaterialArea> areas) uses alloc {
+    var kept = List<PlatformMaterialArea>()
+    for i in 0..areas.length {
+        let r = areas[i].rect
+        continue if !(r.w > 0.0 && r.h > 0.0)
+        kept.append(areas[i])
+    }
+    return kept
+}
+
+/// How existing effect-view slots map onto the next visible areas: `slots[i]` is the reused existing index or `-1` to
+/// allocate a new view; `remove` lists existing indices to tear down.
+public struct MaterialSlotPlan {
+    public List<i64> slots
+    public List<i64> remove
+}
+
+/// Matches `existingCodes` to `visible` areas, preferring exact material matches before reusing leftover slots so
+/// hiding one surface tears down only its view and keeps remaining matching views untouched.
+public MaterialSlotPlan matchMaterialSlots(ReadOnlySpan<i64> existingCodes, for ReadOnlySpan<PlatformMaterialArea> visible) uses alloc {
+    var slots = List<i64>()
+    for _ in 0..visible.length {
+        slots.append(-1)
+    }
+    var used = List<bool>()
+    for _ in 0..existingCodes.length {
+        used.append(false)
+    }
+    // Pass 1: reuse slots whose material already matches, avoiding material mutation churn.
+    for i in 0..visible.length {
+        let want = materialCode(visible[i].material)
+        for j in 0..existingCodes.length {
+            if !used[j] && existingCodes[j] == want {
+                slots[i] = j
+                used[j] = true
+                break
+            }
+        }
+    }
+    // Pass 2: reuse any remaining existing slots before allocating new views.
+    for i in 0..visible.length {
+        continue if slots[i] >= 0
+        for j in 0..existingCodes.length {
+            if !used[j] {
+                slots[i] = j
+                used[j] = true
+                break
+            }
+        }
+    }
+    var remove = List<i64>()
+    for j in 0..existingCodes.length {
+        remove.append(j) if !used[j]
+    }
+    return MaterialSlotPlan { slots: move slots, remove: move remove }
+}
+
 /// NSView.h `NSViewMinYMargin` and `NSViewHeightSizable`: until the program's next frame, a resized window keeps an
 /// area at the top, and one over the whole height stays so.
 const i64 stickTop = 8
@@ -48,30 +121,48 @@ void boxContent(i64 content) uses alloc {
 /// Makes the views of `effects` those of `areas` (window points), under `content`; the view around both owns them.
 void placeMaterials(ref List<i64> effects, for ReadOnlySpan<PlatformMaterialArea> areas, at i64 content) uses alloc {
     comptime if Target.os is .macos {
+        let visible = visibleMaterialAreas(areas)
+        return if visible.length == 0 && effects.length == 0
         unsafe because "content is the live content view, whose superview is the box once there are areas; it keeps the effect views until they are removed here" {
             let pool = objc_autoreleasePoolPush()
             let view = bitcast<c_void*>(content)
-            boxContent(content) if areas.length > 0
+            boxContent(content) if visible.length > 0
             if let frame = sendMaybe(view, sel_registerName(c"superview")) {
-                while effects.length > areas.length {
-                    call0(bitcast<c_void*>(effects.removeLast()), sel_registerName(c"removeFromSuperview"))
-                }
-                while effects.length < areas.length {
-                    let made = sendRect(send0(objc_getClass(c"NSVisualEffectView"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
-                    callLong(made, sel_registerName(c"setMaterial:"), c_long(materialSidebar))
-                    // NSWindowBelow.
-                    addBelow(frame, sel_registerName(c"addSubview:positioned:relativeTo:"), made, c_long(-1), view)
-                    CFRelease(made)
-                    effects.append(bitcast<i64>(made))
-                }
-                let box = sendForRect(view, sel_registerName(c"frame"))
-                for i in 0..areas.length {
-                    let r = areas[i].rect
+                var existingCodes = List<i64>()
+                for i in 0..effects.length {
                     let effect = bitcast<c_void*>(effects[i])
-                    let whole = r.y <= 0.0 && r.y + r.h >= box.h
-                    callLong(effect, sel_registerName(c"setAutoresizingMask:"), c_long(whole ? stretchHeight : stickTop))
-                    callRect(effect, sel_registerName(c"setFrame:"), CGRect { x: box.x + r.x, y: box.y + box.h - r.y - r.h, w: r.w, h: r.h })
+                    existingCodes.append(i64(sendForLong(effect, sel_registerName(c"material"))))
                 }
+                let plan = matchMaterialSlots(existingCodes.span, for: visible.span)
+                for j in plan.remove {
+                    call0(bitcast<c_void*>(effects[j]), sel_registerName(c"removeFromSuperview"))
+                }
+                var next = List<i64>()
+                if visible.length > 0 {
+                    let box = sendForRect(view, sel_registerName(c"frame"))
+                    for i in 0..visible.length {
+                        let slot = plan.slots[i]
+                        var i64 handle = 0
+                        if slot >= 0 {
+                            handle = effects[slot]
+                        } else {
+                            let made = sendRect(send0(objc_getClass(c"NSVisualEffectView"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+                            // NSWindowBelow.
+                            addBelow(frame, sel_registerName(c"addSubview:positioned:relativeTo:"), made, c_long(-1), view)
+                            CFRelease(made)
+                            handle = bitcast<i64>(made)
+                        }
+                        let r = visible[i].rect
+                        let effect = bitcast<c_void*>(handle)
+                        let code = materialCode(visible[i].material)
+                        callLong(effect, sel_registerName(c"setMaterial:"), c_long(code)) if slot < 0 || existingCodes[slot] != code
+                        let whole = r.y <= 0.0 && r.y + r.h >= box.h
+                        callLong(effect, sel_registerName(c"setAutoresizingMask:"), c_long(whole ? stretchHeight : stickTop))
+                        callRect(effect, sel_registerName(c"setFrame:"), CGRect { x: box.x + r.x, y: box.y + box.h - r.y - r.h, w: r.w, h: r.h })
+                        next.append(handle)
+                    }
+                }
+                effects = move next
             }
             objc_autoreleasePoolPop(pool)
         }

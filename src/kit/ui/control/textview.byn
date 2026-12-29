@@ -2,6 +2,7 @@ import kit.platform
 import kit.ui.edit
 import kit.ui.node
 import kit.ui.render.contract
+import kit.ui.style
 import kit.ui.text
 
 // Spec 018 T3: the text view's types. No behavior yet: layout, wrap, cache, selections, edits, paint, AX and the `Ui`
@@ -31,6 +32,10 @@ public interface ITextViewSource {
     /// the line, for drawing, moves and clicks alike, and again after `ui.decorationsChanged` or a new `decorationRevision`;
     /// a line whose answer is the same is not laid again. Without it each line's direction is found from its own text.
     LineShape shape(ref this, NodeId view, at i64 line) uses alloc, fs => LineShape {}
+    /// The parts of `line` laid out by themselves, in bytes of the source as `StyleSpan`s are: code, a link or a table's
+    /// cell inside text of the other direction. Nothing is added to the text. See `BidiIsolate` for ranges that overlap.
+    /// Asked with `shape`, and as `shape` is: a line whose answers are the same is not laid again.
+    void isolates(ref this, NodeId view, at i64 line, to ref List<BidiIsolate> found) uses alloc, fs {}
 
     /// The UTF-16 units before byte `offset`, for AX and IME only. A source without UTF-16 sums answers -1 and the
     /// view counts itself (fine up to 1 MB); a source over 1 MB must answer in O(log n).
@@ -62,9 +67,14 @@ public interface ITextDecorations {
     /// Appends the syntax and semantic spans meeting `[from, until)`, best sorted by start; they may reach outside it.
     /// Where two overlap the later in the list wins.
     void styles(ref this, NodeId view, from i64 start, until i64 end, to ref List<StyleSpan> spans) uses alloc, fs {}
-    /// Appends the highlights, underlines, squiggles and boxes meeting `[from, until)`, as `styles`. Ghost text and
-    /// inlays are not drawn yet.
+    /// Appends the highlights, underlines, squiggles and boxes meeting `[from, until)`, as `styles`; the hidden
+    /// ranges too, and the ghost texts and inlays that start in it or at its end. An answer that hides or inserts otherwise
+    /// than the last lays its lines again. Asked for a line out of view only when the app hides bytes (`hidesText`)
+    /// and a delete touches it, whose key then comes from the platform a second time, after the frame.
     void marks(ref this, NodeId view, from i64 start, until i64 end, to ref List<TextMark> found) uses alloc, fs {}
+    /// Whether `marks` may hide bytes (`MarkKind.hidden`) in `view`. The view finds out by itself at the first hidden mark it
+    /// is given; say true so that a delete before that, in a line out of view, asks for its marks first too.
+    bool hidesText(NodeId view) => false
     /// Appends the gutter marks of lines `[from, until)`, 0-based as the text is now (a diff's changed lines, R26).
     /// Asked for the lines in view, again as `styles` is, and only while the gutter shows (`ui.setLineNumbers`). At
     /// the text's end `until` is one more than the line count: a mark there says something came after the last line.
@@ -186,10 +196,19 @@ public enum MarkKind {
     /// current line's tint, under highlights and the selection. A mark that ends where a line starts does not touch it.
     /// The view asks for an empty line with `from` equal to `until`: give the marks that hold that offset.
     line
-    /// Text drawn after `start`, not in the text.
+    /// `text` drawn at `start` in the look's color, not in the text: no caret stands in it, and it is neither copied nor in
+    /// the accessibility tree. Lines after its first are drawn as rows under the line.
     ghost
-    /// An inline box holding `text`.
+    /// An inline box at `start` holding `text` (one line), in the look's color over its background. A click on it posts
+    /// `inlayClick` (x: `start`, y: `id`). No caret stands in it, and it is in neither the copied text nor the accessibility tree.
     inlay
+    /// `[start, until)` is not drawn and takes no room; its line is laid as if the bytes were not there. The text keeps
+    /// them: copying, edits, the selection and the accessibility tree see them. A move of the caret passes them in one
+    /// step. Backspace and Delete, by letter or by word, delete the visible text beside them and leave the range as it is;
+    /// a range between what is deleted goes whole, never in part. To show them on the caret's line, leave the mark out and call
+    /// `decorationsChanged` when the selection moves. Lines over 64 KB show their bytes, and
+    /// draw no `.ghost` or `.inlay`.
+    hidden
 }
 
 /// A decoration over `[start, until)`; `text` only for `.ghost` and `.inlay`.
@@ -199,6 +218,8 @@ public struct TextMark {
     public MarkKind kind
     public i32 look
     public string text = ""
+    /// The app's own number for an `.inlay`, in `inlayClick`'s `y`: tells two at one offset apart.
+    public i64 id = 0
 }
 
 /// A gutter mark on `line` in `look`'s color (`ui.textLook(view, "added")`, `"changed"`, `"removed"` are in the default
@@ -308,6 +329,7 @@ public void uiFrame<S, H, D>(ref Ui ui, to ref Platform p, through ref S source,
         return
     }
     ui.syncTextViews(through: source, by: shaper, from: decorations)
+    uiTextResume(ref ui, to: ref p)
     uiTextAccess(ref ui, to: ref p, through: source)
     ui.reportBudget(to: ref p)
     ui.traceLayout(to: ref p)
@@ -332,6 +354,7 @@ public void uiFrame<S, D>(ref Ui ui, to ref Platform p, from ref S source, as re
     var sh = uiShaperFrom(ref ui, through: ref p)
     ui.syncTextViews(through: source, by: sh, from: decorations)
     uiShaperBack(move sh, to: ref ui, through: ref p)
+    uiTextResume(ref ui, to: ref p)
     uiTextAccess(ref ui, to: ref p, through: source)
     ui.reportBudget(to: ref p)
     ui.traceLayout(to: ref p)
@@ -361,6 +384,15 @@ public void uiFrame<S, D, R, C>(ref Ui ui, to ref Platform p, from ref S source,
     var sh = uiShaperFrom(ref ui, through: ref p)
     ui.syncTextViews(through: source, by: sh, from: decorations)
     uiShaperBack(move sh, to: ref ui, through: ref p)
+    if ui.blockShown {
+        // A list or a grid in a text view's block that came into view has its room only now.
+        ui.blockShown = false
+        uiListBinds(ref ui, to: ref p, through: ref rows)
+        uiGridLayout(ref ui, through: ref p)
+        uiListBinds(ref ui, to: ref p, through: ref rows)
+        uiGridBind(ref ui, to: ref p, for: ref cells)
+    }
+    uiTextResume(ref ui, to: ref p)
     uiTextAccess(ref ui, to: ref p, through: source)
     ui.reportBudget(to: ref p)
     ui.traceLayout(to: ref p)
@@ -369,8 +401,8 @@ public void uiFrame<S, D, R, C>(ref Ui ui, to ref Platform p, from ref S source,
 
 /// The shaper's font (`Platform.shapeRun`'s `family`) for a computed `font-family` and `font-weight`: "" (the system UI
 /// font) when the list starts with `system-ui`, `sans-serif` or `-apple-system`, the first name unquoted when nothing
-/// after it can be used, else the list; a weight other than 400 goes before it ("600 system-ui").
-string uiFont(string list, by f64 weight) uses alloc {
+/// after it can be used, else the list; a weight other than 400 goes before it ("600 system-ui"), and `italic` before both.
+string uiFont(string list, by f64 weight, as FontStyle style) uses alloc {
     var a = 0
     var z = list.bytes.length
     var more = false
@@ -394,8 +426,12 @@ string uiFont(string list, by f64 weight) uses alloc {
         name = list
     }
     let w = i64(weight + 0.5)
-    return name if w == 400 || w <= 0
-    return $"{w} {name == "" ? "system-ui" : name}"
+    let slant = style == .italic ? "italic " : ""
+    if w == 400 || w <= 0 {
+        return name if style == .normal
+        return $"{slant}{name == "" ? "system-ui" : name}"
+    }
+    return $"{slant}{w} {name == "" ? "system-ui" : name}"
 }
 
 /// The colour halfway between `a` and `b`, channel by channel: the unfocused current line number (decision 015 6c).
@@ -457,6 +493,9 @@ struct UiTextView {
     TextEditing ed = TextEditing {}
     /// The input method's composition (T10).
     TextIme ime = TextIme {}
+    /// A delete waiting for the marks of lines out of view, and the events after it: the next frame asks for the marks and
+    /// posts them again, in order.
+    List<PlatformEvent> heldEvents = List<PlatformEvent>()
     /// The window, its cache and the scroll anchor (R2–R4).
     TextViewport port = TextViewport {}
     /// The scroll bars' model, the widest lines and a held drag (T13, `textview-scroll.byn`).
@@ -467,16 +506,19 @@ struct UiTextView {
     string marked = ""
     i64 markedSelStart = 0
     i64 markedSelEnd = 0
-    /// Changes `textChanged` reported since the last frame, and in how many calls; one call's are relocated through
-    /// the window, more drop its cache (their coordinates are not the source's any more).
+    /// Changes `textChanged` reported since the last frame, composed into one list from the text then to the text now,
+    /// and in how many calls; `scrambled`: one of several was unsorted or overlapping, so the list says nothing.
     List<TextChange> pending = List<TextChange>()
     i64 batches = 0
+    bool scrambled = false
     /// The top line's start through the changes in `pending`.
     i64 anchorAt = 0
     /// The app set the selections: the next frame snaps them to the source (L045).
     bool snapping = false
     /// The offset the next frame reveals (-1 for none) and how.
     i64 reveal = -1
+    /// The offset the last `sync` showed; -1 for none.
+    i64 revealed = -1
     TextScrollAlign align = TextScrollAlign.nearest
     /// The paint is stale: selections, focus or the band's box changed.
     bool dirty = true
@@ -504,6 +546,12 @@ struct UiTextView {
     bool marginTinted = false
     /// The app's styles and marks on the laid lines, and the looks they are drawn in (T15, T16).
     TextMarks deco = TextMarks {}
+    /// The holders of the nodes the app gave `setTextBlocks`, shown or not, and whether a paint of the view may have moved
+    /// their lines.
+    List<NodeId> holders = List<NodeId>()
+    bool blocksMoved = false
+    /// The node in a block that the next frame scrolls into view.
+    NodeId? blockReveal = null
     /// The text of a log view (`ui.textLog`): one, else empty.
     List<TextLog> log = List<TextLog>()
     TextLooks looks = TextLooks {}
@@ -519,9 +567,10 @@ struct UiTextView {
     i64 gutterAt = 0
     /// The app's font (`setFont`): a family ("" the style's) and a size (0 the style's).
     string fontFamily = ""
-    /// The family list and weight `font` was made from (`uiFont`), so a still frame makes no string.
+    /// The family list, weight and style `font` was made from (`uiFont`), so a still frame makes no string.
     string fontList = ""
     f64 fontWeight = 0.0
+    FontStyle fontStyle = FontStyle.normal
     string font = ""
     f64 fontSize = 0.0
     /// What an assistive app reads of the view (`textview-access.byn`): one element while one is on, else empty.
@@ -532,6 +581,7 @@ struct UiTextView {
     void catchUp(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
         takeChanges(through: source)
         placeGaps(through: source)
+        placeHeights(through: source)
         snapNow(through: source)
     }
 
@@ -539,6 +589,12 @@ struct UiTextView {
     void placeGaps(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
         return if !port.placeGaps(through: source)
         ed.selections.gaps = port.gaps.shown()
+    }
+
+    /// Resolves custom row heights against the text and folds; selections' hit tests use them too.
+    void placeHeights(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
+        return if !port.placeHeights(through: source)
+        ed.selections.heights = port.heights.shown()
     }
 
     /// Brings the selections' ends onto grapheme boundaries of the text (L045) when it or the app changed them.
@@ -553,14 +609,19 @@ struct UiTextView {
     void takeChanges(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
         settleFolds(through: source)
         let isNew = port.revision != source.revision(view())
-        if batches == 1 && isNew {
+        if batches > 0 && isNew && !scrambled {
             port.textChanged(pending.span, through: source)
+            // Through each report in turn: composed, an edit ending at the top line and one starting there are one.
+            port.holdTop(at: anchorAt, through: source) if batches > 1 && TextSelections.isOrdered(pending.span)
             scroll.ltr.follow(pending.span)
             scroll.rtl.follow(pending.span)
         } else if batches > 0 {
-            // Several reports, whose offsets are of texts gone by, or one of a text the window has read already.
+            // Reports that cannot be composed, or ones of a text the window has read already.
             port.restart(at: isNew ? anchorAt : port.anchorStart, through: source)
         } else if isNew {
+            // Where the ghost texts off the window went is not known; they come with their lines.
+            port.gaps.stale = true if port.gaps.ghosts.length > 0
+            port.gaps.ghosts.clear()
             // A new text the app did not describe: what is kept says nothing about it. The top line keeps its number.
             deco.expireAll()
             port.folds.stale = true
@@ -572,6 +633,7 @@ struct UiTextView {
             log[0].seenDropped = 0
         }
         batches = 0
+        scrambled = false
         pending.clear()
     }
 
@@ -636,6 +698,7 @@ struct UiTextView {
             revealNow(reveal, as: align, through: source, by: shaper)
         }
         let shown = reveal
+        revealed = reveal
         reveal = -1
         if uiTextSettle(ref this, for: shown, through: source, by: shaper) {
             dirty = true
@@ -656,6 +719,26 @@ struct UiTextView {
         let margin = rows > 2 * textRevealMargin + 1 ? textRevealMargin : (rows - 1) / 2
         if port.wrap {
             port.revealRow(line, at: offset, to: how, by: rows, for: margin, through: source, as: shaper)
+            return
+        }
+        if !port.heights.isEmpty {
+            let lineTop = port.heights.yOf(line, by: port.rowHeight, with: port.gaps)
+            let lineH = port.rowHeightOf(line)
+            let topY = port.anchorY()
+            let marginY = f64(margin) * port.rowHeight
+            var targetY = topY
+            if how == TextScrollAlign.top {
+                targetY = lineTop
+            } else if how == TextScrollAlign.center {
+                targetY = lineTop - (port.height - lineH) / 2.0
+            } else if lineTop < topY + marginY {
+                targetY = lineTop - marginY
+            } else if lineTop + lineH > topY + port.height - marginY {
+                targetY = lineTop + lineH - port.height + marginY
+            }
+            targetY = 0.0 if targetY < 0.0
+            return if targetY == topY
+            port.placeY(targetY, through: source)
             return
         }
         // In rows, the blank ones counted.
@@ -685,6 +768,46 @@ struct UiTextView {
         deco.changes += 1 if marked
         let barred = deco.refreshBars(from: port, for: gutterWidth > 0.0 ? count : i64(0), through: app)
         return marked || barred
+    }
+
+    /// Asks `app` for the marks a held delete waits for (`TextEditing.waits`), and again for those that went stale before
+    /// it ran. `length` is the text's.
+    void askHeld(ref this, from dyn ref ITextDecorations app, until i64 length) uses alloc, fs {
+        return if heldEvents.length == 0 && !deco.isAwayStale()
+        if heldEvents.length == 0 {
+            ed.wanted.clear()
+            for l in deco.away {
+                ed.wanted.append(TextMarkRun { start: l.start, until: l.until, look: 0 })
+            }
+        }
+        deco.askAway(ed.wanted, for: port.view, until: length, through: app)
+        ed.selections.inserts = deco.edited(by: looks)
+        ed.selections.forget()
+    }
+
+    /// The held delete ran, or the carets went elsewhere: its lines out of view are not kept.
+    void dropAway(ref this) uses alloc {
+        return if deco.away.length == 0
+        deco.away.clear()
+        ed.selections.inserts = deco.inserts(by: looks)
+        ed.selections.forget()
+    }
+
+    /// Gives the laid lines the hidden ranges, inline texts and styles' fonts `decorate` was told of. True when a line was laid
+    /// otherwise: `sync` must lay it again, and shows again what it was to show.
+    bool placeInserts(ref this, through dyn ref ITextViewSource source) uses alloc, fs {
+        let now = deco.inserts(by: looks)
+        return false if now.isEmpty && port.inserts.isEmpty && port.gaps.ghosts.length == 0
+        port.inserts = now.copied()
+        ed.selections.inserts = deco.edited(by: looks)
+        ed.selections.forget()
+        let moved = port.placeGhosts()
+        let dropped = port.dropOther()
+        return false if !moved && !dropped
+        placeGaps(through: source)
+        dirty = true
+        reveal = revealed
+        return true
     }
 
     /// Owes the next frame a reveal of the primary caret (R29).

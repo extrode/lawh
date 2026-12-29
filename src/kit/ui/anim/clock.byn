@@ -1,0 +1,242 @@
+/// kit.ui.anim: demand-driven animation clock with fixed-slot storage and zero idle timers (spec 024 S2, R1).
+///
+/// Pure engine module with zero OS dependencies and deterministic evaluation on caller-supplied `nowMs`.
+/// Callers drive wakeups from `nextWakeDelayMs`, which returns `null` whenever no transition is active
+/// so idle UIs arm zero timers (Laws 003, 008, 011).
+
+const i64 defaultAnimCapacity = 32
+
+/// Easing curves for UI transitions.
+public enum AnimEase {
+    linear
+    easeOut
+    easeInOut
+}
+
+/// Evaluates an easing curve at normalized progress `t` in `[0.0, 1.0]` (clamped).
+public f64 easeAt(f64 t, by AnimEase ease) {
+    return 0.0 if t <= 0.0
+    return 1.0 if t >= 1.0
+    switch ease {
+        case .linear: return t
+        case .easeOut:
+            let u = 1.0 - t
+            return 1.0 - u * u * u
+        case .easeInOut:
+            if t < 0.5 {
+                return 4.0 * t * t * t
+            }
+            let u = -2.0 * t + 2.0
+            return 1.0 - (u * u * u) / 2.0
+    }
+}
+
+/// Stable, allocation-free handle identifying one animated channel on one target.
+public struct AnimId {
+    public i64 target
+    public i32 channel = 0
+
+    public static AnimId make(i64 target, i32 channel = 0) => AnimId { target: target, channel: channel }
+}
+
+struct AnimSlot {
+    AnimId   key          = AnimId { target: 0, channel: 0 }
+    f64      startValue   = 0.0
+    f64      endValue     = 0.0
+    f64      startMs      = 0.0
+    f64      durationMs   = 0.0
+    AnimEase ease         = .linear
+    f64      currentValue = 0.0
+    bool     active       = false
+}
+
+f64 sampleSlot(AnimSlot slot, at f64 nowMs) {
+    let elapsed = nowMs - slot.startMs
+    return slot.startValue if elapsed <= 0.0
+    return slot.endValue if elapsed >= slot.durationMs || slot.durationMs <= 0.0
+    let eased = easeAt(elapsed / slot.durationMs, by: slot.ease)
+    return slot.startValue + (slot.endValue - slot.startValue) * eased
+}
+
+/// Fixed-slot pool of active transitions driven on demand by `nowMs`.
+/// After `AnimClock.make`, no method allocates memory.
+public struct AnimClock {
+    List<AnimSlot> slots = List<AnimSlot>()
+    i64 active = 0
+
+    /// Creates a clock with a fixed pool of `capacity` reusable slots.
+    public static AnimClock make(i64 capacity = defaultAnimCapacity) uses alloc {
+        let cap = capacity > 0 ? capacity : 0
+        var slots = List<AnimSlot>()
+        for _ in 0..cap {
+            slots.append(AnimSlot {})
+        }
+        return AnimClock { slots: move slots, active: 0 }
+    }
+
+    /// Number of currently active transitions. Zero when idle.
+    public i64 activeCount() => active
+
+    /// Fixed slot capacity of this clock.
+    public i64 capacity() => slots.length
+
+    /// Starts or smoothly retargets the transition for `key`.
+    /// When `key` is already active, the new transition begins from its current interpolated value at `nowMs`.
+    /// When `reduceMotion` is true, `durationMs <= 0.0`, or the effective start equals `endValue`,
+    /// any active slot for `key` is cleared immediately and `false` is returned (no wakeup needed).
+    public bool start(
+        ref this,
+        AnimId key,
+        from f64 startValue,
+        to f64 endValue,
+        for f64 durationMs,
+        by AnimEase ease,
+        at f64 nowMs,
+        bool reduceMotion = false
+    ) {
+        let existing = findActive(key)
+        if reduceMotion || durationMs <= 0.0 {
+            if existing >= 0 {
+                slots[existing].active = false
+                active -= 1
+            }
+            return false
+        }
+
+        let effectiveFrom = existing >= 0 ? sampleSlot(slots[existing], at: nowMs) : startValue
+        if effectiveFrom == endValue {
+            if existing >= 0 {
+                slots[existing].active = false
+                active -= 1
+            }
+            return false
+        }
+
+        if existing >= 0 {
+            slots[existing] = AnimSlot {
+                key: key,
+                startValue: effectiveFrom,
+                endValue: endValue,
+                startMs: nowMs,
+                durationMs: durationMs,
+                ease: ease,
+                currentValue: effectiveFrom,
+                active: true,
+            }
+            return true
+        }
+
+        return false if slots.length == 0
+        let slotIndex = pickSlotForInsert()
+        if !slots[slotIndex].active {
+            active += 1
+        }
+        slots[slotIndex] = AnimSlot {
+            key: key,
+            startValue: effectiveFrom,
+            endValue: endValue,
+            startMs: nowMs,
+            durationMs: durationMs,
+            ease: ease,
+            currentValue: effectiveFrom,
+            active: true,
+        }
+        return true
+    }
+
+    /// Advances all active transitions to `nowMs`, clearing any that have settled.
+    /// Returns `true` if any transition moved or settled on this tick.
+    public bool advance(ref this, f64 nowMs) {
+        return false if active == 0
+        var moved = false
+        for i in 0..slots.length {
+            if !slots[i].active {
+                continue
+            }
+            let elapsed = nowMs - slots[i].startMs
+            if elapsed >= slots[i].durationMs {
+                slots[i].active = false
+                active -= 1
+                moved = true
+            } else {
+                let nextVal = sampleSlot(slots[i], at: nowMs)
+                if nextVal != slots[i].currentValue {
+                    slots[i].currentValue = nextVal
+                    moved = true
+                }
+            }
+        }
+        return moved
+    }
+
+    /// Current interpolated value for `key` while active, or `null` when idle or settled.
+    public f64? value(AnimId key) {
+        return null if active == 0
+        let idx = findActive(key)
+        return idx >= 0 ? slots[idx].currentValue : null
+    }
+
+    /// Delay in milliseconds until the next animation frame should wake, clamped to the soonest
+    /// remaining transition duration. Returns `null` when idle so callers arm no timer.
+    public f64? nextWakeDelayMs(f64 nowMs, f64 frameMs = 16.0) {
+        return null if active == 0
+        var hasMin = false
+        var minRemaining = 0.0
+        for i in 0..slots.length {
+            if !slots[i].active {
+                continue
+            }
+            let rem = (slots[i].startMs + slots[i].durationMs) - nowMs
+            if !hasMin || rem < minRemaining {
+                minRemaining = rem
+                hasMin = true
+            }
+        }
+        return null if !hasMin
+        return 0.0 if minRemaining <= 0.0
+        let step = frameMs > 0.0 ? frameMs : 0.0
+        return minRemaining < step ? minRemaining : step
+    }
+
+    /// Cancels any active transition for `key`.
+    public void cancel(ref this, AnimId key) {
+        let idx = findActive(key)
+        if idx >= 0 {
+            slots[idx].active = false
+            active -= 1
+        }
+    }
+
+    /// Cancels all active transitions without releasing the fixed slot pool.
+    public void clear(ref this) {
+        return if active == 0
+        for i in 0..slots.length {
+            slots[i].active = false
+        }
+        active = 0
+    }
+
+    i64 findActive(AnimId key) {
+        return -1 if active == 0
+        for i in 0..slots.length {
+            if slots[i].active && slots[i].key.target == key.target && slots[i].key.channel == key.channel {
+                return i
+            }
+        }
+        return -1
+    }
+
+    i64 pickSlotForInsert() {
+        var earliestIdx = 0
+        var earliestEnd = slots[0].startMs + slots[0].durationMs
+        for i in 0..slots.length {
+            return i if !slots[i].active
+            let endMs = slots[i].startMs + slots[i].durationMs
+            if endMs < earliestEnd {
+                earliestEnd = endMs
+                earliestIdx = i
+            }
+        }
+        return earliestIdx
+    }
+}

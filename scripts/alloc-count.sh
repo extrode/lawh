@@ -31,7 +31,7 @@ echo "alloc-count: the counter works"
 "$bayan" build --mode fast "$root/tools/alloc-count/refresh/main.byn" -o "$out/refresh" > "$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
 same=$(DYLD_INSERT_LIBRARIES="$out/count.dylib" "$out/refresh")
 echo "$same"
-for kind in same rows flags cells class events; do
+for kind in same rows flags cells class events values drag; do
   grep -qx "$kind 0" <<< "$same" || { echo "alloc-count: $kind asks for memory"; exit 1; }
 done
 echo "alloc-count: a refresh asks for no memory, nor does a changed state or class"

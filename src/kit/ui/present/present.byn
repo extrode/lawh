@@ -42,10 +42,15 @@ public struct HostPresenter {
     /// The opaque plain fills of the area being drawn (`cullTo`), in paint order: a fill sent under one is cut or left out,
     /// as its pixels there would only be painted over. Empty when fills must go out as they are.
     List<OpaqueFill> opaque = List<OpaqueFill>()
+    /// The rects of the backdrops sent so far in this area: what is under one still shows in its blur, whatever covers it later.
+    List<Rect> blurredFrom = List<Rect>()
     /// Where in paint order the draws being sent are: a chunk's place times `drawStep`, plus its box and rects from 1.
     i64 drawAt = 0
     Rect cullTo = Rect { x: 0, y: 0, w: 0, h: 0 }
     bool cullWhole = false
+    /// Origin offset in device pixels subtracted from all coordinates during `presentPopover` (0 for main window).
+    i32 offsetX = 0
+    i32 offsetY = 0
 
     /// Forgets the last frame sent, so the next one is sent whole (the host's pixels were lost, as on a scale change).
     public void invalidate(ref this) {
@@ -112,6 +117,45 @@ public struct HostPresenter {
         p.present()
     }
 
+    /// Presents a detached popover subtree (`popOrder`) translated by `(-origin.x, -origin.y)` into the active popover
+    /// surface (caller has already called `p.beginPopoverDraw`), then commits via `p.presentPopover()`.
+    public void presentPopover(ref this, ReadOnlySpan<i32> popOrder, at Rect origin, from ReadOnlySpan<Chunk> chunks,
+                               by ReadOnlySpan<i64> fonts, to ref Platform p, ImageStore? store = null) uses alloc, console {
+        offsetX = origin.x
+        offsetY = origin.y
+        opaque.clear()
+        blurredFrom.clear()
+        cullTo = origin
+        cullWhole = true
+        drawAt = 0
+        clipOn = false
+        for s in popOrder {
+            drawAt = (drawAt / drawStep + 1) * drawStep
+            continue if i64(s) >= chunks.length
+            let clip = chunks[i64(s)].clip.intersection(origin)
+            continue if clip.isEmpty
+            let full = clip == origin
+            if full {
+                if clipOn {
+                    p.clip(null)
+                    clipOn = false
+                }
+            } else if !clipOn || clipSet != clip {
+                p.clip(points(clip))
+                clipSet = clip
+                clipOn = true
+            }
+            drawChunk(chunks[i64(s)], at: clip, by: fonts, to: ref p, for: store)
+        }
+        if clipOn {
+            p.clip(null)
+            clipOn = false
+        }
+        offsetX = 0
+        offsetY = 0
+        p.presentPopover()
+    }
+
     /// Draws all of `frame`: the clear colour, then every chunk in `order`, each cut to its clip; no clip set after.
     void drawWhole(ref this, Frame frame, from ReadOnlySpan<Chunk> chunks, by ReadOnlySpan<i64> fonts, to ref Platform p,
                    for ImageStore? store) uses alloc, console {
@@ -165,6 +209,20 @@ public struct HostPresenter {
         if let gone = c.cleared {
             p.clearRect(points(gone))
         }
+        if let bd = c.backdrop {
+            if bd.rect.intersects(cull) {
+                p.blurRect(points(bd.rect), at: f64(bd.radius) / scale, by: f64(bd.blur) / scale, as: f64(bd.saturation) / 100.0)
+            }
+        }
+        var i64 k = c.shadows.length
+        while k > 0 {
+            k -= 1
+            let sh = c.shadows[k]
+            continue if !sh.bounds().intersects(cull)
+            p.shadeRect(points(sh.rect), at: f64(sh.radius) / scale,
+                        by: PlatformShadow { dx: f64(sh.dx) / scale, dy: f64(sh.dy) / scale, blur: f64(sh.blur) / scale,
+                                             spread: f64(sh.spread) / scale, color: packed(sh.color) })
+        }
         let b = c.box
         drawAt += 1
         if b is not null {
@@ -191,24 +249,41 @@ public struct HostPresenter {
             continue if run.color.a == 0
             continue if i64(run.font) >= fonts.length
             let font = fonts[i64(run.font)]
+            if let turn = run.turn {
+                drawTurned(run, by: turn, from: font, at: cull, to: ref p)
+                continue
+            }
             runGlyphs.clear()
             runPoints.clear()
             // A glyph reaches at most two sizes from its origin, so one whose origin is further outside the clip
             // than that draws nothing.
             let reach = i64(f64(run.size) * 2.0 * (scale > 1.0 ? scale : 1.0)) + 1
             for g in run.glyphs {
-                continue if !clipped && !cull.contains((g.x + 32) >> 6, at: (g.y + 32) >> 6)
-                if clipped {
-                    let gx = g.x >> 6
-                    let gy = g.y >> 6
-                    continue if gx < cull.x - reach || gx > cull.right + reach
-                    continue if gy < cull.y - reach || gy > cull.bottom + reach
-                }
+                let gx = g.x >> 6
+                let gy = g.y >> 6
+                continue if gx < cull.x - reach || gx > cull.right + reach
+                continue if gy < cull.y - reach || gy > cull.bottom + reach
                 runGlyphs.append(g.glyph)
-                runPoints.append(PlatformPoint { x: f64(g.x) / 64.0 / scale, y: f64(g.y) / 64.0 / scale })
+                runPoints.append(PlatformPoint { x: f64(g.x - offsetX * 64) / 64.0 / scale, y: f64(g.y - offsetY * 64) / 64.0 / scale })
             }
             p.drawGlyphs(runGlyphs, from: font, at: runPoints, as: packed(run.color)) if runGlyphs.length > 0
         }
+    }
+
+    void drawTurned(ref this, GlyphRun run, by GlyphTurn turn, from i64 font, at Rect cull, to ref Platform p) uses alloc, console {
+        runGlyphs.clear()
+        runPoints.clear()
+        let reach = i64(f64(run.size) * 2.0 * (scale > 1.0 ? scale : 1.0)) + 1
+        for g in run.glyphs {
+            let pos = turn.bounds(Rect { x: g.x >> 6, y: g.y >> 6, w: 0, h: 0 })
+            continue if pos.x < cull.x - reach || pos.x > cull.right + reach
+            continue if pos.y < cull.y - reach || pos.y > cull.bottom + reach
+            runGlyphs.append(g.glyph)
+            runPoints.append(PlatformPoint { x: f64(g.x - offsetX * 64) / 64.0 / scale, y: f64(g.y - offsetY * 64) / 64.0 / scale })
+        }
+        let origin = PlatformPoint { x: f64(turn.x - offsetX) / scale, y: f64(turn.y - offsetY) / scale }
+        p.drawTurnedGlyphs(runGlyphs, from: font, at: runPoints, as: packed(run.color),
+                           by: PlatformGlyphTurn { clockwise: turn.clockwise, origin: origin }) if runGlyphs.length > 0
     }
 
     /// Sends box `b` inside `clip`: one rounded-rect fill when it has a corner radius and lies inside the clip, else
@@ -237,8 +312,8 @@ public struct HostPresenter {
     }
 
     /// `r` (device pixels) in points.
-    PlatformRect points(Rect r) => PlatformRect { x: f64(r.x) / scale, y: f64(r.y) / scale, w: f64(r.w) / scale,
-                                                  h: f64(r.h) / scale }
+    PlatformRect points(Rect r) => PlatformRect { x: f64(r.x - offsetX) / scale, y: f64(r.y - offsetY) / scale,
+                                                  w: f64(r.w) / scale, h: f64(r.h) / scale }
 
     /// `commands` (26.6 device pixels) as platform steps in points; a quadratic curve becomes the cubic that
     /// traces it.
@@ -246,11 +321,13 @@ public struct HostPresenter {
         listsMade += 1
         var list = List<PlatformPathStep>()
         let k = 64.0 * scale
+        let ox = offsetX * 64
+        let oy = offsetY * 64
         let zero = PlatformPoint { x: 0.0, y: 0.0 }
         var current = zero
         var start = zero
         for c in commands {
-            let end = PlatformPoint { x: f64(c.x) / k, y: f64(c.y) / k }
+            let end = PlatformPoint { x: f64(c.x - ox) / k, y: f64(c.y - oy) / k }
             if c.verb == .close {
                 list.append(PlatformPathStep { verb: .close, point: start, control1: zero, control2: zero })
                 current = start
@@ -262,7 +339,7 @@ public struct HostPresenter {
             } else if c.verb == .lineTo {
                 list.append(PlatformPathStep { verb: .lineTo, point: end, control1: zero, control2: zero })
             } else if c.verb == .quadTo {
-                let q = PlatformPoint { x: f64(c.cx1) / k, y: f64(c.cy1) / k }
+                let q = PlatformPoint { x: f64(c.cx1 - ox) / k, y: f64(c.cy1 - oy) / k }
                 list.append(PlatformPathStep { verb: .cubicTo, point: end,
                                                control1: PlatformPoint { x: current.x + (q.x - current.x) * 2.0 / 3.0,
                                                                          y: current.y + (q.y - current.y) * 2.0 / 3.0 },
@@ -270,8 +347,8 @@ public struct HostPresenter {
                                                                          y: end.y + (q.y - end.y) * 2.0 / 3.0 } })
             } else {
                 list.append(PlatformPathStep { verb: .cubicTo, point: end,
-                                               control1: PlatformPoint { x: f64(c.cx1) / k, y: f64(c.cy1) / k },
-                                               control2: PlatformPoint { x: f64(c.cx2) / k, y: f64(c.cy2) / k } })
+                                               control1: PlatformPoint { x: f64(c.cx1 - ox) / k, y: f64(c.cy1 - oy) / k },
+                                               control2: PlatformPoint { x: f64(c.cx2 - ox) / k, y: f64(c.cy2 - oy) / k } })
             }
             current = end
         }
@@ -306,6 +383,7 @@ public struct HostPresenter {
     /// with fractions, where an edge may share its pixels with what is under it.
     void findOpaque(ref this, ReadOnlySpan<Chunk> chunks, at Rect area, bool whole) uses alloc {
         opaque.clear()
+        blurredFrom.clear()
         cullTo = area
         cullWhole = whole
         drawAt = 0
@@ -316,6 +394,9 @@ public struct HostPresenter {
             continue if i64(s) >= chunks.length
             let clip = chunks[i64(s)].clip.intersection(area)
             continue if clip.isEmpty || !chunks[i64(s)].extent.intersects(clip)
+            if let bd = chunks[i64(s)].backdrop {
+                blurredFrom.append(bd.rect)
+            }
             if let b = chunks[i64(s)].box {
                 noteOpaque(b, for: clip, at: at + 1)
             }
@@ -328,6 +409,10 @@ public struct HostPresenter {
     void noteOpaque(ref this, RectPrim b, for Rect clip, at i64 place) uses alloc {
         return if b.fill.a != u8(255) || b.radius > 0 || b.borderWidth > 0
         let r = b.rect.intersection(clip)
+        // What a backdrop below reads must be drawn, also where this covers it: its blur reaches past this.
+        for under in blurredFrom {
+            return if under.intersects(r)
+        }
         opaque.append(OpaqueFill { rect: r, at: place }) if r.area * 8 >= cullTo.area
     }
 }
