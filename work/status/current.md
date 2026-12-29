@@ -16,12 +16,17 @@
 - `028f79ed` `builder-gem-neon-d1q0`: `:window-inactive` state propagation and HC accent hues + `css-emit` flagSens check
 - `d153a98c` `builder-gem-neon-2t8a`: Dalil #3 responsive grid columns (`GridColumn.hidePriority` + `window.dirty` invalidation; reviewed pass by `reviewer-ol-dspro-j964`)
 - `b0c17137` `builder-gem-neon-v1it`: Midad 90° turned text (`label`/`button` `turn: .clockwise | .counterclockwise`; reviewed pass by `reviewer-ol-dspro-ylf3`)
+- `087ae6cf` `builder-gem-neon-0w07`: Spec 024 S3 `material.byn` view lifecycle & slot-matching hygiene (reviewed pass by `reviewer-ol-dspro-o2j5`)
+- `c614237a` `builder-gem-neon-7nr5`: Spec 024 S2 standalone demand-driven `AnimClock` (reviewed pass by `reviewer-ol-dspro-gu8l`)
+- `b7f5961c` `builder-gem-neon-vhje`: Regenerated 26 stale macOS look goldens + updated 7 stale assertions (`dev` full suite: **3808 passed, 0 failed**; reviewed pass by `reviewer-ol-dspro-vib0`)
 
 ## Follow-ups & notes
-- Pre-existing on `028f79ed`: 12 failures in `look-goldens.test.byn` and `look-states.test.byn` (stale goldens / host color profile; confirmed on base before merging `d153a98c` and `b0c17137`).
-- Minor follow-ups from `reviewer-ol-dspro-ylf3` (non-blocking):
+- Owner routing preference (2026-12-29): build on Gemini Neon when not waiting on ChatGPT; for cross-model reviews use `reviewer-gpt` (Sol/Astra) when available, paid Ollama (`reviewer-ol-dspro`) only when other models are exhausted.
+- Minor non-blocking follow-ups from reviews:
   - `src/kit/ui/testkit/ui.byn:218-220`: turned-glyph box uses heuristic offsets (`cw ? 2.0 : -8.0`, depth `6.0`).
   - `tests/control-turned-text.test.byn:165-177`: CoreText test checks verticality (`h > w`), not cw vs ccw direction.
+  - `src/kit/platform/macos/material.byn:30`: add explicit NaN size test case in `tests/macos-material.test.byn`.
+  - `src/kit/ui/anim/clock.byn:50`: remove unused `lastSampleMs` field; consider renaming `*Ms` to `*Millis` to match existing `grammar.nouns` (`millis`).
 - Parked `worker/builder-gpt-kr1c` and `worker/builder-gpt-3p9p` are superseded by `d153a98c` and `b0c17137`.
 
 ## Owner decisions settled (2026-12-28)
@@ -31,6 +36,7 @@
 - Windows: slices 1–5 approved on `wlt1` (`agent`); post-slice-5 spike comparing Win32 common controls vs. WinUI 3 Islands; W3 asked Bayān on board.
 
 ## Next
-1. Spec 024 **S1** remaining (live `NSColor.controlAccentColor` in `kit.ui.style`) or **S2** (demand-driven `AnimClock`, `prefers-reduced-motion`, overlay scrollbars) or Windows **slice 1** spike on `wlt1` (`agent`).
-2. Investigate/refresh the 12 pre-existing `look-goldens`/`look-states` failures (likely stale after `:window-inactive`/`macos.css` or color profile).
-3. Leave owner's uncommitted `work/digest/*.md` edits untouched.
+1. Spec 024 **S2** wiring: wire `AnimClock` (`src/kit/ui/anim/clock.byn`) into `Platform.wakeIn`, `prefers-reduced-motion`, switch knob/segmented pill slides, sheet presentation, and overlay scrollbars.
+2. Spec 024 **S3** remaining: borderless child `NSWindow` popovers (`LawhOffscreenWindow` under `LAWH_OFFSCREEN=1`), plus **S1** remaining (live `NSColor.controlAccentColor` in `kit.ui.style`).
+3. Windows **slice 1** spike on `wlt1` (`agent`).
+4. Leave owner's uncommitted `work/digest/*.md` edits untouched.
