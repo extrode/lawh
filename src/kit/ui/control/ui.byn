@@ -12,6 +12,7 @@ import kit
 import kit.locale
 import kit.platform
 import kit.ui.access
+import kit.ui.anim
 import kit.ui.control.look
 import kit.ui.edit
 import kit.ui.layout
@@ -220,6 +221,11 @@ public struct Ui {
     f64 progressTime = 0.0
     bool ticking = false
     f64 spinnerWake = -1.0
+    /// Demand-driven animation clock and active control transition state (spec 024 S2).
+    AnimClock anim = AnimClock.make()
+    bool rendered = false
+    f64 lastEventTime = 0.0
+    List<NodeId> toggleAnims = List<NodeId>()
     i64 splitDrag = -1
     /// How many nodes the last frame recorded (`Frame.recorded`).
     public i64 recorded = 0
@@ -468,6 +474,12 @@ public struct Ui {
 
     /// The window's root node.
     public NodeId root => table.root
+
+    /// Number of currently active UI animations (spec 024 S2). Zero when idle.
+    public i64 activeAnimations() => anim.activeCount()
+
+    /// Current animation clock time in seconds, handling both real monotonic clocks and synthetic `.tick` tests.
+    f64 animNow(through ref Platform p) => progressTime > p.seconds() ? progressTime : p.seconds()
 
     /// Adds an already compiled `Sheet` after the window's rules. Use the
     /// `tools/style/compile.byn` build step to turn an app CSS file into a `.byn` source with `public Sheet styleSheet()`,
@@ -3861,6 +3873,15 @@ public struct Ui {
         setClass(id, as: "sheet", to: placement == .sheet)
         overlays[k].placement = place
         overlays[k].top = top < 0.0 ? 0.0 : top
+        let key = AnimId.make(i64(id.slot), channel: 4)
+        if place == .sheet && rendered && !pipeline.reducedMotion {
+            if anim.start(key, from: 0.0, to: 1.0, for: 200.0, by: .easeOut, at: lastEventTime * 1000.0, reduceMotion: false) {
+                overlays[k].animating = true
+            }
+        } else if overlays[k].animating {
+            anim.cancel(key)
+            overlays[k].animating = false
+        }
     }
 
     /// The button that closes dialog `dialog` as Esc does, so the app hears of both the same way (its `dismiss`): it goes in
@@ -4091,6 +4112,7 @@ public struct Ui {
         // The pointer's rest at a menu's edge ends with the menu.
         menuEdge = 0 if menuEdge != 0 && uiMenuSlot(ref this, by: hovered) == k
         let o = overlays[k]
+        anim.cancel(AnimId.make(i64(o.id.slot), channel: 4))
         overlays.remove(at: k)
         for i in 0..overlays.length {
             if contains(o.id, by: overlays[i].before) || contains(o.id, by: overlays[i].beforeParent) {
@@ -4344,7 +4366,23 @@ public struct Ui {
         }
         i = 0
         while i < choiceList.length {
-            if table.contains(choiceList[i].id) { i += 1 } else { choiceList.remove(from: i, until: i + 1) }
+            if table.contains(choiceList[i].id) {
+                i += 1
+            } else {
+                let slot = i64(choiceList[i].id.slot)
+                anim.cancel(AnimId.make(slot, channel: 2))
+                anim.cancel(AnimId.make(slot, channel: 3))
+                choiceList.remove(from: i, until: i + 1)
+            }
+        }
+        i = 0
+        while i < toggleAnims.length {
+            if table.contains(toggleAnims[i]) {
+                i += 1
+            } else {
+                anim.cancel(AnimId.make(i64(toggleAnims[i].slot), channel: 1))
+                toggleAnims.remove(from: i, until: i + 1)
+            }
         }
         pruneCanvases()
         prunePools()
@@ -4407,6 +4445,7 @@ public struct Ui {
                 i += 1
                 continue
             }
+            anim.cancel(AnimId.make(i64(bars[i].id.slot), channel: 5))
             bars.remove(from: i, until: i + 1)
             dragging = uiSlotLeft(dragging, from: i)
             for k in 0..views.length {
@@ -4765,7 +4804,13 @@ public struct Ui {
         }
         let origin = box(l)
         let x = layerStart(at, from: origin)
-        let y = Length.points(f64(at.y - origin.y) / f)
+        var yPts = f64(at.y - origin.y) / f
+        if sheet && overlays[k].animating {
+            if let v = anim.value(AnimId.make(i64(id.slot), channel: 4)) {
+                yPts -= (1.0 - v) * 24.0
+            }
+        }
+        let y = Length.points(yPts)
         let wide = width - 2.0 * uiOverlayTopPoints
         let mw = Length.points(sheet && wide > 0.0 ? wide : width)
         // A modal that can scroll keeps clear of the window's edges, and of what is above its top when placed there. One
@@ -5229,6 +5274,7 @@ public struct Ui {
 
     /// `handle` untimed.
     bool handleEvent(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        lastEventTime = animNow(through: ref p)
         startedAt = null if e.kind == .key || e.kind == .text || e.kind == .mouseDown || e.kind == .ax
         return menuPick(e, to: ref p) if e.kind == .menu
         // The user's language or region changed: the platform writes numbers and dates anew.
@@ -5363,8 +5409,28 @@ public struct Ui {
             return moveCanvas(e, to: ref p)
         } else if e.kind == .tick {
             progressTime = e.x
+            lastEventTime = animNow(through: ref p)
             // The tick used up the one wake the platform keeps, whoever asked for it: the frame after it asks again.
             spinnerWake = -1.0
+            let _ = anim.advance(nowMs: e.x * 1000.0)
+            for i in 0..bars.length {
+                continue if bars[i].view is null
+                continue if bars[i].fadeAt < 0.0 || e.x < bars[i].fadeAt
+                continue if bars[i].barHovered || dragging == i
+                bars[i].fadeAt = -1.0
+                if pipeline.reducedMotion {
+                    bars[i].faded = true
+                    bars[i].fading = false
+                } else {
+                    let key = AnimId.make(i64(bars[i].id.slot), channel: 5)
+                    if anim.start(key, from: 1.0, to: 0.0, for: 200.0, by: .easeOut, at: e.x * 1000.0, reduceMotion: false) {
+                        bars[i].fading = true
+                    } else {
+                        bars[i].faded = true
+                        bars[i].fading = false
+                    }
+                }
+            }
             uiMenuTick(ref this, at: e.x, to: ref p) if menuNext is not null
             uiMenuEdgeTick(ref this, at: e.x, to: ref p) if menuEdge != 0
             uiSliderTick(ref this, at: e.x, to: ref p) if sliders.length > 0
@@ -5600,10 +5666,12 @@ public struct Ui {
         let t = textViewAt(v)
         if t >= 0 {
             uiTextBarAsked(ref this, at: t, by: b, to: asked)
+            revealBar(b, through: ref p)
             return true
         }
         bars[b].offset = asked
         scrollDirty = true
+        revealBar(b, through: ref p)
         let k = viewAt(v)
         p.post(PlatformEvent { kind: .control, key: "scroll", source: Access.key(v), x: bars[views[k].inline].offset,
                                y: bars[views[k].block].offset })
@@ -7085,6 +7153,7 @@ public struct Ui {
                 dragging = b
                 grab = pos - bars[b].shownStart
                 setFlag(.pressed, for: bars[b].id, to: true)
+                revealBar(b, through: ref p)
             } else if pos < bars[b].shownStart {
                 let _ = moveBar(b, to: bars[b].offset - bars[b].viewport, through: ref p)
             } else {
@@ -7233,8 +7302,12 @@ public struct Ui {
         tabDrag = null
         canvasHeld = null
         if dragging >= 0 {
-            setFlag(.pressed, for: bars[dragging].id, to: false)
+            let b = dragging
+            setFlag(.pressed, for: bars[b].id, to: false)
             dragging = -1
+            if bars[b].view is not null && !bars[b].fits && !bars[b].barHovered {
+                bars[b].fadeAt = lastEventTime + 0.8
+            }
         }
         if splitDrag >= 0 {
             setFlag(.pressed, for: splits[splitDrag].divider, to: false)
@@ -7281,8 +7354,12 @@ public struct Ui {
             return true
         }
         if dragging >= 0 {
-            setFlag(.pressed, for: bars[dragging].id, to: false)
+            let b = dragging
+            setFlag(.pressed, for: bars[b].id, to: false)
             dragging = -1
+            if bars[b].view is not null && !bars[b].fits && !bars[b].barHovered {
+                bars[b].fadeAt = animNow(through: ref p) + 0.8
+            }
             return true
         }
         if splitDrag >= 0 {
@@ -7334,6 +7411,20 @@ public struct Ui {
                 now = table.parent(n) catch null
             }
             hovered = hit
+            for i in 0..bars.length {
+                continue if bars[i].view is null
+                let over = contains(bars[i].id, by: hit)
+                continue if over == bars[i].barHovered
+                bars[i].barHovered = over
+                if over {
+                    bars[i].faded = false
+                    bars[i].fading = false
+                    anim.cancel(AnimId.make(i64(bars[i].id.slot), channel: 5))
+                    bars[i].fadeAt = -1.0
+                } else if !bars[i].fits && rendered && dragging != i {
+                    bars[i].fadeAt = animNow(through: ref p) + 0.8
+                }
+            }
         }
         var shape = splitDrag >= 0 ? splitShape(splitDrag) : pointerOver(hit)
         shape = PointerShape.resizeLeftRight if gridResize >= 0 || overGridDivider(at: x, by: y, for: hit)
@@ -7522,6 +7613,7 @@ public struct Ui {
     /// The first half of a frame: style, shape, lay out and bring the scroll bars, splits and progress bars up to it;
     /// before layout each list's content gets its rows' height. False, doing nothing, before the first `resize`.
     bool beginFrame(ref this, through ref Platform p) uses alloc, console, suspend {
+        lastEventTime = animNow(through: ref p)
         pipeline.timing = p.tracing
         pipeline.styleNs = 0
         readSettings(from: ref p) if !settingsRead
@@ -7675,7 +7767,9 @@ public struct Ui {
         placeText()
         placePictures()
         clearMaterials(shown: p.showsMaterials()) if materials.length > 0
+        applyAnimations()
         let f = pipeline.record(ref table, at: w, by: h, for: clear)
+        rendered = true
         tellMaterials(to: ref p)
         recorded = f.recorded
         if keepFrame {
@@ -7776,6 +7870,7 @@ public struct Ui {
         pipeline.reducedMotion = s.reducedMotion ?? pipeline.reducedMotion
         pipeline.accent = Conditions.accentNamed(s.accent) ?? pipeline.accent
         pipeline.solid = s.reducedTransparency ?? pipeline.solid
+        clearAnimations() if pipeline.reducedMotion
     }
 
     /// A layout pass of a `w` by `h` window; what it moved is added to `movedIds`.
@@ -7834,6 +7929,11 @@ public struct Ui {
             if fits != bars[b].fits {
                 bars[b].fits = fits
                 setFlag(.disabled, for: bars[b].id, to: fits || bars[b].off)
+                if fits && bars[b].view is not null {
+                    bars[b].fadeAt = -1.0
+                    bars[b].fading = false
+                    anim.cancel(AnimId.make(i64(bars[b].id.slot), channel: 5))
+                }
                 restyled = true
             }
         }
@@ -8158,18 +8258,30 @@ public struct Ui {
                 shown = true if grids[i].busyShown && onScreen(grids[i].id)
             }
         }
-        var next = shown ? (f64(i64(progressTime / uiSpinnerStep)) + 1.0) * uiSpinnerStep : -1.0
+        let now = animNow(through: ref p)
+        var next = shown ? (f64(i64(now / uiSpinnerStep)) + 1.0) * uiSpinnerStep : -1.0
         for i in 0..fields.length {
             continue if !table.contains(fields[i].id) || !caretOnScreen(i)
             let b = fields[i].field.nextBlink(platformSettings)
-            next = progressTime + b if b >= 0.0 && (next < 0.0 || progressTime + b < next)
+            next = now + b if b >= 0.0 && (next < 0.0 || now + b < next)
         }
         if let n = focused {
             let v = windowOut ? i64(-1) : textViewAt(n)
             if v >= 0 && onScreen(n) {
                 let b = textViews[v].blinking.next(platformSettings)
-                next = progressTime + b if b >= 0.0 && (next < 0.0 || progressTime + b < next)
+                next = now + b if b >= 0.0 && (next < 0.0 || now + b < next)
             }
+        }
+        if let delayMs = anim.nextWakeDelayMs(nowMs: now * 1000.0) {
+            let wakeAt = now + delayMs / 1000.0
+            next = wakeAt if next < 0.0 || wakeAt < next
+        }
+        for i in 0..bars.length {
+            continue if bars[i].view is null || bars[i].fadeAt < 0.0
+            continue if bars[i].barHovered || dragging == i
+            continue if !table.contains(bars[i].id) || !onScreen(bars[i].id)
+            let wakeAt = bars[i].fadeAt
+            next = wakeAt if next < 0.0 || wakeAt < next
         }
         if next < 0.0 {
             spinnerWake = -1.0
@@ -8178,7 +8290,8 @@ public struct Ui {
         return if next == spinnerWake
         spinnerWake = next
         // Rounded up: a tick part of a millisecond early finds nothing to change.
-        p.wakeIn(ms: i64((next - progressTime) * 1000.0 + 0.999))
+        let delta = next - now
+        p.wakeIn(ms: delta <= 0.0 ? 0 : i64(delta * 1000.0 + 0.999))
     }
 
     /// Gives `node` along a split `len` points (null: leave it), its start margin `start` (null: leave it) and, with
@@ -8229,6 +8342,165 @@ public struct Ui {
         s.margin.inlineEnd = end
         pipeline.layout.setStyle(ref table, for: knob, to: s) catch {}
         return true
+    }
+
+    /// `node`'s padding box in device pixels.
+    Rect paddingBox(ref this, NodeId node) => pipeline.layout.paddingBox(ref table, for: node)
+
+    /// The sliding pill's rect in device pixels while segmented choice `node` is animating; null at rest.
+    public Rect? choicePillRect(NodeId node) {
+        for c in choiceList {
+            return c.pillRect if c.id == node
+        }
+        return null
+    }
+
+    /// Clears the sliding pill rect from segmented choice `parent`.
+    void clearPillRect(ref this, for NodeId parent) uses alloc {
+        pipeline.renderer.setRects(ref table, for: parent, to: List<RectPrim>()) catch {}
+    }
+
+    /// Reveals overlay scroll bar `b` on activity and arms its 800 ms idle hold when neither hovered nor dragged.
+    void revealBar(ref this, i64 b, through ref Platform p) {
+        return if b < 0 || b >= bars.length || bars[b].view is null
+        return if bars[b].fits
+        bars[b].faded = false
+        bars[b].fading = false
+        anim.cancel(AnimId.make(i64(bars[b].id.slot), channel: 5))
+        if bars[b].barHovered || dragging == b {
+            bars[b].fadeAt = -1.0
+        } else {
+            bars[b].fadeAt = animNow(through: ref p) + 0.8
+        }
+    }
+
+    /// Applies animated opacity and sliding pill rect overrides before `pipeline.record`.
+    void applyAnimations(ref this) uses alloc {
+        for k in 0..choiceList.length {
+            continue unless choiceList[k].sliding
+            let parent = choiceList[k].id
+            if !table.contains(parent) || pipeline.reducedMotion {
+                uiChoiceEndSlide(ref this, at: k)
+                continue
+            }
+            let sv = anim.value(AnimId.make(i64(parent.slot), channel: 2))
+            let wv = anim.value(AnimId.make(i64(parent.slot), channel: 3))
+            if sv is null && wv is null {
+                uiChoiceEndSlide(ref this, at: k)
+                continue
+            }
+            let startPt = sv ?? choiceList[k].pillStart
+            let widthPt = wv ?? choiceList[k].pillWidth
+            let origin = paddingBox(parent)
+            let f = pipeline.layout.factor
+            let wPx = i32(widthPt * f + 0.5)
+            let startPx = i32(startPt * f + 0.5)
+            let rtl = rtlAt(parent)
+            let xPx = rtl ? (origin.x + origin.w) - startPx - wPx : origin.x + startPx
+            let r = Rect { x: xPx, y: origin.y, w: wPx, h: origin.h }
+            choiceList[k].pillRect = r
+            var rects = List<RectPrim>()
+            rects.append(RectPrim { rect: r, fill: choiceList[k].pillFill, radius: choiceList[k].pillRadius,
+                                    borderWidth: 0, border: Rgba { r: 0, g: 0, b: 0, a: 0 } })
+            pipeline.renderer.setRects(ref table, for: parent, to: move rects) catch {}
+        }
+        for k in 0..overlays.length {
+            continue unless overlays[k].animating
+            let id = overlays[k].id
+            if !table.contains(id) {
+                overlays[k].animating = false
+                continue
+            }
+            let key = AnimId.make(i64(id.slot), channel: 4)
+            let base = pipeline.styler.computed(id).paint.opacity
+            if let v = anim.value(key) {
+                if !pipeline.reducedMotion {
+                    pipeline.renderer.setOpacity(ref table, for: id, to: base * v) catch {}
+                    if let sc = overlays[k].scrim {
+                        if table.contains(sc) {
+                            let scBase = pipeline.styler.computed(sc).paint.opacity
+                            pipeline.renderer.setOpacity(ref table, for: sc, to: scBase * v) catch {}
+                        }
+                    }
+                    continue
+                }
+                anim.cancel(key)
+            }
+            pipeline.renderer.setOpacity(ref table, for: id, to: base) catch {}
+            if let sc = overlays[k].scrim {
+                if table.contains(sc) {
+                    let scBase = pipeline.styler.computed(sc).paint.opacity
+                    pipeline.renderer.setOpacity(ref table, for: sc, to: scBase) catch {}
+                }
+            }
+            overlays[k].animating = false
+        }
+        for i in 0..bars.length {
+            continue if bars[i].view is null
+            let id = bars[i].id
+            continue unless table.contains(id)
+            let key = AnimId.make(i64(id.slot), channel: 5)
+            let base = pipeline.styler.computed(id).paint.opacity
+            if let v = anim.value(key) {
+                if !pipeline.reducedMotion {
+                    pipeline.renderer.setOpacity(ref table, for: id, to: base * v) catch {}
+                    bars[i].opacityApplied = true
+                    continue
+                }
+                anim.cancel(key)
+            }
+            if bars[i].fading {
+                bars[i].fading = false
+                bars[i].faded = true
+                pipeline.renderer.setOpacity(ref table, for: id, to: 0.0) catch {}
+                bars[i].opacityApplied = true
+            } else if bars[i].faded {
+                pipeline.renderer.setOpacity(ref table, for: id, to: 0.0) catch {}
+                bars[i].opacityApplied = true
+            } else if bars[i].opacityApplied {
+                pipeline.renderer.setOpacity(ref table, for: id, to: base) catch {}
+                bars[i].opacityApplied = false
+            }
+        }
+    }
+
+    /// Clears all in-flight animations and snaps control state cleanly (used when `prefers-reduced-motion` turns on).
+    void clearAnimations(ref this) uses alloc {
+        anim.clear()
+        for n in toggleAnims {
+            continue unless table.contains(n)
+            if let track = table.firstChild(n) catch null {
+                if let knob = table.firstChild(track) catch null {
+                    let _ = placeKnob(knob, from: 0.0, to: 0.0)
+                }
+            }
+        }
+        toggleAnims.clear()
+        for k in 0..choiceList.length {
+            uiChoiceEndSlide(ref this, at: k) if choiceList[k].sliding
+        }
+        for k in 0..overlays.length {
+            continue unless overlays[k].animating
+            overlays[k].animating = false
+            let id = overlays[k].id
+            if table.contains(id) {
+                let base = pipeline.styler.computed(id).paint.opacity
+                pipeline.renderer.setOpacity(ref table, for: id, to: base) catch {}
+            }
+            if let sc = overlays[k].scrim {
+                if table.contains(sc) {
+                    let scBase = pipeline.styler.computed(sc).paint.opacity
+                    pipeline.renderer.setOpacity(ref table, for: sc, to: scBase) catch {}
+                }
+            }
+        }
+        for i in 0..bars.length {
+            continue if bars[i].view is null
+            if bars[i].fading {
+                bars[i].fading = false
+                bars[i].faded = true
+            }
+        }
     }
 
     /// Gives bar `b`'s thumb length `len` and start `start` along the bar (its size and its start margin); true when

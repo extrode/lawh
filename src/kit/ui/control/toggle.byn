@@ -1,5 +1,6 @@
 import kit.platform
 import kit.ui.access
+import kit.ui.anim
 import kit.ui.edit
 import kit.ui.node
 
@@ -49,10 +50,43 @@ struct UiToggleDrag {
 bool uiIsSwitch(ref Ui ui, at NodeId n) => ui.behaviour(n) == .toggle && (ui.table.role(n) catch Role.generic) == .toggle
 
 /// Turns switch `n` on or off for the user, who hears of it when it was not so.
-void uiToggleTurn(ref Ui ui, at NodeId n, to bool on, through ref Platform p) uses alloc {
-    return if ui.ticked(n) == on
-    ui.setTicked(n, to: on)
-    p.post(PlatformEvent { kind: .control, key: "change", x: on ? 1.0 : 0.0, source: Access.key(n) })
+void uiToggleTurn(ref Ui ui, at NodeId n, to bool on, through ref Platform p, f64? dragAt = null) uses alloc {
+    let changed = ui.ticked(n) != on
+    let nowMs = ui.animNow(through: ref p) * 1000.0
+    var f64 room = 0.0
+    if let track = ui.table.firstChild(n) catch null {
+        if let knob = ui.table.firstChild(track) catch null {
+            let w = ui.contentWidth(track) - ui.box(knob).w
+            room = w > 0 ? f64(w) / ui.pipeline.layout.factor : 0.0
+        }
+    }
+    if changed {
+        let wasOn = ui.ticked(n)
+        ui.setTicked(n, to: on)
+        if room > 0.0 {
+            let fromPos = dragAt ?? (wasOn ? room : 0.0)
+            let toPos = on ? room : 0.0
+            uiToggleStartAnim(ref ui, for: n, from: fromPos, to: toPos, at: nowMs)
+        }
+        p.post(PlatformEvent { kind: .control, key: "change", x: on ? 1.0 : 0.0, source: Access.key(n) })
+    } else if let at = dragAt {
+        if room > 0.0 {
+            let toPos = on ? room : 0.0
+            uiToggleStartAnim(ref ui, for: n, from: at, to: toPos, at: nowMs)
+        }
+    }
+}
+
+/// Starts or retargets the 150 ms knob slide animation on channel 1 for switch `n`.
+void uiToggleStartAnim(ref Ui ui, for NodeId n, from f64 fromPos, to f64 toPos, at f64 nowMs) uses alloc {
+    let key = AnimId.make(i64(n.slot), channel: 1)
+    if ui.anim.start(key, from: fromPos, to: toPos, for: 150.0, by: .easeOut, at: nowMs, reduceMotion: ui.pipeline.reducedMotion) {
+        var found = false
+        for id in ui.toggleAnims {
+            found = true if id == n
+        }
+        ui.toggleAnims.append(n) unless found
+    }
 }
 
 /// A key for the enabled switch `n`; true when it used it.
@@ -99,7 +133,7 @@ bool uiToggleDropped(ref Ui ui, from PlatformEvent e, to ref Platform p) uses al
     return true if ui.table.flag(.disabled, for: d.id) catch true
     return true if d.room <= 0.0
     let on = d.at * 2.0 == d.room ? d.wasOn : d.at * 2.0 > d.room
-    uiToggleTurn(ref ui, at: d.id, to: on, through: ref p)
+    uiToggleTurn(ref ui, at: d.id, to: on, through: ref p, dragAt: d.at)
     return true
 }
 
@@ -116,11 +150,51 @@ void uiToggleCancel(ref Ui ui) uses alloc {
     ui.armed = null if uiSame(ui.armed, as: d.id)
 }
 
-/// Puts a dragged knob where the pointer took it, over what the sheet says; true when that set a layout style.
+/// Puts a dragged or sliding knob where it belongs, over what the sheet says; true when that set a layout style.
 bool uiToggleSync(ref Ui ui) uses alloc {
-    let d = ui.toggleDrag ?? return false
-    return false if !d.moved || !ui.table.contains(d.id)
+    var changed = false
+    var i = ui.toggleAnims.length
+    while i > 0 {
+        i -= 1
+        let n = ui.toggleAnims[i]
+        var draggedNow = false
+        if let td = ui.toggleDrag {
+            draggedNow = td.id == n && td.moved
+        }
+        let key = AnimId.make(i64(n.slot), channel: 1)
+        if !ui.table.contains(n) || draggedNow {
+            ui.anim.cancel(key)
+            ui.toggleAnims.remove(at: i)
+            continue
+        }
+        let track = ui.table.firstChild(n) catch null
+        let knob = track is not null ? (ui.table.firstChild(track ?? n) catch null) : null
+        if track is null || knob is null {
+            ui.anim.cancel(key)
+            ui.toggleAnims.remove(at: i)
+            continue
+        }
+        let k = knob ?? n
+        if let pos = ui.anim.value(key) {
+            if !ui.pipeline.reducedMotion {
+                let w = ui.contentWidth(track ?? n) - ui.box(k).w
+                let room = w > 0 ? f64(w) / ui.pipeline.layout.factor : 0.0
+                let clamped = pos < 0.0 ? 0.0 : (pos > room ? room : pos)
+                if ui.ticked(n) {
+                    changed = ui.placeKnob(k, from: 0.0, to: room - clamped) || changed
+                } else {
+                    changed = ui.placeKnob(k, from: clamped, to: 0.0) || changed
+                }
+                continue
+            }
+            ui.anim.cancel(key)
+        }
+        changed = ui.placeKnob(k, from: 0.0, to: 0.0) || changed
+        ui.toggleAnims.remove(at: i)
+    }
+    let d = ui.toggleDrag ?? return changed
+    return changed if !d.moved || !ui.table.contains(d.id)
     // The sheet puts the knob at the end of the track when it is on.
-    return ui.placeKnob(d.knob, from: 0.0, to: d.room - d.at) if ui.ticked(d.id)
-    return ui.placeKnob(d.knob, from: d.at, to: 0.0)
+    return ui.placeKnob(d.knob, from: 0.0, to: d.room - d.at) || changed if ui.ticked(d.id)
+    return ui.placeKnob(d.knob, from: d.at, to: 0.0) || changed
 }
