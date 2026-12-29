@@ -1,0 +1,229 @@
+// Spec 024 R5: borderless child NSWindow host for popovers (`popover`, `menu.popup-list`, `.date-popup`) on macOS.
+// Uses `windowClass(offscreen:)` so `LAWH_OFFSCREEN=1` keeps the child window off-screen relative to its off-screen
+// parent without AppKit clamping it onto a visible display. Tears down its window, effect view and `WindowSurfaces` on
+// hide so idle/closed memory footprint is zero.
+
+import kit.platform
+
+/// Converts a popover rect `rel` in parent-window top-left points into AppKit bottom-left screen coordinates given the
+/// parent content rect `parentContent` (bottom-left origin) and screen visible frame `screen`. Clamps to `screen` only
+/// when `!offscreen` and `screen.w > 0 && screen.h > 0`; under `offscreen` keeps exact coordinates relative to the
+/// off-screen parent.
+public PlatformRect popoverScreenRect(PlatformRect rel, from PlatformRect parentContent, to PlatformRect screen,
+                                      bool offscreen = false) {
+    var x = parentContent.x + rel.x
+    var y = parentContent.y + parentContent.h - rel.y - rel.h
+    if !offscreen && screen.w > 0.0 && screen.h > 0.0 {
+        x = screen.x + screen.w - rel.w if x + rel.w > screen.x + screen.w
+        x = screen.x if x < screen.x
+        y = screen.y + screen.h - rel.h if y + rel.h > screen.y + screen.h
+        y = screen.y if y < screen.y
+    }
+    return PlatformRect { x: x, y: y, w: rel.w, h: rel.h }
+}
+
+/// Converts a mouse event's AppKit `locationInWindow` (`local`, bottom-left origin) in a popover window positioned at
+/// `popover` (parent-window top-left points) into parent-window top-left coordinates. May be negative or greater than
+/// parent bounds when the popover overhangs the parent window.
+public PlatformPoint popoverMouseToParent(PlatformPoint local, at PlatformRect popover) {
+    return PlatformPoint { x: popover.x + local.x, y: popover.y + (popover.h - local.y) }
+}
+
+/// NSViewWidthSizable | NSViewHeightSizable.
+const i64 popoverResizeMask = 18
+/// NSWindowAbove for `addChildWindow:ordered:`.
+const i64 popoverWindowAbove = 1
+/// NSVisualEffectStateActive: keeps material vibrancy active inside child/off-screen windows.
+const i64 popoverEffectActive = 1
+/// NSVisualEffectBlendingModeBehindWindow.
+const i64 popoverBlendBehind = 0
+
+/// Lifecycle and surface state for a parent window's borderless child popover NSWindow.
+struct ChildPopover {
+    public bool open = false
+    public i64 window = 0
+    i64 parent = 0
+    i64 effectView = 0
+    i64 overlayView = 0
+    public f64 relX = 0.0
+    public f64 relY = 0.0
+    public f64 w = 0.0
+    public f64 h = 0.0
+    PlatformMaterial material = .popover
+    f64 radius = 0.0
+    public WindowSurfaces surfaces
+
+    static ChildPopover none() uses alloc => ChildPopover { surfaces: WindowSurfaces.none() }
+
+    /// Shows or repositions the borderless child NSWindow relative to `parentWindow`.
+    void show(ref this, i64 parentWindow, at PlatformRect rel, as PlatformMaterial mat, with f64 rad,
+              bool offscreen = false) uses alloc {
+        comptime if Target.os is .macos {
+            return if parentWindow == 0 || rel.w <= 0.0 || rel.h <= 0.0
+            let safeRad = rad > 0.0 ? rad : 0.0
+            unsafe because "parentWindow is a live NSWindow; created views and child window are retained until hide()" {
+                let pool = objc_autoreleasePoolPush()
+                let pw = bitcast<c_void*>(parentWindow)
+                let frame = sendForRect(pw, sel_registerName(c"frame"))
+                let content = sendRectForRect(pw, sel_registerName(c"contentRectForFrameRect:"), frame)
+                var screen = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+                if !offscreen {
+                    let scr = sendMaybe(pw, sel_registerName(c"screen"))
+                        ?? sendMaybe(objc_getClass(c"NSScreen"), sel_registerName(c"mainScreen"))
+                    if scr is not null {
+                        let vf = sendForRect(scr, sel_registerName(c"visibleFrame"))
+                        screen = PlatformRect { x: vf.x, y: vf.y, w: vf.w, h: vf.h }
+                    }
+                }
+                let parentRect = PlatformRect { x: content.x, y: content.y, w: content.w, h: content.h }
+                let target = popoverScreenRect(rel, from: parentRect, to: screen, offscreen: offscreen)
+                let rect = CGRect { x: target.x, y: target.y, w: target.w, h: target.h }
+                let local = CGRect { x: 0.0, y: 0.0, w: target.w, h: target.h }
+                if !open || window == 0 {
+                    let cls = bitcast<c_void*>(windowClass(offscreen: offscreen))
+                    let raw = send0(cls, sel_registerName(c"alloc"))
+                    let win = sendInit(raw, sel_registerName(c"initWithContentRect:styleMask:backing:defer:"),
+                                       rect, style: c_ulong(0), backing: c_ulong(backingBuffered), lazily: false)
+                    callBool(win, sel_registerName(c"setOpaque:"), flag: false)
+                    let clearColor = send0(objc_getClass(c"NSColor"), sel_registerName(c"clearColor"))
+                    callObj(win, sel_registerName(c"setBackgroundColor:"), clearColor)
+                    callBool(win, sel_registerName(c"setHasShadow:"), flag: true)
+                    callBool(win, sel_registerName(c"setReleasedWhenClosed:"), flag: false)
+                    callBool(win, sel_registerName(c"setAcceptsMouseMovedEvents:"), flag: true)
+                    if offscreen {
+                        callLong(win, sel_registerName(c"setCollectionBehavior:"), c_long(behaviorAllSpaces))
+                    }
+                    let effect = sendRect(send0(objc_getClass(c"NSVisualEffectView"), sel_registerName(c"alloc")),
+                                          sel_registerName(c"initWithFrame:"), local)
+                    callLong(effect, sel_registerName(c"setMaterial:"), c_long(materialCode(mat)))
+                    callLong(effect, sel_registerName(c"setBlendingMode:"), c_long(popoverBlendBehind))
+                    callLong(effect, sel_registerName(c"setState:"), c_long(popoverEffectActive))
+                    callBool(effect, sel_registerName(c"setWantsLayer:"), flag: true)
+                    callLong(effect, sel_registerName(c"setAutoresizingMask:"), c_long(popoverResizeMask))
+                    if let el = sendMaybe(effect, sel_registerName(c"layer")) {
+                        callDouble(el, sel_registerName(c"setCornerRadius:"), c_double(safeRad))
+                        callBool(el, sel_registerName(c"setMasksToBounds:"), flag: safeRad > 0.0)
+                    }
+                    let ov = sendRect(send0(objc_getClass(c"NSView"), sel_registerName(c"alloc")),
+                                      sel_registerName(c"initWithFrame:"), local)
+                    callBool(ov, sel_registerName(c"setWantsLayer:"), flag: true)
+                    callLong(ov, sel_registerName(c"setAutoresizingMask:"), c_long(popoverResizeMask))
+                    if let ol = sendMaybe(ov, sel_registerName(c"layer")) {
+                        callDouble(ol, sel_registerName(c"setCornerRadius:"), c_double(safeRad))
+                        callBool(ol, sel_registerName(c"setMasksToBounds:"), flag: safeRad > 0.0)
+                        callObj(ol, sel_registerName(c"setContentsGravity:"), kCAGravityTopLeft)
+                    }
+                    callObj(effect, sel_registerName(c"addSubview:"), ov)
+                    callObj(win, sel_registerName(c"setContentView:"), effect)
+                    callChild(pw, sel_registerName(c"addChildWindow:ordered:"), win, c_long(popoverWindowAbove))
+                    window = bitcast<i64>(win)
+                    parent = parentWindow
+                    effectView = bitcast<i64>(effect)
+                    overlayView = bitcast<i64>(ov)
+                    open = true
+                } else {
+                    let win = bitcast<c_void*>(window)
+                    callRectBool(win, sel_registerName(c"setFrame:display:"), rect, flag: false)
+                    if mat != material && effectView != 0 {
+                        callLong(bitcast<c_void*>(effectView), sel_registerName(c"setMaterial:"),
+                                 c_long(materialCode(mat)))
+                    }
+                    if safeRad != radius {
+                        if effectView != 0 {
+                            if let el = sendMaybe(bitcast<c_void*>(effectView), sel_registerName(c"layer")) {
+                                callDouble(el, sel_registerName(c"setCornerRadius:"), c_double(safeRad))
+                                callBool(el, sel_registerName(c"setMasksToBounds:"), flag: safeRad > 0.0)
+                            }
+                        }
+                        if overlayView != 0 {
+                            if let ol = sendMaybe(bitcast<c_void*>(overlayView), sel_registerName(c"layer")) {
+                                callDouble(ol, sel_registerName(c"setCornerRadius:"), c_double(safeRad))
+                                callBool(ol, sel_registerName(c"setMasksToBounds:"), flag: safeRad > 0.0)
+                            }
+                        }
+                    }
+                }
+                objc_autoreleasePoolPop(pool)
+            }
+            relX = rel.x
+            relY = rel.y
+            w = rel.w
+            h = rel.h
+            material = mat
+            radius = safeRad
+        }
+    }
+
+    /// Detaches, hides, and releases the child NSWindow, views and backing surfaces so idle memory footprint is zero.
+    void hide(ref this) uses alloc {
+        comptime if Target.os is .macos {
+            return if !open && window == 0
+            surfaces.release()
+            unsafe because "window, effectView and overlayView are owned (+1) by this ChildPopover" {
+                let pool = objc_autoreleasePoolPush()
+                if window != 0 {
+                    let win = bitcast<c_void*>(window)
+                    if parent != 0 {
+                        callObj(bitcast<c_void*>(parent), sel_registerName(c"removeChildWindow:"), win)
+                    }
+                    callObj(win, sel_registerName(c"orderOut:"), null)
+                    call0(win, sel_registerName(c"close"))
+                    CFRelease(win)
+                }
+                if overlayView != 0 {
+                    CFRelease(bitcast<c_void*>(overlayView))
+                }
+                if effectView != 0 {
+                    CFRelease(bitcast<c_void*>(effectView))
+                }
+                objc_autoreleasePoolPop(pool)
+            }
+            window = 0
+            parent = 0
+            effectView = 0
+            overlayView = 0
+            open = false
+            relX = 0.0
+            relY = 0.0
+            w = 0.0
+            h = 0.0
+        }
+    }
+
+    /// Begins drawing into the popover's bitmap surface and clears it to transparent; returns the CGContext handle (0 on failure).
+    i64 beginDraw(ref this, f64 dw, by f64 dh, at f64 sc) uses alloc {
+        comptime if Target.os is .macos {
+            return 0 if !open || window == 0 || overlayView == 0 || dw <= 0.0 || dh <= 0.0
+            let s = sc > 0.0 ? sc : 1.0
+            let pw = i64(dw * s + 0.5)
+            let ph = i64(dh * s + 0.5)
+            return 0 if pw <= 0 || ph <= 0
+            let g = surfaces.begin(pw, by: ph, at: s, for: dh, keeping: false)
+            return 0 if g == 0
+            unsafe because "g is the live bitmap context returned by surfaces.begin" {
+                CGContextClearRect(bitcast<c_void*>(g), CGRect { x: 0.0, y: 0.0, w: dw, h: dh })
+            }
+            return g
+        } else {
+            return 0
+        }
+    }
+
+    /// Commits the popover's drawn surface to its overlay layer.
+    void present(ref this, f64 sc) {
+        comptime if Target.os is .macos {
+            return if !open || overlayView == 0
+            let shown = surfaces.end()
+            return if shown == 0
+            unsafe because "overlayView is a live NSView owned here; shown is a live IOSurface" {
+                let pool = objc_autoreleasePoolPush()
+                if let layer = sendMaybe(bitcast<c_void*>(overlayView), sel_registerName(c"layer")) {
+                    let s = sc > 0.0 ? sc : 1.0
+                    callDouble(layer, sel_registerName(c"setContentsScale:"), c_double(s))
+                    callObj(layer, sel_registerName(c"setContents:"), bitcast<c_void*>(shown))
+                }
+                objc_autoreleasePoolPop(pool)
+            }
+        }
+    }
+}

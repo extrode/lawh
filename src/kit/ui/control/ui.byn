@@ -382,6 +382,11 @@ public struct Ui {
     /// The overlay layer (`overlay.byn`), made by the first `overlay`, and the open overlays in layer order, bottom first.
     NodeId? layer = null
     List<UiOverlay> overlays = List<UiOverlay>()
+    /// Borderless child-window popover state (spec 024 R5): tracks open->closed transitions so idle frames do 0 work.
+    bool popoverShown = false
+    Rect popoverBox = Rect { x: 0, y: 0, w: 0, h: 0 }
+    PlatformMaterial popoverMaterial = .popover
+    f64 popoverRadius = 0.0
     /// The open menu's type-ahead prefix and when its last letter came, ms (`menuKey`).
     string menuFind = ""
     i64 menuFindAt = 0
@@ -4712,16 +4717,33 @@ public struct Ui {
         return restyled
     }
 
+    /// Whether overlay `o` is hosted in a borderless child NSWindow when `p.showsPopovers()` is true (spec 024 R5):
+    /// `popover`, `menu.popup-list` (`o.own`), or `.date-popup`.
+    bool isPopoverHosted(UiOverlay o) {
+        return true if o.kind == .popover || o.own
+        return table.hasClass(o.id, for: Symbol.intern("date-popup")) catch false
+    }
+
+    /// Index in `overlays` of the topmost popover-hosted overlay, or -1 when none.
+    i64 topPopoverOverlay() {
+        var i = overlays.length - 1
+        while i >= 0 {
+            return i if isPopoverHosted(overlays[i])
+            i -= 1
+        }
+        return -1
+    }
+
     /// Brings the overlay layer and every overlay up to the window and their anchors (`uiOverlayPlace`); true when that
     /// set a layout style, so the layout runs again. The layer takes the window's base direction (spec 012 R9), so an
     /// overlay's content runs as the window's does. Allocates nothing when nothing changed.
-    bool placeOverlays(ref this) uses alloc {
+    bool placeOverlays(ref this, bool popovers = false) uses alloc {
         let l = layer ?? return false
         return false unless table.contains(l)
         var restyled = placeLayer()
         for k in 0..overlays.length {
             continue if overlays[k].own
-            restyled = placeOverlay(k, to: l) || restyled
+            restyled = placeOverlay(k, to: l, popovers: popovers) || restyled
             restyled = placeScrim(overlays[k].scrim) || restyled
         }
         return restyled
@@ -4776,7 +4798,7 @@ public struct Ui {
     }
 
     /// Places overlay `k` in layer `l`; true when that set a layout style.
-    bool placeOverlay(ref this, i64 k, to NodeId l) uses alloc {
+    bool placeOverlay(ref this, i64 k, to NodeId l, bool popovers = false) uses alloc {
         let id = overlays[k].id
         let f = pipeline.layout.factor
         let window = Rect { x: 0, y: 0, w: i32(width * f), h: i32(height * f) }
@@ -4785,11 +4807,13 @@ public struct Ui {
         // A sheet starts below the title bar.
         let top = overlays[k].placement == .sheet ? overlays[k].top + titleHeight : overlays[k].top
         let sheet = overlays[k].placement == .sheet
+        let hosted = popovers && isPopoverHosted(overlays[k]) && !sheet && overlays[k].placement != .top
         if sheet || overlays[k].placement == .top {
             at = uiOverlayPlaceTop(box(id), through: window, by: i32(top * f + 0.5))
         } else if let r = overlays[k].area {
             let area = Rect { x: i32(r.x * f + 0.5), y: i32(r.y * f + 0.5), w: i32(r.w * f + 0.5), h: i32(r.h * f + 0.5) }
-            at = uiOverlayPlaceAt(area, for: box(id), through: window, rtl: rtlAt(overlays[k].kind == .menu ? id : l))
+            at = hosted ? uiOverlayPlaceAtUnclamped(area, for: box(id), rtl: rtlAt(overlays[k].kind == .menu ? id : l))
+                        : uiOverlayPlaceAt(area, for: box(id), through: window, rtl: rtlAt(overlays[k].kind == .menu ? id : l))
         } else if let item = overlays[k].opener {
             // Beside the parent menu's box, not the item's; the first items' tops level with the item's.
             let menu = box(overlays[k - 1].id)
@@ -4797,10 +4821,13 @@ public struct Ui {
             let first = table.firstChild(id) catch null
             let inset = first is null ? 0 : box(first ?? id).y - own.y + i32(overlays[k].laid * f + 0.5)
             let area = Rect { x: menu.x, y: box(item).y - inset, w: menu.w, h: menu.h }
-            at = uiOverlayPlace(area, for: own, through: window, beside: true, centred: false, rtl: rtlAt(overlays[k - 1].id))
+            at = hosted ? uiOverlayPlaceUnclamped(area, for: own, through: window, beside: true, centred: false, rtl: rtlAt(overlays[k - 1].id))
+                        : uiOverlayPlace(area, for: own, through: window, beside: true, centred: false, rtl: rtlAt(overlays[k - 1].id))
         } else {
-            at = uiOverlayPlace(box(a), for: box(id), through: window, beside: overlays[k].beside, centred: a == table.root,
-                                rtl: rtlAt(overlays[k].kind == .menu ? id : l))
+            at = hosted ? uiOverlayPlaceUnclamped(box(a), for: box(id), through: window, beside: overlays[k].beside, centred: a == table.root,
+                                                  rtl: rtlAt(overlays[k].kind == .menu ? id : l))
+                        : uiOverlayPlace(box(a), for: box(id), through: window, beside: overlays[k].beside, centred: a == table.root,
+                                         rtl: rtlAt(overlays[k].kind == .menu ? id : l))
         }
         let origin = box(l)
         let x = layerStart(at, from: origin)
@@ -4812,7 +4839,7 @@ public struct Ui {
         }
         let y = Length.points(yPts)
         let wide = width - 2.0 * uiOverlayTopPoints
-        let mw = Length.points(sheet && wide > 0.0 ? wide : width)
+        let mw = hosted ? Length.auto() : Length.points(sheet && wide > 0.0 ? wide : width)
         // A modal that can scroll keeps clear of the window's edges, and of what is above its top when placed there. One
         // that cannot keeps the whole window: it moves up rather than being cut.
         var room = height
@@ -4820,11 +4847,11 @@ public struct Ui {
             room -= (sheet || overlays[k].placement == .top ? top : uiOverlayTopPoints) + uiOverlayTopPoints
             room = room < 0.0 ? 0.0 : room
         }
-        if (overlays[k].kind == .menu || (overlays[k].kind == .popover && scrollsIn(id))) && overlays[k].area is null && overlays[k].opener is null && !overlays[k].beside && a != table.root {
+        if !hosted && (overlays[k].kind == .menu || (overlays[k].kind == .popover && scrollsIn(id))) && overlays[k].area is null && overlays[k].opener is null && !overlays[k].beside && a != table.root {
             let r = box(a)
             room = uiMenuRoom(f64(r.y) / f, by: f64(r.y + r.h) / f, through: height)
         }
-        let mh = Length.points(room)
+        let mh = hosted ? Length.auto() : Length.points(room)
         var s = pipeline.layout.style(id)
         if s.position == .absolute && s.inset.inlineStart == x && s.inset.blockStart == y && s.maxInlineSize == mw
            && s.maxBlockSize == mh {
@@ -7637,9 +7664,10 @@ public struct Ui {
             let _ = sizeArea(k)
         }
         uiSubmenuEnter(ref this)
+        let hostsPopovers = p.showsPopovers()
         if popup.id is not null {
             let _ = placeLayer()
-            let _ = uiPopupSync(ref this)
+            let _ = uiPopupSync(ref this, unclamped: hostsPopovers)
         }
         syncMenuDirections()
         syncMaterials(shown: p.showsMaterials()) if materials.length > 0
@@ -7703,17 +7731,17 @@ public struct Ui {
         var round = 0
         while round < 3 {
             let ringed = placeRing()
-            let placed = placeOverlays()
+            let placed = placeOverlays(popovers: hostsPopovers)
             let hinted = placeHints()
             let scrolls = !placed && overlays.length > 0 && uiMenuScrollSync(ref this)
-            let popped = popup.id is not null && uiPopupSync(ref this)
+            let popped = popup.id is not null && uiPopupSync(ref this, unclamped: hostsPopovers)
             if !ringed && !placed && !hinted && !scrolls && !popped {
                 break unless menuWheeled
                 menuWheeled = false
                 hover(at: menuAtX, by: menuAtY, to: ref p)
                 uiMenuHover(ref this, at: menuAtX, by: menuAtY, to: ref p) if overlays.length > 0
                 if popup.id is not null {
-                    let _ = uiPopupSync(ref this)
+                    let _ = uiPopupSync(ref this, unclamped: hostsPopovers)
                 }
             }
             lay(at: w, by: h)
@@ -7768,6 +7796,20 @@ public struct Ui {
         placePictures()
         clearMaterials(shown: p.showsMaterials()) if materials.length > 0
         applyAnimations()
+        let hostsPopovers = p.showsPopovers()
+        var NodeId? popId = null
+        var i64 popIdx = -1
+        if hostsPopovers {
+            let idx = topPopoverOverlay()
+            if idx >= 0 {
+                let b = box(overlays[idx].id)
+                if !b.isEmpty && b.w > 0 && b.h > 0 {
+                    popIdx = idx
+                    popId = overlays[idx].id
+                }
+            }
+        }
+        pipeline.renderer.setDetached(ref table, to: popId)
         let f = pipeline.record(ref table, at: w, by: h, for: clear)
         rendered = true
         tellMaterials(to: ref p)
@@ -7781,6 +7823,40 @@ public struct Ui {
         budget.begin("frame", at: .commit)
         presenter.present(f, from: pipeline.renderer.chunks.span, by: measurer.fontTable.handles.span, to: ref p,
                           store: pipeline.renderer.store)
+        if let pid = popId {
+            let b = box(pid)
+            let scale = pipeline.layout.factor
+            let px = f64(b.x) / scale
+            let py = f64(b.y) / scale
+            let pw = f64(b.w) / scale
+            let ph = f64(b.h) / scale
+            let mat = overlays[popIdx].own ? PlatformMaterial.menu : PlatformMaterial.popover
+            var rad = 0.0
+            let ps = i64(pid.slot)
+            if ps < pipeline.renderer.chunks.length {
+                if let bx = pipeline.renderer.chunks[ps].box {
+                    rad = f64(bx.radius) / scale
+                }
+            }
+            let moved = !popoverShown || !(b == popoverBox) || mat != popoverMaterial || rad != popoverRadius
+            if moved || pipeline.renderer.detachedDirty {
+                p.showPopover(PlatformRect { x: px, y: py, w: pw, h: ph }, as: mat, at: rad) if moved
+                if p.beginPopoverDraw(pw, by: ph, at: scale) {
+                    let popOrder = pipeline.renderer.detachedOrder(ref table, from: pipeline.layout.paintOrder)
+                    presenter.presentPopover(popOrder.span, at: b, from: pipeline.renderer.chunks.span,
+                                             by: measurer.fontTable.handles.span, to: ref p, store: pipeline.renderer.store)
+                }
+                pipeline.renderer.detachedDirty = false
+                popoverShown = true
+                popoverBox = b
+                popoverMaterial = mat
+                popoverRadius = rad
+            }
+        } else if popoverShown {
+            p.hidePopover()
+            popoverShown = false
+            popoverBox = Rect { x: 0, y: 0, w: 0, h: 0 }
+        }
         if p.checksFrames() {
             let ran = budget.pause()
             checkFrame(f, to: ref p)
