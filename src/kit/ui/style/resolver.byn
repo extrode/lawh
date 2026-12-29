@@ -34,6 +34,31 @@ u64 accentBit() => u64(1) << 63
 
 u64 platformBit() => u64(1) << 62
 
+/// Non-breakpoint `@media` guard bit for fast gate rejection in `resolveOne`.
+u32 mediaBit(Guard g) {
+    switch g.kind {
+        case .dark: return u32(1)
+        case .light: return u32(2)
+        case .reducedMotion: return u32(4)
+        case .noMotion: return u32(8)
+        case .contrast: return u32(16)
+        case .macos: return u32(32)
+        case .accent: return g.index >= 0 && g.index < 26 ? u32(1) << (6 + i64(g.index)) : 0
+        case .breakpoint: return 0
+    }
+}
+
+/// Active non-breakpoint `@media` guards for `now`.
+u32 mediaWord(by Conditions now) {
+    var u32 w = 0
+    w |= now.dark ? u32(1) : u32(2)
+    w |= now.reducedMotion ? u32(4) : u32(8)
+    w |= u32(16) if now.contrast
+    w |= u32(32) if now.macos
+    w |= u32(1) << (6 + i64(now.accent.ordinal))
+    return w
+}
+
 bool guardHolds(Guard g, by Conditions now) {
     switch g.kind {
         case .dark: return now.dark
@@ -187,11 +212,68 @@ bool matcherMatches(ref Table t, for NodeId id, at Matcher m, from ref Positions
     return stepsMatch(ref t, for: id, at: m.steps, by: 0, from: ref p)
 }
 
-/// What `compoundMatches` asks first of a rule's subject. A rule and its compound are large to pass, so the many rules of
-/// other states and parts of a control are turned away here, before either is read.
+bool symbolsEqual(ReadOnlySpan<Symbol> a, to ReadOnlySpan<Symbol> b) {
+    return false if a.length != b.length
+    var i64 i = 0
+    while i < a.length {
+        return false if a[i] != b[i]
+        i += 1
+    }
+    return true
+}
+
+bool rolesEqual(ReadOnlySpan<Role> a, to ReadOnlySpan<Role> b) {
+    return false if a.length != b.length
+    var i64 i = 0
+    while i < a.length {
+        return false if a[i] != b[i]
+        i += 1
+    }
+    return true
+}
+
+bool structsEqual(ReadOnlySpan<StructTest> a, to ReadOnlySpan<StructTest> b) {
+    return false if a.length != b.length
+    var i64 i = 0
+    while i < a.length {
+        return false if a[i].kind != b[i].kind || a[i].a != b[i].a || a[i].b != b[i].b || a[i].negated != b[i].negated
+        i += 1
+    }
+    return true
+}
+
+bool compoundEqual(Compound a, to Compound b) {
+    return false if a.role != b.role || a.hasId != b.hasId || a.id != b.id
+    return false if a.flags != b.flags || a.notFlags != b.notFlags || a.part != b.part
+    return false unless symbolsEqual(a.classes.span, to: b.classes.span)
+    return false unless symbolsEqual(a.notClasses.span, to: b.notClasses.span)
+    return false unless rolesEqual(a.notRoles.span, to: b.notRoles.span)
+    return false unless symbolsEqual(a.notIds.span, to: b.notIds.span)
+    return structsEqual(a.structural.span, to: b.structural.span)
+}
+
+bool matcherEqual(Matcher a, to Matcher b) {
+    return false if a.steps.length != b.steps.length
+    return false unless compoundEqual(a.subject, to: b.subject)
+    var i64 i = 0
+    while i < a.steps.length {
+        return false if a.steps[i].relation != b.steps[i].relation
+        return false unless compoundEqual(a.steps[i].compound, to: b.steps[i].compound)
+        i += 1
+    }
+    return true
+}
+
+/// What `compoundMatches` and `applied` ask first of a rule. A rule and its compound are large to pass, so the many
+/// rules of other states, parts and `@media` variants of a control are turned away here, before either is read.
+/// Consecutive rules with the exact same `Matcher` form a run (`runLen > 0` on the first, `0` on continuations);
+/// only the first rule of each run is placed in `RuleIndex` buckets so the selector is tested once for the whole run.
 struct RuleGate {
     u32 flags
     u32 notFlags
+    u32 mediaNeed
+    u64 guardMask
+    i32 runLen
     string part
 }
 
@@ -214,16 +296,33 @@ struct RuleIndex {
             x.byRole.append(-1)
         }
         var i32 i = 0
+        var i32 runHead = -1
         for rule in sheet.rules {
-            x.place(i, by: rule.matcher.subject)
+            if runHead >= 0 && matcherEqual(sheet.rules[i64(runHead)].matcher, to: rule.matcher) {
+                x.appendGate(by: rule.matcher.subject, with: rule.guards.span, as: 0)
+                x.gates[i64(runHead)].runLen += 1
+            } else {
+                runHead = i
+                x.place(i, by: rule.matcher.subject, with: rule.guards.span)
+            }
             i += 1
         }
         return move x
     }
 
+    void appendGate(ref this, by Compound k, with ReadOnlySpan<Guard> guards, as i32 runLen) uses alloc {
+        var u32 mediaNeed = 0
+        var u64 guardMask = 0
+        for g in guards {
+            mediaNeed |= mediaBit(g)
+            guardMask |= guardBit(g)
+        }
+        gates.append(RuleGate { flags: k.flags, notFlags: k.notFlags, mediaNeed: mediaNeed, guardMask: guardMask, runLen: runLen, part: k.part })
+    }
+
     /// Puts rule `i`, the next one of the sheet, in the bucket of its subject `k`'s key, and keeps its gate.
-    void place(ref this, i32 i, by Compound k) uses alloc {
-        gates.append(RuleGate { flags: k.flags, notFlags: k.notFlags, part: k.part })
+    void place(ref this, i32 i, by Compound k, with ReadOnlySpan<Guard> guards) uses alloc {
+        appendGate(by: k, with: guards, as: 1)
         if k.hasId {
             let b = byId.tryGet(at: k.id.text) ?? fresh()
             byId[k.id.text] = b
@@ -281,6 +380,12 @@ struct RuleIndex {
     /// Adds `bucket` to `found`, both ascending, keeping it so: a merge from the end, in place. Buckets fill in sheet
     /// order, so no sort is needed.
     static void merge(ref List<i32> found, from List<i32> bucket) uses alloc {
+        if found.length == 0 {
+            for r in bucket {
+                found.append(r)
+            }
+            return
+        }
         var i = found.length - 1
         var j = bucket.length - 1
         for r in bucket {
@@ -315,10 +420,37 @@ Resolved resolveOne(ref Table t, for NodeId id, at Sheet sheet, by Conditions no
     var u64 mask = 0
     let state = t.stateWord(id) catch 0
     let part = t.part(id) catch ""
+    let media = mediaWord(by: now)
     for ri in candidates {
-        let g = gates[i64(ri)]
-        continue if (state & g.flags) != g.flags || (state & g.notFlags) != 0 || (g.part.length > 0 && g.part != part)
-        mask |= applied(ref t, for: id, at: sheet.rules[i64(ri)], by: now, to: ref c, from: ref p, into: ref look, with: bits, through: palette)
+        let head = gates[i64(ri)]
+        continue if (state & head.flags) != head.flags || (state & head.notFlags) != 0 || (head.part.length > 0 && head.part != part)
+        if head.runLen == 1 {
+            if (head.mediaNeed & 32) != 0 && !now.macos {
+                mask |= platformBit()
+                continue
+            }
+            continue if (media & head.mediaNeed) != head.mediaNeed && (mask & head.guardMask) == head.guardMask
+            mask |= applied(ref t, for: id, at: sheet.rules[i64(ri)], by: now, to: ref c, from: ref p, into: ref look, with: bits, through: palette)
+            continue
+        }
+        continue unless matcherMatches(ref t, for: id, at: sheet.rules[i64(ri)].matcher, from: ref p)
+        var i64 k = i64(ri)
+        let end = k + i64(head.runLen)
+        while k < end {
+            let g = gates[k]
+            if (g.mediaNeed & 32) != 0 && !now.macos {
+                mask |= platformBit()
+                k += 1
+                continue
+            }
+            if (media & g.mediaNeed) != g.mediaNeed {
+                mask |= g.guardMask
+                k += 1
+                continue
+            }
+            mask |= appliedMatched(ref t, for: id, at: sheet.rules[k], by: now, to: ref c, into: ref look, with: bits, through: palette)
+            k += 1
+        }
     }
     look.hold(ref t, for: id, to: ref c) if bits != 0
     c.layout.direction = c.text.direction == .rtl ? Direction.rtl : Direction.ltr
@@ -331,6 +463,12 @@ Resolved resolveOne(ref Table t, for NodeId id, at Sheet sheet, by Conditions no
 u64 applied(ref Table t, for NodeId id, at StyleRule rule, by Conditions now, to ref Computed c, from ref Positions p,
             into ref NativeLook look, with u8 bits, through AccentPalette palette) uses alloc {
     return 0 unless matcherMatches(ref t, for: id, at: rule.matcher, from: ref p)
+    return appliedMatched(ref t, for: id, at: rule, by: now, to: ref c, into: ref look, with: bits, through: palette)
+}
+
+/// Applies `rule` to `c` once its matcher is known to match `id`, checking its guards and recording their mask bits.
+u64 appliedMatched(ref Table t, for NodeId id, at StyleRule rule, by Conditions now, to ref Computed c,
+                   into ref NativeLook look, with u8 bits, through AccentPalette palette) uses alloc {
     var u64 mask = 0
     var holds = true
     for g in rule.guards {
