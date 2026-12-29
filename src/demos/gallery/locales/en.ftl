@@ -218,3 +218,12 @@ due-name = Due date
 
 # Name of a time field: when an alarm rings. Not drawn; one to three words.
 alarm-name = Alarm
+
+# Accessibility name of a popup button for choosing a size. Not drawn; one or two words.
+size-name = Size
+# Popup item: the small size. Up to 12 characters.
+size-small = Small
+# Popup item: the medium size. Up to 12 characters.
+size-medium = Medium
+# Popup item: the large size. Up to 12 characters.
+size-large = Large

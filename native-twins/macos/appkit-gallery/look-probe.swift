@@ -36,17 +36,16 @@ private func descendants(_ view: NSView) -> [NSView] {
 }
 
 func runLookProbe(_ args: [String]) -> Never {
-    guard args.count == 5, ["light", "dark"].contains(args[2]), ["ltr", "rtl"].contains(args[3]) else {
-        die("--look-probe takes control state light|dark ltr|rtl output.png")
+    guard args.count == 5, let appearance = twinAppearance(args[2]), ["ltr", "rtl"].contains(args[3]) else {
+        die("--look-probe takes control state light|dark|hc-light|hc-dark ltr|rtl output.png")
     }
-    let (id, state, theme, direction, path) = (args[0], args[1], args[2], args[3], args[4])
+    let (id, state, _, direction, path) = (args[0], args[1], args[2], args[3], args[4])
     let rtl = direction == "rtl"
     var options = TwinOptions()
     options.locale = rtl ? "ar" : "en"
     UserDefaults.standard.register(defaults: ["NSForceRightToLeftWritingDirection": rtl])
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
-    let appearance = NSAppearance(named: theme == "dark" ? .darkAqua : .aqua)!
     app.appearance = appearance
     let gallery = Gallery(Catalog(options))
     let page = gallery.build()
@@ -66,10 +65,11 @@ func runLookProbe(_ args: [String]) -> Never {
     let heights: [String: CGFloat] = ["sample-label": 32, "list": 408, "split": 120, "scroll-bar": 80]
     let width = widths[id] ?? min(396, max(16, fitted.width))
     let height = heights[id] ?? min(192, max(16, fitted.height))
-    let inset: CGFloat = id == "field-window" ? 0 : 12
+    let inset: CGFloat = id == "field-window" ? 0 : id == "popup-size" ? 40 : 12
+    let topInset: CGFloat = id == "field-window" ? 0 : 12
     view.translatesAutoresizingMaskIntoConstraints = true
     plate.addSubview(view)
-    view.frame = NSRect(x: rtl ? plate.bounds.width - width - inset : inset, y: inset, width: width, height: height)
+    view.frame = NSRect(x: rtl ? plate.bounds.width - width - inset : inset, y: topInset, width: width, height: height)
     // A lookup can be a composite (e.g. field + stepper); set each actual NSControl, not its container.
     let views = descendants(view)
     let controls = views.compactMap { $0 as? NSControl }
@@ -88,7 +88,8 @@ func runLookProbe(_ args: [String]) -> Never {
     plate.layoutSubtreeIfNeeded()
     if state == "selected" {
         if id == "page", controls.count >= 2 { (controls[0] as? NSButton)?.state = .off; (controls[1] as? NSButton)?.state = .on }
-        if id != "more" { (view as? NSButton)?.state = .on }
+        if id != "more" && !(view is NSPopUpButton) { (view as? NSButton)?.state = .on }
+        if let popup = view as? NSPopUpButton, !popup.pullsDown { popup.selectItem(at: 1) }
         (view as? NSSegmentedControl)?.setSelected(true, forSegment: 1)
         (view as? NSTabView)?.selectTabViewItem(at: 1)
         if let day = view as? NSDatePicker, id == "day" { day.dateValue.addTimeInterval(86400) }

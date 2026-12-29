@@ -78,3 +78,7 @@ hidden-files = إظهار الملفات المخفية
 day-name = اليوم
 due-name = تاريخ الاستحقاق
 alarm-name = المنبه
+size-name = الحجم
+size-small = صغير
+size-medium = متوسط
+size-large = كبير

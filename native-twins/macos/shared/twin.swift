@@ -4,12 +4,15 @@
 //   --size WxH              the content size in points (default 900x640, the gallery's)
 //   --locale en|ar          the language; ar also lays out right to left (default en)
 //   --locales <dir>         the gallery's catalogs, <dir>/en.ftl and <dir>/ar.ftl (default src/demos/gallery/locales)
+//   --appearance <mode>     light|dark|hc-light|hc-dark (default: follow system)
+//   --inactive              render as an inactive (non-key) window
 //   --snapshot <png>        after the script (or the first frame), the content view drawn to <png>, then quit
 //   --ui-script a,b,…       steps, a subset of Lawh's --ui-script: tab, shift-tab, left, right, up, down, text:<hex>,
 //                           click:XxY, scroll:DXxDY@XxY, resize:WxH, wait:<ms>, close. Quits after the last step.
 //   --quit-after-frames N   quit once N frames were drawn (the first frame is 1)
 //   --log-events            print `live <w>x<h> <µs>` per size a live resize drew (the drag event to the frame drawn,
 //                           as Lawh's gallery prints), and `frame <n>` per frame
+// Set LAWH_OFFSCREEN=1 to run headless (.prohibited activation policy, no window ordering/activation).
 // Bad arguments exit 2 with a message on stderr.
 import AppKit
 
@@ -18,10 +21,23 @@ func die(_ s: String) -> Never {
     exit(2)
 }
 
+func twinAppearance(_ name: String) -> NSAppearance? {
+    switch name {
+    case "light": return NSAppearance(named: .aqua)
+    case "dark": return NSAppearance(named: .darkAqua)
+    case "hc-light": return NSAppearance(named: .accessibilityHighContrastAqua)
+    case "hc-dark": return NSAppearance(named: .accessibilityHighContrastDarkAqua)
+    default: return nil
+    }
+}
+
 struct TwinOptions {
     var width = 900.0, height = 640.0
     var locale = "en"
     var locales = "src/demos/gallery/locales"
+    var appearance = ""
+    var inactive = false
+    var offscreen = ProcessInfo.processInfo.environment["LAWH_OFFSCREEN"] == "1"
     var snapshot = ""
     var script: [String] = []
     var scripted = false
@@ -46,6 +62,10 @@ struct TwinOptions {
                 o.locale = value()
                 guard o.locale == "en" || o.locale == "ar" else { die("--locale takes en or ar") }
             case "--locales": o.locales = value()
+            case "--appearance":
+                o.appearance = value()
+                guard twinAppearance(o.appearance) != nil else { die("--appearance takes light|dark|hc-light|hc-dark") }
+            case "--inactive": o.inactive = true
             case "--snapshot": o.snapshot = value()
             case "--ui-script":
                 o.script = value().split(separator: ",").map(String.init); o.scripted = true
@@ -102,32 +122,56 @@ let kitWords: [String: [String: String]] = [
     "ar": ["undo": "تراجع", "cancel": "إلغاء"],
 ]
 
+final class TwinWindow: NSWindow {
+    var forcedKey: Bool?
+    override var isKeyWindow: Bool { forcedKey ?? super.isKeyWindow }
+    override var isMainWindow: Bool { forcedKey ?? super.isMainWindow }
+}
+
 /// The window and the scripted run. `make` builds the content view for the catalog; `status` sets the status text.
 final class TwinHost: NSObject, NSWindowDelegate {
     let o: TwinOptions
-    let window: NSWindow
+    let window: TwinWindow
     var frames = 0
     var steps: ArraySlice<String>
 
     init(_ o: TwinOptions, title: String, content: NSView) {
         self.o = o
         steps = o.script[...]
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: o.width, height: o.height),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window = TwinWindow(contentRect: NSRect(x: 0, y: 0, width: o.width, height: o.height),
+                            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: o.offscreen)
         super.init()
         window.title = title
         window.contentView = content
         window.delegate = self
         window.isReleasedWhenClosed = false
-        window.center()
+        if let appearance = twinAppearance(o.appearance) { window.appearance = appearance }
+        if o.inactive {
+            window.forcedKey = false
+        } else if o.offscreen {
+            window.forcedKey = true
+        }
+        if !o.offscreen { window.center() }
     }
 
     func run() {
         setvbuf(stdout, nil, _IOLBF, 0)
         let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
-        window.makeKeyAndOrderFront(nil)
-        app.activate(ignoringOtherApps: true)
+        if let appearance = twinAppearance(o.appearance) { app.appearance = appearance }
+        if o.offscreen {
+            app.setActivationPolicy(.prohibited)
+        } else {
+            app.setActivationPolicy(.regular)
+            if o.inactive {
+                window.orderFront(nil)
+            } else {
+                window.makeKeyAndOrderFront(nil)
+                app.activate(ignoringOtherApps: true)
+            }
+        }
+        if o.inactive {
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        }
         DispatchQueue.main.async { self.drew(); self.next() }
         app.run()
     }
@@ -160,10 +204,14 @@ final class TwinHost: NSObject, NSWindowDelegate {
 
     func snapshot(to path: String) {
         let v = window.contentView!
-        guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { die("cannot snapshot") }
-        v.cacheDisplay(in: v.bounds, to: rep)
-        guard let png = rep.representation(using: .png, properties: [:]) else { die("cannot encode \(path)") }
-        do { try png.write(to: URL(fileURLWithPath: path)) } catch { die("cannot write \(path)") }
+        v.layoutSubtreeIfNeeded()
+        let appearance = window.appearance ?? window.effectiveAppearance
+        appearance.performAsCurrentDrawingAppearance {
+            guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { die("cannot snapshot") }
+            v.cacheDisplay(in: v.bounds, to: rep)
+            guard let png = rep.representation(using: .png, properties: [:]) else { die("cannot encode \(path)") }
+            do { try png.write(to: URL(fileURLWithPath: path)) } catch { die("cannot write \(path)") }
+        }
     }
 
     /// Runs the next step, lets the run loop draw, and goes on; quits after the last (scripted or snapshot runs).
