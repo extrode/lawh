@@ -7,6 +7,7 @@ kind: invariant
 scope: src/kit/ui/
 proof: tests/laws-responsive.test.byn
 check: bash scripts/check-law.sh L031 && bash scripts/check-budget-fail.sh
+timeout: 900
 ---
 
 ## Statement
