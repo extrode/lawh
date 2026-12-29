@@ -16,13 +16,14 @@ from PIL import Image, ImageChops, ImageDraw
 
 PASSIVE = "heading sample-label icon-name image-name canvas-name progress spinner disk status-text pane-first pane-second"
 FIELDS = "field-name field-window field-free search-files area-notes font copies due alarm"
-BUTTONS = ("button-press checkbox-wrap toggle-preview theme style page panes documents zoom more hidden-files "
+BUTTONS = ("button-press checkbox-wrap toggle-preview theme style page panes popup-size documents zoom more hidden-files "
            "switch-english switch-arabic switch-pseudo-long switch-pseudo-rtl command-undo")
 COLLECTIONS = "list split grouped-grid icon-grid scroll-bar day"
 OVERLAYS = "open-menu open-tip open-dialog open-sheet open-popover"
 CONTROLS = (FIELDS + " " + BUTTONS + " " + COLLECTIONS + " " + OVERLAYS + " " + PASSIVE).split()
-SELECTABLE = "checkbox-wrap toggle-preview theme style page panes documents day list grouped-grid icon-grid more hidden-files".split()
-OPENABLE = (OVERLAYS + " font due").split()
+SELECTABLE = "checkbox-wrap toggle-preview theme style page panes popup-size documents day list grouped-grid icon-grid more hidden-files".split()
+OPENABLE = (OVERLAYS + " font due popup-size").split()
+ALL_THEMES = ("light", "dark", "hc-light", "hc-dark")
 
 
 def native_unavailable(control, state):
@@ -219,9 +220,19 @@ def state_errors(control, state, changed):
     return []
 
 
-def sheet(out, control, theme, direction, samples):
+def probe_diff(parity_probe, lawh_path, appkit_path):
+    run = subprocess.run([str(parity_probe), "diff", str(lawh_path), str(appkit_path)],
+                         text=True, capture_output=True, timeout=15)
+    match = re.search(r"mean=([0-9.]+)\s+over=([0-9.]+)", run.stdout)
+    if run.returncode or not match:
+        return None
+    return float(match.group(1)), float(match.group(2))
+
+
+def sheet(out, control, theme, direction, samples, diffs=None):
     """Keep actual-size renders, plus nearest-neighbor 2x views cropped to the control, including paint margins."""
     entries = []
+    sheet_diffs = []
     for state in states(control):
         case = Case(control, state, theme, direction)
         row = []
@@ -235,17 +246,30 @@ def sheet(out, control, theme, direction, samples):
             if state != "open" and not (control == "due" and state in {"pressed", "click-focus"}):
                 img = img.crop((max(0, l-20), max(0, t-20), min(img.width, r+20), min(img.height, b+20)))
             row.append(img.resize((img.width*2, img.height*2), Image.Resampling.NEAREST))
-        entries.append((state, row))
-    width = max(420, max(im.width for _, row in entries for im in row if im is not None))
-    heights = [max([im.height for im in row if im is not None] + [45]) for _, row in entries]
+        d = diffs.get(case) if diffs else None
+        if d is not None:
+            sheet_diffs.append(d)
+        entries.append((state, row, d))
+    width = max(420, max(im.width for _, row, _ in entries for im in row if im is not None))
+    heights = [max([im.height for im in row if im is not None] + [45]) for _, row, _ in entries]
     page = Image.new("RGB", (width*2+24, 31+sum(h+25 for h in heights)), "#25262c")
     draw = ImageDraw.Draw(page)
-    draw.text((8, 8), f"{control} / {theme} / {direction} - 2x pixel zoom", fill="white")
+    summary = None
+    header = f"{control} / {theme} / {direction} - 2x pixel zoom"
+    if sheet_diffs:
+        avg_mean = sum(m for m, _ in sheet_diffs) / len(sheet_diffs)
+        avg_over = sum(o for _, o in sheet_diffs) / len(sheet_diffs)
+        summary = (avg_mean, avg_over)
+        header += f"  [diff mean={avg_mean:.2f}% over={avg_over:.2f}%]"
+    draw.text((8, 8), header, fill="white")
     y = 30
-    for (state, row), height in zip(entries, heights):
+    for (state, row, d), height in zip(entries, heights):
         for i, (backend, im) in enumerate(zip(("Lawh", "AppKit"), row)):
             x = 8+i*(width+8)
-            draw.text((x, y), f"{backend}  {state}", fill="white")
+            label = f"{backend}  {state}"
+            if backend == "AppKit" and d is not None:
+                label += f"  (mean={d[0]:.2f}% over={d[1]:.2f}%)"
+            draw.text((x, y), label, fill="white")
             if im is not None:
                 page.paste(im, (x, y+17))
             else:
@@ -254,17 +278,17 @@ def sheet(out, control, theme, direction, samples):
         y += height+25
     name = f"{control}-{theme}-{direction}.png"
     page.save(out / "sheets" / name)
-    return name
+    return name, summary
 
 
-def run(out, controls):
+def run(out, controls, themes=ALL_THEMES, parity_probe=None):
     for directory in ("lawh", "appkit", "sheets"):
         (out / directory).mkdir(exist_ok=True)
-    modes = list(product(("light", "dark"), ("ltr", "rtl")))
+    modes = list(product(themes, ("ltr", "rtl")))
     cases = [Case(control, state, *mode) for control, mode in product(controls, modes) for state in states(control)]
     tasks = [(case, backend) for case in cases for backend in ("lawh", "appkit")
              if backend != "appkit" or not native_unavailable(case.control, case.state)]
-    failures, observations, samples = [], [], {}
+    failures, observations, samples, diffs = [], [], {}, {}
     with ThreadPoolExecutor(max_workers=4) as pool:
         work = [(case, backend, pool.submit(render, out, case, backend)) for case, backend in tasks]
         for case, backend, future in work:
@@ -272,6 +296,20 @@ def run(out, controls):
                 samples[case, backend] = future.result()
             except (ValueError, subprocess.TimeoutExpired) as e:
                 failures.append(str(e))
+        if parity_probe is not None:
+            diff_work = []
+            for case in cases:
+                law = samples.get((case, "lawh"))
+                native = samples.get((case, "appkit"))
+                if law and native:
+                    diff_work.append((case, pool.submit(probe_diff, parity_probe, law.path, native.path)))
+            for case, future in diff_work:
+                try:
+                    result = future.result()
+                    if result is not None:
+                        diffs[case] = result
+                except subprocess.TimeoutExpired:
+                    pass
     for case in cases:
         control, state, theme, direction = case.control, case.state, case.theme, case.direction
         law = samples.get((case, "lawh"))
@@ -300,13 +338,22 @@ def run(out, controls):
     pages = []
     for control, (theme, direction) in product(controls, modes):
         if any(k.control == control and k.theme == theme and k.direction == direction for k, _ in samples):
-            pages.append(sheet(out, control, theme, direction, samples))
+            pages.append(sheet(out, control, theme, direction, samples, diffs))
     (out / "states.tsv").write_text("case\tlawh changed pixels\tappkit changed pixels\n" + "\n".join(observations) + "\n")
+    diff_link = ""
+    if parity_probe is not None:
+        diff_lines = [f"{case.slug}\t{diffs[case][0]:.2f}\t{diffs[case][1]:.2f}" for case in cases if case in diffs]
+        (out / "parity-diff.tsv").write_text("case\tmean_pct\tover_pct\n" + "\n".join(diff_lines) + "\n")
+        diff_link = ' / <a href="parity-diff.tsv">Parity diff</a>'
     (out / "checks.txt").write_text("\n".join(failures) + ("\n" if failures else "All pixel checks passed.\n"))
-    entries = "\n".join(f'<li><a href="sheets/{p}">{escape(p)}</a></li>' for p in pages)
+    items = []
+    for p, summary in pages:
+        extra = f" (diff mean={summary[0]:.2f}% over={summary[1]:.2f}%)" if summary is not None else ""
+        items.append(f'<li><a href="sheets/{p}">{escape(p)}</a>{escape(extra)}</li>')
+    entries = "\n".join(items)
     (out / "index.html").write_text(f'<!doctype html>\n<meta charset="utf-8"><title>macOS look matrix</title>\n'
                                     f'<h1>macOS look matrix</h1><p><a href="checks.txt">Checks</a> / '
-                                    f'<a href="states.tsv">State differences</a></p><ul>{entries}</ul>\n')
+                                    f'<a href="states.tsv">State differences</a>{diff_link}</p><ul>{entries}</ul>\n')
     print(f"{len(samples)}/{len(tasks)} captures; {len(pages)} sheets; {len(failures)} failures: {out / 'index.html'}")
     for failure in failures[:25]:
         print(failure)
@@ -317,16 +364,21 @@ def self_test():
     size = (220, 120)
     box = (30, 30, 190, 90)
 
-    def shape(w, offset=0, radius=12, shift=0):
+    def shape(w, offset=0, radius=12, shift=0, bg="white", ring="#80a7ff", fill="#f4f4f4"):
         l, t, r, b = box
-        plate = Image.new("RGB", size, "white")
+        plate = Image.new("RGB", size, bg)
         ImageDraw.Draw(plate).rounded_rectangle((l-w+shift, t-w+offset, r+w-1+shift, b+w-1+offset),
-                                                radius+w, fill="#80a7ff")
-        ImageDraw.Draw(plate).rounded_rectangle((l, t, r-1, b-1), 12, fill="#f4f4f4")
+                                                radius+w, fill=ring)
+        ImageDraw.Draw(plate).rounded_rectangle((l, t, r-1, b-1), 12, fill=fill)
         return plate
 
     rest, focused = shape(0), shape(6)
     assert not ring_errors(rest, focused, box), ring_errors(rest, focused, box)
+    # High-contrast solid accent rings (hc-light #0a2fa8 on white, hc-dark #9dbbff on black).
+    assert not ring_errors(shape(0, bg="#ffffff", ring="#0a2fa8", fill="#ffffff"),
+                           shape(6, bg="#ffffff", ring="#0a2fa8", fill="#ffffff"), box), "hc-light ring failed"
+    assert not ring_errors(shape(0, bg="#000000", ring="#9dbbff", fill="#000000"),
+                           shape(6, bg="#000000", ring="#9dbbff", fill="#000000"), box), "hc-dark ring failed"
     assert ring_errors(rest, shape(4), box), "thin ring passed"
     assert ring_errors(rest, shape(6, radius=3), box), "non-concentric ring passed"
     assert ring_errors(rest, shape(6, shift=4), box), "shifted ring passed"
@@ -348,6 +400,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path, nargs="?")
     parser.add_argument("--only", choices=CONTROLS)
+    parser.add_argument("--themes", help="comma-separated subset of light,dark,hc-light,hc-dark")
+    parser.add_argument("--parity-probe", type=Path)
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -355,4 +409,12 @@ if __name__ == "__main__":
     elif args.out is None:
         parser.error("output directory is required")
     else:
-        raise SystemExit(run(args.out.resolve(), [args.only] if args.only else CONTROLS))
+        themes = ALL_THEMES
+        if args.themes:
+            themes = tuple(t.strip() for t in args.themes.split(",") if t.strip())
+            bad = [t for t in themes if t not in ALL_THEMES]
+            if not themes or bad:
+                parser.error(f"invalid --themes: {', '.join(bad) if bad else 'empty'}")
+        probe = args.parity_probe.resolve() if args.parity_probe else None
+        raise SystemExit(run(args.out.resolve(), [args.only] if args.only else CONTROLS,
+                             themes=themes, parity_probe=probe))

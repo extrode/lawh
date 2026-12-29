@@ -303,6 +303,11 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         panes.setAccessibilityLabel(c.t("pane-name"))
         panes.widthAnchor.constraint(equalToConstant: 240).isActive = true
         panes.heightAnchor.constraint(equalToConstant: 60).isActive = true
+        let popupSize = NSPopUpButton(frame: .zero, pullsDown: false)
+        popupSize.addItems(withTitles: ["size-small", "size-medium", "size-large"].map { c.t($0) })
+        popupSize.target = self
+        popupSize.action = #selector(pressed(_:))
+        popupSize.setAccessibilityLabel(c.t("size-name"))
         // AppKit has no closable tab outside its window tabs; a tab view has the same roles.
         let documents = NSTabView()
         for key in ["document-report", "document-budget", "document-notes"] {
@@ -372,7 +377,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         alarm.datePickerElements = .hourMinute
         alarm.dateValue = Calendar.current.date(bySettingHour: 17, minute: 41, second: 0, of: day.dateValue)!
         alarm.setAccessibilityLabel(c.t("alarm-name"))
-        let options = column("section-options", [previewLine, theme, style, paper, panes, documents, zoom, copiesLine, font, disk, day, due, alarm, moreLine, inside])
+        let options = column("section-options", [previewLine, theme, style, paper, panes, popupSize, documents, zoom, copiesLine, font, disk, day, due, alarm, moreLine, inside])
 
         let sections = NSStackView(views: [text, choices, media, collections, grids, feedback, overlays, options])
         sections.orientation = .vertical
@@ -420,7 +425,7 @@ final class Gallery: NSObject, NSTableViewDataSource, NSTableViewDelegate {
                   "list": list, "split": split, "grouped-grid": byDayScroll, "icon-grid": iconScroll,
                   "progress": progress, "spinner": spinner, "scroll-bar": bar,
                   "toggle-preview": preview, "theme": theme, "style": style, "page": paper, "panes": panes,
-                  "documents": documents, "zoom": zoom, "copies": copiesLine, "font": font, "disk": disk,
+                  "popup-size": popupSize, "documents": documents, "zoom": zoom, "copies": copiesLine, "font": font, "disk": disk,
                   "day": day, "due": due, "alarm": alarm, "more": moreLine, "hidden-files": hiddenFiles,
                   "open-menu": edit, "open-tip": tip, "open-dialog": dialog, "open-sheet": sheet, "open-popover": popover,
                   "status-text": status]
