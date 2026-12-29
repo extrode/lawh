@@ -1,0 +1,186 @@
+// Spec 024 R5: borderless child NSWindow popovers — coordinate math (on-screen clamping vs off-screen preservation),
+// popover mouse-to-parent coordinate translation (including overhang past parent bounds), and Ui lifecycle / placement.
+import kit.locale
+import kit.platform
+import kit.platform.macos
+import kit.ui.access
+import kit.ui.control
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.style
+import kit.ui.testkit
+
+/// A style rule for class `cls` with `deltas`.
+StyleRule cpRule(string cls, as move List<Delta> deltas, at i32 order) uses alloc {
+    var classes = List<Symbol>()
+    classes.append(Symbol.intern(cls))
+    let subject = Compound { role: null, classes: move classes, notClasses: List<Symbol>(), hasId: false, id: "",
+                             flags: 0, notFlags: 0, structural: List<StructTest>(), part: "" }
+    return StyleRule { matcher: Matcher { subject: move subject, steps: List<Step>() }, specificity: 256, order: order,
+                       target: .own, guards: List<Guard>(), deltas: move deltas }
+}
+
+/// A style rule giving class `cls` a `w` by `h` point box filled `fill`.
+StyleRule cpBox(string cls, by f64 w, at f64 h, as Rgba fill, for i32 order) uses alloc {
+    var d = List<Delta>()
+    d.append(Delta { prop: PropId.inlineSize(), value: StyleValue.points(w) })
+    d.append(Delta { prop: PropId.blockSize(), value: StyleValue.points(h) })
+    d.append(Delta { prop: PropId.backgroundColor(), value: StyleValue.tint(fill) })
+    return cpRule(cls, as: move d, at: order)
+}
+
+/// Minimal stylesheet for child-popover placement and lifecycle tests.
+Sheet cpSheet() uses alloc {
+    var flagSens = List<List<SensEntry>>()
+    for _ in StateFlag.values {
+        flagSens.append(List<SensEntry>())
+    }
+    var rules = List<StyleRule>()
+    let white = Rgba { r: 255, g: 255, b: 255, a: 255 }
+    rules.append(cpBox("cp-spacer", by: 200.0, at: 75.0, as: white, for: 0))
+    rules.append(cpBox("cp-anchor", by: 40.0, at: 20.0, as: Rgba { r: 200, g: 40, b: 40, a: 255 }, for: 1))
+    rules.append(cpBox("cp-pop", by: 80.0, at: 60.0, as: Rgba { r: 18, g: 52, b: 86, a: 255 }, for: 2))
+    return Sheet { classes: List<Symbol>(), ids: List<Symbol>(), breakpoints: List<Breakpoint>(), rules: move rules,
+                   flagSens: move flagSens, classSens: List<ClassSens>(), usesStructural: false }
+}
+
+/// Adds a column node with class `cls` under `parent`.
+NodeId cpNode(ref Ui ui, as string cls, to NodeId parent) uses alloc {
+    let n = ui.column(to: parent)
+    ui.table.addClass(n, to: Symbol.intern(cls)) catch {}
+    return n
+}
+
+/// Counts recorded platform calls whose line starts with `prefix`.
+i64 cpCountCalls(Platform p, with string prefix) {
+    var n = 0
+    for c in p.calls {
+        n += 1 if c.startsWith(prefix)
+    }
+    return n
+}
+
+test "024 R5: popoverScreenRect converts parent top-left to AppKit bottom-left and clamps on-screen only" {
+    // Parent content rect at screen bottom-left (100, 200), height 400 (top edge at y = 600).
+    // Popover at parent top-left (20, 30), size 120x80 -> AppKit x = 120, y = 200 + 400 - 30 - 80 = 490.
+    let inside = macos.popoverScreenRect(PlatformRect { x: 20.0, y: 30.0, w: 120.0, h: 80.0 },
+                                   from: PlatformRect { x: 100.0, y: 200.0, w: 600.0, h: 400.0 },
+                                   to: PlatformRect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }, offscreen: false)
+    assert inside.x == 120.0
+    assert inside.y == 490.0
+    assert inside.w == 120.0
+    assert inside.h == 80.0
+
+    // On-screen clamping: popover extends past right and bottom edges of visible frame (0, 25, 1000, 700).
+    let clamped = macos.popoverScreenRect(PlatformRect { x: 80.0, y: 180.0, w: 150.0, h: 100.0 },
+                                    from: PlatformRect { x: 900.0, y: 50.0, w: 200.0, h: 200.0 },
+                                    to: PlatformRect { x: 0.0, y: 25.0, w: 1000.0, h: 700.0 }, offscreen: false)
+    assert clamped.x == 850.0
+    assert clamped.y == 25.0
+
+    // On-screen clamping: popover extends past left and top edges of visible frame (10, 20, 1000, 700).
+    let clampedLT = macos.popoverScreenRect(PlatformRect { x: -50.0, y: -40.0, w: 120.0, h: 100.0 },
+                                      from: PlatformRect { x: 20.0, y: 500.0, w: 200.0, h: 200.0 },
+                                      to: PlatformRect { x: 10.0, y: 20.0, w: 1000.0, h: 700.0 }, offscreen: false)
+    assert clampedLT.x == 10.0
+    assert clampedLT.y == 620.0
+
+    // Off-screen (LAWH_OFFSCREEN=1): never clamps to screen visible frame; preserves exact off-screen coords.
+    let off = macos.popoverScreenRect(PlatformRect { x: 50.0, y: 380.0, w: 120.0, h: 90.0 },
+                                from: PlatformRect { x: -20000.0, y: -10000.0, w: 600.0, h: 400.0 },
+                                to: PlatformRect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }, offscreen: true)
+    assert off.x == -19950.0
+    assert off.y == -10070.0
+    assert off.w == 120.0
+    assert off.h == 90.0
+}
+
+test "024 R5: popoverMouseToParent maps bottom-left popover coords to unclamped parent top-left coords" {
+    // Popover at parent (150, 90) with height 60 (extends to y = 150, past a 100pt parent).
+    // AppKit local (0, 60) is popover top-left -> parent (150, 90).
+    let pop = PlatformRect { x: 150.0, y: 90.0, w: 100.0, h: 60.0 }
+    let tl = macos.popoverMouseToParent(PlatformPoint { x: 0.0, y: 60.0 }, at: pop)
+    assert tl.x == 150.0
+    assert tl.y == 90.0
+
+    // AppKit local (75, 10) is near popover bottom-right -> parent (225, 140), overhanging parent bounds.
+    let overhang = macos.popoverMouseToParent(PlatformPoint { x: 75.0, y: 10.0 }, at: pop)
+    assert overhang.x == 225.0
+    assert overhang.y == 140.0
+
+    // Popover overhanging parent top-left at (-30, -20), height 50; local (10, 45) -> parent (-20, -15).
+    let negPop = PlatformRect { x: -30.0, y: -20.0, w: 80.0, h: 50.0 }
+    let neg = macos.popoverMouseToParent(PlatformPoint { x: 10.0, y: 45.0 }, at: negPop)
+    assert neg.x == -20.0
+    assert neg.y == -15.0
+}
+
+test "024 R5: Ui child-popover host places unclamped past parent edge and emits show/hide only on transitions" {
+    var ui = Ui.make(cpSheet(), by: GlyphSource.synthetic())
+    let _ = cpNode(ref ui, as: "cp-spacer", to: ui.root)
+    let anchor = cpNode(ref ui, as: "cp-anchor", to: ui.root)
+    var p = UiTest.fake("", at: 200.0, by: 100.0)
+    p.setShowsPopovers(on: true)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    ui.frame(to: ref p)
+    // Idle frames with no popover open emit 0 showPopover and 0 hidePopover calls.
+    assert cpCountCalls(p, with: "show-popover") == 0
+    assert cpCountCalls(p, with: "hide-popover") == 0
+    ui.frame(to: ref p)
+    assert cpCountCalls(p, with: "hide-popover") == 0
+
+    // Open a 80x60 popover below the anchor at y = 75..95 in a 200x100 parent: extends to y = 155 (> 100).
+    let pop = ui.overlay(for: anchor, as: .popover)
+    let btn = ui.button(Text.verbatim("Go"), to: pop)
+    ui.table.addClass(btn, to: Symbol.intern("cp-pop")) catch {}
+    ui.frame(to: ref p)
+    let b = ui.box(pop)
+    assert b.y >= 95
+    assert b.y + b.h > 100
+    assert cpCountCalls(p, with: "show-popover") == 1
+    assert cpCountCalls(p, with: "begin-popover-draw") == 1
+    assert cpCountCalls(p, with: "present-popover") == 1
+    assert cpCountCalls(p, with: "hide-popover") == 0
+
+    // Clicking inside the overhanging portion of the popover (y > 100) hits the button and posts press.
+    let hitX = f64(b.x + b.w / 2)
+    let hitY = f64(b.y + b.h - 10)
+    assert hitY > 100.0
+    let _ = ui.handle(PlatformEvent { kind: .mouseDown, x: hitX, y: hitY }, to: ref p)
+    let _ = ui.handle(PlatformEvent { kind: .mouseUp, x: hitX, y: hitY }, to: ref p)
+    var pressed = false
+    let wantSource = Access.key(btn)
+    while true {
+        let e = p.nextEvent()
+        break if e.kind == .quit
+        pressed = true if e.kind == .control && e.key == "press" && e.source == wantSource
+    }
+    assert pressed
+
+    // Closing the popover emits exactly 1 hidePopover, and subsequent closed frames emit 0 more.
+    ui.closeOverlay(pop)
+    ui.frame(to: ref p)
+    assert cpCountCalls(p, with: "hide-popover") == 1
+    ui.frame(to: ref p)
+    assert cpCountCalls(p, with: "hide-popover") == 1
+}
+
+test "024 R5: default fake host (showsPopovers false) keeps in-window clamped overlay with zero popover host calls" {
+    var ui = Ui.make(cpSheet(), by: GlyphSource.synthetic())
+    let _ = cpNode(ref ui, as: "cp-spacer", to: ui.root)
+    let anchor = cpNode(ref ui, as: "cp-anchor", to: ui.root)
+    var p = UiTest.fake("", at: 200.0, by: 100.0)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    ui.frame(to: ref p)
+
+    let pop = ui.overlay(for: anchor, as: .popover)
+    let _ = cpNode(ref ui, as: "cp-pop", to: pop)
+    ui.frame(to: ref p)
+    let b = ui.box(pop)
+    assert b.y >= 0
+    assert b.y + b.h <= 100
+    assert cpCountCalls(p, with: "show-popover") == 0
+    assert cpCountCalls(p, with: "begin-popover-draw") == 0
+    assert cpCountCalls(p, with: "present-popover") == 0
+    assert cpCountCalls(p, with: "hide-popover") == 0
+}

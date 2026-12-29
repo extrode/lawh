@@ -719,9 +719,21 @@ struct NativeHost : IPlatformHost {
     /// on a non-Latin layout.
     i64 asciiSource = 0
     i64 asciiLayout = 0
+    /// Borderless child NSWindow popover host and saved main-window drawing state during popover draw (spec 024 R5).
+    ChildPopover popover
+    bool inPopover = false
+    i64 savedCtx = 0
+    f64 savedWidth = 0.0
+    f64 savedHeight = 0.0
+    f64 savedScale = 1.0
+    bool savedFresh = true
+    bool savedHolding = false
+    bool savedClipped = false
+    PlatformRect savedClipArea = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    bool savedWholePixels = true
 
     static NativeHost none() uses alloc {
-        return NativeHost { surfaces: WindowSurfaces.none(), fonts: List<i64>(), uiSizes: List<f64>(), uiFamilies: List<string>(), uiFonts: List<i64>(), replies: List<PlatformEvent>(), script: List<string>(), said: List<string>(), overLanguages: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
+        return NativeHost { surfaces: WindowSurfaces.none(), popover: ChildPopover.none(), fonts: List<i64>(), uiSizes: List<f64>(), uiFamilies: List<string>(), uiFonts: List<i64>(), replies: List<PlatformEvent>(), script: List<string>(), said: List<string>(), overLanguages: List<string>(), channel: DriverChannel.make(), published: AxPublisher.make() }
     }
 
     /// `key`'s character on the current ASCII-capable layout (`NativeKey.ascii`), shifted when `key` is. The source's
@@ -875,6 +887,7 @@ struct NativeHost : IPlatformHost {
     /// Closes the window, as a closed window ends the program.
     void close(ref this) uses alloc {
         comptime if Target.os is .macos {
+            hidePopover()
             unsafe because "window is this host's live NSWindow" {
                 let w = bitcast<c_void*>(window)
                 callObj(w, sel_registerName(c"performClose:"), null)
@@ -1293,7 +1306,13 @@ struct NativeHost : IPlatformHost {
                 turn(keeping: false)
             }
             startFrame()
-            surfaces.draws(rect) if !clipped
+            if !clipped {
+                if inPopover {
+                    popover.surfaces.draws(rect)
+                } else {
+                    surfaces.draws(rect)
+                }
+            }
             let c = Native.channels(color)
             unsafe because "ctx is this host's live bitmap context" {
                 let g = bitcast<c_void*>(ctx)
@@ -1316,7 +1335,11 @@ struct NativeHost : IPlatformHost {
                     clipped = false
                 }
                 if let r = rect {
-                    surfaces.draws(r)
+                    if inPopover {
+                        popover.surfaces.draws(r)
+                    } else {
+                        surfaces.draws(r)
+                    }
                     CGContextSaveGState(g)
                     CGContextClipToRect(g, CGRect { x: r.x, y: r.y, w: r.w, h: r.h })
                     clipped = true
@@ -2637,8 +2660,12 @@ struct NativeHost : IPlatformHost {
                     return null if scroll && (posted == 0 || postedKind != postedScroll || userData(object) != posted)
                     return null if !moved && !scroll && (posted == 0 || postedKind != postedMouse || i64(sendForLong(event, sel_registerName(c"eventNumber"))) != posted)
                 }
+                var fromPopover = false
                 if let from = sendMaybe(event, sel_registerName(c"window")) {
-                    if bitcast<i64>(from) != window {
+                    let fromId = bitcast<i64>(from)
+                    if popover.open && fromId == popover.window {
+                        fromPopover = true
+                    } else if fromId != window {
                         rejected = "it came back for another window" if driven && !moved
                         return null
                     }
@@ -2665,7 +2692,13 @@ struct NativeHost : IPlatformHost {
                 pressing = 0 if moved
                 let which = right ? i64(1) : other ? i64(2) : drag ?? 0
                 let held = (up || drag is not null) && (pressing & Native.buttonBit(which)) != 0
-                let inside = Native.mousePoint(PlatformPoint { x: p.x, y: p.y }, for: size.width, by: size.height, as: held)
+                var PlatformPoint? inside = null
+                if fromPopover {
+                    inside = popoverMouseToParent(PlatformPoint { x: p.x, y: p.y },
+                                                  at: PlatformRect { x: popover.relX, y: popover.relY, w: popover.w, h: popover.h })
+                } else {
+                    inside = Native.mousePoint(PlatformPoint { x: p.x, y: p.y }, for: size.width, by: size.height, as: held)
+                }
                 if inside is null {
                     rejected = $"its point {p.x}x{p.y} fell outside the content, {size.width}x{size.height} then" if driven && !moved
                     // Leaving the content, the program gets a move to -1x-1 and sets the shape itself, once.
@@ -2681,7 +2714,7 @@ struct NativeHost : IPlatformHost {
                 }
                 pointerIn = true if moved
                 let at = inside
-                if underTitle && !driven && (down || up) && !held {
+                if underTitle && !driven && !fromPopover && (down || up) && !held {
                     // The title bar's own buttons had this press (`sendEvent:`): the content under them does not.
                     let b = titleBar().buttons
                     return null if at.x >= b.x && at.x < b.x + b.w && at.y >= b.y && at.y < b.y + b.h
@@ -3252,6 +3285,7 @@ struct NativeHost : IPlatformHost {
     /// Closes the window with `close`, which asks no delegate.
     public void closeWindow(ref this) uses alloc {
         comptime if Target.os is .macos {
+            hidePopover()
             return if !windowOpen()
             unsafe because "window is this host's live NSWindow" {
                 call0(bitcast<c_void*>(window), sel_registerName(c"close"))
@@ -3352,6 +3386,70 @@ struct NativeHost : IPlatformHost {
     }
 
     public bool showsMenus() => window != 0
+
+    public bool showsPopovers() => window != 0
+
+    public void showPopover(ref this, PlatformRect rect, as PlatformMaterial material, at f64 radius) uses alloc {
+        popover.show(window, at: rect, as: material, with: radius, offscreen: offscreen)
+    }
+
+    public void hidePopover(ref this) uses alloc {
+        popover.hide()
+    }
+
+    public bool beginPopoverDraw(ref this, f64 w, by f64 h, at f64 sc) uses alloc {
+        comptime if Target.os is .macos {
+            return false if window == 0 || !popover.open || inPopover
+            let popScale = sc > 0.0 ? sc : scale
+            let popCtx = popover.beginDraw(w, by: h, at: popScale)
+            return false if popCtx == 0
+            savedCtx = ctx
+            savedWidth = width
+            savedHeight = height
+            savedScale = scale
+            savedFresh = fresh
+            savedHolding = holding
+            savedClipped = clipped
+            savedClipArea = clipArea
+            savedWholePixels = wholePixels
+            ctx = popCtx
+            width = w
+            height = h
+            scale = popScale
+            fresh = false
+            holding = false
+            clipped = false
+            clipArea = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            wholePixels = f64(i64(w * popScale)) == w * popScale && f64(i64(h * popScale)) == h * popScale
+            inPopover = true
+            return true
+        } else {
+            return false
+        }
+    }
+
+    public void presentPopover(ref this) uses alloc {
+        comptime if Target.os is .macos {
+            return if !inPopover
+            if clipped && ctx != 0 {
+                unsafe because "ctx is the popover's live bitmap context" {
+                    CGContextRestoreGState(bitcast<c_void*>(ctx))
+                }
+                clipped = false
+            }
+            popover.present(scale)
+            ctx = savedCtx
+            width = savedWidth
+            height = savedHeight
+            scale = savedScale
+            fresh = savedFresh
+            holding = savedHolding
+            clipped = savedClipped
+            clipArea = savedClipArea
+            wholePixels = savedWholePixels
+            inPopover = false
+        }
+    }
 
     /// `Platform.popUpMenu`: builds the menu; `poll` shows it. A second one before that takes its place.
     /// Under `--driver` (`channel.on`), builds and holds the menu without showing it so the driver can inspect/pick it off-screen.
@@ -3465,7 +3563,13 @@ struct NativeHost : IPlatformHost {
     public void clearRect(ref this, PlatformRect rect) uses alloc {
         comptime if Target.os is .macos {
             startFrame()
-            surfaces.draws(rect) if !clipped
+            if !clipped {
+                if inPopover {
+                    popover.surfaces.draws(rect)
+                } else {
+                    surfaces.draws(rect)
+                }
+            }
             unsafe because "ctx is this host's live bitmap context" {
                 CGContextClearRect(bitcast<c_void*>(ctx), CGRect { x: rect.x, y: rect.y, w: rect.w, h: rect.h })
             }
@@ -3536,7 +3640,13 @@ struct NativeHost : IPlatformHost {
             let wide = i64(x1 * scale + 0.5) - left
             let high = i64(y1 * scale + 0.5) - top
             return if wide <= 0 || high <= 0
-            surfaces.draws(rect) if !clipped
+            if !clipped {
+                if inPopover {
+                    popover.surfaces.draws(rect)
+                } else {
+                    surfaces.draws(rect)
+                }
+            }
             let d = i64(deviation * scale * 1.8799712059732503 + 0.5)
             let box = u32(d < 1 ? 1 : (d % 2 == 0 ? d + 1 : d))
             let count = wide * high * 4

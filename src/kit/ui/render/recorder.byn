@@ -57,6 +57,10 @@ public struct Renderer {
     i64 drawnKey = -1
     i64 drawnLength = -1
     bool drawnStale = true
+    /// Optional detached overlay root (spec 024 R5 child popover): recorded against its own border box rather than
+    /// the parent window, excluded from main-window damage and draw order.
+    NodeId? detached = null
+    public bool detachedDirty = false
 
     public static Renderer make(GlyphSource source) uses alloc {
         return Renderer { source: source, chunks: List<Chunk>(), hasInput: List<bool>(), generations: List<u32>(),
@@ -328,6 +332,56 @@ public struct Renderer {
         try table.invalidate(id, by: .paint) if changed
     }
 
+    /// Sets the detached popover root (null for none); invalidates when changing so clips update cleanly.
+    public void setDetached(ref this, ref Table table, to NodeId? id) uses alloc {
+        if let cur = detached {
+            if let next = id {
+                return if cur == next
+            }
+            if table.contains(cur) {
+                table.invalidate(cur, by: .geometry) catch {}
+            }
+        } else if id is null {
+            return
+        }
+        detached = id
+        drawnStale = true
+        detachedDirty = id is not null
+        if let next = id {
+            if table.contains(next) {
+                table.invalidate(next, by: .geometry) catch {}
+            }
+        }
+    }
+
+    /// Whether `id` is `detached` or a descendant of it.
+    bool inDetached(ref Table table, for NodeId id) {
+        let d = detached ?? return false
+        var cur = id
+        while true {
+            return true if cur == d
+            if let p = table.parent(cur) catch null {
+                cur = p
+            } else {
+                return false
+            }
+        }
+    }
+
+    /// Slot indices in `order` belonging to the detached subtree that have non-empty chunks.
+    public List<i32> detachedOrder(ref Table table, from ReadOnlySpan<NodeId> order) uses alloc {
+        var acc = List<i32>()
+        return acc if detached is null
+        for id in order {
+            continue if !inDetached(ref table, for: id)
+            let s = i64(id.slot)
+            if holds(id) && !chunks[s].extent.isEmpty {
+                acc.append(id.slot)
+            }
+        }
+        return acc
+    }
+
     /// Records a frame for a `width` by `height` window (R5–R8). Services the table, drops removed nodes' chunks
     /// and damages their old bounds, re-records the painted ids in pre-order, and normalizes the damage. With
     /// nothing pending it returns empty damage and no order, having recorded nothing. Chunks draw in `order`
@@ -364,12 +418,17 @@ public struct Renderer {
         for id in walk.paintIds {
             grow(id.slot)
             let s = i64(id.slot)
+            let isDetRoot = detached is not null && id == detached
+            let isDet = isDetRoot || (detached is not null && inDetached(ref table, for: id))
             var clip = window
             var above = 1.0
             let p = table.parent(id) catch null
             if p is not null {
                 clip = childClips[i64(p.slot)]
                 above = childOpacity[i64(p.slot)]
+            }
+            if isDetRoot && holds(id) {
+                clip = inputs[s].rect
             }
             let before = childOpacity[s]
             childOpacity[s] = above
@@ -384,21 +443,24 @@ public struct Renderer {
                 let known = compared[s] > 0.0 && !wide[s] && chunks[s].clip == chunkClip(s, at: clip) && before == opacity
                     && strips[s].hashes.length > 0 && chunks[s].cleared is null && !inputs[s].material
                     && !hasEffects(inputs[s]) && chunks[s].shadows.length == 0 && chunks[s].backdrop is null
-                if declared && !known {
-                    for r in inputs[s].damage ?? List<Rect>() {
-                        let cut = r.intersection(clip)
-                        pending.append(cut) if !cut.isEmpty
+                if !isDet {
+                    if declared && !known {
+                        for r in inputs[s].damage ?? List<Rect>() {
+                            let cut = r.intersection(clip)
+                            pending.append(cut) if !cut.isEmpty
+                        }
+                    } else if !known {
+                        pending.append(chunks[s].extent)
                     }
-                } else if !known {
-                    pending.append(chunks[s].extent)
                 }
                 record(s, at: clip, by: opacity)
                 if compared[s] > 0.0 {
                     var now = PaintStrips.make(chunks[s], by: compared[s])
-                    strips[s].damage(now, to: ref pending, for: clip) if known
+                    strips[s].damage(now, to: ref pending, for: clip) if known && !isDet
                     strips[s] = move now
                 }
-                pending.append(chunks[s].extent) if !declared && !known
+                pending.append(chunks[s].extent) if !isDet && !declared && !known
+                detachedDirty = true if isDet
                 inputs[s].damage = null
                 wide[s] = false
                 drawnStale = true if chunks[s].extent.isEmpty != wasEmpty
@@ -429,6 +491,7 @@ public struct Renderer {
             if drawnStale || key == -1 || key != drawnKey || span.length != drawnLength {
                 drawn.clear()
                 for id in span {
+                    continue if detached is not null && inDetached(ref table, for: id)
                     let s = i64(id.slot)
                     if holds(id) && !chunks[s].extent.isEmpty {
                         drawn.append(id.slot)
