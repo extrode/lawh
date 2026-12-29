@@ -11,6 +11,8 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-29
+
 ### Added
 - A text view's looks (`ui.textLook`, `StyleSpan`) can change the font: a `token-<name>` part takes `font-weight` (a real
   bold now, not a double strike), `font-style`, `font-family` and `font-size`, and `text-decoration-line` for an underline
@@ -139,8 +141,24 @@ sections that apply; drop the empty ones rather than leaving them blank.
   `platform.droppedImage()` gives the dropped PNG. Script step: `drag-enter:XxY@image:<hex PNG>` (asked by Midad).
 - `ui.cancelPointer()` ends a press or drag without its action, for a host whose mouse release was lost: no click, no moved
   text, and later moves drag nothing (asked by Harf).
+- **Turned text (90°)**: `label` and `button` take `turn: .clockwise | .counterclockwise` for vertical sidebar tabs and
+  strip labels (asked by Midad).
+- **Responsive grid columns**: `GridColumn.hidePriority` drops lower-priority columns first when a grid narrows (asked by Dalil).
+- **Per-row heights in `ui.textView`**: rows with larger fonts or blocks can vary in height without clipping (asked by Midad).
+- **Searchable native `popUpMenu`** and off-screen native-menu driver operations (asked by Dalil).
+- **Borderless child `NSWindow` popovers** (spec 024 S3): popovers on macOS open in a real borderless child window so they
+  extend past the parent window's bounds.
 
 ### Changed
+- **Live macOS accent colour and demand-driven animations** (spec 024 S1, S2): `PlatformSettings` reads the live
+  `NSColor.controlAccentColor` RGB and derives a hue-preserving WCAG AA `AccentPalette`; `AnimClock` drives switch knob
+  slides, segmented pill slides, sheet presentation, and overlay scrollbar hold/fade with hover reveal, respecting
+  `prefers-reduced-motion` and burning 0% CPU when idle.
+- **macOS 26 chrome polish and AppKit parity** (spec 024 S4, S5): flat macOS 26 fills, `:window-inactive` dimming,
+  AA destructive red (`#C42B2B` text/icons, `#FF383C` fills), opt-in translucent sidebar material, and an automated
+  AppKit parity twin covering every control state and popup size.
+- **Faster style resolution**: `RuleIndex` gates `@media` queries with a bitmask and deduplicates consecutive identical
+  selector matchers (-85% matcher evaluations on the controls gallery).
 - **Shadows and glass** (decision 022): style sheets take `box-shadow` (several, with spread) and `backdrop-filter`
   (`blur()`, `saturate()`). On macOS menus, popup lists, popovers, dialogs, sheets and tips are see-through over a blur of
   the window, with a hairline and a shadow. Under Reduce Transparency they turn solid; under Increase Contrast they are

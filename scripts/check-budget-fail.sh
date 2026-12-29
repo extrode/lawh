@@ -16,7 +16,7 @@ fi
 stage=tmp/budget-fail
 rm -rf "$stage"
 
-# The program; @MS@ is how long the click handler loops.
+# The program; pass "fail" as argv[1] to spin 500 ms in the click handler, or "control" for 0 ms.
 template='import kit
 import kit.locale
 import kit.platform
@@ -34,7 +34,9 @@ void spin(i64 ms) {
     }
 }
 
-void main() uses alloc, console, suspend {
+void main(ReadOnlySpan<string> args) uses alloc, console, suspend {
+    var i64 ms = 0
+    ms = 500 if args.length > 0 && args[0] == "fail"
     var ui = Ui.makeDefault(by: GlyphSource.synthetic())
     let save = ui.button(Text.verbatim("Save"), to: ui.root)
     var p = UiTest.fake("click:20x20", at: 200.0, by: 100.0)
@@ -46,7 +48,7 @@ void main() uses alloc, console, suspend {
         let _ = ui.handle(e, to: ref p)
         if e.kind == .control && e.key == "press" && e.source == Access.key(save) {
             loop.name("save button")
-            spin(@MS@)
+            spin(ms)
             print("pressed")
         }
         loop.frame()
@@ -58,27 +60,21 @@ void main() uses alloc, console, suspend {
 }
 '
 
-# stage <name> <ms>: tmp/budget-fail/<name>/ holds main.byn, a link to src/kit and package.byn.
-stage_program() {
-  mkdir -p "$stage/$1"
-  ln -sfn ../../../src/kit "$stage/$1/kit"
-  cp package.byn "$stage/$1/package.byn"
-  printf '%s' "${template//@MS@/$2}" >"$stage/$1/main.byn"
-}
+mkdir -p "$stage/prog"
+ln -sfn ../../../src/kit "$stage/prog/kit"
+cp package.byn "$stage/prog/package.byn"
+printf '%s' "$template" >"$stage/prog/main.byn"
+
+if ! "$bayan" build "$stage/prog/main.byn" -o "$stage/prog.bin" >"$stage/prog.log" 2>&1; then
+  echo "check-budget-fail: the program does not build:" >&2
+  grep -v "^warning" "$stage/prog.log" | head -20 >&2
+  exit 1
+fi
 
 failed=0
 for name in control fail; do
-  ms=0
-  [ "$name" = fail ] && ms=500
-  stage_program "$name" "$ms"
-  if ! "$bayan" build "$stage/$name/main.byn" -o "$stage/$name.bin" >"$stage/$name.log" 2>&1; then
-    echo "check-budget-fail: the $name program does not build:" >&2
-    grep -v "^warning" "$stage/$name.log" | head -20 >&2
-    failed=1
-    continue
-  fi
   status=0
-  "$stage/$name.bin" >"$stage/$name.out" 2>&1 || status=$?
+  "$stage/prog.bin" "$name" >"$stage/$name.out" 2>&1 || status=$?
   if [ "$name" = control ]; then
     if [ "$status" -eq 0 ] && grep -q "^pressed$" "$stage/$name.out" && ! grep -q "budget " "$stage/$name.out"; then
       echo "check-budget-fail: control passes (exit 0, no budget line)"

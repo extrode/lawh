@@ -141,19 +141,19 @@ for c in "${cases[@]}"; do
     || { echo "look-check: resize $name ($size): the window on screen differs from its snapshot" >&2; tail -3 "$dir/$name-parity.txt" >&2; fail=1; }
 done
 
-# Checkbox: Wrap's box is at 14,104 points, 16 by 16, so 28,208 px at 2x. Its pixels with 4 points round them on
+# Checkbox: Wrap's box is at 14,100 points, 16 by 16, so 28,200 px at 2x. Its pixels with 4 points round them on
 # screen against its snapshot; then the snapshot's box at the golden's half scale (4x4 px blocks averaged) against
 # the golden's ticked default box E, at 6,20 px there, 10x10 px with 1 px of page round it. Kit.ui.testkit's raster
-# draws the box's 4 pt radius square at that scale, so the 4 corner pixels (measured: 145 off) are left out: the
-# box is compared as two bands, the middle columns and the middle rows, each across the whole box and its page.
-pix() { "$probe" crop "$1" 20 200 48 48 48 48 "$2" && sips -s format bmp "$2" --out "${2%.png}.bmp" >/dev/null; }
+# draws the box's 5 pt radius square at that scale, so the 2 px corner squares (measured: 61–145 off) are left out:
+# the box is compared as two bands, the middle 4 columns and the middle 4 rows, each across the whole box and its page.
+pix() { "$probe" crop "$1" 20 192 48 48 48 48 "$2" && sips -s format bmp "$2" --out "${2%.png}.bmp" >/dev/null; }
 pix "$dir/still-capture-content.png" "$dir/box-capture.png" && pix "$dir/still-snap-content.png" "$dir/box-snap.png" \
   && "$dir/pixel-parity" "$dir/box-capture.bmp" "$dir/box-snap.bmp" >"$dir/box-parity.txt" 2>&1 \
   || { echo "look-check: checkbox: the box on screen differs from its snapshot" >&2; tail -3 "$dir/box-parity.txt" >&2; fail=1; }
 golden=testdata/golden/look/checkbox-light.png
 bands=(
-  "cols|32 204 24 40|8 20 6 10"
-  "rows|24 212 40 24|6 22 10 6"
+  "cols|36 196 16 40|9 20 4 10"
+  "rows|24 208 40 16|6 23 10 4"
 )
 for b in "${bands[@]}"; do
   IFS='|' read -r name snap gold <<<"$b"
@@ -186,7 +186,7 @@ gone() { # file: its menu region is not the open menu's
 }
 gone "$dir/focus-base.png"
 focus=(
-  "ring|tab|0 120 200 90"
+  "ring|tab|16 122 156 68"
   "caret|click:40x166|40 312 160 36"
 )
 for c in "${focus[@]}"; do
