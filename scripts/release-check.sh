@@ -45,6 +45,7 @@ gate test "$bayan" test --jobs 1
 gate l10n bash scripts/l10n-check.sh
 gate goldens bash scripts/check-goldens.sh
 gate look bash scripts/check-look.sh
+gate contrast node scripts/contrast-check.mjs --check
 gate panics bash scripts/check-panics.sh
 gate demo bash scripts/demo-check.sh
 gate perf env BAYAN="$bayan" bash scripts/perf-check.sh --headless
@@ -55,7 +56,7 @@ gate laws deno run -A "$HOME/.claude/tools/laws-check.js" --run
 # Warnings (worker worktrees outside .worktrees/, INDEX.md's own name) are not a release failure; errors are.
 gate structure bash -c 'deno run -A "$HOME/.claude/tools/structure-audit.js" 2>&1 | tee /dev/stderr | grep -q " 0 error(s)"'
 if [[ $headless == 1 || $(uname) != Darwin ]]; then
-  echo "skip native gates (ui-check, driver-accept, driver-check, driver-look, look-check, driver-checkbox, driver-resize, fuzz-replay, perf-native)"
+  echo "skip native gates (ui-check, driver-accept, driver-check, driver-look, look-check, driver-checkbox, driver-ax-audit, driver-resize, fuzz-replay, perf-native)"
   [[ $failed == 0 ]] && exit 3
   exit 1
 fi
@@ -64,6 +65,7 @@ gate driver-accept env BAYAN="$bayan" bash scripts/driver-accept-macos.sh
 gate driver-check env BAYAN="$bayan" bash scripts/driver-check-macos.sh
 gate driver-look env BAYAN="$bayan" bash scripts/driver-look-macos.sh
 gate driver-checkbox env BAYAN="$bayan" bash scripts/driver-checkbox-macos.sh
+gate driver-ax-audit env BAYAN="$bayan" bash scripts/driver-ax-audit-macos.sh
 gate fuzz-replay env BAYAN="$bayan" bash scripts/ui-fuzz-replay-macos.sh
 gate perf-native env BAYAN="$bayan" bash scripts/perf-check.sh --native
 if [[ -z "${LAWH_OFFSCREEN:-}" ]]; then
