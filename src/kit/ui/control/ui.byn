@@ -5022,6 +5022,22 @@ public struct Ui {
         return pipeline.styler.computed(r).layout.border.inlineStart
     }
 
+    /// `n`'s border box in device pixels, moved by each scroll view it is in, without clipping to any enclosing scroll
+    /// view (matching `LayoutAxBoxes` for accessibility frames).
+    Rect unclippedWindowRect(ref this, NodeId n) {
+        var r = box(n)
+        var k = table.parent(n) catch null
+        while true {
+            let a = k ?? break
+            if (table.role(a) catch Role.generic) == .scrollView {
+                r.x -= scroll.x(a)
+                r.y -= scroll.y(a)
+            }
+            k = table.parent(a) catch null
+        }
+        return r
+    }
+
     /// `n`'s border box in device pixels, `points` larger on each side, where it shows: moved by and cut to each scroll view it is in.
     Rect ringRect(ref this, NodeId n, by f64 points = 0.0) {
         var r = box(n)
@@ -7305,37 +7321,128 @@ public struct Ui {
         return pipeline.layout.hitTest(ref table, at: i32(x * k), by: i32(y * k), through: scroll)
     }
 
-    /// A press on a scroll bar: on its thumb it starts a drag; in the track it pages one viewport towards the
-    /// pointer. True when the press landed on an enabled bar. A standalone bar takes focus, a view's bar its view.
+    /// The hit area of scroll bar `b` in window points (spec 023 R29): at least 12 points across on desktop (where
+    /// `metrics.thumbStep == 0`, so 1-cell terminal bars stay 1 cell). An overlay bar anchors its 12-point strip to the
+    /// trailing (or bottom) edge of its view; a standalone bar centres it on its box. Empty when the bar has no box.
+    /// Pass `clip: true` for pointer hit-testing and `clip: false` for accessibility frames.
+    AxFrame barHitRect(ref this, i64 b, bool clip = false) {
+        let br = clip ? ringRect(bars[b].id, by: 0.0) : unclippedWindowRect(bars[b].id)
+        return AxFrame { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } if br.isEmpty
+        let k = pipeline.layout.factor
+        var x = f64(br.x) / k
+        var y = f64(br.y) / k
+        var w = f64(br.w) / k
+        var h = f64(br.h) / k
+        return AxFrame { x: x, y: y, w: w, h: h } if metrics.thumbStep > 0.0
+        let min = uiBarHitMin
+        if bars[b].horizontal {
+            if h < min {
+                if let v = bars[b].view {
+                    let vr = clip ? ringRect(v, by: 0.0) : unclippedWindowRect(v)
+                    if !vr.isEmpty {
+                        let vTop = f64(vr.y) / k
+                        let vBot = f64(vr.y + vr.h) / k
+                        let avail = vBot - vTop
+                        let nh = avail < min ? avail : min
+                        y = vBot - nh
+                        h = nh
+                    } else {
+                        y -= (min - h) / 2.0
+                        h = min
+                    }
+                } else {
+                    y -= (min - h) / 2.0
+                    h = min
+                }
+            }
+        } else {
+            if w < min {
+                if let v = bars[b].view {
+                    let vr = clip ? ringRect(v, by: 0.0) : unclippedWindowRect(v)
+                    if !vr.isEmpty {
+                        let vLeft = f64(vr.x) / k
+                        let vRight = f64(vr.x + vr.w) / k
+                        let avail = vRight - vLeft
+                        let nw = avail < min ? avail : min
+                        x = rtlAt(v) ? vLeft : vRight - nw
+                        w = nw
+                    } else {
+                        x -= (min - w) / 2.0
+                        w = min
+                    }
+                } else {
+                    x -= (min - w) / 2.0
+                    w = min
+                }
+            }
+        }
+        return AxFrame { x: x, y: y, w: w, h: h }
+    }
+
+    /// A press on a scroll bar: on its thumb (across the whole 12-point bar strip, spec 023 R29) it starts a drag; in
+    /// the track it pages one viewport towards the pointer. True when the press landed on an enabled bar. A standalone
+    /// bar takes focus, a view's bar its view.
     bool pressBar(ref this, PlatformEvent e, to ref Platform p) uses alloc {
         let hit = hitAt(e.x, by: e.y)
+        var i64 b = -1
         var n = hit
         while true {
-            let c = n ?? return false
+            let c = n ?? break
             n = table.parent(c) catch null
-            let b = barAt(c)
-            continue if b < 0
+            let found = barAt(c)
+            continue if found < 0
             return false if table.flag(.disabled, for: c) catch true
-            let owner = bars[b].view ?? c
-            // A grid's bar scrolls under an open cell editor, which keeps focus.
-            let k = uiGridOfEditor(ref this, by: focused)
-            focus(owner, by: false) if k < 0 || grids[k].id != owner
-            // A press on a bar scrolls; the focus it gives must not move a text area to its caret.
-            let field = fieldAt(owner)
-            fields[field].reveal = false if field >= 0
-            let pos = along(b, at: e)
-            if uiSame(hit, as: bars[b].thumb) {
-                dragging = b
-                grab = pos - bars[b].shownStart
-                setFlag(.pressed, for: bars[b].id, to: true)
-                revealBar(b, through: ref p)
-            } else if pos < bars[b].shownStart {
-                let _ = moveBar(b, to: bars[b].offset - bars[b].viewport, through: ref p)
-            } else {
-                let _ = moveBar(b, to: bars[b].offset + bars[b].viewport, through: ref p)
-            }
-            return true
+            b = found
+            break
         }
+        if b < 0 {
+            var i = bars.length - 1
+            while i >= 0 {
+                let id = bars[i].id
+                let ok = table.contains(id) && !(table.flag(.disabled, for: id) catch true) && !blocked(id)
+                if ok {
+                    let r = barHitRect(i, clip: true)
+                    let inside = r.w > 0.0 && r.h > 0.0 && e.x >= r.x && e.x < r.x + r.w && e.y >= r.y && e.y < r.y + r.h
+                    if inside {
+                        var allowed = hit is null
+                        if !allowed {
+                            if let v = bars[i].view {
+                                allowed = contains(v, by: hit)
+                            } else {
+                                allowed = contains(id, by: hit) || uiSame(hit, as: table.parent(id) catch null)
+                            }
+                        }
+                        if allowed {
+                            b = i
+                            break
+                        }
+                    }
+                }
+                i -= 1
+            }
+        }
+        return false if b < 0
+        let c = bars[b].id
+        let owner = bars[b].view ?? c
+        // A grid's bar scrolls under an open cell editor, which keeps focus.
+        let k = uiGridOfEditor(ref this, by: focused)
+        focus(owner, by: false) if k < 0 || grids[k].id != owner
+        // A press on a bar scrolls; the focus it gives must not move a text area to its caret.
+        let field = fieldAt(owner)
+        fields[field].reveal = false if field >= 0
+        let pos = along(b, at: e)
+        let onThumb = uiSame(hit, as: bars[b].thumb) || (bars[b].shownLen > 0.0 && pos >= bars[b].shownStart && pos <= bars[b].shownStart + bars[b].shownLen)
+        if onThumb {
+            dragging = b
+            grab = pos - bars[b].shownStart
+            setFlag(.pressed, for: bars[b].id, to: true)
+            revealBar(b, through: ref p)
+        } else if pos < bars[b].shownStart {
+            let _ = moveBar(b, to: bars[b].offset - bars[b].viewport, through: ref p)
+        } else {
+            let _ = moveBar(b, to: bars[b].offset + bars[b].viewport, through: ref p)
+        }
+        return true
     }
 
     /// Where pointer event `e` is along bar `b`, in points from the start of its track: its right edge when rtl.
@@ -9314,11 +9421,18 @@ public struct Ui {
     void finishAxTree(ref this, to ref List<AxNode> all) uses alloc {
         // Tabs built via `choice(..., as: .tabs)` keep `.toggle`/ticked for CSS `:checked`, but publish AXSelected
         // (and AXValue 1/0 in the macOS sink) like `tabBar` tabs (spec 023 B5, X4).
+        // Scroll bars publish their R29 hit strip (at least 12 points across on desktop) as their AXFrame.
         for i in 0..all.length {
             if all[i].role == .tab && all[i].caps.selected is null && all[i].parent >= 0 && all[i64(all[i].parent)].role == .tabList {
                 if let t = all[i].caps.tick {
                     all[i].caps.selected = t == .on
                     all[i].caps.tick = null
+                }
+            } else if all[i].role == .scrollBar {
+                let b = barAt(all[i].id)
+                if b >= 0 {
+                    let r = barHitRect(b)
+                    all[i].frame = r if r.w > 0.0 && r.h > 0.0
                 }
             }
         }
