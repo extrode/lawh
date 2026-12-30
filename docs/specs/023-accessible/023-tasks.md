@@ -16,7 +16,7 @@ Spec `023-spec.md`, plan `023-plan.md`. Each task lands alone with its tests, na
 - [x] T2 `ui.walk()` and the publisher's golden, control by state — R34, R35 — `tests/control-access-walk.test.byn`
 
 ## Before listening
-- [ ] T3 Roles and names: menu items (probe first), tabs' value as AppKit's, static text, sort buttons, row subroles, disclosing,
+- [x] T3 Roles and names: menu items (probe first), tabs' value as AppKit's, static text, sort buttons, row subroles, disclosing,
   columns, list as a table, canvas roles, divider's name, `macRole` gone — R5 to R7, R13
 - [ ] T4 Notes: kinds, one per change, `gone`, menus and dialogs; `axActive` by first question — R14 to R16 — the recording
   sink; a scripted fling with the tree on, before and after, in `benchmarks/runs/` (**screen**)
