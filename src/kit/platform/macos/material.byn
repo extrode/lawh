@@ -1,11 +1,19 @@
 // Spec 011 R30 / Spec 024 R4: the system's materials behind the content (`Platform.setMaterials`). Each visible area is
-// an NSVisualEffectView just under the content view: presses and drops still reach the content, and the material is seen
-// where the program's frame is clear. Both lie in a plain view that takes the content view's place in the window at the
-// first visible material. A view put in the window's own frame view instead makes AppKit draw the title bar the old way,
-// the title over its buttons. The system blurs what lies under the window, greys the material while the window is
-// inactive and makes it solid under Reduce Transparency.
+// an NSVisualEffectView — or NSGlassEffectView for `.sidebar` on macOS 26 (Tahoe) and newer — just under the content
+// view: presses and drops still reach the content, and the material is seen where the program's frame is clear. Both
+// lie in a plain view that takes the content view's place in the window at the first visible material. A view put in the
+// window's own frame view instead makes AppKit draw the title bar the old way, the title over its buttons. The system
+// blurs what lies under the window, greys the material while the window is inactive and makes it solid under Reduce
+// Transparency.
 
 import kit.platform
+
+/// Negative slot code marking an `NSGlassEffectView` sidebar slot (distinct from positive `NSVisualEffectMaterial`
+/// codes so `matchMaterialSlots` never cross-reuses a glass view for an `NSVisualEffectView` material or vice versa).
+const i64 glassSidebarCode = -1
+
+/// NSGlassEffectView.h `NSGlassEffectViewStyleRegular`.
+const i64 glassStyleRegular = 0
 
 /// NSVisualEffectView.h's `NSVisualEffectMaterial` for `material`; the default blending mode is behind the window.
 public i64 materialCode(PlatformMaterial material) {
@@ -21,6 +29,23 @@ public i64 materialCode(PlatformMaterial material) {
         case .sheet: return 11
         case .hud: return 13
     }
+}
+
+/// Whether the running macOS provides `NSGlassEffectView` (macOS 26 Tahoe and newer).
+public bool hasGlassEffectView() {
+    comptime if Target.os is .macos {
+        unsafe because "objc_getClass returns NULL when NSGlassEffectView is absent on pre-macOS 26" {
+            return lookupClass(c"NSGlassEffectView") is not null
+        }
+    } else {
+        return false
+    }
+}
+
+/// Slot-matching code for `material`: negative when backed by `NSGlassEffectView` (`.sidebar` on macOS 26+), positive
+/// `materialCode` when backed by `NSVisualEffectView`.
+public i64 materialSlotCode(PlatformMaterial material, bool glassAvailable) {
+    return (glassAvailable && material == .sidebar) ? glassSidebarCode : materialCode(material)
 }
 
 /// Areas with positive width and height; zero- or negative-size surfaces need no live effect view.
@@ -41,9 +66,10 @@ public struct MaterialSlotPlan {
     public List<i64> remove
 }
 
-/// Matches `existingCodes` to `visible` areas, preferring exact material matches before reusing leftover slots so
-/// hiding one surface tears down only its view and keeps remaining matching views untouched.
-public MaterialSlotPlan matchMaterialSlots(ReadOnlySpan<i64> existingCodes, for ReadOnlySpan<PlatformMaterialArea> visible) uses alloc {
+/// Matches `existingCodes` to `visible` areas, preferring exact material matches before reusing leftover slots of the
+/// same backing view kind (glass vs `NSVisualEffectView`) so hiding one surface tears down only its view and
+/// incompatible views are never cross-reused.
+public MaterialSlotPlan matchMaterialSlots(ReadOnlySpan<i64> existingCodes, for ReadOnlySpan<PlatformMaterialArea> visible, bool glassAvailable = false) uses alloc {
     var slots = List<i64>()
     for _ in 0..visible.length {
         slots.append(-1)
@@ -52,9 +78,9 @@ public MaterialSlotPlan matchMaterialSlots(ReadOnlySpan<i64> existingCodes, for 
     for _ in 0..existingCodes.length {
         used.append(false)
     }
-    // Pass 1: reuse slots whose material already matches, avoiding material mutation churn.
+    // Pass 1: reuse slots whose view kind and material already match, avoiding mutation churn.
     for i in 0..visible.length {
-        let want = materialCode(visible[i].material)
+        let want = materialSlotCode(visible[i].material, glassAvailable: glassAvailable)
         for j in 0..existingCodes.length {
             if !used[j] && existingCodes[j] == want {
                 slots[i] = j
@@ -63,11 +89,12 @@ public MaterialSlotPlan matchMaterialSlots(ReadOnlySpan<i64> existingCodes, for 
             }
         }
     }
-    // Pass 2: reuse any remaining existing slots before allocating new views.
+    // Pass 2: reuse any remaining existing slot of the same view kind before allocating new views.
     for i in 0..visible.length {
         continue if slots[i] >= 0
+        let wantGlass = materialSlotCode(visible[i].material, glassAvailable: glassAvailable) < 0
         for j in 0..existingCodes.length {
-            if !used[j] {
+            if !used[j] && (existingCodes[j] < 0) == wantGlass {
                 slots[i] = j
                 used[j] = true
                 break
@@ -89,6 +116,7 @@ const i64 stretchHeight = 16
 comptime if Target.os is .macos {
     @link(framework: "AppKit")
     extern c {
+        @cName("objc_getClass") c_void*? lookupClass(cstr name)
         @cName("objc_msgSend") void addBelow(c_void* receiver, c_void* selector, c_void* view, c_long place, c_void*? other)
     }
 }
@@ -120,6 +148,12 @@ void boxContent(i64 content) uses alloc {
 
 /// Makes the views of `effects` those of `areas` (window points), under `content`; the view around both owns them.
 void placeMaterials(ref List<i64> effects, for ReadOnlySpan<PlatformMaterialArea> areas, at i64 content) uses alloc {
+    placeMaterialsWith(ref effects, for: areas, at: content, allowGlass: true)
+}
+
+/// `placeMaterials` with `allowGlass` selectable so tests can exercise both the macOS 26 `NSGlassEffectView` path and
+/// the pre-macOS 26 `NSVisualEffectView` fallback on the same host.
+void placeMaterialsWith(ref List<i64> effects, for ReadOnlySpan<PlatformMaterialArea> areas, at i64 content, bool allowGlass) uses alloc {
     comptime if Target.os is .macos {
         let visible = visibleMaterialAreas(areas)
         return if visible.length == 0 && effects.length == 0
@@ -128,12 +162,22 @@ void placeMaterials(ref List<i64> effects, for ReadOnlySpan<PlatformMaterialArea
             let view = bitcast<c_void*>(content)
             boxContent(content) if visible.length > 0
             if let frame = sendMaybe(view, sel_registerName(c"superview")) {
+                let glassClass = lookupClass(c"NSGlassEffectView")
+                let glassAvailable = allowGlass && glassClass is not null
                 var existingCodes = List<i64>()
                 for i in 0..effects.length {
                     let effect = bitcast<c_void*>(effects[i])
-                    existingCodes.append(i64(sendForLong(effect, sel_registerName(c"material"))))
+                    var bool isGlass = false
+                    if let gc = glassClass {
+                        isGlass = sendBoolObj(effect, sel_registerName(c"isKindOfClass:"), gc)
+                    }
+                    if isGlass {
+                        existingCodes.append(glassSidebarCode)
+                    } else {
+                        existingCodes.append(i64(sendForLong(effect, sel_registerName(c"material"))))
+                    }
                 }
-                let plan = matchMaterialSlots(existingCodes.span, for: visible.span)
+                let plan = matchMaterialSlots(existingCodes.span, for: visible.span, glassAvailable: glassAvailable)
                 for j in plan.remove {
                     call0(bitcast<c_void*>(effects[j]), sel_registerName(c"removeFromSuperview"))
                 }
@@ -142,9 +186,21 @@ void placeMaterials(ref List<i64> effects, for ReadOnlySpan<PlatformMaterialArea
                     let box = sendForRect(view, sel_registerName(c"frame"))
                     for i in 0..visible.length {
                         let slot = plan.slots[i]
+                        let wantGlass = materialSlotCode(visible[i].material, glassAvailable: glassAvailable) < 0
                         var i64 handle = 0
                         if slot >= 0 {
                             handle = effects[slot]
+                        } else if wantGlass {
+                            if let gc = glassClass {
+                                let made = sendRect(send0(gc, sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+                                callLong(made, sel_registerName(c"setStyle:"), c_long(glassStyleRegular))
+                                // Override NSGlassEffectView's 8 pt default to match the square cleared rect.
+                                callDouble(made, sel_registerName(c"setCornerRadius:"), c_double(0.0))
+                                // NSWindowBelow.
+                                addBelow(frame, sel_registerName(c"addSubview:positioned:relativeTo:"), made, c_long(-1), view)
+                                CFRelease(made)
+                                handle = bitcast<i64>(made)
+                            }
                         } else {
                             let made = sendRect(send0(objc_getClass(c"NSVisualEffectView"), sel_registerName(c"alloc")), sel_registerName(c"initWithFrame:"), CGRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
                             // NSWindowBelow.
@@ -154,8 +210,10 @@ void placeMaterials(ref List<i64> effects, for ReadOnlySpan<PlatformMaterialArea
                         }
                         let r = visible[i].rect
                         let effect = bitcast<c_void*>(handle)
-                        let code = materialCode(visible[i].material)
-                        callLong(effect, sel_registerName(c"setMaterial:"), c_long(code)) if slot < 0 || existingCodes[slot] != code
+                        if !wantGlass {
+                            let code = materialCode(visible[i].material)
+                            callLong(effect, sel_registerName(c"setMaterial:"), c_long(code)) if slot < 0 || existingCodes[slot] != code
+                        }
                         let whole = r.y <= 0.0 && r.y + r.h >= box.h
                         callLong(effect, sel_registerName(c"setAutoresizingMask:"), c_long(whole ? stretchHeight : stickTop))
                         callRect(effect, sel_registerName(c"setFrame:"), CGRect { x: box.x + r.x, y: box.y + box.h - r.y - r.h, w: r.w, h: r.h })
