@@ -875,6 +875,15 @@ public struct Platform {
     i64 reportedPresents = 0
     /// The thread CPU time (`PlatformClock.cpuNow`) when the app last got a live line, or the link was made.
     i64 lineCpuNs = 0
+    /// Whether this platform has delivered a key, text, or mouse-down event (spec 023 X3), whether focus was ever given
+    /// or requested with Tab (Law LB), and whether the window is focused (`focus in`/`focus out`).
+    bool sawInput = false
+    bool sawFocus = false
+    bool sawTab = false
+    bool windowActive = true
+    /// Tracked accessibility excuses (spec 023 R33) and whether each matched at least one fault.
+    List<AxExcuse> axExcuses = List<AxExcuse>()
+    List<bool> axExcuseUsed = List<bool>()
     /// `detach` has this one's state: the wakes (the soonest, in milliseconds) and pointer shape asked meanwhile, done
     /// by `attach`.
     bool isLent = false
@@ -900,7 +909,9 @@ public struct Platform {
                              givenLanguages: givenLanguages.take(), givenRegion: givenRegion, givenToday: givenToday, fileAnswers: fileAnswers.take(), prefKeys: prefKeys.take(), prefValues: prefValues.take(), posted: posted.take(),
                              head: head, waitedMs: waitedMs, wakes: wakes.share(), wakesSeen: wakesSeen, working: working.share(), queued: queued.share(),
                              modal: modal.share(), reportedCalls: reportedCalls,
-                             reportedPresents: reportedPresents, lineCpuNs: lineCpuNs }
+                             reportedPresents: reportedPresents, lineCpuNs: lineCpuNs,
+                             sawInput: sawInput, sawFocus: sawFocus, sawTab: sawTab, windowActive: windowActive,
+                             axExcuses: axExcuses.take(), axExcuseUsed: axExcuseUsed.take() }
         backend = .fake
         isLent = true
         return was
@@ -972,6 +983,12 @@ public struct Platform {
         reportedCalls = f.reportedCalls
         reportedPresents = f.reportedPresents
         lineCpuNs = f.lineCpuNs
+        sawInput = f.sawInput
+        sawFocus = f.sawFocus
+        sawTab = f.sawTab
+        windowActive = f.windowActive
+        axExcuses = f.axExcuses.take()
+        axExcuseUsed = f.axExcuseUsed.take()
         isLent = false
         if let ms = lateWake {
             lateWake = null
@@ -1020,8 +1037,13 @@ public struct Platform {
     /// `UiReport` on `link.report`, then takes the next event line from `link.step`. A closed step channel reads as
     /// `quit`. Everything else is as `fake`.
     public static Platform live(move UiLink link) uses alloc {
+        var l = move link
         var p = fake(List<string>())
-        p.links.append(move link)
+        p.axExcuses = l.excuses.take()
+        for _ in 0..p.axExcuses.length {
+            p.axExcuseUsed.append(false)
+        }
+        p.links.append(move l)
         p.lineCpuNs = PlatformClock.cpuNow()
         return p
     }
@@ -1131,6 +1153,19 @@ public struct Platform {
             }
         }
         published = move nodes
+        // Spec 023 R32: run the accessibility audit rules on every fake published tree.
+        if checksAx() {
+            for n in published {
+                if n.focused {
+                    sawFocus = true
+                    break
+                }
+            }
+            let faults = AxRules.check(published.span, hadInput: sawInput && (sawFocus || sawTab) && windowActive)
+            for f in faults {
+                noteAxFault(f)
+            }
+        }
         // A view gone from the tree takes its text along.
         var i = publishedTexts.length - 1
         while i >= 0 {
@@ -1503,6 +1538,49 @@ public struct Platform {
     /// Whether this is a live test that checks each frame's damage (`UiLink.damage`): `Ui` then draws the frame twice in
     /// memory and tells a difference with `noteFrame`.
     public bool checksFrames() => links.length > 0 && links[0].damage
+
+    /// Whether this fake platform runs the accessibility audit rules on each published tree (spec 023 R32).
+    public bool checksAx() => host is null && noting
+
+    /// Adds one tracked accessibility excuse (spec 023 R33) to this fake platform.
+    public void excuseAx(ref this, AxExcuse excuse) uses alloc {
+        axExcuses.append(excuse)
+        axExcuseUsed.append(false)
+    }
+
+    /// Replaces this fake platform's accessibility excuses with `list`.
+    public void setAxExcuses(ref this, move List<AxExcuse> list) uses alloc {
+        axExcuses = move list
+        axExcuseUsed.clear()
+        for _ in 0..axExcuses.length {
+            axExcuseUsed.append(false)
+        }
+    }
+
+    /// Records `fault` as an `ax-fault` call line unless an excuse in `axExcuses` matches it (marking that excuse used).
+    public void noteAxFault(ref this, AxFault fault) uses alloc {
+        return unless checksAx()
+        var covered = false
+        for j in 0..axExcuses.length {
+            if axExcuses[j].matches(fault) {
+                axExcuseUsed[j] = true
+                covered = true
+            }
+        }
+        note(fault.line()) unless covered
+    }
+
+    /// The accessibility excuses on this platform that matched no fault (spec 023 R33).
+    public List<AxExcuse> unusedAxExcuses() uses alloc {
+        var left = List<AxExcuse>()
+        for j in 0..axExcuses.length {
+            if j >= axExcuseUsed.length || !axExcuseUsed[j] {
+                let e = axExcuses[j]
+                left.append(AxExcuse { rule: e.rule.copy(), target: e.target.copy(), reason: e.reason.copy() })
+            }
+        }
+        return left
+    }
 
     /// Adds `line` to a fake's calls.
     public void noteFrame(ref this, string line) uses alloc {
@@ -2783,6 +2861,12 @@ public struct Platform {
             line = readLine() ?? return PlatformEvent { kind: .quit }
         }
         var e = platformEvent(line) ?? panic($"kit.platform.nextEvent: unknown event `{line}`")
+        if e.kind == .key || e.kind == .text || e.kind == .mouseDown {
+            sawInput = true
+            sawTab = true if e.kind == .key && (e.key == "tab" || e.key == "shift-tab")
+        } else if e.kind == .focus {
+            windowActive = e.key == "in"
+        }
         fillDrag(ref e, from: line)
         if e.kind == .locale && e.key != "" && host is null {
             givenLanguages = platformTags(e.key)
