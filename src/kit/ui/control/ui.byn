@@ -316,6 +316,13 @@ public struct Ui {
     UiMenuPress menuPress = UiMenuPress {}
     /// The button or other control, no field, `focusFirst` gave the focus; null once the user pressed a key or the pointer.
     NodeId? startedAt = null
+    /// Whether the last user input was a key, text, or assistive action (vs pointer), for menu focus (spec 023 R20).
+    bool lastInputByKey = false
+    /// Focus moved with it shown (`by: true`): `beginFrame` brings the focused node into view after layout (spec 023 R21).
+    bool focusReveal = false
+    /// Focus was lost with no live Tab stop left in scope: `beginFrame` restores it once one appears (spec 023 R22, LB).
+    bool focusLost = false
+    bool focusLostVisible = false
     /// The measurer's paragraph `lineWidth` uses, once made.
     u32? lineProbe = null
     NodeId? tabDrag = null
@@ -621,6 +628,7 @@ public struct Ui {
         focus(item, by: true)
         let n = overlay(for: item, as: .menu, beside: true)
         overlays[k + 1].opener = item
+        overlays[k + 1].needsFocus = false
         overlays[k + 1].enter = submenuEnter
         submenuEnter = false
         setFlag(.expanded, for: item, to: true)
@@ -1715,7 +1723,7 @@ public struct Ui {
     /// Whether `node` is a Tab stop structurally (ignoring transient disabled/hidden state, which `takesFocus` gates).
     bool isTabStop(NodeId node) {
         let s = i64(node.slot)
-        return s >= 0 && s < kinds.length && kinds[s] != .none && !(s < untabbed.length && untabbed[s])
+        return s >= 0 && s < kinds.length && kinds[s] != .none && !(s < untabbed.length && untabbed[s]) && !idleScroll(node)
     }
 
     /// Gives a chord a canvas posted (a `key` or `text` control event) and the app did not use to the kit's normal
@@ -3732,25 +3740,30 @@ public struct Ui {
         focused = node
         setFlag(.focused, for: node, to: true)
         setFlag(.focusVisible, for: node, to: visible)
+        focusReveal = visible
+        focusLost = false
+        for i in 0..overlays.length {
+            overlays[i].needsFocus = false if contains(overlays[i].id, by: node)
+        }
         uiTextBlockShow(ref this, for: node) if uiTextBlockAside(ref this, for: node)
     }
 
     /// Moves focus to the next control in tab order (`back`, the previous one), as Tab and ⇧Tab do; a text view takes
     /// ⌃Tab and ⌃⇧Tab to this, its Tab typing a tab. False when there is no other stop.
     public bool focusStep(ref this, by bool back) uses alloc {
-        let next = uiTabTarget(table, through: kinds.span, as: untabbed.span, to: pipeline.layout, from: focused, by: back,
-                               until: scope(), with: aside.span) ?? return false
+        let next = tabTarget(focused, by: back, until: scope()) ?? return false
         focus(next, by: true)
         uiTextBlockShow(ref this, for: next)
         return true
     }
 
     /// Scrolls the scroll views and lists `node` is in the least that shows it, by the last layout: its start when it is
-    /// larger than the view. Each that moves posts its `scroll`, as for the wheel.
-    void bringInView(ref this, NodeId node, to ref Platform p) uses alloc {
+    /// larger than the view. Each that moves posts its `scroll`, as for the wheel. True when any bar moved.
+    bool bringInView(ref this, NodeId node, to ref Platform p) uses alloc {
         let f = pipeline.layout.factor
         var r = box(node)
-        return if r.isEmpty
+        return false if r.isEmpty
+        var moved = false
         var k = table.parent(node) catch null
         while true {
             let a = k ?? break
@@ -3766,12 +3779,14 @@ public struct Ui {
             let wasY = bars[y].offset
             // The inline offset grows to the left in a right-to-left view.
             let turn = rtlAt(a) ? -1.0 : 1.0
-            let _ = moveBar(x, to: wasX + turn * f64(dx) / f, through: ref p)
-            let _ = moveBar(y, to: wasY + f64(dy) / f, through: ref p)
+            let movedX = moveBar(x, to: wasX + turn * f64(dx) / f, through: ref p)
+            let movedY = moveBar(y, to: wasY + f64(dy) / f, through: ref p)
+            moved = true if movedX || movedY
             // Where it is for the views around this one.
             r.x -= i32((bars[x].offset - wasX) * turn * f)
             r.y -= i32((bars[y].offset - wasY) * f)
         }
+        return moved
     }
 
     /// The node holding focus, if any.
@@ -3813,6 +3828,8 @@ public struct Ui {
 
     /// Takes focus from the focused node, if any: nothing has it after.
     public void unfocus(ref this) uses alloc {
+        focusReveal = false
+        focusLost = false
         let old = focused ?? return
         setFlag(.focused, for: old, to: false)
         setFlag(.focusVisible, for: old, to: false)
@@ -3980,6 +3997,8 @@ public struct Ui {
                 o.beforeParent = table.parent(k) catch null
                 o.beforeIndex = childIndex(k)
             }
+            o.needsFocus = true
+            o.enterFirst = kind == .menu && lastInputByKey
         }
         if kind == .menu {
             menuFind = ""
@@ -4105,17 +4124,25 @@ public struct Ui {
     public void focusFirst(ref this, NodeId overlay) uses alloc {
         let k = overlaySlot(overlay)
         return if k < 0
+        overlays[k].needsFocus = false
         let visible = overlays[k].visible
         let popover = overlays[k].kind == .popover
         var NodeId? first = null
+        var NodeId? fallback = null
         var NodeId? c = overlay
         while true {
             let n = c ?? break
             c = uiAfter(table, for: n, until: overlay)
             let s = i64(n.slot)
             let kind = behaviour(n)
-            continue if kind == .none || kind == .scroll || kind == .range || kind == .split || !takesFocus(n)
+            continue if kind == .none || !liveFocus(n)
             continue if s < untabbed.length && untabbed[s]
+            if kind == .scroll || kind == .range || kind == .split {
+                if fallback is null && (kind != .scroll || !idleScroll(n)) {
+                    fallback = n
+                }
+                continue
+            }
             if fieldAt(n) >= 0 {
                 focus(n, by: visible)
                 selectAll(n)
@@ -4128,15 +4155,59 @@ public struct Ui {
             first = n if first is null
             break if popover
         }
+        first = fallback if first is null
         // With nothing in the popover to focus, the keys are not for the control it hides.
         unfocus() if popover && first is null
         let ok = overlays[k].preferred
         let start = popover ? null : ok is null ? overlays[k].canceller : convention == .mac ? null : ok
-        if start is not null && takesFocus(start ?? overlay) {
+        if start is not null && liveFocus(start ?? overlay) {
             first = start
         }
-        focus(first ?? return, by: visible)
-        startedAt = first
+        if let target = first {
+            focus(target, by: visible)
+            startedAt = target
+        } else if !popover && overlays[k].before is not null {
+            focusLost = true
+            focusLostVisible = visible
+        }
+    }
+
+    /// Gives newly opened dialogs, popovers and menus their initial focus (spec 023 R20). True when focus moved.
+    bool syncOverlayFocus(ref this) uses alloc {
+        var moved = false
+        let top = topModal()
+        for k in 0..overlays.length {
+            continue unless overlays[k].needsFocus
+            overlays[k].needsFocus = false
+            let o = overlays[k]
+            continue if o.kind == .tip || o.own || o.opener is not null || uiDateOver(ref this, at: o.id) >= 0
+            continue if top > k
+            if let f = focused {
+                continue if contains(o.id, by: f)
+            }
+            if o.kind == .modal || o.kind == .popover {
+                focusFirst(o.id)
+                moved = true
+            } else if o.kind == .menu {
+                var NodeId? picked = null
+                if o.enterFirst {
+                    for n in menuItems(o.id) {
+                        if liveFocus(n) {
+                            picked = n
+                            break
+                        }
+                    }
+                }
+                if let item = picked {
+                    focus(item, by: true)
+                    uiMenuReveal(ref this, for: item)
+                } else if liveFocus(o.id) {
+                    focus(o.id, by: false)
+                }
+                moved = true
+            }
+        }
+        return moved
     }
 
     /// Makes `button` the default button of dialog `overlay` (spec 020 R73): it has the class `primary`, and Return presses
@@ -4340,8 +4411,8 @@ public struct Ui {
             }
         }
         // A menu or popover gives back the focus it has: the app may have put it elsewhere since. Not out of a modal above.
-        let gives = o.kind == .menu || o.kind == .popover
-        restoreFocus(o) if o.kind == .modal || (gives && inside) || (o.kind == .popover && nowhere && topModal() < k)
+        let gives = (o.kind == .menu && !o.own) || o.kind == .popover
+        restoreFocus(o) if (o.kind == .modal && topModal() < k) || (gives && (inside || (nowhere && topModal() < k)))
     }
 
     /// Lets go of what the kit holds of `node` and everything in it, about to be removed.
@@ -4428,13 +4499,13 @@ public struct Ui {
         var nth = 0
         var k = old
         while k != f {
-            nth += 1 if uiTabbable(table, through: kinds.span, by: untabbed.span, to: pipeline.layout, for: k)
+            nth += 1 if tabbable(k)
             k = uiAfter(table, for: k, until: old) ?? break
         }
         var NodeId? next = null
         k = node
         while nth >= 0 {
-            if uiTabbable(table, through: kinds.span, by: untabbed.span, to: pipeline.layout, for: k) {
+            if tabbable(k) {
                 next = k
                 nth -= 1
             }
@@ -4450,8 +4521,8 @@ public struct Ui {
         if let d = toggleDrag {
             uiToggleCancel(ref this) if !shown && contains(node, by: d.id)
         }
-        leaveFocus(node) if !shown
         pipeline.styler.setHidden(ref table, for: node, to: !shown)
+        leaveFocus(node) if !shown
     }
 
     /// Whether neither `node` nor what holds it is hidden by `setShown`; false when it is gone.
@@ -4470,21 +4541,133 @@ public struct Ui {
     /// focus a control before it shows it, and disable one and enable it again in the same turn.
     bool takesFocus(NodeId node) => shown(node) && !(table.flag(.disabled, for: node) catch true)
 
+    /// Whether `node` can hold focus right now: `takesFocus` and neither it nor an ancestor has CSS `display: none`
+    /// (text-view `aside` blocks apart, spec 023 R22).
+    bool liveFocus(NodeId node) {
+        return false unless takesFocus(node)
+        var NodeId? k = node
+        while true {
+            let a = k ?? break
+            if pipeline.layout.style(a).display == .none {
+                let at = i64(a.slot)
+                return false if at >= aside.length || !aside[at]
+            }
+            k = table.parent(a) catch null
+        }
+        return true
+    }
+
+    /// Whether `node` is a scroll view with nothing to scroll that holds at least one other Tab stop (spec 023 R21).
+    bool idleScroll(NodeId node) {
+        return false if behaviour(node) != .scroll
+        let v = viewAt(node)
+        return false if v < 0
+        return false if !bars[views[v].block].fits || !bars[views[v].inline].fits
+        var k = uiAfter(table, for: node, until: node)
+        while true {
+            let n = k ?? break
+            if shown(n) && uiTabbable(table, through: kinds.span, by: untabbed.span, to: pipeline.layout, for: n) {
+                if behaviour(n) != .scroll || !idleScroll(n) {
+                    return true
+                }
+            }
+            k = uiAfter(table, for: n, until: node)
+        }
+        return false
+    }
+
+    /// Whether `n` is a live Tab stop right now: `shown`, `uiTabbable`, and not an `idleScroll`.
+    bool tabbable(NodeId n, bool withAside = false) {
+        return false unless shown(n)
+        return false unless uiTabbable(table, through: kinds.span, by: untabbed.span, to: pipeline.layout, for: n,
+                                       with: withAside ? aside.span : null)
+        return !idleScroll(n)
+    }
+
+    /// The node Tab (or, `back`, shift-Tab) moves to from `from` inside `scope`.
+    NodeId? tabTarget(NodeId? from, by bool back, until NodeId scope) {
+        var NodeId? first = null
+        var NodeId? last = null
+        var NodeId? before = null
+        var NodeId? after = null
+        var seen = false
+        var NodeId? k = scope
+        while true {
+            let n = k ?? break
+            if uiSame(n, as: from) {
+                seen = true
+            }
+            if tabbable(n, withAside: true) {
+                first = n if first is null
+                last = n
+                before = n unless seen
+                after = n if seen && after is null && !uiSame(n, as: from)
+            }
+            k = uiAfter(table, for: n, until: scope)
+        }
+        return (before ?? last) if back
+        return (after ?? first)
+    }
+
+    /// The first live Tab stop at or after `start` in tree order inside `scope`, wrapping to `scope`'s start; the
+    /// first in `scope` when `start` is null. Null when nothing is tabbable.
+    NodeId? tabFrom(NodeId? start, until NodeId scope) {
+        var k = start
+        while true {
+            let n = k ?? break
+            return n if tabbable(n)
+            k = uiAfter(table, for: n, until: scope)
+        }
+        k = scope
+        while true {
+            let n = k ?? break
+            return null if uiSame(n, as: start)
+            return n if tabbable(n)
+            k = uiAfter(table, for: n, until: scope)
+        }
+        return null
+    }
+
     /// Moves focus out of `node`, about to be hidden or removed: to the next control after it, else the first.
     void leaveFocus(ref this, NodeId node) uses alloc {
         let f = focused ?? return
         return unless contains(node, by: f)
         let visible = table.flag(.focusVisible, for: f) catch false
         if let near = uiTabNear(ref this, to: node) {
-            focus(near, by: visible)
-            return
+            if liveFocus(near) {
+                focus(near, by: visible)
+                return
+            }
+        }
+        let mk = uiMenuSlot(ref this, by: f)
+        if mk >= 0 {
+            let m = overlays[mk].id
+            let start = uiSkip(table, for: node, until: m) ?? m
+            unfocus()
+            if !contains(node, by: m) {
+                if let target = tabFrom(start, until: m) {
+                    if !contains(node, by: target) {
+                        focus(target, by: visible)
+                        return
+                    }
+                }
+                if liveFocus(m) {
+                    focus(m, by: false)
+                    return
+                }
+            }
         }
         let s = scope()
         let start = uiSkip(table, for: node, until: s) ?? s
         unfocus()
-        let next = uiTabFrom(table, through: kinds.span, as: untabbed.span, to: pipeline.layout, at: start, until: s) ?? return
-        return if contains(node, by: next)
-        focus(next, by: visible)
+        if let target = tabFrom(start, until: s) {
+            if !contains(node, by: target) {
+                focus(target, by: visible)
+                return
+            }
+        }
+        focusLost = true
+        focusLostVisible = visible
     }
 
     /// Forgets what is kept of controls whose nodes were removed.
@@ -4658,27 +4841,36 @@ public struct Ui {
     /// to the first focusable node at or after where it was in the scope now on top (the node now at its index in its
     /// old parent, or past that parent), else to the scope's first; nowhere when nothing was focused.
     void restoreFocus(ref this, UiOverlay o) uses alloc {
-        let b = o.before ?? return
-        if table.contains(b) {
-            focus(b, by: o.visible)
-            return
-        }
         let s = scope()
         var NodeId? start = null
-        let up = o.beforeParent
-        if up is not null && table.contains(up) && contains(s, by: up) {
-            let p = up
-            var c = table.firstChild(p) catch null
-            var i64 i = 0
-            while i < o.beforeIndex {
-                let k = c ?? break
-                c = table.nextSibling(k) catch null
-                i += 1
+        if let b = o.before {
+            if table.contains(b) && contains(s, by: b) && liveFocus(b) {
+                focus(b, by: o.visible)
+                return
             }
-            start = c ?? uiSkip(table, for: p, until: s)
+            if table.contains(b) && contains(s, by: b) {
+                start = uiSkip(table, for: b, until: s)
+            } else {
+                let up = o.beforeParent
+                if up is not null && table.contains(up) && contains(s, by: up) {
+                    let p = up
+                    var c = table.firstChild(p) catch null
+                    var i64 i = 0
+                    while i < o.beforeIndex {
+                        let k = c ?? break
+                        c = table.nextSibling(k) catch null
+                        i += 1
+                    }
+                    start = c ?? uiSkip(table, for: p, until: s)
+                }
+            }
         }
-        let next = uiTabFrom(table, through: kinds.span, as: untabbed.span, to: pipeline.layout, at: start, until: s) ?? return
-        focus(next, by: o.visible)
+        if let target = tabFrom(start, until: s) {
+            focus(target, by: o.visible)
+            return
+        }
+        focusLost = true
+        focusLostVisible = o.visible
     }
 
     /// Closes the top overlay as the user dismissed it, with every menu it cascades from, posting one `dismiss` from its
@@ -4843,6 +5035,9 @@ public struct Ui {
             return uiPopupListKeyed(ref this, from: e, to: ref p)
         }
         return false if (e.kind == .key || e.kind == .text) && uiDateIsOpen(ref this)
+        if e.kind == .key || e.kind == .text {
+            let _ = syncOverlayFocus()
+        }
         if overlays[overlays.length - 1].kind == .menu && (e.kind == .key || e.kind == .text) {
             uiSubmenuEnter(ref this)
             // The menu holding the highlight takes the keys: a parent's, while the pointer has not gone into its submenu.
@@ -5550,6 +5745,11 @@ public struct Ui {
     bool handleEvent(ref this, PlatformEvent e, to ref Platform p) uses alloc {
         lastEventTime = animNow(through: ref p)
         startedAt = null if e.kind == .key || e.kind == .text || e.kind == .mouseDown || e.kind == .ax
+        if e.kind == .key || e.kind == .text || e.kind == .ax {
+            lastInputByKey = true
+        } else if e.kind == .mouseDown || e.kind == .mouseUp {
+            lastInputByKey = false
+        }
         return menuPick(e, to: ref p) if e.kind == .menu
         // The user's language or region changed: the platform writes numbers and dates anew.
         readFormats(from: ref p) if e.kind == .locale
@@ -5817,7 +6017,7 @@ public struct Ui {
             let to = focused ?? table.root
             // One in a block scrolled away has no box yet: its text view stands for it.
             let v = uiTextBlockAside(ref this, for: to) ? uiTextBlockView(ref this, for: to) : i64(-1)
-            bringInView(v >= 0 ? textViews[v].id : to, to: ref p)
+            let _ = bringInView(v >= 0 ? textViews[v].id : to, to: ref p)
             return true
         } else if e.kind == .key || e.kind == .text || e.kind == .marked || e.kind == .unmark || e.kind == .commit || e.kind == .cancel {
             return true if uiEscapeKey(e, by: convention) && uiSliderEscaped(ref this, to: ref p)
@@ -6051,6 +6251,7 @@ public struct Ui {
             if b >= 0 && bars[b].view is null {
                 let d = bars[b].horizontal ? dx : dy
                 if moveBar(b, to: bars[b].offset - d, through: ref p) {
+                    focusReveal = false
                     swipe.moved = true if bars[b].horizontal
                     return true
                 }
@@ -6066,8 +6267,11 @@ public struct Ui {
             if v >= 0 {
                 let a = moveBar(views[v].inline, to: bars[views[v].inline].offset - dx, through: ref p)
                 let d = moveBar(views[v].block, to: bars[views[v].block].offset - dy, through: ref p)
-                swipe.moved = true if a
-                return true if a || d
+                if a || d {
+                    focusReveal = false
+                    swipe.moved = true if a
+                    return true
+                }
             }
         }
     }
@@ -6091,6 +6295,7 @@ public struct Ui {
             }
             break if v < 0
         }
+        focusReveal = false if used
         return used
     }
 
@@ -7642,6 +7847,7 @@ public struct Ui {
         // A press on a bar scrolls; the focus it gives must not move a text area to its caret.
         let field = fieldAt(owner)
         fields[field].reveal = false if field >= 0
+        focusReveal = false
         let pos = along(b, at: e)
         let onThumb = uiSame(hit, as: bars[b].thumb) || (bars[b].shownLen > 0.0 && pos >= bars[b].shownStart && pos <= bars[b].shownStart + bars[b].shownLen)
         if onThumb {
@@ -7677,6 +7883,7 @@ public struct Ui {
         // A thumb that stays on its step scrolls nothing.
         return if step > 0.0 && start == uiThumbStart(bars[b].offset, by: max, through: room, as: step)
         // The end is the end, also when it is no whole number of steps.
+        focusReveal = false
         let _ = moveBar(b, to: step > 0.0 && room > 0.0 && start >= room ? max : uiStepped(uiThumbOffset(start, by: max, through: room), by: step), through: ref p)
     }
 
@@ -8127,7 +8334,11 @@ public struct Ui {
         uiNumberSync(ref this, to: ref p) if numbers.length > 0
         uiDateSync(ref this, to: ref p) if dates.length > 0
         uiCalendarSync(ref this, to: ref p) if calendars.length > 0
-        return false if width <= 0.0 || height <= 0.0
+        if width <= 0.0 || height <= 0.0 {
+            let _ = syncOverlayFocus()
+            lastInputByKey = false
+            return false
+        }
         let w = i32(width)
         let h = i32(height)
         bound = 0
@@ -8176,11 +8387,33 @@ public struct Ui {
             scrolled = syncScroll(laid: true) || scrolled
             pooled += 1
         }
+        var focusMoved = syncOverlayFocus()
+        lastInputByKey = false
         if let f = focused {
-            if !takesFocus(f) {
+            if !liveFocus(f) {
                 leaveFocus(f)
-                lay(at: w, by: h)
+                focusMoved = true
             }
+        }
+        if focused is null && focusLost {
+            let s = scope()
+            if let next = tabFrom(null, until: s) {
+                focus(next, by: focusLostVisible)
+                focusMoved = true
+            }
+        }
+        if focusMoved {
+            uiNumberSync(ref this, to: ref p) if numbers.length > 0
+            uiDateSync(ref this, to: ref p) if dates.length > 0
+            uiCalendarSync(ref this, to: ref p) if calendars.length > 0
+            for k in 0..grids.length {
+                let gridFocused = !windowOut && contains(grids[k].id, by: focused)
+                if gridFocused != grids[k].state.focused {
+                    grids[k].state.focused = gridFocused
+                    grids[k].dirty = true
+                }
+            }
+            lay(at: w, by: h)
         }
         let split = syncSplit(laid, through: ref p)
         let filled = syncFills()
@@ -8227,6 +8460,16 @@ public struct Ui {
             // An overlay held to the window's height leaves what scrolls in it less room.
             lay(at: w, by: h) if placed && syncScroll(laid: true)
             round += 1
+        }
+        if focusReveal {
+            focusReveal = false
+            if let to = focused {
+                let v = uiTextBlockAside(ref this, for: to) ? uiTextBlockView(ref this, for: to) : i64(-1)
+                if bringInView(v >= 0 ? textViews[v].id : to, to: ref p) {
+                    lay(at: w, by: h) if syncScroll(laid: true)
+                    lay(at: w, by: h) if placeRing()
+                }
+            }
         }
         return true
     }
