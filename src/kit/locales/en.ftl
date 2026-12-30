@@ -191,3 +191,14 @@ month-placeholder = mm
 
 # Stands where the year was in a date field while the user types another. Four letters: the first of the word "year", four times.
 year-placeholder = yyyy
+
+## Text scale
+
+# View menu command: makes the window's text and controls larger. Appears in the View menu; up to 20 characters.
+view-text-larger = Larger Text
+
+# View menu command: makes the window's text and controls smaller. Appears in the View menu; up to 20 characters.
+view-text-smaller = Smaller Text
+
+# View menu command: returns the window's text and controls to their default size (1.0). Appears in the View menu; up to 20 characters.
+view-text-reset = Actual Size

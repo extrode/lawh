@@ -84,3 +84,9 @@ segment-spoken = { $name }، { $value }
 day-placeholder = يي
 month-placeholder = شش
 year-placeholder = سسسس
+
+## Text scale
+
+view-text-larger = تكبير النص
+view-text-smaller = تصغير النص
+view-text-reset = الحجم الفعلي
