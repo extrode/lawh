@@ -16,6 +16,9 @@ status-bar-name = الحالة
 
 tab-edited = { $title }، غير محفوظ
 close-tab = إغلاق علامة التبويب
+move-left = نقل إلى اليسار
+move-right = نقل إلى اليمين
+fit-width = ملاءمة العرض
 
 ## Dialog buttons
 
