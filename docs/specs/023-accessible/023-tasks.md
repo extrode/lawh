@@ -6,11 +6,11 @@ Spec `023-spec.md`, plan `023-plan.md`. Each task lands alone with its tests, na
 - [x] T0 A1 to A9 — `tests/control-access.test.byn`, `control-grid-access`, `view-controls`; `scripts/contrast-check.mjs`
 
 ## Before step 1
-- [ ] T0a The owner answers the spec's questions 1 to 5
-- [ ] T0b 020 T5 (acts), and 018 T24, T25 (fields on the text view), here or before
+- [x] T0a The owner answers the spec's questions 1 to 5 (answered 2026-12-30)
+- [x] T0b 020 T5 (acts — done in 0.5.0), and 018 T24, T25 (fields on the text view), here or before
 
 ## The net
-- [ ] T1 `ax-rules.byn`: X1 to X7, X9, X10, X12 as data; the fake host's `ax-fault`; `UiTest.frames`, live sessions and
+- [x] T1 `ax-rules.byn`: X1 to X7, X9, X10, X12 as data; the fake host's `ax-fault`; `UiTest.frames`, live sessions and
   `uiFuzzRules` on it; excuses — R32, R33, R37 — `tests/platform-ax-rules.test.byn`: for each rule one tree that breaks it
   and one that keeps it; an unused excuse fails
 - [ ] T2 `ui.walk()` and the publisher's golden, control by state — R34, R35 — `tests/control-access-walk.test.byn`

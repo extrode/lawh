@@ -1,5 +1,5 @@
 # 023 — Accessible everywhere (0.6)
-Status: draft (2026-12-24). Nine small fixes are built (audit, A1 to A9); the rest is not.
+Status: approved (2026-12-30). Nine small fixes are built (audit, A1 to A9); T0a answered.
 Created: 2026-12-24
 
 Audit `023-audit.md` (B numbers, sources [P], [N], [S]), plan `023-plan.md`, tasks `023-tasks.md`. **Choice** marks what no
@@ -246,13 +246,12 @@ numbers them):
 4. An Accessibility Inspector audit of the gallery finds nothing.
 5. `contrast-check.mjs` has an empty `known`, or the owner's reason beside each line.
 
-## Questions for the owner
-1. **Colors** (R25): all, or only those for increased contrast? Recommended: all; the light and dark ones are small moves.
-2. **24-point targets** (R29): menu items 24 high, or 22 as AppKit's? Recommended: 22, and 24 under a text scale above 1 or in
-   increased contrast.
-3. **Order**: 0.6 needs 020 T5 and 018 T24, T25. Recommended: those three first, whichever release they are in.
-4. **A list as a table** (R13): recommended, but it changes the role apps' tests look for (`AXList`).
-5. Who is the daily VoiceOver user of "Done when" 3?
+## Questions for the owner (answered 2026-12-30)
+1. **Colors** (R25): **All** (light, dark, and increased contrast).
+2. **24-point targets** (R29): **22 pt default, 24 pt under text scale > 1 or increased contrast** (recommended).
+3. **Order**: **018 T24, T25 first** (`020 T5` already landed in 0.5.0).
+4. **A list as a table** (R13): **Yes** (`AXTable`, 1 column, no header, matching `NSTableView`).
+5. **Daily VoiceOver user** ("Done when" 3): **Owner** will run the VoiceOver session.
 
 ## Self-review, as a hostile reviewer
 - *"You audited accessibility without a screen reader."* True. Attributes were measured, speech wasn't, and every such line
