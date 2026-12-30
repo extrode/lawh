@@ -20,7 +20,7 @@ Spec `023-spec.md`, plan `023-plan.md`. Each task lands alone with its tests, na
   columns, list as a table, canvas roles, divider's name, `macRole` gone — R5 to R7, R13
 - [ ] T4 Notes: kinds, one per change, `gone`, menus and dialogs; `axActive` by first question — R14 to R16 — the recording
   sink; a scripted fling with the tree on, before and after, in `benchmarks/runs/` (**screen**)
-- [ ] T5 Acts of tabs, rows, headers, dividers, scroll views, fields; `addAction`; X8 on — R1 to R4 — law LE in `UiFuzz`
+- [x] T5 Acts of tabs, rows, headers, dividers, scroll views, fields; `addAction`; X8 on — R1 to R4 — law LE in `UiFuzz`
 - [ ] T6 Focus: dialogs and menus take it, whatever moves it shows it, never nowhere — R20 to R22 — laws L026 and LB
 - [ ] T7 `c.announce`, urgency, live labels, status bar, jobs — R17 to R19 — held clock; Arabic messages; `l10n-check.sh`
 - [ ] T8 `v.heading`, list headings, `beginRegion` (by listening, to find what makes a landmark, **screen**),

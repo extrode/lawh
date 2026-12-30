@@ -35,6 +35,15 @@ tab-edited = { $title }, edited
 # Accessibility name of the × on a tab, and of the action a screen reader lists for the tab. Not drawn; two or three words.
 close-tab = Close tab
 
+# Accessibility custom action on a tab or grid column header: moves it one slot to the left. Not drawn; two words.
+move-left = Move Left
+
+# Accessibility custom action on a tab or grid column header: moves it one slot to the right. Not drawn; two words.
+move-right = Move Right
+
+# Accessibility custom action on a grid column header: resizes the column to fit its contents. Not drawn; two words.
+fit-width = Fit Width
+
 ## Dialog buttons
 
 # Dialog button: accept and close the dialog. Appears at the bottom of a dialog; up to 10 characters.

@@ -149,6 +149,13 @@ struct UiPointer {
     PointerShape shape
 }
 
+/// A custom accessibility action an app gave a node (`Ui.addAction`, spec 023 R4).
+struct UiCustomAction {
+    NodeId node
+    Text title
+    string key
+}
+
 /// The controls of one window: its node table, the frame pipeline, the measurer, the back end, and the state the kit
 /// keeps per node (behaviour kind) and per window (hover, pointer, size).
 public struct Ui {
@@ -170,6 +177,8 @@ public struct Ui {
     List<u32> kindGens = List<u32>()
     /// The pointer shapes the app gave nodes (`setPointer`).
     List<UiPointer> pointers = List<UiPointer>()
+    /// Custom accessibility actions the app gave nodes (`addAction`, spec 023 R4).
+    List<UiCustomAction> customActions = List<UiCustomAction>()
     /// The nodes that move the window (`setWindowDrag`).
     List<NodeId> windowDrags = List<NodeId>()
     /// The nodes with a material (`setMaterial`), and the areas told to the window this frame.
@@ -1675,6 +1684,35 @@ public struct Ui {
         table.setAccess(node, to: caps) catch {}
     }
 
+    /// Gives `node` a custom accessibility action titled `title` under `key` (spec 023 R4): calling it posts an
+    /// `action` control event (`source` `Access.key(node)`, `text` `key`). Calling again with the same `key` updates
+    /// its title.
+    public void addAction(ref this, NodeId node, as Text title, for string key) uses alloc {
+        return if !table.contains(node) || key == ""
+        for i in 0..customActions.length {
+            if customActions[i].node == node && customActions[i].key == key {
+                customActions[i].title = uiCopyText(title)
+                return
+            }
+        }
+        customActions.append(UiCustomAction { node: node, title: uiCopyText(title), key: key.copy() })
+    }
+
+    /// Whether `node` has an app-registered custom accessibility action for `key`.
+    bool hasCustomAction(NodeId node, for string key) {
+        for a in customActions {
+            return true if a.node == node && a.key == key
+        }
+        return false
+    }
+
+    /// Whether `node` is a Tab stop in focus order.
+    /// Whether `node` is a Tab stop structurally (ignoring transient disabled/hidden state, which `takesFocus` gates).
+    bool isTabStop(NodeId node) {
+        let s = i64(node.slot)
+        return s >= 0 && s < kinds.length && kinds[s] != .none && !(s < untabbed.length && untabbed[s])
+    }
+
     /// Gives a chord a canvas posted (a `key` or `text` control event) and the app did not use to the kit's normal
     /// handling, skipping the canvas: Tab moves focus, for one. True when the kit used it; false when nothing did, so
     /// the app treats it as any unused chord. Any other event returns false.
@@ -2445,6 +2483,8 @@ public struct Ui {
             lists[k].rows[i].shown = -1
         }
         lists[k].skips.clear()
+        lists[k].pickedCustom = false
+        lists[k].picked.clear()
         let last = lists[k].count - 1
         lists[k].active = last if lists[k].active > last
         lists[k].anchor = last if lists[k].anchor > last
@@ -2512,6 +2552,15 @@ public struct Ui {
             kept.append(m) if m >= 0
         }
         lists[k].skips = move kept
+        if lists[k].pickedCustom {
+            var keptPicked = List<i64>()
+            for r in lists[k].picked {
+                let m = uiListShift(r, from: index, by: delta)
+                keptPicked.append(m) if m >= 0
+            }
+            lists[k].picked = move keptPicked
+            lists[k].pickedCustom = lists[k].picked.length > 0
+        }
         if lists[k].active >= 0 && a < 0 {
             lists[k].active = index < lists[k].count ? index : lists[k].count - 1
             lists[k].anchor = lists[k].active
@@ -2603,6 +2652,8 @@ public struct Ui {
         x = -1 if x < 0
         lists[k].active = x
         lists[k].anchor = x
+        lists[k].pickedCustom = false
+        lists[k].picked.clear()
         revealRow(list, at: x)
     }
 
@@ -2627,12 +2678,89 @@ public struct Ui {
         return k >= 0 && inSelection(k, at: index)
     }
 
-    /// Whether row `x` of list `k` is between the focused row and the anchor.
+    /// Whether row `x` of list `k` is selected (in the active..anchor range, or in `picked` when non-contiguous).
     bool inSelection(i64 k, at i64 x) {
+        return false if x < 0
+        if lists[k].pickedCustom {
+            for r in lists[k].picked {
+                return true if r == x
+            }
+            return false
+        }
         let a = lists[k].active
         let b = lists[k].anchor
-        return false if a < 0 || x < 0
+        return false if a < 0
         return a <= b ? (x >= a && x <= b) : (x >= b && x <= a)
+    }
+
+    /// The `(listIndex, rowIndex)` of pool row `node`, or `(-1, -1)` when `node` is not a placed list row.
+    (i64 list, i64 row) listRowAt(NodeId node) {
+        let up = (table.parent(node) catch return (-1, -1)) ?? return (-1, -1)
+        for k in 0..lists.length {
+            continue unless lists[k].content == up
+            let r = rowIndex(node)
+            return r >= 0 ? (k, r) : (-1, -1)
+        }
+        return (-1, -1)
+    }
+
+    /// Populates `lists[k].picked` from the current `active..anchor` range before a non-contiguous AX `add`/`take`.
+    void seedListPicked(ref this, i64 k) uses alloc {
+        return if lists[k].pickedCustom
+        lists[k].picked.clear()
+        let a = lists[k].active
+        let b = lists[k].anchor
+        if a >= 0 {
+            let lo = a <= b ? a : b
+            let hi = a <= b ? b : a
+            for i in lo..(hi + 1) {
+                lists[k].picked.append(i) if i >= 0 && !uiListSkips(ref lists[k], at: i)
+            }
+        }
+        lists[k].pickedCustom = true
+    }
+
+    /// Adds row `x` of list `k` to the selection keeping others (AX `add`, spec 023 R2).
+    bool addListRow(ref this, i64 k, at i64 x, through ref Platform p) uses alloc {
+        return false if x < 0 || x >= lists[k].count || inSelection(k, at: x)
+        seedListPicked(k)
+        lists[k].picked.append(x)
+        lists[k].active = x
+        lists[k].anchor = x if lists[k].anchor < 0
+        let b = views[lists[k].view].block
+        let o = bars[b].offset
+        let t = uiListShow(ref lists[k], at: x, from: o, by: bars[b].viewport)
+        if t != o {
+            let _ = moveBar(b, to: t, through: ref p)
+        }
+        p.post(PlatformEvent { kind: .control, key: "select", source: Access.key(lists[k].id), x: f64(x), y: f64(lists[k].anchor) })
+        return true
+    }
+
+    /// Removes row `x` of list `k` from the selection (AX `take`, spec 023 R2).
+    bool takeListRow(ref this, i64 k, at i64 x, through ref Platform p) uses alloc {
+        return false if x < 0 || !inSelection(k, at: x)
+        seedListPicked(k)
+        for i in 0..lists[k].picked.length {
+            if lists[k].picked[i] == x {
+                lists[k].picked.remove(from: i, until: i + 1)
+                break
+            }
+        }
+        if lists[k].picked.length == 0 {
+            lists[k].active = -1
+            lists[k].anchor = -1
+            lists[k].pickedCustom = false
+        } else {
+            if lists[k].active == x {
+                lists[k].active = lists[k].picked[lists[k].picked.length - 1]
+            }
+            if lists[k].anchor == x {
+                lists[k].anchor = lists[k].active
+            }
+        }
+        p.post(PlatformEvent { kind: .control, key: "select", source: Access.key(lists[k].id), x: f64(lists[k].active), y: f64(lists[k].anchor) })
+        return true
     }
 
     /// The slot in `lists` of `node`; -1 when it is not a list.
@@ -4441,6 +4569,10 @@ public struct Ui {
                 toggleAnims.remove(from: i, until: i + 1)
             }
         }
+        i = 0
+        while i < customActions.length {
+            if table.contains(customActions[i].node) { i += 1 } else { customActions.remove(from: i, until: i + 1) }
+        }
         pruneCanvases()
         prunePools()
     }
@@ -5489,6 +5621,7 @@ public struct Ui {
 
     /// `handle` before the command lookup: true when a control used `e`.
     bool route(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        return uiGridAx(ref this, from: e, to: ref p) if e.kind == .ax && e.source >= 0 && ((e.source >> 62) & 1) == 1
         return uiAct(ref this, from: e, to: ref p) if e.kind == .ax && PlatformEvent.isAct(e.key)
         return uiGridAx(ref this, from: e, to: ref p) if e.kind == .ax
         return true if routeOverlay(e, to: ref p)
@@ -6891,7 +7024,9 @@ public struct Ui {
     bool moveActive(ref this, i64 k, to i64 x, by bool extend, through ref Platform p) uses alloc {
         let held = lists[k].anchor >= 0 ? lists[k].anchor : (lists[k].active >= 0 ? lists[k].active : x)
         let anchor = extend ? held : x
-        return false if x == lists[k].active && anchor == lists[k].anchor
+        return false if !lists[k].pickedCustom && x == lists[k].active && anchor == lists[k].anchor
+        lists[k].pickedCustom = false
+        lists[k].picked.clear()
         lists[k].active = x
         lists[k].anchor = anchor
         let b = views[lists[k].view].block
@@ -9368,7 +9503,7 @@ public struct Ui {
         uiTabPlaces(ref this, to: ref all) if tabBars.length > 0
         uiMenuAccess(ref this, to: ref all)
         for i in 0..all.length {
-            all[i].caps.acts = uiActs(ref this, for: all[i].id) if all[i].caps.acts is null
+            all[i].caps.acts = uiActs(ref this, for: all[i].id)
             // A disclosure triangle's AXValue is 0 or 1, as AppKit's.
             all[i].caps.tick = (all[i].caps.expanded ?? false) ? .on : .off if all[i].role == .disclosure
         }
