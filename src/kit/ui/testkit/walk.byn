@@ -1,0 +1,187 @@
+// Keyboard focus walk (spec 023 R34): `UiSession.walk` / `tryWalk` helpers checking Tab coverage (including
+// spec 020 R11 groups), in-view scrolling (spec 023 R21), and exact ⇧Tab reverse order.
+import kit.platform
+import kit.ui.testkit.el
+
+/// Whether `n` is an interactive control that Tab must reach (directly or through its group, spec 020 R11).
+/// Containers whose children are the stops (`AXRadioGroup`, `AXTabGroup`) are not stops themselves; `AXMenuItem`
+/// lives in an open menu moved with arrows.
+bool uiWalkIsControl(PlatformAxNode n) {
+    let r = n.role
+    return r == "AXButton" || r == "AXCheckBox" || r == "AXRadioButton" || r == "AXTextField"
+        || r == "AXTextArea" || r == "AXPopUpButton" || r == "AXMenuButton"
+        || r == "AXComboBox" || r == "AXSlider" || r == "AXIncrementor" || r == "AXDisclosureTriangle"
+        || r == "AXDateTimeArea" || r == "AXLink" || r == "AXTab"
+        || r == "AXTable" || r == "AXOutline" || r == "AXList" || r == "AXSplitter"
+}
+
+/// Whether `nodes[at]` and every ancestor up to the root are enabled.
+bool uiWalkEnabled(ReadOnlySpan<PlatformAxNode> nodes, at i64 at) {
+    var i = at
+    var steps = 0
+    while i >= 0 && i < nodes.length && steps <= nodes.length {
+        return false unless nodes[i].enabled
+        let p = i64(nodes[i].parent)
+        break if p < 0 || p == i
+        i = p
+        steps += 1
+    }
+    return true
+}
+
+/// Indices of every focused node in `nodes`.
+List<i64> uiWalkFocused(ReadOnlySpan<PlatformAxNode> nodes) uses alloc {
+    var got = List<i64>()
+    for i in 0..nodes.length {
+        got.append(i) if nodes[i].focused
+    }
+    return got
+}
+
+/// Whether segment `[start, start + length]` lies in viewport `[edge, edge + room]` (1 pt rounding tolerance; a
+/// control larger than the viewport must span it edge to edge, matching `uiInView`).
+bool uiWalkAxisInView(f64 start, by f64 length, from f64 edge, through f64 room) {
+    return false if length <= 0.0 || room <= 0.0
+    let tol = 1.0
+    return start >= edge - tol && start + length <= edge + room + tol if length <= room + tol
+    return start <= edge + tol && start + length >= edge + room - tol
+}
+
+/// Description of the first clipping viewport if `nodes[at]` is not in view (window or ancestor `AXScrollArea`),
+/// or null when it is in view (spec 023 R21).
+string? uiWalkClipped(ReadOnlySpan<PlatformAxNode> nodes, at i64 at, by f64 width, for f64 height) uses alloc {
+    let f = nodes[at].frame
+    if f.w <= 0.0 || f.h <= 0.0 {
+        return $"zero size ({i64(f.w)}×{i64(f.h)})"
+    }
+    if !uiWalkAxisInView(f.x, by: f.w, from: 0.0, through: width)
+        || !uiWalkAxisInView(f.y, by: f.h, from: 0.0, through: height) {
+        return $"window (0,0 {i64(width)}×{i64(height)})"
+    }
+    var p = i64(nodes[at].parent)
+    var steps = 0
+    while p >= 0 && p < nodes.length && steps <= nodes.length {
+        let a = nodes[p]
+        if a.role == "AXScrollArea" {
+            let v = a.frame
+            if !uiWalkAxisInView(f.x, by: f.w, from: v.x, through: v.w)
+                || !uiWalkAxisInView(f.y, by: f.h, from: v.y, through: v.h) {
+                return $"scroll view {el.describe(a)} ({i64(v.x)},{i64(v.y)} {i64(v.w)}×{i64(v.h)})"
+            }
+        }
+        let next = i64(a.parent)
+        break if next < 0 || next == p
+        p = next
+        steps += 1
+    }
+    return null
+}
+
+/// Groups and containers reached during a Tab walk (spec 020 R11 and focus-delegating lists and grids).
+struct UiWalkMet {
+    /// Keys of stops directly focused by Tab.
+    Map<i64, bool> stops = Map<i64, bool>()
+    /// Keys of `AXRadioGroup` and `AXTabGroup` containers with a met item.
+    Map<i64, bool> radioOrTab = Map<i64, bool>()
+    /// Keys of `AXGroup` containers holding `AXCheckBox:AXSegment` toggle segments with a met item.
+    Map<i64, bool> toggleGroup = Map<i64, bool>()
+    /// Keys of calendar `AXGroup` containers whose day grid had a met selectable day `AXButton`.
+    Map<i64, bool> calendar = Map<i64, bool>()
+    /// Keys of `AXList`, `AXTable`, and `AXOutline` containers met directly or through a row or cell.
+    Map<i64, bool> container = Map<i64, bool>()
+
+    /// Records `nodes[at]` and any group or container it represents as met.
+    void mark(ref this, ReadOnlySpan<PlatformAxNode> nodes, at i64 at) uses alloc {
+        let n = nodes[at]
+        stops[n.key] = true
+        let parent = i64(n.parent)
+        if n.role == "AXCheckBox" && n.subrole == "AXSegment" && parent >= 0 && parent < nodes.length
+            && nodes[parent].role == "AXGroup" {
+            toggleGroup[nodes[parent].key] = true
+        }
+        if n.role == "AXButton" && n.selected >= 0 && parent >= 0 && parent < nodes.length
+            && nodes[parent].role == "AXGroup" {
+            let grand = i64(nodes[parent].parent)
+            if grand >= 0 && grand < nodes.length && nodes[grand].role == "AXGroup" {
+                calendar[nodes[grand].key] = true
+            }
+        }
+        let isItem = n.role == "AXRadioButton" || n.role == "AXTab"
+        var cur = at
+        var steps = 0
+        while cur >= 0 && cur < nodes.length && steps <= nodes.length {
+            let a = nodes[cur]
+            if a.role == "AXList" || a.role == "AXTable" || a.role == "AXOutline" {
+                container[a.key] = true
+            }
+            if isItem && (a.role == "AXRadioGroup" || a.role == "AXTabGroup") {
+                radioOrTab[a.key] = true
+            }
+            let next = i64(a.parent)
+            break if next < 0 || next == cur
+            cur = next
+            steps += 1
+        }
+    }
+
+    /// Whether enabled control `nodes[at]` was reached directly, via its group, or via its compound control.
+    bool hasNode(ReadOnlySpan<PlatformAxNode> nodes, at i64 at) {
+        let n = nodes[at]
+        return true if stops.tryGet(at: n.key) ?? false
+        if n.role == "AXList" || n.role == "AXTable" || n.role == "AXOutline" {
+            return container.tryGet(at: n.key) ?? false
+        }
+        let parent = i64(n.parent)
+        if n.role == "AXRadioButton" || n.role == "AXTab" {
+            var p = parent
+            var steps = 0
+            while p >= 0 && p < nodes.length && steps <= nodes.length {
+                let a = nodes[p]
+                if a.role == "AXRadioGroup" || a.role == "AXTabGroup" {
+                    return true if radioOrTab.tryGet(at: a.key) ?? false
+                }
+                let next = i64(a.parent)
+                break if next < 0 || next == p
+                p = next
+                steps += 1
+            }
+        }
+        if n.role == "AXCheckBox" && n.subrole == "AXSegment" && parent >= 0 && parent < nodes.length
+            && nodes[parent].role == "AXGroup" {
+            return true if toggleGroup.tryGet(at: nodes[parent].key) ?? false
+        }
+        if n.role == "AXButton" && n.selected >= 0 && parent >= 0 && parent < nodes.length
+            && nodes[parent].role == "AXGroup" {
+            let grand = i64(nodes[parent].parent)
+            if grand >= 0 && grand < nodes.length && nodes[grand].role == "AXGroup" {
+                return true if calendar.tryGet(at: nodes[grand].key) ?? false
+            }
+        }
+        // Clear button inside a met search field (`AXTextField:AXSearchField`).
+        if n.role == "AXButton" && parent >= 0 && parent < nodes.length
+            && nodes[parent].role == "AXTextField" && nodes[parent].subrole == "AXSearchField" {
+            return true if stops.tryGet(at: nodes[parent].key) ?? false
+        }
+        // Stepper (`AXIncrementor`) paired with a met sibling `AXTextField` inside a number field `AXGroup`.
+        if n.role == "AXIncrementor" && parent >= 0 && parent < nodes.length && nodes[parent].role == "AXGroup" {
+            for j in 0..nodes.length {
+                if i64(nodes[j].parent) == parent && nodes[j].role == "AXTextField"
+                    && (stops.tryGet(at: nodes[j].key) ?? false) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+}
+
+/// Indices of every enabled interactive control in `nodes` not covered by `met`.
+List<i64> uiWalkMissed(ReadOnlySpan<PlatformAxNode> nodes, from UiWalkMet met) uses alloc {
+    var missed = List<i64>()
+    for i in 0..nodes.length {
+        continue unless uiWalkIsControl(nodes[i])
+        continue unless uiWalkEnabled(nodes, at: i)
+        missed.append(i) unless met.hasNode(nodes, at: i)
+    }
+    return missed
+}

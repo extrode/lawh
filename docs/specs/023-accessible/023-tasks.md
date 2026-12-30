@@ -13,7 +13,7 @@ Spec `023-spec.md`, plan `023-plan.md`. Each task lands alone with its tests, na
 - [x] T1 `ax-rules.byn`: X1 to X7, X9, X10, X12 as data; the fake host's `ax-fault`; `UiTest.frames`, live sessions and
   `uiFuzzRules` on it; excuses — R32, R33, R37 — `tests/platform-ax-rules.test.byn`: for each rule one tree that breaks it
   and one that keeps it; an unused excuse fails
-- [ ] T2 `ui.walk()` and the publisher's golden, control by state — R34, R35 — `tests/control-access-walk.test.byn`
+- [x] T2 `ui.walk()` and the publisher's golden, control by state — R34, R35 — `tests/control-access-walk.test.byn`
 
 ## Before listening
 - [ ] T3 Roles and names: menu items (probe first), tabs' value as AppKit's, static text, sort buttons, row subroles, disclosing,
