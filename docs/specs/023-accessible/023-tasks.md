@@ -28,7 +28,7 @@ Spec `023-spec.md`, plan `023-plan.md`. Each task lands alone with its tests, na
 
 ## Seeing and reaching
 - [ ] T9 Tokens and rules of R25, increased contrast for grids and code; goldens apart; `known` shrinks — R24, R25, R27
-- [ ] T10 Reduced transparency — R28
+- [x] T10 Reduced transparency — R28
 - [ ] T11 `setTextScale` — R26 — the gallery at 1.0, 1.5, 2.0: nothing cut (`textFit`), nothing overlapping; goldens at 2.0
 - [ ] T12 Hit areas; X11 on — R29
 - [ ] T13 The grid header by keyboard; tabs moved by keys — R23, R30
