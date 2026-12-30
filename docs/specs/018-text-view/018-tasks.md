@@ -223,10 +223,10 @@ names the spec requirements and laws a task's tests cover. Tasks marked **screen
   popovers holding styled labels, scroll when tall. Proves R35.
 
 ## Phase 5 — Lawh's fields and Dalil's users
-- [ ] T24 `StringTextSource` and `UiField` on the view (plan steps 1–2): fields and areas in `.singleLine` and
+- [x] T24 `StringTextSource` and `UiField` on the view (plan steps 1–2): fields and areas in `.singleLine` and
   `.area`; `TextField` as a facade. Gate: every existing `TextField`, `UiField`, spec 006 and spec 015 test passes
   unchanged, the gallery's goldens are equal. Retired files go to a cleanup script (conventions). Proves R30, R31.
-- [ ] T25 Dalil's users: a rename example (name without extension selected, Esc reverts, commit on Return and
+- [x] T25 Dalil's users: a rename example (name without extension selected, Esc reverts, commit on Return and
   focus loss) and a search box (AXSearchField, `change` per committed edit, none while composing, clear part) in
   the gallery; spec 017's grid editor tests run against the view through `UiField` (note in 017 R21). Proves R32.
 
