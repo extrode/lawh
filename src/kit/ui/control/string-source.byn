@@ -1,0 +1,541 @@
+import kit.platform
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.text
+
+// Spec 018 R31 (plan step 1): Lawh's `string`-backed text source (`StringTextSource`) with spec 006's undo (typing
+// coalesces). Wraps `TextField`'s content and layout (`edit/field.byn`) so both `ui.textView` and `UiField` can run
+// over the same text.
+
+/// One atomic replacement inside a `StringUndoStep`, in both pre-step (`oldStart`) and post-step (`newStart`) bytes.
+struct StringEditRecord {
+    i64 oldStart
+    i64 newStart
+    string removed
+    string inserted
+}
+
+/// One undoable step of one or more non-overlapping edits and the selections before and after it.
+struct StringUndoStep {
+    List<StringEditRecord> edits
+    List<Selection> before
+    List<Selection> after
+}
+
+/// A `string`-backed `ITextViewSource` with spec 006 undo/redo (typing coalesces). Its size ceiling is the text
+/// area's (1 MB); larger texts use an app source.
+public struct StringTextSource : ITextViewSource {
+    /// The underlying `TextField` holding `content`, `layout`, `convention`, `singleLine`, `revision` and `splice*`.
+    public TextField field
+    /// When true, `editable` returns false and `edit` refuses every request.
+    public bool readOnly = false
+    /// Byte offset of each line's first byte (`starts[0] == 0`), kept in sync on every edit.
+    List<i64> starts = List<i64>()
+    List<StringUndoStep> steps = List<StringUndoStep>()
+    List<StringUndoStep> redos = List<StringUndoStep>()
+    /// Whether the last applied edit was single-caret typing (coalescing boundary).
+    bool typing = false
+    /// Pending report for `ui.textChanged` after an `edit`, `undo` or `redo`.
+    List<TextChange> pendingChanges = List<TextChange>()
+    List<Selection> pendingAfter = List<Selection>()
+    bool pending = false
+
+    /// Makes a source holding `text`, with `field.caret` at its end and `revision` 1 (`field.revision` 0).
+    public static StringTextSource make(string text, for Convention convention, bool singleLine = false) uses alloc {
+        var f = TextField.make(text, for: convention, singleLine: singleLine)
+        f.caret = text.bytes.length
+        f.anchor = f.caret
+        f.focused = false
+        f.pointing = false
+        f.seedAx()
+        var s = StringTextSource { field: move f }
+        s.rebuildStarts()
+        return s
+    }
+
+    /// Wraps an existing `TextField` as a `StringTextSource`.
+    public static StringTextSource fromField(move TextField field) uses alloc {
+        var s = StringTextSource { field: move field }
+        s.rebuildStarts()
+        return s
+    }
+
+    /// The current committed text.
+    public string content => field.content
+
+    /// Whether an undo or redo step is available.
+    public bool hasUndo => steps.length > 0
+    public bool hasRedo => redos.length > 0
+    public i64 undoCount => steps.length
+    public i64 redoCount => redos.length
+
+    /// Breaks the current typing run so the next typed character starts a new undo step.
+    public void endTyping(ref this) {
+        typing = false
+    }
+
+    /// Whether an `edit`, `undo` or `redo` has produced changes not yet taken or reported.
+    public bool hasChanges => pending
+
+    /// Takes the pending changes and clears the pending flag.
+    public List<TextChange> takeChanges(ref this) uses alloc {
+        let list = pendingChanges.copy()
+        pendingChanges.clear()
+        pending = false
+        return list
+    }
+
+    /// Takes the pending post-edit selections.
+    public List<Selection> takeAfter(ref this) uses alloc {
+        let list = pendingAfter.copy()
+        pendingAfter.clear()
+        return list
+    }
+
+    /// Reports any pending changes to `ui` for `view` (`Ui.textChanged`); true when something was reported.
+    public bool report(ref this, to ref Ui ui, for NodeId view) uses alloc {
+        return false if !pending
+        let ch = pendingChanges.copy()
+        let af = pendingAfter.copy()
+        pendingChanges.clear()
+        pendingAfter.clear()
+        pending = false
+        if af.length > 0 {
+            ui.textChanged(view, by: ch.span, as: move af)
+        } else {
+            ui.textChanged(view, by: ch.span, as: null)
+        }
+        return true
+    }
+
+    /// Handles an `"undo"` or `"redo"` command from a text view, reporting the change to `ui`; true when handled.
+    public bool runCommand(ref this, string name, to ref Ui ui, for NodeId view) uses alloc {
+        if name == "undo" {
+            if undo() {
+                let _ = report(to: ref ui, for: view)
+            }
+            return true
+        }
+        if name == "redo" {
+            if redo() {
+                let _ = report(to: ref ui, for: view)
+            }
+            return true
+        }
+        return false
+    }
+
+    /// Replaces the text programmatically: clears undo/redo, moves the caret to the end, and bumps the revision.
+    public void setText(ref this, to string text) uses alloc {
+        let focused = field.focused
+        let c = field.convention
+        let single = field.singleLine
+        let page = field.pageLines
+        let style = field.arrowStyle
+        let path = field.path
+        let rev = field.revision + 1
+        var f = TextField.make(text, for: c, singleLine: single)
+        f.caret = text.bytes.length
+        f.anchor = f.caret
+        f.focused = focused
+        f.pointing = false
+        f.pageLines = page
+        f.setArrowStyle(to: style)
+        f.setPath(to: path)
+        f.revision = rev
+        f.seedAx()
+        field = move f
+        steps.clear()
+        redos.clear()
+        pendingChanges.clear()
+        pendingAfter.clear()
+        pending = false
+        typing = false
+        rebuildStarts()
+    }
+
+    // ---- ITextViewSource ----
+
+    public u64 revision(NodeId view) uses fs => field.revision + 1
+
+    public i64 length(NodeId view) uses fs => field.content.bytes.length
+
+    public i64 lineCount(NodeId view) uses fs => starts.length > 0 ? starts.length : 1
+
+    public i64 lineStart(NodeId view, at i64 line) uses fs {
+        return 0 if starts.length == 0 || line <= 0
+        return starts[starts.length - 1] if line >= starts.length
+        return starts[line]
+    }
+
+    public i64 lineOf(NodeId view, at i64 offset) uses fs {
+        return 0 if starts.length <= 1 || offset <= 0
+        var lo = i64(0)
+        var hi = starts.length - 1
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2
+            if starts[mid] <= offset { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
+    }
+
+    public i32 breakLength(NodeId view, at i64 line) uses fs {
+        return 0 if line < 0 || line + 1 >= starts.length
+        let next = starts[line + 1]
+        return next >= 2 && field.content.bytes[next - 2] == 13 ? i32(2) : i32(1)
+    }
+
+    public void read(ref this, NodeId view, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc, fs {
+        let b = field.content.bytes
+        let lo = start < 0 ? i64(0) : (start > b.length ? b.length : start)
+        let hi = end < lo ? lo : (end > b.length ? b.length : end)
+        for i in lo..hi {
+            bytes.append(b[i])
+        }
+    }
+
+    public bool editable(NodeId view) uses fs => !readOnly
+
+    public void edit(ref this, NodeId view, as ref TextEditRequest request) uses alloc, fs {
+        let _ = applyEdit(as: ref request)
+    }
+
+    /// Applies `request` directly to the in-memory string (no `fs` effect); true when the text changed.
+    public bool applyEdit(ref this, as ref TextEditRequest request) uses alloc {
+        return false if readOnly || request.edits.length == 0
+        let total = field.content.bytes.length
+        var cleaned = List<TextEdit>()
+        var altered = false
+        for e in request.edits {
+            let lo = e.start < 0 ? i64(0) : (e.start > total ? total : e.start)
+            let hi = e.until < lo ? lo : (e.until > total ? total : e.until)
+            var piece = e.text
+            if request.cause == .typing {
+                let pb = piece.bytes
+                for i in 0..pb.length {
+                    return false if StringTextSource.rejected(pb, at: i, single: field.singleLine, keepTab: true) > 0
+                }
+            } else if request.cause == .paste {
+                piece = StringTextSource.cleanPaste(piece, single: field.singleLine)
+                altered = altered || piece != e.text
+            } else if field.singleLine && (request.cause == .imeCommit || request.cause == .yank || request.cause == .drop) {
+                piece = piece.replaced("\r\n", by: " ").replaced("\r", by: " ").replaced("\n", by: " ")
+                altered = altered || piece != e.text
+            }
+            cleaned.append(TextEdit { start: lo, until: hi, text: piece })
+        }
+
+        // A request whose edits all replace bytes with identical bytes is a no-op: no revision bump, no undo step.
+        var anyDiff = false
+        for e in cleaned {
+            if field.content[e.start..e.until] != e.text {
+                anyDiff = true
+                break
+            }
+        }
+        return false if !anyDiff
+
+        var buf = StrBuf(capacity: total + 16)
+        var changes = List<TextChange>()
+        var records = List<StringEditRecord>()
+        var i64 cursor = 0
+        var i64 shift = 0
+        for e in cleaned {
+            continue if e.start < cursor
+            buf.append(field.content[cursor..e.start])
+            let rem = field.content[e.start..e.until].copy()
+            let ins = e.text.copy()
+            buf.append(ins)
+            changes.append(TextChange { start: e.start, oldUntil: e.until, newLength: ins.bytes.length })
+            records.append(StringEditRecord { oldStart: e.start, newStart: e.start + shift, removed: rem, inserted: ins })
+            shift += ins.bytes.length - (e.until - e.start)
+            cursor = e.until
+        }
+        buf.append(field.content[cursor..total])
+        let nextText = buf.finish().copy()
+
+        var nextAfter = List<Selection>()
+        if !altered && request.after.length > 0 {
+            for s in request.after {
+                nextAfter.append(StringTextSource.clampSelection(s, to: nextText))
+            }
+        } else {
+            for r in records {
+                let end = StringTextSource.snapBoundary(nextText, at: r.newStart + r.inserted.bytes.length, deleting: r.inserted == "")
+                nextAfter.append(Selection { anchor: end, head: end })
+            }
+        }
+        // Single-edit cluster merge rule (spec 006): move caret out of a newly merged cluster.
+        if records.length == 1 && nextAfter.length == 1 && nextAfter[0].anchor == nextAfter[0].head {
+            let p = StringTextSource.snapBoundary(nextText, at: nextAfter[0].head, deleting: records[0].inserted == "")
+            nextAfter[0] = Selection { anchor: p, head: p, affinity: nextAfter[0].affinity, goalX: -1.0 }
+        }
+
+        applyText(nextText, from: records.span, with: nextAfter.span)
+
+        redos.clear()
+        let beforeList = request.before.copy()
+        let hadSel = beforeList.length == 1 && beforeList[0].anchor != beforeList[0].head
+        let joins = typing && request.cause == .typing && records.length == 1 && beforeList.length <= 1 && !hadSel
+        var joined = false
+        if joins && steps.length > 0 && steps[steps.length - 1].edits.length == 1 {
+            let prev = steps[steps.length - 1].edits[0]
+            let rec = records[0]
+            let recEnd = rec.oldStart + rec.removed.bytes.length
+            let prevEnd = prev.oldStart + prev.inserted.bytes.length
+            if rec.oldStart >= prev.oldStart && recEnd <= prevEnd {
+                let from = rec.oldStart - prev.oldStart
+                let stop = recEnd - prev.oldStart
+                let was = prev.inserted
+                steps[steps.length - 1].edits[0] = StringEditRecord {
+                    oldStart: prev.oldStart,
+                    newStart: prev.newStart,
+                    removed: prev.removed,
+                    inserted: $"{was[0..from]}{rec.inserted}{was[stop..]}",
+                }
+                steps[steps.length - 1].after = nextAfter.copy()
+                joined = true
+            }
+        }
+        if !joined {
+            steps.append(StringUndoStep { edits: move records, before: move beforeList, after: nextAfter.copy() })
+        }
+        typing = request.cause == .typing && cleaned.length == 1 && request.before.length <= 1
+
+        pendingChanges = move changes
+        pendingAfter = move nextAfter
+        pending = true
+        return true
+    }
+
+    /// Absorbs one direct edit already performed on `field` (e.g., mouse drag-move, kill, delete, paste): keeps
+    /// `starts` in sync and transfers the field's recorded undo step into `steps`.
+    public void absorbFieldEdit(ref this) uses alloc {
+        typing = false
+        shiftStarts(from: field.spliceStart, until: field.spliceEnd, by: field.spliceLength)
+        if let e = field.takeLastUndo() {
+            redos.clear()
+            var edits = List<StringEditRecord>()
+            edits.append(StringEditRecord { oldStart: e.start, newStart: e.start, removed: e.removed, inserted: e.inserted })
+            var before = List<Selection>()
+            before.append(Selection { anchor: e.beforeAnchor, head: e.beforeCaret })
+            var after = List<Selection>()
+            after.append(Selection { anchor: e.afterAnchor, head: e.afterCaret })
+            steps.append(StringUndoStep { edits: move edits, before: move before, after: move after })
+        }
+    }
+
+    /// Undoes the last step; true when a step was undone.
+    public bool undo(ref this) uses alloc {
+        typing = false
+        return false if steps.length == 0
+        let step = steps.removeLast()
+        let total = field.content.bytes.length
+        var buf = StrBuf(capacity: total + 16)
+        var changes = List<TextChange>()
+        var i64 cursor = 0
+        for r in step.edits {
+            let lo = r.newStart
+            let hi = r.newStart + r.inserted.bytes.length
+            buf.append(field.content[cursor..lo])
+            buf.append(r.removed)
+            changes.append(TextChange { start: lo, oldUntil: hi, newLength: r.removed.bytes.length })
+            cursor = hi
+        }
+        buf.append(field.content[cursor..total])
+        let nextText = buf.finish().copy()
+
+        var inv = List<StringEditRecord>()
+        for r in step.edits {
+            inv.append(StringEditRecord { oldStart: r.newStart, newStart: r.oldStart, removed: r.inserted, inserted: r.removed })
+        }
+        var restored = List<Selection>()
+        for s in step.before {
+            restored.append(StringTextSource.clampSelection(s, to: nextText))
+        }
+        applyText(nextText, from: inv.span, with: restored.span)
+        redos.append(move step)
+
+        pendingChanges = move changes
+        pendingAfter = move restored
+        pending = true
+        return true
+    }
+
+    /// Redoes the last undone step; true when a step was redone.
+    public bool redo(ref this) uses alloc {
+        typing = false
+        return false if redos.length == 0
+        let step = redos.removeLast()
+        let total = field.content.bytes.length
+        var buf = StrBuf(capacity: total + 16)
+        var changes = List<TextChange>()
+        var i64 cursor = 0
+        for r in step.edits {
+            let lo = r.oldStart
+            let hi = r.oldStart + r.removed.bytes.length
+            buf.append(field.content[cursor..lo])
+            buf.append(r.inserted)
+            changes.append(TextChange { start: lo, oldUntil: hi, newLength: r.inserted.bytes.length })
+            cursor = hi
+        }
+        buf.append(field.content[cursor..total])
+        let nextText = buf.finish().copy()
+
+        var restored = List<Selection>()
+        for s in step.after {
+            restored.append(StringTextSource.clampSelection(s, to: nextText))
+        }
+        applyText(nextText, from: step.edits.span, with: restored.span)
+        steps.append(move step)
+
+        pendingChanges = move changes
+        pendingAfter = move restored
+        pending = true
+        return true
+    }
+
+    // ---- internals ----
+
+    /// Commits `nextText` into `field`, updates `starts` and `field.layout`, bumps `field.revision`, and updates
+    /// `field.caret`/`field.anchor` from the first selection in `sels`.
+    void applyText(ref this, string nextText, from ReadOnlySpan<StringEditRecord> records, with ReadOnlySpan<Selection> sels) uses alloc {
+        let oldLen = field.content.bytes.length
+        var i64 minStart = records.length > 0 ? records[0].oldStart : 0
+        for r in records {
+            minStart = r.oldStart if r.oldStart < minStart
+        }
+        field.rewindAx(to: minStart)
+        field.content = nextText
+        field.revision += 1
+        if records.length == 1 {
+            let r = records[0]
+            let oldEnd = r.oldStart + r.removed.bytes.length
+            let newLen = r.inserted.bytes.length
+            field.layout.splice(nextText, from: r.oldStart, until: oldEnd, by: newLen)
+            field.spliceStart = r.oldStart
+            field.spliceEnd = oldEnd
+            field.spliceLength = newLen
+            shiftStarts(from: r.oldStart, until: oldEnd, by: newLen)
+        } else {
+            let style = field.arrowStyle
+            let path = field.path
+            let lh = field.layout.lineHeight
+            var laid = FieldLayout.uniform(nextText, by: lh, for: 10.0)
+            laid.arrowStyle = style
+            laid.path = path
+            field.setLayout(move laid)
+            field.spliceStart = 0
+            field.spliceEnd = oldLen
+            field.spliceLength = nextText.bytes.length
+            rebuildStarts()
+        }
+        if sels.length > 0 {
+            field.anchor = sels[0].anchor
+            field.caret = sels[0].head
+        } else {
+            let n = field.content.bytes.length
+            field.anchor = field.anchor > n ? n : field.anchor
+            field.caret = field.caret > n ? n : field.caret
+        }
+        field.afterExternalEdit()
+    }
+
+    void rebuildStarts(ref this) uses alloc {
+        starts.clear()
+        starts.append(0)
+        let b = field.content.bytes
+        for i in 0..b.length {
+            starts.append(i + 1) if b[i] == 10
+        }
+    }
+
+    void shiftStarts(ref this, from i64 start, until i64 end, by i64 len) uses alloc {
+        if starts.length == 0 {
+            rebuildStarts()
+            return
+        }
+        let delta = len - (end - start)
+        // Find first line start strictly after `start`.
+        var lo = i64(1)
+        var hi = starts.length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if starts[mid] <= start { lo = mid + 1 } else { hi = mid }
+        }
+        // Find first line start strictly after `end`.
+        var after = lo
+        while after < starts.length && starts[after] <= end {
+            after += 1
+        }
+        var added = List<i64>()
+        let b = field.content.bytes
+        for i in start..(start + len) {
+            added.append(i + 1) if b[i] == 10
+        }
+        let removedCount = after - lo
+        let addedCount = added.length
+        if removedCount == 0 && addedCount == 0 {
+            for i in lo..starts.length {
+                starts[i] += delta
+            }
+            return
+        }
+        var next = List<i64>()
+        for i in 0..lo {
+            next.append(starts[i])
+        }
+        for v in added {
+            next.append(v)
+        }
+        for i in after..starts.length {
+            next.append(starts[i] + delta)
+        }
+        starts = move next
+    }
+
+    static i64 snapBoundary(string s, at i64 pos, bool deleting) {
+        let b = s.bytes
+        let p = pos < 0 ? i64(0) : (pos > b.length ? b.length : pos)
+        return p if text.isBoundary(b, at: p)
+        return deleting ? text.previousBoundary(b, at: p) : text.nextBoundary(b, at: p)
+    }
+
+    static Selection clampSelection(Selection sel, to string s) {
+        let b = s.bytes
+        var a = sel.anchor < 0 ? i64(0) : (sel.anchor > b.length ? b.length : sel.anchor)
+        var h = sel.head < 0 ? i64(0) : (sel.head > b.length ? b.length : sel.head)
+        a = text.previousBoundary(b, at: a) if !text.isBoundary(b, at: a)
+        h = text.previousBoundary(b, at: h) if !text.isBoundary(b, at: h)
+        return Selection { anchor: a, head: h, affinity: sel.affinity, goalX: sel.goalX }
+    }
+
+    static i64 rejected(ReadOnlySpan<u8> b, at i64 i, bool single, bool keepTab) {
+        return 1 if (b[i] < 0x20 && (!keepTab || b[i] != 9) && (b[i] != 10 || single)) || b[i] == 0x7f
+        return 2 if b[i] == 0xc2 && i + 1 < b.length && b[i + 1] == 0x85
+        return 3 if b[i] == 0xe2 && i + 2 < b.length && b[i + 1] == 0x80 && (b[i + 2] == 0xa8 || b[i + 2] == 0xa9)
+        return 0
+    }
+
+    static string cleanPaste(string s, bool single) uses alloc {
+        return "" if s == ""
+        let lines = s.replaced("\r\n", by: "\n").replaced("\r", by: "\n")
+        let flat = single ? lines.replaced("\n", by: " ") : lines
+        let b = flat.bytes
+        var buf = StrBuf(capacity: b.length)
+        var i64 from = 0
+        var i64 i = 0
+        while i < b.length {
+            let n = StringTextSource.rejected(b, at: i, single: single, keepTab: true)
+            if n > 0 {
+                buf.append(flat[from..i])
+                i += n
+                from = i
+            } else {
+                i += 1
+            }
+        }
+        buf.append(flat[from..b.length])
+        return buf.finish().copy()
+    }
+}
