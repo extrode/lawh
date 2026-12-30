@@ -58,6 +58,21 @@ public enum PlatformScrollPhase {
     }
 }
 
+/// How urgently an announcement interrupts speech (spec 023 R17): `.now` cuts in (High 90), `.next` waits its turn
+/// (Medium 50, the default), `.quiet` may be dropped (Low 10).
+public enum Urgency {
+    quiet
+    next
+    now
+}
+
+/// One announcement recorded by `Platform.announce` on fake/scripted hosts (spec 023 R17).
+public struct PlatformAnnouncement {
+    public string text
+    public Urgency urgency
+    public i64 priority
+}
+
 /// What `nextEvent` returns.
 public enum EventKind {
     // A new case breaks the exhaustive `switch kind` statements in src/kit/ui/run/budget.byn.
@@ -664,6 +679,10 @@ public interface IPlatformHost {
     LocaleFormats formats(ref this) uses alloc => LocaleFormats.fake()
     /// Has VoiceOver say `text` (`Platform.announce`).
     void announce(ref this, string text) uses alloc
+    /// Has VoiceOver say `text` at `urgency` (`Platform.announce`, spec 023 R17).
+    void announcePriority(ref this, string text, as Urgency urgency) uses alloc {
+        announce(text)
+    }
     /// The language `tag` named in itself (`Platform.languageName`).
     string languageName(ref this, string tag) uses alloc => tag
     /// The user's formats (`Platform.userFormats`); null when the host has none.
@@ -772,6 +791,8 @@ public struct Platform {
     i64        nextIndex = 0
     /// The calls made, one line each, for the scripted and fake backends (the stdio backend writes them instead).
     public List<string> calls
+    /// The announcements sent via `announce` on fake/scripted hosts, with their urgency and priority (spec 023 R17).
+    public List<PlatformAnnouncement> announcements = List<PlatformAnnouncement>()
     /// The tree last given to `publish` without a channel, for tests (not in `calls`: traces would change).
     public List<PlatformAxNode> published
     /// The text mirrors `publishText` keeps without a host, one per text view that publishes its text.
@@ -860,6 +881,8 @@ public struct Platform {
     /// The fake backend's script time given so far, in milliseconds: a `tick` sleeps the rest of the way to its time
     /// first, so under `bayan test` (Io.Simulated) a script's `wait:` moves the virtual clock and the fibers it wakes run.
     i64 waitedMs = 0
+    /// Shared held clock in milliseconds for non-native hosts (`-1` on native, where real monotonic time is used; spec 023 R17–R19).
+    public Arc<Atomic<i64>> clockMs = Arc(Atomic(i64(0)))
     /// The wakes `CountWaker`s have made, and how many `nextEvent` has already given as a `wake` event.
     Arc<Atomic<i64>> wakes = Arc(Atomic(i64(0)))
     i64 wakesSeen = 0
@@ -906,7 +929,7 @@ public struct Platform {
     /// reads the link (a live platform is a fake). Every field must be listed here and in `attach`.
     public Platform detach(ref this) uses alloc {
         let was = Platform { backend: backend, input: input.take(), pos: pos, filled: filled, feed: feed.take(), fed: fed,
-                             events: events.take(), nextIndex: nextIndex, calls: calls.take(), published: published.take(), publishedTexts: publishedTexts.take(),
+                             events: events.take(), nextIndex: nextIndex, calls: calls.take(), announcements: announcements.take(), published: published.take(), publishedTexts: publishedTexts.take(),
                              windowTrees: windowTrees, fakeAxActive: fakeAxActive, fakeClipboardRefuses: fakeClipboardRefuses, logEvents: logEvents, tracing: tracing, inputTraced: inputTraced,
                              pending: pending.take(), presents: presents, recordDraws: recordDraws, framesKept: framesKept, host: host.take(),
                              general: general, primarySelection: primarySelection, boardBytes: boardBytes.take(),
@@ -916,7 +939,7 @@ public struct Platform {
                              boardChanges: boardChanges, given: given, givenFrame: givenFrame,
                              materials: materials.take(), fakeMaterials: fakeMaterials, fakeMenus: fakeMenus, fakePopovers: fakePopovers,
                              givenLanguages: givenLanguages.take(), givenRegion: givenRegion, givenToday: givenToday, fileAnswers: fileAnswers.take(), prefKeys: prefKeys.take(), prefValues: prefValues.take(), posted: posted.take(),
-                             head: head, waitedMs: waitedMs, wakes: wakes.share(), wakesSeen: wakesSeen, working: working.share(), queued: queued.share(),
+                             head: head, waitedMs: waitedMs, clockMs: clockMs.share(), wakes: wakes.share(), wakesSeen: wakesSeen, working: working.share(), queued: queued.share(),
                              modal: modal.share(), reportedCalls: reportedCalls,
                              reportedPresents: reportedPresents, lineCpuNs: lineCpuNs,
                              sawInput: sawInput, sawFocus: sawFocus, sawTab: sawTab, windowActive: windowActive,
@@ -939,6 +962,7 @@ public struct Platform {
         events = f.events.take()
         nextIndex = f.nextIndex
         calls = f.calls.take()
+        announcements = f.announcements.take()
         published = f.published.take()
         publishedTexts = f.publishedTexts.take()
         windowTrees = f.windowTrees
@@ -984,6 +1008,7 @@ public struct Platform {
         }
         head = f.head
         waitedMs = f.waitedMs
+        clockMs = f.clockMs.share()
         wakes = f.wakes.share()
         working = f.working.share()
         queued = f.queued.share()
@@ -1072,6 +1097,7 @@ public struct Platform {
     public static Platform native(move Owned<dyn IPlatformHost> host, from move List<string> events) uses alloc {
         var p = stdio()
         p.backend = .native
+        p.clockMs.value.store(-1)
         p.host = move host
         p.events = move events
         return p
@@ -1649,6 +1675,20 @@ public struct Platform {
             return h.seconds()
         }
         return f64(waitedMs) / 1000.0
+    }
+
+    /// Sets the held clock to `ms` milliseconds on non-native hosts without sleeping (spec 023 R17–R19).
+    public void setClock(ref this, to i64 ms) {
+        let clamped = ms < 0 ? 0 : ms
+        waitedMs = clamped
+        clockMs.value.store(clamped)
+    }
+
+    /// Advances the held clock by `ms` milliseconds on non-native hosts without sleeping (spec 023 R17–R19).
+    public void advanceClock(ref this, by i64 ms) {
+        return if ms <= 0
+        waitedMs += ms
+        clockMs.value.store(waitedMs)
     }
 
     /// Asks for one `tick` about `ms` milliseconds from now, ticks wanted or not: a timed wake for a program that
@@ -2524,12 +2564,28 @@ public struct Platform {
         prefValues.append(value)
     }
 
-    /// Has VoiceOver say `text` at high priority (an announcement for the application), on a native window. Call
-    /// `announce <hex UTF-8>`.
-    public void announce(ref this, string text) uses alloc {
-        note($"announce {platformHex(text)}") if noting
+    /// Priority number for `urgency`: High 90 (`.now`), Medium 50 (`.next`), Low 10 (`.quiet`) (spec 023 R17).
+    public static i64 priorityOf(Urgency urgency) {
+        switch urgency {
+            case .now: return 90
+            case .next: return 50
+            case .quiet: return 10
+        }
+    }
+
+    /// Has VoiceOver say `text` at `urgency` (High 90 for `.now`, Medium 50 for `.next` [default], Low 10 for
+    /// `.quiet`; spec 023 R17), on a native window. Call `announce <hex UTF-8>`.
+    public void announce(ref this, string text, Urgency? urgency = null) uses alloc {
+        var level = Urgency.next
+        if urgency is not null {
+            level = urgency
+        }
+        if noting {
+            note($"announce {platformHex(text)}")
+            announcements.append(PlatformAnnouncement { text: text.copy(), urgency: level, priority: Platform.priorityOf(level) })
+        }
         if let h = host {
-            h.announce(text) if h.window != 0
+            h.announcePriority(text, as: level) if h.window != 0
         }
     }
 
@@ -2897,6 +2953,7 @@ public struct Platform {
             if due > waitedMs {
                 Fiber.sleep(for: (due - waitedMs) * 1ms)
                 waitedMs = due
+                clockMs.value.store(waitedMs)
             }
         }
         if let h = host {

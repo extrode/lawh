@@ -10,10 +10,23 @@
 ///         window.act(ref v, for: a)
 ///         window.refresh(ref v.controls)
 ///     }
+import kit
+import kit.locale
 import kit.platform
 import kit.ui.control
 import kit.ui.node
 import kit.ui.run
+
+/// Minimum run duration in milliseconds before a named job announces its completion or failure (spec 023 R19).
+const i64 jobAnnounceMinMs = 3000
+
+Text jobCopyText(Text t) uses alloc {
+    var args = List<Arg>()
+    for a in t.args {
+        args.append(Arg { name: a.name.copy(), kind: a.kind, whole: a.whole, value: a.value.copy() })
+    }
+    return Text { id: t.id.copy(), args: move args, isVerbatim: t.isVerbatim, words: t.words.copy(), space: t.space.copy() }
+}
 
 /// Who gets a job's result, and as which action.
 struct JobEnd<O, A> {
@@ -30,6 +43,10 @@ struct JobEntry<I, O, A> {
     i64     generation = -1
     string  key
     bool    critical
+    /// Optional accessible name (0 or 1 element); when present and the job ran >= 3s, completion/failure is announced (spec 023 R19).
+    List<Text> name = List<Text>()
+    /// Clock timestamp (milliseconds) when the job was launched.
+    i64     startedMs = 0
     /// The input of one that waits; a list, as an optional can't be emptied by moving.
     List<I> input
     /// The one it was started for first, then those of `orElse`.
@@ -49,6 +66,8 @@ public struct Jobs<I, O, A> {
     Arc<Atomic<i64>>        working
     /// The platform's count of control events not given yet (`Platform.queued`).
     Arc<Atomic<i64>>        queued
+    /// The platform's held clock in milliseconds (`-1` on native, where real monotonic time is used; spec 023 R19).
+    Arc<Atomic<i64>>        clockMs
     i64                     lastId  = 0
     /// The job `orElse` speaks of; -1 when the last `start` was refused.
     i64                     newest  = -1
@@ -63,6 +82,7 @@ public struct Jobs<I, O, A> {
             policy: policy,
             working: p.working.share(),
             queued: p.queued.share(),
+            clockMs: p.clockMs.share(),
         }
 
     /// The executor's end, once: for `run.serve` or `run.serveCompute`.
@@ -92,7 +112,8 @@ public struct Jobs<I, O, A> {
         for dyn ref IHandle owner,
         by(O) -> A uses alloc wrap,
         string key = "",
-        bool critical = false
+        bool critical = false,
+        Text? name = null
     ) uses alloc, suspend {
         return begin(
             move input,
@@ -100,18 +121,26 @@ public struct Jobs<I, O, A> {
             A> { node: owner.place(), window: false, wrap: wrap },
             at: key,
             critical: critical,
+            name: name,
         )
     }
 
     /// Starts work on `input` for the window, which is there as long as it is open.
-    public bool start(ref this, move I input, by(O) -> A uses alloc wrap, string key = "", bool critical = false)
-            uses alloc, suspend {
+    public bool start(
+        ref this,
+        move I input,
+        by(O) -> A uses alloc wrap,
+        string key = "",
+        bool critical = false,
+        Text? name = null
+    ) uses alloc, suspend {
         return begin(
             move input,
             to: JobEnd<O,
             A> { node: noNode(), window: true, wrap: wrap },
             at: key,
             critical: critical,
+            name: name,
         )
     }
 
@@ -165,8 +194,17 @@ public struct Jobs<I, O, A> {
             let done = landed.removeLast()
             let at = place(done.generation)
             continue if at < 0
+            let elapsed = nowMs() - entries[at].startedMs
+            var label = ""
+            if elapsed >= jobAnnounceMinMs && entries[at].name.length > 0 {
+                label = c.ui.catalogs.resolve(entries[at].name[0], for: c.ui.locale, by: c.ui.formats).text
+            }
             let ends = entries[at].ends.take()
             forget(at)
+            if label != "" {
+                let msg = done.value is not null ? Msg.jobDone(label) : Msg.jobFailed(label)
+                c.announce(msg, urgency: .next)
+            }
             if let value = done.value {
                 for end in ends {
                     continue if !there(end.node, window: end.window, as: ref c)
@@ -194,7 +232,13 @@ public struct Jobs<I, O, A> {
         return -1
     }
 
-    bool begin(ref this, move I input, to move JobEnd<O, A> end, at string key, bool critical = false)
+    i64 nowMs() {
+        let held = clockMs.value.load()
+        return held if held >= 0
+        return PlatformClock.now() / 1_000_000
+    }
+
+    bool begin(ref this, move I input, to move JobEnd<O, A> end, at string key, bool critical = false, Text? name = null)
             uses alloc, suspend {
         newest = -1
         var waits = false
@@ -212,10 +256,14 @@ public struct Jobs<I, O, A> {
         newest = lastId
         var ends = List<JobEnd<O, A>>()
         ends.append(move end)
+        var title = List<Text>()
+        if let n = name {
+            title.append(jobCopyText(n))
+        }
         entries.append(
             JobEntry<I,
             O,
-            A> { id: lastId, key: key, critical: critical, input: [move input], ends: move ends },
+            A> { id: lastId, key: key, critical: critical, name: move title, input: [move input], ends: move ends },
         )
         let _ = working.value.add(1)
         return true if waits
@@ -229,6 +277,7 @@ public struct Jobs<I, O, A> {
         }
         if task.start(entries[at].input.removeLast()) {
             entries[at].generation = task.generation
+            entries[at].startedMs = nowMs()
             return true
         }
         forget(at)

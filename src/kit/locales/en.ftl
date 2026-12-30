@@ -66,6 +66,18 @@ search-clear = Clear
 # (العربية, Deutsch). Not drawn; one short sentence.
 language-changed = Language changed to { $name }
 
+# Announced by a screen reader when a background job that ran 3 seconds or more succeeds; $name is the job's name. Not drawn; one short phrase.
+job-done = { $name }, done
+
+# Announced by a screen reader when a background job that ran 3 seconds or more fails; $name is the job's name. Not drawn; one short phrase.
+job-failed = { $name }, failed
+
+# Announced by a screen reader when a progress bar of known length reaches a quarter (25%, 50%, 75%, 100%); $percent is the whole number. Not drawn.
+progress-quarter = { NUMBER($percent) }%
+
+# Announced by a screen reader when a named progress bar of known length reaches a quarter (25%, 50%, 75%, 100%); $name is the bar's name, $percent the whole number. Not drawn.
+progress-named-quarter = { $name }, { NUMBER($percent) }%
+
 ## Progress sheet
 
 # Progress sheet label: shown over a window that waits for a save or other unfinished work before it closes or the
