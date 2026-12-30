@@ -94,3 +94,5 @@ year-placeholder = سسسس
 view-text-larger = تكبير النص
 view-text-smaller = تصغير النص
 view-text-reset = الحجم الفعلي
+busy-state = مشغول
+invalid-value = قيمة غير صالحة
