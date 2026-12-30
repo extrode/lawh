@@ -214,3 +214,11 @@ view-text-smaller = Smaller Text
 
 # View menu command: returns the window's text and controls to their default size (1.0). Appears in the View menu; up to 20 characters.
 view-text-reset = Actual Size
+
+## Accessibility state
+
+# What an assistive app says for a busy control or indeterminate progress bar (AXValueDescription). One word, lowercase.
+busy-state = busy
+
+# Default error message shown and announced when a grid cell edit is refused without a specific reason. Up to 30 characters.
+invalid-value = Invalid value
