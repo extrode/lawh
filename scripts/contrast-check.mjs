@@ -44,6 +44,7 @@ const ratio = (a, b) => {
 const pairs = [
   ["text", ["text", "text-secondary"], ["bg-window", "bg-surface", "bg-sunken", "bg-raised", "fill-neutral", "fill-neutral-hover",
     "fill-neutral-pressed", "accent-subtle", "select-inactive"], 4.5],
+  ["material fallback", ["text", "text-secondary"], ["bg-menu", "bg-popover", "bg-sheet"], 4.5, true],
   ["tab title", ["text-secondary"], ["tab-hover"], 4.5],
   ["primary button, menu highlight", ["on-accent"], ["accent", "accent-hover", "accent-pressed"], 4.5],
   ["destructive menu highlight", ["on-accent"], ["danger"], 4.5],
@@ -101,7 +102,8 @@ const all = process.argv.includes("--all");
 let bad = 0;
 const found = {};
 for (mac of [false, true]) {
-  for (const [what, fronts, backs, need] of pairs)
+  for (const [what, fronts, backs, need, macOnly] of pairs) {
+    if (macOnly && !mac) continue;
     for (const f of fronts)
       for (const b of backs) {
         const row = {};
@@ -125,6 +127,7 @@ for (mac of [false, true]) {
           console.log(`${mac ? "macos" : "other"} ${fails.length ? "FAIL" : "ok  "} ${need} | ${what} | ${f} on ${b} | ` + Object.entries(row)
             .map(([m, r]) => `${m} ${(Math.floor(r.worst * 100) / 100).toFixed(2)}${r.worst < need ? "*" : ""}${r.at !== "blue" ? ` (${r.at})` : ""}`).join(", "));
       }
+  }
 }
 const grown = Object.keys(found).filter(k => found[k] > ((k.startsWith("macos ") ? knownMac[k.slice(6)] : known[k]) ?? 0));
 console.log(`${bad} pairs under their least ratio; more than known in: ${grown.join("; ") || "none"}`);
