@@ -1,0 +1,209 @@
+/// kit.driver's accessibility audit (spec 023 R36): adapts a driver AX snapshot (`List<AxNode>`) into
+/// `List<PlatformAxNode>` and runs `AxRules.all()` over it, applying tracked `AxExcuse` entries and surfacing both
+/// unexcused faults and unused excuses.
+import kit.platform
+import kit.ui.node
+
+/// Outcome of auditing a driver AX snapshot against `AxRules.all()`.
+public struct DriverAuditResult {
+    /// Number of `PlatformAxNode` entries evaluated after any chrome filtering.
+    public i64 nodeCount
+    /// Unexcused accessibility rule faults.
+    public List<AxFault> faults
+    /// Tracked excuses that matched no fault in the snapshot (R33).
+    public List<AxExcuse> unused
+
+    /// True only when there are no unexcused faults and no unused excuses.
+    public bool isOk => faults.length == 0 && unused.length == 0
+
+    /// Compact multi-line report of every fault and unused excuse, or `"ok (<N> nodes)"`.
+    public string report() uses alloc {
+        return $"ok ({nodeCount} nodes)" if isOk
+        var b = StrBuf(capacity: 128)
+        b.append($"FAIL ({nodeCount} nodes, {faults.length} faults, {unused.length} unused excuses)")
+        for f in faults {
+            b.append($"\n  {f.line()}")
+        }
+        for u in unused {
+            b.append($"\n  unused excuse: {u.rule} {u.target} ({u.reason})")
+        }
+        return b.finish().copy()
+    }
+}
+
+/// Converts driver AX snapshots (`List<AxNode>`) to `List<PlatformAxNode>` and runs `AxRules.all()` over them.
+public struct DriverAudit {
+    /// Publisher key for `id` (high 32 bits generation, low 32 bits unsigned slot); -1 when `slot < 0`.
+    public static i64 idKey(NodeId id) {
+        return -1 if id.slot < 0
+        return (i64(id.generation) << 32) | (i64(id.slot) & 4294967295)
+    }
+
+    /// Publisher key for `n`: its explicit `key` when set, else `idKey(n.id)`, else -1.
+    public static i64 keyOf(AxNode n) {
+        return n.key if n.key >= 0
+        return DriverAudit.idKey(n.id)
+    }
+
+    /// Whether `n` at index `index` is host window chrome (an untagged descendant of the root window, such as
+    /// AppKit's titlebar buttons or content view wrapper, with no Lawh publisher key or node slot).
+    public static bool isChrome(AxNode n, at i64 index) => index > 0 && n.key < 0 && n.id.slot < 0
+
+    /// Converts a driver AX snapshot `nodes` into `List<PlatformAxNode>` for `AxRules.check`.
+    /// When `dropChrome` is true (default, for real macOS window snapshots), untagged host chrome descendants are
+    /// omitted and their kept Lawh descendants are reparented to the nearest kept ancestor (typically index 0, the
+    /// window). Synthetic `FakeHost` trees where nodes have `id.slot >= 0` or `key >= 0` keep every node.
+    public static List<PlatformAxNode> platformNodes(List<AxNode> nodes, bool dropChrome = true) uses alloc {
+        var result = List<PlatformAxNode>()
+        result.reserve(nodes.length)
+        // For each input index i, mapped[i] holds its output index if kept, or its nearest kept ancestor if dropped.
+        var mapped = List<i32>()
+        mapped.reserve(nodes.length)
+        for i in 0..nodes.length {
+            let n = nodes[i]
+            if dropChrome && DriverAudit.isChrome(n, at: i) {
+                let anc = (n.parent >= 0 && i64(n.parent) < mapped.length) ? mapped[i64(n.parent)] : i32(0)
+                mapped.append(anc)
+                continue
+            }
+            let outIdx = i32(result.length)
+            mapped.append(outIdx)
+            let parentOut = n.parent < 0 ? n.parent : (i64(n.parent) < mapped.length ? mapped[i64(n.parent)] : i32(-1))
+            var k = DriverAudit.keyOf(n)
+            // Untagged kept nodes (such as the root AXWindow) get a deterministic unique negative key != -1 so they
+            // never collide with Lawh keys (>= 0) or with `labelledBy == -1`.
+            k = -(i + 2) if k < 0
+            let mac = MacRole.ofNode(n)
+            let r = n.caps.range ?? AxRange { low: 0.0, high: 0.0, now: 0.0 }
+            let place = n.caps.place ?? AxPlace { index: -1, count: -1, level: 0 }
+            let acts = n.caps.acts ?? AxActs {}
+            let lines = n.caps.lines ?? AxLines { count: -1, starts: "" }
+            var i64 labelKey = -1
+            if let l = n.caps.labelledBy {
+                labelKey = DriverAudit.idKey(l)
+            }
+            result.append(PlatformAxNode {
+                key: k,
+                parent: parentOut,
+                role: mac.role,
+                subrole: mac.subrole,
+                name: n.name,
+                message: n.message,
+                messageSpace: n.messageSpace,
+                value: n.value,
+                testId: n.testId,
+                help: n.help,
+                frame: PlatformRect { x: n.frame.x, y: n.frame.y, w: n.frame.w, h: n.frame.h },
+                enabled: n.enabled,
+                focused: n.focused,
+                selStart: n.selStart,
+                selEnd: n.selEnd,
+                tick: DriverAudit.tickOf(n.caps.tick),
+                hasRange: n.caps.range is not null,
+                rangeLow: r.low,
+                rangeHigh: r.high,
+                rangeNow: r.now,
+                placeIndex: place.index,
+                placeCount: place.count,
+                placeLevel: place.level,
+                placeColumn: place.column,
+                expanded: DriverAudit.flagOf(n.caps.expanded),
+                selected: DriverAudit.flagOf(n.caps.selected),
+                labelledBy: labelKey,
+                charCount: lines.count,
+                insertionLine: lines.insertionLine,
+                visibleStart: lines.visible.start,
+                visibleEnd: lines.visible.end,
+                lineStarts: lines.starts,
+                lineTop: lines.top,
+                lineHeight: lines.height,
+                mirrored: lines.mirrored,
+                placeholder: n.caps.placeholder ?? "",
+                acts: PlatformAxActs {
+                    press: acts.press,
+                    step: acts.step,
+                    menu: acts.menu,
+                    value: acts.value,
+                    confirm: acts.confirm,
+                    focus: acts.focus,
+                    pick: acts.pick,
+                    expand: acts.expand,
+                    scroll: acts.scroll,
+                    range: acts.range,
+                    show: acts.show,
+                    custom: acts.custom,
+                },
+                spoken: n.caps.spoken ?? "",
+                decorative: n.decorative,
+                sort: DriverAudit.sortOf(n.caps.sort),
+                shortcut: n.caps.shortcut ?? "",
+                language: n.caps.language ?? "",
+            })
+        }
+        return result
+    }
+
+    /// Runs `AxRules.all()` over driver snapshot `nodes`, filtering by `excuses` and reporting unused excuses.
+    public static DriverAuditResult check(List<AxNode> nodes, by ReadOnlySpan<AxExcuse> excuses,
+                                          bool hadInput = false, bool highTarget = false,
+                                          bool dropChrome = true) uses alloc {
+        let pnodes = DriverAudit.platformNodes(nodes, dropChrome: dropChrome)
+        let raw = AxRules.check(pnodes.span, hadInput: hadInput, highTarget: highTarget)
+        var used = List<bool>()
+        let kept = AxRules.filter(raw.span, by: excuses, to: ref used)
+        let unused = AxRules.unused(excuses, by: used.span)
+        var outFaults = List<AxFault>()
+        outFaults.reserve(kept.length)
+        for f in kept {
+            outFaults.append(AxFault {
+                rule: f.rule.copy(),
+                key: f.key,
+                role: f.role.copy(),
+                name: f.name.copy(),
+                testId: f.testId.copy(),
+                says: f.says.copy(),
+            })
+        }
+        var outUnused = List<AxExcuse>()
+        outUnused.reserve(unused.length)
+        for u in unused {
+            outUnused.append(AxExcuse {
+                rule: u.rule.copy(),
+                target: u.target.copy(),
+                reason: u.reason.copy(),
+            })
+        }
+        return DriverAuditResult { nodeCount: pnodes.length, faults: move outFaults, unused: move outUnused }
+    }
+
+    /// Reads the live AX tree from `host` and audits it with `AxRules.all()`.
+    public static DriverAuditResult auditHost(dyn ref IDriverHost host, by ReadOnlySpan<AxExcuse> excuses,
+                                              bool hadInput = false, bool highTarget = false,
+                                              bool dropChrome = true) uses alloc fails HostError {
+        let tree = try host.readTree()
+        return DriverAudit.check(tree, by: excuses, hadInput: hadInput, highTarget: highTarget, dropChrome: dropChrome)
+    }
+
+    static i32 tickOf(Tick? t) {
+        let k = t ?? return -1
+        switch k {
+            case .off: return 0
+            case .on: return 1
+            case .mixed: return 2
+        }
+    }
+
+    static i32 flagOf(bool? b) {
+        let k = b ?? return -1
+        return k ? 1 : 0
+    }
+
+    static i32 sortOf(AxSort? s) {
+        let k = s ?? return -1
+        switch k {
+            case .none: return 0
+            case .ascending: return 1
+            case .descending: return 2
+        }
+    }
+}

@@ -35,6 +35,7 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/demo-check.sh` | build the BiDi caret demo (demo/bidi-caret/main.byn) to tmp/demo/bidi-caret and run its event loop on the |
 | `scripts/demo-macos.sh` | Lawh demos on macOS: builds the demo and opens its window. The window, text and input go through Bayān FFI |
 | `scripts/driver-accept-macos.sh` | spec 007 acceptance 2 to 4 (T14): builds the acceptance scene (demo/driver-accept/main.byn) and |
+| `scripts/driver-ax-audit-macos.sh` | spec 023 T14 (R36) real-window accessibility audit: builds demo/gallery and driver/ax-audit, launches the |
 | `scripts/driver-button-macos.sh` | spec 011 T5 driver case on a real window: builds driver/button (one button "Save") and runs it as a driven |
 | `scripts/driver-check-macos.sh` | spec 007 T12: every ui-check script (scripts/ui-check-macos.sh's cases and its composed-input case) replayed |
 | `scripts/driver-checkbox-macos.sh` | spec 011 T6 driver case on a real window: builds driver/checkbox (one checkbox "Wrap") and runs it as a |

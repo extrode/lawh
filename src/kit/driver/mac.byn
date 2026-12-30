@@ -70,6 +70,8 @@ comptime if Target.os is .macos {
         @cName("AXValueGetValue") bool axRange(c_void* value, c_uint type, MacRange* range)
         @cName("AXValueCreate") c_void*? axSizeValue(c_uint type, MacSize* size)
         c_int AXUIElementSetAttributeValue(c_void* element, c_void* attribute, c_void* value)
+        c_int AXUIElementCopyActionNames(c_void* element, i64* names)
+        c_int AXUIElementIsAttributeSettable(c_void* element, c_void* attribute, u8* settable)
     }
 }
 
@@ -317,6 +319,8 @@ public struct unique MacHost : IDriverHost {
     /// subrole (AXWindow/AXStandardWindow is `window`), then to `generic`.
     public static Role roleOf(string role, at string subrole) uses alloc {
         return .toggle if role == "AXCheckBox" && subrole == "AXSwitch"
+        return .tooltip if role == "AXHelpTag"
+        return .menuBar if role == "AXMenuBar"
         let all = roles()
         for r in all {
             return r if MacRole.names(r, as: role, at: subrole)
@@ -358,6 +362,58 @@ public struct unique MacHost : IDriverHost {
             c.range = AxRange { low: low, high: high, now: now ?? 0.0 }
         }
         return c
+    }
+
+    /// Parses a non-negative integer AX attribute, returning -1 when absent, negative, or sentinel (`NSNotFound`).
+    public static i64 validInt(string raw) {
+        return -1 if raw == ""
+        let n = i64.tryParse(raw) ?? return -1
+        return -1 if n < 0 || n >= 1000000000
+        return n
+    }
+
+    /// `AxPlace` from AXIndex, AXRowCount, AXDisclosureLevel, and AXColumnIndexRange location (-1 when absent).
+    /// Returns null when neither index nor column was published (avoids synthesizing a bogus place from AppKit's
+    /// container row count alone).
+    public static AxPlace? placeOf(string index, for string count, at string level, by i64 column) {
+        let idx = MacHost.validInt(index)
+        let cnt = MacHost.validInt(count)
+        let lvl = MacHost.validInt(level)
+        return null if idx < 0 && column < 0
+        return AxPlace { index: idx, count: cnt, level: lvl >= 0 ? lvl : 0, column: column }
+    }
+
+    /// `AxActs` from AX action names (`AXUIElementCopyActionNames`) and writable AX attributes
+    /// (`AXUIElementIsAttributeSettable`); null when the element accepts none.
+    public static AxActs? actsOf(ReadOnlySpan<string> actions, bool setsValue = false, bool setsFocus = false,
+                                 bool setsSelected = false, bool setsDisclosing = false, bool setsRange = false) uses alloc {
+        var acts = AxActs {
+            value: setsValue,
+            focus: setsFocus,
+            pick: setsSelected,
+            expand: setsDisclosing,
+            range: setsRange,
+        }
+        for a in actions {
+            if a == "AXPress" {
+                acts.press = true
+            } else if a == "AXIncrement" || a == "AXDecrement" {
+                acts.step = true
+            } else if a == "AXShowMenu" {
+                acts.menu = true
+            } else if a == "AXConfirm" {
+                acts.confirm = true
+            } else if a == "AXScrollUpByPage" || a == "AXScrollDownByPage" || a == "AXScrollLeftByPage" || a == "AXScrollRightByPage" {
+                acts.scroll = true
+            } else if a == "AXScrollToVisible" {
+                acts.show = true
+            } else if a.startsWith("Name:") {
+                acts.custom = "custom" if acts.custom == ""
+            }
+        }
+        let any = acts.press || acts.step || acts.menu || acts.value || acts.confirm || acts.focus
+            || acts.pick || acts.expand || acts.scroll || acts.range || acts.show || acts.custom != ""
+        return any ? acts : null
     }
 
     public void trust(ref this) uses alloc fails HostError {
@@ -1169,6 +1225,104 @@ string macAttribute(i64 element, at string name) uses alloc {
     }
 }
 
+/// Whether AX attribute `name` on `element` is writable (`AXUIElementIsAttributeSettable`).
+bool macSettable(i64 element, at string name) uses alloc {
+    comptime if Target.os is .macos {
+        unsafe because "element is a live AX element; key is released here" {
+            let key = bitcast<c_void*>(macString(name))
+            var flag = List<u8>()
+            flag.append(0)
+            let err = AXUIElementIsAttributeSettable(bitcast<c_void*>(element), key, flag.mutableSpan().pointer)
+            CFRelease(key)
+            return i64(err) == 0 && flag[0] != 0
+        }
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}
+
+/// The action names `element` advertises (`AXUIElementCopyActionNames`).
+List<string> macActionNames(i64 element) uses alloc {
+    var names = List<string>()
+    comptime if Target.os is .macos {
+        unsafe because "element is a live AX element; copied CFArray is released here" {
+            var slot = List<i64>()
+            slot.append(0)
+            let err = AXUIElementCopyActionNames(bitcast<c_void*>(element), slot.mutableSpan().pointer)
+            return names if i64(err) != 0 || slot[0] == 0
+            let arr = bitcast<c_void*>(slot[0])
+            if macIsArray(slot[0]) {
+                let count = i64(CFArrayGetCount(arr))
+                for i in 0..count {
+                    let item = bitcast<i64>(CFArrayGetValueAtIndex(arr, c_long(i)))
+                    if u64(CFGetTypeID(bitcast<c_void*>(item))) == u64(CFStringGetTypeID()) {
+                        names.append(macText(item))
+                    }
+                }
+            }
+            CFRelease(arr)
+        }
+        return names
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}
+
+/// Location of a CFRange AXValue attribute (such as `AXColumnIndexRange`), or -1 when absent.
+i64 macRangeLocation(i64 element, at string name) uses alloc {
+    comptime if Target.os is .macos {
+        let v = macCopy(element, at: name)
+        return -1 if v == 0
+        var i64 loc = -1
+        unsafe because "v is a retained AXValue, released here" {
+            var r = List<MacRange>()
+            r.append(MacRange { location: c_long(-1), length: c_long(0) })
+            if axRange(bitcast<c_void*>(v), c_uint(axValueRange), r.mutableSpan().pointer) {
+                let got = i64(r[0].location)
+                loc = got if got >= 0 && got < 1000000000
+            }
+            CFRelease(bitcast<c_void*>(v))
+        }
+        return loc
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}
+
+/// The `NodeId` of `element`'s `AXTitleUIElement`, when it carries a Lawh publisher key; null otherwise.
+NodeId? macLabelledBy(i64 element) uses alloc {
+    comptime if Target.os is .macos {
+        let v = macCopy(element, at: "AXTitleUIElement")
+        return null if v == 0
+        let raw = macAttribute(v, at: "AXIdentifier")
+        unsafe because "v is a retained AX element, released here" {
+            CFRelease(bitcast<c_void*>(v))
+        }
+        let k = AxPublisher.keyOf(raw)
+        return null if k < 0
+        return MacHost.idOf(k)
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}
+
+/// Whether `target` appears in CFArray `array` (`CFEqual`).
+bool macArrayHas(i64 array, for i64 target) {
+    comptime if Target.os is .macos {
+        unsafe because "array is a live CFArray and target is a live CF object" {
+            let a = bitcast<c_void*>(array)
+            let t = bitcast<c_void*>(target)
+            let count = i64(CFArrayGetCount(a))
+            for i in 0..count {
+                return true if CFEqual(CFArrayGetValueAtIndex(a, c_long(i)), t)
+            }
+            return false
+        }
+    } else {
+        panic("kit.driver: the macOS host needs macOS")
+    }
+}
+
 /// One element and its children, pre-order (`focused` is set by `readTree`). The name is AXTitle, or AXDescription when the title is empty (a label
 /// set with `setAccessibilityLabel:` is the description).
 void macWalk(i64 element, at i32 parent, by i64 depth, to ref List<AxNode> nodes, for ref List<i64> refs) uses alloc {
@@ -1215,20 +1369,49 @@ void macWalk(i64 element, at i32 parent, by i64 depth, to ref List<AxNode> nodes
         }
         var name = macAttribute(element, at: "AXTitle")
         name = macAttribute(element, at: "AXDescription") if name == ""
-        let role = MacHost.roleOf(macAttribute(element, at: "AXRole"), at: macAttribute(element, at: "AXSubrole"))
+        let axRole = macAttribute(element, at: "AXRole")
+        let axSubrole = macAttribute(element, at: "AXSubrole")
+        let role = MacHost.roleOf(axRole, at: axSubrole)
         let axValue = macAttribute(element, at: "AXValue")
         name = axValue if name == "" && role == .text
         var axExpanded = macAttribute(element, at: "AXExpanded")
         axExpanded = macAttribute(element, at: "AXDisclosing") if axExpanded == ""
-        nodes.append(AxNode {
-            id: MacHost.idOf(key), parent: parent,
-            role: role, name: name, testId: AxPublisher.testIdOf(raw),
-            frame: frame, enabled: macAttribute(element, at: "AXEnabled") != "0",
-            focused: false, caps: MacHost.capsMore(
-                MacHost.capsOf(axValue, for: role, from: selStart, to: selEnd),
-                as: axExpanded, for: macAttribute(element, at: "AXSelected"),
-                from: macReal(element, at: "AXMinValue"), to: macReal(element, at: "AXMaxValue"), at: macReal(element, at: "AXValue")
+        var caps = MacHost.capsMore(
+            MacHost.capsOf(axValue, for: role, from: selStart, to: selEnd),
+            as: axExpanded, for: macAttribute(element, at: "AXSelected"),
+            from: macReal(element, at: "AXMinValue"), to: macReal(element, at: "AXMaxValue"), at: macReal(element, at: "AXValue")
+        )
+        caps.search = true if axRole == "AXTextField" && axSubrole == "AXSearchField"
+        let spoken = macAttribute(element, at: "AXValueDescription")
+        caps.spoken = spoken if spoken != ""
+        let ph = macAttribute(element, at: "AXPlaceholderValue")
+        caps.placeholder = ph if ph != ""
+        caps.labelledBy = macLabelledBy(element)
+        caps.place = MacHost.placeOf(
+            macAttribute(element, at: "AXIndex"),
+            for: macAttribute(element, at: "AXRowCount"),
+            at: macAttribute(element, at: "AXDisclosureLevel"),
+            by: macRangeLocation(element, at: "AXColumnIndexRange")
+        )
+        let charCount = MacHost.validInt(macAttribute(element, at: "AXNumberOfCharacters"))
+        caps.lines = AxLines { count: charCount, starts: "" } if charCount >= 0
+        if key >= 0 {
+            let actionNames = macActionNames(element)
+            caps.acts = MacHost.actsOf(
+                actionNames.span,
+                setsValue: macSettable(element, at: "AXValue"),
+                setsFocus: macSettable(element, at: "AXFocused"),
+                setsSelected: macSettable(element, at: "AXSelected"),
+                setsDisclosing: macSettable(element, at: "AXDisclosing"),
+                setsRange: macSettable(element, at: "AXSelectedTextRange")
             )
+        }
+        nodes.append(AxNode {
+            id: MacHost.idOf(key), key: key, parent: parent,
+            role: role, name: name, testId: AxPublisher.testIdOf(raw),
+            help: macAttribute(element, at: "AXHelp"),
+            frame: frame, enabled: macAttribute(element, at: "AXEnabled") != "0",
+            focused: false, caps: caps, lines: axRole == "AXTextArea"
         })
         let children = macCopy(element, at: "AXChildren")
         return if children == 0
@@ -1238,8 +1421,39 @@ void macWalk(i64 element, at i32 parent, by i64 depth, to ref List<AxNode> nodes
                 CFRelease(c)
                 return
             }
-            for i in 0..i64(CFArrayGetCount(c)) {
-                macWalk(bitcast<i64>(CFArrayGetValueAtIndex(c, c_long(i))), at: index, by: depth + 1, to: ref nodes, for: ref refs)
+            // For AXTable/AXOutline, AppKit's AXChildren holds painted children front-to-back for hit testing while
+            // AXRows holds the authoritative row order. Walk non-row direct children first, then direct row children in
+            // AXRows order so VoiceOver's table order is preserved without duplicating grouped rows.
+            var i64 rows = 0
+            if axRole == "AXTable" || axRole == "AXOutline" {
+                let got = macCopy(element, at: "AXRows")
+                if got != 0 {
+                    if macIsArray(got) && i64(CFArrayGetCount(bitcast<c_void*>(got))) > 0 {
+                        rows = got
+                    } else {
+                        CFRelease(bitcast<c_void*>(got))
+                    }
+                }
+            }
+            let childCount = i64(CFArrayGetCount(c))
+            if rows != 0 {
+                for i in 0..childCount {
+                    let child = bitcast<i64>(CFArrayGetValueAtIndex(c, c_long(i)))
+                    continue if macArrayHas(rows, for: child)
+                    macWalk(child, at: index, by: depth + 1, to: ref nodes, for: ref refs)
+                }
+                let r = bitcast<c_void*>(rows)
+                let rowCount = i64(CFArrayGetCount(r))
+                for i in 0..rowCount {
+                    let row = bitcast<i64>(CFArrayGetValueAtIndex(r, c_long(i)))
+                    continue unless macArrayHas(children, for: row)
+                    macWalk(row, at: index, by: depth + 1, to: ref nodes, for: ref refs)
+                }
+                CFRelease(r)
+            } else {
+                for i in 0..childCount {
+                    macWalk(bitcast<i64>(CFArrayGetValueAtIndex(c, c_long(i))), at: index, by: depth + 1, to: ref nodes, for: ref refs)
+                }
             }
             CFRelease(c)
         }
