@@ -33,6 +33,10 @@ search-clear = مسح
 ## Announcements
 
 language-changed = تغيّرت اللغة إلى { $name }
+job-done = { $name }، تم
+job-failed = { $name }، فشل
+progress-quarter = { NUMBER($percent) }٪
+progress-named-quarter = { $name }، { NUMBER($percent) }٪
 
 ## Progress sheet
 

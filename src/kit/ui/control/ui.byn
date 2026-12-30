@@ -226,6 +226,12 @@ public struct Ui {
     bool passing = false
     /// The progress bars, the time of the last `tick` (seconds), and whether the kit has asked the platform for ticks.
     List<UiProgress> progresses = List<UiProgress>()
+    /// Queued and recent announcements (spec 023 R17), live labels (R18), and the host's held clock when non-native.
+    List<UiQueuedAnnounce> queuedAnnounces = List<UiQueuedAnnounce>()
+    List<UiRecentAnnounce> recentAnnounces = List<UiRecentAnnounce>()
+    List<UiLiveLabel> liveLabels = List<UiLiveLabel>()
+    List<Arc<Atomic<i64>>> hostClock = List<Arc<Atomic<i64>>>()
+    bool resolvingLocale = false
     /// The spinners (`spinner`), stepped from the same ticks, and the tick time the kit last asked the platform to
     /// wake it at (`Platform.wakeIn`: a spinner's next step or a caret's next blink), -1 when it asked for none.
     List<NodeId> spinners = List<NodeId>()
@@ -501,6 +507,130 @@ public struct Ui {
 
     /// Current animation clock time in seconds, handling both real monotonic clocks and synthetic `.tick` tests.
     f64 animNow(through ref Platform p) => progressTime > p.seconds() ? progressTime : p.seconds()
+
+    /// Current time in seconds without a `Platform` reference, reading the shared held clock when bound.
+    f64 currentTime() {
+        var now = lastEventTime
+        if hostClock.length > 0 {
+            let ms = hostClock[0].value.load()
+            if ms >= 0 {
+                let held = f64(ms) / 1000.0
+                now = held if held > now
+            }
+        }
+        return now
+    }
+
+    void syncHostClock(ref this, from ref Platform p) uses alloc {
+        if hostClock.length == 0 {
+            hostClock.append(p.clockMs.share())
+        }
+        lastEventTime = animNow(through: ref p)
+    }
+
+    /// Queues `words` to be announced at `urgency` (`.now` High 90, `.next` Medium 50 [default], `.quiet` Low 10);
+    /// identical words within 1 second are spoken once (spec 023 R17).
+    public void announce(ref this, Text words, Urgency? urgency = null) uses alloc {
+        let spoken = catalogs.resolve(words, for: locale, by: formats).text
+        return if spoken == ""
+        var level = Urgency.next
+        if urgency is not null {
+            level = urgency
+        }
+        queuedAnnounces.append(UiQueuedAnnounce { text: move spoken, urgency: level })
+    }
+
+    /// Marks label `node` as a live region whose settled text is announced at `urgency` after holding still for
+    /// 500 ms, or turns live announcements off when `urgency` is null (spec 023 R18).
+    public void setLive(ref this, NodeId node, to Urgency? urgency) uses alloc {
+        if urgency is null {
+            for i in 0..liveLabels.length {
+                if liveLabels[i].id == node {
+                    liveLabels.remove(at: i)
+                    return
+                }
+            }
+            return
+        }
+        return if !table.contains(node) || textAt(node) < 0
+        for i in 0..liveLabels.length {
+            if liveLabels[i].id == node {
+                liveLabels[i].urgency = urgency
+                return
+            }
+        }
+        let cur = shownWords(node) ?? ""
+        liveLabels.append(UiLiveLabel { id: node, urgency: urgency, lastSaid: cur.copy() })
+    }
+
+    void noteLiveChange(ref this, NodeId node, to string text) uses alloc {
+        for i in 0..liveLabels.length {
+            continue unless liveLabels[i].id == node
+            if resolvingLocale {
+                liveLabels[i].lastSaid = text.copy()
+                liveLabels[i].pendingText = ""
+                liveLabels[i].pending = false
+                return
+            }
+            if text == "" || text == liveLabels[i].lastSaid {
+                liveLabels[i].pending = false
+                liveLabels[i].pendingText = ""
+                liveLabels[i].lastSaid = "" if text == ""
+                return
+            }
+            liveLabels[i].pending = true
+            liveLabels[i].pendingText = text.copy()
+            liveLabels[i].changedAt = currentTime()
+            spinnerWake = -1.0
+            return
+        }
+    }
+
+    /// Sends queued announcements and any live labels that have held still for 500 ms, deduplicating identical
+    /// announcements within 1 second (spec 023 R17, R18).
+    public void flushAnnouncements(ref this, to ref Platform p) uses alloc {
+        syncHostClock(from: ref p)
+        let now = animNow(through: ref p)
+        var i = 0
+        while i < liveLabels.length {
+            if !table.contains(liveLabels[i].id) {
+                liveLabels.remove(at: i)
+                continue
+            }
+            if liveLabels[i].pending && now - liveLabels[i].changedAt >= uiLiveHoldSeconds - uiClockEpsilon {
+                let spoken = liveLabels[i].pendingText.copy()
+                liveLabels[i].lastSaid = spoken.copy()
+                liveLabels[i].pendingText = ""
+                liveLabels[i].pending = false
+                if spoken != "" {
+                    queuedAnnounces.append(UiQueuedAnnounce { text: move spoken, urgency: liveLabels[i].urgency })
+                }
+            }
+            i += 1
+        }
+        return if queuedAnnounces.length == 0
+        let todo = queuedAnnounces.take()
+        for item in todo {
+            emitAnnouncement(item.text, as: item.urgency, at: now, to: ref p)
+        }
+    }
+
+    void emitAnnouncement(ref this, string text, as Urgency urgency, at f64 now, to ref Platform p) uses alloc {
+        return if text == ""
+        var i = 0
+        while i < recentAnnounces.length {
+            if now - recentAnnounces[i].at >= uiAnnounceDedupSeconds - uiClockEpsilon {
+                recentAnnounces.remove(at: i)
+            } else {
+                i += 1
+            }
+        }
+        for r in recentAnnounces {
+            return if r.text == text
+        }
+        recentAnnounces.append(UiRecentAnnounce { text: text.copy(), at: now })
+        p.announce(text, urgency: urgency)
+    }
 
     /// Adds an already compiled `Sheet` after the window's rules. Use the
     /// `tools/style/compile.byn` build step to turn an app CSS file into a `.byn` source with `public Sheet styleSheet()`,
@@ -2739,7 +2869,7 @@ public struct Ui {
         lists[k].anchor = x if lists[k].anchor < 0
         let b = views[lists[k].view].block
         let o = bars[b].offset
-        let t = uiListShow(ref lists[k], at: x, from: o, by: bars[b].viewport)
+        let t = uiListShow(ref lists[k], at: x, from: o, by: bars[b].viewport, as: listRowHeight(k))
         if t != o {
             let _ = moveBar(b, to: t, through: ref p)
         }
@@ -2820,8 +2950,10 @@ public struct Ui {
         table.setPart(fill, to: "fill") catch {}
         let segment = add(.generic, to: track, as: "")
         table.setPart(segment, to: "segment") catch {}
-        progresses.append(UiProgress { id: n, track: track, fill: fill, segment: segment, value: uiProgressClamp(value, by: max),
-                                       max: max, indeterminate: indeterminate })
+        let clamped = uiProgressClamp(value, by: max)
+        let quarter = indeterminate ? 0 : uiProgressQuarter(clamped, by: max)
+        progresses.append(UiProgress { id: n, track: track, fill: fill, segment: segment, value: clamped,
+                                       max: max, indeterminate: indeterminate, lastQuarter: quarter })
         return n
     }
 
@@ -2881,11 +3013,25 @@ public struct Ui {
         p.wakeIn(wake) if wake >= 0
     }
 
-    /// Sets a progress bar's value, held to 0 through its `max`.
-    public void setProgress(ref this, NodeId node, to f64 value) {
+    /// Sets a progress bar's value, held to 0 through its `max`. A determinate bar announces each quarter (25%, 50%,
+    /// 75%, 100%) at `.quiet` (spec 023 R19).
+    public void setProgress(ref this, NodeId node, to f64 value) uses alloc {
         for i in 0..progresses.length {
             continue unless progresses[i].id == node
-            progresses[i].value = uiProgressClamp(value, by: progresses[i].max)
+            let clamped = uiProgressClamp(value, by: progresses[i].max)
+            progresses[i].value = clamped
+            if !progresses[i].indeterminate && progresses[i].max > 0.0 {
+                let q = uiProgressQuarter(clamped, by: progresses[i].max)
+                if q > progresses[i].lastQuarter {
+                    progresses[i].lastQuarter = q
+                    let percent = q * 25
+                    let name = table.name(node) catch ""
+                    let msg = name == "" ? Msg.progressQuarter(percent) : Msg.progressNamedQuarter(MsgProgressNamedQuarterArgs { name: name, percent: percent })
+                    announce(msg, urgency: .quiet)
+                } else if q < progresses[i].lastQuarter {
+                    progresses[i].lastQuarter = q
+                }
+            }
             return
         }
     }
@@ -2894,8 +3040,14 @@ public struct Ui {
     public void setIndeterminate(ref this, NodeId node, to bool on) {
         for i in 0..progresses.length {
             continue unless progresses[i].id == node
+            let was = progresses[i].indeterminate
             progresses[i].indeterminate = on
-            table.clearRange(node) catch {} if on
+            if on {
+                progresses[i].lastQuarter = 0
+                table.clearRange(node) catch {}
+            } else if was {
+                progresses[i].lastQuarter = uiProgressQuarter(progresses[i].value, by: progresses[i].max)
+            }
             return
         }
     }
@@ -3282,6 +3434,7 @@ public struct Ui {
 
     /// Resolves the recorded texts a locale change made stale, writing them where the builders did; nothing when none is.
     void resolveTexts(ref this) uses alloc {
+        resolvingLocale = true
         for n in table.stale() {
             let name = table.nameWords(n, from: catalogs, for: locale, by: formats) catch null
             if name is not null {
@@ -3295,6 +3448,7 @@ public struct Ui {
             textsResolved += 1
             uiTabName(ref this, for: n) if name is not null && uiTabBarAt(ref this, for: n) >= 0
         }
+        resolvingLocale = false
         uiTipResolve(ref this) if tipsStale
     }
 
@@ -3355,6 +3509,7 @@ public struct Ui {
             noteText(node, as: text)
             table.setName(node, to: text) catch {}
             table.invalidate(node, by: .content) catch {}
+            noteLiveChange(node, to: text)
             return
         }
     }
@@ -5548,7 +5703,7 @@ public struct Ui {
 
     /// `handle` untimed.
     bool handleEvent(ref this, PlatformEvent e, to ref Platform p) uses alloc {
-        lastEventTime = animNow(through: ref p)
+        syncHostClock(from: ref p)
         startedAt = null if e.kind == .key || e.kind == .text || e.kind == .mouseDown || e.kind == .ax
         return menuPick(e, to: ref p) if e.kind == .menu
         // The user's language or region changed: the platform writes numbers and dates anew.
@@ -5751,7 +5906,12 @@ public struct Ui {
             return moveCanvas(e, to: ref p)
         } else if e.kind == .tick {
             progressTime = e.x
-            lastEventTime = animNow(through: ref p)
+            let tickMs = i64(e.x * 1000.0 + 0.5)
+            let curMs = p.clockMs.value.load()
+            if curMs >= 0 && tickMs > curMs {
+                p.clockMs.value.store(tickMs)
+            }
+            syncHostClock(from: ref p)
             // The tick used up the one wake the platform keeps, whoever asked for it: the frame after it asks again.
             spinnerWake = -1.0
             let _ = anim.advance(nowMs: e.x * 1000.0)
@@ -5785,6 +5945,7 @@ public struct Ui {
                 let v = textViewAt(n)
                 textViews[v].blinked = true if v >= 0 && textViews[v].blinking.tick(e.x, by: platformSettings)
             }
+            flushAnnouncements(to: ref p)
         } else if e.kind == .focus {
             windowOut = e.key == "out"
             setFlag(.windowInactive, for: table.root, to: windowOut)
@@ -8115,7 +8276,7 @@ public struct Ui {
     /// The first half of a frame: style, shape, lay out and bring the scroll bars, splits and progress bars up to it;
     /// before layout each list's content gets its rows' height. False, doing nothing, before the first `resize`.
     bool beginFrame(ref this, through ref Platform p) uses alloc, console, suspend {
-        lastEventTime = animNow(through: ref p)
+        syncHostClock(from: ref p)
         pipeline.timing = p.tracing
         pipeline.styleNs = 0
         readSettings(from: ref p) if !settingsRead
@@ -8124,6 +8285,7 @@ public struct Ui {
         syncMenus(to: ref p)
         syncCommands()
         resolveTexts()
+        flushAnnouncements(to: ref p)
         uiNumberSync(ref this, to: ref p) if numbers.length > 0
         uiDateSync(ref this, to: ref p) if dates.length > 0
         uiCalendarSync(ref this, to: ref p) if calendars.length > 0
@@ -8851,6 +9013,11 @@ public struct Ui {
             continue if bars[i].barHovered || dragging == i
             continue if !table.contains(bars[i].id) || !onScreen(bars[i].id)
             let wakeAt = bars[i].fadeAt
+            next = wakeAt if next < 0.0 || wakeAt < next
+        }
+        for i in 0..liveLabels.length {
+            continue if !liveLabels[i].pending || !table.contains(liveLabels[i].id)
+            let wakeAt = liveLabels[i].changedAt + uiLiveHoldSeconds
             next = wakeAt if next < 0.0 || wakeAt < next
         }
         if next < 0.0 {
