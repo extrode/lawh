@@ -1,0 +1,340 @@
+// Announcements, urgency, live labels, status bar, jobs and progress quarters (spec 023 R17–R19).
+// Uses the fake platform's held clock so every timing boundary is deterministic with zero wall-clock wait.
+import kit
+import kit.locale
+import kit.platform
+import kit.ui.control
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.run
+import kit.ui.view
+
+struct AnWork {
+    string text
+    i64    ms = 100
+}
+
+union AnAct {
+    noop
+    done(string text)
+}
+
+string? anRun(AnWork w, at TaskProgress progress) uses alloc, suspend {
+    Fiber.sleep(for: w.ms * 1ms)
+    Fiber.checkCanceled()
+    return null if w.text == "fail"
+    return w.text
+}
+
+type AnJobs = view.Jobs<AnWork, string, AnAct>
+
+View<AnAct> anView(bool arabic = false) uses alloc {
+    var ui = Ui.makeDefault(by: GlyphSource.synthetic())
+    if arabic {
+        ui.locale = Locale.of(["ar"], to: "en", as: "ar")
+    }
+    return View<AnAct>.make(move ui)
+}
+
+void anStep(ref View<AnAct> v, to ref Platform p) uses alloc, console, suspend {
+    v.controls.ui.frame(to: ref p)
+}
+
+void anResize(ref View<AnAct> v, to ref Platform p) uses alloc, console, suspend {
+    let _ = v.controls.ui.handle(PlatformEvent { kind: .resize, x: 400.0, y: 200.0 }, to: ref p)
+    anStep(ref v, to: ref p)
+}
+
+// ---- R17: c.announce, urgency priorities, 1-second deduplication ----
+
+test "023 R17: c.announce maps urgency to High 90, Medium 50 (default), Low 10" {
+    var p = Platform.fake([])
+    var v = anView()
+    v.controls.announce(Text.verbatim("Disk full"), urgency: .now)
+    v.controls.announce(Text.verbatim("Saved"))
+    v.controls.announce(Text.verbatim("Loading"), urgency: .quiet)
+    v.controls.announce(Text.verbatim(""))
+    anStep(ref v, to: ref p)
+
+    assert p.announcements.length == 3
+    assert p.announcements[0].text == "Disk full"
+    assert p.announcements[0].urgency == .now
+    assert p.announcements[0].priority == 90
+    assert p.announcements[1].text == "Saved"
+    assert p.announcements[1].urgency == .next
+    assert p.announcements[1].priority == 50
+    assert p.announcements[2].text == "Loading"
+    assert p.announcements[2].urgency == .quiet
+    assert p.announcements[2].priority == 10
+}
+
+test "023 R17: identical words within 1 second are spoken once on a held clock, then allowed at 1 second" {
+    var p = Platform.fake([])
+    var v = anView()
+    p.setClock(to: 0)
+    anStep(ref v, to: ref p)
+
+    // Same words twice at t = 0s: spoken once.
+    v.controls.announce(Text.verbatim("Copied"))
+    v.controls.announce(Text.verbatim("Copied"), urgency: .now)
+    anStep(ref v, to: ref p)
+    assert p.announcements.length == 1
+
+    // Same words again at t = 999ms: still suppressed; different words go through.
+    p.setClock(to: 999)
+    v.controls.announce(Text.verbatim("Copied"))
+    v.controls.announce(Text.verbatim("Pasted"))
+    anStep(ref v, to: ref p)
+    assert p.announcements.length == 2
+    assert p.announcements[1].text == "Pasted"
+
+    // At t = 1000ms (1.0s after first "Copied"): allowed again.
+    p.setClock(to: 1000)
+    v.controls.announce(Text.verbatim("Copied"))
+    anStep(ref v, to: ref p)
+    assert p.announcements.length == 3
+    assert p.announcements[2].text == "Copied"
+}
+
+// ---- R18: status bar and c.setLive with 500 ms hold and coalescing ----
+
+test "023 R18: status bar message is spoken .quiet after holding still 500 ms and coalesces rapid changes" {
+    var p = Platform.fake([])
+    var v = anView()
+    var status = v.statusBar(Text.verbatim("Ready"))
+    p.setClock(to: 0)
+    anResize(ref v, to: ref p)
+    // Initial status text is not spoken on startup.
+    assert p.announcements.length == 0
+
+    // Change at t = 100ms, then change again at t = 400ms before 500ms elapses.
+    p.setClock(to: 100)
+    v.controls.setText(status, to: Text.verbatim("1 result"))
+    anStep(ref v, to: ref p)
+    assert p.announcements.length == 0
+
+    p.setClock(to: 400)
+    v.controls.setText(status, to: Text.verbatim("3 results"))
+    anStep(ref v, to: ref p)
+    assert p.announcements.length == 0
+
+    // At t = 899ms (499ms after latest change): still quiet.
+    p.setClock(to: 899)
+    anStep(ref v, to: ref p)
+    assert p.announcements.length == 0
+
+    // At t = 900ms (500ms after latest change): spoken once, .quiet (priority 10).
+    p.setClock(to: 900)
+    anStep(ref v, to: ref p)
+    assert p.announcements.length == 1
+    assert p.announcements[0].text == "3 results"
+    assert p.announcements[0].urgency == .quiet
+    assert p.announcements[0].priority == 10
+
+    // Setting the same text again does not re-announce.
+    p.setClock(to: 2500)
+    v.controls.setText(status, to: Text.verbatim("3 results"))
+    anStep(ref v, to: ref p)
+    p.setClock(to: 3100)
+    anStep(ref v, to: ref p)
+    assert p.announcements.length == 1
+}
+
+test "023 R18: c.setLive makes any label live at its chosen urgency, wakes the loop, and null turns it off" {
+    var p = Platform.fake([])
+    var v = anView()
+    var count = v.label(Text.verbatim("0 matches"))
+    v.controls.setLive(count, to: .next)
+    p.setClock(to: 0)
+    anResize(ref v, to: ref p)
+    assert p.announcements.length == 0
+
+    // Change at t = 200ms: frame requests a wake for 500ms later.
+    p.calls.clear()
+    p.setClock(to: 200)
+    v.controls.setText(count, to: Text.verbatim("5 matches"))
+    anStep(ref v, to: ref p)
+    var sawWake = false
+    for line in p.calls {
+        sawWake = true if line.startsWith("wake ")
+    }
+    assert sawWake
+    assert p.announcements.length == 0
+
+    // Tick at t = 0.7s (500ms later) flushes the live label at .next (priority 50).
+    let _ = v.controls.ui.handle(PlatformEvent { kind: .tick, x: 0.7 }, to: ref p)
+    assert p.announcements.length == 1
+    assert p.announcements[0].text == "5 matches"
+    assert p.announcements[0].urgency == .next
+    assert p.announcements[0].priority == 50
+
+    // Turning live off stops further announcements.
+    v.controls.setLive(count, to: null)
+    p.setClock(to: 2000)
+    v.controls.setText(count, to: Text.verbatim("9 matches"))
+    p.setClock(to: 3000)
+    anStep(ref v, to: ref p)
+    assert p.announcements.length == 1
+}
+
+// ---- R19: Jobs >= 3s done/failed (English & Arabic) and determinate progress quarters ----
+
+test "023 R19: named job >= 3s says done or failed at .next; short, unnamed or cancelled jobs stay quiet" {
+    var p = Platform.fake([])
+    var v = anView()
+    var jobs = AnJobs.make(.concurrent, at: ref p)
+    p.setClock(to: 0)
+    anStep(ref v, to: ref p)
+
+    scope {
+        spawn run.serve(jobs.server(), by: anRun, at: p.waker())
+
+        // Short named job (2999ms < 3000ms): no announcement.
+        assert jobs.start(AnWork { text: "ok", ms: 50 }, by: t => .done(t), name: Text.verbatim("Quick"))
+        run.advance(150)
+        p.advanceClock(by: 2999)
+        let r1 = jobs.next(ref v.controls)
+        assert r1 is not null && jobs.count == 0
+        anStep(ref v, to: ref p)
+        assert p.announcements.length == 0
+
+        // Unnamed long job (4000ms): no announcement.
+        assert jobs.start(AnWork { text: "ok", ms: 50 }, by: t => .done(t))
+        run.advance(150)
+        p.advanceClock(by: 4000)
+        let r2 = jobs.next(ref v.controls)
+        assert r2 is not null && jobs.count == 0
+        anStep(ref v, to: ref p)
+        assert p.announcements.length == 0
+
+        // Named long job succeeding (3000ms): "<name>, done", .next.
+        assert jobs.start(AnWork { text: "ok", ms: 50 }, by: t => .done(t), name: Text.verbatim("Export"))
+        run.advance(150)
+        p.advanceClock(by: 3000)
+        let r3 = jobs.next(ref v.controls)
+        assert r3 is not null && jobs.count == 0
+        anStep(ref v, to: ref p)
+        assert p.announcements.length == 1
+        assert p.announcements[0].text == v.controls.ui.catalogs.resolve(Msg.jobDone("Export"), for: v.controls.ui.locale, by: v.controls.ui.formats).text
+        assert p.announcements[0].text.contains("Export")
+        assert p.announcements[0].text.contains("done")
+        assert p.announcements[0].urgency == .next
+        assert p.announcements[0].priority == 50
+
+        // Named long job failing (null result, 3500ms): "<name>, failed", .next.
+        assert jobs.start(AnWork { text: "fail", ms: 50 }, by: t => .done(t), name: Text.verbatim("Upload"))
+        run.advance(150)
+        p.advanceClock(by: 3500)
+        let r4 = jobs.next(ref v.controls)
+        assert r4 is null && jobs.count == 0
+        anStep(ref v, to: ref p)
+        assert p.announcements.length == 2
+        assert p.announcements[1].text == v.controls.ui.catalogs.resolve(Msg.jobFailed("Upload"), for: v.controls.ui.locale, by: v.controls.ui.formats).text
+        assert p.announcements[1].text.contains("Upload")
+        assert p.announcements[1].text.contains("failed")
+        assert p.announcements[1].urgency == .next
+        assert p.announcements[1].priority == 50
+
+        // Cancelled long job: no announcement.
+        assert jobs.start(AnWork { text: "ok", ms: 50 }, by: t => .done(t), key: "c", name: Text.verbatim("Sync"))
+        jobs.cancel("c")
+        run.advance(150)
+        p.advanceClock(by: 5000)
+        let r5 = jobs.next(ref v.controls)
+        assert r5 is null && jobs.count == 0
+        anStep(ref v, to: ref p)
+        assert p.announcements.length == 2
+
+        jobs.stop()
+    }
+}
+
+test "023 R19: named long jobs announce done and failed in Arabic under ar locale" {
+    var p = Platform.fake([])
+    var v = anView(arabic: true)
+    var jobs = AnJobs.make(.concurrent, at: ref p)
+    p.setClock(to: 0)
+    anStep(ref v, to: ref p)
+
+    scope {
+        spawn run.serve(jobs.server(), by: anRun, at: p.waker())
+
+        assert jobs.start(AnWork { text: "ok", ms: 50 }, by: t => .done(t), name: Text.verbatim("التصدير"))
+        run.advance(150)
+        p.advanceClock(by: 3000)
+        let r1 = jobs.next(ref v.controls)
+        assert r1 is not null && jobs.count == 0
+        anStep(ref v, to: ref p)
+        assert p.announcements.length == 1
+        assert p.announcements[0].text.contains("التصدير")
+        assert p.announcements[0].text.contains("تم")
+        assert p.announcements[0].urgency == .next
+
+        assert jobs.start(AnWork { text: "fail", ms: 50 }, by: t => .done(t), name: Text.verbatim("الرفع"))
+        run.advance(150)
+        p.advanceClock(by: 3000)
+        let r2 = jobs.next(ref v.controls)
+        assert r2 is null && jobs.count == 0
+        anStep(ref v, to: ref p)
+        assert p.announcements.length == 2
+        assert p.announcements[1].text.contains("الرفع")
+        assert p.announcements[1].text.contains("فشل")
+        assert p.announcements[1].urgency == .next
+
+        jobs.stop()
+    }
+}
+
+test "023 R19: determinate progress bar announces each quarter (25%, 50%, 75%, 100%) .quiet; indeterminate stays quiet" {
+    var p = Platform.fake([])
+    var v = anView()
+    let bar = v.progress(Text.verbatim("Download"), whole: 100.0)
+    let spin = v.controls.ui.progress(to: v.controls.ui.root, value: 0.0, max: 100.0, indeterminate: true)
+    p.setClock(to: 0)
+    anStep(ref v, to: ref p)
+    assert p.announcements.length == 0
+
+    // Below 25%: silent.
+    v.controls.setProgress(bar, to: 24.0)
+    v.controls.ui.setProgress(spin, to: 50.0)
+    anStep(ref v, to: ref p)
+    assert p.announcements.length == 0
+
+    // 25%, 50%, 75%, 100%: each announced once at .quiet (priority 10).
+    v.controls.setProgress(bar, to: 25.0)
+    v.controls.setProgress(bar, to: 30.0)
+    v.controls.setProgress(bar, to: 50.0)
+    v.controls.setProgress(bar, to: 75.0)
+    v.controls.setProgress(bar, to: 100.0)
+    anStep(ref v, to: ref p)
+
+    assert p.announcements.length == 4
+    assert p.announcements[0].text.contains("Download") && p.announcements[0].text.contains("25") && p.announcements[0].text.contains("%")
+    assert p.announcements[1].text.contains("Download") && p.announcements[1].text.contains("50") && p.announcements[1].text.contains("%")
+    assert p.announcements[2].text.contains("Download") && p.announcements[2].text.contains("75") && p.announcements[2].text.contains("%")
+    assert p.announcements[3].text.contains("Download") && p.announcements[3].text.contains("100") && p.announcements[3].text.contains("%")
+    for a in p.announcements {
+        assert a.urgency == .quiet
+        assert a.priority == 10
+    }
+}
+
+test "023 R19: determinate progress bar announces quarters in Arabic under ar locale" {
+    var p = Platform.fake([])
+    var v = anView(arabic: true)
+    let unnamed = v.controls.ui.progress(to: v.controls.ui.root, value: 0.0, max: 1.0)
+    let named = v.progress(Text.verbatim("التنزيل"), whole: 1.0)
+    p.setClock(to: 0)
+    anStep(ref v, to: ref p)
+
+    v.controls.ui.setProgress(unnamed, to: 0.25)
+    v.controls.setProgress(named, to: 0.5)
+    anStep(ref v, to: ref p)
+
+    assert p.announcements.length == 2
+    assert p.announcements[0].text.contains("٪")
+    assert p.announcements[0].urgency == .quiet
+    assert p.announcements[1].text.contains("التنزيل")
+    assert p.announcements[1].text.contains("٪")
+    assert p.announcements[1].urgency == .quiet
+}

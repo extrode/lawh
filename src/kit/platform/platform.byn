@@ -58,6 +58,21 @@ public enum PlatformScrollPhase {
     }
 }
 
+/// How urgently an announcement interrupts speech (spec 023 R17): `.now` cuts in (High 90), `.next` waits its turn
+/// (Medium 50, the default), `.quiet` may be dropped (Low 10).
+public enum Urgency {
+    quiet
+    next
+    now
+}
+
+/// One announcement recorded by `Platform.announce` on fake/scripted hosts (spec 023 R17).
+public struct PlatformAnnouncement {
+    public string text
+    public Urgency urgency
+    public i64 priority
+}
+
 /// What `nextEvent` returns.
 public enum EventKind {
     // A new case breaks the exhaustive `switch kind` statements in src/kit/ui/run/budget.byn.
@@ -312,7 +327,10 @@ public struct PlatformEvent {
 
     /// Whether `word` is the key of an `ax` event that acts on a control (`PlatformAxActs`).
     public static bool isAct(string word) {
-        return word == "press" || word == "increment" || word == "decrement" || word == "menu" || word == "value" || word == "confirm" || word == "custom"
+        return word == "press" || word == "increment" || word == "decrement" || word == "menu" || word == "value"
+            || word == "confirm" || word == "custom" || word == "focus" || word == "select" || word == "add"
+            || word == "take" || word == "open" || word == "shut" || word == "scrollUp" || word == "scrollDown"
+            || word == "scrollLeft" || word == "scrollRight" || word == "range"
     }
 
     /// The event `line` gives, the inverse of `line()`, or null when it is no event line.
@@ -380,12 +398,15 @@ public struct PlatformSettings {
     public string accent = ""
     /// Packed `0xRRGGBB` live OS accent colour, or `-1` when unset/headless/fake.
     public i32 accentRgb = -1
-    /// The user wants surfaces solid: nothing blurs what is under it (`backdrop-filter`); null is "not known".
+    /// The user wants surfaces solid: materials and `backdrop-filter` surfaces use their opaque fallback (spec 023 R28);
+    /// null is "not known".
     public bool? reducedTransparency = null
+    /// The platform's preferred text scale (1.0 to 2.0, spec 023 R26); null is "not known".
+    public f64? textScale = null
 
     /// Whether `a` and `b` tell the same appearance.
     public static bool sameLook(PlatformSettings a, as PlatformSettings b) {
-        return a.dark == b.dark && a.contrast == b.contrast && a.reducedMotion == b.reducedMotion && a.accent == b.accent && a.accentRgb == b.accentRgb && a.reducedTransparency == b.reducedTransparency
+        return a.dark == b.dark && a.contrast == b.contrast && a.reducedMotion == b.reducedMotion && a.accent == b.accent && a.accentRgb == b.accentRgb && a.reducedTransparency == b.reducedTransparency && a.textScale == b.textScale
     }
 
     /// The compiled accent nearest the sRGB colour `r`, `g`, `b` (0 to 255): macOS's accent colours, a grey (no
@@ -658,6 +679,10 @@ public interface IPlatformHost {
     LocaleFormats formats(ref this) uses alloc => LocaleFormats.fake()
     /// Has VoiceOver say `text` (`Platform.announce`).
     void announce(ref this, string text) uses alloc
+    /// Has VoiceOver say `text` at `urgency` (`Platform.announce`, spec 023 R17).
+    void announcePriority(ref this, string text, as Urgency urgency) uses alloc {
+        announce(text)
+    }
     /// The language `tag` named in itself (`Platform.languageName`).
     string languageName(ref this, string tag) uses alloc => tag
     /// The user's formats (`Platform.userFormats`); null when the host has none.
@@ -766,6 +791,8 @@ public struct Platform {
     i64        nextIndex = 0
     /// The calls made, one line each, for the scripted and fake backends (the stdio backend writes them instead).
     public List<string> calls
+    /// The announcements sent via `announce` on fake/scripted hosts, with their urgency and priority (spec 023 R17).
+    public List<PlatformAnnouncement> announcements = List<PlatformAnnouncement>()
     /// The tree last given to `publish` without a channel, for tests (not in `calls`: traces would change).
     public List<PlatformAxNode> published
     /// The text mirrors `publishText` keeps without a host, one per text view that publishes its text.
@@ -827,6 +854,9 @@ public struct Platform {
     i64 dragAccepted = 0
     /// What `settings` gives when there is no window (`setSettings`).
     PlatformSettings given
+    /// The active UI text scale (`setTextScale`, spec 023 R26), used by `publish` for the 24 pt target floor (Q2).
+    f64 activeTextScale = 1.0
+    bool activeTextScaleSet = false
     /// What `titleBar` gives when there is no window (`setTitleBar`).
     PlatformTitleBar givenTitle = PlatformTitleBar {}
     /// What `windowFrame` gives when there is no window: the last `setWindowFrame`.
@@ -851,6 +881,8 @@ public struct Platform {
     /// The fake backend's script time given so far, in milliseconds: a `tick` sleeps the rest of the way to its time
     /// first, so under `bayan test` (Io.Simulated) a script's `wait:` moves the virtual clock and the fibers it wakes run.
     i64 waitedMs = 0
+    /// Shared held clock in milliseconds for non-native hosts (`-1` on native, where real monotonic time is used; spec 023 R17–R19).
+    public Arc<Atomic<i64>> clockMs = Arc(Atomic(i64(0)))
     /// The wakes `CountWaker`s have made, and how many `nextEvent` has already given as a `wake` event.
     Arc<Atomic<i64>> wakes = Arc(Atomic(i64(0)))
     i64 wakesSeen = 0
@@ -875,6 +907,17 @@ public struct Platform {
     i64 reportedPresents = 0
     /// The thread CPU time (`PlatformClock.cpuNow`) when the app last got a live line, or the link was made.
     i64 lineCpuNs = 0
+    /// Whether this platform has delivered a key, text, or mouse-down event (spec 023 X3), whether focus was ever given
+    /// or requested with Tab (Law LB), and whether the window is focused (`focus in`/`focus out`).
+    bool sawInput = false
+    bool sawFocus = false
+    bool sawTab = false
+    bool windowActive = true
+    /// Whether this fake platform runs `AxRules.check` on each published tree (set false by perf benches).
+    public bool auditAx = true
+    /// Tracked accessibility excuses (spec 023 R33) and whether each matched at least one fault.
+    List<AxExcuse> axExcuses = List<AxExcuse>()
+    List<bool> axExcuseUsed = List<bool>()
     /// `detach` has this one's state: the wakes (the soonest, in milliseconds) and pointer shape asked meanwhile, done
     /// by `attach`.
     bool isLent = false
@@ -888,7 +931,7 @@ public struct Platform {
     /// reads the link (a live platform is a fake). Every field must be listed here and in `attach`.
     public Platform detach(ref this) uses alloc {
         let was = Platform { backend: backend, input: input.take(), pos: pos, filled: filled, feed: feed.take(), fed: fed,
-                             events: events.take(), nextIndex: nextIndex, calls: calls.take(), published: published.take(), publishedTexts: publishedTexts.take(),
+                             events: events.take(), nextIndex: nextIndex, calls: calls.take(), announcements: announcements.take(), published: published.take(), publishedTexts: publishedTexts.take(),
                              windowTrees: windowTrees, fakeAxActive: fakeAxActive, fakeClipboardRefuses: fakeClipboardRefuses, logEvents: logEvents, tracing: tracing, inputTraced: inputTraced,
                              pending: pending.take(), presents: presents, recordDraws: recordDraws, framesKept: framesKept, host: host.take(),
                              general: general, primarySelection: primarySelection, boardBytes: boardBytes.take(),
@@ -898,9 +941,12 @@ public struct Platform {
                              boardChanges: boardChanges, given: given, givenFrame: givenFrame,
                              materials: materials.take(), fakeMaterials: fakeMaterials, fakeMenus: fakeMenus, fakePopovers: fakePopovers,
                              givenLanguages: givenLanguages.take(), givenRegion: givenRegion, givenToday: givenToday, fileAnswers: fileAnswers.take(), prefKeys: prefKeys.take(), prefValues: prefValues.take(), posted: posted.take(),
-                             head: head, waitedMs: waitedMs, wakes: wakes.share(), wakesSeen: wakesSeen, working: working.share(), queued: queued.share(),
+                             head: head, waitedMs: waitedMs, clockMs: clockMs.share(), wakes: wakes.share(), wakesSeen: wakesSeen, working: working.share(), queued: queued.share(),
                              modal: modal.share(), reportedCalls: reportedCalls,
-                             reportedPresents: reportedPresents, lineCpuNs: lineCpuNs }
+                             reportedPresents: reportedPresents, lineCpuNs: lineCpuNs,
+                             sawInput: sawInput, sawFocus: sawFocus, sawTab: sawTab, windowActive: windowActive,
+                             auditAx: auditAx,
+                             axExcuses: axExcuses.take(), axExcuseUsed: axExcuseUsed.take() }
         backend = .fake
         isLent = true
         return was
@@ -919,6 +965,7 @@ public struct Platform {
         events = f.events.take()
         nextIndex = f.nextIndex
         calls = f.calls.take()
+        announcements = f.announcements.take()
         published = f.published.take()
         publishedTexts = f.publishedTexts.take()
         windowTrees = f.windowTrees
@@ -964,6 +1011,7 @@ public struct Platform {
         }
         head = f.head
         waitedMs = f.waitedMs
+        clockMs = f.clockMs.share()
         wakes = f.wakes.share()
         working = f.working.share()
         queued = f.queued.share()
@@ -972,6 +1020,13 @@ public struct Platform {
         reportedCalls = f.reportedCalls
         reportedPresents = f.reportedPresents
         lineCpuNs = f.lineCpuNs
+        sawInput = f.sawInput
+        sawFocus = f.sawFocus
+        sawTab = f.sawTab
+        windowActive = f.windowActive
+        auditAx = f.auditAx
+        axExcuses = f.axExcuses.take()
+        axExcuseUsed = f.axExcuseUsed.take()
         isLent = false
         if let ms = lateWake {
             lateWake = null
@@ -1020,8 +1075,13 @@ public struct Platform {
     /// `UiReport` on `link.report`, then takes the next event line from `link.step`. A closed step channel reads as
     /// `quit`. Everything else is as `fake`.
     public static Platform live(move UiLink link) uses alloc {
+        var l = move link
         var p = fake(List<string>())
-        p.links.append(move link)
+        p.axExcuses = l.excuses.take()
+        for _ in 0..p.axExcuses.length {
+            p.axExcuseUsed.append(false)
+        }
+        p.links.append(move l)
         p.lineCpuNs = PlatformClock.cpuNow()
         return p
     }
@@ -1041,6 +1101,7 @@ public struct Platform {
     public static Platform native(move Owned<dyn IPlatformHost> host, from move List<string> events) uses alloc {
         var p = stdio()
         p.backend = .native
+        p.clockMs.value.store(-1)
         p.host = move host
         p.events = move events
         return p
@@ -1131,6 +1192,22 @@ public struct Platform {
             }
         }
         published = move nodes
+        // Spec 023 R32: run the accessibility audit rules on every fake published tree.
+        if checksAx() {
+            for n in published {
+                if n.focused {
+                    sawFocus = true
+                    break
+                }
+            }
+            let scale = activeTextScaleSet ? activeTextScale : (given.textScale ?? 1.0)
+            let highTarget = (given.contrast ?? false) || scale > 1.0
+            let faults = AxRules.check(published.span, hadInput: sawInput && (sawFocus || sawTab) && windowActive,
+                                       highTarget: highTarget)
+            for f in faults {
+                noteAxFault(f)
+            }
+        }
         // A view gone from the tree takes its text along.
         var i = publishedTexts.length - 1
         while i >= 0 {
@@ -1504,6 +1581,49 @@ public struct Platform {
     /// memory and tells a difference with `noteFrame`.
     public bool checksFrames() => links.length > 0 && links[0].damage
 
+    /// Whether this fake platform runs the accessibility audit rules on each published tree (spec 023 R32).
+    public bool checksAx() => host is null && noting && auditAx
+
+    /// Adds one tracked accessibility excuse (spec 023 R33) to this fake platform.
+    public void excuseAx(ref this, AxExcuse excuse) uses alloc {
+        axExcuses.append(excuse)
+        axExcuseUsed.append(false)
+    }
+
+    /// Replaces this fake platform's accessibility excuses with `list`.
+    public void setAxExcuses(ref this, move List<AxExcuse> list) uses alloc {
+        axExcuses = move list
+        axExcuseUsed.clear()
+        for _ in 0..axExcuses.length {
+            axExcuseUsed.append(false)
+        }
+    }
+
+    /// Records `fault` as an `ax-fault` call line unless an excuse in `axExcuses` matches it (marking that excuse used).
+    public void noteAxFault(ref this, AxFault fault) uses alloc {
+        return unless checksAx()
+        var covered = false
+        for j in 0..axExcuses.length {
+            if axExcuses[j].matches(fault) {
+                axExcuseUsed[j] = true
+                covered = true
+            }
+        }
+        note(fault.line()) unless covered
+    }
+
+    /// The accessibility excuses on this platform that matched no fault (spec 023 R33).
+    public List<AxExcuse> unusedAxExcuses() uses alloc {
+        var left = List<AxExcuse>()
+        for j in 0..axExcuses.length {
+            if j >= axExcuseUsed.length || !axExcuseUsed[j] {
+                let e = axExcuses[j]
+                left.append(AxExcuse { rule: e.rule.copy(), target: e.target.copy(), reason: e.reason.copy() })
+            }
+        }
+        return left
+    }
+
     /// Adds `line` to a fake's calls.
     public void noteFrame(ref this, string line) uses alloc {
         calls.append(line) if host is null
@@ -1559,6 +1679,20 @@ public struct Platform {
             return h.seconds()
         }
         return f64(waitedMs) / 1000.0
+    }
+
+    /// Sets the held clock to `ms` milliseconds on non-native hosts without sleeping (spec 023 R17–R19).
+    public void setClock(ref this, to i64 ms) {
+        let clamped = ms < 0 ? 0 : ms
+        waitedMs = clamped
+        clockMs.value.store(clamped)
+    }
+
+    /// Advances the held clock by `ms` milliseconds on non-native hosts without sleeping (spec 023 R17–R19).
+    public void advanceClock(ref this, by i64 ms) {
+        return if ms <= 0
+        waitedMs += ms
+        clockMs.value.store(waitedMs)
     }
 
     /// Asks for one `tick` about `ms` milliseconds from now, ticks wanted or not: a timed wake for a program that
@@ -1811,8 +1945,9 @@ public struct Platform {
     }
 
     /// Shows the materials of `areas` behind the content, in place of those set before. They are seen where the frame
-    /// is clear (`clearRect`); the user's Reduce Transparency setting makes them solid. `Ui.setMaterial` does both. Does
-    /// nothing when nothing changed. Call `material <name> <x> <y> <w> <h>` per area, `material none` for no area.
+    /// is clear (`clearRect`); under Reduce Transparency or Increase Contrast, `Ui.setMaterial` drops the materials and
+    /// paints each node's opaque fallback instead (spec 023 R28). Does nothing when nothing changed. Call
+    /// `material <name> <x> <y> <w> <h>` per area, `material none` for no area.
     public void setMaterials(ref this, ReadOnlySpan<PlatformMaterialArea> areas) uses alloc {
         return if PlatformMaterialArea.same(materials.span, as: areas)
         materials.clear()
@@ -2354,6 +2489,13 @@ public struct Platform {
         given = s
     }
 
+    /// Records the window's active text scale (spec 023 R26) so `publish` raises the menu item target floor to 24 pt
+    /// whenever text scale > 1.0 (owner Q2).
+    public void setTextScale(ref this, to f64 scale) {
+        activeTextScale = scale
+        activeTextScaleSet = true
+    }
+
     /// The user's preferred languages, first choice first, as BCP 47 tags (spec 012 R2): from the OS preferences on
     /// the native backend, read again on each call; else what `setLanguages` or the last `locale` event line gave
     /// (`en` by default). Call `languages`.
@@ -2426,12 +2568,28 @@ public struct Platform {
         prefValues.append(value)
     }
 
-    /// Has VoiceOver say `text` at high priority (an announcement for the application), on a native window. Call
-    /// `announce <hex UTF-8>`.
-    public void announce(ref this, string text) uses alloc {
-        note($"announce {platformHex(text)}") if noting
+    /// Priority number for `urgency`: High 90 (`.now`), Medium 50 (`.next`), Low 10 (`.quiet`) (spec 023 R17).
+    public static i64 priorityOf(Urgency urgency) {
+        switch urgency {
+            case .now: return 90
+            case .next: return 50
+            case .quiet: return 10
+        }
+    }
+
+    /// Has VoiceOver say `text` at `urgency` (High 90 for `.now`, Medium 50 for `.next` [default], Low 10 for
+    /// `.quiet`; spec 023 R17), on a native window. Call `announce <hex UTF-8>`.
+    public void announce(ref this, string text, Urgency? urgency = null) uses alloc {
+        var level = Urgency.next
+        if urgency is not null {
+            level = urgency
+        }
+        if noting {
+            note($"announce {platformHex(text)}")
+            announcements.append(PlatformAnnouncement { text: text.copy(), urgency: level, priority: Platform.priorityOf(level) })
+        }
         if let h = host {
-            h.announce(text) if h.window != 0
+            h.announcePriority(text, as: level) if h.window != 0
         }
     }
 
@@ -2783,6 +2941,12 @@ public struct Platform {
             line = readLine() ?? return PlatformEvent { kind: .quit }
         }
         var e = platformEvent(line) ?? panic($"kit.platform.nextEvent: unknown event `{line}`")
+        if e.kind == .key || e.kind == .text || e.kind == .mouseDown {
+            sawInput = true
+            sawTab = true if e.kind == .key && (e.key == "tab" || e.key == "shift-tab")
+        } else if e.kind == .focus {
+            windowActive = e.key == "in"
+        }
         fillDrag(ref e, from: line)
         if e.kind == .locale && e.key != "" && host is null {
             givenLanguages = platformTags(e.key)
@@ -2793,6 +2957,7 @@ public struct Platform {
             if due > waitedMs {
                 Fiber.sleep(for: (due - waitedMs) * 1ms)
                 waitedMs = due
+                clockMs.value.store(waitedMs)
             }
         }
         if let h = host {
@@ -2882,8 +3047,8 @@ public PlatformEvent? platformEvent(string line) uses alloc {
     if f.length == 3 && f[0] == "ax" && (f[1] == "select" || f[1] == "focus" || f[1] == "show" || PlatformEvent.isAct(f[1])) {
         return PlatformEvent { kind: .ax, key: f[1], source: platformInt(f[2], for: "element key") }
     }
-    if f.length == 5 && f[0] == "ax" && f[1] == "value" && f[3] == "text" {
-        return PlatformEvent { kind: .ax, key: "value", source: platformInt(f[2], for: "element key"), text: platformHexText(f[4]) }
+    if f.length == 5 && f[0] == "ax" && (f[1] == "value" || f[1] == "custom") && f[3] == "text" {
+        return PlatformEvent { kind: .ax, key: f[1], source: platformInt(f[2], for: "element key"), text: platformHexText(f[4]) }
     }
     if f.length == 5 && f[0] == "ax" && (f[1] == "miss" || f[1] == "range") {
         return PlatformEvent { kind: .ax, key: f[1], source: platformInt(f[2], for: "element key"),

@@ -16,6 +16,8 @@ public struct UiFuzzRun {
     public string replay = ""
     /// The steps run, the failing one included (`ui.tape()`).
     public List<UiStep> steps = List<UiStep>()
+    /// Which excuses in `start.excuses` matched at least one fault during the run.
+    public List<bool> usedExcuses = List<bool>()
 
     /// Whether a step, a check or the end failed.
     public bool hasFailure() => report != ""
@@ -33,7 +35,8 @@ public struct UiFuzz {
     /// session's start or end ends the run.
     public static UiFuzzRun run(UiStart start, by (ref Platform) -> void uses alloc, console, suspend app,
                                 for ReadOnlySpan<UiStep> steps,
-                                as (ref UiSession) -> string uses alloc, console, suspend check) uses alloc, console, suspend {
+                                as (ref UiSession) -> string uses alloc, console, suspend check,
+                                bool checkUnused = true) uses alloc, console, suspend {
         var got = UiFuzzRun {}
         let reports = Channel<UiReport>.open(capacity: 1)
         let lines = Channel<string>.open(capacity: 1)
@@ -42,7 +45,7 @@ public struct UiFuzz {
                 switch move lines {
                     case (let stepOut, let stepIn):
                         var p = Platform.live(UiLink { report: move reportOut, step: move stepIn, hangMs: start.hangMs,
-                                                              damage: start.damage })
+                                                              damage: start.damage, excuses: start.excuses.copy() })
                         p.setSettings(start.settings)
                         p.setLanguages(start.languages, at: "US")
                         var ui = UiSession { stepOut: move stepOut, reportIn: move reportIn, ticks: start.ticks,
@@ -50,10 +53,19 @@ public struct UiFuzz {
                         scope {
                             spawn uiRunApp(by: app, for: ref p)
                             var report = uiFuzzBegin(ref ui, at: start)
+                            var sawFocus = false
+                            for n in ui.shown {
+                                sawFocus = true if n.focused
+                            }
                             for step in steps {
                                 break if report != ""
                                 report = uiFuzzStep(ref ui, for: step)
-                                report = uiFuzzRules(ref ui) if report == ""
+                                if report == "" {
+                                    for n in ui.shown {
+                                        sawFocus = true if n.focused
+                                    }
+                                    report = uiFuzzRules(ref ui, by: start.excuses.span, hadInput: sawFocus)
+                                }
                                 report = check(ref ui) if report == ""
                             }
                             got.replay = ui.script()
@@ -68,6 +80,24 @@ public struct UiFuzz {
                             }
                             got.report = uiFuzzScreen(ref ui, from: tail.span)
                         }
+                        let unused = p.unusedAxExcuses()
+                        for e in start.excuses {
+                            var matched = true
+                            for u in unused {
+                                if u.rule == e.rule && u.target == e.target && u.reason == e.reason {
+                                    matched = false
+                                    break
+                                }
+                            }
+                            got.usedExcuses.append(matched)
+                        }
+                        if checkUnused && !got.hasFailure() && unused.length > 0 {
+                            var msgs = List<string>()
+                            for e in unused {
+                                msgs.append($"excuse:  {e.rule} for `{e.target}` ({e.reason}) matched no fault")
+                            }
+                            got.report = UiFailures.text(.broken(ui.note("UiFuzz.run: unused accessibility excuse", as: move msgs)))
+                        }
                 }
         }
         got.failure = UiFuzz.failureOf(got.report)
@@ -81,7 +111,7 @@ public struct UiFuzz {
     public static List<UiStep> shrink(UiStart start, by (ref Platform) -> void uses alloc, console, suspend app,
                                       for ReadOnlySpan<UiStep> steps, to string failure,
                                       as (ref UiSession) -> string uses alloc, console, suspend check) uses alloc, console, suspend {
-        let first = UiFuzz.run(start, by: app, for: steps, as: check)
+        let first = UiFuzz.run(start, by: app, for: steps, as: check, checkUnused: false)
         if first.failure != failure {
             panic($"UiFuzz.shrink: the steps do not fail with `{failure}`; they give `{first.failure}`")
         }
@@ -96,7 +126,7 @@ public struct UiFuzz {
                 for k in 0..now.length {
                     fewer.append(now[k]) if k < at || k >= at + size
                 }
-                let r = UiFuzz.run(start, by: app, for: fewer.span, as: check)
+                let r = UiFuzz.run(start, by: app, for: fewer.span, as: check, checkUnused: false)
                 if r.failure == failure {
                     now = r.steps.copy()
                     cut = true
@@ -143,29 +173,14 @@ string uiFuzzStep(ref UiSession ui, for UiStep step) uses alloc, console, suspen
     return ""
 }
 
-/// The report of the first rule of every app that `ui`'s last frame breaks, or "".
-string uiFuzzRules(ref UiSession ui) uses alloc {
-    var focused = 0
-    for n in ui.shown {
-        var wrong = ""
-        if n.focused {
-            focused += 1
-            wrong = "two elements have the focus" if focused > 1
-            wrong = "a disabled element has the focus" if !n.enabled
-            wrong = "an element with no size has the focus" if n.frame.w <= 0.0 || n.frame.h <= 0.0
-        }
-        wrong = "a control has no name" if n.name == "" && n.labelledBy < 0 && n.placeholder == "" && uiFuzzNamed(n.role)
-        if wrong != "" {
-            return UiFailures.text(.broken(ui.note(ui.doing, as: [$"rule:    {wrong}", $"found:   {el.describe(n)}"])))
-        }
-    }
-    return ""
-}
-
-/// Whether an element of `role` is a control a user works with, which must say what it is.
-bool uiFuzzNamed(string role) {
-    return role == "AXButton" || role == "AXCheckBox" || role == "AXRadioButton" || role == "AXTextField"
-        || role == "AXTextArea" || role == "AXMenuItem" || role == "AXPopUpButton" || role == "AXSlider" || role == "AXLink"
+/// The report of the first accessibility rule (`AxRules.all`, spec 023 R32) that `ui`'s last frame breaks, or "".
+string uiFuzzRules(ref UiSession ui, by ReadOnlySpan<AxExcuse> excuses, bool hadInput = false) uses alloc {
+    var used = List<bool>()
+    let faults = AxRules.check(ui.shown.span, hadInput: hadInput)
+    let active = AxRules.filter(faults.span, by: excuses, to: ref used)
+    return "" if active.length == 0
+    let f = active[0]
+    return UiFailures.text(.broken(ui.note(ui.doing, as: [$"rule:    {f.rule}: {f.says}", $"found:   {f.line()}"])))
 }
 
 /// The report of `ui`'s end (`quit` until the app's loop returns), or "".

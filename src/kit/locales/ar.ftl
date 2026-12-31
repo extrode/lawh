@@ -16,6 +16,9 @@ status-bar-name = الحالة
 
 tab-edited = { $title }، غير محفوظ
 close-tab = إغلاق علامة التبويب
+move-left = نقل إلى اليسار
+move-right = نقل إلى اليمين
+fit-width = ملاءمة العرض
 
 ## Dialog buttons
 
@@ -30,6 +33,10 @@ search-clear = مسح
 ## Announcements
 
 language-changed = تغيّرت اللغة إلى { $name }
+job-done = { $name }، تم
+job-failed = { $name }، فشل
+progress-quarter = { NUMBER($percent) }٪
+progress-named-quarter = { $name }، { NUMBER($percent) }٪
 
 ## Progress sheet
 
@@ -81,3 +88,11 @@ segment-spoken = { $name }، { $value }
 day-placeholder = يي
 month-placeholder = شش
 year-placeholder = سسسس
+
+## Text scale
+
+view-text-larger = تكبير النص
+view-text-smaller = تصغير النص
+view-text-reset = الحجم الفعلي
+busy-state = مشغول
+invalid-value = قيمة غير صالحة

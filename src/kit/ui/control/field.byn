@@ -6,14 +6,29 @@ import kit.ui.render.contract
 import kit.ui.shape
 import kit.ui.text
 
-/// One text field or text area: the node it is bound to and the `TextField` that edits its text (spec 011 R6). The
-/// edit logic is `TextField`'s, unchanged; the control routes events to it and reports what it did.
+/// One text field or text area (spec 018 R30, R31): bound to a node, backed by `StringTextSource` (`ITextViewSource`)
+/// in `.singleLine` or `.area` mode, with `TextIme` holding IME composition outside the source so composing never edits
+/// the source or posts `change`.
 struct UiField {
     NodeId id
     /// The labels that show the text: a field's one row, line 0, showing every line; an area's pool, each row
     /// showing the line `index` (free at -1) and last given the words of line `shown`.
     List<UiRow> rows
-    TextField field
+    /// Single-line (`textField`/`searchField`) or multi-line (`textArea`) mode.
+    TextViewMode mode = TextViewMode.singleLine
+    /// The `string`-backed text source (`ITextViewSource`) holding committed text, layout, and spec 006 undo/redo.
+    StringTextSource source
+    /// Input method composition state held separately from `source` (spec 018 R15–R16).
+    TextIme ime = TextIme {}
+    /// Active composition display state (only meaningful while `ime.composing`).
+    i64 imeStart = 0
+    i64 imeEnd = 0
+    i64 imeBeforeCaret = 0
+    i64 imeBeforeAnchor = 0
+    string imeShown = ""
+    i64 imeCaret = 0
+    i64 imeAnchor = 0
+    FieldLayout imeLayout = FieldLayout.uniform("", by: 20.0, for: 10.0)
     /// An area's scroll view (`views[view]`, -1 for a single-line field), the `content` part its rows sit in, and the
     /// line height (points) its rows are placed by, from its style at the last frame (0 before the first).
     i64 view = -1
@@ -52,23 +67,338 @@ struct UiField {
     string hintWords = ""
     bool hintShown = false
 
+    bool singleLine => mode == .singleLine
+    bool hasMarked => ime.composing
+    string shownText => ime.composing ? imeShown : source.content
+    i64 shownCaret => ime.composing ? imeCaret : source.field.caret
+    i64 shownAnchor => ime.composing ? imeAnchor : source.field.anchor
+    bool shownHasSelection => ime.composing ? imeCaret != imeAnchor : source.field.hasSelection
+    i64 shownSelectionStart => ime.composing ? (imeAnchor < imeCaret ? imeAnchor : imeCaret) : source.field.selectionStart
+    i64 shownSelectionEnd => ime.composing ? (imeAnchor < imeCaret ? imeCaret : imeAnchor) : source.field.selectionEnd
+    i64 activeLineCount => ime.composing ? imeLayout.lineCount : source.field.layout.lineCount
+
+    i64 activeLineStart(i64 line) => ime.composing ? imeLayout.lineStart(line) : source.field.layout.lineStart(line)
+    i64 activeLineEnd(i64 line) => ime.composing ? imeLayout.lineEnd(line) : source.field.layout.lineEnd(line)
+    i64 activeLineOf(i64 offset) => ime.composing ? imeLayout.lineOf(offset) : source.field.layout.lineOf(offset)
+    f64 activeCaretX(i64 offset) => ime.composing ? imeLayout.caretX(offset) : source.field.layout.caretX(offset)
+    f64 activeLineWidth(ref this, i64 line) => ime.composing ? imeLayout.line(line).geometry.width : source.field.layout.line(line).geometry.width
+
+    /// Cancels any active IME composition without editing `source` (spec 018 R16); true when composition was active.
+    bool cancelIme(ref this) {
+        return false if !ime.composing
+        let _ = ime.cancel()
+        imeStart = 0
+        imeEnd = 0
+        imeBeforeCaret = 0
+        imeBeforeAnchor = 0
+        imeShown = ""
+        imeCaret = 0
+        imeAnchor = 0
+        return true
+    }
+
+    /// Recomputes `imeShown`, `imeCaret`, `imeAnchor` and `imeLayout` from `source.content` and `ime`.
+    void rebuildImeDisplay(ref this) uses alloc {
+        let base = source.content
+        imeShown = $"{base[0..imeStart]}{ime.marked}{base[imeEnd..]}"
+        let map = Utf16Map.byteOffsets(ime.marked.bytes)
+        let s0 = ime.markStart < 0 ? i64(0) : (ime.markStart >= map.length ? map.length - 1 : ime.markStart)
+        let s1 = ime.markStart + ime.markLength
+        let s2 = s1 < 0 ? i64(0) : (s1 >= map.length ? map.length - 1 : s1)
+        imeAnchor = imeStart + map[s0]
+        imeCaret = imeStart + map[s2]
+        var laid = FieldLayout.uniform(imeShown, by: source.field.layout.lineHeight, for: 10.0)
+        laid.arrowStyle = source.field.arrowStyle
+        laid.path = source.field.path
+        imeLayout = move laid
+    }
+
+    /// Commits `s` over `[imeStart..imeEnd)` as one `.imeCommit` request to `source` and clears `ime`.
+    bool commitIme(ref this, string s) uses alloc {
+        let b = s.bytes
+        for i in 0..b.length {
+            return false if UiField.rejectedText(b, at: i, single: singleLine) > 0
+        }
+        let start = imeStart
+        let end = imeEnd
+        let bc = imeBeforeCaret
+        let ba = imeBeforeAnchor
+        let _ = ime.mark("", at: 0, by: 0)
+        imeStart = 0
+        imeEnd = 0
+        imeBeforeCaret = 0
+        imeBeforeAnchor = 0
+        imeShown = ""
+        imeCaret = 0
+        imeAnchor = 0
+        return applySingle(s, from: start, until: end, as: EditCause.imeCommit,
+                           at: ba, to: bc)
+    }
+
+    /// Applies one replacement `[from..until)` -> `words` to `source`; identical bytes move/collapse the caret without
+    /// bumping `revision` or recording an undo step.
+    bool applySingle(ref this, string words, from i64 start, until i64 end, as EditCause cause,
+                     at i64 beforeAnchor, to i64 beforeCaret) uses alloc {
+        if source.content[start..end] == words {
+            var pos = start + words.bytes.length
+            let b = source.content.bytes
+            if !text.isBoundary(b, at: pos) {
+                pos = words == "" ? text.previousBoundary(b, at: pos) : text.nextBoundary(b, at: pos)
+            }
+            source.field.caret = pos
+            source.field.anchor = pos
+            source.field.seedAx()
+            return true
+        }
+        var edits = List<TextEdit>()
+        edits.append(TextEdit { start: start, until: end, text: words })
+        var before = List<Selection>()
+        before.append(Selection { anchor: beforeAnchor, head: beforeCaret })
+        var req = TextEditRequest { edits: move edits, cause: cause, before: move before, after: List<Selection>() }
+        return source.applyEdit(as: ref req)
+    }
+
+    /// Types plain text `s` (over `back` bytes before the caret when no selection); rejects control characters.
+    bool typeText(ref this, string s, i64 back = 0) uses alloc {
+        return false if s == "" && back <= 0
+        let b = s.bytes
+        for i in 0..b.length {
+            return false if UiField.rejectedText(b, at: i, single: singleLine) > 0
+        }
+        var from = source.field.selectionStart
+        var until = source.field.selectionEnd
+        if back > 0 && !source.field.hasSelection {
+            let raw = source.field.caret - back < 0 ? i64(0) : source.field.caret - back
+            let cb = source.content.bytes
+            from = text.isBoundary(cb, at: raw) ? raw : text.previousBoundary(cb, at: raw)
+            until = source.field.caret
+        }
+        return applySingle(s, from: from, until: until, as: EditCause.typing,
+                           at: source.field.anchor, to: source.field.caret)
+    }
+
+    /// Handles `e` for this field or area: IME composition lives in `ime` (never touching `source` until commit or
+    /// unmark), typing/insert/commit/undo/redo run through `source`, and navigation/mouse/blink/other edits delegate
+    /// to `source.field` with `source.absorbFieldEdit()` keeping `source` in sync.
+    bool handle(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        let shown = source.field.caretVisible
+        let wasFocused = source.field.focused
+        let start = source.field.selectionStart
+        let end = source.field.selectionEnd
+        let rev = source.field.revision
+        let wasCaret = shownCaret
+        let wasAnchor = shownAnchor
+        let wasMarked = ime.composing
+        var changed = false
+
+        if e.kind == .marked {
+            source.field.restartBlink()
+            if e.text == "" {
+                changed = cancelIme()
+            } else {
+                if !ime.composing {
+                    imeStart = source.field.selectionStart
+                    imeEnd = source.field.selectionEnd
+                    imeBeforeCaret = source.field.caret
+                    imeBeforeAnchor = source.field.anchor
+                }
+                let _ = ime.mark(e.text, at: e.markStart, by: e.markLength)
+                rebuildImeDisplay()
+                changed = true
+            }
+        } else if e.kind == .cancel {
+            changed = cancelIme()
+        } else if e.kind == .unmark {
+            if ime.composing {
+                let committed = ime.marked
+                changed = commitIme(committed)
+            }
+        } else if e.kind == .commit {
+            source.field.restartBlink()
+            if ime.composing {
+                changed = commitIme(e.text)
+            } else {
+                changed = applySingle(e.text, from: source.field.selectionStart, until: source.field.selectionEnd,
+                                      as: EditCause.imeCommit,
+                                      at: source.field.anchor, to: source.field.caret)
+            }
+        } else if e.kind == .text {
+            source.field.restartBlink()
+            p.setPointer(.hidden) if source.field.convention == .windows
+            if ime.composing {
+                changed = commitIme(e.text)
+            } else {
+                changed = typeText(e.text, back: e.back)
+            }
+        } else if e.kind == .key {
+            source.field.restartBlink()
+            p.setPointer(.hidden) if source.field.convention == .windows
+            if ime.composing {
+                let _ = cancelIme()
+                changed = true
+                if e.key == "escape" {
+                    return true
+                }
+            }
+            changed = handleKey(e, to: ref p) || changed
+        } else {
+            if (e.kind == .mouseDown || (e.kind == .focus && e.key == "out")) && ime.composing {
+                let _ = cancelIme()
+                changed = true
+            }
+            source.endTyping() if e.kind == .mouseDown
+            let handled = source.field.handle(e, to: ref p)
+            source.absorbFieldEdit() if source.field.revision != rev
+            changed = handled || changed
+        }
+
+        if source.field.convention == .gtk && !ime.composing && source.field.hasSelection
+           && (source.field.selectionStart != start || source.field.selectionEnd != end || source.field.revision != rev) {
+            p.setClipboard(source.content[source.field.selectionStart..source.field.selectionEnd], primary: true)
+        }
+        return changed || ime.composing != wasMarked || shownCaret != wasCaret || shownAnchor != wasAnchor
+               || source.field.caretVisible != shown || source.field.focused != wasFocused
+    }
+
+    /// Runs a key event: undo, redo and typing-insert commands go directly through `source`; all other commands run
+    /// through `source.field.handle` and absorb any edit into `source`.
+    bool handleKey(ref this, PlatformEvent e, to ref Platform p) uses alloc {
+        let cmds = Bindings.lookup(e.key, for: source.field.convention, singleLine: singleLine)
+        var special = false
+        for c in cmds {
+            if c == .undo || c == .redo || c == .insertNewline || c == .insertLineBreak
+               || c == .insertNewlineIgnoringFieldEditor || c == .insertTab || c == .insertTabIgnoringFieldEditor
+               || c == .insertDoubleQuoteIgnoringSubstitution || c == .insertSingleQuoteIgnoringSubstitution
+               || c == .insertRightToLeftSlash {
+                special = true
+                break
+            }
+        }
+        if !special {
+            source.endTyping()
+            let rev = source.field.revision
+            let used = source.field.handle(e, to: ref p)
+            source.absorbFieldEdit() if source.field.revision != rev
+            return used
+        }
+        var changed = false
+        for c in cmds {
+            let rev = source.field.revision
+            let bc = source.field.caret
+            let ba = source.field.anchor
+            switch c {
+                case .undo: let _ = source.undo()
+                case .redo: let _ = source.redo()
+                case .insertNewline or .insertLineBreak or .insertNewlineIgnoringFieldEditor:
+                    if !singleLine {
+                        let _ = applySingle("\n", from: source.field.selectionStart, until: source.field.selectionEnd,
+                                            as: EditCause.typing, at: ba, to: bc)
+                    }
+                case .insertTab:
+                    if !singleLine {
+                        let _ = applySingle("\t", from: source.field.selectionStart, until: source.field.selectionEnd,
+                                            as: EditCause.typing, at: ba, to: bc)
+                    }
+                case .insertTabIgnoringFieldEditor:
+                    let _ = applySingle("\t", from: source.field.selectionStart, until: source.field.selectionEnd,
+                                        as: EditCause.typing, at: ba, to: bc)
+                case .insertDoubleQuoteIgnoringSubstitution:
+                    let _ = applySingle("\"", from: source.field.selectionStart, until: source.field.selectionEnd,
+                                        as: EditCause.typing, at: ba, to: bc)
+                case .insertSingleQuoteIgnoringSubstitution:
+                    let _ = applySingle("'", from: source.field.selectionStart, until: source.field.selectionEnd,
+                                        as: EditCause.typing, at: ba, to: bc)
+                case .insertRightToLeftSlash:
+                    let _ = applySingle("/", from: source.field.selectionStart, until: source.field.selectionEnd,
+                                        as: EditCause.typing, at: ba, to: bc)
+                default:
+                    source.endTyping()
+                    let _ = source.field.handle(e, to: ref p)
+                    source.absorbFieldEdit() if source.field.revision != rev
+            }
+            let did = source.field.revision != rev || source.field.caret != bc || source.field.anchor != ba
+            changed = changed || did
+            break if !did
+        }
+        return changed
+    }
+
+    static i64 rejectedText(ReadOnlySpan<u8> b, at i64 i, bool single) {
+        return 1 if (b[i] < 0x20 && (b[i] != 10 || single)) || b[i] == 0x7f
+        return 2 if b[i] == 0xc2 && i + 1 < b.length && b[i + 1] == 0x85
+        return 3 if b[i] == 0xe2 && i + 2 < b.length && b[i + 1] == 0x80 && (b[i + 2] == 0xa8 || b[i + 2] == 0xa9)
+        return 0
+    }
+
     /// What pool slot `slot`, showing line `line`, paints under its glyphs (device pixels, window coordinates), from
     /// the painted state above: the selection, one `selection` rect per stretch of selected clusters next to each other
     /// on screen, the row's full height; then the caret, `caretWidth` wide in `ink`, when `caretShown` and the caret is
     /// on this line. `box` is the row's content box; `factor` is device pixels per point.
     List<RectPrim> rects(ref this, at i64 line, for i64 slot, from Rect box, by f64 factor) uses alloc {
         var list = List<RectPrim>()
-        return list if line >= field.layout.lineCount
         let none = Rgba { r: 0, g: 0, b: 0, a: 0 }
-        let l = field.layout.line(line)
+        let x0 = f64(box.x) + ((slot < lefts.length ? lefts[slot] : 0.0) + shift) * factor
+        if ime.composing {
+            return list if line >= imeLayout.lineCount
+            let l = imeLayout.line(line)
+            let start = l.start
+            let count = l.stops.count
+            let selStart = shownSelectionStart
+            let selEnd = shownSelectionEnd
+            var i64 c = 0
+            while shownHasSelection && c < count {
+                let first = c
+                while c < count && start + l.stops.clusters[c].start >= selStart
+                      && start + l.stops.clusters[c].until <= selEnd {
+                    c += 1
+                }
+                if c > first {
+                    let a = i32(x0 + l.geometry.x(first) * factor + 0.5)
+                    let b = i32(x0 + l.geometry.x(c) * factor + 0.5)
+                    list.append(RectPrim { rect: Rect { x: a, y: box.y, w: b - a, h: box.h }, fill: selection, radius: 0,
+                                           borderWidth: 0, border: none })
+                } else {
+                    c += 1
+                }
+            }
+            let baseThick = factor < 1.5 ? 1 : i32(factor + 0.5)
+            for seg in ime.segments() {
+                let ms = imeStart + seg.start
+                let me = imeStart + seg.until
+                let thick = seg.underline == .thick ? baseThick * 2 : baseThick
+                c = 0
+                while c < count {
+                    let first = c
+                    while c < count && start + l.stops.clusters[c].start >= ms
+                          && start + l.stops.clusters[c].until <= me {
+                        c += 1
+                    }
+                    if c > first {
+                        let a = i32(x0 + l.geometry.x(first) * factor + 0.5)
+                        let b = i32(x0 + l.geometry.x(c) * factor + 0.5)
+                        list.append(RectPrim { rect: Rect { x: a, y: box.y + box.h - thick, w: b - a, h: thick },
+                                               fill: ink, radius: 0, borderWidth: 0, border: none })
+                    } else {
+                        c += 1
+                    }
+                }
+            }
+            if caretShown && imeLayout.lineOf(imeCaret) == line {
+                let x = i32(x0 + imeLayout.caretX(imeCaret) * factor + 0.5) - caretWidth / 2
+                list.append(RectPrim { rect: Rect { x: x, y: box.y, w: caretWidth, h: box.h }, fill: ink, radius: 0,
+                                       borderWidth: 0, border: none })
+            }
+            return list
+        }
+        return list if line >= source.field.layout.lineCount
+        let l = source.field.layout.line(line)
         let start = l.start
         let count = l.stops.count
-        let x0 = f64(box.x) + ((slot < lefts.length ? lefts[slot] : 0.0) + shift) * factor
         var i64 c = 0
-        while field.hasSelection && c < count {
+        while source.field.hasSelection && c < count {
             let first = c
-            while c < count && start + l.stops.clusters[c].start >= field.selectionStart
-                  && start + l.stops.clusters[c].until <= field.selectionEnd {
+            while c < count && start + l.stops.clusters[c].start >= source.field.selectionStart
+                  && start + l.stops.clusters[c].until <= source.field.selectionEnd {
                 c += 1
             }
             if c > first {
@@ -80,26 +410,8 @@ struct UiField {
                 c += 1
             }
         }
-        // The text an input method composes is underlined.
-        c = 0
-        while field.hasMarked && c < count {
-            let first = c
-            while c < count && start + l.stops.clusters[c].start >= field.markStart
-                  && start + l.stops.clusters[c].until <= field.markEnd {
-                c += 1
-            }
-            if c > first {
-                let a = i32(x0 + l.geometry.x(first) * factor + 0.5)
-                let b = i32(x0 + l.geometry.x(c) * factor + 0.5)
-                let thick = factor < 1.5 ? 1 : i32(factor + 0.5)
-                list.append(RectPrim { rect: Rect { x: a, y: box.y + box.h - thick, w: b - a, h: thick }, fill: ink, radius: 0,
-                                       borderWidth: 0, border: none })
-            } else {
-                c += 1
-            }
-        }
-        if caretShown && field.layout.lineOf(field.caret) == line {
-            let x = i32(x0 + field.layout.caretX(field.caret) * factor + 0.5) - caretWidth / 2
+        if caretShown && source.field.layout.lineOf(source.field.caret) == line {
+            let x = i32(x0 + source.field.layout.caretX(source.field.caret) * factor + 0.5) - caretWidth / 2
             list.append(RectPrim { rect: Rect { x: x, y: box.y, w: caretWidth, h: box.h }, fill: ink, radius: 0,
                                    borderWidth: 0, border: none })
         }
@@ -111,16 +423,8 @@ struct UiField {
 /// quarter of the box).
 const f64 uiFieldMargin = 4.0
 
-/// A single-line field's `TextField` under `convention`, holding `text` with the caret at its end, not focused.
-TextField uiFieldMake(string text, for Convention convention) uses alloc {
-    var f = TextField.make(text, for: convention, singleLine: true)
-    f.caret = text.bytes.length
-    f.anchor = f.caret
-    f.focused = false
-    f.pointing = false
-    f.seedAx()
-    return f
-}
+/// A single-line field's `StringTextSource` under `convention`, holding `text` with the caret at its end, not focused.
+StringTextSource uiFieldMake(string text, for Convention convention) uses alloc => StringTextSource.make(text, for: convention, singleLine: true)
 
 /// Whether `e` submits a single-line field: Return, as a `return` chord or typed text.
 bool uiSubmitKey(PlatformEvent e) {
@@ -131,8 +435,8 @@ bool uiSubmitKey(PlatformEvent e) {
 
 /// The field's text, the value and selection its accessibility node reports.
 AxText uiAxText(UiField f) {
-    let r = f.field.axSelection()
-    return AxText { id: f.id, value: f.field.axValue(), selStart: r.start, selEnd: r.end, lines: f.view >= 0,
+    let r = f.source.field.axSelection()
+    return AxText { id: f.id, value: f.shownText, selStart: r.start, selEnd: r.end, lines: f.mode == .area,
                     placeholder: f.hintWords }
 }
 

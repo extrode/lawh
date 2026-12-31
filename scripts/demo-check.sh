@@ -157,13 +157,13 @@ fi
 # The app code of spec 019 (L1): opens the dialog, picks Add Text, types "b" and presses Return.
 "$bayan" build examples/api-l1/main.byn -o tmp/demo/api-l1 >tmp/demo/api-l1-build.log 2>&1 \
   || { cat tmp/demo/api-l1-build.log >&2; exit 1; }
-last=$(tmp/demo/api-l1 --fake-host "tab,text:20,wait:20,tab,tab,text:20,wait:20,text:62,wait:20,text:0a,wait:20" | tail -1)
+last=$(tmp/demo/api-l1 --fake-host "tab,text:20,wait:20,shift-tab,text:20,wait:20,text:62,wait:20,text:0a,wait:20" | tail -1)
 [ "$last" = "Renaming 1" ] || { echo "demo-check: examples/api-l1 ended with \"$last\", not \"Renaming 1\"" >&2; exit 1; }
 echo "demo-check: examples/api-l1 renames through its dialog"
 # The settings page of spec 020: finds the options with "hover" in them and turns the switch of the one there is.
 "$bayan" build examples/settings/main.byn -o tmp/demo/settings >tmp/demo/settings-build.log 2>&1 \
   || { cat tmp/demo/settings-build.log >&2; exit 1; }
-last=$(tmp/demo/settings --fake-host "tab,text:686f766572,wait:20,tab,tab,tab,tab,tab,tab,tab,tab,tab,text:20,wait:20" | tail -1)
+last=$(tmp/demo/settings --fake-host "tab,text:686f766572,wait:20,tab,tab,tab,tab,tab,tab,tab,tab,text:20,wait:20" | tail -1)
 [ "$last" = "Highlight under the pointer: 0" ] || { echo "demo-check: examples/settings ended with \"$last\"" >&2; exit 1; }
 echo "demo-check: examples/settings finds an option and turns its switch"
 # The rename sheet of spec 020: replaces a text in the names, which turns Rename on, and Return renames.

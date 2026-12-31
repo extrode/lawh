@@ -16,6 +16,11 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 Small, clear, and could be picked up without a design decision.
 
+- 2026-12-30 `lawh-mcp`: thin MCP stdio bridge over `lawh-driver` (right after 0.6.0, ~1–2 days). Finish `snap.inline`
+  (PNG → base64) in `driver/main.byn`/`client.byn`, default `LAWH_OFFSCREEN=1` + screen-lock guard, expose `launch`,
+  `tree`, `act`, `snap`, `resize`, `locale`, `menu`, `close`, live `ax_audit` (`AxRules` over driver from 023 T14),
+  and `contrast_check` (`scripts/contrast-check.mjs`). Complements `bayan-mcp` for live UI debugging of Lawh/Dalil/Midad.
+
 - 2026-12-27 macOS `blurRect` buffers (`blurOne`/`blurTwo`, `appkit.byn`) only grow: after one large backdrop two
   buffers of its pixel size stay. Drop them when the surfaces rest (mind the idle loop blocking first).
 - 2026-12-27 a wrapped `textView(as: .area)` (and maybe `textArea`) judges overflow at the width beside its bar: text
@@ -448,3 +453,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - [ ] OS controls are first-class (decision 023): every control in `native-twins/macos/appkit-showcase/` reachable from
       Bayān/Lawh with its features, plus a way to mount any `NSView`.
 - [ ] One design system for the drawn controls; choice pending (owner). Spec 011's tokens are the start.
+- [ ] Contrast: white foreground text on dark blue background is hard to read (insufficient contrast) — review and choose higher-contrast color tokens (owner, 2026-12-31, gallery).

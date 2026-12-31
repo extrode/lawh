@@ -35,6 +35,15 @@ tab-edited = { $title }, edited
 # Accessibility name of the × on a tab, and of the action a screen reader lists for the tab. Not drawn; two or three words.
 close-tab = Close tab
 
+# Accessibility custom action on a tab or grid column header: moves it one slot to the left. Not drawn; two words.
+move-left = Move Left
+
+# Accessibility custom action on a tab or grid column header: moves it one slot to the right. Not drawn; two words.
+move-right = Move Right
+
+# Accessibility custom action on a grid column header: resizes the column to fit its contents. Not drawn; two words.
+fit-width = Fit Width
+
 ## Dialog buttons
 
 # Dialog button: accept and close the dialog. Appears at the bottom of a dialog; up to 10 characters.
@@ -56,6 +65,18 @@ search-clear = Clear
 # Announced by a screen reader when the app's language changes while it runs; $name is the new language named in itself
 # (العربية, Deutsch). Not drawn; one short sentence.
 language-changed = Language changed to { $name }
+
+# Announced by a screen reader when a background job that ran 3 seconds or more succeeds; $name is the job's name. Not drawn; one short phrase.
+job-done = { $name }, done
+
+# Announced by a screen reader when a background job that ran 3 seconds or more fails; $name is the job's name. Not drawn; one short phrase.
+job-failed = { $name }, failed
+
+# Announced by a screen reader when a progress bar of known length reaches a quarter (25%, 50%, 75%, 100%); $percent is the whole number. Not drawn.
+progress-quarter = { NUMBER($percent) }%
+
+# Announced by a screen reader when a named progress bar of known length reaches a quarter (25%, 50%, 75%, 100%); $name is the bar's name, $percent the whole number. Not drawn.
+progress-named-quarter = { $name }, { NUMBER($percent) }%
 
 ## Progress sheet
 
@@ -182,3 +203,22 @@ month-placeholder = mm
 
 # Stands where the year was in a date field while the user types another. Four letters: the first of the word "year", four times.
 year-placeholder = yyyy
+
+## Text scale
+
+# View menu command: makes the window's text and controls larger. Appears in the View menu; up to 20 characters.
+view-text-larger = Larger Text
+
+# View menu command: makes the window's text and controls smaller. Appears in the View menu; up to 20 characters.
+view-text-smaller = Smaller Text
+
+# View menu command: returns the window's text and controls to their default size (1.0). Appears in the View menu; up to 20 characters.
+view-text-reset = Actual Size
+
+## Accessibility state
+
+# What an assistive app says for a busy control or indeterminate progress bar (AXValueDescription). One word, lowercase.
+busy-state = busy
+
+# Default error message shown and announced when a grid cell edit is refused without a specific reason. Up to 30 characters.
+invalid-value = Invalid value

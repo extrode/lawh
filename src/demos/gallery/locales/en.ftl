@@ -227,3 +227,8 @@ size-small = Small
 size-medium = Medium
 # Popup item: the large size. Up to 12 characters.
 size-large = Large
+
+# Button that begins inline renaming of a sample filename. Up to 16 characters.
+rename-file = Rename
+# Accessibility name of the inline rename text field. Not drawn; one to three words.
+rename-field = Rename file

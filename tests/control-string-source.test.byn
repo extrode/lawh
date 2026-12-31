@@ -1,0 +1,214 @@
+// Spec 018 T24 (R30, R31): `StringTextSource` (`ITextViewSource` with spec 006 coalescing undo/redo) directly,
+// through `ui.textView` (`.singleLine` and `.area`), and through `UiField` (R15-R16 IME isolation).
+import kit.locale
+import kit.platform
+import kit.ui.control
+import kit.ui.edit
+import kit.ui.node
+import kit.ui.render.contract
+import kit.ui.testkit
+import kit.ui.text
+
+/// Reads the full text of `src` through `ITextViewSource.read`.
+string ssReadAll(ref StringTextSource src, for NodeId view) uses alloc, fs {
+    let n = src.length(view)
+    return "" if n <= 0
+    var buf = List<u8>()
+    src.read(view, from: 0, until: n, to: ref buf)
+    return Utf8.tryDecode(buf.span) ?? ""
+}
+
+/// Applies one replacement edit to `src` through `ITextViewSource.edit`; true when the revision advanced.
+bool ssEdit(ref StringTextSource src, for NodeId view, from i64 start, until i64 end, as string words,
+            by EditCause cause) uses alloc, fs {
+    let beforeRev = src.revision(view)
+    var edits = List<TextEdit>()
+    edits.append(TextEdit { start: start, until: end, text: words })
+    var before = List<Selection>()
+    before.append(Selection { anchor: start, head: end })
+    var req = TextEditRequest { edits: move edits, cause: cause, before: move before, after: List<Selection>() }
+    src.edit(view, as: ref req)
+    return src.revision(view) != beforeRev
+}
+
+/// Drains control events from `p` into a space-separated string.
+string ssPosts(ref Platform p) uses alloc, console, suspend {
+    var buf = StrBuf(capacity: 32)
+    var first = true
+    while true {
+        let e = p.nextEvent()
+        break if e.kind == .quit
+        if e.kind == .control {
+            buf.append(" ") unless first
+            buf.append(e.key)
+            first = false
+        }
+    }
+    return buf.finish().copy()
+}
+
+test "018 T24 R31: StringTextSource line index, read, singleLine filter, readOnly, and revision stability" {
+    let view = NodeId { slot: 1, generation: 1 }
+    var src = StringTextSource.make("one\ntwo\r\nthree", for: .mac, singleLine: false)
+    assert src.revision(view) == 1
+    assert src.length(view) == 14
+    assert src.lineCount(view) == 3
+    assert src.lineStart(view, at: 0) == 0 && src.breakLength(view, at: 0) == 1
+    assert src.lineStart(view, at: 1) == 4 && src.breakLength(view, at: 1) == 2
+    assert src.lineStart(view, at: 2) == 9 && src.breakLength(view, at: 2) == 0
+    assert src.lineOf(view, at: 0) == 0
+    assert src.lineOf(view, at: 4) == 1
+    assert src.lineOf(view, at: 9) == 2
+    assert ssReadAll(ref src, for: view) == "one\ntwo\r\nthree"
+
+    // No-op edit leaves revision unchanged.
+    let _ = ssEdit(ref src, for: view, from: 0, until: 3, as: "one", by: .typing)
+    assert src.revision(view) == 1
+
+    // Read-only refuses edits.
+    src.readOnly = true
+    assert !src.editable(view)
+    assert !ssEdit(ref src, for: view, from: 0, until: 0, as: "x", by: .typing)
+    assert src.revision(view) == 1
+    assert src.content == "one\ntwo\r\nthree"
+
+    // Single-line mode rejects newlines on typing and flattens them on paste.
+    var line = StringTextSource.make("ab", for: .mac, singleLine: true)
+    assert !ssEdit(ref line, for: view, from: 1, until: 1, as: "\n", by: .typing)
+    assert line.content == "ab"
+    assert ssEdit(ref line, for: view, from: 1, until: 1, as: "x\ny\r\nz", by: .paste)
+    assert line.content == "ax y zb"
+    assert line.lineCount(view) == 1
+}
+
+test "018 T24 R31: StringTextSource coalesces typing undo and restores multi-caret edits on undo/redo" {
+    let view = NodeId { slot: 2, generation: 1 }
+    var src = StringTextSource.make("hi", for: .mac, singleLine: true)
+    assert ssEdit(ref src, for: view, from: 2, until: 2, as: "!", by: .typing)
+    assert ssEdit(ref src, for: view, from: 3, until: 3, as: "?", by: .typing)
+    assert src.content == "hi!?"
+    assert src.undoCount == 1
+    assert src.undo()
+    assert src.content == "hi"
+    assert !src.hasUndo
+    assert src.hasRedo
+    assert src.redo()
+    assert src.content == "hi!?"
+
+    // Breaking a typing run starts a separate undo step.
+    src.endTyping()
+    assert ssEdit(ref src, for: view, from: 4, until: 4, as: ".", by: .typing)
+    assert src.undoCount == 2
+    assert src.undo()
+    assert src.content == "hi!?"
+
+    // Multi-caret edit applies atomically and undoes/redoes in one step.
+    var multi = StringTextSource.make("a\nb\nc", for: .mac, singleLine: false)
+    var edits = List<TextEdit>()
+    edits.append(TextEdit { start: 1, until: 1, text: "1" })
+    edits.append(TextEdit { start: 3, until: 3, text: "2" })
+    edits.append(TextEdit { start: 5, until: 5, text: "3" })
+    var before = List<Selection>()
+    before.append(Selection { anchor: 1, head: 1 })
+    before.append(Selection { anchor: 3, head: 3 })
+    before.append(Selection { anchor: 5, head: 5 })
+    var req = TextEditRequest { edits: move edits, cause: .typing, before: move before, after: List<Selection>() }
+    assert multi.applyEdit(as: ref req)
+    assert multi.content == "a1\nb2\nc3"
+    assert multi.undo()
+    assert multi.content == "a\nb\nc"
+    assert multi.redo()
+    assert multi.content == "a1\nb2\nc3"
+}
+
+/// Minimal command handler for `uiHandle` tests.
+struct SsNoCmd : ITextViewCommands {
+    public bool command(ref this, NodeId view, as string name) => false
+}
+
+test "018 T24 R30: Ui.textView runs .singleLine and .area over StringTextSource" {
+    var ui = Ui.makeDefault(by: GlyphSource.synthetic())
+    var p = UiTest.fake("", at: 600.0, by: 400.0)
+    let single = ui.textView(to: ui.root, as: .singleLine)
+    var sSrc = StringTextSource.make("abc", for: .mac, singleLine: true)
+    var shaper = FakeTextShaper { unit: 10.0 }
+    var app = SsNoCmd {}
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    ui.focus(single, by: false)
+    ui.setSelections(single, to: [Selection { anchor: 3, head: 3 }])
+    control.uiFrame(ref ui, to: ref p, through: ref sSrc, by: ref shaper)
+
+    let _ = control.uiHandle(ref ui, from: PlatformEvent { kind: .text, text: "d" }, to: ref p,
+                             through: ref sSrc, by: ref shaper, as: ref app)
+    let _ = sSrc.report(to: ref ui, for: single)
+    control.uiFrame(ref ui, to: ref p, through: ref sSrc, by: ref shaper)
+    assert sSrc.content == "abcd"
+    assert sSrc.runCommand("undo", to: ref ui, for: single)
+    assert sSrc.content == "abc"
+    assert sSrc.runCommand("redo", to: ref ui, for: single)
+    assert sSrc.content == "abcd"
+
+    var ui2 = Ui.makeDefault(by: GlyphSource.synthetic())
+    var p2 = UiTest.fake("", at: 600.0, by: 400.0)
+    let area = ui2.textView(to: ui2.root, as: .area)
+    var aSrc = StringTextSource.make("l1\nl2", for: .mac, singleLine: false)
+    let _ = ui2.handle(p2.nextEvent(), to: ref p2)
+    ui2.focus(area, by: false)
+    ui2.setSelections(area, to: [Selection { anchor: 5, head: 5 }])
+    control.uiFrame(ref ui2, to: ref p2, through: ref aSrc, by: ref shaper)
+    let _ = control.uiHandle(ref ui2, from: PlatformEvent { kind: .key, key: "return" }, to: ref p2,
+                             through: ref aSrc, by: ref shaper, as: ref app)
+    let _ = aSrc.report(to: ref ui2, for: area)
+    control.uiFrame(ref ui2, to: ref p2, through: ref aSrc, by: ref shaper)
+    assert aSrc.content == "l1\nl2\n"
+}
+
+test "018 T24 R15-R16: UiField holds IME composition outside StringTextSource (zero change while composing)" {
+    var ui = Ui.makeDefault(by: GlyphSource.synthetic())
+    var p = UiTest.fake("", at: 600.0, by: 400.0)
+    let field = ui.textField(Text.verbatim("Field"), to: ui.root, text: "ab")
+    let other = ui.button(Text.verbatim("Other"), to: ui.root)
+    let _ = ui.handle(p.nextEvent(), to: ref p)
+    ui.focus(field, by: false)
+    ui.frame(to: ref p)
+    let rev0 = ui.textRevision(field)
+
+    // Preedit updates display text without bumping revision or posting `change`.
+    let _ = ui.handle(PlatformEvent { kind: .marked, text: "ka", markStart: 2, markLength: 0 }, to: ref p)
+    ui.frame(to: ref p)
+    assert ui.text(field) == "abka"
+    assert ui.textRevision(field) == rev0
+    assert ssPosts(ref p) == ""
+
+    // Cancel drops composition without editing or posting `change`.
+    let _ = ui.handle(PlatformEvent { kind: .cancel }, to: ref p)
+    ui.frame(to: ref p)
+    assert ui.text(field) == "ab"
+    assert ui.textRevision(field) == rev0
+    assert ssPosts(ref p) == ""
+
+    // `.commit` commits once and posts one `change`.
+    let _ = ui.handle(PlatformEvent { kind: .marked, text: "ka", markStart: 2, markLength: 0 }, to: ref p)
+    let _ = ui.handle(PlatformEvent { kind: .commit, text: "か" }, to: ref p)
+    ui.frame(to: ref p)
+    assert ui.text(field) == "abか"
+    assert ui.textRevision(field) == rev0 + 1
+    assert ssPosts(ref p) == "change"
+
+    // `.unmark` commits the current marked text once and posts one `change`.
+    let _ = ui.handle(PlatformEvent { kind: .marked, text: "ki", markStart: 2, markLength: 0 }, to: ref p)
+    assert ssPosts(ref p) == ""
+    let _ = ui.handle(PlatformEvent { kind: .unmark }, to: ref p)
+    ui.frame(to: ref p)
+    assert ui.text(field) == "abかki"
+    assert ui.textRevision(field) == rev0 + 2
+    assert ssPosts(ref p) == "change"
+
+    // Focus loss cancels active composition without editing or posting `change`.
+    let _ = ui.handle(PlatformEvent { kind: .marked, text: "zz", markStart: 2, markLength: 0 }, to: ref p)
+    ui.focus(other, by: false)
+    ui.frame(to: ref p)
+    assert ui.text(field) == "abかki"
+    assert ui.textRevision(field) == rev0 + 2
+    assert ssPosts(ref p) == ""
+}

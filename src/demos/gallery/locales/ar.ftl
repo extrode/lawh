@@ -82,3 +82,5 @@ size-name = الحجم
 size-small = صغير
 size-medium = متوسط
 size-large = كبير
+rename-file = إعادة تسمية
+rename-field = إعادة تسمية الملف
