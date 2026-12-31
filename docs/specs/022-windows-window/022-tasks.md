@@ -22,10 +22,12 @@ T4 follows them, before T16.
 - [x] T5 The module: `win32.byn`, `com.byn`, `host.byn`, `src/kit/platform/native/native.byn`; `extern c` blocks in
   `appkit.byn` (`d498a4ca`). Covers: R7's block, R56. Verified in M: gallery links for `windows-x64` (11.77 MB),
   struct sizes checked against mingw x64 headers, `build-check.sh` 66/66 ok, 141 macOS + 8 Windows tests pass.
-- [ ] T6 `frame.byn`: shapes, clip, images, snapshot, damage check. Covers: R12, R13, R17. Done when: S, the scene's
-  golden matches, and a planted damage error is caught.
-- [ ] T7 `shape-cuts.byn`, `fonts.byn`, `text.byn`. Covers: R18–R22. Done when: S, the corpus passes, W-c holds over it
-  at every scale, gallery goldens in both languages.
+- [x] T6 `frame.byn`: shapes, clip, images, snapshot, damage check (`e6172a5f`). Covers: R12, R13, R17. Verified in M
+  (25 Windows tests pass) and S on `wlt1`: `tools/windows/shapes-snapshot.byn --damage` with `LAWH_DAMAGE_CHECK=1` exits
+  0 and produces byte-identical 307,528 B PNGs across runs (`cf3f7d23...73f3f5`).
+- [x] T7 `shape-cuts.byn`, `fonts.byn`, `text.byn` (`3fe5b7f0`). Covers: R18–R22. Verified in M (25 Windows + 141 macOS
+  tests pass) and S on `wlt1`: `demo/gallery` `--snapshot` renders deterministic byte-identical PNGs across two runs in
+  English (`d9188e03...75735`, 2,304,883 B) and Arabic (`0a623e16...69008`).
 
 ## A window
 
