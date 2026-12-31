@@ -1,0 +1,286 @@
+// Spec 022 T11 (R29-R33): M tests for Windows pointer coordinate scaling, button capture/release, hover tracking,
+// multi-click counting, wheel/horizontal-wheel/precision-touchpad accumulation, XButton swipe, and cursor mapping.
+
+import kit.platform
+
+i64 packCoords(i64 x, to i64 y) {
+    return (x & 0xFFFF) | ((y & 0xFFFF) << 16)
+}
+
+test "R29/R33: signed 16-bit coordinate unpacking and physical-to-logical DPI scaling" {
+    let packed = packCoords(-40, to: -120)
+    assert PointerCoords.lowSigned(packed) == -40
+    assert PointerCoords.highSigned(packed) == -120
+
+    // 100%, 125%, 150%, 200% Windows DPI scales.
+    let at100 = PointerCoords.fromPixels(150, to: 300, at: 96)
+    assert at100.x == 150.0 && at100.y == 300.0
+
+    let at125 = PointerCoords.fromPixels(150, to: 300, at: 120)
+    assert at125.x == 120.0 && at125.y == 240.0
+
+    let at150 = PointerCoords.fromPixels(150, to: 300, at: 144)
+    assert at150.x == 100.0 && at150.y == 200.0
+
+    let at200 = PointerCoords.fromPacked(packCoords(-40, to: 200), at: 192)
+    assert at200.x == -20.0 && at200.y == 100.0
+
+    // Fallback scale for zero or negative DPI.
+    let fallback = PointerCoords.fromPixels(64, to: 32, at: 0)
+    assert fallback.x == 64.0 && fallback.y == 32.0
+
+    // Screen pixels on a negative left monitor relative to window client origin at 150% DPI.
+    let client = PointerCoords.fromScreen(-350, to: 290, from: -500, by: 140, at: 144)
+    assert client.x == 100.0 && client.y == 100.0
+
+    // Modifiers: shift + ctrl + alt; cmd is always false on Windows.
+    let mods = PointerModifiers.fromFlags(winFlagShift | winFlagControl, as: true)
+    assert mods.shift && mods.ctrl && mods.alt
+
+    // R27 message timestamp conversion including 32-bit wraparound.
+    let nowNs = 5_000_000_000
+    assert PointerCoords.inputStamp(nowNs, at: 1050, from: 1034) == nowNs - 16_000_000
+    assert PointerCoords.inputStamp(nowNs, at: 10, from: 0xFFFFFFFC) == nowNs - 14_000_000
+    assert PointerCoords.inputStamp(nowNs, at: 1000, from: 1005) == nowNs
+}
+
+test "R29: multi-click counting increments without limit and resets on time, distance, or button change" {
+    var clicks = ClickCount {}
+    let metrics = ClickMetrics { maxTimeMs: 500, maxWidth: 4, maxHeight: 4 }
+
+    // 1st, 2nd, 3rd, 4th click within time (<= 500 ms) and half of 4x4 (|dx| <= 2, |dy| <= 2).
+    assert clicks.press(0, at: 100, to: 200, by: 1000, for: metrics) == 1
+    assert clicks.press(0, at: 102, to: 198, by: 1500, for: metrics) == 2
+    assert clicks.press(0, at: 100, to: 200, by: 1700, for: metrics) == 3
+    assert clicks.press(0, at: 101, to: 201, by: 1900, for: metrics) == 4
+
+    // Exceeds time limit (501 ms) -> resets to 1.
+    assert clicks.press(0, at: 101, to: 201, by: 2401, for: metrics) == 1
+
+    // Exceeds X distance (dx = 3, 3*2 > 4) -> resets to 1.
+    assert clicks.press(0, at: 104, to: 201, by: 2500, for: metrics) == 1
+
+    // Exceeds Y distance (dy = 3, 3*2 > 4) -> resets to 1.
+    assert clicks.press(0, at: 104, to: 204, by: 2600, for: metrics) == 1
+
+    // Switching button resets to 1.
+    assert clicks.press(1, at: 104, to: 204, by: 2650, for: metrics) == 1
+    assert clicks.press(1, at: 104, to: 204, by: 2700, for: metrics) == 2
+
+    // Explicit reset clears streak.
+    clicks.reset()
+    assert clicks.press(1, at: 104, to: 204, by: 2750, for: metrics) == 1
+}
+
+test "R30: capture acquires on first down, releases on last up, and synthesizes mouseUp on capture loss" {
+    var state = PointerState {}
+    let metrics = ClickMetrics {}
+
+    // Left down acquires capture.
+    let d1 = state.handleDown(0, at: 120, to: 240, by: 192, for: PointerDownInfo { timeMs: 100, metrics: metrics })
+    assert d1.capture == .acquire
+    assert state.captured && state.hasActive()
+    if let e = d1.event {
+        assert e.kind == .mouseDown && e.button == 0 && e.clicks == 1 && e.x == 60.0 && e.y == 120.0
+    } else {
+        assert false
+    }
+
+    // Simultaneous right down keeps capture without re-acquiring.
+    let d2 = state.handleDown(1, at: 120, to: 240, by: 192, for: PointerDownInfo { timeMs: 150, metrics: metrics })
+    assert d2.capture == .none
+    assert state.held == 3
+
+    // Left up while right is still held does NOT release capture.
+    let u1 = state.handleUp(0, at: 140, to: 240, by: 192, for: PointerUpInfo {})
+    assert u1.capture == .none
+    assert state.captured && state.held == 2
+
+    // Last button up releases capture; synchronous WM_CAPTURECHANGED emits nothing.
+    let u2 = state.handleUp(1, at: 160, to: 240, by: 192, for: PointerUpInfo {})
+    assert u2.capture == .release
+    assert !state.captured && !state.hasActive()
+    let normalLoss = state.handleCaptureChanged(999)
+    assert normalLoss.length == 0
+
+    // External capture loss (Alt+Tab) with left and middle buttons held emits synthetic mouseUp at last position.
+    let _ = state.handleDown(0, at: 40, to: 80, by: 96, for: PointerDownInfo { timeMs: 1000, metrics: metrics })
+    let _ = state.handleDown(2, at: 40, to: 80, by: 96, for: PointerDownInfo { timeMs: 1050, metrics: metrics })
+    let _ = state.handleMove(-30, to: 150, at: 96, by: PointerModifiers {})
+    let synthetic = state.handleCaptureChanged(12345)
+    assert synthetic.length == 2
+    assert !state.captured && !state.hasActive()
+    assert synthetic[0].kind == .mouseUp && synthetic[0].button == 0 && synthetic[0].x == -30.0 && synthetic[0].y == 150.0 && synthetic[0].inputNs == 12345
+    assert synthetic[1].kind == .mouseUp && synthetic[1].button == 2 && synthetic[1].x == -30.0 && synthetic[1].y == 150.0
+}
+
+test "R31: duplicate mouseMove is dropped, TrackMouseEvent requested once, and mouseLeave emits (-1, -1)" {
+    var state = PointerState {}
+    let mods = PointerModifiers {}
+
+    // First move requests TME_LEAVE.
+    let m1 = state.handleMove(100, to: 200, at: 96, by: mods)
+    assert m1.trackLeave
+    if let e = m1.event {
+        assert e.kind == .mouseMove && e.x == 100.0 && e.y == 200.0
+    } else {
+        assert false
+    }
+
+    // Duplicate move at identical coordinates is dropped.
+    let dup = state.handleMove(100, to: 200, at: 96, by: mods)
+    assert dup.event is null && !dup.trackLeave
+
+    // New position emits event without re-requesting TME_LEAVE (already pending).
+    let m2 = state.handleMove(110, to: 200, at: 96, by: mods)
+    assert !m2.trackLeave
+    assert !(m2.event is null)
+
+    // WM_MOUSELEAVE emits (-1, -1) and resets tracking and deduplication.
+    let leave = state.handleLeave(777)
+    assert leave.kind == .mouseMove && leave.x == -1.0 && leave.y == -1.0 && leave.inputNs == 777
+    assert !state.trackingLeave && !state.hasMovePos
+
+    // Re-entering at the exact same pixel after leave is NOT dropped and requests TME_LEAVE again.
+    let m3 = state.handleMove(110, to: 200, at: 96, by: mods)
+    assert m3.trackLeave
+    assert !(m3.event is null)
+}
+
+test "R33: vertical wheel, reversed horizontal wheel, WHEEL_PAGESCROLL, precision touchpad, and XButton swipe" {
+    var wheel = WheelStep {}
+    let cfg = WheelConfig { scrollLines: 3, scrollUnits: 3, pageHeight: 600.0, pageWidth: 800.0, preciseWindowMs: 200 }
+    let at = PlatformPoint { x: 50.0, y: 75.0 }
+
+    // Standard notched vertical wheel: +120 -> dy = +30.0 (content moves down), precise = false, phase = none.
+    let v1 = wheel.translate(WheelInput { delta: 120, horizontal: false, at: at, timeMs: 1000 }, by: cfg) ?? panic("expected scroll")
+    assert v1.kind == .scroll && v1.dx == 0.0 && v1.dy == 30.0 && !v1.precise && v1.phase == .none && !v1.pages
+
+    // Horizontal wheel sign is reversed: +120 (tilt right) -> dx = -30.0.
+    let h1 = wheel.translate(WheelInput { delta: 120, horizontal: true, at: at, timeMs: 1050 }, by: cfg) ?? panic("expected hscroll")
+    assert h1.dx == -30.0 && h1.dy == 0.0 && !h1.precise
+
+    // WHEEL_PAGESCROLL scrolls by window page height / width.
+    let pageCfg = WheelConfig { scrollLines: WheelStep.pageScroll(), scrollUnits: WheelStep.pageScroll(), pageHeight: 600.0, pageWidth: 800.0 }
+    let vp = wheel.translate(WheelInput { delta: -120, horizontal: false, at: at, timeMs: 1400 }, by: pageCfg) ?? panic("expected page scroll")
+    assert vp.dy == -600.0 && !vp.precise
+    let hp = wheel.translate(WheelInput { delta: 60, horizontal: true, at: at, timeMs: 1450 }, by: pageCfg) ?? panic("expected hpage scroll")
+    assert hp.dx == -400.0 && hp.precise
+
+    // Zero scroll lines disables scroll (returns null).
+    let zeroCfg = WheelConfig { scrollLines: 0, scrollUnits: 0, pageHeight: 600.0, pageWidth: 800.0 }
+    assert wheel.translate(WheelInput { delta: 120, horizontal: false, at: at, timeMs: 2000 }, by: zeroCfg) is null
+
+    // Precision touchpad accumulation: 4 sub-120 deltas (30 each) stay precise and sum to one full detent (30.0 pts).
+    wheel.reset()
+    var sumDy = 0.0
+    var combined = wheel.translate(WheelInput { delta: 30, horizontal: false, at: at, timeMs: 3000 }, by: cfg) ?? panic("expected step 1")
+    assert combined.precise && combined.dy == 7.5
+    sumDy += combined.dy
+    for i in 1..4 {
+        let step = wheel.translate(WheelInput { delta: 30, horizontal: false, at: at, timeMs: 3000 + i * 20 }, by: cfg) ?? panic("expected step")
+        assert step.precise && step.dy == 7.5
+        sumDy += step.dy
+        combined = WheelStep.combine(combined, to: step) ?? panic("expected combine")
+    }
+    assert wheel.totalVertical == 120
+    assert sumDy == 30.0
+    assert combined.dy == 30.0 && combined.precise
+
+    // A full 120 delta within 200 ms of the last sub-120 event (at 3060 + 150 = 3210) remains precise.
+    let within = wheel.translate(WheelInput { delta: 120, horizontal: false, at: at, timeMs: 3210 }, by: cfg) ?? panic("expected within")
+    assert within.precise && within.dy == 30.0
+
+    // After 200 ms pass (3060 + 200 = 3260), a 120 delta is no longer precise and accumulator restarts.
+    let after = wheel.translate(WheelInput { delta: 120, horizontal: false, at: at, timeMs: 3260 }, by: cfg) ?? panic("expected after")
+    assert !after.precise && after.dy == 30.0 && wheel.totalVertical == 120
+
+    // Direction reversal resets accumulator.
+    let rev = wheel.translate(WheelInput { delta: -40, horizontal: false, at: at, timeMs: 3300 }, by: cfg) ?? panic("expected reverse")
+    assert rev.precise && rev.dy == -10.0 && wheel.totalVertical == -40
+
+    // Fourth and fifth mouse buttons (XBUTTON1/XBUTTON2) on release give swipe left/right.
+    var state = PointerState {}
+    let back = state.handleSideUp(winExtraBack, at: 120, to: 60, by: 120) ?? panic("expected swipe left")
+    assert back.kind == .swipe && back.key == "left" && back.x == 96.0 && back.y == 48.0
+    let forward = state.handleSideUp(winExtraForward, at: 120, to: 60, by: 120) ?? panic("expected swipe right")
+    assert forward.kind == .swipe && forward.key == "right" && forward.x == 96.0 && forward.y == 48.0
+    assert state.handleSideUp(99, at: 0, to: 0, by: 96) is null
+}
+
+test "R32: cursor IDC mapping, SPI_GETMOUSEVANISH hide-until-move, and WM_SETCURSOR client hit test" {
+    assert CursorState.resourceId(.arrow) == winCursorArrow
+    assert CursorState.resourceId(.text) == winCursorBeam
+    assert CursorState.resourceId(.hand) == winCursorHand
+    assert CursorState.resourceId(.resizeLeftRight) == winCursorSizeHorizontal
+    assert CursorState.resourceId(.resizeLeft) == winCursorSizeHorizontal
+    assert CursorState.resourceId(.resizeRight) == winCursorSizeHorizontal
+    assert CursorState.resourceId(.resizeUpDown) == winCursorSizeVertical
+    assert CursorState.resourceId(.resizeUp) == winCursorSizeVertical
+    assert CursorState.resourceId(.resizeDown) == winCursorSizeVertical
+    assert CursorState.resourceId(.hidden) == 0
+
+    var state = PointerState {}
+    assert state.cursor.activeResourceId() == winCursorArrow
+    assert state.setShape(.text, as: false)
+    assert state.cursor.activeResourceId() == winCursorBeam
+
+    // With SPI_GETMOUSEVANISH off, `.hidden` does NOT hide the cursor.
+    assert !state.setShape(.hidden, as: false)
+    assert !state.cursor.hidden
+    assert state.cursor.activeResourceId() == winCursorBeam
+
+    // With SPI_GETMOUSEVANISH on, `.hidden` sets active cursor to 0 (SetCursor(null)) until the pointer moves.
+    assert state.setShape(.hidden, as: true)
+    assert state.cursor.hidden
+    assert state.cursor.activeResourceId() == 0
+
+    // Moving the pointer restores the last visible shape (`.text`).
+    let step = state.handleMove(20, to: 30, at: 96, by: PointerModifiers {})
+    assert step.restoreCursor
+    assert !state.cursor.hidden
+    assert state.cursor.activeResourceId() == winCursorBeam
+
+    // Explicit shape change while hidden exits hidden mode immediately.
+    assert state.setShape(.hidden, as: true)
+    assert state.setShape(.hand, as: true)
+    assert !state.cursor.hidden && state.cursor.activeResourceId() == winCursorHand
+
+    // WM_SETCURSOR handles HTCLIENT (1) and defers non-client hits to DefWindowProcW.
+    assert CursorState.isClientHit(winHitClient)
+    assert !CursorState.isClientHit(2)
+    assert handleSetCursor(ref state, for: winHitClient)
+    assert !handleSetCursor(ref state, for: 11)
+}
+
+test "R29-R33: dispatchPointerMessage routes move, button, capture, leave, wheel, and side buttons" {
+    var state = PointerState {}
+
+    let move1 = dispatchPointerMessage(ref state, for: PointerMessage { message: winMsgMouseMove, lParam: packCoords(96, to: 192), scale96: 192 })
+    assert move1.length == 1 && move1[0].kind == .mouseMove && move1[0].x == 48.0 && move1[0].y == 96.0
+
+    // Duplicate move dropped through dispatcher too.
+    let moveDup = dispatchPointerMessage(ref state, for: PointerMessage { message: winMsgMouseMove, lParam: packCoords(96, to: 192), scale96: 192 })
+    assert moveDup.length == 0
+
+    // Down + capture loss emits mouseDown then synthetic mouseUp at last position.
+    let down = dispatchPointerMessage(ref state, for: PointerMessage { message: winMsgLeftDown, wParam: u64(winFlagShift), lParam: packCoords(96, to: 192), scale96: 192 })
+    assert down.length == 1 && down[0].kind == .mouseDown && down[0].shift && !down[0].cmd
+    let lost = dispatchPointerMessage(ref state, for: PointerMessage { message: winMsgCaptureChanged })
+    assert lost.length == 1 && lost[0].kind == .mouseUp && lost[0].x == 48.0 && lost[0].y == 96.0
+
+    // Wheel and horizontal wheel dispatch.
+    let wheelWParam = u64(120 << 16) | u64(winFlagControl)
+    let vScroll = dispatchPointerMessage(ref state, for: PointerMessage { message: winMsgMouseWheel, wParam: wheelWParam, lParam: packCoords(96, to: 192), scale96: 96 })
+    assert vScroll.length == 1 && vScroll[0].kind == .scroll && vScroll[0].dy == 30.0 && vScroll[0].ctrl
+
+    let hScroll = dispatchPointerMessage(ref state, for: PointerMessage { message: winMsgMouseHorizontalWheel, wParam: wheelWParam, lParam: packCoords(96, to: 192), scale96: 96 })
+    assert hScroll.length == 1 && hScroll[0].kind == .scroll && hScroll[0].dx == -30.0
+
+    // Side button release and mouse leave.
+    let side = dispatchPointerMessage(ref state, for: PointerMessage { message: winMsgExtraUp, wParam: u64(winExtraForward << 16), lParam: packCoords(20, to: 40), scale96: 96 })
+    assert side.length == 1 && side[0].kind == .swipe && side[0].key == "right"
+
+    let leave = dispatchPointerMessage(ref state, for: PointerMessage { message: winMsgMouseLeave })
+    assert leave.length == 1 && leave[0].kind == .mouseMove && leave[0].x == -1.0 && leave[0].y == -1.0
+}
