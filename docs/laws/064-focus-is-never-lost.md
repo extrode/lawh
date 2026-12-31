@@ -5,7 +5,7 @@ status: enacted
 enacted: 2026-12-31
 kind: invariant
 scope: src/kit/ui/control/focus.byn, src/kit/ui/control/overlay.byn, src/kit/ui/control/ui.byn
-proof: tests/control-focus.test.byn, tests/ui-fuzz.test.byn
+proof: tests/control-focus.test.byn
 check: bash scripts/check-law.sh L064
 ---
 

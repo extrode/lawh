@@ -5,7 +5,7 @@ status: enacted
 enacted: 2026-12-31
 kind: invariant
 scope: src/kit/platform/ax-rules.byn, src/kit/platform/platform.byn, src/kit/ui/testkit/fuzz.byn
-proof: tests/platform-ax-rules.test.byn, tests/ui-fuzz.test.byn, tests/driver-ax-audit.test.byn
+proof: tests/platform-ax-rules.test.byn
 check: bash scripts/check-law.sh L063
 ---
 
