@@ -1,0 +1,265 @@
+// Machine-independent (M) tests for Windows shell and file helpers (spec 022 T23): path normalization,
+// `--open-files` parsing and payload encoding, Explorer `/select,` quoting, double-NUL wide path lists,
+// notification XML/text escaping, taskbar badge/progress helpers, known-folder GUIDs, file types, and
+// `ReadDirectoryChangesW` `FILE_NOTIFY_INFORMATION` translation. Runs on every OS.
+
+import kit.platform
+
+/// Appends one `FILE_NOTIFY_INFORMATION` binary record (little-endian) to `buffer`.
+void appendNotifyRecord(u32 nextOffset, by u32 action, for string name, to ref List<u8> buffer) uses alloc {
+    let units = WindowsShell.wideString(name)
+    let charUnits = units.length - 1
+    let nameBytes = u32(charUnits * 2)
+    appendU32Le(nextOffset, to: ref buffer)
+    appendU32Le(action, to: ref buffer)
+    appendU32Le(nameBytes, to: ref buffer)
+    for i in 0..charUnits {
+        let u = units[i]
+        buffer.append(u8(u & 0xFF))
+        buffer.append(u8((u >> 8) & 0xFF))
+    }
+    let recordLen = 12 + charUnits * 2
+    if nextOffset > u32(recordLen) {
+        let pad = i64(nextOffset) - recordLen
+        for _ in 0..pad {
+            buffer.append(0)
+        }
+    }
+}
+
+void appendU32Le(u32 value, to ref List<u8> buffer) uses alloc {
+    buffer.append(u8(value & 0xFF))
+    buffer.append(u8((value >> 8) & 0xFF))
+    buffer.append(u8((value >> 16) & 0xFF))
+    buffer.append(u8((value >> 24) & 0xFF))
+}
+
+u32 testReadU32(ReadOnlySpan<u8> bytes, at i64 offset) {
+    return u32(bytes[offset]) | (u32(bytes[offset + 1]) << 8) | (u32(bytes[offset + 2]) << 16) | (u32(bytes[offset + 3]) << 24)
+}
+
+test "T23: path normalization cleans slashes, quotes, extended prefixes, dots, and drive casing" {
+    assert WindowsFiles.normalizePath("  \"c:/Users/ali//Docs/./notes/../todo.txt\"  ") == "C:\\Users\\ali\\Docs\\todo.txt"
+    assert WindowsFiles.normalizePath("c:/") == "C:\\"
+    assert WindowsFiles.normalizePath("C:\\..\\..\\foo\\bar\\") == "C:\\foo\\bar"
+    assert WindowsFiles.normalizePath("\\\\?\\d:\\work\\proj\\file.byn") == "D:\\work\\proj\\file.byn"
+    assert WindowsFiles.normalizePath("\\\\?\\UNC\\fileserver\\share\\a\\..\\b\\doc.md") == "\\\\fileserver\\share\\b\\doc.md"
+    assert WindowsFiles.normalizePath("\\\\server\\share\\..\\..\\sub\\") == "\\\\server\\share\\sub"
+    assert WindowsFiles.normalizePath("relative/dir/../file.txt") == "relative\\file.txt"
+    assert WindowsFiles.normalizePath("   ") == ""
+    assert WindowsFiles.joinPath("c:/Users/ali", as: "Docs/notes.txt") == "C:\\Users\\ali\\Docs\\notes.txt"
+    assert WindowsFiles.joinPath("C:\\Users\\ali", as: "D:\\other\\a.txt") == "D:\\other\\a.txt"
+    assert WindowsFiles.extensionOf("C:\\dir\\Photo.PNG") == ".png"
+    assert WindowsFiles.extensionOf("C:\\dir\\.gitignore") == ""
+    assert WindowsFiles.extensionOf("C:\\dir\\folder\\") == ""
+}
+
+test "T23: --open-files args parsing and NUL-separated openFiles event payload" {
+    let List<string> args = [
+        "app.exe",
+        "--theme",
+        "dark",
+        "--open-files",
+        "\"c:/docs/first file.txt\"",
+        "c:/docs/second.md",
+        "--offscreen",
+        "--open-files=C:\\docs\\first file.txt",
+        "--open-files=\\\\?\\d:\\extra\\third.byn"
+    ]
+    let parsed = WindowsFiles.parseOpenFilesArgs(args.span)
+    assert parsed.length == 3
+    assert parsed[0] == "C:\\docs\\first file.txt"
+    assert parsed[1] == "C:\\docs\\second.md"
+    assert parsed[2] == "D:\\extra\\third.byn"
+
+    let payload = WindowsFiles.encodeOpenFilesPayload(parsed.span)
+    let event = PlatformEvent { kind: .openFiles, text: payload }
+    let fromEvent = event.files()
+    assert fromEvent.length == 3
+    assert fromEvent[0] == "C:\\docs\\first file.txt"
+    assert fromEvent[1] == "C:\\docs\\second.md"
+    assert fromEvent[2] == "D:\\extra\\third.byn"
+
+    let decoded = WindowsFiles.decodeOpenFilesPayload(payload)
+    assert decoded.length == 3 && decoded[2] == "D:\\extra\\third.byn"
+}
+
+test "T23: Explorer /select, argument quoting and URL allowlist" {
+    assert WindowsShell.quoteExplorerRevealArgument("c:/Users/My Name/a, b & c.txt") == "/select,\"C:\\Users\\My Name\\a, b & c.txt\""
+    assert WindowsShell.quoteExplorerRevealArgument("\\\\?\\c:\\dir\\file.byn") == "/select,\"C:\\dir\\file.byn\""
+    assert WindowsShell.quoteExplorerRevealArgument("c:/dir/quote\"name.txt") == "/select,\"C:\\dir\\quote\\\"name.txt\""
+    assert WindowsShell.quoteExplorerRevealArgument("   ") == ""
+
+    assert WindowsShell.isAllowedUrl("https://extrode.com/lawh")
+    assert WindowsShell.isAllowedUrl("HTTP://example.com")
+    assert WindowsShell.isAllowedUrl("mailto:team@example.com")
+    assert !WindowsShell.isAllowedUrl("javascript:alert(1)")
+    assert !WindowsShell.isAllowedUrl("file:///C:/Windows/System32/cmd.exe")
+    assert !WindowsShell.isAllowedUrl("https://example.com/\nnewline")
+    assert !WindowsShell.isAllowedUrl("")
+}
+
+test "T23: UTF-16LE wide encoding, surrogate pairs, and double-NUL wide lists" {
+    let arabicAndEmoji = "لوح 🚀"
+    let wide = WindowsShell.wideString(arabicAndEmoji)
+    // "لوح " = 4 BMP units, 🚀 = 2 surrogate units, trailing NUL = 1 -> 7 units.
+    assert wide.length == 7
+    assert wide[wide.length - 1] == 0
+    assert WindowsShell.decodeWide(wide.span) == arabicAndEmoji
+
+    // Lone high surrogate decodes safely to U+FFFD without panicking.
+    let List<u16> bad = [0x0041, 0xD83D, 0x0042, 0]
+    assert WindowsShell.decodeWide(bad.span) == "A\u{FFFD}B"
+
+    // Empty path list produces double-NUL [0, 0].
+    let List<string> empty = []
+    let emptyWide = WindowsShell.doubleNullWide(empty.span)
+    assert emptyWide.length == 2 && emptyWide[0] == 0 && emptyWide[1] == 0
+
+    // Multi-file double-NUL list normalizes paths, skips blanks, and round-trips.
+    let List<string> paths = ["c:/a/one.txt", "  ", "d:/b/لوح.byn"]
+    let multi = WindowsShell.doubleNullWide(paths.span)
+    assert multi.length > 4
+    assert multi[multi.length - 1] == 0 && multi[multi.length - 2] == 0
+    let split = WindowsShell.splitDoubleNullWide(multi.span)
+    assert split.length == 2
+    assert split[0] == "C:\\a\\one.txt"
+    assert split[1] == "D:\\b\\لوح.byn"
+}
+
+test "T23: toast XML escaping, UTF-16 notification truncation, and NOTIFYICONDATAW layout" {
+    assert WindowsShell.escapeXml("A & B <tag> \"q\" 's'") == "A &amp; B &lt;tag&gt; &quot;q&quot; &apos;s&apos;"
+    // Control byte 0x07 is stripped, while newline and tab stay intact.
+    assert WindowsShell.escapeXml("ok\u{0007}\tline1\nline2") == "ok\tline1\nline2"
+
+    let xml = WindowsShell.toastXml("Build <ok>", as: "Saved \"a & b\"")
+    assert xml == "<toast><visual><binding template=\"ToastGeneric\"><text>Build &lt;ok&gt;</text><text>Saved &quot;a &amp; b&quot;</text></binding></visual></toast>"
+
+    // Truncation never splits a surrogate pair (🚀 takes 2 UTF-16 units).
+    assert WindowsShell.truncateWideUnits("ab🚀cd", at: 3) == "ab"
+    assert WindowsShell.truncateWideUnits("ab🚀cd", at: 4) == "ab🚀"
+
+    // NOTIFYICONDATAW x64 layout check: 976 bytes, cbSize at 0, flags at 20, title at 820, body at 304.
+    let data = WindowsShell.buildNotifyIconData(0x1234, at: 7, for: "Lawh", as: "Saved")
+    assert data.length == 976
+    assert testReadU32(data.span, at: 0) == 976
+    assert testReadU32(data.span, at: 16) == 7
+    assert testReadU32(data.span, at: 20) == 0x14
+    // 'L' (0x4C, 0x00) at szInfoTitle offset 820, 'S' (0x53, 0x00) at szInfo offset 304.
+    assert data[820] == 0x4C && data[821] == 0
+    assert data[304] == 0x53 && data[305] == 0
+}
+
+test "T23: taskbar badge formatting, pixel buffer, and progress clamping" {
+    let empty = WindowsShell.formatBadge("   ")
+    assert !empty.visible && !empty.dotOnly && empty.text == ""
+    assert WindowsShell.badgeDescription("  ") == ""
+
+    let one = WindowsShell.formatBadge("7")
+    assert one.visible && !one.dotOnly && one.text == "7"
+    assert WindowsShell.badgeDescription("7") == "Badge: 7"
+
+    let two = WindowsShell.formatBadge("99")
+    assert two.visible && !two.dotOnly && two.text == "99"
+
+    // More than two Unicode characters collapse to a dot (spec 022).
+    let many = WindowsShell.formatBadge("120")
+    assert many.visible && many.dotOnly && many.text == "•"
+
+    // Two multi-byte characters still fit without collapsing to a dot.
+    let twoArabic = WindowsShell.formatBadge("أب")
+    assert twoArabic.visible && !twoArabic.dotOnly && twoArabic.text == "أب"
+
+    let hiddenPixels = WindowsShell.renderBadgePixels(empty)
+    assert hiddenPixels.length == 1024 && hiddenPixels[(7 * 16 + 7) * 4 + 3] == 0
+
+    let dotPixels = WindowsShell.renderBadgePixels(many)
+    assert dotPixels.length == 1024
+    // Center pixel is opaque white (0xFF, 0xFF, 0xFF, 0xFF), outer ring is red disc, corner transparent.
+    assert dotPixels[(7 * 16 + 7) * 4 + 3] == 0xFF && dotPixels[(7 * 16 + 7) * 4] == 0xFF
+    assert dotPixels[(3 * 16 + 7) * 4 + 2] == 0xE0 && dotPixels[(3 * 16 + 7) * 4 + 3] == 0xFF
+    assert dotPixels[3] == 0
+
+    assert WindowsShell.progressStateFlag(.none) == 0
+    assert WindowsShell.progressStateFlag(.indeterminate) == 1
+    assert WindowsShell.progressStateFlag(.normal) == 2
+    assert WindowsShell.progressStateFlag(.error) == 4
+    assert WindowsShell.progressStateFlag(.paused) == 8
+
+    let r1 = WindowsShell.clampProgress(-5, to: 100)
+    assert r1.completed == 0 && r1.total == 100
+    let r2 = WindowsShell.clampProgress(150, to: 100)
+    assert r2.completed == 100 && r2.total == 100
+    let r3 = WindowsShell.clampProgress(1, to: 0)
+    assert r3.completed == 1 && r3.total == 1
+}
+
+test "T23: ReadDirectoryChangesW FILE_NOTIFY_INFORMATION translation and safety" {
+    assert WindowsFiles.watchActionKind(1) == .added
+    assert WindowsFiles.watchActionKind(2) == .removed
+    assert WindowsFiles.watchActionKind(3) == .modified
+    assert WindowsFiles.watchActionKind(4) == .renamedOld
+    assert WindowsFiles.watchActionKind(5) == .renamedNew
+    assert WindowsFiles.watchActionKind(99) == .unknown
+    assert WindowsFiles.watchFilterFlags(names: true, directories: true, writes: true, sizes: true) == 0x1B
+
+    // Build 3 chained records: added, renamedOld, renamedNew (with Unicode name).
+    var List<u8> buf = []
+    // Record 1: "src\\a.byn" = 9 UTF-16 units = 18 bytes -> 12 + 18 = 30 -> aligned to 32.
+    appendNotifyRecord(32, by: 1, for: "src\\a.byn", to: ref buf)
+    // Record 2: "old.txt" = 7 UTF-16 units = 14 bytes -> 12 + 14 = 26 -> aligned to 28.
+    appendNotifyRecord(28, by: 4, for: "old.txt", to: ref buf)
+    // Record 3 (last, nextOffset = 0): "لوح.txt"
+    appendNotifyRecord(0, by: 5, for: "لوح.txt", to: ref buf)
+
+    let events = WindowsFiles.parseWatchBuffer(buf.span, at: "c:/work/repo")
+    assert events.length == 3
+    assert events[0].kind == .added && events[0].path == "C:\\work\\repo\\src\\a.byn"
+    assert events[1].kind == .renamedOld && events[1].path == "C:\\work\\repo\\old.txt"
+    assert events[2].kind == .renamedNew && events[2].path == "C:\\work\\repo\\لوح.txt"
+
+    // Truncated or malformed buffers stop cleanly without crashing or looping.
+    let List<u8> tiny = [0, 0, 0, 0]
+    assert WindowsFiles.parseWatchBuffer(tiny.span).isEmpty
+
+    var List<u8> badStep = []
+    appendNotifyRecord(4, by: 3, for: "x.txt", to: ref badStep)
+    let safeEvents = WindowsFiles.parseWatchBuffer(badStep.span)
+    assert safeEvents.length == 1 && safeEvents[0].kind == .modified && safeEvents[0].path == "x.txt"
+}
+
+test "T23: known folder GUIDs, app-data path, file types, and app list helpers" {
+    let roaming = WindowsFiles.knownFolderGuid(.roamingAppData)
+    let local = WindowsFiles.knownFolderGuid(.localAppData)
+    assert roaming.length == 16 && local.length == 16
+    assert roaming[0] == 0xDB && roaming[3] == 0x3E
+    assert local[0] == 0x85 && local[3] == 0xF1
+    assert WindowsShell.taskbarClassId().length == 16
+    assert WindowsShell.taskbarInterfaceId().length == 16
+    assert WindowsShell.fileOperationClassId().length == 16
+    assert WindowsShell.fileOperationInterfaceId().length == 16
+
+    assert WindowsFiles.formatAppDataPath("c:/Users/ali/AppData/Roaming", for: "Lawh:App*") == "C:\\Users\\ali\\AppData\\Roaming\\LawhApp"
+
+    let png = WindowsFiles.fileTypeFromInfo(".png", as: "image/png", by: "image", isDirectory: false)
+    assert png.id == "image/png" && png.conforms("public.image") && png.conforms("public.data")
+
+    let txt = WindowsFiles.fileTypeFromInfo(".txt", as: "", by: "text", isDirectory: false)
+    assert txt.id == "text/plain" && txt.conforms("public.text") && txt.conforms("public.plain-text")
+
+    let dir = WindowsFiles.fileTypeFromInfo("", as: "", by: "folder", isDirectory: true)
+    assert dir.id == "public.folder" && dir.conforms("public.directory")
+
+    let List<string> appNames = ["Notepad.exe", "Notepad", ""]
+    let List<string> appPaths = ["c:/Windows/notepad.exe", "C:\\Windows\\notepad.exe", "c:/Program Files/App/code.exe"]
+    let apps = WindowsFiles.buildAppList(appNames.span, at: appPaths.span)
+    assert apps.length == 2
+    assert apps[0].name == "Notepad" && apps[0].path == "C:\\Windows\\notepad.exe" && apps[0].isDefault
+    assert apps[1].name == "code" && apps[1].path == "C:\\Program Files\\App\\code.exe" && !apps[1].isDefault
+
+    // Spec 022 unsupported macOS-only surfaces return empty / false.
+    assert WindowsFiles.services().isEmpty
+    assert !WindowsFiles.performService("Quick Look", for: List<string>())
+    assert WindowsFiles.tags("C:\\a.txt").isEmpty
+    assert !WindowsFiles.setTags("C:\\a.txt", as: ["Red"])
+}
