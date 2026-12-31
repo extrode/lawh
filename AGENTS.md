@@ -48,7 +48,7 @@ window, todo, lessons, structure audit, laws, generated files.
 - Shared board: `~/Developer/ikhbat.org/coordination.md`. Don't read it at session start and never read it whole:
   load it on demand (after a merge, before an ask or pin move, when blocked) with the `board` skill
   (`.pi/skills/board/SKILL.md`), which lists only Lawh's lines.
-- Lawh builds against a pinned Bayān: **tag `v0.5.9`** (`scripts/install-bayan.sh`). Moving the pin is a deliberate
+- Lawh builds against a pinned Bayān: **tag `v0.5.8`** (`scripts/install-bayan.sh`). Moving the pin is a deliberate
   commit, made after that version's own tests pass.
 
 ## Owner preferences
