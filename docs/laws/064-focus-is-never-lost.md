@@ -1,9 +1,12 @@
 ---
 id: L064
 title: The focus is never lost
-status: proposed
+status: enacted
+enacted: 2026-12-31
 kind: invariant
 scope: src/kit/ui/control/focus.byn, src/kit/ui/control/overlay.byn, src/kit/ui/control/ui.byn
+proof: tests/control-focus.test.byn, tests/ui-fuzz.test.byn
+check: bash scripts/check-law.sh L064
 ---
 
 ## Statement
@@ -17,7 +20,7 @@ and focus becomes null instead of moving to the next shown, enabled control; or 
 leaves focus nowhere.
 
 ## Proof notes
-Pending enactment by the owner (then tag tests `L064:` and add `proof`/`check`):
+Enacted 2026-12-31:
 - `tests/control-focus.test.byn`: seeded focus fuzz (`023 LB: seeded fuzz never leaves focus nowhere while an enabled
   control exists`, 5 seeds x 60 steps mixing Tab/Shift-Tab, enable/disable, `setShown`, `display: none`, node removal,
   and modal/popover/menu overlays) plus targeted R20–R22 tests.
