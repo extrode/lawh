@@ -1,0 +1,983 @@
+// Spec 022 R41, R42: Windows native menu bar and popup menus.
+//
+// `WindowsMenuPlan` turns `PlatformMenuItem` slices into a deterministic Windows menu plan (titles escaped with `&&`,
+// chords formatted after `\t` as `Ctrl+Shift+S`, macOS-only items and `services` menus omitted along with orphan
+// separators, `full-screen` mapped to `F11`, per-menu RTL direction resolved via `Bidi.menuRtl`, and unique Win32
+// command IDs assigned). On Windows (`Target.os is .windows`), `WindowsMenu` builds live `HMENU`s via Win32
+// (`CreateMenu`, `CreatePopupMenu`, `InsertMenuItemW`, `SetMenu`, `TrackPopupMenuEx`, `EnableMenuItem`,
+// `CheckMenuItem`), converts premultiplied RGBA icons to BGRA `HBITMAP`s, and applies dark menu theming via
+// `uxtheme.dll` ordinals 135 (`SetPreferredAppMode`) and 136 (`FlushMenuThemes`).
+
+import kit.platform
+import kit.ui.text
+
+/// First Win32 menu command ID assigned to menu items. Starts above 0 (`TrackPopupMenuEx` cancel) and well below
+/// `SC_*` system commands (`0xF000`).
+const u32 menuIdBase = 1000
+
+/// winuser.h `MENUITEMINFOW.fMask` bits.
+const u32 menuMaskState = 0x00000001
+const u32 menuMaskId = 0x00000002
+const u32 menuMaskSubMenu = 0x00000004
+const u32 menuMaskString = 0x00000040
+const u32 menuMaskBitmap = 0x00000080
+const u32 menuMaskType = 0x00000100
+
+/// winuser.h `MENUITEMINFOW.fType` bits (`MFT_STRING`, `MFT_SEPARATOR`, `MFT_RIGHTORDER`, `MFT_RIGHTJUSTIFY`).
+const u32 menuTypeString = 0x00000000
+const u32 menuTypeSeparator = 0x00000800
+const u32 menuTypeRightOrder = 0x00002000
+const u32 menuTypeRightJustify = 0x00004000
+
+/// winuser.h `MENUITEMINFOW.fState` bits (`MFS_ENABLED`, `MFS_GRAYED`, `MFS_UNCHECKED`, `MFS_CHECKED`).
+const u32 menuStateEnabled = 0x00000000
+const u32 menuStateGrayed = 0x00000003
+const u32 menuStateUnticked = 0x00000000
+const u32 menuStateTicked = 0x00000008
+
+/// winuser.h `EnableMenuItem` / `CheckMenuItem` flags (`MF_BYCOMMAND`, `MF_ENABLED`, `MF_GRAYED`, `MF_DISABLED`,
+/// `MF_UNCHECKED`, `MF_CHECKED`).
+const u32 menuFlagByCommand = 0x00000000
+const u32 menuFlagEnabled = 0x00000000
+const u32 menuFlagGrayed = 0x00000001
+const u32 menuFlagDisabled = 0x00000002
+const u32 menuFlagUnticked = 0x00000000
+const u32 menuFlagTicked = 0x00000008
+
+/// winuser.h `TrackPopupMenuEx` flags (`TPM_LEFTALIGN`, `TPM_RIGHTALIGN`, `TPM_TOPALIGN`, `TPM_VERTICAL`,
+/// `TPM_RETURNCMD`, `TPM_LAYOUTRTL`).
+const u32 menuTrackLeftAlign = 0x0000
+const u32 menuTrackRightAlign = 0x0008
+const u32 menuTrackTopAlign = 0x0000
+const u32 menuTrackVertical = 0x0040
+const u32 menuTrackReturnCmd = 0x0100
+const u32 menuTrackLayoutRtl = 0x8000
+
+/// winuser.h `WM_SYSCOMMAND` codes (`SC_MINIMIZE`, `SC_MAXIMIZE`, `SC_RESTORE`).
+const u32 menuSysMinimize = 0xF020
+const u32 menuSysMaximize = 0xF030
+const u32 menuSysRestore = 0xF120
+
+/// uxtheme.dll undocumented ordinals (D2, R42): `SetPreferredAppMode` (135) and `FlushMenuThemes` (136).
+const i64 menuOrdinalPreferredMode = 135
+const i64 menuOrdinalFlushThemes = 136
+
+/// `PreferredAppMode` values for `SetPreferredAppMode`: Default (0), AllowDark (1), ForceDark (2), ForceLight (3).
+const i32 menuAppModeAllowDark = 1
+const i32 menuAppModeForceDark = 2
+const i32 menuAppModeForceLight = 3
+
+comptime if Target.os is .windows {
+    /// windef.h `RECT` (16 bytes).
+    @cLayout
+    struct WinMenuRect {
+        i32 left
+        i32 top
+        i32 right
+        i32 bottom
+    }
+
+    /// winuser.h `TPMPARAMS` (20 bytes).
+    @cLayout
+    struct WinMenuTrackParams {
+        u32 size
+        WinMenuRect exclude
+    }
+
+    /// winuser.h `MENUITEMINFOW` (80 bytes on 64-bit Windows).
+    @cLayout
+    struct WinMenuItemInfo {
+        u32 size
+        u32 mask
+        u32 kind
+        u32 state
+        u32 id
+        c_void*? subMenu
+        c_void*? tickedBitmap
+        c_void*? untickedBitmap
+        u64 itemData
+        u16*? textData
+        u32 textLength
+        c_void*? itemBitmap
+    }
+
+    /// wingdi.h `BITMAPINFOHEADER` (40 bytes).
+    @cLayout
+    struct WinMenuBitmapHeader {
+        u32 size
+        i32 width
+        i32 height
+        u16 planes
+        u16 bitCount
+        u32 compression
+        u32 imageSize
+        i32 xPixels
+        i32 yPixels
+        u32 colorsUsed
+        u32 colorsImportant
+    }
+
+    /// Function-pointer slots for dynamically resolved `uxtheme.dll` ordinals 135 and 136.
+    @cLayout
+    struct WinMenuSetModeSlot {
+        (i32) -> i32 call
+    }
+
+    @cLayout
+    struct WinMenuFlushSlot {
+        () -> void call
+    }
+
+    extern c {
+        @cName("memcpy") void winMenuCopyBytes(c_void* dst, readonly u8* src, c_size count)
+    }
+
+    @link("user32")
+    extern c {
+        @cName("CreateMenu") c_void*? winCreateMenu()
+        @cName("CreatePopupMenu") c_void*? winCreatePopupMenu()
+        @cName("DestroyMenu") i32 winDestroyMenu(c_void* menu)
+        @cName("InsertMenuItemW") i32 winInsertMenuItem(c_void* menu, u32 item, i32 byPosition, readonly WinMenuItemInfo* info)
+        @cName("EnableMenuItem") i32 winEnableMenuItem(c_void* menu, u32 id, u32 flags)
+        @cName("CheckMenuItem") u32 winCheckMenuItem(c_void* menu, u32 id, u32 flags)
+        @cName("SetMenu") i32 winSetMenu(c_void* window, c_void*? menu)
+        @cName("DrawMenuBar") i32 winDrawMenuBar(c_void* window)
+        @cName("TrackPopupMenuEx") u32 winTrackPopupMenu(c_void* menu, u32 flags, i32 x, i32 y, c_void* window, readonly WinMenuTrackParams* params)
+    }
+
+    @link("gdi32")
+    extern c {
+        @cName("CreateDIBSection") c_void*? winCreateDibSection(c_void*? dc, readonly WinMenuBitmapHeader* info, u32 usage, i64* bits, c_void*? section, u32 offset)
+        @cName("DeleteObject") i32 winDeleteObject(c_void* object)
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("LoadLibraryW") c_void*? winLoadLibrary(readonly u16* name)
+        @cName("GetProcAddress") c_void*? winGetProcAddress(c_void* module, c_void* name)
+    }
+
+    /// Creates a top-down 32-bit premultiplied BGRA `HBITMAP` for `MENUITEMINFOW.hbmpItem` from a `DecodedImage`.
+    i64? winCreateMenuBitmap(ReadOnlySpan<u8> pixels, at i32 width, by i32 height) uses alloc {
+        return null if width <= 0 || height <= 0 || pixels.length != i64(width) * i64(height) * 4
+        let bgra = WindowsMenu.picturePixels(pixels)
+        return null if bgra.length != pixels.length
+        unsafe because "CreateDIBSection writes the pixel buffer address into bits; bgra holds exactly width * height * 4 bytes" {
+            let header = [WinMenuBitmapHeader {
+                size: 40,
+                width: width,
+                height: -height,
+                planes: 1,
+                bitCount: 32,
+                compression: 0,
+                imageSize: u32(bgra.length),
+                xPixels: 0,
+                yPixels: 0,
+                colorsUsed: 0,
+                colorsImportant: 0,
+            }]
+            var i64[1] bits = [0]
+            let bmp = winCreateDibSection(null, header.span.pointer, 0, bits.mutableSpan().pointer, null, 0) ?? return null
+            if bits[0] == 0 {
+                let _ = winDeleteObject(bmp)
+                return null
+            }
+            winMenuCopyBytes(bitcast<c_void*>(bits[0]), bgra.span.pointer, c_size(bgra.length))
+            return bitcast<i64>(bmp)
+        }
+    }
+
+    /// Builds a live Win32 `HMENU` tree from `plan`; root is a menu bar (`CreateMenu`) when `!popup` or a popup
+    /// (`CreatePopupMenu`) when `popup`. Attaches premultiplied BGRA bitmaps for items referencing `icons` in popups.
+    WindowsNativeMenu winBuildMenu(ref WindowsMenuPlan plan, bool popup, from ReadOnlySpan<DecodedImage> icons) uses alloc {
+        unsafe because "each created HMENU is owned by its parent once inserted, and the root plus bitmaps are owned by the returned WindowsNativeMenu" {
+            let root = (popup ? winCreatePopupMenu() : winCreateMenu()) ?? return WindowsNativeMenu.empty()
+            var stack = List<i64>()
+            var counts = List<u32>()
+            var bitmaps = List<i64>()
+            stack.append(bitcast<i64>(root))
+            counts.append(0)
+            for i in 0..plan.entries.length {
+                let k = plan.entries[i].kind
+                let top = stack.length - 1
+                let current = bitcast<c_void*>(stack[top])
+                let pos = counts[top]
+                switch k {
+                    case .end: {
+                        if stack.length > 1 {
+                            let _ = stack.removeLast()
+                            let _ = counts.removeLast()
+                        }
+                    }
+                    case .separator: {
+                        let info = [WinMenuItemInfo {
+                            size: 80,
+                            mask: menuMaskType,
+                            kind: plan.entries[i].typeFlags,
+                            state: 0,
+                            id: 0,
+                            subMenu: null,
+                            tickedBitmap: null,
+                            untickedBitmap: null,
+                            itemData: 0,
+                            textData: null,
+                            textLength: 0,
+                            itemBitmap: null,
+                        }]
+                        let _ = winInsertMenuItem(current, pos, 1, info.span.pointer)
+                        counts[top] = pos + 1
+                    }
+                    case .menu: {
+                        let sub = winCreatePopupMenu() ?? continue
+                        var wide = WindowsMenu.utf16Units(plan.entries[i].label)
+                        let info = [WinMenuItemInfo {
+                            size: 80,
+                            mask: menuMaskType | menuMaskState | menuMaskSubMenu | menuMaskString,
+                            kind: plan.entries[i].typeFlags,
+                            state: plan.entries[i].stateFlags,
+                            id: 0,
+                            subMenu: sub,
+                            tickedBitmap: null,
+                            untickedBitmap: null,
+                            itemData: 0,
+                            textData: wide.mutableSpan().pointer,
+                            textLength: u32(wide.length > 0 ? wide.length - 1 : 0),
+                            itemBitmap: null,
+                        }]
+                        let _ = winInsertMenuItem(current, pos, 1, info.span.pointer)
+                        counts[top] = pos + 1
+                        stack.append(bitcast<i64>(sub))
+                        counts.append(0)
+                    }
+                    case .item or .standard: {
+                        var wide = WindowsMenu.utf16Units(plan.entries[i].label)
+                        var u32 mask = menuMaskType | menuMaskState | menuMaskId | menuMaskString
+                        var c_void*? bmp = null
+                        let iconIndex = plan.entries[i].icon
+                        if popup && iconIndex >= 0 && iconIndex < icons.length {
+                            if let made = winCreateMenuBitmap(icons[iconIndex].pixels.span, at: icons[iconIndex].width, by: icons[iconIndex].height) {
+                                bmp = bitcast<c_void*>(made)
+                                bitmaps.append(made)
+                                mask = mask | menuMaskBitmap
+                            }
+                        }
+                        let info = [WinMenuItemInfo {
+                            size: 80,
+                            mask: mask,
+                            kind: plan.entries[i].typeFlags,
+                            state: plan.entries[i].stateFlags,
+                            id: plan.entries[i].id,
+                            subMenu: null,
+                            tickedBitmap: null,
+                            untickedBitmap: null,
+                            itemData: 0,
+                            textData: wide.mutableSpan().pointer,
+                            textLength: u32(wide.length > 0 ? wide.length - 1 : 0),
+                            itemBitmap: bmp,
+                        }]
+                        let _ = winInsertMenuItem(current, pos, 1, info.span.pointer)
+                        counts[top] = pos + 1
+                    }
+                }
+            }
+            return WindowsNativeMenu { handle: bitcast<i64>(root), bitmaps: move bitmaps }
+        }
+    }
+}
+
+/// One planned entry of a Windows menu bar or popup menu.
+public struct WindowsMenuEntry {
+    public PlatformMenuKind kind
+    /// Assigned Win32 menu command ID (`>= 1000`) for `.item` and `.standard`; `0` for `.menu`, `.end`, `.separator`.
+    public u32 id = 0
+    /// Original unescaped title.
+    public string title = ""
+    /// Win32 display string: `&` escaped to `&&`, plus `\t<accelerator>` when the item has a chord.
+    public string label = ""
+    /// App command ID (`.item`), menu role (`.menu`), or Windows standard role (`.standard`).
+    public string command = ""
+    /// Effective canonical Windows chord (`f11` for `full-screen`, otherwise normalized chord).
+    public string chord = ""
+    public bool enabled = true
+    public bool ticked = false
+    /// Icon index into `icons` for popup items; `-1` for none (and always `-1` in menu bars).
+    public i64 icon = -1
+    /// Whether the menu holding this entry lays out right to left.
+    public bool rtl = false
+    /// Win32 `MENUITEMINFOW.fType` flags (`MFT_STRING` / `MFT_SEPARATOR`, plus `MFT_RIGHTORDER | MFT_RIGHTJUSTIFY` for RTL).
+    public u32 typeFlags = 0
+    /// Win32 `MENUITEMINFOW.fState` flags (`MFS_ENABLED` / `MFS_GRAYED` | `MFS_CHECKED` / `MFS_UNCHECKED`).
+    public u32 stateFlags = 0
+    /// Nesting depth: 0 at the root menu/bar, 1 inside a top-level menu, 2 inside a submenu, and so on.
+    public i64 depth = 0
+
+    /// A copy of this entry.
+    public WindowsMenuEntry copied() uses alloc {
+        return WindowsMenuEntry {
+            kind: kind,
+            id: id,
+            title: title.copy(),
+            label: label.copy(),
+            command: command.copy(),
+            chord: chord.copy(),
+            enabled: enabled,
+            ticked: ticked,
+            icon: icon,
+            rtl: rtl,
+            typeFlags: typeFlags,
+            stateFlags: stateFlags,
+            depth: depth,
+        }
+    }
+}
+
+/// How a key chord matched a planned Windows menu (`WindowsMenuPlan.resolveChord`).
+public enum WindowsMenuChordKind {
+    none
+    /// An enabled app command item owns the chord.
+    command
+    /// A disabled app command item owns the chord (R41: consumed as `menu` with `text` alone, as on macOS).
+    disabled
+    /// A supported Windows standard item (`quit`, `minimize`, `zoom`, `full-screen`, `about`) owns the chord.
+    standard
+}
+
+/// Result of resolving a key chord against a `WindowsMenuPlan`.
+public struct WindowsMenuChordMatch {
+    public WindowsMenuChordKind kind = .none
+    public string command = ""
+    public string chord = ""
+    public u32 id = 0
+
+    /// Converts this chord match to the `PlatformEvent` the host queues, when it maps to one:
+    /// - `.command`: `menu` with `key = command`, `text = chord`.
+    /// - `.disabled`: `menu` with `key = ""`, `text = chord` (R41, matching macOS).
+    /// - `.standard` `"quit"`: `quitRequest` when `asksClose`, else `quit`.
+    /// - `.none` or other standard roles (handled directly by the host): `null`.
+    public PlatformEvent? event(bool asksClose = false) uses alloc {
+        switch kind {
+            case .command: return PlatformEvent { kind: .menu, key: command.copy(), text: chord.copy() }
+            case .disabled: return PlatformEvent { kind: .menu, key: "", text: chord.copy() }
+            case .standard: {
+                return PlatformEvent { kind: asksClose ? EventKind.quitRequest : EventKind.quit } if command == "quit"
+                return null
+            }
+            case .none: return null
+        }
+    }
+}
+
+/// Pure, testable Windows menu representation for both menu bars (R41) and popup menus (R42).
+public struct WindowsMenuPlan {
+    public List<WindowsMenuEntry> entries
+    /// True for a popup menu (`TrackPopupMenuEx`), false for a menu bar (`SetMenu`).
+    public bool popup = false
+    /// Effective RTL direction of the root menu.
+    public bool rtl = false
+    /// Maps `id - menuIdBase` to the entry's index in `entries` for O(1) Win32 command ID lookup.
+    List<i64> idIndex
+
+    /// Builds a Windows menu bar plan from flattened `PlatformMenuItem`s.
+    public static WindowsMenuPlan buildBar(ReadOnlySpan<PlatformMenuItem> items, bool rtl) uses alloc {
+        return WindowsMenuPlan.build(items, rtl: rtl, popup: false)
+    }
+
+    /// Builds a Windows popup menu plan from flattened `PlatformMenuItem`s.
+    public static WindowsMenuPlan buildPopUp(ReadOnlySpan<PlatformMenuItem> items, bool rtl) uses alloc {
+        return WindowsMenuPlan.build(items, rtl: rtl, popup: true)
+    }
+
+    /// Builds a bar or popup plan: filters macOS-only items (`hide`, `hide-others`, `show-all`, `front`, `services`),
+    /// drops leading/trailing/consecutive separators, maps `full-screen` to `f11`, escapes `&`, appends `\t<accel>`,
+    /// resolves per-menu RTL via `Bidi.menuRtl`, and assigns sequential Win32 command IDs from `menuIdBase`.
+    static WindowsMenuPlan build(ReadOnlySpan<PlatformMenuItem> items, bool rtl, bool popup) uses alloc {
+        var entries = List<WindowsMenuEntry>()
+        var idIndex = List<i64>()
+        let rootRtl = WindowsMenu.menuRtlAt(items, from: 0, rtl: rtl)
+
+        var stackRtl = List<bool>()
+        var stackHasItem = List<bool>()
+        var stackPendingSep = List<bool>()
+        stackRtl.append(rootRtl)
+        stackHasItem.append(false)
+        stackPendingSep.append(false)
+
+        var i64 skipDepth = 0
+        var u32 nextId = menuIdBase
+
+        for at in 0..items.length {
+            let it = items[at]
+            if skipDepth > 0 {
+                if it.kind == .menu {
+                    skipDepth += 1
+                } else if it.kind == .end {
+                    skipDepth -= 1
+                }
+                continue
+            }
+
+            let level = stackRtl.length - 1
+            let currentRtl = stackRtl[level]
+
+            switch it.kind {
+                case .menu: {
+                    if WindowsMenu.isExcludedMenu(it.command) {
+                        skipDepth = 1
+                        continue
+                    }
+                    if stackPendingSep[level] {
+                        entries.append(WindowsMenuEntry {
+                            kind: .separator,
+                            rtl: currentRtl,
+                            typeFlags: WindowsMenu.itemTypeFlags(separator: true, rtl: currentRtl),
+                            depth: level,
+                        })
+                        stackPendingSep[level] = false
+                    }
+                    stackHasItem[level] = true
+                    let subRtl = WindowsMenu.menuRtlAt(items, from: at + 1, rtl: rtl)
+                    entries.append(WindowsMenuEntry {
+                        kind: .menu,
+                        title: it.title.copy(),
+                        label: WindowsMenu.escapeTitle(it.title),
+                        command: it.command.copy(),
+                        enabled: true,
+                        ticked: false,
+                        icon: -1,
+                        rtl: currentRtl,
+                        typeFlags: WindowsMenu.itemTypeFlags(separator: false, rtl: currentRtl),
+                        stateFlags: WindowsMenu.itemStateFlags(enabled: true, ticked: false),
+                        depth: level,
+                    })
+                    stackRtl.append(subRtl)
+                    stackHasItem.append(false)
+                    stackPendingSep.append(false)
+                }
+                case .end: {
+                    if stackRtl.length > 1 {
+                        let _ = stackRtl.removeLast()
+                        let _ = stackHasItem.removeLast()
+                        let _ = stackPendingSep.removeLast()
+                        entries.append(WindowsMenuEntry {
+                            kind: .end,
+                            rtl: stackRtl[stackRtl.length - 1],
+                            depth: stackRtl.length - 1,
+                        })
+                    }
+                }
+                case .separator: {
+                    if stackHasItem[level] {
+                        stackPendingSep[level] = true
+                    }
+                }
+                case .standard: {
+                    continue if WindowsMenu.isExcludedStandard(it.command) || !WindowsMenu.isSupportedStandard(it.command)
+                    if stackPendingSep[level] {
+                        entries.append(WindowsMenuEntry {
+                            kind: .separator,
+                            rtl: currentRtl,
+                            typeFlags: WindowsMenu.itemTypeFlags(separator: true, rtl: currentRtl),
+                            depth: level,
+                        })
+                        stackPendingSep[level] = false
+                    }
+                    stackHasItem[level] = true
+                    let chord = WindowsMenu.resolvedChord(.standard, for: it.command, as: it.chord)
+                    let label = WindowsMenu.formatTitle(it.title, as: chord)
+                    let id = nextId
+                    nextId += 1
+                    idIndex.append(entries.length)
+                    entries.append(WindowsMenuEntry {
+                        kind: .standard,
+                        id: id,
+                        title: it.title.copy(),
+                        label: label,
+                        command: it.command.copy(),
+                        chord: chord,
+                        enabled: it.enabled,
+                        ticked: it.ticked,
+                        icon: popup ? it.icon : -1,
+                        rtl: currentRtl,
+                        typeFlags: WindowsMenu.itemTypeFlags(separator: false, rtl: currentRtl),
+                        stateFlags: WindowsMenu.itemStateFlags(enabled: it.enabled, ticked: it.ticked),
+                        depth: level,
+                    })
+                }
+                case .item: {
+                    if stackPendingSep[level] {
+                        entries.append(WindowsMenuEntry {
+                            kind: .separator,
+                            rtl: currentRtl,
+                            typeFlags: WindowsMenu.itemTypeFlags(separator: true, rtl: currentRtl),
+                            depth: level,
+                        })
+                        stackPendingSep[level] = false
+                    }
+                    stackHasItem[level] = true
+                    let chord = WindowsMenu.resolvedChord(.item, for: it.command, as: it.chord)
+                    let label = WindowsMenu.formatTitle(it.title, as: chord)
+                    let id = nextId
+                    nextId += 1
+                    idIndex.append(entries.length)
+                    entries.append(WindowsMenuEntry {
+                        kind: .item,
+                        id: id,
+                        title: it.title.copy(),
+                        label: label,
+                        command: it.command.copy(),
+                        chord: chord,
+                        enabled: it.enabled,
+                        ticked: it.ticked,
+                        icon: popup ? it.icon : -1,
+                        rtl: currentRtl,
+                        typeFlags: WindowsMenu.itemTypeFlags(separator: false, rtl: currentRtl),
+                        stateFlags: WindowsMenu.itemStateFlags(enabled: it.enabled, ticked: it.ticked),
+                        depth: level,
+                    })
+                }
+            }
+        }
+
+        return WindowsMenuPlan { entries: move entries, popup: popup, rtl: rootRtl, idIndex: move idIndex }
+    }
+
+    /// Number of actionable command and standard entries assigned a Win32 command ID.
+    public i64 commandCount() => idIndex.length
+
+    /// Looks up the planned entry for Win32 command ID `id`; `null` if `id` is 0 or out of range.
+    public WindowsMenuEntry? lookup(u32 id) uses alloc {
+        return null if id < menuIdBase
+        let offset = i64(id - menuIdBase)
+        return null if offset < 0 || offset >= idIndex.length
+        return entries[idIndex[offset]].copied()
+    }
+
+    /// All Win32 command IDs mapped to `command` (across `.item` and `.standard` entries).
+    public List<u32> ids(for string command) uses alloc {
+        var found = List<u32>()
+        for i in 0..idIndex.length {
+            let at = idIndex[i]
+            found.append(entries[at].id) if entries[at].command == command
+        }
+        return found
+    }
+
+    /// Updates `enabled` and `ticked` (and Win32 `stateFlags`) on every `.item` entry matching `command`, returning
+    /// the affected Win32 command IDs so the host can sync the live `HMENU` via `EnableMenuItem` / `CheckMenuItem`.
+    public List<u32> syncState(ref this, for string command, bool enabled, bool ticked) uses alloc {
+        var updated = List<u32>()
+        let flags = WindowsMenu.itemStateFlags(enabled: enabled, ticked: ticked)
+        for i in 0..idIndex.length {
+            let at = idIndex[i]
+            continue if entries[at].kind != .item || entries[at].command != command
+            entries[at].enabled = enabled
+            entries[at].ticked = ticked
+            entries[at].stateFlags = flags
+            updated.append(entries[at].id)
+        }
+        return updated
+    }
+
+    /// Resolves key chord `chord` against this planned menu before it becomes a `key` event (R41).
+    /// App commands take precedence over standard roles, and a disabled command still owns its chord.
+    public WindowsMenuChordMatch resolveChord(string chord) uses alloc {
+        let key = WindowsMenu.canonicalChord(chord)
+        return WindowsMenuChordMatch {} if key == ""
+        for i in 0..idIndex.length {
+            let at = idIndex[i]
+            continue if entries[at].kind != .item || entries[at].chord != key
+            return WindowsMenuChordMatch {
+                kind: entries[at].enabled ? .command : .disabled,
+                command: entries[at].command.copy(),
+                chord: key,
+                id: entries[at].id,
+            }
+        }
+        for i in 0..idIndex.length {
+            let at = idIndex[i]
+            continue if entries[at].kind != .standard || entries[at].chord != key
+            return WindowsMenuChordMatch {
+                kind: .standard,
+                command: entries[at].command.copy(),
+                chord: key,
+                id: entries[at].id,
+            }
+        }
+        return WindowsMenuChordMatch {}
+    }
+
+    /// Whether transitioning from `was` to `items` requires rebuilding the native `HMENU` (any entry added, removed,
+    /// reordered, or structurally changed per `PlatformMenuItem.same`). When false, only `enabled`/`ticked` changed.
+    public static bool needsRebuild(from ReadOnlySpan<PlatformMenuItem> was, to ReadOnlySpan<PlatformMenuItem> items) {
+        return true if was.length != items.length
+        for i in 0..items.length {
+            return true if !was[i].same(as: items[i])
+        }
+        return false
+    }
+}
+
+/// Owns a live Win32 `HMENU` handle and any `HBITMAP` icons attached to its items.
+public struct WindowsNativeMenu {
+    public i64 handle = 0
+    public List<i64> bitmaps
+
+    public static WindowsNativeMenu empty() uses alloc => WindowsNativeMenu { bitmaps: List<i64>() }
+
+    /// Releases the native `HMENU` and every owned icon `HBITMAP`.
+    public void destroy(ref this) {
+        comptime if Target.os is .windows {
+            unsafe because "handle and bitmaps are owned Win32 objects created by WindowsMenu" {
+                if handle != 0 {
+                    let _ = winDestroyMenu(bitcast<c_void*>(handle))
+                    handle = 0
+                }
+                for i in 0..bitmaps.length {
+                    if bitmaps[i] != 0 {
+                        let _ = winDeleteObject(bitcast<c_void*>(bitmaps[i]))
+                    }
+                }
+            }
+        } else {
+            handle = 0
+        }
+        bitmaps.clear()
+    }
+}
+
+/// Windows menu formatting, filtering, RTL/dark helpers, and Win32 `HMENU` operations (Spec 022 R41, R42).
+public struct WindowsMenu {
+    /// First Win32 menu command ID assigned by `WindowsMenuPlan`.
+    public static u32 idBase() => menuIdBase
+
+    /// Escapes `&` as `&&` so Win32 menus show literal ampersands instead of underlined access keys (R41).
+    public static string escapeTitle(string title) uses alloc {
+        return title.copy() unless title.contains("&")
+        var buf = StrBuf(capacity: title.length + 8)
+        let bytes = title.bytes
+        var i64 start = 0
+        for i in 0..bytes.length {
+            if bytes[i] == 38 {
+                buf.append(title[start..i]) if i > start
+                buf.append("&&")
+                start = i + 1
+            }
+        }
+        buf.append(title[start..bytes.length]) if start < bytes.length
+        return buf.finish()
+    }
+
+    /// Normalizes chord `chord` into canonical `[ctrl-][alt-][shift-][cmd-]<key>` form (lowercase ASCII key).
+    /// Accepts both hyphenated chords in any modifier order (`shift-ctrl-s`, `ctrl-shift-s`) and `mod+` chords
+    /// (`mod+shift+s` -> `ctrl-shift-s`).
+    public static string canonicalChord(string chord) uses alloc {
+        return "" if chord == ""
+        let lower = WindowsMenu.lowerAscii(chord)
+        let base = lower.contains("+") ? Chord.of(lower, mac: false) : lower
+        var rest = base
+        var bool control = false
+        var bool option = false
+        var bool shift = false
+        var bool command = false
+        var more = true
+        while more {
+            more = false
+            if rest.startsWith("ctrl-") && rest.length > 5 && !control {
+                control = true
+                rest = rest[5..]
+                more = true
+            } else if rest.startsWith("alt-") && rest.length > 4 && !option {
+                option = true
+                rest = rest[4..]
+                more = true
+            } else if rest.startsWith("shift-") && rest.length > 6 && !shift {
+                shift = true
+                rest = rest[6..]
+                more = true
+            } else if rest.startsWith("cmd-") && rest.length > 4 && !command {
+                command = true
+                rest = rest[4..]
+                more = true
+            }
+        }
+        return $"{control ? "ctrl-" : ""}{option ? "alt-" : ""}{shift ? "shift-" : ""}{command ? "cmd-" : ""}{rest}"
+    }
+
+    /// Effective Windows chord for an entry: `full-screen` standard items use `f11` instead of the macOS chord (R41).
+    public static string resolvedChord(PlatformMenuKind kind, for string command, as string chord) uses alloc {
+        return "f11" if kind == .standard && command == "full-screen"
+        return WindowsMenu.canonicalChord(chord)
+    }
+
+    /// Formats a chord as the Windows accelerator text shown after `\t` (`Ctrl+Shift+S`, `Alt+F4`, `F11`, etc.).
+    public static string formatChord(string chord) uses alloc {
+        let canonical = WindowsMenu.canonicalChord(chord)
+        return "" if canonical == ""
+        return Chord.display(canonical, mac: false)
+    }
+
+    /// Formats a Win32 menu item label: `&` doubled, plus `\t<accelerator>` when `chord` is non-empty (R41).
+    public static string formatTitle(string title, as string chord = "") uses alloc {
+        let escaped = WindowsMenu.escapeTitle(title)
+        let accel = WindowsMenu.formatChord(chord)
+        return escaped if accel == ""
+        return $"{escaped}\t{accel}"
+    }
+
+    /// Encodes `text` as null-terminated UTF-16 code units for Win32 `*W` menu calls.
+    public static List<u16> utf16Units(string text) uses alloc {
+        var units = List<u16>()
+        for u in text.utf16 {
+            units.append(u)
+        }
+        units.append(0)
+        return units
+    }
+
+    /// Whether a `.menu` entry with role `command` is macOS-only and omitted on Windows (`services`, R41).
+    public static bool isExcludedMenu(string command) => command == "services"
+
+    /// Whether a `.standard` role is macOS-only and omitted on Windows (`hide`, `hide-others`, `show-all`, `front`, R41).
+    public static bool isExcludedStandard(string role) {
+        return role == "hide" || role == "hide-others" || role == "show-all" || role == "front"
+    }
+
+    /// Whether a `.standard` role is supported on Windows (`minimize`, `zoom`, `full-screen`, `about`, `quit`, R41).
+    public static bool isSupportedStandard(string role) {
+        return role == "minimize" || role == "zoom" || role == "full-screen" || role == "about" || role == "quit"
+    }
+
+    /// The `WM_SYSCOMMAND` code for `minimize` (`SC_MINIMIZE`) or `zoom` (`SC_MAXIMIZE` / `SC_RESTORE`); `0` for others.
+    public static u32 systemCommand(for string role, bool maximized = false) {
+        return menuSysMinimize if role == "minimize"
+        return maximized ? menuSysRestore : menuSysMaximize if role == "zoom"
+        return 0
+    }
+
+    /// Whether the menu whose own entries begin at `start` lays out right to left (decision 015 6e): `Bidi.menuRtl`
+    /// over its visible own titles (skipping excluded `services` menus, excluded standard items, and separators),
+    /// breaking ties with locale `rtl`.
+    public static bool menuRtlAt(ReadOnlySpan<PlatformMenuItem> items, from i64 start, bool rtl) uses alloc {
+        var titles = List<string>()
+        var i64 depth = 0
+        var i64 skipDepth = 0
+        var i = start
+        while i < items.length {
+            let k = items[i].kind
+            if skipDepth > 0 {
+                if k == .menu {
+                    skipDepth += 1
+                } else if k == .end {
+                    skipDepth -= 1
+                }
+                i += 1
+                continue
+            }
+            if k == .end {
+                break if depth == 0
+                depth -= 1
+            } else if k == .menu {
+                if WindowsMenu.isExcludedMenu(items[i].command) {
+                    skipDepth = 1
+                } else {
+                    titles.append(items[i].title) if depth == 0
+                    depth += 1
+                }
+            } else if k == .standard {
+                if depth == 0 && !WindowsMenu.isExcludedStandard(items[i].command) && WindowsMenu.isSupportedStandard(items[i].command) {
+                    titles.append(items[i].title)
+                }
+            } else if k == .item {
+                titles.append(items[i].title) if depth == 0
+            }
+            i += 1
+        }
+        return Bidi.menuRtl(titles.span, tie: rtl)
+    }
+
+    /// Win32 `MENUITEMINFOW.fType` flags: `MFT_STRING` or `MFT_SEPARATOR`, plus `MFT_RIGHTORDER | MFT_RIGHTJUSTIFY`
+    /// when `rtl` (R41).
+    public static u32 itemTypeFlags(bool separator, bool rtl) {
+        let base = separator ? menuTypeSeparator : menuTypeString
+        return rtl ? (base | menuTypeRightOrder | menuTypeRightJustify) : base
+    }
+
+    /// Win32 `MENUITEMINFOW.fState` flags: `MFS_ENABLED` or `MFS_GRAYED`, combined with `MFS_CHECKED` when `ticked`.
+    public static u32 itemStateFlags(bool enabled, bool ticked) {
+        return (enabled ? menuStateEnabled : menuStateGrayed) | (ticked ? menuStateTicked : menuStateUnticked)
+    }
+
+    /// Win32 `TrackPopupMenuEx` flags: `TPM_RETURNCMD | TPM_TOPALIGN | TPM_VERTICAL`, plus `TPM_RIGHTALIGN |
+    /// TPM_LAYOUTRTL` when `rtl` or `TPM_LEFTALIGN` when LTR (R42).
+    public static u32 popUpTrackFlags(bool rtl) {
+        let align = rtl ? (menuTrackRightAlign | menuTrackLayoutRtl) : menuTrackLeftAlign
+        return menuTrackReturnCmd | menuTrackTopAlign | menuTrackVertical | align
+    }
+
+    /// Where a popup menu anchored to `rect` opens: below the start edge (`x` in LTR, `x + w` in RTL).
+    public static PlatformPoint popUpPoint(at PlatformRect rect, bool rtl) {
+        return PlatformPoint { x: rtl ? rect.x + rect.w : rect.x, y: rect.y + rect.h }
+    }
+
+    /// Where the menu bar opens as a popup on Alt/F10 when `contentUnderTitle` hides the native bar (R41):
+    /// the window's top start corner (`(0, 0)` in LTR, `(width, 0)` in RTL).
+    public static PlatformPoint barPopUpPoint(by f64 width, bool rtl) {
+        return PlatformPoint { x: rtl ? width : 0.0, y: 0.0 }
+    }
+
+    /// Maps `PlatformAppearance` to `uxtheme.dll`'s `SetPreferredAppMode` (ordinal 135) argument (R42, D2).
+    public static i32 preferredAppMode(PlatformAppearance look) {
+        switch look {
+            case .system: return menuAppModeAllowDark
+            case .dark: return menuAppModeForceDark
+            case .light: return menuAppModeForceLight
+        }
+    }
+
+    /// Whether `Platform.showsMenus` is true on Windows (R42, D2): false for off-screen/driven windows, and false while
+    /// the effective appearance is dark without `uxtheme.dll`'s dark menu ordinals available (kit draws the menu).
+    public static bool showsNative(PlatformAppearance look, bool systemDark, bool darkReady, bool offscreen = false, bool driven = false) {
+        return false if offscreen || driven
+        let dark = look == .dark || (look == .system && systemDark)
+        return false if dark && !darkReady
+        return true
+    }
+
+    /// Converts premultiplied RGBA pixels (`DecodedImage.pixels`) into premultiplied BGRA for `MENUITEMINFOW.hbmpItem`.
+    public static List<u8> picturePixels(ReadOnlySpan<u8> pixels) uses alloc {
+        var outPixels = List<u8>()
+        return outPixels if pixels.length == 0 || pixels.length % 4 != 0
+        var i64 i = 0
+        while i < pixels.length {
+            outPixels.append(pixels[i + 2])
+            outPixels.append(pixels[i + 1])
+            outPixels.append(pixels[i])
+            outPixels.append(pixels[i + 3])
+            i += 4
+        }
+        return outPixels
+    }
+
+    /// Applies dark/light native menu theming via `uxtheme.dll` ordinals 135 (`SetPreferredAppMode`) and 136
+    /// (`FlushMenuThemes`, D2). Returns true when both ordinals were found and called.
+    public static bool applyLook(PlatformAppearance look) uses alloc {
+        comptime if Target.os is .windows {
+            let dll = WindowsMenu.utf16Units("uxtheme.dll")
+            unsafe because "uxtheme.dll ordinals 135 and 136 are looked up dynamically per D2 and called only if non-null" {
+                let module = winLoadLibrary(dll.span.pointer) ?? return false
+                let setModeProc = winGetProcAddress(module, bitcast<c_void*>(menuOrdinalPreferredMode)) ?? return false
+                let flushProc = winGetProcAddress(module, bitcast<c_void*>(menuOrdinalFlushThemes)) ?? return false
+                var setSlot = [setModeProc]
+                var flushSlot = [flushProc]
+                let setMode = bitcast<WinMenuSetModeSlot*>(setSlot.mutableSpan().pointer).value.call
+                let flush = bitcast<WinMenuFlushSlot*>(flushSlot.mutableSpan().pointer).value.call
+                let _ = setMode(WindowsMenu.preferredAppMode(look))
+                flush()
+                return true
+            }
+        } else {
+            return false
+        }
+    }
+
+    /// Builds a live Win32 menu bar (`CreateMenu`) from `plan`.
+    public static WindowsNativeMenu buildNativeBar(ref WindowsMenuPlan plan) uses alloc {
+        comptime if Target.os is .windows {
+            let none = List<DecodedImage>()
+            return winBuildMenu(ref plan, popup: false, from: none.span)
+        } else {
+            return WindowsNativeMenu.empty()
+        }
+    }
+
+    /// Builds a live Win32 popup menu (`CreatePopupMenu`) from `plan` and `icons`.
+    public static WindowsNativeMenu buildNativePopUp(ref WindowsMenuPlan plan, from ReadOnlySpan<DecodedImage> icons) uses alloc {
+        comptime if Target.os is .windows {
+            return winBuildMenu(ref plan, popup: true, from: icons)
+        } else {
+            return WindowsNativeMenu.empty()
+        }
+    }
+
+    /// Attaches native menu bar `menu` (or 0 to detach under `contentUnderTitle`) to `window` and redraws the bar.
+    public static void attachBar(i64 menu, to i64 window) {
+        comptime if Target.os is .windows {
+            return if window == 0
+            unsafe because "window is a live HWND and menu is a live HMENU or null" {
+                var c_void*? hMenu = null
+                if menu != 0 {
+                    hMenu = bitcast<c_void*>(menu)
+                }
+                let _ = winSetMenu(bitcast<c_void*>(window), hMenu)
+                let _ = winDrawMenuBar(bitcast<c_void*>(window))
+            }
+        } else {
+            return
+        }
+    }
+
+    /// Syncs `enabled` and `ticked` on a live `HMENU` for each Win32 command ID in `ids`.
+    public static void syncNativeState(i64 menu, for ReadOnlySpan<u32> ids, bool enabled, bool ticked) {
+        comptime if Target.os is .windows {
+            return if menu == 0
+            unsafe because "menu is a live HMENU; EnableMenuItem and CheckMenuItem update items by command ID" {
+                let hMenu = bitcast<c_void*>(menu)
+                let enableFlags = menuFlagByCommand | (enabled ? menuFlagEnabled : (menuFlagGrayed | menuFlagDisabled))
+                let tickFlags = menuFlagByCommand | (ticked ? menuFlagTicked : menuFlagUnticked)
+                for id in ids {
+                    let _ = winEnableMenuItem(hMenu, id, enableFlags)
+                    let _ = winCheckMenuItem(hMenu, id, tickFlags)
+                }
+            }
+        } else {
+            return
+        }
+    }
+
+    /// Displays popup `HMENU` `menu` for `window` at screen pixel `(x, y)` excluding `exclude` (screen pixels),
+    /// returning the picked Win32 command ID (`0` when dismissed without a pick).
+    public static u32 trackPopUp(i64 menu, for i64 window, at i32 x, by i32 y, as PlatformRect exclude, bool rtl) {
+        comptime if Target.os is .windows {
+            return 0 if menu == 0 || window == 0
+            unsafe because "menu is a live popup HMENU and window is a live HWND" {
+                let params = [WinMenuTrackParams {
+                    size: 20,
+                    exclude: WinMenuRect {
+                        left: i32(exclude.x),
+                        top: i32(exclude.y),
+                        right: i32(exclude.x + exclude.w),
+                        bottom: i32(exclude.y + exclude.h),
+                    },
+                }]
+                return winTrackPopupMenu(bitcast<c_void*>(menu), WindowsMenu.popUpTrackFlags(rtl: rtl), x, y, bitcast<c_void*>(window), params.span.pointer)
+            }
+        } else {
+            return 0
+        }
+    }
+
+    /// Lowercases ASCII uppercase letters (`A..Z` -> `a..z`), leaving other bytes unchanged.
+    static string lowerAscii(string s) uses alloc {
+        let bytes = s.bytes
+        var hasUpper = false
+        for i in 0..bytes.length {
+            if bytes[i] >= 65 && bytes[i] <= 90 {
+                hasUpper = true
+                break
+            }
+        }
+        return s.copy() unless hasUpper
+        var buf = StrBuf(capacity: bytes.length)
+        var i64 start = 0
+        for i in 0..bytes.length {
+            if bytes[i] >= 65 && bytes[i] <= 90 {
+                buf.append(s[start..i]) if i > start
+                let idx = i64(bytes[i]) - 65
+                buf.append("abcdefghijklmnopqrstuvwxyz"[idx..idx + 1])
+                start = i + 1
+            }
+        }
+        buf.append(s[start..bytes.length]) if start < bytes.length
+        return buf.finish()
+    }
+}
