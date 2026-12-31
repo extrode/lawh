@@ -1,0 +1,346 @@
+// kit.platform.windows UI Automation action pattern helpers (spec 022 T21, R47, R49).
+//
+// Maps Windows UI Automation pattern calls (`IInvokeProvider`, `IToggleProvider`, `IExpandCollapseProvider`,
+// `IValueProvider`, `ISelectionItemProvider`, plus `SetFocus` and `IScrollItemProvider::ScrollIntoView`) onto
+// Lawh `PlatformEvent` (`EventKind.ax`) values (`press`, `value`, `open`, `shut`, `select`, `add`, `take`,
+// `focus`, `show`) with exact UIA HRESULT status codes. Pure logic with zero Win32 FFI so it compiles and
+// tests on every target (M) and plugs directly into the Windows UIA COM providers without touching T5 files.
+
+import kit.platform
+
+/// Standard Win32 / UI Automation HRESULT codes (`winerror.h`, `uiautomationcoreapi.h`).
+public struct UiaStatus {
+    /// `S_OK` (`0x00000000`).
+    public static i32 ok() => 0
+    /// `UIA_E_ELEMENTNOTENABLED` (`0x80040200`).
+    public static i32 notEnabled() => -2147220992
+    /// `UIA_E_ELEMENTNOTAVAILABLE` (`0x80040201`).
+    public static i32 notAvailable() => -2147220991
+    /// `UIA_E_NOTSUPPORTED` (`0x80040204`).
+    public static i32 notSupported() => -2147220988
+    /// `UIA_E_INVALIDOPERATION` (`0x80131509`).
+    public static i32 invalidAction() => -2146233079
+}
+
+/// UI Automation control pattern identifiers (`uiautomationclient.h`).
+public struct UiaPatternId {
+    /// `UIA_InvokePatternId` (10000).
+    public static i32 invoke() => 10000
+    /// `UIA_ValuePatternId` (10002).
+    public static i32 value() => 10002
+    /// `UIA_ExpandCollapsePatternId` (10005).
+    public static i32 expand() => 10005
+    /// `UIA_SelectionItemPatternId` (10010).
+    public static i32 selectionItem() => 10010
+    /// `UIA_TogglePatternId` (10015).
+    public static i32 toggle() => 10015
+    /// `UIA_ScrollItemPatternId` (10017).
+    public static i32 scrollItem() => 10017
+}
+
+/// `ToggleState` enum values (`uiautomationcore.h`).
+public struct UiaToggleState {
+    /// `ToggleState_Off` (0).
+    public static i32 off() => 0
+    /// `ToggleState_On` (1).
+    public static i32 on() => 1
+    /// `ToggleState_Indeterminate` (2).
+    public static i32 mixed() => 2
+}
+
+/// `ExpandCollapseState` enum values (`uiautomationcore.h`).
+public struct UiaExpandState {
+    /// `ExpandCollapseState_Collapsed` (0).
+    public static i32 shut() => 0
+    /// `ExpandCollapseState_Expanded` (1).
+    public static i32 expanded() => 1
+    /// `ExpandCollapseState_PartiallyExpanded` (2).
+    public static i32 partExpanded() => 2
+    /// `ExpandCollapseState_LeafNode` (3).
+    public static i32 leafNode() => 3
+}
+
+/// The UI Automation action patterns mapped by `UiaActions` (spec 022 R47, R49).
+public enum UiaActionPattern {
+    invoke
+    toggle
+    expand
+    value
+    selectionItem
+    scrollItem
+}
+
+/// The outcome of one UIA pattern call: the COM HRESULT `status` returned immediately to the client, and the
+/// queued `ax` `PlatformEvent` the program handles on its next turn (null on failure or no-op).
+public struct UiaActionResult {
+    public i32 status
+    public PlatformEvent? event = null
+
+    public bool isOk => status == UiaStatus.ok()
+}
+
+/// Pure Windows UIA action pattern logic for `PlatformAxNode`s (spec 022 R47, R49).
+public struct UiaActions {
+    /// Whether `node` exposes `pattern` according to R47's role/capability mapping.
+    public static bool hasPattern(PlatformAxNode node, for UiaActionPattern pattern) {
+        switch pattern {
+            case .toggle:
+                return node.tick >= 0 && node.role != "AXRadioButton"
+            case .expand:
+                return node.expanded >= 0 || node.acts.expand
+            case .value:
+                return false if node.mirrored || node.charCount >= 0
+                return true if node.role == "AXTextField" || node.role == "AXComboBox"
+                return node.acts.value && !node.hasRange
+            case .selectionItem:
+                return node.selected >= 0 || node.acts.pick || (node.role == "AXRadioButton" && node.tick >= 0)
+            case .scrollItem:
+                return node.acts.show || node.role == "AXRow" || node.role == "AXCell"
+            case .invoke:
+                return false if !node.acts.press
+                return true if node.role == "AXMenuItem"
+                return false if node.tick >= 0
+                return false if node.role == "AXRadioButton"
+                return true
+        }
+    }
+
+    /// Whether `node` exposes the UIA pattern identified by `patternId` (`UiaPatternId`).
+    public static bool hasPatternId(PlatformAxNode node, for i32 patternId) {
+        return hasPattern(node, for: .invoke) if patternId == UiaPatternId.invoke()
+        return hasPattern(node, for: .toggle) if patternId == UiaPatternId.toggle()
+        return hasPattern(node, for: .expand) if patternId == UiaPatternId.expand()
+        return hasPattern(node, for: .value) if patternId == UiaPatternId.value()
+        return hasPattern(node, for: .selectionItem) if patternId == UiaPatternId.selectionItem()
+        return hasPattern(node, for: .scrollItem) if patternId == UiaPatternId.scrollItem()
+        return false
+    }
+
+    /// `IInvokeProvider::Invoke`: queues `ax press <key>`.
+    public static UiaActionResult invoke(PlatformAxNode? node) {
+        let n = node ?? return UiaActionResult { status: UiaStatus.notAvailable() }
+        return UiaActionResult { status: UiaStatus.notEnabled() } if !n.enabled
+        return UiaActionResult { status: UiaStatus.invalidAction() } if !n.acts.press
+        return UiaActionResult {
+            status: UiaStatus.ok(),
+            event: PlatformEvent { kind: .ax, key: "press", source: n.key },
+        }
+    }
+
+    /// `IToggleProvider::get_ToggleState`: reads `ToggleState` from `node.tick`.
+    public static (i32 status, i32 state) toggleState(PlatformAxNode? node) {
+        let n = node ?? return (status: UiaStatus.notAvailable(), state: UiaToggleState.off())
+        return (status: UiaStatus.notSupported(), state: UiaToggleState.off()) if n.tick < 0 || n.role == "AXRadioButton"
+        return (status: UiaStatus.ok(), state: UiaToggleState.on()) if n.tick == 1
+        return (status: UiaStatus.ok(), state: UiaToggleState.mixed()) if n.tick == 2
+        return (status: UiaStatus.ok(), state: UiaToggleState.off())
+    }
+
+    /// `IToggleProvider::Toggle`: queues `ax press <key>`.
+    public static UiaActionResult toggle(PlatformAxNode? node) {
+        let n = node ?? return UiaActionResult { status: UiaStatus.notAvailable() }
+        return UiaActionResult { status: UiaStatus.notEnabled() } if !n.enabled
+        return UiaActionResult { status: UiaStatus.invalidAction() } if n.tick < 0 || n.role == "AXRadioButton" || !n.acts.press
+        return UiaActionResult {
+            status: UiaStatus.ok(),
+            event: PlatformEvent { kind: .ax, key: "press", source: n.key },
+        }
+    }
+
+    /// `IExpandCollapseProvider::get_ExpandCollapseState`: reads `ExpandCollapseState` from `node.expanded`.
+    public static (i32 status, i32 state) expandState(PlatformAxNode? node) {
+        let n = node ?? return (status: UiaStatus.notAvailable(), state: UiaExpandState.leafNode())
+        return (status: UiaStatus.ok(), state: UiaExpandState.shut()) if n.expanded == 0
+        return (status: UiaStatus.ok(), state: UiaExpandState.expanded()) if n.expanded == 1
+        return (status: UiaStatus.ok(), state: UiaExpandState.leafNode())
+    }
+
+    /// `IExpandCollapseProvider::Expand`: queues `ax open <key>` when `acts.expand` is set, else `ax press <key>`
+    /// (or `ax menu <key>`), and succeeds as a no-op when already expanded.
+    public static UiaActionResult expand(PlatformAxNode? node) {
+        let n = node ?? return UiaActionResult { status: UiaStatus.notAvailable() }
+        return UiaActionResult { status: UiaStatus.notEnabled() } if !n.enabled
+        return UiaActionResult { status: UiaStatus.invalidAction() } if n.expanded < 0 && !n.acts.expand
+        return UiaActionResult { status: UiaStatus.ok() } if n.expanded == 1
+        if n.acts.expand {
+            return UiaActionResult {
+                status: UiaStatus.ok(),
+                event: PlatformEvent { kind: .ax, key: "open", source: n.key },
+            }
+        }
+        if n.acts.press {
+            return UiaActionResult {
+                status: UiaStatus.ok(),
+                event: PlatformEvent { kind: .ax, key: "press", source: n.key },
+            }
+        }
+        if n.acts.menu {
+            return UiaActionResult {
+                status: UiaStatus.ok(),
+                event: PlatformEvent { kind: .ax, key: "menu", source: n.key },
+            }
+        }
+        return UiaActionResult { status: UiaStatus.invalidAction() }
+    }
+
+    /// `IExpandCollapseProvider::Collapse`: queues `ax shut <key>` when `acts.expand` is set, else `ax press <key>`
+    /// (or `ax menu <key>`), and succeeds as a no-op when already collapsed.
+    public static UiaActionResult close(PlatformAxNode? node) {
+        let n = node ?? return UiaActionResult { status: UiaStatus.notAvailable() }
+        return UiaActionResult { status: UiaStatus.notEnabled() } if !n.enabled
+        return UiaActionResult { status: UiaStatus.invalidAction() } if n.expanded < 0 && !n.acts.expand
+        return UiaActionResult { status: UiaStatus.ok() } if n.expanded == 0
+        if n.acts.expand {
+            return UiaActionResult {
+                status: UiaStatus.ok(),
+                event: PlatformEvent { kind: .ax, key: "shut", source: n.key },
+            }
+        }
+        if n.acts.press {
+            return UiaActionResult {
+                status: UiaStatus.ok(),
+                event: PlatformEvent { kind: .ax, key: "press", source: n.key },
+            }
+        }
+        if n.acts.menu {
+            return UiaActionResult {
+                status: UiaStatus.ok(),
+                event: PlatformEvent { kind: .ax, key: "menu", source: n.key },
+            }
+        }
+        return UiaActionResult { status: UiaStatus.invalidAction() }
+    }
+
+    /// `IValueProvider::get_IsReadOnly`: true when the node is disabled or does not take `value`.
+    public static bool isReadOnly(PlatformAxNode node) => !node.enabled || !node.acts.value
+
+    /// `IValueProvider::get_Value`: reads `node.value`.
+    public static (i32 status, string text) value(PlatformAxNode? node) {
+        let n = node ?? return (status: UiaStatus.notAvailable(), text: "")
+        return (status: UiaStatus.ok(), text: n.value)
+    }
+
+    /// `IValueProvider::SetValue`: queues `ax value <key> text <hex>`, rejecting read-only or disabled nodes.
+    public static UiaActionResult setValue(PlatformAxNode? node, to string text) {
+        let n = node ?? return UiaActionResult { status: UiaStatus.notAvailable() }
+        return UiaActionResult { status: UiaStatus.notEnabled() } if !n.enabled
+        return UiaActionResult { status: UiaStatus.invalidAction() } if !n.acts.value
+        return UiaActionResult {
+            status: UiaStatus.ok(),
+            event: PlatformEvent { kind: .ax, key: "value", source: n.key, text: text },
+        }
+    }
+
+    /// `ISelectionItemProvider::get_IsSelected`: reads `node.selected` (or `node.tick` on `AXRadioButton`).
+    public static (i32 status, bool selected) isSelected(PlatformAxNode? node) {
+        let n = node ?? return (status: UiaStatus.notAvailable(), selected: false)
+        return (status: UiaStatus.ok(), selected: n.selected == 1) if n.selected >= 0
+        return (status: UiaStatus.ok(), selected: n.tick == 1) if n.role == "AXRadioButton" && n.tick >= 0
+        return (status: UiaStatus.notSupported(), selected: false)
+    }
+
+    /// `ISelectionItemProvider::Select`: queues `ax select <key>` for pickable rows, or `ax press <key>` for
+    /// radio/tab choices.
+    public static UiaActionResult selectItem(PlatformAxNode? node) {
+        let n = node ?? return UiaActionResult { status: UiaStatus.notAvailable() }
+        return UiaActionResult { status: UiaStatus.notEnabled() } if !n.enabled
+        if n.acts.pick {
+            return UiaActionResult {
+                status: UiaStatus.ok(),
+                event: PlatformEvent { kind: .ax, key: "select", source: n.key },
+            }
+        }
+        if n.acts.press && (n.selected >= 0 || (n.role == "AXRadioButton" && n.tick >= 0)) {
+            return UiaActionResult {
+                status: UiaStatus.ok(),
+                event: PlatformEvent { kind: .ax, key: "press", source: n.key },
+            }
+        }
+        return UiaActionResult { status: UiaStatus.invalidAction() }
+    }
+
+    /// `ISelectionItemProvider::AddToSelection`: queues `ax add <key>` for pickable rows, or `ax press <key>` for
+    /// radio/tab choices.
+    public static UiaActionResult addToSelection(PlatformAxNode? node) {
+        let n = node ?? return UiaActionResult { status: UiaStatus.notAvailable() }
+        return UiaActionResult { status: UiaStatus.notEnabled() } if !n.enabled
+        if n.acts.pick {
+            return UiaActionResult {
+                status: UiaStatus.ok(),
+                event: PlatformEvent { kind: .ax, key: "add", source: n.key },
+            }
+        }
+        if n.acts.press && (n.selected >= 0 || (n.role == "AXRadioButton" && n.tick >= 0)) {
+            return UiaActionResult {
+                status: UiaStatus.ok(),
+                event: PlatformEvent { kind: .ax, key: "press", source: n.key },
+            }
+        }
+        return UiaActionResult { status: UiaStatus.invalidAction() }
+    }
+
+    /// `ISelectionItemProvider::RemoveFromSelection`: queues `ax take <key>` for pickable rows.
+    public static UiaActionResult removeFromSelection(PlatformAxNode? node) {
+        let n = node ?? return UiaActionResult { status: UiaStatus.notAvailable() }
+        return UiaActionResult { status: UiaStatus.notEnabled() } if !n.enabled
+        if n.acts.pick {
+            return UiaActionResult {
+                status: UiaStatus.ok(),
+                event: PlatformEvent { kind: .ax, key: "take", source: n.key },
+            }
+        }
+        return UiaActionResult { status: UiaStatus.invalidAction() }
+    }
+
+    /// `IRawElementProviderFragment::SetFocus`: queues `ax focus <key>`.
+    public static UiaActionResult focus(PlatformAxNode? node) {
+        let n = node ?? return UiaActionResult { status: UiaStatus.notAvailable() }
+        return UiaActionResult { status: UiaStatus.notEnabled() } if !n.enabled
+        return UiaActionResult { status: UiaStatus.invalidAction() } if !n.acts.focus
+        return UiaActionResult {
+            status: UiaStatus.ok(),
+            event: PlatformEvent { kind: .ax, key: "focus", source: n.key },
+        }
+    }
+
+    /// `IScrollItemProvider::ScrollIntoView`: queues `ax show <key>`.
+    public static UiaActionResult scrollIntoView(PlatformAxNode? node) {
+        let n = node ?? return UiaActionResult { status: UiaStatus.notAvailable() }
+        return UiaActionResult { status: UiaStatus.invalidAction() } if !n.acts.show && !n.acts.focus
+        return UiaActionResult {
+            status: UiaStatus.ok(),
+            event: PlatformEvent { kind: .ax, key: "show", source: n.key },
+        }
+    }
+}
+
+/// FIFO queue holding `ax` events posted by UIA pattern callbacks until the program's next turn (spec 022 R49).
+public struct UiaActionQueue {
+    List<PlatformEvent> items = List<PlatformEvent>()
+    i64 head = 0
+
+    public i64 count => items.length - head
+    public bool hasQueued => head < items.length
+
+    /// Records `result.event` when `result.isOk` and returns `result.status` immediately for the COM caller.
+    public i32 enqueue(ref this, UiaActionResult result) uses alloc {
+        if result.isOk {
+            if let e = result.event {
+                items.append(e)
+            }
+        }
+        return result.status
+    }
+
+    /// Removes and returns the oldest queued `ax` event, or null when empty.
+    public PlatformEvent? takeNext(ref this) {
+        return null if head >= items.length
+        let e = items[head]
+        head += 1
+        if head >= items.length {
+            items.clear()
+            head = 0
+        }
+        return e
+    }
+}

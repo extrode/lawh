@@ -1,0 +1,1717 @@
+// Spec 022 T22 (R48): Windows UI Automation text provider and text range model.
+//
+// `ITextProvider` and `ITextRangeProvider` answer from `PlatformAxText` (`src/kit/platform/ax-text.byn`), kept per
+// element by `publishText`. Small fields without a mirror answer from their `value` and selection (`applyField`).
+// Character and word units follow `kit.ui.text` (extended grapheme clusters and UAX #29 words) with UTF-8 <-> UTF-16
+// boundary-safe clamping; line units follow `PlatformAxText`'s display rows; Format maps to Character, Paragraph to
+// Line, and Page to Document (R48).
+//
+// The plain range engine (`UiaTextOps`, `UiaTextStore`) runs and is tested on every OS. The Win32/UIA/COM tables,
+// externs, and refcounted blocks live under `comptime if Target.os is .windows` and are self-contained here.
+
+import kit.platform
+import kit.ui.text
+
+/// UIA `TextUnit` (`uiautomationcore.h`).
+public enum UiaTextUnit {
+    character
+    format
+    word
+    line
+    paragraph
+    page
+    document
+}
+
+/// Conversions and R48 aliasing for `UiaTextUnit`.
+public struct UiaTextUnits {
+    /// Numeric `TextUnit` value (`0..6`).
+    public static i32 code(UiaTextUnit unit) {
+        return 0 if unit == .character
+        return 1 if unit == .format
+        return 2 if unit == .word
+        return 3 if unit == .line
+        return 4 if unit == .paragraph
+        return 5 if unit == .page
+        return 6
+    }
+
+    /// Decodes a raw `TextUnit` integer; null if outside `0..6`.
+    public static UiaTextUnit? decode(i32 raw) {
+        return UiaTextUnit.character if raw == 0
+        return UiaTextUnit.format if raw == 1
+        return UiaTextUnit.word if raw == 2
+        return UiaTextUnit.line if raw == 3
+        return UiaTextUnit.paragraph if raw == 4
+        return UiaTextUnit.page if raw == 5
+        return UiaTextUnit.document if raw == 6
+        return null
+    }
+
+    /// Maps aliases per R48: Format -> Character, Paragraph -> Line, Page -> Document.
+    public static UiaTextUnit resolve(UiaTextUnit unit) {
+        return UiaTextUnit.character if unit == .format
+        return UiaTextUnit.line if unit == .paragraph
+        return UiaTextUnit.document if unit == .page
+        return unit
+    }
+}
+
+/// UIA `TextPatternRangeEndpoint` (`uiautomationcore.h`).
+public enum UiaTextEndpoint {
+    start
+    end
+}
+
+/// Conversions for `UiaTextEndpoint`.
+public struct UiaTextEndpoints {
+    public static i32 code(UiaTextEndpoint endpoint) => endpoint == .start ? 0 : 1
+
+    public static UiaTextEndpoint? decode(i32 raw) {
+        return UiaTextEndpoint.start if raw == 0
+        return UiaTextEndpoint.end if raw == 1
+        return null
+    }
+}
+
+/// UIA `SupportedTextSelection` (`uiautomationcore.h`).
+public enum UiaSupportedSelection {
+    none
+    single
+    multiple
+}
+
+/// Conversions for `UiaSupportedSelection`.
+public struct UiaSupportedSelections {
+    public static i32 code(UiaSupportedSelection kind) => kind == .none ? 0 : (kind == .single ? 1 : 2)
+}
+
+/// Result kind of `ITextRangeProvider::GetAttributeValue`.
+public enum UiaAttributeKind {
+    unsupported
+    mixed
+    integer
+}
+
+/// Result of `ITextRangeProvider::GetAttributeValue`.
+public struct UiaAttributeValue {
+    public UiaAttributeKind kind = UiaAttributeKind.unsupported
+    public i32 number = 0
+}
+
+/// UIA pattern and text attribute identifiers (`uiautomationclient.h`), plus color conversion.
+public struct UiaAttributeIds {
+    /// `UIA_TextPatternId`.
+    public static i32 textPattern() => 10014
+    /// `UIA_BackgroundColorAttributeId`.
+    public static i32 backgroundColor() => 40001
+    /// `UIA_FontWeightAttributeId`.
+    public static i32 fontWeight() => 40007
+    /// `UIA_ForegroundColorAttributeId`.
+    public static i32 foregroundColor() => 40008
+    /// `UIA_UnderlineStyleAttributeId`.
+    public static i32 underlineStyle() => 40030
+    /// `TextDecorationLineStyle_None`.
+    public static i32 underlineNone() => 0
+    /// `TextDecorationLineStyle_Single`.
+    public static i32 underlineSingle() => 1
+    /// GDI `FW_NORMAL`.
+    public static i32 normalWeight() => 400
+
+    /// Converts a `PlatformAxStyle` color (`0xRRGGBBAA`) to a Win32 `COLORREF` (`0x00BBGGRR`).
+    public static i32 colorReference(i64 rgba) {
+        let r = (rgba >> 24) & 0xFF
+        let g = (rgba >> 16) & 0xFF
+        let b = (rgba >> 8) & 0xFF
+        return i32(r | (g << 8) | (b << 16))
+    }
+}
+
+/// Maps window-local logical points to Windows screen physical pixels and back.
+public struct UiaScreenTransform {
+    public f64 originX = 0.0
+    public f64 originY = 0.0
+    public f64 scale = 1.0
+
+    public PlatformRect screenRect(PlatformRect local) {
+        let s = scale > 0.0 ? scale : 1.0
+        return PlatformRect {
+            x: originX + local.x * s,
+            y: originY + local.y * s,
+            w: local.w * s,
+            h: local.h * s,
+        }
+    }
+
+    public (f64 x, f64 y) localPoint(f64 x, at f64 y) {
+        let s = scale > 0.0 ? scale : 1.0
+        return (x: (x - originX) / s, y: (y - originY) / s)
+    }
+}
+
+/// A UIA text range: its element key and UTF-16 endpoints `[start, end)` in the whole document.
+public struct UiaTextRange {
+    public i64 key = -1
+    public i64 start = 0
+    public i64 end = 0
+
+    /// Whether the range is degenerate (empty insertion point).
+    public bool isEmpty => start == end
+
+    /// Span length in UTF-16 code units.
+    public i64 length => end > start ? end - start : 0
+
+    /// `ITextRangeProvider::Clone`.
+    public UiaTextRange duplicate() => UiaTextRange { key: key, start: start, end: end }
+
+    /// `ITextRangeProvider::Compare`.
+    public bool matches(UiaTextRange other) => key == other.key && start == other.start && end == other.end
+
+    /// `ITextRangeProvider::CompareEndpoints`: `< 0` if earlier, `0` if equal, `> 0` if later.
+    public i32 compareEndpoints(UiaTextEndpoint endpoint, to UiaTextRange target, as UiaTextEndpoint targetEndpoint) {
+        let a = endpoint == .start ? start : end
+        let b = targetEndpoint == .start ? target.start : target.end
+        return -1 if a < b
+        return 1 if a > b
+        return 0
+    }
+
+    /// `ITextRangeProvider::MoveEndpointByRange`, preserving `start <= end`.
+    public void alignEndpoint(ref this, UiaTextEndpoint endpoint, to UiaTextRange target, as UiaTextEndpoint targetEndpoint) {
+        let pos = targetEndpoint == .start ? target.start : target.end
+        if endpoint == .start {
+            start = pos
+            end = start if start > end
+        } else {
+            end = pos
+            start = end if end < start
+        }
+    }
+}
+
+/// An assistive action or mirror miss produced by UIA text calls, ready to become a `PlatformEvent`.
+public struct UiaTextAsk {
+    public i64 window = 0
+    public string word = ""
+    public i64 key = -1
+    public i64 start = 0
+    public i64 length = 0
+
+    public PlatformEvent platformEvent() => PlatformEvent {
+        kind: .ax,
+        key: word,
+        source: key,
+        x: f64(start),
+        y: f64(length),
+    }
+}
+
+/// Stateless UIA text operations over a `PlatformAxText` mirror.
+public struct UiaTextOps {
+    /// Clamps `unit` to `[0, count]` and snaps a mid-surrogate offset down to the scalar's start.
+    public static i64 clampFloor(ref PlatformAxText mirror, at i64 unit) {
+        let total = mirror.facts.count
+        return 0 if unit <= 0 || total <= 0
+        return total if unit >= total
+        return unit if !mirror.holds(unit, until: unit)
+        let rel = unit - mirror.facts.base
+        let b = mirror.byteAt(rel)
+        return mirror.facts.base + mirror.unitAt(b)
+    }
+
+    /// Clamps `unit` to `[0, count]` and snaps a mid-surrogate offset up to the scalar's end.
+    public static i64 clampCeiling(ref PlatformAxText mirror, at i64 unit) {
+        let total = mirror.facts.count
+        return 0 if unit <= 0 || total <= 0
+        return total if unit >= total
+        return unit if !mirror.holds(unit, until: unit)
+        let rel = unit - mirror.facts.base
+        let b = mirror.byteAt(rel)
+        let floorUnit = mirror.facts.base + mirror.unitAt(b)
+        return floorUnit if floorUnit == unit
+        return floorUnit + 2 if b < mirror.bytes.length && mirror.bytes[b] >= 0xF0
+        return floorUnit + 1
+    }
+
+    /// Clamps and boundary-aligns `range` against `mirror` while preserving emptiness.
+    public static UiaTextRange normalize(ref PlatformAxText mirror, for UiaTextRange range) {
+        let total = mirror.facts.count
+        var s = range.start < 0 ? i64(0) : (range.start > total ? total : range.start)
+        var e = range.end < 0 ? i64(0) : (range.end > total ? total : range.end)
+        e = s if e < s
+        if s == e {
+            let p = UiaTextOps.clampFloor(ref mirror, at: s)
+            return UiaTextRange { key: range.key, start: p, end: p }
+        }
+        let lo = UiaTextOps.clampFloor(ref mirror, at: s)
+        let hi = UiaTextOps.clampCeiling(ref mirror, at: e)
+        return UiaTextRange { key: range.key, start: lo, end: hi < lo ? lo : hi }
+    }
+
+    /// `ITextProvider::get_DocumentRange`.
+    public static UiaTextRange documentRange(ref PlatformAxText mirror) {
+        let total = mirror.facts.count > 0 ? mirror.facts.count : i64(0)
+        return UiaTextRange { key: mirror.key, start: 0, end: total }
+    }
+
+    /// `ITextProvider::GetSelection`.
+    public static List<UiaTextRange> selectionRanges(ref PlatformAxText mirror) uses alloc {
+        var result = List<UiaTextRange>()
+        if mirror.selections.length == 0 {
+            result.append(UiaTextRange { key: mirror.key, start: 0, end: 0 })
+            return result
+        }
+        let n = mirror.selections.length
+        for i in 0..n {
+            let s = mirror.selections[i]
+            result.append(UiaTextOps.normalize(ref mirror, for: UiaTextRange { key: mirror.key, start: s.start, end: s.end }))
+        }
+        return result
+    }
+
+    /// `ITextProvider::GetVisibleRanges`.
+    public static List<UiaTextRange> visibleRanges(ref PlatformAxText mirror) uses alloc {
+        var result = List<UiaTextRange>()
+        let v = mirror.facts.visible
+        result.append(UiaTextOps.normalize(ref mirror, for: UiaTextRange { key: mirror.key, start: v.start, end: v.end }))
+        return result
+    }
+
+    /// `ITextProvider::get_SupportedTextSelection`.
+    public static UiaSupportedSelection supportedSelection(ref PlatformAxText mirror) {
+        return UiaSupportedSelection.multiple if mirror.selections.length > 1
+        return UiaSupportedSelection.single
+    }
+
+    /// `ITextProvider::RangeFromPoint`: degenerate range nearest screen point (`x`, `y`).
+    public static UiaTextRange rangeFromPoint(ref PlatformAxText mirror, at f64 x, by f64 y, through UiaScreenTransform transform) uses alloc {
+        let local = transform.localPoint(x, at: y)
+        let span = mirror.rangeAt(local.x, by: local.y)
+        let p = UiaTextOps.clampFloor(ref mirror, at: span.start)
+        return UiaTextRange { key: mirror.key, start: p, end: p }
+    }
+
+    /// `ITextRangeProvider::ExpandToEnclosingUnit`.
+    public static void expand(ref PlatformAxText mirror, for ref UiaTextRange range, by UiaTextUnit unit) uses alloc {
+        let norm = UiaTextOps.normalize(ref mirror, for: range)
+        let kind = UiaTextUnits.resolve(unit)
+        let total = mirror.facts.count
+        if kind == .document {
+            range.start = 0
+            range.end = total
+            return
+        }
+        if total <= 0 {
+            range.start = 0
+            range.end = 0
+            return
+        }
+        let span = UiaTextOps.enclosingSpan(ref mirror, at: norm.start, by: kind)
+        range.start = span.start
+        range.end = span.end
+    }
+
+    /// `ITextRangeProvider::MoveEndpointByUnit`: moves one endpoint by `count` units, preserving `start <= end`.
+    public static i32 shiftEndpoint(ref PlatformAxText mirror, for ref UiaTextRange range, at UiaTextEndpoint endpoint, by UiaTextUnit unit, to i32 count) uses alloc {
+        let norm = UiaTextOps.normalize(ref mirror, for: range)
+        range.start = norm.start
+        range.end = norm.end
+        return 0 if count == 0
+        let kind = UiaTextUnits.resolve(unit)
+        var pos = endpoint == .start ? range.start : range.end
+        var i32 moved = 0
+        if count > 0 {
+            let total = mirror.facts.count
+            while moved < count && pos < total {
+                let next = UiaTextOps.nextBoundaryUnit(ref mirror, from: pos, by: kind)
+                break if next <= pos
+                pos = next
+                moved += 1
+            }
+        } else {
+            let steps = -count
+            while moved < steps && pos > 0 {
+                let prev = UiaTextOps.previousBoundaryUnit(ref mirror, from: pos, by: kind)
+                break if prev >= pos
+                pos = prev
+                moved += 1
+            }
+            moved = -moved
+        }
+        if endpoint == .start {
+            range.start = pos
+            range.end = pos if range.start > range.end
+        } else {
+            range.end = pos
+            range.start = pos if range.end < range.start
+        }
+        return moved
+    }
+
+    /// `ITextRangeProvider::Move`: moves a degenerate range by `count` units, or a non-degenerate range across
+    /// enclosing units (collapsing to the unit start, stepping by `count`, and expanding by one unit). Leaves the
+    /// range untouched when `0` units can be moved.
+    public static i32 shift(ref PlatformAxText mirror, for ref UiaTextRange range, by UiaTextUnit unit, to i32 count) uses alloc {
+        let norm = UiaTextOps.normalize(ref mirror, for: range)
+        return 0 if count == 0
+        let kind = UiaTextUnits.resolve(unit)
+        let total = mirror.facts.count
+        if norm.isEmpty {
+            var pos = norm.start
+            var i32 moved = 0
+            if count > 0 {
+                while moved < count && pos < total {
+                    let next = UiaTextOps.nextBoundaryUnit(ref mirror, from: pos, by: kind)
+                    break if next <= pos
+                    pos = next
+                    moved += 1
+                }
+            } else {
+                let steps = -count
+                while moved < steps && pos > 0 {
+                    let prev = UiaTextOps.previousBoundaryUnit(ref mirror, from: pos, by: kind)
+                    break if prev >= pos
+                    pos = prev
+                    moved += 1
+                }
+                moved = -moved
+            }
+            if moved != 0 {
+                range.start = pos
+                range.end = pos
+            }
+            return moved
+        }
+        // Non-degenerate: normalize to the enclosing unit's start, step, then expand to one unit.
+        return 0 if kind == .document || total <= 0
+        var anchor = UiaTextOps.enclosingSpan(ref mirror, at: norm.start, by: kind).start
+        var i32 moved = 0
+        if count > 0 {
+            while moved < count {
+                let next = UiaTextOps.nextBoundaryUnit(ref mirror, from: anchor, by: kind)
+                // Stop before EOF when there is no unit starting there.
+                break if next <= anchor || next >= total
+                anchor = next
+                moved += 1
+            }
+        } else {
+            let steps = -count
+            while moved < steps && anchor > 0 {
+                let prev = UiaTextOps.previousBoundaryUnit(ref mirror, from: anchor, by: kind)
+                break if prev >= anchor
+                anchor = prev
+                moved += 1
+            }
+            moved = -moved
+        }
+        return 0 if moved == 0
+        let span = UiaTextOps.enclosingSpan(ref mirror, at: anchor, by: kind)
+        range.start = span.start
+        range.end = span.end
+        return moved
+    }
+
+    /// `ITextRangeProvider::GetText` as UTF-16 code units, honoring `limit` (`< 0` for unlimited) without splitting
+    /// surrogate pairs.
+    public static List<u16> readUnits(ref PlatformAxText mirror, for UiaTextRange range, to i32 limit = -1) uses alloc {
+        var made = List<u16>()
+        return made if limit == 0
+        let norm = UiaTextOps.normalize(ref mirror, for: range)
+        return made if norm.isEmpty
+        var end = norm.end
+        if limit > 0 {
+            let capped = norm.start + i64(limit)
+            if capped < end {
+                end = UiaTextOps.clampFloor(ref mirror, at: capped)
+            }
+        }
+        return made if end <= norm.start
+        mirror.appendUnits(from: norm.start, by: end - norm.start, to: ref made)
+        return made
+    }
+
+    /// `ITextRangeProvider::GetText` as a UTF-8 `string`, honoring `limit` (`< 0` for unlimited) without splitting
+    /// surrogate pairs.
+    public static string readText(ref PlatformAxText mirror, for UiaTextRange range, to i32 limit = -1) uses alloc {
+        let units = UiaTextOps.readUnits(ref mirror, for: range, to: limit)
+        return "" if units.length == 0
+        return UiaTextOps.decodeUtf16(units.span)
+    }
+
+    /// `ITextRangeProvider::GetBoundingRectangles`: one screen rectangle per line spanned by `range`, or the caret box
+    /// for a degenerate range when visible.
+    public static List<PlatformRect> boundingRectangles(ref PlatformAxText mirror, for UiaTextRange range, by UiaScreenTransform transform) uses alloc {
+        var result = List<PlatformRect>()
+        let norm = UiaTextOps.normalize(ref mirror, for: range)
+        if norm.isEmpty {
+            if mirror.facts.caret.h > 0.0 && mirror.facts.primary >= 0 && mirror.facts.primary < mirror.selections.length {
+                let p = mirror.selections[mirror.facts.primary]
+                if p.start == p.end && p.start == norm.start {
+                    result.append(transform.screenRect(mirror.facts.caret))
+                    return result
+                }
+            }
+            return result if mirror.rects.length == 0
+            let box = mirror.bounds(from: norm.start, by: 0)
+            if box.h > 0.0 {
+                result.append(transform.screenRect(PlatformRect { x: box.x, y: box.y, w: 0.0, h: box.h }))
+            }
+            return result
+        }
+        return result if mirror.rects.length == 0
+        let first = mirror.lineFor(norm.start)
+        let last = mirror.lineFor(norm.end - 1)
+        for line in first..=last {
+            let ls = mirror.rangeOfLine(line)
+            let segStart = norm.start > ls.start ? norm.start : ls.start
+            let segEnd = norm.end < ls.end ? norm.end : ls.end
+            let segLen = segEnd > segStart ? segEnd - segStart : i64(0)
+            let box = mirror.bounds(from: segStart, by: segLen)
+            if box.h > 0.0 {
+                result.append(transform.screenRect(box))
+            }
+        }
+        if result.length == 0 {
+            let fallback = mirror.bounds(from: norm.start, by: norm.end - norm.start)
+            if fallback.h > 0.0 {
+                result.append(transform.screenRect(fallback))
+            }
+        }
+        return result
+    }
+
+    /// `ITextRangeProvider::GetAttributeValue` (R48: foreground/background color, underline, weight).
+    public static UiaAttributeValue attributeValue(ref PlatformAxText mirror, for UiaTextRange range, at i32 attributeId) uses alloc {
+        if attributeId == UiaAttributeIds.fontWeight() {
+            return UiaAttributeValue { kind: .integer, number: UiaAttributeIds.normalWeight() }
+        }
+        let isForeground = attributeId == UiaAttributeIds.foregroundColor()
+        let isBackground = attributeId == UiaAttributeIds.backgroundColor()
+        let isUnderline = attributeId == UiaAttributeIds.underlineStyle()
+        return UiaAttributeValue {} if !(isForeground || isBackground || isUnderline)
+
+        let norm = UiaTextOps.normalize(ref mirror, for: range)
+        let queryStart = norm.start
+        var queryLength = norm.length
+        if queryLength == 0 {
+            // Degenerate range: inspect the character at the caret (or before it at EOF).
+            if mirror.facts.count == 0 {
+                return UiaTextOps.defaultAttribute(ref mirror, for: attributeId)
+            }
+            let at = queryStart < mirror.facts.count ? queryStart : mirror.facts.count - 1
+            if !mirror.holds(at, until: at + 1) {
+                mirror.miss(at, by: 1)
+                return UiaTextOps.defaultAttribute(ref mirror, for: attributeId)
+            }
+            let runs = mirror.stylesIn(from: at, by: 1)
+            return UiaTextOps.defaultAttribute(ref mirror, for: attributeId) if runs.length == 0
+            return UiaTextOps.runAttribute(runs[0], for: attributeId)
+        }
+        if !mirror.holds(queryStart, until: norm.end) {
+            mirror.miss(queryStart, by: queryLength)
+        }
+        let runs = mirror.stylesIn(from: queryStart, by: queryLength)
+        return UiaTextOps.defaultAttribute(ref mirror, for: attributeId) if runs.length == 0
+        let first = UiaTextOps.runAttribute(runs[0], for: attributeId)
+        for i in 1..runs.length {
+            let next = UiaTextOps.runAttribute(runs[i], for: attributeId)
+            if next.kind != first.kind || next.number != first.number {
+                return UiaAttributeValue { kind: .mixed, number: 0 }
+            }
+        }
+        return first
+    }
+
+    // ---- internal boundary helpers ----
+
+    static UiaAttributeValue defaultAttribute(ref PlatformAxText mirror, for i32 attributeId) {
+        if attributeId == UiaAttributeIds.foregroundColor() {
+            return UiaAttributeValue {} if mirror.facts.color < 0
+            return UiaAttributeValue { kind: .integer, number: UiaAttributeIds.colorReference(mirror.facts.color) }
+        }
+        if attributeId == UiaAttributeIds.backgroundColor() {
+            return UiaAttributeValue {} if mirror.facts.fill < 0
+            return UiaAttributeValue { kind: .integer, number: UiaAttributeIds.colorReference(mirror.facts.fill) }
+        }
+        if attributeId == UiaAttributeIds.underlineStyle() {
+            return UiaAttributeValue { kind: .integer, number: UiaAttributeIds.underlineNone() }
+        }
+        return UiaAttributeValue {}
+    }
+
+    static UiaAttributeValue runAttribute(PlatformAxStyle run, for i32 attributeId) {
+        if attributeId == UiaAttributeIds.foregroundColor() {
+            return UiaAttributeValue {} if run.color < 0
+            return UiaAttributeValue { kind: .integer, number: UiaAttributeIds.colorReference(run.color) }
+        }
+        if attributeId == UiaAttributeIds.backgroundColor() {
+            return UiaAttributeValue {} if run.fill < 0
+            return UiaAttributeValue { kind: .integer, number: UiaAttributeIds.colorReference(run.fill) }
+        }
+        if attributeId == UiaAttributeIds.underlineStyle() {
+            return UiaAttributeValue { kind: .integer, number: run.underline ? UiaAttributeIds.underlineSingle() : UiaAttributeIds.underlineNone() }
+        }
+        return UiaAttributeValue {}
+    }
+
+    static PlatformAxSpan enclosingSpan(ref PlatformAxText mirror, at i64 pos, by UiaTextUnit kind) uses alloc {
+        let total = mirror.facts.count
+        return PlatformAxSpan { start: 0, end: total } if kind == .document
+        if kind == .line {
+            let line = mirror.lineFor(pos)
+            let span = mirror.rangeOfLine(line)
+            return PlatformAxSpan {
+                start: UiaTextOps.clampFloor(ref mirror, at: span.start),
+                end: UiaTextOps.clampCeiling(ref mirror, at: span.end),
+            }
+        }
+        return PlatformAxSpan { start: total, end: total } if pos >= total
+        if !mirror.holds(pos, until: pos + 1) {
+            mirror.miss(pos, by: 1)
+            let end = pos + 1 <= total ? pos + 1 : total
+            return PlatformAxSpan { start: pos, end: end }
+        }
+        let rel = pos - mirror.facts.base
+        let b = mirror.byteAt(rel)
+        let bytes = mirror.bytes.span
+        if kind == .character {
+            let startByte = text.isBoundary(bytes, at: b) ? b : text.previousBoundary(bytes, at: b)
+            let endByte = text.graphemeEnd(bytes, from: startByte)
+            return PlatformAxSpan {
+                start: mirror.facts.base + mirror.unitAt(startByte),
+                end: mirror.facts.base + mirror.unitAt(endByte),
+            }
+        }
+        // Word unit via `kit.ui.text.Words`, aligned to grapheme boundaries.
+        let rawStart = Words.isBoundary(bytes, at: b) ? b : Words.previous(bytes, at: b)
+        let rawEnd = Words.next(bytes, at: rawStart)
+        let startByte = text.isBoundary(bytes, at: rawStart) ? rawStart : text.previousBoundary(bytes, at: rawStart)
+        let endByte = text.isBoundary(bytes, at: rawEnd) ? rawEnd : text.nextBoundary(bytes, at: rawEnd)
+        return PlatformAxSpan {
+            start: mirror.facts.base + mirror.unitAt(startByte),
+            end: mirror.facts.base + mirror.unitAt(endByte),
+        }
+    }
+
+    static i64 nextBoundaryUnit(ref PlatformAxText mirror, from i64 pos, by UiaTextUnit kind) uses alloc {
+        let total = mirror.facts.count
+        return total if pos >= total
+        return total if kind == .document
+        if kind == .line {
+            let line = mirror.lineFor(pos)
+            let span = mirror.rangeOfLine(line)
+            if span.end > pos {
+                return UiaTextOps.clampCeiling(ref mirror, at: span.end)
+            }
+            let nextSpan = mirror.rangeOfLine(line + 1)
+            if nextSpan.end > pos {
+                return UiaTextOps.clampCeiling(ref mirror, at: nextSpan.end)
+            }
+            return total
+        }
+        if !mirror.holds(pos, until: pos + 1) {
+            mirror.miss(pos, by: 1)
+            return pos + 1 <= total ? pos + 1 : total
+        }
+        let rel = pos - mirror.facts.base
+        let b = mirror.byteAt(rel)
+        if b >= mirror.bytes.length {
+            mirror.miss(pos, by: 1) if pos < total
+            return pos + 1 <= total ? pos + 1 : total
+        }
+        let bytes = mirror.bytes.span
+        if kind == .character {
+            let nb = text.nextBoundary(bytes, at: b)
+            return mirror.facts.base + mirror.unitAt(nb)
+        }
+        // Word unit via `kit.ui.text.Words`.
+        var nb = Words.next(bytes, at: b)
+        nb = text.nextBoundary(bytes, at: nb) if !text.isBoundary(bytes, at: nb)
+        return mirror.facts.base + mirror.unitAt(nb)
+    }
+
+    static i64 previousBoundaryUnit(ref PlatformAxText mirror, from i64 pos, by UiaTextUnit kind) uses alloc {
+        return 0 if pos <= 0
+        return 0 if kind == .document
+        if kind == .line {
+            let line = mirror.lineFor(pos)
+            let span = mirror.rangeOfLine(line)
+            if span.start < pos {
+                return UiaTextOps.clampFloor(ref mirror, at: span.start)
+            }
+            if line > 0 {
+                let prevSpan = mirror.rangeOfLine(line - 1)
+                return UiaTextOps.clampFloor(ref mirror, at: prevSpan.start)
+            }
+            return 0
+        }
+        if !mirror.holds(pos - 1, until: pos) {
+            mirror.miss(pos - 1, by: 1)
+            return pos - 1
+        }
+        let rel = pos - mirror.facts.base
+        let b = mirror.byteAt(rel)
+        let floorUnit = mirror.facts.base + mirror.unitAt(b)
+        if b == 0 && floorUnit >= pos {
+            mirror.miss(pos - 1, by: 1) if pos > 0
+            return pos - 1
+        }
+        let bytes = mirror.bytes.span
+        if kind == .character {
+            return floorUnit if floorUnit < pos && text.isBoundary(bytes, at: b)
+            let pb = text.previousBoundary(bytes, at: b)
+            return mirror.facts.base + mirror.unitAt(pb)
+        }
+        // Word unit via `kit.ui.text.Words`.
+        return floorUnit if floorUnit < pos && Words.isBoundary(bytes, at: b) && text.isBoundary(bytes, at: b)
+        var pb = Words.previous(bytes, at: b)
+        pb = text.previousBoundary(bytes, at: pb) if !text.isBoundary(bytes, at: pb)
+        return mirror.facts.base + mirror.unitAt(pb)
+    }
+
+    static string decodeUtf16(ReadOnlySpan<u16> units) uses alloc {
+        var bytes = List<u8>()
+        var i64 i = 0
+        while i < units.length {
+            var c = i64(units[i])
+            if c >= 0xD800 && c < 0xDC00 && i + 1 < units.length && units[i + 1] >= 0xDC00 && units[i + 1] < 0xE000 {
+                c = 0x10000 + ((c - 0xD800) << 10) + i64(units[i + 1]) - 0xDC00
+                i += 1
+            } else if c >= 0xD800 && c < 0xE000 {
+                c = 0xFFFD
+            }
+            if c < 0x80 {
+                bytes.append(u8(c))
+            } else if c < 0x800 {
+                bytes.append(u8(0xC0 | (c >> 6)))
+                bytes.append(u8(0x80 | (c & 63)))
+            } else if c < 0x10000 {
+                bytes.append(u8(0xE0 | (c >> 12)))
+                bytes.append(u8(0x80 | ((c >> 6) & 63)))
+                bytes.append(u8(0x80 | (c & 63)))
+            } else {
+                bytes.append(u8(0xF0 | (c >> 18)))
+                bytes.append(u8(0x80 | ((c >> 12) & 63)))
+                bytes.append(u8(0x80 | ((c >> 6) & 63)))
+                bytes.append(u8(0x80 | (c & 63)))
+            }
+            i += 1
+        }
+        return Utf8.tryDecode(bytes.span) ?? ""
+    }
+}
+
+/// One element's UIA text mirror, scoped to a window handle.
+struct UiaTextEntry {
+    i64 window
+    PlatformAxText text
+}
+
+/// Callback-safe interface for `UiaTextStore` so Windows COM callbacks reach the store through `Callbacks`.
+interface IUiaTextStore {
+    UiaTextRange documentRange(ref this, i64 key, for i64 window) uses alloc
+    List<UiaTextRange> selectionRanges(ref this, i64 key, for i64 window) uses alloc
+    List<UiaTextRange> visibleRanges(ref this, i64 key, for i64 window) uses alloc
+    UiaSupportedSelection supportedSelection(ref this, i64 key, for i64 window)
+    UiaTextRange rangeFromPoint(ref this, i64 key, at f64 x, by f64 y, through UiaScreenTransform transform, for i64 window) uses alloc
+    UiaTextRange expandRange(ref this, UiaTextRange range, by UiaTextUnit unit, for i64 window) uses alloc
+    (UiaTextRange range, i32 moved) shiftRange(ref this, UiaTextRange range, by UiaTextUnit unit, to i32 count, for i64 window) uses alloc
+    (UiaTextRange range, i32 moved) shiftEndpointRange(ref this, UiaTextRange range, at UiaTextEndpoint endpoint, by UiaTextUnit unit, to i32 count, for i64 window) uses alloc
+    List<u16> readUnits(ref this, UiaTextRange range, to i32 limit, for i64 window) uses alloc
+    List<PlatformRect> boundingRectangles(ref this, UiaTextRange range, by UiaScreenTransform transform, for i64 window) uses alloc
+    UiaAttributeValue attributeValue(ref this, UiaTextRange range, at i32 attributeId, for i64 window) uses alloc
+    void pickRange(ref this, UiaTextRange range, for i64 window) uses alloc
+    void scrollRange(ref this, UiaTextRange range, for i64 window) uses alloc
+}
+
+/// Registry of `PlatformAxText` mirrors and small-field fallbacks backing UIA `ITextProvider` / `ITextRangeProvider`.
+public struct UiaTextStore : IUiaTextStore {
+    List<UiaTextEntry> entries = List<UiaTextEntry>()
+    List<UiaTextAsk> asks = List<UiaTextAsk>()
+
+    /// Number of stored text providers.
+    public i64 count => entries.length
+
+    /// Whether any ask or mirror miss is waiting to be drained.
+    public bool hasAsks {
+        return true if asks.length > 0
+        for i in 0..entries.length {
+            return true if entries[i].text.hasMisses
+        }
+        return false
+    }
+
+    i64 find(i64 key, for i64 window) {
+        for i in 0..entries.length {
+            return i if entries[i].window == window && entries[i].text.key == key
+        }
+        return -1
+    }
+
+    i64 ensureEntry(ref this, i64 key, for i64 window) uses alloc {
+        let idx = find(key, for: window)
+        if idx < 0 && key >= 0 {
+            queueMiss(window, for: key, at: 0, by: 0)
+        }
+        return idx
+    }
+
+    void queueMiss(ref this, i64 window, for i64 key, at i64 start, by i64 length) uses alloc {
+        for a in asks {
+            return if a.window == window && a.key == key && a.word == "miss" && a.start == start && a.length == length
+        }
+        asks.append(UiaTextAsk { window: window, word: "miss", key: key, start: start, length: length })
+    }
+
+    /// Applies a `Platform.publishText` update for a mirrored text view.
+    public void applyUpdate(ref this, ref PlatformAxTextUpdate update, for i64 window = 0) uses alloc {
+        let idx = find(update.key, for: window)
+        if update.gone {
+            entries.remove(from: idx, until: idx + 1) if idx >= 0
+            return
+        }
+        if idx >= 0 {
+            entries[idx].text.apply(ref update)
+            return
+        }
+        var made = PlatformAxText {}
+        made.apply(ref update)
+        entries.append(UiaTextEntry { window: window, text: move made })
+    }
+
+    /// Populates a text provider for a small field without a mirror, answering from `value` and `selection` (R48).
+    public void applyField(ref this, i64 key, as string value, at PlatformAxSpan selection, by PlatformRect frame, for i64 window = 0) uses alloc {
+        var u = PlatformAxTextUpdate { key: key, whole: true }
+        u.bytes.appendAll(value.bytes)
+        let total = PlatformAxText.unitsIn(value.bytes)
+        let sStart = selection.start < 0 ? i64(0) : (selection.start > total ? total : selection.start)
+        let sEnd = selection.end < sStart ? sStart : (selection.end > total ? total : selection.end)
+        u.facts = PlatformAxTextFacts {
+            count: total,
+            base: 0,
+            baseLine: 0,
+            lastLine: 0,
+            headStart: 0,
+            tailEnd: total,
+            insertionLine: 0,
+            visible: PlatformAxSpan { start: 0, end: total },
+            primary: 0,
+            rectRow: 0,
+            rowHeight: frame.h > 0.0 ? frame.h : 16.0,
+        }
+        u.selections.append(PlatformAxSpan { start: sStart, end: sEnd })
+        if frame.h > 0.0 {
+            u.rects.append(frame)
+        }
+        applyUpdate(ref u, for: window)
+    }
+
+    /// Drops entries and asks for `window` whose keys are not in `keys`.
+    public void prune(ref this, i64 window, by ReadOnlySpan<i64> keys) uses alloc {
+        var a = asks.length - 1
+        while a >= 0 {
+            if asks[a].window == window {
+                var alive = false
+                for k in keys {
+                    alive = alive || k == asks[a].key
+                }
+                asks.remove(from: a, until: a + 1) if !alive
+            }
+            a -= 1
+        }
+        var i = entries.length - 1
+        while i >= 0 {
+            if entries[i].window == window {
+                var alive = false
+                for k in keys {
+                    alive = alive || k == entries[i].text.key
+                }
+                entries.remove(from: i, until: i + 1) if !alive
+            }
+            i -= 1
+        }
+    }
+
+    public UiaTextRange documentRange(ref this, i64 key, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(key, for: window)
+        return UiaTextRange { key: key, start: 0, end: 0 } if idx < 0
+        return UiaTextOps.documentRange(ref entries[idx].text)
+    }
+
+    public List<UiaTextRange> selectionRanges(ref this, i64 key, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(key, for: window)
+        if idx < 0 {
+            var empty = List<UiaTextRange>()
+            empty.append(UiaTextRange { key: key, start: 0, end: 0 })
+            return empty
+        }
+        return UiaTextOps.selectionRanges(ref entries[idx].text)
+    }
+
+    public List<UiaTextRange> visibleRanges(ref this, i64 key, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(key, for: window)
+        if idx < 0 {
+            var empty = List<UiaTextRange>()
+            empty.append(UiaTextRange { key: key, start: 0, end: 0 })
+            return empty
+        }
+        return UiaTextOps.visibleRanges(ref entries[idx].text)
+    }
+
+    public UiaSupportedSelection supportedSelection(ref this, i64 key, for i64 window = 0) {
+        let idx = find(key, for: window)
+        return UiaSupportedSelection.none if idx < 0
+        return UiaTextOps.supportedSelection(ref entries[idx].text)
+    }
+
+    public UiaTextRange rangeFromPoint(ref this, i64 key, at f64 x, by f64 y, through UiaScreenTransform transform, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(key, for: window)
+        return UiaTextRange { key: key, start: 0, end: 0 } if idx < 0
+        return UiaTextOps.rangeFromPoint(ref entries[idx].text, at: x, by: y, through: transform)
+    }
+
+    public void expand(ref this, ref UiaTextRange range, by UiaTextUnit unit, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(range.key, for: window)
+        return if idx < 0
+        UiaTextOps.expand(ref entries[idx].text, for: ref range, by: unit)
+    }
+
+    public i32 shift(ref this, ref UiaTextRange range, by UiaTextUnit unit, to i32 count, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(range.key, for: window)
+        return 0 if idx < 0
+        return UiaTextOps.shift(ref entries[idx].text, for: ref range, by: unit, to: count)
+    }
+
+    public i32 shiftEndpoint(ref this, ref UiaTextRange range, at UiaTextEndpoint endpoint, by UiaTextUnit unit, to i32 count, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(range.key, for: window)
+        return 0 if idx < 0
+        return UiaTextOps.shiftEndpoint(ref entries[idx].text, for: ref range, at: endpoint, by: unit, to: count)
+    }
+
+    UiaTextRange expandRange(ref this, UiaTextRange range, by UiaTextUnit unit, for i64 window) uses alloc {
+        var r = range
+        expand(ref r, by: unit, for: window)
+        return r
+    }
+
+    (UiaTextRange range, i32 moved) shiftRange(ref this, UiaTextRange range, by UiaTextUnit unit, to i32 count, for i64 window) uses alloc {
+        var r = range
+        let m = shift(ref r, by: unit, to: count, for: window)
+        return (range: r, moved: m)
+    }
+
+    (UiaTextRange range, i32 moved) shiftEndpointRange(ref this, UiaTextRange range, at UiaTextEndpoint endpoint, by UiaTextUnit unit, to i32 count, for i64 window) uses alloc {
+        var r = range
+        let m = shiftEndpoint(ref r, at: endpoint, by: unit, to: count, for: window)
+        return (range: r, moved: m)
+    }
+
+    public List<u16> readUnits(ref this, UiaTextRange range, to i32 limit = -1, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(range.key, for: window)
+        return List<u16>() if idx < 0
+        return UiaTextOps.readUnits(ref entries[idx].text, for: range, to: limit)
+    }
+
+    public string readText(ref this, UiaTextRange range, to i32 limit = -1, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(range.key, for: window)
+        return "" if idx < 0
+        return UiaTextOps.readText(ref entries[idx].text, for: range, to: limit)
+    }
+
+    public List<PlatformRect> boundingRectangles(ref this, UiaTextRange range, by UiaScreenTransform transform, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(range.key, for: window)
+        return List<PlatformRect>() if idx < 0
+        return UiaTextOps.boundingRectangles(ref entries[idx].text, for: range, by: transform)
+    }
+
+    public UiaAttributeValue attributeValue(ref this, UiaTextRange range, at i32 attributeId, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(range.key, for: window)
+        return UiaAttributeValue {} if idx < 0
+        return UiaTextOps.attributeValue(ref entries[idx].text, for: range, at: attributeId)
+    }
+
+    /// `ITextRangeProvider::Select`: queues an `ax range` ask for the host pump (R48, R49).
+    public void pickRange(ref this, UiaTextRange range, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(range.key, for: window)
+        if idx < 0 {
+            return
+        }
+        let norm = UiaTextOps.normalize(ref entries[idx].text, for: range)
+        asks.append(UiaTextAsk {
+            window: window,
+            word: "range",
+            key: norm.key,
+            start: norm.start,
+            length: norm.length,
+        })
+    }
+
+    /// `ITextRangeProvider::ScrollIntoView`: queues an `ax show` ask for the host pump (R49).
+    public void scrollRange(ref this, UiaTextRange range, for i64 window = 0) uses alloc {
+        let idx = ensureEntry(range.key, for: window)
+        return if idx < 0
+        let norm = UiaTextOps.normalize(ref entries[idx].text, for: range)
+        asks.append(UiaTextAsk {
+            window: window,
+            word: "show",
+            key: norm.key,
+            start: norm.start,
+            length: norm.length,
+        })
+    }
+
+    /// Drains the oldest ask or mirror miss for `window`; null when none.
+    public UiaTextAsk? takeAsk(ref this, i64 window = 0) uses alloc {
+        // Pull any misses accumulated on mirrors for this window into `asks`.
+        for i in 0..entries.length {
+            continue if entries[i].window != window || !entries[i].text.hasMisses
+            let key = entries[i].text.key
+            let misses = entries[i].text.takeMisses()
+            for m in misses {
+                queueMiss(window, for: key, at: m.start, by: m.end - m.start)
+            }
+        }
+        for i in 0..asks.length {
+            continue if asks[i].window != window
+            let got = asks[i]
+            asks.remove(from: i, until: i + 1)
+            return got
+        }
+        return null
+    }
+}
+
+// ---- Windows COM / UIA bindings (self-contained) ----
+
+/// guiddef.h `GUID`.
+@cLayout
+struct WinAxTextGuid {
+    u32 a
+    u16 b
+    u16 c
+    u8[8] d
+}
+
+/// uiautomationcore.h `UiaPoint`.
+@cLayout
+struct WinAxUiaPoint {
+    f64 x
+    f64 y
+}
+
+/// oaidl.h `SAFEARRAYBOUND`.
+@cLayout
+struct WinAxSafeArrayBound {
+    u32 elements
+    i32 lowerBound
+}
+
+/// oaidl.h `VARIANT` (x64, 24 bytes).
+@cLayout
+struct WinAxVariant {
+    u16 vt
+    u16 reserved1
+    u16 reserved2
+    u16 reserved3
+    i64 payload1
+    i64 payload2
+}
+
+/// uiautomationcore.h `ITextProviderVtbl` (9 slots).
+@cLayout
+struct WinTextProviderVtbl {
+    (c_void*, WinAxTextGuid*, i64*) -> i32 queryInterface
+    (c_void*) -> u32 addRef
+    (c_void*) -> u32 release
+    (c_void*, i64*) -> i32 uses alloc getSelection
+    (c_void*, i64*) -> i32 uses alloc getVisibleRanges
+    (c_void*, c_void*?, i64*) -> i32 rangeFromChild
+    (c_void*, WinAxUiaPoint, i64*) -> i32 uses alloc rangeFromPoint
+    (c_void*, i64*) -> i32 uses alloc getDocumentRange
+    (c_void*, i32*) -> i32 getSupportedTextSelection
+}
+
+/// uiautomationcore.h `ITextRangeProviderVtbl` (21 slots).
+@cLayout
+struct WinTextRangeProviderVtbl {
+    (c_void*, WinAxTextGuid*, i64*) -> i32 queryInterface
+    (c_void*) -> u32 addRef
+    (c_void*) -> u32 release
+    (c_void*, i64*) -> i32 duplicateRange
+    (c_void*, c_void*?, i32*) -> i32 compareRange
+    (c_void*, i32, c_void*?, i32, i32*) -> i32 compareEndpoints
+    (c_void*, i32) -> i32 uses alloc expandToEnclosingUnit
+    (c_void*, i32, WinAxVariant, i32, i64*) -> i32 findAttribute
+    (c_void*, c_void*?, i32, i32, i64*) -> i32 findText
+    (c_void*, i32, WinAxVariant*) -> i32 uses alloc getAttributeValue
+    (c_void*, i64*) -> i32 uses alloc getBoundingRectangles
+    (c_void*, i64*) -> i32 getEnclosingElement
+    (c_void*, i32, i64*) -> i32 uses alloc getText
+    (c_void*, i32, i32, i32*) -> i32 uses alloc shiftRange
+    (c_void*, i32, i32, i32, i32*) -> i32 uses alloc shiftEndpointByUnit
+    (c_void*, i32, c_void*?, i32) -> i32 alignEndpointByRange
+    (c_void*) -> i32 uses alloc pickRange
+    (c_void*) -> i32 uses alloc addToSelection
+    (c_void*) -> i32 removeFromSelection
+    (c_void*, i32) -> i32 uses alloc scrollIntoView
+    (c_void*, i64*) -> i32 getChildren
+}
+
+/// Counted COM block for `ITextProvider`; `table` points at inline `vtbl`.
+@cLayout
+struct WinTextProviderBlock {
+    WinTextProviderVtbl* table
+    WinTextProviderVtbl vtbl
+    i32 refs
+    i32 pad
+    i64 storeKey
+    i64 window
+    i64 nodeKey
+    f64 originX
+    f64 originY
+    f64 scale
+}
+
+/// Counted COM block for `ITextRangeProvider` (R48: key and two offsets); `table` points at inline `vtbl`.
+@cLayout
+struct WinTextRangeBlock {
+    WinTextRangeProviderVtbl* table
+    WinTextRangeProviderVtbl vtbl
+    i32 refs
+    i32 pad
+    i64 storeKey
+    i64 window
+    i64 nodeKey
+    i64 start
+    i64 end
+    f64 originX
+    f64 originY
+    f64 scale
+}
+
+comptime if Target.os is .windows {
+    @link("oleaut32")
+    extern c {
+        @cName("SysAllocStringLen") c_void*? winAxSysAllocStringLen(u16*? chars, u32 count)
+        @cName("SafeArrayCreate") c_void*? winAxSafeArrayCreate(c_ushort vt, u32 dims, WinAxSafeArrayBound* bounds)
+        @cName("SafeArrayPutElement") i32 winAxSafeArrayPutElement(c_void* sa, i32* index, c_void* value)
+        @cName("SafeArrayAccessData") i32 winAxSafeArrayAccessData(c_void* sa, i64* data)
+        @cName("SafeArrayUnaccessData") i32 winAxSafeArrayUnaccessData(c_void* sa)
+    }
+
+    @link("uiautomationcore")
+    extern c {
+        @cName("UiaGetReservedMixedAttributeValue") i32 winAxReservedMixed(i64* value)
+        @cName("UiaGetReservedNotSupportedValue") i32 winAxReservedNotSupported(i64* value)
+    }
+
+    extern c {
+        @cName("calloc") c_void*? winAxCalloc(c_size count, c_size size)
+        @cName("free") void winAxFree(c_void* block)
+    }
+}
+
+const i32 hrOk = 0
+const i32 hrNoInterface = -2147467262
+const i32 hrInvalidArg = -2147024809
+const i32 hrOutOfMemory = -2147024882
+
+const u16 vtEmpty = 0
+const u16 vtI4 = 3
+const u16 vtR8 = 5
+const u16 vtUnknown = 13
+
+bool guidMatchesUnknown(WinAxTextGuid g) {
+    return g.a == 0 && g.b == 0 && g.c == 0 && g.d[0] == 0xC0 && g.d[1] == 0 && g.d[2] == 0 && g.d[3] == 0 && g.d[4] == 0 && g.d[5] == 0 && g.d[6] == 0 && g.d[7] == 0x46
+}
+
+bool guidMatchesTextProvider(WinAxTextGuid g) {
+    // IID_ITextProvider: {3589c92c-63f3-4367-99bb-ada653b77cf2}
+    return g.a == 0x3589c92c && g.b == 0x63f3 && g.c == 0x4367 && g.d[0] == 0x99 && g.d[1] == 0xbb && g.d[2] == 0xad && g.d[3] == 0xa6 && g.d[4] == 0x53 && g.d[5] == 0xb7 && g.d[6] == 0x7c && g.d[7] == 0xf2
+}
+
+bool guidMatchesTextRangeProvider(WinAxTextGuid g) {
+    // IID_ITextRangeProvider: {5347ad7b-c355-46f8-aff5-909033582f63}
+    return g.a == 0x5347ad7b && g.b == 0xc355 && g.c == 0x46f8 && g.d[0] == 0xaf && g.d[1] == 0xf5 && g.d[2] == 0x90 && g.d[3] == 0x90 && g.d[4] == 0x33 && g.d[5] == 0x58 && g.d[6] == 0x2f && g.d[7] == 0x63
+}
+
+i64 winAllocRangeBlock(i64 storeKey, for i64 window, at UiaTextRange range, by UiaScreenTransform transform) {
+    comptime if Target.os is .windows {
+        unsafe because "allocates a zeroed COM block whose table points to its inline vtbl" {
+            // WinTextRangeBlock: 8 + 168 (21 vtbl slots) + 8 + 40 + 24 = 248 bytes on x64.
+            let mem = winAxCalloc(c_size(1), c_size(248)) ?? return 0
+            let block = bitcast<WinTextRangeBlock*>(mem)
+            let vtblAddress = bitcast<i64>(mem) + 8
+            block.value = WinTextRangeBlock {
+                table: bitcast<WinTextRangeProviderVtbl*>(vtblAddress),
+                vtbl: WinTextRangeProviderVtbl {
+                    queryInterface: winRangeQueryInterface,
+                    addRef: winRangeAddRef,
+                    release: winRangeRelease,
+                    duplicateRange: winRangeClone,
+                    compareRange: winRangeCompare,
+                    compareEndpoints: winRangeCompareEndpoints,
+                    expandToEnclosingUnit: winRangeExpand,
+                    findAttribute: winRangeFindAttribute,
+                    findText: winRangeFindText,
+                    getAttributeValue: winRangeGetAttributeValue,
+                    getBoundingRectangles: winRangeGetBoundingRectangles,
+                    getEnclosingElement: winRangeGetEnclosingElement,
+                    getText: winRangeGetText,
+                    shiftRange: winRangeMove,
+                    shiftEndpointByUnit: winRangeMoveEndpointByUnit,
+                    alignEndpointByRange: winRangeMoveEndpointByRange,
+                    pickRange: winRangeSelect,
+                    addToSelection: winRangeAddToSelection,
+                    removeFromSelection: winRangeRemoveFromSelection,
+                    scrollIntoView: winRangeScrollIntoView,
+                    getChildren: winRangeGetChildren,
+                },
+                refs: 1,
+                pad: 0,
+                storeKey: storeKey,
+                window: window,
+                nodeKey: range.key,
+                start: range.start,
+                end: range.end,
+                originX: transform.originX,
+                originY: transform.originY,
+                scale: transform.scale,
+            }
+            return bitcast<i64>(mem)
+        }
+    } else {
+        return 0
+    }
+}
+
+i64 winAllocProviderBlock(i64 storeKey, for i64 window, at i64 key, by UiaScreenTransform transform) {
+    comptime if Target.os is .windows {
+        unsafe because "allocates a zeroed COM block whose table points to its inline vtbl" {
+            // WinTextProviderBlock: 8 + 72 (9 vtbl slots) + 8 + 24 + 24 = 136 bytes on x64.
+            let mem = winAxCalloc(c_size(1), c_size(136)) ?? return 0
+            let block = bitcast<WinTextProviderBlock*>(mem)
+            let vtblAddress = bitcast<i64>(mem) + 8
+            block.value = WinTextProviderBlock {
+                table: bitcast<WinTextProviderVtbl*>(vtblAddress),
+                vtbl: WinTextProviderVtbl {
+                    queryInterface: winProviderQueryInterface,
+                    addRef: winProviderAddRef,
+                    release: winProviderRelease,
+                    getSelection: winProviderGetSelection,
+                    getVisibleRanges: winProviderGetVisibleRanges,
+                    rangeFromChild: winProviderRangeFromChild,
+                    rangeFromPoint: winProviderRangeFromPoint,
+                    getDocumentRange: winProviderGetDocumentRange,
+                    getSupportedTextSelection: winProviderGetSupportedTextSelection,
+                },
+                refs: 1,
+                pad: 0,
+                storeKey: storeKey,
+                window: window,
+                nodeKey: key,
+                originX: transform.originX,
+                originY: transform.originY,
+                scale: transform.scale,
+            }
+            return bitcast<i64>(mem)
+        }
+    } else {
+        return 0
+    }
+}
+
+(i32 hr, i64 array) winPackRangeArray(ReadOnlySpan<UiaTextRange> ranges, for i64 storeKey, at i64 window, by UiaScreenTransform transform) {
+    comptime if Target.os is .windows {
+        unsafe because "allocates a SAFEARRAY of IUnknown* range pointers owned by the caller" {
+            var bound = [WinAxSafeArrayBound { elements: u32(ranges.length), lowerBound: 0 }]
+            let sa = winAxSafeArrayCreate(c_ushort(vtUnknown), 1, bound.mutableSpan().pointer) ?? return (hr: hrOutOfMemory, array: 0)
+            for i in 0..ranges.length {
+                let ptr = winAllocRangeBlock(storeKey, for: window, at: ranges[i], by: transform)
+                if ptr == 0 {
+                    return (hr: hrOutOfMemory, array: bitcast<i64>(sa))
+                }
+                var idx = [i32(i)]
+                let _ = winAxSafeArrayPutElement(sa, idx.mutableSpan().pointer, bitcast<c_void*>(ptr))
+                // SafeArrayPutElement AddRefs the IUnknown*; drop our creation reference.
+                let _ = winRangeRelease(bitcast<c_void*>(ptr))
+            }
+            return (hr: hrOk, array: bitcast<i64>(sa))
+        }
+    } else {
+        return (hr: hrOk, array: 0)
+    }
+}
+
+// ---- ITextProvider callbacks ----
+
+@exportC("lawh_uia_text_provider_qi")
+i32 winProviderQueryInterface(c_void* self, WinAxTextGuid* iid, i64* result) {
+    comptime if Target.os is .windows {
+        unsafe because "COM QueryInterface contract" {
+            let g = iid.value
+            if guidMatchesUnknown(g) || guidMatchesTextProvider(g) {
+                let b = bitcast<WinTextProviderBlock*>(self)
+                b.value.refs += 1
+                result.value = bitcast<i64>(self)
+                return hrOk
+            }
+            result.value = 0
+            return hrNoInterface
+        }
+    } else {
+        return hrNoInterface
+    }
+}
+
+@exportC("lawh_uia_text_provider_addref")
+u32 winProviderAddRef(c_void* self) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a live WinTextProviderBlock" {
+            let b = bitcast<WinTextProviderBlock*>(self)
+            b.value.refs += 1
+            return u32(b.value.refs)
+        }
+    } else {
+        return 0
+    }
+}
+
+@exportC("lawh_uia_text_provider_release")
+u32 winProviderRelease(c_void* self) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a live WinTextProviderBlock freed at count 0" {
+            let b = bitcast<WinTextProviderBlock*>(self)
+            b.value.refs -= 1
+            let left = b.value.refs
+            winAxFree(self) if left <= 0
+            return left > 0 ? u32(left) : u32(0)
+        }
+    } else {
+        return 0
+    }
+}
+
+@exportC("lawh_uia_text_provider_get_selection")
+i32 winProviderGetSelection(c_void* self, i64* result) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "self is WinTextProviderBlock and storeKey is a permanent IUiaTextStore key" {
+            let b = bitcast<WinTextProviderBlock*>(self).value
+            let ranges = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: List<UiaTextRange>(), h => h.selectionRanges(b.nodeKey, for: b.window))
+            let t = UiaScreenTransform { originX: b.originX, originY: b.originY, scale: b.scale }
+            let packed = winPackRangeArray(ranges.span, for: b.storeKey, at: b.window, by: t)
+            result.value = packed.array
+            return packed.hr
+        }
+    } else {
+        return hrOk
+    }
+}
+
+@exportC("lawh_uia_text_provider_get_visible")
+i32 winProviderGetVisibleRanges(c_void* self, i64* result) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "self is WinTextProviderBlock and storeKey is a permanent IUiaTextStore key" {
+            let b = bitcast<WinTextProviderBlock*>(self).value
+            let ranges = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: List<UiaTextRange>(), h => h.visibleRanges(b.nodeKey, for: b.window))
+            let t = UiaScreenTransform { originX: b.originX, originY: b.originY, scale: b.scale }
+            let packed = winPackRangeArray(ranges.span, for: b.storeKey, at: b.window, by: t)
+            result.value = packed.array
+            return packed.hr
+        }
+    } else {
+        return hrOk
+    }
+}
+
+@exportC("lawh_uia_text_provider_range_from_child")
+i32 winProviderRangeFromChild(c_void* self, c_void*? child, i64* result) {
+    comptime if Target.os is .windows {
+        unsafe because "result is one pointer" {
+            result.value = 0
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_provider_range_from_point")
+i32 winProviderRangeFromPoint(c_void* self, WinAxUiaPoint point, i64* result) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "self is WinTextProviderBlock and storeKey is a permanent IUiaTextStore key" {
+            let b = bitcast<WinTextProviderBlock*>(self).value
+            let t = UiaScreenTransform { originX: b.originX, originY: b.originY, scale: b.scale }
+            let empty = UiaTextRange { key: b.nodeKey, start: 0, end: 0 }
+            let r = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: empty, h => h.rangeFromPoint(b.nodeKey, at: point.x, by: point.y, through: t, for: b.window))
+            let ptr = winAllocRangeBlock(b.storeKey, for: b.window, at: r, by: t)
+            result.value = ptr
+            return ptr == 0 ? hrOutOfMemory : hrOk
+        }
+    } else {
+        return hrOk
+    }
+}
+
+@exportC("lawh_uia_text_provider_document_range")
+i32 winProviderGetDocumentRange(c_void* self, i64* result) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "self is WinTextProviderBlock and storeKey is a permanent IUiaTextStore key" {
+            let b = bitcast<WinTextProviderBlock*>(self).value
+            let t = UiaScreenTransform { originX: b.originX, originY: b.originY, scale: b.scale }
+            let empty = UiaTextRange { key: b.nodeKey, start: 0, end: 0 }
+            let r = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: empty, h => h.documentRange(b.nodeKey, for: b.window))
+            let ptr = winAllocRangeBlock(b.storeKey, for: b.window, at: r, by: t)
+            result.value = ptr
+            return ptr == 0 ? hrOutOfMemory : hrOk
+        }
+    } else {
+        return hrOk
+    }
+}
+
+@exportC("lawh_uia_text_provider_supported_selection")
+i32 winProviderGetSupportedTextSelection(c_void* self, i32* result) {
+    comptime if Target.os is .windows {
+        unsafe because "self is WinTextProviderBlock and storeKey is a permanent IUiaTextStore key" {
+            let b = bitcast<WinTextProviderBlock*>(self).value
+            let kind = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: UiaSupportedSelection.none, h => h.supportedSelection(b.nodeKey, for: b.window))
+            result.value = UiaSupportedSelections.code(kind)
+        }
+    }
+    return hrOk
+}
+
+// ---- ITextRangeProvider callbacks ----
+
+@exportC("lawh_uia_text_range_qi")
+i32 winRangeQueryInterface(c_void* self, WinAxTextGuid* iid, i64* result) {
+    comptime if Target.os is .windows {
+        unsafe because "COM QueryInterface contract" {
+            let g = iid.value
+            if guidMatchesUnknown(g) || guidMatchesTextRangeProvider(g) {
+                let b = bitcast<WinTextRangeBlock*>(self)
+                b.value.refs += 1
+                result.value = bitcast<i64>(self)
+                return hrOk
+            }
+            result.value = 0
+            return hrNoInterface
+        }
+    } else {
+        return hrNoInterface
+    }
+}
+
+@exportC("lawh_uia_text_range_addref")
+u32 winRangeAddRef(c_void* self) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a live WinTextRangeBlock" {
+            let b = bitcast<WinTextRangeBlock*>(self)
+            b.value.refs += 1
+            return u32(b.value.refs)
+        }
+    } else {
+        return 0
+    }
+}
+
+@exportC("lawh_uia_text_range_release")
+u32 winRangeRelease(c_void* self) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a live WinTextRangeBlock freed at count 0" {
+            let b = bitcast<WinTextRangeBlock*>(self)
+            b.value.refs -= 1
+            let left = b.value.refs
+            winAxFree(self) if left <= 0
+            return left > 0 ? u32(left) : u32(0)
+        }
+    } else {
+        return 0
+    }
+}
+
+@exportC("lawh_uia_text_range_clone")
+i32 winRangeClone(c_void* self, i64* result) {
+    comptime if Target.os is .windows {
+        unsafe because "self is WinTextRangeBlock" {
+            let b = bitcast<WinTextRangeBlock*>(self).value
+            let r = UiaTextRange { key: b.nodeKey, start: b.start, end: b.end }
+            let t = UiaScreenTransform { originX: b.originX, originY: b.originY, scale: b.scale }
+            let ptr = winAllocRangeBlock(b.storeKey, for: b.window, at: r, by: t)
+            result.value = ptr
+            return ptr == 0 ? hrOutOfMemory : hrOk
+        }
+    } else {
+        return hrOk
+    }
+}
+
+@exportC("lawh_uia_text_range_compare")
+i32 winRangeCompare(c_void* self, c_void*? other, i32* result) {
+    comptime if Target.os is .windows {
+        unsafe because "self and other are WinTextRangeBlocks" {
+            if let o = other {
+                let a = bitcast<WinTextRangeBlock*>(self).value
+                let b = bitcast<WinTextRangeBlock*>(o).value
+                let same = a.window == b.window && a.nodeKey == b.nodeKey && a.start == b.start && a.end == b.end
+                result.value = same ? 1 : 0
+                return hrOk
+            }
+            result.value = 0
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_compare_endpoints")
+i32 winRangeCompareEndpoints(c_void* self, i32 endpoint, c_void*? target, i32 targetEndpoint, i32* result) {
+    comptime if Target.os is .windows {
+        unsafe because "self and target are WinTextRangeBlocks" {
+            let o = target ?? return hrInvalidArg
+            let epA = UiaTextEndpoints.decode(endpoint) ?? return hrInvalidArg
+            let epB = UiaTextEndpoints.decode(targetEndpoint) ?? return hrInvalidArg
+            let a = bitcast<WinTextRangeBlock*>(self).value
+            let b = bitcast<WinTextRangeBlock*>(o).value
+            return hrInvalidArg if a.window != b.window || a.nodeKey != b.nodeKey
+            let ra = UiaTextRange { key: a.nodeKey, start: a.start, end: a.end }
+            let rb = UiaTextRange { key: b.nodeKey, start: b.start, end: b.end }
+            result.value = ra.compareEndpoints(epA, to: rb, as: epB)
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_expand")
+i32 winRangeExpand(c_void* self, i32 unit) uses alloc {
+    comptime if Target.os is .windows {
+        let u = UiaTextUnits.decode(unit) ?? return hrInvalidArg
+        unsafe because "self is WinTextRangeBlock and storeKey is permanent" {
+            let block = bitcast<WinTextRangeBlock*>(self)
+            let b = block.value
+            let r = UiaTextRange { key: b.nodeKey, start: b.start, end: b.end }
+            let next = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: r, h => h.expandRange(r, by: u, for: b.window))
+            block.value.start = next.start
+            block.value.end = next.end
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_find_attribute")
+i32 winRangeFindAttribute(c_void* self, i32 attributeId, WinAxVariant val, i32 backward, i64* result) {
+    comptime if Target.os is .windows {
+        unsafe because "result is one pointer" {
+            result.value = 0
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_find_text")
+i32 winRangeFindText(c_void* self, c_void*? text, i32 backward, i32 ignoreCase, i64* result) {
+    comptime if Target.os is .windows {
+        unsafe because "result is one pointer" {
+            result.value = 0
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_get_attribute")
+i32 winRangeGetAttributeValue(c_void* self, i32 attributeId, WinAxVariant* result) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "self is WinTextRangeBlock and result is one VARIANT" {
+            let b = bitcast<WinTextRangeBlock*>(self).value
+            let r = UiaTextRange { key: b.nodeKey, start: b.start, end: b.end }
+            let got = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: UiaAttributeValue {}, h => h.attributeValue(r, at: attributeId, for: b.window))
+            if got.kind == .integer {
+                result.value = WinAxVariant { vt: vtI4, reserved1: 0, reserved2: 0, reserved3: 0, payload1: i64(got.number), payload2: 0 }
+                return hrOk
+            }
+            var reserved = [i64(0)]
+            let hr = got.kind == .mixed ? winAxReservedMixed(reserved.mutableSpan().pointer) : winAxReservedNotSupported(reserved.mutableSpan().pointer)
+            if hr >= 0 && reserved[0] != 0 {
+                result.value = WinAxVariant { vt: vtUnknown, reserved1: 0, reserved2: 0, reserved3: 0, payload1: reserved[0], payload2: 0 }
+                return hrOk
+            }
+            result.value = WinAxVariant { vt: vtEmpty, reserved1: 0, reserved2: 0, reserved3: 0, payload1: 0, payload2: 0 }
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_get_bounds")
+i32 winRangeGetBoundingRectangles(c_void* self, i64* result) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "allocates a SAFEARRAY of VT_R8 doubles owned by the caller" {
+            let b = bitcast<WinTextRangeBlock*>(self).value
+            let r = UiaTextRange { key: b.nodeKey, start: b.start, end: b.end }
+            let t = UiaScreenTransform { originX: b.originX, originY: b.originY, scale: b.scale }
+            let rects = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: List<PlatformRect>(), h => h.boundingRectangles(r, by: t, for: b.window))
+            var bound = [WinAxSafeArrayBound { elements: u32(rects.length * 4), lowerBound: 0 }]
+            let sa = winAxSafeArrayCreate(c_ushort(vtR8), 1, bound.mutableSpan().pointer) ?? return hrOutOfMemory
+            if rects.length > 0 {
+                var data = [i64(0)]
+                if winAxSafeArrayAccessData(sa, data.mutableSpan().pointer) >= 0 && data[0] != 0 {
+                    for i in 0..rects.length {
+                        let base = data[0] + i * 32
+                        bitcast<f64*>(base).value = rects[i].x
+                        bitcast<f64*>(base + 8).value = rects[i].y
+                        bitcast<f64*>(base + 16).value = rects[i].w
+                        bitcast<f64*>(base + 24).value = rects[i].h
+                    }
+                    let _ = winAxSafeArrayUnaccessData(sa)
+                }
+            }
+            result.value = bitcast<i64>(sa)
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_get_enclosing")
+i32 winRangeGetEnclosingElement(c_void* self, i64* result) {
+    comptime if Target.os is .windows {
+        unsafe because "result is one pointer" {
+            result.value = 0
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_get_text")
+i32 winRangeGetText(c_void* self, i32 maxLength, i64* result) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "allocates a BSTR via SysAllocStringLen owned by the caller" {
+            let b = bitcast<WinTextRangeBlock*>(self).value
+            let r = UiaTextRange { key: b.nodeKey, start: b.start, end: b.end }
+            let units = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: List<u16>(), h => h.readUnits(r, to: maxLength, for: b.window))
+            if units.length == 0 {
+                let empty = winAxSysAllocStringLen(null, 0) ?? return hrOutOfMemory
+                result.value = bitcast<i64>(empty)
+                return hrOk
+            }
+            let buf = winAxCalloc(c_size(units.length + 1), c_size(2)) ?? return hrOutOfMemory
+            for i in 0..units.length {
+                bitcast<u16*>(bitcast<i64>(buf) + i * 2).value = units[i]
+            }
+            let bstr = winAxSysAllocStringLen(bitcast<u16*>(buf), u32(units.length))
+            winAxFree(buf)
+            let owned = bstr ?? return hrOutOfMemory
+            result.value = bitcast<i64>(owned)
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_move")
+i32 winRangeMove(c_void* self, i32 unit, i32 count, i32* result) uses alloc {
+    comptime if Target.os is .windows {
+        let u = UiaTextUnits.decode(unit) ?? return hrInvalidArg
+        unsafe because "self is WinTextRangeBlock and storeKey is permanent" {
+            let block = bitcast<WinTextRangeBlock*>(self)
+            let b = block.value
+            let r = UiaTextRange { key: b.nodeKey, start: b.start, end: b.end }
+            let got = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: (range: r, moved: i32(0)), h => h.shiftRange(r, by: u, to: count, for: b.window))
+            block.value.start = got.range.start
+            block.value.end = got.range.end
+            result.value = got.moved
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_move_endpoint_by_unit")
+i32 winRangeMoveEndpointByUnit(c_void* self, i32 endpoint, i32 unit, i32 count, i32* result) uses alloc {
+    comptime if Target.os is .windows {
+        let ep = UiaTextEndpoints.decode(endpoint) ?? return hrInvalidArg
+        let u = UiaTextUnits.decode(unit) ?? return hrInvalidArg
+        unsafe because "self is WinTextRangeBlock and storeKey is permanent" {
+            let block = bitcast<WinTextRangeBlock*>(self)
+            let b = block.value
+            let r = UiaTextRange { key: b.nodeKey, start: b.start, end: b.end }
+            let got = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: (range: r, moved: i32(0)), h => h.shiftEndpointRange(r, at: ep, by: u, to: count, for: b.window))
+            block.value.start = got.range.start
+            block.value.end = got.range.end
+            result.value = got.moved
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_move_endpoint_by_range")
+i32 winRangeMoveEndpointByRange(c_void* self, i32 endpoint, c_void*? target, i32 targetEndpoint) {
+    comptime if Target.os is .windows {
+        let epA = UiaTextEndpoints.decode(endpoint) ?? return hrInvalidArg
+        let epB = UiaTextEndpoints.decode(targetEndpoint) ?? return hrInvalidArg
+        unsafe because "self and target are WinTextRangeBlocks" {
+            let o = target ?? return hrInvalidArg
+            let a = bitcast<WinTextRangeBlock*>(self)
+            let b = bitcast<WinTextRangeBlock*>(o).value
+            return hrInvalidArg if a.value.window != b.window || a.value.nodeKey != b.nodeKey
+            var ra = UiaTextRange { key: a.value.nodeKey, start: a.value.start, end: a.value.end }
+            let rb = UiaTextRange { key: b.nodeKey, start: b.start, end: b.end }
+            ra.alignEndpoint(epA, to: rb, as: epB)
+            a.value.start = ra.start
+            a.value.end = ra.end
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_select")
+i32 winRangeSelect(c_void* self) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "self is WinTextRangeBlock and storeKey is permanent" {
+            let b = bitcast<WinTextRangeBlock*>(self).value
+            let r = UiaTextRange { key: b.nodeKey, start: b.start, end: b.end }
+            let _ = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: false, h => {
+                h.pickRange(r, for: b.window)
+                return true
+            })
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_add_selection")
+i32 winRangeAddToSelection(c_void* self) uses alloc => winRangeSelect(self)
+
+@exportC("lawh_uia_text_range_remove_selection")
+i32 winRangeRemoveFromSelection(c_void* self) => hrOk
+
+@exportC("lawh_uia_text_range_scroll")
+i32 winRangeScrollIntoView(c_void* self, i32 alignToTop) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "self is WinTextRangeBlock and storeKey is permanent" {
+            let b = bitcast<WinTextRangeBlock*>(self).value
+            let r = UiaTextRange { key: b.nodeKey, start: b.start, end: b.end }
+            let _ = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(b.storeKey), else: false, h => {
+                h.scrollRange(r, for: b.window)
+                return true
+            })
+        }
+    }
+    return hrOk
+}
+
+@exportC("lawh_uia_text_range_get_children")
+i32 winRangeGetChildren(c_void* self, i64* result) {
+    comptime if Target.os is .windows {
+        unsafe because "allocates an empty SAFEARRAY of VT_UNKNOWN owned by the caller" {
+            var bound = [WinAxSafeArrayBound { elements: 0, lowerBound: 0 }]
+            let sa = winAxSafeArrayCreate(c_ushort(vtUnknown), 1, bound.mutableSpan().pointer) ?? return hrOutOfMemory
+            result.value = bitcast<i64>(sa)
+        }
+    }
+    return hrOk
+}
+
+/// Allocates a Windows COM `ITextProvider` pointer backed by `storeKey`; returns `0` on non-Windows targets.
+public i64 createUiaTextProvider(i64 storeKey, for i64 window, at i64 key, by UiaScreenTransform transform) {
+    return winAllocProviderBlock(storeKey, for: window, at: key, by: transform)
+}
+
+/// Allocates a Windows COM `ITextRangeProvider` pointer backed by `storeKey`; returns `0` on non-Windows targets.
+public i64 createUiaTextRange(i64 storeKey, for i64 window, at UiaTextRange range, by UiaScreenTransform transform) {
+    return winAllocRangeBlock(storeKey, for: window, at: range, by: transform)
+}
