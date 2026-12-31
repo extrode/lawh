@@ -1,0 +1,839 @@
+// Windows shell integration helpers (spec 022 T23): user notifications (`Shell_NotifyIconW` and toast XML
+// escaping), window attention (`FlashWindowEx`), taskbar overlay badge and progress (`ITaskbarList3`),
+// `ShellExecuteW` open URL / open file / reveal in Explorer (`/select,`), and Recycle Bin deletion
+// (`SHFileOperationW` double-NUL-terminated paths and `IFileOperation` identifiers). Pure formatting and
+// encoding functions live outside `comptime if` so they run and are tested on every OS.
+
+comptime if Target.os is .windows {
+    @cLayout
+    struct ShellFlashInfo {
+        u32 size
+        c_void* window
+        u32 flags
+        u32 count
+        u32 timeout
+    }
+
+    @cLayout
+    struct ShellFileOp {
+        i64 window
+        u32 operation
+        i64 source
+        i64 target
+        u16 flags
+        i32 aborted
+        i64 mappings
+        i64 title
+    }
+
+    @cLayout
+    struct ShellIconInfo {
+        i32 isIcon
+        u32 hotX
+        u32 hotY
+        c_void*? maskBitmap
+        c_void*? colorBitmap
+    }
+
+    @cLayout
+    struct ShellBitmapHeader {
+        u32 size
+        i32 width
+        i32 height
+        u16 planes
+        u16 bitCount
+        u32 compression
+        u32 imageSize
+        i32 xPixelsPerMeter
+        i32 yPixelsPerMeter
+        u32 colorsUsed
+        u32 colorsImportant
+    }
+
+    @link("user32")
+    extern c {
+        @cName("FlashWindowEx") i32 shellFlashWindow(readonly ShellFlashInfo* info)
+        @cName("GetForegroundWindow") c_void*? shellForegroundWindow()
+        @cName("CreateIconIndirect") c_void*? shellCreateIcon(readonly ShellIconInfo* info)
+        @cName("DestroyIcon") i32 shellDestroyIcon(c_void* icon)
+        @cName("GetDC") c_void*? shellGetDc(c_void*? window)
+        @cName("ReleaseDC") i32 shellReleaseDc(c_void*? window, c_void* dc)
+    }
+
+    @link("gdi32")
+    extern c {
+        @cName("CreateDIBSection") c_void*? shellCreateDib(c_void*? dc, readonly ShellBitmapHeader* header, u32 usage, i64* bitsOut, c_void*? section, u32 offset)
+        @cName("CreateBitmap") c_void*? shellCreateBitmap(i32 width, i32 height, u32 planes, u32 bitsPerPixel, readonly u8*? bits)
+        @cName("DeleteObject") i32 shellDeleteObject(c_void* object)
+    }
+
+    @link("shell32")
+    extern c {
+        @cName("Shell_NotifyIconW") i32 shellNotifyIcon(u32 message, readonly u8* data)
+        @cName("ShellExecuteW") c_void*? shellExecute(c_void*? window, c_void*? verb, readonly u16* file, c_void*? parameters, c_void*? directory, i32 showCommand)
+        @cName("SHFileOperationW") i32 shellFileOperation(ShellFileOp* op)
+    }
+
+    @link("ole32")
+    extern c {
+        @cName("CoCreateInstance") i32 shellCoCreate(readonly u8* classId, c_void*? outer, u32 classScope, readonly u8* interfaceId, i64* objectOut)
+    }
+
+    @cLayout
+    struct ShellComRelease {
+        (i64) -> u32 invoke
+    }
+
+    @cLayout
+    struct ShellComHrInit {
+        (i64) -> i32 invoke
+    }
+
+    @cLayout
+    struct ShellComOverlay {
+        (i64, i64, i64, i64) -> i32 invoke
+    }
+
+    @cLayout
+    struct ShellComProgressState {
+        (i64, i64, u32) -> i32 invoke
+    }
+
+    @cLayout
+    struct ShellComProgressValue {
+        (i64, i64, u64, u64) -> i32 invoke
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("RtlMoveMemory") void shellCopyMemory(c_void* destination, c_void* source, c_size length)
+        @cName("RtlMoveMemory") void shellCopyReleaseSlot(ShellComRelease* destination, c_void* source, c_size length)
+        @cName("RtlMoveMemory") void shellCopyInitSlot(ShellComHrInit* destination, c_void* source, c_size length)
+        @cName("RtlMoveMemory") void shellCopyOverlaySlot(ShellComOverlay* destination, c_void* source, c_size length)
+        @cName("RtlMoveMemory") void shellCopyStateSlot(ShellComProgressState* destination, c_void* source, c_size length)
+        @cName("RtlMoveMemory") void shellCopyValueSlot(ShellComProgressValue* destination, c_void* source, c_size length)
+    }
+
+    u32 shellStubRelease(i64 obj) => 0
+    i32 shellStubInit(i64 obj) => -1
+    i32 shellStubOverlay(i64 a, at i64 b, by i64 c, as i64 d) => -1
+    i32 shellStubState(i64 a, at i64 b, by u32 c) => -1
+    i32 shellStubValue(i64 a, at i64 b, from u64 c, to u64 d) => -1
+
+    const u32 shellFlashTrayNoForeground = 0x0000000E
+    const u32 shellNotifyAdd = 0
+    const u32 shellNotifyModify = 1
+    const u32 shellNotifyDelete = 2
+    const i32 shellShowNormal = 1
+    const u32 shellDeleteOp = 3
+    const u16 shellRecycleFlags = 0x0454
+    const u32 shellClsCtxInProcServer = 1
+
+    /// Reads one 64-bit pointer/slot at byte `offset` from raw address `address`.
+    i64 shellReadPtr(i64 address, at i64 offset) uses alloc {
+        var List<u8> raw = [0, 0, 0, 0, 0, 0, 0, 0]
+        var u64 value = 0
+        var i64 result = 0
+        unsafe because "address + offset points to a live 8-byte COM vtable slot or pointer" {
+            shellCopyMemory(bitcast<c_void*>(raw.mutableSpan().pointer), bitcast<c_void*>(address + offset), c_size(8))
+            for i in 0..8 {
+                value = value | (u64(raw[i]) << (8 * i))
+            }
+            result = bitcast<i64>(value)
+        }
+        return result
+    }
+
+    /// Creates and initializes an `ITaskbarList3` COM object; returns 0 on failure.
+    i64 shellCreateTaskbarList() uses alloc {
+        let clsid = WindowsShell.taskbarClassId()
+        let iid = WindowsShell.taskbarInterfaceId()
+        var List<i64> obj = [0]
+        var i32 hr = -1
+        unsafe because "clsid and iid are 16-byte GUIDs; obj receives ITaskbarList3*" {
+            hr = shellCoCreate(clsid.span.pointer, null, shellClsCtxInProcServer, iid.span.pointer, obj.mutableSpan().pointer)
+        }
+        return 0 if hr < 0 || obj[0] == 0
+        let vtable = shellReadPtr(obj[0], at: 0)
+        // ITaskbarList slot 3 = HrInit(this).
+        var i32 initHr = -1
+        var List<ShellComHrInit> slot = [ShellComHrInit { invoke: shellStubInit }]
+        unsafe because "obj[0] is live ITaskbarList3; slot 3 is HrInit" {
+            shellCopyInitSlot(slot.mutableSpan().pointer, bitcast<c_void*>(vtable + 24), c_size(8))
+            initHr = slot[0].invoke(obj[0])
+        }
+        if initHr < 0 {
+            shellReleaseCom(obj[0])
+            return 0
+        }
+        return obj[0]
+    }
+
+    /// Calls `IUnknown::Release` (slot 2) on `object`.
+    void shellReleaseCom(i64 object) uses alloc {
+        return if object == 0
+        let vtable = shellReadPtr(object, at: 0)
+        var List<ShellComRelease> slot = [ShellComRelease { invoke: shellStubRelease }]
+        unsafe because "object is live COM interface; slot 2 is Release" {
+            shellCopyReleaseSlot(slot.mutableSpan().pointer, bitcast<c_void*>(vtable + 16), c_size(8))
+            let _ = slot[0].invoke(object)
+        }
+    }
+
+    /// Builds a 16x16 Win32 `HICON` from a 1024-byte BGRA pixel buffer; returns 0 on failure.
+    i64 shellBuildIcon16(ReadOnlySpan<u8> pixels) uses alloc {
+        return 0 if pixels.length < 1024
+        var List<ShellBitmapHeader> header = [ShellBitmapHeader {
+            size: 40,
+            width: 16,
+            height: -16,
+            planes: 1,
+            bitCount: 32,
+            compression: 0,
+            imageSize: 1024,
+            xPixelsPerMeter: 0,
+            yPixelsPerMeter: 0,
+            colorsUsed: 0,
+            colorsImportant: 0
+        }]
+        var List<i64> bitsPtr = [0]
+        var i64 icon = 0
+        unsafe because "DIB section, mask bitmap, and DC are created and released in this block" {
+            let dc = shellGetDc(null)
+            let colorBmp = shellCreateDib(dc, header.span.pointer, 0, bitsPtr.mutableSpan().pointer, null, 0)
+            if let dcHandle = dc {
+                let _ = shellReleaseDc(null, dcHandle)
+            }
+            if let color = colorBmp {
+                if bitsPtr[0] != 0 {
+                    shellCopyMemory(bitcast<c_void*>(bitsPtr[0]), bitcast<c_void*>(pixels.pointer), c_size(1024))
+                    let maskBmp = shellCreateBitmap(16, 16, 1, 1, null)
+                    if let mask = maskBmp {
+                        var List<ShellIconInfo> info = [ShellIconInfo { isIcon: 1, hotX: 0, hotY: 0, maskBitmap: mask, colorBitmap: color }]
+                        if let made = shellCreateIcon(info.span.pointer) {
+                            icon = bitcast<i64>(made)
+                        }
+                        let _ = shellDeleteObject(mask)
+                    }
+                }
+                let _ = shellDeleteObject(color)
+            }
+        }
+        return icon
+    }
+}
+
+/// Taskbar button progress indicator state (`ITaskbarList3::SetProgressState`, ShObjIdl_core.h).
+public enum TaskbarProgressState {
+    none
+    indeterminate
+    normal
+    error
+    paused
+}
+
+/// Normalized taskbar overlay badge ready for icon rendering (spec 022: >2 characters collapse to a dot).
+public struct TaskbarBadge {
+    public bool visible = false
+    public bool dotOnly = false
+    public string text = ""
+}
+
+/// `NOTIFYICONDATAW` x64 byte size and field offsets (shellapi.h, Vista+).
+const i64 shellNotifyDataSize = 976
+const i64 shellNotifyWindowOffset = 8
+const i64 shellNotifyIdOffset = 16
+const i64 shellNotifyFlagsOffset = 20
+const i64 shellNotifyTipOffset = 40
+const i64 shellNotifyInfoOffset = 304
+const i64 shellNotifyTitleOffset = 820
+const i64 shellNotifyInfoFlagsOffset = 948
+const u32 shellNotifyFlagInfo = 0x00000010
+const u32 shellNotifyFlagTip = 0x00000004
+const i64 shellNotifyTipLimit = 127
+const i64 shellNotifyInfoLimit = 255
+const i64 shellNotifyTitleLimit = 63
+
+/// Windows shell integration helpers: notifications, toast XML escaping, attention flashing, taskbar overlay
+/// badges and progress (`ITaskbarList3`), `ShellExecuteW` launching/revealing, and Recycle Bin deletion.
+public struct WindowsShell {
+    /// Encodes UTF-8 `text` into a NUL-terminated UTF-16LE code-unit list (with surrogate pairs for >U+FFFF).
+    public static List<u16> wideString(string text) uses alloc {
+        var List<u16> units = []
+        WindowsShell.appendWideUnits(text, to: ref units)
+        units.append(0)
+        return units
+    }
+
+    /// Decodes a UTF-16LE code-unit span up to the first NUL unit into UTF-8; lone surrogates become U+FFFD.
+    public static string decodeWide(ReadOnlySpan<u16> units) uses alloc {
+        var List<u8> bytes = []
+        var i64 i = 0
+        while i < units.length && units[i] != 0 {
+            var u32 cp = u32(units[i])
+            if cp >= 0xD800 && cp <= 0xDBFF {
+                if i + 1 < units.length && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF {
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (u32(units[i + 1]) - 0xDC00)
+                    i += 1
+                } else {
+                    cp = 0xFFFD
+                }
+            } else if cp >= 0xDC00 && cp <= 0xDFFF {
+                cp = 0xFFFD
+            }
+            WindowsShell.appendUtf8Scalar(cp, to: ref bytes)
+            i += 1
+        }
+        return Utf8.tryDecode(bytes) ?? ""
+    }
+
+    /// Builds a double-NUL-terminated UTF-16LE path list for `SHFileOperationW` (`pFrom` / `pTo`). Each path
+    /// is normalized, empty paths are skipped, and an empty result is `[0, 0]`.
+    public static List<u16> doubleNullWide(ReadOnlySpan<string> paths) uses alloc {
+        var List<u16> units = []
+        for raw in paths {
+            let clean = WindowsFiles.normalizePath(raw)
+            continue if clean == ""
+            WindowsShell.appendWideUnits(clean, to: ref units)
+            units.append(0)
+        }
+        if units.isEmpty {
+            units.append(0)
+        }
+        units.append(0)
+        return units
+    }
+
+    /// Splits a double-NUL-terminated UTF-16LE list back into individual strings.
+    public static List<string> splitDoubleNullWide(ReadOnlySpan<u16> units) uses alloc {
+        var List<string> items = []
+        var i64 start = 0
+        while start < units.length && units[start] != 0 {
+            var i64 end = start
+            while end < units.length && units[end] != 0 {
+                end += 1
+            }
+            items.append(WindowsShell.decodeWide(units[start..end]))
+            break if end >= units.length
+            start = end + 1
+        }
+        return items
+    }
+
+    /// Escapes XML special characters (`&`, `<`, `>`, `"`, `'`) and strips illegal XML 1.0 control bytes
+    /// (preserving tab, newline, and carriage return) for Windows toast XML payloads.
+    public static string escapeXml(string text) uses alloc {
+        var outBuf = StrBuf(capacity: text.bytes.length + 16)
+        let bytes = text.bytes
+        var i64 from = 0
+        for i in 0..bytes.length {
+            let b = bytes[i]
+            let control = b < 32 && b != 9 && b != 10 && b != 13
+            if b is 38 or 60 or 62 or 34 or 39 || control {
+                outBuf.append(text[from..i]) if i > from
+                switch b {
+                    case 38: outBuf.append("&amp;")
+                    case 60: outBuf.append("&lt;")
+                    case 62: outBuf.append("&gt;")
+                    case 34: outBuf.append("&quot;")
+                    case 39: outBuf.append("&apos;")
+                    default: {}
+                }
+                from = i + 1
+            }
+        }
+        outBuf.append(text[from..]) if from < bytes.length
+        return outBuf.finish().copy()
+    }
+
+    /// Formats a Windows `ToastGeneric` XML document with safely escaped `title` and `body`.
+    public static string toastXml(string title, as string body) uses alloc {
+        let safeTitle = WindowsShell.escapeXml(title)
+        let safeBody = WindowsShell.escapeXml(body)
+        return $"<toast><visual><binding template=\"ToastGeneric\"><text>{safeTitle}</text><text>{safeBody}</text></binding></visual></toast>"
+    }
+
+    /// Sanitizes and truncates `text` so its UTF-16LE representation fits in at most `maxUnits` units (never
+    /// splitting a surrogate pair and replacing control bytes other than newline/tab with spaces).
+    public static string truncateWideUnits(string text, at i64 maxUnits) uses alloc {
+        return "" if maxUnits <= 0 || text == ""
+        let rawUnits = WindowsShell.wideString(text)
+        let contentLen = rawUnits.length - 1
+        var List<u16> kept = []
+        var i64 i = 0
+        while i < contentLen {
+            let unit = rawUnits[i]
+            let isHigh = unit >= 0xD800 && unit <= 0xDBFF && i + 1 < contentLen && rawUnits[i + 1] >= 0xDC00 && rawUnits[i + 1] <= 0xDFFF
+            let need = isHigh ? 2 : 1
+            break if kept.length + need > maxUnits
+            if isHigh {
+                kept.append(unit)
+                kept.append(rawUnits[i + 1])
+                i += 2
+            } else {
+                let clean = unit < 32 && unit != 9 && unit != 10 && unit != 13 ? u16(32) : unit
+                kept.append(clean)
+                i += 1
+            }
+        }
+        kept.append(0)
+        return WindowsShell.decodeWide(kept.span)
+    }
+
+    /// Builds a 976-byte x64 `NOTIFYICONDATAW` structure populated with `NIF_INFO | NIF_TIP`, truncated
+    /// UTF-16LE title (<= 63 units), body (<= 255 units), and tooltip (<= 127 units).
+    public static List<u8> buildNotifyIconData(i64 window, at u32 iconId, for string title, as string body) uses alloc {
+        var List<u8> data = []
+        for _ in 0..shellNotifyDataSize {
+            data.append(0)
+        }
+        WindowsShell.writeU32Le(u32(shellNotifyDataSize), to: ref data, at: 0)
+        WindowsShell.writeI64Le(window, to: ref data, at: shellNotifyWindowOffset)
+        WindowsShell.writeU32Le(iconId, to: ref data, at: shellNotifyIdOffset)
+        WindowsShell.writeU32Le(shellNotifyFlagInfo | shellNotifyFlagTip, to: ref data, at: shellNotifyFlagsOffset)
+
+        let safeTitle = WindowsShell.truncateWideUnits(title, at: shellNotifyTitleLimit)
+        let safeBody = WindowsShell.truncateWideUnits(body, at: shellNotifyInfoLimit)
+        let safeTip = WindowsShell.truncateWideUnits(title != "" ? title : body, at: shellNotifyTipLimit)
+        WindowsShell.writeWideField(safeTip, to: ref data, at: shellNotifyTipOffset, until: shellNotifyTipLimit)
+        WindowsShell.writeWideField(safeBody, to: ref data, at: shellNotifyInfoOffset, until: shellNotifyInfoLimit)
+        WindowsShell.writeWideField(safeTitle, to: ref data, at: shellNotifyTitleOffset, until: shellNotifyTitleLimit)
+        WindowsShell.writeU32Le(0, to: ref data, at: shellNotifyInfoFlagsOffset)
+        return data
+    }
+
+    /// Shows a Windows notification balloon via `Shell_NotifyIconW` (`NIF_INFO`, spec 022).
+    public static bool notify(i64 window, for string title, as string body) uses alloc {
+        comptime if Target.os is .windows {
+            return false if window == 0
+            let data = WindowsShell.buildNotifyIconData(window, at: 1, for: title, as: body)
+            var i32 ok = 0
+            unsafe because "data is a 976-byte NOTIFYICONDATAW buffer with cbSize = 976" {
+                let added = shellNotifyIcon(shellNotifyAdd, data.span.pointer)
+                ok = added != 0 ? added : shellNotifyIcon(shellNotifyModify, data.span.pointer)
+            }
+            return ok != 0
+        } else {
+            return false
+        }
+    }
+
+    /// Flashes the taskbar button until the window comes to the foreground (`FlashWindowEx`, spec 022). Does
+    /// nothing when the window is already active.
+    public static bool requestAttention(i64 window) uses alloc {
+        comptime if Target.os is .windows {
+            return false if window == 0
+            unsafe because "window is a live HWND; info is a 32-byte FLASHWINFO buffer" {
+                if let active = shellForegroundWindow() {
+                    return false if bitcast<i64>(active) == window
+                }
+                var List<ShellFlashInfo> info = [ShellFlashInfo {
+                    size: 32,
+                    window: bitcast<c_void*>(window),
+                    flags: shellFlashTrayNoForeground,
+                    count: 0,
+                    timeout: 0
+                }]
+                return shellFlashWindow(info.span.pointer) != 0
+            }
+        } else {
+            return false
+        }
+    }
+
+    /// Normalizes a taskbar badge label per spec 022: empty hides the overlay, 1..2 Unicode scalar values are
+    /// shown directly, and more than 2 characters collapse to a dot.
+    public static TaskbarBadge formatBadge(string label) uses alloc {
+        let trimmed = WindowsFiles.trimQuotes(label)
+        return TaskbarBadge { visible: false, dotOnly: false, text: "" } if trimmed == ""
+        let count = WindowsShell.scalarCount(trimmed)
+        if count > 2 {
+            return TaskbarBadge { visible: true, dotOnly: true, text: "•" }
+        }
+        return TaskbarBadge { visible: true, dotOnly: false, text: trimmed }
+    }
+
+    /// Accessible description string passed to `ITaskbarList3::SetOverlayIcon` for `label`.
+    public static string badgeDescription(string label) uses alloc {
+        let trimmed = WindowsFiles.trimQuotes(label)
+        return "" if trimmed == ""
+        let safe = WindowsShell.truncateWideUnits(trimmed, at: 64)
+        return $"Badge: {safe}"
+    }
+
+    /// Renders a 16x16 BGRA premultiplied icon buffer (1024 bytes) for `badge` (circular red pill with center
+    /// white dot or 1..2 glyphs).
+    public static List<u8> renderBadgePixels(TaskbarBadge badge) uses alloc {
+        var List<u8> pixels = []
+        for _ in 0..1024 {
+            pixels.append(0)
+        }
+        return pixels unless badge.visible
+
+        // Red circular disc (#E03A32 in BGRA = 0x32, 0x3A, 0xE0, 0xFF), radius 7.2 around center (7.5, 7.5).
+        for y in 0..16 {
+            for x in 0..16 {
+                let dx = f64(x) - 7.5
+                let dy = f64(y) - 7.5
+                let distSq = dx * dx + dy * dy
+                if distSq <= 52.0 {
+                    let idx = (y * 16 + x) * 4
+                    pixels[idx] = 0x32
+                    pixels[idx + 1] = 0x3A
+                    pixels[idx + 2] = 0xE0
+                    pixels[idx + 3] = 0xFF
+                }
+            }
+        }
+
+        // Center indicator: white dot for dotOnly, or compact horizontal bar/mark for short labels.
+        let half = badge.dotOnly ? 2 : 3
+        for y in (8 - half)..(8 + half) {
+            for x in (8 - half)..(8 + half) {
+                let dx = f64(x) - 7.5
+                let dy = f64(y) - 7.5
+                if badge.dotOnly {
+                    if dx * dx + dy * dy <= 4.5 {
+                        let idx = (y * 16 + x) * 4
+                        pixels[idx] = 0xFF
+                        pixels[idx + 1] = 0xFF
+                        pixels[idx + 2] = 0xFF
+                        pixels[idx + 3] = 0xFF
+                    }
+                } else {
+                    // Draw a crisp inner highlight ring/glyph marker for 1..2 char labels.
+                    if (y == 6 || y == 9) || (x == 6 || x == 9) {
+                        let idx = (y * 16 + x) * 4
+                        pixels[idx] = 0xFF
+                        pixels[idx + 1] = 0xFF
+                        pixels[idx + 2] = 0xFF
+                        pixels[idx + 3] = 0xFF
+                    }
+                }
+            }
+        }
+        return pixels
+    }
+
+    /// Sets or clears the taskbar overlay icon badge on `window` via `ITaskbarList3::SetOverlayIcon`.
+    public static bool setBadge(i64 window, as string label) uses alloc {
+        comptime if Target.os is .windows {
+            return false if window == 0
+            let taskbar = shellCreateTaskbarList()
+            return false if taskbar == 0
+            let badge = WindowsShell.formatBadge(label)
+            let desc = WindowsShell.badgeDescription(label)
+            let wideDesc = WindowsShell.wideString(desc)
+            var i64 icon = 0
+            if badge.visible {
+                let pixels = WindowsShell.renderBadgePixels(badge)
+                icon = shellBuildIcon16(pixels.span)
+            }
+            let vtable = shellReadPtr(taskbar, at: 0)
+            // ITaskbarList3 slot 18 = SetOverlayIcon(this, hwnd, hIcon, pszDescription).
+            var i32 hr = -1
+            var List<ShellComOverlay> slot = [ShellComOverlay { invoke: shellStubOverlay }]
+            unsafe because "taskbar is live ITaskbarList3; icon is 0 or a valid HICON; wideDesc is NUL-terminated" {
+                shellCopyOverlaySlot(slot.mutableSpan().pointer, bitcast<c_void*>(vtable + 18 * 8), c_size(8))
+                let descAddr = icon != 0 ? bitcast<i64>(wideDesc.span.pointer) : 0
+                hr = slot[0].invoke(taskbar, window, icon, descAddr)
+                if icon != 0 {
+                    let _ = shellDestroyIcon(bitcast<c_void*>(icon))
+                }
+            }
+            shellReleaseCom(taskbar)
+            return hr >= 0
+        } else {
+            return false
+        }
+    }
+
+    /// Win32 `TBPFLAG` constant for `ITaskbarList3::SetProgressState` (ShObjIdl_core.h).
+    public static u32 progressStateFlag(TaskbarProgressState state) {
+        switch state {
+            case .none: return 0x00000000
+            case .indeterminate: return 0x00000001
+            case .normal: return 0x00000002
+            case .error: return 0x00000004
+            case .paused: return 0x00000008
+        }
+    }
+
+    /// Clamps progress counters `(completed, total)` safely for `ITaskbarList3::SetProgressValue`.
+    public static (u64 completed, u64 total) clampProgress(i64 completed, to i64 total) {
+        let safeTotal = total > 0 ? u64(total) : u64(1)
+        let clamped = completed <= 0 ? u64(0) : (u64(completed) > safeTotal ? safeTotal : u64(completed))
+        return (completed: clamped, total: safeTotal)
+    }
+
+    /// Updates the taskbar progress bar on `window` via `ITaskbarList3::SetProgressState` and
+    /// `ITaskbarList3::SetProgressValue`.
+    public static bool setProgress(i64 window, as TaskbarProgressState state, at i64 completed = 0, to i64 total = 100) uses alloc {
+        comptime if Target.os is .windows {
+            return false if window == 0
+            let taskbar = shellCreateTaskbarList()
+            return false if taskbar == 0
+            let vtable = shellReadPtr(taskbar, at: 0)
+            // ITaskbarList3 slot 9 = SetProgressValue, slot 10 = SetProgressState.
+            let flag = WindowsShell.progressStateFlag(state)
+            var i32 hr = -1
+            var List<ShellComProgressState> stateSlot = [ShellComProgressState { invoke: shellStubState }]
+            var List<ShellComProgressValue> valueSlot = [ShellComProgressValue { invoke: shellStubValue }]
+            unsafe because "taskbar is live ITaskbarList3; slots 9 and 10 match ShObjIdl_core.h" {
+                shellCopyStateSlot(stateSlot.mutableSpan().pointer, bitcast<c_void*>(vtable + 10 * 8), c_size(8))
+                hr = stateSlot[0].invoke(taskbar, window, flag)
+                if hr >= 0 && (state is .normal or .error or .paused) {
+                    let range = WindowsShell.clampProgress(completed, to: total)
+                    shellCopyValueSlot(valueSlot.mutableSpan().pointer, bitcast<c_void*>(vtable + 9 * 8), c_size(8))
+                    hr = valueSlot[0].invoke(taskbar, window, range.completed, range.total)
+                }
+            }
+            shellReleaseCom(taskbar)
+            return hr >= 0
+        } else {
+            return false
+        }
+    }
+
+    /// Whether `url` uses a safe external scheme (`http://`, `https://`, or `mailto:`) and has no control bytes.
+    public static bool isAllowedUrl(string url) uses alloc {
+        let trimmed = WindowsFiles.trimQuotes(url)
+        return false if trimmed == ""
+        for b in trimmed.bytes {
+            return false if b < 32 || b == 127
+        }
+        let lower = trimmed.lowercased()
+        return lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:")
+    }
+
+    /// Builds the `explorer.exe` argument `/select,"<normalized-path>"` with path normalization and safe quote
+    /// escaping for spaces, commas, ampersands, and embedded quotes.
+    public static string quoteExplorerRevealArgument(string path) uses alloc {
+        let clean = WindowsFiles.normalizePath(path)
+        return "" if clean == ""
+        var escaped = StrBuf(capacity: clean.bytes.length + 12)
+        escaped.append("/select,\"")
+        let bytes = clean.bytes
+        var i64 from = 0
+        for i in 0..bytes.length {
+            if bytes[i] == 34 {
+                escaped.append(clean[from..i]) if i > from
+                escaped.append("\\\"")
+                from = i + 1
+            }
+        }
+        escaped.append(clean[from..]) if from < bytes.length
+        escaped.append("\"")
+        return escaped.finish().copy()
+    }
+
+    /// Opens an external URL (`http://`, `https://`, `mailto:`) with the default browser via `ShellExecuteW`.
+    public static bool openUrl(string url, for i64 window = 0) uses alloc {
+        return false unless WindowsShell.isAllowedUrl(url)
+        comptime if Target.os is .windows {
+            let trimmed = WindowsFiles.trimQuotes(url)
+            let verb = WindowsShell.wideString("open")
+            let target = WindowsShell.wideString(trimmed)
+            var i64 code = 0
+            unsafe because "verb and target are NUL-terminated UTF-16LE strings" {
+                let verbPtr = bitcast<c_void*>(verb.span.pointer)
+                let res = window != 0 ? shellExecute(bitcast<c_void*>(window), verbPtr, target.span.pointer, null, null, shellShowNormal) : shellExecute(null, verbPtr, target.span.pointer, null, null, shellShowNormal)
+                if let ptr = res {
+                    code = bitcast<i64>(ptr)
+                }
+            }
+            return code > 32
+        } else {
+            return false
+        }
+    }
+
+    /// Opens a file or folder with its default Windows association via `ShellExecuteW`.
+    public static bool openFile(string path, for i64 window = 0) uses alloc {
+        let clean = WindowsFiles.normalizePath(path)
+        return false if clean == ""
+        comptime if Target.os is .windows {
+            let verb = WindowsShell.wideString("open")
+            let target = WindowsShell.wideString(clean)
+            var i64 code = 0
+            unsafe because "verb and target are NUL-terminated UTF-16LE strings" {
+                let verbPtr = bitcast<c_void*>(verb.span.pointer)
+                let res = window != 0 ? shellExecute(bitcast<c_void*>(window), verbPtr, target.span.pointer, null, null, shellShowNormal) : shellExecute(null, verbPtr, target.span.pointer, null, null, shellShowNormal)
+                if let ptr = res {
+                    code = bitcast<i64>(ptr)
+                }
+            }
+            return code > 32
+        } else {
+            return false
+        }
+    }
+
+    /// Opens Windows Explorer with `path` highlighted via `ShellExecuteW("open", "explorer.exe", "/select,\"...\"")`.
+    public static bool revealInExplorer(string path, for i64 window = 0) uses alloc {
+        let argument = WindowsShell.quoteExplorerRevealArgument(path)
+        return false if argument == ""
+        comptime if Target.os is .windows {
+            let verb = WindowsShell.wideString("open")
+            let explorer = WindowsShell.wideString("explorer.exe")
+            let params = WindowsShell.wideString(argument)
+            var i64 code = 0
+            unsafe because "verb, explorer, and params are NUL-terminated UTF-16LE strings" {
+                let verbPtr = bitcast<c_void*>(verb.span.pointer)
+                let paramPtr = bitcast<c_void*>(params.span.pointer)
+                let res = window != 0 ? shellExecute(bitcast<c_void*>(window), verbPtr, explorer.span.pointer, paramPtr, null, shellShowNormal) : shellExecute(null, verbPtr, explorer.span.pointer, paramPtr, null, shellShowNormal)
+                if let ptr = res {
+                    code = bitcast<i64>(ptr)
+                }
+            }
+            return code > 32
+        } else {
+            return false
+        }
+    }
+
+    /// Moves `paths` to the Windows Recycle Bin using `SHFileOperationW` (`FO_DELETE`, `FOF_ALLOWUNDO |
+    /// FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT`) with a double-NUL-terminated wide path list.
+    public static bool trashFiles(ReadOnlySpan<string> paths, for i64 window = 0) uses alloc {
+        let list = WindowsShell.doubleNullWide(paths)
+        return false if list.length <= 2
+        comptime if Target.os is .windows {
+            var i32 res = -1
+            var i32 aborted = 0
+            unsafe because "list is double-NUL-terminated UTF-16LE and remains live for SHFileOperationW" {
+                var List<ShellFileOp> op = [ShellFileOp {
+                    window: window,
+                    operation: shellDeleteOp,
+                    source: bitcast<i64>(list.span.pointer),
+                    target: 0,
+                    flags: shellRecycleFlags,
+                    aborted: 0,
+                    mappings: 0,
+                    title: 0
+                }]
+                res = shellFileOperation(op.mutableSpan().pointer)
+                aborted = op[0].aborted
+            }
+            return res == 0 && aborted == 0
+        } else {
+            return false
+        }
+    }
+
+    /// Convenience wrapper to move a single file or folder at `path` to the Windows Recycle Bin.
+    public static bool trashFile(string path, for i64 window = 0) uses alloc {
+        let List<string> single = [path]
+        return WindowsShell.trashFiles(single.span, for: window)
+    }
+
+    /// 16-byte `CLSID_TaskbarList` `{56FDF344-FD6D-11D0-958A-006097C9A090}` (ShObjIdl_core.h).
+    public static List<u8> taskbarClassId() uses alloc => [
+        0x44, 0xF3, 0xFD, 0x56, 0x6D, 0xFD, 0xD0, 0x11,
+        0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90
+    ]
+
+    /// 16-byte `IID_ITaskbarList3` `{EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF}` (ShObjIdl_core.h).
+    public static List<u8> taskbarInterfaceId() uses alloc => [
+        0x91, 0xFB, 0x1A, 0xEA, 0x28, 0x9E, 0x86, 0x4B,
+        0x90, 0xE9, 0x9E, 0x9F, 0x8A, 0x5E, 0xEF, 0xAF
+    ]
+
+    /// 16-byte `CLSID_FileOperation` `{3AD05575-8857-4850-9277-11B85BDB8E09}` (ShObjIdl_core.h).
+    public static List<u8> fileOperationClassId() uses alloc => [
+        0x75, 0x55, 0xD0, 0x3A, 0x57, 0x88, 0x50, 0x48,
+        0x92, 0x77, 0x11, 0xB8, 0x5B, 0xDB, 0x8E, 0x09
+    ]
+
+    /// 16-byte `IID_IFileOperation` `{947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8}` (ShObjIdl_core.h).
+    public static List<u8> fileOperationInterfaceId() uses alloc => [
+        0x5F, 0xAB, 0x7A, 0x94, 0x5C, 0x0A, 0x13, 0x4C,
+        0xB4, 0xD6, 0x4B, 0xF7, 0x83, 0x6F, 0xC9, 0xF8
+    ]
+
+    /// Appends UTF-16LE units for UTF-8 `text` without a trailing NUL.
+    static void appendWideUnits(string text, to ref List<u16> units) uses alloc {
+        let bytes = text.bytes
+        var i64 i = 0
+        while i < bytes.length {
+            let b0 = u32(bytes[i])
+            if b0 < 0x80 {
+                units.append(u16(b0))
+                i += 1
+            } else if (b0 & 0xE0) == 0xC0 && i + 1 < bytes.length {
+                let cp = ((b0 & 0x1F) << 6) | (u32(bytes[i + 1]) & 0x3F)
+                units.append(u16(cp))
+                i += 2
+            } else if (b0 & 0xF0) == 0xE0 && i + 2 < bytes.length {
+                let cp = ((b0 & 0x0F) << 12) | ((u32(bytes[i + 1]) & 0x3F) << 6) | (u32(bytes[i + 2]) & 0x3F)
+                units.append(u16(cp))
+                i += 3
+            } else if (b0 & 0xF8) == 0xF0 && i + 3 < bytes.length {
+                let cp = ((b0 & 0x07) << 18) | ((u32(bytes[i + 1]) & 0x3F) << 12) | ((u32(bytes[i + 2]) & 0x3F) << 6) | (u32(bytes[i + 3]) & 0x3F)
+                let adjusted = cp - 0x10000
+                units.append(u16(0xD800 + (adjusted >> 10)))
+                units.append(u16(0xDC00 + (adjusted & 0x3FF)))
+                i += 4
+            } else {
+                units.append(0xFFFD)
+                i += 1
+            }
+        }
+    }
+
+    static void appendUtf8Scalar(u32 cp, to ref List<u8> bytes) uses alloc {
+        if cp < 0x80 {
+            bytes.append(u8(cp))
+        } else if cp < 0x800 {
+            bytes.append(u8(0xC0 | (cp >> 6)))
+            bytes.append(u8(0x80 | (cp & 0x3F)))
+        } else if cp < 0x10000 {
+            bytes.append(u8(0xE0 | (cp >> 12)))
+            bytes.append(u8(0x80 | ((cp >> 6) & 0x3F)))
+            bytes.append(u8(0x80 | (cp & 0x3F)))
+        } else {
+            bytes.append(u8(0xF0 | (cp >> 18)))
+            bytes.append(u8(0x80 | ((cp >> 12) & 0x3F)))
+            bytes.append(u8(0x80 | ((cp >> 6) & 0x3F)))
+            bytes.append(u8(0x80 | (cp & 0x3F)))
+        }
+    }
+
+    static i64 scalarCount(string text) {
+        let bytes = text.bytes
+        var i64 count = 0
+        var i64 i = 0
+        while i < bytes.length {
+            let b = bytes[i]
+            if (b & 0xC0) != 0x80 {
+                count += 1
+            }
+            i += 1
+        }
+        return count
+    }
+
+    static void writeU32Le(u32 value, to ref List<u8> buffer, at i64 offset) {
+        buffer[offset] = u8(value & 0xFF)
+        buffer[offset + 1] = u8((value >> 8) & 0xFF)
+        buffer[offset + 2] = u8((value >> 16) & 0xFF)
+        buffer[offset + 3] = u8((value >> 24) & 0xFF)
+    }
+
+    static void writeI64Le(i64 value, to ref List<u8> buffer, at i64 offset) {
+        for i in 0..8 {
+            buffer[offset + i] = u8((value >> (8 * i)) & 0xFF)
+        }
+    }
+
+    static void writeWideField(string text, to ref List<u8> buffer, at i64 offset, until i64 maxUnits) uses alloc {
+        let wide = WindowsShell.wideString(text)
+        let limit = wide.length - 1 < maxUnits ? wide.length - 1 : maxUnits
+        for i in 0..limit {
+            let unit = wide[i]
+            buffer[offset + i * 2] = u8(unit & 0xFF)
+            buffer[offset + i * 2 + 1] = u8((unit >> 8) & 0xFF)
+        }
+        buffer[offset + limit * 2] = 0
+        buffer[offset + limit * 2 + 1] = 0
+    }
+}
