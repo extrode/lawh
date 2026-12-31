@@ -1,0 +1,566 @@
+// Spec 022 spike S3: is Direct2D in software fast enough to paint Lawh's frames, with no GPU and no window?
+//
+// Draws into a WIC bitmap a 1920×1080 page of 200 rounded rects, each with a line of 25 glyphs (5,000 in all), then only
+// the 200×40 part of it that a small change damages. The text layouts are made once, before the timing, as Lawh keeps its
+// shaped text: the times are paint alone. Then GDI copies the locked bitmap, as `WM_PAINT` will. No desktop is needed.
+//
+// use: main.exe     prints the times and the private memory, then `ok`; panics naming the call that failed
+comptime if Target.os is .windows {
+    /// guiddef.h `GUID`.
+    @cLayout
+    struct Guid {
+        u32   a
+        u16   b
+        u16   c
+        u8[8] d
+    }
+
+    /// dcommon.h `D2D_POINT_2F`, `D2D_RECT_F`; d2d1.h `D2D1_ROUNDED_RECT`, `D2D1_COLOR_F`.
+    @cLayout
+    struct Point {
+        c_float x
+        c_float y
+    }
+
+    @cLayout
+    struct Rect {
+        c_float left
+        c_float top
+        c_float right
+        c_float bottom
+    }
+
+    @cLayout
+    struct RoundedRect {
+        Rect    rect
+        c_float radiusX
+        c_float radiusY
+    }
+
+    @cLayout
+    struct Color {
+        c_float r
+        c_float g
+        c_float b
+        c_float a
+    }
+
+    /// d2d1.h `D2D1_RENDER_TARGET_PROPERTIES`, its pixel format written out.
+    @cLayout
+    struct TargetProperties {
+        i32     kind
+        i32     format
+        i32     alpha
+        c_float dpiX
+        c_float dpiY
+        i32     usage
+        i32     minLevel
+    }
+
+    /// psapi.h `PROCESS_MEMORY_COUNTERS_EX`.
+    @cLayout
+    struct MemoryCounters {
+        u32    size
+        u32    faults
+        u64[8] skipToPrivate
+        u64    privateUsage
+    }
+
+    /// wingdi.h `BITMAPINFOHEADER`.
+    @cLayout
+    struct BitmapHeader {
+        u32 size
+        i32 width
+        i32 height
+        u16 planes
+        u16 bits
+        u32 compression
+        u32 imageSize
+        i32 perMeterX
+        i32 perMeterY
+        u32 colorsUsed
+        u32 colorsNeeded
+    }
+
+    // The tables, each slot in its header's order; `skip…` are slots not called here (see `../com`).
+    @cLayout
+    struct UnknownTable {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+    }
+
+    @cLayout
+    struct ImagingTable {
+        i64[17] skipTo17
+        (c_void*, u32, u32, Guid*, i32, i64*) -> i32 createBitmap
+    }
+
+    @cLayout
+    struct BitmapTable {
+        i64[8] skipTo8
+        (c_void*, c_void*?, u32, i64*) -> i32 lock
+    }
+
+    @cLayout
+    struct LockTable {
+        i64[4]                       skipTo4
+        (c_void*, u32*) -> i32       stride
+        (c_void*, u32*, i64*) -> i32 dataPointer
+    }
+
+    @cLayout
+    struct DrawFactoryTable {
+        i64[13] skipTo13
+        (c_void*, c_void*, TargetProperties*, i64*) -> i32 createWicTarget
+    }
+
+    @cLayout
+    struct WriteFactoryTable {
+        i64[15]                                                              skipTo15
+        (c_void*, u16*, c_void*?, i32, i32, i32, c_float, u16*, i64*) -> i32 createTextFormat
+        i64[2]                                                               skipTo18
+        (c_void*, u16*, u32, c_void*, c_float, c_float, i64*) -> i32         createTextLayout
+    }
+
+    @cLayout
+    struct TargetTable {
+        i64[8]                                          skipTo8
+        (c_void*, Color*, c_void*?, i64*) -> i32        createBrush
+        i64[9]                                          skipTo18
+        (c_void*, RoundedRect*, c_void*, c_float, c_void*?) -> void drawRounded
+        (c_void*, RoundedRect*, c_void*) -> void        fillRounded
+        i64[8]                                          skipTo28
+        (c_void*, Point, c_void*, c_void*, i32) -> void drawLayout
+        i64[16]                                         skipTo45
+        (c_void*, Rect*, i32) -> void                   pushClip
+        (c_void*) -> void                               popClip
+        (c_void*, Color*) -> void                       clear
+        (c_void*) -> void                               beginDraw
+        (c_void*, c_void*?, c_void*?) -> i32            endDraw
+    }
+
+    @link("ole32")
+    extern c {
+        @cName("CoInitializeEx") i32 startCom(c_void*? reserved, u32 kind)
+        @cName("CoCreateInstance") i32 createInstance(Guid* kind, c_void*? outer, u32 dc, Guid* id, i64* made)
+    }
+
+    @link("d2d1")
+    extern c {
+        @cName("D2D1CreateFactory") i32 createDrawFactory(i32 kind, Guid* id, c_void*? options, i64* made)
+    }
+
+    @link("dwrite")
+    extern c {
+        @cName("DWriteCreateFactory") i32 createWriteFactory(i32 kind, Guid* id, i64* made)
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("QueryPerformanceCounter") i32 readCounter(i64* into)
+        @cName("QueryPerformanceFrequency") i32 readFrequency(i64* into)
+        @cName("GetCurrentProcess") i64 thisProcess()
+        @cName("K32GetProcessMemoryInfo") i32 readMemory(i64 process, MemoryCounters* into, u32 size)
+    }
+
+    @link("user32")
+    extern c {
+        @cName("GetDC") i64 windowContext(i64 window)
+        @cName("ReleaseDC") i32 releaseContext(i64 window, i64 dc)
+    }
+
+    @link("gdi32")
+    extern c {
+        @cName("CreateCompatibleDC") i64 createContext(i64 like)
+        @cName("CreateCompatibleBitmap") i64 createGdiBitmap(i64 like, i32 width, i32 height)
+        @cName("SelectObject") i64 selectObject(i64 dc, i64 object)
+        @cName("GetPixel") u32 pixelAt(i64 dc, i32 x, i32 y)
+        @cName("DeleteObject") i32 deleteObject(i64 object)
+        @cName("DeleteDC") i32 deleteContext(i64 dc)
+        @cName(
+            "SetDIBitsToDevice",
+        ) i32 copyBits(
+            i64 dc,
+            i32 x,
+            i32 y,
+            u32 width,
+            u32 height,
+            i32 fromX,
+            i32 fromY,
+            u32 firstLine,
+            u32 lines,
+            i64 bits,
+            BitmapHeader* header,
+            u32 colors
+        )
+    }
+
+    const i64 pageWidth     = 1920
+    const i64 pageHeight    = 1080
+    const i64 columns       = 5
+    const i64 rows          = 40
+    const i64 glyphsPerCell = 25
+    const i64 timedFrames   = 5
+
+    /// `text` as UTF-16 with a closing zero.
+    List<u16> wide(string text) uses alloc {
+        var units = List<u16>()
+        for u in text.utf16 {
+            units.append(u)
+        }
+        units.append(0)
+        return units
+    }
+
+    void must(i32 result, for string call) uses alloc {
+        panic($"{call}: HRESULT {result}") if result < 0
+    }
+
+    void drop(i64 object) {
+        unsafe because "object is a live interface pointer this program holds one count of" {
+            let o = bitcast<i64*>(object)
+            let _ = bitcast<UnknownTable*>(o.value).value.release(bitcast<c_void*>(object))
+        }
+    }
+
+    c_float px(i64 value) => c_float(f32(value))
+
+    Color rgb(f32 r, by f32 g, as f32 b) => Color { r: c_float(r), g: c_float(g), b: c_float(b), a: c_float(f32(1.0)) }
+
+    i64 counter() {
+        var at = [i64(0)]
+        unsafe because "at is one i64" {
+            let _ = readCounter(at.mutableSpan().pointer)
+        }
+        return at[0]
+    }
+
+    f64 millisecondsSince(i64 start) {
+        let now = counter()
+        var frequency = [i64(0)]
+        unsafe because "frequency is one i64" {
+            let _ = readFrequency(frequency.mutableSpan().pointer)
+        }
+        return f64(now - start) * 1000.0 / f64(frequency[0])
+    }
+
+    f64 privateMegabytes() uses alloc {
+        var m = [MemoryCounters { size: 80, faults: 0, skipToPrivate: [0, 0, 0, 0, 0, 0, 0, 0], privateUsage: 0 }]
+        unsafe because "m is one PROCESS_MEMORY_COUNTERS_EX of the 80 bytes given" {
+            panic("K32GetProcessMemoryInfo failed") if readMemory(thisProcess(), m.mutableSpan().pointer, 80) == 0
+        }
+        return f64(m[0].privateUsage) / 1048576.0
+    }
+
+    i64 brush(i64 target, as Color color) uses alloc {
+        var made = [i64(0)]
+        var given = [color]
+        unsafe because "target is a live ID2D1RenderTarget; given and made outlive the call" {
+            let t = bitcast<TargetTable*>(bitcast<i64*>(target).value)
+            must(
+                t.value.createBrush(
+                    bitcast<c_void*>(target),
+                    given.mutableSpan().pointer,
+                    null,
+                    made.mutableSpan().pointer,
+                ),
+                for: "CreateSolidColorBrush",
+            )
+        }
+        return made[0]
+    }
+
+    /// What a frame is drawn with; every field is a live interface pointer.
+    struct Page {
+        i64       target
+        i64       fill
+        i64       line
+        i64       ink
+        List<i64> layouts
+
+        /// Draws the cells that touch the damaged part (left, top, right, bottom), clipped to it; gives how many.
+        i64 paint(ref this, i64 left, from i64 top, to i64 right, until i64 bottom) uses alloc {
+            var white = [rgb(1.0, by: 1.0, as: 1.0)]
+            var clip = [Rect { left: px(left), top: px(top), right: px(right), bottom: px(bottom) }]
+            let cellWidth = pageWidth / columns
+            let cellHeight = pageHeight / rows
+            var i64 drawn = 0
+            unsafe because "the fields are live interface pointers; white, clip and rect outlive the calls they are given to" {
+                let t = bitcast<TargetTable*>(bitcast<i64*>(target).value)
+                let self = bitcast<c_void*>(target)
+                t.value.beginDraw(self)
+                t.value.pushClip(self, clip.mutableSpan().pointer, 1)
+                t.value.clear(self, white.mutableSpan().pointer)
+                for i in 0..columns * rows {
+                    let x = i % columns * cellWidth
+                    let y = i / columns * cellHeight
+                    continue if x >= right || x + cellWidth <= left || y >= bottom || y + cellHeight <= top
+                    var rect = [RoundedRect {
+                        rect: Rect {
+                            left: px(x + 2),
+                            top: px(y + 1),
+                            right: px(x + cellWidth - 2),
+                            bottom: px(y + cellHeight - 1),
+                        },
+                        radiusX: px(6),
+                        radiusY: px(6),
+                    }]
+                    t.value.fillRounded(self, rect.mutableSpan().pointer, bitcast<c_void*>(fill))
+                    t.value.drawRounded(self, rect.mutableSpan().pointer, bitcast<c_void*>(line), px(1), null)
+                    t.value.drawLayout(
+                        self,
+                        Point { x: px(x + 10), y: px(y + 1) },
+                        bitcast<c_void*>(layouts[i]),
+                        bitcast<c_void*>(ink),
+                        0,
+                    )
+                    drawn += 1
+                }
+                t.value.popClip(self)
+                must(t.value.endDraw(self, null, null), for: "EndDraw")
+            }
+            return drawn
+        }
+
+        /// One untimed frame, then the average, least and most milliseconds of the timed ones.
+        void time(ref this, i64 left, from i64 top, to i64 right, until i64 bottom, for string name)
+                uses alloc, console {
+            let drawn = this.paint(left, from: top, to: right, until: bottom)
+            var sum = 0.0
+            var least = 1000000.0
+            var most = 0.0
+            for _ in 0..timedFrames {
+                let start = counter()
+                let _ = this.paint(left, from: top, to: right, until: bottom)
+                let ms = millisecondsSince(start)
+                sum += ms
+                least = ms if ms < least
+                most = ms if ms > most
+            }
+            print(
+                $"{name}: avg {sum / f64(timedFrames)} ms, min {least} ms, max {most} ms over {timedFrames} frames ({drawn} rects, {drawn * glyphsPerCell} glyphs)",
+            )
+        }
+    }
+
+    /// Copies the locked `bitmap` to a GDI bitmap as a window's paint would, and compares a sample of the pixels.
+    bool copies(i64 bitmap) uses alloc, console {
+        var made = [i64(0)]
+        var size = [u32(0)]
+        var stride = [u32(0)]
+        var header = [BitmapHeader {
+            size: 40,
+            width: i32(pageWidth),
+            height: i32(-pageHeight),
+            planes: 1,
+            bits: 32,
+            compression: 0,
+            imageSize: 0,
+            perMeterX: 0,
+            perMeterY: 0,
+            colorsUsed: 0,
+            colorsNeeded: 0,
+        }]
+        unsafe because "bitmap is a live IWICBitmap; its bits are read only while the lock is held" {
+            let b = bitcast<BitmapTable*>(bitcast<i64*>(bitmap).value)
+            must(b.value.lock(bitcast<c_void*>(bitmap), null, 1, made.mutableSpan().pointer), for: "IWICBitmap::Lock")
+            let lock = made[0]
+            let l = bitcast<LockTable*>(bitcast<i64*>(lock).value)
+            must(l.value.stride(bitcast<c_void*>(lock), stride.mutableSpan().pointer), for: "GetStride")
+            must(
+                l.value.dataPointer(bitcast<c_void*>(lock), size.mutableSpan().pointer, made.mutableSpan().pointer),
+                for: "GetDataPointer",
+            )
+            let bits = made[0]
+            // A fresh memory DC is monochrome, so the bitmap is made like the screen's.
+            let screen = windowContext(0)
+            let dc = createContext(0)
+            let copy = createGdiBitmap(screen, i32(pageWidth), i32(pageHeight))
+            panic("no GDI DC or bitmap") if screen == 0 || dc == 0 || copy == 0
+            let before = selectObject(dc, copy)
+            let start = counter()
+            let lines = copyBits(
+                dc,
+                0,
+                0,
+                u32(pageWidth),
+                u32(pageHeight),
+                0,
+                0,
+                0,
+                u32(pageHeight),
+                bits,
+                header.mutableSpan().pointer,
+                0,
+            )
+            let ms = millisecondsSince(start)
+            var i64 wrong = 0
+            var i64 inked = 0
+            for y in 0..pageHeight / 8 {
+                for x in 0..pageWidth / 8 {
+                    let word = bitcast<u32*>(bits + y * 8 * i64(stride[0]) + x * 32).value
+                    // GDI's COLORREF is 0x00BBGGRR, the bitmap's word 0xAARRGGBB.
+                    let color = (word >> 16 & 0xff) | (word & 0xff00) | (word & 0xff) << 16
+                    wrong += 1 if pixelAt(dc, i32(x * 8), i32(y * 8)) != color
+                    // Only the text is this dark: the rects' lines have a green of 0x80.
+                    inked += 1 if (color >> 8 & 0xff) < 0x60
+                }
+            }
+            let _ = selectObject(dc, before)
+            let _ = deleteObject(copy)
+            let _ = deleteContext(dc)
+            let _ = releaseContext(0, screen)
+            drop(lock)
+            let good = i64(lines) == pageHeight && i64(stride[0]) == pageWidth * 4 && wrong == 0 && inked > 0
+            print(
+                $"SetDIBitsToDevice: {lines} scanlines, stride {stride[0]}, {ms} ms, {wrong} of {pageWidth * pageHeight / 64} sampled pixels differ, {inked} are text: {good ? "ok" : "fail"}",
+            )
+            return good
+        }
+    }
+
+    i32 run() uses alloc, console {
+        var made = [i64(0)]
+        var family = wide("Segoe UI")
+        var locale = wide("en-US")
+        // Each cell starts at another letter, so a line is 25 different glyphs with no space.
+        var letters = wide("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        let atStart = privateMegabytes()
+        unsafe because "each interface pointer comes from the call checked just before; every buffer outlives its call" {
+            // COINIT_APARTMENTTHREADED.
+            must(startCom(null, 2), for: "CoInitializeEx")
+            var imagingClass = [
+                Guid { a: 0xcacaf262, b: 0x9370, c: 0x4615, d: [0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a] },
+            ]
+            var imagingId = [
+                Guid { a: 0xec5ec8a9, b: 0xc395, c: 0x4314, d: [0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70] },
+            ]
+            // CLSCTX_INPROC_SERVER.
+            must(
+                createInstance(
+                    imagingClass.mutableSpan().pointer,
+                    null,
+                    1,
+                    imagingId.mutableSpan().pointer,
+                    made.mutableSpan().pointer,
+                ),
+                for: "CoCreateInstance(WICImagingFactory)",
+            )
+            let imaging = made[0]
+            // GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad.
+            var pixels = [
+                Guid { a: 0x6fddc324, b: 0x4e03, c: 0x4bfe, d: [0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10] },
+            ]
+            must(
+                bitcast<ImagingTable*>(bitcast<i64*>(imaging).value).value.createBitmap(
+                    bitcast<c_void*>(imaging),
+                    u32(pageWidth),
+                    u32(pageHeight),
+                    pixels.mutableSpan().pointer,
+                    2,
+                    made.mutableSpan().pointer,
+                ),
+                for: "IWICImagingFactory::CreateBitmap",
+            )
+            let bitmap = made[0]
+
+            // IID_ID2D1Factory, D2D1_FACTORY_TYPE_SINGLE_THREADED.
+            var drawId = [
+                Guid { a: 0x06152247, b: 0x6f50, c: 0x465a, d: [0x92, 0x45, 0x11, 0x8b, 0xfd, 0x3b, 0x60, 0x07] },
+            ]
+            must(
+                createDrawFactory(0, drawId.mutableSpan().pointer, null, made.mutableSpan().pointer),
+                for: "D2D1CreateFactory",
+            )
+            let drawing = made[0]
+            // D2D1_RENDER_TARGET_TYPE_SOFTWARE, DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED.
+            var properties = [
+                TargetProperties { kind: 1, format: 87, alpha: 1, dpiX: px(96), dpiY: px(96), usage: 0, minLevel: 0 },
+            ]
+            must(
+                bitcast<DrawFactoryTable*>(bitcast<i64*>(drawing).value).value.createWicTarget(
+                    bitcast<c_void*>(drawing),
+                    bitcast<c_void*>(bitmap),
+                    properties.mutableSpan().pointer,
+                    made.mutableSpan().pointer,
+                ),
+                for: "CreateWicBitmapRenderTarget",
+            )
+            let target = made[0]
+
+            // IID_IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED.
+            var writeId = [
+                Guid { a: 0xb859ee5a, b: 0xd838, c: 0x4b5b, d: [0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48] },
+            ]
+            must(
+                createWriteFactory(0, writeId.mutableSpan().pointer, made.mutableSpan().pointer),
+                for: "DWriteCreateFactory",
+            )
+            let writing = made[0]
+            let w = bitcast<WriteFactoryTable*>(bitcast<i64*>(writing).value)
+            // DWRITE_FONT_WEIGHT_NORMAL 400, STYLE_NORMAL 0, STRETCH_NORMAL 5; 14 pt in units of 1/96 inch.
+            must(
+                w.value.createTextFormat(
+                    bitcast<c_void*>(writing),
+                    family.mutableSpan().pointer,
+                    null,
+                    400,
+                    0,
+                    5,
+                    c_float(f32(14.0 * 96.0 / 72.0)),
+                    locale.mutableSpan().pointer,
+                    made.mutableSpan().pointer,
+                ),
+                for: "CreateTextFormat",
+            )
+            let format = made[0]
+            var layouts = List<i64>()
+            for i in 0..columns * rows {
+                let first = bitcast<i64>(letters.mutableSpan().pointer) + i % 62 * 2
+                must(
+                    w.value.createTextLayout(
+                        bitcast<c_void*>(writing),
+                        bitcast<u16*>(first),
+                        u32(glyphsPerCell),
+                        bitcast<c_void*>(format),
+                        px(pageWidth / columns - 20),
+                        px(pageHeight / rows),
+                        made.mutableSpan().pointer,
+                    ),
+                    for: "CreateTextLayout",
+                )
+                layouts.append(made[0])
+            }
+
+            var page = Page {
+                target: target,
+                fill: brush(target, as: rgb(0.9, by: 0.93, as: 0.98)),
+                line: brush(target, as: rgb(0.4, by: 0.5, as: 0.7)),
+                ink: brush(target, as: rgb(0.1, by: 0.1, as: 0.1)),
+                layouts: move layouts,
+            }
+            page.time(0, from: 0, to: pageWidth, until: pageHeight, for: "whole 1920x1080")
+            page.time(400, from: 100, to: 600, until: 140, for: "damaged 200x40")
+            print($"private memory: {privateMegabytes()} MB, {atStart} MB before Direct2D")
+            let good = copies(bitmap)
+
+            for i in 0..page.layouts.length {
+                drop(page.layouts[i])
+            }
+            for object in [page.ink, page.line, page.fill, format, writing, target, drawing, bitmap, imaging] {
+                drop(object)
+            }
+            print("ok") if good
+            return good ? 0 : 1
+        }
+    }
+} else {
+    i32 run() uses alloc, console {
+        print("Windows only")
+        return 2
+    }
+}
+
+i32 main(ReadOnlySpan<string> args) uses alloc, console {
+    return run()
+}
