@@ -1,0 +1,575 @@
+// Spec 022 T8 & Law W-a tests for `src/kit/platform/windows/pump.byn` (runs on macOS M without Windows):
+// - EventQueue FIFO order, resize coalescing (preserving rescale), wake deduplication, compaction, Callbacks key.
+// - PumpDeadlines (R3): INFINITE idle wait, wakeIn min-deadline, pollAfter ("poll" wake), 100 ms wantTicks, modal timer.
+// - WindowsWaker (R4): atomic coalescing of cross-thread wake bursts.
+// - PumpMachine (R1–R6, R53): fiber handoff, W-a non-reentrancy, LIFO modal loops + watchdog counter, FIFO jobs.
+// - Law W-a property/fuzz test over 20,000 randomized message & action transitions across 50 seeds.
+
+import kit.platform
+
+/// Deterministic 64-bit xorshift PRNG for reproducible fuzz runs.
+struct FuzzRng {
+    u64 state
+
+    static FuzzRng seeded(u64 seed) => FuzzRng { state: seed == 0 ? u64(0x9E3779B97F4A7C15) : seed }
+
+    u64 next(ref this) {
+        var x = state
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        state = x
+        return x
+    }
+
+    i64 below(ref this, i64 limit) => i64(next() % u64(limit))
+}
+
+test "EventQueue preserves FIFO order and compacts across many cycles" {
+    var q = EventQueue.make(at: 0.0)
+    assert !q.hasEvents()
+    assert q.pendingCount() == 0
+    assert q.pop() is null
+
+    q.push(PlatformEvent { kind: .key, key: "a" })
+    q.push(PlatformEvent { kind: .text, text: "a" })
+    q.push(PlatformEvent { kind: .mouseDown, x: 12.0, y: 34.0 })
+    q.push(PlatformEvent { kind: .mouseMove, x: 15.0, y: 36.0 })
+    q.push(PlatformEvent { kind: .mouseMove, x: 20.0, y: 40.0 })
+    q.push(PlatformEvent { kind: .mouseUp, x: 20.0, y: 40.0 })
+    assert q.hasEvents()
+    assert q.pendingCount() == 6
+
+    let e0 = q.pop() ?? panic("missing e0")
+    let e1 = q.pop() ?? panic("missing e1")
+    let e2 = q.pop() ?? panic("missing e2")
+    let e3 = q.pop() ?? panic("missing e3")
+    let e4 = q.pop() ?? panic("missing e4")
+    let e5 = q.pop() ?? panic("missing e5")
+    assert e0.kind == .key && e0.key == "a"
+    assert e1.kind == .text && e1.text == "a"
+    assert e2.kind == .mouseDown && e2.x == 12.0 && e2.y == 34.0
+    assert e3.kind == .mouseMove && e3.x == 15.0
+    assert e4.kind == .mouseMove && e4.x == 20.0
+    assert e5.kind == .mouseUp && e5.y == 40.0
+    assert !q.hasEvents() && q.pop() is null
+
+    // Sustained interleaved push/pop triggers compaction without dropping or reordering events.
+    var pushed = 0
+    var popped = 0
+    while pushed < 200 {
+        q.push(PlatformEvent { kind: .key, code: pushed })
+        q.push(PlatformEvent { kind: .key, code: pushed + 1 })
+        pushed += 2
+        let got = q.pop() ?? panic("missing compacted event")
+        assert got.code == popped
+        popped += 1
+    }
+    while popped < pushed {
+        let got = q.pop() ?? panic("missing tail event")
+        assert got.code == popped
+        popped += 1
+    }
+    assert !q.hasEvents() && q.pendingCount() == 0
+}
+
+test "EventQueue coalesces unread resize events while preserving rescale and separates wake keys" {
+    var q = EventQueue.make(at: 0.0)
+    q.push(PlatformEvent { kind: .key, key: "a" })
+    q.push(PlatformEvent { kind: .resize, x: 400.0, y: 300.0, rescale: true })
+    q.push(PlatformEvent { kind: .key, key: "b" })
+    q.push(PlatformEvent { kind: .resize, x: 640.0, y: 480.0, rescale: false })
+    q.push(PlatformEvent { kind: .resize, x: 800.0, y: 600.0, rescale: false })
+    assert q.pendingCount() == 3
+
+    let e0 = q.pop() ?? panic("missing key a")
+    let e1 = q.pop() ?? panic("missing merged resize")
+    let e2 = q.pop() ?? panic("missing key b")
+    assert e0.kind == .key && e0.key == "a"
+    assert e1.kind == .resize && e1.x == 800.0 && e1.y == 600.0 && e1.rescale
+    assert e2.kind == .key && e2.key == "b"
+    assert !q.hasEvents()
+
+    // After popping the merged resize, a fresh resize starts with rescale: false.
+    q.push(PlatformEvent { kind: .resize, x: 900.0, y: 500.0, rescale: false })
+    let e3 = q.pop() ?? panic("missing fresh resize")
+    assert e3.kind == .resize && e3.x == 900.0 && e3.y == 500.0 && !e3.rescale
+
+    // Plain wake ("") and poll wake ("poll") coalesce independently.
+    q.push(PlatformEvent { kind: .wake, key: "", x: 1.0 })
+    q.push(PlatformEvent { kind: .wake, key: "", x: 2.0 })
+    q.push(PlatformEvent { kind: .wake, key: "poll", x: 3.0 })
+    q.push(PlatformEvent { kind: .wake, key: "poll", x: 4.0 })
+    assert q.pendingCount() == 2
+    let w0 = q.pop() ?? panic("missing plain wake")
+    let w1 = q.pop() ?? panic("missing poll wake")
+    assert w0.kind == .wake && w0.key == "" && w0.x == 2.0
+    assert w1.kind == .wake && w1.key == "poll" && w1.x == 4.0
+}
+
+test "EventQueue works behind a PermanentKey callback handle as WindowBlock.queue uses (R7)" {
+    let Reserved<PermanentKey<IEventQueue>> reserved = Callbacks.reserve(Owned(EventQueue.make(at: 10.0)))
+    let key = reserved.key
+    reserved.permanent()
+    var block = WindowBlock.empty()
+    unsafe because "key is permanent for the process" {
+        block.queue = bitcast<u64>(key)
+        let handle = bitcast<PermanentKey<IEventQueue>>(block.queue)
+        Callbacks.call(handle, h => h.push(PlatformEvent { kind: .resize, x: 100.0, y: 50.0, rescale: false }))
+        Callbacks.call(handle, h => h.push(PlatformEvent { kind: .resize, x: 200.0, y: 120.0, rescale: true }))
+        assert Callbacks.call(handle, else: false, h => h.hasEvents())
+        assert Callbacks.call(handle, else: i64(0), h => h.pendingCount()) == 1
+        let PlatformEvent? none = null
+        let got = Callbacks.call(handle, else: none, h => h.pop()) ?? panic("missing callback event")
+        assert got.kind == .resize && got.x == 200.0 && got.y == 120.0 && got.rescale
+        assert !Callbacks.call(handle, else: true, h => h.hasEvents())
+    }
+}
+
+test "PumpDeadlines (R3) waits INFINITE when idle, keeps earliest wakeIn, emits poll and 100ms ticks" {
+    var d = PumpDeadlines.make(at: 10.0)
+    assert !d.hasDeadline()
+    assert d.waitMillis(at: 10.0) == -1
+    assert d.modalTimerMillis(at: 10.0) == -1
+    assert d.takeDue(at: 25.0) is null
+
+    // wakeIn keeps earlier pending wake and never pushes it back.
+    d.setWake(0.050, at: 10.0)
+    assert d.waitMillis(at: 10.0) == 50
+    d.setWake(0.200, at: 10.01)
+    assert d.waitMillis(at: 10.01) == 40
+    d.setWake(0.015, at: 10.01)
+    assert d.waitMillis(at: 10.01) == 15
+    assert d.modalTimerMillis(at: 10.01) == 15
+
+    // Sub-10ms wait clamps modal timer to USER_TIMER_MINIMUM (10 ms), while non-modal wait rounds up cleanly.
+    d.setWake(0.0025, at: 10.01)
+    assert d.waitMillis(at: 10.01) == 3
+    assert d.modalTimerMillis(at: 10.01) == 10
+    assert d.takeDue(at: 10.012) is null
+    let t0 = d.takeDue(at: 10.013) ?? panic("expected due wakeIn tick")
+    assert t0.kind == .tick && t0.x > 0.012 && t0.x < 0.014
+    assert !d.hasDeadline() && d.waitMillis(at: 10.02) == -1
+
+    // pollAfter yields wake with key "poll" and elapsed time.
+    d.setPoll(0.008, at: 11.0)
+    assert d.waitMillis(at: 11.0) == 8
+    let p0 = d.takeDue(at: 11.01) ?? panic("expected due poll wake")
+    assert p0.kind == .wake && p0.key == "poll" && p0.x > 1.0 && p0.x < 1.02
+    assert d.waitMillis(at: 11.01) == -1
+
+    // wantTicks schedules 100 ms ticks and stops cleanly when disabled.
+    d.setTicks(on: true, at: 12.0)
+    assert d.waitMillis(at: 12.0) == 100
+    assert d.takeDue(at: 12.05) is null
+    let t1 = d.takeDue(at: 12.1) ?? panic("expected first periodic tick")
+    assert t1.kind == .tick && t1.x > 2.09 && t1.x < 2.11
+    assert d.waitMillis(at: 12.1) == 100
+    // Simultaneous wakeIn + wantTicks due at the same instant coalesces into one tick.
+    d.setWake(0.05, at: 12.1)
+    let t2 = d.takeDue(at: 12.2) ?? panic("expected coalesced tick")
+    assert t2.kind == .tick
+    assert d.takeDue(at: 12.2) is null
+    d.setTicks(on: false, at: 12.25)
+    assert !d.hasDeadline() && d.waitMillis(at: 12.25) == -1
+}
+
+test "WindowsWaker (R4) coalesces cross-thread wake bursts into one pending post" {
+    var p = Platform.fake(List<string>())
+    var m = PumpMachine.make(at: 0.0)
+    let waker = m.makeWaker(p.waker(), for: 0)
+
+    var i = 0
+    while i < 500 {
+        waker.wake()
+        i += 1
+    }
+    // Platform saw the wakes via CountWaker, while only ONE OS wake message was posted.
+    assert p.hasQueued()
+    assert m.wakePostCount.value.load() == 1
+    assert m.wakePending.value.load() == 500
+
+    // Receiving WM_APP + 1 clears the pending flag so a subsequent burst posts once more.
+    let _ = m.yieldToPump()
+    let sw = m.deliverMessage(PumpIds.wake(), as: null, needsAnswer: false, at: 1.0)
+    assert sw == .queuedOnly
+    assert m.wakePending.value.load() == 0
+
+    var j = 0
+    while j < 200 {
+        waker.wake()
+        j += 1
+    }
+    assert m.wakePostCount.value.load() == 2
+}
+
+test "WindowBlock.maySwitch and needsAnswer enforce R2 truth table" {
+    // Pumping == 0: NEVER allowed to switch, regardless of modal depth or needsAnswer (Law W-a).
+    assert !WindowBlock.maySwitch(0, at: 0, needsAnswer: false)
+    assert !WindowBlock.maySwitch(0, at: 0, needsAnswer: true)
+    assert !WindowBlock.maySwitch(0, at: 1, needsAnswer: false)
+    assert !WindowBlock.maySwitch(0, at: 3, needsAnswer: true)
+
+    // Pumping == 1: switch iff modal > 0 or needsAnswer.
+    assert !WindowBlock.maySwitch(1, at: 0, needsAnswer: false)
+    assert WindowBlock.maySwitch(1, at: 0, needsAnswer: true)
+    assert WindowBlock.maySwitch(1, at: 1, needsAnswer: false)
+    assert WindowBlock.maySwitch(1, at: 2, needsAnswer: true)
+
+    // Sync-answer message IDs (R2).
+    assert WindowBlock.needsAnswer(PumpIds.size())
+    assert WindowBlock.needsAnswer(PumpIds.queryEndSession())
+    assert WindowBlock.needsAnswer(PumpIds.endSession())
+    assert !WindowBlock.needsAnswer(PumpIds.timer())
+    assert !WindowBlock.needsAnswer(PumpIds.close())
+    assert !WindowBlock.needsAnswer(PumpIds.wake())
+}
+
+test "Law W-a counterexamples: synchronous WM_SIZE during program execution never re-enters" {
+    var m = PumpMachine.make(at: 0.0)
+    // Start on program fiber (pumping == false, programEntries == 1).
+    assert !m.isPumping() && m.programEntries == 1
+
+    // Counterexample 1: program calls setWindowFrame -> Win32 sends WM_SIZE synchronously while pumping == false.
+    let s1 = m.deliverMessage(PumpIds.size(), as: PlatformEvent { kind: .resize, x: 500.0, y: 400.0 }, needsAnswer: true, at: 0.5)
+    assert s1 == .queuedOnly
+    assert !m.isPumping()
+    assert m.programEntries == 1 && m.maxProgramEntries == 1
+    assert m.blockedSwitches == 1
+    let got1 = m.takeNext(at: 0.5) ?? panic("expected queued resize")
+    assert got1.kind == .resize && got1.x == 500.0 && got1.y == 400.0
+    assert m.switchesToPump == 0
+
+    // Counterexample 2: inside a modal loop, pump switches to program (pumping == false, modal == 1),
+    // and program triggers a synchronous WM_SIZE before calling next().
+    assert m.yieldToPump()
+    m.enterModal(.borderDrag, at: 1.0)
+    let s2 = m.deliverMessage(PumpIds.size(), as: PlatformEvent { kind: .resize, x: 600.0, y: 450.0 }, needsAnswer: true, at: 1.01)
+    assert s2 == .switchToProgram
+    assert !m.isPumping() && m.isModal() && m.programEntries == 1
+
+    // Now program is running inside modal loop and calls SetWindowPos -> synchronous WM_SIZE!
+    let s3 = m.deliverMessage(PumpIds.size(), as: PlatformEvent { kind: .resize, x: 620.0, y: 460.0 }, needsAnswer: true, at: 1.02)
+    assert s3 == .queuedOnly
+    assert !m.isPumping()
+    assert m.programEntries == 1 && m.maxProgramEntries == 1
+    assert m.blockedSwitches == 2
+
+    // Program consumes the latest resize, then yields back to pump inside the modal loop.
+    let got2 = m.takeNext(at: 1.02) ?? panic("expected latest resize")
+    assert got2.kind == .resize && got2.x == 620.0 && got2.y == 460.0
+    assert m.takeNext(at: 1.02) is null
+    assert m.isPumping()
+    assert m.leaveModal(.borderDrag, at: 1.05)
+    assert !m.isModal()
+}
+
+test "R5 modal nesting updates shared watchdog counter, enforces LIFO order, and manages modal timers (R3)" {
+    let watchdog = Arc(Atomic(i64(0)))
+    var m = PumpMachine.make(at: 0.0)
+    m.shareModal(watchdog.share())
+    assert m.yieldToPump()
+
+    // Outside modal: wantTicks does NOT arm a Win32 SetTimer.
+    m.wantTicks(on: true, at: 1.0)
+    assert !m.timerArmed && m.timerArms == 0
+    assert m.pumpStep(at: 1.0).kind == .waitTimed
+
+    // Enter modal loop: timer is armed for the active deadline; watchdog counter rises.
+    m.enterModal(.borderDrag, at: 1.0)
+    assert m.modalDepth == 1 && watchdog.value.load() == 1
+    assert m.timerArmed && m.timerMs == 100 && m.timerArms == 1
+
+    // Nested modal loop (e.g. menu inside drag): depth 2, LIFO check rejects wrong leave.
+    m.enterModal(.menuLoop, at: 1.02)
+    assert m.modalDepth == 2 && watchdog.value.load() == 2
+    assert !m.leaveModal(.borderDrag, at: 1.03)
+    assert m.modalDepth == 2 && watchdog.value.load() == 2
+
+    // Disabling ticks inside modal with no other deadline kills the timer immediately.
+    m.wantTicks(on: false, at: 1.04)
+    assert !m.timerArmed && m.timerKills == 1
+
+    // Arming a short wakeIn inside modal re-arms timer at >= 10 ms; WM_TIMER fires it and kills the timer.
+    // (timerArms is 3: initial 100 ms on enterModal, tightened to 80 ms on nested enterModal, then 10 ms here.)
+    m.wakeIn(0.005, at: 1.04)
+    assert m.timerArmed && m.timerMs == 10 && m.timerArms == 3
+    let sw = m.deliverMessage(PumpIds.timer(), as: null, needsAnswer: false, at: 1.05)
+    assert sw == .switchToProgram
+    assert !m.timerArmed && m.timerKills == 2
+    let tickEv = m.takeNext(at: 1.05) ?? panic("expected timer tick")
+    assert tickEv.kind == .tick
+    assert m.takeNext(at: 1.05) is null
+
+    // Leave in LIFO order: watchdog returns to 0 and no timer exists outside modal.
+    m.wantTicks(on: true, at: 1.06)
+    assert m.timerArmed
+    assert m.leaveModal(.menuLoop, at: 1.07)
+    assert m.modalDepth == 1 && m.timerArmed
+    assert m.leaveModal(.borderDrag, at: 1.08)
+    assert m.modalDepth == 0 && watchdog.value.load() == 0
+    assert !m.timerArmed
+}
+
+test "R6 blocking calls queue as FIFO jobs, never run inside modal loops, and deliver replies" {
+    var m = PumpMachine.make(at: 0.0)
+    let buttons = ["Save", "Cancel"]
+    let paths = ["/a.txt", "/b.txt"]
+    m.postJob(PumpJob.alert("Save changes?", as: "Unsaved work", for: buttons.span))
+    m.postJob(PumpJob.chooseFile(save: true, as: "doc.txt", folders: false))
+    m.postJob(PumpJob.beginDrag(paths.span, as: "rows", for: PlatformDrag.all()))
+    m.postJob(PumpJob.moveWindow())
+    assert m.queue.pendingJobs() == 4
+
+    // Program fiber cannot start jobs directly.
+    assert !m.canRunJob() && m.startNextJob() is null
+
+    // Pump fiber inside a modal loop MUST NOT start a job (R6).
+    assert m.yieldToPump()
+    m.enterModal(.borderDrag, at: 1.0)
+    assert !m.canRunJob() && m.startNextJob() is null
+    assert m.leaveModal(.borderDrag, at: 1.1)
+
+    // At pump top level (modalDepth == 0), pumpStep schedules the oldest job first.
+    let step0 = m.pumpStep(at: 1.2)
+    assert step0.kind == .runJob
+    let j0 = m.startNextJob() ?? panic("expected alert job")
+    assert j0.kind == .alert && j0.title == "Save changes?" && j0.detail == "Unsaved work"
+    let j0Items = j0.itemList()
+    assert j0Items.length == 2 && j0Items[0] == "Save" && j0Items[1] == "Cancel"
+    // While j0 is running, no second job may start.
+    assert !m.canRunJob() && m.startNextJob() is null
+    m.finishJob(PlatformEvent { kind: .alertReply, x: 0.0 })
+
+    // Reply event switches to program before next job starts.
+    let step1 = m.pumpStep(at: 1.3)
+    assert step1.kind == .switchToProgram
+    let r0 = m.takeNext(at: 1.3) ?? panic("expected alertReply")
+    assert r0.kind == .alertReply && r0.x == 0.0
+    assert m.takeNext(at: 1.3) is null
+
+    // Remaining jobs execute in strict FIFO order.
+    let j1 = m.startNextJob() ?? panic("expected chooseFile job")
+    assert j1.kind == .chooseFile && j1.title == "doc.txt" && j1.flag && !j1.extra
+    m.finishJob(null)
+    let j2 = m.startNextJob() ?? panic("expected beginDrag job")
+    assert j2.kind == .beginDrag && j2.detail == "rows" && j2.ops == PlatformDrag.all()
+    let j2Items = j2.itemList()
+    assert j2Items.length == 2 && j2Items[0] == "/a.txt" && j2Items[1] == "/b.txt"
+    m.finishJob(null)
+    let j3 = m.startNextJob() ?? panic("expected moveWindow job")
+    assert j3.kind == .moveWindow
+    m.finishJob(null)
+    assert !m.queue.hasJobs()
+}
+
+test "R53 closeWindow during a modal loop defers destruction until modal depth reaches 0" {
+    var m = PumpMachine.make(at: 0.0)
+    assert m.yieldToPump()
+    m.enterModal(.dialog, at: 1.0)
+    assert !m.requestClose()
+    assert m.destroyPending && !m.queue.hasJobs()
+    assert m.leaveModal(.dialog, at: 1.1)
+
+    let step = m.pumpStep(at: 1.2)
+    assert step.kind == .runJob
+    assert !m.destroyPending
+    let job = m.startNextJob() ?? panic("expected closeWindow job")
+    assert job.kind == .closeWindow
+    m.finishJob(null)
+}
+
+test "Law W-a property fuzz test: random message and fiber orders never re-enter the program" {
+    var totalSwitchesToProgram = 0
+    var totalSwitchesToPump = 0
+    var totalBlocked = 0
+    var totalJobs = 0
+    var totalTimerArms = 0
+    var totalTimerKills = 0
+
+    var seed = 1
+    while seed <= 50 {
+        var rng = FuzzRng.seeded(u64(0x9E3779B97F4A7C15) ^ (u64(seed) * u64(0x100000001B3)))
+        let watchdog = Arc(Atomic(i64(0)))
+        var p = Platform.fake(List<string>())
+        var m = PumpMachine.make(at: 1.0)
+        m.shareModal(watchdog.share())
+        let waker = m.makeWaker(p.waker(), for: 0)
+        var openModals = List<ModalReason>()
+        var now = 1.0
+        var wakeClears = 0
+
+        var step = 0
+        while step < 400 {
+            let op = rng.below(20)
+            now += f64(rng.below(25)) / 1000.0
+            let wasPumping = m.pumping
+
+            if op == 0 {
+                // Normal non-sync message (WM_KEYDOWN / WM_MOUSEMOVE)
+                let ev = rng.below(2) == 0 ? PlatformEvent { kind: .key, key: "a" } : PlatformEvent { kind: .mouseMove, x: f64(step), y: 1.0 }
+                let sw = m.deliverMessage(u32(0x0100), as: ev, needsAnswer: false, at: now)
+                assert sw == .queuedOnly || (wasPumping && openModals.length > 0)
+            } else if op == 1 {
+                // Synchronous WM_SIZE (needsAnswer == true; R2 / W-a counterexample!)
+                let ev = PlatformEvent { kind: .resize, x: f64(200 + rng.below(800)), y: f64(150 + rng.below(600)), rescale: false }
+                let sw = m.deliverMessage(PumpIds.size(), as: ev, needsAnswer: false, at: now)
+                if !wasPumping {
+                    assert sw == .queuedOnly
+                } else {
+                    assert sw == .switchToProgram
+                }
+            } else if op == 2 {
+                // WM_DPICHANGED (rescale: true)
+                let ev = PlatformEvent { kind: .resize, x: f64(300 + rng.below(500)), y: f64(200 + rng.below(400)), rescale: true }
+                let sw = m.deliverMessage(PumpIds.dpiChanged(), as: ev, needsAnswer: true, at: now)
+                if !wasPumping {
+                    assert sw == .queuedOnly
+                } else {
+                    assert sw == .switchToProgram
+                }
+            } else if op == 3 {
+                // WM_QUERYENDSESSION / WM_ENDSESSION / IDropTarget sync message
+                let msgId = rng.below(2) == 0 ? PumpIds.queryEndSession() : PumpIds.endSession()
+                let ev = msgId == PumpIds.queryEndSession() ? PlatformEvent { kind: .quitRequest } : PlatformEvent { kind: .quit }
+                let sw = m.deliverMessage(msgId, as: ev, needsAnswer: false, at: now)
+                assert sw == (wasPumping ? MessageSwitch.switchToProgram : MessageSwitch.queuedOnly)
+            } else if op == 4 {
+                // Enter modal loop (only when pump fiber runs, up to depth 4)
+                if m.pumping && openModals.length < 4 {
+                    let r = rng.below(4)
+                    let reason = r == 0 ? ModalReason.borderDrag : (r == 1 ? ModalReason.menuLoop : (r == 2 ? ModalReason.dialog : ModalReason.dragDrop))
+                    m.enterModal(reason, at: now)
+                    openModals.append(reason)
+                }
+            } else if op == 5 {
+                // Leave modal loop in LIFO order (only when pump fiber runs)
+                if m.pumping && openModals.length > 0 {
+                    let expected = openModals.removeLast()
+                    assert m.leaveModal(expected, at: now)
+                }
+            } else if op == 6 {
+                // WM_TIMER arrives
+                let sw = m.deliverMessage(PumpIds.timer(), as: null, needsAnswer: false, at: now)
+                if !wasPumping {
+                    assert sw == .queuedOnly
+                }
+            } else if op == 7 {
+                // Worker thread wake burst (R4)
+                let burst = 1 + rng.below(5)
+                var k = 0
+                while k < burst {
+                    waker.wake()
+                    k += 1
+                }
+            } else if op == 8 {
+                // WM_APP + 1 arrives on UI thread
+                if m.wakePending.value.load() > 0 {
+                    wakeClears += 1
+                    let sw = m.deliverMessage(PumpIds.wake(), as: null, needsAnswer: false, at: now)
+                    if !wasPumping {
+                        assert sw == .queuedOnly
+                    }
+                }
+            } else if op == 9 {
+                // Program calls wantTicks
+                m.wantTicks(on: rng.below(2) == 0, at: now)
+            } else if op == 10 {
+                // Program calls wakeIn
+                m.wakeIn(f64(rng.below(80)) / 1000.0, at: now)
+            } else if op == 11 {
+                // Program calls pollAfter
+                m.pollAfter(f64(rng.below(20)) / 1000.0, at: now)
+            } else if op == 12 {
+                // Program posts a blocking job (R6)
+                let jk = rng.below(3)
+                if jk == 0 {
+                    m.postJob(PumpJob.moveWindow())
+                } else if jk == 1 {
+                    m.postJob(PumpJob.chooseFile(save: false, as: "x", folders: false))
+                } else {
+                    m.postJob(PumpJob.popUpMenu(PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, rtl: false, as: ""))
+                }
+            } else if op >= 13 && op <= 16 {
+                // Program handles queued events and calls takeNext until it yields back to pump
+                if !m.pumping {
+                    var drained = 0
+                    while !m.pumping && drained < 8 {
+                        let _ = m.takeNext(at: now)
+                        drained += 1
+                    }
+                }
+            } else if op == 17 || op == 18 {
+                // Pump runs pumpStep (when on pump fiber)
+                if m.pumping {
+                    let ps = m.pumpStep(at: now)
+                    if ps.kind == .runJob {
+                        assert m.modalDepth == 0 && !m.jobRunning
+                        if let _ = m.startNextJob() {
+                            m.enterModal(.dialog, at: now)
+                            openModals.append(.dialog)
+                        }
+                    } else if ps.kind == .waitInfinite {
+                        assert !m.queue.deadlines.hasDeadline()
+                    }
+                }
+            } else {
+                // Finish a running job when back on pump fiber
+                if m.pumping && m.jobRunning && openModals.length > 0 && openModals[openModals.length - 1] == .dialog {
+                    let expected = openModals.removeLast()
+                    assert m.leaveModal(expected, at: now)
+                    m.finishJob(PlatformEvent { kind: .alertReply, x: 0.0 })
+                }
+            }
+
+            // Invariant W-a: program is NEVER entered twice; programEntries matches !pumping exactly.
+            assert m.maxProgramEntries == 1
+            assert m.programEntries == (m.pumping ? 0 : 1)
+
+            // Invariant R2 & R5: modal depth matches stack and shared watchdog atomic.
+            assert m.modalDepth == openModals.length
+            assert watchdog.value.load() == m.modalDepth
+
+            // Invariant R3: no Win32 timer outside modal or without a deadline; armed timer >= 10 ms.
+            if m.modalDepth == 0 {
+                assert !m.timerArmed
+            }
+            if !m.queue.deadlines.hasDeadline() {
+                assert !m.timerArmed
+                assert m.queue.waitMillis(at: now) == -1
+            }
+            if m.timerArmed {
+                assert m.timerMs >= PumpIds.minTimerMs()
+            }
+
+            // Invariant R4: coalesced OS posts never exceed cleared wake cycles + 1.
+            assert m.wakePostCount.value.load() <= wakeClears + 1
+
+            // Invariant R6: startNextJob never succeeds when modalDepth > 0 or !pumping or jobRunning.
+            if m.modalDepth > 0 || !m.pumping || m.jobRunning {
+                assert !m.canRunJob()
+            }
+
+            // Resize coalescing invariant: at most one unread resize event exists in the queue at any time.
+            assert m.queue.pendingResizeCount() <= 1
+
+            step += 1
+        }
+
+        totalSwitchesToProgram += m.switchesToProgram
+        totalSwitchesToPump += m.switchesToPump
+        totalBlocked += m.blockedSwitches
+        totalJobs += m.jobsStarted
+        totalTimerArms += m.timerArms
+        totalTimerKills += m.timerKills
+        seed += 1
+    }
+
+    // Ensure the fuzz run exercised every critical branch non-trivially.
+    assert totalSwitchesToProgram > 100
+    assert totalSwitchesToPump > 100
+    assert totalBlocked > 100
+    assert totalJobs > 20
+    assert totalTimerArms > 50
+    assert totalTimerKills > 50
+}

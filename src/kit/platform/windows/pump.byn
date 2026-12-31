@@ -1,0 +1,1257 @@
+// Windows event pump (spec 022, T8; R1–R7): two Win32 fibers on the UI thread, the `WindowBlock` shared with the
+// window procedure, `EventQueue` with resize coalescing and FIFO order, deadlines (`wantTicks`, `wakeIn`, `pollAfter`)
+// with modal timers, FIFO blocking jobs, `WindowsWaker` with atomic coalescing, and the `PumpMachine` state machine.
+
+import kit.platform
+
+// Win32 message and wait constants used by the pump state machine and Windows driver.
+const i32 pumpUserData = -21
+const u32 pumpMsgDestroy = 0x0002
+const u32 pumpMsgSize = 0x0005
+const u32 pumpMsgClose = 0x0010
+const u32 pumpMsgQueryEndSession = 0x0011
+const u32 pumpMsgEndSession = 0x0016
+const u32 pumpMsgCancelMode = 0x001F
+const u32 pumpMsgNcButtonDown = 0x00A1
+const u32 pumpMsgTimer = 0x0113
+const u32 pumpMsgEnterMenuLoop = 0x0211
+const u32 pumpMsgExitMenuLoop = 0x0212
+const u32 pumpMsgDpiChanged = 0x02E0
+const u32 pumpMsgAppWake = 0x8001
+
+const u32 pumpWaitInfinite = 0xFFFFFFFF
+const u32 pumpAllInput = 0x04FF
+const u32 pumpInputStatus = 0x0407
+const u32 pumpInputAvailable = 4
+const u32 pumpFloatSwitch = 1
+const u32 pumpAlreadyFiber = 1280
+const u32 pumpRemoveMessage = 1
+const u32 pumpCaptionHit = 2
+const u64 pumpFiberReserve = 2097152
+const u64 pumpModalTimerId = 1
+const i64 pumpMinTimerMs = 10
+const f64 pumpTickPeriod = 0.1
+/// Exact byte size of `@cLayout struct WindowBlock`: 8 * i64/u64 (64) + 6 * i32 (24) = 88 bytes.
+const i64 windowBlockBytes = 88
+
+comptime if Target.os is .windows {
+    /// winuser.h `MSG`.
+    @cLayout
+    struct WinPumpMessage {
+        i64 window
+        u32 id
+        u64 wparam
+        i64 lparam
+        u32 time
+        i32 x
+        i32 y
+        u32 extra
+    }
+
+    /// winternl.h `THREAD_BASIC_INFORMATION`: only `teb` is read to find `NT_TIB.FiberData` at +0x20.
+    @cLayout
+    struct WinThreadFacts {
+        i64 status
+        i64 teb
+        i64[4] rest
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("ConvertThreadToFiberEx") c_void*? winToFiber(c_void*? data, u32 flags)
+        @cName("CreateFiberEx") c_void*? winNewFiber(u64 commit, u64 reserve, u32 flags, (c_void*) -> void uses alloc body, c_void* data)
+        @cName("SwitchToFiber") void winSwitchTo(c_void* fiber)
+        @cName("DeleteFiber") void winDeleteFiber(c_void* fiber)
+        @cName("GetCurrentThread") c_void* winThisThread()
+        @cName("GetLastError") u32 winLastError()
+        @cName("QueryPerformanceCounter") i32 winPerfCounter(i64* value)
+        @cName("QueryPerformanceFrequency") i32 winPerfFrequency(i64* value)
+    }
+
+    @link("ntdll")
+    extern c {
+        @cName("NtQueryInformationThread") i32 winThreadFacts(c_void* thread, i32 kind, WinThreadFacts* into, u32 size, c_void*? wrote)
+    }
+
+    @link("ole32")
+    extern c {
+        @cName("OleInitialize") i32 winOleInitialize(c_void*? reserved)
+        @cName("OleUninitialize") void winOleUninitialize()
+    }
+
+    @link("user32")
+    extern c {
+        @cName("PeekMessageW") i32 winPeekMessage(WinPumpMessage* into, c_void*? window, u32 low, u32 high, u32 remove)
+        @cName("TranslateMessage") i32 winTranslateMessage(WinPumpMessage* message)
+        @cName("DispatchMessageW") i64 winDispatchMessage(WinPumpMessage* message)
+        @cName("MsgWaitForMultipleObjectsEx") u32 winWaitForInput(u32 count, c_void*? handles, u32 ms, u32 wake, u32 flags)
+        @cName("PostMessageW") i32 winPostMessage(c_void* window, u32 id, u64 wparam, i64 lparam)
+        @cName("SendMessageW") i64 winSendMessage(c_void* window, u32 id, u64 wparam, i64 lparam)
+        @cName("SetTimer") u64 winSetTimer(c_void* window, u64 id, u32 ms, c_void*? call)
+        @cName("KillTimer") i32 winKillTimer(c_void* window, u64 id)
+        @cName("GetQueueStatus") u32 winQueueStatus(u32 flags)
+        @cName("SetWindowLongPtrW") i64 winSetLong(c_void* window, i32 index, i64 value)
+        @cName("GetWindowLongPtrW") i64 winGetLong(c_void* window, i32 index)
+        @cName("DestroyWindow") i32 winDestroyWindow(c_void* window)
+        @cName("ReleaseCapture") i32 winReleaseCapture()
+    }
+
+    extern c {
+        @cName("calloc") c_void* winZeroed(c_size count, c_size size)
+        @cName("free") void winFree(c_void* ptr)
+    }
+
+    WinPumpMessage emptyWinMessage() => WinPumpMessage { window: 0, id: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, extra: 0 }
+}
+
+/// The Win32 fiber entry point (R1): runs jobs at pump level, drains Win32 messages, delivers due deadlines,
+/// switches to the program when events wait, and blocks with `MsgWaitForMultipleObjectsEx` when idle (R3).
+/// Never returns on Windows: returning from a Win32 fiber ends its thread.
+@exportC("lawh_windows_pump_fiber")
+void windowsPumpBody(c_void* data) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "data is the live WindowBlock owned by WindowsPump until DeleteFiber" {
+            let block = bitcast<WindowBlock*>(data)
+            while true {
+                if block.value.window == 0 {
+                    WindowsPump.turn(bitcast<i64>(data))
+                    continue
+                }
+                let q = block.value.queue
+                if q != 0 {
+                    if block.value.modal == 0 {
+                        let PumpJob? none = null
+                        let nextJob = Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: none, h => h.takeJob())
+                        if let job = nextJob {
+                            runWinPumpJob(bitcast<i64>(data), for: job)
+                            continue
+                        }
+                    }
+                    var msg = [emptyWinMessage()]
+                    while !Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: false, h => h.hasEvents()) && winPeekMessage(msg.mutableSpan().pointer, null, 0, 0, pumpRemoveMessage) != 0 {
+                        let _ = winTranslateMessage(msg.mutableSpan().pointer)
+                        let _ = winDispatchMessage(msg.mutableSpan().pointer)
+                    }
+                    if Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: false, h => h.hasEvents()) {
+                        WindowsPump.turn(bitcast<i64>(data))
+                        continue
+                    }
+                    let now = WindowsPump.monotonicSeconds()
+                    let PlatformEvent? noDue = null
+                    let due = Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: noDue, h => h.takeDue(at: now))
+                    if let ev = due {
+                        Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.push(ev))
+                        WindowsPump.turn(bitcast<i64>(data))
+                        continue
+                    }
+                    let waitMs = Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: i64(-1), h => h.waitMillis(at: now))
+                    let timeout = waitMs < 0 ? pumpWaitInfinite : u32(waitMs)
+                    let _ = winWaitForInput(0, null, timeout, pumpAllInput, pumpInputAvailable)
+                } else {
+                    WindowsPump.turn(bitcast<i64>(data))
+                }
+            }
+        }
+    } else {
+        panic("kit.platform.windows: Windows only")
+    }
+}
+
+/// Runs a pump-level job that only needs Win32 primitives directly (`moveWindow`, `closeWindow`); dialog/menu/drag
+/// jobs are handled by their modules once T16–T19 attach a runner.
+void runWinPumpJob(i64 blockAddr, for PumpJob job) {
+    comptime if Target.os is .windows {
+        unsafe because "blockAddr is the live WindowBlock" {
+            let block = bitcast<WindowBlock*>(blockAddr)
+            let w = block.value.window
+            return if w == 0
+            switch job.kind {
+                case .moveWindow: {
+                    let _ = winReleaseCapture()
+                    let _ = winSendMessage(bitcast<c_void*>(w), pumpMsgNcButtonDown, u64(pumpCaptionHit), 0)
+                }
+                case .closeWindow: {
+                    let _ = winDestroyWindow(bitcast<c_void*>(w))
+                }
+                case .alert or .chooseFile or .popUpMenu or .beginDrag: {}
+            }
+        }
+    }
+}
+
+/// Message identifiers and limits exported for sibling Windows modules (`window.byn`, `session.byn`, tests).
+public struct PumpIds {
+    public static u32 destroy() => pumpMsgDestroy
+    public static u32 size() => pumpMsgSize
+    public static u32 close() => pumpMsgClose
+    public static u32 queryEndSession() => pumpMsgQueryEndSession
+    public static u32 endSession() => pumpMsgEndSession
+    public static u32 cancelMode() => pumpMsgCancelMode
+    public static u32 borderDown() => pumpMsgNcButtonDown
+    public static u32 timer() => pumpMsgTimer
+    public static u32 enterMenuLoop() => pumpMsgEnterMenuLoop
+    public static u32 exitMenuLoop() => pumpMsgExitMenuLoop
+    public static u32 dpiChanged() => pumpMsgDpiChanged
+    public static u32 wake() => pumpMsgAppWake
+    public static i64 minTimerMs() => pumpMinTimerMs
+    public static f64 tickPeriod() => pumpTickPeriod
+}
+
+/// What `WM_NCHITTEST` needs in `WindowBlock` without reading managed memory (R7).
+@cLayout
+public struct PlatformHit {
+    public i32 titleHeight = 0
+    public i32 resizeBorder = 0
+    public i32 leftInset = 0
+    public i32 rightInset = 0
+    public i32 buttonsWidth = 0
+    public i32 active = 0
+}
+
+/// One per window, zeroed, C's memory; its address is the window's `GWLP_USERDATA` (R7).
+@cLayout
+public struct WindowBlock {
+    public i64 window
+    public i64 program
+    public i64 pump
+    /// 1 while the pump fiber runs: only then may the window procedure switch to `program` (R2, W-a).
+    public i64 pumping
+    /// Modal loop nesting depth (R5).
+    public i64 modal
+    /// Bits of a `PermanentKey<IEventQueue>` (R7).
+    public u64 queue
+    /// Window DPI, 96 for 100%.
+    public i64 scale96
+    /// R37: non-zero while cancelling IME composition so resulting messages are ignored.
+    public i64 dropping
+    /// What `WM_NCHITTEST` needs (R7).
+    public PlatformHit hit
+
+    public static WindowBlock empty() => WindowBlock {
+        window: 0,
+        program: 0,
+        pump: 0,
+        pumping: 0,
+        modal: 0,
+        queue: 0,
+        scale96: 96,
+        dropping: 0,
+        hit: PlatformHit {},
+    }
+
+    /// R2 / Law W-a: the procedure may switch to the program fiber ONLY while the pump fiber is running (`pumping == 1`)
+    /// and either a modal loop is open (`modal > 0`) or the message requires its answer before returning (`needsAnswer`).
+    public static bool maySwitch(i64 pumping, at i64 modal, bool needsAnswer) => pumping == 1 && (modal > 0 || needsAnswer)
+
+    /// Messages whose Win32 handler requires the program's turn before the message returns (R2): `WM_SIZE`,
+    /// `WM_QUERYENDSESSION`, `WM_ENDSESSION`. (`IDropTarget` callbacks pass `needsAnswer: true` directly.)
+    public static bool needsAnswer(u32 messageId) =>
+        messageId == pumpMsgSize || messageId == pumpMsgQueryEndSession || messageId == pumpMsgEndSession
+}
+
+/// Blocking host calls queued as pump-level jobs (R6) plus deferred window destruction after a modal loop (R53).
+public enum PumpJobKind {
+    alert
+    chooseFile
+    popUpMenu
+    beginDrag
+    moveWindow
+    closeWindow
+}
+
+/// One queued blocking job (R6). Copyable value type: list payloads are stored zero-separated in `items`.
+public struct PumpJob {
+    public PumpJobKind kind
+    public string title = ""
+    public string detail = ""
+    /// Zero-separated list of strings (buttons for `alert`, file paths for `beginDrag`).
+    public string items = ""
+    /// `save` for `chooseFile`, `rtl` for `popUpMenu`.
+    public bool flag = false
+    /// `folders` for `chooseFile`.
+    public bool extra = false
+    /// `PlatformDrag` operation bits for `beginDrag`.
+    public i64 ops = 0
+    /// Anchor rect for `popUpMenu`.
+    public PlatformRect rect = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+    /// Joins `list` with zero bytes for storage in `items`.
+    public static string joinItems(ReadOnlySpan<string> list) uses alloc {
+        return "" if list.length == 0
+        var buf = StrBuf()
+        var i = 0
+        while i < list.length {
+            buf.append("\u{0}") if i > 0
+            buf.append(list[i])
+            i += 1
+        }
+        return buf.view.copy()
+    }
+
+    /// Splits `items` back into its original strings.
+    public List<string> itemList() uses alloc {
+        return List<string>() if items == ""
+        return PlatformOptions.split(items, at: 0)
+    }
+
+    public static PumpJob alert(string message, as string detail, for ReadOnlySpan<string> buttons) uses alloc =>
+        PumpJob { kind: .alert, title: message, detail: detail, items: joinItems(buttons) }
+
+    public static PumpJob chooseFile(bool save, as string name, bool folders) =>
+        PumpJob { kind: .chooseFile, title: name, flag: save, extra: folders }
+
+    public static PumpJob popUpMenu(PlatformRect rect, bool rtl, as string search) =>
+        PumpJob { kind: .popUpMenu, detail: search, flag: rtl, rect: rect }
+
+    public static PumpJob beginDrag(ReadOnlySpan<string> paths, as string payload, for i64 ops) uses alloc =>
+        PumpJob { kind: .beginDrag, detail: payload, items: joinItems(paths), ops: ops }
+
+    public static PumpJob moveWindow() => PumpJob { kind: .moveWindow }
+
+    public static PumpJob closeWindow() => PumpJob { kind: .closeWindow }
+}
+
+/// Deadline scheduler for R3 (`wantTicks`, `wakeIn`, `pollAfter`): computes `INFINITE` (-1) when idle, rounds wait
+/// intervals safely up to whole milliseconds, clamps modal `SetTimer` intervals to >= 10 ms, and fires due events.
+public struct PumpDeadlines {
+    public bool ticksOn = false
+    public f64 tickAt = 0.0
+    public f64 wakeAt = 0.0
+    public f64 pollAt = 0.0
+    public f64 openedAt = 0.0
+
+    public static PumpDeadlines make(at f64 now) => PumpDeadlines { openedAt: now }
+
+    /// Enables or disables periodic 100 ms ticks (`Platform.wantTicks`).
+    public void setTicks(ref this, bool on, at f64 now) {
+        ticksOn = on
+        if on {
+            tickAt = now + pumpTickPeriod if tickAt == 0.0
+        } else {
+            tickAt = 0.0
+        }
+    }
+
+    /// Requests one `tick` `seconds` from `now` (`Platform.wakeIn`); keeps any earlier pending wake.
+    public void setWake(ref this, f64 seconds, at f64 now) {
+        let clamped = seconds > 0.0 ? seconds : 0.0
+        let target = now + clamped
+        let safe = target > 0.0 ? target : 0.000001
+        wakeAt = safe if wakeAt == 0.0 || safe < wakeAt
+    }
+
+    /// Requests one `wake` (`key: "poll"`) `seconds` from `now` (`Platform.pollAfter`); keeps any earlier pending poll.
+    public void setPoll(ref this, f64 seconds, at f64 now) {
+        let clamped = seconds > 0.0 ? seconds : 0.0
+        let target = now + clamped
+        let safe = target > 0.0 ? target : 0.000001
+        pollAt = safe if pollAt == 0.0 || safe < pollAt
+    }
+
+    /// Whether any deadline is active; false means R3 idle wait with `INFINITE` timeout and no modal timer.
+    public bool hasDeadline() => ticksOn || wakeAt > 0.0 || pollAt > 0.0
+
+    /// Wait timeout in milliseconds for `MsgWaitForMultipleObjectsEx`, or -1 for `INFINITE` when idle (R3).
+    public i64 waitMillis(at f64 now) {
+        return -1 unless hasDeadline()
+        var best = -1.0
+        if ticksOn && tickAt > 0.0 {
+            best = tickAt
+        }
+        if wakeAt > 0.0 && (best < 0.0 || wakeAt < best) {
+            best = wakeAt
+        }
+        if pollAt > 0.0 && (best < 0.0 || pollAt < best) {
+            best = pollAt
+        }
+        return -1 if best < 0.0
+        let left = best - now
+        return 0 if left <= 0.0
+        let scaled = left * 1000.0
+        var ms = i64(scaled)
+        ms += 1 if f64(ms) < scaled - 0.000001
+        return ms
+    }
+
+    /// Interval in milliseconds for a modal `SetTimer` (clamped to `USER_TIMER_MINIMUM` = 10 ms), or -1 when no timer
+    /// should exist (R3).
+    public i64 modalTimerMillis(at f64 now) {
+        let ms = waitMillis(at: now)
+        return -1 if ms < 0
+        return ms < pumpMinTimerMs ? pumpMinTimerMs : ms
+    }
+
+    /// Consumes and returns the earliest due event at `now`, or null if no deadline has elapsed.
+    /// A due `pollAfter` yields `wake` with `key: "poll"`; a due `wakeIn` or `wantTicks` yields `tick`.
+    public PlatformEvent? takeDue(ref this, at f64 now) uses alloc {
+        let elapsed = now >= openedAt ? now - openedAt : 0.0
+        let pollDue = pollAt > 0.0 && pollAt <= now
+        let wakeDue = wakeAt > 0.0 && wakeAt <= now
+        let tickDue = ticksOn && tickAt > 0.0 && tickAt <= now
+        if pollDue && (!wakeDue || pollAt <= wakeAt) && (!tickDue || pollAt <= tickAt) {
+            pollAt = 0.0
+            return PlatformEvent { kind: .wake, key: "poll", x: elapsed }
+        }
+        if wakeDue && (!tickDue || wakeAt <= tickAt) {
+            wakeAt = 0.0
+            if tickDue {
+                tickAt = now + pumpTickPeriod
+            }
+            return PlatformEvent { kind: .tick, x: elapsed }
+        }
+        if tickDue {
+            tickAt = now + pumpTickPeriod
+            return PlatformEvent { kind: .tick, x: elapsed }
+        }
+        return null
+    }
+}
+
+/// Callback interface registered under `WindowBlock.queue` via `Callbacks.reserve` (R7).
+/// Every method is plain Bayān code that calls no Win32, so no callback can re-enter.
+public interface IEventQueue {
+    void push(ref this, PlatformEvent event) uses alloc
+    PlatformEvent? pop(ref this) uses alloc
+    bool hasEvents()
+    i64 pendingCount()
+    void addJob(ref this, PumpJob job) uses alloc
+    PumpJob? takeJob(ref this) uses alloc
+    bool hasJobs()
+    i64 pendingJobs()
+    void setTicks(ref this, bool on, at f64 now)
+    void setWake(ref this, f64 seconds, at f64 now)
+    void setPoll(ref this, f64 seconds, at f64 now)
+    i64 waitMillis(at f64 now)
+    i64 modalTimerMillis(at f64 now)
+    PlatformEvent? takeDue(ref this, at f64 now) uses alloc
+    void setQuitReply(ref this, i64 reply)
+    i64 quitReply()
+}
+
+/// Event and job queue behind `WindowBlock.queue` (R6, R7):
+/// - Preserves strict FIFO order for all events.
+/// - Coalesces unread `resize` events to the latest size while preserving `rescale: true` (R10, R15).
+/// - Coalesces unread `wake` events with the same `key` (`""` or `"poll"`).
+/// - Keeps blocking jobs in FIFO order.
+public struct EventQueue : IEventQueue {
+    List<PlatformEvent> events = List<PlatformEvent>()
+    i64 head = 0
+    List<PumpJob> jobs = List<PumpJob>()
+    i64 jobHead = 0
+    public PumpDeadlines deadlines = PumpDeadlines {}
+    i64 quitAnswer = -1
+
+    public static EventQueue make(at f64 now) uses alloc => EventQueue { deadlines: PumpDeadlines.make(at: now) }
+
+    public void push(ref this, PlatformEvent event) uses alloc {
+        if event.kind == .resize {
+            var i = head
+            while i < events.length {
+                if events[i].kind == .resize {
+                    events[i].x = event.x
+                    events[i].y = event.y
+                    events[i].rescale = events[i].rescale || event.rescale
+                    events[i].inputNs = event.inputNs
+                    return
+                }
+                i += 1
+            }
+        } else if event.kind == .wake {
+            var i = head
+            while i < events.length {
+                if events[i].kind == .wake && events[i].key == event.key {
+                    events[i].x = event.x
+                    return
+                }
+                i += 1
+            }
+        }
+        events.append(event)
+    }
+
+    public PlatformEvent? pop(ref this) uses alloc {
+        return null if head >= events.length
+        let e = events[head]
+        head += 1
+        if head == events.length {
+            events.clear()
+            head = 0
+        } else if head >= 64 && head * 2 >= events.length {
+            var kept = List<PlatformEvent>()
+            var i = head
+            while i < events.length {
+                kept.append(events[i])
+                i += 1
+            }
+            events = move kept
+            head = 0
+        }
+        return e
+    }
+
+    public bool hasEvents() => head < events.length
+
+    public i64 pendingCount() => events.length - head
+
+    /// Number of unread `resize` events currently queued; invariant: always 0 or 1 because resizes coalesce.
+    public i64 pendingResizeCount() {
+        var count = 0
+        var i = head
+        while i < events.length {
+            count += 1 if events[i].kind == .resize
+            i += 1
+        }
+        return count
+    }
+
+    public void addJob(ref this, PumpJob job) uses alloc {
+        jobs.append(job)
+    }
+
+    public PumpJob? takeJob(ref this) uses alloc {
+        return null if jobHead >= jobs.length
+        let j = jobs[jobHead]
+        jobHead += 1
+        if jobHead == jobs.length {
+            jobs.clear()
+            jobHead = 0
+        } else if jobHead >= 32 && jobHead * 2 >= jobs.length {
+            var kept = List<PumpJob>()
+            var i = jobHead
+            while i < jobs.length {
+                kept.append(jobs[i])
+                i += 1
+            }
+            jobs = move kept
+            jobHead = 0
+        }
+        return j
+    }
+
+    public bool hasJobs() => jobHead < jobs.length
+
+    public i64 pendingJobs() => jobs.length - jobHead
+
+    public void setTicks(ref this, bool on, at f64 now) {
+        deadlines.setTicks(on: on, at: now)
+    }
+
+    public void setWake(ref this, f64 seconds, at f64 now) {
+        deadlines.setWake(seconds, at: now)
+    }
+
+    public void setPoll(ref this, f64 seconds, at f64 now) {
+        deadlines.setPoll(seconds, at: now)
+    }
+
+    public i64 waitMillis(at f64 now) => deadlines.waitMillis(at: now)
+
+    public i64 modalTimerMillis(at f64 now) => deadlines.modalTimerMillis(at: now)
+
+    public PlatformEvent? takeDue(ref this, at f64 now) uses alloc => deadlines.takeDue(at: now)
+
+    public void setQuitReply(ref this, i64 reply) {
+        quitAnswer = reply
+    }
+
+    public i64 quitReply() => quitAnswer
+}
+
+/// Cross-thread waker for Windows (R4): increments `Platform`'s `CountWaker`, then posts `WM_APP + 1` to the UI
+/// window only when no wake message is already pending (coalesced via an atomic counter so worker floods cannot
+/// exhaust the 10,000-message Win32 queue).
+public struct WindowsWaker : IWaker {
+    CountWaker inner
+    i64 window
+    Arc<Atomic<i64>> pending
+    Arc<Atomic<i64>> postCount
+
+    public static WindowsWaker make(move CountWaker inner, for i64 window, by move Arc<Atomic<i64>> pending, as move Arc<Atomic<i64>> postCount) =>
+        WindowsWaker { inner: move inner, window: window, pending: move pending, postCount: move postCount }
+
+    public void wake() uses alloc {
+        inner.wake()
+        let prev = pending.value.add(1)
+        return if prev != 0
+        let _ = postCount.value.add(1)
+        comptime if Target.os is .windows {
+            return if window == 0
+            unsafe because "window is the UI thread's live HWND; PostMessageW is thread-safe" {
+                let _ = winPostMessage(bitcast<c_void*>(window), pumpMsgAppWake, 0, 0)
+            }
+        }
+    }
+
+    /// Marks the posted `WM_APP + 1` as received on the UI thread so a future `wake` posts again.
+    public static void clearPending(Arc<Atomic<i64>> pending) {
+        pending.value.store(0)
+    }
+}
+
+/// Reason a modal loop was entered (R5), verified for LIFO nesting order (R2).
+public enum ModalReason {
+    borderDrag
+    menuLoop
+    dialog
+    popupMenu
+    dragDrop
+}
+
+/// Decision returned when a Win32 message reaches the window procedure (R2, W-a).
+public enum MessageSwitch {
+    queuedOnly
+    switchToProgram
+}
+
+/// Next action of the pump fiber's main loop (R1, R3, R6).
+public enum PumpStepKind {
+    switchToProgram
+    runJob
+    waitInfinite
+    waitTimed
+}
+
+/// Output of one `PumpMachine.pumpStep`.
+public struct PumpStep {
+    public PumpStepKind kind
+    public i64 waitMs = -1
+}
+
+/// Pure, platform-independent state machine for the Windows event pump (R1–R6, W-a).
+/// Models the two-fiber handoff, W-a non-reentrancy guard, modal loop nesting and shared watchdog counter,
+/// deadline/timer lifecycle, wake coalescing, and FIFO blocking jobs.
+public struct PumpMachine {
+    /// True while the pump fiber is active; false while the program fiber is active (R1, R2).
+    public bool pumping = false
+    /// Active program-fiber entries: invariant W-a requires `programEntries == 1` when `!pumping` and `0` when `pumping`,
+    /// never >= 2.
+    public i64 programEntries = 1
+    public i64 maxProgramEntries = 1
+    public i64 modalDepth = 0
+    public bool timerArmed = false
+    public i64 timerMs = 0
+    public bool jobRunning = false
+    public bool destroyPending = false
+    public bool destroyed = false
+    public i64 switchesToProgram = 0
+    public i64 switchesToPump = 0
+    /// Number of messages arriving while `!pumping` where W-a prevented a re-entrant switch.
+    public i64 blockedSwitches = 0
+    public i64 jobsStarted = 0
+    public i64 timerArms = 0
+    public i64 timerKills = 0
+    public EventQueue queue
+    Arc<Atomic<i64>>? sharedModal = null
+    public Arc<Atomic<i64>> wakePending
+    public Arc<Atomic<i64>> wakePostCount
+    List<ModalReason> modalStack = List<ModalReason>()
+
+    public static PumpMachine make(at f64 now) uses alloc => PumpMachine {
+        queue: EventQueue.make(at: now),
+        wakePending: Arc(Atomic(i64(0))),
+        wakePostCount: Arc(Atomic(i64(0))),
+    }
+
+    public bool isPumping() => pumping
+
+    public bool isModal() => modalDepth > 0
+
+    public bool hasQueued() => queue.hasEvents()
+
+    public bool canRunJob() => pumping && modalDepth == 0 && !jobRunning && queue.hasJobs()
+
+    public bool maySwitch(bool needsAnswer) => WindowBlock.maySwitch(pumping ? 1 : 0, at: modalDepth, needsAnswer: needsAnswer)
+
+    /// Shares the UI loop's hang-watchdog modal counter (R5).
+    public void shareModal(ref this, move Arc<Atomic<i64>> counter) {
+        if modalDepth > 0 {
+            let _ = counter.value.add(modalDepth)
+        }
+        sharedModal = move counter
+    }
+
+    /// Creates a coalescing `WindowsWaker` wired to this machine's pending/post atomics (R4).
+    public WindowsWaker makeWaker(move CountWaker inner, for i64 window) uses alloc =>
+        WindowsWaker.make(move inner, for: window, by: wakePending.share(), as: wakePostCount.share())
+
+    /// Program fiber yields control to the pump fiber (R1). Returns false if already pumping.
+    public bool yieldToPump(ref this) {
+        return false if pumping
+        pumping = true
+        programEntries -= 1
+        switchesToPump += 1
+        return true
+    }
+
+    /// Pump fiber switches control to the program fiber (R1, R2). Does nothing if not pumping (W-a).
+    public bool turnToProgram(ref this) {
+        return false unless pumping
+        pumping = false
+        programEntries += 1
+        maxProgramEntries = programEntries if programEntries > maxProgramEntries
+        switchesToProgram += 1
+        return true
+    }
+
+    /// Synchronizes the modal `SetTimer`/`KillTimer` state (R3): no timer may exist when `modalDepth == 0`,
+    /// or when no deadline is active; inside a modal loop with a deadline, arms at >= 10 ms.
+    public void syncModalTimer(ref this, at f64 now) {
+        if modalDepth == 0 {
+            if timerArmed {
+                timerArmed = false
+                timerMs = 0
+                timerKills += 1
+            }
+            return
+        }
+        let ms = queue.modalTimerMillis(at: now)
+        if ms < 0 {
+            if timerArmed {
+                timerArmed = false
+                timerMs = 0
+                timerKills += 1
+            }
+        } else if !timerArmed || timerMs != ms {
+            timerArmed = true
+            timerMs = ms
+            timerArms += 1
+        }
+    }
+
+    /// Enters a modal loop (R5): raises `modalDepth` and the shared watchdog counter, and arms a modal timer if needed.
+    public void enterModal(ref this, ModalReason reason, at f64 now) uses alloc {
+        modalDepth += 1
+        modalStack.append(reason)
+        if let m = sharedModal {
+            let _ = m.value.add(1)
+        }
+        syncModalTimer(at: now)
+    }
+
+    /// Leaves a modal loop in LIFO order (R2, R5): decrements `modalDepth` and the shared watchdog counter,
+    /// and kills the modal timer once back at depth 0 (R3). Returns false on mismatch or underflow.
+    public bool leaveModal(ref this, ModalReason expected, at f64 now) uses alloc {
+        return false if modalDepth == 0 || modalStack.length == 0
+        let top = modalStack[modalStack.length - 1]
+        return false if top != expected
+        let _ = modalStack.removeLast()
+        modalDepth -= 1
+        if let m = sharedModal {
+            let _ = m.value.add(-1)
+        }
+        syncModalTimer(at: now)
+        return true
+    }
+
+    /// Schedules periodic ticks (`Platform.wantTicks`) and updates any modal timer (R3).
+    public void wantTicks(ref this, bool on, at f64 now) {
+        queue.setTicks(on: on, at: now)
+        syncModalTimer(at: now)
+    }
+
+    /// Schedules one wake tick (`Platform.wakeIn`) and updates any modal timer (R3).
+    public void wakeIn(ref this, f64 seconds, at f64 now) {
+        queue.setWake(seconds, at: now)
+        syncModalTimer(at: now)
+    }
+
+    /// Schedules one fiber poll wake (`Platform.pollAfter`) and updates any modal timer (R3).
+    public void pollAfter(ref this, f64 seconds, at f64 now) {
+        queue.setPoll(seconds, at: now)
+        syncModalTimer(at: now)
+    }
+
+    /// Queues a blocking call as a pump-level job without blocking the program (R6).
+    public void postJob(ref this, PumpJob job) uses alloc {
+        queue.addJob(job)
+    }
+
+    /// Pops and marks active the oldest job if the pump is at top level (`modalDepth == 0`, R6).
+    public PumpJob? startNextJob(ref this) uses alloc {
+        return null unless canRunJob()
+        let job = queue.takeJob() ?? return null
+        jobRunning = true
+        jobsStarted += 1
+        return job
+    }
+
+    /// Finishes the running job and queues its optional reply event (R6).
+    public void finishJob(ref this, PlatformEvent? reply) uses alloc {
+        jobRunning = false
+        if let ev = reply {
+            queue.push(ev)
+        }
+    }
+
+    /// R53: closing the window during a modal loop defers destruction until modal depth reaches 0.
+    /// Returns true if destruction may proceed immediately at pump level; false if deferred (caller sends `WM_CANCELMODE`).
+    public bool requestClose(ref this) uses alloc {
+        if modalDepth > 0 {
+            destroyPending = true
+            return false
+        }
+        queue.addJob(PumpJob.closeWindow())
+        return true
+    }
+
+    /// Delivers a Win32 message through the window procedure (R2, R3, R4, W-a).
+    /// Always queues the event (if any), clears wake coalescing on `WM_APP + 1`, fires due deadlines on `WM_TIMER`,
+    /// and switches to the program ONLY if R2 / W-a allows (`pumping && (modalDepth > 0 || needsAnswer)`).
+    public MessageSwitch deliverMessage(ref this, u32 messageId, as PlatformEvent? event, bool needsAnswer, at f64 now) uses alloc {
+        if messageId == pumpMsgAppWake {
+            WindowsWaker.clearPending(wakePending.share())
+            if let ev = event {
+                queue.push(ev)
+            } else {
+                queue.push(PlatformEvent { kind: .wake })
+            }
+        } else if messageId == pumpMsgDestroy {
+            destroyed = true
+            if let ev = event {
+                queue.push(ev)
+            } else {
+                queue.push(PlatformEvent { kind: .quit })
+            }
+        } else if messageId == pumpMsgTimer {
+            if let due = queue.takeDue(at: now) {
+                queue.push(due)
+            }
+            syncModalTimer(at: now)
+            return .queuedOnly unless queue.hasEvents()
+        } else {
+            if let ev = event {
+                queue.push(ev)
+            }
+        }
+        let urgent = modalDepth > 0 || needsAnswer || WindowBlock.needsAnswer(messageId)
+        if !pumping {
+            blockedSwitches += 1 if urgent
+            return .queuedOnly
+        }
+        if urgent {
+            let _ = turnToProgram()
+            return .switchToProgram
+        }
+        return .queuedOnly
+    }
+
+    /// One iteration of the pump fiber's loop (R1, R3, R6, R53).
+    public PumpStep pumpStep(ref this, at f64 now) uses alloc {
+        if destroyPending && modalDepth == 0 {
+            destroyPending = false
+            queue.addJob(PumpJob.closeWindow())
+        }
+        if queue.hasEvents() {
+            let _ = turnToProgram()
+            return PumpStep { kind: .switchToProgram }
+        }
+        if let due = queue.takeDue(at: now) {
+            syncModalTimer(at: now)
+            queue.push(due)
+            let _ = turnToProgram()
+            return PumpStep { kind: .switchToProgram }
+        }
+        if canRunJob() {
+            return PumpStep { kind: .runJob }
+        }
+        let ms = queue.waitMillis(at: now)
+        return PumpStep { kind: .waitInfinite, waitMs: -1 } if ms < 0
+        return PumpStep { kind: .waitTimed, waitMs: ms }
+    }
+
+    /// Program fiber's `next` step (R1): returns a queued or due event immediately without switching,
+    /// or yields to the pump fiber and returns null so the caller switches to the pump.
+    public PlatformEvent? takeNext(ref this, at f64 now) uses alloc {
+        if let ev = queue.pop() {
+            return ev
+        }
+        if let due = queue.takeDue(at: now) {
+            syncModalTimer(at: now)
+            return due
+        }
+        let _ = yieldToPump()
+        return null
+    }
+}
+
+/// Live Win32 two-fiber event pump (R1–R7): owns the `WindowBlock`, the 2 MB pump fiber, the permanent `IEventQueue`
+/// callback key, and the UI thread's OLE apartment. On non-Windows targets, pure helpers remain callable and Win32
+/// operations stub safely.
+public struct WindowsPump {
+    public i64 blockAddr = 0
+    public f64 startedAt = 0.0
+    public bool oleStarted = false
+    public Arc<Atomic<i64>> wakePending = Arc(Atomic(i64(0)))
+    public Arc<Atomic<i64>> wakePostCount = Arc(Atomic(i64(0)))
+    Arc<Atomic<i64>>? sharedModal = null
+
+    /// Monotonic seconds (`QueryPerformanceCounter` on Windows; `PlatformClock.now()` elsewhere).
+    public static f64 monotonicSeconds() {
+        comptime if Target.os is .windows {
+            var count = [i64(0)]
+            var freq = [i64(0)]
+            unsafe because "count and freq hold one 64-bit integer each" {
+                let _ = winPerfCounter(count.mutableSpan().pointer)
+                let _ = winPerfFrequency(freq.mutableSpan().pointer)
+            }
+            return freq[0] > 0 ? f64(count[0]) / f64(freq[0]) : 0.0
+        } else {
+            return f64(PlatformClock.now()) / 1000000000.0
+        }
+    }
+
+    /// Initializes the UI thread's single-threaded OLE apartment (R4).
+    public static bool startApartment() {
+        comptime if Target.os is .windows {
+            unsafe because "OleInitialize is called on the UI thread before opening the window" {
+                let hr = winOleInitialize(null)
+                return hr == 0 || hr == 1
+            }
+        } else {
+            return false
+        }
+    }
+
+    /// Uninitializes the OLE apartment initialized by `startApartment`.
+    public static void endApartment() {
+        comptime if Target.os is .windows {
+            unsafe because "paired with a successful OleInitialize on the UI thread" {
+                winOleUninitialize()
+            }
+        }
+    }
+
+    /// The Win32 fiber currently running on this thread (R1, B7).
+    /// Converts the thread if needed; if Bayān's scheduler already converted it (`ERROR_ALREADY_FIBER`),
+    /// reads `NT_TIB.FiberData` at TEB+0x20 via `NtQueryInformationThread`.
+    public static i64 currentFiber() {
+        comptime if Target.os is .windows {
+            unsafe because "facts holds 48 bytes; the TEB lives for the thread's lifetime" {
+                if let made = winToFiber(null, pumpFloatSwitch) {
+                    return bitcast<i64>(made)
+                }
+                let err = winLastError()
+                panic($"kit.platform.windows: ConvertThreadToFiberEx failed ({err})") if err != pumpAlreadyFiber
+                var facts = [WinThreadFacts { status: 0, teb: 0, rest: [0, 0, 0, 0] }]
+                let status = winThreadFacts(winThisThread(), 0, facts.mutableSpan().pointer, 48, null)
+                panic($"kit.platform.windows: NtQueryInformationThread failed ({status})") if status != 0
+                return bitcast<i64*>(facts[0].teb + 32).value
+            }
+        } else {
+            return 0
+        }
+    }
+
+    /// Switches from the pump fiber to the program fiber (R1, R2): does nothing unless `pumping == 1`.
+    public static void turn(i64 blockAddr) {
+        comptime if Target.os is .windows {
+            return if blockAddr == 0
+            unsafe because "blockAddr is the live WindowBlock" {
+                let block = bitcast<WindowBlock*>(blockAddr)
+                return if block.value.pumping != 1 || block.value.program == 0
+                block.value.pumping = 0
+                winSwitchTo(bitcast<c_void*>(block.value.program))
+            }
+        }
+    }
+
+    /// Updates the window's modal deadline timer on `blockAddr` (R3): arms `SetTimer` when `modal > 0` and a deadline
+    /// exists, otherwise calls `KillTimer`.
+    public static void syncTimer(i64 blockAddr) uses alloc {
+        comptime if Target.os is .windows {
+            return if blockAddr == 0
+            unsafe because "blockAddr is the live WindowBlock" {
+                let block = bitcast<WindowBlock*>(blockAddr)
+                let w = block.value.window
+                return if w == 0
+                if block.value.modal == 0 {
+                    let _ = winKillTimer(bitcast<c_void*>(w), pumpModalTimerId)
+                    return
+                }
+                let q = block.value.queue
+                return if q == 0
+                let now = monotonicSeconds()
+                let ms = Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: i64(-1), h => h.modalTimerMillis(at: now))
+                if ms < 0 {
+                    let _ = winKillTimer(bitcast<c_void*>(w), pumpModalTimerId)
+                } else {
+                    let _ = winSetTimer(bitcast<c_void*>(w), pumpModalTimerId, u32(ms), null)
+                }
+            }
+        }
+    }
+
+    /// Called by the window procedure (R2, R7): queues `event` and switches to the program fiber only if `maySwitch`
+    /// holds (`pumping == 1 && (modal > 0 || needsAnswer)`).
+    public static void handleMessage(i64 blockAddr, as u32 messageId, by PlatformEvent? event, bool needsAnswer) uses alloc {
+        comptime if Target.os is .windows {
+            return if blockAddr == 0
+            unsafe because "blockAddr is the live WindowBlock" {
+                let block = bitcast<WindowBlock*>(blockAddr)
+                let q = block.value.queue
+                return if q == 0
+                if let ev = event {
+                    Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.push(ev))
+                }
+                let urgent = needsAnswer || WindowBlock.needsAnswer(messageId)
+                if WindowBlock.maySwitch(block.value.pumping, at: block.value.modal, needsAnswer: urgent) {
+                    turn(blockAddr)
+                }
+            }
+        }
+    }
+
+    /// Handles `WM_TIMER` for `pumpModalTimerId` (R3): delivers any due deadline event, kills the timer if no
+    /// deadline remains, and switches to the program fiber if allowed (R2).
+    public static void handleTimer(i64 blockAddr) uses alloc {
+        comptime if Target.os is .windows {
+            return if blockAddr == 0
+            unsafe because "blockAddr is the live WindowBlock" {
+                let block = bitcast<WindowBlock*>(blockAddr)
+                let q = block.value.queue
+                return if q == 0
+                let now = monotonicSeconds()
+                let PlatformEvent? none = null
+                let due = Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: none, h => h.takeDue(at: now))
+                if let ev = due {
+                    Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.push(ev))
+                }
+                syncTimer(blockAddr)
+                if Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: false, h => h.hasEvents()) {
+                    if WindowBlock.maySwitch(block.value.pumping, at: block.value.modal, needsAnswer: false) {
+                        turn(blockAddr)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Handles `WM_APP + 1` (R4): clears the coalescing flag so future cross-thread wakes post again,
+    /// queues a `.wake` event, and switches if inside a modal loop on the pump fiber.
+    public static void handleWake(i64 blockAddr, by Arc<Atomic<i64>> pending) uses alloc {
+        WindowsWaker.clearPending(pending)
+        handleMessage(blockAddr, as: pumpMsgAppWake, by: PlatformEvent { kind: .wake }, needsAnswer: false)
+    }
+
+    /// Creates a `WindowsPump`, initializing OLE, allocating the zeroed `WindowBlock`, reserving its permanent
+    /// `IEventQueue` callback key, and creating the 2 MB pump fiber (R1, R4, R7).
+    public static WindowsPump open(for i64 window) uses alloc {
+        let now = monotonicSeconds()
+        comptime if Target.os is .windows {
+            let ole = startApartment()
+            let Reserved<PermanentKey<IEventQueue>> reserved = Callbacks.reserve(Owned(EventQueue.make(at: now)))
+            let key = reserved.key
+            reserved.permanent()
+            unsafe because "block is allocated with calloc and freed in close after DeleteFiber" {
+                let raw = winZeroed(c_size(1), c_size(windowBlockBytes))
+                let block = bitcast<WindowBlock*>(raw)
+                block.value.window = window
+                block.value.program = currentFiber()
+                block.value.queue = bitcast<u64>(key)
+                block.value.scale96 = 96
+                let fiber = winNewFiber(0, pumpFiberReserve, pumpFloatSwitch, windowsPumpBody, raw)
+                    ?? panic($"kit.platform.windows: CreateFiberEx failed ({winLastError()})")
+                block.value.pump = bitcast<i64>(fiber)
+                if window != 0 {
+                    let _ = winSetLong(bitcast<c_void*>(window), pumpUserData, bitcast<i64>(raw))
+                }
+                return WindowsPump { blockAddr: bitcast<i64>(raw), startedAt: now, oleStarted: ole }
+            }
+        } else {
+            return WindowsPump { blockAddr: 0, startedAt: now, oleStarted: false }
+        }
+    }
+
+    /// Attaches a newly created `HWND` to this pump's `WindowBlock` (`GWLP_USERDATA`).
+    public void attachWindow(ref this, i64 window) {
+        comptime if Target.os is .windows {
+            return if blockAddr == 0
+            unsafe because "blockAddr is the live WindowBlock" {
+                let block = bitcast<WindowBlock*>(blockAddr)
+                block.value.window = window
+                if window != 0 {
+                    let _ = winSetLong(bitcast<c_void*>(window), pumpUserData, blockAddr)
+                }
+            }
+        }
+    }
+
+    /// Tears down the pump fiber, clears `GWLP_USERDATA`, frees the `WindowBlock`, and uninitializes OLE (R1, R4).
+    public void close(ref this) {
+        comptime if Target.os is .windows {
+            if blockAddr != 0 {
+                unsafe because "blockAddr is owned by this WindowsPump and no longer used after close" {
+                    let block = bitcast<WindowBlock*>(blockAddr)
+                    if block.value.window != 0 {
+                        let _ = winKillTimer(bitcast<c_void*>(block.value.window), pumpModalTimerId)
+                        let _ = winSetLong(bitcast<c_void*>(block.value.window), pumpUserData, 0)
+                        block.value.window = 0
+                    }
+                    if block.value.pump != 0 {
+                        winDeleteFiber(bitcast<c_void*>(block.value.pump))
+                        block.value.pump = 0
+                    }
+                    winFree(bitcast<c_void*>(blockAddr))
+                }
+                blockAddr = 0
+            }
+            if oleStarted {
+                endApartment()
+                oleStarted = false
+            }
+        }
+    }
+
+    /// Seconds elapsed since the pump opened (`IPlatformHost.seconds`).
+    public f64 seconds() => monotonicSeconds() - startedAt
+
+    /// `IPlatformHost.wantTicks` (R3).
+    public void wantTicks(ref this, bool on) uses alloc {
+        comptime if Target.os is .windows {
+            return if blockAddr == 0
+            let now = monotonicSeconds()
+            unsafe because "blockAddr is the live WindowBlock" {
+                let q = bitcast<WindowBlock*>(blockAddr).value.queue
+                return if q == 0
+                Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.setTicks(on: on, at: now))
+            }
+            syncTimer(blockAddr)
+        }
+    }
+
+    /// `IPlatformHost.wakeIn` (R3).
+    public void wakeIn(ref this, f64 seconds) uses alloc {
+        comptime if Target.os is .windows {
+            return if blockAddr == 0
+            let now = monotonicSeconds()
+            unsafe because "blockAddr is the live WindowBlock" {
+                let q = bitcast<WindowBlock*>(blockAddr).value.queue
+                return if q == 0
+                Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.setWake(seconds, at: now))
+            }
+            syncTimer(blockAddr)
+        }
+    }
+
+    /// `IPlatformHost.pollAfter` (R3).
+    public void pollAfter(ref this, f64 seconds) uses alloc {
+        comptime if Target.os is .windows {
+            return if blockAddr == 0
+            let now = monotonicSeconds()
+            unsafe because "blockAddr is the live WindowBlock" {
+                let q = bitcast<WindowBlock*>(blockAddr).value.queue
+                return if q == 0
+                Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.setPoll(seconds, at: now))
+            }
+            syncTimer(blockAddr)
+        }
+    }
+
+    /// `IPlatformHost.shareModal` (R5).
+    public void shareModal(ref this, move Arc<Atomic<i64>> counter) {
+        sharedModal = move counter
+    }
+
+    /// Raises modal depth on `WindowBlock` and the shared watchdog counter, arming any needed modal timer (R3, R5).
+    public void enterModal(ref this) uses alloc {
+        if let m = sharedModal {
+            let _ = m.value.add(1)
+        }
+        comptime if Target.os is .windows {
+            return if blockAddr == 0
+            unsafe because "blockAddr is the live WindowBlock" {
+                let block = bitcast<WindowBlock*>(blockAddr)
+                block.value.modal += 1
+            }
+            syncTimer(blockAddr)
+        }
+    }
+
+    /// Lowers modal depth on `WindowBlock` and the shared watchdog counter, killing the modal timer at depth 0 (R3, R5).
+    public void leaveModal(ref this) uses alloc {
+        if let m = sharedModal {
+            let _ = m.value.add(-1)
+        }
+        comptime if Target.os is .windows {
+            return if blockAddr == 0
+            unsafe because "blockAddr is the live WindowBlock" {
+                let block = bitcast<WindowBlock*>(blockAddr)
+                block.value.modal -= 1 if block.value.modal > 0
+            }
+            syncTimer(blockAddr)
+        }
+    }
+
+    /// Queues a blocking host call as a pump-level job (R6).
+    public void postJob(ref this, PumpJob job) uses alloc {
+        comptime if Target.os is .windows {
+            return if blockAddr == 0
+            unsafe because "blockAddr is the live WindowBlock" {
+                let q = bitcast<WindowBlock*>(blockAddr).value.queue
+                return if q == 0
+                Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.addJob(job))
+            }
+        }
+    }
+
+    /// `IPlatformHost.hasQueued` (spec 022): true when the queue holds an event, or outside a modal loop
+    /// `GetQueueStatus(QS_INPUT)` reports queued OS input.
+    public bool hasQueued() uses alloc {
+        comptime if Target.os is .windows {
+            return false if blockAddr == 0
+            unsafe because "blockAddr is the live WindowBlock" {
+                let block = bitcast<WindowBlock*>(blockAddr)
+                let q = block.value.queue
+                if q != 0 && Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: false, h => h.hasEvents()) {
+                    return true
+                }
+                return block.value.modal == 0 && (winQueueStatus(pumpInputStatus) & 0xFFFF) != 0
+            }
+        } else {
+            return false
+        }
+    }
+
+    /// `IPlatformHost.next` (R1–R7): returns the next queued or due event, or switches to the pump fiber until one
+    /// arrives. Re-reads `currentFiber()` on every switch (B7).
+    public PlatformEvent next(ref this) uses alloc {
+        comptime if Target.os is .windows {
+            return PlatformEvent { kind: .quit } if blockAddr == 0
+            unsafe because "blockAddr is the live WindowBlock and pump fiber is alive" {
+                let block = bitcast<WindowBlock*>(blockAddr)
+                let q = block.value.queue
+                return PlatformEvent { kind: .quit } if q == 0
+                let PlatformEvent? none = null
+                while true {
+                    if let ev = Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: none, h => h.pop()) {
+                        return ev
+                    }
+                    let now = monotonicSeconds()
+                    if let due = Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: none, h => h.takeDue(at: now)) {
+                        syncTimer(blockAddr)
+                        return due
+                    }
+                    return PlatformEvent { kind: .quit } if block.value.pump == 0
+                    block.value.program = currentFiber()
+                    block.value.pumping = 1
+                    winSwitchTo(bitcast<c_void*>(block.value.pump))
+                }
+            }
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    /// Creates a `WindowsWaker` for `p` bound to this pump's window and wake-coalescing flag (R4).
+    public WindowsWaker waker(ref this, ref Platform p) uses alloc {
+        var i64 w = 0
+        comptime if Target.os is .windows {
+            if blockAddr != 0 {
+                unsafe because "blockAddr is the live WindowBlock" {
+                    w = bitcast<WindowBlock*>(blockAddr).value.window
+                }
+            }
+        }
+        return WindowsWaker.make(p.waker(), for: w, by: wakePending.share(), as: wakePostCount.share())
+    }
+}
