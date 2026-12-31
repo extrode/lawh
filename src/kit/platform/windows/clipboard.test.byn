@@ -1,0 +1,379 @@
+// Spec 022 T15 (R39): M tests for Windows clipboard codecs (`CF_UNICODETEXT`, `CF_HDROP` / `DROPFILES`),
+// bounded 100 ms `OpenClipboard` retry/timeout policy, and `WindowsClipboard` stateful behavior.
+
+/// Helper: compares two `List<u8>` byte-for-byte.
+bool sameBytes(ReadOnlySpan<u8> a, as ReadOnlySpan<u8> b) {
+    return false if a.length != b.length
+    for i in 0..a.length {
+        return false if a[i] != b[i]
+    }
+    return true
+}
+
+test "T15 CF_UNICODETEXT empty string encodes to NUL terminator and decodes to empty" {
+    let raw = ClipboardFormat.encodeUnicodeText("".bytes)
+    assert raw.length == 2
+    assert raw[0] == 0 && raw[1] == 0
+    let back = ClipboardFormat.decodeUnicodeText(raw.span, normalizeLines: true)
+    assert back.length == 0
+}
+
+test "T15 CF_UNICODETEXT round trips ASCII, Arabic, CJK, and leading U+FEFF" {
+    for sample in ["hello world", "سلام عليكم", "日本語テスト", "\u{FEFF}ab", "\u{FEFF}\u{FEFF}x", "a\u{FEFF}b", "\u{FEFF}"] {
+        let raw = ClipboardFormat.encodeUnicodeText(sample.bytes)
+        assert raw.length >= 2
+        assert raw[raw.length - 2] == 0 && raw[raw.length - 1] == 0
+        let decoded = ClipboardFormat.decodeUnicodeText(raw.span, normalizeLines: true)
+        assert (Utf8.tryDecode(decoded.span) ?? "") == sample
+    }
+}
+
+test "T15 CF_UNICODETEXT encodes and decodes emoji and surrogate pairs accurately" {
+    // U+1F600 (😀) -> UTF-16LE surrogate pair 0xD83D 0xDE00 -> bytes [3D, D8, 00, DE, 00, 00]
+    let grin = "😀"
+    let raw = ClipboardFormat.encodeUnicodeText(grin.bytes)
+    assert raw.length == 6
+    assert raw[0] == 0x3D && raw[1] == 0xD8
+    assert raw[2] == 0x00 && raw[3] == 0xDE
+    assert raw[4] == 0x00 && raw[5] == 0x00
+    let back = ClipboardFormat.decodeUnicodeText(raw.span, normalizeLines: true)
+    assert (Utf8.tryDecode(back.span) ?? "") == grin
+
+    // Boundary supplementary scalars: U+10000, U+10FFFF, flags, ZWJ emoji sequence, mixed scripts.
+    let mixed = "A\u{10000}😀👨‍👩‍👧‍👦🇸🇦\u{10FFFF}سلام"
+    let mixedRaw = ClipboardFormat.encodeUnicodeText(mixed.bytes)
+    let mixedBack = ClipboardFormat.decodeUnicodeText(mixedRaw.span, normalizeLines: true)
+    assert (Utf8.tryDecode(mixedBack.span) ?? "") == mixed
+}
+
+test "T15 CF_UNICODETEXT normalizes LF, CRLF, and lone CR to CRLF on encode and LF on decode" {
+    // LF -> CRLF
+    let fromLf = ClipboardFormat.encodeUnicodeText("a\nb\nc".bytes)
+    let rawPreserve = ClipboardFormat.decodeUnicodeText(fromLf.span, normalizeLines: false)
+    assert (Utf8.tryDecode(rawPreserve.span) ?? "") == "a\r\nb\r\nc"
+    let normBack = ClipboardFormat.decodeUnicodeText(fromLf.span, normalizeLines: true)
+    assert (Utf8.tryDecode(normBack.span) ?? "") == "a\nb\nc"
+
+    // Already CRLF -> must not double into CR CR LF
+    let fromCrLf = ClipboardFormat.encodeUnicodeText("a\r\nb\r\n".bytes)
+    let preserveCrLf = ClipboardFormat.decodeUnicodeText(fromCrLf.span, normalizeLines: false)
+    assert (Utf8.tryDecode(preserveCrLf.span) ?? "") == "a\r\nb\r\n"
+    let normCrLf = ClipboardFormat.decodeUnicodeText(fromCrLf.span, normalizeLines: true)
+    assert (Utf8.tryDecode(normCrLf.span) ?? "") == "a\nb\n"
+
+    // Lone CR and mixed breaks -> CRLF on encode, LF on decode
+    let fromMixed = ClipboardFormat.encodeUnicodeText("x\ry\r\nz\n".bytes)
+    let preserveMixed = ClipboardFormat.decodeUnicodeText(fromMixed.span, normalizeLines: false)
+    assert (Utf8.tryDecode(preserveMixed.span) ?? "") == "x\r\ny\r\nz\r\n"
+    let normMixed = ClipboardFormat.decodeUnicodeText(fromMixed.span, normalizeLines: true)
+    assert (Utf8.tryDecode(normMixed.span) ?? "") == "x\ny\nz\n"
+}
+
+test "T15 CF_UNICODETEXT decode stops at first NUL and tolerates odd byte lengths" {
+    // "hi\0ignored" plus one trailing odd byte 0xFF
+    let List<u8> raw = [
+        0x68, 0x00, // 'h'
+        0x69, 0x00, // 'i'
+        0x00, 0x00, // NUL
+        0x58, 0x00, // 'X' after NUL must be ignored
+        0xFF,       // odd trailing byte
+    ]
+    let decoded = ClipboardFormat.decodeUnicodeText(raw.span, normalizeLines: true)
+    assert (Utf8.tryDecode(decoded.span) ?? "") == "hi"
+
+    // Buffer with no NUL and odd trailing byte still decodes all full units cleanly.
+    let List<u8> noNul = [0x41, 0x00, 0x42, 0x00, 0x7F]
+    let decoded2 = ClipboardFormat.decodeUnicodeText(noNul.span, normalizeLines: true)
+    assert (Utf8.tryDecode(decoded2.span) ?? "") == "AB"
+}
+
+test "T15 CF_UNICODETEXT replaces unpaired surrogates and invalid UTF-8 with U+FFFD" {
+    // High surrogate alone, low surrogate alone, reversed pair (low then high), then 'Z'
+    let List<u8> badUtf16 = [
+        0x3D, 0xD8, // unpaired high surrogate (next is 'A')
+        0x41, 0x00, // 'A'
+        0x00, 0xDC, // lone low surrogate
+        0x3D, 0xD8, // trailing high surrogate at NUL
+        0x00, 0x00,
+    ]
+    let decoded = ClipboardFormat.decodeUnicodeText(badUtf16.span, normalizeLines: true)
+    assert (Utf8.tryDecode(decoded.span) ?? "") == "\u{FFFD}A\u{FFFD}\u{FFFD}"
+
+    // Invalid UTF-8 bytes: bare continuation 0x80, overlong 0xC0 0xAF, surrogate ED A0 80
+    let List<u8> badUtf8 = [0x41, 0x80, 0xC0, 0xAF, 0xED, 0xA0, 0x80, 0x42]
+    let encoded = ClipboardFormat.encodeUnicodeText(badUtf8.span)
+    let roundTrip = ClipboardFormat.decodeUnicodeText(encoded.span, normalizeLines: true)
+    let text = Utf8.tryDecode(roundTrip.span) ?? ""
+    assert text == "A\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}B"
+}
+
+test "T15 CF_UNICODETEXT handles large multi-script text with emoji and newlines" {
+    // Build > 128 KB UTF-8 buffer without growing strings in a loop.
+    let chunk = "line 0123456789 — سلام 😀 日本語\n".bytes
+    let i64 repeats = 3200
+    var big = List<u8>()
+    big.reserve(chunk.length * repeats)
+    for _ in 0..repeats {
+        big.appendAll(chunk)
+    }
+    assert big.length > 128000
+    let raw = ClipboardFormat.encodeUnicodeText(big.span)
+    // Every LF gained a CR (+1 UTF-16 unit), plus final NUL.
+    assert raw.length > big.length
+    assert raw[raw.length - 2] == 0 && raw[raw.length - 1] == 0
+    let back = ClipboardFormat.decodeUnicodeText(raw.span, normalizeLines: true)
+    assert sameBytes(back.span, as: big.span)
+}
+
+test "T15 encodeUnits and decodeUnits preserve LF without CRLF rewriting" {
+    let sample = "Preferred DropEffect\n😀"
+    let units = ClipboardFormat.encodeUnits(sample.bytes)
+    assert units[units.length - 1] == 0
+    let back = ClipboardFormat.decodeUnits(units.span)
+    assert (Utf8.tryDecode(back.span) ?? "") == sample
+}
+
+test "T15 CF_HDROP DROPFILES header layout and Unicode file list round trip" {
+    let List<string> paths = [
+        "C:\\Users\\Alice\\My Docs\\a b.txt",
+        "C:\\ملفات\\سلام.txt",
+        "C:\\emoji\\note 😀.md",
+        "\\\\server\\share\\file.bin",
+    ]
+    let raw = ClipboardFormat.encodeDropFiles(paths)
+    // Verify 20-byte DROPFILES header: pFiles = 20, pt = (0, 0), fNC = 0, fWide = 1.
+    assert raw.length >= 24
+    assert raw[0] == 20 && raw[1] == 0 && raw[2] == 0 && raw[3] == 0
+    for i in 4..16 {
+        assert raw[i] == 0
+    }
+    assert raw[16] == 1 && raw[17] == 0 && raw[18] == 0 && raw[19] == 0
+    // Verify double-NUL UTF-16LE trailer (last 4 bytes are 0).
+    let n = raw.length
+    assert raw[n - 4] == 0 && raw[n - 3] == 0 && raw[n - 2] == 0 && raw[n - 1] == 0
+
+    let decoded = ClipboardFormat.decodeDropFiles(raw.span)
+    assert decoded.length == paths.length
+    for i in 0..paths.length {
+        assert decoded[i] == paths[i]
+    }
+}
+
+test "T15 CF_HDROP handles empty lists, skipped empties, ANSI fWide=0, custom offset, and malformed buffers" {
+    // Empty list
+    let emptyRaw = ClipboardFormat.encodeDropFiles(List<string>())
+    assert emptyRaw.length == 24
+    assert ClipboardFormat.decodeDropFiles(emptyRaw.span).length == 0
+
+    // List with empty entries skipped
+    let List<string> sparse = ["", "C:\\one.txt", "", "D:\\two.txt"]
+    let sparseDecoded = ClipboardFormat.decodeDropFiles(ClipboardFormat.encodeDropFiles(sparse).span)
+    assert sparseDecoded.length == 2
+    assert sparseDecoded[0] == "C:\\one.txt" && sparseDecoded[1] == "D:\\two.txt"
+
+    // Legacy narrow (fWide = 0) DROPFILES with custom pFiles = 24 (4 extra padding bytes)
+    var ansi = List<u8>()
+    ansi.appendAll([24, 0, 0, 0]) // pFiles = 24
+    ansi.appendAll([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) // pt, fNC
+    ansi.appendAll([0, 0, 0, 0]) // fWide = 0
+    ansi.appendAll([0xAA, 0xBB, 0xCC, 0xDD]) // 4 bytes skipped by pFiles = 24
+    ansi.appendAll("C:\\a.txt".bytes)
+    ansi.append(0)
+    ansi.appendAll("D:\\b.txt".bytes)
+    ansi.append(0)
+    ansi.append(0)
+    let ansiDecoded = ClipboardFormat.decodeDropFiles(ansi.span)
+    assert ansiDecoded.length == 2
+    assert ansiDecoded[0] == "C:\\a.txt" && ansiDecoded[1] == "D:\\b.txt"
+
+    // Malformed / truncated buffers never panic
+    assert ClipboardFormat.decodeDropFiles(List<u8>().span).length == 0
+    let List<u8> shortBuf = [20, 0, 0, 0, 0, 0, 0, 0]
+    assert ClipboardFormat.decodeDropFiles(shortBuf.span).length == 0
+    // Header with invalid pFiles < 20
+    var badOffset = List<u8>()
+    for _ in 0..24 {
+        badOffset.append(0)
+    }
+    badOffset[0] = 8
+    badOffset[16] = 1
+    assert ClipboardFormat.decodeDropFiles(badOffset.span).length == 0
+    // Header with pFiles past buffer end
+    badOffset[0] = 100
+    assert ClipboardFormat.decodeDropFiles(badOffset.span).length == 0
+}
+
+test "T15 Preferred DropEffect and path text joining" {
+    let effect = ClipboardFormat.encodeDropEffect(clipDropEffectCopy)
+    assert effect.length == 4
+    assert effect[0] == 1 && effect[1] == 0 && effect[2] == 0 && effect[3] == 0
+    assert ClipboardFormat.decodeDropEffect(effect.span) == 1
+    let List<u8> tooShort = [1, 0]
+    assert ClipboardFormat.decodeDropEffect(tooShort.span) == 0
+
+    let List<string> paths = ["C:\\a.txt", "C:\\b.txt"]
+    assert ClipboardFormat.joinPaths(paths) == "C:\\a.txt\nC:\\b.txt"
+    assert ClipboardFormat.joinPaths(List<string>()) == ""
+}
+
+test "T15 OpenClipboard retry policy succeeds immediately on first try" {
+    var policy = ClipboardOpenPolicy.standard()
+    assert policy.maxTries == 10 && policy.delayMs == 10 && policy.budgetMs == 100
+    assert policy.record(opened: true, at: 0) == .opened
+    assert policy.acquired && !policy.exhausted
+    assert policy.tries == 1 && policy.elapsedMs == 0
+    assert policy.nextWaitMs() == 0
+    // Idempotent after opening
+    assert policy.record(opened: false, at: 50) == .opened
+    assert policy.tries == 1
+}
+
+test "T15 OpenClipboard retry policy retries while held and succeeds before 100 ms" {
+    var policy = ClipboardOpenPolicy.standard()
+    assert policy.record(opened: false, at: 0) == .retry
+    assert policy.nextWaitMs() == 10
+    assert policy.record(opened: false, at: 10) == .retry
+    assert policy.nextWaitMs() == 10
+    assert policy.record(opened: false, at: 20) == .retry
+    assert policy.nextWaitMs() == 10
+    assert policy.record(opened: true, at: 30) == .opened
+    assert policy.acquired && !policy.exhausted
+    assert policy.tries == 4 && policy.elapsedMs == 30
+    assert policy.nextWaitMs() == 0
+}
+
+test "T15 OpenClipboard retry policy stops after 10 tries over 100 ms when held by another process" {
+    var policy = ClipboardOpenPolicy.standard()
+    var i64 now = 0
+    for attempt in 1..10 {
+        let step = policy.record(opened: false, at: now)
+        assert step == .retry
+        assert policy.tries == attempt
+        assert !policy.acquired && !policy.exhausted
+        let wait = policy.nextWaitMs()
+        assert wait == 10
+        now += wait
+    }
+    // 10th attempt at 90 ms fails -> exhausted immediately, no extra sleep
+    assert now == 90
+    assert policy.record(opened: false, at: now) == .timedOut
+    assert policy.tries == 10 && policy.exhausted && !policy.acquired
+    assert policy.nextWaitMs() == 0
+    // Idempotent after timeout
+    assert policy.record(opened: true, at: 100) == .timedOut
+    assert policy.tries == 10
+}
+
+test "T15 OpenClipboard retry policy honors 100 ms wall clock budget under timer jitter" {
+    var policy = ClipboardOpenPolicy.standard()
+    // Simulate Windows 15.6 ms timer ticks: 0, 16, 32, 48, 64, 80, 96 -> remaining budget is 4 ms -> 100 ms timeout
+    let List<i64> ticks = [0, 16, 32, 48, 64, 80]
+    for t in ticks {
+        assert policy.record(opened: false, at: t) == .retry
+        assert policy.nextWaitMs() == 10
+    }
+    assert policy.record(opened: false, at: 96) == .retry
+    assert policy.nextWaitMs() == 4
+    // Even if a non-monotonic clock reports a smaller value, elapsed does not go backwards.
+    assert policy.record(opened: false, at: 90) == .retry
+    assert policy.elapsedMs == 96
+    assert policy.nextWaitMs() == 4
+    // Hitting 100 ms stops retrying before maxTries = 10.
+    assert policy.record(opened: false, at: 100) == .timedOut
+    assert policy.tries == 9 && policy.exhausted && !policy.acquired
+    assert policy.nextWaitMs() == 0
+}
+
+test "T15 OpenClipboard retry policy edge cases for zero limits" {
+    var zeroTries = ClipboardOpenPolicy.make(0, by: 10, for: 100)
+    assert zeroTries.record(opened: true, at: 0) == .timedOut
+    assert zeroTries.exhausted && zeroTries.tries == 0 && zeroTries.nextWaitMs() == 0
+
+    var zeroBudget = ClipboardOpenPolicy.make(10, by: 10, for: 0)
+    assert zeroBudget.record(opened: false, at: 0) == .timedOut
+    assert zeroBudget.exhausted && zeroBudget.tries == 1 && zeroBudget.nextWaitMs() == 0
+}
+
+test "T15 WindowsClipboard private board round trips text, pieces, files, and releaseBoard" {
+    var clip = WindowsClipboard.make()
+    clip.configure("lawh.test.t15")
+    assert clip.clipboard(primary: false) == ""
+    assert clip.clipboard(primary: true) == ""
+    assert clip.clipboardChanges() == 0
+    assert !clip.hasFiles()
+
+    // Primary selection is a no-op on Windows
+    clip.setClipboard("ignored", primary: true)
+    assert clip.clipboard(primary: false) == ""
+    assert clip.clipboardChanges() == 0
+
+    // One-shot set/get with CRLF/LF, Arabic, emoji, and leading U+FEFF
+    let rich = "\u{FEFF}hello\nسلام 😀\nworld"
+    clip.setClipboard(rich, primary: false)
+    assert clip.clipboard(primary: false) == rich
+    assert clip.clipboardChanges() == 1
+
+    // Streamed pieces split mid-UTF-8 and mid-emoji; clipboard keeps old value until endClipboardText
+    let streamed = "\u{FEFF}سل😀\nab"
+    let rawStream = streamed.bytes
+    clip.beginClipboardText(rawStream.length)
+    clip.addClipboardText(rawStream[0..4])
+    clip.addClipboardText(rawStream[4..9])
+    clip.addClipboardText(rawStream[9..])
+    assert clip.clipboard(primary: false) == rich
+    assert clip.endClipboardText()
+    assert clip.clipboard(primary: false) == streamed
+    assert clip.clipboardChanges() == 2
+
+    // openClipboardText holds its own snapshot even if clipboard changes meanwhile
+    let len = clip.openClipboardText()
+    assert len == rawStream.length
+    clip.setClipboard("later", primary: false)
+    assert clip.clipboard(primary: false) == "later"
+    var piece = List<u8>()
+    clip.readClipboardText(from: 0, until: len, to: ref piece)
+    assert sameBytes(piece.span, as: rawStream)
+    // Out-of-bounds read clamps safely
+    var clamped = List<u8>()
+    clip.readClipboardText(from: -5, until: 3, to: ref clamped)
+    clip.readClipboardText(from: 5, until: 2, to: ref clamped)
+    assert clamped.length == 3
+    clip.closeClipboardText()
+    assert clip.openClipboardText() == 5
+    clip.closeClipboardText()
+
+    // copyFiles writes CF_HDROP and paths as text; setClipboard clears files
+    let beforeFiles = clip.clipboardChanges()
+    let List<string> paths = ["C:\\Docs\\a b.txt", "C:\\سلام\\😀.txt"]
+    clip.copyFiles(paths)
+    assert clip.clipboardChanges() == beforeFiles + 1
+    assert clip.hasFiles()
+    let gotFiles = clip.pastedFiles()
+    assert gotFiles.length == 2
+    assert gotFiles[0] == paths[0] && gotFiles[1] == paths[1]
+    assert clip.clipboard(primary: false) == "C:\\Docs\\a b.txt\nC:\\سلام\\😀.txt"
+
+    clip.setClipboard("plain", primary: false)
+    assert !clip.hasFiles()
+    assert clip.pastedFiles().length == 0
+
+    // releaseBoard drops private contents and resets count
+    clip.releaseBoard()
+    assert clip.clipboard(primary: false) == ""
+    assert !clip.hasFiles()
+    assert clip.clipboardChanges() == 0
+}
+
+comptime if !(Target.os is .windows) {
+    test "T15 WindowsClipboard system board stubs fail closed on non-Windows targets" {
+        var clip = WindowsClipboard.make()
+        clip.beginClipboardText(4)
+        clip.addClipboardText("test".bytes)
+        assert !clip.endClipboardText()
+        assert clip.openClipboardText() == 0
+        assert clip.clipboard(primary: false) == ""
+        assert !clip.hasFiles()
+        assert clip.pastedFiles().length == 0
+        assert clip.clipboardChanges() == 0
+    }
+}
