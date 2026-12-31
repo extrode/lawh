@@ -1,0 +1,615 @@
+// Spec 022 R23–R27: Windows keyboard translation. Splits what Win32 reports (`KeyPress`, UTF-16 code units, tick
+// counts) from what it means (`WindowsKeys`, `KeyDecoder`), so all layout, dead-key, AltGr, surrogate, Alt+numpad and
+// timestamp logic runs and tests on every OS without Windows.
+
+import kit.platform
+
+// Win32 message identifiers (winuser.h).
+const u32 winMsgChar = 0x0102
+const u32 winMsgDeadChar = 0x0103
+const u32 winMsgSysChar = 0x0106
+const u32 winMsgSysDeadChar = 0x0107
+const u32 winPmRemove = 0x0001
+
+// Win32 virtual-key codes (winuser.h).
+const u16 vkBack = 0x08
+const u16 vkTab = 0x09
+const u16 vkClear = 0x0C
+const u16 vkReturn = 0x0D
+const u16 vkShift = 0x10
+const u16 vkControl = 0x11
+const u16 vkMenu = 0x12
+const u16 vkEscape = 0x1B
+const u16 vkSpace = 0x20
+const u16 vkPrior = 0x21
+const u16 vkNext = 0x22
+const u16 vkEnd = 0x23
+const u16 vkHome = 0x24
+const u16 vkLeft = 0x25
+const u16 vkUp = 0x26
+const u16 vkRight = 0x27
+const u16 vkDown = 0x28
+const u16 vkInsert = 0x2D
+const u16 vkDelete = 0x2E
+const u16 vk0 = 0x30
+const u16 vk9 = 0x39
+const u16 vkA = 0x41
+const u16 vkZ = 0x5A
+const u16 vkLeftWin = 0x5B
+const u16 vkRightWin = 0x5C
+const u16 vkApps = 0x5D
+const u16 vkNumpad0 = 0x60
+const u16 vkNumpad1 = 0x61
+const u16 vkNumpad2 = 0x62
+const u16 vkNumpad3 = 0x63
+const u16 vkNumpad4 = 0x64
+const u16 vkNumpad5 = 0x65
+const u16 vkNumpad6 = 0x66
+const u16 vkNumpad7 = 0x67
+const u16 vkNumpad8 = 0x68
+const u16 vkNumpad9 = 0x69
+const u16 vkMultiply = 0x6A
+const u16 vkAdd = 0x6B
+const u16 vkSubtract = 0x6D
+const u16 vkDecimal = 0x6E
+const u16 vkDivide = 0x6F
+const u16 vkF1 = 0x70
+const u16 vkF2 = 0x71
+const u16 vkF3 = 0x72
+const u16 vkF4 = 0x73
+const u16 vkF5 = 0x74
+const u16 vkF6 = 0x75
+const u16 vkF7 = 0x76
+const u16 vkF8 = 0x77
+const u16 vkF9 = 0x78
+const u16 vkF10 = 0x79
+const u16 vkF11 = 0x7A
+const u16 vkF12 = 0x7B
+const u16 vkOemNecEqual = 0x92
+const u16 vkLeftMenu = 0xA4
+const u16 vkRightMenu = 0xA5
+const u16 vkOem1 = 0xBA
+const u16 vkOemPlus = 0xBB
+const u16 vkOemComma = 0xBC
+const u16 vkOemMinus = 0xBD
+const u16 vkOemPeriod = 0xBE
+const u16 vkOem2 = 0xBF
+const u16 vkOem3 = 0xC0
+const u16 vkOem4 = 0xDB
+const u16 vkOem5 = 0xDC
+const u16 vkOem6 = 0xDD
+const u16 vkOem7 = 0xDE
+const u16 vkOem102 = 0xE2
+const u16 vkProcessKey = 0xE5
+const u16 vkPacket = 0xE7
+
+// ToUnicodeEx flag 4 (Windows 10 1607+): do not modify keyboard dead-key state (R24).
+const u32 toUnicodeKeepState = 0x0004
+
+// 2^32 and 2^31 - 1 for 32-bit GetTickCount / GetMessageTime wraparound arithmetic (R27).
+const i64 tickModulus = 4294967296
+const i64 tickHalfRange = 2147483647
+
+comptime if Target.os is .windows {
+    /// winuser.h `MSG`, self-contained for `PeekMessageW` draining of `WM_CHAR` / `WM_DEADCHAR`.
+    @cLayout
+    struct WinKeyMessage {
+        i64 window
+        u32 id
+        u64 wparam
+        i64 lparam
+        u32 time
+        i32 x
+        i32 y
+        u32 extra
+    }
+
+    @link("user32")
+    extern c {
+        @cName("GetKeyState") c_short winKeyState(i32 virtualKey)
+        @cName("GetKeyboardLayout") c_void*? winKeyboardLayout(u32 threadId)
+        @cName("ToUnicodeEx") i32 winToUnicode(u32 virtualKey, u32 scanCode, readonly c_uchar* keyState, u16* buffer, i32 bufferSize, u32 flags, c_void*? layout)
+        @cName("PeekMessageW") i32 winPeekKeyMessage(WinKeyMessage* into, c_void*? window, u32 low, u32 high, u32 remove)
+        @cName("GetMessageTime") i32 winMessageTime()
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("GetTickCount") u32 winTickCount()
+    }
+}
+
+/// Modifier key states read from `GetKeyState` at message dispatch time (R25).
+public struct KeyModifiers {
+    public bool shift = false
+    public bool ctrl = false
+    public bool alt = false
+    public bool win = false
+}
+
+/// A Windows key press as `WM_KEYDOWN` or `WM_SYSKEYDOWN` reports it: virtual key (`wParam`), hardware scan code and
+/// extended flag (`lParam`), modifier state from `GetKeyState`, any drained `WM_CHAR`/`WM_SYSCHAR` text, whether a
+/// `WM_DEADCHAR`/`WM_SYSDEADCHAR` arrived, the unmodified character from `ToUnicodeEx(vk, scan, empty, 4)`, whether the
+/// window has a menu bar (R25), and the message timestamp in nanoseconds (R27).
+public struct KeyPress {
+    public u16    virtualKey
+    public u16    scan = 0
+    public bool   extended = false
+    public bool   shift = false
+    public bool   ctrl = false
+    public bool   alt = false
+    public bool   win = false
+    public bool   dead = false
+    public bool   hasMenu = false
+    public string characters = ""
+    public string unmodified = ""
+    public i64    inputNs = 0
+}
+
+/// Outcome of handling `WM_KEYDOWN` or `WM_SYSKEYDOWN`: when `passToSystem` is true the window procedure forwards the
+/// message to `DefWindowProcW` without consuming `WM_SYSCHAR` (R25); otherwise `event` is enqueued when non-null.
+public struct KeyResult {
+    public bool           passToSystem = false
+    public PlatformEvent? event = null
+}
+
+/// Per-window UTF-16 surrogate state for joining two-message surrogate pairs from `WM_CHAR` (Alt+numpad, emoji panel,
+/// `SendInput` with `KEYEVENTF_UNICODE` / `VK_PACKET`, R23).
+public struct KeyDecoder {
+    u16 pendingHigh = 0
+
+    /// Whether a leading high surrogate (`0xD800..0xDBFF`) is waiting for its trailing low surrogate.
+    public bool hasPending() => pendingHigh != 0
+
+    /// Clears any unpaired pending high surrogate (for example on focus loss or a non-text chord).
+    public void reset(ref this) {
+        pendingHigh = 0
+    }
+
+    /// Decodes a sequence of UTF-16 code units into UTF-8 text, joining surrogate pairs within the sequence or across
+    /// consecutive calls. Orphan low surrogates are dropped; an orphan high surrogate followed by a BMP unit or another
+    /// high surrogate is replaced.
+    public string decodeUnits(ref this, from ReadOnlySpan<u16> units) uses alloc {
+        return "" if units.length == 0
+        var bytes = List<u8>()
+        for i in 0..units.length {
+            let unit = units[i]
+            if unit >= 0xD800 && unit <= 0xDBFF {
+                pendingHigh = unit
+            } else if unit >= 0xDC00 && unit <= 0xDFFF {
+                if pendingHigh != 0 {
+                    let scalar = u32(0x10000) + ((u32(pendingHigh) - 0xD800) << 10) + (u32(unit) - 0xDC00)
+                    pendingHigh = 0
+                    WindowsKeys.appendUtf8(scalar, to: ref bytes)
+                }
+            } else {
+                pendingHigh = 0
+                WindowsKeys.appendUtf8(u32(unit), to: ref bytes)
+            }
+        }
+        return "" if bytes.length == 0
+        return Utf8.tryDecode(bytes) ?? ""
+    }
+
+    /// Translates a standalone `WM_CHAR` (Alt+numpad, emoji panel, `KEYEVENTF_UNICODE` without a preceding key down,
+    /// R23). High surrogates are held until the low surrogate arrives; control characters and orphan surrogates drop.
+    public PlatformEvent? decode(ref this, u16 unit, at i64 inputNs = 0) uses alloc {
+        if unit >= 0xD800 && unit <= 0xDBFF {
+            pendingHigh = unit
+            return null
+        }
+        var u32 scalar = 0
+        if unit >= 0xDC00 && unit <= 0xDFFF {
+            return null if pendingHigh == 0
+            scalar = u32(0x10000) + ((u32(pendingHigh) - 0xD800) << 10) + (u32(unit) - 0xDC00)
+            pendingHigh = 0
+        } else {
+            pendingHigh = 0
+            return null if unit < 0x20 || unit == 0x7F
+            scalar = u32(unit)
+        }
+        let text = WindowsKeys.encodeScalar(scalar)
+        return null if text == ""
+        return PlatformEvent { kind: .text, text: text, inputNs: inputNs }
+    }
+
+    /// Translates `press` whose `characters` are already UTF-8, resetting any orphaned high surrogate on chords, dead
+    /// keys, or system keys.
+    public PlatformEvent? translate(ref this, KeyPress press) uses alloc {
+        pendingHigh = 0 if press.dead || press.virtualKey != vkPacket
+        return WindowsKeys.keyEvent(press)
+    }
+
+    /// Translates `press` together with the raw UTF-16 `units` drained from `WM_CHAR`/`WM_SYSCHAR`, preserving
+    /// surrogate state across split `VK_PACKET` presses (R23).
+    public PlatformEvent? translateUnits(ref this, KeyPress press, from ReadOnlySpan<u16> units) uses alloc {
+        var filled = press
+        if press.dead {
+            pendingHigh = 0
+            filled.characters = ""
+            return WindowsKeys.keyEvent(filled)
+        }
+        if units.length > 0 {
+            filled.characters = decodeUnits(from: units)
+        } else if press.virtualKey != vkPacket {
+            pendingHigh = 0
+        }
+        let ev = WindowsKeys.keyEvent(filled)
+        if let e = ev {
+            pendingHigh = 0 if e.kind == .key
+        }
+        return ev
+    }
+}
+
+/// Pure translation and Win32 query helpers for Windows keyboard events (spec 022 R23–R27).
+public struct WindowsKeys {
+    /// Extracts the 8-bit OEM scan code from a `WM_KEYDOWN` / `WM_SYSKEYDOWN` `lParam`.
+    public static u16 scanCode(i64 param) => u16((param >> 16) & 0xFF)
+
+    /// Whether bit 24 (extended key) is set in a `WM_KEYDOWN` / `WM_SYSKEYDOWN` `lParam`.
+    public static bool isExtended(i64 param) => (param & 0x01000000) != 0
+
+    /// R26: physical key `code` from `lParam`: scan code with `0x100` OR'd in for extended keys.
+    public static i64 keyCode(i64 param) {
+        let scan = (param >> 16) & 0xFF
+        return (param & 0x01000000) != 0 ? (scan | 0x100) : scan
+    }
+
+    /// R26: physical key `code` from a scan code and extended flag.
+    public static i64 physicalCode(u16 scan, bool extended = false) {
+        let base = i64(scan)
+        return extended ? (base | 0x100) : base
+    }
+
+    /// Chord name of a named (non-character) virtual key, or "" for character and keypad keys (R23).
+    /// `VK_RETURN` is `"return"` (keypad Enter with `extended: true` is handled first by `keypadName`).
+    public static string keyName(u16 key, bool extended = false) {
+        let _ = extended
+        return "left" if key == vkLeft
+        return "right" if key == vkRight
+        return "down" if key == vkDown
+        return "up" if key == vkUp
+        return "home" if key == vkHome
+        return "end" if key == vkEnd
+        return "pageup" if key == vkPrior
+        return "pagedown" if key == vkNext
+        return "backspace" if key == vkBack
+        return "delete" if key == vkDelete
+        return "return" if key == vkReturn
+        return "tab" if key == vkTab
+        return "escape" if key == vkEscape
+        return "insert" if key == vkInsert
+        return "menu" if key == vkApps
+        return "f1" if key == vkF1
+        return "f2" if key == vkF2
+        return "f3" if key == vkF3
+        return "f4" if key == vkF4
+        return "f5" if key == vkF5
+        return "f6" if key == vkF6
+        return "f7" if key == vkF7
+        return "f8" if key == vkF8
+        return "f9" if key == vkF9
+        return "f10" if key == vkF10
+        return "f11" if key == vkF11
+        return "f12" if key == vkF12
+        return ""
+    }
+
+    /// Keypad name matching `Native.keypadName` (`keys.byn:84`), told apart from main Return by `extended` (R23).
+    public static string padName(u16 key, bool extended = false) {
+        return "kp-enter" if key == vkReturn && extended
+        return "kp-clear" if key == vkClear
+        return "kp-0" if key == vkNumpad0
+        return "kp-1" if key == vkNumpad1
+        return "kp-2" if key == vkNumpad2
+        return "kp-3" if key == vkNumpad3
+        return "kp-4" if key == vkNumpad4
+        return "kp-5" if key == vkNumpad5
+        return "kp-6" if key == vkNumpad6
+        return "kp-7" if key == vkNumpad7
+        return "kp-8" if key == vkNumpad8
+        return "kp-9" if key == vkNumpad9
+        return "kp-star" if key == vkMultiply
+        return "kp-plus" if key == vkAdd
+        return "kp-minus" if key == vkSubtract
+        return "kp-dot" if key == vkDecimal
+        return "kp-slash" if key == vkDivide
+        return "kp-equals" if key == vkOemNecEqual
+        return ""
+    }
+
+    /// `[ctrl-][alt-][shift-]` modifier prefix. `cmd-` is never emitted on Windows (R25).
+    public static string modifiers(KeyPress key) uses alloc {
+        return "" if !key.ctrl && !key.alt && !key.shift
+        return $"{key.ctrl ? "ctrl-" : ""}{key.alt ? "alt-" : ""}{key.shift ? "shift-" : ""}"
+    }
+
+    /// R25: whether `key` must pass to `DefWindowProcW` and not to the program (`alt-f4`, `alt-space`, and when a menu
+    /// bar is present, Alt alone and F10 alone).
+    public static bool passesToSystem(KeyPress key) {
+        return false if key.win
+        return true if key.virtualKey == vkF4 && key.alt && !key.ctrl && !key.shift
+        return true if key.virtualKey == vkSpace && key.alt && !key.ctrl && !key.shift
+        if key.hasMenu {
+            return true if key.virtualKey == vkMenu || key.virtualKey == vkLeftMenu || key.virtualKey == vkRightMenu
+            return true if key.virtualKey == vkF10 && !key.ctrl && !key.alt && !key.shift
+        }
+        return false
+    }
+
+    /// R25: `WM_SYSCHAR` normally returns 0 so Windows does not beep; only `Alt+Space` (`0x20`) passes to
+    /// `DefWindowProcW` so the system window menu opens.
+    public static bool passesSystemChar(u16 unit) => unit == vkSpace
+
+    /// R24: chord character name from `unmodified` (`ToUnicodeEx(vk, scan, empty, 4)`), lowercased when single
+    /// printable non-space ASCII; otherwise falls back to `VK_A`–`VK_Z`, `VK_0`–`VK_9`, and the US `VK_OEM_*` table.
+    public static string chordName(u16 key, from string unmodified) {
+        let b = unmodified.bytes
+        if b.length == 1 && b[0] > 32 && b[0] < 127 {
+            if b[0] >= 65 && b[0] <= 90 {
+                let i = i64(b[0]) - 65
+                return "abcdefghijklmnopqrstuvwxyz"[i..i + 1]
+            }
+            return unmodified
+        }
+        if key >= vkA && key <= vkZ {
+            let i = i64(key - vkA)
+            return "abcdefghijklmnopqrstuvwxyz"[i..i + 1]
+        }
+        if key >= vk0 && key <= vk9 {
+            let i = i64(key - vk0)
+            return "0123456789"[i..i + 1]
+        }
+        return WindowsKeys.defaultSymbol(key)
+    }
+
+    /// US keyboard fallback name for `VK_OEM_*` keys when the active layout produces non-ASCII (R24).
+    static string defaultSymbol(u16 key) {
+        return ";" if key == vkOem1
+        return "=" if key == vkOemPlus
+        return "," if key == vkOemComma
+        return "-" if key == vkOemMinus
+        return "." if key == vkOemPeriod
+        return "/" if key == vkOem2
+        return "`" if key == vkOem3
+        return "[" if key == vkOem4
+        return "\\" if key == vkOem5
+        return "]" if key == vkOem6
+        return "'" if key == vkOem7
+        return "\\" if key == vkOem102
+        return ""
+    }
+
+    /// `characters` as a `text` event, or null when empty or containing a C0 control character (`< 0x20`) or DEL (`0x7F`).
+    public static PlatformEvent? typed(string characters) {
+        let b = characters.bytes
+        return null if b.length == 0
+        for i in 0..b.length {
+            return null if b[i] < 32 || b[i] == 127
+        }
+        return PlatformEvent { kind: .text, text: characters }
+    }
+
+    /// Pure R23–R26 translation of a Windows key press into a `PlatformEvent`, or null when nothing is emitted.
+    public static PlatformEvent? keyEvent(KeyPress key) uses alloc {
+        // R23(1): IME owns VK_PROCESSKEY.
+        return null if key.virtualKey == vkProcessKey
+        // R25: Windows owns Win-key chords (`cmd-` is never emitted) and system chords (`alt-f4`, `alt-space`, menu bar).
+        return null if key.win || WindowsKeys.passesToSystem(key)
+
+        let code = WindowsKeys.physicalCode(key.scan, extended: key.extended)
+        let mods = WindowsKeys.modifiers(key)
+
+        // R23(2): Keypad keys as `Native.keyEvent` names them, told apart by `extended`.
+        let kp = WindowsKeys.padName(key.virtualKey, extended: key.extended)
+        let chordEnter = kp == "kp-enter" && (key.ctrl || key.alt)
+        if kp != "" && !chordEnter {
+            if kp == "kp-enter" {
+                return PlatformEvent { kind: .text, text: "\n", key: kp, code: code, shift: key.shift, inputNs: key.inputNs }
+            }
+            if kp == "kp-clear" {
+                return PlatformEvent { kind: .key, key: mods == "" ? kp : $"{mods}{kp}", code: code, inputNs: key.inputNs }
+            }
+            // Alt+numpad digit entry: Windows accumulates the code point and posts a standalone WM_CHAR on Alt release.
+            return null if key.alt && !key.ctrl && key.virtualKey >= vkNumpad0 && key.virtualKey <= vkNumpad9
+            if key.ctrl || key.alt {
+                return PlatformEvent { kind: .key, key: $"{mods}{kp}", code: code, inputNs: key.inputNs }
+            }
+            var t = WindowsKeys.typed(key.characters) ?? return null
+            t.key = kp
+            t.code = code
+            t.inputNs = key.inputNs
+            return t
+        }
+
+        // R23(2): Named keys, Return, and Tab.
+        let name = WindowsKeys.keyName(key.virtualKey, extended: key.extended)
+        if name == "return" && !key.ctrl && !key.alt {
+            if key.shift {
+                return PlatformEvent { kind: .text, text: "\n", key: "shift-return", code: code, shift: true, inputNs: key.inputNs }
+            }
+            return PlatformEvent { kind: .text, text: "\n", inputNs: key.inputNs }
+        }
+        if name != "" {
+            return PlatformEvent { kind: .key, key: mods == "" ? name : $"{mods}{name}", code: code, inputNs: key.inputNs }
+        }
+
+        // R23(3): Dead keys give nothing; Windows composes them with the next letter.
+        return null if key.dead
+
+        // R23(4): Printable characters with neither Ctrl nor Alt, or both (AltGr / Ctrl+Alt typing a symbol).
+        let textMods = (!key.ctrl && !key.alt) || (key.ctrl && key.alt)
+        if textMods {
+            if let t = WindowsKeys.typed(key.characters) {
+                var ev = t
+                ev.inputNs = key.inputNs
+                return ev
+            }
+        }
+
+        // R23(5) & R24: Ctrl or Alt chord named by the unmodified key character (ASCII or US VK fallback).
+        if key.ctrl || key.alt {
+            let c = WindowsKeys.chordName(key.virtualKey, from: key.unmodified)
+            return PlatformEvent { kind: .key, key: $"{mods}{c}", code: code, inputNs: key.inputNs } if c != ""
+        }
+        return null
+    }
+
+    /// R27: `inputNs` from `PlatformClock.now()` (`now`), `GetTickCount()` (`tick`), and `GetMessageTime()` (`message`),
+    /// using 32-bit wraparound arithmetic so the 49.7-day rollover never underflows.
+    public static i64 inputTime(i64 now, at u32 tick, for u32 message) {
+        let diff = i64(tick) - i64(message)
+        let ageMs = diff >= 0 ? diff : diff + tickModulus
+        return now if ageMs > tickHalfRange
+        let stamp = now - ageMs * 1000000
+        return stamp > 0 ? stamp : 0
+    }
+
+    /// Appends the UTF-8 encoding of Unicode scalar `scalar` to `bytes`.
+    static void appendUtf8(u32 scalar, to ref List<u8> bytes) uses alloc {
+        if scalar < 0x80 {
+            bytes.append(u8(scalar))
+        } else if scalar < 0x800 {
+            bytes.append(u8(0xC0 | (scalar >> 6)))
+            bytes.append(u8(0x80 | (scalar & 0x3F)))
+        } else if scalar < 0x10000 {
+            bytes.append(u8(0xE0 | (scalar >> 12)))
+            bytes.append(u8(0x80 | ((scalar >> 6) & 0x3F)))
+            bytes.append(u8(0x80 | (scalar & 0x3F)))
+        } else if scalar <= 0x10FFFF {
+            bytes.append(u8(0xF0 | (scalar >> 18)))
+            bytes.append(u8(0x80 | ((scalar >> 12) & 0x3F)))
+            bytes.append(u8(0x80 | ((scalar >> 6) & 0x3F)))
+            bytes.append(u8(0x80 | (scalar & 0x3F)))
+        }
+    }
+
+    /// Encodes a single Unicode scalar (`0..0x10FFFF`, excluding surrogates) as UTF-8, or "" if invalid.
+    public static string encodeScalar(u32 scalar) uses alloc {
+        return "" if (scalar >= 0xD800 && scalar <= 0xDFFF) || scalar > 0x10FFFF
+        var bytes = List<u8>()
+        WindowsKeys.appendUtf8(scalar, to: ref bytes)
+        return Utf8.tryDecode(bytes) ?? ""
+    }
+
+    /// R25: reads modifier state from `GetKeyState` (matches the message being dispatched, unlike `GetAsyncKeyState`).
+    public static KeyModifiers readModifiers() {
+        comptime if Target.os is .windows {
+            unsafe because "GetKeyState reads the thread's synchronous virtual-key state table" {
+                let shift = i64(winKeyState(i32(vkShift))) < 0
+                let ctrl = i64(winKeyState(i32(vkControl))) < 0
+                let alt = i64(winKeyState(i32(vkMenu))) < 0
+                let win = i64(winKeyState(i32(vkLeftWin))) < 0 || i64(winKeyState(i32(vkRightWin))) < 0
+                return KeyModifiers { shift: shift, ctrl: ctrl, alt: alt, win: win }
+            }
+        } else {
+            return KeyModifiers {}
+        }
+    }
+
+    /// R24: queries the active layout's unmodified character for `(key, scan)` via `ToUnicodeEx` with an empty state
+    /// array and flag 4 (leaving dead-key state untouched).
+    public static string lookupPlain(u16 key, at u16 scan) uses alloc {
+        comptime if Target.os is .windows {
+            var empty = List<c_uchar>()
+            for _ in 0..256 {
+                empty.append(c_uchar(0))
+            }
+            var buf = [u16(0), 0, 0, 0, 0, 0, 0, 0]
+            var i32 wrote = 0
+            unsafe because "empty has 256 zero bytes and buf holds 8 UTF-16 code units" {
+                let layout = winKeyboardLayout(u32(0))
+                wrote = winToUnicode(u32(key), u32(scan), empty.span.pointer, buf.mutableSpan().pointer, i32(8), toUnicodeKeepState, layout)
+            }
+            return "" if wrote == 0
+            let count = wrote < 0 ? -i64(wrote) : i64(wrote)
+            let limit = count < 8 ? count : 8
+            var slice = List<u16>()
+            for i in 0..limit {
+                slice.append(buf[i])
+            }
+            var decoder = KeyDecoder {}
+            return decoder.decodeUnits(from: slice.span)
+        } else {
+            let _ = key
+            let _ = scan
+            return ""
+        }
+    }
+
+    /// R23: drains every waiting `WM_CHAR`, `WM_DEADCHAR`, `WM_SYSCHAR` and `WM_SYSDEADCHAR` posted by
+    /// `TranslateMessage` for `window`, appending character UTF-16 units to `units` and returning whether any dead-key
+    /// message arrived. Peeks `[WM_CHAR..WM_DEADCHAR]` and `[WM_SYSCHAR..WM_SYSDEADCHAR]` separately so `WM_SYSKEYDOWN`
+    /// and `WM_SYSKEYUP` are never consumed.
+    public static bool drainChars(i64 window, to ref List<u16> units) uses alloc {
+        comptime if Target.os is .windows {
+            var dead = false
+            var msg = [WinKeyMessage { window: 0, id: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, extra: 0 }]
+            unsafe because "window is a valid HWND and msg holds a writable MSG struct" {
+                let hwnd = bitcast<c_void*>(window)
+                while winPeekKeyMessage(msg.mutableSpan().pointer, hwnd, winMsgChar, winMsgDeadChar, winPmRemove) != 0 {
+                    if msg[0].id == winMsgDeadChar {
+                        dead = true
+                    } else {
+                        units.append(u16(msg[0].wparam & 0xFFFF))
+                    }
+                }
+                while winPeekKeyMessage(msg.mutableSpan().pointer, hwnd, winMsgSysChar, winMsgSysDeadChar, winPmRemove) != 0 {
+                    if msg[0].id == winMsgSysDeadChar {
+                        dead = true
+                    } else {
+                        units.append(u16(msg[0].wparam & 0xFFFF))
+                    }
+                }
+            }
+            return dead
+        } else {
+            let _ = window
+            let _ = units.length
+            return false
+        }
+    }
+
+    /// R27: the current message's input timestamp in `PlatformClock.now()` nanoseconds.
+    public static i64 messageTime() {
+        comptime if Target.os is .windows {
+            unsafe because "GetTickCount and GetMessageTime read Win32 millisecond tick counters" {
+                let tick = winTickCount()
+                let raw = i64(winMessageTime()) & 0xFFFFFFFF
+                return WindowsKeys.inputTime(PlatformClock.now(), at: tick, for: u32(raw))
+            }
+        } else {
+            return 0
+        }
+    }
+
+    /// Full `WM_KEYDOWN` / `WM_SYSKEYDOWN` handler for `window.byn` (R23–R27). Checks `passesToSystem` before draining
+    /// `WM_SYSCHAR` so `Alt+Space` keeps its system menu message for `DefWindowProcW`.
+    public static KeyResult handleKeyDown(i64 window, for u16 key, at i64 param, through ref KeyDecoder decoder, bool hasMenu = false) uses alloc {
+        let mods = WindowsKeys.readModifiers()
+        let scan = WindowsKeys.scanCode(param)
+        let ext = WindowsKeys.isExtended(param)
+        var press = KeyPress {
+            virtualKey: key,
+            scan: scan,
+            extended: ext,
+            shift: mods.shift,
+            ctrl: mods.ctrl,
+            alt: mods.alt,
+            win: mods.win,
+            hasMenu: hasMenu,
+            inputNs: WindowsKeys.messageTime(),
+        }
+        if WindowsKeys.passesToSystem(press) {
+            decoder.reset()
+            return KeyResult { passToSystem: true }
+        }
+        var units = List<u16>()
+        press.dead = WindowsKeys.drainChars(window, to: ref units)
+        if (press.ctrl || press.alt) && !press.dead {
+            press.unmodified = WindowsKeys.lookupPlain(key, at: scan)
+        }
+        return KeyResult { passToSystem: false, event: decoder.translateUnits(press, from: units.span) }
+    }
+}
