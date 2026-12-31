@@ -113,14 +113,26 @@ run_remote_batch() {
     return 0
   fi
 
-  # Convert runner script to CRLF for cmd.exe.
+  # Convert runner script to CRLF for cmd.exe and generate a PowerShell launcher that
+  # reliably targets the active interactive RDP/console desktop via Register-ScheduledTask.
   perl -pe 's/\r?\n/\r\n/' "$cmd_file" >"$dir/run-ui.cmd"
+  cat >"$dir/launch-ui.ps1" <<EOF
+\$ErrorActionPreference = 'Stop'
+Unregister-ScheduledTask -TaskName '$task_name' -Confirm:\$false -ErrorAction SilentlyContinue
+\$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c $remote_dir\\run-ui.cmd' -WorkingDirectory '$remote_dir'
+\$principal = New-ScheduledTaskPrincipal -UserId '$ui_user' -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask -TaskName '$task_name' -Action \$action -Principal \$principal -Force | Out-Null
+Start-ScheduledTask -TaskName '$task_name'
+EOF
 
   remote_active=1
   ssh -q "$host" "cmd /c \"if exist $remote_dir rmdir /s /q $remote_dir & mkdir $remote_dir & mkdir $remote_dir\\out\""
-  scp -q "${files[@]}" "$dir/run-ui.cmd" "$host:$remote_scp_dir/"
+  scp -q "${files[@]}" "$dir/run-ui.cmd" "$dir/launch-ui.ps1" "$host:$remote_scp_dir/"
+  if [[ ${stage_locales:-0} == 1 ]]; then
+    scp -q -r "src/demos/gallery/locales" "$host:$remote_scp_dir/locales"
+  fi
 
-  ssh -q "$host" "cmd /c \"schtasks /delete /tn $task_name /f >nul 2>&1 & schtasks /create /tn $task_name /tr \\\"cmd /c $remote_dir\\run-ui.cmd\\\" /sc ONCE /st 00:00 /ru $ui_user /it /f && schtasks /run /tn $task_name\""
+  ssh -q "$host" "powershell -NoProfile -ExecutionPolicy Bypass -File $remote_dir\\launch-ui.ps1"
 
   local waited=0
   while (( waited < timeout )); do
@@ -179,7 +191,7 @@ if [[ -n "$single_entry" || -n "$single_exe" ]]; then
       echo "\"$remote_dir\\$exe_name\" $single_args >\"$remote_dir\\out\\run.log\" 2>&1"
     fi
     echo "set RC=%ERRORLEVEL%"
-    echo "echo %RC%>\"$remote_dir\\done.txt\""
+    echo ">\"$remote_dir\\done.txt\" echo %RC%"
     echo "exit /b %RC%"
   } >"$run_cmd"
 
@@ -226,9 +238,11 @@ if [[ ${#selected[@]} == 0 ]]; then
 fi
 
 stage_bins=()
+stage_locales=0
 for demo in "${demos[@]}"; do
   build_win "demo/$demo/main.byn" "$dir/$demo.exe"
   stage_bins+=("$dir/$demo.exe")
+  [[ "$demo" == "gallery" ]] && stage_locales=1
 done
 
 run_cmd="$dir/run-ui.unix.cmd"
@@ -242,13 +256,15 @@ run_cmd="$dir/run-ui.unix.cmd"
   echo "type nul >\"$remote_dir\\out\\run.log\""
   for c in "${selected[@]}"; do
     IFS='|' read -r name demo size script <<<"$c"
+    extra_args=""
+    [[ "$demo" == "gallery" ]] && extra_args="--locales locales "
     for sc in "${scale_list[@]}"; do
       tag="${name}-s${sc//./p}"
       for how in window snap; do
         flag="--keys"
         [[ $how == window ]] && flag="--ui-script"
         echo "set LAWH_SCALE=$sc"
-        echo "\"$remote_dir\\$demo.exe\" --size $size $flag \"$script\" --snapshot \"$remote_dir\\out\\$tag-$how.png\" --log-events >\"$remote_dir\\out\\$tag-$how.out\" 2>&1"
+        echo "\"$remote_dir\\$demo.exe\" ${extra_args}--size $size $flag \"$script\" --snapshot \"$remote_dir\\out\\$tag-$how.png\" --log-events >\"$remote_dir\\out\\$tag-$how.out\" 2>&1"
         echo "if errorlevel 1 ("
         echo "  echo FAIL $tag $how>>\"$remote_dir\\out\\run.log\""
         echo "  set FAIL=1"
@@ -256,7 +272,7 @@ run_cmd="$dir/run-ui.unix.cmd"
       done
     done
   done
-  echo "echo !FAIL!>\"$remote_dir\\done.txt\""
+  echo ">\"$remote_dir\\done.txt\" echo !FAIL!"
   echo "exit /b !FAIL!"
 } >"$run_cmd"
 
