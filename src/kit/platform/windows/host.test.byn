@@ -1,0 +1,208 @@
+// Cross-platform unit tests for `WindowsHost`, `WindowsHostProc`, `HostAxStore`, and `windowsWaker` (spec 022).
+
+import kit.platform
+
+test "WindowsHost.snapshot and platform wire size, scale, events, and headless defaults" {
+    var events = List<string>()
+    events.append("key a")
+    var p = WindowsHost.snapshot(move events, to: "", at: 640.0, by: 480.0, scale: 2)
+    assert p.nativeWindow() == 0
+    assert p.backingScale() == 2.0
+    assert !p.showsMenus()
+    assert !p.showsMaterials()
+
+    let e0 = p.nextEvent()
+    assert e0.kind == .resize
+    assert e0.x == 640.0 && e0.y == 480.0
+
+    let e1 = p.nextEvent()
+    assert e1.kind == .key && e1.key == "a"
+
+    let aliasEvents = List<string>()
+    var p2 = WindowsHost.platform(move aliasEvents, to: "", at: 320.0, by: 200.0, scale: 1)
+    assert p2.nativeWindow() == 0
+    assert p2.backingScale() == 1.0
+    let r2 = p2.nextEvent()
+    assert r2.kind == .resize && r2.x == 320.0 && r2.y == 200.0
+}
+
+test "WindowsHost.preferences and WindowsHost.open headless modes" {
+    var prefs = WindowsHost.preferences()
+    assert prefs.nativeWindow() == 0
+    assert prefs.backingScale() == 1.0
+    let s = prefs.settings()
+    assert s.doubleClickInterval >= 0.0
+    let langs = prefs.languages()
+    assert langs.length >= 1
+    let _ = prefs.region()
+    assert prefs.languageName("en") != ""
+
+    var opts = PlatformOptions {
+        width: 800.0,
+        height: 600.0,
+        title: "Test",
+        png: "out.png",
+        events: List<string>(),
+        rest: List<string>(),
+        contentUnderTitle: true,
+        pasteboard: "host-test-board",
+    }
+    var opened = WindowsHost.open(ref opts)
+    assert opened.nativeWindow() == 0
+    let tb = opened.titleBar()
+    assert tb.height == 32.0
+    assert tb.buttons.w == 138.0
+    assert tb.buttons.x == 800.0 - 138.0
+
+    var stdioOpts = PlatformOptions {
+        width: 640.0,
+        height: 480.0,
+        title: "Stdio",
+        events: List<string>(),
+        rest: List<string>(),
+        stdio: true,
+    }
+    var stdioP = WindowsHost.open(ref stdioOpts)
+    assert stdioP.nativeWindow() == 0
+}
+
+test "WindowsHost routes private clipboard text, streaming text, and files" {
+    var h = WindowsHost.headless("", at: 0.0, by: 0.0, for: 1.0, snapshot: false)
+    h.configure("win-host-private-board", logPointer: false)
+
+    let before = h.clipboardChanges()
+    h.setClipboard("hello windows", primary: false)
+    assert h.clipboard(primary: false) == "hello windows"
+    assert h.clipboardChanges() == before + 1
+
+    h.setClipboard("primary sel", primary: true)
+    assert h.clipboard(primary: true) == ""
+    assert h.clipboard(primary: false) == "hello windows"
+
+    h.beginClipboardText(size: 11)
+    h.addClipboardText("stream".bytes)
+    h.addClipboardText(" test".bytes)
+    assert h.endClipboardText()
+    let total = h.openClipboardText()
+    assert total == 11
+    var chunk = List<u8>()
+    h.readClipboardText(from: 0, until: total, to: ref chunk)
+    h.closeClipboardText()
+    assert chunk.length == 11
+    assert chunk[0] == u8('s') && chunk[10] == u8('t')
+
+    var files = List<string>()
+    files.append("C:\\tmp\\a.txt")
+    files.append("C:\\tmp\\b.txt")
+    h.copyFiles(files)
+    assert h.clipboardHasFiles()
+    let pasted = h.pastedFiles()
+    assert pasted.length == 2
+    assert pasted[0] == "C:\\tmp\\a.txt"
+    assert pasted[1] == "C:\\tmp\\b.txt"
+
+    h.releaseBoard()
+    assert h.clipboard(primary: false) == ""
+    assert !h.clipboardHasFiles()
+}
+
+test "WindowsHostProc handles lifecycle, resize/DPI, menus, driven batching, and HostAxStore proxy" {
+    let st = WindowState.opened(800, by: 600, at: 96, from: 1.0, keepHidden: false)
+    var script = List<string>()
+    script.append("key a")
+    let driven = WindowsDriven.make(move script, to: "", at: 800.0, by: 600.0)
+    let wakePending = Arc(Atomic(i64(0)))
+    let wakePosts = Arc(Atomic(i64(0)))
+
+    var proc = WindowsHostProc.make(
+        42,
+        at: 0,
+        for: st,
+        as: "Lawh",
+        from: move driven,
+        by: wakePending.share(),
+        to: wakePosts.share(),
+        underTitle: true,
+        drivenMode: true,
+        offscreenMode: false,
+    )
+
+    // Initial resize and present tracking.
+    let initEv = proc.takeInitialResize() ?? panic("missing initial resize")
+    assert initEv.kind == .resize && initEv.x == 800.0 && initEv.y == 600.0
+    assert proc.recordPresent()
+    assert !proc.recordPresent()
+
+    // DPI scale change produces rescale resize event.
+    proc.beginScaleChange(144)
+    assert proc.scale96() == 144
+    let rescaled = proc.finishScaleChange(1200, by: 900)
+    let rev = rescaled.event ?? panic("missing rescale event")
+    assert rev.kind == .resize && rev.rescale && rev.x == 800.0 && rev.y == 600.0
+
+    // Close request gating.
+    assert proc.handleClose() == .destroyNow
+    proc.setCloseRequests(on: true)
+    assert proc.handleClose() == .emitRequest
+
+    // Menu bar command lookup & state sync.
+    var menuItems = List<PlatformMenuItem>()
+    menuItems.append(PlatformMenuItem { kind: .menu, title: "File" })
+    menuItems.append(PlatformMenuItem { kind: .item, title: "Save", command: "file.save", chord: "ctrl+s", enabled: true, ticked: false })
+    menuItems.append(PlatformMenuItem { kind: .end })
+    let plan = WindowsMenuPlan.buildBar(menuItems.span, rtl: false)
+    let ids = plan.ids(for: "file.save")
+    assert ids.length == 1
+    proc.setMenuBarItems(menuItems.span, rtl: false, active: true)
+    assert proc.hasMenuBar()
+    assert proc.lookupMenuCommand(ids[0]) == "file.save"
+    let updated = proc.syncMenuState("file.save", enabled: false, ticked: true)
+    assert updated.length == 1 && updated[0] == ids[0]
+
+    // Driven idleStep flushes outbox cleanly via takeDrivenBatch.
+    let frame = PlatformRect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }
+    let content = PlatformPoint { x: 800.0, y: 600.0 }
+    let idle = proc.idleStep(at: 1.5, for: frame, as: content, by: 1.0, hasPending: false, wakePending: false)
+    assert idle.flushDriven
+    assert proc.hasDrivenOutbox()
+    let batch = proc.takeDrivenBatch()
+    assert batch.any()
+    assert !proc.hasDrivenOutbox()
+
+    // HostAxStore proxy forwards UIA queries through PermanentKey without re-entrancy.
+    let Reserved<PermanentKey<IWindowsHostProc>> reserved = Callbacks.reserve(Owned<WindowsHostProc>(move proc))
+    let procHandle = reserved.key
+    reserved.permanent()
+    var u64 pKey = 0
+    unsafe because "PermanentKey<IWindowsHostProc> is an 8-byte opaque handle" {
+        pKey = bitcast<u64>(procHandle)
+    }
+    var axStore = HostAxStore { procKey: pKey }
+
+    var nodes = List<PlatformAxNode>()
+    nodes.append(PlatformAxNode { key: 1, parent: -1, role: "AXWindow", name: "App", frame: PlatformRect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }, enabled: true, focused: false })
+    nodes.append(PlatformAxNode { key: 10, parent: 0, role: "AXButton", name: "Run", frame: PlatformRect { x: 10.0, y: 20.0, w: 80.0, h: 30.0 }, enabled: true, focused: true })
+    let List<i64> order = [10]
+    let nodeSpan = nodes.span
+    let orderSpan = order.span
+    let axRect = PlatformRect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }
+    unsafe because "pKey is the PermanentKey<IWindowsHostProc> reserved above" {
+        Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(pKey), p => p.publishAx(nodeSpan, from: orderSpan, at: axRect, by: 1.0))
+    }
+
+    let focused = axStore.focusHandle()
+    assert focused >= 0
+    assert axStore.hasElement(focused)
+    assert axStore.keyFor(focused) == 10
+    assert axStore.controlTypeFor(focused) == WindowsAxTypes.button()
+    assert axStore.isControlFor(focused)
+    let hit = axStore.hitAt(25.0, by: 30.0, from: 0.0, as: 0.0)
+    assert hit == focused
+}
+
+test "windowsWaker builds a waker wired to Platform.waker" {
+    var p = WindowsHost.preferences()
+    let w = windowsWaker(ref p)
+    w.wake()
+    assert p.hasQueued()
+}

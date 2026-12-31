@@ -129,6 +129,10 @@ void windowsPumpBody(c_void* data) uses alloc {
                     }
                     var msg = [emptyWinMessage()]
                     while !Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: false, h => h.hasEvents()) && winPeekMessage(msg.mutableSpan().pointer, null, 0, 0, pumpRemoveMessage) != 0 {
+                        if msg[0].id == 0x0012 {
+                            Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.push(PlatformEvent { kind: .quit }))
+                            break
+                        }
                         let _ = winTranslateMessage(msg.mutableSpan().pointer)
                         let _ = winDispatchMessage(msg.mutableSpan().pointer)
                     }
@@ -144,7 +148,12 @@ void windowsPumpBody(c_void* data) uses alloc {
                         WindowsPump.turn(bitcast<i64>(data))
                         continue
                     }
-                    let waitMs = Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: i64(-1), h => h.waitMillis(at: now))
+                    let idleMs = pumpIdleStep(bitcast<i64>(data))
+                    continue if idleMs == 0
+                    var waitMs = Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: i64(-1), h => h.waitMillis(at: now))
+                    if idleMs > 0 && (waitMs < 0 || idleMs < waitMs) {
+                        waitMs = idleMs
+                    }
                     let timeout = waitMs < 0 ? pumpWaitInfinite : u32(waitMs)
                     let _ = winWaitForInput(0, null, timeout, pumpAllInput, pumpInputAvailable)
                 } else {
@@ -157,9 +166,9 @@ void windowsPumpBody(c_void* data) uses alloc {
     }
 }
 
-/// Runs a pump-level job that only needs Win32 primitives directly (`moveWindow`, `closeWindow`); dialog/menu/drag
-/// jobs are handled by their modules once T16–T19 attach a runner.
-void runWinPumpJob(i64 blockAddr, for PumpJob job) {
+/// Runs a pump-level job at top level: `moveWindow` and `closeWindow` use Win32 directly; dialog, menu, and drag jobs
+/// delegate to `runHostPumpJob` in `host.byn`.
+void runWinPumpJob(i64 blockAddr, for PumpJob job) uses alloc {
     comptime if Target.os is .windows {
         unsafe because "blockAddr is the live WindowBlock" {
             let block = bitcast<WindowBlock*>(blockAddr)
@@ -173,7 +182,9 @@ void runWinPumpJob(i64 blockAddr, for PumpJob job) {
                 case .closeWindow: {
                     let _ = winDestroyWindow(bitcast<c_void*>(w))
                 }
-                case .alert or .chooseFile or .popUpMenu or .beginDrag: {}
+                case .alert or .chooseFile or .popUpMenu or .beginDrag: {
+                    runHostPumpJob(blockAddr, for: job)
+                }
             }
         }
     }
@@ -884,6 +895,7 @@ public struct WindowsPump {
     public Arc<Atomic<i64>> wakePending = Arc(Atomic(i64(0)))
     public Arc<Atomic<i64>> wakePostCount = Arc(Atomic(i64(0)))
     Arc<Atomic<i64>>? sharedModal = null
+    i64 reportedModal = 0
 
     /// Monotonic seconds (`QueryPerformanceCounter` on Windows; `PlatformClock.now()` elsewhere).
     public static f64 monotonicSeconds() {
@@ -957,7 +969,7 @@ public struct WindowsPump {
 
     /// Updates the window's modal deadline timer on `blockAddr` (R3): arms `SetTimer` when `modal > 0` and a deadline
     /// exists, otherwise calls `KillTimer`.
-    public static void syncTimer(i64 blockAddr) uses alloc {
+    public static void syncTimer(i64 blockAddr) {
         comptime if Target.os is .windows {
             return if blockAddr == 0
             unsafe because "blockAddr is the live WindowBlock" {
@@ -1106,7 +1118,7 @@ public struct WindowsPump {
     public f64 seconds() => monotonicSeconds() - startedAt
 
     /// `IPlatformHost.wantTicks` (R3).
-    public void wantTicks(ref this, bool on) uses alloc {
+    public void wantTicks(ref this, bool on) {
         comptime if Target.os is .windows {
             return if blockAddr == 0
             let now = monotonicSeconds()
@@ -1120,7 +1132,7 @@ public struct WindowsPump {
     }
 
     /// `IPlatformHost.wakeIn` (R3).
-    public void wakeIn(ref this, f64 seconds) uses alloc {
+    public void wakeIn(ref this, f64 seconds) {
         comptime if Target.os is .windows {
             return if blockAddr == 0
             let now = monotonicSeconds()
@@ -1134,7 +1146,7 @@ public struct WindowsPump {
     }
 
     /// `IPlatformHost.pollAfter` (R3).
-    public void pollAfter(ref this, f64 seconds) uses alloc {
+    public void pollAfter(ref this, f64 seconds) {
         comptime if Target.os is .windows {
             return if blockAddr == 0
             let now = monotonicSeconds()
@@ -1149,11 +1161,15 @@ public struct WindowsPump {
 
     /// `IPlatformHost.shareModal` (R5).
     public void shareModal(ref this, move Arc<Atomic<i64>> counter) {
+        if reportedModal != 0 {
+            let _ = counter.value.add(reportedModal)
+        }
         sharedModal = move counter
     }
 
     /// Raises modal depth on `WindowBlock` and the shared watchdog counter, arming any needed modal timer (R3, R5).
-    public void enterModal(ref this) uses alloc {
+    public void enterModal(ref this) {
+        reportedModal += 1
         if let m = sharedModal {
             let _ = m.value.add(1)
         }
@@ -1168,9 +1184,12 @@ public struct WindowsPump {
     }
 
     /// Lowers modal depth on `WindowBlock` and the shared watchdog counter, killing the modal timer at depth 0 (R3, R5).
-    public void leaveModal(ref this) uses alloc {
-        if let m = sharedModal {
-            let _ = m.value.add(-1)
+    public void leaveModal(ref this) {
+        if reportedModal > 0 {
+            reportedModal -= 1
+            if let m = sharedModal {
+                let _ = m.value.add(-1)
+            }
         }
         comptime if Target.os is .windows {
             return if blockAddr == 0
@@ -1180,6 +1199,15 @@ public struct WindowsPump {
             }
             syncTimer(blockAddr)
         }
+    }
+
+    void syncWatchdogModal(ref this, i64 liveModal) {
+        let delta = liveModal - reportedModal
+        return if delta == 0
+        if let m = sharedModal {
+            let _ = m.value.add(delta)
+        }
+        reportedModal = liveModal
     }
 
     /// Queues a blocking host call as a pump-level job (R6).
@@ -1223,6 +1251,7 @@ public struct WindowsPump {
                 return PlatformEvent { kind: .quit } if q == 0
                 let PlatformEvent? none = null
                 while true {
+                    syncWatchdogModal(block.value.modal)
                     if let ev = Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: none, h => h.pop()) {
                         return ev
                     }
