@@ -11,6 +11,21 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-31
+
+### Added
+- **Accessibility and VoiceOver** (spec 023): full accessibility tree coverage across roles, names, descriptions, states, headings, landmarks/regions, labeled-by relationships, validation errors, and busy indicators (`ui.walk()`, `addAction`, `axActive` on first query, and VoiceOver-verified controls gallery).
+- **Live announcements and job speech** (spec 023): `Platform.announce` with urgency levels (`.quiet`, `.next`, `.now`), live labels, status bar announcements, and progress/job speech.
+- **Focus management and keyboard completeness** (spec 023 R20–R22, T13): dialogs and overlays focus their first control on open (`focusFirst`), focus is restored on close and never lost (Law L064), grid headers expose keyboard actions, and document tabs support keyboard reorder.
+- **Dynamic text scaling and touch/pointer targets** (spec 023 T11, R29): `setTextScale` with 2.0× gallery goldens and expanded 24 pt pointer hit targets.
+- **High-contrast and reduced-transparency rules** (spec 023 T9, R25–R27): opaque fallbacks under reduced transparency and increased contrast, high-contrast grid/code look tokens, and an automated contrast gate in `release-check.sh`.
+- **Accessibility audit rules in the test kit** (spec 023 T1, Law L063): `AxRules` checks every published tree in fake/scripted tests with tracked `AxExcuse` opt-outs and `L063`/`L064` laws.
+- **IME-backed text fields**: `UiField` backed by `StringTextSource` and `TextIme`, with search IME tests and the Dalil rename gallery example.
+- **macOS 26 sidebar material**: sidebar material backed by `NSGlassEffectView` on macOS 26.
+
+### Fixed
+- **Per-frame accessibility custom-action string leak**: `PlatformAxCustom.join` uses `StrBuf` and `Ui` caches formatted grid-header and tab custom-action strings across frames, keeping headless and native leak budgets green on Bayān 0.5.8.
+
 ## [0.5.0] — 2026-12-29
 
 ### Added
