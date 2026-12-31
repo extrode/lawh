@@ -1,0 +1,950 @@
+// Windows shell file helpers (spec 022 T23): path normalization and `--open-files` parsing, known folders
+// (`SHGetKnownFolderPath`), file-change watching (`ReadDirectoryChangesW`), file types (`PerceivedType` and
+// content type), and file-association queries (`SHAssocEnumHandlers` / `IAssocHandler`). Pure translation and
+// parsing functions live outside `comptime if` so they run and are tested on every OS.
+
+import kit.platform
+
+comptime if Target.os is .windows {
+    @link("kernel32")
+    extern c {
+        @cName("CreateFileW") c_void* filesCreate(readonly u16* path, u32 access, u32 share, c_void*? security, u32 how, u32 flags, c_void*? template)
+        @cName("ReadDirectoryChangesW") i32 filesReadChanges(c_void* directory, u8* buffer, u32 length, i32 watchSubtree, u32 notifyFilter, u32* bytesReturned, c_void*? overlapped, c_void*? completion)
+        @cName("CloseHandle") i32 filesCloseHandle(c_void* handle)
+        @cName("GetFileAttributesW") u32 filesAttributes(readonly u16* path)
+        @cName("RtlMoveMemory") void filesCopyMemory(c_void* destination, c_void* source, c_size length)
+    }
+
+    @link("shell32")
+    extern c {
+        @cName("SHGetKnownFolderPath") i32 filesKnownFolderPath(readonly u8* folderId, u32 flags, c_void*? token, i64* pathOut)
+        @cName("SHAssocEnumHandlers") i32 filesEnumHandlers(readonly u16* extra, u32 filter, i64* enumOut)
+        @cName("SHParseDisplayName") i32 filesParseDisplayName(readonly u16* name, c_void*? bindContext, i64* pidlOut, u32 sfgaoIn, u32* sfgaoOut)
+        @cName("SHCreateShellItemArrayFromIDLists") i32 filesCreateItemArray(u32 count, readonly i64* pidls, i64* arrayOut)
+    }
+
+    @link("ole32")
+    extern c {
+        @cName("CoTaskMemFree") void filesCoTaskFree(c_void*? memory)
+    }
+
+    @link("shlwapi")
+    extern c {
+        @cName("AssocGetPerceivedType") i32 filesPerceivedType(readonly u16* suffix, i32* typeOut, i32* flagOut, c_void*? stringOut)
+        @cName("AssocQueryStringW") i32 filesAssocQuery(u32 flags, u32 kind, readonly u16* assoc, c_void*? extra, u16* buffer, u32* size)
+    }
+
+    const u32 filesListDirectory = 0x00000001
+    const u32 filesShareAll = 7
+    const u32 filesOpenExisting = 3
+    const u32 filesBackupSemantics = 0x02000000
+    const u32 filesDirectoryAttribute = 0x00000010
+    const u32 filesInvalidAttributes = 0xFFFFFFFF
+    const u32 filesAssocRecommended = 1
+    const u32 filesAssocContentType = 16
+    const u32 filesAssocNoTruncation = 0x00000100
+
+    @cLayout
+    struct FilesReleaseSlot {
+        (i64) -> u32 invoke
+    }
+
+    @cLayout
+    struct FilesStringSlot {
+        (i64, i64) -> i32 invoke
+    }
+
+    @cLayout
+    struct FilesNextSlot {
+        (i64, u32, i64, i64) -> i32 invoke
+    }
+
+    @cLayout
+    struct FilesBindSlot {
+        (i64, i64, i64, i64, i64) -> i32 invoke
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("RtlMoveMemory") void filesCopyReleaseSlot(FilesReleaseSlot* destination, c_void* source, c_size length)
+        @cName("RtlMoveMemory") void filesCopyStringSlot(FilesStringSlot* destination, c_void* source, c_size length)
+        @cName("RtlMoveMemory") void filesCopyNextSlot(FilesNextSlot* destination, c_void* source, c_size length)
+        @cName("RtlMoveMemory") void filesCopyBindSlot(FilesBindSlot* destination, c_void* source, c_size length)
+    }
+
+    u32 filesStubRelease(i64 obj) => 0
+    i32 filesStubTwo(i64 a, to i64 b) => -1
+    i32 filesStubNext(i64 a, at u32 b, to i64 c, by i64 d) => -1
+    i32 filesStubBind(i64 a, from i64 b, at i64 c, by i64 d, to i64 e) => -1
+
+    /// Reads one 64-bit pointer/slot at byte `offset` from raw address `address`.
+    i64 filesReadPtr(i64 address, at i64 offset) uses alloc {
+        var List<u8> raw = [0, 0, 0, 0, 0, 0, 0, 0]
+        var u64 value = 0
+        var i64 result = 0
+        unsafe because "address + offset points to a live 8-byte COM vtable slot or pointer" {
+            filesCopyMemory(bitcast<c_void*>(raw.mutableSpan().pointer), bitcast<c_void*>(address + offset), c_size(8))
+            for i in 0..8 {
+                value = value | (u64(raw[i]) << (8 * i))
+            }
+            result = bitcast<i64>(value)
+        }
+        return result
+    }
+
+    /// Reads a NUL-terminated UTF-16LE string at raw pointer `address`.
+    string filesReadWidePtr(i64 address) uses alloc {
+        return "" if address == 0
+        var List<u16> units = []
+        var List<u8> pair = [0, 0]
+        var i64 index = 0
+        while index < 32768 {
+            unsafe because "address points to a NUL-terminated UTF-16LE string allocated by Windows" {
+                filesCopyMemory(bitcast<c_void*>(pair.mutableSpan().pointer), bitcast<c_void*>(address + index * 2), c_size(2))
+            }
+            let unit = u16(pair[0]) | (u16(pair[1]) << 8)
+            break if unit == 0
+            units.append(unit)
+            index += 1
+        }
+        units.append(0)
+        return WindowsShell.decodeWide(units.span)
+    }
+
+    /// Calls `IUnknown::Release` (vtable slot 2) on COM object `object`.
+    void filesComRelease(i64 object) uses alloc {
+        return if object == 0
+        let vtable = filesReadPtr(object, at: 0)
+        var List<FilesReleaseSlot> slot = [FilesReleaseSlot { invoke: filesStubRelease }]
+        unsafe because "object is a live COM interface pointer whose vtable slot 2 is IUnknown::Release" {
+            filesCopyReleaseSlot(slot.mutableSpan().pointer, bitcast<c_void*>(vtable + 16), c_size(8))
+            let _ = slot[0].invoke(object)
+        }
+    }
+
+    /// Calls a COM getter of signature `HRESULT (this, PWSTR*)` at vtable `slotIndex` and frees the returned string.
+    string filesComReadString(i64 object, at i64 slotIndex) uses alloc {
+        return "" if object == 0
+        let vtable = filesReadPtr(object, at: 0)
+        var List<i64> textPtr = [0]
+        var List<FilesStringSlot> slot = [FilesStringSlot { invoke: filesStubTwo }]
+        var i32 hr = -1
+        unsafe because "object is a live COM interface and textPtr receives one CoTaskMem-allocated PWSTR" {
+            filesCopyStringSlot(slot.mutableSpan().pointer, bitcast<c_void*>(vtable + slotIndex * 8), c_size(8))
+            hr = slot[0].invoke(object, bitcast<i64>(textPtr.mutableSpan().pointer))
+        }
+        return "" if hr < 0 || textPtr[0] == 0
+        let text = filesReadWidePtr(textPtr[0])
+        unsafe because "textPtr[0] was allocated by COM CoTaskMemAlloc" {
+            filesCoTaskFree(bitcast<c_void*>(textPtr[0]))
+        }
+        return text
+    }
+
+    /// Maps a Windows `PERCEIVED` enum value (shtypes.h) to its lowercase name.
+    string filesPerceivedName(i32 kind) {
+        switch kind {
+            case 1: return "folder"
+            case 2: return "text"
+            case 3: return "image"
+            case 4: return "audio"
+            case 5: return "video"
+            case 6: return "compressed"
+            case 7: return "document"
+            case 8: return "system"
+            case 9: return "application"
+            case 10: return "gamemedia"
+            case 11: return "contacts"
+            default: return ""
+        }
+    }
+}
+
+/// Standard Windows known folders queried via `SHGetKnownFolderPath` (KnownFolders.h).
+public enum KnownFolder {
+    roamingAppData
+    localAppData
+    documents
+    desktop
+    downloads
+    pictures
+    music
+    videos
+    profile
+    programData
+}
+
+/// Directory change event kinds translated from Win32 `FILE_ACTION_*` (`ReadDirectoryChangesW`).
+public enum FileWatchKind {
+    added
+    removed
+    modified
+    renamedOld
+    renamedNew
+    unknown
+}
+
+/// One translated file-change notification from `ReadDirectoryChangesW`.
+public struct FileWatchEvent {
+    public FileWatchKind kind
+    public string path
+}
+
+/// Win32 `FILE_NOTIFY_CHANGE_*` flags (winnt.h).
+const u32 filesNotifyFileName = 0x00000001
+const u32 filesNotifyDirName = 0x00000002
+const u32 filesNotifySize = 0x00000008
+const u32 filesNotifyLastWrite = 0x00000010
+
+/// Windows shell file helpers: path normalization, `--open-files` encoding, known folders, file watching, file
+/// types, and file associations.
+public struct WindowsFiles {
+    /// Normalizes a Windows path: trims surrounding whitespace and matching quotes, strips `\\?\` and
+    /// `\\?\UNC\` extended prefixes, turns `/` into `\`, collapses duplicate separators, resolves `.` and `..`
+    /// without climbing past the root, uppercases the drive letter, and removes a trailing `\` except at a root.
+    public static string normalizePath(string raw) uses alloc {
+        var text = WindowsFiles.trimQuotes(raw)
+        return "" if text == ""
+
+        var hasUncPrefix = false
+        if text.startsWith("\\\\?\\UNC\\") || text.startsWith("\\\\?\\unc\\") {
+            text = text[8..].copy()
+            hasUncPrefix = true
+        } else if text.startsWith("\\\\?\\") {
+            text = text[4..].copy()
+        }
+
+        // Convert forward slashes to backslashes using ASCII-boundary slices so UTF-8 scalars stay intact.
+        var converted = StrBuf(capacity: text.bytes.length)
+        var i64 slashFrom = 0
+        for i in 0..text.bytes.length {
+            if text.bytes[i] == 47 {
+                converted.append(text[slashFrom..i]) if i > slashFrom
+                converted.append("\\")
+                slashFrom = i + 1
+            }
+        }
+        converted.append(text[slashFrom..]) if slashFrom < text.bytes.length
+        let slashPath = converted.finish().copy()
+        let bytes = slashPath.bytes
+        return "" if bytes.length == 0
+
+        var root = ""
+        var i64 start = 0
+        if hasUncPrefix {
+            root = "\\\\"
+            start = 0
+        } else if bytes.length >= 2 && bytes[0] == 92 && bytes[1] == 92 {
+            root = "\\\\"
+            start = 2
+        } else if bytes.length >= 2 && WindowsFiles.isAsciiLetter(bytes[0]) && bytes[1] == 58 {
+            let drive = WindowsFiles.upperAscii(bytes[0])
+            let rooted = bytes.length >= 3 && bytes[2] == 92
+            var driveBuf = StrBuf(capacity: 3)
+            driveBuf.append(rune(u32(drive)))
+            driveBuf.append(rooted ? ":\\" : ":")
+            root = driveBuf.finish().copy()
+            start = rooted ? 3 : 2
+        } else if bytes[0] == 92 {
+            root = "\\"
+            start = 1
+        }
+
+        let isUnc = root == "\\\\"
+        let anchored = root != "" && root[root.bytes.length - 1..root.bytes.length] != ":"
+        var List<string> parts = []
+        var i64 pos = start
+        while pos < bytes.length {
+            while pos < bytes.length && bytes[pos] == 92 {
+                pos += 1
+            }
+            break if pos >= bytes.length
+            var end = pos
+            while end < bytes.length && bytes[end] != 92 {
+                end += 1
+            }
+            let part = slashPath[pos..end].copy()
+            pos = end
+            continue if part == "."
+            if part == ".." {
+                let minDepth = isUnc ? 2 : 0
+                if parts.length > minDepth && parts[parts.length - 1] != ".." {
+                    let _ = parts.removeLast()
+                } else if !anchored {
+                    parts.append("..")
+                }
+            } else {
+                parts.append(part)
+            }
+        }
+
+        if parts.isEmpty {
+            return root != "" ? root : "."
+        }
+        var result = StrBuf(capacity: slashPath.bytes.length + 4)
+        result.append(root)
+        for i in 0..parts.length {
+            result.append("\\") if i > 0
+            result.append(parts[i])
+        }
+        return result.finish().copy()
+    }
+
+    /// Joins `base` and `child` and normalizes the resulting Windows path.
+    public static string joinPath(string base, as string child) uses alloc {
+        let a = WindowsFiles.normalizePath(base)
+        let b = WindowsFiles.normalizePath(child)
+        return b if a == ""
+        return a if b == ""
+        return b if WindowsFiles.isAbsolutePath(b)
+        return WindowsFiles.normalizePath($"{a}\\{b}")
+    }
+
+    /// Extracts file paths supplied via `--open-files` command-line arguments (supports `--open-files <path>`,
+    /// `--open-files=<path>`, multiple paths after the flag, and repeated flags), normalized and deduplicated.
+    public static List<string> parseOpenFilesArgs(ReadOnlySpan<string> args) uses alloc {
+        var List<string> files = []
+        var i64 i = 0
+        while i < args.length {
+            let arg = args[i]
+            if arg == "--open-files" {
+                i += 1
+                while i < args.length {
+                    let next = args[i]
+                    break if next.startsWith("--") || next == "-"
+                    let clean = WindowsFiles.normalizePath(next)
+                    if clean != "" && !WindowsFiles.containsText(clean, from: files) {
+                        files.append(clean)
+                    }
+                    i += 1
+                }
+                continue
+            }
+            if arg.startsWith("--open-files=") {
+                let clean = WindowsFiles.normalizePath(arg[13..])
+                if clean != "" && !WindowsFiles.containsText(clean, from: files) {
+                    files.append(clean)
+                }
+            }
+            i += 1
+        }
+        return files
+    }
+
+    /// Encodes `paths` into the NUL-separated `PlatformEvent` payload for `EventKind.openFiles`.
+    public static string encodeOpenFilesPayload(ReadOnlySpan<string> paths) uses alloc {
+        var List<u8> raw = []
+        var count = 0
+        for p in paths {
+            let clean = WindowsFiles.normalizePath(p)
+            continue if clean == ""
+            raw.append(0) if count > 0
+            for b in clean.bytes {
+                raw.append(b)
+            }
+            count += 1
+        }
+        return "" if raw.isEmpty
+        return Utf8.tryDecode(raw) ?? ""
+    }
+
+    /// Decodes a NUL-separated `EventKind.openFiles` payload into normalized paths.
+    public static List<string> decodeOpenFilesPayload(string payload) uses alloc {
+        var List<string> paths = []
+        return paths if payload == ""
+        for part in PlatformOptions.split(payload, at: 0) {
+            let clean = WindowsFiles.normalizePath(part)
+            paths.append(clean) if clean != ""
+        }
+        return paths
+    }
+
+    /// Lowercased file extension including the leading dot (e.g. `.png`), or `""` when none.
+    public static string extensionOf(string path) uses alloc {
+        let clean = WindowsFiles.normalizePath(path)
+        let bytes = clean.bytes
+        return "" if bytes.length == 0 || bytes[bytes.length - 1] == 92
+        var i64 slash = -1
+        var i64 dot = -1
+        for i in 0..bytes.length {
+            let b = bytes[i]
+            if b == 92 || b == 47 || b == 58 {
+                slash = i
+                dot = -1
+            } else if b == 46 {
+                dot = i
+            }
+        }
+        // Ignore dotfiles like `.gitignore` and trailing dots.
+        return "" if dot <= slash + 1 || dot == bytes.length - 1
+        return clean[dot..].lowercased()
+    }
+
+    /// 16-byte little-endian `KNOWNFOLDERID` GUID for `folder` (KnownFolders.h).
+    public static List<u8> knownFolderGuid(KnownFolder folder) uses alloc {
+        switch folder {
+            case .roamingAppData: {
+                // {3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}
+                return [0xDB, 0x85, 0xB6, 0x3E, 0xF9, 0x65, 0xF6, 0x4C, 0xA0, 0x3A, 0xE3, 0xEF, 0x65, 0x72, 0x9F, 0x3D]
+            }
+            case .localAppData: {
+                // {F1B32785-6FBA-4FCF-9D55-7B8E7F157091}
+                return [0x85, 0x27, 0xB3, 0xF1, 0xBA, 0x6F, 0xCF, 0x4F, 0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91]
+            }
+            case .documents: {
+                // {FDD39AD0-238F-46AF-ADB4-6C85480369C7}
+                return [0xD0, 0x9A, 0xD3, 0xFD, 0x8F, 0x23, 0xAF, 0x46, 0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7]
+            }
+            case .desktop: {
+                // {B4BFCC3A-DB2C-424C-B029-7FE99A87C641}
+                return [0x3A, 0xCC, 0xBF, 0xB4, 0x2C, 0xDB, 0x4C, 0x42, 0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41]
+            }
+            case .downloads: {
+                // {374DE290-123F-4565-9164-39C4925E467B}
+                return [0x90, 0xE2, 0x4D, 0x37, 0x3F, 0x12, 0x65, 0x45, 0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B]
+            }
+            case .pictures: {
+                // {33E28130-4E1E-4676-835A-98395C3BC3BB}
+                return [0x30, 0x81, 0xE2, 0x33, 0x1E, 0x4E, 0x76, 0x46, 0x83, 0x5A, 0x98, 0x39, 0x5C, 0x3B, 0xC3, 0xBB]
+            }
+            case .music: {
+                // {4BD8D571-6D19-48D3-BE97-422220080E43}
+                return [0x71, 0xD5, 0xD8, 0x4B, 0x19, 0x6D, 0xD3, 0x48, 0xBE, 0x97, 0x42, 0x22, 0x20, 0x08, 0x0E, 0x43]
+            }
+            case .videos: {
+                // {18989B1D-99B5-455B-841C-AB7C74E4DDFC}
+                return [0x1D, 0x9B, 0x98, 0x18, 0xB5, 0x99, 0x5B, 0x45, 0x84, 0x1C, 0xAB, 0x7C, 0x74, 0xE4, 0xDD, 0xFC]
+            }
+            case .profile: {
+                // {5E6C858F-0E22-4760-9AFE-EA3317B67173}
+                return [0x8F, 0x85, 0x6C, 0x5E, 0x22, 0x0E, 0x60, 0x47, 0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73]
+            }
+            case .programData: {
+                // {62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}
+                return [0x82, 0x5D, 0xAB, 0x62, 0xC1, 0xFD, 0xC3, 0x4D, 0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97]
+            }
+        }
+    }
+
+    /// Queries Windows `SHGetKnownFolderPath` for `folder`; empty string off Windows or on failure.
+    public static string knownFolder(KnownFolder folder) uses alloc {
+        comptime if Target.os is .windows {
+            let guid = WindowsFiles.knownFolderGuid(folder)
+            var List<i64> ptr = [0]
+            var i32 hr = -1
+            unsafe because "guid is 16 bytes; ptr receives a CoTaskMem-allocated wide path freed below" {
+                hr = filesKnownFolderPath(guid.span.pointer, 0, null, ptr.mutableSpan().pointer)
+            }
+            return "" if hr < 0 || ptr[0] == 0
+            let decoded = filesReadWidePtr(ptr[0])
+            unsafe because "ptr[0] was allocated by SHGetKnownFolderPath via CoTaskMemAlloc" {
+                filesCoTaskFree(bitcast<c_void*>(ptr[0]))
+            }
+            return WindowsFiles.normalizePath(decoded)
+        } else {
+            return ""
+        }
+    }
+
+    /// Composes a normalized application data directory path from `base` and `appName`.
+    public static string formatAppDataPath(string base, for string appName) uses alloc {
+        let root = WindowsFiles.normalizePath(base)
+        return "" if root == ""
+        let cleanName = WindowsFiles.sanitizeSegment(appName)
+        return root if cleanName == ""
+        return WindowsFiles.joinPath(root, as: cleanName)
+    }
+
+    /// Returns the app-data directory for `appName` under Local or Roaming AppData.
+    public static string appDataPath(string appName, bool local = false) uses alloc {
+        let base = WindowsFiles.knownFolder(local ? .localAppData : .roamingAppData)
+        return WindowsFiles.formatAppDataPath(base, for: appName)
+    }
+
+    /// Translates a Win32 `FILE_ACTION_*` code into a `FileWatchKind`.
+    public static FileWatchKind watchActionKind(u32 action) {
+        switch action {
+            case 1: return .added
+            case 2: return .removed
+            case 3: return .modified
+            case 4: return .renamedOld
+            case 5: return .renamedNew
+            default: return .unknown
+        }
+    }
+
+    /// Builds a `FILE_NOTIFY_CHANGE_*` filter mask for `ReadDirectoryChangesW`.
+    public static u32 watchFilterFlags(bool names = true, bool directories = true, bool writes = true, bool sizes = false) {
+        var u32 mask = 0
+        mask = mask | filesNotifyFileName if names
+        mask = mask | filesNotifyDirName if directories
+        mask = mask | filesNotifyLastWrite if writes
+        mask = mask | filesNotifySize if sizes
+        return mask
+    }
+
+    /// Parses a raw `FILE_NOTIFY_INFORMATION` byte buffer returned by `ReadDirectoryChangesW` into translated
+    /// `FileWatchEvent` entries joined against `rootDirectory` (when non-empty).
+    public static List<FileWatchEvent> parseWatchBuffer(ReadOnlySpan<u8> buffer, at string rootDirectory = "") uses alloc {
+        var List<FileWatchEvent> events = []
+        let total = buffer.length
+        return events if total < 12
+        let root = WindowsFiles.normalizePath(rootDirectory)
+        var i64 offset = 0
+        var i64 guard = 0
+        while offset >= 0 && offset + 12 <= total && guard < 4096 {
+            guard += 1
+            let nextOffset = WindowsFiles.readU32Le(buffer, at: offset)
+            let action = WindowsFiles.readU32Le(buffer, at: offset + 4)
+            let nameBytes = i64(WindowsFiles.readU32Le(buffer, at: offset + 8))
+            let nameStart = offset + 12
+            let nameEnd = nameStart + nameBytes
+            break if nameBytes < 0 || nameEnd > total
+
+            var List<u16> units = []
+            var i64 pos = nameStart
+            while pos + 1 < nameEnd {
+                let unit = u16(buffer[pos]) | (u16(buffer[pos + 1]) << 8)
+                units.append(unit)
+                pos += 2
+            }
+            units.append(0)
+            let relative = WindowsShell.decodeWide(units.span)
+            let full = root != "" ? WindowsFiles.joinPath(root, as: relative) : WindowsFiles.normalizePath(relative)
+            events.append(FileWatchEvent { kind: WindowsFiles.watchActionKind(action), path: full })
+
+            break if nextOffset == 0
+            let step = i64(nextOffset)
+            break if step < 12 || offset + step > total
+            offset += step
+        }
+        return events
+    }
+
+    /// Opens a directory handle suitable for `ReadDirectoryChangesW`; returns `-1` on failure or off Windows.
+    public static i64 openWatchDirectory(string path) uses alloc {
+        comptime if Target.os is .windows {
+            let clean = WindowsFiles.normalizePath(path)
+            return -1 if clean == ""
+            let wide = WindowsShell.wideString(clean)
+            var i64 handle = -1
+            unsafe because "wide is NUL-terminated; handle is closed by closeWatchDirectory" {
+                handle = bitcast<i64>(filesCreate(wide.span.pointer, filesListDirectory, filesShareAll, null, filesOpenExisting, filesBackupSemantics, null))
+            }
+            return handle
+        } else {
+            return -1
+        }
+    }
+
+    /// Reads one batch of synchronous file-change events from `handle` via `ReadDirectoryChangesW`.
+    public static List<FileWatchEvent> readWatchChanges(i64 handle, at string rootDirectory, bool recursive = true, u32 filter = 0x13) uses alloc {
+        comptime if Target.os is .windows {
+            return List<FileWatchEvent>() if handle == 0 || handle == -1
+            var List<u8> buffer = []
+            for _ in 0..16384 {
+                buffer.append(0)
+            }
+            var List<u32> returned = [0]
+            var i32 ok = 0
+            unsafe because "handle is an open directory handle; buffer holds 16384 bytes; returned holds 1 u32" {
+                ok = filesReadChanges(bitcast<c_void*>(handle), buffer.mutableSpan().pointer, u32(buffer.length), recursive ? 1 : 0, filter, returned.mutableSpan().pointer, null, null)
+            }
+            return List<FileWatchEvent>() if ok == 0 || returned[0] == 0
+            let count = i64(returned[0]) <= buffer.length ? i64(returned[0]) : buffer.length
+            return WindowsFiles.parseWatchBuffer(buffer.span[0..count], at: rootDirectory)
+        } else {
+            return List<FileWatchEvent>()
+        }
+    }
+
+    /// Closes a directory handle previously returned by `openWatchDirectory`.
+    public static void closeWatchDirectory(i64 handle) {
+        comptime if Target.os is .windows {
+            return if handle == 0 || handle == -1
+            unsafe because "handle was opened by openWatchDirectory" {
+                let _ = filesCloseHandle(bitcast<c_void*>(handle))
+            }
+        }
+    }
+
+    /// Maps a Windows extension, MIME `contentType`, and `perceivedType` name into a Lawh `FileType`
+    /// (`id` and sorted `conformsTo` identifiers such as `public.image`, `public.text`, `public.data`).
+    public static FileType fileTypeFromInfo(string suffix, as string contentType, by string perceivedType, bool isDirectory = false) uses alloc {
+        if isDirectory {
+            return FileType { id: "public.folder", conformsTo: ["public.directory", "public.item"] }
+        }
+        let ext = suffix.lowercased()
+        let mime = contentType.lowercased()
+        let perceived = perceivedType.lowercased()
+        var id = mime
+        var List<string> conforms = []
+
+        if id == "" {
+            id = WindowsFiles.mimeForExtension(ext)
+        }
+        if id == "" && perceived != "" {
+            id = WindowsFiles.utiForPerceived(perceived)
+        }
+        return FileType {} if id == ""
+
+        if perceived != "" {
+            let pUti = WindowsFiles.utiForPerceived(perceived)
+            WindowsFiles.addUnique(pUti, to: ref conforms) if pUti != "" && pUti != id
+        }
+        if mime.startsWith("image/") || ext is ".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp" or ".webp" or ".svg" or ".ico" {
+            WindowsFiles.addUnique("public.image", to: ref conforms)
+        } else if mime.startsWith("text/") || ext is ".txt" or ".md" or ".csv" or ".json" or ".xml" or ".html" or ".htm" or ".css" or ".js" or ".byn" {
+            WindowsFiles.addUnique("public.text", to: ref conforms)
+            WindowsFiles.addUnique("public.plain-text", to: ref conforms) if ext is ".txt" or ".md" or ".byn"
+        } else if mime.startsWith("audio/") || ext is ".mp3" or ".wav" or ".flac" or ".ogg" or ".m4a" {
+            WindowsFiles.addUnique("public.audio", to: ref conforms)
+        } else if mime.startsWith("video/") || ext is ".mp4" or ".mkv" or ".mov" or ".avi" or ".webm" {
+            WindowsFiles.addUnique("public.movie", to: ref conforms)
+        } else if ext is ".zip" or ".7z" or ".tar" or ".gz" {
+            WindowsFiles.addUnique("public.archive", to: ref conforms)
+        } else if ext == ".pdf" || mime == "application/pdf" {
+            WindowsFiles.addUnique("com.adobe.pdf", to: ref conforms)
+            WindowsFiles.addUnique("public.composite-content", to: ref conforms)
+        }
+
+        WindowsFiles.addUnique("public.data", to: ref conforms) if id != "public.data"
+        WindowsFiles.addUnique("public.item", to: ref conforms) if id != "public.item"
+        conforms.sort()
+        return FileType { id: id, conformsTo: move conforms }
+    }
+
+    /// Queries the file type of `path` using Windows attributes, `AssocGetPerceivedType`, and
+    /// `AssocQueryStringW(ASSOCSTR_CONTENTTYPE)`.
+    public static FileType typeOf(string path) uses alloc {
+        comptime if Target.os is .windows {
+            let clean = WindowsFiles.normalizePath(path)
+            return FileType {} if clean == ""
+            let widePath = WindowsShell.wideString(clean)
+            var u32 attrs = filesInvalidAttributes
+            unsafe because "widePath is NUL-terminated" {
+                attrs = filesAttributes(widePath.span.pointer)
+            }
+            if attrs != filesInvalidAttributes && (attrs & filesDirectoryAttribute) != 0 {
+                return WindowsFiles.fileTypeFromInfo("", as: "", by: "folder", isDirectory: true)
+            }
+            let ext = WindowsFiles.extensionOf(clean)
+            return FileType {} if ext == ""
+            let wideExt = WindowsShell.wideString(ext)
+            var List<i32> perceived = [0]
+            var List<i32> flag = [0]
+            var i32 phr = -1
+            unsafe because "wideExt is NUL-terminated; perceived and flag each hold one i32" {
+                phr = filesPerceivedType(wideExt.span.pointer, perceived.mutableSpan().pointer, flag.mutableSpan().pointer, null)
+            }
+            let perceivedName = phr >= 0 ? filesPerceivedName(perceived[0]) : ""
+
+            var List<u16> mimeBuf = []
+            for _ in 0..256 {
+                mimeBuf.append(0)
+            }
+            var List<u32> mimeLen = [256]
+            var i32 ahr = -1
+            unsafe because "wideExt is NUL-terminated; mimeBuf holds 256 UTF-16 units" {
+                ahr = filesAssocQuery(filesAssocNoTruncation, filesAssocContentType, wideExt.span.pointer, null, mimeBuf.mutableSpan().pointer, mimeLen.mutableSpan().pointer)
+            }
+            let contentType = ahr >= 0 ? WindowsShell.decodeWide(mimeBuf.span) : ""
+            return WindowsFiles.fileTypeFromInfo(ext, as: contentType, by: perceivedName, isDirectory: false)
+        } else {
+            return FileType {}
+        }
+    }
+
+    /// Deduplicates `(name, path)` pairs into `AppRef` entries with the first entry marked default.
+    public static List<AppRef> buildAppList(ReadOnlySpan<string> names, at ReadOnlySpan<string> paths) uses alloc {
+        var List<AppRef> apps = []
+        let count = names.length < paths.length ? names.length : paths.length
+        for i in 0..count {
+            let path = WindowsFiles.normalizePath(paths[i])
+            continue if path == ""
+            continue if WindowsFiles.hasAppPath(path, from: apps)
+            var label = names[i].copy()
+            if label == "" {
+                label = WindowsFiles.baseName(path)
+            }
+            if label.lowercased().endsWith(".exe") && label.bytes.length > 4 {
+                label = label[0..label.bytes.length - 4].copy()
+            }
+            apps.append(AppRef { name: label, path: path, bundleId: "", isDefault: apps.isEmpty })
+        }
+        return apps
+    }
+
+    /// Recommended apps that can open `path` via `SHAssocEnumHandlers(ext, ASSOC_FILTER_RECOMMENDED)`.
+    public static List<AppRef> appsToOpen(string path) uses alloc {
+        comptime if Target.os is .windows {
+            let ext = WindowsFiles.extensionOf(path)
+            return List<AppRef>() if ext == ""
+            let wideExt = WindowsShell.wideString(ext)
+            var List<i64> enumPtr = [0]
+            var i32 hr = -1
+            unsafe because "wideExt is NUL-terminated; enumPtr receives one IEnumAssocHandlers pointer" {
+                hr = filesEnumHandlers(wideExt.span.pointer, filesAssocRecommended, enumPtr.mutableSpan().pointer)
+            }
+            return List<AppRef>() if hr < 0 || enumPtr[0] == 0
+
+            var List<string> names = []
+            var List<string> paths = []
+            let enumObj = enumPtr[0]
+            let enumVtbl = filesReadPtr(enumObj, at: 0)
+            var i64 limit = 0
+            while limit < 64 {
+                limit += 1
+                var List<i64> handlerPtr = [0]
+                var List<u32> fetched = [0]
+                var i32 nhr = 1
+                var List<FilesNextSlot> nextSlot = [FilesNextSlot { invoke: filesStubNext }]
+                unsafe because "enumObj is live IEnumAssocHandlers; slot 3 is Next" {
+                    filesCopyNextSlot(nextSlot.mutableSpan().pointer, bitcast<c_void*>(enumVtbl + 24), c_size(8))
+                    nhr = nextSlot[0].invoke(enumObj, 1, bitcast<i64>(handlerPtr.mutableSpan().pointer), bitcast<i64>(fetched.mutableSpan().pointer))
+                }
+                break if nhr != 0 || fetched[0] == 0 || handlerPtr[0] == 0
+                let handler = handlerPtr[0]
+                // IAssocHandler slot 3 = GetName, slot 4 = GetUIName.
+                let handlerPath = filesComReadString(handler, at: 3)
+                let uiName = filesComReadString(handler, at: 4)
+                filesComRelease(handler)
+                if handlerPath != "" {
+                    names.append(uiName)
+                    paths.append(handlerPath)
+                }
+            }
+            filesComRelease(enumObj)
+            return WindowsFiles.buildAppList(names.span, at: paths.span)
+        } else {
+            return List<AppRef>()
+        }
+    }
+
+    /// Opens `paths` with the associated handler matching `app` (an `AppRef.path`), invoking `IAssocHandler::Invoke`
+    /// with a shell `IDataObject` for the paths.
+    public static void openWith(List<string> paths, as string app) uses alloc {
+        comptime if Target.os is .windows {
+            return if paths.isEmpty || app == ""
+            let ext = WindowsFiles.extensionOf(paths[0])
+            return if ext == ""
+            let targetApp = WindowsFiles.normalizePath(app).lowercased()
+
+            // Build PIDLs for every path to create an IShellItemArray -> IDataObject.
+            var List<i64> pidls = []
+            for p in paths {
+                let clean = WindowsFiles.normalizePath(p)
+                continue if clean == ""
+                let wide = WindowsShell.wideString(clean)
+                var List<i64> pidl = [0]
+                var List<u32> attrs = [0]
+                var i32 phr = -1
+                unsafe because "wide is NUL-terminated; pidl receives one PIDL freed via CoTaskMemFree" {
+                    phr = filesParseDisplayName(wide.span.pointer, null, pidl.mutableSpan().pointer, 0, attrs.mutableSpan().pointer)
+                }
+                pidls.append(pidl[0]) if phr >= 0 && pidl[0] != 0
+            }
+            return if pidls.isEmpty
+
+            var List<i64> itemArray = [0]
+            var i32 ahr = -1
+            unsafe because "pidls contains live PIDL pointers" {
+                ahr = filesCreateItemArray(u32(pidls.length), pidls.span.pointer, itemArray.mutableSpan().pointer)
+            }
+            for idl in pidls {
+                unsafe because "idl was allocated by SHParseDisplayName" {
+                    filesCoTaskFree(bitcast<c_void*>(idl))
+                }
+            }
+            return if ahr < 0 || itemArray[0] == 0
+
+            // BHID_DataObject {B8C0BD9F-ED24-455C-83E6-D5390C4FE8C4}, IID_IDataObject {0000010E-0000-0000-C000-000000000046}.
+            let List<u8> bhidDataObject = [0x9F, 0xBD, 0xC0, 0xB8, 0x24, 0xED, 0x5C, 0x45, 0x83, 0xE6, 0xD5, 0x39, 0x0C, 0x4F, 0xE8, 0xC4]
+            let List<u8> iidDataObject = [0x0E, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]
+            let arrayVtbl = filesReadPtr(itemArray[0], at: 0)
+            var List<i64> dataObj = [0]
+            var i32 bhr = -1
+            var List<FilesBindSlot> bindSlot = [FilesBindSlot { invoke: filesStubBind }]
+            unsafe because "itemArray[0] is live IShellItemArray; slot 3 is BindToHandler" {
+                filesCopyBindSlot(bindSlot.mutableSpan().pointer, bitcast<c_void*>(arrayVtbl + 24), c_size(8))
+                bhr = bindSlot[0].invoke(itemArray[0], 0, bitcast<i64>(bhidDataObject.span.pointer), bitcast<i64>(iidDataObject.span.pointer), bitcast<i64>(dataObj.mutableSpan().pointer))
+            }
+            filesComRelease(itemArray[0])
+            return if bhr < 0 || dataObj[0] == 0
+
+            let wideExt = WindowsShell.wideString(ext)
+            var List<i64> enumPtr = [0]
+            var i32 ehr = -1
+            unsafe because "wideExt is NUL-terminated; enumPtr receives IEnumAssocHandlers" {
+                ehr = filesEnumHandlers(wideExt.span.pointer, filesAssocRecommended, enumPtr.mutableSpan().pointer)
+            }
+            if ehr >= 0 && enumPtr[0] != 0 {
+                let enumVtbl = filesReadPtr(enumPtr[0], at: 0)
+                var i64 limit = 0
+                while limit < 64 {
+                    limit += 1
+                    var List<i64> handlerPtr = [0]
+                    var List<u32> fetched = [0]
+                    var i32 nhr = 1
+                    var List<FilesNextSlot> nextSlot = [FilesNextSlot { invoke: filesStubNext }]
+                    unsafe because "enumPtr[0] is live IEnumAssocHandlers; slot 3 is Next" {
+                        filesCopyNextSlot(nextSlot.mutableSpan().pointer, bitcast<c_void*>(enumVtbl + 24), c_size(8))
+                        nhr = nextSlot[0].invoke(enumPtr[0], 1, bitcast<i64>(handlerPtr.mutableSpan().pointer), bitcast<i64>(fetched.mutableSpan().pointer))
+                    }
+                    break if nhr != 0 || fetched[0] == 0 || handlerPtr[0] == 0
+                    let handler = handlerPtr[0]
+                    let handlerPath = WindowsFiles.normalizePath(filesComReadString(handler, at: 3)).lowercased()
+                    if handlerPath == targetApp {
+                        let handlerVtbl = filesReadPtr(handler, at: 0)
+                        // IAssocHandler slot 8 = Invoke(IDataObject*).
+                        var List<FilesStringSlot> invokeSlot = [FilesStringSlot { invoke: filesStubTwo }]
+                        unsafe because "handler is live IAssocHandler and dataObj[0] is live IDataObject" {
+                            filesCopyStringSlot(invokeSlot.mutableSpan().pointer, bitcast<c_void*>(handlerVtbl + 64), c_size(8))
+                            let _ = invokeSlot[0].invoke(handler, dataObj[0])
+                        }
+                        filesComRelease(handler)
+                        break
+                    }
+                    filesComRelease(handler)
+                }
+                filesComRelease(enumPtr[0])
+            }
+            filesComRelease(dataObj[0])
+        }
+    }
+
+    /// Share picker: not implemented in 0.7 (spec 022: `DataTransferManager` is WinRT).
+    public static void share(List<string> paths, at PlatformRect rect, for i64 window) uses alloc {}
+
+    /// Windows has no macOS-style Services menu (spec 022).
+    public static List<PlatformService> services() uses alloc => List<PlatformService>()
+
+    /// Windows has no macOS-style Services menu (spec 022).
+    public static bool performService(string name, for List<string> paths) uses alloc => false
+
+    /// Windows has no Finder tags (spec 022).
+    public static List<string> tags(string path) uses alloc => List<string>()
+
+    /// Windows has no Finder tags (spec 022).
+    public static bool setTags(string path, as List<string> tags) uses alloc => false
+
+    /// Trims leading/trailing ASCII whitespace and one pair of matching double quotes.
+    static string trimQuotes(string raw) uses alloc {
+        let bytes = raw.bytes
+        var i64 start = 0
+        var i64 end = bytes.length
+        while start < end && WindowsFiles.isSpace(bytes[start]) {
+            start += 1
+        }
+        while end > start && WindowsFiles.isSpace(bytes[end - 1]) {
+            end -= 1
+        }
+        if end - start >= 2 && bytes[start] == 34 && bytes[end - 1] == 34 {
+            start += 1
+            end -= 1
+            while start < end && WindowsFiles.isSpace(bytes[start]) {
+                start += 1
+            }
+            while end > start && WindowsFiles.isSpace(bytes[end - 1]) {
+                end -= 1
+            }
+        }
+        return raw[start..end].copy()
+    }
+
+    static bool isSpace(u8 b) => b == 32 || b == 9 || b == 10 || b == 13
+    static bool isAsciiLetter(u8 b) => (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+    static u8 upperAscii(u8 b) => b >= 97 && b <= 122 ? b - 32 : b
+
+    static bool isAbsolutePath(string path) {
+        let bytes = path.bytes
+        return true if bytes.length >= 2 && bytes[0] == 92 && bytes[1] == 92
+        return true if bytes.length >= 3 && WindowsFiles.isAsciiLetter(bytes[0]) && bytes[1] == 58 && bytes[2] == 92
+        return bytes.length >= 1 && bytes[0] == 92
+    }
+
+    static string sanitizeSegment(string name) uses alloc {
+        var buf = StrBuf(capacity: name.bytes.length)
+        var i64 from = 0
+        for i in 0..name.bytes.length {
+            let b = name.bytes[i]
+            // Drop path separators, control characters, and Windows-reserved filename characters.
+            if b < 32 || b is 34 or 42 or 47 or 58 or 60 or 62 or 63 or 92 or 124 {
+                buf.append(name[from..i]) if i > from
+                from = i + 1
+            }
+        }
+        buf.append(name[from..]) if from < name.bytes.length
+        let cleaned = WindowsFiles.trimQuotes(buf.finish().copy())
+        return "" if cleaned == "." || cleaned == ".."
+        return cleaned
+    }
+
+    static string baseName(string path) uses alloc {
+        let bytes = path.bytes
+        var i64 slash = -1
+        for i in 0..bytes.length {
+            slash = i if bytes[i] == 92 || bytes[i] == 47
+        }
+        return path[slash + 1..].copy()
+    }
+
+    static bool containsText(string needle, from List<string> items) {
+        for item in items {
+            return true if item == needle
+        }
+        return false
+    }
+
+    static bool hasAppPath(string path, from List<AppRef> apps) {
+        for app in apps {
+            return true if app.path == path
+        }
+        return false
+    }
+
+    static void addUnique(string item, to ref List<string> items) uses alloc {
+        return if item == "" || WindowsFiles.containsText(item, from: items)
+        items.append(item)
+    }
+
+    static u32 readU32Le(ReadOnlySpan<u8> bytes, at i64 offset) {
+        return u32(bytes[offset]) | (u32(bytes[offset + 1]) << 8) | (u32(bytes[offset + 2]) << 16) | (u32(bytes[offset + 3]) << 24)
+    }
+
+    static string mimeForExtension(string ext) {
+        switch ext {
+            case ".png": return "image/png"
+            case ".jpg" or ".jpeg": return "image/jpeg"
+            case ".gif": return "image/gif"
+            case ".bmp": return "image/bmp"
+            case ".webp": return "image/webp"
+            case ".svg": return "image/svg+xml"
+            case ".txt" or ".md" or ".byn": return "text/plain"
+            case ".html" or ".htm": return "text/html"
+            case ".css": return "text/css"
+            case ".json": return "application/json"
+            case ".xml": return "application/xml"
+            case ".pdf": return "application/pdf"
+            case ".mp3": return "audio/mpeg"
+            case ".wav": return "audio/wav"
+            case ".mp4": return "video/mp4"
+            case ".zip": return "application/zip"
+            default: return ""
+        }
+    }
+
+    static string utiForPerceived(string perceived) {
+        switch perceived {
+            case "image": return "public.image"
+            case "text": return "public.text"
+            case "audio": return "public.audio"
+            case "video": return "public.movie"
+            case "compressed": return "public.archive"
+            case "document": return "public.composite-content"
+            case "folder": return "public.folder"
+            case "application": return "public.executable"
+            default: return ""
+        }
+    }
+}
