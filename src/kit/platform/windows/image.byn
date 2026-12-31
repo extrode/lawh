@@ -1,0 +1,965 @@
+// Spec 022 T24: Windows WIC image decoding, EXIF orientation, pixel-format helpers, bounds guards, and shell icon
+// extraction. Win32/WIC/COM declarations are self-contained under `comptime if Target.os is .windows` so the module
+// compiles and its pure helpers test cleanly on every OS without touching `win32.byn`, `com.byn`, or `host.byn`.
+
+import kit.platform
+
+/// Image container format identified from leading header bytes.
+public enum WindowsImageFormat {
+    unknown
+    png
+    jpeg
+    gif
+    bmp
+    tiff
+    webp
+    icon
+}
+
+/// EXIF orientation values (tag 274, 1..8) and their WIC `WICBitmapTransformOptions` bit flags.
+/// Note: `IWICBitmapFlipRotator` applies flips before rotations.
+public struct WindowsImageOrientation {
+    /// Whether EXIF `orientation` swaps image width and height (orientations 5..8).
+    public static bool swapsSides(i32 orientation) => orientation is 5 or 6 or 7 or 8
+
+    /// Dimensions after applying EXIF `orientation` to a `width` by `height` image; `(0, 0)` on empty input.
+    public static (i32 width, i32 height) targetSize(i32 width, by i32 height, for i32 orientation) {
+        return (width: 0, height: 0) if width <= 0 || height <= 0
+        return swapsSides(orientation) ? (width: height, height: width) : (width: width, height: height)
+    }
+
+    /// Maps EXIF orientation 1..8 to `WICBitmapTransformOptions` (`wincodec.h`).
+    /// Rotate0=0, Rotate90=1, Rotate180=2, Rotate270=3, FlipHorizontal=8, FlipVertical=16.
+    /// Because WIC flips before rotating, EXIF 5 (transpose) is FlipH|Rotate270 (11) and EXIF 7 (transverse) is
+    /// FlipH|Rotate90 (9). Out-of-range values map to Rotate0 (0).
+    public static u32 transformFlags(i32 orientation) {
+        switch orientation {
+            case 2:
+                return 0x08
+            case 3:
+                return 0x02
+            case 4:
+                return 0x10
+            case 5:
+                return 0x08 | 0x03
+            case 6:
+                return 0x01
+            case 7:
+                return 0x08 | 0x01
+            case 8:
+                return 0x03
+            default:
+                return 0x00
+        }
+    }
+
+    /// Destination pixel coordinate in the upright image for source `(x, y)` of a `width` by `height` bitmap.
+    public static (i32 x, i32 y) mapPoint(i32 x, by i32 y, at i32 width, as i32 height, for i32 orientation) {
+        switch orientation {
+            case 2:
+                return (x: width - 1 - x, y: y)
+            case 3:
+                return (x: width - 1 - x, y: height - 1 - y)
+            case 4:
+                return (x: x, y: height - 1 - y)
+            case 5:
+                return (x: y, y: x)
+            case 6:
+                return (x: height - 1 - y, y: x)
+            case 7:
+                return (x: height - 1 - y, y: width - 1 - x)
+            case 8:
+                return (x: y, y: width - 1 - x)
+            default:
+                return (x: x, y: y)
+        }
+    }
+
+    /// Applies EXIF `orientation` (1..8) to tightly packed 4-byte-per-pixel `pixels` of size `width` by `height`.
+    public static DecodedImage apply(ReadOnlySpan<u8> pixels, at i32 width, by i32 height, for i32 orientation) uses alloc {
+        let needed = WindowsImage.bufferSize(width, by: height)
+        return DecodedImage.failed("size") if needed == 0 || pixels.length < needed
+        let outSize = targetSize(width, by: height, for: orientation)
+        let outW = outSize.width
+        let outH = outSize.height
+        var dst = List<u8>()
+        for _ in 0..(i64(outW) * i64(outH) * 4) {
+            dst.append(0)
+        }
+        for sy in 0..i64(height) {
+            for sx in 0..i64(width) {
+                let p = mapPoint(i32(sx), by: i32(sy), at: width, as: height, for: orientation)
+                let srcOff = (sy * i64(width) + sx) * 4
+                let dstOff = (i64(p.y) * i64(outW) + i64(p.x)) * 4
+                dst[dstOff] = pixels[srcOff]
+                dst[dstOff + 1] = pixels[srcOff + 1]
+                dst[dstOff + 2] = pixels[srcOff + 2]
+                dst[dstOff + 3] = pixels[srcOff + 3]
+            }
+        }
+        return DecodedImage { width: outW, height: outH, pixels: move dst }
+    }
+}
+
+/// Pure pixel-format, bounds, magic-header, and Windows WIC / shell icon decoding helpers.
+public struct WindowsImage {
+    /// Maximum decoded side in pixels (matches `ImageFiles.maxSide()`).
+    public static i32 maxSide() => ImageFiles.maxSide()
+
+    /// Maximum total pixel count (matches `PlatformImage.maxPixels()`).
+    public static i64 maxPixels() => PlatformImage.maxPixels()
+
+    /// Maximum encoded file size in bytes (matches `PlatformImage.maxBytes()`).
+    public static i64 maxBytes() => PlatformImage.maxBytes()
+
+    /// Whether `width` by `height` is positive and within both side and total-pixel limits.
+    public static bool validSize(i32 width, by i32 height) {
+        return false if width <= 0 || height <= 0
+        return false if width > maxSide() || height > maxSide()
+        return i64(width) * i64(height) <= maxPixels()
+    }
+
+    /// Tightly packed 32-bpp row byte stride, or 0 if `width` is out of bounds.
+    public static i64 rowBytes(i32 width) {
+        return 0 if width <= 0 || width > maxSide()
+        return i64(width) * 4
+    }
+
+    /// Tightly packed 32-bpp pixel buffer size in bytes, or 0 if `width` by `height` is invalid.
+    public static i64 bufferSize(i32 width, by i32 height) {
+        return 0 unless validSize(width, by: height)
+        return i64(width) * i64(height) * 4
+    }
+
+    /// Whether a buffer of `length` bytes safely holds `width` by `height` 32-bpp pixels with `stride` bytes per row.
+    public static bool validBuffer(i64 length, at i32 width, by i32 height, for i64 stride) {
+        return false unless validSize(width, by: height)
+        let minRow = i64(width) * 4
+        let maxRow = i64(maxSide()) * 16
+        return false if stride < minRow || stride > maxRow
+        let needed = stride * i64(height - 1) + minRow
+        return length >= needed
+    }
+
+    /// Clamps a target box to `maxSide()`, returning `(0, 0)` if either side is non-positive.
+    public static (i32 width, i32 height) clampBox(i32 width, by i32 height) {
+        return (width: 0, height: 0) if width <= 0 || height <= 0
+        let w = width > maxSide() ? maxSide() : width
+        let h = height > maxSide() ? maxSide() : height
+        return (width: w, height: h)
+    }
+
+    /// Down-samples `sourceWidth` by `sourceHeight` to fit inside `boxWidth` by `boxHeight` (never scaling up).
+    public static (i32 width, i32 height) scaleBox(i32 sourceWidth, by i32 sourceHeight, at i32 boxWidth, as i32 boxHeight) {
+        let box = clampBox(boxWidth, by: boxHeight)
+        return (width: 0, height: 0) if box.width == 0 || sourceWidth <= 0 || sourceHeight <= 0
+        return ImageFiles.fitted(sourceWidth, by: sourceHeight, at: box.width, as: box.height)
+    }
+
+    /// Premultiplies one color `channel` by `alpha` with round-to-nearest integer math.
+    public static u8 premultipliedChannel(u8 channel, by u8 alpha) {
+        return 0 if alpha == 0
+        return channel if alpha == 255
+        return u8((i64(channel) * i64(alpha) + 127) / 255)
+    }
+
+    /// Reverses premultiplication of one color `channel` by `alpha`, clamping to 255.
+    public static u8 plainChannel(u8 channel, by u8 alpha) {
+        return 0 if alpha == 0
+        return channel if alpha == 255
+        let v = (i64(channel) * 255 + i64(alpha) / 2) / i64(alpha)
+        return v > 255 ? 255 : u8(v)
+    }
+
+    /// Swaps red and blue channels (BGRA <-> RGBA or PBGRA <-> PRGBA) while packing `stride`-padded rows tightly.
+    public static List<u8> swapChannels(ReadOnlySpan<u8> pixels, at i32 width, by i32 height, for i64 stride) uses alloc {
+        var dst = List<u8>()
+        return dst unless validBuffer(pixels.length, at: width, by: height, for: stride)
+        for y in 0..i64(height) {
+            let row = y * stride
+            for x in 0..i64(width) {
+                let off = row + x * 4
+                dst.append(pixels[off + 2])
+                dst.append(pixels[off + 1])
+                dst.append(pixels[off])
+                dst.append(pixels[off + 3])
+            }
+        }
+        return dst
+    }
+
+    /// Copies `stride`-padded 32-bpp rows into a tightly packed `width * height * 4` byte buffer.
+    public static List<u8> packRows(ReadOnlySpan<u8> pixels, at i32 width, by i32 height, for i64 stride) uses alloc {
+        var dst = List<u8>()
+        return dst unless validBuffer(pixels.length, at: width, by: height, for: stride)
+        let rowLength = i64(width) * 4
+        for y in 0..i64(height) {
+            let row = y * stride
+            for i in 0..rowLength {
+                dst.append(pixels[row + i])
+            }
+        }
+        return dst
+    }
+
+    /// Converts tightly packed straight-alpha RGBA pixels to premultiplied RGBA.
+    public static List<u8> premultipliedPixels(ReadOnlySpan<u8> pixels, at i32 width, by i32 height) uses alloc {
+        var dst = List<u8>()
+        let needed = bufferSize(width, by: height)
+        return dst if needed == 0 || pixels.length < needed
+        var i64 i = 0
+        while i < needed {
+            let a = pixels[i + 3]
+            dst.append(premultipliedChannel(pixels[i], by: a))
+            dst.append(premultipliedChannel(pixels[i + 1], by: a))
+            dst.append(premultipliedChannel(pixels[i + 2], by: a))
+            dst.append(a)
+            i += 4
+        }
+        return dst
+    }
+
+    /// Converts tightly packed premultiplied RGBA pixels to straight-alpha RGBA.
+    public static List<u8> plainPixels(ReadOnlySpan<u8> pixels, at i32 width, by i32 height) uses alloc {
+        var dst = List<u8>()
+        let needed = bufferSize(width, by: height)
+        return dst if needed == 0 || pixels.length < needed
+        var i64 i = 0
+        while i < needed {
+            let a = pixels[i + 3]
+            dst.append(plainChannel(pixels[i], by: a))
+            dst.append(plainChannel(pixels[i + 1], by: a))
+            dst.append(plainChannel(pixels[i + 2], by: a))
+            dst.append(a)
+            i += 4
+        }
+        return dst
+    }
+
+    /// Converts straight-alpha BGRA rows with `stride` into tightly packed premultiplied RGBA.
+    public static List<u8> convertPixels(ReadOnlySpan<u8> pixels, at i32 width, by i32 height, for i64 stride) uses alloc {
+        var dst = List<u8>()
+        return dst unless validBuffer(pixels.length, at: width, by: height, for: stride)
+        for y in 0..i64(height) {
+            let row = y * stride
+            for x in 0..i64(width) {
+                let off = row + x * 4
+                let a = pixels[off + 3]
+                dst.append(premultipliedChannel(pixels[off + 2], by: a))
+                dst.append(premultipliedChannel(pixels[off + 1], by: a))
+                dst.append(premultipliedChannel(pixels[off], by: a))
+                dst.append(a)
+            }
+        }
+        return dst
+    }
+
+    /// Identifies common image formats from leading magic bytes.
+    public static WindowsImageFormat detectFormat(ReadOnlySpan<u8> bytes) {
+        if bytes.length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A {
+            return .png
+        }
+        if bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            return .jpeg
+        }
+        if bytes.length >= 6 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38 && (bytes[4] == 0x37 || bytes[4] == 0x39) && bytes[5] == 0x61 {
+            return .gif
+        }
+        if bytes.length >= 12 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50 {
+            return .webp
+        }
+        if bytes.length >= 4 && ((bytes[0] == 0x49 && bytes[1] == 0x49 && bytes[2] == 0x2A && bytes[3] == 0x00) || (bytes[0] == 0x4D && bytes[1] == 0x4D && bytes[2] == 0x00 && bytes[3] == 0x2A)) {
+            return .tiff
+        }
+        if bytes.length >= 4 && bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0x01 && bytes[3] == 0x00 {
+            return .icon
+        }
+        if bytes.length >= 2 && bytes[0] == 0x42 && bytes[1] == 0x4D {
+            return .bmp
+        }
+        return .unknown
+    }
+
+    /// Reads image width and height from a PNG IHDR or GIF logical screen header, or `(0, 0)` if invalid/unsupported.
+    public static (i32 width, i32 height) headerSize(ReadOnlySpan<u8> bytes) {
+        let kind = detectFormat(bytes)
+        if kind is .png {
+            return (width: 0, height: 0) if bytes.length < 24
+            let ihdrOk = bytes[8] == 0 && bytes[9] == 0 && bytes[10] == 0 && bytes[11] == 13 && bytes[12] == 0x49 && bytes[13] == 0x48 && bytes[14] == 0x44 && bytes[15] == 0x52
+            return (width: 0, height: 0) unless ihdrOk
+            let w = (i64(bytes[16]) << 24) | (i64(bytes[17]) << 16) | (i64(bytes[18]) << 8) | i64(bytes[19])
+            let h = (i64(bytes[20]) << 24) | (i64(bytes[21]) << 16) | (i64(bytes[22]) << 8) | i64(bytes[23])
+            return (width: 0, height: 0) if w <= 0 || h <= 0 || w > 2147483647 || h > 2147483647
+            return (width: i32(w), height: i32(h))
+        }
+        if kind is .gif {
+            return (width: 0, height: 0) if bytes.length < 10
+            let w = i32(i64(bytes[6]) | (i64(bytes[7]) << 8))
+            let h = i32(i64(bytes[8]) | (i64(bytes[9]) << 8))
+            return (width: 0, height: 0) if w <= 0 || h <= 0
+            return (width: w, height: h)
+        }
+        return (width: 0, height: 0)
+    }
+
+    /// Resolves a path, UTI, or file extension into the query string and `FILE_ATTRIBUTE_*` mask for `SHGetFileInfoW`.
+    public static (string query, u32 attributes) iconQuery(string target, bool byType) uses alloc {
+        return (query: target, attributes: 0) unless byType
+        if target == "public.folder" || target == "folder" {
+            return (query: "folder", attributes: 0x10)
+        }
+        if target == "public.jpeg" {
+            return (query: ".jpg", attributes: 0x80)
+        }
+        if target == "public.png" {
+            return (query: ".png", attributes: 0x80)
+        }
+        if target == "public.plain-text" {
+            return (query: ".txt", attributes: 0x80)
+        }
+        if target == "com.adobe.pdf" {
+            return (query: ".pdf", attributes: 0x80)
+        }
+        if target == "public.html" {
+            return (query: ".html", attributes: 0x80)
+        }
+        if target == "public.json" {
+            return (query: ".json", attributes: 0x80)
+        }
+        if target == "public.xml" {
+            return (query: ".xml", attributes: 0x80)
+        }
+        if target == "public.zip-archive" {
+            return (query: ".zip", attributes: 0x80)
+        }
+        if target.bytes.length > 0 && target.bytes[0] == 46 {
+            return (query: target, attributes: 0x80)
+        }
+        return (query: $".{target}", attributes: 0x80)
+    }
+
+    /// Decodes encoded image `bytes` via WIC on Windows, upright by EXIF orientation and down-sampled to fit `width`
+    /// by `height`, returning premultiplied RGBA pixels.
+    public static DecodedImage decodeBytes(ReadOnlySpan<u8> bytes, at i32 width, by i32 height) uses alloc {
+        let box = clampBox(width, by: height)
+        return DecodedImage.failed("size") if box.width == 0
+        return DecodedImage.failed("open") if bytes.length <= 0
+        return DecodedImage.failed("size") if bytes.length > maxBytes()
+        comptime if Target.os is .windows {
+            return winWicDecodeMemory(bytes, at: box.width, by: box.height)
+        } else {
+            return DecodedImage.failed("unsupported")
+        }
+    }
+
+    /// Reads `path` and decodes it via WIC on Windows to fit `width` by `height` in premultiplied RGBA.
+    public static DecodedImage decodeFile(string path, at i32 width, by i32 height) uses alloc, fs {
+        let box = clampBox(width, by: height)
+        return DecodedImage.failed("size") if box.width == 0
+        let bytes = Io.readFile(path) catch return DecodedImage.failed("open")
+        return decodeBytes(bytes.span, at: box.width, by: box.height)
+    }
+
+    /// Extracts a shell file/type icon via `SHGetFileInfoW` and WIC `CreateBitmapFromHICON` on Windows.
+    public static DecodedImage icon(string target, at i32 size, bool byType = false) uses alloc {
+        let s = size > maxSide() ? maxSide() : size
+        return DecodedImage.failed("size") if s <= 0
+        return DecodedImage.failed("open") if target.bytes.length == 0
+        comptime if Target.os is .windows {
+            return winIconDecode(target, at: s, byType: byType)
+        } else {
+            return DecodedImage.failed("unsupported")
+        }
+    }
+}
+
+comptime if Target.os is .windows {
+    /// guiddef.h `GUID`.
+    @cLayout
+    struct WinImageGuid {
+        u32 a
+        u16 b
+        u16 c
+        u8[8] d
+    }
+
+    /// propidl.h `PROPVARIANT` (24 bytes on x64).
+    @cLayout
+    struct WinImagePropVariant {
+        u16 vt
+        u16 reserved1
+        u16 reserved2
+        u16 reserved3
+        u64 dataLow
+        u64 dataHigh
+    }
+
+    /// shellapi.h `SHFILEINFOW` (696 bytes on x64).
+    @cLayout
+    struct WinShFileInfo {
+        i64 hIcon
+        i32 iIcon
+        u32 dwAttributes
+        u16[260] szDisplayName
+        u16[80] szTypeName
+    }
+
+    /// IUnknown: only `Release` (slot 2) is needed for cleanup.
+    @cLayout
+    struct WinUnknownVtbl {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+    }
+
+    /// wincodec.h `IWICImagingFactoryVtbl`.
+    @cLayout
+    struct WinWicFactoryVtbl {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+        i64 skipFromFilename
+        (c_void*, c_void*, c_void*?, u32, i64*) -> i32 createDecoderFromStream
+        i64[5] skipTo10
+        (c_void*, i64*) -> i32 createFormatConverter
+        (c_void*, i64*) -> i32 createBitmapScaler
+        i64 skipClipper
+        (c_void*, i64*) -> i32 createBitmapFlipRotator
+        (c_void*, i64*) -> i32 createStream
+        i64[7] skipTo22
+        (c_void*, c_void*, i64*) -> i32 createBitmapFromHicon
+    }
+
+    /// wincodec.h `IWICStreamVtbl`.
+    @cLayout
+    struct WinWicStreamVtbl {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+        i64[13] skipTo16
+        (c_void*, u8*, u32) -> i32 initializeFromMemory
+    }
+
+    /// wincodec.h `IWICBitmapDecoderVtbl`.
+    @cLayout
+    struct WinWicDecoderVtbl {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+        i64[10] skipTo13
+        (c_void*, u32, i64*) -> i32 getFrame
+    }
+
+    /// wincodec.h `IWICBitmapSourceVtbl`.
+    @cLayout
+    struct WinWicSourceVtbl {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+        (c_void*, u32*, u32*) -> i32 getSize
+        i64[3] skipTo7
+        (c_void*, c_void*?, u32, u32, u8*) -> i32 copyPixels
+    }
+
+    /// wincodec.h `IWICBitmapFrameDecodeVtbl`.
+    @cLayout
+    struct WinWicFrameVtbl {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+        (c_void*, u32*, u32*) -> i32 getSize
+        i64[3] skipTo7
+        (c_void*, c_void*?, u32, u32, u8*) -> i32 copyPixels
+        (c_void*, i64*) -> i32 getMetadataQueryReader
+    }
+
+    /// wincodec.h `IWICFormatConverterVtbl`.
+    @cLayout
+    struct WinWicConverterVtbl {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+        (c_void*, u32*, u32*) -> i32 getSize
+        i64[3] skipTo7
+        (c_void*, c_void*?, u32, u32, u8*) -> i32 copyPixels
+        (c_void*, c_void*, WinImageGuid*, u32, c_void*?, f64, u32) -> i32 initialize
+    }
+
+    /// wincodec.h `IWICBitmapScalerVtbl`.
+    @cLayout
+    struct WinWicScalerVtbl {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+        (c_void*, u32*, u32*) -> i32 getSize
+        i64[3] skipTo7
+        (c_void*, c_void*?, u32, u32, u8*) -> i32 copyPixels
+        (c_void*, c_void*, u32, u32, u32) -> i32 initialize
+    }
+
+    /// wincodec.h `IWICBitmapFlipRotatorVtbl`.
+    @cLayout
+    struct WinWicRotatorVtbl {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+        (c_void*, u32*, u32*) -> i32 getSize
+        i64[3] skipTo7
+        (c_void*, c_void*?, u32, u32, u8*) -> i32 copyPixels
+        (c_void*, c_void*, u32) -> i32 initialize
+    }
+
+    /// wincodec.h `IWICMetadataQueryReaderVtbl`.
+    @cLayout
+    struct WinWicMetadataVtbl {
+        i64[2] skipUnknown
+        (c_void*) -> u32 release
+        i64[2] skipTo5
+        (c_void*, u16*, WinImagePropVariant*) -> i32 getMetadataByName
+    }
+
+    @link("ole32")
+    extern c {
+        @cName("CoInitializeEx") i32 winImageCoInitializeEx(c_void*? reserved, u32 coInit)
+        @cName("CoUninitialize") void winImageCoUninitialize()
+        @cName("CoCreateInstance") i32 winImageCoCreateInstance(WinImageGuid* clsid, c_void*? outer, u32 clsCtx, WinImageGuid* riid, i64* outObj)
+        @cName("PropVariantClear") i32 winImagePropVariantClear(WinImagePropVariant* propVar)
+    }
+
+    @link("shell32")
+    extern c {
+        @cName("SHGetFileInfoW") u64 winImageShGetFileInfoW(readonly u16* path, u32 fileAttrs, WinShFileInfo* info, u32 infoSize, u32 flags)
+    }
+
+    @link("user32")
+    extern c {
+        @cName("DestroyIcon") i32 winImageDestroyIcon(c_void* icon)
+    }
+
+    /// objbase.h `COINIT_APARTMENTTHREADED`, `CLSCTX_INPROC_SERVER`; winerror.h `RPC_E_CHANGED_MODE`.
+    const u32 winCoinitApartment = 0x2
+    const u32 winClsctxInproc = 0x1
+    const i32 winRpcChangedMode = -2147417850
+
+    /// wincodec.h decode / converter / scaler enums.
+    const u32 winWicDecodeOnDemand = 0x0
+    const u32 winWicDitherNone = 0x0
+    const u32 winWicPaletteCustom = 0x0
+    const u32 winWicInterpFant = 0x3
+
+    /// shellapi.h `SHGFI_*` flags and `sizeof(SHFILEINFOW)` on x64.
+    const u32 winShgfiIcon = 0x100
+    const u32 winShgfiLargeIcon = 0x0
+    const u32 winShgfiSmallIcon = 0x1
+    const u32 winShgfiUseFileAttributes = 0x10
+    const u32 winShFileInfoSize = 696
+
+    /// wtypes.h `VT_I2`, `VT_I4`, `VT_UI2`, `VT_UI4`.
+    const u16 winVtI2 = 2
+    const u16 winVtI4 = 3
+    const u16 winVtUi2 = 18
+    const u16 winVtUi4 = 19
+
+    WinImageGuid winClsidWicFactory() => WinImageGuid {
+        a: 0xcacaf262,
+        b: 0x9370,
+        c: 0x4615,
+        d: [0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a],
+    }
+
+    WinImageGuid winIidWicFactory() => WinImageGuid {
+        a: 0xec5ec8a9,
+        b: 0xc395,
+        c: 0x4314,
+        d: [0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70],
+    }
+
+    WinImageGuid winWicFormat32Prgba() => WinImageGuid {
+        a: 0x3cc4a650,
+        b: 0xa527,
+        c: 0x4d37,
+        d: [0xa9, 0x16, 0x31, 0x42, 0xc7, 0xeb, 0xed, 0xba],
+    }
+
+    WinImageGuid winWicFormat32Pbgra() => WinImageGuid {
+        a: 0x6fddc324,
+        b: 0x4e03,
+        c: 0x4bfe,
+        d: [0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10],
+    }
+
+    /// UTF-16 null-terminated copy of `text`.
+    List<u16> winImageWide(string text) uses alloc {
+        var units = List<u16>()
+        for u in text.utf16 {
+            units.append(u)
+        }
+        units.append(0)
+        return units
+    }
+
+    /// Releases a non-zero COM interface pointer via `IUnknown::Release`.
+    void winImageDrop(i64 object) {
+        return if object == 0
+        unsafe because "object is a live COM interface pointer owned by this scope" {
+            let vtbl = bitcast<WinUnknownVtbl*>(bitcast<i64*>(object).value)
+            let _ = vtbl.value.release(bitcast<c_void*>(object))
+        }
+    }
+
+    /// Ensures COM is initialized on the calling thread; returns `(ok, shouldUninit)`.
+    (bool ok, bool shouldUninit) winImageComBegin() {
+        unsafe because "CoInitializeEx initializes COM for the calling thread" {
+            let hr = winImageCoInitializeEx(null, winCoinitApartment)
+            return (ok: true, shouldUninit: true) if hr >= 0
+            return (ok: true, shouldUninit: false) if hr == winRpcChangedMode
+            return (ok: false, shouldUninit: false)
+        }
+    }
+
+    /// Creates an `IWICImagingFactory`, returning 0 on failure.
+    i64 winImageMakeFactory() uses alloc {
+        var clsid = [winClsidWicFactory()]
+        var iid = [winIidWicFactory()]
+        var made = [i64(0)]
+        unsafe because "clsid, iid, and made are valid stack-backed buffers for CoCreateInstance" {
+            let hr = winImageCoCreateInstance(
+                clsid.mutableSpan().pointer,
+                null,
+                winClsctxInproc,
+                iid.mutableSpan().pointer,
+                made.mutableSpan().pointer,
+            )
+            return hr >= 0 ? made[0] : 0
+        }
+    }
+
+    /// Reads EXIF orientation (1..8) from `frame` metadata; defaults to 1 if absent.
+    i32 winWicReadOrientation(i64 frame) uses alloc {
+        var readerOut = [i64(0)]
+        unsafe because "frame is a live IWICBitmapFrameDecode" {
+            let fvtbl = bitcast<WinWicFrameVtbl*>(bitcast<i64*>(frame).value)
+            let hr = fvtbl.value.getMetadataQueryReader(bitcast<c_void*>(frame), readerOut.mutableSpan().pointer)
+            return 1 if hr < 0 || readerOut[0] == 0
+        }
+        let reader = readerOut[0]
+        var i32 orientation = 1
+        let queries = ["/app1/ifd/{ushort=274}", "/ifd/{ushort=274}"]
+        for q in queries {
+            continue if orientation != 1
+            var wq = winImageWide(q)
+            var pv = [WinImagePropVariant { vt: 0, reserved1: 0, reserved2: 0, reserved3: 0, dataLow: 0, dataHigh: 0 }]
+            unsafe because "reader is a live IWICMetadataQueryReader; wq and pv outlive the call" {
+                let rvtbl = bitcast<WinWicMetadataVtbl*>(bitcast<i64*>(reader).value)
+                let hr = rvtbl.value.getMetadataByName(bitcast<c_void*>(reader), wq.mutableSpan().pointer, pv.mutableSpan().pointer)
+                if hr >= 0 {
+                    let v = pv[0]
+                    var i32 parsed = 1
+                    if v.vt == winVtUi2 || v.vt == winVtI2 {
+                        parsed = i32(v.dataLow & 0xFFFF)
+                    } else if v.vt == winVtUi4 || v.vt == winVtI4 {
+                        parsed = i32(v.dataLow & 0xFFFFFFFF)
+                    }
+                    orientation = parsed if parsed >= 1 && parsed <= 8
+                    let _ = winImagePropVariantClear(pv.mutableSpan().pointer)
+                }
+            }
+        }
+        winImageDrop(reader)
+        return orientation
+    }
+
+    /// Converts WIC `source` (`tw` by `th`) to premultiplied RGBA (`32bppPRGBA`, falling back to `32bppPBGRA`).
+    DecodedImage winWicCopyPremultipliedRgba(i64 factory, from i64 source, at i32 tw, by i32 th) uses alloc {
+        let stride = WindowsImage.rowBytes(tw)
+        let total = WindowsImage.bufferSize(tw, by: th)
+        return DecodedImage.failed("size") if stride == 0 || total == 0
+        var convOut = [i64(0)]
+        unsafe because "factory is a live IWICImagingFactory" {
+            let fvtbl = bitcast<WinWicFactoryVtbl*>(bitcast<i64*>(factory).value)
+            let hr = fvtbl.value.createFormatConverter(bitcast<c_void*>(factory), convOut.mutableSpan().pointer)
+            return DecodedImage.failed("decode") if hr < 0 || convOut[0] == 0
+        }
+        let conv = convOut[0]
+        var fmtPrgba = [winWicFormat32Prgba()]
+        var fmtPbgra = [winWicFormat32Pbgra()]
+        var isBgra = false
+        var initOk = false
+        unsafe because "conv and source are live WIC interfaces; format GUIDs outlive Initialize" {
+            let cvtbl = bitcast<WinWicConverterVtbl*>(bitcast<i64*>(conv).value)
+            let hr1 = cvtbl.value.initialize(
+                bitcast<c_void*>(conv),
+                bitcast<c_void*>(source),
+                fmtPrgba.mutableSpan().pointer,
+                winWicDitherNone,
+                null,
+                0.0,
+                winWicPaletteCustom,
+            )
+            if hr1 >= 0 {
+                initOk = true
+            } else {
+                let hr2 = cvtbl.value.initialize(
+                    bitcast<c_void*>(conv),
+                    bitcast<c_void*>(source),
+                    fmtPbgra.mutableSpan().pointer,
+                    winWicDitherNone,
+                    null,
+                    0.0,
+                    winWicPaletteCustom,
+                )
+                if hr2 >= 0 {
+                    initOk = true
+                    isBgra = true
+                }
+            }
+        }
+        if !initOk {
+            winImageDrop(conv)
+            return DecodedImage.failed("decode")
+        }
+        var px = List<u8>()
+        for _ in 0..total {
+            px.append(0)
+        }
+        var copyOk = false
+        unsafe because "conv is an initialized IWICFormatConverter and px holds total bytes" {
+            let cvtbl = bitcast<WinWicConverterVtbl*>(bitcast<i64*>(conv).value)
+            let hr = cvtbl.value.copyPixels(
+                bitcast<c_void*>(conv),
+                null,
+                u32(stride),
+                u32(total),
+                px.mutableSpan().pointer,
+            )
+            copyOk = hr >= 0
+        }
+        winImageDrop(conv)
+        return DecodedImage.failed("decode") unless copyOk
+        if isBgra {
+            let swapped = WindowsImage.swapChannels(px.span, at: tw, by: th, for: stride)
+            return DecodedImage { width: tw, height: th, pixels: move swapped }
+        }
+        return DecodedImage { width: tw, height: th, pixels: move px }
+    }
+
+    /// Full WIC memory decode pipeline: stream -> decoder -> frame -> orientation -> scaler -> format converter.
+    DecodedImage winWicDecodeMemory(ReadOnlySpan<u8> bytes, at i32 boxW, by i32 boxH) uses alloc {
+        let com = winImageComBegin()
+        return DecodedImage.failed("decode") unless com.ok
+        let factory = winImageMakeFactory()
+        if factory == 0 {
+            unsafe because "COM was initialized by this call" {
+                winImageCoUninitialize() if com.shouldUninit
+            }
+            return DecodedImage.failed("decode")
+        }
+        var streamOut = [i64(0)]
+        var decoderOut = [i64(0)]
+        var frameOut = [i64(0)]
+        var i64 rotator = 0
+        var i64 scaler = 0
+        var DecodedImage result = DecodedImage.failed("decode")
+        var ok = true
+
+        unsafe because "factory is a live IWICImagingFactory" {
+            let fvtbl = bitcast<WinWicFactoryVtbl*>(bitcast<i64*>(factory).value)
+            let hr = fvtbl.value.createStream(bitcast<c_void*>(factory), streamOut.mutableSpan().pointer)
+            ok = hr >= 0 && streamOut[0] != 0
+        }
+        if ok {
+            unsafe because "stream is a live IWICStream and bytes outlives the decode call" {
+                let svtbl = bitcast<WinWicStreamVtbl*>(bitcast<i64*>(streamOut[0]).value)
+                let hr = svtbl.value.initializeFromMemory(bitcast<c_void*>(streamOut[0]), bitcast<u8*>(bytes.pointer), u32(bytes.length))
+                ok = hr >= 0
+            }
+        }
+        if ok {
+            unsafe because "factory and stream are live WIC interfaces" {
+                let fvtbl = bitcast<WinWicFactoryVtbl*>(bitcast<i64*>(factory).value)
+                let hr = fvtbl.value.createDecoderFromStream(
+                    bitcast<c_void*>(factory),
+                    bitcast<c_void*>(streamOut[0]),
+                    null,
+                    winWicDecodeOnDemand,
+                    decoderOut.mutableSpan().pointer,
+                )
+                ok = hr >= 0 && decoderOut[0] != 0
+            }
+        }
+        if ok {
+            unsafe because "decoder is a live IWICBitmapDecoder" {
+                let dvtbl = bitcast<WinWicDecoderVtbl*>(bitcast<i64*>(decoderOut[0]).value)
+                let hr = dvtbl.value.getFrame(bitcast<c_void*>(decoderOut[0]), 0, frameOut.mutableSpan().pointer)
+                ok = hr >= 0 && frameOut[0] != 0
+            }
+        }
+        if ok {
+            var srcW = [u32(0)]
+            var srcH = [u32(0)]
+            unsafe because "frame is a live IWICBitmapFrameDecode" {
+                let fvtbl = bitcast<WinWicFrameVtbl*>(bitcast<i64*>(frameOut[0]).value)
+                let hr = fvtbl.value.getSize(bitcast<c_void*>(frameOut[0]), srcW.mutableSpan().pointer, srcH.mutableSpan().pointer)
+                ok = hr >= 0
+            }
+            let sw = i64(srcW[0])
+            let sh = i64(srcH[0])
+            if ok && sw > 0 && sh > 0 && sw <= WindowsImage.maxPixels() && sh <= WindowsImage.maxPixels() && sw * sh <= WindowsImage.maxPixels() {
+                let orientation = winWicReadOrientation(frameOut[0])
+                let oriented = WindowsImageOrientation.targetSize(i32(sw), by: i32(sh), for: orientation)
+                let target = WindowsImage.scaleBox(oriented.width, by: oriented.height, at: boxW, as: boxH)
+                var i64 current = frameOut[0]
+                let xform = WindowsImageOrientation.transformFlags(orientation)
+                if xform != 0 {
+                    var rotOut = [i64(0)]
+                    unsafe because "factory and current are live WIC interfaces" {
+                        let fvtbl = bitcast<WinWicFactoryVtbl*>(bitcast<i64*>(factory).value)
+                        let hr1 = fvtbl.value.createBitmapFlipRotator(bitcast<c_void*>(factory), rotOut.mutableSpan().pointer)
+                        if hr1 >= 0 && rotOut[0] != 0 {
+                            let rvtbl = bitcast<WinWicRotatorVtbl*>(bitcast<i64*>(rotOut[0]).value)
+                            let hr2 = rvtbl.value.initialize(bitcast<c_void*>(rotOut[0]), bitcast<c_void*>(current), xform)
+                            if hr2 >= 0 {
+                                rotator = rotOut[0]
+                                current = rotator
+                            } else {
+                                winImageDrop(rotOut[0])
+                                ok = false
+                            }
+                        } else {
+                            ok = false
+                        }
+                    }
+                }
+                if ok && target.width > 0 && target.height > 0 && (target.width != oriented.width || target.height != oriented.height) {
+                    var scaleOut = [i64(0)]
+                    unsafe because "factory and current are live WIC interfaces" {
+                        let fvtbl = bitcast<WinWicFactoryVtbl*>(bitcast<i64*>(factory).value)
+                        let hr1 = fvtbl.value.createBitmapScaler(bitcast<c_void*>(factory), scaleOut.mutableSpan().pointer)
+                        if hr1 >= 0 && scaleOut[0] != 0 {
+                            let svtbl = bitcast<WinWicScalerVtbl*>(bitcast<i64*>(scaleOut[0]).value)
+                            let hr2 = svtbl.value.initialize(
+                                bitcast<c_void*>(scaleOut[0]),
+                                bitcast<c_void*>(current),
+                                u32(target.width),
+                                u32(target.height),
+                                winWicInterpFant,
+                            )
+                            if hr2 >= 0 {
+                                scaler = scaleOut[0]
+                                current = scaler
+                            } else {
+                                winImageDrop(scaleOut[0])
+                                ok = false
+                            }
+                        } else {
+                            ok = false
+                        }
+                    }
+                }
+                if ok && target.width > 0 && target.height > 0 {
+                    result = winWicCopyPremultipliedRgba(factory, from: current, at: target.width, by: target.height)
+                }
+            }
+        }
+
+        winImageDrop(scaler)
+        winImageDrop(rotator)
+        winImageDrop(frameOut[0])
+        winImageDrop(decoderOut[0])
+        winImageDrop(streamOut[0])
+        winImageDrop(factory)
+        unsafe because "COM was initialized by this call" {
+            winImageCoUninitialize() if com.shouldUninit
+        }
+        return result
+    }
+
+    /// Extracts an `HICON` via `SHGetFileInfoW` and converts it to a `size` by `size` premultiplied RGBA bitmap.
+    DecodedImage winIconDecode(string target, at i32 size, bool byType) uses alloc {
+        let q = WindowsImage.iconQuery(target, byType: byType)
+        let widePath = winImageWide(q.query)
+        let sizeFlag = size <= 16 ? winShgfiSmallIcon : winShgfiLargeIcon
+        let flags = winShgfiIcon | sizeFlag | (byType ? winShgfiUseFileAttributes : 0)
+        var infoBuf = List<u8>()
+        for _ in 0..i64(winShFileInfoSize) {
+            infoBuf.append(0)
+        }
+        var i64 hIcon = 0
+        unsafe because "widePath and infoBuf outlive SHGetFileInfoW; infoBuf holds sizeof(SHFILEINFOW)" {
+            let infoPtr = bitcast<WinShFileInfo*>(infoBuf.mutableSpan().pointer)
+            let got = winImageShGetFileInfoW(widePath.span.pointer, q.attributes, infoPtr, winShFileInfoSize, flags)
+            hIcon = infoPtr.value.hIcon if got != 0
+        }
+        return DecodedImage.failed("open") if hIcon == 0
+
+        let com = winImageComBegin()
+        if !com.ok {
+            unsafe because "hIcon came from SHGetFileInfoW" {
+                let _ = winImageDestroyIcon(bitcast<c_void*>(hIcon))
+            }
+            return DecodedImage.failed("decode")
+        }
+        let factory = winImageMakeFactory()
+        if factory == 0 {
+            unsafe because "hIcon came from SHGetFileInfoW and COM was initialized here" {
+                let _ = winImageDestroyIcon(bitcast<c_void*>(hIcon))
+                winImageCoUninitialize() if com.shouldUninit
+            }
+            return DecodedImage.failed("decode")
+        }
+
+        var bmpOut = [i64(0)]
+        var bmpOk = false
+        unsafe because "factory is a live IWICImagingFactory and hIcon is a live HICON" {
+            let fvtbl = bitcast<WinWicFactoryVtbl*>(bitcast<i64*>(factory).value)
+            let hr = fvtbl.value.createBitmapFromHicon(bitcast<c_void*>(factory), bitcast<c_void*>(hIcon), bmpOut.mutableSpan().pointer)
+            bmpOk = hr >= 0 && bmpOut[0] != 0
+            let _ = winImageDestroyIcon(bitcast<c_void*>(hIcon))
+        }
+
+        var i64 scaler = 0
+        var DecodedImage result = DecodedImage.failed("decode")
+        if bmpOk {
+            var iw = [u32(0)]
+            var ih = [u32(0)]
+            var sizeOk = false
+            unsafe because "bmpOut[0] is a live IWICBitmap" {
+                let svtbl = bitcast<WinWicSourceVtbl*>(bitcast<i64*>(bmpOut[0]).value)
+                let hr = svtbl.value.getSize(bitcast<c_void*>(bmpOut[0]), iw.mutableSpan().pointer, ih.mutableSpan().pointer)
+                sizeOk = hr >= 0 && iw[0] > 0 && ih[0] > 0
+            }
+            if sizeOk {
+                var i64 current = bmpOut[0]
+                var ready = true
+                if i32(iw[0]) != size || i32(ih[0]) != size {
+                    var scaleOut = [i64(0)]
+                    unsafe because "factory and current are live WIC interfaces" {
+                        let fvtbl = bitcast<WinWicFactoryVtbl*>(bitcast<i64*>(factory).value)
+                        let hr1 = fvtbl.value.createBitmapScaler(bitcast<c_void*>(factory), scaleOut.mutableSpan().pointer)
+                        if hr1 >= 0 && scaleOut[0] != 0 {
+                            let scvtbl = bitcast<WinWicScalerVtbl*>(bitcast<i64*>(scaleOut[0]).value)
+                            let hr2 = scvtbl.value.initialize(
+                                bitcast<c_void*>(scaleOut[0]),
+                                bitcast<c_void*>(current),
+                                u32(size),
+                                u32(size),
+                                winWicInterpFant,
+                            )
+                            if hr2 >= 0 {
+                                scaler = scaleOut[0]
+                                current = scaler
+                            } else {
+                                winImageDrop(scaleOut[0])
+                                ready = false
+                            }
+                        } else {
+                            ready = false
+                        }
+                    }
+                }
+                if ready {
+                    result = winWicCopyPremultipliedRgba(factory, from: current, at: size, by: size)
+                }
+            }
+        }
+
+        winImageDrop(scaler)
+        winImageDrop(bmpOut[0])
+        winImageDrop(factory)
+        unsafe because "COM was initialized by this call" {
+            winImageCoUninitialize() if com.shouldUninit
+        }
+        return result
+    }
+}
