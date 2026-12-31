@@ -1,0 +1,1090 @@
+// kit.platform.windows's window creation, DPI scaling, frame placement, and message state machine
+// (spec 022 R8-R11, R14-R16, Law W-b).
+//
+// Splits Win32 calls (guarded under `comptime if Target.os is .windows`) from pure state transitions
+// and coordinate math (`WindowScale`, `WindowPlace`, `WindowLimits`, `WindowState`) so every law and
+// edge case is tested on every OS without a Windows desktop.
+
+import kit.platform
+
+// Win32 message identifiers (winuser.h).
+const u32 wmSize              = 0x0005
+const u32 wmPaint             = 0x000F
+const u32 wmClose             = 0x0010
+const u32 wmEraseBackground   = 0x0014
+const u32 wmGetMinMaxInfo     = 0x0024
+const u32 wmWindowPosChanging = 0x0046
+const u32 wmDpiChanged        = 0x02E0
+const u32 wmGetDpiScaledSize  = 0x02E4
+
+// `WM_SIZE` wParam values (winuser.h).
+const u64 sizeRestored  = 0
+const u64 sizeMinimized = 1
+const u64 sizeMaximized = 2
+
+// Window styles and extended styles (winuser.h).
+const u32 wsOverlappedWindow = 0x00CF0000
+const u32 wsExTopMost        = 0x00000008
+const u32 wsExLayered        = 0x00080000
+
+// `SetWindowPos` / `WINDOWPOS` flags (winuser.h).
+const u32 swpNoSize       = 0x0001
+const u32 swpNoMove       = 0x0002
+const u32 swpNoZOrder     = 0x0004
+const u32 swpNoActivate   = 0x0010
+const u32 swpFrameChanged = 0x0020
+const u32 swpNoCopyBits   = 0x0100
+
+// `ShowWindow` commands (winuser.h).
+const i32 swHide           = 0
+const i32 swShowNormal     = 1
+const i32 swShowMinimized  = 2
+const i32 swShowMaximized  = 3
+const i32 swShowNoActivate = 4
+const i32 swShow           = 5
+const i32 swRestore        = 9
+
+// DPI, monitor, and window long constants (winuser.h, windef.h, shellscalingapi.h).
+const i32 baseScale96              = 96
+const i32 monitorDefaultToNearest  = 2
+const i32 effectiveScaleType       = 0
+const u32 layeredAlphaFlag         = 0x00000002
+const i64 insertTopMost            = -1
+const i64 insertNoTopMost          = -2
+const i32 indexStyle               = -16
+const i32 indexExtendedStyle       = -20
+const i64 perMonitorAwareV2        = -4
+const i32 showMaximizedCmd         = 3
+const i32 showMinimizedCmd         = 2
+
+// R8: a window that never presents shows after 250 ms.
+const f64 firstPaintDeadlineSeconds = 0.25
+// R16: `USER_TIMER_MINIMUM` (10 ms) for modal-loop timers.
+const i64 minimumTimerMillis        = 10
+const i64 maximumTimerMillis        = 2147483647
+
+/// A size in whole physical pixels.
+public struct PixelSize {
+    public i32 width = 0
+    public i32 height = 0
+
+    public bool isEmpty() => width <= 0 || height <= 0
+}
+
+/// A rectangle in virtual-screen or client physical pixels (`left..right`, `top..bottom`).
+public struct PixelRect {
+    public i32 left = 0
+    public i32 top = 0
+    public i32 right = 0
+    public i32 bottom = 0
+
+    public i32 width() => right - left
+    public i32 height() => bottom - top
+    public bool isEmpty() => right <= left || bottom <= top
+}
+
+/// Non-client window frame insets in physical pixels at a specific scale (from `AdjustWindowRectExForDpi`).
+public struct ChromeInsets {
+    public i32 left = 0
+    public i32 top = 0
+    public i32 right = 0
+    public i32 bottom = 0
+
+    public i32 totalWidth() => left + right
+    public i32 totalHeight() => top + bottom
+
+    /// Expands a client pixel rectangle to its outer window rectangle.
+    public PixelRect outerOf(PixelRect client) {
+        return PixelRect {
+            left: client.left - left,
+            top: client.top - top,
+            right: client.right + right,
+            bottom: client.bottom + bottom,
+        }
+    }
+
+    /// Shrinks an outer window pixel rectangle to its client pixel rectangle.
+    public PixelRect clientOf(PixelRect outer) {
+        return PixelRect {
+            left: outer.left + left,
+            top: outer.top + top,
+            right: outer.right - right,
+            bottom: outer.bottom - bottom,
+        }
+    }
+}
+
+/// Points-to-pixels conversion and Law W-b round-trip math (spec 022 R9, R10, R16).
+public struct WindowScale {
+    /// Scale factor from a Win32 DPI value (`scale96 / 96.0`); falls back to 1.0 when non-positive.
+    public static f64 factor(i32 scale96) {
+        return scale96 > 0 ? f64(scale96) / f64(baseScale96) : 1.0
+    }
+
+    /// Win32 DPI value (`scale * 96` rounded half up) for a positive finite scale factor.
+    public static i32 scale96FromFactor(f64 scale) {
+        return baseScale96 if !(scale > 0.0 && scale - scale == 0.0)
+        let raw = i32(scale * f64(baseScale96) + 0.5)
+        return raw > 0 ? raw : baseScale96
+    }
+
+    /// Low 16-bit word of a Win32 parameter (e.g. `WM_SIZE` width or `WM_DPICHANGED` X DPI).
+    public static i32 lowWord(u64 value) => i32(value & 0xFFFF)
+
+    /// High 16-bit word of a Win32 parameter (e.g. `WM_SIZE` height or `WM_DPICHANGED` Y DPI, R10).
+    public static i32 highWord(u64 value) => i32((value >> 16) & 0xFFFF)
+
+    /// Client pixel size unpacked from `WM_SIZE`'s `lParam`.
+    public static PixelSize sizeFromBits(i64 param) {
+        let bits = u64(param)
+        return PixelSize { width: WindowScale.lowWord(bits), height: WindowScale.highWord(bits) }
+    }
+
+    /// R9: client pixels to unrounded logical points (`pixels / scale`).
+    public static f64 pointsFromPixels(i32 pixels, by f64 scale) {
+        let s = scale > 0.0 && scale - scale == 0.0 ? scale : 1.0
+        return f64(pixels) / s
+    }
+
+    /// R9 / Law W-b: logical points to whole physical pixels, matching `kit.ui.style.pipeline`'s `pixels(v)`
+    /// (multiply by `scale`, round half up; non-finite or <= 0 gives 0).
+    public static i32 pixelsFromPoints(f64 points, by f64 scale) {
+        let s = scale > 0.0 && scale - scale == 0.0 ? scale : 1.0
+        let v = points * s
+        return 0 if !(v - v == 0.0 && v > 0.0)
+        return v > 1e9 ? 1000000000 : i32(v + 0.5)
+    }
+
+    /// Signed virtual-screen points to whole physical pixels (round half away from zero for monitors left/above primary).
+    public static i32 signedPixelsFromPoints(f64 points, by f64 scale) {
+        let s = scale > 0.0 && scale - scale == 0.0 ? scale : 1.0
+        let v = points * s
+        return 0 if !(v - v == 0.0)
+        return v >= 0.0 ? i32(v + 0.5) : i32(v - 0.5)
+    }
+
+    /// R9: pointer coordinates in client pixels to unrounded logical points.
+    public static PlatformPoint pointFromPixels(i32 x, at i32 y, by f64 scale) {
+        return PlatformPoint {
+            x: WindowScale.pointsFromPixels(x, by: scale),
+            y: WindowScale.pointsFromPixels(y, by: scale),
+        }
+    }
+
+    /// Surface backing-store size in physical pixels for logical size `(logicalWidth, logicalHeight)` at `scale`.
+    public static PixelSize framePixels(f64 logicalWidth, by f64 logicalHeight, at f64 scale) {
+        return PixelSize {
+            width: WindowScale.pixelsFromPoints(logicalWidth, by: scale),
+            height: WindowScale.pixelsFromPoints(logicalHeight, by: scale),
+        }
+    }
+
+    /// Law W-b check: client pixel size -> unrounded logical points -> kit rounded pixel size equals the original pixels.
+    public static bool keepsPixels(i32 width, at i32 height, by f64 scale) {
+        let logicalW = WindowScale.pointsFromPixels(width, by: scale)
+        let logicalH = WindowScale.pointsFromPixels(height, by: scale)
+        let surface = WindowScale.framePixels(logicalW, by: logicalH, at: scale)
+        return surface.width == width && surface.height == height
+    }
+
+    /// R10 (`WM_GETDPISCALEDSIZE`): outer window size in pixels at `newScale96` that preserves the logical client
+    /// size `(logicalWidth, logicalHeight)` so crossing between monitors back and forth does not drift.
+    public static PixelSize scaledWindowSize(f64 logicalWidth, by f64 logicalHeight, at i32 newScale96, for ChromeInsets chrome) {
+        let s = WindowScale.factor(newScale96)
+        let clientW = WindowScale.pixelsFromPoints(logicalWidth, by: s)
+        let clientH = WindowScale.pixelsFromPoints(logicalHeight, by: s)
+        return PixelSize {
+            width: clientW + chrome.totalWidth(),
+            height: clientH + chrome.totalHeight(),
+        }
+    }
+
+    /// R16: clamps a modal-loop timer interval to Win32's `[USER_TIMER_MINIMUM, INT_MAX]`.
+    public static u32 clampTimerMillis(i64 ms) {
+        return u32(minimumTimerMillis) if ms < minimumTimerMillis
+        return u32(maximumTimerMillis) if ms > maximumTimerMillis
+        return u32(ms)
+    }
+}
+
+/// A display monitor in virtual-screen physical pixels (for pure `WindowPlace` tests and Win32 queries).
+public struct MonitorInfo {
+    public PixelRect area = PixelRect {}
+    public PixelRect work = PixelRect {}
+    public i32 scale96 = baseScale96
+    public bool primary = false
+}
+
+/// R11: multi-monitor window frame conversion between the kit's `PlatformRect` and virtual-screen pixels.
+/// `x`, `y` divide by the primary monitor's scale; `w`, `h` divide by the window's monitor scale.
+public struct WindowPlace {
+    /// Effective DPI of the primary monitor (falls back to the first monitor, then 96).
+    public static i32 mainScale96(ReadOnlySpan<MonitorInfo> monitors) {
+        for m in monitors {
+            return m.scale96 if m.primary
+        }
+        return monitors.length > 0 ? monitors[0].scale96 : baseScale96
+    }
+
+    /// Index of the monitor containing `(x, y)` in virtual pixels, or the nearest monitor by Euclidean distance
+    /// (`MONITOR_DEFAULTTONEAREST`). Returns -1 when `monitors` is empty.
+    public static i32 nearestScreen(i32 x, at i32 y, from ReadOnlySpan<MonitorInfo> monitors) {
+        return -1 if monitors.length == 0
+        var i32 best = 0
+        var i64 bestDist = 9223372036854775807
+        var i32 i = 0
+        while i < i32(monitors.length) {
+            let b = monitors[i64(i)].area
+            let dx = i64(x < b.left ? b.left - x : (x >= b.right ? x - b.right + 1 : 0))
+            let dy = i64(y < b.top ? b.top - y : (y >= b.bottom ? y - b.bottom + 1 : 0))
+            let dist = dx * dx + dy * dy
+            return i if dist == 0
+            if dist < bestDist {
+                bestDist = dist
+                best = i
+            }
+            i += 1
+        }
+        return best
+    }
+
+    /// R11 `screenFrame`: client pixel rect -> kit `PlatformRect`.
+    public static PlatformRect screenFrame(PixelRect client, at i32 windowScale96, by i32 primaryScale96) {
+        let mainScale = WindowScale.factor(primaryScale96)
+        let winScale = WindowScale.factor(windowScale96)
+        return PlatformRect {
+            x: WindowScale.pointsFromPixels(client.left, by: mainScale),
+            y: WindowScale.pointsFromPixels(client.top, by: mainScale),
+            w: WindowScale.pointsFromPixels(client.width(), by: winScale),
+            h: WindowScale.pointsFromPixels(client.height(), by: winScale),
+        }
+    }
+
+    /// Keeps `rect` completely inside `work` (shrinking if larger than `work`, then shifting inside its edges).
+    public static PixelRect keepInside(PixelRect rect, for PixelRect work) {
+        return rect if work.isEmpty()
+        var w = rect.width()
+        var h = rect.height()
+        let maxW = work.width()
+        let maxH = work.height()
+        w = maxW if w > maxW
+        h = maxH if h > maxH
+        w = 0 if w < 0
+        h = 0 if h < 0
+        var left = rect.left
+        var top = rect.top
+        left = work.right - w if left + w > work.right
+        top = work.bottom - h if top + h > work.bottom
+        left = work.left if left < work.left
+        top = work.top if top < work.top
+        return PixelRect { left: left, top: top, right: left + w, bottom: top + h }
+    }
+
+    /// R11 `setScreenFrame`: inverts a kit `PlatformRect` onto the nearest monitor's DPI and clamps the resulting
+    /// outer window rectangle into that monitor's work area (`rcWork`).
+    public static PixelRect placeOuter(PlatformRect frame, at ReadOnlySpan<MonitorInfo> monitors, for ChromeInsets chrome) {
+        let mainScale = WindowScale.factor(WindowPlace.mainScale96(monitors))
+        let x = WindowScale.signedPixelsFromPoints(frame.x, by: mainScale)
+        let y = WindowScale.signedPixelsFromPoints(frame.y, by: mainScale)
+        let idx = WindowPlace.nearestScreen(x, at: y, from: monitors)
+        let winScale = idx >= 0 ? WindowScale.factor(monitors[i64(idx)].scale96) : mainScale
+        let w = WindowScale.pixelsFromPoints(frame.w, by: winScale)
+        let h = WindowScale.pixelsFromPoints(frame.h, by: winScale)
+        let client = PixelRect { left: x, top: y, right: x + w, bottom: y + h }
+        let outer = chrome.outerOf(client)
+        return idx >= 0 ? WindowPlace.keepInside(outer, for: monitors[i64(idx)].work) : outer
+    }
+
+    /// R11: when minimized or maximized, `screenFrame` reads `GetWindowPlacement`'s normal rect instead of the
+    /// iconic/maximized bounds.
+    public static PixelRect activeClient(PixelRect currentClient, from PixelRect normalOuter, by ChromeInsets chrome, bool useNormal = false) {
+        return useNormal ? chrome.clientOf(normalOuter) : currentClient
+    }
+}
+
+/// Logical client size constraints in points (`0.0` means unconstrained).
+public struct WindowLimits {
+    public f64 minWidth = 0.0
+    public f64 minHeight = 0.0
+    public f64 maxWidth = 0.0
+    public f64 maxHeight = 0.0
+
+    /// Applies these logical limits to Win32's `MINMAXINFO` outer track bounds at `scale96` with `chrome` insets.
+    public TrackBounds apply(TrackBounds bounds, at i32 scale96, for ChromeInsets chrome) {
+        let s = WindowScale.factor(scale96)
+        var minW = bounds.minWidth
+        var minH = bounds.minHeight
+        if minWidth > 0.0 {
+            let want = WindowScale.pixelsFromPoints(minWidth, by: s) + chrome.totalWidth()
+            minW = want if want > minW
+        }
+        if minHeight > 0.0 {
+            let want = WindowScale.pixelsFromPoints(minHeight, by: s) + chrome.totalHeight()
+            minH = want if want > minH
+        }
+        var maxW = bounds.maxWidth
+        var maxH = bounds.maxHeight
+        if maxWidth > 0.0 {
+            let want = WindowScale.pixelsFromPoints(maxWidth, by: s) + chrome.totalWidth()
+            maxW = (maxW > 0 && maxW < want) ? maxW : want
+        }
+        if maxHeight > 0.0 {
+            let want = WindowScale.pixelsFromPoints(maxHeight, by: s) + chrome.totalHeight()
+            maxH = (maxH > 0 && maxH < want) ? maxH : want
+        }
+        maxW = minW if maxW > 0 && maxW < minW
+        maxH = minH if maxH > 0 && maxH < minH
+        return TrackBounds { minWidth: minW, minHeight: minH, maxWidth: maxW, maxHeight: maxH }
+    }
+
+    /// Clamps a client pixel size to these logical limits at `scale96`.
+    public PixelSize clampClient(PixelSize size, at i32 scale96) {
+        let s = WindowScale.factor(scale96)
+        var w = size.width
+        var h = size.height
+        if minWidth > 0.0 {
+            let minW = WindowScale.pixelsFromPoints(minWidth, by: s)
+            w = minW if w < minW
+        }
+        if minHeight > 0.0 {
+            let minH = WindowScale.pixelsFromPoints(minHeight, by: s)
+            h = minH if h < minH
+        }
+        if maxWidth > 0.0 {
+            let maxW = WindowScale.pixelsFromPoints(maxWidth, by: s)
+            w = maxW if w > maxW
+        }
+        if maxHeight > 0.0 {
+            let maxH = WindowScale.pixelsFromPoints(maxHeight, by: s)
+            h = maxH if h > maxH
+        }
+        return PixelSize { width: w, height: h }
+    }
+}
+
+/// Physical outer window min/max tracking sizes (`MINMAXINFO.ptMinTrackSize` / `ptMaxTrackSize`).
+public struct TrackBounds {
+    public i32 minWidth = 0
+    public i32 minHeight = 0
+    public i32 maxWidth = 0
+    public i32 maxHeight = 0
+}
+
+/// Result of feeding a Win32 window message into `WindowState`.
+public struct MessageOutcome {
+    public bool handled = false
+    public i64 result = 0
+    public PlatformEvent? event = null
+    /// R2/R15: whether the window procedure should switch to the program fiber so it draws before returning.
+    public bool switchTurn = false
+}
+
+/// Pure window sizing, DPI transition, minimized guard, and first-frame show-after-paint state machine
+/// (spec 022 R8-R10, R14-R15, Law W-b).
+public struct WindowState {
+    public i32 scale96 = baseScale96
+    public i32 clientWidth = 0
+    public i32 clientHeight = 0
+    public bool hasSized = false
+    public bool minimized = false
+    public bool maximized = false
+    /// True between `beginScaleChange` and `finishScaleChange` while `SetWindowPos` runs synchronously inside
+    /// `WM_DPICHANGED`, coalescing any inner `WM_SIZE` into a single `resize rescale` event.
+    public bool inScaleChange = false
+    /// Set when a DPI change arrived while minimized so the next restore emits `resize rescale`.
+    public bool pendingRescale = false
+    /// R8/R15: windows open hidden and show after the first `present` (or 250 ms timeout) to prevent blank flicker.
+    public bool shown = false
+    /// When true (headless/off-screen runs), the window stays hidden across presents and timeouts.
+    public bool keepHidden = false
+    public f64 openedAt = 0.0
+    public i64 presents = 0
+    public WindowLimits limits = WindowLimits {}
+
+    /// Creates initial hidden state for a newly created window at `scale96` and client size `(width, height)` pixels.
+    public static WindowState opened(i32 width, by i32 height, at i32 scale96, from f64 now, bool keepHidden = false) {
+        return WindowState {
+            scale96: scale96 > 0 ? scale96 : baseScale96,
+            clientWidth: width > 0 ? width : 0,
+            clientHeight: height > 0 ? height : 0,
+            hasSized: false,
+            minimized: false,
+            maximized: false,
+            inScaleChange: false,
+            pendingRescale: false,
+            shown: false,
+            keepHidden: keepHidden,
+            openedAt: now,
+            presents: 0,
+            limits: WindowLimits {},
+        }
+    }
+
+    public f64 scale() => WindowScale.factor(scale96)
+    public f64 logicalWidth() => WindowScale.pointsFromPixels(clientWidth, by: scale())
+    public f64 logicalHeight() => WindowScale.pointsFromPixels(clientHeight, by: scale())
+    public PixelSize frameSize() => WindowScale.framePixels(logicalWidth(), by: logicalHeight(), at: scale())
+    public bool isVisible() => shown
+    public bool isMinimized() => minimized
+    public bool isMaximized() => maximized
+    public f64 showDeadline() => openedAt + firstPaintDeadlineSeconds
+    public bool needsShow(f64 now) => !shown && !keepHidden && now >= openedAt + firstPaintDeadlineSeconds
+
+    /// Updates logical min/max client size constraints.
+    public void setLimits(ref this, WindowLimits next) {
+        limits = next
+    }
+
+    /// R8: emits the first `resize` event after window creation (as on macOS). Returns null once already emitted
+    /// or when the client size is empty/minimized.
+    public PlatformEvent? takeInitialResize(ref this) {
+        return null if hasSized || minimized || clientWidth <= 0 || clientHeight <= 0
+        hasSized = true
+        return PlatformEvent { kind: .resize, x: logicalWidth(), y: logicalHeight(), rescale: false }
+    }
+
+    /// R8/R15: records a completed `present`. Returns true on the first present of a visible window so the host
+    /// calls `ShowWindow(SW_SHOW)` right after pixels are copied (zero blank flicker).
+    public bool recordPresent(ref this) {
+        presents += 1
+        return false if shown || keepHidden
+        shown = true
+        return true
+    }
+
+    /// R8: safety deadline — a window that never presents shows after 250 ms. Returns true once when it transitions
+    /// from hidden to shown.
+    public bool advanceShow(ref this, at f64 now) {
+        return false if shown || keepHidden || now < openedAt + firstPaintDeadlineSeconds
+        shown = true
+        return true
+    }
+
+    /// R15: handles `WM_SIZE` with `sizeType` (`SIZE_RESTORED`, `SIZE_MINIMIZED`, `SIZE_MAXIMIZED`) and client pixel
+    /// dimensions `(width, height)`. Guards against 0x0 / minimized sizes, coalesces inner `WM_SIZE` during
+    /// `WM_DPICHANGED`, and suppresses redundant events when neither pixel size nor scale changed.
+    public MessageOutcome handleSize(ref this, u64 sizeType, at i32 width, by i32 height) {
+        if sizeType == sizeMinimized || width <= 0 || height <= 0 {
+            if sizeType == sizeMinimized {
+                minimized = true
+                maximized = false
+            }
+            return MessageOutcome { handled: true, result: 0, event: null, switchTurn: false }
+        }
+        minimized = false
+        maximized = sizeType == sizeMaximized
+        if inScaleChange {
+            clientWidth = width
+            clientHeight = height
+            return MessageOutcome { handled: true, result: 0, event: null, switchTurn: false }
+        }
+        let changed = width != clientWidth || height != clientHeight || !hasSized
+        let rescale = pendingRescale
+        clientWidth = width
+        clientHeight = height
+        hasSized = true
+        pendingRescale = false
+        if !changed && !rescale {
+            return MessageOutcome { handled: true, result: 0, event: null, switchTurn: false }
+        }
+        let ev = PlatformEvent { kind: .resize, x: logicalWidth(), y: logicalHeight(), rescale: rescale }
+        return MessageOutcome { handled: true, result: 0, event: ev, switchTurn: true }
+    }
+
+    /// R10: begins a `WM_DPICHANGED` transition before calling `SetWindowPos` with Windows's suggested rect.
+    /// Any synchronous `WM_SIZE` fired by `SetWindowPos` updates the client pixel size silently until `finishScaleChange`.
+    public void beginScaleChange(ref this, i32 newScale96) {
+        scale96 = newScale96 if newScale96 > 0
+        inScaleChange = true
+        pendingRescale = true
+    }
+
+    /// R10: completes `WM_DPICHANGED` after `SetWindowPos` returns, emitting strictly one `resize` with `rescale: true`
+    /// at the final client pixel size and new scale. If minimized or 0x0, defers `rescale: true` until restore.
+    public MessageOutcome finishScaleChange(ref this, i32 fallbackWidth = 0, i32 fallbackHeight = 0) {
+        inScaleChange = false
+        if fallbackWidth > 0 && fallbackHeight > 0 {
+            clientWidth = fallbackWidth
+            clientHeight = fallbackHeight
+        }
+        if minimized || clientWidth <= 0 || clientHeight <= 0 {
+            pendingRescale = true
+            return MessageOutcome { handled: true, result: 0, event: null, switchTurn: false }
+        }
+        pendingRescale = false
+        hasSized = true
+        let ev = PlatformEvent { kind: .resize, x: logicalWidth(), y: logicalHeight(), rescale: true }
+        return MessageOutcome { handled: true, result: 0, event: ev, switchTurn: true }
+    }
+
+    /// Convenience single-step `WM_DPICHANGED` transition from raw `wParam` and resulting client pixels.
+    public MessageOutcome handleScaleChange(ref this, u64 param, at i32 width, by i32 height) {
+        beginScaleChange(WindowScale.highWord(param))
+        let _ = handleSize(sizeRestored, at: width, by: height)
+        return finishScaleChange()
+    }
+
+    /// R14: `WM_ERASEBKGND` returns 1 so Windows never paints a background brush over our surface.
+    public static MessageOutcome handleEraseBackground() {
+        return MessageOutcome { handled: true, result: 1, event: null, switchTurn: false }
+    }
+
+    /// R15: `WM_WINDOWPOSCHANGING` sets `SWP_NOCOPYBITS` so Windows never copies stale pixels during edge drags.
+    public static u32 positionChangingFlags(u32 flags) => flags | swpNoCopyBits
+
+    /// `WM_GETMINMAXINFO`: clamps outer track bounds using this window's logical limits, current scale, and chrome.
+    public TrackBounds handleMinMax(TrackBounds bounds, for ChromeInsets chrome) {
+        return limits.apply(bounds, at: scale96, for: chrome)
+    }
+
+    /// R10: `WM_GETDPISCALEDSIZE` computes the outer window size at `newScale96` preserving logical client points.
+    public PixelSize handleScaledSize(i32 newScale96, for ChromeInsets chrome) {
+        return WindowScale.scaledWindowSize(logicalWidth(), by: logicalHeight(), at: newScale96, for: chrome)
+    }
+}
+
+// ---- Windows FFI (self-contained under `comptime if Target.os is .windows`) ----
+
+comptime if Target.os is .windows {
+    /// windef.h `POINT`.
+    @cLayout
+    struct WinPoint {
+        i32 x
+        i32 y
+    }
+
+    /// windef.h `SIZE`.
+    @cLayout
+    struct WinSize {
+        i32 cx
+        i32 cy
+    }
+
+    /// windef.h `RECT`.
+    @cLayout
+    struct WinRect {
+        i32 left
+        i32 top
+        i32 right
+        i32 bottom
+    }
+
+    /// winuser.h `WNDCLASSEXW` (80 bytes on x64).
+    @cLayout
+    struct WinClassExW {
+        u32      size
+        u32      style
+        c_void*  procedure
+        i32      classExtra
+        i32      windowExtra
+        c_void*? instance
+        c_void*? icon
+        c_void*? cursor
+        c_void*? background
+        c_void*? menu
+        u16*     className
+        c_void*? smallIcon
+    }
+
+    /// winuser.h `MINMAXINFO` (40 bytes).
+    @cLayout
+    struct WinMinMaxInfo {
+        WinPoint reserved
+        WinPoint maxSize
+        WinPoint maxPosition
+        WinPoint minTrackSize
+        WinPoint maxTrackSize
+    }
+
+    /// winuser.h `WINDOWPOS` (40 bytes on x64).
+    @cLayout
+    struct WinWindowPos {
+        c_void*? window
+        c_void*? insertAfter
+        i32      x
+        i32      y
+        i32      cx
+        i32      cy
+        u32      flags
+    }
+
+    /// winuser.h `WINDOWPLACEMENT` (44 bytes).
+    @cLayout
+    struct WinPlacement {
+        u32      length
+        u32      flags
+        u32      showCmd
+        WinPoint minPosition
+        WinPoint maxPosition
+        WinRect  normalPosition
+    }
+
+    /// winuser.h `MONITORINFO` (40 bytes).
+    @cLayout
+    struct WinMonitorInfo {
+        u32     size
+        WinRect monitor
+        WinRect work
+        u32     flags
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("GetModuleHandleW") c_void* winGetModuleHandle(c_void*? name)
+    }
+
+    @link("user32")
+    extern c {
+        @cName("SetProcessDpiAwarenessContext") i32 winSetProcessDpiAwarenessContext(c_void* awareness)
+        @cName("RegisterClassExW") c_ushort winRegisterClass(WinClassExW* made)
+        @cName("CreateWindowExW") c_void*? winCreateWindow(
+            u32 extended,
+            u16* className,
+            u16* title,
+            u32 style,
+            i32 x,
+            i32 y,
+            i32 width,
+            i32 height,
+            c_void*? parent,
+            c_void*? menu,
+            c_void* instance,
+            c_void*? param
+        )
+        @cName("DestroyWindow") i32 winDestroyWindow(c_void* window)
+        @cName("ShowWindow") i32 winShowWindow(c_void* window, i32 command)
+        @cName("SetWindowPos") i32 winSetWindowPos(
+            c_void* window,
+            c_void*? insertAfter,
+            i32 x,
+            i32 y,
+            i32 cx,
+            i32 cy,
+            u32 flags
+        )
+        @cName("GetDpiForWindow") u32 winGetDpiForWindow(c_void* window)
+        @cName("AdjustWindowRectExForDpi") i32 winAdjustWindowRectExForDpi(
+            WinRect* rect,
+            u32 style,
+            i32 menu,
+            u32 exStyle,
+            u32 scale96
+        )
+        @cName("GetSystemMetricsForDpi") i32 winGetSystemMetricsForDpi(i32 index, u32 scale96)
+        @cName("GetClientRect") i32 winGetClientRect(c_void* window, WinRect* rect)
+        @cName("GetWindowRect") i32 winGetWindowRect(c_void* window, WinRect* rect)
+        @cName("ClientToScreen") i32 winClientToScreen(c_void* window, WinPoint* point)
+        @cName("GetWindowPlacement") i32 winGetWindowPlacement(c_void* window, WinPlacement* placement)
+        @cName("GetWindowLongW") i32 winGetWindowLong(c_void* window, i32 index)
+        @cName("SetWindowLongW") i32 winSetWindowLong(c_void* window, i32 index, i32 value)
+        @cName("SetWindowTextW") i32 winSetWindowText(c_void* window, u16* text)
+        @cName("SetLayeredWindowAttributes") i32 winSetLayeredWindowAttributes(
+            c_void* window,
+            u32 key,
+            c_uchar alpha,
+            u32 flags
+        )
+        @cName("MonitorFromPoint") c_void*? winMonitorFromPoint(WinPoint point, u32 flags)
+        @cName("MonitorFromWindow") c_void*? winMonitorFromWindow(c_void* window, u32 flags)
+        @cName("GetMonitorInfoW") i32 winGetMonitorInfo(c_void* monitor, WinMonitorInfo* info)
+        @cName("IsIconic") i32 winIsIconic(c_void* window)
+        @cName("IsZoomed") i32 winIsZoomed(c_void* window)
+    }
+
+    @link("shcore")
+    extern c {
+        @cName("GetDpiForMonitor") i32 winGetDpiForMonitor(c_void* monitor, i32 kind, u32* x, u32* y)
+    }
+
+    /// Encodes UTF-8 `text` into a null-terminated UTF-16 buffer for Win32 `*W` calls.
+    List<u16> wideText(string text) uses alloc {
+        var units = List<u16>()
+        for u in text.utf16 {
+            units.append(u)
+        }
+        units.append(0)
+        return units
+    }
+
+    /// Reads the effective DPI for a Win32 `HMONITOR` handle via `GetDpiForMonitor`, falling back to 96.
+    i32 monitorScale96(i64 monitor) {
+        return baseScale96 if monitor == 0
+        unsafe because "monitor is a valid HMONITOR and x/y point to 4-byte stack arrays" {
+            var x = [u32(0)]
+            var y = [u32(0)]
+            let hr = winGetDpiForMonitor(bitcast<c_void*>(monitor), effectiveScaleType, x.mutableSpan().pointer, y.mutableSpan().pointer)
+            return hr == 0 && y[0] > 0 ? i32(y[0]) : baseScale96
+        }
+    }
+
+    /// Reads the primary monitor's effective DPI by querying the monitor at virtual-screen `(0, 0)`.
+    i32 primaryMonitorScale96() {
+        unsafe because "MonitorFromPoint takes a value WinPoint and returns an HMONITOR" {
+            let m = winMonitorFromPoint(WinPoint { x: 0, y: 0 }, u32(monitorDefaultToNearest)) ?? return baseScale96
+            return monitorScale96(bitcast<i64>(m))
+        }
+    }
+}
+
+/// Win32 window creation, DPI, frame, title, and message helpers (no-op or stub off Windows).
+public struct Win32Window {
+    /// R8: window class name `Lawh.<appId>`.
+    public static string className(string appId) uses alloc => $"Lawh.{appId}"
+
+    /// R10: enables Per-Monitor DPI Awareness v2 for the process. Safe to call when a manifest already declared it.
+    public static bool enableScreenScale() {
+        comptime if Target.os is .windows {
+            unsafe because "DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is the sentinel handle -4" {
+                return winSetProcessDpiAwarenessContext(bitcast<c_void*>(perMonitorAwareV2)) != 0
+            }
+        } else {
+            return false
+        }
+    }
+
+    /// R8: registers `Lawh.<appId>` with no background brush and no `CS_HREDRAW`/`CS_VREDRAW`.
+    public static u16 registerClass(string appId, at i64 procedure) uses alloc {
+        comptime if Target.os is .windows {
+            var name = wideText(Win32Window.className(appId))
+            unsafe because "WinClassExW lives for the RegisterClassExW call; procedure is a live WNDPROC" {
+                var cls = [WinClassExW {
+                    size: 80,
+                    style: 0,
+                    procedure: bitcast<c_void*>(procedure),
+                    classExtra: 0,
+                    windowExtra: 0,
+                    instance: winGetModuleHandle(null),
+                    icon: null,
+                    cursor: null,
+                    background: null,
+                    menu: null,
+                    className: name.mutableSpan().pointer,
+                    smallIcon: null,
+                }]
+                return u16(winRegisterClass(cls.mutableSpan().pointer))
+            }
+        } else {
+            return 0
+        }
+    }
+
+    /// R8/R10: computes non-client chrome insets for `(style, exStyle)` at `scale96` via `AdjustWindowRectExForDpi`.
+    public static ChromeInsets frameInset(u32 style, as u32 exStyle, at i32 scale96) {
+        comptime if Target.os is .windows {
+            let d = u32(scale96 > 0 ? scale96 : baseScale96)
+            unsafe because "rect is a single-element mutable WinRect for AdjustWindowRectExForDpi" {
+                var rect = [WinRect { left: 0, top: 0, right: 0, bottom: 0 }]
+                let ok = winAdjustWindowRectExForDpi(rect.mutableSpan().pointer, style, 0, exStyle, d)
+                return ChromeInsets {} if ok == 0
+                return ChromeInsets {
+                    left: -rect[0].left,
+                    top: -rect[0].top,
+                    right: rect[0].right,
+                    bottom: rect[0].bottom,
+                }
+            }
+        } else {
+            return ChromeInsets {}
+        }
+    }
+
+    /// R8/R10: computes the outer window pixel size for a client area of `(width, height)` pixels at `scale96`.
+    public static PixelSize outerSizeForClient(i32 width, by i32 height, for u32 style, as u32 exStyle, at i32 scale96) {
+        let chrome = Win32Window.frameInset(style, as: exStyle, at: scale96)
+        return PixelSize { width: width + chrome.totalWidth(), height: height + chrome.totalHeight() }
+    }
+
+    /// R8: creates a hidden `WS_OVERLAPPEDWINDOW`, queries `GetDpiForWindow`, and resizes it via
+    /// `AdjustWindowRectExForDpi` + `SetWindowPos` so its client area matches `(width, height)` logical points.
+    public static i64 createHidden(string appId, as string title, at f64 width, by f64 height, u32 style = wsOverlappedWindow, u32 exStyle = 0) uses alloc {
+        comptime if Target.os is .windows {
+            var name = wideText(Win32Window.className(appId))
+            var caption = wideText(title)
+            unsafe because "name and caption stay alive across CreateWindowExW; handle returned as i64" {
+                let instance = winGetModuleHandle(null)
+                let initialW = WindowScale.pixelsFromPoints(width, by: 1.0)
+                let initialH = WindowScale.pixelsFromPoints(height, by: 1.0)
+                let handle = winCreateWindow(
+                    exStyle,
+                    name.mutableSpan().pointer,
+                    caption.mutableSpan().pointer,
+                    style,
+                    -2147483648,
+                    -2147483648,
+                    initialW > 0 ? initialW : 640,
+                    initialH > 0 ? initialH : 480,
+                    null,
+                    null,
+                    instance,
+                    null
+                ) ?? return 0
+                let raw = i32(winGetDpiForWindow(handle))
+                let scale96 = raw > 0 ? raw : baseScale96
+                let scale = WindowScale.factor(scale96)
+                let clientW = WindowScale.pixelsFromPoints(width, by: scale)
+                let clientH = WindowScale.pixelsFromPoints(height, by: scale)
+                let outer = Win32Window.outerSizeForClient(clientW, by: clientH, for: style, as: exStyle, at: scale96)
+                let _ = winSetWindowPos(handle, null, 0, 0, outer.width, outer.height, swpNoMove | swpNoZOrder | swpNoActivate)
+                return bitcast<i64>(handle)
+            }
+        } else {
+            return 0
+        }
+    }
+
+    /// Queries `GetDpiForWindow`, returning 96 when invalid or off Windows.
+    public static i32 scale96Of(i64 window) {
+        comptime if Target.os is .windows {
+            return baseScale96 if window == 0
+            unsafe because "window is a live HWND" {
+                let raw = i32(winGetDpiForWindow(bitcast<c_void*>(window)))
+                return raw > 0 ? raw : baseScale96
+            }
+        } else {
+            return baseScale96
+        }
+    }
+
+    /// R10: queries a system metric at `scale96` via `GetSystemMetricsForDpi` (never bare `GetSystemMetrics`).
+    public static i32 systemValue(i32 index, at i32 scale96) {
+        comptime if Target.os is .windows {
+            let d = u32(scale96 > 0 ? scale96 : baseScale96)
+            unsafe because "GetSystemMetricsForDpi is pure Win32 query" {
+                return winGetSystemMetricsForDpi(index, d)
+            }
+        } else {
+            return 0
+        }
+    }
+
+    /// Shows `window` (R8/R15: called after the first `present` or after the 250 ms fallback deadline).
+    public static void show(i64 window, bool activate = true) {
+        comptime if Target.os is .windows {
+            return if window == 0
+            unsafe because "window is a live HWND" {
+                let _ = winShowWindow(bitcast<c_void*>(window), activate ? swShow : swShowNoActivate)
+            }
+        }
+    }
+
+    /// Hides `window`.
+    public static void hide(i64 window) {
+        comptime if Target.os is .windows {
+            return if window == 0
+            unsafe because "window is a live HWND" {
+                let _ = winShowWindow(bitcast<c_void*>(window), swHide)
+            }
+        }
+    }
+
+    /// Destroys `window`.
+    public static void destroy(i64 window) {
+        comptime if Target.os is .windows {
+            return if window == 0
+            unsafe because "window is a live HWND" {
+                let _ = winDestroyWindow(bitcast<c_void*>(window))
+            }
+        }
+    }
+
+    /// Sets the window title bar text.
+    public static void setTitle(i64 window, as string title) uses alloc {
+        comptime if Target.os is .windows {
+            return if window == 0
+            var caption = wideText(title)
+            unsafe because "window is a live HWND and caption stays alive during SetWindowTextW" {
+                let _ = winSetWindowText(bitcast<c_void*>(window), caption.mutableSpan().pointer)
+            }
+        }
+    }
+
+    /// Sets always-on-top state (`HWND_TOPMOST` / `HWND_NOTOPMOST`).
+    public static void setTopWindow(i64 window, bool on) {
+        comptime if Target.os is .windows {
+            return if window == 0
+            unsafe because "window is a live HWND; HWND_TOPMOST/HWND_NOTOPMOST are sentinel handles" {
+                let after = bitcast<c_void*>(on ? insertTopMost : insertNoTopMost)
+                let _ = winSetWindowPos(bitcast<c_void*>(window), after, 0, 0, 0, 0, swpNoMove | swpNoSize | swpNoActivate)
+            }
+        }
+    }
+
+    /// Sets whole-window opacity in `[0.0, 1.0]` via `WS_EX_LAYERED` + `SetLayeredWindowAttributes`.
+    public static void setOpacity(i64 window, as f64 alpha) {
+        comptime if Target.os is .windows {
+            return if window == 0
+            var clamped = alpha
+            clamped = 0.0 if !(clamped - clamped == 0.0) || clamped < 0.0
+            clamped = 1.0 if clamped > 1.0
+            let level = i32(clamped * 255.0 + 0.5)
+            unsafe because "window is a live HWND" {
+                let w = bitcast<c_void*>(window)
+                let ex = u32(winGetWindowLong(w, indexExtendedStyle))
+                if (ex & wsExLayered) == 0 {
+                    let _ = winSetWindowLong(w, indexExtendedStyle, i32(ex | wsExLayered))
+                }
+                let _ = winSetLayeredWindowAttributes(w, 0, c_uchar(u8(level)), layeredAlphaFlag)
+            }
+        }
+    }
+
+    /// R10: applies Windows's suggested `RECT*` (`lParam` of `WM_DPICHANGED`) verbatim via `SetWindowPos`.
+    public static void applyTargetRect(i64 window, from i64 param) {
+        comptime if Target.os is .windows {
+            return if window == 0 || param == 0
+            unsafe because "param is the WinRect* provided by WM_DPICHANGED" {
+                let r = bitcast<WinRect*>(param).value
+                let _ = winSetWindowPos(
+                    bitcast<c_void*>(window),
+                    null,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    swpNoZOrder | swpNoActivate
+                )
+            }
+        }
+    }
+
+    /// R15: adds `SWP_NOCOPYBITS` to the `WINDOWPOS` pointed to by `WM_WINDOWPOSCHANGING`'s `lParam`.
+    public static void applyNoCopyBits(i64 param) {
+        comptime if Target.os is .windows {
+            return if param == 0
+            unsafe because "param is the WinWindowPos* provided by WM_WINDOWPOSCHANGING" {
+                let pos = bitcast<WinWindowPos*>(param)
+                pos.value.flags = WindowState.positionChangingFlags(pos.value.flags)
+            }
+        }
+    }
+
+    /// Applies `state`'s logical min/max constraints into `WM_GETMINMAXINFO`'s `MINMAXINFO*` (`param`).
+    public static void applyMinMaxInfo(i64 param, from WindowState state, for ChromeInsets chrome) {
+        comptime if Target.os is .windows {
+            return if param == 0
+            unsafe because "param is the WinMinMaxInfo* provided by WM_GETMINMAXINFO" {
+                let info = bitcast<WinMinMaxInfo*>(param)
+                let osBounds = TrackBounds {
+                    minWidth: info.value.minTrackSize.x,
+                    minHeight: info.value.minTrackSize.y,
+                    maxWidth: info.value.maxTrackSize.x,
+                    maxHeight: info.value.maxTrackSize.y,
+                }
+                let next = state.handleMinMax(osBounds, for: chrome)
+                info.value.minTrackSize = WinPoint { x: next.minWidth, y: next.minHeight }
+                info.value.maxTrackSize = WinPoint { x: next.maxWidth, y: next.maxHeight }
+            }
+        }
+    }
+
+    /// R10: writes the non-drifting scaled outer size into `WM_GETDPISCALEDSIZE`'s `SIZE*` (`param`).
+    public static bool applyScaledSize(i64 param, at u64 scaleParam, from WindowState state, for ChromeInsets chrome) {
+        comptime if Target.os is .windows {
+            return false if param == 0
+            let newScale96 = i32(scaleParam)
+            let next = state.handleScaledSize(newScale96, for: chrome)
+            unsafe because "param is the WinSize* provided by WM_GETDPISCALEDSIZE" {
+                let outSize = bitcast<WinSize*>(param)
+                outSize.value.cx = next.width
+                outSize.value.cy = next.height
+            }
+            return true
+        } else {
+            return false
+        }
+    }
+
+    /// R11: reads the client area in virtual-screen pixels (uses `GetWindowPlacement`'s normal rect when minimized or maximized).
+    public static PixelRect clientScreenRect(i64 window) {
+        comptime if Target.os is .windows {
+            return PixelRect {} if window == 0
+            unsafe because "window is a live HWND; local single-element arrays stay alive for Win32 calls" {
+                let w = bitcast<c_void*>(window)
+                let style = u32(winGetWindowLong(w, indexStyle))
+                let exStyle = u32(winGetWindowLong(w, indexExtendedStyle))
+                let scale96 = Win32Window.scale96Of(window)
+                let chrome = Win32Window.frameInset(style, as: exStyle, at: scale96)
+                let iconic = winIsIconic(w) != 0 || winIsZoomed(w) != 0
+                if iconic {
+                    var pl = [WinPlacement {
+                        length: 44,
+                        flags: 0,
+                        showCmd: 0,
+                        minPosition: WinPoint { x: 0, y: 0 },
+                        maxPosition: WinPoint { x: 0, y: 0 },
+                        normalPosition: WinRect { left: 0, top: 0, right: 0, bottom: 0 },
+                    }]
+                    if winGetWindowPlacement(w, pl.mutableSpan().pointer) != 0 {
+                        let nr = pl[0].normalPosition
+                        let outer = PixelRect { left: nr.left, top: nr.top, right: nr.right, bottom: nr.bottom }
+                        return chrome.clientOf(outer)
+                    }
+                }
+                var cr = [WinRect { left: 0, top: 0, right: 0, bottom: 0 }]
+                var origin = [WinPoint { x: 0, y: 0 }]
+                let _ = winGetClientRect(w, cr.mutableSpan().pointer)
+                let _ = winClientToScreen(w, origin.mutableSpan().pointer)
+                return PixelRect {
+                    left: origin[0].x,
+                    top: origin[0].y,
+                    right: origin[0].x + (cr[0].right - cr[0].left),
+                    bottom: origin[0].y + (cr[0].bottom - cr[0].top),
+                }
+            }
+        } else {
+            return PixelRect {}
+        }
+    }
+
+    /// R11: reads the window's client area in kit screen points (`screenFrame`).
+    public static PlatformRect readScreenFrame(i64 window) {
+        comptime if Target.os is .windows {
+            return PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } if window == 0
+            let client = Win32Window.clientScreenRect(window)
+            let winScale96 = Win32Window.scale96Of(window)
+            let mainScale96 = primaryMonitorScale96()
+            return WindowPlace.screenFrame(client, at: winScale96, by: mainScale96)
+        } else {
+            return PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        }
+    }
+
+    /// R11: moves and resizes `window` to match `frame` (client area in kit screen points), clamped to the target
+    /// monitor's `rcWork`.
+    public static void writeScreenFrame(i64 window, as PlatformRect frame) {
+        comptime if Target.os is .windows {
+            return if window == 0
+            unsafe because "window is a live HWND; monitor structs live on the stack for the Win32 calls" {
+                let w = bitcast<c_void*>(window)
+                let mainScale = WindowScale.factor(primaryMonitorScale96())
+                let x = WindowScale.signedPixelsFromPoints(frame.x, by: mainScale)
+                let y = WindowScale.signedPixelsFromPoints(frame.y, by: mainScale)
+                let monitor = winMonitorFromPoint(WinPoint { x: x, y: y }, u32(monitorDefaultToNearest))
+                var i32 targetScale96 = baseScale96
+                if let mon = monitor {
+                    targetScale96 = monitorScale96(bitcast<i64>(mon))
+                }
+                let targetScale = WindowScale.factor(targetScale96)
+                let clientW = WindowScale.pixelsFromPoints(frame.w, by: targetScale)
+                let clientH = WindowScale.pixelsFromPoints(frame.h, by: targetScale)
+                let style = u32(winGetWindowLong(w, indexStyle))
+                let exStyle = u32(winGetWindowLong(w, indexExtendedStyle))
+                let chrome = Win32Window.frameInset(style, as: exStyle, at: targetScale96)
+                var outer = chrome.outerOf(PixelRect { left: x, top: y, right: x + clientW, bottom: y + clientH })
+                if let mon = monitor {
+                    var info = [WinMonitorInfo {
+                        size: 40,
+                        monitor: WinRect { left: 0, top: 0, right: 0, bottom: 0 },
+                        work: WinRect { left: 0, top: 0, right: 0, bottom: 0 },
+                        flags: 0,
+                    }]
+                    if winGetMonitorInfo(mon, info.mutableSpan().pointer) != 0 {
+                        let wk = info[0].work
+                        outer = WindowPlace.keepInside(outer, for: PixelRect { left: wk.left, top: wk.top, right: wk.right, bottom: wk.bottom })
+                    }
+                }
+                let _ = winSetWindowPos(w, null, outer.left, outer.top, outer.width(), outer.height(), swpNoZOrder | swpNoActivate)
+            }
+        }
+    }
+}

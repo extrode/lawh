@@ -1,0 +1,302 @@
+// window.byn: Law W-b across every Windows scale (and custom scales), DPI state machine coalescing,
+// WM_SIZE minimized/0x0 guard, first-frame show-after-paint state machine, min/max track clamping,
+// WM_ERASEBKGND / WM_WINDOWPOSCHANGING / timer pace, and WindowPlace multi-monitor round-trips.
+
+import kit.platform
+
+test "Law W-b holds for every client pixel size 1..8192 across all Windows scales and custom scales" {
+    let scales = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 1.1, 3.5]
+    for s in scales {
+        var i32 px = 1
+        while px <= 8192 {
+            let logical = WindowScale.pointsFromPixels(px, by: s)
+            let back = WindowScale.pixelsFromPoints(logical, by: s)
+            assert back == px
+            px += 1
+        }
+    }
+    // Spec 022 R9 example: 1,001 px at 125% is 800.8 points, and rounds back to 1,001 px.
+    let pts = WindowScale.pointsFromPixels(1001, by: 1.25)
+    assert pts == 800.8
+    assert WindowScale.pixelsFromPoints(pts, by: 1.25) == 1001
+    assert WindowScale.keepsPixels(1001, at: 753, by: 1.25)
+    assert WindowScale.keepsPixels(1920, at: 1080, by: 1.5)
+    assert WindowScale.keepsPixels(3840, at: 2160, by: 2.0)
+}
+
+test "WindowState keeps surface pixels, logical size, and scale consistent at 100%, 125%, 150%, and 200%" {
+    let dpis = [96, 120, 144, 192]
+    let widths = [800, 1001, 1365, 2560]
+    let heights = [600, 753, 911, 1440]
+    var i64 i = 0
+    while i < dpis.length {
+        let d = dpis[i]
+        let w = widths[i]
+        let h = heights[i]
+        var st = WindowState.opened(w, by: h, at: d, from: 1.0)
+        let ev = st.takeInitialResize() ?? panic("expected initial resize")
+        assert ev.kind == .resize
+        assert !ev.rescale
+        assert ev.x == st.logicalWidth() && ev.y == st.logicalHeight()
+        let surface = st.frameSize()
+        assert surface.width == w && surface.height == h
+        let fromEvent = WindowScale.framePixels(ev.x, by: ev.y, at: st.scale())
+        assert fromEvent.width == w && fromEvent.height == h
+        // Pointer coordinates divide by the same scale.
+        let p = WindowScale.pointFromPixels(w, at: h, by: st.scale())
+        assert p.x == ev.x && p.y == ev.y
+        i += 1
+    }
+}
+
+test "WM_DPICHANGED coalesces inner WM_SIZE into a single resize rescale event" {
+    var st = WindowState.opened(800, by: 600, at: 96, from: 0.0)
+    let first = st.takeInitialResize() ?? panic("expected initial resize")
+    assert first.x == 800.0 && first.y == 600.0 && !first.rescale
+
+    // Simulate WM_DPICHANGED (96 -> 120, 125%): SetWindowPos fires WM_SIZE synchronously inside it.
+    st.beginScaleChange(120)
+    let inner = st.handleSize(sizeRestored, at: 1000, by: 750)
+    assert inner.handled && inner.event is null && !inner.switchTurn
+    // Even if a second WM_SIZE arrives during SetWindowPos, it stays coalesced.
+    let inner2 = st.handleSize(sizeRestored, at: 1001, by: 751)
+    assert inner2.handled && inner2.event is null && !inner2.switchTurn
+
+    let done = st.finishScaleChange()
+    assert done.handled && done.switchTurn
+    let ev = done.event ?? panic("expected single resize rescale event")
+    assert ev.kind == .resize
+    assert ev.rescale
+    assert ev.x == WindowScale.pointsFromPixels(1001, by: 1.25)
+    assert ev.y == WindowScale.pointsFromPixels(751, by: 1.25)
+    assert st.frameSize().width == 1001 && st.frameSize().height == 751
+
+    // A trailing duplicate WM_SIZE with the same pixels produces no second event.
+    let dup = st.handleSize(sizeRestored, at: 1001, by: 751)
+    assert dup.handled && dup.event is null && !dup.switchTurn
+}
+
+test "WM_DPICHANGED with unchanged pixel size still emits one resize rescale event" {
+    var st = WindowState.opened(1200, by: 900, at: 96, from: 0.0)
+    let _ = st.takeInitialResize()
+
+    // No WM_SIZE arrived between beginScaleChange and finishScaleChange (e.g. same pixel rect at 150%).
+    st.beginScaleChange(144)
+    let done = st.finishScaleChange()
+    assert done.handled && done.switchTurn
+    let ev = done.event ?? panic("expected resize rescale")
+    assert ev.kind == .resize && ev.rescale
+    assert ev.x == 800.0 && ev.y == 600.0
+    assert st.frameSize().width == 1200 && st.frameSize().height == 900
+
+    // Convenience helper unpacking HIWORD(wParam) for 200% (192 DPI).
+    let wParam = (u64(192) << 16) | u64(192)
+    let next = st.handleScaleChange(wParam, at: 1600, by: 1200)
+    let ev2 = next.event ?? panic("expected resize rescale at 200%")
+    assert ev2.kind == .resize && ev2.rescale
+    assert ev2.x == 800.0 && ev2.y == 600.0
+    assert st.scale() == 2.0
+    assert st.frameSize().width == 1600 && st.frameSize().height == 1200
+}
+
+test "WM_SIZE guards against minimized and 0x0 sizes and defers rescale until restore" {
+    var st = WindowState.opened(1000, by: 750, at: 120, from: 0.0)
+    let _ = st.takeInitialResize()
+
+    // Minimizing sends SIZE_MINIMIZED with 0x0: emits nothing, keeps previous non-zero size.
+    let minOut = st.handleSize(sizeMinimized, at: 0, by: 0)
+    assert minOut.handled && minOut.event is null && !minOut.switchTurn
+    assert st.isMinimized()
+    assert st.clientWidth == 1000 && st.clientHeight == 750
+    assert st.frameSize().width == 1000 && st.frameSize().height == 750
+
+    // Zero width or height on SIZE_RESTORED is also ignored.
+    let zeroOut = st.handleSize(sizeRestored, at: 0, by: 750)
+    assert zeroOut.handled && zeroOut.event is null && !zeroOut.switchTurn
+    assert st.clientWidth == 1000 && st.clientHeight == 750
+
+    // Restoring to the exact same size with no pending rescale emits nothing.
+    let sameRestore = st.handleSize(sizeRestored, at: 1000, by: 750)
+    assert sameRestore.handled && sameRestore.event is null && !sameRestore.switchTurn
+    assert !st.isMinimized()
+
+    // Minimize again, receive WM_DPICHANGED (to 192 DPI) while minimized, then restore: emits resize rescale once.
+    let _ = st.handleSize(sizeMinimized, at: 0, by: 0)
+    st.beginScaleChange(192)
+    let whileMin = st.finishScaleChange()
+    assert whileMin.handled && whileMin.event is null && !whileMin.switchTurn
+    assert st.pendingRescale
+
+    let restored = st.handleSize(sizeRestored, at: 1600, by: 1200)
+    assert restored.handled && restored.switchTurn
+    let ev = restored.event ?? panic("expected deferred resize rescale on restore")
+    assert ev.kind == .resize && ev.rescale
+    assert ev.x == 800.0 && ev.y == 600.0
+    assert !st.isMinimized() && !st.pendingRescale
+
+    // Maximizing sets maximized and emits resize.
+    let maxOut = st.handleSize(sizeMaximized, at: 3840, by: 2100)
+    assert maxOut.handled && maxOut.switchTurn && st.isMaximized()
+    let maxEv = maxOut.event ?? panic("expected maximize resize")
+    assert maxEv.kind == .resize && !maxEv.rescale && maxEv.x == 1920.0 && maxEv.y == 1050.0
+}
+
+test "first-frame show-after-paint stays hidden until first present or 250 ms fallback" {
+    // Path 1: shows right after the first present (zero blank flicker).
+    var st = WindowState.opened(800, by: 600, at: 96, from: 10.0)
+    assert !st.isVisible()
+    assert st.showDeadline() == 10.25
+    assert !st.needsShow(10.10)
+    assert !st.advanceShow(at: 10.10)
+    assert !st.isVisible()
+
+    // First present triggers ShowWindow once.
+    assert st.recordPresent()
+    assert st.isVisible() && st.presents == 1
+    // Subsequent presents and deadline ticks do not re-trigger ShowWindow.
+    assert !st.recordPresent()
+    assert st.presents == 2
+    assert !st.advanceShow(at: 11.0)
+
+    // Path 2: a window that never presents shows at the 250 ms deadline.
+    var slow = WindowState.opened(800, by: 600, at: 96, from: 5.0)
+    assert !slow.advanceShow(at: 5.249)
+    assert !slow.isVisible()
+    assert slow.needsShow(5.25)
+    assert slow.advanceShow(at: 5.25)
+    assert slow.isVisible()
+    assert !slow.advanceShow(at: 6.0)
+    assert !slow.recordPresent()
+
+    // Path 3: keepHidden windows (off-screen/headless) never auto-show.
+    var hidden = WindowState.opened(800, by: 600, at: 96, from: 0.0, keepHidden: true)
+    assert !hidden.recordPresent()
+    assert !hidden.advanceShow(at: 10.0)
+    assert !hidden.isVisible()
+}
+
+test "WM_GETMINMAXINFO clamps outer tracking sizes across scales with chrome insets" {
+    var st = WindowState.opened(800, by: 600, at: 144, from: 0.0)
+    st.setLimits(WindowLimits { minWidth: 320.0, minHeight: 240.0, maxWidth: 1000.0, maxHeight: 700.0 })
+    // Typical 150% chrome: 12 px left/right/bottom, 48 px top (title bar).
+    let chrome = ChromeInsets { left: 12, top: 48, right: 12, bottom: 12 }
+    let osDefault = TrackBounds { minWidth: 136, minHeight: 39, maxWidth: 4000, maxHeight: 3000 }
+    let clamped = st.handleMinMax(osDefault, for: chrome)
+    // 320 * 1.5 + 24 = 504; 240 * 1.5 + 60 = 420.
+    assert clamped.minWidth == 504
+    assert clamped.minHeight == 420
+    // 1000 * 1.5 + 24 = 1524; 700 * 1.5 + 60 = 1110.
+    assert clamped.maxWidth == 1524
+    assert clamped.maxHeight == 1110
+
+    // OS minimum is never lowered when logical minimum + chrome is smaller or unconstrained.
+    let tallOs = TrackBounds { minWidth: 136, minHeight: 90, maxWidth: 4000, maxHeight: 3000 }
+    st.setLimits(WindowLimits { minWidth: 40.0, minHeight: 10.0, maxWidth: 0.0, maxHeight: 0.0 })
+    let respected = st.handleMinMax(tallOs, for: chrome)
+    // 40 * 1.5 + 24 = 84 < 136; 10 * 1.5 + 60 = 75 < 90 -> OS minimum wins.
+    assert respected.minWidth == 136 && respected.minHeight == 90
+    assert respected.maxWidth == 4000 && respected.maxHeight == 3000
+
+    st.setLimits(WindowLimits {})
+    let unconstrained = st.handleMinMax(osDefault, for: chrome)
+    assert unconstrained.minWidth == 136 && unconstrained.minHeight == 39
+    assert unconstrained.maxWidth == 4000 && unconstrained.maxHeight == 3000
+
+    // Contradictory limits (max < min) clamp max up to min.
+    st.setLimits(WindowLimits { minWidth: 500.0, minHeight: 400.0, maxWidth: 300.0, maxHeight: 200.0 })
+    let safe = st.handleMinMax(osDefault, for: chrome)
+    assert safe.minWidth == 774 && safe.maxWidth == 774
+    assert safe.minHeight == 660 && safe.maxHeight == 660
+
+    // Direct client pixel clamping at 125%.
+    let clientLimits = WindowLimits { minWidth: 200.0, minHeight: 100.0, maxWidth: 600.0, maxHeight: 400.0 }
+    let tooSmall = clientLimits.clampClient(PixelSize { width: 100, height: 50 }, at: 120)
+    assert tooSmall.width == 250 && tooSmall.height == 125
+    let tooBig = clientLimits.clampClient(PixelSize { width: 2000, height: 1500 }, at: 120)
+    assert tooBig.width == 750 && tooBig.height == 500
+}
+
+test "WM_ERASEBKGND, WM_WINDOWPOSCHANGING, WM_GETDPISCALEDSIZE, and timer pace follow R10 and R14-R16" {
+    let erase = WindowState.handleEraseBackground()
+    assert erase.handled && erase.result == 1 && erase.event is null && !erase.switchTurn
+
+    let flags = WindowState.positionChangingFlags(swpNoZOrder | swpNoActivate)
+    assert (flags & swpNoCopyBits) != 0
+    assert (flags & swpNoZOrder) != 0
+    assert (flags & swpNoActivate) != 0
+
+    // WM_GETDPISCALEDSIZE keeps logical points stable across 100% -> 150% -> 100%.
+    let st = WindowState.opened(800, by: 600, at: 96, from: 0.0)
+    let chrome150 = ChromeInsets { left: 12, top: 45, right: 12, bottom: 12 }
+    let at150 = st.handleScaledSize(144, for: chrome150)
+    assert at150.width == 1200 + 24 && at150.height == 900 + 57
+
+    // R16: USER_TIMER_MINIMUM is 10 ms.
+    assert WindowScale.clampTimerMillis(0) == 10
+    assert WindowScale.clampTimerMillis(4) == 10
+    assert WindowScale.clampTimerMillis(16) == 16
+    assert WindowScale.clampTimerMillis(3000000000) == 2147483647
+
+    // R8: class name format.
+    assert Win32Window.className("gallery") == "Lawh.gallery"
+    let unpacked = WindowScale.sizeFromBits((i64(750) << 16) | i64(1000))
+    assert unpacked.width == 1000 && unpacked.height == 750
+}
+
+test "WindowPlace round-trips screen frames across mixed-DPI monitors and clamps to work area" {
+    let monitors = [
+        // Left monitor at 125% (negative virtual-screen X).
+        MonitorInfo {
+            area: PixelRect { left: -1920, top: 0, right: 0, bottom: 1080 },
+            work: PixelRect { left: -1920, top: 0, right: 0, bottom: 1030 },
+            scale96: 120,
+            primary: false,
+        },
+        // Primary monitor at 100%.
+        MonitorInfo {
+            area: PixelRect { left: 0, top: 0, right: 1920, bottom: 1080 },
+            work: PixelRect { left: 0, top: 0, right: 1920, bottom: 1040 },
+            scale96: 96,
+            primary: true,
+        },
+        // Right monitor at 150%.
+        MonitorInfo {
+            area: PixelRect { left: 1920, top: 0, right: 5760, bottom: 2160 },
+            work: PixelRect { left: 1920, top: 0, right: 5760, bottom: 2100 },
+            scale96: 144,
+            primary: false,
+        },
+    ]
+    let chrome = ChromeInsets { left: 8, top: 32, right: 8, bottom: 8 }
+    let primaryDpi = WindowPlace.mainScale96(monitors.span)
+    assert primaryDpi == 96
+
+    // Round-trip on primary (100%).
+    let c1 = PixelRect { left: 120, top: 100, right: 920, bottom: 700 }
+    let f1 = WindowPlace.screenFrame(c1, at: 96, by: primaryDpi)
+    let r1 = chrome.clientOf(WindowPlace.placeOuter(f1, at: monitors.span, for: chrome))
+    assert r1.left == c1.left && r1.top == c1.top && r1.right == c1.right && r1.bottom == c1.bottom
+
+    // Round-trip on left monitor (125%, negative coordinates).
+    let c2 = PixelRect { left: -1500, top: 80, right: -499, bottom: 833 }
+    let f2 = WindowPlace.screenFrame(c2, at: 120, by: primaryDpi)
+    let r2 = chrome.clientOf(WindowPlace.placeOuter(f2, at: monitors.span, for: chrome))
+    assert r2.left == c2.left && r2.top == c2.top && r2.right == c2.right && r2.bottom == c2.bottom
+
+    // Round-trip on right monitor (150%).
+    let c3 = PixelRect { left: 2200, top: 140, right: 3400, bottom: 1040 }
+    let f3 = WindowPlace.screenFrame(c3, at: 144, by: primaryDpi)
+    let r3 = chrome.clientOf(WindowPlace.placeOuter(f3, at: monitors.span, for: chrome))
+    assert r3.left == c3.left && r3.top == c3.top && r3.right == c3.right && r3.bottom == c3.bottom
+
+    // Off-screen frame is clamped inside the nearest monitor's work area.
+    let far = PlatformRect { x: 9000.0, y: 5000.0, w: 600.0, h: 400.0 }
+    let kept = WindowPlace.placeOuter(far, at: monitors.span, for: chrome)
+    assert kept.right <= 5760 && kept.bottom <= 2100 && kept.left >= 1920 && kept.top >= 0
+
+    // Minimized or maximized uses normalOuter.
+    let normalOuter = chrome.outerOf(c1)
+    let iconic = PixelRect { left: -32000, top: -32000, right: -32000, bottom: -32000 }
+    let eff = WindowPlace.activeClient(iconic, from: normalOuter, by: chrome, useNormal: true)
+    assert eff.left == c1.left && eff.top == c1.top && eff.right == c1.right && eff.bottom == c1.bottom
+}
