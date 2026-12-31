@@ -1,0 +1,190 @@
+// kit.platform.windows's COM both ways (spec 022). An interface pointer points at a block whose first word is the address
+// of a table of functions, so a `@cLayout` struct with function fields is that table.
+//
+// An object of ours is one block of C's memory: a `ComHead`, its `ComPart`s in a row (one per interface), then their ids
+// in the same order. A part is what C holds: its table, then the block's address, so `this` finds its block at +8 with
+// no arithmetic. Counts are plain numbers: every object lives on the UI thread (R4, R45). Only libc is called here, so
+// the tests run on every OS.
+
+/// guiddef.h `GUID`.
+@cLayout
+struct Guid {
+    u32   a
+    u16   b
+    u16   c
+    u8[8] d
+
+    static bool same(Guid x, as Guid y) {
+        return false if x.a != y.a || x.b != y.b || x.c != y.c
+        for i in 0..8 {
+            return false if x.d[i] != y.d[i]
+        }
+        return true
+    }
+
+    /// unknwn.h `IID_IUnknown`.
+    static Guid unknown() => Guid { a: 0, b: 0, c: 0, d: [0xC0, 0, 0, 0, 0, 0, 0, 0x46] }
+}
+
+/// unknwn.h `IUnknownVtbl`: what every table starts with.
+@cLayout
+struct UnknownTable {
+    (c_void*, Guid*, i64*) -> i32 query
+    (c_void*) -> u32              addRef
+    (c_void*) -> u32              release
+}
+
+/// One interface of an object of ours: the address of its table, and of the object's block.
+@cLayout
+struct ComPart {
+    i64 table
+    i64 block
+}
+
+/// The start of an object's block. `key` and `window` are its maker's: what it stands for, and its window's block.
+@cLayout
+struct ComHead {
+    i64 count
+    i64 key
+    i64 window
+    i64 parts
+}
+
+/// The bytes of a `ComHead`, a `ComPart` and a `Guid`.
+const i64 comHeadSize = 32
+const i64 comPartSize = 16
+const i64 guidSize = 16
+
+/// winerror.h `E_NOINTERFACE`, the bits of 0x80004002.
+const i32 noInterface = -2147467262
+
+extern c {
+    @cName("calloc") c_void*? comAlloc(c_size count, c_size size)
+    @cName("free") void comFree(c_void* block)
+}
+
+/// A new object, counted once, with one part per id of `ids` whose table's address is at the same place in `tables`.
+/// Gives the first part, which also answers for IUnknown. `comQuery`, `comAddRef` and `comRelease` start every table.
+i64 comObject(ReadOnlySpan<Guid> ids, by ReadOnlySpan<i64> tables, for i64 key, at i64 window) {
+    unsafe because "the block has room for the head and for one part and one id per item" {
+        let made = comAlloc(c_size(1), c_size(u64(comHeadSize + ids.length * (comPartSize + guidSize)))) ?? panic("kit.platform.windows: out of memory")
+        let block = bitcast<i64>(made)
+        bitcast<ComHead*>(block).value = ComHead { count: 1, key: key, window: window, parts: ids.length }
+        for i in 0..ids.length {
+            bitcast<ComPart*>(comPartOf(block, at: i)).value = ComPart { table: tables[i], block: block }
+            bitcast<Guid*>(comPartOf(block, at: ids.length) + i * guidSize).value = ids[i]
+        }
+        return comPartOf(block, at: 0)
+    }
+}
+
+i64 comPartOf(i64 block, at i64 index) => block + comHeadSize + index * comPartSize
+
+/// The block of the object the part at `self` belongs to.
+i64 comBlock(i64 self) {
+    unsafe because "self is a live part of an object of ours" {
+        return bitcast<ComPart*>(self).value.block
+    }
+}
+
+@exportC("lawh_com_query")
+i32 comQuery(c_void* self, Guid* id, i64* into) {
+    unsafe because "self is a live part; id is one GUID and into one pointer, as QueryInterface has them" {
+        let block = comBlock(bitcast<i64>(self))
+        let head = bitcast<ComHead*>(block)
+        let asked = id.value
+        into.value = 0
+        var i64 found = Guid.same(asked, as: Guid.unknown()) ? 0 : -1
+        for i in 0..head.value.parts {
+            found = i if found < 0 && Guid.same(asked, as: bitcast<Guid*>(comPartOf(block, at: head.value.parts) + i * guidSize).value)
+        }
+        return noInterface if found < 0
+        head.value.count += 1
+        into.value = comPartOf(block, at: found)
+        return 0
+    }
+}
+
+@exportC("lawh_com_add_ref")
+u32 comAddRef(c_void* self) {
+    unsafe because "self is a live part of an object of ours" {
+        let head = bitcast<ComHead*>(comBlock(bitcast<i64>(self)))
+        head.value.count += 1
+        return u32(head.value.count)
+    }
+}
+
+@exportC("lawh_com_release")
+u32 comRelease(c_void* self) {
+    unsafe because "self is a live part of an object of ours, freed with its last count" {
+        let block = comBlock(bitcast<i64>(self))
+        let head = bitcast<ComHead*>(block)
+        head.value.count -= 1
+        let left = head.value.count
+        comFree(bitcast<c_void*>(block)) if left == 0
+        return u32(left)
+    }
+}
+
+/// The interface `id` of `object`, anyone's live interface pointer, holding a count of it; 0 when it has none.
+i64 query(i64 object, for Guid id) uses alloc {
+    var ids = [id]
+    var made = [i64(0)]
+    unsafe because "object is a live interface pointer; ids and made hold one item each" {
+        let table = bitcast<UnknownTable*>(bitcast<i64*>(object).value)
+        let result = table.value.query(bitcast<c_void*>(object), ids.mutableSpan().pointer, made.mutableSpan().pointer)
+        return result < 0 ? 0 : made[0]
+    }
+}
+
+/// Gives up one count of `object`, anyone's interface pointer; 0 is none.
+void drop(i64 object) {
+    return if object == 0
+    unsafe because "object is a live interface pointer the caller holds a count of" {
+        let table = bitcast<UnknownTable*>(bitcast<i64*>(object).value)
+        let _ = table.value.release(bitcast<c_void*>(object))
+    }
+}
+
+/// A `BSTR` (wtypes.h), COM's own string, by its address: 0 is the empty one. Whoever is given it frees it.
+struct Bstr {
+    static i64 make(string text) uses alloc {
+        comptime if Target.os is .windows {
+            var units = wide(text)
+            unsafe because "units holds the text; oleaut32 copies it" {
+                let made = allocBstr(units.mutableSpan().pointer, u32(units.length - 1)) ?? panic("kit.platform.windows: out of memory")
+                return bitcast<i64>(made)
+            }
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    static void free(i64 text) {
+        comptime if Target.os is .windows {
+            return if text == 0
+            unsafe because "text is a BSTR the caller owns" {
+                releaseBstr(bitcast<c_void*>(text))
+            }
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+}
+
+/// oaidl.h `VARIANT`: its type and its value's bits. `more` is the second word of the widest value (`BRECORD`).
+@cLayout
+struct Variant {
+    u16    kind
+    u16[3] reserved
+    i64    value
+    i64    more
+
+    static Variant of(u16 kind, as i64 value) => Variant { kind: kind, reserved: [0, 0, 0], value: value, more: 0 }
+
+    /// wtypes.h `VT_EMPTY`, `VT_I4`, `VT_BSTR`, `VT_BOOL`; true is `VARIANT_TRUE`, -1 in 16 bits.
+    static Variant none() => Variant.of(0, as: 0)
+    static Variant number(i32 n) => Variant.of(3, as: i64(n) & 0xFFFFFFFF)
+    static Variant text(string s) uses alloc => Variant.of(8, as: Bstr.make(s))
+    static Variant flag(bool on) => Variant.of(11, as: on ? 0xFFFF : 0)
+}

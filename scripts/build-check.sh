@@ -57,6 +57,9 @@ for target in linux-x64 windows-x64; do
   n=$((n + 1))
   spawn $n "tools/budget/main.byn --target $target" tools/budget/main.byn "$out/budget-$target" "$target"
 done
+# The gallery with the Windows host (spec 022 R56): kit.platform.native imports both hosts, so the macOS one must link too.
+n=$((n + 1))
+spawn $n "demo/gallery/main.byn --target windows-x64" demo/gallery/main.byn "$out/gallery-windows-x64" windows-x64
 wait
 status=0
 for ((i = 1; i <= n; i++)); do
