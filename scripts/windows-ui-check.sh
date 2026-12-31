@@ -126,7 +126,7 @@ Start-ScheduledTask -TaskName '$task_name'
 EOF
 
   remote_active=1
-  ssh -q "$host" "cmd /c \"if exist $remote_dir rmdir /s /q $remote_dir & mkdir $remote_dir & mkdir $remote_dir\\out\""
+  ssh -q "$host" "powershell -NoProfile -Command \"if (Test-Path '$remote_dir') { Remove-Item -Recurse -Force '$remote_dir' }; New-Item -ItemType Directory -Force -Path '$remote_dir\\out' | Out-Null\""
   scp -q "${files[@]}" "$dir/run-ui.cmd" "$dir/launch-ui.ps1" "$host:$remote_scp_dir/"
   if [[ ${stage_locales:-0} == 1 ]]; then
     scp -q -r "src/demos/gallery/locales" "$host:$remote_scp_dir/locales"
@@ -181,6 +181,7 @@ if [[ -n "$single_entry" || -n "$single_exe" ]]; then
     echo "@echo off"
     echo "setlocal"
     echo "cd /d $remote_dir"
+    echo "if not exist \"$remote_dir\\out\" mkdir \"$remote_dir\\out\""
     echo "set LAWH_DAMAGE_CHECK=1"
     echo "set LAWH_SCALE=$single_scale"
     [[ $offscreen == 1 ]] && echo "set LAWH_OFFSCREEN=1"
@@ -249,6 +250,7 @@ run_cmd="$dir/run-ui.unix.cmd"
   echo "@echo off"
   echo "setlocal EnableDelayedExpansion"
   echo "cd /d $remote_dir"
+  echo "if not exist \"$remote_dir\\out\" mkdir \"$remote_dir\\out\""
   echo "set LAWH_DAMAGE_CHECK=1"
   [[ $offscreen == 1 ]] && echo "set LAWH_OFFSCREEN=1"
   echo "set FAIL=0"
