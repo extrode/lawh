@@ -149,8 +149,7 @@ EOF
   fi
 
   rm -rf "$results"
-  mkdir -p "$results"
-  scp -q -r "$host:$remote_scp_dir/out/." "$results/" 2>/dev/null || true
+  scp -q -r "$host:$remote_scp_dir/out" "$results" || mkdir -p "$results"
   scp -q "$host:$remote_scp_dir/done.txt" "$results/done.txt" 2>/dev/null || true
 
   local rc
