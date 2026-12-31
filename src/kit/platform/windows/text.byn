@@ -1,0 +1,851 @@
+// kit.platform.windows's DirectWrite text shaping and drawing (spec 022 R18, R19, R21, R22).
+//
+// Shapes one directional run via `IDWriteFactory2`, `IDWriteFontFallback::MapCharacters`,
+// `IDWriteTextAnalyzer::AnalyzeScript`, `GetGlyphs` (doubling the buffer on `ERROR_INSUFFICIENT_BUFFER`) and
+// `GetGlyphPlacements` (never the GDI-compatible one: R19 / W-c). Draws via `IDWriteFactory2::TranslateColorGlyphRun`
+// (falling back to plain `DrawGlyphRun` on `DWRITE_E_NOCOLOR`) with grayscale text antialiasing (R21).
+
+import kit.platform
+
+/// winerror.h `HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)` (0x8007007A).
+const i32 hrInsufficientBuffer = -2147024774
+/// dwrite_2.h `DWRITE_E_NOCOLOR` (0x8898500C).
+const i32 hrNoColor = -2003283956
+/// dcommon.h `DWRITE_MEASURING_MODE_NATURAL`.
+const i32 dwriteMeasuringNatural = 0
+/// d2d1.h `D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE`.
+const i32 d2dTextAntialiasGrayscale = 2
+/// dwrite_2.h sentinel `paletteIndex` meaning the foreground brush should be used.
+const u16 dwriteNoPaletteIndex = 0xFFFF
+/// Byte size of `ScriptRunEntry`.
+const i64 scriptRunEntrySize = 16
+/// Byte sizes of `AnalysisSourceTable` (8 pointers) and `AnalysisSinkTable` (7 pointers).
+const i64 analysisSourceTableSize = 64
+const i64 analysisSinkTableSize = 56
+/// Maximum glyph buffer capacity for one part to prevent runaway growth on a corrupt font.
+const i64 maxGlyphRoom = 1048576
+
+/// dwrite.h `DWRITE_SCRIPT_ANALYSIS` (8 bytes).
+@cLayout
+struct ScriptAnalysis {
+    u16 script
+    u32 shapes
+}
+
+/// dwrite.h `DWRITE_GLYPH_OFFSET` (8 bytes).
+@cLayout
+struct GlyphOffset {
+    c_float along
+    c_float up
+}
+
+/// dwrite.h `DWRITE_GLYPH_RUN` (48 bytes on x64).
+@cLayout
+struct GlyphRun {
+    c_void*      fontFace
+    c_float      fontEmSize
+    u32          glyphCount
+    u16*         glyphIndices
+    c_float*     glyphAdvances
+    GlyphOffset* glyphOffsets
+    i32          isSideways
+    u32          bidiLevel
+}
+
+/// d2d1.h `D2D1_COLOR_F` / dwrite_2.h `DWRITE_COLOR_F` (16 bytes).
+@cLayout
+struct D2dColor {
+    c_float r
+    c_float g
+    c_float b
+    c_float a
+}
+
+/// dcommon.h `D2D_POINT_2F` (8 bytes).
+@cLayout
+struct D2dPoint {
+    c_float x
+    c_float y
+}
+
+/// dwrite_2.h `DWRITE_COLOR_GLYPH_RUN` (88 bytes on x64).
+@cLayout
+struct ColorGlyphRun {
+    GlyphRun glyphRun
+    i64      glyphRunDescription
+    c_float  baselineOriginX
+    c_float  baselineOriginY
+    D2dColor runColor
+    u16      paletteIndex
+}
+
+/// dwrite_2.h `IDWriteFactory2Vtbl` (slots 0..28).
+@cLayout
+struct WriteFactoryTable {
+    UnknownTable unknown
+    (c_void*, i64*, i32) -> i32 systemFonts
+    i64[17] skipTo21
+    (c_void*, i64*) -> i32 textAnalyzer
+    i64[4] skipTo26
+    (c_void*, i64*) -> i32 systemFallback
+    i64 skipBuilder
+    (c_void*, c_float, c_float, GlyphRun*, c_void*?, i32, c_void*?, u32, i64*) -> i32 translateColorRun
+}
+
+/// dwrite_2.h `IDWriteFontFallbackVtbl` (slots 0..3).
+@cLayout
+struct FontFallbackTable {
+    UnknownTable unknown
+    (c_void*, c_void*, u32, u32, c_void*, u16*, i32, i32, i32, u32*, i64*, c_float*) -> i32 mapCharacters
+}
+
+/// dwrite.h `IDWriteTextAnalyzerVtbl` (slots 0..8; slot 9 `GetGdiCompatibleGlyphPlacements` is intentionally omitted: R19).
+@cLayout
+struct TextAnalyzerTable {
+    UnknownTable unknown
+    (c_void*, c_void*, u32, u32, c_void*) -> i32 analyzeScript
+    i64[3] skipTo7
+    (
+        c_void*,
+        u16*,
+        u32,
+        c_void*,
+        i32,
+        i32,
+        ScriptAnalysis*,
+        u16*,
+        c_void*?,
+        c_void*?,
+        c_void*?,
+        u32,
+        u32,
+        u16*,
+        u16*,
+        u16*,
+        u16*,
+        u32*
+    ) -> i32 getGlyphs
+    (
+        c_void*,
+        u16*,
+        u16*,
+        u16*,
+        u32,
+        u16*,
+        u16*,
+        u32,
+        c_void*,
+        c_float,
+        i32,
+        i32,
+        ScriptAnalysis*,
+        u16*,
+        c_void*?,
+        c_void*?,
+        u32,
+        c_float*,
+        GlyphOffset*
+    ) -> i32 getPlacements
+}
+
+/// dwrite_2.h `IDWriteColorGlyphRunEnumeratorVtbl` (slots 0..4).
+@cLayout
+struct ColorEnumeratorTable {
+    UnknownTable unknown
+    (c_void*, i32*) -> i32 moveNext
+    (c_void*, i64*) -> i32 currentRun
+}
+
+/// d2d1.h `ID2D1RenderTargetVtbl` (slots used for text drawing: 8, 29, 34).
+@cLayout
+struct RenderTargetTextTable {
+    i64[8] skipTo8
+    (c_void*, D2dColor*, c_void*?, i64*) -> i32 createSolidBrush
+    i64[20] skipTo29
+    (c_void*, D2dPoint, GlyphRun*, c_void*, i32) -> void drawGlyphRun
+    i64[4] skipTo34
+    (c_void*, i32) -> void setTextAntialiasMode
+}
+
+/// dwrite.h `IDWriteTextAnalysisSourceVtbl` (slots 0..7).
+@cLayout
+struct AnalysisSourceTable {
+    UnknownTable unknown
+    (c_void*, u32, i64*, u32*) -> i32 textAt
+    (c_void*, u32, i64*, u32*) -> i32 textBefore
+    (c_void*) -> i32                  direction
+    (c_void*, u32, u32*, i64*) -> i32 localeName
+    (c_void*, u32, u32*, i64*) -> i32 numberSubstitution
+}
+
+/// dwrite.h `IDWriteTextAnalysisSinkVtbl` (slots 0..6).
+@cLayout
+struct AnalysisSinkTable {
+    UnknownTable unknown
+    (c_void*, u32, u32, ScriptAnalysis*) -> i32  setScript
+    (c_void*, u32, u32, c_void*) -> i32          setBreaks
+    (c_void*, u32, u32, c_uchar, c_uchar) -> i32 setBidi
+    (c_void*, u32, u32, c_void*?) -> i32         setNumbers
+}
+
+/// State attached via `ComHead.key` to an `IDWriteTextAnalysisSource` object.
+@cLayout
+struct AnalysisSourceState {
+    i64 text
+    i64 locale
+    u32 length
+    i32 rtl
+}
+
+/// One script run stored in `AnalysisSinkState.runs` (16 bytes).
+@cLayout
+struct ScriptRunEntry {
+    u32 start
+    u32 length
+    u16 script
+    u16 pad
+    u32 shapes
+}
+
+/// State attached via `ComHead.key` to an `IDWriteTextAnalysisSink` object.
+@cLayout
+struct AnalysisSinkState {
+    i64 runs
+    i64 count
+    i64 capacity
+}
+
+/// dwrite.h `IID_IDWriteTextAnalysisSource`.
+Guid analysisSourceId() => Guid { a: 0x688e1a58, b: 0x5094, c: 0x47c8, d: [0xad, 0xc8, 0xfb, 0xce, 0xa6, 0x0a, 0xe9, 0x2b] }
+
+/// dwrite.h `IID_IDWriteTextAnalysisSink`.
+Guid analysisSinkId() => Guid { a: 0x5810cd44, b: 0x0ca0, c: 0x4701, d: [0xb3, 0xfa, 0xbe, 0xc5, 0x18, 0x2a, 0xe4, 0xf6] }
+
+@exportC("lawh_dwrite_text_at")
+i32 dwriteTextAt(c_void* self, u32 at, i64* text, u32* length) {
+    unsafe because "self is a live AnalysisSource COM part; its state and text buffer outlive the call" {
+        let statePtr = bitcast<ComHead*>(comBlock(bitcast<i64>(self))).value.key
+        let s = bitcast<AnalysisSourceState*>(statePtr).value
+        text.value = at < s.length ? s.text + i64(at) * 2 : 0
+        length.value = at < s.length ? s.length - at : 0
+    }
+    return 0
+}
+
+@exportC("lawh_dwrite_text_before")
+i32 dwriteTextBefore(c_void* self, u32 at, i64* text, u32* length) {
+    unsafe because "self is a live AnalysisSource COM part; its state and text buffer outlive the call" {
+        let statePtr = bitcast<ComHead*>(comBlock(bitcast<i64>(self))).value.key
+        let s = bitcast<AnalysisSourceState*>(statePtr).value
+        let inside = at > 0 && at <= s.length
+        text.value = inside ? s.text : 0
+        length.value = inside ? at : 0
+    }
+    return 0
+}
+
+@exportC("lawh_dwrite_direction")
+i32 dwriteDirection(c_void* self) {
+    unsafe because "self is a live AnalysisSource COM part" {
+        let statePtr = bitcast<ComHead*>(comBlock(bitcast<i64>(self))).value.key
+        return bitcast<AnalysisSourceState*>(statePtr).value.rtl
+    }
+}
+
+@exportC("lawh_dwrite_locale")
+i32 dwriteLocale(c_void* self, u32 at, u32* length, i64* locale) {
+    unsafe because "self is a live AnalysisSource COM part; its locale buffer outlives the call" {
+        let statePtr = bitcast<ComHead*>(comBlock(bitcast<i64>(self))).value.key
+        let s = bitcast<AnalysisSourceState*>(statePtr).value
+        locale.value = s.locale
+        length.value = at < s.length ? s.length - at : 0
+    }
+    return 0
+}
+
+@exportC("lawh_dwrite_numbers")
+i32 dwriteNumbers(c_void* self, u32 at, u32* length, i64* into) {
+    unsafe because "self is a live AnalysisSource COM part; digits always show as typed (R18)" {
+        let statePtr = bitcast<ComHead*>(comBlock(bitcast<i64>(self))).value.key
+        let s = bitcast<AnalysisSourceState*>(statePtr).value
+        into.value = 0
+        length.value = at < s.length ? s.length - at : 0
+    }
+    return 0
+}
+
+@exportC("lawh_dwrite_set_script")
+i32 dwriteSetScript(c_void* self, u32 at, u32 length, ScriptAnalysis* script) {
+    unsafe because "self is a live AnalysisSink COM part; runs is a C-owned array grown with comAlloc/comFree" {
+        let statePtr = bitcast<ComHead*>(comBlock(bitcast<i64>(self))).value.key
+        let state = bitcast<AnalysisSinkState*>(statePtr)
+        if state.value.count == state.value.capacity {
+            let nextCap = state.value.capacity == 0 ? 8 : state.value.capacity * 2
+            let grown = comAlloc(c_size(u64(nextCap)), c_size(u64(scriptRunEntrySize))) ?? panic("kit.platform.windows: out of memory")
+            let nextPtr = bitcast<i64>(grown)
+            if state.value.runs != 0 {
+                for i in 0..state.value.count {
+                    let src = bitcast<ScriptRunEntry*>(state.value.runs + i * scriptRunEntrySize)
+                    let dst = bitcast<ScriptRunEntry*>(nextPtr + i * scriptRunEntrySize)
+                    dst.value = src.value
+                }
+                comFree(bitcast<c_void*>(state.value.runs))
+            }
+            state.value.runs = nextPtr
+            state.value.capacity = nextCap
+        }
+        let slot = bitcast<ScriptRunEntry*>(state.value.runs + state.value.count * scriptRunEntrySize)
+        slot.value = ScriptRunEntry { start: at, length: length, script: script.value.script, pad: 0, shapes: script.value.shapes }
+        state.value.count += 1
+    }
+    return 0
+}
+
+@exportC("lawh_dwrite_set_breaks")
+i32 dwriteSetBreaks(c_void* self, u32 at, u32 length, c_void* breaks) => 0
+
+@exportC("lawh_dwrite_set_bidi")
+i32 dwriteSetBidi(c_void* self, u32 at, u32 length, c_uchar given, c_uchar resolved) => 0
+
+@exportC("lawh_dwrite_set_numbers")
+i32 dwriteSetNumbers(c_void* self, u32 at, u32 length, c_void*? numbers) => 0
+
+/// Encodes valid UTF-8 `bytes` into UTF-16 code units with a trailing zero, allocating no strings.
+List<u16> utf8ToWide(ReadOnlySpan<u8> bytes) uses alloc {
+    var units = List<u16>()
+    var i64 i = 0
+    while i < bytes.length {
+        let b0 = u32(bytes[i])
+        if b0 < 0x80 {
+            units.append(u16(b0))
+            i += 1
+        } else if b0 < 0xE0 && i + 1 < bytes.length {
+            let b1 = u32(bytes[i + 1])
+            units.append(u16(((b0 & 0x1F) << 6) | (b1 & 0x3F)))
+            i += 2
+        } else if b0 < 0xF0 && i + 2 < bytes.length {
+            let b1 = u32(bytes[i + 1])
+            let b2 = u32(bytes[i + 2])
+            units.append(u16(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)))
+            i += 3
+        } else if i + 3 < bytes.length {
+            let b1 = u32(bytes[i + 1])
+            let b2 = u32(bytes[i + 2])
+            let b3 = u32(bytes[i + 3])
+            let cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+            let v = cp - 0x10000
+            units.append(u16(0xD800 + (v >> 10)))
+            units.append(u16(0xDC00 + (v & 0x3FF)))
+            i += 4
+        } else {
+            units.append(0xFFFD)
+            i += 1
+        }
+    }
+    units.append(0)
+    return units
+}
+
+/// One contiguous font run from `MapCharacters` in UTF-16 code units.
+struct FontSpan {
+    i64 start
+    i64 length
+    i64 font
+    f64 emSize
+}
+
+/// One contiguous script run from `AnalyzeScript` in UTF-16 code units.
+struct ScriptSpan {
+    i64 start
+    i64 length
+    u16 script
+    u32 shapes
+}
+
+/// One intersected `(font, script)` part to pass to `GetGlyphs` / `GetGlyphPlacements`.
+struct ShapePart {
+    i64 start
+    i64 length
+    i64 font
+    f64 emSize
+    u16 script
+    u32 shapes
+}
+
+/// Pure shaping order helpers (tested on every OS without DirectWrite): part cutting, cluster mapping, RTL reversal.
+struct GlyphOrder {
+    /// Intersects `fonts` and `scripts` (covering `0..total` UTF-16 code units) into contiguous non-overlapping parts.
+    static List<ShapePart> cutParts(ReadOnlySpan<FontSpan> fonts, by ReadOnlySpan<ScriptSpan> scripts, until i64 total) uses alloc {
+        var parts = List<ShapePart>()
+        return parts if total <= 0 || fonts.length == 0
+        var orderedScripts = List<ScriptSpan>()
+        for s in scripts {
+            orderedScripts.append(s)
+        }
+        if orderedScripts.length == 0 {
+            orderedScripts.append(ScriptSpan { start: 0, length: total, script: 0, shapes: 0 })
+        }
+        // Insertion sort scripts by `start` in case DirectWrite reports runs out of order.
+        for i in 1..orderedScripts.length {
+            let key = orderedScripts[i]
+            var j = i
+            while j > 0 && orderedScripts[j - 1].start > key.start {
+                orderedScripts[j] = orderedScripts[j - 1]
+                j -= 1
+            }
+            orderedScripts[j] = key
+        }
+        var i64 fi = 0
+        var i64 si = 0
+        var i64 pos = 0
+        while pos < total && fi < fonts.length && si < orderedScripts.length {
+            while fi < fonts.length && fonts[fi].start + fonts[fi].length <= pos {
+                fi += 1
+            }
+            while si < orderedScripts.length && orderedScripts[si].start + orderedScripts[si].length <= pos {
+                si += 1
+            }
+            break if fi >= fonts.length || si >= orderedScripts.length
+            let fEnd = fonts[fi].start + fonts[fi].length
+            let sEnd = orderedScripts[si].start + orderedScripts[si].length
+            var end = fEnd < sEnd ? fEnd : sEnd
+            end = total if end > total
+            if end > pos {
+                parts.append(ShapePart {
+                    start: pos,
+                    length: end - pos,
+                    font: fonts[fi].font,
+                    emSize: fonts[fi].emSize,
+                    script: orderedScripts[si].script,
+                    shapes: orderedScripts[si].shapes,
+                })
+                pos = end
+            } else {
+                fi += 1 if fEnd <= pos
+                si += 1 if sEnd <= pos
+            }
+        }
+        return parts
+    }
+
+    /// Maps each glyph `g` in `0..glyphCount` to the UTF-8 byte offset of its cluster's first character (R18 step 5):
+    /// glyph `g` belongs to the first UTF-16 unit whose `clusterMap` entry is the last one not above `g`.
+    static List<i64> clusterOffsets(ReadOnlySpan<u16> clusterMap, for i64 glyphCount, at i64 partStart, by ReadOnlySpan<i64> byteAt, from i64 origin) uses alloc {
+        var result = List<i64>()
+        let partLen = clusterMap.length
+        let maxIdx = byteAt.length - 1
+        var i64 scan = 0
+        var i64 firstUnit = 0
+        for g in 0..glyphCount {
+            while scan < partLen && i64(clusterMap[scan]) <= g {
+                if scan == 0 || clusterMap[scan] != clusterMap[scan - 1] {
+                    firstUnit = scan
+                }
+                scan += 1
+            }
+            var u = partStart + firstUnit
+            u = 0 if u < 0
+            u = maxIdx if u > maxIdx
+            result.append(byteAt[u] + origin)
+        }
+        return result
+    }
+
+    /// Builds `ShapedGlyph`s for one part in screen left-to-right order. For RTL, glyphs are reversed and `dx` is
+    /// negated because DirectWrite's `advanceOffset` points left (R18 step 5).
+    static List<ShapedGlyph> buildPart(i64 font, by ReadOnlySpan<u16> glyphs, at ReadOnlySpan<f64> advances, from ReadOnlySpan<f64> alongs, to ReadOnlySpan<f64> ups, through ReadOnlySpan<i64> clusters, bool rtl) uses alloc {
+        var shaped = List<ShapedGlyph>()
+        let n = glyphs.length
+        for k in 0..n {
+            let i = rtl ? n - 1 - k : k
+            let dx = rtl ? 0.0 - alongs[i] : alongs[i]
+            shaped.append(ShapedGlyph {
+                font: font,
+                glyph: u32(glyphs[i]),
+                advance: advances[i],
+                dx: dx,
+                dy: ups[i],
+                cluster: clusters[i],
+            })
+        }
+        return shaped
+    }
+
+    /// Joins per-part glyph lists into screen left-to-right order: forward for LTR, reversed for RTL (R18 step 5).
+    static List<ShapedGlyph> joinParts(ref List<List<ShapedGlyph>> partGlyphs, bool rtl) uses alloc {
+        var shaped = List<ShapedGlyph>()
+        let n = partGlyphs.length
+        for k in 0..n {
+            let idx = rtl ? n - 1 - k : k
+            for g in partGlyphs[idx] {
+                shaped.append(g)
+            }
+        }
+        return shaped
+    }
+}
+
+/// Allocates `count` zeroed `u16`s.
+List<u16> zeroShorts(i64 count) uses alloc {
+    var list = List<u16>()
+    for _ in 0..count {
+        list.append(0)
+    }
+    return list
+}
+
+/// Windows DirectWrite text shaper and Direct2D glyph renderer owned by `WindowsHost`.
+struct WindowsText {
+    WindowsFonts fonts = WindowsFonts {}
+    i64 sourceTable = 0
+    i64 sinkTable = 0
+
+    /// Allocates the COM vtables for `IDWriteTextAnalysisSource` and `IDWriteTextAnalysisSink` once.
+    void ensureTables(ref this) {
+        if sourceTable == 0 {
+            unsafe because "sourceTable holds one AnalysisSourceTable for the lifetime of this host" {
+                let raw = comAlloc(c_size(1), c_size(u64(analysisSourceTableSize))) ?? panic("kit.platform.windows: out of memory")
+                bitcast<AnalysisSourceTable*>(raw).value = AnalysisSourceTable {
+                    unknown: UnknownTable { query: comQuery, addRef: comAddRef, release: comRelease },
+                    textAt: dwriteTextAt,
+                    textBefore: dwriteTextBefore,
+                    direction: dwriteDirection,
+                    localeName: dwriteLocale,
+                    numberSubstitution: dwriteNumbers,
+                }
+                sourceTable = bitcast<i64>(raw)
+            }
+        }
+        if sinkTable == 0 {
+            unsafe because "sinkTable holds one AnalysisSinkTable for the lifetime of this host" {
+                let raw = comAlloc(c_size(1), c_size(u64(analysisSinkTableSize))) ?? panic("kit.platform.windows: out of memory")
+                bitcast<AnalysisSinkTable*>(raw).value = AnalysisSinkTable {
+                    unknown: UnknownTable { query: comQuery, addRef: comAddRef, release: comRelease },
+                    setScript: dwriteSetScript,
+                    setBreaks: dwriteSetBreaks,
+                    setBidi: dwriteSetBidi,
+                    setNumbers: dwriteSetNumbers,
+                }
+                sinkTable = bitcast<i64>(raw)
+            }
+        }
+    }
+
+    /// Shapes `text` as one directional run at `size` points; glyphs in screen left-to-right order (R18, R19).
+    List<ShapedGlyph> shape(ref this, ReadOnlySpan<u8> text, at f64 size, for string family, bool rtl) uses alloc {
+        let cuts = ShapeCuts.pieces(text)
+        return List<ShapedGlyph>() if cuts.length == 0
+        if cuts.length == 1 {
+            return shapePiece(text, at: size, for: family, rtl: rtl, from: 0)
+        }
+        var pieces = List<List<ShapedGlyph>>()
+        for c in cuts {
+            pieces.append(shapePiece(text[c.start..c.end], at: size, for: family, rtl: rtl, from: c.start))
+        }
+        return GlyphOrder.joinParts(ref pieces, rtl: rtl)
+    }
+
+    /// Shapes one piece of at most `ShapeCuts.limit()` bytes; clusters are offset by `origin`.
+    List<ShapedGlyph> shapePiece(ref this, ReadOnlySpan<u8> piece, at f64 size, for string family, bool rtl, from i64 origin) uses alloc {
+        comptime if Target.os is .windows {
+            return List<ShapedGlyph>() if piece.length == 0
+            fonts.ensureReady()
+            ensureTables()
+            let byteAt = Utf16Map.byteOffsets(piece)
+            var units = utf8ToWide(piece)
+            let utf16Len = i64(units.length - 1)
+            return List<ShapedGlyph>() if utf16Len == 0
+            var localeWide = wide(fonts.locale)
+            let resolved = fonts.resolveBase(family)
+            var baseFamilyWide = wide(resolved.familyName)
+            var i64 baseFace = resolved.baseFace
+            var i64 baseHandle = -1
+
+            var fontSpans = List<FontSpan>()
+            var scriptSpans = List<ScriptSpan>()
+
+            unsafe because "DirectWrite objects come from ensureReady; source/sink states outlive MapCharacters and AnalyzeScript; all COM refs are released" {
+                var srcState = [AnalysisSourceState {
+                    text: bitcast<i64>(units.mutableSpan().pointer),
+                    locale: bitcast<i64>(localeWide.mutableSpan().pointer),
+                    length: u32(utf16Len),
+                    rtl: rtl ? 1 : 0,
+                }]
+                var sinkState = [AnalysisSinkState { runs: 0, count: 0, capacity: 0 }]
+                let sourceObj = comObject([analysisSourceId()], by: [sourceTable], for: bitcast<i64>(srcState.mutableSpan().pointer), at: 0)
+                let sinkObj = comObject([analysisSinkId()], by: [sinkTable], for: bitcast<i64>(sinkState.mutableSpan().pointer), at: 0)
+
+                // Step 2: IDWriteFontFallback::MapCharacters loop until the piece is consumed.
+                let fb = bitcast<FontFallbackTable*>(bitcast<i64*>(fonts.fallback).value)
+                let fbSelf = bitcast<c_void*>(fonts.fallback)
+                let colPtr = bitcast<c_void*>(fonts.collection)
+                var i64 pos = 0
+                while pos < utf16Len {
+                    var mapped = [u32(0)]
+                    var mappedFont = [i64(0)]
+                    var scale = [c_float(f32(1.0))]
+                    must(
+                        fb.value.mapCharacters(
+                            fbSelf,
+                            bitcast<c_void*>(sourceObj),
+                            u32(pos),
+                            u32(utf16Len - pos),
+                            colPtr,
+                            baseFamilyWide.mutableSpan().pointer,
+                            resolved.weight,
+                            resolved.style,
+                            dwriteStretchNormal,
+                            mapped.mutableSpan().pointer,
+                            mappedFont.mutableSpan().pointer,
+                            scale.mutableSpan().pointer,
+                        ),
+                        for: "MapCharacters",
+                    )
+                    let spanLen = mapped[0] == 0 ? 1 : i64(mapped[0])
+                    var i64 handle = 0
+                    var f64 emSize = size
+                    if mappedFont[0] == 0 {
+                        // R18: no font has the text -> base font draws its missing glyph.
+                        if baseHandle < 0 {
+                            baseHandle = fonts.addFont(baseFace, at: size)
+                            baseFace = 0
+                        }
+                        handle = baseHandle
+                    } else {
+                        let scaleFactor = f64(scale[0])
+                        emSize = scaleFactor > 0.0 ? size * scaleFactor : size
+                        var madeFace = [i64(0)]
+                        let fontTbl = bitcast<FontTable*>(bitcast<i64*>(mappedFont[0]).value)
+                        must(fontTbl.value.createFace(bitcast<c_void*>(mappedFont[0]), madeFace.mutableSpan().pointer), for: "CreateFontFace")
+                        drop(mappedFont[0])
+                        handle = fonts.addFont(madeFace[0], at: emSize)
+                    }
+                    fontSpans.append(FontSpan { start: pos, length: spanLen, font: handle, emSize: emSize })
+                    pos += spanLen
+                }
+
+                // Step 3: IDWriteTextAnalyzer::AnalyzeScript over the whole piece.
+                let az = bitcast<TextAnalyzerTable*>(bitcast<i64*>(fonts.analyzer).value)
+                let azSelf = bitcast<c_void*>(fonts.analyzer)
+                must(
+                    az.value.analyzeScript(azSelf, bitcast<c_void*>(sourceObj), 0, u32(utf16Len), bitcast<c_void*>(sinkObj)),
+                    for: "AnalyzeScript",
+                )
+                for i in 0..sinkState[0].count {
+                    let entry = bitcast<ScriptRunEntry*>(sinkState[0].runs + i * scriptRunEntrySize).value
+                    scriptSpans.append(ScriptSpan {
+                        start: i64(entry.start),
+                        length: i64(entry.length),
+                        script: entry.script,
+                        shapes: entry.shapes,
+                    })
+                }
+                comFree(bitcast<c_void*>(sinkState[0].runs)) if sinkState[0].runs != 0
+                drop(sinkObj)
+                drop(sourceObj)
+                drop(baseFace)
+
+                // Intersect font and script runs into shaping parts.
+                let parts = GlyphOrder.cutParts(fontSpans.span, by: scriptSpans.span, until: utf16Len)
+                var partGlyphs = List<List<ShapedGlyph>>()
+
+                // Step 4 & 5: GetGlyphs (doubling on ERROR_INSUFFICIENT_BUFFER) + GetGlyphPlacements (never GDI-compatible).
+                for part in parts {
+                    let facePtr = bitcast<c_void*>(fonts.fontAt(part.font))
+                    let textPtr = units.mutableSpan()[part.start..].pointer
+                    var script = [ScriptAnalysis { script: part.script, shapes: part.shapes }]
+                    var clusterMap = zeroShorts(part.length)
+                    var textProps = zeroShorts(part.length)
+                    var i64 room = part.length * 3 / 2 + 16
+                    var glyphs = zeroShorts(room)
+                    var glyphProps = zeroShorts(room)
+                    var got = [u32(0)]
+                    while true {
+                        let hr = az.value.getGlyphs(
+                            azSelf,
+                            textPtr,
+                            u32(part.length),
+                            facePtr,
+                            0,
+                            rtl ? 1 : 0,
+                            script.mutableSpan().pointer,
+                            localeWide.mutableSpan().pointer,
+                            null,
+                            null,
+                            null,
+                            0,
+                            u32(room),
+                            clusterMap.mutableSpan().pointer,
+                            textProps.mutableSpan().pointer,
+                            glyphs.mutableSpan().pointer,
+                            glyphProps.mutableSpan().pointer,
+                            got.mutableSpan().pointer,
+                        )
+                        if hr == hrInsufficientBuffer {
+                            room = room * 2
+                            panic("kit.platform.windows: GetGlyphs buffer limit exceeded") if room > maxGlyphRoom
+                            glyphs = zeroShorts(room)
+                            glyphProps = zeroShorts(room)
+                            continue
+                        }
+                        must(hr, for: "GetGlyphs")
+                        break
+                    }
+                    let glyphCount = i64(got[0])
+                    if glyphCount == 0 {
+                        partGlyphs.append(List<ShapedGlyph>())
+                        continue
+                    }
+                    var advancesRaw = List<c_float>()
+                    var offsetsRaw = List<GlyphOffset>()
+                    for _ in 0..glyphCount {
+                        advancesRaw.append(c_float(f32(0.0)))
+                        offsetsRaw.append(GlyphOffset { along: c_float(f32(0.0)), up: c_float(f32(0.0)) })
+                    }
+                    must(
+                        az.value.getPlacements(
+                            azSelf,
+                            textPtr,
+                            clusterMap.mutableSpan().pointer,
+                            textProps.mutableSpan().pointer,
+                            u32(part.length),
+                            glyphs.mutableSpan().pointer,
+                            glyphProps.mutableSpan().pointer,
+                            u32(glyphCount),
+                            facePtr,
+                            c_float(f32(part.emSize)),
+                            0,
+                            rtl ? 1 : 0,
+                            script.mutableSpan().pointer,
+                            localeWide.mutableSpan().pointer,
+                            null,
+                            null,
+                            0,
+                            advancesRaw.mutableSpan().pointer,
+                            offsetsRaw.mutableSpan().pointer,
+                        ),
+                        for: "GetGlyphPlacements",
+                    )
+                    var advances = List<f64>()
+                    var alongs = List<f64>()
+                    var ups = List<f64>()
+                    for i in 0..glyphCount {
+                        advances.append(f64(advancesRaw[i]))
+                        alongs.append(f64(offsetsRaw[i].along))
+                        ups.append(f64(offsetsRaw[i].up))
+                    }
+                    let glyphClusters = GlyphOrder.clusterOffsets(clusterMap.span, for: glyphCount, at: part.start, by: byteAt.span, from: origin)
+                    partGlyphs.append(GlyphOrder.buildPart(
+                        part.font,
+                        by: glyphs.span[0..glyphCount],
+                        at: advances.span,
+                        from: alongs.span,
+                        to: ups.span,
+                        through: glyphClusters.span,
+                        rtl: rtl,
+                    ))
+                }
+                return GlyphOrder.joinParts(ref partGlyphs, rtl: rtl)
+            }
+        } else {
+            return List<ShapedGlyph>()
+        }
+    }
+
+    /// Draws `glyphs` from `font` at `points` in `color` onto Direct2D `target` (`ID2D1RenderTarget*`), returning
+    /// immediately when `target == 0` or `glyphs` is empty (R21).
+    void draw(ref this, List<u32> glyphs, from i64 font, at List<PlatformPoint> points, as u32 color, to i64 target) uses alloc {
+        return if target == 0 || glyphs.length == 0
+        comptime if Target.os is .windows {
+            panic($"kit.platform.drawGlyphs: font {font} was not given by shapeRun") if font < 0 || font >= fonts.count()
+            fonts.ensureReady()
+            let face = fonts.fontAt(font)
+            let emSize = fonts.sizeAt(font)
+            let n = glyphs.length
+            var indices = List<u16>()
+            var advances = List<c_float>()
+            var offsets = List<GlyphOffset>()
+            for i in 0..n {
+                indices.append(u16(glyphs[i]))
+                advances.append(c_float(f32(0.0)))
+                offsets.append(GlyphOffset {
+                    along: c_float(f32(points[i].x)),
+                    up: c_float(f32(0.0 - points[i].y)),
+                })
+            }
+            let ch = Native.channels(color)
+            var fgColor = [D2dColor {
+                r: c_float(f32(ch[0])),
+                g: c_float(f32(ch[1])),
+                b: c_float(f32(ch[2])),
+                a: c_float(f32(ch[3])),
+            }]
+            unsafe because "target is a live ID2D1RenderTarget, face is retained in fonts, and buffers hold n entries" {
+                var run = [GlyphRun {
+                    fontFace: bitcast<c_void*>(face),
+                    fontEmSize: c_float(f32(emSize)),
+                    glyphCount: u32(n),
+                    glyphIndices: indices.mutableSpan().pointer,
+                    glyphAdvances: advances.mutableSpan().pointer,
+                    glyphOffsets: offsets.mutableSpan().pointer,
+                    isSideways: 0,
+                    bidiLevel: 0,
+                }]
+                let rt = bitcast<RenderTargetTextTable*>(bitcast<i64*>(target).value)
+                let rtSelf = bitcast<c_void*>(target)
+                rt.value.setTextAntialiasMode(rtSelf, d2dTextAntialiasGrayscale)
+
+                var fgBrush = [i64(0)]
+                must(rt.value.createSolidBrush(rtSelf, fgColor.mutableSpan().pointer, null, fgBrush.mutableSpan().pointer), for: "CreateSolidColorBrush")
+
+                let fac = bitcast<WriteFactoryTable*>(bitcast<i64*>(fonts.factory).value)
+                var enumerator = [i64(0)]
+                let hrColor = fac.value.translateColorRun(
+                    bitcast<c_void*>(fonts.factory),
+                    c_float(f32(0.0)),
+                    c_float(f32(0.0)),
+                    run.mutableSpan().pointer,
+                    null,
+                    dwriteMeasuringNatural,
+                    null,
+                    0,
+                    enumerator.mutableSpan().pointer,
+                )
+                if hrColor == hrNoColor {
+                    rt.value.drawGlyphRun(
+                        rtSelf,
+                        D2dPoint { x: c_float(f32(0.0)), y: c_float(f32(0.0)) },
+                        run.mutableSpan().pointer,
+                        bitcast<c_void*>(fgBrush[0]),
+                        dwriteMeasuringNatural,
+                    )
+                } else {
+                    must(hrColor, for: "TranslateColorGlyphRun")
+                    let en = bitcast<ColorEnumeratorTable*>(bitcast<i64*>(enumerator[0]).value)
+                    let enSelf = bitcast<c_void*>(enumerator[0])
+                    var hasRun = [i32(0)]
+                    while true {
+                        must(en.value.moveNext(enSelf, hasRun.mutableSpan().pointer), for: "ColorGlyphRunEnumerator.MoveNext")
+                        break if hasRun[0] == 0
+                        var runPtr = [i64(0)]
+                        must(en.value.currentRun(enSelf, runPtr.mutableSpan().pointer), for: "ColorGlyphRunEnumerator.GetCurrentRun")
+                        let cr = bitcast<ColorGlyphRun*>(runPtr[0])
+                        let origin = D2dPoint { x: cr.value.baselineOriginX, y: cr.value.baselineOriginY }
+                        let layerRun = bitcast<GlyphRun*>(runPtr[0])
+                        if cr.value.paletteIndex == dwriteNoPaletteIndex {
+                            rt.value.drawGlyphRun(rtSelf, origin, layerRun, bitcast<c_void*>(fgBrush[0]), dwriteMeasuringNatural)
+                        } else {
+                            var layerColor = [cr.value.runColor]
+                            var layerBrush = [i64(0)]
+                            must(rt.value.createSolidBrush(rtSelf, layerColor.mutableSpan().pointer, null, layerBrush.mutableSpan().pointer), for: "CreateSolidColorBrush")
+                            rt.value.drawGlyphRun(rtSelf, origin, layerRun, bitcast<c_void*>(layerBrush[0]), dwriteMeasuringNatural)
+                            drop(layerBrush[0])
+                        }
+                    }
+                    drop(enumerator[0])
+                }
+                drop(fgBrush[0])
+            }
+        }
+    }
+}

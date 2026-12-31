@@ -1,0 +1,238 @@
+// Tests for kit.platform.windows DirectWrite structs, ShapeCuts, part cutting, cluster mapping, RTL reversal, and COM
+// analysis objects (R18, R19, R21, R22).
+
+import kit.platform
+
+test "R18/R21: DirectWrite and Direct2D structs match x64 Windows header sizes and offsets" {
+    let sa = ScriptAnalysis { script: 7, shapes: 2 }
+    var sas = [sa, sa]
+    let off = GlyphOffset { along: c_float(f32(1.0)), up: c_float(f32(2.0)) }
+    var offs = [off, off]
+    let col = D2dColor { r: c_float(f32(0.1)), g: c_float(f32(0.2)), b: c_float(f32(0.3)), a: c_float(f32(1.0)) }
+    var cols = [col, col]
+    let pt = D2dPoint { x: c_float(f32(3.0)), y: c_float(f32(4.0)) }
+    var pts = [pt, pt]
+    let entry = ScriptRunEntry { start: 1, length: 2, script: 3, pad: 0, shapes: 4 }
+    var entries = [entry, entry]
+    var idx = [u16(0)]
+    var adv = [c_float(f32(0.0))]
+    unsafe because "pointers are only used to measure struct strides and field offsets" {
+        let run = GlyphRun {
+            fontFace: bitcast<c_void*>(i64(0x1234)),
+            fontEmSize: c_float(f32(16.0)),
+            glyphCount: 5,
+            glyphIndices: idx.mutableSpan().pointer,
+            glyphAdvances: adv.mutableSpan().pointer,
+            glyphOffsets: offs.mutableSpan().pointer,
+            isSideways: 1,
+            bidiLevel: 2,
+        }
+        var runs = [run, run]
+        let cr = ColorGlyphRun {
+            glyphRun: run,
+            glyphRunDescription: 99,
+            baselineOriginX: c_float(f32(5.0)),
+            baselineOriginY: c_float(f32(6.0)),
+            runColor: col,
+            paletteIndex: 0xFFFF,
+        }
+        var crs = [cr, cr]
+
+        let saBase = bitcast<i64>(sas.mutableSpan().pointer)
+        assert bitcast<i64>(sas.mutableSpan()[1..].pointer) - saBase == 8
+        assert bitcast<u32*>(saBase + 4).value == 2
+
+        assert bitcast<i64>(offs.mutableSpan()[1..].pointer) - bitcast<i64>(offs.mutableSpan().pointer) == 8
+        assert bitcast<i64>(cols.mutableSpan()[1..].pointer) - bitcast<i64>(cols.mutableSpan().pointer) == 16
+        assert bitcast<i64>(pts.mutableSpan()[1..].pointer) - bitcast<i64>(pts.mutableSpan().pointer) == 8
+        assert bitcast<i64>(entries.mutableSpan()[1..].pointer) - bitcast<i64>(entries.mutableSpan().pointer) == scriptRunEntrySize
+
+        let runBase = bitcast<i64>(runs.mutableSpan().pointer)
+        assert bitcast<i64>(runs.mutableSpan()[1..].pointer) - runBase == 48
+        assert bitcast<u32*>(runBase + 12).value == 5
+        assert bitcast<i32*>(runBase + 40).value == 1
+        assert bitcast<u32*>(runBase + 44).value == 2
+
+        let crBase = bitcast<i64>(crs.mutableSpan().pointer)
+        assert bitcast<i64>(crs.mutableSpan()[1..].pointer) - crBase == 88
+        assert bitcast<i64*>(crBase + 48).value == 99
+        assert bitcast<u16*>(crBase + 80).value == 0xFFFF
+    }
+}
+
+test "R18: ShapeCuts splits >4096 B runs at spaces or UTF-8 character boundaries" {
+    assert ShapeCuts.pieces(List<u8>().span).length == 0
+    assert ShapeCuts.limit() == 4096
+
+    let small = "hello world".bytes
+    let smallCuts = ShapeCuts.pieces(small)
+    assert smallCuts.length == 1 && smallCuts[0].start == 0 && smallCuts[0].end == small.length
+
+    // Space within the last quarter of the first 4096-byte window -> cuts right after the space.
+    var spaced = List<u8>()
+    for _ in 0..3800 {
+        spaced.append(0x61)
+    }
+    spaced.append(0x20)
+    for _ in 0..1000 {
+        spaced.append(0x62)
+    }
+    let spacedCuts = ShapeCuts.pieces(spaced.span)
+    assert spacedCuts.length == 2
+    assert spacedCuts[0].start == 0 && spacedCuts[0].end == 3801
+    assert spacedCuts[1].start == 3801 && spacedCuts[1].end == spaced.length
+
+    // Multi-byte UTF-8 (3-byte Devanagari + 4-byte emoji) with no spaces -> never splits a character.
+    var multi = List<u8>()
+    let sample = "नमस्ते😀".bytes
+    while multi.length < 10000 {
+        for b in sample {
+            multi.append(b)
+        }
+    }
+    let multiCuts = ShapeCuts.pieces(multi.span)
+    assert multiCuts.length >= 3
+    var i64 expected = 0
+    for c in multiCuts {
+        assert c.start == expected
+        assert c.end > c.start && c.end - c.start <= 4096
+        assert Utf8.tryDecode(multi.span[c.start..c.end]) is not null
+        expected = c.end
+    }
+    assert expected == multi.length
+}
+
+test "R18: utf8ToWide matches Utf16Map.byteOffsets length across scripts and emoji" {
+    let text = "Hello سَلام नमस्ते 👨‍👩‍👧‍👦".bytes
+    let wideUnits = utf8ToWide(text)
+    let offsets = Utf16Map.byteOffsets(text)
+    assert wideUnits.length - 1 == offsets.length - 1
+    assert wideUnits[wideUnits.length - 1] == 0
+}
+
+test "R18: GlyphOrder.cutParts intersects font and script runs" {
+    let fonts = [
+        FontSpan { start: 0, length: 5, font: 10, emSize: 16.0 },
+        FontSpan { start: 5, length: 5, font: 20, emSize: 18.0 },
+    ]
+    // Provide scripts out of order to verify sorting.
+    let scripts = [
+        ScriptSpan { start: 8, length: 2, script: 3, shapes: 0 },
+        ScriptSpan { start: 0, length: 3, script: 1, shapes: 0 },
+        ScriptSpan { start: 3, length: 5, script: 2, shapes: 1 },
+    ]
+    let parts = GlyphOrder.cutParts(fonts.span, by: scripts.span, until: 10)
+    assert parts.length == 4
+    assert parts[0].start == 0 && parts[0].length == 3 && parts[0].font == 10 && parts[0].script == 1
+    assert parts[1].start == 3 && parts[1].length == 2 && parts[1].font == 10 && parts[1].script == 2 && parts[1].shapes == 1
+    assert parts[2].start == 5 && parts[2].length == 3 && parts[2].font == 20 && parts[2].script == 2 && parts[2].emSize == 18.0
+    assert parts[3].start == 8 && parts[3].length == 2 && parts[3].font == 20 && parts[3].script == 3
+}
+
+test "R18/R22: GlyphOrder.clusterOffsets maps 1-to-1, ligatures, decompositions, and surrogates to UTF-8 boundaries" {
+    // "aلا😀b" -> bytes: a(0), ل(1..3), ا(3..5), 😀(5..9, 2 UTF-16 units), b(9)
+    let text = "aلا😀b".bytes
+    let byteAt = Utf16Map.byteOffsets(text)
+    assert byteAt.length == 7
+    // Suppose DirectWrite produces 4 glyphs: 'a'->g0, 'لا' ligature->g1, '😀'->g2, 'b'->g3
+    // UTF-16 units: 0('a'), 1('ل'), 2('ا'), 3(hi), 4(lo), 5('b')
+    let cmap = [u16(0), 1, 1, 2, 2, 3]
+    let cls = GlyphOrder.clusterOffsets(cmap.span, for: 4, at: 0, by: byteAt.span, from: 100)
+    assert cls.length == 4
+    assert cls[0] == 100
+    assert cls[1] == 101
+    assert cls[2] == 105
+    assert cls[3] == 109
+
+    // 1-to-many decomposition: unit 0 -> glyphs 0 & 1, unit 1 -> glyph 2 (starting at UTF-16 unit 1 of "aلا😀b").
+    let decomp = [u16(0), 2]
+    let cls2 = GlyphOrder.clusterOffsets(decomp.span, for: 3, at: 1, by: byteAt.span, from: 0)
+    assert cls2.length == 3
+    assert cls2[0] == 1 && cls2[1] == 1 && cls2[2] == 3
+}
+
+test "R18: GlyphOrder reverses RTL glyphs and parts and negates advanceOffset into dx" {
+    let g1 = [u16(10), 11]
+    let a1 = [8.0, 0.0]
+    let along1 = [1.5, 3.0]
+    let up1 = [0.0, 4.0]
+    let c1 = [i64(0), 2]
+
+    let ltr = GlyphOrder.buildPart(0, by: g1.span, at: a1.span, from: along1.span, to: up1.span, through: c1.span, rtl: false)
+    assert ltr[0].glyph == 10 && ltr[0].dx == 1.5 && ltr[0].dy == 0.0 && ltr[0].cluster == 0
+    assert ltr[1].glyph == 11 && ltr[1].dx == 3.0 && ltr[1].dy == 4.0 && ltr[1].cluster == 2
+
+    let rtlPart0 = GlyphOrder.buildPart(0, by: g1.span, at: a1.span, from: along1.span, to: up1.span, through: c1.span, rtl: true)
+    assert rtlPart0[0].glyph == 11 && rtlPart0[0].dx == -3.0 && rtlPart0[0].dy == 4.0 && rtlPart0[0].cluster == 2
+    assert rtlPart0[1].glyph == 10 && rtlPart0[1].dx == -1.5 && rtlPart0[1].dy == 0.0 && rtlPart0[1].cluster == 0
+
+    let g2 = [u16(20)]
+    let a2 = [7.0]
+    let along2 = [-2.0]
+    let up2 = [1.0]
+    let c2 = [i64(4)]
+    let rtlPart1 = GlyphOrder.buildPart(1, by: g2.span, at: a2.span, from: along2.span, to: up2.span, through: c2.span, rtl: true)
+
+    var parts = List<List<ShapedGlyph>>()
+    parts.append(move rtlPart0)
+    parts.append(move rtlPart1)
+    let visual = GlyphOrder.joinParts(ref parts, rtl: true)
+    assert visual.length == 3
+    // Part 1 comes first visually (leftmost), then part 0 reversed.
+    assert visual[0].font == 1 && visual[0].glyph == 20 && visual[0].dx == 2.0 && visual[0].cluster == 4
+    assert visual[1].font == 0 && visual[1].glyph == 11 && visual[1].dx == -3.0 && visual[1].cluster == 2
+    assert visual[2].font == 0 && visual[2].glyph == 10 && visual[2].dx == -1.5 && visual[2].cluster == 0
+}
+
+test "R18: COM IDWriteTextAnalysisSource and IDWriteTextAnalysisSink work through com.byn" {
+    var wt = WindowsText {}
+    wt.ensureTables()
+    var text = wide("abc")
+    var loc = wide("en-US")
+    unsafe because "source and sink state outlive their COM objects here" {
+        var srcState = [AnalysisSourceState {
+            text: bitcast<i64>(text.mutableSpan().pointer),
+            locale: bitcast<i64>(loc.mutableSpan().pointer),
+            length: 3,
+            rtl: 1,
+        }]
+        var sinkState = [AnalysisSinkState { runs: 0, count: 0, capacity: 0 }]
+        let srcObj = comObject([analysisSourceId()], by: [wt.sourceTable], for: bitcast<i64>(srcState.mutableSpan().pointer), at: 0)
+        let sinkObj = comObject([analysisSinkId()], by: [wt.sinkTable], for: bitcast<i64>(sinkState.mutableSpan().pointer), at: 0)
+
+        // QueryInterface answers own IID and IUnknown, refuses unknown IID.
+        let srcSelf = query(srcObj, for: analysisSourceId())
+        assert srcSelf == srcObj
+        drop(srcSelf)
+        assert query(srcObj, for: analysisSinkId()) == 0
+
+        let st = bitcast<AnalysisSourceTable*>(bitcast<i64*>(srcObj).value)
+        var ptr = [i64(0)]
+        var len = [u32(0)]
+        assert st.value.textAt(bitcast<c_void*>(srcObj), 1, ptr.mutableSpan().pointer, len.mutableSpan().pointer) == 0
+        assert ptr[0] == srcState[0].text + 2 && len[0] == 2
+        assert st.value.textBefore(bitcast<c_void*>(srcObj), 2, ptr.mutableSpan().pointer, len.mutableSpan().pointer) == 0
+        assert ptr[0] == srcState[0].text && len[0] == 2
+        assert st.value.direction(bitcast<c_void*>(srcObj)) == 1
+        assert st.value.localeName(bitcast<c_void*>(srcObj), 1, len.mutableSpan().pointer, ptr.mutableSpan().pointer) == 0
+        assert ptr[0] == srcState[0].locale && len[0] == 2
+        assert st.value.numberSubstitution(bitcast<c_void*>(srcObj), 0, len.mutableSpan().pointer, ptr.mutableSpan().pointer) == 0
+        assert ptr[0] == 0 && len[0] == 3
+
+        // Push 12 script runs through the sink to exercise C array growth beyond initial capacity 8.
+        let kt = bitcast<AnalysisSinkTable*>(bitcast<i64*>(sinkObj).value)
+        for i in 0..12 {
+            var sa = [ScriptAnalysis { script: u16(i + 1), shapes: u32(i % 2) }]
+            assert kt.value.setScript(bitcast<c_void*>(sinkObj), u32(i * 2), 2, sa.mutableSpan().pointer) == 0
+        }
+        assert sinkState[0].count == 12 && sinkState[0].capacity >= 12
+        let last = bitcast<ScriptRunEntry*>(sinkState[0].runs + 11 * scriptRunEntrySize).value
+        assert last.start == 22 && last.length == 2 && last.script == 12 && last.shapes == 1
+
+        comFree(bitcast<c_void*>(sinkState[0].runs))
+        drop(sinkObj)
+        drop(srcObj)
+    }
+    // Drawing with target 0 is a no-op before frame.byn is wired.
+    wt.draw([u32(1)], from: 0, at: [PlatformPoint { x: 0.0, y: 0.0 }], as: 0xFF000000, to: 0)
+}
