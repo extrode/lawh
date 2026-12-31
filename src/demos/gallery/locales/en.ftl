@@ -232,3 +232,74 @@ size-large = Large
 rename-file = Rename
 # Accessibility name of the inline rename text field. Not drawn; one to three words.
 rename-field = Rename file
+
+## Showcase header and descriptions
+
+# Short subtitle shown below the main heading. One sentence.
+subtitle = Design-system showcase of Lawh controls, layout, and live localization.
+
+# Compact pill showing how many sections the gallery contains.
+meta-summary = { NUMBER($sections) } sections
+
+# Short descriptions shown under each section heading. One sentence each.
+desc-text = Labels, single-line inputs, search fields, and multi-line notes.
+desc-choices = Primary, standard, quiet, and command buttons with checkbox state.
+desc-media = Vector icons, raster bitmaps, and custom painted canvases.
+desc-collections = Virtualized scrolling rows and a collapsible split view.
+desc-grids = Grouped file tables with headers and an icon grid view.
+desc-feedback = Determinate progress, busy indicators, and standalone scroll bars.
+desc-overlays = Menus, tips, dialogs, sheets, popovers, and inline file renaming.
+desc-options = Switches, segments, radios, popups, tabs, sliders, dates, and disclosure.
+
+## Live readouts and sub-labels
+
+# Character count shown beside the Name field.
+field-char-count = { NUMBER($count) } chars
+
+# Live filter indicator shown beside the Files search field when empty or active.
+search-empty = No filter
+search-query = Filter: { $query }
+
+# Quiet button that resets the sample press counter. Up to 12 characters.
+button-reset = Reset
+
+# Live press counter readout in the Buttons section.
+press-count-zero = Not pressed yet
+press-count = Pressed { NUMBER($count) } times
+
+# Short on/off state badge beside checkboxes and toggles.
+state-on = On
+state-off = Off
+
+# Captions under the three tiles in the Pictures section.
+media-vector = Vector icon
+media-bitmap = Bitmap image
+media-canvas = Custom canvas
+
+# Selected row readout above the virtualized list.
+selected-row-none = No row selected
+selected-row = Selected row { NUMBER($row) }
+
+# Sub-heading above the split view showcase.
+split-title = Split view
+
+# Labels beside the controls in the Progress section.
+progress-label = Determinate progress
+spinner-label = Indeterminate activity
+scroll-bar-label = Standalone scroll bar
+
+# Percentage value shown beside progress, zoom, and disk level.
+percent-value = { NUMBER($percent) }%
+
+# Sub-heading above the inline rename example.
+rename-prompt = Inline rename
+
+# Explanatory hints shown below the Settings panes tab selector.
+pane-general-note = General settings apply to every open document.
+pane-advanced-note = Advanced settings control diagnostic and developer behavior.
+
+# Active document indicator below the document tab bar.
+active-doc = Active: { $name }
+
+# Formatted copy count readout beside the Copies number field.
+copies-count = { NUMBER($count) }×
