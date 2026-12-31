@@ -1,0 +1,732 @@
+// kit.platform.windows: Windows user settings, appearance, locale and dark title bar (Spec 022 R51, R33, R44).
+// Pure translation and change-detection helpers run on every OS so M tests verify them without Windows.
+// Live Win32 FFI calls and constants stay self-contained inside `comptime if Target.os is .windows`.
+
+import kit.platform
+
+/// `winbase.h` `INFINITE` and `winuser.h` `WHEEL_PAGESCROLL`: caret does not blink / wheel scrolls a full page.
+const u32 winInfinite = 0xFFFFFFFF
+const u32 winSettingsWheelPageScroll = 0xFFFFFFFF
+
+/// Windows default lines and horizontal columns per mouse-wheel notch when SPI queries fail.
+const i64 winDefaultWheelLines = 3
+const i64 winDefaultWheelColumns = 3
+
+/// Points per mouse-wheel line (matches `pointsPerLine` in `src/kit/platform/keys.byn`, Spec 022 R33).
+const f64 winWheelPointsPerLine = 10.0
+
+/// `winuser.h` `HCF_HIGHCONTRASTON`.
+const u32 winHighContrastOn = 0x00000001
+
+/// `winuser.h` window messages that announce settings or theme changes (Spec 022 R51).
+const u32 winMsgSysColorChange = 0x0015
+const u32 winMsgSettingChange = 0x001A
+const u32 winMsgThemeChanged = 0x031A
+const u32 winMsgColorizationChanged = 0x0320
+
+comptime if Target.os is .windows {
+    @link("advapi32")
+    extern c {
+        @cName("RegGetValueW") i32 winRegGetDword(c_void* key, readonly u16* subKey, readonly u16* valueName, u32 flags, u32*? valueType, u32* data, u32* dataSize)
+    }
+
+    @link("user32")
+    extern c {
+        @cName("SystemParametersInfoW") i32 winSystemParamWord(u32 action, u32 param, u32* value, u32 winIni)
+        @cName("SystemParametersInfoW") i32 winSystemParamBool(u32 action, u32 param, i32* value, u32 winIni)
+        @cName("SystemParametersInfoW") i32 winSystemParamHighContrast(u32 action, u32 param, u64* value, u32 winIni)
+        @cName("GetDoubleClickTime") u32 winDoubleClickTime()
+        @cName("GetCaretBlinkTime") u32 winCaretBlinkTime()
+        @cName("GetSystemMetrics") i32 winSystemMetrics(i32 index)
+    }
+
+    @link("dwmapi")
+    extern c {
+        @cName("DwmSetWindowAttribute") i32 winSetWindowAttribute(c_void* window, u32 attribute, readonly i32* value, u32 valueSize)
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("GetUserPreferredUILanguages") i32 winUserLanguages(u32 flags, u32* count, u16*? buffer, u32* bufferSize)
+        @cName("GetUserDefaultGeoName") i32 winUserGeoName(u16* buffer, i32 bufferSize)
+        @cName("GetLocaleInfoEx") i32 winLocaleInfo(readonly u16* localeName, u32 infoType, u16*? buffer, i32 bufferSize)
+    }
+
+    /// `winreg.h` `HKEY_CURRENT_USER` sign-extended to 64 bits (`(HKEY)(ULONG_PTR)(LONG)0x80000001`).
+    const i64 winKeyCurrentUser = -2147483647
+    /// `winreg.h` `RRF_RT_REG_DWORD`.
+    const u32 winRegDword = 0x00000010
+
+    /// `winuser.h` `SystemParametersInfoW` action codes.
+    const u32 winSpiHighContrast = 0x0042
+    const u32 winSpiWheelLines = 0x0068
+    const u32 winSpiWheelChars = 0x006C
+    const u32 winSpiClientAnimation = 0x1042
+    const u32 winSpiCaretTimeout = 0x2022
+
+    /// `winuser.h` `GetSystemMetrics` indices.
+    const i32 winMetricDoubleClickX = 36
+
+    /// `dwmapi.h` `DWMWA_USE_IMMERSIVE_DARK_MODE` (Windows 10 20H1+ / 11) and its pre-20H1 fallback.
+    const u32 winDarkTitleAttr = 20
+    const u32 winDarkTitleAttrLegacy = 19
+
+    /// `winnls.h` `MUI_LANGUAGE_NAME` and `LOCALE_SNATIVELANGUAGENAME`.
+    const u32 winMuiLanguageName = 0x00000008
+    const u32 winLocaleNativeLanguage = 0x00000004
+
+    /// Reads a `REG_DWORD` value from `HKCU\<subKey>\<valueName>`, or null when absent or unreadable.
+    u32? readUserDword(string subKey, for string valueName) uses alloc {
+        let wideKey = WindowsSettings.toWide(subKey)
+        let wideName = WindowsSettings.toWide(valueName)
+        var value = [u32(0)]
+        var size = [u32(4)]
+        var i32 status = -1
+        unsafe because "wideKey and wideName are NUL-terminated UTF-16; value holds 4 bytes" {
+            status = winRegGetDword(
+                bitcast<c_void*>(winKeyCurrentUser),
+                wideKey.span.pointer,
+                wideName.span.pointer,
+                winRegDword,
+                null,
+                value.mutableSpan().pointer,
+                size.mutableSpan().pointer,
+            )
+        }
+        return status == 0 ? value[0] : null
+    }
+
+    /// Reads a `u32` via `SystemParametersInfoW(action, 0, &out, 0)`, or null on failure.
+    u32? readSpiWord(u32 action) uses alloc {
+        var value = [u32(0)]
+        var i32 ok = 0
+        unsafe because "value holds one 32-bit word written by SystemParametersInfoW" {
+            ok = winSystemParamWord(action, 0, value.mutableSpan().pointer, 0)
+        }
+        return ok != 0 ? value[0] : null
+    }
+
+    /// Reads a `BOOL` via `SystemParametersInfoW(action, 0, &out, 0)`, or null on failure.
+    bool? readSpiBool(u32 action) uses alloc {
+        var value = [i32(0)]
+        var i32 ok = 0
+        unsafe because "value holds one 32-bit BOOL written by SystemParametersInfoW" {
+            ok = winSystemParamBool(action, 0, value.mutableSpan().pointer, 0)
+        }
+        return ok != 0 ? (value[0] != 0) : null
+    }
+
+    /// Reads `HIGHCONTRASTW.dwFlags` via `SPI_GETHIGHCONTRAST`, or null on failure.
+    /// `HIGHCONTRASTW` on x64 is 16 bytes, 8-aligned: `cbSize` (low 32 bits of word 0), `dwFlags` (high 32 bits of
+    /// word 0), and `lpszDefaultScheme` (word 1).
+    u32? readHighContrastFlags() uses alloc {
+        var info = [u64(16), 0]
+        var i32 ok = 0
+        unsafe because "info holds a 16-byte, 8-aligned HIGHCONTRASTW struct with cbSize set to 16" {
+            ok = winSystemParamHighContrast(winSpiHighContrast, 16, info.mutableSpan().pointer, 0)
+        }
+        return ok != 0 ? u32((info[0] >> 32) & 0xFFFFFFFF) : null
+    }
+}
+
+/// Raw Windows registry and Win32 values before translation into `PlatformSettings`.
+/// Optional fields are null when the registry value is absent or the Win32 call failed.
+public struct WindowsRawSettings {
+    /// `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` (0 = dark, 1 = light).
+    public u32? lightThemeValue = null
+    /// `HKCU\Software\Microsoft\Windows\DWM\AccentColor` packed as ABGR (`0xAABBGGRR`).
+    public u32? accentColor = null
+    /// `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\EnableTransparency` (0 = reduced).
+    public u32? transparencyValue = null
+    /// `HKCU\Software\Microsoft\Windows\Accessibility\TextScaleFactor` (percentage, e.g. 100..225).
+    public u32? textScalePercent = null
+    /// `SPI_GETHIGHCONTRAST` `dwFlags` (`HCF_HIGHCONTRASTON` = 1).
+    public u32? highContrastFlags = null
+    /// `SPI_GETCLIENTAREAANIMATION` (false = reduced motion).
+    public bool? clientAreaAnimation = null
+    /// `GetDoubleClickTime` in milliseconds (0 = unknown).
+    public u32 doubleClickMs = 0
+    /// `SM_CXDOUBLECLK` full rectangle width in pixels (0 = unknown).
+    public i32 doubleClickPixels = 0
+    /// Display scale factor (pixels per point) used to convert `doubleClickPixels` to points.
+    public f64 scale = 1.0
+    /// `GetCaretBlinkTime` in milliseconds (0 = unknown, `0xFFFFFFFF` = `INFINITE` = steady caret).
+    public u32 caretBlinkMs = 0
+    /// `SPI_GETCARETTIMEOUT` in milliseconds (0 or `0xFFFFFFFF` = no timeout / unknown).
+    public u32? caretTimeoutMs = null
+    /// `SPI_GETWHEELSCROLLLINES` (`0xFFFFFFFF` = `WHEEL_PAGESCROLL`, null = default 3).
+    public u32? wheelScrollLines = null
+    /// `SPI_GETWHEELSCROLLCHARS` (null = default 3).
+    public u32? wheelScrollColumns = null
+}
+
+/// Decoded Windows DWM accent colour.
+public struct WindowsAccent {
+    /// Nearest Lawh compiled accent name (`blue`, `purple`, ..., `graphite`), or `""` when unknown.
+    public string name = ""
+    /// Packed `0xRRGGBB`, or `-1` when unknown.
+    public i32 rgb = -1
+}
+
+/// Translated mouse-wheel scroll settings from `SPI_GETWHEELSCROLLLINES` and `SPI_GETWHEELSCROLLCHARS`.
+public struct WindowsWheelScroll {
+    /// Lines per wheel notch (0 when `pages` is true or wheel scrolling is disabled).
+    public i64 lines = winDefaultWheelLines
+    /// True when `SPI_GETWHEELSCROLLLINES` is `WHEEL_PAGESCROLL` (`0xFFFFFFFF`).
+    public bool pages = false
+    /// Horizontal columns per wheel notch (`SPI_GETWHEELSCROLLCHARS`, default 3).
+    public i64 columns = winDefaultWheelColumns
+
+    /// Converts a vertical `WM_MOUSEWHEEL` `delta` (120 per notch) into points (Spec 022 R33).
+    public f64 verticalPoints(f64 delta, at f64 pageHeight) {
+        return (delta / 120.0) * pageHeight if pages
+        return (delta / 120.0) * f64(lines) * winWheelPointsPerLine
+    }
+}
+
+/// What an incoming Windows settings or theme message invalidates (Spec 022 R51).
+public enum WindowsSettingsNotice {
+    none
+    settings
+    locale
+    both
+}
+
+/// Windows settings translation, Win32 readers, locale decoders and dark title bar helpers (Spec 022 R51).
+public struct WindowsSettings {
+    /// Translates `raw` Windows registry and Win32 values into `PlatformSettings`, applying `appearance`.
+    public static PlatformSettings translate(WindowsRawSettings raw, PlatformAppearance? appearance = null) uses alloc {
+        let look = appearance ?? .system
+        let contrast = WindowsSettings.translateHighContrast(raw.highContrastFlags)
+        let dark = WindowsSettings.translateDark(raw.lightThemeValue, contrast: contrast, appearance: look)
+        let motion = WindowsSettings.translateReducedMotion(raw.clientAreaAnimation)
+        let accent = WindowsSettings.translateAccent(raw.accentColor)
+        let solid = WindowsSettings.translateReducedTransparency(raw.transparencyValue)
+        let textScale = WindowsSettings.translateTextScale(raw.textScalePercent)
+        let blink = WindowsSettings.translateCaretBlinkMs(raw.caretBlinkMs)
+        let timeout = WindowsSettings.translateCaretTimeoutMs(raw.caretTimeoutMs)
+        let interval = WindowsSettings.translateDoubleClickMs(raw.doubleClickMs)
+        let distance = WindowsSettings.translateDoubleClickDistance(raw.doubleClickPixels, at: raw.scale)
+        return PlatformSettings {
+            doubleClickInterval: interval,
+            doubleClickDistance: distance,
+            blinkOn: blink,
+            blinkOff: blink,
+            blinkTimeout: timeout,
+            dark: dark,
+            contrast: contrast,
+            reducedMotion: motion,
+            accent: accent.name,
+            accentRgb: accent.rgb,
+            reducedTransparency: solid,
+            textScale: textScale,
+        }
+    }
+
+    /// Translates `GetDoubleClickTime` milliseconds into seconds (0 when unknown).
+    public static f64 translateDoubleClickMs(u32 ms) => ms == 0 ? 0.0 : f64(ms) / 1000.0
+
+    /// Translates `SM_CXDOUBLECLK` full width in pixels at `scale` into half-width distance in points (Spec 022 R51).
+    public static f64 translateDoubleClickDistance(i32 pixels, at f64 scale) {
+        return 0.0 if pixels <= 0
+        let safeScale = scale > 0.0 ? scale : 1.0
+        return (f64(pixels) / 2.0) / safeScale
+    }
+
+    /// Translates `GetCaretBlinkTime` milliseconds into seconds; `0` and `INFINITE` (`0xFFFFFFFF`) mean steady (0.0).
+    public static f64 translateCaretBlinkMs(u32 ms) {
+        return 0.0 if ms == 0 || ms == winInfinite
+        return f64(ms) / 1000.0
+    }
+
+    /// Translates `SPI_GETCARETTIMEOUT` milliseconds into seconds; null, `0` and `INFINITE` mean no timeout (0.0).
+    public static f64 translateCaretTimeoutMs(u32? ms) {
+        if let v = ms {
+            return 0.0 if v == 0 || v == winInfinite
+            return f64(v) / 1000.0
+        }
+        return 0.0
+    }
+
+    /// Translates `SPI_GETHIGHCONTRAST` `dwFlags` (`HCF_HIGHCONTRASTON` = 1); null when unreadable.
+    public static bool? translateHighContrast(u32? flags) {
+        if let f = flags {
+            return (f & winHighContrastOn) != 0
+        }
+        return null
+    }
+
+    /// Translates `AppsUseLightTheme` with high-contrast suppression (R51, winit [S21]) and `setAppearance` override.
+    public static bool? translateDark(u32? lightThemeValue, bool? contrast = null, PlatformAppearance? appearance = null) {
+        let look = appearance ?? .system
+        return true if look == .dark
+        return false if look == .light
+        if let hc = contrast {
+            return false if hc
+        }
+        if let light = lightThemeValue {
+            return light == 0
+        }
+        return null
+    }
+
+    /// Translates `SPI_GETCLIENTAREAANIMATION` (off = reduced motion); null when unreadable.
+    public static bool? translateReducedMotion(bool? animation) {
+        if let enabled = animation {
+            return !enabled
+        }
+        return null
+    }
+
+    /// Translates `EnableTransparency` (`REG_DWORD`: 0 = reduced transparency); null when missing.
+    public static bool? translateReducedTransparency(u32? transparencyValue) {
+        if let enabled = transparencyValue {
+            return enabled == 0
+        }
+        return null
+    }
+
+    /// Translates `TextScaleFactor` percentage (100..225) into Lawh's clamped `1.0..2.0` text scale; null when missing or 0.
+    public static f64? translateTextScale(u32? percent) {
+        if let p = percent {
+            return null if p == 0
+            let factor = f64(p) / 100.0
+            return 1.0 if factor < 1.0
+            return 2.0 if factor > 2.0
+            return factor
+        }
+        return null
+    }
+
+    /// Translates `HKCU\Software\Microsoft\Windows\DWM\AccentColor` (ABGR `0xAABBGGRR`) into `accent` and `accentRgb`.
+    public static WindowsAccent translateAccent(u32? color) uses alloc {
+        if let v = color {
+            let r = i32(v & 0xFF)
+            let g = i32((v >> 8) & 0xFF)
+            let b = i32((v >> 16) & 0xFF)
+            let rgb = (r << 16) | (g << 8) | b
+            let name = PlatformSettings.nearestAccent(f64(r), by: f64(g), as: f64(b))
+            return WindowsAccent { name: name, rgb: rgb }
+        }
+        return WindowsAccent {}
+    }
+
+    /// Translates `SPI_GETWHEELSCROLLLINES` and `SPI_GETWHEELSCROLLCHARS`, handling `WHEEL_PAGESCROLL` and missing values.
+    public static WindowsWheelScroll translateWheel(WindowsRawSettings raw) {
+        var i64 lines = winDefaultWheelLines
+        var pages = false
+        if let v = raw.wheelScrollLines {
+            if v == winSettingsWheelPageScroll {
+                lines = 0
+                pages = true
+            } else {
+                lines = i64(v)
+            }
+        }
+        var i64 columns = winDefaultWheelColumns
+        if let c = raw.wheelScrollColumns {
+            columns = c == winSettingsWheelPageScroll ? winDefaultWheelColumns : i64(c)
+        }
+        return WindowsWheelScroll { lines: lines, pages: pages, columns: columns }
+    }
+
+    /// Whether the window's title bar should use `DWMWA_USE_IMMERSIVE_DARK_MODE` (Spec 022 R44, R51).
+    public static bool useDarkTitleBar(PlatformAppearance appearance, for PlatformSettings current) {
+        return true if appearance == .dark
+        return false if appearance == .light
+        return current.dark ?? false
+    }
+
+    /// Classifies a Win32 window message and optional `WM_SETTINGCHANGE` section name (Spec 022 R51).
+    public static WindowsSettingsNotice classifyMessage(u32 message, string section = "") {
+        if message == winMsgThemeChanged || message == winMsgColorizationChanged || message == winMsgSysColorChange {
+            return .settings
+        }
+        if message == winMsgSettingChange {
+            return .both if section == ""
+            return .locale if asciiEqualLower(section, to: "intl")
+            return .settings
+        }
+        return .none
+    }
+
+    /// Parses a double-NUL-terminated UTF-16 buffer from `GetUserPreferredUILanguages`; returns `["en"]` when empty.
+    public static List<string> parseLanguageBuffer(ReadOnlySpan<u16> units) uses alloc {
+        var result = List<string>()
+        var i64 start = 0
+        var i64 i = 0
+        while i < units.length {
+            if units[i] == 0 {
+                if i == start {
+                    break
+                }
+                let decoded = WindowsSettings.fromWide(units[start..i])
+                if decoded != "" {
+                    result.append(decoded)
+                }
+                start = i + 1
+            }
+            i += 1
+        }
+        if start < units.length && i == units.length {
+            let tail = WindowsSettings.fromWide(units[start..units.length])
+            if tail != "" {
+                result.append(tail)
+            }
+        }
+        if result.length == 0 {
+            result.append("en")
+        }
+        return result
+    }
+
+    /// Parses a NUL-terminated UTF-16 buffer from `GetUserDefaultGeoName`.
+    public static string parseRegionBuffer(ReadOnlySpan<u16> units) uses alloc {
+        return WindowsSettings.fromWide(units)
+    }
+
+    /// Joins language tags with commas (e.g. `"en-US,ar-SA"`), defaulting an empty list to `"en"`.
+    public static string joinTags(ReadOnlySpan<string> tags) uses alloc {
+        return "en" if tags.length == 0
+        var outBytes = List<u8>()
+        for i in 0..tags.length {
+            if i > 0 {
+                outBytes.append(44)
+            }
+            for b in tags[i].bytes {
+                outBytes.append(b)
+            }
+        }
+        return Utf8.tryDecode(outBytes) ?? "en"
+    }
+
+    /// Encodes `text` as NUL-terminated UTF-16 units for Win32 wide-string calls.
+    public static List<u16> toWide(string text) uses alloc {
+        var units = List<u16>()
+        for c in text.runes {
+            let v = u32(c)
+            if v < 0x10000 {
+                units.append(u16(v))
+            } else {
+                units.append(u16(0xD800 + ((v - 0x10000) >> 10)))
+                units.append(u16(0xDC00 + ((v - 0x10000) & 0x3FF)))
+            }
+        }
+        units.append(0)
+        return units
+    }
+
+    /// Decodes UTF-16 `units` up to the first NUL unit into UTF-8; replaces lone surrogates with U+FFFD.
+    public static string fromWide(ReadOnlySpan<u16> units) uses alloc {
+        var bytes = List<u8>()
+        var i64 i = 0
+        while i < units.length && units[i] != 0 {
+            var v = u32(units[i])
+            if v >= 0xD800 && v <= 0xDBFF {
+                if i + 1 < units.length && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF {
+                    v = 0x10000 + ((v - 0xD800) << 10) + (u32(units[i + 1]) - 0xDC00)
+                    i += 1
+                } else {
+                    v = 0xFFFD
+                }
+            } else if v >= 0xDC00 && v <= 0xDFFF {
+                v = 0xFFFD
+            }
+            if v < 0x80 {
+                bytes.append(u8(v))
+            } else if v < 0x800 {
+                bytes.append(u8(0xC0 | (v >> 6)))
+                bytes.append(u8(0x80 | (v & 0x3F)))
+            } else if v < 0x10000 {
+                bytes.append(u8(0xE0 | (v >> 12)))
+                bytes.append(u8(0x80 | ((v >> 6) & 0x3F)))
+                bytes.append(u8(0x80 | (v & 0x3F)))
+            } else {
+                bytes.append(u8(0xF0 | (v >> 18)))
+                bytes.append(u8(0x80 | ((v >> 12) & 0x3F)))
+                bytes.append(u8(0x80 | ((v >> 6) & 0x3F)))
+                bytes.append(u8(0x80 | (v & 0x3F)))
+            }
+            i += 1
+        }
+        return Utf8.tryDecode(bytes) ?? ""
+    }
+
+    /// Reads live Windows registry and Win32 settings values; returns empty defaults off Windows.
+    public static WindowsRawSettings readRaw(f64 scale = 1.0) uses alloc {
+        comptime if Target.os is .windows {
+            let light = readUserDword("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", for: "AppsUseLightTheme")
+            let transparency = readUserDword("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", for: "EnableTransparency")
+            let accent = readUserDword("Software\\Microsoft\\Windows\\DWM", for: "AccentColor")
+            let textScale = readUserDword("Software\\Microsoft\\Windows\\Accessibility", for: "TextScaleFactor")
+            let highContrast = readHighContrastFlags()
+            let animation = readSpiBool(winSpiClientAnimation)
+            let timeout = readSpiWord(winSpiCaretTimeout)
+            let wheelLines = readSpiWord(winSpiWheelLines)
+            let wheelCols = readSpiWord(winSpiWheelChars)
+            var u32 dblMs = 0
+            var u32 blinkMs = 0
+            var i32 dblPx = 0
+            unsafe because "GetDoubleClickTime, GetCaretBlinkTime and GetSystemMetrics take no pointers" {
+                dblMs = winDoubleClickTime()
+                blinkMs = winCaretBlinkTime()
+                dblPx = winSystemMetrics(winMetricDoubleClickX)
+            }
+            return WindowsRawSettings {
+                lightThemeValue: light,
+                accentColor: accent,
+                transparencyValue: transparency,
+                textScalePercent: textScale,
+                highContrastFlags: highContrast,
+                clientAreaAnimation: animation,
+                doubleClickMs: dblMs,
+                doubleClickPixels: dblPx,
+                scale: scale,
+                caretBlinkMs: blinkMs,
+                caretTimeoutMs: timeout,
+                wheelScrollLines: wheelLines,
+                wheelScrollColumns: wheelCols,
+            }
+        } else {
+            return WindowsRawSettings { scale: scale }
+        }
+    }
+
+    /// Reads live Windows settings translated into `PlatformSettings`.
+    public static PlatformSettings read(f64 scale = 1.0, PlatformAppearance? appearance = null) uses alloc {
+        return WindowsSettings.translate(WindowsSettings.readRaw(scale: scale), appearance: appearance)
+    }
+
+    /// Reads live Windows mouse-wheel scroll settings.
+    public static WindowsWheelScroll readWheel() uses alloc {
+        return WindowsSettings.translateWheel(WindowsSettings.readRaw())
+    }
+
+    /// Reads the user's preferred UI languages via `GetUserPreferredUILanguages`; returns `["en"]` when unavailable.
+    public static List<string> readLanguages() uses alloc {
+        comptime if Target.os is .windows {
+            var count = [u32(0)]
+            var size = [u32(0)]
+            var i32 ok = 0
+            unsafe because "first pass queries the required UTF-16 buffer length" {
+                ok = winUserLanguages(winMuiLanguageName, count.mutableSpan().pointer, null, size.mutableSpan().pointer)
+            }
+            if ok == 0 || size[0] == 0 {
+                return ["en"]
+            }
+            var units = List<u16>()
+            for _ in 0..i64(size[0]) {
+                units.append(0)
+            }
+            unsafe because "units has room for size[0] UTF-16 code units" {
+                ok = winUserLanguages(winMuiLanguageName, count.mutableSpan().pointer, units.mutableSpan().pointer, size.mutableSpan().pointer)
+            }
+            return ok != 0 ? WindowsSettings.parseLanguageBuffer(units.span) : ["en"]
+        } else {
+            return ["en"]
+        }
+    }
+
+    /// Reads the user's home region via `GetUserDefaultGeoName`; returns `""` when unavailable.
+    public static string readRegion() uses alloc {
+        comptime if Target.os is .windows {
+            var units = List<u16>()
+            for _ in 0..16 {
+                units.append(0)
+            }
+            var i32 written = 0
+            unsafe because "units holds 16 UTF-16 code units for the ISO/UN region code" {
+                written = winUserGeoName(units.mutableSpan().pointer, 16)
+            }
+            return written > 0 ? WindowsSettings.parseRegionBuffer(units.span) : ""
+        } else {
+            return ""
+        }
+    }
+
+    /// Reads the native display name of language `tag` via `GetLocaleInfoEx(LOCALE_SNATIVELANGUAGENAME)`; returns `tag` on failure.
+    public static string readLanguageName(string tag) uses alloc {
+        comptime if Target.os is .windows {
+            return "" if tag == ""
+            let wideTag = WindowsSettings.toWide(tag)
+            var i32 needed = 0
+            unsafe because "wideTag is NUL-terminated UTF-16; zero length queries the required buffer size" {
+                needed = winLocaleInfo(wideTag.span.pointer, winLocaleNativeLanguage, null, 0)
+            }
+            return tag if needed <= 0
+            var units = List<u16>()
+            for _ in 0..i64(needed) {
+                units.append(0)
+            }
+            var i32 written = 0
+            unsafe because "units has room for needed UTF-16 code units" {
+                written = winLocaleInfo(wideTag.span.pointer, winLocaleNativeLanguage, units.mutableSpan().pointer, needed)
+            }
+            if written <= 0 {
+                return tag
+            }
+            let name = WindowsSettings.fromWide(units.span)
+            return name == "" ? tag : name
+        } else {
+            return tag
+        }
+    }
+
+    /// Applies `DWMWA_USE_IMMERSIVE_DARK_MODE` to `window` (falling back to attribute 19 on pre-20H1 Windows 10).
+    public static bool applyDarkTitleBar(i64 window, bool dark) {
+        comptime if Target.os is .windows {
+            return false if window == 0
+            let flag = [i32(dark ? 1 : 0)]
+            var i32 hr = -1
+            unsafe because "window is a live HWND and flag holds a 4-byte BOOL" {
+                let hwnd = bitcast<c_void*>(window)
+                hr = winSetWindowAttribute(hwnd, winDarkTitleAttr, flag.span.pointer, 4)
+                if hr < 0 {
+                    hr = winSetWindowAttribute(hwnd, winDarkTitleAttrLegacy, flag.span.pointer, 4)
+                }
+            }
+            return hr >= 0
+        } else {
+            return false
+        }
+    }
+}
+
+/// Case-insensitive ASCII match of `text` against lowercase `lower`.
+bool asciiEqualLower(string text, to string lower) {
+    let tb = text.bytes
+    let lb = lower.bytes
+    return false if tb.length != lb.length
+    for i in 0..tb.length {
+        var c = tb[i]
+        if c >= 65 && c <= 90 {
+            c = u8(c + 32)
+        }
+        return false if c != lb[i]
+    }
+    return true
+}
+
+/// Coalesces bursts of Windows settings and locale messages and emits `PlatformEvent` only when values change (Spec 022 R51).
+public struct WindowsSettingsTracker {
+    PlatformSettings current = PlatformSettings {}
+    WindowsWheelScroll wheel = WindowsWheelScroll {}
+    PlatformAppearance appearance = .system
+    bool seeded = false
+    bool driven = false
+    bool settingsPending = false
+    bool localePending = false
+    string spokenTags = ""
+    string spokenRegion = ""
+    bool localeSeeded = false
+
+    /// Creates a fresh tracker. When `driven` is true (scripts/snapshots), `currentSettings` stays at default values.
+    public static WindowsSettingsTracker make(bool driven = false) {
+        return WindowsSettingsTracker { driven: driven }
+    }
+
+    /// Last translated `PlatformSettings` (or default `PlatformSettings {}` in driven/snapshot mode).
+    public PlatformSettings currentSettings() {
+        return PlatformSettings {} if driven
+        return current
+    }
+
+    /// Last translated wheel scroll settings.
+    public WindowsWheelScroll currentWheel() => wheel
+
+    /// Active `setAppearance` override.
+    public PlatformAppearance currentAppearance() => appearance
+
+    /// Whether the window's title bar should currently be dark.
+    public bool isDarkTitleBar() => WindowsSettings.useDarkTitleBar(appearance, for: current)
+
+    /// Whether a settings re-read is queued from a change message.
+    public bool hasSettingsPending() => settingsPending
+
+    /// Whether a locale re-read is queued from a change message.
+    public bool hasLocalePending() => localePending
+
+    /// Records a Win32 change message, coalescing repeated notifications into dirty flags.
+    public void noteMessage(ref this, u32 message, string section = "") {
+        let notice = WindowsSettings.classifyMessage(message, section: section)
+        if notice == .settings || notice == .both {
+            settingsPending = true
+        }
+        if notice == .locale || notice == .both {
+            localePending = true
+        }
+    }
+
+    /// Translates `raw`, updates cached settings and wheel config, and returns a `.settings` event only when
+    /// `PlatformSettings.sameLook` changed after the baseline read.
+    public PlatformEvent? applyRaw(ref this, WindowsRawSettings raw) uses alloc {
+        settingsPending = false
+        wheel = WindowsSettings.translateWheel(raw)
+        return null if driven
+        let next = WindowsSettings.translate(raw, appearance: appearance)
+        if !seeded {
+            seeded = true
+            current = next
+            return null
+        }
+        let changed = !PlatformSettings.sameLook(current, as: next)
+        current = next
+        return changed ? PlatformEvent { kind: .settings } : null
+    }
+
+    /// Sets the `setAppearance` override and re-evaluates `raw`, emitting `.settings` when the look changed.
+    public PlatformEvent? applyAppearance(ref this, PlatformAppearance look, from WindowsRawSettings raw) uses alloc {
+        appearance = look
+        return applyRaw(raw)
+    }
+
+    /// Updates `appearance` without an immediate registry read: `.dark`/`.light` updates `current.dark` right away;
+    /// `.system` queues a settings re-read so the OS theme is restored on the next flush.
+    public PlatformEvent? overrideAppearance(ref this, PlatformAppearance look) {
+        appearance = look
+        return null if driven
+        if look == .system {
+            settingsPending = true
+            return null
+        }
+        let wanted = look == .dark
+        if !seeded {
+            current.dark = wanted
+            return null
+        }
+        var next = current
+        next.dark = wanted
+        let changed = !PlatformSettings.sameLook(current, as: next)
+        current = next
+        return changed ? PlatformEvent { kind: .settings } : null
+    }
+
+    /// Updates cached locale and returns a `.locale` event only when tags or region changed after the baseline read.
+    public PlatformEvent? applyLocale(ref this, ReadOnlySpan<string> languages, for string region) uses alloc {
+        localePending = false
+        let tags = WindowsSettings.joinTags(languages)
+        if !localeSeeded {
+            localeSeeded = true
+            spokenTags = tags
+            spokenRegion = region
+            return null
+        }
+        return null if tags == spokenTags && region == spokenRegion
+        spokenTags = tags
+        spokenRegion = region
+        return PlatformEvent { kind: .locale, key: tags, text: region }
+    }
+
+    /// Flushes at most one pending notification (settings before locale) so coalesced bursts emit each changed
+    /// event once without losing the other.
+    public PlatformEvent? flushPending(ref this, WindowsRawSettings raw, for ReadOnlySpan<string> languages, at string region) uses alloc {
+        if settingsPending {
+            let e = applyRaw(raw)
+            return e if e is not null
+        }
+        if localePending {
+            return applyLocale(languages, for: region)
+        }
+        return null
+    }
+}

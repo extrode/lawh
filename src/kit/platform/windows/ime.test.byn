@@ -1,0 +1,456 @@
+// Spec 022 T17 (R34–R38, S11, L047, D4): M replay tests for Windows IMM32 IME state machine.
+// Runs on every OS with zero Windows API calls: replays Japanese, Pinyin, Korean (including late Korean result),
+// press/focus while composing, cancel, candidate/composition positioning, touchpad wheel (S11), and arrow keys.
+
+import kit.platform
+
+/// Collects committed `text` strings from `events`, asserting every Windows IME commit has `back == 0`.
+List<string> committedTexts(ReadOnlySpan<PlatformEvent> events) uses alloc {
+    var texts = List<string>()
+    for i in 0..events.length {
+        if events[i].kind == .text {
+            assert events[i].back == 0
+            texts.append(events[i].text)
+        }
+    }
+    return texts
+}
+
+/// Asserts two string lists match element-for-element (L047: exact commits, no duplicates, no drops).
+void assertSameTexts(ReadOnlySpan<string> got, as ReadOnlySpan<string> want) {
+    assert got.length == want.length
+    for i in 0..want.length {
+        assert got[i] == want[i]
+    }
+}
+
+test "022 T17 R35: WM_IME_SETCONTEXT clears ISC_SHOWUICOMPOSITIONWINDOW and keeps candidate bits" {
+    let showComp = ImeSteps.flagShowWindow()
+    // Typical Win32 lParam: composition UI bit (0x80000000) + candidate window bits (0x0000000F).
+    let raw = showComp | 0x0000000F
+    let cleared = ImeSteps.clearWindowBit(raw)
+    assert cleared == 0x0000000F
+    assert (cleared & showComp) == 0
+    // When only candidate bits are present, nothing is lost.
+    assert ImeSteps.clearWindowBit(0x00000001) == 0x00000001
+    // Non-Windows stub of imeHandleSetContext returns the cleared mask.
+    comptime if !(Target.os is .windows) {
+        assert imeHandleSetContext(0, at: 1, by: raw) == 0x0000000F
+    }
+}
+
+test "022 T17 R36 L047: Japanese MS-IME composition, clause selection, commit once and WM_IME_CHAR suppression" {
+    var ime = ImeSteps {}
+    let gcsComp = ImeSteps.flagMarkedText() | ImeSteps.flagMarkedAttribute() | ImeSteps.flagCursorOffset()
+    let gcsRes = ImeSteps.flagResultText()
+
+    var seq = List<ImeMessage>()
+    seq.append(ImeMessage { kind: .setContext, flags: ImeSteps.flagShowWindow() | 0x0F })
+    seq.append(ImeMessage { kind: .startComposition })
+    // Typing romaji -> hiragana "か", "かんじ"
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "か", attrs: "0", cursor: 1 })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "かんじ", attrs: "000", cursor: 3 })
+    // Space converts to "漢字です", target clause 0..2 (ATTR_TARGET_CONVERTED = 1)
+    seq.append(ImeMessage { kind: .keyDown, keyCode: ImeSteps.processKeyCode(), keyName: "space" })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "漢字です", attrs: "1122", cursor: 2 })
+    // Right arrow moves target clause to 2..4 (ATTR_TARGET_NOTCONVERTED = 3)
+    seq.append(ImeMessage { kind: .keyDown, keyCode: ImeSteps.processKeyCode(), keyName: "right" })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "漢字です", attrs: "2233", cursor: 4 })
+    // Enter commits "漢字です"; Windows also sends WM_IME_CHAR for each character and WM_IME_ENDCOMPOSITION
+    seq.append(ImeMessage { kind: .keyDown, keyCode: ImeSteps.processKeyCode(), keyName: "return" })
+    seq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "漢字です" })
+    seq.append(ImeMessage { kind: .imeChar })
+    seq.append(ImeMessage { kind: .imeChar })
+    seq.append(ImeMessage { kind: .imeChar })
+    seq.append(ImeMessage { kind: .imeChar })
+    seq.append(ImeMessage { kind: .endComposition, result: "漢字です" })
+
+    let events = ime.replay(seq.span)
+    // 4 marked updates + 1 commit text; 0 key events (all VK_PROCESSKEY); 0 WM_IME_CHAR events.
+    assert events.length == 5
+    assert events[0].kind == .marked && events[0].text == "か" && events[0].markStart == 1 && events[0].markLength == 0
+    assert events[1].kind == .marked && events[1].text == "かんじ" && events[1].markStart == 3 && events[1].markLength == 0
+    assert events[2].kind == .marked && events[2].text == "漢字です" && events[2].markStart == 0 && events[2].markLength == 2
+    assert events[3].kind == .marked && events[3].text == "漢字です" && events[3].markStart == 2 && events[3].markLength == 2
+    assert events[4].kind == .text && events[4].text == "漢字です" && events[4].back == 0
+    assert !ime.isComposing && ime.commits == 1 && ime.suppressedDuplicates == 4
+
+    let commits = committedTexts(events.span)
+    let want = ["漢字です"]
+    assertSameTexts(commits.span, as: want.span)
+}
+
+test "022 T17 R36: single WM_IME_COMPOSITION with both GCS_RESULTSTR and GCS_COMPSTR emits text before marked" {
+    var ime = ImeSteps {}
+    let both = ImeSteps.flagResultText() | ImeSteps.flagMarkedText() | ImeSteps.flagCursorOffset()
+
+    var seq = List<ImeMessage>()
+    seq.append(ImeMessage { kind: .startComposition })
+    seq.append(ImeMessage { kind: .composition, flags: ImeSteps.flagMarkedText() | ImeSteps.flagCursorOffset(), composition: "かんじ", cursor: 3 })
+    // Partial commit "漢字" + immediate new composition "に" in one message
+    seq.append(ImeMessage { kind: .composition, flags: both, result: "漢字", composition: "に", cursor: 1 })
+    seq.append(ImeMessage { kind: .composition, flags: ImeSteps.flagResultText(), result: "に" })
+    seq.append(ImeMessage { kind: .endComposition })
+
+    let events = ime.replay(seq.span)
+    assert events.length == 4
+    assert events[0].kind == .marked && events[0].text == "かんじ"
+    assert events[1].kind == .text && events[1].text == "漢字"
+    assert events[2].kind == .marked && events[2].text == "に" && events[2].markStart == 1 && events[2].markLength == 0
+    assert events[3].kind == .text && events[3].text == "に"
+    assert !ime.isComposing
+
+    let commits = committedTexts(events.span)
+    let want = ["漢字", "に"]
+    assertSameTexts(commits.span, as: want.span)
+}
+
+test "022 T17 R36 L047: Microsoft Pinyin commit, Escape cancel (lParam 0) and Backspace clear" {
+    var ime = ImeSteps {}
+    let gcsComp = ImeSteps.flagMarkedText() | ImeSteps.flagCursorOffset()
+    let gcsRes = ImeSteps.flagResultText()
+
+    // 1. Pinyin commit "你好"
+    var commitSeq = List<ImeMessage>()
+    commitSeq.append(ImeMessage { kind: .startComposition })
+    commitSeq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "n", cursor: 1 })
+    commitSeq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "ni'hao", cursor: 6 })
+    commitSeq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "你好" })
+    commitSeq.append(ImeMessage { kind: .imeChar })
+    commitSeq.append(ImeMessage { kind: .imeChar })
+    commitSeq.append(ImeMessage { kind: .endComposition, result: "你好" })
+
+    let e1 = ime.replay(commitSeq.span)
+    assert e1.length == 3
+    assert e1[0].kind == .marked && e1[0].text == "n"
+    assert e1[1].kind == .marked && e1[1].text == "ni'hao" && e1[1].markStart == 6 && e1[1].markLength == 0
+    assert e1[2].kind == .text && e1[2].text == "你好"
+    assert !ime.isComposing
+
+    // 2. Pinyin Escape cancel: WM_IME_COMPOSITION with lParam == 0 (neither flag) emits marked "" and 0 commits
+    var cancelSeq = List<ImeMessage>()
+    cancelSeq.append(ImeMessage { kind: .startComposition })
+    cancelSeq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "zhong", cursor: 5 })
+    cancelSeq.append(ImeMessage { kind: .composition, flags: 0 })
+    cancelSeq.append(ImeMessage { kind: .endComposition, result: "stale" })
+
+    let e2 = ime.replay(cancelSeq.span)
+    assert e2.length == 2
+    assert e2[0].kind == .marked && e2[0].text == "zhong"
+    assert e2[1].kind == .marked && e2[1].text == ""
+    assert !ime.isComposing
+    assert committedTexts(e2.span).length == 0
+
+    // 3. Backspace clearing last character: GCS_COMPSTR with "" emits marked "" and 0 commits
+    var bsSeq = List<ImeMessage>()
+    bsSeq.append(ImeMessage { kind: .startComposition })
+    bsSeq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "n", cursor: 1 })
+    bsSeq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "", cursor: 0 })
+    bsSeq.append(ImeMessage { kind: .endComposition })
+
+    let e3 = ime.replay(bsSeq.span)
+    assert e3.length == 2
+    assert e3[0].kind == .marked && e3[0].text == "n"
+    assert e3[1].kind == .marked && e3[1].text == ""
+    assert !ime.isComposing
+    assert committedTexts(e3.span).length == 0
+}
+
+test "022 T17 R36 S12 L047: Korean MS-IME multi-syllable and late Korean result deduplicated when end already committed" {
+    var ime = ImeSteps {}
+    let gcsComp = ImeSteps.flagMarkedText() | ImeSteps.flagCursorOffset()
+    let gcsBoth = ImeSteps.flagResultText() | ImeSteps.flagMarkedText() | ImeSteps.flagCursorOffset()
+    let gcsRes = ImeSteps.flagResultText()
+
+    var seq = List<ImeMessage>()
+    seq.append(ImeMessage { kind: .startComposition })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "ㅎ", cursor: 1 })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "하", cursor: 1 })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "한", cursor: 1 })
+    // Typing next jamo commits "한" and starts "ㄱ"
+    seq.append(ImeMessage { kind: .composition, flags: gcsBoth, result: "한", composition: "ㄱ", cursor: 1 })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "그", cursor: 1 })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "글", cursor: 1 })
+    // S12 Korean late result Case A: WM_IME_ENDCOMPOSITION arrives FIRST while "글" is still marked and reads
+    // GCS_RESULTSTR = "글"; THEN a late WM_IME_COMPOSITION(GCS_RESULTSTR = "글") arrives after END!
+    seq.append(ImeMessage { kind: .endComposition, result: "글" })
+    seq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "글" })
+    seq.append(ImeMessage { kind: .imeChar })
+
+    let events = ime.replay(seq.span)
+    let commits = committedTexts(events.span)
+    let want = ["한", "글"]
+    assertSameTexts(commits.span, as: want.span)
+    assert !ime.isComposing
+    // Late duplicate + WM_IME_CHAR both suppressed.
+    assert ime.suppressedDuplicates == 2
+
+    // Subsequent composition after dedup works normally.
+    var nextSeq = List<ImeMessage>()
+    nextSeq.append(ImeMessage { kind: .startComposition })
+    nextSeq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "가", cursor: 1 })
+    nextSeq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "가" })
+    nextSeq.append(ImeMessage { kind: .endComposition })
+    let e2 = ime.replay(nextSeq.span)
+    let want2 = ["가"]
+    assertSameTexts(committedTexts(e2.span).span, as: want2.span)
+}
+
+test "022 T17 R36 S12 L047: Korean late result delivered once when endComposition found empty GCS_RESULTSTR" {
+    var ime = ImeSteps {}
+    let gcsComp = ImeSteps.flagMarkedText() | ImeSteps.flagCursorOffset()
+    let gcsRes = ImeSteps.flagResultText()
+
+    var seq = List<ImeMessage>()
+    seq.append(ImeMessage { kind: .startComposition })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "ㅎ", cursor: 1 })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "한", cursor: 1 })
+    // S12 Korean late result Case B: WM_IME_ENDCOMPOSITION sees empty GCS_RESULTSTR -> clears marked "";
+    // THEN late WM_IME_COMPOSITION(GCS_RESULTSTR = "한") arrives with no composition open -> MUST be delivered!
+    seq.append(ImeMessage { kind: .endComposition, result: "" })
+    seq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "한" })
+    seq.append(ImeMessage { kind: .imeChar })
+
+    let events = ime.replay(seq.span)
+    assert events.length == 4
+    assert events[0].kind == .marked && events[0].text == "ㅎ"
+    assert events[1].kind == .marked && events[1].text == "한"
+    assert events[2].kind == .marked && events[2].text == ""
+    assert events[3].kind == .text && events[3].text == "한" && events[3].back == 0
+    assert !ime.isComposing
+
+    let want = ["한"]
+    assertSameTexts(committedTexts(events.span).span, as: want.span)
+}
+
+test "022 T17 R37 D4: press and focus loss while composing commit before the event; endComposing drops cancel messages" {
+    // 1. Press while composing (D4): Korean syllable "한" commits BEFORE mouseDown.
+    var ime = ImeSteps {}
+    let gcsComp = ImeSteps.flagMarkedText() | ImeSteps.flagCursorOffset()
+    var pressSeq = List<ImeMessage>()
+    pressSeq.append(ImeMessage { kind: .startComposition })
+    pressSeq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "한", cursor: 1 })
+    pressSeq.append(ImeMessage { kind: .mouseDown, result: "한", x: 120.0, y: 45.0, button: 0, clicks: 1 })
+
+    let e1 = ime.replay(pressSeq.span)
+    assert e1.length == 3
+    assert e1[0].kind == .marked && e1[0].text == "한"
+    assert e1[1].kind == .text && e1[1].text == "한" && e1[1].back == 0
+    assert e1[2].kind == .mouseDown && e1[2].x == 120.0 && e1[2].y == 45.0
+    assert !ime.isComposing
+
+    // 2. Focus loss while composing (R37): commits BEFORE focus out.
+    var focusSeq = List<ImeMessage>()
+    focusSeq.append(ImeMessage { kind: .startComposition })
+    focusSeq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "글", cursor: 1 })
+    focusSeq.append(ImeMessage { kind: .focusLost, result: "글" })
+
+    let e2 = ime.replay(focusSeq.span)
+    assert e2.length == 3
+    assert e2[0].kind == .marked && e2[0].text == "글"
+    assert e2[1].kind == .text && e2[1].text == "글"
+    assert e2[2].kind == .focus && e2[2].key == "out"
+    assert !ime.isComposing
+
+    // 3. endComposing (CPS_CANCEL): synchronous IMM32 messages during cancel are completely dropped (0 commits).
+    var cancelIme = ImeSteps {}
+    let _ = cancelIme.step(ImeMessage { kind: .startComposition })
+    let m = cancelIme.step(ImeMessage { kind: .composition, flags: gcsComp, composition: "かん", cursor: 2 })
+    assert m.length == 1 && cancelIme.isComposing
+    cancelIme.beginCancel()
+    let dropped1 = cancelIme.step(ImeMessage { kind: .composition, flags: ImeSteps.flagResultText(), result: "かん" })
+    let dropped2 = cancelIme.step(ImeMessage { kind: .imeChar })
+    let dropped3 = cancelIme.step(ImeMessage { kind: .endComposition, result: "かん" })
+    cancelIme.finishCancel()
+    assert dropped1.length == 0 && dropped2.length == 0 && dropped3.length == 0
+    assert !cancelIme.isComposing && cancelIme.commits == 0
+}
+
+test "022 T17 R38: setTextCaret positions candidate and composition forms in physical pixels and toggles HIMC" {
+    var ime = ImeSteps {}
+    // 150% DPI (144) on a second display: caret at (100, 200, 2, 20) -> physical (150, 300, 153, 330).
+    let a1 = ime.updateCaret(PlatformRect { x: 100.0, y: 200.0, w: 2.0, h: 20.0 }, at: 144)
+    assert !a1.associate && a1.position
+    assert a1.candidate.index == 0 && a1.candidate.style == ImeSteps.styleExclude()
+    assert a1.candidate.pos.x == 150 && a1.candidate.pos.y == 300
+    assert a1.candidate.area.left == 150 && a1.candidate.area.top == 300
+    assert a1.candidate.area.right == 153 && a1.candidate.area.bottom == 330
+    assert a1.composition.style == ImeSteps.stylePoint()
+    assert a1.composition.pos.x == 150 && a1.composition.pos.y == 300
+
+    // Zero-width caret at 100% DPI keeps non-empty 1 px exclusion width.
+    let a2 = ime.updateCaret(PlatformRect { x: 30.0, y: 40.0, w: 0.0, h: 18.0 }, at: 96)
+    assert a2.candidate.area.left == 30 && a2.candidate.area.right == 31
+    assert a2.candidate.area.top == 40 && a2.candidate.area.bottom == 58
+
+    // 200% DPI (192)
+    let a200 = ime.updateCaret(PlatformRect { x: 10.5, y: 20.5, w: 1.5, h: 16.0 }, at: 192)
+    assert a200.candidate.pos.x == 21 && a200.candidate.pos.y == 41
+    assert a200.candidate.area.right == 24 && a200.candidate.area.bottom == 73
+
+    // WM_IME_STARTCOMPOSITION re-applies physical forms at the stored caret.
+    let before = ime.candidateUpdates
+    let onStart = ime.startMark()
+    assert onStart.position && ime.candidateUpdates == before + 1
+    assert onStart.candidate.pos.x == 21 && onStart.candidate.pos.y == 41
+
+    // Null caret detaches input context (`ImmAssociateContextEx(..., null, 0)`), repeated null is a no-op.
+    let detach = ime.updateCaret(null, at: 192)
+    assert detach.associate && detach.associateFlags == 0 && !detach.position && !ime.contextAttached
+    let detachAgain = ime.updateCaret(null, at: 192)
+    assert !detachAgain.associate && !detachAgain.position
+
+    // Non-null caret brings the input context back (`IACE_DEFAULT`) and re-positions.
+    let reattach = ime.updateCaret(PlatformRect { x: 50.0, y: 60.0, w: 1.0, h: 18.0 }, at: 120)
+    assert reattach.associate && reattach.associateFlags == ImeSteps.flagDefaultContext() && reattach.position
+    assert reattach.candidate.pos.x == 63 && reattach.candidate.pos.y == 75
+    assert ime.contextAttached
+}
+
+test "022 T17 S11 R33: touchpad wheel precision window, horizontal reversal, page scroll, and active composition" {
+    var ime = ImeSteps {}
+    let gcsComp = ImeSteps.flagMarkedText() | ImeSteps.flagCursorOffset()
+    let gcsRes = ImeSteps.flagResultText()
+
+    var seq = List<ImeMessage>()
+    // Start composing, then scroll with a precision touchpad during composition
+    seq.append(ImeMessage { kind: .startComposition })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "かんじ", cursor: 3 })
+    // Precision touchpad sends sub-120 delta (24) at t=1000 ms -> precise: true, dy = 24/120 * 3 * 10 = 6.0
+    seq.append(ImeMessage { kind: .wheel, delta: 24, timeMs: 1000, x: 200.0, y: 150.0, scrollLines: 3 })
+    // Fast swipe sends delta=120 at t=1100 ms (within 200 ms) -> still precise: true, dy = 30.0
+    seq.append(ImeMessage { kind: .wheel, delta: 120, timeMs: 1100, x: 200.0, y: 150.0, scrollLines: 3 })
+    // Mouse wheel sends delta=-120 at t=1300 ms (300 ms after last sub-120 >= 200 ms) -> precise: false, dy = -30.0
+    seq.append(ImeMessage { kind: .wheel, delta: -120, timeMs: 1300, x: 200.0, y: 150.0, scrollLines: 3 })
+    // Horizontal precision wheel: delta=60 -> reversed sign dx = -15.0, precise: true
+    seq.append(ImeMessage { kind: .horizontalWheel, delta: 60, timeMs: 1400, x: 200.0, y: 150.0, scrollLines: 3 })
+    // Page scroll (WHEEL_PAGESCROLL = -1) after 200 ms window -> dy = -500.0, precise: false
+    seq.append(ImeMessage { kind: .wheel, delta: -120, timeMs: 1700, x: 200.0, y: 150.0, scrollLines: -1, pageHeight: 500.0 })
+    // Composition remained intact throughout scrolling and commits once!
+    seq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "漢字" })
+    seq.append(ImeMessage { kind: .endComposition })
+
+    let events = ime.replay(seq.span)
+    assert events.length == 7
+    assert events[0].kind == .marked && events[0].text == "かんじ"
+    assert events[1].kind == .scroll && events[1].precise && events[1].phase == .none && !events[1].pages && events[1].dy == 6.0 && events[1].dx == 0.0
+    assert events[2].kind == .scroll && events[2].precise && events[2].phase == .none && events[2].dy == 30.0
+    assert events[3].kind == .scroll && !events[3].precise && events[3].phase == .none && events[3].dy == -30.0
+    assert events[4].kind == .scroll && events[4].precise && events[4].phase == .none && events[4].dx == -15.0 && events[4].dy == 0.0
+    assert events[5].kind == .scroll && !events[5].precise && events[5].dy == -500.0
+    assert events[6].kind == .text && events[6].text == "漢字"
+    assert !ime.isComposing && ime.commits == 1
+}
+
+test "022 T17: arrow keys while composing (VK_PROCESSKEY), Korean commit-then-arrow, and plain arrows" {
+    var ime = ImeSteps {}
+    let gcsComp = ImeSteps.flagMarkedText() | ImeSteps.flagMarkedAttribute() | ImeSteps.flagCursorOffset()
+    let gcsRes = ImeSteps.flagResultText()
+
+    var seq = List<ImeMessage>()
+    // 1. Plain arrow keys outside composition pass through with modifiers
+    seq.append(ImeMessage { kind: .keyDown, keyCode: 0x27, keyName: "right" })
+    seq.append(ImeMessage { kind: .keyDown, keyCode: 0x25, keyName: "left", shift: true })
+    seq.append(ImeMessage { kind: .keyDown, keyCode: 0x27, keyName: "right", ctrl: true })
+    // 2. While composing in Japanese, arrows arrive as VK_PROCESSKEY and move clause highlight without emitting key
+    seq.append(ImeMessage { kind: .startComposition })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "東京駅", attrs: "112", cursor: 2 })
+    seq.append(ImeMessage { kind: .keyDown, keyCode: ImeSteps.processKeyCode(), keyName: "right" })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "東京駅", attrs: "221", cursor: 3 })
+    seq.append(ImeMessage { kind: .keyDown, keyCode: ImeSteps.processKeyCode(), keyName: "down" })
+    seq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "東京駅" })
+    seq.append(ImeMessage { kind: .endComposition })
+    // 3. Korean syllable + Right arrow: Korean ends composition (late result), then VK_RIGHT arrives
+    seq.append(ImeMessage { kind: .startComposition })
+    seq.append(ImeMessage { kind: .composition, flags: ImeSteps.flagMarkedText() | ImeSteps.flagCursorOffset(), composition: "한", cursor: 1 })
+    seq.append(ImeMessage { kind: .endComposition, result: "" })
+    seq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "한" })
+    seq.append(ImeMessage { kind: .keyDown, keyCode: 0x27, keyName: "right" })
+
+    let events = ime.replay(seq.span)
+    assert events.length == 10
+    assert events[0].kind == .key && events[0].key == "right"
+    assert events[1].kind == .key && events[1].key == "shift-left" && events[1].shift
+    assert events[2].kind == .key && events[2].key == "ctrl-right" && events[2].ctrl
+    assert events[3].kind == .marked && events[3].text == "東京駅" && events[3].markStart == 0 && events[3].markLength == 2
+    assert events[4].kind == .marked && events[4].text == "東京駅" && events[4].markStart == 2 && events[4].markLength == 1
+    assert events[5].kind == .text && events[5].text == "東京駅"
+    assert events[6].kind == .marked && events[6].text == "한"
+    assert events[7].kind == .marked && events[7].text == ""
+    assert events[8].kind == .text && events[8].text == "한"
+    assert events[9].kind == .key && events[9].key == "right"
+
+    let want = ["東京駅", "한"]
+    assertSameTexts(committedTexts(events.span).span, as: want.span)
+}
+
+test "022 T17: UTF-16 decoding (BMP, CJK, Arabic, surrogate pairs, lone surrogates) and UTF-16 selection units" {
+    // "A漢😀" = 0x0041, 0x6F22, 0xD83D, 0xDE00
+    let valid = [u16(0x0041), u16(0x6F22), u16(0xD83D), u16(0xDE00)]
+    let decoded = ImeSteps.decodeUtf16(valid.span)
+    assert decoded == "A漢😀"
+    assert ImeSteps.utf16Count(decoded) == 4
+
+    // Lone high surrogate followed by 'x' -> U+FFFD + 'x'
+    let loneHigh = [u16(0xD83D), u16(0x0078)]
+    assert ImeSteps.decodeUtf16(loneHigh.span) == "\u{fffd}x"
+    // Lone low surrogate -> U+FFFD
+    let loneLow = [u16(0xDE00)]
+    assert ImeSteps.decodeUtf16(loneLow.span) == "\u{fffd}"
+
+    // Selection over raw GCS_COMPATTR bytes with surrogate pair (2 UTF-16 units for emoji)
+    let rawAttrs = [u8(0), u8(0), u8(1), u8(1)]
+    let sel = ImeSteps.selection(rawAttrs.span, at: 1, by: 4)
+    assert sel.start == 2 && sel.length == 2
+
+    // Empty attrs falls back to cursor clamped to [0, utf16Length]
+    let emptyAttrs = List<u8>()
+    let clampedHi = ImeSteps.selection(emptyAttrs.span, at: 99, by: 4)
+    assert clampedHi.start == 4 && clampedHi.length == 0
+    let clampedLo = ImeSteps.selection(emptyAttrs.span, at: -3, by: 4)
+    assert clampedLo.start == 0 && clampedLo.length == 0
+}
+
+test "022 T17 L047: combined multi-IME session delivers every commit exactly once with no drops or duplicates" {
+    var ime = ImeSteps {}
+    let gcsComp = ImeSteps.flagMarkedText() | ImeSteps.flagMarkedAttribute() | ImeSteps.flagCursorOffset()
+    let gcsRes = ImeSteps.flagResultText()
+    let gcsBoth = gcsRes | gcsComp
+
+    var seq = List<ImeMessage>()
+    // 1. Japanese: "日本"
+    seq.append(ImeMessage { kind: .startComposition })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "にほん", attrs: "000", cursor: 3 })
+    seq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "日本" })
+    seq.append(ImeMessage { kind: .imeChar })
+    seq.append(ImeMessage { kind: .endComposition, result: "日本" })
+    // 2. Pinyin: "世界"
+    seq.append(ImeMessage { kind: .startComposition })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "shijie", attrs: "000000", cursor: 6 })
+    seq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "世界" })
+    seq.append(ImeMessage { kind: .imeChar })
+    seq.append(ImeMessage { kind: .endComposition })
+    // 3. Korean with early-end + late duplicate: "안녕"
+    seq.append(ImeMessage { kind: .startComposition })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "안", cursor: 1 })
+    seq.append(ImeMessage { kind: .composition, flags: gcsBoth, result: "안", composition: "녕", cursor: 1 })
+    seq.append(ImeMessage { kind: .endComposition, result: "녕" })
+    seq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "녕" })
+    // 4. Korean with empty-end + late result: "하"
+    seq.append(ImeMessage { kind: .startComposition })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "하", cursor: 1 })
+    seq.append(ImeMessage { kind: .endComposition, result: "" })
+    seq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "하" })
+    // 5. Standalone direct result (no STARTCOMPOSITION): "！"
+    seq.append(ImeMessage { kind: .composition, flags: gcsRes, result: "！" })
+    // 6. Press while composing commits "세"
+    seq.append(ImeMessage { kind: .startComposition })
+    seq.append(ImeMessage { kind: .composition, flags: gcsComp, composition: "세", cursor: 1 })
+    seq.append(ImeMessage { kind: .mouseDown, result: "세", x: 50.0, y: 50.0 })
+
+    let events = ime.replay(seq.span)
+    let want = ["日本", "世界", "안", "녕", "하", "！", "세"]
+    assertSameTexts(committedTexts(events.span).span, as: want.span)
+    assert !ime.isComposing
+    assert ime.commits == want.length
+}
