@@ -38,4 +38,4 @@ Spec `023-spec.md`, plan `023-plan.md`. Each task lands alone with its tests, na
 - [ ] T15 **screen** The owner's session on a named build; notes in `docs/handoffs/`; fixes; again. Then one by a daily VoiceOver
   user
 - [ ] T16 Dalil and Midad: rules on in their suites, excuses written, their part of the session
-- [ ] T17 Laws LA and LB written to `docs/laws/` as proposed, enacted by the owner, proven
+- [x] T17 Laws LA and LB written to `docs/laws/` as proposed, enacted by the owner, proven

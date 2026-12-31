@@ -1,9 +1,12 @@
 ---
 id: L063
 title: Every tree keeps the rules
-status: proposed
+status: enacted
+enacted: 2026-12-31
 kind: invariant
 scope: src/kit/platform/ax-rules.byn, src/kit/platform/platform.byn, src/kit/ui/testkit/fuzz.byn
+proof: tests/platform-ax-rules.test.byn, tests/ui-fuzz.test.byn, tests/driver-ax-audit.test.byn
+check: bash scripts/check-law.sh L063
 ---
 
 ## Statement
@@ -18,7 +21,7 @@ dialog opens while elements behind it remain exposed (X9), or a pointer target s
 room (X11).
 
 ## Proof notes
-Pending enactment by the owner (then tag tests `L063:` and add `proof`/`check`):
+Enacted 2026-12-31:
 - `tests/platform-ax-rules.test.byn`: covers all 12 rules in `AxRules.all()` (X1–X12) with a breaking and a passing
   tree each, fake host `ax-fault` emission, `AxExcuse` matching and unused-excuse failure (R32, R33), and the 5 ms
   budget on 1,000 elements (R37).
