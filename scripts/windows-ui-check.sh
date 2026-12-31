@@ -204,7 +204,7 @@ fi
 
 # Suite mode: mirrors macOS UI script checks (caret, edit, window, gallery across scales).
 cases=(
-  "caret-walk|bidi-caret|900x240|right,right,right,right,shift-left,end,home,shift-right,text:61,text:d8a7,click:100x60,backspace,delete,ctrl-z,shift-ctrl-z,up,down,right"
+  "caret-walk|bidi-caret|900x240|right,right,right,right,shift-left,end,home,shift-right,text:61,text:d8a7,click:100x60,backspace,delete,ctrl-z,ctrl-shift-z,up,down,right"
   "caret-resize|bidi-caret|900x240|end,left,resize:640x320,left"
   "caret-mouse|bidi-caret|900x240|click:150x80,text:41,drag:60x80-300x90,shift-click:520x70,click:100x10,shift-click:700x60"
   "caret-scroll|bidi-caret|900x240|ctrl-click:100x80,scroll:0x-30@100x80,scroll:12x5@300x100"
