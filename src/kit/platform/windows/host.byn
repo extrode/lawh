@@ -1,26 +1,1532 @@
-// kit.platform.windows: kit.platform's native backend on Windows (spec 022). A skeleton (T5): it opens no window and
-// draws nothing, and every method answers the empty value `IPlatformHost` allows. Apps reach it through
-// kit.platform.native.
+// kit.platform.windows: native Windows host (`WindowsHost`) wired to Win32 windows, the two-fiber pump, Direct2D/WIC
+// presentation, driven UI scripts, and every Windows platform service (spec 022).
+//
+// All Win32/GDI/UIA calls are guarded under `comptime if Target.os is .windows` so non-Windows targets compile and
+// test snapshot/preferences/pure host helpers cleanly.
 
 import kit.platform
+import kit.version
 
-/// The host on Windows. `window` stays 0 until the pump and the window are built (T8, T9), so a platform with this host
-/// takes its events from its list and then quits.
+// ---- Win32 message & GDI constants (winuser.h / wingdi.h) ----
+
+const u32 hostWmDestroy          = 0x0002
+const u32 hostWmSize             = 0x0005
+const u32 hostWmActivate         = 0x0006
+const u32 hostWmSetFocus         = 0x0007
+const u32 hostWmKillFocus        = 0x0008
+const u32 hostWmPaint            = 0x000F
+const u32 hostWmClose            = 0x0010
+const u32 hostWmQueryEndSession  = 0x0011
+const u32 hostWmEraseBkgnd       = 0x0014
+const u32 hostWmSysColorChange   = 0x0015
+const u32 hostWmEndSession       = 0x0016
+const u32 hostWmSettingChange    = 0x001A
+const u32 hostWmSetCursor        = 0x0020
+const u32 hostWmGetMinMaxInfo    = 0x0024
+const u32 hostWmGetObject        = 0x003D
+const u32 hostWmWindowPosChange  = 0x0046
+const u32 hostWmCopyData         = 0x004A
+const u32 hostWmNcCalcSize       = 0x0083
+const u32 hostWmNcHitTest        = 0x0084
+const u32 hostWmNcMouseMove      = 0x00A0
+const u32 hostWmNcLButtonDown    = 0x00A1
+const u32 hostWmNcLButtonUp      = 0x00A2
+const u32 hostWmKeyDown          = 0x0100
+const u32 hostWmKeyUp            = 0x0101
+const u32 hostWmChar             = 0x0102
+const u32 hostWmSysKeyDown       = 0x0104
+const u32 hostWmSysKeyUp         = 0x0105
+const u32 hostWmImeStartComp     = 0x010D
+const u32 hostWmImeEndComp       = 0x010E
+const u32 hostWmImeComposition   = 0x010F
+const u32 hostWmCommand          = 0x0111
+const u32 hostWmTimer            = 0x0113
+const u32 hostWmEnterMenuLoop    = 0x0211
+const u32 hostWmExitMenuLoop     = 0x0212
+const u32 hostWmEnterSizeMove    = 0x0231
+const u32 hostWmExitSizeMove     = 0x0232
+const u32 hostWmImeSetContext    = 0x0281
+const u32 hostWmNcMouseLeave     = 0x02A2
+const u32 hostWmDpiChanged       = 0x02E0
+const u32 hostWmGetDpiScaledSize = 0x02E4
+const u32 hostWmThemeChanged     = 0x031A
+
+const i32 hostGwlStyle           = -16
+const i32 hostGwlExStyle         = -20
+const i32 hostGwlpUserData       = -21
+const u32 hostWsOverlappedWindow = 0x00CF0000
+const u32 hostDibRgbColors       = 0
+const u32 hostBiRgb              = 0
+const i64 hostModalTimerId       = 1
+
+const string hostWindowClassName = "Lawh.Window"
+
+comptime if Target.os is .windows {
+    @cLayout
+    struct HostRect {
+        i32 left
+        i32 top
+        i32 right
+        i32 bottom
+    }
+
+    @cLayout
+    struct HostPaintStruct {
+        i64 hdc
+        i32 erase
+        i32 left
+        i32 top
+        i32 right
+        i32 bottom
+        i32 restore
+        i32 incUpdate
+        u8[32] reserved
+    }
+
+    @cLayout
+    struct HostBitmapInfoHeader {
+        u32 size
+        i32 width
+        i32 height
+        u16 planes
+        u16 bitCount
+        u32 compression
+        u32 sizeImage
+        i32 xPelsPerMeter
+        i32 yPelsPerMeter
+        u32 clrUsed
+        u32 clrImportant
+    }
+
+    @cLayout
+    struct HostCopyData {
+        u64 data
+        u32 size
+        u32 pad
+        i64 pointer
+    }
+
+    @cLayout
+    struct HostPoint {
+        i32 x
+        i32 y
+    }
+
+    @link("user32")
+    extern c {
+        @cName("DefWindowProcW") i64 hostDefWindowProc(c_void* hwnd, u32 msg, u64 wparam, i64 lparam)
+        @cName("BeginPaint") c_void*? hostBeginPaint(c_void* hwnd, HostPaintStruct* ps)
+        @cName("EndPaint") i32 hostEndPaint(c_void* hwnd, HostPaintStruct* ps)
+        @cName("GetDC") c_void*? hostGetDC(c_void* hwnd)
+        @cName("ReleaseDC") i32 hostReleaseDC(c_void* hwnd, c_void* hdc)
+        @cName("ValidateRect") i32 hostValidateRect(c_void* hwnd, c_void*? rect)
+        @cName("GetClientRect") i32 hostGetClientRect(c_void* hwnd, HostRect* rect)
+        @cName("GetWindowRect") i32 hostGetWindowRect(c_void* hwnd, HostRect* rect)
+        @cName("ClientToScreen") i32 hostClientToScreen(c_void* hwnd, HostPoint* pt)
+        @cName("GetWindowLongPtrW") i64 hostGetWindowLong(c_void* hwnd, i32 index)
+        @cName("SetPropW") i32 hostSetProp(c_void* hwnd, readonly u16* name, c_void*? data)
+        @cName("GetPropW") c_void*? hostGetProp(c_void* hwnd, readonly u16* name)
+        @cName("RemovePropW") c_void*? hostRemoveProp(c_void* hwnd, readonly u16* name)
+        @cName("PostMessageW") i32 hostPostMessage(c_void* hwnd, u32 msg, u64 wparam, i64 lparam)
+        @cName("GetMenu") c_void*? hostGetMenu(c_void* hwnd)
+    }
+
+    @link("gdi32")
+    extern c {
+        @cName("SetDIBitsToDevice") i32 hostSetDIBitsToDevice(
+            c_void* hdc,
+            i32 destX,
+            i32 destY,
+            u32 width,
+            u32 height,
+            i32 srcX,
+            i32 srcY,
+            u32 startScan,
+            u32 scanLines,
+            c_void* bits,
+            HostBitmapInfoHeader* info,
+            u32 colorUse
+        )
+    }
+
+    List<u16> hostPropWide() uses alloc {
+        // "Lawh.Host\0"
+        return [76, 97, 119, 104, 46, 72, 111, 115, 116, 0]
+    }
+
+    u64 hostProcKeyOf(i64 hwnd) uses alloc {
+        return 0 if hwnd == 0
+        let prop = hostPropWide()
+        unsafe because "hwnd is a live HWND and prop is NUL-terminated UTF-16" {
+            let ptr = hostGetProp(bitcast<c_void*>(hwnd), prop.span.pointer) ?? return 0
+            return bitcast<u64>(ptr)
+        }
+    }
+
+    void hostAttachProcKey(i64 hwnd, to u64 key) uses alloc {
+        return if hwnd == 0
+        let prop = hostPropWide()
+        unsafe because "hwnd is a live HWND and prop is NUL-terminated UTF-16" {
+            let _ = hostSetProp(bitcast<c_void*>(hwnd), prop.span.pointer, bitcast<c_void*>(key))
+        }
+    }
+
+    void hostDetachProcKey(i64 hwnd) uses alloc {
+        return if hwnd == 0
+        let prop = hostPropWide()
+        unsafe because "hwnd is a live HWND and prop is NUL-terminated UTF-16" {
+            let _ = hostRemoveProp(bitcast<c_void*>(hwnd), prop.span.pointer)
+        }
+    }
+
+    PixelSize hostClientPixels(i64 hwnd) {
+        return PixelSize {} if hwnd == 0
+        var rect = [HostRect { left: 0, top: 0, right: 0, bottom: 0 }]
+        unsafe because "hwnd is a live HWND and rect holds one RECT" {
+            let ok = hostGetClientRect(bitcast<c_void*>(hwnd), rect.mutableSpan().pointer)
+            return PixelSize {} if ok == 0
+        }
+        return PixelSize { width: rect[0].right - rect[0].left, height: rect[0].bottom - rect[0].top }
+    }
+
+    PixelRect hostClientScreenRect(i64 hwnd) {
+        return PixelRect {} if hwnd == 0
+        let sz = hostClientPixels(hwnd)
+        var pt = [HostPoint { x: 0, y: 0 }]
+        unsafe because "hwnd is a live HWND and pt holds one POINT" {
+            let _ = hostClientToScreen(bitcast<c_void*>(hwnd), pt.mutableSpan().pointer)
+        }
+        return PixelRect { left: pt[0].x, top: pt[0].y, right: pt[0].x + sz.width, bottom: pt[0].y + sz.height }
+    }
+
+    HostPaintStruct emptyPaintStruct() => HostPaintStruct {
+        hdc: 0,
+        erase: 0,
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+        restore: 0,
+        incUpdate: 0,
+        reserved: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    }
+
+    /// Presents `bitmap` (a live 32bpp PBGRA `IWICBitmap`) to `hdc` via `SetDIBitsToDevice` (top-down DIB).
+    void hostBlitWicBitmap(i64 hdc, from i64 bitmap, at i32 pixelW, by i32 pixelH) {
+        return if hdc == 0 || bitmap == 0 || pixelW <= 0 || pixelH <= 0
+        var made = [i64(0)]
+        var stride = [u32(0)]
+        var size = [u32(0)]
+        var ptr = [i64(0)]
+        unsafe because "bitmap is a live IWICBitmap kept alive until resized or destroyed" {
+            let b = bitcast<WicBitmapTable*>(bitcast<i64*>(bitmap).value)
+            let hr = b.value.lock(bitcast<c_void*>(bitmap), null, wicLockRead, made.mutableSpan().pointer)
+            return if hr < 0 || made[0] == 0
+            let lock = made[0]
+            let l = bitcast<WicLockTable*>(bitcast<i64*>(lock).value)
+            let shr = l.value.stride(bitcast<c_void*>(lock), stride.mutableSpan().pointer)
+            let phr = l.value.dataPointer(bitcast<c_void*>(lock), size.mutableSpan().pointer, ptr.mutableSpan().pointer)
+            if shr >= 0 && phr >= 0 && ptr[0] != 0 && stride[0] >= u32(pixelW * 4) {
+                let dibW = i32(stride[0] / 4)
+                var bmi = [HostBitmapInfoHeader {
+                    size: 40,
+                    width: dibW,
+                    height: -pixelH,
+                    planes: 1,
+                    bitCount: 32,
+                    compression: hostBiRgb,
+                    sizeImage: size[0],
+                    xPelsPerMeter: 0,
+                    yPelsPerMeter: 0,
+                    clrUsed: 0,
+                    clrImportant: 0,
+                }]
+                let _ = hostSetDIBitsToDevice(
+                    bitcast<c_void*>(hdc),
+                    0,
+                    0,
+                    u32(pixelW),
+                    u32(pixelH),
+                    0,
+                    0,
+                    0,
+                    u32(pixelH),
+                    bitcast<c_void*>(ptr[0]),
+                    bmi.mutableSpan().pointer,
+                    hostDibRgbColors,
+                )
+            }
+            drop(lock)
+        }
+    }
+
+    string hostReadWideString(i64 addr) uses alloc {
+        return "" if addr == 0
+        var units = List<u16>()
+        var i64 i = 0
+        unsafe because "addr points to a NUL-terminated UTF-16 string from WM_SETTINGCHANGE" {
+            while i < 256 {
+                let u = bitcast<u16*>(addr + i * 2).value
+                break if u == 0
+                units.append(u)
+                i += 1
+            }
+        }
+        units.append(0)
+        return WindowsShell.decodeWide(units.span)
+    }
+
+    @cLayout
+    struct HostProcSlot {
+        (c_void*, u32, u64, i64) -> i64 uses alloc proc
+    }
+
+    i64 hostWndProcAddr() {
+        var slot = [HostProcSlot { proc: hostWndProc }]
+        unsafe because "HostProcSlot holds one 8-byte C function pointer" {
+            return bitcast<i64*>(slot.mutableSpan().pointer).value
+        }
+    }
+
+    bool hostIsPointerMessage(u32 msg) {
+        return msg == winMsgMouseMove
+            || msg == winMsgLeftDown || msg == winMsgLeftUp
+            || msg == winMsgRightDown || msg == winMsgRightUp
+            || msg == winMsgMiddleDown || msg == winMsgMiddleUp
+            || msg == winMsgExtraDown || msg == winMsgExtraUp
+            || msg == winMsgMouseWheel || msg == winMsgMouseHorizontalWheel
+            || msg == winMsgMouseLeave || msg == winMsgCaptureChanged
+    }
+}
+
+// ---- Plain value transfer structs between WndProc / pump hooks and `WindowsHostProc` ----
+
+/// Snapshot of the latest presented WIC bitmap for `WM_PAINT`.
+struct HostPaintInfo {
+    i64 bitmap = 0
+    i32 width = 0
+    i32 height = 0
+}
+
+/// Snapshot of `WindowsWaker` shared atomics for `windowsWaker`.
+struct HostWakerState {
+    Arc<Atomic<i64>> pending = Arc(Atomic(i64(0)))
+    Arc<Atomic<i64>> posts = Arc(Atomic(i64(0)))
+}
+
+/// Result of advancing `pumpIdleStep` inside `WindowsHostProc` (all Win32 calls happen after returning).
+struct HostIdleResult {
+    i64 waitMs = -1
+    bool showWindow = false
+    bool showOffscreen = false
+    bool activate = true
+    bool flushDriven = false
+    bool closeDriven = false
+    bool pushQuit = false
+    PlatformEvent? reply = null
+}
+
+/// Staged popup menu items and icons extracted at pump top level without moving out of struct fields.
+struct HostStagedPopUp {
+    List<PlatformMenuItem> items
+    List<DecodedImage> icons
+    bool rtl = false
+
+    static HostStagedPopUp empty() uses alloc => HostStagedPopUp {
+        items: List<PlatformMenuItem>(),
+        icons: List<DecodedImage>(),
+        rtl: false,
+    }
+}
+
+/// Result of `WM_CLOSE` handling.
+enum HostCloseAction {
+    destroyNow
+    emitRequest
+    ignore
+}
+
+/// Extracted `WindowsDriven` outbox batch flushed outside any `Callbacks.call` lock to prevent re-entrancy.
+struct HostDrivenFlushBatch {
+    bool keyStateDirty = false
+    List<u8> keyStates
+    bool pendingResize = false
+    f64 askedWidth = 0.0
+    f64 askedHeight = 0.0
+    List<DrivenMessage> messages
+
+    static HostDrivenFlushBatch empty() uses alloc => HostDrivenFlushBatch {
+        keyStates: List<u8>(),
+        messages: List<DrivenMessage>(),
+    }
+
+    bool any() => keyStateDirty || pendingResize || messages.length > 0
+}
+
+WindowsMenuPlan hostEmptyMenuPlan() uses alloc {
+    let empty = List<PlatformMenuItem>()
+    return WindowsMenuPlan.buildBar(empty.span, rtl: false)
+}
+
+bool hostShowsMaterials() => showsMaterials()
+bool hostSetMaterials(i64 window, for ReadOnlySpan<PlatformMaterialArea> areas, bool contentUnderTitle) =>
+    setMaterials(window, for: areas, contentUnderTitle: contentUnderTitle)
+void hostZoomWindow(i64 window) { zoomWindow(window) }
+
+/// Per-window callback interface stored behind `PermanentKey<IWindowsHostProc>` on `"Lawh.Host"`.
+/// Every method is pure Bayān code and NEVER calls Win32 or switches fibers (no re-entrancy).
+public interface IWindowsHostProc {
+    HostPaintInfo paintInfo()
+    void setPresent(ref this, i64 bitmap, at i32 width, by i32 height)
+    bool recordPresent(ref this)
+    WindowState windowState()
+    i32 scale96()
+    f64 scaleFactor()
+    bool isUnderTitle()
+    bool isDrivenMode()
+    bool isOffscreenMode()
+    i64 axStore()
+    void setAxStore(ref this, i64 key)
+    PlatformEvent? takeInitialResize(ref this)
+    MessageOutcome handleSize(ref this, u64 sizeType, at i32 width, by i32 height)
+    void beginScaleChange(ref this, i32 newScale96)
+    MessageOutcome finishScaleChange(ref this, i32 width, by i32 height)
+    PointerState takePointer()
+    void putPointer(ref this, PointerState state)
+    PointerShape currentPointer()
+    void setPointerShape(ref this, PointerShape shape)
+    KeyDecoder takeKeyDecoder()
+    void putKeyDecoder(ref this, KeyDecoder decoder)
+    ImeSteps takeIme()
+    void putIme(ref this, ImeSteps state)
+    CaptionButtonTracker takeCaptionTracker()
+    void putCaptionTracker(ref this, CaptionButtonTracker tracker)
+    bool hasMenuBar()
+    void setMenuBarItems(ref this, ReadOnlySpan<PlatformMenuItem> items, bool rtl, bool active) uses alloc
+    string lookupMenuCommand(u32 id) uses alloc
+    List<u32> syncMenuState(ref this, string command, bool enabled, bool ticked) uses alloc
+    void stagePopUp(ref this, ReadOnlySpan<PlatformMenuItem> items, from ReadOnlySpan<DecodedImage> icons, bool rtl) uses alloc
+    HostStagedPopUp takePopUp(ref this) uses alloc
+    void setCloseRequests(ref this, bool on)
+    void setTitleText(ref this, string title)
+    string titleText()
+    HostCloseAction handleClose(ref this)
+    void beginQueryEnd(ref this)
+    void finishQueryEnd(ref this)
+    void setDialogOpen(ref this, bool open)
+    bool isDialogOpen()
+    void noteSettingsMessage(ref this, u32 msg, as string section) uses alloc
+    List<PlatformEvent> flushSettings(ref this, WindowsRawSettings raw, for ReadOnlySpan<string> langs, at string reg) uses alloc
+    void overrideAppearance(ref this, PlatformAppearance look)
+    PlatformAppearance appearanceOverride()
+    void noteDrivenDelivered(ref this)
+    void noteDrivenSize(ref this, f64 width, by f64 height)
+    bool isUnkeyedDriven()
+    bool hasDrivenOutbox()
+    string settleDriven(ref this, i64 sentinel, at f64 now, for PlatformRect frame, as PlatformPoint content, by f64 scale) uses alloc
+    HostIdleResult idleStep(ref this, at f64 now, for PlatformRect frame, as PlatformPoint content, by f64 scale, bool hasPending, bool wakePending) uses alloc
+    HostDrivenFlushBatch takeDrivenBatch(ref this) uses alloc
+    HostWakerState wakerState()
+    // AX mirror read/write methods (used by `HostAxStore` and `WindowsHost.publish`)
+    void publishAx(ref this, ReadOnlySpan<PlatformAxNode> nodes, from ReadOnlySpan<i64> order, at PlatformRect frame, by f64 scale) uses alloc
+    bool axHasElement(i64 handle)
+    i64 axKeyFor(i64 handle)
+    i32 axControlTypeFor(i64 handle)
+    bool axIsControlFor(i64 handle)
+    PlatformAxNode? axNodeFor(i64 handle)
+    string axKindFor(i64 handle)
+    bool axIsHiddenFor(i64 handle)
+    i64 axNavigateFrom(i64 handle, to i32 directionCode)
+    WindowsAxBounds? axReadBounds(ref this, i64 handle, from f64 originX, by f64 originY)
+    i64 axHitAt(ref this, f64 screenX, by f64 screenY, from f64 originX, as f64 originY)
+    i64 axFocusHandle()
+    void axRequestFocus(ref this, i64 handle) uses alloc
+}
+
+/// Pure per-window state kept behind `PermanentKey<IWindowsHostProc>`.
+public struct WindowsHostProc : IWindowsHostProc {
+    public i64 window = 0
+    public i64 blockAddr = 0
+    public bool underTitle = false
+    public bool drivenMode = false
+    public bool offscreenMode = false
+    public WindowState winState = WindowState {}
+    public PointerState pointerState = PointerState {}
+    public KeyDecoder keyDecoder = KeyDecoder {}
+    public ImeSteps imeState = ImeSteps {}
+    public SessionState sessionState = SessionState {}
+    public WindowsSettingsTracker settingsTracker = WindowsSettingsTracker {}
+    public WindowsDriven driven
+    public WindowsMenuPlan menuBarPlan
+    public bool menuBarActive = false
+    public List<PlatformMenuItem> stagedPopUpItems
+    public List<DecodedImage> stagedPopUpIcons
+    public bool stagedPopUpRtl = false
+    public CaptionButtonTracker captionTracker = CaptionButtonTracker {}
+    public i64 presentBitmap = 0
+    public i32 presentWidth = 0
+    public i32 presentHeight = 0
+    public i64 axStoreKey = 0
+    public AxPublisher axPublisher
+    public WindowsAxSink axSink
+    public List<i64> axFocusRequests
+    public Arc<Atomic<i64>> wakePending = Arc(Atomic(i64(0)))
+    public Arc<Atomic<i64>> wakePostCount = Arc(Atomic(i64(0)))
+    public bool dialogOpen = false
+
+    public static WindowsHostProc make(
+        i64 window,
+        at i64 blockAddr,
+        for WindowState winState,
+        as string title,
+        from move WindowsDriven driven,
+        by move Arc<Atomic<i64>> wakePending,
+        to move Arc<Atomic<i64>> wakePostCount,
+        bool underTitle = false,
+        bool drivenMode = false,
+        bool offscreenMode = false
+    ) uses alloc {
+        var ses = SessionState {}
+        ses.setTitle(title)
+        return WindowsHostProc {
+            window: window,
+            blockAddr: blockAddr,
+            underTitle: underTitle,
+            drivenMode: drivenMode,
+            offscreenMode: offscreenMode,
+            winState: winState,
+            sessionState: ses,
+            settingsTracker: WindowsSettingsTracker.make(driven: drivenMode),
+            driven: move driven,
+            menuBarPlan: hostEmptyMenuPlan(),
+            stagedPopUpItems: List<PlatformMenuItem>(),
+            stagedPopUpIcons: List<DecodedImage>(),
+            axPublisher: AxPublisher.make(),
+            axSink: WindowsAxSink.opened(window: window, storeKey: 0),
+            axFocusRequests: List<i64>(),
+            wakePending: move wakePending,
+            wakePostCount: move wakePostCount,
+        }
+    }
+
+    public HostPaintInfo paintInfo() => HostPaintInfo { bitmap: presentBitmap, width: presentWidth, height: presentHeight }
+
+    public void setPresent(ref this, i64 bitmap, at i32 width, by i32 height) {
+        presentBitmap = bitmap
+        presentWidth = width
+        presentHeight = height
+    }
+
+    public bool recordPresent(ref this) => winState.recordPresent()
+    public WindowState windowState() => winState
+    public i32 scale96() => winState.scale96
+    public f64 scaleFactor() => winState.scale()
+    public bool isUnderTitle() => underTitle
+    public bool isDrivenMode() => drivenMode
+    public bool isOffscreenMode() => offscreenMode
+    public i64 axStore() => axStoreKey
+
+    public void setAxStore(ref this, i64 key) {
+        axStoreKey = key
+        axSink.storeKey = key
+    }
+
+    public PlatformEvent? takeInitialResize(ref this) => winState.takeInitialResize()
+
+    public MessageOutcome handleSize(ref this, u64 sizeType, at i32 width, by i32 height) =>
+        winState.handleSize(sizeType, at: width, by: height)
+
+    public void beginScaleChange(ref this, i32 newScale96) {
+        winState.beginScaleChange(newScale96)
+    }
+
+    public MessageOutcome finishScaleChange(ref this, i32 width, by i32 height) =>
+        winState.finishScaleChange(fallbackWidth: width, fallbackHeight: height)
+
+    public PointerState takePointer() => pointerState
+    public void putPointer(ref this, PointerState state) { pointerState = state }
+    public PointerShape currentPointer() => pointerState.cursor.shape
+    public void setPointerShape(ref this, PointerShape shape) { pointerState.cursor.shape = shape }
+
+    public KeyDecoder takeKeyDecoder() => keyDecoder
+    public void putKeyDecoder(ref this, KeyDecoder decoder) { keyDecoder = decoder }
+
+    public ImeSteps takeIme() => imeState
+    public void putIme(ref this, ImeSteps state) { imeState = state }
+
+    public CaptionButtonTracker takeCaptionTracker() => captionTracker
+    public void putCaptionTracker(ref this, CaptionButtonTracker tracker) { captionTracker = tracker }
+
+    public bool hasMenuBar() => menuBarActive
+
+    public void setMenuBarItems(ref this, ReadOnlySpan<PlatformMenuItem> items, bool rtl, bool active) uses alloc {
+        menuBarPlan = WindowsMenuPlan.buildBar(items, rtl: rtl)
+        menuBarActive = active
+    }
+
+    public string lookupMenuCommand(u32 id) uses alloc {
+        if let entry = menuBarPlan.lookup(id) {
+            return entry.command
+        }
+        return ""
+    }
+
+    public List<u32> syncMenuState(ref this, string command, bool enabled, bool ticked) uses alloc =>
+        menuBarPlan.syncState(for: command, enabled: enabled, ticked: ticked)
+
+    public void stagePopUp(ref this, ReadOnlySpan<PlatformMenuItem> items, from ReadOnlySpan<DecodedImage> icons, bool rtl) uses alloc {
+        var copiedItems = List<PlatformMenuItem>()
+        for i in 0..items.length {
+            copiedItems.append(items[i])
+        }
+        var copiedIcons = List<DecodedImage>()
+        for i in 0..icons.length {
+            var pix = List<u8>()
+            for b in icons[i].pixels {
+                pix.append(b)
+            }
+            copiedIcons.append(DecodedImage {
+                width: icons[i].width,
+                height: icons[i].height,
+                pixels: move pix,
+                error: icons[i].error,
+            })
+        }
+        stagedPopUpItems = move copiedItems
+        stagedPopUpIcons = move copiedIcons
+        stagedPopUpRtl = rtl
+    }
+
+    public HostStagedPopUp takePopUp(ref this) uses alloc {
+        let items = stagedPopUpItems.take()
+        let icons = stagedPopUpIcons.take()
+        let rtl = stagedPopUpRtl
+        stagedPopUpRtl = false
+        return HostStagedPopUp { items: move items, icons: move icons, rtl: rtl }
+    }
+
+    public void setCloseRequests(ref this, bool on) { sessionState.setCloseRequests(on: on) }
+    public void setTitleText(ref this, string title) { sessionState.setTitle(title) }
+    public string titleText() => sessionState.title
+
+    public HostCloseAction handleClose(ref this) {
+        switch sessionState.handleClose() {
+            case .emitCloseRequest: return .emitRequest
+            case .destroyWindow: return .destroyNow
+        }
+    }
+
+    public void beginQueryEnd(ref this) {
+        let _ = sessionState.beginQueryEnd()
+    }
+
+    public void finishQueryEnd(ref this) {
+        let _ = sessionState.finishQueryEnd()
+    }
+
+    public void setDialogOpen(ref this, bool open) { dialogOpen = open }
+    public bool isDialogOpen() => dialogOpen
+
+    public void noteSettingsMessage(ref this, u32 msg, as string section) uses alloc {
+        settingsTracker.noteMessage(msg, section: section)
+    }
+
+    public List<PlatformEvent> flushSettings(ref this, WindowsRawSettings raw, for ReadOnlySpan<string> langs, at string reg) uses alloc {
+        var result = List<PlatformEvent>()
+        if let ev1 = settingsTracker.flushPending(raw, for: langs, at: reg) {
+            result.append(ev1)
+        }
+        if let ev2 = settingsTracker.flushPending(raw, for: langs, at: reg) {
+            result.append(ev2)
+        }
+        return result
+    }
+
+    public void overrideAppearance(ref this, PlatformAppearance look) {
+        let _ = settingsTracker.overrideAppearance(look)
+    }
+
+    public PlatformAppearance appearanceOverride() => settingsTracker.appearance
+
+    public void noteDrivenDelivered(ref this) {
+        driven.noteDelivered() if driven.active
+    }
+
+    public void noteDrivenSize(ref this, f64 width, by f64 height) {
+        driven.noteSize(width, by: height) if driven.active
+    }
+
+    public bool isUnkeyedDriven() => driven.active && driven.unkeyed
+
+    public bool hasDrivenOutbox() => driven.keyStateDirty || driven.pendingResize || driven.outboxCount() > 0
+
+    public string settleDriven(ref this, i64 sentinel, at f64 now, for PlatformRect frame, as PlatformPoint content, by f64 scale) uses alloc =>
+        driven.settle(sentinel, at: now, for: frame, as: content, by: scale)
+
+    public HostIdleResult idleStep(ref this, at f64 now, for PlatformRect frame, as PlatformPoint content, by f64 scale, bool hasPending, bool wakePending) uses alloc {
+        var res = HostIdleResult {}
+        if winState.advanceShow(at: now) {
+            res.showWindow = true
+            res.showOffscreen = offscreenMode
+            res.activate = !drivenMode && !offscreenMode
+            res.waitMs = 0
+            return res
+        }
+        if !winState.shown && !winState.keepHidden {
+            let left = winState.showDeadline() - now
+            let ms = left > 0.0 ? i64(left * 1000.0 + 1.0) : i64(1)
+            res.waitMs = ms
+        }
+        if driven.active {
+            if let rep = driven.takeReply() {
+                res.reply = rep
+                res.waitMs = 0
+                return res
+            }
+            let turn = driven.step(
+                at: now,
+                for: frame,
+                as: content,
+                by: scale,
+                hasPending: hasPending,
+                putOff: false,
+                wakePending: wakePending,
+            )
+            if turn == .acted {
+                if let rep = driven.takeReply() {
+                    res.reply = rep
+                } else {
+                    res.flushDriven = true
+                }
+                res.waitMs = 0
+                return res
+            }
+            if turn == .done {
+                res.closeDriven = true
+                res.pushQuit = true
+                res.waitMs = 0
+                return res
+            }
+            if driven.waitUntil > now {
+                let left = driven.waitUntil - now
+                let ms = i64(left * 1000.0 + 1.0)
+                res.waitMs = (res.waitMs < 0 || ms < res.waitMs) ? ms : res.waitMs
+            }
+        }
+        return res
+    }
+
+    public HostDrivenFlushBatch takeDrivenBatch(ref this) uses alloc {
+        var batch = HostDrivenFlushBatch.empty()
+        if driven.keyStateDirty {
+            batch.keyStateDirty = true
+            for b in driven.keyStates {
+                batch.keyStates.append(b)
+            }
+            driven.keyStateDirty = false
+        }
+        if driven.pendingResize {
+            batch.pendingResize = true
+            batch.askedWidth = driven.askedWidth
+            batch.askedHeight = driven.askedHeight
+            driven.pendingResize = false
+        }
+        while let msg = driven.takeMessage() {
+            batch.messages.append(msg)
+        }
+        return batch
+    }
+
+    public HostWakerState wakerState() => HostWakerState {
+        pending: wakePending.share(),
+        posts: wakePostCount.share(),
+    }
+
+    public void publishAx(ref this, ReadOnlySpan<PlatformAxNode> nodes, from ReadOnlySpan<i64> order, at PlatformRect frame, by f64 scale) uses alloc {
+        axSink.tree.setWindowFrame(frame)
+        axSink.tree.setScreen(scale, at: 0.0, by: 0.0)
+        var list = List<PlatformAxNode>()
+        for i in 0..nodes.length {
+            list.append(nodes[i])
+        }
+        axPublisher.publish(list, by: order, through: axSink)
+    }
+
+    public bool axHasElement(i64 handle) => axSink.tree.contains(handle)
+    public i64 axKeyFor(i64 handle) => axSink.tree.keyForHandle(handle)
+    public i32 axControlTypeFor(i64 handle) => axSink.tree.controlTypeOf(handle)
+    public bool axIsControlFor(i64 handle) => axSink.tree.isControlOf(handle)
+    public PlatformAxNode? axNodeFor(i64 handle) => axSink.tree.nodeOf(handle)
+    public string axKindFor(i64 handle) => axSink.tree.kindOf(handle)
+    public bool axIsHiddenFor(i64 handle) => axSink.tree.isHidden(handle)
+
+    public i64 axNavigateFrom(i64 handle, to i32 directionCode) {
+        let dir = WindowsAxNavigation.fromCode(directionCode) ?? return -1
+        return axSink.tree.navigate(handle, to: dir)
+    }
+
+    public WindowsAxBounds? axReadBounds(ref this, i64 handle, from f64 originX, by f64 originY) {
+        axSink.tree.setScreen(axSink.tree.scale, at: originX, by: originY)
+        return axSink.tree.screenBoundsOf(handle)
+    }
+
+    public i64 axHitAt(ref this, f64 screenX, by f64 screenY, from f64 originX, as f64 originY) {
+        axSink.tree.setScreen(axSink.tree.scale, at: originX, by: originY)
+        return axSink.tree.hitTestScreen(at: screenX, by: screenY)
+    }
+
+    public i64 axFocusHandle() => axSink.tree.focusedHandle()
+
+    public void axRequestFocus(ref this, i64 handle) uses alloc {
+        axFocusRequests.append(handle)
+    }
+}
+
+/// `IWindowsAxStore` proxy forwarding UIA COM queries to `WindowsHostProc` via its `PermanentKey`.
+struct HostAxStore : IWindowsAxStore {
+    u64 procKey = 0
+
+    public bool hasElement(i64 handle) {
+        return false if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: false, p => p.axHasElement(handle))
+        }
+    }
+
+    public i64 keyFor(i64 handle) {
+        return -1 if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: i64(-1), p => p.axKeyFor(handle))
+        }
+    }
+
+    public i32 controlTypeFor(i64 handle) {
+        return 0 if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: i32(0), p => p.axControlTypeFor(handle))
+        }
+    }
+
+    public bool isControlFor(i64 handle) {
+        return false if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: false, p => p.axIsControlFor(handle))
+        }
+    }
+
+    public PlatformAxNode? nodeFor(i64 handle) {
+        let PlatformAxNode? none = null
+        return none if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: none, p => p.axNodeFor(handle))
+        }
+    }
+
+    public string kindFor(i64 handle) {
+        return "" if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: "", p => p.axKindFor(handle))
+        }
+    }
+
+    public bool isHiddenFor(i64 handle) {
+        return false if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: false, p => p.axIsHiddenFor(handle))
+        }
+    }
+
+    public i64 navigateFrom(i64 handle, to i32 directionCode) {
+        return -1 if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: i64(-1), p => p.axNavigateFrom(handle, to: directionCode))
+        }
+    }
+
+    public WindowsAxBounds? readBounds(ref this, i64 handle, from f64 originX, by f64 originY) {
+        let WindowsAxBounds? none = null
+        return none if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: none, p => p.axReadBounds(handle, from: originX, by: originY))
+        }
+    }
+
+    public i64 hitAt(ref this, f64 screenX, by f64 screenY, from f64 originX, as f64 originY) {
+        return -1 if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: i64(-1), p => p.axHitAt(screenX, by: screenY, from: originX, as: originY))
+        }
+    }
+
+    public i64 focusHandle() {
+        return -1 if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: i64(-1), p => p.axFocusHandle())
+        }
+    }
+
+    public void requestFocus(ref this, i64 handle) uses alloc {
+        return if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), p => p.axRequestFocus(handle))
+        }
+    }
+}
+
+// ---- Pump-level hooks called by `pump.byn` ----
+
+/// Idle hook called by `windowsPumpBody` right before blocking in `MsgWaitForMultipleObjectsEx`.
+/// Advances first-paint show deadline and `WindowsDriven` scripts; returns 0 to re-loop immediately,
+/// `> 0` for max wait milliseconds, or `-1` for no cap.
+i64 pumpIdleStep(i64 blockAddr) uses alloc {
+    comptime if Target.os is .windows {
+        return -1 if blockAddr == 0
+        unsafe because "blockAddr is the live WindowBlock and procKey/q are live PermanentKeys" {
+            let block = bitcast<WindowBlock*>(blockAddr)
+            let hwnd = block.value.window
+            let q = block.value.queue
+            return -1 if hwnd == 0
+            let procKey = hostProcKeyOf(hwnd)
+            return -1 if procKey == 0
+            let key = bitcast<PermanentKey<IWindowsHostProc>>(procKey)
+            let now = WindowsPump.monotonicSeconds()
+            let scale = Callbacks.call(key, else: 1.0, p => p.scaleFactor())
+            let sz = hostClientPixels(hwnd)
+            let content = PlatformPoint {
+                x: WindowScale.pointsFromPixels(sz.width, by: scale),
+                y: WindowScale.pointsFromPixels(sz.height, by: scale),
+            }
+            let frame = Win32Window.readScreenFrame(hwnd)
+            let hasPending = q != 0 && Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: false, h => h.hasEvents())
+            let wakeState = Callbacks.call(key, else: HostWakerState {}, p => p.wakerState())
+            let wakePending = wakeState.pending.value.load() != 0
+            let plan = Callbacks.call(
+                key,
+                else: HostIdleResult {},
+                p => p.idleStep(at: now, for: frame, as: content, by: scale, hasPending: hasPending, wakePending: wakePending),
+            )
+            if plan.showWindow {
+                if plan.showOffscreen {
+                    drivenPlaceOffscreen(hwnd)
+                } else {
+                    Win32Window.show(hwnd, activate: plan.activate)
+                }
+            }
+            if let rep = plan.reply {
+                if q != 0 {
+                    Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.push(rep))
+                }
+                return 0
+            }
+            if plan.flushDriven {
+                hostFlushDrivenOutbox(procKey, to: hwnd, at: scale)
+                return 0
+            }
+            if plan.closeDriven {
+                if plan.pushQuit && q != 0 {
+                    Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.push(PlatformEvent { kind: .quit }))
+                }
+                return 0
+            }
+            return plan.waitMs
+        }
+    } else {
+        return -1
+    }
+}
+
+comptime if Target.os is .windows {
+    /// Flushes driven keyboard state, resize (`SetWindowPos`), and queued `PostMessageW` messages outside any
+    /// `Callbacks.call` lock so synchronous `WM_SIZE` from `SetWindowPos` can never re-enter `WindowsHostProc`.
+    void hostFlushDrivenOutbox(u64 procKey, to i64 hwnd, at f64 scale) uses alloc {
+        return if procKey == 0 || hwnd == 0
+        var batch = HostDrivenFlushBatch.empty()
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            batch = Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: HostDrivenFlushBatch.empty(), p => p.takeDrivenBatch())
+        }
+        return unless batch.any()
+        var tmp = WindowsDriven.off()
+        if batch.keyStateDirty {
+            tmp.keyStateDirty = true
+            tmp.keyStates = batch.keyStates.take()
+        }
+        if batch.pendingResize {
+            tmp.pendingResize = true
+            tmp.askedWidth = batch.askedWidth
+            tmp.askedHeight = batch.askedHeight
+        }
+        tmp.outbox = batch.messages.take()
+        drivenFlush(ref tmp, to: hwnd, at: scale)
+    }
+}
+
+/// Runs pump-level blocking jobs (`alert`, `chooseFile`, `popUpMenu`, `beginDrag`) from `runWinPumpJob` (R6).
+void runHostPumpJob(i64 blockAddr, for PumpJob job) uses alloc {
+    comptime if Target.os is .windows {
+        return if blockAddr == 0
+        unsafe because "blockAddr is the live WindowBlock and procKey/q are live PermanentKeys" {
+            let block = bitcast<WindowBlock*>(blockAddr)
+            let hwnd = block.value.window
+            let q = block.value.queue
+            return if hwnd == 0
+            let procKey = hostProcKeyOf(hwnd)
+            let pKey = bitcast<PermanentKey<IWindowsHostProc>>(procKey)
+            let offscreen = procKey != 0 && Callbacks.call(pKey, else: false, p => p.isOffscreenMode())
+            let title = procKey != 0 ? Callbacks.call(pKey, else: "", p => p.titleText()) : ""
+            switch job.kind {
+                case .alert: {
+                    if procKey != 0 {
+                        Callbacks.call(pKey, p => p.setDialogOpen(open: true))
+                    }
+                    let buttons = job.itemList()
+                    let ev = WindowsDialogs.showAlert(hwnd, as: title, by: job.title, to: job.detail, for: buttons.span, offscreen: offscreen)
+                    if procKey != 0 {
+                        Callbacks.call(pKey, p => p.setDialogOpen(open: false))
+                    }
+                    if q != 0 {
+                        Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.push(ev))
+                    }
+                }
+                case .chooseFile: {
+                    if procKey != 0 {
+                        Callbacks.call(pKey, p => p.setDialogOpen(open: true))
+                    }
+                    let filters = List<FileFilterSpec>()
+                    let ev = WindowsDialogs.chooseFile(hwnd, save: job.flag, as: job.title, folders: job.extra, for: filters.span, offscreen: offscreen)
+                    if procKey != 0 {
+                        Callbacks.call(pKey, p => p.setDialogOpen(open: false))
+                    }
+                    if q != 0 {
+                        Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.push(ev))
+                    }
+                }
+                case .popUpMenu: {
+                    return if procKey == 0
+                    var staged = Callbacks.call(pKey, else: HostStagedPopUp.empty(), p => p.takePopUp())
+                    let items = staged.items.take()
+                    let icons = staged.icons.take()
+                    var plan = WindowsMenuPlan.buildPopUp(items.span, rtl: staged.rtl)
+                    var native = WindowsMenu.buildNativePopUp(ref plan, from: icons.span)
+                    if native.handle != 0 {
+                        let scale = Callbacks.call(pKey, else: 1.0, p => p.scaleFactor())
+                        let origin = hostClientScreenRect(hwnd)
+                        let pt = WindowsMenu.popUpPoint(at: job.rect, rtl: job.flag)
+                        let sx = origin.left + WindowScale.pixelsFromPoints(pt.x, by: scale)
+                        let sy = origin.top + WindowScale.pixelsFromPoints(pt.y, by: scale)
+                        let exclude = PlatformRect {
+                            x: f64(origin.left + WindowScale.pixelsFromPoints(job.rect.x, by: scale)),
+                            y: f64(origin.top + WindowScale.pixelsFromPoints(job.rect.y, by: scale)),
+                            w: f64(WindowScale.pixelsFromPoints(job.rect.w, by: scale)),
+                            h: f64(WindowScale.pixelsFromPoints(job.rect.h, by: scale)),
+                        }
+                        let pickedId = WindowsMenu.trackPopUp(native.handle, for: hwnd, at: sx, by: sy, as: exclude, rtl: job.flag)
+                        native.destroy()
+                        if pickedId > 0 {
+                            if let entry = plan.lookup(pickedId) {
+                                if entry.command != "" && q != 0 {
+                                    Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.push(PlatformEvent { kind: .menu, key: entry.command }))
+                                }
+                            }
+                        }
+                    }
+                }
+                case .beginDrag: {
+                    let paths = job.itemList()
+                    let _ = startShellDrag(hwnd, from: paths, as: job.detail, for: job.ops)
+                }
+                default: {}
+            }
+        }
+    }
+}
+
+// ---- Win32 Window Procedure (`@exportC`) ----
+
+@exportC("lawh_windows_wndproc")
+i64 hostWndProc(c_void* hwndPtr, u32 msg, u64 wParam, i64 lParam) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "hwndPtr is a live HWND, blockAddr is the live WindowBlock, and procKey/q are live PermanentKeys" {
+            let hwnd = bitcast<i64>(hwndPtr)
+            let blockAddr = hostGetWindowLong(hwndPtr, hostGwlpUserData)
+            let procKey = hostProcKeyOf(hwnd)
+            return hostDefWindowProc(hwndPtr, msg, wParam, lParam) if procKey == 0
+            let key = bitcast<PermanentKey<IWindowsHostProc>>(procKey)
+
+            // R14: never erase background with a system brush.
+            return 1 if msg == hostWmEraseBkgnd
+
+            // Present latest WIC bitmap on WM_PAINT.
+            if msg == hostWmPaint {
+                let paint = Callbacks.call(key, else: HostPaintInfo {}, p => p.paintInfo())
+                var ps = [emptyPaintStruct()]
+                if let hdc = hostBeginPaint(hwndPtr, ps.mutableSpan().pointer) {
+                    hostBlitWicBitmap(bitcast<i64>(hdc), from: paint.bitmap, at: paint.width, by: paint.height)
+                    let _ = hostEndPaint(hwndPtr, ps.mutableSpan().pointer)
+                }
+                return 0
+            }
+
+            // R15: suppress stale-bit copying on edge resize.
+            if msg == hostWmWindowPosChange {
+                Win32Window.applyNoCopyBits(lParam)
+                return hostDefWindowProc(hwndPtr, msg, wParam, lParam)
+            }
+
+            // Min/max tracking bounds.
+            if msg == hostWmGetMinMaxInfo {
+                let st = Callbacks.call(key, else: WindowState {}, p => p.windowState())
+                let style = u32(hostGetWindowLong(hwndPtr, hostGwlStyle))
+                let exStyle = u32(hostGetWindowLong(hwndPtr, hostGwlExStyle))
+                let chrome = Win32Window.frameInset(style, as: exStyle, at: st.scale96)
+                Win32Window.applyMinMaxInfo(lParam, from: st, for: chrome)
+                return 0
+            }
+
+            // R10: preserve logical points across DPI changes.
+            if msg == hostWmGetDpiScaledSize {
+                let st = Callbacks.call(key, else: WindowState {}, p => p.windowState())
+                let newScale96 = i32(wParam & 0xFFFF)
+                let style = u32(hostGetWindowLong(hwndPtr, hostGwlStyle))
+                let exStyle = u32(hostGetWindowLong(hwndPtr, hostGwlExStyle))
+                let chrome = Win32Window.frameInset(style, as: exStyle, at: newScale96)
+                let _ = Win32Window.applyScaledSize(lParam, at: wParam, from: st, for: chrome)
+                return 1
+            }
+
+            // R10: WM_DPICHANGED.
+            if msg == hostWmDpiChanged {
+                let newScale96 = WindowScale.highWord(wParam)
+                Callbacks.call(key, p => p.beginScaleChange(newScale96))
+                if blockAddr != 0 {
+                    bitcast<WindowBlock*>(blockAddr).value.scale96 = i64(newScale96)
+                }
+                Win32Window.applyTargetRect(hwnd, from: lParam)
+                let sz = hostClientPixels(hwnd)
+                let outcome = Callbacks.call(key, else: MessageOutcome {}, p => p.finishScaleChange(sz.width, by: sz.height))
+                if outcome.event is not null {
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: outcome.event, needsAnswer: true)
+                }
+                return 0
+            }
+
+            // R15: WM_SIZE.
+            if msg == hostWmSize {
+                let sz = WindowScale.sizeFromBits(lParam)
+                let outcome = Callbacks.call(key, else: MessageOutcome {}, p => p.handleSize(wParam, at: sz.width, by: sz.height))
+                if outcome.event is not null {
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: outcome.event, needsAnswer: outcome.switchTurn)
+                }
+                return 0
+            }
+
+            // Cursor shape on WM_SETCURSOR.
+            if msg == hostWmSetCursor {
+                var ps = Callbacks.call(key, else: PointerState {}, p => p.takePointer())
+                let handled = handleSetCursor(ref ps, for: lParam)
+                let nextPs = ps
+                Callbacks.call(key, p => p.putPointer(nextPs))
+                return 1 if handled
+                return hostDefWindowProc(hwndPtr, msg, wParam, lParam)
+            }
+
+            // Pointer & wheel messages (R29–R33).
+            if hostIsPointerMessage(msg) {
+                var ps = Callbacks.call(key, else: PointerState {}, p => p.takePointer())
+                let st = Callbacks.call(key, else: WindowState {}, p => p.windowState())
+                let pm = PointerMessage {
+                    window: hwnd,
+                    message: msg,
+                    wParam: wParam,
+                    lParam: lParam,
+                    scale96: i64(st.scale96),
+                    pageWidth: st.logicalWidth(),
+                    pageHeight: st.logicalHeight(),
+                }
+                let events = dispatchPointerMessage(ref ps, for: pm)
+                let nextPs = ps
+                Callbacks.call(key, p => p.putPointer(nextPs))
+                for ev in events {
+                    Callbacks.call(key, p => p.noteDrivenDelivered())
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: ev, needsAnswer: false)
+                }
+                return 0
+            }
+
+            // Keyboard (R23–R27).
+            if msg == hostWmKeyDown || msg == hostWmSysKeyDown {
+                var dec = Callbacks.call(key, else: KeyDecoder {}, p => p.takeKeyDecoder())
+                let hasMenu = Callbacks.call(key, else: false, p => p.hasMenuBar())
+                let res = WindowsKeys.handleKeyDown(hwnd, for: u16(wParam & 0xFFFF), at: lParam, through: ref dec, hasMenu: hasMenu)
+                let nextDec = dec
+                Callbacks.call(key, p => p.putKeyDecoder(nextDec))
+                return hostDefWindowProc(hwndPtr, msg, wParam, lParam) if res.passToSystem
+                if res.event is not null {
+                    Callbacks.call(key, p => p.noteDrivenDelivered())
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: res.event, needsAnswer: false)
+                }
+                return 0
+            }
+
+            // Standalone WM_CHAR (Alt+numpad, driven `text`/`insert`, or non-keydown character commits).
+            if msg == hostWmChar {
+                var dec = Callbacks.call(key, else: KeyDecoder {}, p => p.takeKeyDecoder())
+                let unit = [u16(wParam & 0xFFFF)]
+                let chars = dec.decodeUnits(from: unit.span)
+                let nextDec = dec
+                Callbacks.call(key, p => p.putKeyDecoder(nextDec))
+                if let ev = WindowsKeys.typed(chars) {
+                    var timed = ev
+                    timed.inputNs = WindowsKeys.messageTime()
+                    Callbacks.call(key, p => p.noteDrivenDelivered())
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: timed, needsAnswer: false)
+                }
+                return 0
+            }
+
+            // IME (R35–R38).
+            if msg == hostWmImeSetContext {
+                return imeHandleSetContext(hwnd, at: wParam, by: lParam)
+            }
+            if msg == hostWmImeStartComp {
+                let dropping = blockAddr != 0 && bitcast<WindowBlock*>(blockAddr).value.dropping != 0
+                return 0 if dropping
+                var ime = Callbacks.call(key, else: ImeSteps {}, p => p.takeIme())
+                imeHandleStartComposition(hwnd, for: ref ime)
+                let nextIme = ime
+                Callbacks.call(key, p => p.putIme(nextIme))
+                return 0
+            }
+            if msg == hostWmImeComposition {
+                let dropping = blockAddr != 0 && bitcast<WindowBlock*>(blockAddr).value.dropping != 0
+                return 0 if dropping
+                var ime = Callbacks.call(key, else: ImeSteps {}, p => p.takeIme())
+                let evs = imeHandleComposition(hwnd, at: lParam, for: ref ime)
+                let nextIme = ime
+                Callbacks.call(key, p => p.putIme(nextIme))
+                for ev in evs {
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: ev, needsAnswer: false)
+                }
+                return 0
+            }
+            if msg == hostWmImeEndComp {
+                let dropping = blockAddr != 0 && bitcast<WindowBlock*>(blockAddr).value.dropping != 0
+                return 0 if dropping
+                var ime = Callbacks.call(key, else: ImeSteps {}, p => p.takeIme())
+                let evs = imeHandleEndComposition(hwnd, for: ref ime)
+                let nextIme = ime
+                Callbacks.call(key, p => p.putIme(nextIme))
+                for ev in evs {
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: ev, needsAnswer: false)
+                }
+                return 0
+            }
+
+            // Focus & activation.
+            if msg == hostWmSetFocus {
+                let unkeyed = Callbacks.call(key, else: false, p => p.isUnkeyedDriven())
+                if !unkeyed {
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: PlatformEvent { kind: .focus, key: "in" }, needsAnswer: false)
+                }
+                return 0
+            }
+            if msg == hostWmKillFocus {
+                var ime = Callbacks.call(key, else: ImeSteps {}, p => p.takeIme())
+                imeCompleteComposing(hwnd, for: ref ime)
+                let nextIme = ime
+                Callbacks.call(key, p => p.putIme(nextIme))
+                let unkeyed = Callbacks.call(key, else: false, p => p.isUnkeyedDriven())
+                if !unkeyed {
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: PlatformEvent { kind: .focus, key: "out" }, needsAnswer: false)
+                }
+                return 0
+            }
+
+            // Menu bar command (R40).
+            if msg == hostWmCommand {
+                let id = u32(wParam & 0xFFFF)
+                let cmd = Callbacks.call(key, else: "", p => p.lookupMenuCommand(id))
+                if cmd != "" {
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: PlatformEvent { kind: .menu, key: cmd }, needsAnswer: false)
+                    return 0
+                }
+            }
+
+            // Modal loops: menu and move/resize (R3, R5).
+            if msg == hostWmEnterMenuLoop || msg == hostWmEnterSizeMove {
+                if blockAddr != 0 {
+                    bitcast<WindowBlock*>(blockAddr).value.modal += 1
+                }
+                WindowsPump.syncTimer(blockAddr)
+                return 0
+            }
+            if msg == hostWmExitMenuLoop || msg == hostWmExitSizeMove {
+                if blockAddr != 0 {
+                    let b = bitcast<WindowBlock*>(blockAddr)
+                    b.value.modal -= 1 if b.value.modal > 0
+                }
+                WindowsPump.syncTimer(blockAddr)
+                return 0
+            }
+
+            // Modal deadline timer (R3).
+            if msg == hostWmTimer && i64(wParam) == hostModalTimerId {
+                WindowsPump.handleTimer(blockAddr)
+                return 0
+            }
+
+            // Cross-thread waker (`WM_APP + 1`, R4).
+            if msg == PumpIds.wake() {
+                let ws = Callbacks.call(key, else: HostWakerState {}, p => p.wakerState())
+                WindowsPump.handleWake(blockAddr, by: ws.pending.share())
+                return 0
+            }
+
+            // Driven script sentinel (`WM_APP + 0x41`, R54).
+            if WindowsDriven.isSentinel(msg, by: lParam) {
+                let now = WindowsPump.monotonicSeconds()
+                let scale = Callbacks.call(key, else: 1.0, p => p.scaleFactor())
+                let sz = hostClientPixels(hwnd)
+                let content = PlatformPoint {
+                    x: WindowScale.pointsFromPixels(sz.width, by: scale),
+                    y: WindowScale.pointsFromPixels(sz.height, by: scale),
+                }
+                let frame = Win32Window.readScreenFrame(hwnd)
+                let err = Callbacks.call(key, else: "", p => p.settleDriven(i64(wParam), at: now, for: frame, as: content, by: scale))
+                panic(err) if err != ""
+                if Callbacks.call(key, else: false, p => p.hasDrivenOutbox()) {
+                    hostFlushDrivenOutbox(procKey, to: hwnd, at: scale)
+                }
+                return 0
+            }
+
+            // UI Automation root provider (`WM_GETOBJECT`, R45).
+            if msg == hostWmGetObject && lParam == WindowsAxIds.rootObjectId() {
+                let storeKey = Callbacks.call(key, else: i64(0), p => p.axStore())
+                return WindowsAxBridge.handleGetObject(hwnd, at: wParam, by: lParam, for: storeKey)
+            }
+
+            // Live OS settings & locale change notifications (R21).
+            if msg == hostWmSettingChange || msg == hostWmSysColorChange || msg == hostWmThemeChanged {
+                let section = msg == hostWmSettingChange ? hostReadWideString(lParam) : ""
+                Callbacks.call(key, p => p.noteSettingsMessage(msg, as: section))
+                let scale = Callbacks.call(key, else: 1.0, p => p.scaleFactor())
+                let raw = WindowsSettings.readRaw(scale: scale)
+                let langs = WindowsSettings.readLanguages()
+                let langSpan = langs.span
+                let reg = WindowsSettings.readRegion()
+                let look = Callbacks.call(key, else: PlatformAppearance.system, p => p.appearanceOverride())
+                if look == .system {
+                    let dark = WindowsSettings.useDarkTitleBar(look, for: WindowsSettings.translate(raw, appearance: look))
+                    let _ = setDarkTitleBar(hwnd, dark: dark)
+                }
+                let evs = Callbacks.call(key, else: List<PlatformEvent>(), p => p.flushSettings(raw, for: langSpan, at: reg))
+                for ev in evs {
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: ev, needsAnswer: false)
+                }
+                return 0
+            }
+
+            // Custom title bar (`contentUnderTitle`, R43).
+            if msg == hostWmNcCalcSize && wParam != 0 {
+                let under = Callbacks.call(key, else: false, p => p.isUnderTitle())
+                if under {
+                    let st = Callbacks.call(key, else: WindowState {}, p => p.windowState())
+                    let r0 = bitcast<HostRect*>(lParam).value
+                    let orig = PixelRect { left: r0.left, top: r0.top, right: r0.right, bottom: r0.bottom }
+                    let defRes = hostDefWindowProc(hwndPtr, msg, wParam, lParam)
+                    let r1 = bitcast<HostRect*>(lParam).value
+                    let after = PixelRect { left: r1.left, top: r1.top, right: r1.right, bottom: r1.bottom }
+                    let metrics = readMetrics(hwnd)
+                    let edge = autoHideTaskbarEdge(hwnd)
+                    let calc = calcClientRect(orig, from: after, at: metrics.topBorder(), as: edge, maximized: st.maximized)
+                    bitcast<HostRect*>(lParam).value = HostRect { left: calc.left, top: calc.top, right: calc.right, bottom: calc.bottom }
+                    return defRes
+                }
+            }
+            if msg == hostWmNcHitTest {
+                let under = Callbacks.call(key, else: false, p => p.isUnderTitle())
+                if under {
+                    let defHit = hostDefWindowProc(hwndPtr, msg, wParam, lParam)
+                    let st = Callbacks.call(key, else: WindowState {}, p => p.windowState())
+                    let metrics = readMetrics(hwnd)
+                    let clientScreen = hostClientScreenRect(hwnd)
+                    let sx = WindowsDriven.unpackX(lParam)
+                    let sy = WindowsDriven.unpackY(lParam)
+                    let hit = TitleHit {
+                        metrics: metrics,
+                        width: clientScreen.width(),
+                        height: clientScreen.height(),
+                        contentUnderTitle: true,
+                        maximized: st.maximized,
+                        fullScreen: false,
+                        resizable: true,
+                        canMaximize: true,
+                        rtl: false,
+                        captionByDefault: true,
+                    }
+                    let List<PlatformRect> emptyRects = []
+                    return hit.resolveFrameHit(defHit, at: sx - clientScreen.left, by: sy - clientScreen.top, for: emptyRects.span, as: emptyRects.span)
+                }
+            }
+            if msg == hostWmNcLButtonDown || msg == hostWmNcLButtonUp || msg == hostWmNcMouseMove || msg == hostWmNcMouseLeave {
+                let under = Callbacks.call(key, else: false, p => p.isUnderTitle())
+                if under {
+                    let code = hitCodeFrom(i64(wParam))
+                    var tracker = Callbacks.call(key, else: CaptionButtonTracker {}, p => p.takeCaptionTracker())
+                    if msg == hostWmNcMouseMove {
+                        tracker.trackHover(code)
+                        let nextTracker = tracker
+                        Callbacks.call(key, p => p.putCaptionTracker(nextTracker))
+                    } else if msg == hostWmNcMouseLeave {
+                        tracker.leave()
+                        let nextTracker = tracker
+                        Callbacks.call(key, p => p.putCaptionTracker(nextTracker))
+                    } else if msg == hostWmNcLButtonDown {
+                        let took = tracker.press(code)
+                        let nextTracker = tracker
+                        Callbacks.call(key, p => p.putCaptionTracker(nextTracker))
+                        return 0 if took
+                    } else if msg == hostWmNcLButtonUp {
+                        let st = Callbacks.call(key, else: WindowState {}, p => p.windowState())
+                        let cmd = tracker.release(code, maximized: st.maximized)
+                        let nextTracker = tracker
+                        Callbacks.call(key, p => p.putCaptionTracker(nextTracker))
+                        if cmd != .none {
+                            sendCaptionCommand(hwnd, as: cmd)
+                            return 0
+                        }
+                    }
+                }
+            }
+
+            // Session lifecycle: WM_CLOSE, WM_QUERYENDSESSION, WM_ENDSESSION, WM_COPYDATA, WM_DESTROY (R52, R53, R55).
+            if msg == hostWmClose {
+                Callbacks.call(key, p => p.noteDrivenDelivered())
+                let act = Callbacks.call(key, else: HostCloseAction.destroyNow, p => p.handleClose())
+                switch act {
+                    case .emitRequest: {
+                        WindowsPump.handleMessage(blockAddr, as: msg, by: PlatformEvent { kind: .closeRequest }, needsAnswer: false)
+                    }
+                    case .destroyNow: {
+                        Win32Window.destroy(hwnd)
+                    }
+                    case .ignore: {}
+                }
+                return 0
+            }
+            if msg == hostWmQueryEndSession {
+                Callbacks.call(key, p => p.beginQueryEnd())
+                if blockAddr != 0 {
+                    let q = bitcast<WindowBlock*>(blockAddr).value.queue
+                    if q != 0 {
+                        Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.setQuitReply(1))
+                    }
+                }
+                WindowsPump.handleMessage(blockAddr, as: msg, by: PlatformEvent { kind: .quitRequest }, needsAnswer: true)
+                var i64 reply = 1
+                if blockAddr != 0 {
+                    let q = bitcast<WindowBlock*>(blockAddr).value.queue
+                    if q != 0 {
+                        reply = Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: i64(1), h => h.quitReply())
+                    }
+                }
+                Callbacks.call(key, p => p.finishQueryEnd())
+                return reply != 0 ? 1 : 0
+            }
+            if msg == hostWmEndSession {
+                if wParam != 0 {
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: PlatformEvent { kind: .quit }, needsAnswer: true)
+                }
+                return 0
+            }
+            if msg == hostWmCopyData && lParam != 0 {
+                let cds = bitcast<HostCopyData*>(lParam).value
+                let tag = cds.data
+                var List<u16> units = []
+                let count = i64(cds.size / 2)
+                if cds.pointer != 0 && count > 0 && count <= 32768 {
+                    for i in 0..count {
+                        units.append(bitcast<u16*>(cds.pointer + i * 2).value)
+                    }
+                }
+                if let ev = openFilesEventFromCopyData(tag, for: units.span) {
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: ev, needsAnswer: false)
+                    return 1
+                }
+                return 0
+            }
+            if msg == hostWmDestroy {
+                WindowsPump.handleMessage(blockAddr, as: msg, by: PlatformEvent { kind: .quit }, needsAnswer: false)
+                return 0
+            }
+
+            return hostDefWindowProc(hwndPtr, msg, wParam, lParam)
+        }
+    } else {
+        return 0
+    }
+}
+
+// ---- `WindowsHost` (`IPlatformHost`) ----
+
+/// Native Windows host (spec 022): supports interactive Win32 windows, driven UI-script windows, channel windows,
+/// bitmap-only snapshots, and headless OS-preference queries.
 public struct WindowsHost : IPlatformHost {
     public i64 window = 0
-    /// The surface's size in points, and its pixels per point.
-    f64 width
-    f64 height
+    f64 width = 0.0
+    f64 height = 0.0
     f64 scale = 1.0
-    /// Where a snapshot is to be written; "" for none.
     string png = ""
+    bool underTitle = false
+    bool isDriven = false
+    bool isOffscreen = false
+    bool isSnapshot = false
+    bool initialResizePending = false
+    bool snapshotSaved = false
+    bool logPointer = false
     WindowsFrame frame = WindowsFrame {}
     WindowsText text = WindowsText {}
+    WindowsPump pump = WindowsPump {}
+    WindowsClipboard board = WindowsClipboard {}
+    WindowsBusyDialog busyDialog = WindowsBusyDialog {}
+    WindowsNativeMenu nativeMenuBar
+    AxPublisher axPublisher
+    WindowsAxSink axSink
+    u64 procKey = 0
+    u64 axStoreKey = 0
+    i64 dropTarget = 0
+    PlatformAppearance appearance = .system
 
-    /// A platform with this host, `width` by `height` points: given `resize` to that size, then each `events` line.
-    public static Platform platform(move List<string> events, to string png, at f64 width, by f64 height, i32? scale = null) uses alloc {
+    /// Opens an interactive visible Win32 window `width` by `height` points titled `title`.
+    public static Platform opened(string title, at f64 width, by f64 height, PlatformPoint? origin = null, bool underTitle = false) uses alloc {
+        let Owned<dyn IPlatformHost> host = Owned<WindowsHost>(
+            WindowsHost.openLive(title, at: width, by: height, from: origin, through: WindowsDriven.off(), to: "", underTitle: underTitle)
+        )
+        return Platform.native(move host, from: List<string>())
+    }
+
+    /// Opens a real Win32 window driven by `events`; writes the last presented frame to `png` when non-empty.
+    public static Platform driven(move List<string> events, to string png, for string title, at f64 width, by f64 height, bool underTitle = false) uses alloc {
+        let harness = WindowsDriven.make(move events, to: png.copy(), at: width, by: height)
+        let Owned<dyn IPlatformHost> host = Owned<WindowsHost>(
+            WindowsHost.openLive(title, at: width, by: height, from: null, through: move harness, to: png.copy(), underTitle: underTitle)
+        )
+        return Platform.native(move host, from: List<string>())
+    }
+
+    /// Opens a Win32 window for the `--driver` channel (channel methods delegate to `WindowsDriven`).
+    public static Platform channel(string title, at f64 width, by f64 height, bool underTitle = false) uses alloc {
+        let Owned<dyn IPlatformHost> host = Owned<WindowsHost>(
+            WindowsHost.openLive(title, at: width, by: height, from: null, through: WindowsDriven.off(), to: "", underTitle: underTitle)
+        )
+        return Platform.native(move host, from: List<string>())
+    }
+
+    /// Headless bitmap snapshot (no HWND): given `resize <width> <height>` then each `events` line, writes `png`.
+    public static Platform snapshot(move List<string> events, to string png, at f64 width, by f64 height, i32? scale = null) uses alloc {
+        panic("kit.platform.snapshot: scale must be 1, 2 or 3") if scale is not null && scale != 1 && scale != 2 && scale != 3
         let s = f64(scale ?? 1)
-        let Owned<dyn IPlatformHost> host = Owned<WindowsHost>(WindowsHost { width: width, height: height, scale: s, png: png.copy(), frame: WindowsFrame.make(width, by: height, at: s) })
+        let Owned<dyn IPlatformHost> host = Owned<WindowsHost>(WindowsHost.headless(png, at: width, by: height, for: s, snapshot: true))
         var all = List<string>()
         all.append($"resize {i64(width)} {i64(height)}")
         for e in events {
@@ -29,90 +1535,750 @@ public struct WindowsHost : IPlatformHost {
         return Platform.native(move host, from: move all)
     }
 
-    /// The host with no events, only for what it reads of the OS.
+    /// Backward-compatible alias for `WindowsHost.snapshot`.
+    public static Platform platform(move List<string> events, to string png, at f64 width, by f64 height, i32? scale = null) uses alloc =>
+        WindowsHost.snapshot(move events, to: png, at: width, by: height, scale: scale)
+
+    /// No window and no events: only what the host reads of OS preferences, languages, and region.
     public static Platform preferences() uses alloc {
-        let Owned<dyn IPlatformHost> host = Owned<WindowsHost>(WindowsHost { width: 0.0, height: 0.0 })
+        let Owned<dyn IPlatformHost> host = Owned<WindowsHost>(WindowsHost.headless("", at: 0.0, by: 0.0, for: 1.0, snapshot: false))
         return Platform.native(move host, from: List<string>())
     }
 
-    public List<ShapedGlyph> shape(ref this, ReadOnlySpan<u8> text, at f64 size, for string family, bool rtl) uses alloc => this.text.shape(text, at: size, for: family, rtl: rtl)
+    /// Opens the platform requested by `options` (`--stdio`, `--driver`, `--drive`, `--png`, or interactive window).
+    public static Platform open(ref PlatformOptions options) uses alloc, console {
+        WindowsHost.announceBuild()
+        drivenAskOffscreen() if options.offscreen
+        var p = WindowsHost.openBackend(ref options)
+        if options.contentUnderTitle && p.nativeWindow() == 0 {
+            let btnsW = 138.0
+            let btnsX = options.width > btnsW ? options.width - btnsW : 0.0
+            p.setTitleBar(PlatformTitleBar { height: 32.0, buttons: PlatformRect { x: btnsX, y: 0.0, w: btnsW, h: 32.0 } })
+        }
+        p.logEvents = options.logEvents
+        p.tracing = options.logEvents
+        p.configure(options.pasteboard, logPointer: options.logEvents)
+        return p
+    }
+
+    static void announceBuild() uses alloc, console {
+        var debug = false
+        comptime if Target.os is .windows {
+            unsafe because "getenv reads LAWH_DEBUG" {
+                debug = frameGetenv(c"LAWH_DEBUG") is not null
+            }
+        }
+        print($"lawh: {Lawh.describe()}", to: .stderr) if debug || Lawh.isDev()
+    }
+
+    static Platform openBackend(ref PlatformOptions options) uses alloc {
+        return Platform.stdio() if options.stdio
+        return WindowsHost.channel(options.title, at: options.width, by: options.height, underTitle: options.contentUnderTitle) if options.driver
+        var copied = List<string>()
+        for e in options.events {
+            copied.append(e)
+        }
+        return WindowsHost.driven(move copied, to: options.png, for: options.title, at: options.width, by: options.height, underTitle: options.contentUnderTitle) if options.drive
+        return WindowsHost.snapshot(move copied, to: options.png, at: options.width, by: options.height, scale: options.snapshotScale) if options.png != ""
+        return WindowsHost.opened(options.title, at: options.width, by: options.height, origin: options.origin, underTitle: options.contentUnderTitle)
+    }
+
+    static WindowsHost headless(string png, at f64 width, by f64 height, for f64 scale, bool snapshot = false) uses alloc {
+        return WindowsHost {
+            window: 0,
+            width: width,
+            height: height,
+            scale: scale > 0.0 ? scale : 1.0,
+            png: png.copy(),
+            isSnapshot: snapshot,
+            frame: WindowsFrame.make(width, by: height, at: scale),
+            board: WindowsClipboard.make(),
+            nativeMenuBar: WindowsNativeMenu.empty(),
+            axPublisher: AxPublisher.make(),
+            axSink: WindowsAxSink.opened(),
+        }
+    }
+
+    static WindowsHost openLive(
+        string title,
+        at f64 width,
+        by f64 height,
+        from PlatformPoint? origin,
+        through move WindowsDriven driven,
+        to string png,
+        bool underTitle = false
+    ) uses alloc {
+        comptime if Target.os is .windows {
+            let isDriven = driven.active
+            let offscreen = drivenOffscreenAsked()
+            let _ = Win32Window.enableScreenScale()
+            drivenKeepDisplayAwake() if isDriven
+            var pump = WindowsPump.open(for: 0)
+            let procAddr = hostWndProcAddr()
+            let _ = Win32Window.registerClass(hostWindowClassName, at: procAddr)
+            let exStyle = offscreen ? WindowsDriven.offscreenStyle(0) : u32(0)
+            let hwnd = Win32Window.createHidden(
+                hostWindowClassName,
+                as: title,
+                at: width,
+                by: height,
+                style: hostWsOverlappedWindow,
+                exStyle: exStyle,
+            )
+            panic("kit.platform.windows: CreateWindowExW failed") if hwnd == 0
+
+            let overrideScale = drivenScaleOverride()
+            var i32 scale96 = Win32Window.scale96Of(hwnd)
+            if let ov = overrideScale {
+                scale96 = WindowScale.scale96FromFactor(ov)
+            }
+            let scale = WindowScale.factor(scale96)
+
+            pump.attachWindow(hwnd)
+            if pump.blockAddr != 0 {
+                unsafe because "pump.blockAddr is the live WindowBlock" {
+                    bitcast<WindowBlock*>(pump.blockAddr).value.scale96 = i64(scale96)
+                }
+            }
+
+            if let pos = origin {
+                Win32Window.writeScreenFrame(hwnd, as: PlatformRect { x: pos.x, y: pos.y, w: width, h: height })
+            }
+            if underTitle {
+                let _ = extendTitleFrame(hwnd, contentUnderTitle: true)
+            }
+            let rawSettings = WindowsSettings.readRaw(scale: scale)
+            let dark = WindowsSettings.useDarkTitleBar(.system, for: WindowsSettings.translate(rawSettings, appearance: .system))
+            let _ = setDarkTitleBar(hwnd, dark: dark)
+
+            let clientPx = hostClientPixels(hwnd)
+            let cw = clientPx.width > 0 ? clientPx.width : WindowScale.pixelsFromPoints(width, by: scale)
+            let ch = clientPx.height > 0 ? clientPx.height : WindowScale.pixelsFromPoints(height, by: scale)
+            let winState = WindowState.opened(cw, by: ch, at: scale96, from: pump.seconds(), keepHidden: false)
+            let logicalW = winState.logicalWidth()
+            let logicalH = winState.logicalHeight()
+
+            let Reserved<PermanentKey<IWindowsHostProc>> reservedProc = Callbacks.reserve(Owned<WindowsHostProc>(
+                WindowsHostProc.make(
+                    hwnd,
+                    at: pump.blockAddr,
+                    for: winState,
+                    as: title,
+                    from: move driven,
+                    by: pump.wakePending.share(),
+                    to: pump.wakePostCount.share(),
+                    underTitle: underTitle,
+                    drivenMode: isDriven,
+                    offscreenMode: offscreen,
+                )
+            ))
+            let procHandle = reservedProc.key
+            reservedProc.permanent()
+            var u64 pKey = 0
+            unsafe because "PermanentKey<IWindowsHostProc> is an 8-byte opaque handle" {
+                pKey = bitcast<u64>(procHandle)
+            }
+
+            let Reserved<PermanentKey<IWindowsAxStore>> reservedAx = Callbacks.reserve(Owned<HostAxStore>(HostAxStore { procKey: pKey }))
+            let axHandle = reservedAx.key
+            reservedAx.permanent()
+            var u64 aKey = 0
+            unsafe because "PermanentKey<IWindowsAxStore> is an 8-byte opaque handle" {
+                aKey = bitcast<u64>(axHandle)
+            }
+            let axKey = i64(aKey)
+            unsafe because "pKey is the PermanentKey<IWindowsHostProc> reserved above" {
+                Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(pKey), p => p.setAxStore(axKey))
+            }
+            hostAttachProcKey(hwnd, to: pKey)
+
+            let dropTgt = createDropTarget(hwnd, for: 0, at: i64(scale96), by: 0)
+            if dropTgt != 0 {
+                let _ = registerWindowDropTarget(hwnd, to: dropTgt)
+            }
+
+            return WindowsHost {
+                window: hwnd,
+                width: logicalW,
+                height: logicalH,
+                scale: scale,
+                png: png.copy(),
+                underTitle: underTitle,
+                isDriven: isDriven,
+                isOffscreen: offscreen,
+                isSnapshot: false,
+                initialResizePending: true,
+                frame: WindowsFrame.make(logicalW, by: logicalH, at: scale),
+                pump: move pump,
+                board: WindowsClipboard.make(),
+                nativeMenuBar: WindowsNativeMenu.empty(),
+                axPublisher: AxPublisher.make(),
+                axSink: WindowsAxSink.opened(window: hwnd, storeKey: i64(aKey)),
+                procKey: pKey,
+                axStoreKey: aKey,
+                dropTarget: dropTgt,
+            }
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    // ---- Teardown ----
+
+    void teardownWindow(ref this) uses alloc {
+        comptime if Target.os is .windows {
+            if procKey != 0 {
+                unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                    Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), p => p.setPresent(0, at: 0, by: 0))
+                }
+            }
+            busyDialog.hide()
+            nativeMenuBar.destroy()
+            if window != 0 {
+                if dropTarget != 0 {
+                    let _ = revokeWindowDropTarget(window)
+                    dropTarget = 0
+                }
+                hostDetachProcKey(window)
+                Win32Window.destroy(window)
+                window = 0
+            }
+            pump.close()
+        }
+    }
+
+    // ---- Drawing & presentation ----
+
+    public List<ShapedGlyph> shape(ref this, ReadOnlySpan<u8> text, at f64 size, for string family, bool rtl) uses alloc =>
+        this.text.shape(text, at: size, for: family, rtl: rtl)
+
     public void draw(ref this, List<u32> glyphs, from i64 font, at List<PlatformPoint> points, as u32 color) uses alloc {
         text.draw(glyphs, from: font, at: points, as: color, to: frame.paintTarget())
     }
+
     public void fill(ref this, PlatformRect rect, as u32 color) uses alloc {
         frame.fill(rect, as: color)
     }
+
     public void clip(ref this, PlatformRect? rect) uses alloc {
         frame.clip(rect)
     }
+
     public void fillRounded(ref this, PlatformRect rect, at f64 radius, by f64 border, as u32 fill, for u32 ring) uses alloc {
         frame.fillRounded(rect, at: radius, by: border, as: fill, for: ring)
     }
+
     public void fillPath(ref this, List<PlatformPathStep> steps, as u32 color, bool evenOdd) uses alloc {
         frame.fillPath(steps, as: color, evenOdd: evenOdd)
     }
+
     public void drawImage(ref this, ReadOnlySpan<u8> pixels, at i32 width, by i32 height, to PlatformRect rect, as u8 alpha) uses alloc {
         frame.drawImage(pixels, at: width, by: height, to: rect, as: alpha)
     }
+
     public void clearRect(ref this, PlatformRect rect) uses alloc {
         frame.clearRect(rect)
     }
+
     public void show(ref this) uses alloc {
         frame.show()
+        comptime if Target.os is .windows {
+            if window != 0 && procKey != 0 {
+                let bmp = frame.bitmap
+                let pw = frame.pixelWidth
+                let ph = frame.pixelHeight
+                var shouldShow = false
+                unsafe because "window is a live HWND and procKey is a live PermanentKey<IWindowsHostProc>" {
+                    let key = bitcast<PermanentKey<IWindowsHostProc>>(procKey)
+                    Callbacks.call(key, p => p.setPresent(bmp, at: pw, by: ph))
+                    let hwndPtr = bitcast<c_void*>(window)
+                    if let hdc = hostGetDC(hwndPtr) {
+                        hostBlitWicBitmap(bitcast<i64>(hdc), from: bmp, at: pw, by: ph)
+                        let _ = hostValidateRect(hwndPtr, null)
+                        let _ = hostReleaseDC(hwndPtr, hdc)
+                    }
+                    shouldShow = Callbacks.call(key, else: false, p => p.recordPresent())
+                }
+                if shouldShow {
+                    if isOffscreen {
+                        drivenPlaceOffscreen(window)
+                    } else {
+                        Win32Window.show(window, activate: !isDriven)
+                    }
+                }
+                axSink.flushEvents()
+            }
+        }
     }
+
     public bool repaint(ref this) uses alloc => frame.repaint()
     public bool checkDamage(ref this) => frame.checkDamage()
-    public void endCheck(ref this) uses alloc, console {
-        frame.endCheck()
-    }
+    public void endCheck(ref this) uses alloc, console { frame.endCheck() }
     public void keep(ref this) {}
-    public PlatformEvent next(ref this) uses alloc, console => PlatformEvent { kind: .quit }
+
     public void writeImage(ref this) uses alloc, console {
         frame.writeImage(to: png)
+        snapshotSaved = true
     }
+
     public f64 surfaceWidth() => frame.width
     public f64 surfaceHeight() => frame.height
     public f64 scaleFactor() => frame.scale
+
     public void resize(ref this, f64 newWidth, by f64 newHeight) {
+        if procKey != 0 {
+            unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), p => p.setPresent(0, at: 0, by: 0))
+            }
+        }
         width = newWidth
         height = newHeight
         frame.resize(newWidth, by: newHeight)
     }
-    public bool channelOn() => false
+
+    // ---- Event loop ----
+
+    public PlatformEvent next(ref this) uses alloc, console {
+        return PlatformEvent { kind: .quit } if window == 0
+        if initialResizePending {
+            initialResizePending = false
+            let PlatformEvent? none = null
+            if procKey != 0 {
+                var PlatformEvent? initial = null
+                unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                    let key = bitcast<PermanentKey<IWindowsHostProc>>(procKey)
+                    initial = Callbacks.call(key, else: none, p => p.takeInitialResize())
+                    if let ev = initial {
+                        if isDriven {
+                            Callbacks.call(key, p => p.noteDrivenSize(ev.x, by: ev.y))
+                        }
+                    }
+                }
+                if let ev = initial {
+                    return ev
+                }
+            }
+            return PlatformEvent { kind: .resize, x: width, y: height, rescale: false }
+        }
+        let ev = pump.next()
+        if ev.kind == .resize {
+            if procKey != 0 {
+                var i32 s96 = 96
+                unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                    let key = bitcast<PermanentKey<IWindowsHostProc>>(procKey)
+                    Callbacks.call(key, p => p.setPresent(0, at: 0, by: 0))
+                    if ev.rescale {
+                        s96 = Callbacks.call(key, else: i32(96), p => p.scale96())
+                        scale = Callbacks.call(key, else: scale, p => p.scaleFactor())
+                        frame.scale = scale
+                    }
+                    if isDriven {
+                        Callbacks.call(key, p => p.noteDrivenSize(ev.x, by: ev.y))
+                    }
+                }
+                if ev.rescale {
+                    comptime if Target.os is .windows {
+                        if dropTarget != 0 {
+                            setDropTargetScale(dropTarget, to: i64(s96))
+                        }
+                    }
+                }
+            }
+            width = ev.x
+            height = ev.y
+            frame.resize(ev.x, by: ev.y)
+        } else if ev.kind == .quit {
+            if isDriven && png != "" && !snapshotSaved {
+                writeImage()
+            }
+            teardownWindow()
+        }
+        return ev
+    }
+
+    // ---- Channel ----
+
+    public bool channelOn() => WindowsDriven.channelOn()
     public i64 shown() => frame.frames
-    public void writeLine(ref this, string line) uses alloc {}
-    public void answer(ref this) {}
-    public void publish(ref this, List<PlatformAxNode> nodes, by ReadOnlySpan<i64> order) uses alloc {}
-    public bool axActive(ref this) => false
-    public void wantTicks(ref this, bool on) {}
-    public void wakeIn(ref this, f64 seconds) {}
-    public void pollAfter(ref this, f64 seconds) {}
-    public f64 seconds() => 0.0
-    public string clipboard(ref this, bool primary) uses alloc => ""
-    public void releaseBoard(ref this) uses alloc {}
-    public void setClipboard(ref this, string s, bool primary) uses alloc {}
-    public void beginClipboardText(ref this, i64 size) uses alloc {}
-    public void addClipboardText(ref this, ReadOnlySpan<u8> bytes) uses alloc {}
-    public bool endClipboardText(ref this) uses alloc => true
-    public i64 openClipboardText(ref this) uses alloc => 0
-    public void readClipboardText(ref this, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc {}
-    public void closeClipboardText(ref this) uses alloc {}
-    public i64 clipboardChanges(ref this) uses alloc => 0
-    public void setPointer(ref this, PointerShape shape) uses alloc {}
-    public void setTextCaret(ref this, PlatformRect? caret) uses alloc {}
-    public void endComposing(ref this) uses alloc {}
-    public PlatformSettings settings(ref this) uses alloc => PlatformSettings {}
-    public List<string> languages(ref this) uses alloc => ["en"]
-    public string region(ref this) uses alloc => ""
-    public void announce(ref this, string text) uses alloc {}
-    public void configure(ref this, string pasteboard, bool logPointer) {}
-    public void closeWindow(ref this) uses alloc {}
-    public bool hasQueued() uses alloc => false
-    public void alert(ref this, string message, as string detail, for ReadOnlySpan<string> buttons) uses alloc {}
-    public void chooseFile(ref this, bool save, as string name, bool folders) uses alloc {}
-    public void report(ref this, string line) uses alloc, console {}
+
+    public void writeLine(ref this, string line) uses alloc {
+        WindowsDriven.writeLine(line)
+    }
+
+    public void answer(ref this) {
+        WindowsDriven.answer("")
+    }
+
+    // ---- Accessibility (R45–R50) ----
+
+    public void publish(ref this, List<PlatformAxNode> nodes, by ReadOnlySpan<i64> order) uses alloc {
+        let nodeSpan = nodes.span
+        let rect = PlatformRect { x: 0.0, y: 0.0, w: width, h: height }
+        axSink.tree.setWindowFrame(rect)
+        axSink.tree.setScreen(scale, at: 0.0, by: 0.0)
+        axPublisher.publish(nodes, by: order, through: axSink)
+        if procKey != 0 {
+            let s = scale
+            unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), p => p.publishAx(nodeSpan, from: order, at: rect, by: s))
+            }
+        }
+        axSink.flushEvents()
+    }
+
+    public bool axActive(ref this) => WindowsAxBridge.isAssistiveActive()
+
+    public void announce(ref this, string text) uses alloc {
+        axSink.tree.announce(text)
+        axSink.flushEvents()
+    }
+
+    // ---- Timers & clock (R3) ----
+
+    public void wantTicks(ref this, bool on) {
+        pump.wantTicks(on: on)
+    }
+
+    public void wakeIn(ref this, f64 seconds) {
+        pump.wakeIn(seconds)
+    }
+
+    public void pollAfter(ref this, f64 seconds) {
+        pump.pollAfter(seconds)
+    }
+
+    public f64 seconds() => window != 0 ? pump.seconds() : 0.0
+
+    public bool hasQueued() uses alloc => window != 0 ? pump.hasQueued() : false
+
+    public void shareModal(ref this, move Arc<Atomic<i64>> modal) {
+        pump.shareModal(move modal)
+    }
+
+    // ---- Clipboard & drag (R34, R42) ----
+
+    public string clipboard(ref this, bool primary) uses alloc => board.clipboard(primary: primary, window: window)
+
+    public void releaseBoard(ref this) uses alloc {
+        board.releaseBoard()
+    }
+
+    public void setClipboard(ref this, string s, bool primary) uses alloc {
+        board.setClipboard(s, primary: primary, window: window)
+    }
+
+    public void beginClipboardText(ref this, i64 size) uses alloc {
+        board.beginClipboardText(size: size)
+    }
+
+    public void addClipboardText(ref this, ReadOnlySpan<u8> bytes) uses alloc {
+        board.addClipboardText(bytes)
+    }
+
+    public bool endClipboardText(ref this) uses alloc => board.endClipboardText(window: window)
+    public i64 openClipboardText(ref this) uses alloc => board.openClipboardText(window: window)
+
+    public void readClipboardText(ref this, from i64 start, until i64 end, to ref List<u8> bytes) uses alloc {
+        board.readClipboardText(from: start, until: end, to: ref bytes)
+    }
+
+    public void closeClipboardText(ref this) uses alloc {
+        board.closeClipboardText()
+    }
+
+    public void copyFiles(ref this, List<string> paths) uses alloc {
+        board.copyFiles(paths, window: window)
+    }
+
+    public List<string> pastedFiles(ref this) uses alloc => board.pastedFiles(window: window)
+    public bool clipboardHasFiles(ref this) uses alloc => board.hasFiles()
+    public i64 clipboardChanges(ref this) uses alloc => board.clipboardChanges()
+
+    public void beginDrag(ref this, List<string> paths, as string payload, for i64 ops) uses alloc {
+        return if window == 0
+        pump.postJob(PumpJob.beginDrag(paths.span, as: payload, for: ops))
+    }
+
+    public void acceptDrag(ref this, i64 op) uses alloc {
+        comptime if Target.os is .windows {
+            if dropTarget != 0 {
+                setDropTargetAnswer(dropTarget, to: op)
+            }
+        }
+    }
+
+    // ---- Pointer & IME (R32, R35–R38) ----
+
+    public void setPointer(ref this, PointerShape shape) uses alloc {
+        if procKey != 0 {
+            unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                let key = bitcast<PermanentKey<IWindowsHostProc>>(procKey)
+                var ps = Callbacks.call(key, else: PointerState {}, p => p.takePointer())
+                setWindowPointer(ref ps, to: shape)
+                let nextPs = ps
+                Callbacks.call(key, p => p.putPointer(nextPs))
+            }
+        }
+    }
+
+    public void setTextCaret(ref this, PlatformRect? caret) uses alloc {
+        return if window == 0 || procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            let key = bitcast<PermanentKey<IWindowsHostProc>>(procKey)
+            let s96 = Callbacks.call(key, else: i32(96), p => p.scale96())
+            var ime = Callbacks.call(key, else: ImeSteps {}, p => p.takeIme())
+            imeSetTextCaret(window, to: caret, at: i64(s96), for: ref ime)
+            let nextIme = ime
+            Callbacks.call(key, p => p.putIme(nextIme))
+        }
+    }
+
+    public void endComposing(ref this) uses alloc {
+        return if window == 0 || procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc> and pump.blockAddr is the live WindowBlock" {
+            let key = bitcast<PermanentKey<IWindowsHostProc>>(procKey)
+            var ime = Callbacks.call(key, else: ImeSteps {}, p => p.takeIme())
+            comptime if Target.os is .windows {
+                if pump.blockAddr != 0 {
+                    bitcast<WindowBlock*>(pump.blockAddr).value.dropping = 1
+                }
+            }
+            imeEndComposing(window, for: ref ime)
+            comptime if Target.os is .windows {
+                if pump.blockAddr != 0 {
+                    bitcast<WindowBlock*>(pump.blockAddr).value.dropping = 0
+                }
+            }
+            let nextIme = ime
+            Callbacks.call(key, p => p.putIme(nextIme))
+        }
+    }
+
+    // ---- Settings, contrast, locale (R21, R22) ----
+
+    public PlatformSettings settings(ref this) uses alloc {
+        var s = WindowsSettings.read(scale: scale, appearance: appearance)
+        if !isDriven && !isSnapshot {
+            s.forced = WinContrast.read()
+        }
+        return s
+    }
+
+    public List<string> languages(ref this) uses alloc => WindowsSettings.readLanguages()
+    public string region(ref this) uses alloc => WindowsSettings.readRegion()
+    public string languageName(ref this, string tag) uses alloc => WindowsSettings.readLanguageName(tag)
+
+    // ---- Files & shell (R23–R26, R55) ----
+
+    public List<AppRef> appsToOpen(ref this, string path) uses alloc => WindowsFiles.appsToOpen(path)
+
+    public void openWith(ref this, List<string> paths, as string app) uses alloc {
+        WindowsFiles.openWith(paths, as: app)
+    }
+
+    public void share(ref this, List<string> paths, at PlatformRect rect) uses alloc {
+        WindowsFiles.share(paths, at: rect, for: window)
+    }
+
+    public List<PlatformService> services(ref this) uses alloc => WindowsFiles.services()
+    public bool performService(ref this, string name, for List<string> paths) uses alloc => WindowsFiles.performService(name, for: paths)
+    public FileType typeOf(ref this, string path) uses alloc => WindowsFiles.typeOf(path)
+    public List<string> tags(ref this, string path) uses alloc => WindowsFiles.tags(path)
+    public bool setTags(ref this, string path, as List<string> tags) uses alloc => WindowsFiles.setTags(path, as: tags)
+
+    // ---- Configuration, lifecycle, dialogs (R39, R52, R53) ----
+
+    public void configure(ref this, string pasteboard, bool logPointer) {
+        board.configure(pasteboard)
+        this.logPointer = logPointer
+    }
+
+    public void wantCloseRequests(ref this, bool on) uses alloc {
+        if procKey != 0 {
+            unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), p => p.setCloseRequests(on: on))
+            }
+        }
+    }
+
+    public void closeWindow(ref this) uses alloc {
+        return if window == 0
+        pump.postJob(PumpJob.closeWindow())
+    }
+
+    public void showBusy(ref this, bool on, as string message) uses alloc {
+        return if window == 0
+        if on {
+            var title = ""
+            if procKey != 0 {
+                unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                    title = Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: "", p => p.titleText())
+                }
+            }
+            busyDialog.show(for: window, as: title, by: message, offscreen: isOffscreen)
+        } else {
+            busyDialog.hide()
+        }
+    }
+
+    public void replyQuit(ref this, bool quit) uses alloc {
+        comptime if Target.os is .windows {
+            if pump.blockAddr != 0 {
+                unsafe because "pump.blockAddr is the live WindowBlock" {
+                    let q = bitcast<WindowBlock*>(pump.blockAddr).value.queue
+                    if q != 0 {
+                        Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.setQuitReply(quit ? 1 : 0))
+                    }
+                }
+            }
+        }
+    }
+
+    public void setTitle(ref this, string title) uses alloc {
+        if procKey != 0 {
+            unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), p => p.setTitleText(title))
+            }
+        }
+        Win32Window.setTitle(window, as: title) if window != 0
+    }
+
+    public void alert(ref this, string message, as string detail, for ReadOnlySpan<string> buttons) uses alloc {
+        return if window == 0 || isDriven
+        pump.postJob(PumpJob.alert(message, as: detail, for: buttons))
+    }
+
+    public void chooseFile(ref this, bool save, as string name, bool folders) uses alloc {
+        return if window == 0 || isDriven
+        pump.postJob(PumpJob.chooseFile(save, as: name, folders: folders))
+    }
+
+    public void report(ref this, string line) uses alloc, console {
+        print(line, to: .stderr)
+    }
+
+    // ---- Menus (R40, R41) ----
+
+    public void setMenuBar(ref this, List<PlatformMenuItem> items, from List<PlatformMenuItem> was, bool rtl) uses alloc {
+        return if window == 0
+        return unless WindowsMenuPlan.needsRebuild(from: was.span, to: items.span)
+        let itemSpan = items.span
+        var plan = WindowsMenuPlan.buildBar(itemSpan, rtl: rtl)
+        nativeMenuBar.destroy()
+        if underTitle {
+            WindowsMenu.attachBar(0, to: window)
+        } else {
+            nativeMenuBar = WindowsMenu.buildNativeBar(ref plan)
+            WindowsMenu.attachBar(nativeMenuBar.handle, to: window)
+        }
+        if procKey != 0 {
+            let active = nativeMenuBar.handle != 0
+            unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), p => p.setMenuBarItems(itemSpan, rtl: rtl, active: active))
+            }
+        }
+    }
+
+    public void setMenuState(ref this, string command, bool enabled, bool ticked) uses alloc {
+        if procKey != 0 {
+            var ids = List<u32>()
+            unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                ids = Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: List<u32>(), p => p.syncMenuState(command, enabled: enabled, ticked: ticked))
+            }
+            if nativeMenuBar.handle != 0 && ids.length > 0 {
+                WindowsMenu.syncNativeState(nativeMenuBar.handle, for: ids.span, enabled: enabled, ticked: ticked)
+            }
+        }
+    }
+
+    public bool showsMenus() => window != 0 && !isDriven && !isOffscreen
+
+    public void popUpMenu(ref this, ReadOnlySpan<PlatformMenuItem> items, from ReadOnlySpan<DecodedImage> icons, at PlatformRect rect, bool rtl, string search = "") uses alloc {
+        return if window == 0 || procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), p => p.stagePopUp(items, from: icons, rtl: rtl))
+        }
+        pump.postJob(PumpJob.popUpMenu(rect, rtl: rtl, as: search))
+    }
+
+    // ---- Window geometry, appearance, materials, title bar, shell (R11, R43, R44) ----
+
+    public PlatformRect screenFrame(ref this) uses alloc =>
+        window != 0 ? Win32Window.readScreenFrame(window) : PlatformRect { x: 0.0, y: 0.0, w: width, h: height }
+
+    public void setScreenFrame(ref this, PlatformRect frame) uses alloc {
+        Win32Window.writeScreenFrame(window, as: frame) if window != 0
+    }
+
+    public void setAppearance(ref this, PlatformAppearance look) uses alloc {
+        appearance = look
+        if procKey != 0 {
+            unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), p => p.overrideAppearance(look))
+            }
+        }
+        if window != 0 {
+            let dark = WindowsSettings.useDarkTitleBar(look, for: WindowsSettings.read(scale: scale, appearance: look))
+            let _ = setDarkTitleBar(window, dark: dark)
+            let _ = WindowsMenu.applyLook(look)
+        }
+    }
+
+    public void notify(ref this, string title, as string body) uses alloc {
+        let _ = WindowsShell.notify(window, for: title, as: body)
+    }
+
+    public void requestAttention(ref this) {
+        let _ = WindowsShell.requestAttention(window)
+    }
+
+    public void setBadge(ref this, string label) uses alloc {
+        let _ = WindowsShell.setBadge(window, as: label)
+    }
+
+    public void setFloating(ref this, bool on, bool allSpaces) {
+        let _ = allSpaces
+        Win32Window.setTopWindow(window, on: on) if window != 0
+    }
+
+    public void setOpacity(ref this, f64 alpha) {
+        Win32Window.setOpacity(window, as: alpha) if window != 0
+    }
+
+    public bool showsMaterials() => window != 0 && hostShowsMaterials()
+
+    public void setMaterials(ref this, ReadOnlySpan<PlatformMaterialArea> areas) uses alloc {
+        if window != 0 {
+            let _ = hostSetMaterials(window, for: areas, contentUnderTitle: underTitle)
+        }
+    }
+
+    public PlatformTitleBar titleBar(ref this) =>
+        window != 0 ? readTitleBar(window, contentUnderTitle: underTitle, fullScreen: false, rtl: false) : PlatformTitleBar {}
+
+    public void moveWindow(ref this) uses alloc {
+        return if window == 0
+        pump.postJob(PumpJob.moveWindow())
+    }
+
+    public void zoomWindow(ref this) uses alloc {
+        hostZoomWindow(window) if window != 0
+    }
 }
 
-/// A waker for `p` that also ends the pump's wait.
-public WindowsWaker windowsWaker(ref Platform p) uses alloc =>
-    WindowsWaker.make(p.waker(), for: 0, by: Arc(Atomic(i64(0))), as: Arc(Atomic(i64(0))))
+/// A waker for `p` that also ends the Windows pump's wait (`PostMessageW(WM_APP + 1)`, R4).
+public WindowsWaker windowsWaker(ref Platform p) uses alloc {
+    let w = p.nativeWindow()
+    comptime if Target.os is .windows {
+        if w != 0 {
+            let procKey = hostProcKeyOf(w)
+            if procKey != 0 {
+                unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+                    let ws = Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: HostWakerState {}, h => h.wakerState())
+                    return WindowsWaker.make(p.waker(), for: w, by: ws.pending.share(), as: ws.posts.share())
+                }
+            }
+        }
+    }
+    return WindowsWaker.make(p.waker(), for: w, by: Arc(Atomic(i64(0))), as: Arc(Atomic(i64(0))))
+}
