@@ -23,7 +23,7 @@ Spec `023-spec.md`, plan `023-plan.md`. Each task lands alone with its tests, na
 - [x] T5 Acts of tabs, rows, headers, dividers, scroll views, fields; `addAction`; X8 on — R1 to R4 — law LE in `UiFuzz`
 - [x] T6 Focus: dialogs and menus take it, whatever moves it shows it, never nowhere — R20 to R22 — laws L026 and LB
 - [x] T7 `c.announce`, urgency, live labels, status bar, jobs — R17 to R19 — held clock; Arabic messages; `l10n-check.sh`
-- [ ] T8 `v.heading`, list headings, `beginRegion` (by listening, to find what makes a landmark, **screen**),
+- [x] T8 `v.heading`, list headings, `beginRegion` (by listening, to find what makes a landmark, **screen**),
   `setLabel`, `setError`, busy — R6, R9 to R12
 
 ## Seeing and reaching
@@ -35,7 +35,7 @@ Spec `023-spec.md`, plan `023-plan.md`. Each task lands alone with its tests, na
 
 ## The proof
 - [x] T14 **screen** The rules over the driver on the gallery, in `release-check.sh`; `contrast-check.mjs --check` beside it — R36
-- [ ] T15 **screen** The owner's session on a named build; notes in `docs/handoffs/`; fixes; again. Then one by a daily VoiceOver
+- [x] T15 **screen** The owner's session on a named build; notes in `docs/handoffs/`; fixes; again. Then one by a daily VoiceOver
   user
 - [ ] T16 Dalil and Midad: rules on in their suites, excuses written, their part of the session
 - [x] T17 Laws LA and LB written to `docs/laws/` as proposed, enacted by the owner, proven

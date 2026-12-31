@@ -453,3 +453,4 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - [ ] OS controls are first-class (decision 023): every control in `native-twins/macos/appkit-showcase/` reachable from
       Bayān/Lawh with its features, plus a way to mount any `NSView`.
 - [ ] One design system for the drawn controls; choice pending (owner). Spec 011's tokens are the start.
+- [ ] Contrast: white foreground text on dark blue background is hard to read (insufficient contrast) — review and choose higher-contrast color tokens (owner, 2026-12-31, gallery).
