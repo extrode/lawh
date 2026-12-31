@@ -1,0 +1,385 @@
+// Windows window closing, session end, and single-instance forwarding (spec 022 R53, R55).
+//
+// `SessionState` models the exact `WM_CLOSE`, `WM_DESTROY`, `WM_QUERYENDSESSION`, `WM_ENDSESSION`, `closeWindow`,
+// `wantCloseRequests`, and `replyQuit` transitions as pure data so macOS tests prove every path (yes, no, unanswered
+// timeout, deferred close during a modal loop, and later reply cleanup). `WindowsSession` executes the Win32 side
+// effects under `comptime if Target.os is .windows`.
+
+import kit.platform
+
+/// WinUser.h window messages used by closing, session end, and single-instance forwarding.
+const u32 sessionMsgDestroy = 0x0002
+const u32 sessionMsgClose = 0x0010
+const u32 sessionMsgQueryEnd = 0x0011
+const u32 sessionMsgEnd = 0x0016
+const u32 sessionMsgCancelMode = 0x001F
+const u32 sessionMsgCopyData = 0x004A
+const u32 sessionMsgCommand = 0x0111
+
+/// WinUser.h `IDCANCEL` and winerror.h `ERROR_ALREADY_EXISTS`.
+const u64 sessionCancelCommand = 2
+const u32 sessionAlreadyExists = 183
+
+/// `COPYDATASTRUCT.dwData` tag identifying an `openFiles` payload (`"LAWH"`).
+const u64 sessionOpenFilesTag = 0x4C415748
+
+/// Fallback reason string when the window has no title (Windows rejects empty strings in `ShutdownBlockReasonCreate`).
+const string sessionDefaultReason = "Unsaved changes"
+
+/// How `WM_CLOSE` should proceed.
+public enum SessionCloseAction {
+    emitCloseRequest
+    destroyWindow
+}
+
+/// How `closeWindow` (or a deferred `replyQuit(quit: true)`) should close the window.
+public enum SessionWindowAction {
+    none
+    destroyNow
+    cancelModeThenDefer
+    cancelDialogThenDefer
+}
+
+/// Program reply recorded during a `WM_QUERYENDSESSION` turn.
+public enum SessionReply {
+    none
+    allow
+    refuse
+}
+
+/// Result of entering `WM_QUERYENDSESSION`.
+public struct SessionQueryStart {
+    /// `1` when close requests are off and `WM_QUERYENDSESSION` returns immediately; `-1` when a turn is required.
+    public i64 immediateResult
+    public bool emitQuitRequest
+    public bool needsTurn
+}
+
+/// Result of completing `WM_QUERYENDSESSION` after the program's turn returns (answered yes, no, or unanswered).
+public struct SessionQueryOutcome {
+    /// Exact `LRESULT` to return from `WM_QUERYENDSESSION` (`1` allows shutdown, `0` blocks it).
+    public i64 result
+    public bool createBlock
+    public bool clearBlock
+    public string reason
+}
+
+/// Result of `replyQuit` called either inside or after `WM_QUERYENDSESSION`.
+public struct SessionReplyAction {
+    public SessionWindowAction closeAction
+    public bool clearBlock
+}
+
+/// Result of `WM_ENDSESSION`.
+public struct SessionEndAction {
+    public bool emitQuit
+    public bool needsTurn
+    public bool clearBlock
+}
+
+/// Result of `WM_DESTROY` (`PostQuitMessage` is never used; the queue receives `quit`).
+public struct SessionDestroyAction {
+    public bool emitQuit
+    public bool clearBlock
+}
+
+/// State machine for R53 closing and session end on a Windows window.
+public struct SessionState {
+    public bool wantsClose = false
+    public bool awaitingReply = false
+    public SessionReply pendingReply = .none
+    public bool shutdownBlocked = false
+    public bool closeDeferred = false
+    public bool destroyed = false
+    public string title = ""
+
+    /// Updates whether close and quit ask the program first (`Platform.wantCloseRequests`).
+    public void setCloseRequests(ref this, bool on) {
+        wantsClose = on
+    }
+
+    /// Updates the window title used for `ShutdownBlockReasonCreate`.
+    public void setTitle(ref this, string title) {
+        this.title = title
+    }
+
+    /// Non-empty reason text for `ShutdownBlockReasonCreate`.
+    public string blockReason() => title == "" ? sessionDefaultReason : title
+
+    /// `WM_CLOSE`: queues `closeRequest` when asked for, else destroys the window.
+    public SessionCloseAction handleClose(ref this) {
+        return .emitCloseRequest if wantsClose
+        return .destroyWindow
+    }
+
+    /// `WM_DESTROY`: marks the window destroyed, clears any shutdown block reason, and queues `quit`.
+    public SessionDestroyAction handleDestroy(ref this) {
+        let wasBlocked = shutdownBlocked
+        destroyed = true
+        closeDeferred = false
+        awaitingReply = false
+        pendingReply = .none
+        shutdownBlocked = false
+        return SessionDestroyAction { emitQuit: true, clearBlock: wasBlocked }
+    }
+
+    /// `Platform.closeWindow`: destroys immediately at pump level, or ends the active modal loop / dialog first and
+    /// defers destruction until the modal depth returns to 0 (R53).
+    public SessionWindowAction requestClose(ref this, at i64 modalDepth, bool dialogOpen) {
+        return .none if destroyed
+        if modalDepth > 0 {
+            closeDeferred = true
+            return dialogOpen ? .cancelDialogThenDefer : .cancelModeThenDefer
+        }
+        closeDeferred = false
+        return .destroyNow
+    }
+
+    /// Called when a modal loop unwinds to `modalDepth`: returns `true` when a deferred close should destroy now.
+    public bool takePendingClose(ref this, at i64 modalDepth) {
+        if modalDepth == 0 && closeDeferred && !destroyed {
+            closeDeferred = false
+            return true
+        }
+        return false
+    }
+
+    /// Phase 1 of `WM_QUERYENDSESSION`: returns `1` immediately without close requests; otherwise begins a turn with
+    /// `quitRequest`.
+    public SessionQueryStart beginQueryEnd(ref this) {
+        if !wantsClose {
+            return SessionQueryStart { immediateResult: 1, emitQuitRequest: false, needsTurn: false }
+        }
+        awaitingReply = true
+        pendingReply = .none
+        return SessionQueryStart { immediateResult: -1, emitQuitRequest: true, needsTurn: true }
+    }
+
+    /// `Platform.replyQuit`: records the answer when inside `WM_QUERYENDSESSION`, or acts immediately when called later
+    /// (a later yes closes the window and clears any shutdown block; a later no removes the shutdown block reason).
+    public SessionReplyAction applyQuitReply(ref this, bool quit, at i64 modalDepth, bool dialogOpen) {
+        if awaitingReply {
+            pendingReply = quit ? .allow : .refuse
+            return SessionReplyAction { closeAction: .none, clearBlock: false }
+        }
+        let wasBlocked = shutdownBlocked
+        shutdownBlocked = false
+        if quit {
+            let action = requestClose(at: modalDepth, dialogOpen: dialogOpen)
+            return SessionReplyAction { closeAction: action, clearBlock: wasBlocked }
+        }
+        return SessionReplyAction { closeAction: .none, clearBlock: wasBlocked }
+    }
+
+    /// Phase 2 of `WM_QUERYENDSESSION`, called once the program's turn returns (or stops waiting without answering):
+    /// - answered `replyQuit(quit: true)` -> `1` (allows shutdown)
+    /// - answered `replyQuit(quit: false)` or left unanswered -> `0` and `ShutdownBlockReasonCreate` with window title.
+    public SessionQueryOutcome finishQueryEnd(ref this) {
+        let reply = pendingReply
+        awaitingReply = false
+        pendingReply = .none
+        if reply == .allow {
+            let wasBlocked = shutdownBlocked
+            shutdownBlocked = false
+            return SessionQueryOutcome { result: 1, createBlock: false, clearBlock: wasBlocked, reason: "" }
+        }
+        shutdownBlocked = true
+        return SessionQueryOutcome { result: 0, createBlock: true, clearBlock: false, reason: blockReason() }
+    }
+
+    /// `WM_ENDSESSION`: when `ending` is true (`wParam != 0`), queues `quit` and takes a turn so the program ends its
+    /// run; when false (shutdown cancelled), clears any active shutdown block reason without quitting.
+    public SessionEndAction handleEndSession(ref this, bool ending) {
+        let wasBlocked = shutdownBlocked
+        shutdownBlocked = false
+        awaitingReply = false
+        pendingReply = .none
+        if ending {
+            return SessionEndAction { emitQuit: true, needsTurn: true, clearBlock: wasBlocked }
+        }
+        return SessionEndAction { emitQuit: false, needsTurn: false, clearBlock: wasBlocked }
+    }
+}
+
+/// Encodes `paths` as NUL-separated UTF-16 code units with a final closing NUL for `WM_COPYDATA` (R55).
+public List<u16> encodeOpenFilesPayload(ReadOnlySpan<string> paths) uses alloc {
+    var List<u16> units = []
+    for path in paths {
+        continue if path == ""
+        for u in path.utf16 {
+            units.append(u)
+        }
+        units.append(0)
+    }
+    units.append(0)
+    return units
+}
+
+/// Decodes a NUL-separated UTF-16 `WM_COPYDATA` payload back into non-empty file paths.
+public List<string> decodeOpenFilesPayload(ReadOnlySpan<u16> units) uses alloc {
+    var List<string> paths = []
+    var i64 start = 0
+    while start < units.length {
+        var i64 end = start
+        while end < units.length && units[end] != 0 {
+            end += 1
+        }
+        if end > start {
+            var List<u16> slice = []
+            for i in start..end {
+                slice.append(units[i])
+            }
+            let decoded = dialogFromWide(slice.span)
+            paths.append(decoded) if decoded != ""
+        }
+        break if end >= units.length
+        start = end + 1
+        break if start < units.length && units[start] == 0
+    }
+    return paths
+}
+
+/// Converts a `WM_COPYDATA` `openFiles` payload into an `openFiles` `PlatformEvent` (null when empty or wrong tag).
+public PlatformEvent? openFilesEventFromCopyData(u64 tag, for ReadOnlySpan<u16> units) uses alloc {
+    return null if tag != sessionOpenFilesTag
+    let paths = decodeOpenFilesPayload(units)
+    return null if paths.length == 0
+    return PlatformEvent { kind: .openFiles, text: paths.joined(by: "\u{0}") }
+}
+
+comptime if Target.os is .windows {
+    /// winuser.h `COPYDATASTRUCT` (24 bytes on 64-bit Windows).
+    @cLayout
+    struct SessionCopyData {
+        u64 data
+        u32 size
+        i64 pointer
+    }
+
+    @link("user32")
+    extern c {
+        @cName("ShutdownBlockReasonCreate") i32 sesShutdownBlockCreate(c_void* window, readonly u16* reason)
+        @cName("ShutdownBlockReasonDestroy") i32 sesShutdownBlockDestroy(c_void* window)
+        @cName("DestroyWindow") i32 sesDestroyWindow(c_void* window)
+        @cName("SendMessageW") i64 sesSendMessage(c_void* window, u32 message, u64 wparam, i64 lparam)
+        @cName("PostMessageW") i32 sesPostMessage(c_void* window, u32 message, u64 wparam, i64 lparam)
+        @cName("FindWindowW") c_void*? sesFindWindow(readonly u16* className, readonly u16*? title)
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("CreateMutexW") c_void*? sesCreateMutex(c_void*? security, i32 initialOwner, readonly u16* name)
+        @cName("GetLastError") u32 sesGetLastError()
+        @cName("CloseHandle") i32 sesCloseHandle(c_void* handle)
+    }
+}
+
+/// Win32 side-effect helpers for R53 closing/session end and R55 single-instance handoff.
+public struct WindowsSession {
+    /// Calls `ShutdownBlockReasonCreate` on `window` with `reason`.
+    public static bool createBlockReason(i64 window, as string reason) uses alloc {
+        return false if window == 0
+        comptime if Target.os is .windows {
+            let text = dialogWide(reason == "" ? sessionDefaultReason : reason)
+            unsafe because "window is a live HWND and text ends in zero" {
+                return sesShutdownBlockCreate(bitcast<c_void*>(window), text.span.pointer) != 0
+            }
+        } else {
+            return false
+        }
+    }
+
+    /// Calls `ShutdownBlockReasonDestroy` on `window`.
+    public static bool destroyBlockReason(i64 window) {
+        return false if window == 0
+        comptime if Target.os is .windows {
+            unsafe because "window is a live HWND" {
+                return sesShutdownBlockDestroy(bitcast<c_void*>(window)) != 0
+            }
+        } else {
+            return false
+        }
+    }
+
+    /// Destroys `window` with `DestroyWindow` (never `PostQuitMessage`).
+    public static bool destroyWindow(i64 window) {
+        return false if window == 0
+        comptime if Target.os is .windows {
+            unsafe because "window is a live HWND" {
+                return sesDestroyWindow(bitcast<c_void*>(window)) != 0
+            }
+        } else {
+            return false
+        }
+    }
+
+    /// Ends a menu or sizing modal loop on `window` via `WM_CANCELMODE`.
+    public static void cancelMode(i64 window) {
+        return if window == 0
+        comptime if Target.os is .windows {
+            unsafe because "window is a live HWND" {
+                let _ = sesSendMessage(bitcast<c_void*>(window), sessionMsgCancelMode, 0, 0)
+            }
+        }
+    }
+
+    /// Dismisses an active modal dialog window by posting its cancel command (`IDCANCEL`).
+    public static void cancelAlert(i64 dialogWindow) {
+        return if dialogWindow == 0
+        comptime if Target.os is .windows {
+            unsafe because "dialogWindow is a live dialog HWND" {
+                let _ = sesPostMessage(bitcast<c_void*>(dialogWindow), sessionMsgCommand, sessionCancelCommand, 0)
+            }
+        }
+    }
+
+    /// Claims a named single-instance mutex for `name`. Returns the mutex handle when this process is the first
+    /// instance, or `0` when another instance already owns it.
+    public static i64 claimInstance(string name) uses alloc {
+        return 0 if name == ""
+        comptime if Target.os is .windows {
+            let wide = dialogWide($"Local\\{name}")
+            unsafe because "wide ends in zero; handle is closed if another instance already holds it" {
+                let handle = sesCreateMutex(null, 0, wide.span.pointer) ?? return 0
+                if sesGetLastError() == sessionAlreadyExists {
+                    let _ = sesCloseHandle(handle)
+                    return 0
+                }
+                return bitcast<i64>(handle)
+            }
+        } else {
+            return 0
+        }
+    }
+
+    /// Releases a mutex handle obtained from `claimInstance`.
+    public static void releaseInstance(i64 handle) {
+        return if handle == 0
+        comptime if Target.os is .windows {
+            unsafe because "handle was returned by CreateMutexW" {
+                let _ = sesCloseHandle(bitcast<c_void*>(handle))
+            }
+        }
+    }
+
+    /// Finds an existing instance's top-level window by `className` and sends `paths` via `WM_COPYDATA` (R55).
+    public static bool sendOpenFiles(string className, to ReadOnlySpan<string> paths) uses alloc {
+        return false if className == "" || paths.length == 0
+        comptime if Target.os is .windows {
+            let cls = dialogWide(className)
+            let payload = encodeOpenFilesPayload(paths)
+            unsafe because "cls and payload stay alive for the synchronous SendMessageW call" {
+                let target = sesFindWindow(cls.span.pointer, null) ?? return false
+                var cds = [SessionCopyData {
+                    data: sessionOpenFilesTag,
+                    size: u32(payload.length * 2),
+                    pointer: bitcast<i64>(payload.span.pointer),
+                }]
+                let _ = sesSendMessage(target, sessionMsgCopyData, 0, bitcast<i64>(cds.mutableSpan().pointer))
+                return true
+            }
+        } else {
+            return false
+        }
+    }
+}

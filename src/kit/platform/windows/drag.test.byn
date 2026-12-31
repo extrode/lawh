@@ -1,0 +1,397 @@
+// Spec 022 T19 (R40): M tests for Windows OLE drag effect table, modifier rules, allowed-effects masking,
+// `IDropSource` decisions, event conversion, and `CF_HDROP` / `CF_UNICODETEXT` / `Lawh.Payload` codecs.
+
+import kit.platform
+
+test "OLE DROPEFFECT masks convert to PlatformDrag bits and back, stripping DROPEFFECT_SCROLL" {
+    assert platformDragOps(dropEffectNone) == 0
+    assert platformDragOps(dropEffectCopy) == PlatformDrag.copy()
+    assert platformDragOps(dropEffectRelocate) == PlatformDrag.relocate()
+    assert platformDragOps(dropEffectLink) == PlatformDrag.link()
+    assert platformDragOps(dropEffectAll) == PlatformDrag.all()
+
+    // DROPEFFECT_SCROLL and upper bits do not leak into PlatformDrag bits.
+    assert platformDragOps(dropEffectScroll) == 0
+    assert platformDragOps(dropEffectCopy | dropEffectScroll) == PlatformDrag.copy()
+    assert platformDragOps(dropEffectRelocate | dropEffectScroll) == PlatformDrag.relocate()
+    assert platformDragOps(dropEffectLink | dropEffectScroll) == PlatformDrag.link()
+    assert platformDragOps(u32(0xFFFFFFFF)) == PlatformDrag.all()
+
+    for ops in 0..8 {
+        let native = nativeDropEffect(ops)
+        assert native == u32(ops)
+        assert platformDragOps(native) == ops
+        assert WindowsDrag.opsOf(WindowsDrag.effectOf(ops)) == ops
+    }
+
+    // singleDropEffect reduces multi-bit masks to one OLE effect in priority order.
+    assert singleDropEffect(dropEffectNone) == dropEffectNone
+    assert singleDropEffect(dropEffectScroll) == dropEffectNone
+    assert singleDropEffect(dropEffectCopy) == dropEffectCopy
+    assert singleDropEffect(dropEffectRelocate) == dropEffectRelocate
+    assert singleDropEffect(dropEffectLink) == dropEffectLink
+    assert singleDropEffect(dropEffectCopy | dropEffectRelocate | dropEffectLink) == dropEffectCopy
+    assert singleDropEffect(dropEffectRelocate | dropEffectLink) == dropEffectRelocate
+}
+
+test "R40 Windows modifier showcase: Ctrl copies, Shift moves, Ctrl+Shift or Alt links" {
+    let all = dropEffectAll
+    // No modifier: same-volume moves, cross-volume copies.
+    assert pickDropEffect(all, by: 0, as: true) == dropEffectRelocate
+    assert pickDropEffect(all, by: 0, as: false) == dropEffectCopy
+    // Ctrl forces copy even on same volume.
+    assert pickDropEffect(all, by: keyStateControl, as: true) == dropEffectCopy
+    assert pickDropEffect(all, by: keyStateControl, as: false) == dropEffectCopy
+    // Shift forces move even across volumes.
+    assert pickDropEffect(all, by: keyStateShift, as: true) == dropEffectRelocate
+    assert pickDropEffect(all, by: keyStateShift, as: false) == dropEffectRelocate
+    // Ctrl+Shift or Alt (or any combination including Alt) forces link.
+    assert pickDropEffect(all, by: keyStateControl | keyStateShift, as: true) == dropEffectLink
+    assert pickDropEffect(all, by: keyStateControl | keyStateShift, as: false) == dropEffectLink
+    assert pickDropEffect(all, by: keyStateAlt, as: true) == dropEffectLink
+    assert pickDropEffect(all, by: keyStateAlt, as: false) == dropEffectLink
+    assert pickDropEffect(all, by: keyStateControl | keyStateAlt, as: true) == dropEffectLink
+    assert pickDropEffect(all, by: keyStateShift | keyStateAlt, as: false) == dropEffectLink
+    assert pickDropEffect(all, by: keyStateControl | keyStateShift | keyStateAlt, as: true) == dropEffectLink
+}
+
+test "R40 exhaustive effect table: all 8 modifier combos x all 8 allowed masks x both volumes" {
+    // Reference rule per R40:
+    //   1. allowed == 0 -> NONE
+    //   2. (ctrl && shift) || alt -> LINK if offered
+    //   3. ctrl only -> COPY if offered
+    //   4. shift only -> MOVE if offered
+    //   5. fallback: sameVolume ? MOVE : COPY (if offered), then COPY -> MOVE -> LINK -> NONE.
+    for modBits in 0..8 {
+        let ctrl = (modBits & 1) != 0
+        let shift = (modBits & 2) != 0
+        let alt = (modBits & 4) != 0
+        var u32 keyState = 0
+        keyState = keyState | keyStateControl if ctrl
+        keyState = keyState | keyStateShift if shift
+        keyState = keyState | keyStateAlt if alt
+        // Include pointer button bits to verify they never change the chosen effect.
+        let keyWithButtons = keyState | keyStateLeftButton | keyStateRightButton | keyStateMiddleButton
+
+        for allowedInt in 0..8 {
+            let allowed = u32(allowedInt)
+            let allowedWithScroll = allowed | dropEffectScroll
+
+            for vol in 0..2 {
+                let sameVolume = vol == 1
+                var u32 expected = dropEffectNone
+                if allowed != 0 {
+                    let wantLink = (ctrl && shift) || alt
+                    if wantLink && (allowed & dropEffectLink) != 0 {
+                        expected = dropEffectLink
+                    } else if ctrl && !shift && !alt && (allowed & dropEffectCopy) != 0 {
+                        expected = dropEffectCopy
+                    } else if shift && !ctrl && !alt && (allowed & dropEffectRelocate) != 0 {
+                        expected = dropEffectRelocate
+                    } else if sameVolume && (allowed & dropEffectRelocate) != 0 {
+                        expected = dropEffectRelocate
+                    } else if (allowed & dropEffectCopy) != 0 {
+                        expected = dropEffectCopy
+                    } else if (allowed & dropEffectRelocate) != 0 {
+                        expected = dropEffectRelocate
+                    } else if (allowed & dropEffectLink) != 0 {
+                        expected = dropEffectLink
+                    }
+                }
+
+                assert pickDropEffect(allowed, by: keyState, as: sameVolume) == expected
+                assert pickDropEffect(allowedWithScroll, by: keyWithButtons, as: sameVolume) == expected
+                assert WindowsDrag.pickEffect(allowed, by: keyState, as: sameVolume) == expected
+
+                // PlatformEvent-based Windows pick agrees with OLE pick across the entire table.
+                let event = PlatformEvent {
+                    kind: .dragOver,
+                    ctrl: ctrl,
+                    shift: shift,
+                    alt: alt,
+                    ops: platformDragOps(allowed),
+                }
+                assert pickWindowsDrag(event, as: sameVolume) == platformDragOps(expected)
+                assert WindowsDrag.pick(event, as: sameVolume) == platformDragOps(expected)
+            }
+        }
+    }
+}
+
+test "allowed-effects masking and resolveDropEffect respect program answer and fallback" {
+    let copyMove = dropEffectCopy | dropEffectRelocate
+
+    // Program explicitly refused (0) -> NONE regardless of modifiers.
+    assert maskAcceptedEffect(0, for: dropEffectAll) == dropEffectNone
+    assert resolveDropEffect(0, for: dropEffectAll, by: keyStateControl, at: true) == dropEffectNone
+
+    // Program accepted an allowed single effect -> that effect wins over modifiers.
+    assert maskAcceptedEffect(PlatformDrag.copy(), for: copyMove) == dropEffectCopy
+    assert maskAcceptedEffect(PlatformDrag.relocate(), for: copyMove) == dropEffectRelocate
+    assert resolveDropEffect(PlatformDrag.relocate(), for: copyMove, by: keyStateControl, at: false) == dropEffectRelocate
+    assert resolveDropEffect(PlatformDrag.copy(), for: copyMove, by: keyStateShift, at: true) == dropEffectCopy
+
+    // Program accepted an effect NOT offered by source -> masked to NONE.
+    assert maskAcceptedEffect(PlatformDrag.link(), for: copyMove) == dropEffectNone
+    assert resolveDropEffect(PlatformDrag.link(), for: copyMove, by: keyStateAlt, at: true) == dropEffectNone
+
+    // Multi-bit accepted mask reduces to a single allowed OLE effect; DROPEFFECT_SCROLL ignored.
+    assert maskAcceptedEffect(PlatformDrag.all(), for: dropEffectRelocate | dropEffectScroll) == dropEffectRelocate
+    assert maskAcceptedEffect(PlatformDrag.all(), for: dropEffectLink | dropEffectScroll) == dropEffectLink
+    assert maskAcceptedEffect(PlatformDrag.all(), for: dropEffectScroll) == dropEffectNone
+
+    // Negative accepted (-1, not yet answered) falls back to pickDropEffect.
+    assert resolveDropEffect(-1, for: dropEffectAll, by: keyStateControl, at: true) == dropEffectCopy
+    assert resolveDropEffect(-1, for: dropEffectAll, by: keyStateShift, at: false) == dropEffectRelocate
+    assert resolveDropEffect(-1, for: dropEffectAll, by: keyStateAlt, at: true) == dropEffectLink
+    assert resolveDropEffect(-1, for: copyMove, by: 0, at: true) == dropEffectRelocate
+    assert resolveDropEffect(-1, for: copyMove, by: 0, at: false) == dropEffectCopy
+    assert WindowsDrag.resolveEffect(-1, for: dropEffectAll, by: keyStateControl | keyStateShift, at: true) == dropEffectLink
+}
+
+test "IDropSource QueryContinueDrag and GiveFeedback return standard OLE HRESULTs" {
+    // Escape cancels even if the left button is still held or released.
+    assert dropSourceContinue(escapePressed: true, by: keyStateLeftButton) == hrDragCancel
+    assert dropSourceContinue(escapePressed: true, by: 0) == hrDragCancel
+    assert dropSourceContinue(escapePressed: true, by: keyStateLeftButton | keyStateControl) == hrDragCancel
+
+    // Primary button released without Escape -> drop.
+    assert dropSourceContinue(escapePressed: false, by: 0) == hrDragDrop
+    assert dropSourceContinue(escapePressed: false, by: keyStateControl | keyStateShift) == hrDragDrop
+    assert dropSourceContinue(escapePressed: false, by: keyStateRightButton) == hrDragDrop
+
+    // Primary button still held without Escape -> continue (S_OK).
+    assert dropSourceContinue(escapePressed: false, by: keyStateLeftButton) == hrOk
+    assert dropSourceContinue(escapePressed: false, by: keyStateLeftButton | keyStateAlt) == hrOk
+
+    // GiveFeedback delegates cursors to OLE for all effects.
+    assert dropSourceFeedback(dropEffectNone) == hrDragDefaultCursors
+    assert dropSourceFeedback(dropEffectCopy) == hrDragDefaultCursors
+    assert dropSourceFeedback(dropEffectRelocate) == hrDragDefaultCursors
+    assert dropSourceFeedback(dropEffectLink) == hrDragDefaultCursors
+}
+
+test "dragEventFromNative converts DPI coordinates, modifiers, files and payload" {
+    let List<string> paths = ["C:\\Users\\demo\\a b.txt", "C:\\ملف\\سلام.byn"]
+    let joined = joinDropPaths(paths)
+    let event = dragEventFromNative(
+        .dragEnter,
+        at: 180,
+        by: 120,
+        for: 144,
+        from: dropEffectCopy | dropEffectRelocate | dropEffectScroll,
+        through: keyStateControl | keyStateAlt | keyStateLeftButton,
+        to: joined,
+        as: "grid-row-4",
+    )
+    assert event.kind == .dragEnter
+    assert event.x == 120.0 && event.y == 80.0
+    assert event.ops == (PlatformDrag.copy() | PlatformDrag.relocate())
+    assert event.ctrl && !event.shift && event.alt && !event.cmd
+    assert event.key == "grid-row-4"
+    let decoded = event.files()
+    assert decoded.length == 2
+    assert decoded[0] == paths[0]
+    assert decoded[1] == paths[1]
+
+    // Invalid scale <= 0 defaults safely to 96 DPI (1x).
+    let fallback = dragEventFromNative(
+        .drop,
+        at: 45,
+        by: 70,
+        for: 0,
+        from: dropEffectLink,
+        through: keyStateShift,
+        to: "",
+        as: "",
+    )
+    assert fallback.kind == .drop
+    assert fallback.x == 45.0 && fallback.y == 70.0
+    assert fallback.ops == PlatformDrag.link()
+    assert !fallback.ctrl && fallback.shift && !fallback.alt
+    assert fallback.files().length == 0
+}
+
+test "CF_HDROP (DROPFILES) encodes 20-byte wide header and round-trips ASCII, Arabic and emoji paths" {
+    let List<string> empty = []
+    let emptyBytes = encodeDropFiles(empty)
+    assert emptyBytes.length == 22
+    assert readU32Le(emptyBytes.span, at: 0) == 20
+    assert readU32Le(emptyBytes.span, at: 16) == 1
+    assert emptyBytes[20] == 0 && emptyBytes[21] == 0
+    assert decodeDropFiles(emptyBytes.span).length == 0
+
+    let List<string> paths = [
+        "C:\\Users\\demo\\file one.txt",
+        "\\\\server\\share\\ملف\\سلام.byn",
+        "D:\\notes\\📄-emoji.md",
+    ]
+    let encoded = encodeDropFiles(paths, at: -12, by: 340, as: true)
+    assert readU32Le(encoded.span, at: 0) == 20
+    assert readU32Le(encoded.span, at: 4) == u32(i64(-12) & 0xFFFFFFFF)
+    assert readU32Le(encoded.span, at: 8) == 340
+    assert readU32Le(encoded.span, at: 12) == 1
+    assert readU32Le(encoded.span, at: 16) == 1
+    // Ends with double NUL UTF-16LE (4 zero bytes).
+    let n = encoded.length
+    assert n >= 24
+    assert encoded[n - 4] == 0 && encoded[n - 3] == 0 && encoded[n - 2] == 0 && encoded[n - 1] == 0
+
+    let decoded = decodeDropFiles(encoded.span)
+    assert decoded.length == 3
+    assert decoded[0] == paths[0]
+    assert decoded[1] == paths[1]
+    assert decoded[2] == paths[2]
+
+    // Facade round-trip.
+    let viaFacade = WindowsDrag.decodeFiles(WindowsDrag.encodeFiles(paths).span)
+    assert viaFacade.length == 3 && viaFacade[2] == paths[2]
+}
+
+test "CF_HDROP decoder handles ANSI (fWide=0), custom pFiles offset and malformed buffers" {
+    // Build a DROPFILES buffer with fWide = 0 and pFiles = 24 (4 bytes padding after header).
+    var ansi = List<u8>()
+    appendU32Le(24, to: ref ansi)
+    appendU32Le(0, to: ref ansi)
+    appendU32Le(0, to: ref ansi)
+    appendU32Le(0, to: ref ansi)
+    appendU32Le(0, to: ref ansi)
+    // 4 padding bytes before pFiles = 24.
+    appendU32Le(0xDEADBEEF, to: ref ansi)
+    for b in "C:\\one.txt".bytes {
+        ansi.append(b)
+    }
+    ansi.append(0)
+    for b in "D:\\two.txt".bytes {
+        ansi.append(b)
+    }
+    ansi.append(0)
+    ansi.append(0)
+
+    let ansiPaths = decodeDropFiles(ansi.span)
+    assert ansiPaths.length == 2
+    assert ansiPaths[0] == "C:\\one.txt"
+    assert ansiPaths[1] == "D:\\two.txt"
+
+    // Truncated / malformed headers return empty list without panicking.
+    let List<u8> tiny = [1, 2, 3]
+    assert decodeDropFiles(tiny.span).length == 0
+
+    var badOffsetLow = List<u8>()
+    appendU32Le(12, to: ref badOffsetLow)
+    for _ in 0..20 {
+        badOffsetLow.append(0)
+    }
+    assert decodeDropFiles(badOffsetLow.span).length == 0
+
+    var badOffsetHigh = List<u8>()
+    appendU32Le(999, to: ref badOffsetHigh)
+    for _ in 0..20 {
+        badOffsetHigh.append(0)
+    }
+    assert decodeDropFiles(badOffsetHigh.span).length == 0
+}
+
+test "CF_UNICODETEXT encodes UTF-16LE with NUL, stops at first NUL, and rejects unpaired surrogates" {
+    let emptyBytes = encodeUnicodeText("")
+    assert emptyBytes.length == 2 && emptyBytes[0] == 0 && emptyBytes[1] == 0
+    assert (decodeUnicodeText(emptyBytes.span) ?? "fail") == ""
+
+    let sample = "Hello, سلام!\r\nLine 2 🚀"
+    var bytes = encodeUnicodeText(sample)
+    assert (decodeUnicodeText(bytes.span) ?? "") == sample
+    assert (WindowsDrag.decodeText(WindowsDrag.encodeText(sample).span) ?? "") == sample
+
+    // Simulate GlobalSize alignment padding after the NUL terminator.
+    bytes.append(0x41)
+    bytes.append(0x00)
+    bytes.append(0xFF)
+    assert (decodeUnicodeText(bytes.span) ?? "") == sample
+
+    // Unpaired high surrogate (0xD83D without low surrogate) -> null.
+    var badHigh = List<u8>()
+    appendU16Le(ref badHigh, to: 0xD83D)
+    appendU16Le(ref badHigh, to: 0x0041)
+    appendU16Le(ref badHigh, to: 0)
+    assert decodeUnicodeText(badHigh.span) is null
+
+    // Unpaired low surrogate (0xDC00 alone) -> null.
+    var badLow = List<u8>()
+    appendU16Le(ref badLow, to: 0xDC00)
+    appendU16Le(ref badLow, to: 0)
+    assert decodeUnicodeText(badLow.span) is null
+}
+
+test "Lawh.Payload custom format round-trips, ignores GlobalSize padding, and rejects corrupt data" {
+    assert WindowsDrag.formatPayloadName() == "Lawh.Payload"
+    assert WindowsDrag.formatText() == 13
+    assert WindowsDrag.formatFiles() == 15
+
+    let emptyEnc = encodeDragPayload("")
+    assert emptyEnc.length == 4
+    assert (decodeDragPayload(emptyEnc.span) ?? "fail") == ""
+
+    let payload = "pane:left\nitem:سلام-📄"
+    var enc = encodeDragPayload(payload)
+    assert (decodeDragPayload(enc.span) ?? "") == payload
+    assert (WindowsDrag.decodePayload(WindowsDrag.encodePayload(payload).span) ?? "") == payload
+
+    // Trailing padding bytes (as Windows GlobalSize may add) are ignored.
+    enc.append(0xAA)
+    enc.append(0xBB)
+    enc.append(0xCC)
+    enc.append(0x00)
+    assert (decodeDragPayload(enc.span) ?? "") == payload
+
+    // Too short for 4-byte header -> null.
+    let List<u8> shortBuf = [1, 0]
+    assert decodeDragPayload(shortBuf.span) is null
+
+    // Length prefix exceeds buffer size -> null.
+    var truncated = List<u8>()
+    appendU32Le(10, to: ref truncated)
+    truncated.append(0x41)
+    truncated.append(0x42)
+    assert decodeDragPayload(truncated.span) is null
+
+    // Invalid UTF-8 payload -> null.
+    var badUtf8 = List<u8>()
+    appendU32Le(2, to: ref badUtf8)
+    badUtf8.append(0xFF)
+    badUtf8.append(0xFE)
+    assert decodeDragPayload(badUtf8.span) is null
+}
+
+test "COM interface GUIDs match Windows headers and compare accurately" {
+    assert dragGuidEqual(iidUnknown(), to: iidUnknown())
+    assert dragGuidEqual(iidDropTarget(), to: iidDropTarget())
+    assert dragGuidEqual(iidDropSource(), to: iidDropSource())
+    assert dragGuidEqual(iidDataObject(), to: iidDataObject())
+    assert dragGuidEqual(bhidDataObject(), to: bhidDataObject())
+
+    assert !dragGuidEqual(iidUnknown(), to: iidDropTarget())
+    assert !dragGuidEqual(iidDropTarget(), to: iidDropSource())
+    assert !dragGuidEqual(iidDropSource(), to: iidDataObject())
+    assert !dragGuidEqual(iidDataObject(), to: bhidDataObject())
+
+    var mutated = iidDropTarget()
+    mutated.d[7] = 0x47
+    assert !dragGuidEqual(iidDropTarget(), to: mutated)
+}
+
+test "WindowsDrag constants and non-Windows stubs behave safely" {
+    assert WindowsDrag.effectNone() == 0
+    assert WindowsDrag.effectCopy() == 1
+    assert WindowsDrag.effectRelocate() == 2
+    assert WindowsDrag.effectLink() == 4
+    assert WindowsDrag.effectAll() == 7
+    assert WindowsDrag.effectScroll() == 0x80000000
+
+    comptime if !(Target.os is .windows) {
+        assert WindowsDrag.registerTarget(0, for: 0) == 0
+        WindowsDrag.setAccepted(0, to: PlatformDrag.copy())
+        WindowsDrag.removeTarget(0, for: 0)
+        let List<string> p = ["/tmp/a.txt"]
+        assert WindowsDrag.beginDrag(0, from: p, as: "p", for: PlatformDrag.all()) == 0
+    }
+}
