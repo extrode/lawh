@@ -228,6 +228,28 @@ An app pastes a screenshot or takes a picture dragged from a browser as the byte
 - **Shadows and blur inside the window**: `shadeRect` draws a rounded box's shadow outside the box only; `blurRect`
   blurs and saturates what the frame already holds under a rounded box (Accelerate). Headless: `shadow …`, `blur …`.
 
+## Windows (spec 022, in progress)
+
+`kit.platform.windows` (`src/kit/platform/windows/`) implements the same `IPlatformHost`; `WindowsHost` is its
+`NativeHost`. Win32, Direct2D, DirectWrite, WIC, IMM32, OLE and UI Automation are called straight from Bayān, COM
+included. An app imports `kit.platform.native`, which picks the host of the OS built for. What holds on Windows only:
+
+| Part | How | File |
+|---|---|---|
+| Loop | Two fibers on the UI thread: the program's, and a pump that waits, dispatches and runs what blocks (size and move loops, menus, dialogs, drags). So the program draws on while one is open. Idle is a wait with no deadline | `pump.byn` |
+| Points | `resize` gives client pixels / scale, unrounded; the scale is the monitor's DPI / 96 (per-monitor, version 2), and a change gives `resize` with `rescale` | `window.byn` |
+| Frame | Direct2D in software into a bitmap the host owns, copied to the window with `SetDIBitsToDevice`; no swap chain | `frame.byn`, `host.byn` |
+| Text | DirectWrite shaping with font fallback, gray anti-aliasing (decision 024, D3) | `text.byn`, `fonts.byn` |
+| Keys | One key message becomes a chord or text; AltGr gives text; a chord on a non-Latin layout has its US name; `cmd-` is never given | `keys.byn` |
+| Input methods | IMM32 through a state machine that runs on every OS; no Text Services Framework | `ime.byn` |
+| Accessibility | A UI Automation provider per window, answering `WM_GETOBJECT` on the UI thread from a copy of the published tree. The action and text patterns are written but no element hands them out yet (T21, T22) | `ax.byn`, `ax-actions.byn`, `ax-text.byn` |
+| Services | Clipboard, menus, drag, dialogs, title bar and Mica, settings, shell, files, images | the file of each name |
+
+Each file splits what Windows said from what it means, so most tests run on every OS. `scripts/windows-check.sh` runs the
+suite there over ssh. `scripts/windows-ui-check.sh` runs real windows in a logged-on session;
+`scripts/windows/uia-tree.ps1` reads and drives one there as a screen reader does. `--driver` has no Windows transport
+(spec 022, out of scope).
+
 ## The stand-in transport (until P4)
 
 Lawh runs as a child of the host: Lawh's stdout carries calls, its stdin carries replies and events. Every

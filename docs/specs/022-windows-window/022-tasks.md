@@ -77,4 +77,5 @@ T4 follows them, before T16.
 - [ ] T25 Apps. Covers: R55. Needs B1, B3. Done when: Dalil and Midad open from Start, open a file by a double click
   into the running copy, and show no console.
 - [ ] T26 The twin and parity (spec 016 phase 4), the hands-on list, doc 001's Windows section, doc 005's arrow row,
-  decision record for D1–D6.
+  decision record for D1–D6. Written: the hands-on list (spec, "Hands-on"), doc 001's section, decision 024 (D4–D6
+  await the owner). Left: the twin and the parity run, the hands-on session, the arrow style (005 has the row; Hands-on 3).
