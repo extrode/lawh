@@ -1,10 +1,17 @@
 #!/bin/bash
 # what: build every main.byn tracked by git outside tests/ (the drivers, demos and tools that `bayan test` never builds)
-#       and docs/guide/ (scripts/guide-check.sh) into tmp/build-check/, JOBS (default 4) at a time.
+#       and docs/guide/ (scripts/guide-check.sh) into tmp/build-check/, JOBS (default 6) at a time.
 #       Prints "ok <path>" or "FAIL <path>" with the first error line, in a fixed order. Exit 0 when all build, 1 otherwise.
-# use:  [JOBS=4] bash scripts/build-check.sh
+#       --core builds only the targets in `core` below, for this host: a quick check while coding, not a release pass.
+# use:  [JOBS=6] bash scripts/build-check.sh [--core]
 set -uo pipefail
 cd "$(dirname "$0")/.."
+mode=${1:-all}
+case $mode in
+  all|--core) ;;
+  *) echo "usage: build-check.sh [--core]" >&2; exit 2 ;;
+esac
+core="demo/gallery/main.byn demo/hello/main.byn demo/editor/main.byn demo/grid-edit/main.byn driver/main.byn tools/budget/main.byn"
 bayan=${BAYAN:-}
 if [ -z "$bayan" ]; then
   bayan=$(bash scripts/install-bayan.sh 2>/dev/null) || bayan=$(command -v bayan || true)
@@ -13,7 +20,7 @@ fi
 # This tree's programs outgrow Bayān's default cache cap (2048 MB), and builds then evict each other.
 export BAYAN_CACHE_MAX_MB=${BAYAN_CACHE_MAX_MB:-8192}
 out=tmp/build-check
-jobs=${JOBS:-4}
+jobs=${JOBS:-6}
 mkdir -p "$out/logs"
 rm -f "$out"/logs/*
 n=0
@@ -35,7 +42,9 @@ spawn() {
   while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n 2>/dev/null || sleep 0.2; done
   build_one "$@" &
 }
-for f in $(git ls-files '*main.byn' | grep -Ev '^(tests|docs/guide)/'); do
+files=$core
+[ "$mode" = --core ] || files=$(git ls-files '*main.byn' | grep -Ev '^(tests|docs/guide)/')
+for f in $files; do
   name=$(dirname "$f" | tr / -)
   src=$f
   if [ "$f" = driver/look-goldens/main.byn ]; then
@@ -54,14 +63,16 @@ for f in $(git ls-files '*main.byn' | grep -Ev '^(tests|docs/guide)/'); do
   n=$((n + 1))
   spawn $n "$f" "$src" "$out/$name" $target
 done
-# Everything outside kit.platform.macos must build for the other targets (plan 2026-12-12-007).
-for target in linux-x64 windows-x64; do
+if [ "$mode" != --core ]; then
+  # Everything outside kit.platform.macos must build for the other targets (plan 2026-12-12-007).
+  for target in linux-x64 windows-x64; do
+    n=$((n + 1))
+    spawn $n "tools/budget/main.byn --target $target" tools/budget/main.byn "$out/budget-$target" "$target"
+  done
+  # The gallery with the Windows host (spec 022 R56): kit.platform.native imports both hosts, so the macOS one must link too.
   n=$((n + 1))
-  spawn $n "tools/budget/main.byn --target $target" tools/budget/main.byn "$out/budget-$target" "$target"
-done
-# The gallery with the Windows host (spec 022 R56): kit.platform.native imports both hosts, so the macOS one must link too.
-n=$((n + 1))
-spawn $n "demo/gallery/main.byn --target windows-x64" demo/gallery/main.byn "$out/gallery-windows-x64" windows-x64
+  spawn $n "demo/gallery/main.byn --target windows-x64" demo/gallery/main.byn "$out/gallery-windows-x64" windows-x64
+fi
 wait
 status=0
 for ((i = 1; i <= n; i++)); do

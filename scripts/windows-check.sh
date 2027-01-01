@@ -7,6 +7,7 @@
 #       env: LAWH_WINDOWS_HOST (an ssh host name; else ~/.config/lawh/windows-host, kept out of the repo),
 #            LAWH_WINDOWS_ZIG (dir holding zig.exe, put first on PATH; default C:\home\lang\zig\zig-x86_64-windows-0.17.0),
 #            LAWH_WINDOWS_MAX_MEMORY (BAYAN_MAX_MEMORY on the Windows host, default 8G),
+#            BAYAN_CACHE_MAX_MB (Bayān's cache cap on the Windows host, default 8192),
 #            LAWH_WINDOWS_TAIL (lines printed, default 60)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -41,6 +42,7 @@ if exist %ZIP% (
 for /f "delims=" %%b in ('dir /s /b "%HOME_%\\bayan.exe"') do set BAYAN=%%b
 set PATH=$zig;%PATH%
 set BAYAN_MAX_MEMORY=$max_mem
+set BAYAN_CACHE_MAX_MB=${BAYAN_CACHE_MAX_MB:-8192}
 cd src
 "%BAYAN%" --version
 "%BAYAN%" test$options
