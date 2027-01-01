@@ -81,15 +81,28 @@ function Write-Tree($element, [int]$depth) {
     }
 }
 
+# A program shows its window only after its first frame, so wait up to 10 s for a match.
 function Find-Window {
     $root = [System.Windows.Automation.AutomationElement]::RootElement
-    $all = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
-    $hits = @($all | Where-Object {
-        (-not $ProcessId -or $_.Current.ProcessId -eq $ProcessId) -and (-not $Title -or $_.Current.Name -like $Title)
-    })
+    $until = (Get-Date).AddSeconds(10)
+    while ($true) {
+        $all = @($root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition))
+        $hits = @($all | Where-Object {
+            try {
+                (-not $ProcessId -or $_.Current.ProcessId -eq $ProcessId) -and (-not $Title -or $_.Current.Name -like $Title)
+            } catch [System.Windows.Automation.ElementNotAvailableException] { $false }
+        })
+        if ($hits.Count -gt 0 -or (Get-Date) -ge $until) { break }
+        Start-Sleep -Milliseconds 100
+    }
     if ($hits.Count -ne 1) {
-        $hits | ForEach-Object { Write-Host "  pid $($_.Current.ProcessId) $(Format-Element $_)" }
-        throw "uia-tree.ps1: $($hits.Count) windows match, want 1"
+        # With no match, show what this session does have.
+        $(if ($hits) { $hits } else { $all }) | ForEach-Object {
+            try { Write-Host "  pid $($_.Current.ProcessId) $(Format-Element $_)" } catch [System.Windows.Automation.ElementNotAvailableException] { }
+        }
+        $where = "session $([Diagnostics.Process]::GetCurrentProcess().SessionId)"
+        if (-not [Environment]::UserInteractive) { $where += ', which shows no windows: run it in the logged-on session' }
+        throw "uia-tree.ps1: $($hits.Count) windows match, want 1 ($where)"
     }
     $hits[0]
 }

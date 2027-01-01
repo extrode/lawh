@@ -135,7 +135,7 @@ spawn_build() {
 }
 
 # Runs the batch and copies its results back. A batch that ran and exited non-zero sets remote_failed=1 and returns 0, so
-# the caller can still compare what came back; a timeout returns 1.
+# the caller can still compare what came back; a timeout stops the programs, copies what they wrote and returns 1.
 run_remote_batch() {
   local cmd_file=$1
   shift
@@ -181,6 +181,11 @@ EOF
 
   if (( waited >= timeout )); then
     echo "windows-ui-check.sh: timed out after ${timeout}s waiting for $task_name on $host" >&2
+    # Ending the task can leave its program running, which holds the log and the remote folder open.
+    ssh -q "$host" "powershell -NoProfile -Command \"Stop-ScheduledTask -TaskName '$task_name' -ErrorAction SilentlyContinue; Get-Process | Where-Object { \$_.Path -like '$remote_dir\\*' } | Stop-Process -Force\"" || true
+    if scp -q "$host:$remote_scp_dir/out/*" "$results/"; then
+      tail -40 "$results/run.log" >&2 || true
+    fi
     return 1
   fi
 
