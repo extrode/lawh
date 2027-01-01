@@ -168,9 +168,9 @@ compose_keys="end,press:14+option,press:14,press:32+option,press:32+shift,press:
 compose_text="end,text:c3a9,text:c39c,left,text:65,text:c2b4,text:c39f,text:e282ac,click:150x80,text:61"
 if [[ $layout == com.apple.keylayout.US || $layout == com.apple.keylayout.ABC ]]; then
   rm -f "$dir/compose-window.png" "$dir/compose-snap.png"
-  "$dir/bidi-caret" --size 900x240 --ui-script "$compose_keys" --snapshot "$root/$dir/compose-window.png" --log-events \
+  perl -e 'alarm shift; exec @ARGV' 20 "$dir/bidi-caret" --size 900x240 --ui-script "$compose_keys" --snapshot "$root/$dir/compose-window.png" --log-events \
     >"$dir/compose-window.out" 2>&1 || { echo "ui-check: compose: the window run failed" >&2; tail -5 "$dir/compose-window.out" >&2; fail=1; }
-  "$dir/bidi-caret" --size 900x240 --keys "$compose_text" --snapshot "$root/$dir/compose-snap.png" --log-events \
+  perl -e 'alarm shift; exec @ARGV' 20 "$dir/bidi-caret" --size 900x240 --keys "$compose_text" --snapshot "$root/$dir/compose-snap.png" --log-events \
     >"$dir/compose-snap.out" 2>&1 || { echo "ui-check: compose: the snapshot run failed" >&2; fail=1; }
   # A dead key pending is marked text, which typed text never was; the letters it gives must be the same.
   grep -q '^event marked .' "$dir/compose-window.out" || { echo "ui-check: compose: a dead key gave no marked text" >&2; fail=1; }
@@ -178,7 +178,7 @@ if [[ $layout == com.apple.keylayout.US || $layout == com.apple.keylayout.ABC ]]
   events "$dir/compose-snap.out" snap >"$dir/compose-snap.log"
   if ! diff -q "$dir/compose-snap.log" "$dir/compose-window.log" >/dev/null; then
     echo "ui-check: compose: the key presses composed other text:" >&2
-    diff "$dir/compose-snap.log" "$dir/compose-window.log" | head -8 >&2
+    { diff "$dir/compose-snap.log" "$dir/compose-window.log" || true; } | head -8 >&2
     fail=1
   fi
   cmp -s "$dir/compose-snap.png" "$dir/compose-window.png" \
@@ -199,7 +199,7 @@ done
 if [[ "$(sed -n 2,4p "$dir/close-request-snap.log" | tr '\n' ',')" != "event close-request,event text 61,event close-request," ]] \
   || ! diff -q "$dir/close-request-snap.log" "$dir/close-request-window.log" >/dev/null; then
   echo "ui-check: close-request: the driven window's events differ from the snapshot's:" >&2
-  diff "$dir/close-request-snap.log" "$dir/close-request-window.log" | head -8 >&2
+  { diff "$dir/close-request-snap.log" "$dir/close-request-window.log" || true; } | head -8 >&2
   fail=1
 fi
 
