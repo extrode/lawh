@@ -34,3 +34,9 @@ Part of `for-ai.md` (its editing rules apply). Key: →2001 = error BYN2001.
 - Shifted menu chord needs the shifted twin (`G`, `{`) in item & both NSEvent char fields, else AppKit picks unshifted (`G`/`g` → ⌘G). Map back to canonical chord name in `Native.keyEvent`.
 - `NSURL.setResourceValue` on Finder tags can block in synchronous Spotlight XPC, even on a local temp file. Write the binary Finder tag xattr and verify it through the normal URL getter.
 - ICU links from `libicucore` w/ lawh's own `extern c` decls under `comptime if Target.os is .macos`.
+
+## 4b. Windows / Direct2D / Win32 (cap 10)
+
+- Direct2D `pushClip(..., d2dAntialiasAliased)` snaps logical DIPs inward/nearest at fractional scales (`1.25x`/`1.5x`): snap `WindowsFrame.clip` outward to physical pixels (`floor` left/top, `ceil` right/bottom) so `LAWH_DAMAGE_CHECK` matches whole-frame redraws.
+- Win32 `lParam` quantizes mouse coordinates to 16-bit integer physical pixels: normalize `event mouse` coordinates in `events_from_log` (`scripts/windows-ui-check.sh`), not in `pointer.byn`.
+- Filter standalone invisible bidi format glyphs (`U+061C`, `U+200E`–`U+200F`, `U+202A`–`U+202E`, `U+2066`–`U+2069`) in `WindowsText.shapePiece` or DirectWrite renders dotted `[FSI]`/`[PDI]` boxes.

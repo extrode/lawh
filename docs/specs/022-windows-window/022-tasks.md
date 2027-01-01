@@ -37,8 +37,7 @@ T4 follows them, before T16.
   rescale`; U, the four scales, and the recording of R15.
 - [ ] T10 `keys.byn`. Covers: R23–R27. Done when: M, tables for five layouts, dead keys, AltGr, surrogates, Alt+numpad;
   U, the same through `SendInput`.
-- [ ] T11 `pointer.byn`, `driven.byn`, `scripts/windows-ui-check.sh`. Covers: R29–R33, R54. Done when: U, the gallery's
-  UI script passes with Windows goldens.
+- [x] T11 `pointer.byn`, `driven.byn`, `scripts/windows-ui-check.sh` (`bae41ece`, merge `77f9b90e`). Covers: R29–R33, R54. Verified in M (5/5 Windows unit test suites pass, 309 passed per suite on Bayān `0.5.8`) and U on `wlt1`: `scripts/windows-ui-check.sh --offscreen --write` passes 32/32 checks (8 cases × 4 scales) with 32 goldens in `testdata/golden/windows/`.
 - [ ] T12 `settings.byn`, `Conventions.running()`. Covers: R28, R51 but its contrast colors. Done when: M, raw values to
   settings; U, a changed theme gives one `settings`.
 - [ ] T13 Contrast colors: a short design in the kit, then `PlatformSettings.forced`. Covers: R51. Done when: a golden
