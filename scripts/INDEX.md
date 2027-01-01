@@ -119,6 +119,8 @@ Read this before writing a script: reuse one, or add a parameter. Rule: `~/.clau
 | `scripts/version-check.sh` | checks that package.byn and src/kit/version/version.byn (Lawh.version()) report the same version. |
 | `scripts/visual-pass.sh` | the 2026-12-20 visual pass: builds demo/dalil-parts and snapshots each scene off-screen (light mode, 2x) into |
 | `scripts/windows-check.sh` | run the full `bayan test` on a Windows x64 host over ssh. Copies this tree's files (tracked, and new ones git does |
+| `scripts/windows-ui-check.sh` | run Windows UI scripts on a logged-on Windows x64 host (spec 022 R54, U mode) over ssh + scheduled task. |
+| `scripts/windows/uia-tree.ps1` | read and drive a Lawh window from another process through UI Automation (spec 022 T20-T22, R45-R50): -ProcessId or -Title, |
 | `scripts/with-screen.sh` | run a command that needs the screen (native gates, GUI benches, real mouse or keys) while holding a machine-wide |
 | `tools/caret-compare/browser-probe.py` | Browser reference for the caret (decision 010): headless Chromium, Firefox or WebKit, a pre-wrap |
 | `tools/caret-compare/run.sh` | Builds the caret comparison in docs/assets/research/caret-compare-2026-12-19/: the macOS NSTextView probe, |
