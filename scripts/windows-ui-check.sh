@@ -165,7 +165,13 @@ EOF
 events_from_log() {
   local out=$1 how=$2
   grep '^event ' "$out" | tr -d '\r' | sed -E 's/^(event key .*) code [0-9]+$/\1/' \
-    | awk -v w="$how" 'w == "window" && !d && $0 == "event focus in" { d = 1; next } { print }' || true
+    | awk -v w="$how" '
+      function rint(v) { return int(v + (v >= 0 ? 0.5 : -0.5)) }
+      w == "window" && !d && $0 == "event focus in" { d = 1; next }
+      w == "window" && /^event tick / { next }
+      $1 == "event" && $2 == "mouse" && NF >= 5 { $4 = rint($4); $5 = rint($5) }
+      { print }
+    ' || true
 }
 
 # Single executable / entry point mode (used for spikes like `pump --show` or one-off UI scripts).
