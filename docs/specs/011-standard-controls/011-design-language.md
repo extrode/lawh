@@ -36,7 +36,7 @@ Source: `src/kit/css/properties.byn`, `emit.byn`, plan "Parts and state style ho
 
 | Available | Not available (todo gap) |
 |---|---|
-| `background-color`, `border-color` (one colour for all sides), per-side `border-*-width`, `border-radius` (one value), `opacity`, `overflow` | `box-shadow`, `outline`, `transform`, gradients, `background-image`, `z-index`, `cursor`, `text-decoration`, `text-overflow` |
+| `background-color`, `border-color` (one colour for all sides), per-side `border-*-width`, `border-radius` (one to four values), `opacity`, `overflow` | `box-shadow`, `outline`, `transform`, gradients, `background-image`, `z-index`, `cursor`, `text-decoration`, `text-overflow` |
 | `color`, `font-family/size/weight`, `line-height`, `letter-spacing`, `text-align`, `white-space`, `direction` | `transition`, `animation`, `@keyframes` |
 | Logical margin, padding, inset, border; `gap`; flex; `position: absolute` | Grid, `position: sticky` |
 | `rgba()`/`hsla()` alpha, `transparent`; `var()` per `@media` guard | `color-mix()`, `calc` of colours |
