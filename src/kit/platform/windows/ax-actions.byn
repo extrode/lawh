@@ -3,8 +3,8 @@
 // Maps Windows UI Automation pattern calls (`IInvokeProvider`, `IToggleProvider`, `IExpandCollapseProvider`,
 // `IValueProvider`, `ISelectionItemProvider`, plus `SetFocus` and `IScrollItemProvider::ScrollIntoView`) onto
 // Lawh `PlatformEvent` (`EventKind.ax`) values (`press`, `value`, `open`, `shut`, `select`, `add`, `take`,
-// `focus`, `show`) with exact UIA HRESULT status codes. Pure logic with zero Win32 FFI so it compiles and
-// tests on every target (M) and plugs directly into the Windows UIA COM providers without touching T5 files.
+// `focus`, `show`) with exact UIA HRESULT status codes. The logic is pure, and the COM objects over it are plain C
+// memory (`com.byn`), so both compile and are tested on every target (M); only a `BSTR` needs Windows.
 
 import kit.platform
 
@@ -344,3 +344,298 @@ public struct UiaActionQueue {
         return e
     }
 }
+
+// ---- COM pattern providers (`uiautomationcore.h`), one object per `GetPatternProvider` call ----
+
+/// The start of a pattern object's block, its table right after it. `storeKey` is a `PermanentKey<IWindowsAxStore>`.
+@cLayout
+struct UiaPatternBlock {
+    i64 table
+    i64 count
+    i64 handle
+    i64 storeKey
+    i64 pattern
+}
+
+/// `IInvokeProviderVtbl`.
+@cLayout
+struct UiaInvokeTable {
+    (c_void*, Guid*, i64*) -> i32 query
+    (c_void*) -> u32 addRef
+    (c_void*) -> u32 release
+    (c_void*) -> i32 uses alloc invoke
+}
+
+/// `IToggleProviderVtbl`.
+@cLayout
+struct UiaToggleTable {
+    (c_void*, Guid*, i64*) -> i32 query
+    (c_void*) -> u32 addRef
+    (c_void*) -> u32 release
+    (c_void*) -> i32 uses alloc toggle
+    (c_void*, i32*) -> i32 state
+}
+
+/// `IExpandCollapseProviderVtbl`.
+@cLayout
+struct UiaExpandTable {
+    (c_void*, Guid*, i64*) -> i32 query
+    (c_void*) -> u32 addRef
+    (c_void*) -> u32 release
+    (c_void*) -> i32 uses alloc expand
+    (c_void*) -> i32 uses alloc close
+    (c_void*, i32*) -> i32 state
+}
+
+/// `IValueProviderVtbl`.
+@cLayout
+struct UiaValueTable {
+    (c_void*, Guid*, i64*) -> i32 query
+    (c_void*) -> u32 addRef
+    (c_void*) -> u32 release
+    (c_void*, u16*?) -> i32 uses alloc setValue
+    (c_void*, i64*) -> i32 uses alloc value
+    (c_void*, i32*) -> i32 isReadOnly
+}
+
+/// `ISelectionItemProviderVtbl`.
+@cLayout
+struct UiaSelectionItemTable {
+    (c_void*, Guid*, i64*) -> i32 query
+    (c_void*) -> u32 addRef
+    (c_void*) -> u32 release
+    (c_void*) -> i32 uses alloc selectItem
+    (c_void*) -> i32 uses alloc addToSelection
+    (c_void*) -> i32 uses alloc removeFromSelection
+    (c_void*, i32*) -> i32 isSelected
+    (c_void*, i64*) -> i32 container
+}
+
+/// `IScrollItemProviderVtbl`.
+@cLayout
+struct UiaScrollItemTable {
+    (c_void*, Guid*, i64*) -> i32 query
+    (c_void*) -> u32 addRef
+    (c_void*) -> u32 release
+    (c_void*) -> i32 uses alloc scrollIntoView
+}
+
+/// The bytes of a `UiaPatternBlock`, and of it with the longest table (`ISelectionItemProvider`, 8 slots).
+const i64 uiaPatternHead = 40
+const i64 uiaPatternBytes = 104
+
+/// The interface id of the provider for `pattern`; `IUnknown`'s for a pattern with no object here.
+Guid uiaPatternGuid(i64 pattern) {
+    let id = i32(pattern)
+    return Guid { a: 0x54fcb24b, b: 0xe18e, c: 0x47a2, d: [0xb4, 0xd3, 0xec, 0xcb, 0xe7, 0x75, 0x99, 0xa2] } if id == UiaPatternId.invoke()
+    return Guid { a: 0x56d00bd0, b: 0xc4f4, c: 0x433c, d: [0xa8, 0x36, 0x1a, 0x52, 0xa5, 0x7e, 0x08, 0x92] } if id == UiaPatternId.toggle()
+    return Guid { a: 0xd847d3a5, b: 0xcab0, c: 0x4a98, d: [0x8c, 0x32, 0xec, 0xb4, 0x5c, 0x59, 0xad, 0x24] } if id == UiaPatternId.expand()
+    return Guid { a: 0xc7935180, b: 0x6fb3, c: 0x4201, d: [0xb1, 0x74, 0x7d, 0xf7, 0x3a, 0xdb, 0xf6, 0x4a] } if id == UiaPatternId.value()
+    return Guid { a: 0x2acad808, b: 0xb2d4, c: 0x452d, d: [0xa4, 0x07, 0x91, 0xff, 0x1a, 0xd1, 0x67, 0xb2] } if id == UiaPatternId.selectionItem()
+    return Guid { a: 0x2360c714, b: 0x4bf1, c: 0x4b26, d: [0xba, 0x65, 0x9b, 0x21, 0x31, 0x61, 0x27, 0xeb] } if id == UiaPatternId.scrollItem()
+    return Guid.unknown()
+}
+
+/// A new action pattern object for the element `handle`, counted once; 0 when `patternId` is not an action pattern.
+i64 createUiaPattern(i32 patternId, for i64 handle, at i64 storeKey) {
+    return 0 if Guid.same(uiaPatternGuid(i64(patternId)), as: Guid.unknown())
+    unsafe because "the block has room for the head and for the longest table, which starts right after the head" {
+        let made = comAlloc(c_size(1), c_size(u64(uiaPatternBytes))) ?? panic("kit.platform.windows: out of memory")
+        let block = bitcast<i64>(made)
+        let table = block + uiaPatternHead
+        bitcast<UiaPatternBlock*>(block).value = UiaPatternBlock { table: table, count: 1, handle: handle, storeKey: storeKey, pattern: i64(patternId) }
+        if patternId == UiaPatternId.invoke() {
+            bitcast<UiaInvokeTable*>(table).value = UiaInvokeTable { query: uiaPatternQuery, addRef: uiaPatternAddRef, release: uiaPatternRelease, invoke: uiaInvoke }
+        } else if patternId == UiaPatternId.toggle() {
+            bitcast<UiaToggleTable*>(table).value = UiaToggleTable { query: uiaPatternQuery, addRef: uiaPatternAddRef, release: uiaPatternRelease, toggle: uiaToggle, state: uiaToggleStateOf }
+        } else if patternId == UiaPatternId.expand() {
+            bitcast<UiaExpandTable*>(table).value = UiaExpandTable {
+                query: uiaPatternQuery,
+                addRef: uiaPatternAddRef,
+                release: uiaPatternRelease,
+                expand: uiaExpand,
+                close: uiaCollapse,
+                state: uiaExpandStateOf,
+            }
+        } else if patternId == UiaPatternId.value() {
+            bitcast<UiaValueTable*>(table).value = UiaValueTable {
+                query: uiaPatternQuery,
+                addRef: uiaPatternAddRef,
+                release: uiaPatternRelease,
+                setValue: uiaSetValue,
+                value: uiaValueOf,
+                isReadOnly: uiaIsReadOnly,
+            }
+        } else if patternId == UiaPatternId.selectionItem() {
+            bitcast<UiaSelectionItemTable*>(table).value = UiaSelectionItemTable {
+                query: uiaPatternQuery,
+                addRef: uiaPatternAddRef,
+                release: uiaPatternRelease,
+                selectItem: uiaSelectItem,
+                addToSelection: uiaAddToSelection,
+                removeFromSelection: uiaRemoveFromSelection,
+                isSelected: uiaIsSelected,
+                container: uiaSelectionContainer,
+            }
+        } else {
+            bitcast<UiaScrollItemTable*>(table).value = UiaScrollItemTable { query: uiaPatternQuery, addRef: uiaPatternAddRef, release: uiaPatternRelease, scrollIntoView: uiaScrollIntoView }
+        }
+        return block
+    }
+}
+
+@exportC("lawh_uia_pattern_address")
+i64 uiaPatternAddress(c_void* self) {
+    unsafe because "a pointer's address" {
+        return bitcast<i64>(self)
+    }
+}
+
+/// The element a pattern object stands for, as last published; null once it is gone.
+PlatformAxNode? uiaPatternNode(i64 object) {
+    let PlatformAxNode? none = null
+    unsafe because "object is a live UiaPatternBlock and storeKey is a PermanentKey<IWindowsAxStore>" {
+        let b = bitcast<UiaPatternBlock*>(object).value
+        return none if b.storeKey == 0
+        return Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: none, s => s.nodeFor(b.handle))
+    }
+}
+
+/// Queues what `result` asks of the program and gives its status.
+i32 uiaPatternAct(i64 object, by UiaActionResult result) uses alloc {
+    return result.status if !result.isOk
+    unsafe because "object is a live UiaPatternBlock and storeKey is a PermanentKey<IWindowsAxStore>" {
+        let key = bitcast<PermanentKey<IWindowsAxStore>>(bitcast<UiaPatternBlock*>(object).value.storeKey)
+        return Callbacks.call(key, else: UiaStatus.notAvailable(), s => s.perform(result))
+    }
+}
+
+@exportC("lawh_uia_pattern_query")
+i32 uiaPatternQuery(c_void* self, Guid* id, i64* into) {
+    unsafe because "self is a live UiaPatternBlock; id is one GUID and into one pointer, as QueryInterface has them" {
+        let block = bitcast<UiaPatternBlock*>(self)
+        let asked = id.value
+        into.value = 0
+        return noInterface if !Guid.same(asked, as: Guid.unknown()) && !Guid.same(asked, as: uiaPatternGuid(block.value.pattern))
+        block.value.count += 1
+        into.value = bitcast<i64>(self)
+        return 0
+    }
+}
+
+@exportC("lawh_uia_pattern_add_ref")
+u32 uiaPatternAddRef(c_void* self) {
+    unsafe because "self is a live UiaPatternBlock" {
+        let block = bitcast<UiaPatternBlock*>(self)
+        block.value.count += 1
+        return u32(block.value.count)
+    }
+}
+
+@exportC("lawh_uia_pattern_release")
+u32 uiaPatternRelease(c_void* self) {
+    unsafe because "self is a live UiaPatternBlock, freed with its last count" {
+        let block = bitcast<UiaPatternBlock*>(self)
+        block.value.count -= 1
+        let left = block.value.count
+        comFree(self) if left == 0
+        return u32(left)
+    }
+}
+
+@exportC("lawh_uia_invoke")
+i32 uiaInvoke(c_void* self) uses alloc => uiaPatternAct(uiaPatternAddress(self), by: UiaActions.invoke(uiaPatternNode(uiaPatternAddress(self))))
+
+@exportC("lawh_uia_toggle")
+i32 uiaToggle(c_void* self) uses alloc => uiaPatternAct(uiaPatternAddress(self), by: UiaActions.toggle(uiaPatternNode(uiaPatternAddress(self))))
+
+@exportC("lawh_uia_toggle_state")
+i32 uiaToggleStateOf(c_void* self, i32* into) {
+    let got = UiaActions.toggleState(uiaPatternNode(uiaPatternAddress(self)))
+    unsafe because "into is one ToggleState" {
+        into.value = got.state
+    }
+    return got.status
+}
+
+@exportC("lawh_uia_expand")
+i32 uiaExpand(c_void* self) uses alloc => uiaPatternAct(uiaPatternAddress(self), by: UiaActions.expand(uiaPatternNode(uiaPatternAddress(self))))
+
+@exportC("lawh_uia_collapse")
+i32 uiaCollapse(c_void* self) uses alloc => uiaPatternAct(uiaPatternAddress(self), by: UiaActions.close(uiaPatternNode(uiaPatternAddress(self))))
+
+@exportC("lawh_uia_expand_state")
+i32 uiaExpandStateOf(c_void* self, i32* into) {
+    let got = UiaActions.expandState(uiaPatternNode(uiaPatternAddress(self)))
+    unsafe because "into is one ExpandCollapseState" {
+        into.value = got.state
+    }
+    return got.status
+}
+
+@exportC("lawh_uia_set_value")
+i32 uiaSetValue(c_void* self, u16*? text) uses alloc {
+    var units = List<u16>()
+    if let first = text {
+        unsafe because "text is a zero-terminated UTF-16 string" {
+            var at = bitcast<i64>(first)
+            while bitcast<u16*>(at).value != 0 {
+                units.append(bitcast<u16*>(at).value)
+                at += 2
+            }
+        }
+    }
+    return uiaPatternAct(uiaPatternAddress(self), by: UiaActions.setValue(uiaPatternNode(uiaPatternAddress(self)), to: UiaTextOps.decodeUtf16(units.span)))
+}
+
+@exportC("lawh_uia_value")
+i32 uiaValueOf(c_void* self, i64* into) uses alloc {
+    let got = UiaActions.value(uiaPatternNode(uiaPatternAddress(self)))
+    unsafe because "into is one BSTR, the caller's to free" {
+        into.value = 0
+        comptime if Target.os is .windows {
+            into.value = Bstr.make(got.text) if got.status == UiaStatus.ok()
+        }
+    }
+    return got.status
+}
+
+@exportC("lawh_uia_is_read_only")
+i32 uiaIsReadOnly(c_void* self, i32* into) {
+    let node = uiaPatternNode(uiaPatternAddress(self)) ?? return UiaStatus.notAvailable()
+    unsafe because "into is one BOOL" {
+        into.value = UiaActions.isReadOnly(node) ? 1 : 0
+    }
+    return UiaStatus.ok()
+}
+
+@exportC("lawh_uia_select_item")
+i32 uiaSelectItem(c_void* self) uses alloc => uiaPatternAct(uiaPatternAddress(self), by: UiaActions.selectItem(uiaPatternNode(uiaPatternAddress(self))))
+
+@exportC("lawh_uia_add_to_selection")
+i32 uiaAddToSelection(c_void* self) uses alloc => uiaPatternAct(uiaPatternAddress(self), by: UiaActions.addToSelection(uiaPatternNode(uiaPatternAddress(self))))
+
+@exportC("lawh_uia_remove_from_selection")
+i32 uiaRemoveFromSelection(c_void* self) uses alloc => uiaPatternAct(uiaPatternAddress(self), by: UiaActions.removeFromSelection(uiaPatternNode(uiaPatternAddress(self))))
+
+@exportC("lawh_uia_is_selected")
+i32 uiaIsSelected(c_void* self, i32* into) {
+    let got = UiaActions.isSelected(uiaPatternNode(uiaPatternAddress(self)))
+    unsafe because "into is one BOOL" {
+        into.value = got.selected ? 1 : 0
+    }
+    return got.status
+}
+
+/// No container: the Selection pattern is not provided yet.
+@exportC("lawh_uia_selection_container")
+i32 uiaSelectionContainer(c_void* self, i64* into) {
+    let _ = self
+    unsafe because "into is one pointer" {
+        into.value = 0
+    }
+    return UiaStatus.ok()
+}
+
+@exportC("lawh_uia_scroll_into_view")
+i32 uiaScrollIntoView(c_void* self) uses alloc => uiaPatternAct(uiaPatternAddress(self), by: UiaActions.scrollIntoView(uiaPatternNode(uiaPatternAddress(self))))

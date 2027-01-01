@@ -387,7 +387,8 @@ public interface IWindowsHostProc {
     bool isDrivenScrollPrecise()
     bool isOffscreenMode()
     i64 axStore()
-    void setAxStore(ref this, i64 key)
+    void setAxStore(ref this, i64 key, for i64 textKey)
+    i64 axTextStore()
     PlatformEvent? takeInitialResize(ref this)
     MessageOutcome handleSize(ref this, u64 sizeType, at i32 width, by i32 height)
     void beginScaleChange(ref this, i32 newScale96)
@@ -442,6 +443,8 @@ public interface IWindowsHostProc {
     i64 axHitAt(ref this, f64 screenX, by f64 screenY, from f64 originX, as f64 originY)
     i64 axFocusHandle()
     void axRequestFocus(ref this, i64 handle) uses alloc
+    i32 axPerform(ref this, UiaActionResult result) uses alloc
+    PlatformEvent? takeAxAction(ref this)
 }
 
 /// Pure per-window state kept behind `PermanentKey<IWindowsHostProc>`.
@@ -468,9 +471,11 @@ public struct WindowsHostProc : IWindowsHostProc {
     public i32 presentWidth = 0
     public i32 presentHeight = 0
     public i64 axStoreKey = 0
+    /// Bits of a `PermanentKey<IUiaTextStore>` (R48).
+    public i64 axTextKey = 0
     public AxPublisher axPublisher
     public WindowsAxSink axSink
-    public List<i64> axFocusRequests
+    public UiaActionQueue axActions = UiaActionQueue {}
     public Arc<Atomic<i64>> wakePending = Arc(Atomic(i64(0)))
     public Arc<Atomic<i64>> wakePostCount = Arc(Atomic(i64(0)))
     public bool dialogOpen = false
@@ -504,7 +509,6 @@ public struct WindowsHostProc : IWindowsHostProc {
             stagedPopUpIcons: List<DecodedImage>(),
             axPublisher: AxPublisher.make(),
             axSink: WindowsAxSink.opened(window: window, storeKey: 0),
-            axFocusRequests: List<i64>(),
             wakePending: move wakePending,
             wakePostCount: move wakePostCount,
         }
@@ -528,8 +532,11 @@ public struct WindowsHostProc : IWindowsHostProc {
     public bool isOffscreenMode() => offscreenMode
     public i64 axStore() => axStoreKey
 
-    public void setAxStore(ref this, i64 key) {
+    public i64 axTextStore() => axTextKey
+
+    public void setAxStore(ref this, i64 key, for i64 textKey) {
         axStoreKey = key
+        axTextKey = textKey
         axSink.storeKey = key
     }
 
@@ -780,13 +787,17 @@ public struct WindowsHostProc : IWindowsHostProc {
     public i64 axFocusHandle() => axSink.tree.focusedHandle()
 
     public void axRequestFocus(ref this, i64 handle) uses alloc {
-        axFocusRequests.append(handle)
+        let _ = axActions.enqueue(UiaActions.focus(axNodeFor(handle)))
     }
+
+    public i32 axPerform(ref this, UiaActionResult result) uses alloc => axActions.enqueue(result)
+    public PlatformEvent? takeAxAction(ref this) => axActions.takeNext()
 }
 
 /// `IWindowsAxStore` proxy forwarding UIA COM queries to `WindowsHostProc` via its `PermanentKey`.
 struct HostAxStore : IWindowsAxStore {
     u64 procKey = 0
+    i64 textKey = 0
 
     public bool hasElement(i64 handle) {
         return false if procKey == 0
@@ -873,6 +884,38 @@ struct HostAxStore : IWindowsAxStore {
             Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), p => p.axRequestFocus(handle))
         }
     }
+
+    public i32 perform(ref this, UiaActionResult result) uses alloc {
+        return UiaStatus.notAvailable() if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: UiaStatus.notAvailable(), p => p.axPerform(result))
+        }
+    }
+
+    public i64 textStore() => textKey
+
+    public f64 scaleFactor() {
+        return 1.0 if procKey == 0
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            return Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: 1.0, p => p.scaleFactor())
+        }
+    }
+}
+
+/// The oldest `ax` event UIA clients asked for and the program has not had: an action, else an ask of a text (R48, R49).
+PlatformEvent? hostTakeAxEvent(u64 procKey, at i64 window) uses alloc {
+    let PlatformEvent? none = null
+    let UiaTextAsk? noAsk = null
+    unsafe because "procKey is a live PermanentKey<IWindowsHostProc>, which holds a PermanentKey<IUiaTextStore>" {
+        let key = bitcast<PermanentKey<IWindowsHostProc>>(procKey)
+        if let action = Callbacks.call(key, else: none, p => p.takeAxAction()) {
+            return action
+        }
+        let texts = Callbacks.call(key, else: i64(0), p => p.axTextStore())
+        return none if texts == 0
+        let ask = Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(texts), else: noAsk, h => h.takeAsk(window)) ?? return none
+        return ask.platformEvent()
+    }
 }
 
 // ---- Pump-level hooks called by `pump.byn` ----
@@ -891,6 +934,12 @@ i64 pumpIdleStep(i64 blockAddr) uses alloc {
             let procKey = hostProcKeyOf(hwnd)
             return -1 if procKey == 0
             let key = bitcast<PermanentKey<IWindowsHostProc>>(procKey)
+            if q != 0 {
+                if let asked = hostTakeAxEvent(procKey, at: hwnd) {
+                    Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.push(asked))
+                    return 0
+                }
+            }
             let now = WindowsPump.monotonicSeconds()
             let scale = Callbacks.call(key, else: 1.0, p => p.scaleFactor())
             let sz = hostClientPixels(hwnd)
@@ -1503,6 +1552,8 @@ public struct WindowsHost : IPlatformHost {
     WindowsAxSink axSink
     u64 procKey = 0
     u64 axStoreKey = 0
+    /// Bits of a `PermanentKey<IUiaTextStore>` (R48).
+    i64 axTextKey = 0
     i64 dropTarget = 0
     PlatformAppearance appearance = .system
 
@@ -1691,7 +1742,15 @@ public struct WindowsHost : IPlatformHost {
                 pKey = bitcast<u64>(procHandle)
             }
 
-            let Reserved<PermanentKey<IWindowsAxStore>> reservedAx = Callbacks.reserve(Owned<HostAxStore>(HostAxStore { procKey: pKey }))
+            let Reserved<PermanentKey<IUiaTextStore>> reservedText = Callbacks.reserve(Owned<UiaTextStore>(UiaTextStore {}))
+            let textHandle = reservedText.key
+            reservedText.permanent()
+            var i64 textKey = 0
+            unsafe because "PermanentKey<IUiaTextStore> is an 8-byte opaque handle" {
+                textKey = bitcast<i64>(textHandle)
+            }
+
+            let Reserved<PermanentKey<IWindowsAxStore>> reservedAx = Callbacks.reserve(Owned<HostAxStore>(HostAxStore { procKey: pKey, textKey: textKey }))
             let axHandle = reservedAx.key
             reservedAx.permanent()
             var u64 aKey = 0
@@ -1699,8 +1758,9 @@ public struct WindowsHost : IPlatformHost {
                 aKey = bitcast<u64>(axHandle)
             }
             let axKey = i64(aKey)
+            let textBits = textKey
             unsafe because "pKey is the PermanentKey<IWindowsHostProc> reserved above" {
-                Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(pKey), p => p.setAxStore(axKey))
+                Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(pKey), p => p.setAxStore(axKey, for: textBits))
             }
             hostAttachProcKey(hwnd, to: pKey)
 
@@ -1728,6 +1788,7 @@ public struct WindowsHost : IPlatformHost {
                 axSink: WindowsAxSink.opened(window: hwnd, storeKey: i64(aKey)),
                 procKey: pKey,
                 axStoreKey: aKey,
+                axTextKey: textKey,
                 dropTarget: dropTgt,
             }
         } else {
@@ -1934,6 +1995,25 @@ public struct WindowsHost : IPlatformHost {
             unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
                 Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), p => p.publishAx(nodeSpan, from: order, at: rect, by: s))
             }
+        }
+        if axTextKey != 0 {
+            let w = window
+            unsafe because "axTextKey is a live PermanentKey<IUiaTextStore>" {
+                Callbacks.call(bitcast<PermanentKey<IUiaTextStore>>(axTextKey), h => h.applyNodes(nodeSpan, for: w))
+            }
+        }
+        axSink.flushEvents()
+    }
+
+    /// Brings the text UIA clients read up to date, then tells them of the change (R48, R50).
+    public void publishText(ref this, ref PlatformAxTextUpdate update) uses alloc {
+        return if axTextKey == 0
+        let note = update.note
+        let handle = axSink.tree.handleForKey(update.key)
+        applyUiaText(ref update, to: axTextKey, for: window)
+        if handle > 0 {
+            axSink.tree.queueEvent(.textChanged, for: handle) if note.value
+            axSink.tree.queueEvent(.textSelectionChanged, for: handle) if note.selection
         }
         axSink.flushEvents()
     }
