@@ -5,6 +5,8 @@
 #       with `schtasks /create /it` + `/run`, waits for `done.txt`, copies logs and PNGs back to tmp/windows-ui-check/,
 #       and removes the scheduled task and remote folder on exit. Compares driven (`--ui-script`) vs snapshot (`--keys`)
 #       event logs and PNGs across scales (`LAWH_SCALE=1,1.25,1.5,2`) and against testdata/golden/windows/.
+#       The suite first runs the programs that judge themselves (spec 022's spikes and the notify demo), one task each;
+#       the shell spike moves the real pointer, so leave the mouse alone while it runs.
 # use:  scripts/windows-ui-check.sh [--write] [--offscreen] [--scales 1,1.25,1.5,2] [--case <name>] [--dry-run]
 #       scripts/windows-ui-check.sh --entry <main.byn> [--size 900x640] [--script <steps>] [--scale 1.25] [--offscreen]
 #       scripts/windows-ui-check.sh --exe <program.exe> [--args "..."] [--scale 1] [--offscreen]
@@ -52,7 +54,7 @@ while [[ $# -gt 0 ]]; do
     --args) single_args=${2:?--args needs a value}; shift 2 ;;
     --snapshot) single_snapshot=${2:?--snapshot needs a value}; shift 2 ;;
     -h|--help)
-      sed -n '2,15p' "$0" | sed 's/^# \?//'
+      sed -n '2,16p' "$0" | sed 's/^# \?//'
       exit 0
       ;;
     *)
@@ -174,6 +176,17 @@ events_from_log() {
     ' || true
 }
 
+# Prints the side of the wide gallery's scroll bar thumb at scale 1: right in English, left when the layout is flipped.
+thumb_side() {
+  python3 - "$1" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("L")
+dark = [im.getpixel((x, 200)) < 160 for x in (16, im.width - 17)]
+print({(True, False): "left", (False, True): "right"}.get(tuple(dark), "none"))
+PY
+}
+
 # Single executable / entry point mode (used for spikes like `pump --show` or one-off UI scripts).
 if [[ -n "$single_entry" || -n "$single_exe" ]]; then
   exe_local="$single_exe"
@@ -208,7 +221,40 @@ if [[ -n "$single_entry" || -n "$single_exe" ]]; then
   exit 0
 fi
 
-# Suite mode: mirrors macOS UI script checks (caret, edit, window, gallery across scales).
+# Programs that judge themselves: name|main.byn|args|seconds to wait|line the log must have. Each must also exit 0.
+programs=(
+  "spike-com|tools/windows-spike/com/main.byn||$timeout|^ok$"
+  "spike-pump|tools/windows-spike/pump/main.byn||$timeout|^ok idle for 200 ms"
+  "spike-shell|tools/windows-spike/shell/main.byn||$timeout|^ok SHDoDragDrop"
+  "notify|demo/notify/main.byn|--ui-script wait:2000 --log-events|15|^event resize"
+)
+ran=0
+programs_failed=0
+for c in "${programs[@]}"; do
+  IFS='|' read -r name src args wait_s expect <<<"$c"
+  [[ -n "$only_case" && "$name" != "$only_case" ]] && continue
+  ran=$((ran + 1))
+  flags=(--entry "$src")
+  [[ -n "$args" ]] && flags+=(--args "$args")
+  [[ $offscreen == 1 ]] && flags+=(--offscreen)
+  [[ $dry_run == 1 ]] && flags+=(--dry-run)
+  if ! LAWH_WINDOWS_UI_TIMEOUT=$wait_s bash "$0" "${flags[@]}"; then
+    echo "windows-ui-check.sh: $name: failed" >&2
+    programs_failed=$((programs_failed + 1))
+  elif [[ $dry_run == 0 ]] && ! tr -d '\r' <"$results/run.log" | grep -q "$expect"; then
+    echo "windows-ui-check.sh: $name: no line matches $expect" >&2
+    programs_failed=$((programs_failed + 1))
+  elif [[ $dry_run == 0 ]]; then
+    echo "windows-ui-check.sh: $name: ok"
+  fi
+done
+if [[ $ran == 1 && -n "$only_case" ]]; then
+  exit $((programs_failed > 0))
+fi
+
+# Suite mode: mirrors macOS UI script checks (caret, edit, window, gallery across scales). A fifth field names the one
+# scale a case runs at: a golden is an uncompressed PNG, 15 MB for the wide gallery at 2. Each resize is a
+# frame, and a language's catalogs load one a frame (a `wait:` has other ticks in a snapshot).
 cases=(
   "caret-walk|bidi-caret|900x240|right,right,right,right,shift-left,end,home,shift-right,text:61,text:d8a7,click:100x60,backspace,delete,ctrl-z,ctrl-shift-z,up,down,right"
   "caret-resize|bidi-caret|900x240|end,left,resize:640x320,left"
@@ -218,6 +264,8 @@ cases=(
   "window-basic|window|900x560|text:61,left,click:200x100,resize:500x560"
   "gallery-en|gallery|900x640|resize:640x640,resize:700x640,resize:640x600"
   "gallery-ar|gallery|900x640|ctrl-2,resize:640x640,resize:700x640,resize:640x600"
+  "gallery-wide-en|gallery|1200x800|resize:1100x800,resize:1200x700,resize:1200x800|1"
+  "gallery-wide-ar|gallery|1200x800|ctrl-2,resize:1100x800,resize:1200x700,resize:1200x800|1"
 )
 
 IFS=',' read -r -a scale_list <<<"$scales"
@@ -226,7 +274,7 @@ IFS=',' read -r -a scale_list <<<"$scales"
 demos=()
 selected=()
 for c in "${cases[@]}"; do
-  IFS='|' read -r name demo size script <<<"$c"
+  IFS='|' read -r name demo size script only_scale <<<"$c"
   if [[ -n "$only_case" && "$name" != "$only_case" ]]; then
     continue
   fi
@@ -262,10 +310,11 @@ run_cmd="$dir/run-ui.unix.cmd"
   echo "set FAIL=0"
   echo "type nul >\"$remote_dir\\out\\run.log\""
   for c in "${selected[@]}"; do
-    IFS='|' read -r name demo size script <<<"$c"
+    IFS='|' read -r name demo size script only_scale <<<"$c"
     extra_args=""
     [[ "$demo" == "gallery" ]] && extra_args="--locales locales "
     for sc in "${scale_list[@]}"; do
+      [[ -n "$only_scale" && "$sc" != "$only_scale" ]] && continue
       tag="${name}-s${sc//./p}"
       for how in window snap; do
         flag="--keys"
@@ -292,9 +341,11 @@ fi
 
 fail=0
 checked=0
+frames_failed=0
 for c in "${selected[@]}"; do
-  IFS='|' read -r name demo size script <<<"$c"
+  IFS='|' read -r name demo size script only_scale <<<"$c"
   for sc in "${scale_list[@]}"; do
+    [[ -n "$only_scale" && "$sc" != "$only_scale" ]] && continue
     tag="${name}-s${sc//./p}"
     checked=$((checked + 1))
     case_fail=0
@@ -320,6 +371,15 @@ for c in "${selected[@]}"; do
       echo "windows-ui-check.sh: $tag: window PNG differs from snapshot PNG" >&2
       case_fail=1
     fi
+    case $name in
+      gallery-wide-en) side=right ;;
+      gallery-wide-ar) side=left ;;
+      *) side="" ;;
+    esac
+    if [[ -n "$side" && "$(thumb_side "$results/$tag-snap.png")" != "$side" ]]; then
+      echo "windows-ui-check.sh: $tag: the scroll bar is not on the $side" >&2
+      case_fail=1
+    fi
     golden="testdata/golden/windows/$tag.png"
     if [[ $write == 1 && $case_fail == 0 ]]; then
       cp "$results/$tag-snap.png" "$golden"
@@ -333,9 +393,11 @@ for c in "${selected[@]}"; do
       echo "windows-ui-check.sh: $tag: missing golden $golden (run with --write)" >&2
       case_fail=1
     fi
-    [[ $case_fail == 1 ]] && fail=1
+    [[ $case_fail == 1 ]] && { fail=1; frames_failed=$((frames_failed + 1)); }
   done
 done
 
-[[ $fail == 0 ]] && echo "windows-ui-check.sh: $checked checks passed (${#selected[@]} cases x ${#scale_list[@]} scales)"
+[[ $checked == 0 ]] && { echo "windows-ui-check.sh: no case runs at --scales $scales" >&2; exit 2; }
+[[ $programs_failed -gt 0 ]] && fail=1
+echo "windows-ui-check.sh: $((checked - frames_failed)) of $checked frame checks and $((ran - programs_failed)) of $ran programs passed"
 exit $fail

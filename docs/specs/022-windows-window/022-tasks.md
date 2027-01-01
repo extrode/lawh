@@ -13,8 +13,9 @@ T4 follows them, before T16.
   `--show`, the count goes on while an edge and the title bar are dragged, and the system menu is open. Settles R1.
 - [x] T2 S2, COM: `tools/windows-spike/com/main.byn`. Verified in U on `wlt1` (`tmp/windows-ui-check-022-083803/T2/run.log`): `Office` mapped 6 of 6 units (6 glyphs), `سلام` mapped 4 of 4 units to one font (font scale 1, script 3 in 1 parts, 4 glyphs), `ok` (exit 0). Settles R18, R21's order.
 - [x] T3 S3, paint: `tools/windows-spike/paint/` (`881d587c`). Verified in S on `wlt1`: whole 2.57 ms avg (200 rects, 5,000 glyphs), damaged 200×40 0.16 ms avg, private memory 22.93 MB, `SetDIBitsToDevice` 1080 scanlines in 2.72 ms (`ok`). Settles R12, R14.
-- [ ] T4 S4, shell: `tools/windows-spike/shell/`. Done when: U shows turns inside a file dialog, a task dialog and a
-  drag onto itself. Settles R6, R40.
+- [x] T4 S4, shell: `tools/windows-spike/shell/`. Verified in U on `wlt1` (`scripts/windows-ui-check.sh --case
+  spike-shell`): 6 turns inside a file dialog, 6 inside a task dialog, 7 inside a drag onto itself (payload seen, copy).
+  The drag must start after `WM_LBUTTONDOWN` is taken from the queue, or OLE drops at once. Settles R6, R40.
 
 ## A picture
 
