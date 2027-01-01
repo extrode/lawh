@@ -8,11 +8,13 @@
 #       The suite first runs the programs that judge themselves (spec 022's spikes and the notify demo), one task each;
 #       the shell spike moves the real pointer, so leave the mouse alone while it runs.
 # use:  scripts/windows-ui-check.sh [--write] [--offscreen] [--scales 1,1.25,1.5,2] [--case <name>] [--dry-run]
+#       scripts/windows-ui-check.sh --scales 1    # a quick run; a release takes the default, every scale
 #       scripts/windows-ui-check.sh --entry <main.byn> [--size 900x640] [--script <steps>] [--scale 1.25] [--offscreen]
 #       scripts/windows-ui-check.sh --exe <program.exe> [--args "..."] [--scale 1] [--offscreen]
 #       env: LAWH_WINDOWS_HOST (ssh host name, e.g. wlt1; else ~/.config/lawh/windows-host),
 #            LAWH_WINDOWS_UI_USER (logged-on desktop user; default agent),
 #            LAWH_WINDOWS_UI_TIMEOUT (seconds to wait per task; default 120),
+#            JOBS (cross-builds at once; default 4),
 #            BAYAN (path to pinned bayan binary; defaults to tmp/bayan/bayan-<ver>-macos-arm64/bayan)
 set -euo pipefail
 
@@ -25,6 +27,9 @@ bayan=${BAYAN:-$default_bayan}
 host=${LAWH_WINDOWS_HOST:-$(cat "$HOME/.config/lawh/windows-host" 2>/dev/null || true)}
 ui_user=${LAWH_WINDOWS_UI_USER:-agent}
 timeout=${LAWH_WINDOWS_UI_TIMEOUT:-120}
+jobs=${JOBS:-4}
+# This tree's programs outgrow Bayān's default cache cap (2048 MB), and builds then evict each other.
+export BAYAN_CACHE_MAX_MB=${BAYAN_CACHE_MAX_MB:-8192}
 
 write=0
 offscreen=0
@@ -54,7 +59,7 @@ while [[ $# -gt 0 ]]; do
     --args) single_args=${2:?--args needs a value}; shift 2 ;;
     --snapshot) single_snapshot=${2:?--snapshot needs a value}; shift 2 ;;
     -h|--help)
-      sed -n '2,16p' "$0" | sed 's/^# \?//'
+      sed -n '2,18p' "$0" | sed 's/^# \?//'
       exit 0
       ;;
     *)
@@ -75,32 +80,58 @@ fi
 
 dir="tmp/windows-ui-check"
 results="$dir/results"
-build_log="$dir/build.log"
 remote_dir='C:\Users\Public\lawh-ui'
 remote_scp_dir='/C:/Users/Public/lawh-ui'
 task_name="lawh-ui"
 remote_active=0
 remote_failed=0
 
+# Every ssh and scp below shares one connection. A nested run (a program that judges itself) uses the outer run's.
+mux=${LAWH_WINDOWS_UI_MUX:-}
+own_mux=0
+if [[ -z "$mux" && $dry_run == 0 ]]; then
+  # In /tmp, not $TMPDIR: a socket's path is at most about 100 characters.
+  mux=$(mktemp -d /tmp/lawh-ssh.XXXXXX)
+  own_mux=1
+  export LAWH_WINDOWS_UI_MUX=$mux
+fi
+mux_opts=(-o ControlMaster=auto -o ControlPersist=60 -o "ControlPath=$mux/s")
+ssh() { command ssh "${mux_opts[@]}" "$@"; }
+scp() { command scp "${mux_opts[@]}" "$@"; }
+
 cleanup() {
   if [[ $remote_active == 1 && $dry_run == 0 && -n "$host" ]]; then
     ssh -q "$host" "cmd /c \"schtasks /end /tn $task_name >nul 2>&1 & schtasks /delete /tn $task_name /f >nul 2>&1 & if exist $remote_dir rmdir /s /q $remote_dir\"" || true
   fi
+  if [[ $own_mux == 1 ]]; then
+    ssh -O exit "$host" 2>/dev/null || true
+    rm -f "${mux:?}/s"
+    rmdir "$mux" || true
+  fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 mkdir -p "$dir" "$results"
 [[ $dry_run == 0 ]] && mkdir -p testdata/golden/windows
-: >"$build_log"
 
+# A failed build leaves no $out.
 build_win() {
   local src=$1 out=$2
   if [[ $dry_run == 1 ]]; then
     echo "[dry-run] $bayan build --target windows-x64 $src -o $out"
     return 0
   fi
-  "$bayan" build --target windows-x64 "$src" -o "$out" >>"$build_log" 2>&1 \
-    || { tail -30 "$build_log" >&2; echo "windows-ui-check.sh: failed to cross-build $src" >&2; exit 1; }
+  rm -f "${out:?}"
+  "$bayan" build --target windows-x64 "$src" -o "$out" >"$out.log" 2>&1 \
+    || { rm -f "${out:?}"; tail -30 "$out.log" >&2; echo "windows-ui-check.sh: failed to cross-build $src" >&2; return 1; }
+}
+
+# build_win in the background, at most $jobs at once. The caller waits, then looks for each $out.
+spawn_build() {
+  while [[ $(jobs -rp | wc -l) -ge $jobs ]]; do wait -n 2>/dev/null || sleep 0.2; done
+  build_win "$@" &
 }
 
 # Runs the batch and copies its results back. A batch that ran and exited non-zero sets remote_failed=1 and returns 0, so
@@ -232,17 +263,26 @@ programs=(
   "spike-shell|tools/windows-spike/shell/main.byn||$timeout|^ok SHDoDragDrop"
   "notify|demo/notify/main.byn|--ui-script wait:2000 --log-events|15|^event resize"
 )
+for c in "${programs[@]}"; do
+  IFS='|' read -r name src _ <<<"$c"
+  [[ -n "$only_case" && "$name" != "$only_case" ]] && continue
+  spawn_build "$src" "$dir/$name.exe"
+done
+wait
 ran=0
 programs_failed=0
 for c in "${programs[@]}"; do
   IFS='|' read -r name src args wait_s expect <<<"$c"
   [[ -n "$only_case" && "$name" != "$only_case" ]] && continue
   ran=$((ran + 1))
-  flags=(--entry "$src")
+  flags=(--exe "$dir/$name.exe")
   [[ -n "$args" ]] && flags+=(--args "$args")
   [[ $offscreen == 1 ]] && flags+=(--offscreen)
   [[ $dry_run == 1 ]] && flags+=(--dry-run)
-  if ! LAWH_WINDOWS_UI_TIMEOUT=$wait_s bash "$0" "${flags[@]}"; then
+  if [[ $dry_run == 0 && ! -f "$dir/$name.exe" ]]; then
+    echo "windows-ui-check.sh: $name: not built" >&2
+    programs_failed=$((programs_failed + 1))
+  elif ! LAWH_WINDOWS_UI_TIMEOUT=$wait_s bash "$0" "${flags[@]}"; then
     echo "windows-ui-check.sh: $name: failed" >&2
     programs_failed=$((programs_failed + 1))
   elif [[ $dry_run == 0 ]] && ! tr -d '\r' <"$results/run.log" | grep -q "$expect"; then
@@ -297,8 +337,10 @@ fi
 
 stage_bins=()
 stage_locales=0
+for demo in "${demos[@]}"; do spawn_build "demo/$demo/main.byn" "$dir/$demo.exe"; done
+wait
 for demo in "${demos[@]}"; do
-  build_win "demo/$demo/main.byn" "$dir/$demo.exe"
+  [[ $dry_run == 1 || -f "$dir/$demo.exe" ]] || exit 1
   stage_bins+=("$dir/$demo.exe")
   [[ "$demo" == "gallery" ]] && stage_locales=1
 done
