@@ -3,9 +3,11 @@
 #       which `Lawh.buildId()` reads; `--reset` restores the committed placeholder (no stamp, id `unknown`).
 #       The stamp changes on every commit, so the committed file stays the placeholder: a fresh clone and `bayan test`
 #       build without this script. Scripts that build a demo stamp, build, then reset (trap), leaving the tree clean.
-#       Outside a git checkout, or with no git, it stamps nothing.
+#       Outside a git checkout, or with no git, it stamps nothing. With LAWH_NO_STAMP=1 (release-check.sh) it
+#       leaves the file alone: a stamp makes every program build again.
 # use:  bash scripts/stamp-build.sh | bash scripts/stamp-build.sh --reset
 set -euo pipefail
+[[ ${LAWH_NO_STAMP:-} != 1 ]] || exit 0
 cd "$(dirname "$0")/.."
 gen=src/kit/version/build-gen.byn
 stamp=""

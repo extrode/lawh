@@ -38,6 +38,7 @@ while ! mkdir "$lock" 2>/dev/null; do
   sleep 5
 done
 echo $$ > "$lock/pid"
+export LAWH_SCREEN_HELD=1  # release-check.sh takes the lock for its native gates unless it runs under it
 trap 'rm -rf "$lock"' EXIT
 screen_state() {
   osascript -l JavaScript -e 'ObjC.import("CoreGraphics");$.CGDisplayIsAsleep($.CGMainDisplayID())+" "+Number((ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()))||{}).CGSSessionScreenIsLocked||0)'

@@ -10,6 +10,8 @@ if [ -z "$bayan" ]; then
   bayan=$(bash scripts/install-bayan.sh 2>/dev/null) || bayan=$(command -v bayan || true)
 fi
 [ -n "$bayan" ] || { echo "build-check: no bayan; set BAYAN" >&2; exit 1; }
+# This tree's programs outgrow Bayān's default cache cap (2048 MB), and builds then evict each other.
+export BAYAN_CACHE_MAX_MB=${BAYAN_CACHE_MAX_MB:-8192}
 out=tmp/build-check
 jobs=${JOBS:-4}
 mkdir -p "$out/logs"
