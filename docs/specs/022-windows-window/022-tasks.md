@@ -11,8 +11,7 @@ T4 follows them, before T16.
 
 - [ ] T1 S1, the pump: written (`tools/windows-spike/pump/main.byn`). Done when: every line says `ok` in S; in U with
   `--show`, the count goes on while an edge and the title bar are dragged, and the system menu is open. Settles R1.
-- [ ] T2 S2, COM: written (`tools/windows-spike/com/main.byn`). Done when: S prints `Office` and `سلام` with glyphs, the
-  Arabic four units mapped to one font, and `ok`. Settles R18, R21's order.
+- [x] T2 S2, COM: `tools/windows-spike/com/main.byn`. Verified in U on `wlt1` (`tmp/windows-ui-check-022-083803/T2/run.log`): `Office` mapped 6 of 6 units (6 glyphs), `سلام` mapped 4 of 4 units to one font (font scale 1, script 3 in 1 parts, 4 glyphs), `ok` (exit 0). Settles R18, R21's order.
 - [x] T3 S3, paint: `tools/windows-spike/paint/` (`881d587c`). Verified in S on `wlt1`: whole 2.57 ms avg (200 rects, 5,000 glyphs), damaged 200×40 0.16 ms avg, private memory 22.93 MB, `SetDIBitsToDevice` 1080 scanlines in 2.72 ms (`ok`). Settles R12, R14.
 - [ ] T4 S4, shell: `tools/windows-spike/shell/`. Done when: U shows turns inside a file dialog, a task dialog and a
   drag onto itself. Settles R6, R40.
