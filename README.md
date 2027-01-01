@@ -2,9 +2,9 @@
 
 **A native UI kit for [Bayān](https://github.com/ikhbat-org/bayan), built for Arabic as much as English.**
 
-[![version](https://img.shields.io/badge/version-0.5.0-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.7.0-blue)](CHANGELOG.md)
 [![Bayān](https://img.shields.io/badge/Bay%C4%81n-v0.5.8-6f42c1)](https://github.com/ikhbat-org/bayan)
-[![platform](https://img.shields.io/badge/platform-macOS-lightgrey)](#status)
+[![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey)](#status)
 [![license](https://img.shields.io/badge/license-ISL--NC%201.2-orange)](LICENSE.md)
 
 Lawh draws real AppKit windows from Bayān code. Nothing runs while the app is idle, and only damaged regions redraw.
@@ -25,44 +25,43 @@ file browser are built on it.
 - **Controls**: buttons, checkbox, text field and area, a 100k-row list, a data grid, a text view, scroll and split
   views, tabs, menus, tooltips, progress, canvas, overlays, open and save panels, and alerts.
 - **Linux**: the library and its headless tests build and pass. No window opens there yet.
-- **Windows**: the library and its headless tests build and pass. No window opens there yet.
+- **Windows**: native Win32/Direct2D/DirectWrite window (Windows 11 22H2+ tested; Windows 10 untested) and headless tests build and pass.
 
 ## Status
 
-The version in this tree is 0.6.0, released 2026-12-29; builds print it and a build id (`--version`).
+The version in this tree is 0.7.0, released 2027-01-02; builds print it and a build id (`--version`).
 
 > [!WARNING]
-> 0.5.0 is a **macOS developer preview**. The API can change in any 0.x release; the data grid and text view in
-> particular are new.
+> 0.7.0 is a **macOS and Windows developer preview**. The API can change in any 0.x release; Windows support is new
+> (tested on Windows 11; Windows 10 is untested).
 
 | | |
 |---|---|
-| Version | 0.5.0 |
+| Version | 0.7.0 |
 | Bayān | v0.5.8 (pinned) |
-| Native window | macOS |
+| Native window | macOS, Windows (Windows 10 untested) |
 | Headless build and tests | macOS, Linux, Windows |
 
 Shipped changes are in [CHANGELOG.md](CHANGELOG.md).
 
-### In 0.5.0
+### In 0.7.0
 
-0.5.0 adds the full standard control set (spec 020), a macOS 26 look with AppKit parity (spec 024), and the editor and
-file-browser features requested by Midad and Dalil:
+0.7.0 adds the native Windows window backend (spec 022), accessibility & VoiceOver (spec 023, landed in 0.6.0), and
+overlay/context-menu refinements requested by Dalil and Midad:
 
-- **Standard controls**: switches, segmented/radio/tab choices, number fields, sliders, level indicators, calendars
-  (including Umm al-Qura), date/time fields, combo boxes, search fields, popup and menu buttons, disclosures, popovers,
-  document tabs, and sheets — with full RTL, CLDR/system locale formats, and AX actions.
-- **macOS 26 look & parity**: live `NSColor.controlAccentColor` with WCAG AA palette, demand-driven animations
-  (`prefers-reduced-motion` aware, 0% idle CPU), borderless child `NSWindow` popovers, shadows/glass materials,
-  `:window-inactive` dimming, and an automated AppKit parity twin.
-- **Editor & browser additions**: text-view font/decoration spans, per-row heights, hidden/ghost/inlay marks, embedded
-  text blocks, BiDi isolates, 90° turned labels/buttons, responsive grid columns, searchable native `popUpMenu`, and
-  clipboard/drop PNG images.
+- **Native Windows window**: Win32 host, Direct2D/DirectWrite shaping and painting, WIC images, per-monitor DPI, Mica
+  title bar on Windows 11 22H2+, dark native menus, IME, native file/folder dialogs, clipboard/drag-and-drop, and UIA
+  action/text pattern providers — verified on Windows 11 with English and Arabic RTL.
+- **Overlay & menu parity**: lighter macOS modal/palette scrim and reduced-transparency glass tokens, checked/applied
+  tag dots (`ui.menuTags`), hover-only pointer-opened overlay menus, and app icons on native `NSMenu` submenus.
+- **Quality & pipeline**: codebase audit P0/P1/P2 fixes across controls, tab bar, drag/edit, and Windows host;
+  `platformFields` zero-alloc slicing (`perf-native` 226 B/event); and parallel `@serial`/`--jobs 4` test execution.
 
-### Not in 0.5.0
+### Not in 0.7.0
 
 - Exact VoiceOver answers in `ui.textView` past the 1 MB around the view (they come a frame later).
-- Native menus on Windows and GTK, GPU back end, Windows UIA, native Linux and Windows windows: later.
+- Windows 10 verification, drawn Windows menu bar / Alt+F10 popup (Decision 024 D6 — to revisit with a Windows sample
+  app), Bayān 0.5.11 pin bump, GPU back end, and native Linux/GTK window: later.
 
 ## Quick start
 
@@ -87,10 +86,10 @@ Add Lawh to your app's `package.byn`:
 ```swift
 Package {
     name: "local/hello",
-    version: "0.6.0",
+    version: "0.7.0",
     edition: 2027,
     kind: .app,
-    deps: [Dep { name: "local/lawh", path: "../lawh" }],   // add rev: "v0.5.0" to pin a release
+    deps: [Dep { name: "local/lawh", path: "../lawh" }],   // add rev: "v0.7.0" to pin a release
 }
 ```
 
