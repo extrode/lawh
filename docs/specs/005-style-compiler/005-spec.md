@@ -107,7 +107,7 @@ output to nodes, restyling only what changed.
   there is no warn mode, in Lawh's base styles or in apps.
 - R10 v1 properties: every field of spec 004 R3 (display, position, sizes and their min/max, margin, padding and
   border widths per logical side, the flex fields, `order`, insets); paint: `background-color`, `border-color`,
-  `border-radius`, `opacity` (whole node, no group opacity yet), `overflow` (visible, hidden, scroll, as the clip
+  `border-radius` (one to four lengths; the corners start-start, start-end, end-end, end-start), `opacity` (whole node, no group opacity yet), `overflow` (visible, hidden, scroll, as the clip
   flag of spec 003 R4); text: `color`, `font-family`, `font-size`, `font-weight`, `line-height`, `letter-spacing`,
   `text-align` (start, end, center), `white-space`, `overflow-wrap`, `direction`.
 - R11 Every diagnostic gives file, line, column, a plain-English message, and the fix or alternative when there is
