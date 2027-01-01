@@ -9,6 +9,12 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 ## Now-ish
 
+- 2027-01-02 Revisit Decision 024 D6 (`docs/decisions/2027-01-01-024-windows-window-choices.md` — no menu bar when
+  content is under the title bar; Alt/F10 opens menus as one popup) once a sample app runs on Windows (owner asked to
+  be reminded before locking it in).
+- 2027-01-02 Windows UI coverage follow-ups (non-blocking for v0.7.0): `uia-tree.ps1` returned `0 windows match, want 1`
+  on `wlt1`; `spike-shell` timed out at 120s during live on-screen Windows UI run.
+
 
 - 2026-12-10 remove Swift host when bayan FFI emits calls (coordination board: lawh → bayan FFI). When bayan posts
   that FFI with items (1)–(6) is on its dev, this is Lawh's next task, before new features: `kit.platform` calls
