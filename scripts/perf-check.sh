@@ -6,7 +6,8 @@
 #       (`leaks --atExit` at 200 and 500 frames, the difference per frame: start-up cancels out). Native (macOS, awake
 #       unlocked screen): the gallery in a driven window on a fixed --ui-script of 3,103 events (Tab, text, arrows, a
 #       resize every tenth): peak footprint and wall time (/usr/bin/time -l), and leaked bytes per event (`leaks
-#       --atExit`). One line per metric: value, ceiling, ok or FAIL. Builds into tmp/perf/. About 1 to 2 minutes.
+#       --atExit` at 3 and 3,103 events, the difference per event: start-up cancels out). One line per metric:
+#       value, ceiling, ok or FAIL. Builds into tmp/perf/. About 1 to 2 minutes.
 # use:  bash scripts/perf-check.sh             # headless, and native on macOS
 #       bash scripts/perf-check.sh --headless  # headless only (release-check gate `perf`)
 #       bash scripts/perf-check.sh --native    # native only (release-check gate `perf-native`)
@@ -92,9 +93,9 @@ if [[ $mode != --headless && $(uname) == Darwin ]]; then
     if ((i % 10 == 9)); then script+=,resize:$((600 + (i / 10) % 40 * 5))x$((500 + (i / 10) % 30 * 3)); fi
   done
   events=$(tr ',' '\n' <<<"$script" | wc -l | tr -d ' ')
-  run=("$dir/gallery" --locales src/demos/gallery/locales --size 640x480 --ui-script "$script")
+  run=("$dir/gallery" --locales src/demos/gallery/locales --size 640x480 --ui-script)
   t0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
-  /usr/bin/time -l "${run[@]}" >"$dir/native.out" 2>"$dir/native.time"
+  /usr/bin/time -l "${run[@]}" "$script" >"$dir/native.out" 2>"$dir/native.time"
   rc=$?
   t1=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
   if [[ $rc == 0 ]]; then
@@ -105,9 +106,11 @@ if [[ $mode != --headless && $(uname) == Darwin ]]; then
     check native.gallery-peak-footprint-mb ""
     check native.gallery-wall-s ""
   fi
-  leaks --atExit -- "${run[@]}" >"$dir/leaks.out" 2>&1
+  leaks --atExit -- "${run[@]}" tab,tab,tab >"$dir/leaks-start.out" 2>&1
+  leaks --atExit -- "${run[@]}" "$script" >"$dir/leaks.out" 2>&1
+  start=$(leaked "$dir/leaks-start.out")
   bytes=$(leaked "$dir/leaks.out")
-  check native.gallery-leaked-bytes-per-event "$([[ -n $bytes ]] && awk -v b="$bytes" -v n="$events" 'BEGIN { printf "%.0f", b / n }')"
+  check native.gallery-leaked-bytes-per-event "$([[ -n $start && -n $bytes ]] && awk -v a="$start" -v b="$bytes" -v n="$events" 'BEGIN { printf "%.0f", (b - a) / (n - 3) }')"
 elif [[ $mode == --native ]]; then
   echo "perf-check: the native part needs macOS" >&2
   exit 1
