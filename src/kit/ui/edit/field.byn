@@ -174,6 +174,17 @@ public struct TextField {
         layout.keepOnly(List<i64>())
     }
 
+    /// The paragraphs' base direction (`setDirection`).
+    public FieldDirection direction => layout.direction
+
+    /// Lays every paragraph out left to right or right to left; `auto`, as a field starts, takes each one's direction
+    /// from its first strong character. Nothing changes in a path.
+    public void setDirection(ref this, to FieldDirection direction) uses alloc {
+        return if layout.direction == direction
+        layout.direction = direction
+        layout.keepOnly(List<i64>())
+    }
+
     /// The text, for an accessibility value.
     public string axValue() => content
 
@@ -248,14 +259,16 @@ public struct TextField {
     /// tick (after input), -1 when the caret is steady (not focused, a blink value of 0, or past `blinkTimeout`).
     public f64 nextBlink(PlatformSettings s) => focused ? blinking.next(s) : -1.0
 
-    /// Uses `l`, the layout of the content as it is now, until the next edit. The arrow style and `path` stay the
-    /// field's; lines `l` laid out with the other `path` are laid out again.
+    /// Uses `l`, the layout of the content as it is now, until the next edit. The arrow style, `path` and
+    /// `direction` stay the field's; lines `l` laid out with another `path` or `direction` are laid out again.
     public void setLayout(ref this, move FieldLayout l) uses alloc {
         let style = layout.arrowStyle
         let path = layout.path
+        let direction = layout.direction
         layout = move l
         layout.arrowStyle = style
         setPath(to: path)
+        setDirection(to: direction)
     }
 
     /// Applies `e`: a key chord runs its bound commands in order (stopping at one that changes nothing), text types,
@@ -430,7 +443,7 @@ public struct TextField {
     }
 
     /// Runs one command.
-    void run(ref this, EditCommand c, to ref Platform p) uses alloc {
+    public void run(ref this, EditCommand c, to ref Platform p) uses alloc {
         let wasTyping = typing
         let wasKilling = killing
         typing = false
@@ -483,7 +496,7 @@ public struct TextField {
                 anchor = 0
                 caret = content.bytes.length
             case .unselect: anchor = caret
-            case .deleteBackward: remove(text.previousBoundary(content.bytes, at: caret), until: caret)
+            case .deleteBackward: remove(backspaceStart(), until: caret)
             case .deleteForward: remove(caret, until: text.nextBoundary(content.bytes, at: caret))
             case .deleteBackwardByDecomposingPreviousCharacter: deleteDecomposing()
             case .deleteWordBackward: remove(wordBackward(caret), until: caret)
@@ -515,7 +528,78 @@ public struct TextField {
             case .transpose: transpose()
             case .undo: restore(back: true)
             case .redo: restore(back: false)
+            case .makeBaseWritingDirectionNatural: setDirection(to: .auto)
+            case .makeBaseWritingDirectionLeftToRight: setDirection(to: .ltr)
+            case .makeBaseWritingDirectionRightToLeft: setDirection(to: .rtl)
+            case .makeTextWritingDirectionNatural: stripIsolate()
+            case .makeTextWritingDirectionLeftToRight: wrapIsolate(.lri)
+            case .makeTextWritingDirectionRightToLeft: wrapIsolate(.rli)
         }
+    }
+
+    /// Inserts `c` over the selection as its own undo step, never joined with typing (spec 015 R6).
+    public void insertControl(ref this, BidiControl c) uses alloc {
+        typing = false
+        killing = false
+        hasGoal = false
+        replace(selectionStart, until: selectionEnd, as: BidiControls.text(c))
+    }
+
+    /// Isolates the selection as one undo step (spec 015 R7): `mark` (LRI, RLI or FSI) before it and PDI after it, the
+    /// words between them selected, or the caret between them when nothing was.
+    public void wrapIsolate(ref this, BidiControl mark) uses alloc {
+        let words = content[selectionStart..selectionEnd]
+        replaceMarks(selectionStart, until: selectionEnd, as: $"{BidiControls.text(mark)}{words}{BidiControls.text(.pdi)}", by: 3)
+    }
+
+    /// Takes off the isolate marks at the selection's ends, or else the pair just outside them, as one undo step;
+    /// nothing when there is no such pair.
+    void stripIsolate(ref this) uses alloc {
+        var start = selectionStart
+        var end = selectionEnd
+        if !isolates(start, until: end) {
+            start -= 3
+            end += 3
+            return if !isolates(start, until: end)
+        }
+        replaceMarks(start, until: end, as: content[start + 3..end - 3], by: 0)
+    }
+
+    /// Replaces bytes `[start, until)` with `s`, a different text, as one undo step, and selects `s` less `margin` bytes
+    /// at each end.
+    void replaceMarks(ref this, i64 start, until i64 end, as string s, by i64 margin) uses alloc {
+        replace(start, until: end, as: s)
+        return if s == ""
+        selectBytes(from: start + margin, until: start + s.bytes.length - margin)
+        undos[undos.length - 1].afterCaret = caret
+        undos[undos.length - 1].afterAnchor = anchor
+    }
+
+    /// Whether bytes `[start, until)` are one isolate: an LRI, RLI or FSI and, last, the PDI that closes it.
+    bool isolates(i64 start, until i64 end) {
+        return false if isolateStep(start) != 1
+        var i64 depth = 0
+        for i in start..end {
+            depth += isolateStep(i)
+            return i + 3 == end if depth == 0
+        }
+        return false
+    }
+
+    /// 1 when an LRI, RLI or FSI starts at byte `i`, -1 when a PDI does, else 0.
+    i64 isolateStep(i64 i) {
+        let b = content.bytes
+        return 0 if i < 0 || i + 3 > b.length || b[i] != 0xe2 || b[i + 1] != 0x81
+        return 1 if b[i + 2] >= 0xa6 && b[i + 2] <= 0xa8
+        return b[i + 2] == 0xa9 ? -1 : 0
+    }
+
+    /// Where a Backspace deletes from: the start of the cluster before the caret, or of the ZWNJ or ZWJ that ends it, which
+    /// UAX #29 GB9 joins to the letter before (spec 015 R6: one control character per press).
+    i64 backspaceStart() {
+        let b = content.bytes
+        let joiner = caret >= 3 && b[caret - 3] == 0xe2 && b[caret - 2] == 0x80 && (b[caret - 1] == 0x8c || b[caret - 1] == 0x8d)
+        return joiner ? caret - 3 : text.previousBoundary(b, at: caret)
     }
 
     /// Puts the caret at `target`, keeping the anchor when `extend`.
@@ -679,9 +763,13 @@ public struct TextField {
     /// `pos`, or the grapheme boundary before it when it is inside a cluster.
     i64 clusterBefore(i64 pos) => text.isBoundary(content.bytes, at: pos) ? pos : text.previousBoundary(content.bytes, at: pos)
 
-    /// Whether the text reads right to left for arrow moves: its first strong character, outside isolates, is R or
-    /// AL. Left to right when it has none, and in a path. One direction for the whole text (decision 010, amended).
-    bool textRtl() => !layout.path && Bidi.firstStrong(content.bytes) == 1
+    /// Whether the text reads right to left for arrow moves: its `direction`, or under `auto` its first strong
+    /// character, outside isolates, is R or AL. Left to right when it has none, and in a path. One direction for the
+    /// whole text (decision 010, amended).
+    bool textRtl() {
+        return false if layout.path || layout.direction == .ltr
+        return layout.direction == .rtl || Bidi.firstStrong(content.bytes) == 1
+    }
 
     /// A word move to the left (or right): backward in left-to-right text, forward in right-to-left text
     /// (`textRtl`). At a line's end (start) a forward (backward) move only crosses the line break, as in Chromium
