@@ -412,8 +412,9 @@ public interface IWindowsHostProc {
     void setTitleText(ref this, string title)
     string titleText()
     HostCloseAction handleClose(ref this)
-    void beginQueryEnd(ref this)
-    void finishQueryEnd(ref this)
+    SessionQueryStart beginQueryEnd(ref this)
+    SessionReplyAction applyQuitReply(ref this, bool quit)
+    SessionQueryOutcome finishQueryEnd(ref this)
     void setDialogOpen(ref this, bool open)
     bool isDialogOpen()
     void noteSettingsMessage(ref this, u32 msg, as string section) uses alloc
@@ -618,13 +619,12 @@ public struct WindowsHostProc : IWindowsHostProc {
         }
     }
 
-    public void beginQueryEnd(ref this) {
-        let _ = sessionState.beginQueryEnd()
-    }
+    public SessionQueryStart beginQueryEnd(ref this) => sessionState.beginQueryEnd()
 
-    public void finishQueryEnd(ref this) {
-        let _ = sessionState.finishQueryEnd()
-    }
+    /// Modal depth 0: a later yes closes through a pump job, which already waits for the pump's own level.
+    public SessionReplyAction applyQuitReply(ref this, bool quit) => sessionState.applyQuitReply(quit: quit, at: 0, dialogOpen: false)
+
+    public SessionQueryOutcome finishQueryEnd(ref this) => sessionState.finishQueryEnd()
 
     public void setDialogOpen(ref this, bool open) { dialogOpen = open }
     public bool isDialogOpen() => dialogOpen
@@ -1424,23 +1424,19 @@ i64 hostWndProc(c_void* hwndPtr, u32 msg, u64 wParam, i64 lParam) uses alloc {
                 return 0
             }
             if msg == hostWmQueryEndSession {
-                Callbacks.call(key, p => p.beginQueryEnd())
-                if blockAddr != 0 {
-                    let q = bitcast<WindowBlock*>(blockAddr).value.queue
-                    if q != 0 {
-                        Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.setQuitReply(1))
-                    }
-                }
+                let allowed = SessionQueryStart { immediateResult: 1, emitQuitRequest: false, needsTurn: false }
+                let start = Callbacks.call(key, else: allowed, p => p.beginQueryEnd())
+                return start.immediateResult if !start.needsTurn
                 WindowsPump.handleMessage(blockAddr, as: msg, by: PlatformEvent { kind: .quitRequest }, needsAnswer: true)
-                var i64 reply = 1
-                if blockAddr != 0 {
-                    let q = bitcast<WindowBlock*>(blockAddr).value.queue
-                    if q != 0 {
-                        reply = Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), else: i64(1), h => h.quitReply())
-                    }
+                let unanswered = SessionQueryOutcome { result: 0, createBlock: false, clearBlock: false, reason: "" }
+                let outcome = Callbacks.call(key, else: unanswered, p => p.finishQueryEnd())
+                if outcome.createBlock {
+                    let _ = WindowsSession.createBlockReason(hwnd, as: outcome.reason)
                 }
-                Callbacks.call(key, p => p.finishQueryEnd())
-                return reply != 0 ? 1 : 0
+                if outcome.clearBlock {
+                    let _ = WindowsSession.destroyBlockReason(hwnd)
+                }
+                return outcome.result
             }
             if msg == hostWmEndSession {
                 if wParam != 0 {
@@ -2135,16 +2131,15 @@ public struct WindowsHost : IPlatformHost {
     }
 
     public void replyQuit(ref this, bool quit) uses alloc {
-        comptime if Target.os is .windows {
-            if pump.blockAddr != 0 {
-                unsafe because "pump.blockAddr is the live WindowBlock" {
-                    let q = bitcast<WindowBlock*>(pump.blockAddr).value.queue
-                    if q != 0 {
-                        Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.setQuitReply(quit ? 1 : 0))
-                    }
-                }
-            }
+        return if procKey == 0
+        var action = SessionReplyAction { closeAction: .none, clearBlock: false }
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            action = Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: action, p => p.applyQuitReply(quit: quit))
         }
+        if action.clearBlock {
+            let _ = WindowsSession.destroyBlockReason(window)
+        }
+        closeWindow() if action.closeAction != .none
     }
 
     public void setTitle(ref this, string title) uses alloc {
