@@ -1,0 +1,178 @@
+// Spell checking (`SpellChecker`, Midad's spec 031 S2): the stand-in, UTF-16 ranges as bytes, and the system's checker.
+// No test learns a word from the system's: that writes the user's own dictionary.
+import kit.platform
+import kit.ui.run
+
+/// A stand-in with English and Arabic and three wrong words.
+SpellChecker spellFake() uses alloc {
+    var entries = List<SpellEntry>()
+    entries.append(SpellEntry { language: "en", word: "helllo", guesses: ["hello", "he'll"] })
+    entries.append(SpellEntry { language: "ar", word: "كتااب", guesses: ["كتاب"] })
+    entries.append(SpellEntry { language: "ar", word: "كِتَااب" })
+    return SpellChecker.fake(["en", "ar"], by: move entries)
+}
+
+/// The words `checker` finds in `texts`, each as `<text>:<start>-<end> <word>`, joined by `,`; "none" for no dictionary.
+string spellFound(SpellChecker checker, from List<string> texts, by string language, for SpellDocument document) uses alloc {
+    let found = checker.check(texts, by: language, for: document) ?? return "none"
+    var words = List<string>()
+    for r in found {
+        words.append($"{r.text}:{r.start}-{r.end} {texts[r.text][r.start..r.end]}")
+    }
+    return words.joined(by: ",")
+}
+
+test "spell: UTF-16 ranges become bytes, past an emoji and with harakat" {
+    // 👋 is 2 units and 4 bytes; كِتَااب is 5 letters and 2 marks, 7 units and 14 bytes.
+    let text = "👋 كِتَااب helllo"
+    let offsets = Utf16Map.byteOffsets(text.bytes)
+    let arabic = SpellRange.fromUnits(3, by: 7, at: offsets, for: 2) ?? panic("no range")
+    assert arabic.text == 2 && arabic.start == 5 && arabic.end == 19
+    assert text[arabic.start..arabic.end] == "كِتَااب"
+    let english = SpellRange.fromUnits(11, by: 6, at: offsets, for: 0) ?? panic("no range")
+    assert english.start == 20 && english.end == text.length
+}
+
+test "spell: a range outside the text is none" {
+    let offsets = Utf16Map.byteOffsets("كِتَاب".bytes)
+    // NSNotFound is i64's last.
+    assert SpellRange.fromUnits(9223372036854775807, by: 0, at: offsets, for: 0) is null
+    assert SpellRange.fromUnits(0, by: 0, at: offsets, for: 0) is null
+    assert SpellRange.fromUnits(-1, by: 2, at: offsets, for: 0) is null
+    assert SpellRange.fromUnits(5, by: 2, at: offsets, for: 0) is null
+    assert SpellRange.fromUnits(0, by: 9223372036854775807, at: offsets, for: 0) is null
+    assert SpellRange.fromUnits(0, by: 6, at: offsets, for: 0) is not null
+}
+
+test "spell: a language is picked by its base, a region's form too, never a dialect" {
+    let all = ["fr", "en_GB", "en", "ars", "ar"]
+    assert (SpellChecker.pickLanguage("en", from: all) ?? "") == "en_GB"
+    assert (SpellChecker.pickLanguage("ar", from: all) ?? "") == "ar"
+    assert SpellChecker.pickLanguage("ar", from: ["en", "ars"]) is null
+}
+
+test "spell fake: a batch gives every wrong word of its language, text by text" {
+    let c = spellFake()
+    let d = c.openDocument()
+    let texts = ["hello helllo, helllo", "", "كتاب كِتَااب helllo"]
+    assert c.languages().joined(by: ",") == "en,ar"
+    assert spellFound(c, from: texts, by: "en", for: d) == "0:6-12 helllo,0:14-20 helllo,2:24-30 helllo"
+    assert spellFound(c, from: texts, by: "ar", for: d) == "2:9-23 كِتَااب"
+}
+
+test "spell fake: a language with no dictionary is null, not correct" {
+    let c = spellFake()
+    let d = c.openDocument()
+    assert c.check(["helllo"], by: "fr", for: d) is null
+    assert c.guesses("helllo", by: "fr", for: d) is null
+}
+
+test "spell fake: guesses come in order, and none is an empty list" {
+    let c = spellFake()
+    let d = c.openDocument()
+    let known = c.guesses("helllo", by: "en", for: d) ?? panic("no dictionary")
+    assert known.joined(by: ",") == "hello,he'll"
+    let unknown = c.guesses("hello", by: "en", for: d) ?? panic("no dictionary")
+    assert unknown.length == 0
+}
+
+test "spell fake: an ignored word is ignored in its document only, until it closes" {
+    let c = spellFake()
+    let a = c.openDocument()
+    let b = c.openDocument()
+    assert a.tag != b.tag
+    assert c.ignore("helllo", for: a)
+    assert spellFound(c, from: ["helllo"], by: "en", for: a) == ""
+    assert spellFound(c, from: ["helllo"], by: "en", for: b) == "0:0-6 helllo"
+    c.closeDocument(a)
+    assert spellFound(c, from: ["helllo"], by: "en", for: a) == "0:0-6 helllo"
+    let next = c.openDocument()
+    assert next.tag != a.tag && next.tag != b.tag
+}
+
+test "spell fake: a learned word is correct in every document and share, until unlearned" {
+    let c = spellFake()
+    let other = c.share()
+    let a = c.openDocument()
+    let b = other.openDocument()
+    assert c.learn("كتااب") && other.hasLearned("كتااب")
+    assert spellFound(c, from: ["كتااب كِتَااب"], by: "ar", for: a) == "0:11-25 كِتَااب"
+    assert spellFound(other, from: ["كتااب"], by: "ar", for: b) == ""
+    assert other.unlearn("كتااب") && !c.hasLearned("كتااب")
+    assert spellFound(c, from: ["كتااب"], by: "ar", for: a) == "0:0-10 كتااب"
+}
+
+struct SpellJob {
+    SpellChecker checker
+    SpellDocument document
+    List<string> texts
+}
+
+struct SpellWork : run.ITaskWork<SpellJob, List<SpellRange>> {
+    public List<SpellRange>? run(SpellJob job, at TaskProgress progress) uses alloc {
+        return job.checker.check(job.texts, by: "en", for: job.document)
+    }
+}
+
+type SpellTask = run.Task<SpellJob, List<SpellRange>>
+
+test "spell: a batch is checked on the compute pool" {
+    var p = Platform.fake([])
+    var t = SpellTask.make(.replace)
+    let c = spellFake()
+    let d = c.openDocument()
+    var i64 count = -1
+    scope {
+        spawn run.serveCompute(t.server(), by: SpellWork {}, at: p.waker())
+        let _ = t.start(SpellJob { checker: c.share(), document: d, texts: ["helllo", "hello", "helllo"] })
+        run.runReady()
+        let done = t.take()
+        if done.length > 0 {
+            if let found = done[0].value {
+                count = found.length
+            }
+        }
+        t.stop()
+    }
+    assert count == 2
+}
+
+test "spell system: no checker off macOS" {
+    comptime if Target.os is not .macos {
+        let c = SpellChecker.system()
+        let d = c.openDocument()
+        assert c.languages().length == 0
+        assert c.check(["helllo"], by: "en", for: d) is null
+        assert c.guesses("helllo", by: "en", for: d) is null
+        assert !c.ignore("helllo", for: d) && !c.learn("helllo") && !c.unlearn("helllo") && !c.hasLearned("helllo")
+        c.closeDocument(d)
+    }
+}
+
+test "spell system: macOS finds English and Arabic words, harakat included, and keeps documents apart" {
+    comptime if Target.os is .macos {
+        let c = SpellChecker.system()
+        let a = c.openDocument()
+        let b = c.openDocument()
+        assert a.tag != b.tag
+        let all = c.languages()
+        assert c.check(["helllo"], by: "xx", for: a) is null
+        assert c.guesses("helllo", by: "xx", for: a) is null
+        // A Mac may lack either dictionary.
+        if let en = SpellChecker.pickLanguage("en", from: all) {
+            assert spellFound(c, from: ["👋 hello helllo", "", "\u{FEFF}helllo"], by: en, for: a) == "0:11-17 helllo,2:3-9 helllo"
+            let words = c.guesses("helllo", by: en, for: a) ?? panic("no dictionary")
+            assert words.length > 0
+            assert c.ignore("helllo", for: a)
+            assert spellFound(c, from: ["helllo"], by: en, for: a) == ""
+            assert spellFound(c, from: ["helllo"], by: en, for: b) == "0:0-6 helllo"
+            c.closeDocument(a)
+            assert spellFound(c, from: ["helllo"], by: en, for: a) == "0:0-6 helllo"
+        }
+        if let ar = SpellChecker.pickLanguage("ar", from: all) {
+            assert spellFound(c, from: ["كتاب كتااب", "كِتَاب كِتَااب"], by: ar, for: b) == "0:9-19 كتااب,1:13-27 كِتَااب"
+        }
+        c.closeDocument(a)
+        c.closeDocument(b)
+    }
+}
