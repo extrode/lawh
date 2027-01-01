@@ -11,6 +11,20 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+## [0.7.0] — 2027-01-02
+
+### Added
+- **Windows native window** (spec 022): Win32 window host, Direct2D/DirectWrite text shaping and rendering, WIC image decoding, per-monitor DPI scaling, native title bar with Mica on Windows 11 22H2+ (Windows 10 untested), dark native menus, IME composition, file open/save/folder dialogs, clipboard/drag-and-drop, and UI Automation (UIA) action and text pattern providers.
+- **Windows UI and headless test coverage**: cross-compiled Windows gallery checks (`scripts/windows-ui-check.sh`), Arabic RTL switching, Windows UI coverage suite, and headless platform parity tests.
+- **Modal/palette scrim and glass tokens**: lighter macOS modal/palette scrim token and reduced-transparency glass fallback for overlays and sheets.
+- **Context menu parity**: applied/checked state on tag dots (`ui.menuTags`) in native `NSMenu` and overlay menus, hover-only initial state for pointer-opened overlay menus (`byPointer: true`), and app icons on native `NSMenu` submenu items.
+- **Release pipeline speedups**: 8 GiB Bayān cache default, `@serial` annotations with `--jobs 4` test execution, parallel `linux`/`windows` checks, `--static` fast pre-check, and no-op `stamp-build.sh` cache preservation.
+
+### Fixed
+- **Codebase audit P0/P1/P2 fixes**: drag/edit state handling, tab-bar and UI control edge cases (label clicks in scrollers, Windows grid Ctrl selection, pointer cancel, Tab in menus), Windows title-bar hit testing, IME focus loss, locale formats, and teardown.
+- **Native perf leak**: `platformFields` now slices scripted-event lines instead of allocating per-field strings (`native.gallery-leaked-bytes-per-event`: 226 vs 250 ceiling).
+- **Version sync**: `src/kit/version/version.byn` stays in sync with `package.byn` and `README.md`.
+
 ## [0.6.0] — 2026-12-31
 
 ### Added
