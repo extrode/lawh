@@ -454,3 +454,13 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
       Bayān/Lawh with its features, plus a way to mount any `NSView`.
 - [ ] One design system for the drawn controls; choice pending (owner). Spec 011's tokens are the start.
 - [ ] Contrast: white foreground text on dark blue background is hard to read (insufficient contrast) — review and choose higher-contrast color tokens (owner, 2026-12-31, gallery).
+
+## Codebase audit follow-ups, 2027-01-01 (`docs/audits/2027-01-01-codebase-audit.md`)
+
+- [ ] Audit P1: dead-key/marked-text check in `scripts/ui-check-macos.sh` & `scripts/driver-check-macos.sh` can skip while gate passes.
+- [ ] Audit P1: wire Windows real-window checks, interactive UI cases (T15–T19), and automated `scripts/windows/uia-tree.ps1` run (T20–T22) into `scripts/windows-ui-check.sh` and `scripts/release-check.sh`.
+- [ ] Audit P1: wire `scripts/guide-check.sh` into `scripts/release-check.sh`.
+- [ ] Audit P2 (Windows): unchecked `calloc` in `windows/ax.byn:982,1056-1104` and partial `SAFEARRAY` leak in `windows/ax-text.byn:1225-1230`.
+- [ ] Audit P2 (Windows parity): `clipboardHasImage`/`pastedImage`/`copyImage`/`wantImageDrops`/`droppedImage`, `blurRect`/`shadeRect`, `drawTurned`, `readDouble`/`writeDouble`, `announcePriority`, `setEdited`.
+- [ ] Audit P2 (Render/Text): stale main-window pixels when lower popover detaches (`render/recorder.byn:336-355,446-462`), synthetic glyph bounds missing tall marks/descenders (`render/recorder.byn:704-716`), shadow removing clip (`render/recorder.byn:598-602`), hyphen side on LTR word in RTL paragraph (`shape/shape.byn:450-453`).
+- [ ] Audit P2 (Tests/Scripts): wall-clock assertions in `tests/platform-ax-rules.test.byn:413-421` and `tests/control-textview-chunks.test.byn:375-391`; `scripts/with-screen.sh` lock races (`:35-40`); automate `check-hang-fail.sh`, `check-unicode-tables.sh`, `check-torture.sh`.
