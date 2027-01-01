@@ -9,7 +9,7 @@ Read the matching file before the work, not otherwise:
 | Before you | Read |
 |---|---|
 | write or fix `.byn` code, or bump the Bayān pin | `for-ai-bayan.md` (§1) |
-| run or judge anything on screen, touch `platform/`, AppKit or CoreText | `for-ai-native.md` (§3, §4) |
+| run or judge anything on screen, touch `platform/`, AppKit, CoreText, Win32 or Direct2D | `for-ai-native.md` (§3, §4, §4b) |
 | change layout, style, render, controls or demos under `src/kit/` | `for-ai-kit.md` (§5) |
 
 Editing this file: rule first + code/symbol, no story/date, ≤ 2 lines, this shorthand. Section caps in headings: merge or drop before adding to a full one. Don't repeat AGENTS.md, conventions or code comments; one-file trap → `//` comment there. §1 (in `for-ai-bayan.md`) is verified on the pinned B: on a pin bump re-check all, drop fixed, update heading.
