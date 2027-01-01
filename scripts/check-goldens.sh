@@ -34,8 +34,9 @@ bash scripts/gen-goldens.sh embed testdata/golden/render "$fresh/render-goldens-
   || { echo "embed failed"; status=1; }
 cmp -s "$fresh/render-goldens-cases.test.byn" tests/render-goldens-cases.test.byn \
   || { echo "tests/render-goldens-cases.test.byn differs from a fresh embed"; status=1; }
-# The headless UI goldens (docs/architecture/004-ui-testing.md): the same check for testdata/golden/ui/.
-bash scripts/gen-goldens.sh ui-embed testdata/golden/ui "$fresh/ui-goldens-cases.test.byn" >/dev/null 2>&1 \
+# The headless UI goldens (docs/architecture/004-ui-testing.md): the same check for testdata/golden/ui/, with
+# the tool gen-goldens.sh built above.
+tmp/golden-tool/gen-goldens ui-embed testdata/golden/ui "$fresh/ui-goldens-cases.test.byn" >/dev/null 2>&1 \
   || { echo "ui-embed failed"; status=1; }
 cmp -s "$fresh/ui-goldens-cases.test.byn" tests/ui-goldens-cases.test.byn \
   || { echo "tests/ui-goldens-cases.test.byn differs from a fresh ui-embed"; status=1; }

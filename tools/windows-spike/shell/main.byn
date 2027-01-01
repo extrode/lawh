@@ -1,0 +1,1297 @@
+// Spec 022 spike S4: do program turns and drawing continue while COM and shell modal loops run on the pump fiber?
+//
+// Two Win32 fibers share an OLE single-threaded apartment (`OleInitialize`). Blocking shell calls are jobs (R6) run on
+// the pump fiber while the program fiber keeps taking turns and painting into the window:
+//   1. `IFileOpenDialog::Show` (COM file dialog, 2 MB pump stack for shell extensions).
+//   2. `TaskDialogIndirect` (resolved at run time under a ComCtl32 v6 activation context; 160-byte packed config, R52).
+//   3. `SHDoDragDrop` with a shell `IDataObject` (`SHParseDisplayName` -> `SHCreateShellItemArrayFromIDLists` ->
+//      `BindToHandler(BHID_DataObject)` + `Lawh.Payload` via `SetData`) onto our own `IDropTarget` (R40), switching to
+//      the program inside `DragEnter`, `DragOver`, and `Drop`.
+//
+// Needs an interactive desktop (U). Default drives all three checks automatically; `--manual` waits for a person.
+//
+// use: main.exe [--manual]     prints `ok <check>` or `FAIL <check>` per check; exits 1 when one failed
+comptime if Target.os is .windows {
+    /// guiddef.h `GUID`.
+    @cLayout
+    struct Guid {
+        u32   a
+        u16   b
+        u16   c
+        u8[8] d
+    }
+
+    /// windef.h `RECT`, `POINT`.
+    @cLayout
+    struct Rect {
+        i32 left
+        i32 top
+        i32 right
+        i32 bottom
+    }
+
+    @cLayout
+    struct Point {
+        i32 x
+        i32 y
+    }
+
+    /// winuser.h `WNDCLASSEXW`.
+    @cLayout
+    struct WindowClass {
+        u32      size
+        u32      style
+        (c_void*, u32, u64, i64) -> i64 procedure
+        i32      classExtra
+        i32      windowExtra
+        c_void*? instance
+        c_void*? icon
+        c_void*? cursor
+        c_void*? background
+        c_void*? menu
+        u16*     name
+        c_void*? smallIcon
+    }
+
+    /// winuser.h `MSG`.
+    @cLayout
+    struct Message {
+        i64 window
+        u32 id
+        u64 wparam
+        i64 lparam
+        u32 time
+        i32 x
+        i32 y
+        u32 extra
+    }
+
+    /// winternl.h `THREAD_BASIC_INFORMATION`: only the TEB's address is read.
+    @cLayout
+    struct ThreadFacts {
+        i64    status
+        i64    teb
+        i64[4] rest
+    }
+
+    /// winbase.h `ACTCTXW` (56 bytes on x64).
+    @cLayout
+    struct ActivationDesc {
+        u32      size
+        u32      flags
+        u16*?    source
+        u16      architecture
+        u16      language
+        u16*?    directory
+        u16*?    resource
+        u16*?    application
+        c_void*? module
+    }
+
+    /// winuser.h `MOUSEINPUT` and `INPUT` (40 bytes on x64).
+    @cLayout
+    struct MouseInput {
+        i32 dx
+        i32 dy
+        u32 data
+        u32 flags
+        u32 time
+        u64 extra
+    }
+
+    @cLayout
+    struct MouseEvent {
+        u32        kind
+        MouseInput mouse
+    }
+
+    /// winuser.h `KEYBDINPUT` and `INPUT` (40 bytes on x64).
+    @cLayout
+    struct KeyInput {
+        u16 vk
+        u16 scan
+        u32 flags
+        u32 time
+        u64 extra
+        u64 pad
+    }
+
+    @cLayout
+    struct KeyEvent {
+        u32      kind
+        KeyInput key
+    }
+
+    /// objidl.h `FORMATETC` (32 bytes on x64) and `STGMEDIUM` (24 bytes on x64).
+    @cLayout
+    struct FormatEtc {
+        u16      format
+        c_void*? targetDevice
+        u32      aspect
+        i32      index
+        u32      mediumType
+    }
+
+    @cLayout
+    struct StorageMedium {
+        u32      mediumType
+        i64      handle
+        c_void*? releaseOwner
+    }
+
+    /// One-slot `@cLayout` wrappers for C function pointer conversion (`GetProcAddress` and `TASKDIALOGCONFIG.pfCallback`).
+    @cLayout
+    struct TaskDialogSlot {
+        (c_void*, i32*, c_void*?, c_void*?) -> i32 call
+    }
+
+    @cLayout
+    struct TaskCallbackSlot {
+        (c_void*, u32, u64, i64, i64) -> i32 call
+    }
+
+    /// Any COM interface: only `Release` is called.
+    @cLayout
+    struct UnknownTable {
+        i64[2]           skipUnknown
+        (c_void*) -> u32 release
+    }
+
+    /// shobjidl.h `IFileOpenDialogVtbl` (slots 0..17).
+    @cLayout
+    struct FileOpenDialogTable {
+        i64[2]                   skipUnknown
+        (c_void*) -> u32         release
+        (c_void*, c_void*?) -> i32 show
+        i64[5]                   skipTo9
+        (c_void*, u32) -> i32    setOptions
+        (c_void*, u32*) -> i32   getOptions
+        i64[6]                   skipTo17
+        (c_void*, u16*) -> i32   setTitle
+    }
+
+    /// shobjidl.h `IShellItemArrayVtbl` (slots 0..3).
+    @cLayout
+    struct ShellItemArrayTable {
+        i64[2]                                            skipUnknown
+        (c_void*) -> u32                                  release
+        (c_void*, c_void*?, Guid*, Guid*, i64*) -> i32    bindToHandler
+    }
+
+    /// objidl.h `IDataObjectVtbl` (slots 0..7).
+    @cLayout
+    struct DataObjectTable {
+        i64[2]                                            skipUnknown
+        (c_void*) -> u32                                  release
+        i64[2]                                            skipGetData
+        (c_void*, FormatEtc*) -> i32                      queryGetData
+        i64                                               skipCanonical
+        (c_void*, FormatEtc*, StorageMedium*, i32) -> i32 setData
+    }
+
+    /// oleidl.h `IDropTargetVtbl` (slots 0..6). `POINTL` (8 bytes) passes in a 64-bit register on x64 (`u64`).
+    @cLayout
+    struct DropTargetTable {
+        (c_void*, Guid*, i64*) -> i32                  query
+        (c_void*) -> u32                               addRef
+        (c_void*) -> u32                               release
+        (c_void*, c_void*, u32, u64, u32*) -> i32      dragEnter
+        (c_void*, u32, u64, u32*) -> i32               dragOver
+        (c_void*) -> i32                               dragLeave
+        (c_void*, c_void*, u32, u64, u32*) -> i32      drop
+    }
+
+    /// Our `IDropTarget` COM object: `{ table, block }` at +0 and +8, plus ref count.
+    @cLayout
+    struct DropTarget {
+        DropTargetTable* table
+        i64              state
+        u32              refs
+        u32              pad
+    }
+
+    /// Shared per-window block owned by C; the window's `GWLP_USERDATA` and our `DropTarget` hold its address.
+    @cLayout
+    struct Pump {
+        i64 program
+        i64 pump
+        i64 window
+        i64 pumping
+        i64 modal
+        i64 made
+        i64 took
+        i64 lastKind
+        i64 pendingJob
+        i64 jobResult
+        i64 jobButton
+        i64 jobEffect
+        i64 dialogWindow
+        i64 taskDialogFn
+        i64 payloadFormat
+        i64 dropEnters
+        i64 dropOvers
+        i64 dropLeaves
+        i64 dropDrops
+        i64 dropPayloadSeen
+        i64 acceptedEffect
+        i64 manual
+        i64 frameCount
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("ConvertThreadToFiberEx") c_void*? toFiber(c_void*? data, u32 flags)
+        @cName(
+            "CreateFiberEx",
+        ) c_void*? newFiber(u64 commit, u64 reserve, u32 flags, (c_void*) -> void uses alloc body, c_void* data)
+        @cName("SwitchToFiber") void switchTo(c_void* fiber)
+        @cName("DeleteFiber") void deleteFiber(c_void* fiber)
+        @cName("GetCurrentThread") c_void* thisThread()
+        @cName("GetModuleHandleW") c_void* thisModule(c_void*? name)
+        @cName("GetModuleFileNameW") u32 moduleFileName(c_void*? module, u16* into, u32 size)
+        @cName("GetLastError") u32 lastError()
+        @cName("GetTickCount64") u64 ticks()
+        @cName("LoadLibraryW") c_void*? loadLibrary(u16* name)
+        @cName("GetProcAddress") c_void*? procAddress(c_void* module, c_uchar* name)
+        @cName("GlobalAlloc") c_void*? globalAlloc(u32 flags, c_size size)
+        @cName("GlobalLock") c_void*? globalLock(c_void* handle)
+        @cName("GlobalUnlock") i32 globalUnlock(c_void* handle)
+        @cName("GlobalFree") c_void*? globalFree(c_void* handle)
+        @cName("GetTempPathW") u32 tempPath(u32 size, u16* into)
+        @cName(
+            "CreateFileW",
+        ) c_void* createFile(
+            u16* path,
+            u32 access,
+            u32 share,
+            c_void*? security,
+            u32 creation,
+            u32 attributes,
+            c_void*? template
+        )
+        @cName("WriteFile") i32 writeFile(c_void* file, c_void* data, u32 size, u32* wrote, c_void*? overlapped)
+        @cName("CloseHandle") i32 closeHandle(c_void* handle)
+        @cName("DeleteFileW") i32 deleteFile(u16* path)
+        @cName("CreateActCtxW") c_void* createActivation(ActivationDesc* desc)
+        @cName("ActivateActCtx") i32 activateContext(c_void* handle, u64* cookie)
+        @cName("DeactivateActCtx") i32 deactivateContext(u32 flags, u64 cookie)
+        @cName("ReleaseActCtx") void releaseActivation(c_void* handle)
+    }
+
+    @link("ntdll")
+    extern c {
+        @cName(
+            "NtQueryInformationThread",
+        ) i32 threadFacts(c_void* thread, i32 kind, ThreadFacts* into, u32 size, c_void*? wrote)
+    }
+
+    extern c {
+        @cName("calloc") c_void* zeroed(c_size count, c_size size)
+        @cName("free") void freeBlock(c_void* block)
+    }
+
+    @link("ole32")
+    extern c {
+        @cName("OleInitialize") i32 oleInitialize(c_void*? reserved)
+        @cName("OleUninitialize") void oleUninitialize()
+        @cName("CoCreateInstance") i32 createInstance(Guid* clsid, c_void*? outer, u32 scope, Guid* iid, i64* made)
+        @cName("CoTaskMemFree") void taskFree(c_void*? block)
+        @cName("RegisterDragDrop") i32 registerDragDrop(c_void* window, c_void* target)
+        @cName("RevokeDragDrop") i32 revokeDragDrop(c_void* window)
+    }
+
+    @link("shell32")
+    extern c {
+        @cName("SHParseDisplayName") i32 parseDisplayName(u16* name, c_void*? bind, i64* pidl, u32 ask, u32*? gave)
+        @cName("SHCreateShellItemArrayFromIDLists") i32 shellItemArray(u32 count, i64* pidls, i64* made)
+        @cName("SHDoDragDrop") i32 shellDragDrop(c_void*? window, c_void* data, c_void*? source, u32 allowed, u32* effect)
+    }
+
+    @link("gdi32")
+    extern c {
+        @cName("CreateSolidBrush") c_void* solidBrush(u32 color)
+        @cName("DeleteObject") i32 deleteObject(c_void* handle)
+    }
+
+    @link("user32")
+    extern c {
+        @cName("RegisterClassExW") c_ushort registerClass(WindowClass* made)
+        @cName(
+            "CreateWindowExW",
+        ) c_void*? createWindow(
+            u32 extended,
+            u16* name,
+            u16* title,
+            u32 style,
+            i32 x,
+            i32 y,
+            i32 w,
+            i32 h,
+            c_void*? parent,
+            c_void*? menu,
+            c_void* instance,
+            c_void*? param
+        )
+        @cName("DefWindowProcW") i64 defaultProcedure(c_void* window, u32 id, u64 wparam, i64 lparam)
+        @cName("SetWindowLongPtrW") i64 setLong(c_void* window, i32 index, i64 value)
+        @cName("GetWindowLongPtrW") i64 getLong(c_void* window, i32 index)
+        @cName("PostMessageW") i32 post(c_void* window, u32 id, u64 wparam, i64 lparam)
+        @cName("SetTimer") u64 setTimer(c_void* window, u64 id, u32 ms, c_void*? call)
+        @cName("KillTimer") i32 killTimer(c_void* window, u64 id)
+        @cName("PeekMessageW") i32 peekMessage(Message* into, c_void*? window, u32 low, u32 high, u32 remove)
+        @cName("TranslateMessage") i32 translate(Message* message)
+        @cName("DispatchMessageW") i64 dispatch(Message* message)
+        @cName("MsgWaitForMultipleObjectsEx") u32 waitForInput(u32 count, c_void*? handles, u32 ms, u32 wake, u32 flags)
+        @cName("DestroyWindow") i32 destroyWindow(c_void* window)
+        @cName("ShowWindow") i32 showWindow(c_void* window, i32 how)
+        @cName("UpdateWindow") i32 updateWindow(c_void* window)
+        @cName("SetForegroundWindow") i32 bringToFront(c_void* window)
+        @cName("GetLastActivePopup") c_void*? lastActivePopup(c_void* window)
+        @cName("FindWindowW") c_void*? findWindow(u16*? className, u16*? title)
+        @cName("GetDC") c_void*? getDc(c_void* window)
+        @cName("ReleaseDC") i32 releaseDc(c_void* window, c_void* dc)
+        @cName("GetClientRect") i32 clientRect(c_void* window, Rect* into)
+        @cName("ClientToScreen") i32 clientToScreen(c_void* window, Point* point)
+        @cName("FillRect") i32 fillRect(c_void* dc, Rect* rect, c_void* brush)
+        @cName("ValidateRect") i32 validateRect(c_void* window, Rect*? rect)
+        @cName("RegisterClipboardFormatW") u32 registerFormat(u16* name)
+        @cName("SendInput") u32 sendInput(u32 count, c_void* events, i32 size)
+        @cName("GetSystemMetrics") i32 systemMetric(i32 index)
+    }
+
+    // winerror.h / winbase.h / winuser.h / commctrl.h / oleidl.h / shobjidl.h constants.
+    const u32 alreadyFiber         = 1280
+    const u32 floatSwitch          = 1
+    const u64 pumpStack            = 2097152
+    const i32 userData             = -21
+    const u32 messageSize          = 0x0005
+    const u32 messagePaint         = 0x000F
+    const u32 messageClose         = 0x0010
+    const u32 messageTimer         = 0x0113
+    const u32 messageLeftDown      = 0x0201
+    const u32 allInput             = 0x04FF
+    const u32 inputAvailable       = 4
+    const u32 overlapped           = 0x00CF0000
+    const u32 clsctxInproc         = 1
+    const u32 fosForceFileSystem   = 0x40
+    const u32 fosNoChangeDir       = 0x8
+    const u32 gmemMoveable         = 0x0002
+    const u32 aspectContent        = 1
+    const u32 tymedGlobal          = 1
+    const u32 dropEffectNone       = 0
+    const u32 dropEffectCopy       = 1
+    const u32 dropEffectMove       = 2
+    const i32 dragDropSDrop        = 0x00040100
+    const i32 noInterface          = -2147467262
+    const i32 errorCancelled       = -2147023673
+    const u32 tdfAllowCancellation = 0x8
+    const u32 tdcbfOk              = 0x1
+    const u32 tdcbfCancel          = 0x8
+    const u32 tdnCreated           = 0
+    const u32 tdmClickButton       = 0x0400 + 102
+    const u32 inputMouse           = 0
+    const u32 inputKeyboard        = 1
+    const u32 mouseMove            = 0x0001
+    const u32 mouseLeftDown        = 0x0002
+    const u32 mouseLeftUp          = 0x0004
+    const u32 mouseAbsolute        = 0x8000
+    const u32 keyUp                = 0x0002
+    const u16 vkEscape             = 0x1B
+    const u32 genericWrite         = 0x40000000
+    const u32 createAlways         = 2
+    const u32 fileNormal           = 0x80
+
+    // Spike job and event codes.
+    const i64 jobNone              = 0
+    const i64 jobFileDialog        = 1
+    const i64 jobTaskDialog        = 2
+    const i64 jobDragDrop          = 3
+    const i64 eventJobDone         = 0x8010
+    const i64 eventDragEnter       = 0x8011
+    const i64 eventDragOver        = 0x8012
+    const i64 eventDragLeave       = 0x8013
+    const i64 eventDragDrop        = 0x8014
+
+    /// `text` as UTF-16 with a closing zero.
+    List<u16> wide(string text) uses alloc {
+        var units = List<u16>()
+        for u in text.utf16 {
+            units.append(u)
+        }
+        units.append(0)
+        return units
+    }
+
+    /// `text` as zero-terminated ASCII bytes for `GetProcAddress`.
+    List<c_uchar> narrow(string text) uses alloc {
+        var bytes = List<c_uchar>()
+        for b in text.bytes {
+            bytes.append(c_uchar(b))
+        }
+        bytes.append(c_uchar(0))
+        return bytes
+    }
+
+    Message noMessage() => Message { window: 0, id: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, extra: 0 }
+
+    bool sameGuid(Guid left, as Guid right) {
+        return false if left.a != right.a || left.b != right.b || left.c != right.c
+        for i in 0..8 {
+            return false if left.d[i] != right.d[i]
+        }
+        return true
+    }
+
+    /// Packed little-endian writers for the 160-byte `TASKDIALOGCONFIG` (`pshpack1.h`, R52).
+    void putU32(ref List<c_uchar> into, at i64 offset, as u32 value) {
+        into[offset] = c_uchar(u8(value & 0xFF))
+        into[offset + 1] = c_uchar(u8((value >> 8) & 0xFF))
+        into[offset + 2] = c_uchar(u8((value >> 16) & 0xFF))
+        into[offset + 3] = c_uchar(u8((value >> 24) & 0xFF))
+    }
+
+    void putI64(ref List<c_uchar> into, at i64 offset, as i64 value) {
+        unsafe because "reinterpreting i64 bits as u64" {
+            let bits = bitcast<u64>(value)
+            for i in 0..8 {
+                into[offset + i] = c_uchar(u8((bits >> u64(i * 8)) & 0xFF))
+            }
+        }
+    }
+
+    /// The fiber this runs on (TEB `NT_TIB.FiberData` at +0x20 on x64).
+    i64 currentFiber() {
+        unsafe because "facts holds the 48 bytes asked for; the TEB lives as long as its thread" {
+            if let made = toFiber(null, floatSwitch) {
+                return bitcast<i64>(made)
+            }
+            panic($"no fiber: error {lastError()}") if lastError() != alreadyFiber
+            var facts = [ThreadFacts { status: 0, teb: 0, rest: [0, 0, 0, 0] }]
+            let status = threadFacts(thisThread(), 0, facts.mutableSpan().pointer, 48, null)
+            panic($"no TEB: status {status}") if status != 0
+            return bitcast<i64*>(facts[0].teb + 32).value
+        }
+    }
+
+    /// Queues event `kind`; while the pump fiber is inside a modal loop, switches immediately to the program fiber (R2).
+    void queue(i64 state, as i64 kind) {
+        unsafe because "state is the live Pump block" {
+            let s = bitcast<Pump*>(state)
+            s.value.made += 1
+            s.value.lastKind = kind
+            if s.value.pumping == 1 && s.value.modal > 0 {
+                s.value.pumping = 0
+                switchTo(bitcast<c_void*>(s.value.program))
+            }
+        }
+    }
+
+    void dropObject(i64 object) {
+        return if object == 0
+        unsafe because "object is a live COM interface pointer" {
+            let o = bitcast<i64*>(object)
+            let _ = bitcast<UnknownTable*>(o.value).value.release(bitcast<c_void*>(object))
+        }
+    }
+
+    /// Draws one frame on the program fiber via GDI to prove painting continues while modal shell loops run.
+    void paintFrame(i64 state) {
+        unsafe because "state holds the live window handle" {
+            let s = bitcast<Pump*>(state)
+            let window = bitcast<c_void*>(s.value.window)
+            let dc = getDc(window)
+            return if dc is null
+            var area = [Rect { left: 0, top: 0, right: 0, bottom: 0 }]
+            if clientRect(window, area.mutableSpan().pointer) != 0 {
+                let n = s.value.frameCount
+                let r = u32((n * 17 + 40) % 200)
+                let g = u32((n * 29 + 80) % 200)
+                let b = u32((n * 43 + 120) % 200)
+                let brush = solidBrush(r | (g << 8) | (b << 16))
+                let _ = fillRect(dc, area.mutableSpan().pointer, brush)
+                let _ = deleteObject(brush)
+            }
+            let _ = releaseDc(window, dc)
+            s.value.frameCount += 1
+        }
+    }
+
+    // --- IDropTarget COM implementation (R40) ---
+
+    @exportC("lawh_s4_drop_query")
+    i32 dropQuery(c_void* self, Guid* id, i64* into) {
+        unsafe because "self is DropTarget, id is one GUID, into one pointer" {
+            let unknown = Guid { a: 0, b: 0, c: 0, d: [0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46] }
+            let target = Guid { a: 0x00000122, b: 0, c: 0, d: [0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46] }
+            if sameGuid(id.value, as: unknown) || sameGuid(id.value, as: target) {
+                let d = bitcast<DropTarget*>(self)
+                d.value.refs += 1
+                into.value = bitcast<i64>(self)
+                return 0
+            }
+            into.value = 0
+            return noInterface
+        }
+    }
+
+    @exportC("lawh_s4_drop_add_ref")
+    u32 dropAddRef(c_void* self) {
+        unsafe because "self is DropTarget" {
+            let d = bitcast<DropTarget*>(self)
+            d.value.refs += 1
+            return d.value.refs
+        }
+    }
+
+    @exportC("lawh_s4_drop_release")
+    u32 dropRelease(c_void* self) {
+        unsafe because "self is DropTarget" {
+            let d = bitcast<DropTarget*>(self)
+            d.value.refs -= 1 if d.value.refs > 0
+            return d.value.refs
+        }
+    }
+
+    @exportC("lawh_s4_drop_enter")
+    i32 dropEnter(c_void* self, c_void* data, u32 keys, u64 pt, u32* effect) {
+        unsafe because "self is DropTarget; data is a live IDataObject; effect is a live u32*" {
+            let d = bitcast<DropTarget*>(self)
+            let state = d.value.state
+            let s = bitcast<Pump*>(state)
+            s.value.dropEnters += 1
+            // Check whether our custom `Lawh.Payload` format arrived back on our own window (R40).
+            if s.value.payloadFormat != 0 {
+                var fmt = [
+                    FormatEtc {
+                        format: u16(s.value.payloadFormat),
+                        targetDevice: null,
+                        aspect: aspectContent,
+                        index: -1,
+                        mediumType: tymedGlobal,
+                    },
+                ]
+                let table = bitcast<DataObjectTable*>(bitcast<i64*>(data).value)
+                if table.value.queryGetData(data, fmt.mutableSpan().pointer) == 0 {
+                    s.value.dropPayloadSeen = 1
+                }
+            }
+            queue(state, as: eventDragEnter)
+            effect.value = u32(s.value.acceptedEffect)
+            return 0
+        }
+    }
+
+    @exportC("lawh_s4_drop_over")
+    i32 dropOver(c_void* self, u32 keys, u64 pt, u32* effect) {
+        unsafe because "self is DropTarget; effect is a live u32*" {
+            let state = bitcast<DropTarget*>(self).value.state
+            let s = bitcast<Pump*>(state)
+            s.value.dropOvers += 1
+            queue(state, as: eventDragOver)
+            effect.value = u32(s.value.acceptedEffect)
+            return 0
+        }
+    }
+
+    @exportC("lawh_s4_drop_leave")
+    i32 dropLeave(c_void* self) {
+        unsafe because "self is DropTarget" {
+            let state = bitcast<DropTarget*>(self).value.state
+            let s = bitcast<Pump*>(state)
+            s.value.dropLeaves += 1
+            queue(state, as: eventDragLeave)
+            return 0
+        }
+    }
+
+    @exportC("lawh_s4_drop_drop")
+    i32 dropPerform(c_void* self, c_void* data, u32 keys, u64 pt, u32* effect) {
+        unsafe because "self is DropTarget; effect is a live u32*" {
+            let state = bitcast<DropTarget*>(self).value.state
+            let s = bitcast<Pump*>(state)
+            s.value.dropDrops += 1
+            queue(state, as: eventDragDrop)
+            effect.value = u32(s.value.acceptedEffect)
+            return 0
+        }
+    }
+
+    /// `PFTASKDIALOGCALLBACK`: records the task dialog HWND on `TDN_CREATED` so unattended mode can click OK.
+    @exportC("lawh_s4_task_callback")
+    i32 taskDialogCallback(c_void* dialog, u32 msg, u64 wparam, i64 lparam, i64 state) {
+        unsafe because "state is the live Pump block" {
+            if msg == tdnCreated && state != 0 {
+                let s = bitcast<Pump*>(state)
+                s.value.dialogWindow = bitcast<i64>(dialog)
+            }
+        }
+        return 0
+    }
+
+    // --- Blocking shell jobs executed on the pump fiber (R6) ---
+
+    void runFileDialog(i64 state) uses alloc {
+        unsafe because "state is the live Pump block; COM is initialized on this STA thread" {
+            let s = bitcast<Pump*>(state)
+            // CLSID_FileOpenDialog and IID_IFileOpenDialog (shobjidl.h).
+            var clsid = [
+                Guid { a: 0xdc1c5a9c, b: 0xe88a, c: 0x4dde, d: [0xa5, 0xa1, 0x60, 0xf8, 0x2a, 0x20, 0xae, 0xf7] },
+            ]
+            var iid = [
+                Guid { a: 0xd57c7288, b: 0xd4ad, c: 0x4768, d: [0xbe, 0x02, 0x9d, 0x96, 0x95, 0x32, 0xd9, 0x60] },
+            ]
+            var made = [i64(0)]
+            let created = createInstance(
+                clsid.mutableSpan().pointer,
+                null,
+                clsctxInproc,
+                iid.mutableSpan().pointer,
+                made.mutableSpan().pointer,
+            )
+            if created < 0 || made[0] == 0 {
+                s.value.jobResult = i64(created)
+                return
+            }
+            let dialog = made[0]
+            let table = bitcast<FileOpenDialogTable*>(bitcast<i64*>(dialog).value)
+            var options = [u32(0)]
+            if table.value.getOptions(bitcast<c_void*>(dialog), options.mutableSpan().pointer) == 0 {
+                let _ = table.value.setOptions(
+                    bitcast<c_void*>(dialog),
+                    options[0] | fosForceFileSystem | fosNoChangeDir,
+                )
+            }
+            var title = wide("Lawh S4 File Dialog")
+            let _ = table.value.setTitle(bitcast<c_void*>(dialog), title.mutableSpan().pointer)
+            let shown = table.value.show(bitcast<c_void*>(dialog), bitcast<c_void*>(s.value.window))
+            s.value.jobResult = i64(shown)
+            dropObject(dialog)
+        }
+    }
+
+    void runTaskDialog(i64 state) uses alloc {
+        unsafe because "state is the live Pump block; taskDialogFn is TaskDialogIndirect from ComCtl32 v6" {
+            let s = bitcast<Pump*>(state)
+            if s.value.taskDialogFn == 0 {
+                s.value.jobResult = -1
+                return
+            }
+            s.value.dialogWindow = 0
+            var title = wide("Lawh S4 Task Dialog")
+            var heading = wide("Confirming turns inside TaskDialogIndirect")
+            var body = wide("The program fiber should keep painting while this modal dialog is open.")
+            // 160-byte packed TASKDIALOGCONFIG (commctrl.h, pshpack1.h).
+            var config = List<c_uchar>()
+            for _ in 0..160 {
+                config.append(c_uchar(0))
+            }
+            putU32(ref config, at: 0, as: 160)
+            putI64(ref config, at: 4, as: s.value.window)
+            putU32(ref config, at: 20, as: tdfAllowCancellation)
+            putU32(ref config, at: 24, as: tdcbfOk | tdcbfCancel)
+            putI64(ref config, at: 28, as: bitcast<i64>(title.mutableSpan().pointer))
+            putI64(ref config, at: 44, as: bitcast<i64>(heading.mutableSpan().pointer))
+            putI64(ref config, at: 52, as: bitcast<i64>(body.mutableSpan().pointer))
+            var cbSlot = [TaskCallbackSlot { call: taskDialogCallback }]
+            putI64(ref config, at: 140, as: bitcast<i64*>(cbSlot.mutableSpan().pointer).value)
+            putI64(ref config, at: 148, as: state)
+            var button = [i32(0)]
+            var fnSlot = [s.value.taskDialogFn]
+            let hr = bitcast<TaskDialogSlot*>(fnSlot.mutableSpan().pointer).value.call(
+                bitcast<c_void*>(config.mutableSpan().pointer),
+                button.mutableSpan().pointer,
+                null,
+                null,
+            )
+            s.value.jobResult = i64(hr)
+            s.value.jobButton = i64(button[0])
+            s.value.dialogWindow = 0
+        }
+    }
+
+    /// Builds a shell `IDataObject` for our own executable path and attaches `Lawh.Payload` via `SetData` (R40).
+    i64 makeDragDataObject(u16 payloadFormat) uses alloc {
+        unsafe because "OLE is initialized; buffers hold the sizes passed to Win32" {
+            var path = List<u16>()
+            for _ in 0..520 {
+                path.append(0)
+            }
+            let pathLen = moduleFileName(null, path.mutableSpan().pointer, 520)
+            return 0 if pathLen == 0
+            var pidl = [i64(0)]
+            let parsed = parseDisplayName(path.mutableSpan().pointer, null, pidl.mutableSpan().pointer, 0, null)
+            return 0 if parsed < 0 || pidl[0] == 0
+            var arrayPtr = [i64(0)]
+            let madeArray = shellItemArray(1, pidl.mutableSpan().pointer, arrayPtr.mutableSpan().pointer)
+            taskFree(bitcast<c_void*>(pidl[0]))
+            return 0 if madeArray < 0 || arrayPtr[0] == 0
+            // BHID_DataObject (shlguid.h) and IID_IDataObject (objidl.h).
+            var bhid = [
+                Guid { a: 0xb8c0bd9f, b: 0xed24, c: 0x455c, d: [0x83, 0xe6, 0xd5, 0x39, 0x0c, 0x4f, 0xe8, 0xc4] },
+            ]
+            var iid = [
+                Guid { a: 0x0000010e, b: 0x0000, c: 0x0000, d: [0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46] },
+            ]
+            var dataPtr = [i64(0)]
+            let arrayTable = bitcast<ShellItemArrayTable*>(bitcast<i64*>(arrayPtr[0]).value)
+            let bound = arrayTable.value.bindToHandler(
+                bitcast<c_void*>(arrayPtr[0]),
+                null,
+                bhid.mutableSpan().pointer,
+                iid.mutableSpan().pointer,
+                dataPtr.mutableSpan().pointer,
+            )
+            dropObject(arrayPtr[0])
+            return 0 if bound < 0 || dataPtr[0] == 0
+
+            // Attach the in-app `Lawh.Payload` marker via `IDataObject::SetData` (R40).
+            if payloadFormat != 0 {
+                if let mem = globalAlloc(gmemMoveable, c_size(8)) {
+                    if let ptr = globalLock(mem) {
+                        bitcast<u64*>(ptr).value = 0x4C415748_53340001
+                        let _ = globalUnlock(mem)
+                    }
+                    var fmt = [
+                        FormatEtc {
+                            format: payloadFormat,
+                            targetDevice: null,
+                            aspect: aspectContent,
+                            index: -1,
+                            mediumType: tymedGlobal,
+                        },
+                    ]
+                    var med = [StorageMedium { mediumType: tymedGlobal, handle: bitcast<i64>(mem), releaseOwner: null }]
+                    let dataTable = bitcast<DataObjectTable*>(bitcast<i64*>(dataPtr[0]).value)
+                    let setHr = dataTable.value.setData(
+                        bitcast<c_void*>(dataPtr[0]),
+                        fmt.mutableSpan().pointer,
+                        med.mutableSpan().pointer,
+                        1,
+                    )
+                    if setHr < 0 {
+                        let _ = globalFree(mem)
+                    }
+                }
+            }
+            return dataPtr[0]
+        }
+    }
+
+    void runDragDrop(i64 state) uses alloc {
+        unsafe because "state is the live Pump block; OLE is initialized on this STA thread" {
+            let s = bitcast<Pump*>(state)
+            let data = makeDragDataObject(u16(s.value.payloadFormat))
+            if data == 0 {
+                s.value.jobResult = -1
+                return
+            }
+            var effect = [u32(0)]
+            let hr = shellDragDrop(
+                bitcast<c_void*>(s.value.window),
+                bitcast<c_void*>(data),
+                null,
+                dropEffectCopy | dropEffectMove,
+                effect.mutableSpan().pointer,
+            )
+            s.value.jobResult = i64(hr)
+            s.value.jobEffect = i64(effect[0])
+            dropObject(data)
+        }
+    }
+
+    void executeJob(i64 state, as i64 job) uses alloc {
+        unsafe because "state is the live Pump block" {
+            let s = bitcast<Pump*>(state)
+            let window = bitcast<c_void*>(s.value.window)
+            s.value.modal += 1
+            let _ = setTimer(window, 1, 16, null)
+            if job == jobFileDialog {
+                runFileDialog(state)
+            } else if job == jobTaskDialog {
+                runTaskDialog(state)
+            } else if job == jobDragDrop {
+                runDragDrop(state)
+            }
+            let _ = killTimer(window, 1)
+            s.value.modal -= 1
+            queue(state, as: eventJobDone)
+        }
+    }
+
+    @exportC("lawh_s4_window")
+    i64 windowProcedure(c_void* window, u32 id, u64 wparam, i64 lparam) {
+        unsafe because "the user data is 0 or the live Pump block" {
+            let state = getLong(window, userData)
+            return defaultProcedure(window, id, wparam, lparam) if state == 0
+            if id == messagePaint {
+                let _ = validateRect(window, null)
+                return 0
+            }
+            if id == messageTimer || id == messageSize || id == messageClose || id == messageLeftDown {
+                queue(state, as: i64(id))
+                return 0
+            }
+            return defaultProcedure(window, id, wparam, lparam)
+        }
+    }
+
+    /// The pump fiber: runs queued blocking jobs at its own level (modal == 0), dispatches messages, and switches to
+    /// the program when an event is ready. Never returns.
+    @exportC("lawh_s4_pump")
+    void pumpBody(c_void* data) uses alloc {
+        unsafe because "data is the live Pump block" {
+            let s = bitcast<Pump*>(data)
+            let state = bitcast<i64>(data)
+            while true {
+                if s.value.modal == 0 && s.value.pendingJob != jobNone {
+                    let job = s.value.pendingJob
+                    s.value.pendingJob = jobNone
+                    executeJob(state, as: job)
+                }
+                var m = [noMessage()]
+                while s.value.took == s.value.made && peekMessage(m.mutableSpan().pointer, null, 0, 0, 1) != 0 {
+                    let _ = translate(m.mutableSpan().pointer)
+                    let _ = dispatch(m.mutableSpan().pointer)
+                }
+                if s.value.took == s.value.made {
+                    let _ = waitForInput(0, null, 0xFFFFFFFF, allInput, inputAvailable)
+                    continue
+                }
+                s.value.pumping = 0
+                switchTo(bitcast<c_void*>(s.value.program))
+            }
+        }
+    }
+
+    i64 next(i64 state) {
+        unsafe because "state is the live Pump block; the pump fiber lives until teardown" {
+            let s = bitcast<Pump*>(state)
+            while s.value.took == s.value.made {
+                s.value.program = currentFiber()
+                s.value.pumping = 1
+                switchTo(bitcast<c_void*>(s.value.pump))
+            }
+            s.value.took += 1
+            return s.value.lastKind
+        }
+    }
+
+    // --- Unattended U helpers (`SendInput` + ComCtl32 v6 activation context) ---
+
+    void sendMouse(i32 dx, at i32 dy, as u32 flags) {
+        unsafe because "ev is one 40-byte INPUT struct" {
+            var ev = [
+                MouseEvent {
+                    kind: inputMouse,
+                    mouse: MouseInput { dx: dx, dy: dy, data: 0, flags: flags, time: 0, extra: 0 },
+                },
+            ]
+            let _ = sendInput(1, bitcast<c_void*>(ev.mutableSpan().pointer), 40)
+        }
+    }
+
+    void sendAbsoluteMouse(i32 screenX, at i32 screenY, as u32 extraFlags) {
+        unsafe because "GetSystemMetrics returns screen pixel dimensions" {
+            let width = systemMetric(0)
+            let height = systemMetric(1)
+            let maxX = width > 1 ? width - 1 : 1
+            let maxY = height > 1 ? height - 1 : 1
+            let nx = i32(i64(screenX) * 65535 / i64(maxX))
+            let ny = i32(i64(screenY) * 65535 / i64(maxY))
+            sendMouse(nx, at: ny, as: mouseMove | mouseAbsolute | extraFlags)
+        }
+    }
+
+    void sendEscape() {
+        unsafe because "down and up are 40-byte INPUT structs" {
+            var down = [
+                KeyEvent {
+                    kind: inputKeyboard,
+                    key: KeyInput { vk: vkEscape, scan: 0, flags: 0, time: 0, extra: 0, pad: 0 },
+                },
+            ]
+            var up = [
+                KeyEvent {
+                    kind: inputKeyboard,
+                    key: KeyInput { vk: vkEscape, scan: 0, flags: keyUp, time: 0, extra: 0, pad: 0 },
+                },
+            ]
+            let _ = sendInput(1, bitcast<c_void*>(down.mutableSpan().pointer), 40)
+            let _ = sendInput(1, bitcast<c_void*>(up.mutableSpan().pointer), 40)
+        }
+    }
+
+    Point windowCenter(i64 windowHandle) {
+        unsafe because "windowHandle is a live HWND" {
+            let window = bitcast<c_void*>(windowHandle)
+            var area = [Rect { left: 0, top: 0, right: 0, bottom: 0 }]
+            let _ = clientRect(window, area.mutableSpan().pointer)
+            var center = [
+                Point {
+                    x: (area[0].left + area[0].right) / 2,
+                    y: (area[0].top + area[0].bottom) / 2,
+                },
+            ]
+            let _ = clientToScreen(window, center.mutableSpan().pointer)
+            return center[0]
+        }
+    }
+
+    /// Writes a ComCtl32 v6 manifest to `%TEMP%` and activates an activation context for it (R52).
+    (i64 activation, u64 cookie, List<u16> manifestPath) activateComctl6() uses alloc {
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"><dependency><dependentAssembly><assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\" processorArchitecture=\"*\" publicKeyToken=\"6595b64144ccf1df\" language=\"*\"/></dependentAssembly></dependency></assembly>"
+        var manifestPath = List<u16>()
+        unsafe because "buffers match the lengths passed to Win32" {
+            var dir = List<u16>()
+            for _ in 0..260 {
+                dir.append(0)
+            }
+            let dirLen = tempPath(260, dir.mutableSpan().pointer)
+            return (activation: 0, cookie: 0, manifestPath: move manifestPath) if dirLen == 0
+            for i in 0..i64(dirLen) {
+                manifestPath.append(dir[i])
+            }
+            for u in "lawh-s4-comctl.manifest".utf16 {
+                manifestPath.append(u)
+            }
+            manifestPath.append(0)
+            let file = createFile(
+                manifestPath.mutableSpan().pointer,
+                genericWrite,
+                0,
+                null,
+                createAlways,
+                fileNormal,
+                null,
+            )
+            let fileRaw = bitcast<i64>(file)
+            return (activation: 0, cookie: 0, manifestPath: move manifestPath) if fileRaw is -1 or 0
+            var bytes = List<c_uchar>()
+            for b in xml.bytes {
+                bytes.append(c_uchar(b))
+            }
+            var wrote = [u32(0)]
+            let _ = writeFile(
+                file,
+                bitcast<c_void*>(bytes.mutableSpan().pointer),
+                u32(bytes.length),
+                wrote.mutableSpan().pointer,
+                null,
+            )
+            let _ = closeHandle(file)
+            var desc = [
+                ActivationDesc {
+                    size: 56,
+                    flags: 0,
+                    source: manifestPath.mutableSpan().pointer,
+                    architecture: 0,
+                    language: 0,
+                    directory: null,
+                    resource: null,
+                    application: null,
+                    module: null,
+                },
+            ]
+            let handle = createActivation(desc.mutableSpan().pointer)
+            let raw = bitcast<i64>(handle)
+            return (activation: 0, cookie: 0, manifestPath: move manifestPath) if raw is -1 or 0
+            var tok = [u64(0)]
+            if activateContext(handle, tok.mutableSpan().pointer) == 0 {
+                releaseActivation(handle)
+                return (activation: 0, cookie: 0, manifestPath: move manifestPath)
+            }
+            return (activation: raw, cookie: tok[0], manifestPath: move manifestPath)
+        }
+    }
+
+    /// Loads `TaskDialogIndirect` from ComCtl32 v6 using a runtime activation context (R52).
+    (i64 fnAddr, i64 activation, u64 cookie, List<u16> manifestPath) loadTaskDialog() uses alloc {
+        let act = activateComctl6()
+        var fnAddr = i64(0)
+        unsafe because "comctl32.dll is loaded under the active ComCtl32 v6 activation context" {
+            var dllName = wide("comctl32.dll")
+            if let mod = loadLibrary(dllName.mutableSpan().pointer) {
+                var sym = narrow("TaskDialogIndirect")
+                if let proc = procAddress(mod, sym.mutableSpan().pointer) {
+                    fnAddr = bitcast<i64>(proc)
+                }
+            }
+        }
+        switch move act {
+            case (let activation, let cookie, let manifestPath):
+                return (fnAddr: fnAddr, activation: activation, cookie: cookie, manifestPath: move manifestPath)
+        }
+    }
+
+    bool closeFileDialogAuto(i64 windowHandle, at i64 turns, bool sentClose) uses alloc {
+        return sentClose if turns < 6
+        unsafe because "windowHandle is a live HWND; popup/found handles are checked before posting" {
+            let window = bitcast<c_void*>(windowHandle)
+            if let popup = lastActivePopup(window) {
+                if bitcast<i64>(popup) != windowHandle {
+                    let _ = post(popup, messageClose, 0, 0)
+                    return true
+                }
+            }
+            if !sentClose && turns >= 40 {
+                var fileTitle = wide("Lawh S4 File Dialog")
+                if let found = findWindow(null, fileTitle.mutableSpan().pointer) {
+                    let _ = post(found, messageClose, 0, 0)
+                    return true
+                }
+            }
+            if turns >= 120 && turns % 20 == 0 {
+                sendEscape()
+            }
+        }
+        return sentClose
+    }
+
+    bool stepAutoDrag(i64 state, at i64 turns, from Point center, bool released) {
+        if released {
+            if turns >= 120 && turns % 20 == 0 {
+                sendMouse(0, at: 0, as: mouseLeftUp)
+                sendEscape()
+            }
+            return true
+        }
+        unsafe because "state is the live Pump block" {
+            let s = bitcast<Pump*>(state)
+            if turns <= 5 {
+                sendAbsoluteMouse(center.x + i32(turns * 6), at: center.y, as: 0)
+                return false
+            }
+            if (s.value.dropEnters > 0 && s.value.dropOvers > 0) || turns >= 30 {
+                sendMouse(0, at: 0, as: mouseLeftUp)
+                return true
+            }
+            sendAbsoluteMouse(center.x + i32((turns % 10) * 4), at: center.y, as: 0)
+        }
+        return false
+    }
+
+    i64 check(bool holds, for string name) uses console {
+        print($"{holds ? "ok" : "FAIL"} {name}")
+        return holds ? 0 : 1
+    }
+
+    i32 run(bool manual) uses alloc, console {
+        var i64 bad = 0
+        unsafe because "OLE, class, window, COM drop target, block, and pump fiber live until teardown" {
+            let oleHr = oleInitialize(null)
+            bad += check(holds: oleHr >= 0, for: $"OleInitialize (hr={oleHr})")
+            return 1 if oleHr < 0
+
+            let state = zeroed(c_size(1), c_size(184))
+            let s = bitcast<Pump*>(state)
+            let at = bitcast<i64>(state)
+            s.value.manual = manual ? 1 : 0
+
+            var className = wide("Lawh.Spike.Shell")
+            var titleName = wide("Lawh S4 Shell Spike")
+            var kind = [
+                WindowClass {
+                    size: 80,
+                    style: 0,
+                    procedure: windowProcedure,
+                    classExtra: 0,
+                    windowExtra: 0,
+                    instance: thisModule(null),
+                    icon: null,
+                    cursor: null,
+                    background: null,
+                    menu: null,
+                    name: className.mutableSpan().pointer,
+                    smallIcon: null,
+                },
+            ]
+            bad += check(holds: u16(registerClass(kind.mutableSpan().pointer)) != 0, for: "register shell spike class")
+            let window = createWindow(
+                0,
+                className.mutableSpan().pointer,
+                titleName.mutableSpan().pointer,
+                overlapped,
+                100,
+                100,
+                640,
+                400,
+                null,
+                null,
+                thisModule(null),
+                null,
+            )
+            if window is null {
+                print($"FAIL createWindow: error {lastError()}")
+                freeBlock(state)
+                oleUninitialize()
+                return 1
+            }
+            s.value.window = bitcast<i64>(window)
+            s.value.program = currentFiber()
+            let pump = newFiber(0, pumpStack, floatSwitch, pumpBody, state)
+                ?? panic($"no pump fiber: error {lastError()}")
+            s.value.pump = bitcast<i64>(pump)
+            let _ = setLong(window, userData, at)
+
+            var payloadName = wide("Lawh.Payload")
+            s.value.payloadFormat = i64(registerFormat(payloadName.mutableSpan().pointer))
+
+            // Register our COM IDropTarget on the window (R40).
+            let targetTable = bitcast<DropTargetTable*>(zeroed(c_size(1), c_size(56)))
+            targetTable.value = DropTargetTable {
+                query: dropQuery,
+                addRef: dropAddRef,
+                release: dropRelease,
+                dragEnter: dropEnter,
+                dragOver: dropOver,
+                dragLeave: dropLeave,
+                drop: dropPerform,
+            }
+            let target = bitcast<DropTarget*>(zeroed(c_size(1), c_size(24)))
+            target.value = DropTarget { table: targetTable, state: at, refs: 1, pad: 0 }
+            let regHr = registerDragDrop(window, bitcast<c_void*>(target))
+            bad += check(holds: regHr == 0, for: $"RegisterDragDrop (hr={regHr})")
+
+            let _ = showWindow(window, 5)
+            let _ = updateWindow(window)
+            let _ = bringToFront(window)
+            paintFrame(at)
+
+            // Resolve TaskDialogIndirect under ComCtl32 v6 activation context (R52).
+            var loaded = loadTaskDialog()
+            s.value.taskDialogFn = loaded.fnAddr
+            bad += check(holds: loaded.fnAddr != 0, for: "TaskDialogIndirect loaded under ComCtl32 v6")
+
+            // --- Check 1: IFileOpenDialog on pump fiber ---
+            let fileFramesBefore = s.value.frameCount
+            s.value.pendingJob = jobFileDialog
+            var i64 fileTurns = 0
+            var fileSentClose = false
+            while true {
+                let ev = next(at)
+                break if ev == eventJobDone
+                continue if s.value.modal == 0
+                fileTurns += 1
+                paintFrame(at)
+                if !manual {
+                    fileSentClose = closeFileDialogAuto(s.value.window, at: fileTurns, sentClose: fileSentClose)
+                }
+            }
+            let fileHr = s.value.jobResult
+            let fileOk = fileTurns >= 3 && s.value.frameCount > fileFramesBefore && s.value.modal == 0
+                && (fileHr == 0 || fileHr == i64(errorCancelled))
+            bad += check(
+                holds: fileOk,
+                for: $"IFileOpenDialog turns={fileTurns} frames={s.value.frameCount - fileFramesBefore} hr={fileHr}",
+            )
+
+            // --- Check 2: TaskDialogIndirect on pump fiber ---
+            let taskFramesBefore = s.value.frameCount
+            s.value.pendingJob = jobTaskDialog
+            var i64 taskTurns = 0
+            var taskClicked = false
+            while true {
+                let ev = next(at)
+                break if ev == eventJobDone
+                if s.value.modal > 0 {
+                    taskTurns += 1
+                    paintFrame(at)
+                    if !manual && !taskClicked && taskTurns >= 6 && s.value.dialogWindow != 0 {
+                        let _ = post(bitcast<c_void*>(s.value.dialogWindow), tdmClickButton, 1, 0)
+                        taskClicked = true
+                    }
+                    if !manual && taskTurns >= 120 && taskTurns % 20 == 0 {
+                        sendEscape()
+                    }
+                }
+            }
+            let taskHr = s.value.jobResult
+            let taskOk = taskTurns >= 3 && s.value.frameCount > taskFramesBefore && s.value.modal == 0 && taskHr == 0
+            bad += check(
+                holds: taskOk,
+                for: $"TaskDialogIndirect turns={taskTurns} frames={s.value.frameCount - taskFramesBefore} hr={taskHr} button={s.value.jobButton}",
+            )
+
+            // --- Check 3: SHDoDragDrop onto our own IDropTarget ---
+            let dragFramesBefore = s.value.frameCount
+            s.value.acceptedEffect = i64(dropEffectCopy)
+            let center = windowCenter(s.value.window)
+            if manual {
+                print("click and drag inside the window to test SHDoDragDrop")
+                while next(at) != i64(messageLeftDown) {
+                    paintFrame(at)
+                }
+            } else {
+                let _ = bringToFront(window)
+                sendAbsoluteMouse(center.x, at: center.y, as: 0)
+                sendAbsoluteMouse(center.x, at: center.y, as: mouseLeftDown)
+                // OLE reads the button from this thread's key state, which changes only when the press is taken from the
+                // queue: a drag begun before that sees no button held and drops at once.
+                let _ = setTimer(window, 2, 16, null)
+                let pressBy = ticks() + 5000
+                var pressed = false
+                while !pressed && ticks() < pressBy {
+                    pressed = next(at) == i64(messageLeftDown)
+                }
+                let _ = killTimer(window, 2)
+                bad += check(holds: pressed, for: "the press reaches the window before the drag")
+            }
+            s.value.pendingJob = jobDragDrop
+            var i64 dragTurns = 0
+            var dragReleased = false
+            while true {
+                let ev = next(at)
+                break if ev == eventJobDone
+                continue if s.value.modal == 0
+                dragTurns += 1
+                if ev == eventDragEnter || ev == eventDragOver {
+                    s.value.acceptedEffect = i64(dropEffectCopy)
+                }
+                paintFrame(at)
+                if !manual {
+                    dragReleased = stepAutoDrag(at, at: dragTurns, from: center, released: dragReleased)
+                }
+            }
+            let dragHr = s.value.jobResult
+            let dragOk = dragTurns >= 3
+                && s.value.frameCount > dragFramesBefore
+                && s.value.modal == 0
+                && s.value.dropEnters >= 1
+                && s.value.dropDrops >= 1
+                && s.value.dropPayloadSeen == 1
+                && dragHr == i64(dragDropSDrop)
+                && s.value.jobEffect == i64(dropEffectCopy)
+            bad += check(
+                holds: dragOk,
+                for: $"SHDoDragDrop turns={dragTurns} enters={s.value.dropEnters} overs={s.value.dropOvers} drops={s.value.dropDrops} payload={s.value.dropPayloadSeen} hr={dragHr} effect={s.value.jobEffect}",
+            )
+
+            // Clean teardown.
+            let _ = revokeDragDrop(window)
+            let _ = setLong(window, userData, 0)
+            let _ = destroyWindow(window)
+            deleteFiber(pump)
+            if loaded.activation != 0 {
+                let _ = deactivateContext(0, loaded.cookie)
+                releaseActivation(bitcast<c_void*>(loaded.activation))
+            }
+            if loaded.manifestPath.length > 0 {
+                let _ = deleteFile(loaded.manifestPath.mutableSpan().pointer)
+            }
+            freeBlock(bitcast<c_void*>(target))
+            freeBlock(bitcast<c_void*>(targetTable))
+            freeBlock(state)
+            oleUninitialize()
+        }
+        return bad == 0 ? 0 : 1
+    }
+} else {
+    i32 run(bool manual) uses alloc, console {
+        print("Windows only")
+        return 2
+    }
+}
+
+i32 main(ReadOnlySpan<string> args) uses alloc, console {
+    return run(manual: args.length > 0 && args[0] == "--manual")
+}

@@ -1,0 +1,1141 @@
+// Spec 022 R40 (T19): Windows OLE drag and drop — effect table, modifier rules, payload and file-drop
+// encoding/decoding (`CF_HDROP`, `CF_UNICODETEXT`, `Lawh.Payload`), and self-contained Win32/OLE COM helpers
+// (`IDropTarget`, `IDataObject`, `IDropSource`, `SHDoDragDrop`) under `comptime if Target.os is .windows`.
+
+import kit.platform
+
+/// oleidl.h `DROPEFFECT_*` bit flags.
+const u32 dropEffectNone = 0
+const u32 dropEffectCopy = 1
+const u32 dropEffectRelocate = 2
+const u32 dropEffectLink = 4
+const u32 dropEffectAll = 7
+const u32 dropEffectScroll = 0x80000000
+
+/// winuser.h `MK_*` key and pointer button flags passed in `grfKeyState`.
+const u32 keyStateLeftButton = 0x0001
+const u32 keyStateRightButton = 0x0002
+const u32 keyStateShift = 0x0004
+const u32 keyStateControl = 0x0008
+const u32 keyStateMiddleButton = 0x0010
+const u32 keyStateAlt = 0x0020
+
+/// winuser.h standard clipboard format identifiers (`CF_UNICODETEXT`, `CF_HDROP`).
+const u16 formatUnicodeText = 13
+const u16 formatDropFiles = 15
+
+/// objidl.h `DVASPECT_CONTENT` and `TYMED_HGLOBAL`.
+const u32 aspectContent = 1
+const u32 mediumGlobal = 1
+
+/// winbase.h `GMEM_MOVEABLE | GMEM_ZEROINIT` (`GHND`).
+const u32 globalAllocFlags = 0x0042
+
+/// winerror.h COM and OLE drag-and-drop `HRESULT` codes.
+const i32 hrOk = 0
+const i32 hrFalse = 1
+const i32 hrDragDrop = 0x00040100
+const i32 hrDragCancel = 0x00040101
+const i32 hrDragDefaultCursors = 0x00040102
+const i32 hrNoInterface = -2147467262
+const i32 hrInvalidArg = -2147024809
+const i32 hrOutOfMemory = -2147024882
+const i32 hrFormatEtc = -2147221404
+
+/// Registered clipboard format name carrying Lawh's in-app drag payload (spec 022 R40).
+const string dragPayloadFormat = "Lawh.Payload"
+
+/// Size in bytes of the Win32 `DROPFILES` header (`shlobj_core.h`: pFiles, pt.x, pt.y, fNC, fWide).
+const i64 dropFilesHeaderBytes = 20
+
+// ---------------------------------------------------------------------------
+// Effect table and modifier resolution (spec 022 R40)
+// ---------------------------------------------------------------------------
+
+/// `PlatformDrag` operation bits of an OLE `DROPEFFECT` mask; ignores `DROPEFFECT_SCROLL` and higher bits.
+i64 platformDragOps(u32 effect) {
+    var i64 ops = 0
+    ops = ops | PlatformDrag.copy() if (effect & dropEffectCopy) != 0
+    ops = ops | PlatformDrag.relocate() if (effect & dropEffectRelocate) != 0
+    ops = ops | PlatformDrag.link() if (effect & dropEffectLink) != 0
+    return ops
+}
+
+/// OLE `DROPEFFECT` bitmask of `PlatformDrag` operation bits (`copy` 1, `relocate` 2, `link` 4).
+u32 nativeDropEffect(i64 ops) {
+    var u32 effect = dropEffectNone
+    effect = effect | dropEffectCopy if (ops & PlatformDrag.copy()) != 0
+    effect = effect | dropEffectRelocate if (ops & PlatformDrag.relocate()) != 0
+    effect = effect | dropEffectLink if (ops & PlatformDrag.link()) != 0
+    return effect
+}
+
+/// Reduces an OLE `DROPEFFECT` mask to a single effect (`copy`, then `relocate`, then `link`, else `none`) for
+/// `IDropTarget` `*pdwEffect` replies.
+u32 singleDropEffect(u32 effect) {
+    return dropEffectCopy if (effect & dropEffectCopy) != 0
+    return dropEffectRelocate if (effect & dropEffectRelocate) != 0
+    return dropEffectLink if (effect & dropEffectLink) != 0
+    return dropEffectNone
+}
+
+/// Windows drag effect chosen for `allowed` (`DROPEFFECT` bits), modifiers (`ctrl`, `shift`, `alt`) and whether
+/// source and target share a volume (`sameVolume`): R40 says Ctrl copies, Shift moves, both or Alt link. When no
+/// modifier requests an allowed effect, same-volume defaults to move and cross-volume to copy, falling back through
+/// copy, move, link, then none.
+u32 pickEffectByModifiers(u32 allowed, bool ctrl, bool shift, bool alt, bool sameVolume) {
+    let event = PlatformEvent { kind: .dragOver, ops: platformDragOps(allowed), ctrl: ctrl, shift: shift, alt: alt }
+    return nativeDropEffect(PlatformDrag.pickWindows(event, as: sameVolume))
+}
+
+/// Windows OLE effect chosen for `allowed` (`DROPEFFECT` mask) and `grfKeyState` (`MK_CONTROL`, `MK_SHIFT`, `MK_ALT`).
+u32 pickDropEffect(u32 allowed, by u32 keyState, as bool sameVolume = true) {
+    let ctrl = (keyState & keyStateControl) != 0
+    let shift = (keyState & keyStateShift) != 0
+    let alt = (keyState & keyStateAlt) != 0
+    return pickEffectByModifiers(allowed, ctrl: ctrl, shift: shift, alt: alt, sameVolume: sameVolume)
+}
+
+/// Windows rule for `PlatformDrag.pick` (spec 022 R40): picks one `PlatformDrag` operation from `event.ops` using
+/// `event.ctrl`, `event.shift`, `event.alt` and `sameVolume`.
+i64 pickWindowsDrag(PlatformEvent event, as bool sameVolume = true) {
+    return PlatformDrag.pickWindows(event, as: sameVolume)
+}
+
+/// Masks the program's accepted `PlatformDrag` bit (`accepted`) against the source's `allowed` `DROPEFFECT` mask,
+/// returning a single OLE `DROPEFFECT` or `DROPEFFECT_NONE`.
+u32 maskAcceptedEffect(i64 accepted, for u32 allowed) {
+    return dropEffectNone if accepted <= 0
+    return singleDropEffect(nativeDropEffect(accepted) & (allowed & dropEffectAll))
+}
+
+/// Effective `DROPEFFECT` for `IDropTarget::DragEnter`/`DragOver`/`Drop`: if the program has answered (`accepted >= 0`),
+/// masks that answer against `allowed`; otherwise `DROPEFFECT_NONE`, so a source never deletes what nobody took.
+u32 resolveDropEffect(i64 accepted, for u32 allowed, by u32 keyState, at bool sameVolume = true) {
+    let _ = keyState
+    let _ = sameVolume
+    return maskAcceptedEffect(accepted, for: allowed)
+}
+
+/// `IDropSource::QueryContinueDrag` return code: Escape cancels (`DRAGDROP_S_CANCEL`), releasing the primary mouse
+/// button drops (`DRAGDROP_S_DROP`), otherwise continues (`S_OK`).
+i32 dropSourceContinue(bool escapePressed, by u32 keyState) {
+    return hrDragCancel if escapePressed
+    return hrDragDrop if (keyState & keyStateLeftButton) == 0
+    return hrOk
+}
+
+/// `IDropSource::GiveFeedback` return code: delegates cursor feedback to OLE (`DRAGDROP_S_USEDEFAULTCURSORS`).
+i32 dropSourceFeedback(u32 effect) {
+    let _ = effect
+    return hrDragDefaultCursors
+}
+
+/// Joins dropped file paths with LF (`\n`), matching `PlatformEvent.files()`.
+string joinDropPaths(List<string> paths) uses alloc {
+    var outBytes = List<u8>()
+    for i in 0..paths.length {
+        outBytes.append(10) if i > 0
+        for b in paths[i].bytes {
+            outBytes.append(b)
+        }
+    }
+    return Utf8.tryDecode(outBytes.span) ?? ""
+}
+
+/// Builds a `PlatformEvent` from `IDropTarget` callback arguments (client pixels converted to DIPs via `scale`).
+PlatformEvent dragEventFromNative(
+    EventKind kind,
+    at i32 clientX,
+    by i32 clientY,
+    for i64 scale,
+    from u32 allowed,
+    through u32 keyState,
+    to string filesText,
+    as string payload
+) {
+    let dpi = f64(scale > 0 ? scale : 96)
+    return PlatformEvent {
+        kind: kind,
+        key: payload,
+        text: filesText,
+        x: f64(clientX) * 96.0 / dpi,
+        y: f64(clientY) * 96.0 / dpi,
+        shift: (keyState & keyStateShift) != 0,
+        ctrl: (keyState & keyStateControl) != 0,
+        alt: (keyState & keyStateAlt) != 0,
+        ops: platformDragOps(allowed),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Payload and file-drop encoding/decoding (`CF_HDROP`, `CF_UNICODETEXT`, `Lawh.Payload`)
+// ---------------------------------------------------------------------------
+
+void appendU16Le(ref List<u8> buf, to u16 value) uses alloc {
+    buf.append(u8(value & 0xFF))
+    buf.append(u8((value >> 8) & 0xFF))
+}
+
+u16 readU16Le(ReadOnlySpan<u8> bytes, at i64 offset) {
+    return u16(bytes[offset]) | (u16(bytes[offset + 1]) << 8)
+}
+
+/// Decodes UTF-16 code units `units` into UTF-8; returns null on unpaired surrogates or invalid UTF-8.
+string? utf16UnitsToString(ReadOnlySpan<u16> units) uses alloc {
+    var bytes = List<u8>()
+    var i = 0
+    while i < units.length {
+        var v = u32(units[i])
+        if v >= 0xD800 && v < 0xE000 {
+            return null if v >= 0xDC00 || i + 1 >= units.length
+            let low = u32(units[i + 1])
+            return null if low < 0xDC00 || low >= 0xE000
+            v = 0x10000 + ((v - 0xD800) << 10) + (low - 0xDC00)
+            i += 1
+        }
+        if v < 0x80 {
+            bytes.append(u8(v))
+        } else if v < 0x800 {
+            bytes.append(u8(0xC0 | (v >> 6)))
+            bytes.append(u8(0x80 | (v & 0x3F)))
+        } else if v < 0x10000 {
+            bytes.append(u8(0xE0 | (v >> 12)))
+            bytes.append(u8(0x80 | ((v >> 6) & 0x3F)))
+            bytes.append(u8(0x80 | (v & 0x3F)))
+        } else {
+            bytes.append(u8(0xF0 | (v >> 18)))
+            bytes.append(u8(0x80 | ((v >> 12) & 0x3F)))
+            bytes.append(u8(0x80 | ((v >> 6) & 0x3F)))
+            bytes.append(u8(0x80 | (v & 0x3F)))
+        }
+        i += 1
+    }
+    return Utf8.tryDecode(bytes.span)
+}
+
+/// Encodes `text` for `CF_UNICODETEXT`: UTF-16LE bytes followed by a 16-bit NUL terminator.
+List<u8> encodeUnicodeText(string text) uses alloc {
+    var buf = List<u8>()
+    for u in text.utf16 {
+        appendU16Le(ref buf, to: u)
+    }
+    appendU16Le(ref buf, to: 0)
+    return buf
+}
+
+/// Decodes `CF_UNICODETEXT` bytes (UTF-16LE, ending at the first 16-bit NUL or the last whole code unit).
+/// Returns null if the bytes contain unpaired surrogates.
+string? decodeUnicodeText(ReadOnlySpan<u8> bytes) uses alloc {
+    var units = List<u16>()
+    var pos = 0
+    while pos + 1 < bytes.length {
+        let u = readU16Le(bytes, at: pos)
+        break if u == 0
+        units.append(u)
+        pos += 2
+    }
+    return utf16UnitsToString(units.span)
+}
+
+/// Encodes `paths` as a Win32 `CF_HDROP` (`DROPFILES`) byte buffer: 20-byte header with `pFiles = 20` and `fWide = 1`,
+/// followed by each path in UTF-16LE + NUL and a closing NUL code unit.
+List<u8> encodeDropFiles(List<string> paths, at i32 x = 0, by i32 y = 0, as bool nonClient = false) uses alloc {
+    var buf = List<u8>()
+    appendU32Le(u32(dropFilesHeaderBytes), to: ref buf)
+    appendU32Le(u32(i64(x) & 0xFFFFFFFF), to: ref buf)
+    appendU32Le(u32(i64(y) & 0xFFFFFFFF), to: ref buf)
+    appendU32Le(nonClient ? u32(1) : u32(0), to: ref buf)
+    appendU32Le(u32(1), to: ref buf)
+    for i in 0..paths.length {
+        for u in paths[i].utf16 {
+            appendU16Le(ref buf, to: u)
+        }
+        appendU16Le(ref buf, to: 0)
+    }
+    appendU16Le(ref buf, to: 0)
+    return buf
+}
+
+/// Decodes a Win32 `CF_HDROP` (`DROPFILES`) byte buffer (both `fWide != 0` UTF-16LE and `fWide == 0` 8-bit) into file
+/// paths. Returns an empty list on truncated or malformed headers.
+List<string> decodeDropFiles(ReadOnlySpan<u8> bytes) uses alloc {
+    var paths = List<string>()
+    return paths if bytes.length < dropFilesHeaderBytes
+    let startOffset = i64(readU32Le(bytes, at: 0))
+    let isWide = readU32Le(bytes, at: 16) != 0
+    return paths if startOffset < dropFilesHeaderBytes || startOffset >= bytes.length
+
+    if isWide {
+        var pos = startOffset
+        while pos + 1 < bytes.length {
+            var units = List<u16>()
+            while pos + 1 < bytes.length {
+                let u = readU16Le(bytes, at: pos)
+                pos += 2
+                break if u == 0
+                units.append(u)
+            }
+            break if units.length == 0
+            if let path = utf16UnitsToString(units.span) {
+                paths.append(path)
+            }
+        }
+    } else {
+        var pos = startOffset
+        while pos < bytes.length {
+            var item = List<u8>()
+            while pos < bytes.length {
+                let b = bytes[pos]
+                pos += 1
+                break if b == 0
+                item.append(b)
+            }
+            break if item.length == 0
+            if let path = Utf8.tryDecode(item.span) {
+                paths.append(path)
+            }
+        }
+    }
+    return paths
+}
+
+/// Encodes Lawh's in-app drag payload (`Lawh.Payload`) with a 4-byte little-endian byte length prefix so trailing
+/// alignment padding from Windows `GlobalSize` is ignored on decode.
+List<u8> encodeDragPayload(string payload) uses alloc {
+    var buf = List<u8>()
+    let raw = payload.bytes
+    appendU32Le(u32(raw.length), to: ref buf)
+    for b in raw {
+        buf.append(b)
+    }
+    return buf
+}
+
+/// Decodes a `Lawh.Payload` byte buffer (ignoring any trailing `GlobalSize` padding). Returns null if truncated or
+/// not valid UTF-8.
+string? decodeDragPayload(ReadOnlySpan<u8> bytes) uses alloc {
+    return null if bytes.length < 4
+    let byteLen = i64(readU32Le(bytes, at: 0))
+    return null if byteLen < 0 || 4 + byteLen > bytes.length
+    return "" if byteLen == 0
+    var copy = List<u8>()
+    for i in 0..byteLen {
+        copy.append(bytes[4 + i])
+    }
+    return Utf8.tryDecode(copy.span)
+}
+
+// ---------------------------------------------------------------------------
+// Public cross-platform facade
+// ---------------------------------------------------------------------------
+
+/// Spec 022 R40 Windows drag-and-drop constants, effect table, payload codecs and OLE entry points.
+public struct WindowsDrag {
+    public static u32 effectNone() => dropEffectNone
+    public static u32 effectCopy() => dropEffectCopy
+    public static u32 effectRelocate() => dropEffectRelocate
+    public static u32 effectLink() => dropEffectLink
+    public static u32 effectAll() => dropEffectAll
+    public static u32 effectScroll() => dropEffectScroll
+
+    public static u16 formatText() => formatUnicodeText
+    public static u16 formatFiles() => formatDropFiles
+    public static string formatPayloadName() => dragPayloadFormat
+
+    public static i64 opsOf(u32 effect) => platformDragOps(effect)
+    public static u32 effectOf(i64 ops) => nativeDropEffect(ops)
+    public static u32 pickEffect(u32 allowed, by u32 keyState, as bool sameVolume = true) {
+        return pickDropEffect(allowed, by: keyState, as: sameVolume)
+    }
+    public static i64 pick(PlatformEvent event, as bool sameVolume = true) {
+        return pickWindowsDrag(event, as: sameVolume)
+    }
+    public static u32 resolveEffect(i64 accepted, for u32 allowed, by u32 keyState, at bool sameVolume = true) {
+        return resolveDropEffect(accepted, for: allowed, by: keyState, at: sameVolume)
+    }
+
+    public static List<u8> encodeFiles(List<string> paths, at i32 x = 0, by i32 y = 0, as bool nonClient = false) uses alloc {
+        return encodeDropFiles(paths, at: x, by: y, as: nonClient)
+    }
+    public static List<string> decodeFiles(ReadOnlySpan<u8> bytes) uses alloc {
+        return decodeDropFiles(bytes)
+    }
+    public static List<u8> encodeText(string text) uses alloc {
+        return encodeUnicodeText(text)
+    }
+    public static string? decodeText(ReadOnlySpan<u8> bytes) uses alloc {
+        return decodeUnicodeText(bytes)
+    }
+    public static List<u8> encodePayload(string payload) uses alloc {
+        return encodeDragPayload(payload)
+    }
+    public static string? decodePayload(ReadOnlySpan<u8> bytes) uses alloc {
+        return decodeDragPayload(bytes)
+    }
+
+    /// Creates an `IDropTarget` COM object for `window` and registers it with `RegisterDragDrop`. Returns the
+    /// `IDropTarget*` handle on Windows (0 on failure or on non-Windows targets).
+    public static i64 registerTarget(i64 window, for i64 owner, at i64 scale = 96) uses alloc {
+        comptime if Target.os is .windows {
+            let format = registerPayloadFormat()
+            let target = createDropTarget(window, for: owner, at: scale, by: format)
+            return 0 if target == 0
+            if !registerWindowDropTarget(window, to: target) {
+                releaseComObject(target)
+                return 0
+            }
+            return target
+        } else {
+            let _ = window
+            let _ = owner
+            let _ = scale
+            return 0
+        }
+    }
+
+    /// Updates the program's accepted `PlatformDrag` operation on a live `IDropTarget` handle.
+    public static void setAccepted(i64 target, to i64 accepted) {
+        comptime if Target.os is .windows {
+            setDropTargetAnswer(target, to: accepted)
+        } else {
+            let _ = target
+            let _ = accepted
+        }
+    }
+
+    /// Revokes `window`'s drop target via `RevokeDragDrop` and releases `target` if non-zero.
+    public static void removeTarget(i64 window, for i64 target) {
+        comptime if Target.os is .windows {
+            let _ = revokeWindowDropTarget(window)
+            releaseComObject(target) if target != 0
+        } else {
+            let _ = window
+            let _ = target
+        }
+    }
+
+    /// Runs an outgoing shell drag (`SHDoDragDrop`) for `paths`, attaching `payload` under `Lawh.Payload`.
+    /// Returns the completed `PlatformDrag` operation bit (0 when cancelled or on non-Windows targets).
+    public static i64 beginDrag(i64 window, from List<string> paths, as string payload, for i64 ops) uses alloc {
+        comptime if Target.os is .windows {
+            return startShellDrag(window, from: paths, as: payload, for: ops)
+        } else {
+            let _ = window
+            let _ = paths.length
+            let _ = payload
+            let _ = ops
+            return 0
+        }
+    }
+}
+
+/// guiddef.h `GUID` (16 bytes).
+@cLayout
+struct DragGuid {
+    u32   a
+    u16   b
+    u16   c
+    u8[8] d
+}
+
+/// wtypes.h `POINTL` (8 bytes).
+@cLayout
+struct DragPoint {
+    i32 x
+    i32 y
+}
+
+DragGuid iidUnknown() => DragGuid { a: 0x00000000, b: 0x0000, c: 0x0000, d: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46] }
+DragGuid iidDropTarget() => DragGuid { a: 0x00000122, b: 0x0000, c: 0x0000, d: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46] }
+DragGuid iidDropSource() => DragGuid { a: 0x00000121, b: 0x0000, c: 0x0000, d: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46] }
+DragGuid iidDataObject() => DragGuid { a: 0x0000010E, b: 0x0000, c: 0x0000, d: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46] }
+DragGuid bhidDataObject() => DragGuid { a: 0xB8C0BD9F, b: 0xED24, c: 0x455C, d: [0x83, 0xE6, 0xD5, 0x39, 0x0C, 0x4F, 0xE8, 0xC4] }
+
+bool dragGuidEqual(DragGuid a, to DragGuid b) {
+    return false if a.a != b.a || a.b != b.b || a.c != b.c
+    for i in 0..8 {
+        return false if a.d[i] != b.d[i]
+    }
+    return true
+}
+
+// ---------------------------------------------------------------------------
+// Self-contained Windows OLE / COM helpers (`comptime if Target.os is .windows`)
+// ---------------------------------------------------------------------------
+
+comptime if Target.os is .windows {
+    /// objidl.h `FORMATETC` (32 bytes on x64).
+    @cLayout
+    struct DataFormat {
+        u16      format
+        c_void*? device
+        u32      aspect
+        i32      index
+        u32      medium
+    }
+
+    /// objidl.h `STGMEDIUM` (24 bytes on x64).
+    @cLayout
+    struct StorageMedium {
+        u32      medium
+        c_void*? handle
+        c_void*? owner
+    }
+
+    /// `IDataObject` vtable (objidl.h, 12 slots).
+    @cLayout
+    struct DataObjectTable {
+        (c_void*, DragGuid*, i64*) -> i32                    query
+        (c_void*) -> u32                                     addRef
+        (c_void*) -> u32                                     release
+        (c_void*, DataFormat*, StorageMedium*) -> i32        getData
+        (c_void*, DataFormat*, StorageMedium*) -> i32        getDataHere
+        (c_void*, DataFormat*) -> i32                        queryGetData
+        (c_void*, DataFormat*, DataFormat*) -> i32           canonicalFormat
+        (c_void*, DataFormat*, StorageMedium*, i32) -> i32   setData
+        i64[4]                                               skipTail
+    }
+
+    /// `IDropTarget` vtable (oleidl.h, 7 slots).
+    @cLayout
+    struct DropTargetTable {
+        (c_void*, DragGuid*, i64*) -> i32                     query
+        (c_void*) -> u32                                      addRef
+        (c_void*) -> u32                                      release
+        (c_void*, c_void*?, u32, DragPoint, u32*) -> i32      dragEnter
+        (c_void*, u32, DragPoint, u32*) -> i32                dragOver
+        (c_void*) -> i32                                      dragLeave
+        (c_void*, c_void*?, u32, DragPoint, u32*) -> i32      drop
+    }
+
+    /// `IDropSource` vtable (oleidl.h, 5 slots).
+    @cLayout
+    struct DropSourceTable {
+        (c_void*, DragGuid*, i64*) -> i32 query
+        (c_void*) -> u32                  addRef
+        (c_void*) -> u32                  release
+        (c_void*, i32, u32) -> i32        queryContinue
+        (c_void*, u32) -> i32             giveFeedback
+    }
+
+    /// `IShellItemArray` vtable prefix (shobjidl_core.h): `IUnknown` + `BindToHandler` at slot 3.
+    @cLayout
+    struct ShellItemArrayTable {
+        (c_void*, DragGuid*, i64*) -> i32                       query
+        (c_void*) -> u32                                        addRef
+        (c_void*) -> u32                                        release
+        (c_void*, c_void*?, DragGuid*, DragGuid*, i64*) -> i32  bindHandler
+    }
+
+    /// Heap-allocated `IDropTarget` COM object block.
+    @cLayout
+    struct DropTargetBlock {
+        DropTargetTable* table
+        u32              count
+        u32              payloadFormat
+        i64              window
+        i64              owner
+        i64              accepted
+        i64              scale
+        u32              lastAllowed
+        u32              lastKeyState
+    }
+
+    /// Heap-allocated `IDropSource` COM object block.
+    @cLayout
+    struct DropSourceBlock {
+        DropSourceTable* table
+        u32              count
+        u32              pad
+    }
+
+    @link("ole32")
+    extern c {
+        @cName("RegisterDragDrop") i32 winRegisterDragDrop(c_void* window, c_void* target)
+        @cName("RevokeDragDrop") i32 winRevokeDragDrop(c_void* window)
+        @cName("DoDragDrop") i32 winDoDragDrop(c_void* data, c_void* source, u32 allowed, u32* result)
+        @cName("ReleaseStgMedium") void winReleaseMedium(StorageMedium* medium)
+        @cName("CoTaskMemFree") void winTaskFree(c_void*? ptr)
+    }
+
+    @link("shell32")
+    extern c {
+        @cName("SHParseDisplayName") i32 winParseDisplayName(readonly u16* name, c_void*? bind, i64* itemList, u32 ask, u32* got)
+        @cName("SHCreateShellItemArrayFromIDLists") i32 winCreateItemArray(u32 count, i64* itemLists, i64* made)
+        @cName("SHDoDragDrop") i32 winShellDoDragDrop(c_void*? window, c_void* data, c_void*? source, u32 allowed, u32* result)
+    }
+
+    @link("user32")
+    extern c {
+        @cName("RegisterClipboardFormatW") u32 winRegisterClipboardFormat(readonly u16* name)
+        @cName("ScreenToClient") i32 dragScreenToClient(c_void* window, DragPoint* point)
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("GlobalAlloc") c_void*? winGlobalAlloc(u32 flags, c_size bytes)
+        @cName("GlobalFree") c_void*? winGlobalFree(c_void*? handle)
+        @cName("GlobalLock") c_void*? winGlobalLock(c_void* handle)
+        @cName("GlobalUnlock") i32 winGlobalUnlock(c_void* handle)
+        @cName("GlobalSize") c_size winGlobalSize(c_void* handle)
+    }
+
+    extern c {
+        @cName("calloc") c_void*? dragZeroed(c_size count, c_size size)
+        @cName("free") void dragFree(c_void*? block)
+        @cName("memcpy") c_void* dragCopyToMem(c_void* dest, readonly u8* src, c_size count)
+        @cName("memcpy") c_void* dragCopyFromMem(u8* dest, c_void* src, c_size count)
+    }
+
+    List<u16> dragWideString(string text) uses alloc {
+        var units = List<u16>()
+        for u in text.utf16 {
+            units.append(u)
+        }
+        units.append(0)
+        return units
+    }
+
+    void releaseComObject(i64 object) {
+        return if object == 0
+        unsafe because "object is a live COM interface pointer owned by the caller" {
+            let table = bitcast<UnknownTable*>(bitcast<i64*>(object).value)
+            let _ = table.value.release(bitcast<c_void*>(object))
+        }
+    }
+
+    /// Registers `Lawh.Payload` as a Win32 clipboard format (returns 0 on failure).
+    u32 registerPayloadFormat() uses alloc {
+        let wide = dragWideString(dragPayloadFormat)
+        unsafe because "wide is NUL-terminated UTF-16" {
+            return winRegisterClipboardFormat(wide.span.pointer)
+        }
+    }
+
+    /// Allocates an `HGLOBAL` (`GHND`) containing `bytes`; returns 0 on failure.
+    i64 bytesToGlobal(ReadOnlySpan<u8> bytes) {
+        let count = bytes.length > 0 ? bytes.length : 1
+        unsafe because "GlobalAlloc returns a movable HGLOBAL locked only during the copy" {
+            let handle = winGlobalAlloc(globalAllocFlags, c_size(count)) ?? return 0
+            let locked = winGlobalLock(handle)
+            if locked is null {
+                let _ = winGlobalFree(handle)
+                return 0
+            }
+            if bytes.length > 0 {
+                let _ = dragCopyToMem(locked, bytes.pointer, c_size(bytes.length))
+            }
+            let _ = winGlobalUnlock(handle)
+            return bitcast<i64>(handle)
+        }
+    }
+
+    /// Copies the bytes of an `HGLOBAL` into a `List<u8>`.
+    List<u8> globalToBytes(i64 handle) uses alloc {
+        var result = List<u8>()
+        return result if handle == 0
+        unsafe because "handle is a live HGLOBAL locked while reading its GlobalSize bytes" {
+            let ptr = bitcast<c_void*>(handle)
+            let byteCount = i64(winGlobalSize(ptr))
+            return result if byteCount <= 0
+            let locked = winGlobalLock(ptr) ?? return result
+            for _ in 0..byteCount {
+                result.append(0)
+            }
+            let _ = dragCopyFromMem(result.mutableSpan().pointer, locked, c_size(byteCount))
+            let _ = winGlobalUnlock(ptr)
+        }
+        return result
+    }
+
+    DataFormat makeDataFormat(u16 format) {
+        return DataFormat {
+            format: format,
+            device: null,
+            aspect: aspectContent,
+            index: -1,
+            medium: mediumGlobal,
+        }
+    }
+
+    /// Whether `dataObject` offers `format` as `TYMED_HGLOBAL`.
+    bool dataObjectHasFormat(i64 dataObject, for u16 format) {
+        return false if dataObject == 0 || format == 0
+        var fmt = [makeDataFormat(format)]
+        unsafe because "dataObject is a live IDataObject*; fmt holds one FORMATETC" {
+            let table = bitcast<DataObjectTable*>(bitcast<i64*>(dataObject).value)
+            return table.value.queryGetData(bitcast<c_void*>(dataObject), fmt.mutableSpan().pointer) == hrOk
+        }
+    }
+
+    /// Reads `format` (`TYMED_HGLOBAL`) from `dataObject`; returns null when absent or unreadable.
+    List<u8>? dataObjectReadBytes(i64 dataObject, for u16 format) uses alloc {
+        return null if dataObject == 0 || format == 0
+        var fmt = [makeDataFormat(format)]
+        var stg = [StorageMedium { medium: 0, handle: null, owner: null }]
+        unsafe because "dataObject is a live IDataObject*; ReleaseStgMedium frees the returned medium" {
+            let table = bitcast<DataObjectTable*>(bitcast<i64*>(dataObject).value)
+            let hr = table.value.getData(
+                bitcast<c_void*>(dataObject),
+                fmt.mutableSpan().pointer,
+                stg.mutableSpan().pointer,
+            )
+            return null if hr < 0
+            var bytes = List<u8>()
+            let hasGlobal = (stg[0].medium & mediumGlobal) != 0
+            if hasGlobal {
+                if let handle = stg[0].handle {
+                    bytes = globalToBytes(bitcast<i64>(handle))
+                }
+            }
+            winReleaseMedium(stg.mutableSpan().pointer)
+            if hasGlobal {
+                return bytes
+            }
+            return null
+        }
+    }
+
+    /// Writes `bytes` to `dataObject` under `format` (`TYMED_HGLOBAL`), transferring ownership of the `HGLOBAL` on
+    /// success (`fRelease = 1`).
+    bool dataObjectWriteBytes(i64 dataObject, for u16 format, from ReadOnlySpan<u8> bytes) {
+        return false if dataObject == 0 || format == 0
+        var fmt = [makeDataFormat(format)]
+        unsafe because "dataObject is a live IDataObject*; on failure we free the HGLOBAL ourselves" {
+            let handle = bytesToGlobal(bytes)
+            return false if handle == 0
+            let ptr = bitcast<c_void*>(handle)
+            var stg = [StorageMedium { medium: mediumGlobal, handle: ptr, owner: null }]
+            let table = bitcast<DataObjectTable*>(bitcast<i64*>(dataObject).value)
+            let hr = table.value.setData(
+                bitcast<c_void*>(dataObject),
+                fmt.mutableSpan().pointer,
+                stg.mutableSpan().pointer,
+                1,
+            )
+            if hr < 0 {
+                let _ = winGlobalFree(ptr)
+                return false
+            }
+            return true
+        }
+    }
+
+    /// Reads `CF_HDROP` file paths from `dataObject`.
+    List<string> dataObjectReadFiles(i64 dataObject) uses alloc {
+        let bytes = dataObjectReadBytes(dataObject, for: formatDropFiles) ?? return List<string>()
+        return decodeDropFiles(bytes.span)
+    }
+
+    /// Reads `CF_UNICODETEXT` text from `dataObject`.
+    string? dataObjectReadText(i64 dataObject) uses alloc {
+        let bytes = dataObjectReadBytes(dataObject, for: formatUnicodeText) ?? return null
+        return decodeUnicodeText(bytes.span)
+    }
+
+    /// Reads Lawh's in-app `Lawh.Payload` string from `dataObject`.
+    string? dataObjectReadPayload(i64 dataObject, for u16 format) uses alloc {
+        let bytes = dataObjectReadBytes(dataObject, for: format) ?? return null
+        return decodeDragPayload(bytes.span)
+    }
+
+    /// Writes Lawh's in-app `Lawh.Payload` string onto `dataObject`.
+    bool dataObjectWritePayload(i64 dataObject, for u16 format, from string payload) uses alloc {
+        let encoded = encodeDragPayload(payload)
+        return dataObjectWriteBytes(dataObject, for: format, from: encoded.span)
+    }
+
+    /// Allocates an `IDropTarget` COM object (`refs = 1`) bound to `window`.
+    i64 createDropTarget(i64 window, for i64 owner, at i64 scale, by u32 payloadFormat) {
+        unsafe because "allocates a DropTargetTable and DropTargetBlock freed when Release reaches 0" {
+            let tableMem = dragZeroed(c_size(1), c_size(56)) ?? return 0
+            let blockMem = dragZeroed(c_size(1), c_size(64))
+            if blockMem is null {
+                dragFree(tableMem)
+                return 0
+            }
+            let table = bitcast<DropTargetTable*>(tableMem)
+            table.value = DropTargetTable {
+                query: winDropQuery,
+                addRef: winDropAddRef,
+                release: winDropRelease,
+                dragEnter: winDropEnter,
+                dragOver: winDropOver,
+                dragLeave: winDropLeave,
+                drop: winDropPerform,
+            }
+            let block = bitcast<DropTargetBlock*>(blockMem)
+            block.value = DropTargetBlock {
+                table: table,
+                count: 1,
+                payloadFormat: payloadFormat,
+                window: window,
+                owner: owner,
+                accepted: -1,
+                scale: scale > 0 ? scale : 96,
+                lastAllowed: dropEffectNone,
+                lastKeyState: 0,
+            }
+            return bitcast<i64>(block)
+        }
+    }
+
+    void setDropTargetAnswer(i64 target, to i64 accepted) {
+        return if target == 0
+        unsafe because "target is a live DropTargetBlock*" {
+            bitcast<DropTargetBlock*>(target).value.accepted = accepted
+        }
+    }
+
+    void setDropTargetScale(i64 target, to i64 scale) {
+        return if target == 0 || scale <= 0
+        unsafe because "target is a live DropTargetBlock*" {
+            bitcast<DropTargetBlock*>(target).value.scale = scale
+        }
+    }
+
+    bool registerWindowDropTarget(i64 window, to i64 target) {
+        return false if window == 0 || target == 0
+        unsafe because "window is a live HWND; target is a live IDropTarget*" {
+            return winRegisterDragDrop(bitcast<c_void*>(window), bitcast<c_void*>(target)) >= 0
+        }
+    }
+
+    bool revokeWindowDropTarget(i64 window) {
+        return false if window == 0
+        unsafe because "window is a live HWND" {
+            return winRevokeDragDrop(bitcast<c_void*>(window)) >= 0
+        }
+    }
+
+    /// Allocates an `IDropSource` COM object (`refs = 1`).
+    i64 createDropSource() {
+        unsafe because "allocates a DropSourceTable and DropSourceBlock freed when Release reaches 0" {
+            let tableMem = dragZeroed(c_size(1), c_size(40)) ?? return 0
+            let blockMem = dragZeroed(c_size(1), c_size(16))
+            if blockMem is null {
+                dragFree(tableMem)
+                return 0
+            }
+            let table = bitcast<DropSourceTable*>(tableMem)
+            table.value = DropSourceTable {
+                query: winSourceQuery,
+                addRef: winSourceAddRef,
+                release: winSourceRelease,
+                queryContinue: winSourceContinue,
+                giveFeedback: winSourceFeedback,
+            }
+            let block = bitcast<DropSourceBlock*>(blockMem)
+            block.value = DropSourceBlock {
+                table: table,
+                count: 1,
+                pad: 0,
+            }
+            return bitcast<i64>(block)
+        }
+    }
+
+    /// Outgoing drag via the Windows shell (R40): `SHParseDisplayName` -> `SHCreateShellItemArrayFromIDLists` ->
+    /// `BindToHandler(BHID_DataObject)` -> `SetData(Lawh.Payload)` -> `SHDoDragDrop`.
+    i64 startShellDrag(i64 window, from List<string> paths, as string payload, for i64 ops) uses alloc {
+        let allowed = nativeDropEffect(ops)
+        return 0 if paths.length == 0 || allowed == dropEffectNone
+        var itemLists = List<i64>()
+        var attrOut = [u32(0)]
+        unsafe because "each PIDL returned by SHParseDisplayName is freed with CoTaskMemFree before returning" {
+            for i in 0..paths.length {
+                let wide = dragWideString(paths[i])
+                var pidl = [i64(0)]
+                let hr = winParseDisplayName(
+                    wide.span.pointer,
+                    null,
+                    pidl.mutableSpan().pointer,
+                    0,
+                    attrOut.mutableSpan().pointer,
+                )
+                if hr >= 0 && pidl[0] != 0 {
+                    itemLists.append(pidl[0])
+                }
+            }
+            if itemLists.length == 0 {
+                return 0
+            }
+            var itemArray = [i64(0)]
+            let arrayHr = winCreateItemArray(
+                u32(itemLists.length),
+                itemLists.mutableSpan().pointer,
+                itemArray.mutableSpan().pointer,
+            )
+            var resultOps = 0
+            if arrayHr >= 0 && itemArray[0] != 0 {
+                var bhid = [bhidDataObject()]
+                var iid = [iidDataObject()]
+                var dataObject = [i64(0)]
+                let arrTable = bitcast<ShellItemArrayTable*>(bitcast<i64*>(itemArray[0]).value)
+                let bindHr = arrTable.value.bindHandler(
+                    bitcast<c_void*>(itemArray[0]),
+                    null,
+                    bhid.mutableSpan().pointer,
+                    iid.mutableSpan().pointer,
+                    dataObject.mutableSpan().pointer,
+                )
+                if bindHr >= 0 && dataObject[0] != 0 {
+                    if payload != "" {
+                        let format = registerPayloadFormat()
+                        if format != 0 && format <= 0xFFFF {
+                            let _ = dataObjectWritePayload(dataObject[0], for: u16(format), from: payload)
+                        }
+                    }
+                    var resultEffect = [dropEffectNone]
+                    var c_void*? hwndPtr = null
+                    if window != 0 {
+                        hwndPtr = bitcast<c_void*>(window)
+                    }
+                    let dragHr = winShellDoDragDrop(
+                        hwndPtr,
+                        bitcast<c_void*>(dataObject[0]),
+                        null,
+                        allowed,
+                        resultEffect.mutableSpan().pointer,
+                    )
+                    if dragHr == hrDragDrop {
+                        resultOps = platformDragOps(resultEffect[0])
+                    }
+                    releaseComObject(dataObject[0])
+                }
+                releaseComObject(itemArray[0])
+            }
+            for i in 0..itemLists.length {
+                if itemLists[i] != 0 {
+                    winTaskFree(bitcast<c_void*>(itemLists[i]))
+                }
+            }
+            return resultOps
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exported COM vtable callbacks (top-level `@exportC` with statement-level `comptime if`)
+// ---------------------------------------------------------------------------
+
+@exportC("lawh_win_drop_query")
+i32 winDropQuery(c_void* self, DragGuid* id, i64* into) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a DropTargetBlock*; id and into are valid COM pointers" {
+            let asked = id.value
+            if dragGuidEqual(asked, to: iidUnknown()) || dragGuidEqual(asked, to: iidDropTarget()) {
+                let block = bitcast<DropTargetBlock*>(self)
+                block.value.count += 1
+                into.value = bitcast<i64>(self)
+                return hrOk
+            }
+            into.value = 0
+            return hrNoInterface
+        }
+    } else {
+        let _ = self
+        let _ = id
+        let _ = into
+        return hrNoInterface
+    }
+}
+
+@exportC("lawh_win_drop_addref")
+u32 winDropAddRef(c_void* self) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a DropTargetBlock*" {
+            let block = bitcast<DropTargetBlock*>(self)
+            block.value.count += 1
+            return block.value.count
+        }
+    } else {
+        let _ = self
+        return 0
+    }
+}
+
+@exportC("lawh_win_drop_release")
+u32 winDropRelease(c_void* self) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a DropTargetBlock* allocated with dragZeroed" {
+            let block = bitcast<DropTargetBlock*>(self)
+            if block.value.count > 0 {
+                block.value.count -= 1
+            }
+            let remaining = block.value.count
+            if remaining == 0 {
+                dragFree(bitcast<c_void*>(block.value.table))
+                dragFree(self)
+            }
+            return remaining
+        }
+    } else {
+        let _ = self
+        return 0
+    }
+}
+
+@exportC("lawh_win_drop_enter")
+i32 winDropEnter(c_void* self, c_void*? data, u32 keyState, DragPoint pt, u32* effect) {
+    comptime if Target.os is .windows {
+        let _ = data
+        unsafe because "self is a DropTargetBlock*; effect points to one DWORD" {
+            let block = bitcast<DropTargetBlock*>(self)
+            var client = [pt]
+            if block.value.window != 0 {
+                let _ = dragScreenToClient(bitcast<c_void*>(block.value.window), client.mutableSpan().pointer)
+            }
+            let allowed = effect.value
+            block.value.lastAllowed = allowed
+            block.value.lastKeyState = keyState
+            effect.value = resolveDropEffect(block.value.accepted, for: allowed, by: keyState, at: true)
+            return hrOk
+        }
+    } else {
+        let _ = self
+        let _ = data
+        let _ = keyState
+        let _ = pt
+        let _ = effect
+        return hrOk
+    }
+}
+
+@exportC("lawh_win_drop_over")
+i32 winDropOver(c_void* self, u32 keyState, DragPoint pt, u32* effect) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a DropTargetBlock*; effect points to one DWORD" {
+            let block = bitcast<DropTargetBlock*>(self)
+            var client = [pt]
+            if block.value.window != 0 {
+                let _ = dragScreenToClient(bitcast<c_void*>(block.value.window), client.mutableSpan().pointer)
+            }
+            let allowed = effect.value
+            block.value.lastAllowed = allowed
+            block.value.lastKeyState = keyState
+            effect.value = resolveDropEffect(block.value.accepted, for: allowed, by: keyState, at: true)
+            return hrOk
+        }
+    } else {
+        let _ = self
+        let _ = keyState
+        let _ = pt
+        let _ = effect
+        return hrOk
+    }
+}
+
+@exportC("lawh_win_drop_leave")
+i32 winDropLeave(c_void* self) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a DropTargetBlock*" {
+            let block = bitcast<DropTargetBlock*>(self)
+            block.value.accepted = -1
+            block.value.lastAllowed = dropEffectNone
+            block.value.lastKeyState = 0
+            return hrOk
+        }
+    } else {
+        let _ = self
+        return hrOk
+    }
+}
+
+@exportC("lawh_win_drop_perform")
+i32 winDropPerform(c_void* self, c_void*? data, u32 keyState, DragPoint pt, u32* effect) {
+    comptime if Target.os is .windows {
+        let _ = data
+        unsafe because "self is a DropTargetBlock*; effect points to one DWORD" {
+            let block = bitcast<DropTargetBlock*>(self)
+            var client = [pt]
+            if block.value.window != 0 {
+                let _ = dragScreenToClient(bitcast<c_void*>(block.value.window), client.mutableSpan().pointer)
+            }
+            let allowed = effect.value
+            let chosen = resolveDropEffect(block.value.accepted, for: allowed, by: keyState, at: true)
+            effect.value = chosen
+            block.value.accepted = -1
+            block.value.lastAllowed = dropEffectNone
+            block.value.lastKeyState = 0
+            return hrOk
+        }
+    } else {
+        let _ = self
+        let _ = data
+        let _ = keyState
+        let _ = pt
+        let _ = effect
+        return hrOk
+    }
+}
+
+@exportC("lawh_win_source_query")
+i32 winSourceQuery(c_void* self, DragGuid* id, i64* into) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a DropSourceBlock*; id and into are valid COM pointers" {
+            let asked = id.value
+            if dragGuidEqual(asked, to: iidUnknown()) || dragGuidEqual(asked, to: iidDropSource()) {
+                let block = bitcast<DropSourceBlock*>(self)
+                block.value.count += 1
+                into.value = bitcast<i64>(self)
+                return hrOk
+            }
+            into.value = 0
+            return hrNoInterface
+        }
+    } else {
+        let _ = self
+        let _ = id
+        let _ = into
+        return hrNoInterface
+    }
+}
+
+@exportC("lawh_win_source_addref")
+u32 winSourceAddRef(c_void* self) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a DropSourceBlock*" {
+            let block = bitcast<DropSourceBlock*>(self)
+            block.value.count += 1
+            return block.value.count
+        }
+    } else {
+        let _ = self
+        return 0
+    }
+}
+
+@exportC("lawh_win_source_release")
+u32 winSourceRelease(c_void* self) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a DropSourceBlock* allocated with dragZeroed" {
+            let block = bitcast<DropSourceBlock*>(self)
+            if block.value.count > 0 {
+                block.value.count -= 1
+            }
+            let remaining = block.value.count
+            if remaining == 0 {
+                dragFree(bitcast<c_void*>(block.value.table))
+                dragFree(self)
+            }
+            return remaining
+        }
+    } else {
+        let _ = self
+        return 0
+    }
+}
+
+@exportC("lawh_win_source_continue")
+i32 winSourceContinue(c_void* self, i32 escapePressed, u32 keyState) {
+    let _ = self
+    return dropSourceContinue(escapePressed: escapePressed != 0, by: keyState)
+}
+
+@exportC("lawh_win_source_feedback")
+i32 winSourceFeedback(c_void* self, u32 effect) {
+    let _ = self
+    return dropSourceFeedback(effect)
+}

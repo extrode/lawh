@@ -96,6 +96,7 @@ exist yet, section 7).
 | `danger-hover` | `#A82424` | `#FFA29D` | `#7A0000` | `#FFB3AE` | hover on danger fill (7.14 / 9.67 / 11.49 / 12.31 with `on-accent`) |
 | `danger-pressed` | `#8A1C1C` | `#FFB8B4` | `#5A0000` | `#FFC9C5` | pressed on danger fill (9.28 / 11.32 / 14.64 / 14.41) |
 | `scrim` | `rgba(0,0,0,.32)` | `rgba(0,0,0,.56)` | `rgba(0,0,0,.60)` | `rgba(0,0,0,.72)` | behind a modal |
+| `scrim-sheet` | `rgba(0,0,0,.18)` | `rgba(0,0,0,.38)` | `rgba(0,0,0,.60)` | `rgba(0,0,0,.72)` | behind a sheet or a palette, macOS only |
 
 `accent-subtle` is not the focus colour: a selected row keeps `text` on it and shows focus by ring. The ring on an
 accent fill uses `on-accent` (section 4.4).

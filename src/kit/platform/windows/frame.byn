@@ -1,0 +1,1264 @@
+// kit.platform.windows's Direct2D + WIC software frame renderer (spec 022 R12, R13, R17): draws into a host-owned
+// `IWICBitmap` through `ID2D1RenderTarget`, handles `D2DERR_RECREATE_TARGET`, compares damage-only frames under
+// `LAWH_DAMAGE_CHECK`, and writes deterministic stored-deflate PNGs. Structs and pure helpers stand outside
+// `comptime if`, so layout sizes, pixel conversion, PNG encoding and damage-check state are tested on every OS.
+
+import kit.platform
+
+/// dcommon.h `D2D_POINT_2F`.
+@cLayout
+struct D2dPoint {
+    c_float x
+    c_float y
+}
+
+/// dcommon.h `D2D_RECT_F`.
+@cLayout
+struct D2dRect {
+    c_float left
+    c_float top
+    c_float right
+    c_float bottom
+}
+
+/// d2d1.h `D2D1_ROUNDED_RECT`.
+@cLayout
+struct D2dRoundedRect {
+    D2dRect rect
+    c_float radiusX
+    c_float radiusY
+}
+
+/// d2dbasetypes.h `D3DCOLORVALUE` / `D2D1_COLOR_F`.
+@cLayout
+struct D2dColor {
+    c_float r
+    c_float g
+    c_float b
+    c_float a
+}
+
+/// dcommon.h `D2D_MATRIX_3X2_F`.
+@cLayout
+struct D2dMatrix {
+    c_float m11
+    c_float m12
+    c_float m21
+    c_float m22
+    c_float dx
+    c_float dy
+}
+
+/// d2d1.h `D2D1_BEZIER_SEGMENT`.
+@cLayout
+struct D2dBezier {
+    D2dPoint point1
+    D2dPoint point2
+    D2dPoint point3
+}
+
+/// dcommon.h `D2D_SIZE_U`.
+@cLayout
+struct D2dSize {
+    u32 width
+    u32 height
+}
+
+/// d2d1.h `D2D1_BITMAP_PROPERTIES`, with `D2D1_PIXEL_FORMAT` inline.
+@cLayout
+struct D2dBitmapProperties {
+    i32     format
+    i32     alpha
+    c_float dpiX
+    c_float dpiY
+}
+
+/// d2d1.h `D2D1_RENDER_TARGET_PROPERTIES`, with `D2D1_PIXEL_FORMAT` inline.
+@cLayout
+struct D2dTargetProperties {
+    i32     kind
+    i32     format
+    i32     alpha
+    c_float dpiX
+    c_float dpiY
+    i32     usage
+    i32     minLevel
+}
+
+/// wincodec.h `WICRect`.
+@cLayout
+struct WicRect {
+    i32 x
+    i32 y
+    i32 width
+    i32 height
+}
+
+/// wincodec.h `IWICImagingFactoryVtbl` (slot 17: CreateBitmap).
+@cLayout
+struct WicImagingTable {
+    i64[17] skipTo17
+    (c_void*, u32, u32, Guid*, i32, i64*) -> i32 createBitmap
+}
+
+/// wincodec.h `IWICBitmapVtbl` (slot 8: Lock).
+@cLayout
+struct WicBitmapTable {
+    i64[8] skipTo8
+    (c_void*, WicRect*?, u32, i64*) -> i32 lock
+}
+
+/// wincodec.h `IWICBitmapLockVtbl` (slot 4: GetStride, slot 5: GetDataPointer).
+@cLayout
+struct WicLockTable {
+    i64[4]                       skipTo4
+    (c_void*, u32*) -> i32       stride
+    (c_void*, u32*, i64*) -> i32 dataPointer
+}
+
+/// d2d1.h `ID2D1FactoryVtbl` (slots 6, 8, 10, 13).
+@cLayout
+struct D2dFactoryTable {
+    i64[6]                                         skipTo6
+    (c_void*, D2dRoundedRect*, i64*) -> i32        createRoundedRect
+    i64                                            skip7
+    (c_void*, i32, i64*, u32, i64*) -> i32         createGroup
+    i64                                            skip9
+    (c_void*, i64*) -> i32                         createPath
+    i64[2]                                         skipTo13
+    (c_void*, c_void*, D2dTargetProperties*, i64*) -> i32 createWicTarget
+}
+
+/// d2d1.h `ID2D1RenderTargetVtbl` (slots 4, 8, 17, 19, 23, 26, 30, 32, 34, 45..49).
+@cLayout
+struct D2dTargetTable {
+    i64[4]                                                            skipTo4
+    (c_void*, D2dSize, c_void*?, u32, D2dBitmapProperties*, i64*) -> i32 createBitmap
+    i64[3]                                                            skipTo8
+    (c_void*, D2dColor*, c_void*?, i64*) -> i32                       createBrush
+    i64[8]                                                            skipTo17
+    (c_void*, D2dRect*, c_void*) -> void                              fillRect
+    i64                                                               skip18
+    (c_void*, D2dRoundedRect*, c_void*) -> void                       fillRounded
+    i64[3]                                                            skipTo23
+    (c_void*, c_void*, c_void*, c_void*?) -> void                     fillGeometry
+    i64[2]                                                            skipTo26
+    (c_void*, c_void*, D2dRect*?, c_float, i32, D2dRect*?) -> void    drawBitmap
+    i64[3]                                                            skipTo30
+    (c_void*, D2dMatrix*) -> void                                     setTransform
+    i64                                                               skip31
+    (c_void*, i32) -> void                                            setAntialias
+    i64                                                               skip33
+    (c_void*, i32) -> void                                            setTextAntialias
+    i64[10]                                                           skipTo45
+    (c_void*, D2dRect*, i32) -> void                                  pushClip
+    (c_void*) -> void                                                 popClip
+    (c_void*, D2dColor*) -> void                                      clear
+    (c_void*) -> void                                                 beginDraw
+    (c_void*, c_void*?, c_void*?) -> i32                              endDraw
+}
+
+/// d2d1.h `ID2D1SolidColorBrushVtbl` (slot 8: SetColor).
+@cLayout
+struct D2dBrushTable {
+    i64[8]                       skipTo8
+    (c_void*, D2dColor*) -> void setColor
+}
+
+/// d2d1.h `ID2D1PathGeometryVtbl` (slot 17: Open).
+@cLayout
+struct D2dPathTable {
+    i64[17]                skipTo17
+    (c_void*, i64*) -> i32 open
+}
+
+/// d2d1.h `ID2D1GeometrySinkVtbl` (slots 3, 5, 8, 9, 10, 11).
+@cLayout
+struct D2dSinkTable {
+    i64[3]                          skipTo3
+    (c_void*, i32) -> void          setFillMode
+    i64                             skip4
+    (c_void*, D2dPoint, i32) -> void beginFigure
+    i64[2]                          skipTo8
+    (c_void*, i32) -> void          endFigure
+    (c_void*) -> i32                close
+    (c_void*, D2dPoint) -> void     addLine
+    (c_void*, D2dBezier*) -> void   addBezier
+}
+
+/// winerror.h `RPC_E_CHANGED_MODE` (0x80010106) and d2derr.h `D2DERR_RECREATE_TARGET` (0x8899000C).
+const i32 rpcChangedMode = -2147417850
+const i32 d2dRecreateTarget = -2003238900
+
+/// d2d1.h and dxgiformat.h constants.
+const i32 d2dTargetSoftware = 1
+const i32 d2dFormatBgra = 87
+const i32 d2dFormatRgba = 28
+const i32 d2dAlphaPremultiplied = 1
+const i32 d2dAntialiasPerPrimitive = 0
+const i32 d2dAntialiasAliased = 1
+const i32 d2dTextAntialiasGrayscale = 2
+const i32 d2dFillAlternate = 0
+const i32 d2dFillWinding = 1
+const i32 d2dFigureFilled = 0
+const i32 d2dFigureClosed = 1
+const i32 d2dInterpLinear = 1
+
+/// wincodec.h constants (`WICBitmapCacheOnLoad`, `WICBitmapLockRead`).
+const i32 wicCacheOnLoad = 2
+const u32 wicLockRead = 1
+
+/// winnt.h / fileapi.h / handleapi.h constants.
+const u32 fileGenericWrite = 0x40000000
+const u32 fileCreateAlways = 2
+const u32 fileAttributeNormal = 0x80
+const i64 invalidFileHandle = -1
+
+extern c {
+    @cName("memcmp") c_int frameMemcmp(c_void* a, c_void* b, c_size n)
+    @cName("getenv") c_void*? frameGetenv(cstr name)
+}
+
+comptime if Target.os is .windows {
+    @link("ole32")
+    extern c {
+        @cName("CoInitializeEx") i32 startCom(c_void*? reserved, u32 kind)
+        @cName("CoUninitialize") void endCom()
+        @cName("CoCreateInstance") i32 createInstance(Guid* kind, c_void*? outer, u32 dc, Guid* id, i64* made)
+    }
+
+    @link("d2d1")
+    extern c {
+        @cName("D2D1CreateFactory") i32 createDrawFactory(i32 kind, Guid* id, c_void*? options, i64* made)
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("CreateFileW") i64 createFile(
+            u16* name,
+            u32 access,
+            u32 share,
+            c_void*? security,
+            u32 disposition,
+            u32 flags,
+            c_void*? template
+        )
+        @cName("WriteFile") i32 writeFile(
+            i64 file,
+            c_void* data,
+            u32 count,
+            u32* written,
+            c_void*? overlapped
+        )
+        @cName("CloseHandle") i32 closeHandle(i64 handle)
+    }
+}
+
+/// Summary of row-by-row differences between two locked bitmaps.
+struct RowDiff {
+    i64 count = 0
+    i64 first = -1
+    i64 last = -1
+}
+
+/// Whole pixels for `points` at `scale`, at least one.
+i32 framePixels(f64 points, by f64 scale) {
+    let scaled = points * scale + 0.5
+    return scaled < 1.0 ? 1 : i32(scaled)
+}
+
+/// Unpacks `0xRRGGBBAA` into normalized `D2D1_COLOR_F`.
+D2dColor frameColor(u32 rgba) {
+    let inv = f32(1.0 / 255.0)
+    return D2dColor {
+        r: c_float(f32((rgba >> 24) & 0xff) * inv),
+        g: c_float(f32((rgba >> 16) & 0xff) * inv),
+        b: c_float(f32((rgba >> 8) & 0xff) * inv),
+        a: c_float(f32(rgba & 0xff) * inv),
+    }
+}
+
+/// Straight channel from premultiplied `c` and alpha `a`: nearest byte, 0 when transparent.
+i32 frameStraight(i32 c, by i32 a) {
+    return 0 if a <= 0
+    let clamped = c > a ? a : c
+    return (clamped * 255 + a / 2) / a
+}
+
+/// Swaps R and B in a premultiplied RGBA8 pixel buffer into BGRA8 order.
+List<u8> frameSwapRedBlue(ReadOnlySpan<u8> pixels) uses alloc {
+    var outBytes = List<u8>()
+    var i64 i = 0
+    while i + 3 < pixels.length {
+        outBytes.append(pixels[i + 2])
+        outBytes.append(pixels[i + 1])
+        outBytes.append(pixels[i])
+        outBytes.append(pixels[i + 3])
+        i += 4
+    }
+    return outBytes
+}
+
+/// Compares `rows` rows of `rowBytes` bytes starting at pointers `first` and `second`.
+RowDiff frameComparePointers(i64 first, to i64 second, at i64 rows, by i64 rowBytes, for i64 firstStride, as i64 secondStride) {
+    var diff = RowDiff {}
+    unsafe because "both pointers cover rows scanlines of at least rowBytes bytes" {
+        for y in 0..rows {
+            let a = bitcast<c_void*>(first + y * firstStride)
+            let b = bitcast<c_void*>(second + y * secondStride)
+            if i32(frameMemcmp(a, b, c_size(u64(rowBytes)))) != 0 {
+                diff.first = y if diff.first < 0
+                diff.last = y
+                diff.count += 1
+            }
+        }
+    }
+    return diff
+}
+
+/// Compares two byte spans row by row (helper for platform-independent tests).
+RowDiff frameCompareRows(ReadOnlySpan<u8> first, to ReadOnlySpan<u8> second, at i32 rows, by i32 stride) {
+    return RowDiff {} if rows <= 0 || stride <= 0
+    unsafe because "the caller supplies rows * stride bytes in each span" {
+        return frameComparePointers(
+            bitcast<i64>(first.pointer),
+            to: bitcast<i64>(second.pointer),
+            at: i64(rows),
+            by: i64(stride),
+            for: i64(stride),
+            as: i64(stride),
+        )
+    }
+}
+
+/// IEEE CRC-32 for PNG chunks.
+u32 frameCrc32(ReadOnlySpan<u8> bytes) {
+    var u32 c = 0xffffffff
+    for b in bytes {
+        c = c ^ u32(b)
+        var k = 0
+        while k < 8 {
+            c = (c & 1) != 0 ? 0xedb88320 ^ (c >> 1) : c >> 1
+            k += 1
+        }
+    }
+    return c ^ 0xffffffff
+}
+
+/// Adler-32 checksum for zlib streams.
+u32 frameAdler32(ReadOnlySpan<u8> bytes) {
+    var u32 a = 1
+    var u32 b = 0
+    for x in bytes {
+        a = (a + u32(x)) % 65521
+        b = (b + a) % 65521
+    }
+    return (b << 16) | a
+}
+
+void framePutU32(ref List<u8> bytes, by u32 v) uses alloc {
+    bytes.append(u8(v >> 24))
+    bytes.append(u8((v >> 16) & 0xff))
+    bytes.append(u8((v >> 8) & 0xff))
+    bytes.append(u8(v & 0xff))
+}
+
+void framePutChunk(ref List<u8> png, at u32 kind, by ReadOnlySpan<u8> body) uses alloc {
+    framePutU32(ref png, by: u32(body.length))
+    let start = png.length
+    framePutU32(ref png, by: kind)
+    for b in body {
+        png.append(b)
+    }
+    let crc = frameCrc32(png[start..png.length])
+    framePutU32(ref png, by: crc)
+}
+
+/// Encodes premultiplied BGRA8 rows (`stride` bytes per row) into a deterministic stored-deflate RGBA8 PNG.
+List<u8> frameEncodePng(ReadOnlySpan<u8> pixels, at i32 width, by i32 height, for i32 stride) uses alloc {
+    var raw = List<u8>()
+    var y = 0
+    while y < height {
+        raw.append(0)
+        let rowStart = i64(y) * i64(stride)
+        var x = 0
+        while x < width {
+            let at = rowStart + i64(x) * 4
+            let b = i32(pixels[at])
+            let g = i32(pixels[at + 1])
+            let r = i32(pixels[at + 2])
+            let a = i32(pixels[at + 3])
+            raw.append(u8(frameStraight(r, by: a)))
+            raw.append(u8(frameStraight(g, by: a)))
+            raw.append(u8(frameStraight(b, by: a)))
+            raw.append(u8(a))
+            x += 1
+        }
+        y += 1
+    }
+    var png = List<u8>()
+    let List<u8> sig = [137, 80, 78, 71, 13, 10, 26, 10]
+    for b in sig {
+        png.append(b)
+    }
+    var header = List<u8>()
+    framePutU32(ref header, by: u32(width))
+    framePutU32(ref header, by: u32(height))
+    let List<u8> rest = [8, 6, 0, 0, 0]
+    for b in rest {
+        header.append(b)
+    }
+    framePutChunk(ref png, at: 0x49484452, by: header.span)
+    var z = List<u8>()
+    z.append(0x78)
+    z.append(0x01)
+    var i64 pos = 0
+    while true {
+        let n = raw.length - pos < 65535 ? raw.length - pos : 65535
+        let last = pos + n == raw.length
+        z.append(last ? 1 : 0)
+        z.append(u8(n & 0xff))
+        z.append(u8(n >> 8))
+        z.append(u8(~n & 0xff))
+        z.append(u8((~n >> 8) & 0xff))
+        var i64 i = 0
+        while i < n {
+            z.append(raw[pos + i])
+            i += 1
+        }
+        pos += n
+        break if last
+    }
+    framePutU32(ref z, by: frameAdler32(raw.span))
+    framePutChunk(ref png, at: 0x49444154, by: z.span)
+    framePutChunk(ref png, at: 0x49454e44, by: List<u8>().span)
+    return png
+}
+
+/// Writes `bytes` to `path` on Windows via `CreateFileW`/`WriteFile`/`CloseHandle`.
+bool frameWriteFile(string path, from ReadOnlySpan<u8> bytes) uses alloc {
+    comptime if Target.os is .windows {
+        var name = wide(path)
+        unsafe because "name is null-terminated UTF-16 and bytes stays live for every WriteFile call" {
+            let handle = createFile(
+                name.mutableSpan().pointer,
+                fileGenericWrite,
+                0,
+                null,
+                fileCreateAlways,
+                fileAttributeNormal,
+                null,
+            )
+            return false if handle == invalidFileHandle
+            let base = bitcast<i64>(bytes.pointer)
+            var i64 done = 0
+            var ok = true
+            while ok && done < bytes.length {
+                let left = bytes.length - done
+                let chunk = left > 0x7fffffff ? u32(0x7fffffff) : u32(left)
+                var written = [u32(0)]
+                let res = writeFile(handle, bitcast<c_void*>(base + done), chunk, written.mutableSpan().pointer, null)
+                if res == 0 || written[0] == 0 {
+                    ok = false
+                } else {
+                    done += i64(written[0])
+                }
+            }
+            let _ = closeHandle(handle)
+            return ok
+        }
+    } else {
+        panic("kit.platform.windows: Windows only")
+    }
+}
+
+/// GUIDs used by WIC and Direct2D (`wincodec.h`, `d2d1.h`).
+Guid clsidWicImaging() => Guid { a: 0xcacaf262, b: 0x9370, c: 0x4615, d: [0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a] }
+Guid iidWicImaging() => Guid { a: 0xec5ec8a9, b: 0xc395, c: 0x4314, d: [0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70] }
+Guid guidWicPbgra() => Guid { a: 0x6fddc324, b: 0x4e03, c: 0x4bfe, d: [0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10] }
+Guid iidD2dFactory() => Guid { a: 0x06152247, b: 0x6f50, c: 0x465a, d: [0x92, 0x45, 0x11, 0x8b, 0xfd, 0x3b, 0x60, 0x07] }
+
+/// Off-screen Direct2D/WIC surface, damage checker and PNG writer for `WindowsHost`.
+struct WindowsFrame {
+    f64  width = 0.0
+    f64  height = 0.0
+    f64  scale = 1.0
+    i32  pixelWidth = 0
+    i32  pixelHeight = 0
+    i64  frames = 0
+    bool comReady = false
+    /// `CoInitializeEx` succeeded, so `close` owes one `CoUninitialize`.
+    bool comStarted = false
+    i64  imaging = 0
+    i64  factory = 0
+    i64  bitmap = 0
+    i64  target = 0
+    i64  brush = 0
+    i64  scratchBitmap = 0
+    i64  scratchTarget = 0
+    i64  scratchBrush = 0
+    i32  scratchWidth = 0
+    i32  scratchHeight = 0
+    i64  keptBitmap = 0
+    i64  keptTarget = 0
+    i64  keptBrush = 0
+    bool fresh = true
+    bool holding = false
+    bool clipped = false
+    bool drawing = false
+    bool checking = false
+    bool recreated = false
+    i32  damageMode = 0
+    i64  damageBad = 0
+
+    static WindowsFrame make(f64 width, by f64 height, at f64 scale) {
+        return WindowsFrame { width: width, height: height, scale: scale > 0.0 ? scale : 1.0 }
+    }
+
+    /// Starts the frame if needed and gives the live `ID2D1RenderTarget*` for text drawing (T7).
+    i64 paintTarget(ref this) uses alloc {
+        startFrame()
+        return target
+    }
+
+    /// Drops the render target, brush and WIC bitmap; recreated lazily on the next draw.
+    void dropTarget(ref this) {
+        drop(brush)
+        drop(target)
+        drop(bitmap)
+        brush = 0
+        target = 0
+        bitmap = 0
+        pixelWidth = 0
+        pixelHeight = 0
+    }
+
+    /// Drops the damage-check scratch surface.
+    void dropScratch(ref this) {
+        drop(scratchBrush)
+        drop(scratchTarget)
+        drop(scratchBitmap)
+        scratchBrush = 0
+        scratchTarget = 0
+        scratchBitmap = 0
+        scratchWidth = 0
+        scratchHeight = 0
+    }
+
+    /// Drops every Direct2D and WIC object, then COM if this frame started it. A later draw starts anew.
+    void close(ref this) {
+        let _ = finishDraw()
+        dropScratch()
+        dropTarget()
+        drop(keptBrush)
+        drop(keptTarget)
+        drop(keptBitmap)
+        keptBrush = 0
+        keptTarget = 0
+        keptBitmap = 0
+        drop(factory)
+        drop(imaging)
+        factory = 0
+        imaging = 0
+        fresh = true
+        holding = false
+        clipped = false
+        drawing = false
+        checking = false
+        comptime if Target.os is .windows {
+            if comStarted {
+                unsafe because "paired with the successful CoInitializeEx of ensureDraw" {
+                    endCom()
+                }
+            }
+        }
+        comStarted = false
+        comReady = false
+    }
+
+    /// Recovery path for `D2DERR_RECREATE_TARGET`: drops target and brushes and marks `recreated`.
+    void handleRecreate(ref this) {
+        if checking {
+            target = keptTarget
+            bitmap = keptBitmap
+            brush = keptBrush
+            keptTarget = 0
+            keptBitmap = 0
+            keptBrush = 0
+            checking = false
+        }
+        dropScratch()
+        dropTarget()
+        holding = false
+        fresh = true
+        drawing = false
+        clipped = false
+        recreated = true
+    }
+
+    /// Initializes COM, `IWICImagingFactory` and `ID2D1Factory` once.
+    void ensureDraw(ref this) uses alloc {
+        comptime if Target.os is .windows {
+            if !comReady {
+                // COINIT_APARTMENTTHREADED = 2; S_OK (0), S_FALSE (1) and RPC_E_CHANGED_MODE are all valid.
+                var i32 hr = 0
+                unsafe because "CoInitializeEx initializes COM on this thread" {
+                    hr = startCom(null, 2)
+                }
+                must(hr, for: "CoInitializeEx") if hr < 0 && hr != rpcChangedMode
+                comStarted = hr >= 0
+                comReady = true
+            }
+            if imaging == 0 {
+                var made = [i64(0)]
+                var clsid = [clsidWicImaging()]
+                var iid = [iidWicImaging()]
+                unsafe because "clsid, iid and made hold one item each" {
+                    must(
+                        createInstance(clsid.mutableSpan().pointer, null, 1, iid.mutableSpan().pointer, made.mutableSpan().pointer),
+                        for: "CoCreateInstance(WICImagingFactory)",
+                    )
+                }
+                imaging = made[0]
+            }
+            if factory == 0 {
+                var made = [i64(0)]
+                var iid = [iidD2dFactory()]
+                unsafe because "iid and made hold one item each" {
+                    must(createDrawFactory(0, iid.mutableSpan().pointer, null, made.mutableSpan().pointer), for: "D2D1CreateFactory")
+                }
+                factory = made[0]
+            }
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    /// Creates the `IWICBitmap`, `ID2D1RenderTarget` and reusable solid brush when missing or resized.
+    void ensureTarget(ref this) uses alloc {
+        comptime if Target.os is .windows {
+            ensureDraw()
+            let pw = framePixels(width, by: scale)
+            let ph = framePixels(height, by: scale)
+            return if target != 0 && pixelWidth == pw && pixelHeight == ph
+            dropTarget()
+            var made = [i64(0)]
+            var pixelFormat = [guidWicPbgra()]
+            unsafe because "imaging is a live IWICImagingFactory" {
+                let img = bitcast<WicImagingTable*>(bitcast<i64*>(imaging).value)
+                must(
+                    img.value.createBitmap(
+                        bitcast<c_void*>(imaging),
+                        u32(pw),
+                        u32(ph),
+                        pixelFormat.mutableSpan().pointer,
+                        wicCacheOnLoad,
+                        made.mutableSpan().pointer,
+                    ),
+                    for: "IWICImagingFactory::CreateBitmap",
+                )
+            }
+            bitmap = made[0]
+            var props = [D2dTargetProperties {
+                kind: d2dTargetSoftware,
+                format: d2dFormatBgra,
+                alpha: d2dAlphaPremultiplied,
+                dpiX: c_float(f32(96.0)),
+                dpiY: c_float(f32(96.0)),
+                usage: 0,
+                minLevel: 0,
+            }]
+            unsafe because "factory and bitmap are live COM objects" {
+                let f = bitcast<D2dFactoryTable*>(bitcast<i64*>(factory).value)
+                must(
+                    f.value.createWicTarget(
+                        bitcast<c_void*>(factory),
+                        bitcast<c_void*>(bitmap),
+                        props.mutableSpan().pointer,
+                        made.mutableSpan().pointer,
+                    ),
+                    for: "ID2D1Factory::CreateWicBitmapRenderTarget",
+                )
+            }
+            target = made[0]
+            var initial = [frameColor(0x000000ff)]
+            unsafe because "target is a live ID2D1RenderTarget" {
+                let t = bitcast<D2dTargetTable*>(bitcast<i64*>(target).value)
+                t.value.setTextAntialias(bitcast<c_void*>(target), d2dTextAntialiasGrayscale)
+                must(
+                    t.value.createBrush(
+                        bitcast<c_void*>(target),
+                        initial.mutableSpan().pointer,
+                        null,
+                        made.mutableSpan().pointer,
+                    ),
+                    for: "ID2D1RenderTarget::CreateSolidColorBrush",
+                )
+            }
+            brush = made[0]
+            pixelWidth = pw
+            pixelHeight = ph
+            recreated = false
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    /// Begins a Direct2D drawing pass if not already open, setting scale transform and clearing when `fresh`.
+    void startFrame(ref this) uses alloc {
+        comptime if Target.os is .windows {
+            ensureTarget()
+            return if drawing
+            let needClear = fresh
+            fresh = false
+            drawing = true
+            unsafe because "target is a live ID2D1RenderTarget" {
+                let t = bitcast<D2dTargetTable*>(bitcast<i64*>(target).value)
+                let self = bitcast<c_void*>(target)
+                t.value.beginDraw(self)
+                var xf = [D2dMatrix {
+                    m11: c_float(f32(scale)),
+                    m12: c_float(f32(0.0)),
+                    m21: c_float(f32(0.0)),
+                    m22: c_float(f32(scale)),
+                    dx: c_float(f32(0.0)),
+                    dy: c_float(f32(0.0)),
+                }]
+                t.value.setTransform(self, xf.mutableSpan().pointer)
+                t.value.setTextAntialias(self, d2dTextAntialiasGrayscale)
+                if needClear {
+                    var transparent = [D2dColor { r: c_float(f32(0.0)), g: c_float(f32(0.0)), b: c_float(f32(0.0)), a: c_float(f32(0.0)) }]
+                    t.value.clear(self, transparent.mutableSpan().pointer)
+                }
+            }
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    /// Sets the reusable solid brush's color from `0xRRGGBBAA`.
+    void setColor(ref this, as u32 color) {
+        comptime if Target.os is .windows {
+            var c = [frameColor(color)]
+            unsafe because "brush is a live ID2D1SolidColorBrush belonging to target" {
+                let b = bitcast<D2dBrushTable*>(bitcast<i64*>(brush).value)
+                b.value.setColor(bitcast<c_void*>(brush), c.mutableSpan().pointer)
+            }
+        }
+    }
+
+    /// Pops any active user clip and finishes the Direct2D draw pass, recovering from `D2DERR_RECREATE_TARGET`.
+    /// Returns true when the target is intact after `EndDraw`.
+    bool finishDraw(ref this) {
+        comptime if Target.os is .windows {
+            return true if !drawing || target == 0
+            unsafe because "target is a live ID2D1RenderTarget" {
+                let t = bitcast<D2dTargetTable*>(bitcast<i64*>(target).value)
+                let self = bitcast<c_void*>(target)
+                if clipped {
+                    t.value.popClip(self)
+                    clipped = false
+                }
+                drawing = false
+                let hr = t.value.endDraw(self, null, null)
+                if hr == d2dRecreateTarget {
+                    handleRecreate()
+                    return false
+                }
+                panic("kit.platform.windows: ID2D1RenderTarget::EndDraw failed") if hr < 0
+            }
+            return true
+        } else {
+            return true
+        }
+    }
+
+    void resize(ref this, f64 newWidth, by f64 newHeight) {
+        let _ = finishDraw()
+        width = newWidth
+        height = newHeight
+        dropTarget()
+        fresh = true
+        holding = false
+        clipped = false
+        drawing = false
+    }
+
+    void fill(ref this, PlatformRect rect, as u32 color) uses alloc {
+        comptime if Target.os is .windows {
+            startFrame()
+            return if rect.w <= 0.0 || rect.h <= 0.0 || (color & 0xff) == 0
+            setColor(as: color)
+            var box = [D2dRect {
+                left: c_float(f32(rect.x)),
+                top: c_float(f32(rect.y)),
+                right: c_float(f32(rect.x + rect.w)),
+                bottom: c_float(f32(rect.y + rect.h)),
+            }]
+            unsafe because "target and brush are live COM objects" {
+                let t = bitcast<D2dTargetTable*>(bitcast<i64*>(target).value)
+                let self = bitcast<c_void*>(target)
+                t.value.setAntialias(self, d2dAntialiasAliased)
+                t.value.fillRect(self, box.mutableSpan().pointer, bitcast<c_void*>(brush))
+            }
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    void clip(ref this, PlatformRect? rect) uses alloc {
+        comptime if Target.os is .windows {
+            startFrame()
+            unsafe because "target is a live ID2D1RenderTarget" {
+                let t = bitcast<D2dTargetTable*>(bitcast<i64*>(target).value)
+                let self = bitcast<c_void*>(target)
+                if clipped {
+                    t.value.popClip(self)
+                    clipped = false
+                }
+                if let r = rect {
+                    let s = scale > 0.0 ? scale : 1.0
+                    let lx = r.x * s
+                    let li = i64(lx)
+                    let left = f64(lx < f64(li) ? li - 1 : li) / s
+                    let ty = r.y * s
+                    let ti = i64(ty)
+                    let top = f64(ty < f64(ti) ? ti - 1 : ti) / s
+                    let rx = (r.x + r.w) * s
+                    let ri = i64(rx)
+                    let right = f64(rx > f64(ri) ? ri + 1 : ri) / s
+                    let by = (r.y + r.h) * s
+                    let bi = i64(by)
+                    let bottom = f64(by > f64(bi) ? bi + 1 : bi) / s
+                    var box = [D2dRect {
+                        left: c_float(f32(left)),
+                        top: c_float(f32(top)),
+                        right: c_float(f32(right)),
+                        bottom: c_float(f32(bottom)),
+                    }]
+                    t.value.pushClip(self, box.mutableSpan().pointer, d2dAntialiasAliased)
+                    clipped = true
+                }
+            }
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    void fillRounded(ref this, PlatformRect rect, at f64 radius, by f64 border, as u32 fillColor, for u32 ring) uses alloc {
+        comptime if Target.os is .windows {
+            startFrame()
+            return if rect.w <= 0.0 || rect.h <= 0.0
+            let bw = border > 0.0 ? border : 0.0
+            let r = radius > 0.0 ? radius : 0.0
+            let iw = rect.w - 2.0 * bw
+            let ih = rect.h - 2.0 * bw
+            let ir = r - bw > 0.0 ? r - bw : 0.0
+            let hasInner = iw > 0.0 && ih > 0.0
+            var outer = [D2dRoundedRect {
+                rect: D2dRect {
+                    left: c_float(f32(rect.x)),
+                    top: c_float(f32(rect.y)),
+                    right: c_float(f32(rect.x + rect.w)),
+                    bottom: c_float(f32(rect.y + rect.h)),
+                },
+                radiusX: c_float(f32(r)),
+                radiusY: c_float(f32(r)),
+            }]
+            var inner = [D2dRoundedRect {
+                rect: D2dRect {
+                    left: c_float(f32(rect.x + bw)),
+                    top: c_float(f32(rect.y + bw)),
+                    right: c_float(f32(rect.x + bw + iw)),
+                    bottom: c_float(f32(rect.y + bw + ih)),
+                },
+                radiusX: c_float(f32(ir)),
+                radiusY: c_float(f32(ir)),
+            }]
+            unsafe because "factory, target and brush are live COM objects" {
+                let t = bitcast<D2dTargetTable*>(bitcast<i64*>(target).value)
+                let self = bitcast<c_void*>(target)
+                t.value.setAntialias(self, d2dAntialiasPerPrimitive)
+                if bw > 0.0 && (ring & 0xff) != 0 {
+                    setColor(as: ring)
+                    if hasInner {
+                        let f = bitcast<D2dFactoryTable*>(bitcast<i64*>(factory).value)
+                        var made = [i64(0)]
+                        must(
+                            f.value.createRoundedRect(bitcast<c_void*>(factory), outer.mutableSpan().pointer, made.mutableSpan().pointer),
+                            for: "CreateRoundedRectangleGeometry(outer)",
+                        )
+                        let outerGeo = made[0]
+                        must(
+                            f.value.createRoundedRect(bitcast<c_void*>(factory), inner.mutableSpan().pointer, made.mutableSpan().pointer),
+                            for: "CreateRoundedRectangleGeometry(inner)",
+                        )
+                        let innerGeo = made[0]
+                        var geos = [outerGeo, innerGeo]
+                        must(
+                            f.value.createGroup(
+                                bitcast<c_void*>(factory),
+                                d2dFillAlternate,
+                                geos.mutableSpan().pointer,
+                                2,
+                                made.mutableSpan().pointer,
+                            ),
+                            for: "CreateGeometryGroup",
+                        )
+                        let group = made[0]
+                        t.value.fillGeometry(self, bitcast<c_void*>(group), bitcast<c_void*>(brush), null)
+                        drop(group)
+                        drop(innerGeo)
+                        drop(outerGeo)
+                    } else {
+                        t.value.fillRounded(self, outer.mutableSpan().pointer, bitcast<c_void*>(brush))
+                    }
+                }
+                if hasInner && (fillColor & 0xff) != 0 {
+                    setColor(as: fillColor)
+                    t.value.fillRounded(self, inner.mutableSpan().pointer, bitcast<c_void*>(brush))
+                }
+            }
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    void fillPath(ref this, List<PlatformPathStep> steps, as u32 color, bool evenOdd) uses alloc {
+        comptime if Target.os is .windows {
+            startFrame()
+            return if steps.length == 0 || (color & 0xff) == 0
+            var made = [i64(0)]
+            unsafe because "factory, target and brush are live COM objects" {
+                let f = bitcast<D2dFactoryTable*>(bitcast<i64*>(factory).value)
+                must(f.value.createPath(bitcast<c_void*>(factory), made.mutableSpan().pointer), for: "CreatePathGeometry")
+                let path = made[0]
+                let p = bitcast<D2dPathTable*>(bitcast<i64*>(path).value)
+                must(p.value.open(bitcast<c_void*>(path), made.mutableSpan().pointer), for: "ID2D1PathGeometry::Open")
+                let sink = made[0]
+                let s = bitcast<D2dSinkTable*>(bitcast<i64*>(sink).value)
+                let sinkSelf = bitcast<c_void*>(sink)
+                s.value.setFillMode(sinkSelf, evenOdd ? d2dFillAlternate : d2dFillWinding)
+                var inFigure = false
+                for st in steps {
+                    let pt = D2dPoint { x: c_float(f32(st.point.x)), y: c_float(f32(st.point.y)) }
+                    if st.verb == .moveTo {
+                        s.value.endFigure(sinkSelf, d2dFigureClosed) if inFigure
+                        s.value.beginFigure(sinkSelf, pt, d2dFigureFilled)
+                        inFigure = true
+                    } else if st.verb == .lineTo {
+                        if !inFigure {
+                            s.value.beginFigure(sinkSelf, pt, d2dFigureFilled)
+                            inFigure = true
+                        } else {
+                            s.value.addLine(sinkSelf, pt)
+                        }
+                    } else if st.verb == .cubicTo {
+                        if !inFigure {
+                            s.value.beginFigure(sinkSelf, D2dPoint { x: c_float(f32(0.0)), y: c_float(f32(0.0)) }, d2dFigureFilled)
+                            inFigure = true
+                        }
+                        var seg = [D2dBezier {
+                            point1: D2dPoint { x: c_float(f32(st.control1.x)), y: c_float(f32(st.control1.y)) },
+                            point2: D2dPoint { x: c_float(f32(st.control2.x)), y: c_float(f32(st.control2.y)) },
+                            point3: pt,
+                        }]
+                        s.value.addBezier(sinkSelf, seg.mutableSpan().pointer)
+                    } else {
+                        if inFigure {
+                            s.value.endFigure(sinkSelf, d2dFigureClosed)
+                            inFigure = false
+                        }
+                    }
+                }
+                s.value.endFigure(sinkSelf, d2dFigureClosed) if inFigure
+                must(s.value.close(sinkSelf), for: "ID2D1GeometrySink::Close")
+                drop(sink)
+                setColor(as: color)
+                let t = bitcast<D2dTargetTable*>(bitcast<i64*>(target).value)
+                let self = bitcast<c_void*>(target)
+                t.value.setAntialias(self, d2dAntialiasPerPrimitive)
+                t.value.fillGeometry(self, bitcast<c_void*>(path), bitcast<c_void*>(brush), null)
+                drop(path)
+            }
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    void drawImage(ref this, ReadOnlySpan<u8> pixels, at i32 imgWidth, by i32 imgHeight, to PlatformRect rect, as u8 alpha) uses alloc {
+        comptime if Target.os is .windows {
+            startFrame()
+            return if imgWidth <= 0 || imgHeight <= 0 || rect.w <= 0.0 || rect.h <= 0.0 || alpha == 0
+            var made = [i64(0)]
+            let pitch = u32(imgWidth * 4)
+            let size = D2dSize { width: u32(imgWidth), height: u32(imgHeight) }
+            var props = [D2dBitmapProperties {
+                format: d2dFormatRgba,
+                alpha: d2dAlphaPremultiplied,
+                dpiX: c_float(f32(96.0)),
+                dpiY: c_float(f32(96.0)),
+            }]
+            unsafe because "target is live and pixels covers imgWidth * imgHeight * 4 bytes" {
+                let t = bitcast<D2dTargetTable*>(bitcast<i64*>(target).value)
+                let self = bitcast<c_void*>(target)
+                var hr = t.value.createBitmap(
+                    self,
+                    size,
+                    bitcast<c_void*>(pixels.pointer),
+                    pitch,
+                    props.mutableSpan().pointer,
+                    made.mutableSpan().pointer,
+                )
+                if hr < 0 {
+                    var bgra = frameSwapRedBlue(pixels)
+                    props[0].format = d2dFormatBgra
+                    hr = t.value.createBitmap(
+                        self,
+                        size,
+                        bitcast<c_void*>(bgra.mutableSpan().pointer),
+                        pitch,
+                        props.mutableSpan().pointer,
+                        made.mutableSpan().pointer,
+                    )
+                    must(hr, for: "ID2D1RenderTarget::CreateBitmap")
+                }
+                let bmp = made[0]
+                var dest = [D2dRect {
+                    left: c_float(f32(rect.x)),
+                    top: c_float(f32(rect.y)),
+                    right: c_float(f32(rect.x + rect.w)),
+                    bottom: c_float(f32(rect.y + rect.h)),
+                }]
+                t.value.setAntialias(self, d2dAntialiasPerPrimitive)
+                t.value.drawBitmap(self, bitcast<c_void*>(bmp), dest.mutableSpan().pointer, c_float(f32(alpha) / f32(255.0)), d2dInterpLinear, null)
+                drop(bmp)
+            }
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    void clearRect(ref this, PlatformRect rect) uses alloc {
+        comptime if Target.os is .windows {
+            startFrame()
+            return if rect.w <= 0.0 || rect.h <= 0.0
+            var box = [D2dRect {
+                left: c_float(f32(rect.x)),
+                top: c_float(f32(rect.y)),
+                right: c_float(f32(rect.x + rect.w)),
+                bottom: c_float(f32(rect.y + rect.h)),
+            }]
+            var transparent = [D2dColor { r: c_float(f32(0.0)), g: c_float(f32(0.0)), b: c_float(f32(0.0)), a: c_float(f32(0.0)) }]
+            unsafe because "target is a live ID2D1RenderTarget" {
+                let t = bitcast<D2dTargetTable*>(bitcast<i64*>(target).value)
+                let self = bitcast<c_void*>(target)
+                t.value.pushClip(self, box.mutableSpan().pointer, d2dAntialiasAliased)
+                t.value.clear(self, transparent.mutableSpan().pointer)
+                t.value.popClip(self)
+            }
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    /// Finishes the current frame (clearing first if no draw ran) and counts it.
+    void show(ref this) uses alloc {
+        comptime if Target.os is .windows {
+            startFrame() if fresh
+            let intact = finishDraw()
+            frames += 1
+            fresh = true
+            holding = intact
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    /// Keeps the last presented bitmap for a damage-only redraw when intact; false otherwise.
+    bool repaint(ref this) {
+        return false if !holding || !fresh
+        fresh = false
+        return true
+    }
+
+    /// Under `LAWH_DAMAGE_CHECK`, closes the damage-only draw pass and redirects the whole-frame redraw to a scratch
+    /// WIC bitmap of the same size until `endCheck`.
+    bool checkDamage(ref this) {
+        if damageMode == 0 {
+            unsafe because "getenv reads the environment" {
+                damageMode = frameGetenv(c"LAWH_DAMAGE_CHECK") is not null ? 2 : 1
+            }
+        }
+        return false if damageMode != 2 || target == 0 || bitmap == 0
+        comptime if Target.os is .windows {
+            return false if !finishDraw()
+            if scratchTarget == 0 || scratchWidth != pixelWidth || scratchHeight != pixelHeight {
+                dropScratch()
+                var made = [i64(0)]
+                var pixelFormat = [guidWicPbgra()]
+                unsafe because "imaging is a live IWICImagingFactory" {
+                    let img = bitcast<WicImagingTable*>(bitcast<i64*>(imaging).value)
+                    let hr = img.value.createBitmap(
+                        bitcast<c_void*>(imaging),
+                        u32(pixelWidth),
+                        u32(pixelHeight),
+                        pixelFormat.mutableSpan().pointer,
+                        wicCacheOnLoad,
+                        made.mutableSpan().pointer,
+                    )
+                    panic("kit.platform.windows: scratch CreateBitmap failed") if hr < 0
+                }
+                scratchBitmap = made[0]
+                var props = [D2dTargetProperties {
+                    kind: d2dTargetSoftware,
+                    format: d2dFormatBgra,
+                    alpha: d2dAlphaPremultiplied,
+                    dpiX: c_float(f32(96.0)),
+                    dpiY: c_float(f32(96.0)),
+                    usage: 0,
+                    minLevel: 0,
+                }]
+                unsafe because "factory and scratchBitmap are live COM objects" {
+                    let f = bitcast<D2dFactoryTable*>(bitcast<i64*>(factory).value)
+                    let hr = f.value.createWicTarget(
+                        bitcast<c_void*>(factory),
+                        bitcast<c_void*>(scratchBitmap),
+                        props.mutableSpan().pointer,
+                        made.mutableSpan().pointer,
+                    )
+                    panic("kit.platform.windows: scratch CreateWicBitmapRenderTarget failed") if hr < 0
+                }
+                scratchTarget = made[0]
+                var initial = [frameColor(0x000000ff)]
+                unsafe because "scratchTarget is a live ID2D1RenderTarget" {
+                    let t = bitcast<D2dTargetTable*>(bitcast<i64*>(scratchTarget).value)
+                    t.value.setTextAntialias(bitcast<c_void*>(scratchTarget), d2dTextAntialiasGrayscale)
+                    let hr = t.value.createBrush(
+                        bitcast<c_void*>(scratchTarget),
+                        initial.mutableSpan().pointer,
+                        null,
+                        made.mutableSpan().pointer,
+                    )
+                    panic("kit.platform.windows: scratch CreateSolidColorBrush failed") if hr < 0
+                }
+                scratchBrush = made[0]
+                scratchWidth = pixelWidth
+                scratchHeight = pixelHeight
+            }
+            keptBitmap = bitmap
+            keptTarget = target
+            keptBrush = brush
+            bitmap = scratchBitmap
+            target = scratchTarget
+            brush = scratchBrush
+            fresh = true
+            drawing = false
+            clipped = false
+            checking = true
+            return true
+        } else {
+            return false
+        }
+    }
+
+    /// Ends the scratch redraw, restores the main surface, and compares both bitmaps row by row through `IWICBitmap::Lock`.
+    void endCheck(ref this) uses alloc, console {
+        return if !checking
+        comptime if Target.os is .windows {
+            let intact = finishDraw()
+            if !intact {
+                return
+            }
+            bitmap = keptBitmap
+            target = keptTarget
+            brush = keptBrush
+            keptBitmap = 0
+            keptTarget = 0
+            keptBrush = 0
+            checking = false
+            fresh = false
+            var madeA = [i64(0)]
+            var madeB = [i64(0)]
+            var strideA = [u32(0)]
+            var strideB = [u32(0)]
+            var sizeA = [u32(0)]
+            var sizeB = [u32(0)]
+            var ptrA = [i64(0)]
+            var ptrB = [i64(0)]
+            unsafe because "bitmap and scratchBitmap are live IWICBitmaps of identical size" {
+                let ba = bitcast<WicBitmapTable*>(bitcast<i64*>(bitmap).value)
+                let bb = bitcast<WicBitmapTable*>(bitcast<i64*>(scratchBitmap).value)
+                must(ba.value.lock(bitcast<c_void*>(bitmap), null, wicLockRead, madeA.mutableSpan().pointer), for: "IWICBitmap::Lock(main)")
+                must(bb.value.lock(bitcast<c_void*>(scratchBitmap), null, wicLockRead, madeB.mutableSpan().pointer), for: "IWICBitmap::Lock(scratch)")
+                let lockA = madeA[0]
+                let lockB = madeB[0]
+                let la = bitcast<WicLockTable*>(bitcast<i64*>(lockA).value)
+                let lb = bitcast<WicLockTable*>(bitcast<i64*>(lockB).value)
+                must(la.value.stride(bitcast<c_void*>(lockA), strideA.mutableSpan().pointer), for: "IWICBitmapLock::GetStride(main)")
+                must(lb.value.stride(bitcast<c_void*>(lockB), strideB.mutableSpan().pointer), for: "IWICBitmapLock::GetStride(scratch)")
+                must(la.value.dataPointer(bitcast<c_void*>(lockA), sizeA.mutableSpan().pointer, ptrA.mutableSpan().pointer), for: "GetDataPointer(main)")
+                must(lb.value.dataPointer(bitcast<c_void*>(lockB), sizeB.mutableSpan().pointer, ptrB.mutableSpan().pointer), for: "GetDataPointer(scratch)")
+                let diff = frameComparePointers(
+                    ptrA[0],
+                    to: ptrB[0],
+                    at: i64(pixelHeight),
+                    by: i64(pixelWidth) * 4,
+                    for: i64(strideA[0]),
+                    as: i64(strideB[0]),
+                )
+                drop(lockB)
+                drop(lockA)
+                if diff.count > 0 {
+                    damageBad += 1
+                    print($"kit.platform: LAWH_DAMAGE_CHECK: frame {frames + 1}: {diff.count} pixel rows differ from a whole redraw, {diff.first} to {diff.last}", to: .stderr)
+                }
+            }
+        } else {
+            checking = false
+        }
+    }
+
+    /// Locks the WIC bitmap, encodes deterministic stored-deflate PNG bytes, and writes `path`.
+    bool saveImage(ref this, string path) uses alloc {
+        comptime if Target.os is .windows {
+            return false if bitmap == 0 || pixelWidth <= 0 || pixelHeight <= 0
+            var made = [i64(0)]
+            var stride = [u32(0)]
+            var size = [u32(0)]
+            var ptr = [i64(0)]
+            var copy = List<u8>()
+            unsafe because "bitmap is a live IWICBitmap; its bytes are copied before releasing the lock" {
+                let b = bitcast<WicBitmapTable*>(bitcast<i64*>(bitmap).value)
+                must(b.value.lock(bitcast<c_void*>(bitmap), null, wicLockRead, made.mutableSpan().pointer), for: "IWICBitmap::Lock")
+                let lock = made[0]
+                let l = bitcast<WicLockTable*>(bitcast<i64*>(lock).value)
+                must(l.value.stride(bitcast<c_void*>(lock), stride.mutableSpan().pointer), for: "IWICBitmapLock::GetStride")
+                must(l.value.dataPointer(bitcast<c_void*>(lock), size.mutableSpan().pointer, ptr.mutableSpan().pointer), for: "IWICBitmapLock::GetDataPointer")
+                let total = i64(pixelHeight) * i64(stride[0])
+                var i64 i = 0
+                while i < total {
+                    copy.append(bitcast<u8*>(ptr[0] + i).value)
+                    i += 1
+                }
+                drop(lock)
+            }
+            let pngBytes = frameEncodePng(copy.span, at: pixelWidth, by: pixelHeight, for: i32(stride[0]))
+            return frameWriteFile(path, from: pngBytes.span)
+        } else {
+            panic("kit.platform.windows: Windows only")
+        }
+    }
+
+    /// Writes the last presented frame to `png` (when non-empty). A program that presented none (`demo/notify`) has
+    /// nothing to write: that is said on stderr and no file is made.
+    void writeImage(ref this, to string png) uses alloc, console {
+        return if png == ""
+        if frames == 0 {
+            print($"kit.platform.windows: no frame was presented; {png} not written", to: .stderr)
+            return
+        }
+        panic($"kit.platform.windows: cannot write {png}") if !saveImage(png)
+        print($"{frames} frames -> {png}")
+    }
+}

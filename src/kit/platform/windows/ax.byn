@@ -1,0 +1,1585 @@
+// kit.platform.windows's accessibility provider (spec 022 R45–R47, R50): the UI Automation tree, role-to-control-type
+// mapping, tree navigation, nested/clipped/hidden hit testing, runtime IDs, focus/event diff queue, `WindowsAxSink`
+// implementing `IAxSink`, and self-contained Windows COM helpers for `IRawElementProviderSimple`,
+// `IRawElementProviderFragment`, and `IRawElementProviderFragmentRoot` under `comptime if Target.os is .windows`.
+
+import kit.platform
+
+/// UI Automation `NavigateDirection` values (`uiautomationcore.h`).
+public enum WindowsAxDirection {
+    parent
+    nextSibling
+    previousSibling
+    firstChild
+    lastChild
+}
+
+/// Conversions between `WindowsAxDirection` and Win32 `NavigateDirection` integer codes.
+public struct WindowsAxNavigation {
+    /// The Win32 `NavigateDirection` integer value for `direction`.
+    public static i32 code(WindowsAxDirection direction) {
+        switch direction {
+            case .parent: return 0
+            case .nextSibling: return 1
+            case .previousSibling: return 2
+            case .firstChild: return 3
+            case .lastChild: return 4
+        }
+    }
+
+    /// Parses a Win32 `NavigateDirection` integer value, or null if out of range.
+    public static WindowsAxDirection? fromCode(i32 code) {
+        return .parent if code == 0
+        return .nextSibling if code == 1
+        return .previousSibling if code == 2
+        return .firstChild if code == 3
+        return .lastChild if code == 4
+        return null
+    }
+}
+
+/// UI Automation control type IDs (`uiautomationcore.h` `UIA_*ControlTypeId`) and role mapping (spec 022 R47).
+public struct WindowsAxTypes {
+    public static i32 button() => 50000
+    public static i32 checkBox() => 50002
+    public static i32 comboBox() => 50003
+    public static i32 edit() => 50004
+    public static i32 hyperlink() => 50005
+    public static i32 image() => 50006
+    public static i32 listItem() => 50007
+    public static i32 list() => 50008
+    public static i32 menu() => 50009
+    public static i32 menuBar() => 50010
+    public static i32 menuItem() => 50011
+    public static i32 progressBar() => 50012
+    public static i32 radioButton() => 50013
+    public static i32 scrollBar() => 50014
+    public static i32 slider() => 50015
+    public static i32 spinner() => 50016
+    public static i32 statusBar() => 50017
+    public static i32 tab() => 50018
+    public static i32 tabItem() => 50019
+    public static i32 text() => 50020
+    public static i32 toolBar() => 50021
+    public static i32 toolTip() => 50022
+    public static i32 tree() => 50023
+    public static i32 treeItem() => 50024
+    public static i32 custom() => 50025
+    public static i32 group() => 50026
+    public static i32 dataGrid() => 50028
+    public static i32 dataItem() => 50029
+    public static i32 document() => 50030
+    public static i32 window() => 50032
+    public static i32 pane() => 50033
+    public static i32 header() => 50034
+    public static i32 headerItem() => 50035
+    public static i32 table() => 50036
+    public static i32 separator() => 50038
+
+    /// Maps a kit role name (`kind`, spec 022 R47) to its UIA ControlType ID.
+    /// `lines` is true for multi-line text inputs (`Document` instead of `Edit`).
+    public static i32 forKind(string kind, bool lines = false) {
+        return WindowsAxTypes.window() if kind == "window" || kind == "dialog"
+        return WindowsAxTypes.button() if kind == "button" || kind == "toggle" || kind == "popupButton" || kind == "menuButton" || kind == "disclosure" || kind == "sortButton"
+        return WindowsAxTypes.checkBox() if kind == "checkbox" || kind == "toggleSegment"
+        return WindowsAxTypes.radioButton() if kind == "radio" || kind == "segment"
+        return WindowsAxTypes.tabItem() if kind == "tab"
+        return WindowsAxTypes.tab() if kind == "tabList"
+        return WindowsAxTypes.pane() if kind == "tabPanel" || kind == "scrollView" || kind == "popover"
+        if kind == "textInput" || kind == "searchField" || kind == "dateField" {
+            return lines ? WindowsAxTypes.document() : WindowsAxTypes.edit()
+        }
+        return WindowsAxTypes.text() if kind == "text" || kind == "heading"
+        return WindowsAxTypes.image() if kind == "image" || kind == "canvas"
+        return WindowsAxTypes.toolTip() if kind == "tooltip"
+        return WindowsAxTypes.hyperlink() if kind == "link"
+        return WindowsAxTypes.list() if kind == "list"
+        return WindowsAxTypes.listItem() if kind == "listItem"
+        return WindowsAxTypes.tree() if kind == "tree"
+        return WindowsAxTypes.treeItem() if kind == "treeItem"
+        return WindowsAxTypes.dataGrid() if kind == "table"
+        return WindowsAxTypes.dataItem() if kind == "row" || kind == "cell"
+        return WindowsAxTypes.headerItem() if kind == "column"
+        return WindowsAxTypes.menuBar() if kind == "menuBar"
+        return WindowsAxTypes.menu() if kind == "menu"
+        return WindowsAxTypes.menuItem() if kind == "menuItem"
+        return WindowsAxTypes.comboBox() if kind == "comboBox"
+        return WindowsAxTypes.slider() if kind == "slider"
+        return WindowsAxTypes.progressBar() if kind == "progress" || kind == "busy" || kind == "level"
+        return WindowsAxTypes.scrollBar() if kind == "scrollBar"
+        return WindowsAxTypes.spinner() if kind == "stepper"
+        return WindowsAxTypes.toolBar() if kind == "toolbar"
+        return WindowsAxTypes.statusBar() if kind == "statusBar"
+        return WindowsAxTypes.separator() if kind == "separator"
+        return WindowsAxTypes.group()
+    }
+
+    /// Maps a `PlatformAxNode` (preferring `kind` when non-empty, otherwise falling back to macOS `role`/`subrole`)
+    /// to its UIA ControlType ID (spec 022 R47).
+    public static i32 forNode(PlatformAxNode node, string kind = "") {
+        let multi = node.role == "AXTextArea" || node.charCount >= 0 || node.mirrored
+        return WindowsAxTypes.forKind(kind, lines: multi) if kind != ""
+        let r = node.role
+        let s = node.subrole
+        return WindowsAxTypes.window() if r == "AXWindow"
+        return WindowsAxTypes.button() if r == "AXButton" || r == "AXPopUpButton" || r == "AXMenuButton" || r == "AXDisclosureTriangle"
+        return WindowsAxTypes.checkBox() if r == "AXCheckBox"
+        if r == "AXRadioButton" {
+            return WindowsAxTypes.tabItem() if s == "AXTabButton"
+            return WindowsAxTypes.radioButton()
+        }
+        return WindowsAxTypes.tab() if r == "AXTabGroup"
+        return WindowsAxTypes.document() if r == "AXTextArea"
+        return WindowsAxTypes.edit() if r == "AXTextField" || r == "AXDateTimeArea"
+        return WindowsAxTypes.text() if r == "AXStaticText" || r == "AXHeading"
+        return WindowsAxTypes.image() if r == "AXImage"
+        return WindowsAxTypes.toolTip() if r == "AXHelpTag"
+        return WindowsAxTypes.hyperlink() if r == "AXLink"
+        return WindowsAxTypes.dataGrid() if r == "AXTable"
+        return WindowsAxTypes.tree() if r == "AXOutline"
+        if r == "AXRow" {
+            return WindowsAxTypes.treeItem() if s == "AXOutlineRow"
+            return WindowsAxTypes.dataItem()
+        }
+        return WindowsAxTypes.dataItem() if r == "AXCell"
+        return WindowsAxTypes.headerItem() if r == "AXColumn"
+        return WindowsAxTypes.menuBar() if r == "AXMenuBar"
+        return WindowsAxTypes.menu() if r == "AXMenu"
+        return WindowsAxTypes.menuItem() if r == "AXMenuItem"
+        return WindowsAxTypes.comboBox() if r == "AXComboBox"
+        return WindowsAxTypes.slider() if r == "AXSlider"
+        return WindowsAxTypes.progressBar() if r == "AXProgressIndicator" || r == "AXBusyIndicator" || r == "AXLevelIndicator"
+        return WindowsAxTypes.scrollBar() if r == "AXScrollBar"
+        return WindowsAxTypes.spinner() if r == "AXIncrementor"
+        return WindowsAxTypes.pane() if r == "AXScrollArea" || r == "AXPopover"
+        return WindowsAxTypes.toolBar() if r == "AXToolbar"
+        return WindowsAxTypes.separator() if r == "AXSplitter"
+        if r == "AXGroup" {
+            return WindowsAxTypes.window() if s == "AXDialog"
+            return WindowsAxTypes.group()
+        }
+        return WindowsAxTypes.group()
+    }
+
+    /// Whether `node` appears in the UIA control view (`IsControlElement`, spec 022 R47):
+    /// a `generic` node with no name, or a decorative image/canvas, is excluded so Narrator skips it.
+    public static bool isControl(PlatformAxNode node, string kind = "") {
+        return false if node.decorative
+        if kind != "" {
+            return false if kind == "generic" && node.name == ""
+            return true
+        }
+        return false if node.role == "AXGroup" && node.subrole == "" && node.name == ""
+        return true
+    }
+
+    /// Whether `node` can take keyboard focus (`IsKeyboardFocusable`, spec 022 R47).
+    public static bool canFocus(PlatformAxNode node, string kind = "") {
+        return true if node.focused || node.acts.focus
+        return false if !node.enabled
+        let ct = WindowsAxTypes.forNode(node, kind: kind)
+        return ct == WindowsAxTypes.button()
+            || ct == WindowsAxTypes.checkBox()
+            || ct == WindowsAxTypes.comboBox()
+            || ct == WindowsAxTypes.edit()
+            || ct == WindowsAxTypes.document()
+            || ct == WindowsAxTypes.hyperlink()
+            || ct == WindowsAxTypes.listItem()
+            || ct == WindowsAxTypes.menuItem()
+            || ct == WindowsAxTypes.radioButton()
+            || ct == WindowsAxTypes.slider()
+            || ct == WindowsAxTypes.spinner()
+            || ct == WindowsAxTypes.tabItem()
+            || ct == WindowsAxTypes.treeItem()
+            || ct == WindowsAxTypes.dataItem()
+    }
+
+    /// Whether `node` represents a password field (`IsPassword`, spec 022 R47).
+    public static bool isPassword(PlatformAxNode node) => node.subrole == "AXSecureTextField"
+}
+
+/// UI Automation property, event, pattern, provider option, and status constants (`uiautomationcore.h`).
+public struct WindowsAxIds {
+    // Property IDs (R47, R50)
+    public static i32 controlType() => 30003
+    public static i32 name() => 30005
+    public static i32 hasFocus() => 30008
+    public static i32 canFocusProperty() => 30009
+    public static i32 isEnabled() => 30010
+    public static i32 automationId() => 30011
+    public static i32 helpText() => 30013
+    public static i32 isControl() => 30016
+    public static i32 isContent() => 30017
+    public static i32 labelledBy() => 30018
+    public static i32 isPassword() => 30019
+    public static i32 isOffScreen() => 30022
+    public static i32 valueProperty() => 30045
+    public static i32 expandState() => 30070
+    public static i32 isSelected() => 30079
+    public static i32 toggleState() => 30086
+    public static i32 positionInSet() => 30152
+    public static i32 sizeOfSet() => 30153
+    public static i32 level() => 30154
+
+    // Event IDs (R50)
+    public static i32 structureChanged() => 20002
+    public static i32 propertyChanged() => 20004
+    public static i32 focusChanged() => 20005
+    public static i32 textSelectionChanged() => 20014
+    public static i32 textChanged() => 20015
+    public static i32 notification() => 20035
+
+    // Provider options & markers (R45, R46, R50)
+    /// `ProviderOptions_ServerSideProvider (0x2) | ProviderOptions_UseComThreading (0x20)`.
+    public static i32 providerOptions() => 34
+    /// `UiaRootObjectId` (`WM_GETOBJECT` `lParam`).
+    public static i64 rootObjectId() => -25
+    /// `UiaAppendRuntimeId`.
+    public static i32 appendRuntimeId() => 3
+    /// `UIA_E_ELEMENTNOTAVAILABLE` (`0x80040201`).
+    public static i32 elementNotAvailable() => -2147220991
+    /// `E_NOINTERFACE` (`0x80004002`).
+    public static i32 noInterface() => -2147467262
+    /// `E_INVALIDARG` (`0x80070057`).
+    public static i32 invalidArgument() => -2147024809
+    /// `StructureChangeType` constants.
+    public static i32 structureChildAdded() => 0
+    public static i32 structureChildRemoved() => 1
+    public static i32 structureChildrenInvalidated() => 2
+    public static i32 structureChildrenReordered() => 5
+    /// `NotificationKind_Other` (4) and `NotificationProcessing_MostRecent` (3).
+    public static i32 notificationOther() => 4
+    public static i32 notificationMostRecent() => 3
+}
+
+/// A UIA runtime ID triple: `UiaAppendRuntimeId`, then the 64-bit node key split into low and high 32-bit halves (R46).
+public struct WindowsAxRuntime {
+    public i32 marker
+    public i32 low
+    public i32 high
+
+    /// Encodes `key` as a 3-element UIA runtime ID.
+    public static WindowsAxRuntime of(i64 key) {
+        unsafe because "reinterpret 64-bit node key as two 32-bit UIA runtime ID halves" {
+            let bits = bitcast<u64>(key)
+            let lo = u32(bits & 0xFFFFFFFF)
+            let hi = u32((bits >> 32) & 0xFFFFFFFF)
+            return WindowsAxRuntime {
+                marker: WindowsAxIds.appendRuntimeId(),
+                low: bitcast<i32>(lo),
+                high: bitcast<i32>(hi),
+            }
+        }
+    }
+
+    /// Recovers the 64-bit key from `low` and `high`.
+    public i64 key {
+        unsafe because "reconstruct 64-bit node key from its two 32-bit UIA runtime ID halves" {
+            let lo = u64(bitcast<u32>(low))
+            let hi = u64(bitcast<u32>(high))
+            return bitcast<i64>((hi << 32) | lo)
+        }
+    }
+}
+
+/// A bounding rectangle in screen pixels (`UiaRect`, spec 022 R46).
+public struct WindowsAxBounds {
+    public f64 left
+    public f64 top
+    public f64 width
+    public f64 height
+
+    /// Converts content-space top-left points `frame` at DPI `scale` and client screen origin `(originX, originY)`
+    /// into screen pixels.
+    public static WindowsAxBounds screen(PlatformRect frame, at f64 scale, from f64 originX, by f64 originY) => WindowsAxBounds {
+        left: originX + frame.x * scale,
+        top: originY + frame.y * scale,
+        width: frame.w * scale,
+        height: frame.h * scale,
+    }
+}
+
+/// Kinds of queued UIA events drained and raised by the pump at its own level (spec 022 R50).
+public enum WindowsAxEventKind {
+    focusChanged
+    propertyChanged
+    structureChanged
+    textChanged
+    textSelectionChanged
+    notification
+}
+
+/// One queued UIA event waiting to be raised outside incoming COM callbacks (spec 022 R50).
+public struct WindowsAxEvent {
+    public WindowsAxEventKind kind
+    public i64 handle
+    public i32 detail = 0
+    public string message = ""
+}
+
+/// One published element in `WindowsAxTree`. Unique because it owns `children`.
+struct WindowsAxEntry {
+    i64 key
+    i64 handle
+    i64 parent
+    PlatformAxNode node
+    string kind = ""
+    bool hidden = false
+    bool clips = false
+    List<i64> children = List<i64>()
+}
+
+/// The published UI Automation element tree for one window (spec 022 R46, R47, R50).
+/// Handle `0` is the window fragment root; child elements have handles `>= 1`.
+/// Each parent's `children` list is ordered front to back (`FirstChild` .. `LastChild`), matching `AxPublisher`.
+public struct WindowsAxTree {
+    List<WindowsAxEntry> entries
+    List<i64> rootChildren
+    i64 focusHandle = -1
+    i64 focusKey = -1
+    i64 nextHandle = 1
+    i64 revision = 0
+    f64 scale = 1.0
+    f64 originX = 0.0
+    f64 originY = 0.0
+    PlatformRect windowFrame = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    List<WindowsAxEvent> pending
+
+    public static WindowsAxTree make() uses alloc => WindowsAxTree {
+        entries: List<WindowsAxEntry>(),
+        rootChildren: List<i64>(),
+        pending: List<WindowsAxEvent>(),
+    }
+
+    /// Number of published child elements (excluding the root handle `0`).
+    public i64 count => entries.length
+
+    /// Number of queued UIA events waiting to be drained.
+    public i64 pendingCount => pending.length
+
+    /// Structure revision counter, bumped on add, remove, or child reattach.
+    public i64 currentRevision => revision
+
+    /// Finds the index of `handle` in `entries`, or -1 if absent.
+    i64 entryIndex(i64 handle) {
+        return -1 if handle <= 0
+        for i in 0..entries.length {
+            return i if entries[i].handle == handle
+        }
+        return -1
+    }
+
+    /// Whether `handle` refers to the root (`0`) or a live published element.
+    public bool contains(i64 handle) => handle == 0 || entryIndex(handle) >= 0
+
+    /// Handle for published node `key`, or -1 if absent.
+    public i64 handleForKey(i64 key) {
+        for i in 0..entries.length {
+            return entries[i].handle if entries[i].key == key
+        }
+        return -1
+    }
+
+    /// Node key for `handle` (`0` for root, `-1` if stale/missing).
+    public i64 keyForHandle(i64 handle) {
+        return 0 if handle == 0
+        let at = entryIndex(handle)
+        return at < 0 ? -1 : entries[at].key
+    }
+
+    /// Parent handle of `handle`, or -1 for root or missing handle.
+    public i64 parentOf(i64 handle) {
+        return -1 if handle <= 0
+        let at = entryIndex(handle)
+        return at < 0 ? -1 : entries[at].parent
+    }
+
+    /// Copy of `PlatformAxNode` for `handle`, or null for root or missing handle.
+    public PlatformAxNode? nodeOf(i64 handle) {
+        let at = entryIndex(handle)
+        return null if at < 0
+        return entries[at].node
+    }
+
+    /// Kit role `kind` for `handle`, or `""` when unset or missing.
+    public string kindOf(i64 handle) {
+        let at = entryIndex(handle)
+        return at < 0 ? "" : entries[at].kind
+    }
+
+    /// Whether `handle` is marked hidden (off-screen / skipped by hit testing).
+    public bool isHidden(i64 handle) {
+        let at = entryIndex(handle)
+        return at < 0 ? false : entries[at].hidden
+    }
+
+    /// UIA ControlType ID for `handle` (`Window` for root `0`, `0` if missing).
+    public i32 controlTypeOf(i64 handle) {
+        return WindowsAxTypes.window() if handle == 0
+        let at = entryIndex(handle)
+        return 0 if at < 0
+        return WindowsAxTypes.forNode(entries[at].node, kind: entries[at].kind)
+    }
+
+    /// Whether `handle` is in the UIA control view (`IsControlElement`).
+    public bool isControlOf(i64 handle) {
+        return true if handle == 0
+        let at = entryIndex(handle)
+        return false if at < 0
+        return WindowsAxTypes.isControl(entries[at].node, kind: entries[at].kind)
+    }
+
+    /// Screen-pixel bounding rectangle of `handle`, or null if missing.
+    public WindowsAxBounds? screenBoundsOf(i64 handle) {
+        if handle == 0 {
+            return WindowsAxBounds.screen(windowFrame, at: scale, from: originX, by: originY)
+        }
+        let at = entryIndex(handle)
+        return null if at < 0
+        return WindowsAxBounds.screen(entries[at].node.frame, at: scale, from: originX, by: originY)
+    }
+
+    /// Updates DPI scale and client-area top-left origin in screen pixels.
+    public void setScreen(ref this, f64 scale, at f64 originX, by f64 originY) {
+        this.scale = scale > 0.0 ? scale : 1.0
+        this.originX = originX
+        this.originY = originY
+    }
+
+    /// Updates the window content frame in logical points (used as root bounds and fallback hit target).
+    public void setWindowFrame(ref this, PlatformRect frame) {
+        this.windowFrame = frame
+    }
+
+    /// Adds a new element under `parent` (`0` for root), appending it to `parent`'s children list.
+    /// Returns the newly allocated handle (`>= 1`).
+    public i64 add(ref this, PlatformAxNode node, to i64 parent = 0, string kind = "", bool hidden = false, bool clips = false) uses alloc {
+        let h = nextHandle
+        nextHandle += 1
+        let entry = WindowsAxEntry {
+            key: node.key,
+            handle: h,
+            parent: parent,
+            node: node,
+            kind: kind,
+            hidden: hidden,
+            clips: clips,
+        }
+        entries.append(move entry)
+        if parent == 0 {
+            rootChildren.append(h)
+        } else {
+            let pAt = entryIndex(parent)
+            if pAt >= 0 {
+                entries[pAt].children.append(h)
+            }
+        }
+        revision += 1
+        pending.append(WindowsAxEvent {
+            kind: .structureChanged,
+            handle: parent,
+            detail: WindowsAxIds.structureChildAdded(),
+        })
+        return h
+    }
+
+    /// Replaces the stored `PlatformAxNode` of `handle`.
+    public void updateNode(ref this, i64 handle, from PlatformAxNode node) {
+        let at = entryIndex(handle)
+        return if at < 0
+        entries[at].node = node
+    }
+
+    /// Sets the kit role `kind` for `handle`.
+    public void setKind(ref this, i64 handle, as string kind) {
+        let at = entryIndex(handle)
+        return if at < 0
+        entries[at].kind = kind
+    }
+
+    /// Marks `handle` hidden or visible (hidden nodes and their subtrees are skipped during hit testing).
+    public void setHidden(ref this, i64 handle, bool hidden) {
+        let at = entryIndex(handle)
+        return if at < 0
+        entries[at].hidden = hidden
+    }
+
+    /// Marks `handle` as clipping its descendants to its own frame during hit testing.
+    public void setClip(ref this, i64 handle, bool clips) {
+        let at = entryIndex(handle)
+        return if at < 0
+        entries[at].clips = clips
+    }
+
+    /// Replaces the child list of `parent` (`0` for root) with `children` (front to back).
+    public void setChildren(ref this, ReadOnlySpan<i64> children, for i64 parent) uses alloc {
+        if parent == 0 {
+            rootChildren.clear()
+            for c in children {
+                let cAt = entryIndex(c)
+                if cAt >= 0 {
+                    entries[cAt].parent = 0
+                    rootChildren.append(c)
+                }
+            }
+            revision += 1
+            return
+        }
+        let pAt = entryIndex(parent)
+        return if pAt < 0
+        entries[pAt].children.clear()
+        for c in children {
+            let cAt = entryIndex(c)
+            if cAt >= 0 {
+                entries[cAt].parent = parent
+                entries[pAt].children.append(c)
+            }
+        }
+        revision += 1
+    }
+
+    /// Removes `handle` from the tree, detaching it from its parent and clearing focus if it held focus.
+    /// Returns true if an element was removed.
+    public bool remove(ref this, i64 handle) uses alloc {
+        let at = entryIndex(handle)
+        return false if at < 0
+        let parent = entries[at].parent
+        if parent == 0 {
+            var i = rootChildren.length - 1
+            while i >= 0 {
+                if rootChildren[i] == handle {
+                    rootChildren.remove(from: i, until: i + 1)
+                }
+                i -= 1
+            }
+        } else {
+            let pAt = entryIndex(parent)
+            if pAt >= 0 {
+                var i = entries[pAt].children.length - 1
+                while i >= 0 {
+                    if entries[pAt].children[i] == handle {
+                        entries[pAt].children.remove(from: i, until: i + 1)
+                    }
+                    i -= 1
+                }
+            }
+        }
+        if focusHandle == handle {
+            focusHandle = -1
+            focusKey = -1
+        }
+        entries.remove(from: at, until: at + 1)
+        revision += 1
+        pending.append(WindowsAxEvent {
+            kind: .structureChanged,
+            handle: parent,
+            detail: WindowsAxIds.structureChildRemoved(),
+        })
+        return true
+    }
+
+    /// Navigates from `handle` in UIA `direction` (`Parent`, `NextSibling`, `PreviousSibling`, `FirstChild`,
+    /// `LastChild`). Returns the target handle (`>= 0`), or `-1` on a boundary or unavailable element.
+    public i64 navigate(i64 handle, to WindowsAxDirection direction) {
+        if handle == 0 {
+            switch direction {
+                case .parent or .nextSibling or .previousSibling: return -1
+                case .firstChild: return rootChildren.length > 0 ? rootChildren[0] : -1
+                case .lastChild: return rootChildren.length > 0 ? rootChildren[rootChildren.length - 1] : -1
+            }
+        }
+        let at = entryIndex(handle)
+        return -1 if at < 0
+        switch direction {
+            case .parent: return entries[at].parent
+            case .firstChild: return entries[at].children.length > 0 ? entries[at].children[0] : -1
+            case .lastChild: return entries[at].children.length > 0 ? entries[at].children[entries[at].children.length - 1] : -1
+            case .nextSibling: return siblingOf(handle, for: entries[at].parent, by: 1)
+            case .previousSibling: return siblingOf(handle, for: entries[at].parent, by: -1)
+        }
+    }
+
+    i64 siblingOf(i64 handle, for i64 parent, by i64 step) {
+        if parent == 0 {
+            for i in 0..rootChildren.length {
+                if rootChildren[i] == handle {
+                    let target = i + step
+                    return (target >= 0 && target < rootChildren.length) ? rootChildren[target] : -1
+                }
+            }
+            return -1
+        }
+        let pAt = entryIndex(parent)
+        return -1 if pAt < 0
+        let count = entries[pAt].children.length
+        for i in 0..count {
+            if entries[pAt].children[i] == handle {
+                let target = i + step
+                return (target >= 0 && target < count) ? entries[pAt].children[target] : -1
+            }
+        }
+        return -1
+    }
+
+    static bool rectHasPoint(PlatformRect r, at f64 x, by f64 y) => r.w > 0.0 && r.h > 0.0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+
+    /// Walks `handle` and its descendants front to back, enforcing `hidden` and `clips`, returning the deepest hit
+    /// handle or `-1`.
+    i64 hitEntry(i64 handle, at f64 x, by f64 y, from PlatformRect clip, bool hasClip = false) {
+        let at = entryIndex(handle)
+        return -1 if at < 0
+        return -1 if entries[at].hidden
+        let frame = entries[at].node.frame
+        var nextHasClip = hasClip
+        var nextClip = clip
+        if entries[at].clips {
+            return -1 if !WindowsAxTree.rectHasPoint(frame, at: x, by: y)
+            if hasClip {
+                let left = clip.x > frame.x ? clip.x : frame.x
+                let top = clip.y > frame.y ? clip.y : frame.y
+                let rightA = clip.x + clip.w
+                let rightB = frame.x + frame.w
+                let right = rightA < rightB ? rightA : rightB
+                let bottomA = clip.y + clip.h
+                let bottomB = frame.y + frame.h
+                let bottom = bottomA < bottomB ? bottomA : bottomB
+                return -1 if right <= left || bottom <= top
+                nextClip = PlatformRect { x: left, y: top, w: right - left, h: bottom - top }
+            } else {
+                nextHasClip = true
+                nextClip = frame
+            }
+            return -1 if !WindowsAxTree.rectHasPoint(nextClip, at: x, by: y)
+        }
+        let childCount = entries[at].children.length
+        for i in 0..childCount {
+            let child = entries[at].children[i]
+            let found = hitEntry(child, at: x, by: y, from: nextClip, hasClip: nextHasClip)
+            return found if found >= 0
+        }
+        return -1 if !WindowsAxTree.rectHasPoint(frame, at: x, by: y)
+        return -1 if hasClip && !WindowsAxTree.rectHasPoint(clip, at: x, by: y)
+        return handle
+    }
+
+    /// Hit tests logical content-space point `(x, y)` front to back over nested boxes, skipping hidden subtrees and
+    /// respecting clipping containers. Returns the deepest hit element handle, `0` if inside `windowFrame` with no
+    /// child hit, or `-1` if outside.
+    public i64 hitTest(at f64 x, by f64 y) {
+        let none = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        for i in 0..rootChildren.length {
+            let found = hitEntry(rootChildren[i], at: x, by: y, from: none, hasClip: false)
+            return found if found >= 0
+        }
+        return 0 if WindowsAxTree.rectHasPoint(windowFrame, at: x, by: y)
+        return -1
+    }
+
+    /// Hit tests screen-pixel point `(screenX, screenY)` using the current `scale` and client origin.
+    public i64 hitTestScreen(at f64 screenX, by f64 screenY) {
+        let s = scale > 0.0 ? scale : 1.0
+        return hitTest(at: (screenX - originX) / s, by: (screenY - originY) / s)
+    }
+
+    /// Sets keyboard focus to `handle` (`-1` clears focus, `0` focuses the window root).
+    /// Returns true if focus changed, and queues a `focusChanged` event when focusing a live handle `>= 0`.
+    public bool setFocus(ref this, to i64 handle) uses alloc {
+        if handle < 0 {
+            return false if focusHandle < 0
+            focusHandle = -1
+            focusKey = -1
+            return true
+        }
+        return false if !contains(handle)
+        return false if focusHandle == handle
+        focusHandle = handle
+        focusKey = keyForHandle(handle)
+        pending.append(WindowsAxEvent { kind: .focusChanged, handle: handle })
+        return true
+    }
+
+    /// Currently focused element handle (`0` for window root, `-1` for none).
+    public i64 focusedHandle() => focusHandle
+
+    /// Currently focused node key (`0` for window root, `-1` for none).
+    public i64 focusedKey() => focusKey
+
+    /// Queues a UIA event for the pump to raise at its own level (spec 022 R50).
+    public void queueEvent(ref this, WindowsAxEventKind kind, for i64 handle, i32 detail = 0, string message = "") uses alloc {
+        pending.append(WindowsAxEvent { kind: kind, handle: handle, detail: detail, message: message })
+    }
+
+    /// Queues a live-region announcement (`UiaRaiseNotificationEvent`, importance most recent, spec 022 R50).
+    public void announce(ref this, string message, for i64 handle = 0) uses alloc {
+        return if message == ""
+        pending.append(WindowsAxEvent { kind: .notification, handle: handle, detail: WindowsAxIds.notificationMostRecent(), message: message })
+    }
+
+    /// Drains and returns all queued UIA events.
+    public List<WindowsAxEvent> takeEvents(ref this) uses alloc {
+        var result = List<WindowsAxEvent>()
+        for i in 0..pending.length {
+            result.append(pending[i])
+        }
+        pending.clear()
+        return result
+    }
+}
+
+/// `IAxSink` implementation backed by `WindowsAxTree` (spec 022 R46, R50).
+public struct WindowsAxSink : IAxSink {
+    public WindowsAxTree tree
+    public i64 window = 0
+    public i64 storeKey = 0
+
+    public static WindowsAxSink opened(i64 window = 0, i64 storeKey = 0) uses alloc => WindowsAxSink {
+        tree: WindowsAxTree.make(),
+        window: window,
+        storeKey: storeKey,
+    }
+
+    public i64 make(ref this, PlatformAxNode node, for i64 parent) uses alloc {
+        let clips = node.role == "AXScrollArea"
+        return tree.add(node, to: parent, clips: clips)
+    }
+
+    public void set(ref this, AxField field, for i64 handle, from PlatformAxNode node, at PlatformRect local) uses alloc {
+        let _ = field
+        let _ = local
+        // Preserve `node.frame` in top-left window points (Win32 client coordinates); `local` is AppKit-flipped.
+        tree.updateNode(handle, from: node)
+    }
+
+    public void attach(ref this, List<i64> children, to i64 parent) uses alloc {
+        tree.setChildren(children.span, for: parent)
+    }
+
+    public void drop(ref this, i64 handle) uses alloc {
+        let _ = tree.remove(handle)
+    }
+
+    public void post(ref this, AxNote note, to i64 handle) uses alloc {
+        switch note {
+            case .focus: {
+                let _ = tree.setFocus(to: handle)
+            }
+            case .value: {
+                var prop = WindowsAxIds.valueProperty()
+                if let n = tree.nodeOf(handle) {
+                    prop = WindowsAxIds.toggleState() if n.tick >= 0
+                }
+                tree.queueEvent(.propertyChanged, for: handle, detail: prop)
+            }
+            case .title: {
+                tree.queueEvent(.propertyChanged, for: handle, detail: WindowsAxIds.name())
+            }
+            case .expanded or .collapsed: {
+                tree.queueEvent(.propertyChanged, for: handle, detail: WindowsAxIds.expandState())
+            }
+            case .selectedRows or .selectedCells or .selectedChildren: {
+                tree.queueEvent(.propertyChanged, for: handle, detail: WindowsAxIds.isSelected())
+            }
+            case .selection: {
+                tree.queueEvent(.textSelectionChanged, for: handle)
+            }
+            case .layout or .rowCount: {
+                tree.queueEvent(.structureChanged, for: handle, detail: WindowsAxIds.structureChildrenInvalidated())
+            }
+            case .created or .menuOpened: {
+                tree.queueEvent(.structureChanged, for: handle, detail: WindowsAxIds.structureChildAdded())
+            }
+            case .gone or .menuClosed: {
+                tree.queueEvent(.structureChanged, for: handle, detail: WindowsAxIds.structureChildRemoved())
+            }
+        }
+    }
+
+    /// Drains queued events and raises them via UIA when running on Windows with listening clients (spec 022 R50).
+    public void flushEvents(ref this) uses alloc {
+        WindowsAxBridge.raiseQueued(ref tree, for: window, at: storeKey)
+    }
+}
+
+/// Callback registry interface so Windows COM callbacks read `WindowsAxTree` with no module globals (spec 022 R46).
+public interface IWindowsAxStore {
+    bool hasElement(i64 handle)
+    i64 keyFor(i64 handle)
+    i32 controlTypeFor(i64 handle)
+    bool isControlFor(i64 handle)
+    PlatformAxNode? nodeFor(i64 handle)
+    string kindFor(i64 handle)
+    bool isHiddenFor(i64 handle)
+    i64 navigateFrom(i64 handle, to i32 directionCode)
+    WindowsAxBounds? readBounds(ref this, i64 handle, from f64 originX, by f64 originY)
+    i64 hitAt(ref this, f64 screenX, by f64 screenY, from f64 originX, as f64 originY)
+    i64 focusHandle()
+    void requestFocus(ref this, i64 handle) uses alloc
+    /// Queues a pattern call's `ax` event for the program's next turn and gives its status (R49).
+    i32 perform(ref this, UiaActionResult result) uses alloc
+    /// The `PermanentKey<IUiaTextStore>` bits text patterns answer from; 0 for none (R48).
+    i64 textStore()
+    f64 scaleFactor()
+}
+
+/// Default `IWindowsAxStore` backed by a `WindowsAxTree`.
+public struct WindowsAxStore : IWindowsAxStore {
+    public WindowsAxTree tree
+    public List<i64> focusRequests
+    public UiaActionQueue actions = UiaActionQueue {}
+    public i64 textKey = 0
+
+    public static WindowsAxStore make() uses alloc => WindowsAxStore {
+        tree: WindowsAxTree.make(),
+        focusRequests: List<i64>(),
+    }
+
+    public bool hasElement(i64 handle) => tree.contains(handle)
+    public i64 keyFor(i64 handle) => tree.keyForHandle(handle)
+    public i32 controlTypeFor(i64 handle) => tree.controlTypeOf(handle)
+    public bool isControlFor(i64 handle) => tree.isControlOf(handle)
+    public PlatformAxNode? nodeFor(i64 handle) => tree.nodeOf(handle)
+    public string kindFor(i64 handle) => tree.kindOf(handle)
+    public bool isHiddenFor(i64 handle) => tree.isHidden(handle)
+
+    public i64 navigateFrom(i64 handle, to i32 directionCode) {
+        let dir = WindowsAxNavigation.fromCode(directionCode) ?? return -1
+        return tree.navigate(handle, to: dir)
+    }
+
+    public WindowsAxBounds? readBounds(ref this, i64 handle, from f64 originX, by f64 originY) {
+        tree.setScreen(tree.scale, at: originX, by: originY)
+        return tree.screenBoundsOf(handle)
+    }
+
+    public i64 hitAt(ref this, f64 screenX, by f64 screenY, from f64 originX, as f64 originY) {
+        tree.setScreen(tree.scale, at: originX, by: originY)
+        return tree.hitTestScreen(at: screenX, by: screenY)
+    }
+
+    public i64 focusHandle() => tree.focusedHandle()
+
+    public void requestFocus(ref this, i64 handle) uses alloc {
+        focusRequests.append(handle)
+    }
+
+    public i32 perform(ref this, UiaActionResult result) uses alloc => actions.enqueue(result)
+    public i64 textStore() => textKey
+    public f64 scaleFactor() => tree.scale
+}
+
+/// The pattern object of the element `handle` for `patternId`, counted once; 0 when the element has no such pattern,
+/// which UIA reads as unsupported (R47). `originX`, `originY` are the client area's on the screen.
+i64 winAxPatternFor(i32 patternId, for i64 handle, at i64 storeKey, by i64 window, from f64 originX, as f64 originY) {
+    return 0 if storeKey == 0
+    let PlatformAxNode? none = null
+    unsafe because "storeKey is a PermanentKey<IWindowsAxStore>" {
+        let key = bitcast<PermanentKey<IWindowsAxStore>>(storeKey)
+        let node = Callbacks.call(key, else: none, s => s.nodeFor(handle)) ?? return 0
+        if patternId == UiaAttributeIds.textPattern() {
+            let texts = Callbacks.call(key, else: i64(0), s => s.textStore())
+            return 0 if texts == 0 || !UiaTextOps.hasText(node)
+            let scale = Callbacks.call(key, else: 1.0, s => s.scaleFactor())
+            return createUiaTextProvider(texts, for: window, at: node.key, by: UiaScreenTransform { originX: originX, originY: originY, scale: scale })
+        }
+        return 0 if !UiaActions.hasPatternId(node, for: patternId)
+        return createUiaPattern(patternId, for: handle, at: storeKey)
+    }
+}
+
+/// guiddef.h `GUID`.
+@cLayout
+struct WinAxGuid {
+    u32 a
+    u16 b
+    u16 c
+    u8[8] d
+}
+
+/// windef.h `POINT`.
+@cLayout
+struct WinAxPoint {
+    i32 x
+    i32 y
+}
+
+/// uiautomationcore.h `UiaRect`.
+@cLayout
+struct WinAxRect {
+    f64 left
+    f64 top
+    f64 width
+    f64 height
+}
+
+/// oaidl.h `VARIANT` on 64-bit Windows (24 bytes).
+@cLayout
+struct WinAxVariant {
+    u16 vt
+    u16 reserved1
+    u16 reserved2
+    u16 reserved3
+    i64 data1
+    i64 data2
+}
+
+/// One COM interface subobject: vtable pointer + owner `WinAxBlock*` (16 bytes, no pointer arithmetic in callbacks).
+@cLayout
+struct WinAxPart {
+    i64 table
+    i64 owner
+}
+
+/// Counted COM provider object exposing `IRawElementProviderSimple`, `IRawElementProviderFragment`, and (for root)
+/// `IRawElementProviderFragmentRoot` (spec 022 R46).
+@cLayout
+struct WinAxBlock {
+    u32 count
+    u32 flags
+    i64 handle
+    i64 key
+    i64 window
+    i64 storeKey
+    WinAxPart simple
+    WinAxPart fragment
+    WinAxPart root
+}
+
+/// `IRawElementProviderSimple` vtable (7 slots, `uiautomationcore.h` order).
+@cLayout
+struct WinAxSimpleTable {
+    (c_void*, WinAxGuid*, i64*) -> i32 query
+    (c_void*) -> u32 addRef
+    (c_void*) -> u32 release
+    (c_void*, i32*) -> i32 providerOptions
+    (c_void*, i32, i64*) -> i32 patternProvider
+    (c_void*, i32, WinAxVariant*) -> i32 uses alloc propertyValue
+    (c_void*, i64*) -> i32 hostProvider
+}
+
+/// `IRawElementProviderFragment` vtable (9 slots, `uiautomationcore.h` order).
+@cLayout
+struct WinAxFragmentTable {
+    (c_void*, WinAxGuid*, i64*) -> i32 query
+    (c_void*) -> u32 addRef
+    (c_void*) -> u32 release
+    (c_void*, i32, i64*) -> i32 navigate
+    (c_void*, i64*) -> i32 runtimeId
+    (c_void*, WinAxRect*) -> i32 boundingRect
+    (c_void*, i64*) -> i32 embeddedRoots
+    (c_void*) -> i32 uses alloc setFocus
+    (c_void*, i64*) -> i32 fragmentRoot
+}
+
+/// `IRawElementProviderFragmentRoot` vtable (5 slots, `uiautomationcore.h` order).
+@cLayout
+struct WinAxRootTable {
+    (c_void*, WinAxGuid*, i64*) -> i32 query
+    (c_void*) -> u32 addRef
+    (c_void*) -> u32 release
+    (c_void*, f64, f64, i64*) -> i32 elementFromPoint
+    (c_void*, i64*) -> i32 getFocus
+}
+
+comptime if Target.os is .windows {
+    @link("uiautomationcore")
+    extern c {
+        @cName("UiaReturnRawElementProvider") i64 winUiaReturnProvider(c_void* window, u64 paramW, i64 paramL, c_void* provider)
+        @cName("UiaHostProviderFromHwnd") i32 winUiaHostProvider(c_void* window, i64* into)
+        @cName("UiaClientsAreListening") i32 winUiaClientsListening()
+        @cName("UiaRaiseAutomationEvent") i32 winUiaRaiseEvent(c_void* provider, i32 eventId)
+        @cName("UiaRaiseAutomationPropertyChangedEvent") i32 winUiaRaiseProperty(c_void* provider, i32 propertyId, WinAxVariant oldValue, WinAxVariant newValue)
+        @cName("UiaRaiseStructureChangedEvent") i32 winUiaRaiseStructure(c_void* provider, i32 changeType, i32* runtimeId, i32 length)
+        @cName("UiaRaiseNotificationEvent") i32 winUiaRaiseNotification(c_void* provider, i32 kind, i32 processing, c_void*? text, c_void*? activity)
+        @cName("UiaDisconnectProvider") i32 winUiaDisconnect(c_void* provider)
+    }
+
+    @link("oleaut32")
+    extern c {
+        @cName("SysAllocStringLen") c_void*? winSysAllocStringLen(readonly u16*? text, u32 length)
+        @cName("SysFreeString") void winSysFreeString(c_void*? text)
+        @cName("SafeArrayCreateVector") c_void*? winSafeArrayCreate(c_ushort vt, i32 lower, u32 count)
+        @cName("SafeArrayPutElement") i32 winSafeArrayPut(c_void* array, i32* index, c_void* value)
+        @cName("SafeArrayDestroy") i32 winSafeArrayDestroy(c_void* array)
+    }
+
+    @link("user32")
+    extern c {
+        @cName("ClientToScreen") i32 winAxClientToScreen(c_void* window, WinAxPoint* point)
+        @cName("SystemParametersInfoW") i32 winSystemParameters(u32 action, u32 param, c_void* into, u32 flags)
+    }
+
+    extern c {
+        @cName("calloc") c_void* winAxCalloc(c_size count, c_size size)
+        @cName("free") void winAxFree(c_void* block)
+    }
+
+    const u16 winVtEmpty = 0
+    const u16 winVtI4 = 3
+    const u16 winVtBstr = 8
+    const u16 winVtBool = 11
+    const u32 winSpiScreenReader = 0x0046
+
+    WinAxVariant winEmptyVariant() => WinAxVariant { vt: winVtEmpty, reserved1: 0, reserved2: 0, reserved3: 0, data1: 0, data2: 0 }
+
+    WinAxVariant winI4Variant(i32 value) => WinAxVariant {
+        vt: winVtI4,
+        reserved1: 0,
+        reserved2: 0,
+        reserved3: 0,
+        data1: i64(value),
+        data2: 0,
+    }
+
+    WinAxVariant winBoolVariant(bool value) => WinAxVariant {
+        vt: winVtBool,
+        reserved1: 0,
+        reserved2: 0,
+        reserved3: 0,
+        data1: value ? -1 : 0,
+        data2: 0,
+    }
+
+    i64 winAllocBstr(string text) uses alloc {
+        var units = List<u16>()
+        for u in text.utf16 {
+            units.append(u)
+        }
+        units.append(0)
+        unsafe because "units holds UTF-16 code units with trailing zero" {
+            let ptr = winSysAllocStringLen(units.mutableSpan().pointer, u32(units.length - 1)) ?? return 0
+            return bitcast<i64>(ptr)
+        }
+    }
+
+    WinAxVariant winBstrVariant(string text) uses alloc {
+        let addr = winAllocBstr(text)
+        return winEmptyVariant() if addr == 0
+        return WinAxVariant {
+            vt: winVtBstr,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+            data1: addr,
+            data2: 0,
+        }
+    }
+
+    bool winGuidEquals(WinAxGuid g, as WinAxGuid target) => g.a == target.a && g.b == target.b && g.c == target.c && g.d[0] == target.d[0] && g.d[1] == target.d[1] && g.d[2] == target.d[2] && g.d[3] == target.d[3] && g.d[4] == target.d[4] && g.d[5] == target.d[5] && g.d[6] == target.d[6] && g.d[7] == target.d[7]
+
+    i64 winAxOwnerAddr(i64 partAddr) {
+        unsafe because "every UIA COM pointer in Lawh points at a WinAxPart whose owner is a live WinAxBlock" {
+            return bitcast<WinAxPart*>(partAddr).value.owner
+        }
+    }
+
+    WinAxPoint winClientOrigin(i64 window) {
+        var pt = [WinAxPoint { x: 0, y: 0 }]
+        return pt[0] if window == 0
+        unsafe because "window is a valid HWND and pt is one POINT" {
+            let _ = winAxClientToScreen(bitcast<c_void*>(window), pt.mutableSpan().pointer)
+        }
+        return pt[0]
+    }
+
+    /// Allocates a new counted UIA provider block for `(handle, key)` on `window` backed by `storeKey`.
+    /// Returns the address of its `IRawElementProviderSimple` part (refcount 1).
+    i64 winAxCreateProvider(i64 handle, for i64 key, by i64 window, at i64 storeKey, bool isRoot) {
+        unsafe because "tables and block are zeroed C allocations owned by COM refcounting" {
+            let simpleTable = bitcast<WinAxSimpleTable*>(winAxCalloc(c_size(1), c_size(56)))
+            simpleTable.value = WinAxSimpleTable {
+                query: winAxQuery,
+                addRef: winAxAddRef,
+                release: winAxRelease,
+                providerOptions: winAxProviderOptions,
+                patternProvider: winAxPatternProvider,
+                propertyValue: winAxPropertyValue,
+                hostProvider: winAxHostProvider,
+            }
+            let fragmentTable = bitcast<WinAxFragmentTable*>(winAxCalloc(c_size(1), c_size(72)))
+            fragmentTable.value = WinAxFragmentTable {
+                query: winAxQuery,
+                addRef: winAxAddRef,
+                release: winAxRelease,
+                navigate: winAxNavigate,
+                runtimeId: winAxRuntimeId,
+                boundingRect: winAxBoundingRect,
+                embeddedRoots: winAxEmbeddedRoots,
+                setFocus: winAxSetFocus,
+                fragmentRoot: winAxFragmentRoot,
+            }
+            let rootTable = bitcast<WinAxRootTable*>(winAxCalloc(c_size(1), c_size(40)))
+            rootTable.value = WinAxRootTable {
+                query: winAxQuery,
+                addRef: winAxAddRef,
+                release: winAxRelease,
+                elementFromPoint: winAxElementFromPoint,
+                getFocus: winAxGetFocus,
+            }
+            // WinAxBlock size: 4+4+8+8+8+8 + 3*16 = 88 bytes.
+            let block = bitcast<WinAxBlock*>(winAxCalloc(c_size(1), c_size(88)))
+            let ownerAddr = bitcast<i64>(block)
+            block.value = WinAxBlock {
+                count: 1,
+                flags: isRoot ? 1 : 0,
+                handle: handle,
+                key: key,
+                window: window,
+                storeKey: storeKey,
+                simple: WinAxPart { table: bitcast<i64>(simpleTable), owner: ownerAddr },
+                fragment: WinAxPart { table: bitcast<i64>(fragmentTable), owner: ownerAddr },
+                root: WinAxPart { table: bitcast<i64>(rootTable), owner: ownerAddr },
+            }
+            // Offset of `simple` inside WinAxBlock is 40 bytes.
+            return ownerAddr + 40
+        }
+    }
+}
+
+@exportC("lawh_win_ax_query") i32 winAxQuery(c_void* self, WinAxGuid* iid, i64* into) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a WinAxPart, iid is one GUID, into is one output pointer" {
+            let block = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self)))
+            let ownerAddr = bitcast<i64>(block)
+            let g = iid.value
+            // IUnknown: {00000000-0000-0000-C000-000000000046}
+            // IRawElementProviderSimple: {D6DD68D1-86FD-4332-8666-9ABEDEA2D24C}
+            let iidUnknown = WinAxGuid { a: 0x00000000, b: 0x0000, c: 0x0000, d: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46] }
+            let iidSimple = WinAxGuid { a: 0xD6DD68D1, b: 0x86FD, c: 0x4332, d: [0x86, 0x66, 0x9A, 0xBE, 0xDE, 0xA2, 0xD2, 0x4C] }
+            if winGuidEquals(g, as: iidUnknown) || winGuidEquals(g, as: iidSimple) {
+                block.value.count += 1
+                into.value = ownerAddr + 40
+                return 0
+            }
+            // IRawElementProviderFragment: {F7063DA8-8359-439C-9297-BBC5299A7D87}
+            let iidFragment = WinAxGuid { a: 0xF7063DA8, b: 0x8359, c: 0x439C, d: [0x92, 0x97, 0xBB, 0xC5, 0x29, 0x9A, 0x7D, 0x87] }
+            if winGuidEquals(g, as: iidFragment) {
+                block.value.count += 1
+                into.value = ownerAddr + 56
+                return 0
+            }
+            // IRawElementProviderFragmentRoot: {620CE2A5-AB8F-40A9-86CB-DE3C75599B58}
+            let iidRoot = WinAxGuid { a: 0x620CE2A5, b: 0xAB8F, c: 0x40A9, d: [0x86, 0xCB, 0xDE, 0x3C, 0x75, 0x59, 0x9B, 0x58] }
+            if (block.value.flags & 1) != 0 && winGuidEquals(g, as: iidRoot) {
+                block.value.count += 1
+                into.value = ownerAddr + 72
+                return 0
+            }
+            into.value = 0
+            return WindowsAxIds.noInterface()
+        }
+    } else {
+        let _ = self
+        let _ = iid
+        let _ = into
+        return WindowsAxIds.noInterface()
+    }
+}
+
+@exportC("lawh_win_ax_add_ref") u32 winAxAddRef(c_void* self) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a live WinAxPart" {
+            let block = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self)))
+            block.value.count += 1
+            return block.value.count
+        }
+    } else {
+        let _ = self
+        return 0
+    }
+}
+
+@exportC("lawh_win_ax_release") u32 winAxRelease(c_void* self) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a live WinAxPart" {
+            let block = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self)))
+            let next = block.value.count > 0 ? block.value.count - 1 : 0
+            block.value.count = next
+            if next == 0 {
+                let sTab = block.value.simple.table
+                let fTab = block.value.fragment.table
+                let rTab = block.value.root.table
+                winAxFree(bitcast<c_void*>(block))
+                winAxFree(bitcast<c_void*>(sTab))
+                winAxFree(bitcast<c_void*>(fTab))
+                winAxFree(bitcast<c_void*>(rTab))
+            }
+            return next
+        }
+    } else {
+        let _ = self
+        return 0
+    }
+}
+
+@exportC("lawh_win_ax_provider_options") i32 winAxProviderOptions(c_void* self, i32* into) {
+    let _ = self
+    comptime if Target.os is .windows {
+        unsafe because "into points to one i32" {
+            // R45: ServerSideProvider | UseComThreading so UIA calls on the UI thread.
+            into.value = WindowsAxIds.providerOptions()
+        }
+        return 0
+    } else {
+        let _ = into
+        return 0
+    }
+}
+
+@exportC("lawh_win_ax_pattern_provider") i32 winAxPatternProvider(c_void* self, i32 patternId, i64* into) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a WinAxPart and into is one output pointer" {
+            into.value = 0
+            let b = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self))).value
+            return WindowsAxIds.elementNotAvailable() if b.storeKey == 0
+            let alive = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: false, s => s.hasElement(b.handle))
+            return WindowsAxIds.elementNotAvailable() if !alive
+            let origin = winClientOrigin(b.window)
+            into.value = winAxPatternFor(patternId, for: b.handle, at: b.storeKey, by: b.window, from: f64(origin.x), as: f64(origin.y))
+            return 0
+        }
+    } else {
+        let _ = self
+        let _ = patternId
+        let _ = into
+        return 0
+    }
+}
+
+@exportC("lawh_win_ax_property_value") i32 winAxPropertyValue(c_void* self, i32 propertyId, WinAxVariant* into) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "self is a WinAxPart and into is one VARIANT" {
+            into.value = winEmptyVariant()
+            let b = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self))).value
+            return WindowsAxIds.elementNotAvailable() if b.storeKey == 0
+            let alive = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: false, s => s.hasElement(b.handle))
+            return WindowsAxIds.elementNotAvailable() if !alive
+            if propertyId == WindowsAxIds.controlType() {
+                let ct = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: 0, s => s.controlTypeFor(b.handle))
+                into.value = winI4Variant(ct) if ct != 0
+                return 0
+            }
+            if propertyId == WindowsAxIds.isControl() || propertyId == WindowsAxIds.isContent() {
+                let ctrl = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: false, s => s.isControlFor(b.handle))
+                into.value = winBoolVariant(value: ctrl)
+                return 0
+            }
+            return 0 if b.handle == 0
+            let PlatformAxNode? none = null
+            let node = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: none, s => s.nodeFor(b.handle)) ?? return WindowsAxIds.elementNotAvailable()
+            let kind = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: "", s => s.kindFor(b.handle))
+            if propertyId == WindowsAxIds.name() {
+                into.value = winBstrVariant(node.name) if node.name != ""
+            } else if propertyId == WindowsAxIds.automationId() {
+                into.value = winBstrVariant(node.testId) if node.testId != ""
+            } else if propertyId == WindowsAxIds.helpText() {
+                into.value = winBstrVariant(node.help) if node.help != ""
+            } else if propertyId == WindowsAxIds.isEnabled() {
+                into.value = winBoolVariant(value: node.enabled)
+            } else if propertyId == WindowsAxIds.hasFocus() {
+                let focused = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: i64(-1), s => s.focusHandle())
+                into.value = winBoolVariant(value: focused == b.handle)
+            } else if propertyId == WindowsAxIds.canFocusProperty() {
+                into.value = winBoolVariant(value: WindowsAxTypes.canFocus(node, kind: kind))
+            } else if propertyId == WindowsAxIds.isPassword() {
+                into.value = winBoolVariant(value: WindowsAxTypes.isPassword(node))
+            } else if propertyId == WindowsAxIds.isOffScreen() {
+                let hid = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: false, s => s.isHiddenFor(b.handle))
+                into.value = winBoolVariant(value: hid)
+            } else if propertyId == WindowsAxIds.positionInSet() && node.placeIndex >= 0 {
+                into.value = winI4Variant(i32(node.placeIndex + 1))
+            } else if propertyId == WindowsAxIds.sizeOfSet() && node.placeCount >= 0 {
+                into.value = winI4Variant(i32(node.placeCount))
+            } else if propertyId == WindowsAxIds.level() && node.placeLevel > 0 {
+                into.value = winI4Variant(i32(node.placeLevel))
+            } else if propertyId == WindowsAxIds.valueProperty() && node.value != "" {
+                into.value = winBstrVariant(node.value)
+            }
+            return 0
+        }
+    } else {
+        let _ = self
+        let _ = propertyId
+        let _ = into
+        return WindowsAxIds.elementNotAvailable()
+    }
+}
+
+@exportC("lawh_win_ax_host_provider") i32 winAxHostProvider(c_void* self, i64* into) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a WinAxPart and into is one output pointer" {
+            into.value = 0
+            let b = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self))).value
+            if b.handle == 0 && b.window != 0 {
+                return winUiaHostProvider(bitcast<c_void*>(b.window), into)
+            }
+            return 0
+        }
+    } else {
+        let _ = self
+        let _ = into
+        return 0
+    }
+}
+
+@exportC("lawh_win_ax_navigate") i32 winAxNavigate(c_void* self, i32 direction, i64* into) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a WinAxPart and into is one output pointer" {
+            into.value = 0
+            let b = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self))).value
+            return WindowsAxIds.elementNotAvailable() if b.storeKey == 0
+            let alive = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: false, s => s.hasElement(b.handle))
+            return WindowsAxIds.elementNotAvailable() if !alive
+            let target = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: i64(-1), s => s.navigateFrom(b.handle, to: direction))
+            return 0 if target < 0
+            let targetKey = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: i64(0), s => s.keyFor(target))
+            let simpleAddr = winAxCreateProvider(target, for: targetKey, by: b.window, at: b.storeKey, isRoot: target == 0)
+            // IRawElementProviderFragment part is at +16 from simpleAddr.
+            into.value = simpleAddr + 16
+            return 0
+        }
+    } else {
+        let _ = self
+        let _ = direction
+        let _ = into
+        return WindowsAxIds.elementNotAvailable()
+    }
+}
+
+@exportC("lawh_win_ax_runtime_id") i32 winAxRuntimeId(c_void* self, i64* into) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a WinAxPart and into receives a SAFEARRAY*" {
+            into.value = 0
+            let b = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self))).value
+            // Root element returns null SAFEARRAY so UIA uses the HWND host provider's runtime ID.
+            return 0 if b.handle == 0
+            let rt = WindowsAxRuntime.of(b.key)
+            let sa = winSafeArrayCreate(c_ushort(winVtI4), 0, 3) ?? return 0
+            let vals = [rt.marker, rt.low, rt.high]
+            for idx in 0..3 {
+                var i = [i32(idx)]
+                var v = [vals[idx]]
+                let hr = winSafeArrayPut(sa, i.mutableSpan().pointer, bitcast<c_void*>(v.mutableSpan().pointer))
+                if hr < 0 {
+                    let _ = winSafeArrayDestroy(sa)
+                    return hr
+                }
+            }
+            into.value = bitcast<i64>(sa)
+            return 0
+        }
+    } else {
+        let _ = self
+        let _ = into
+        return 0
+    }
+}
+
+@exportC("lawh_win_ax_bounding_rect") i32 winAxBoundingRect(c_void* self, WinAxRect* into) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a WinAxPart and into is one UiaRect" {
+            into.value = WinAxRect { left: 0.0, top: 0.0, width: 0.0, height: 0.0 }
+            let b = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self))).value
+            return WindowsAxIds.elementNotAvailable() if b.storeKey == 0
+            let origin = winClientOrigin(b.window)
+            let WindowsAxBounds? none = null
+            let bounds = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: none, s => s.readBounds(b.handle, from: f64(origin.x), by: f64(origin.y))) ?? return WindowsAxIds.elementNotAvailable()
+            into.value = WinAxRect { left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height }
+            return 0
+        }
+    } else {
+        let _ = self
+        let _ = into
+        return WindowsAxIds.elementNotAvailable()
+    }
+}
+
+@exportC("lawh_win_ax_embedded_roots") i32 winAxEmbeddedRoots(c_void* self, i64* into) {
+    let _ = self
+    comptime if Target.os is .windows {
+        unsafe because "into points to one output pointer" {
+            into.value = 0
+        }
+        return 0
+    } else {
+        let _ = into
+        return 0
+    }
+}
+
+@exportC("lawh_win_ax_set_focus") i32 winAxSetFocus(c_void* self) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "self is a WinAxPart" {
+            let b = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self))).value
+            return WindowsAxIds.elementNotAvailable() if b.storeKey == 0
+            let alive = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: false, s => s.hasElement(b.handle))
+            return WindowsAxIds.elementNotAvailable() if !alive
+            Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), s => s.requestFocus(b.handle))
+            return 0
+        }
+    } else {
+        let _ = self
+        return WindowsAxIds.elementNotAvailable()
+    }
+}
+
+@exportC("lawh_win_ax_fragment_root") i32 winAxFragmentRoot(c_void* self, i64* into) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a WinAxPart and into is one output pointer" {
+            into.value = 0
+            let b = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self))).value
+            return WindowsAxIds.elementNotAvailable() if b.storeKey == 0
+            let simpleAddr = winAxCreateProvider(0, for: 0, by: b.window, at: b.storeKey, isRoot: true)
+            // IRawElementProviderFragmentRoot part is at +32 from simpleAddr.
+            into.value = simpleAddr + 32
+            return 0
+        }
+    } else {
+        let _ = self
+        let _ = into
+        return WindowsAxIds.elementNotAvailable()
+    }
+}
+
+@exportC("lawh_win_ax_element_from_point") i32 winAxElementFromPoint(c_void* self, f64 x, f64 y, i64* into) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a WinAxPart and into is one output pointer" {
+            into.value = 0
+            let b = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self))).value
+            return WindowsAxIds.elementNotAvailable() if b.storeKey == 0
+            let origin = winClientOrigin(b.window)
+            let hit = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: i64(-1), s => s.hitAt(x, by: y, from: f64(origin.x), as: f64(origin.y)))
+            return 0 if hit < 0
+            let key = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: i64(0), s => s.keyFor(hit))
+            let simpleAddr = winAxCreateProvider(hit, for: key, by: b.window, at: b.storeKey, isRoot: hit == 0)
+            into.value = simpleAddr + 16
+            return 0
+        }
+    } else {
+        let _ = self
+        let _ = x
+        let _ = y
+        let _ = into
+        return WindowsAxIds.elementNotAvailable()
+    }
+}
+
+@exportC("lawh_win_ax_get_focus") i32 winAxGetFocus(c_void* self, i64* into) {
+    comptime if Target.os is .windows {
+        unsafe because "self is a WinAxPart and into is one output pointer" {
+            into.value = 0
+            let b = bitcast<WinAxBlock*>(winAxOwnerAddr(bitcast<i64>(self))).value
+            return WindowsAxIds.elementNotAvailable() if b.storeKey == 0
+            let focused = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: i64(-1), s => s.focusHandle())
+            return 0 if focused < 0
+            let key = Callbacks.call(bitcast<PermanentKey<IWindowsAxStore>>(b.storeKey), else: i64(0), s => s.keyFor(focused))
+            let simpleAddr = winAxCreateProvider(focused, for: key, by: b.window, at: b.storeKey, isRoot: focused == 0)
+            into.value = simpleAddr + 16
+            return 0
+        }
+    } else {
+        let _ = self
+        let _ = into
+        return WindowsAxIds.elementNotAvailable()
+    }
+}
+
+/// Cross-platform entry points for Windows UIA lifecycle and event raising (spec 022 R45, R46, R50).
+public struct WindowsAxBridge {
+    /// Whether any UIA client is listening or a Windows screen reader is active (`axActive`, spec 022 R50).
+    public static bool isAssistiveActive() {
+        comptime if Target.os is .windows {
+            unsafe because "UiaClientsAreListening and SystemParametersInfoW are read-only OS queries" {
+                return true if winUiaClientsListening() != 0
+                var reader = [i32(0)]
+                let ok = winSystemParameters(winSpiScreenReader, 0, bitcast<c_void*>(reader.mutableSpan().pointer), 0)
+                return ok != 0 && reader[0] != 0
+            }
+        } else {
+            return false
+        }
+    }
+
+    /// Answers `WM_GETOBJECT` when `paramL == UiaRootObjectId` (`-25`, spec 022 R45).
+    /// Returns the `LRESULT` from `UiaReturnRawElementProvider`, or `0` on non-Windows or non-UIA queries.
+    public static i64 handleGetObject(i64 window, at u64 paramW, by i64 paramL, for i64 storeKey) {
+        return 0 if paramL != WindowsAxIds.rootObjectId()
+        comptime if Target.os is .windows {
+            return 0 if window == 0 || storeKey == 0
+            unsafe because "window is a live HWND and provider is handed to UiaReturnRawElementProvider" {
+                let simpleAddr = winAxCreateProvider(0, for: 0, by: window, at: storeKey, isRoot: true)
+                let res = winUiaReturnProvider(bitcast<c_void*>(window), paramW, paramL, bitcast<c_void*>(simpleAddr))
+                let _ = winAxRelease(bitcast<c_void*>(simpleAddr))
+                return res
+            }
+        } else {
+            let _ = window
+            let _ = paramW
+            let _ = storeKey
+            return 0
+        }
+    }
+
+    /// Calls `UiaDisconnectProvider` when dropping a live provider on Windows (spec 022 R46).
+    public static void disconnectProvider(i64 provider) {
+        comptime if Target.os is .windows {
+            return if provider == 0
+            unsafe because "provider is a live IRawElementProviderSimple*" {
+                let _ = winUiaDisconnect(bitcast<c_void*>(provider))
+            }
+        } else {
+            let _ = provider
+        }
+    }
+
+    /// Drains queued events from `tree` and raises them on Windows when `UiaClientsAreListening` is true (spec 022 R50).
+    /// Always called from the pump's top level, never inside an incoming UIA callback.
+    public static void raiseQueued(ref WindowsAxTree tree, for i64 window, at i64 storeKey) uses alloc {
+        let events = tree.takeEvents()
+        comptime if Target.os is .windows {
+            return if events.length == 0 || window == 0 || storeKey == 0
+            unsafe because "events are raised at the pump's top level" {
+                return if winUiaClientsListening() == 0
+                for i in 0..events.length {
+                    let ev = events[i]
+                    let key = tree.keyForHandle(ev.handle)
+                    continue if key < 0
+                    let simpleAddr = winAxCreateProvider(ev.handle, for: key, by: window, at: storeKey, isRoot: ev.handle == 0)
+                    let prov = bitcast<c_void*>(simpleAddr)
+                    switch ev.kind {
+                        case .focusChanged: {
+                            let _ = winUiaRaiseEvent(prov, WindowsAxIds.focusChanged())
+                        }
+                        case .propertyChanged: {
+                            let empty = winEmptyVariant()
+                            let _ = winUiaRaiseProperty(prov, ev.detail, empty, empty)
+                        }
+                        case .structureChanged: {
+                            let rt = WindowsAxRuntime.of(key)
+                            var ids = [rt.marker, rt.low, rt.high]
+                            let _ = winUiaRaiseStructure(prov, ev.detail, ids.mutableSpan().pointer, 3)
+                        }
+                        case .textChanged: {
+                            let _ = winUiaRaiseEvent(prov, WindowsAxIds.textChanged())
+                        }
+                        case .textSelectionChanged: {
+                            let _ = winUiaRaiseEvent(prov, WindowsAxIds.textSelectionChanged())
+                        }
+                        case .notification: {
+                            let bstr = winAllocBstr(ev.message)
+                            if bstr != 0 {
+                                let bstrPtr = bitcast<c_void*>(bstr)
+                                let _ = winUiaRaiseNotification(prov, WindowsAxIds.notificationOther(), WindowsAxIds.notificationMostRecent(), bstrPtr, null)
+                                winSysFreeString(bstrPtr)
+                            }
+                        }
+                    }
+                    let _ = winAxRelease(prov)
+                }
+            }
+        } else {
+            let _ = window
+            let _ = storeKey
+            let _ = events.length
+        }
+    }
+}

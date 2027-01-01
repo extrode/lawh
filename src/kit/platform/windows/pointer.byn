@@ -1,0 +1,929 @@
+// Spec 022 T11 (R29-R33): Windows pointer, capture, hover tracking, multi-click, wheel/touchpad, and cursor shape
+// translation. Pure translation state machines (`ClickCount`, `WheelStep`, `CursorState`, `PointerState`) run on every
+// OS for M tests; Win32 externs and window-procedure glue live under `comptime if Target.os is .windows`.
+
+import kit.platform
+
+// WinUser.h mouse and cursor message identifiers.
+const u32 winMsgSetCursor = 0x0020
+const u32 winMsgMouseMove = 0x0200
+const u32 winMsgLeftDown = 0x0201
+const u32 winMsgLeftUp = 0x0202
+const u32 winMsgRightDown = 0x0204
+const u32 winMsgRightUp = 0x0205
+const u32 winMsgMiddleDown = 0x0207
+const u32 winMsgMiddleUp = 0x0208
+const u32 winMsgMouseWheel = 0x020A
+const u32 winMsgExtraDown = 0x020B
+const u32 winMsgExtraUp = 0x020C
+const u32 winMsgMouseHorizontalWheel = 0x020E
+const u32 winMsgCaptureChanged = 0x0215
+const u32 winMsgMouseLeave = 0x02A3
+
+// WinUser.h modifier, button, hit-test, and tracking constants.
+const i64 winFlagShift = 0x0004
+const i64 winFlagControl = 0x0008
+const i64 winKeyAlt = 0x12
+const i64 winExtraBack = 0x0001
+const i64 winExtraForward = 0x0002
+const i64 winHitClient = 1
+const u32 winTrackLeave = 0x00000002
+
+// WinUser.h double-click metrics and system parameters.
+const i32 winMetricDoubleClickWidth = 36
+const i32 winMetricDoubleClickHeight = 37
+const u32 winSpiWheelScrollLines = 0x0068
+const u32 winSpiWheelScrollChars = 0x006C
+const u32 winSpiMouseVanish = 0x1020
+
+// WinUser.h wheel and DPI constants.
+const i64 winWheelDelta = 120
+const i64 winWheelPageScroll = 0xFFFFFFFF
+const f64 winPointsPerLine = 10.0
+const i64 winDefaultScrollLines = 3
+const i64 winPreciseWindowMs = 200
+const i64 winBaseScale = 96
+
+// WinUser.h standard cursor resource identifiers (`MAKEINTRESOURCEW`).
+const i64 winCursorArrow = 32512
+const i64 winCursorBeam = 32513
+const i64 winCursorSizeHorizontal = 32644
+const i64 winCursorSizeVertical = 32645
+const i64 winCursorHand = 32649
+
+comptime if Target.os is .windows {
+    @cLayout
+    struct WinPointerPoint {
+        i32 x
+        i32 y
+    }
+
+    @cLayout
+    struct WinTrackMouse {
+        u32 size
+        u32 flags
+        i64 window
+        u32 hoverTime
+    }
+
+    @link("user32")
+    extern c {
+        @cName("SetCapture") c_void*? winSetCapture(c_void* window)
+        @cName("TrackMouseEvent") i32 winTrackMouseEvent(WinTrackMouse* track)
+        @cName("LoadCursorW") c_void*? winLoadCursor(c_void*? instance, c_void*? name)
+        @cName("SetCursor") c_void*? winSetCursor(c_void*? cursor)
+        @cName("ScreenToClient") i32 winScreenToClient(c_void* window, WinPointerPoint* point)
+        @cName("GetDoubleClickTime") u32 winGetDoubleClickTime()
+        @cName("GetSystemMetrics") i32 winGetSystemMetrics(i32 index)
+        @cName("SystemParametersInfoW") i32 winSystemParametersInfo(u32 action, u32 param, c_void* result, u32 winIni)
+        @cName("GetKeyState") c_short winGetKeyState(i32 key)
+        @cName("GetMessageTime") i32 winGetMessageTime()
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("GetTickCount") u32 winGetTickCount()
+    }
+}
+
+/// Unpacks Win32 packed coordinates and scales physical device pixels to logical client points.
+public struct PointerCoords {
+    /// Unsigned low 16 bits (`LOWORD`).
+    public static i64 lowWord(i64 packed) => packed & 0xFFFF
+
+    /// Unsigned high 16 bits (`HIWORD`).
+    public static i64 highWord(i64 packed) => (packed >> 16) & 0xFFFF
+
+    /// Signed low 16 bits (`GET_X_LPARAM`), preserving negative coordinates on left monitors and outside capture.
+    public static i64 lowSigned(i64 packed) {
+        let raw = packed & 0xFFFF
+        return raw >= 0x8000 ? raw - 0x10000 : raw
+    }
+
+    /// Signed high 16 bits (`GET_Y_LPARAM`, `GET_WHEEL_DELTA_WPARAM`), preserving negative values.
+    public static i64 highSigned(i64 packed) {
+        let raw = (packed >> 16) & 0xFFFF
+        return raw >= 0x8000 ? raw - 0x10000 : raw
+    }
+
+    /// Scale factor for Windows `scale96` (96 -> 1.0, 120 -> 1.25, 144 -> 1.5, 192 -> 2.0); falls back to 1.0.
+    public static f64 scaleFactor(i64 scale96) {
+        return scale96 > 0 ? f64(scale96) / f64(winBaseScale) : 1.0
+    }
+
+    /// Converts physical client pixels (`x`, `y`) to logical client points at `scale96`.
+    public static PlatformPoint fromPixels(i64 x, to i64 y, at i64 scale96) {
+        let scale = PointerCoords.scaleFactor(scale96)
+        return PlatformPoint { x: f64(x) / scale, y: f64(y) / scale }
+    }
+
+    /// Unpacks a signed Win32 `lParam` pair and converts it from physical client pixels to logical points.
+    public static PlatformPoint fromPacked(i64 packed, at i64 scale96) {
+        return PointerCoords.fromPixels(PointerCoords.lowSigned(packed), to: PointerCoords.highSigned(packed), at: scale96)
+    }
+
+    /// Converts signed screen pixels (`sx`, `sy`) relative to a window's client origin (`originX`, `originY`)
+    /// into logical client points at `scale96`.
+    public static PlatformPoint fromScreen(i64 sx, to i64 sy, from i64 originX, by i64 originY, at i64 scale96) {
+        return PointerCoords.fromPixels(sx - originX, to: sy - originY, at: scale96)
+    }
+
+    /// Converts a Win32 `GetMessageTime` millisecond stamp into `PlatformClock.now()` nanoseconds (R27).
+    public static i64 inputStamp(i64 nowNs, at i64 tickMs, from i64 messageMs) {
+        let t = tickMs & 0xFFFFFFFF
+        let m = messageMs & 0xFFFFFFFF
+        let elapsedMs = t >= m ? t - m : (0x100000000 - m) + t
+        return nowNs if elapsedMs <= 0 || elapsedMs > 60000
+        let stamp = nowNs - elapsedMs * 1000000
+        return stamp > 0 ? stamp : 0
+    }
+}
+
+/// Modifier keys held during a Windows pointer or wheel event (`cmd` is always false on Windows, R25).
+public struct PointerModifiers {
+    public bool shift = false
+    public bool ctrl = false
+    public bool alt = false
+
+    /// Extracts `MK_SHIFT` and `MK_CONTROL` from `wParam` and attaches the `GetKeyState(VK_MENU)` Alt state.
+    public static PointerModifiers fromFlags(i64 flags, as bool alt = false) {
+        return PointerModifiers {
+            shift: (flags & winFlagShift) != 0,
+            ctrl: (flags & winFlagControl) != 0,
+            alt: alt,
+        }
+    }
+}
+
+/// Windows double-click thresholds (`GetDoubleClickTime`, `SM_CXDOUBLECLK`, `SM_CYDOUBLECLK`).
+public struct ClickMetrics {
+    public i64 maxTimeMs = 500
+    public i64 maxWidth = 4
+    public i64 maxHeight = 4
+}
+
+/// Counts consecutive clicks per R29: a press within `GetDoubleClickTime` and half of `SM_CXDOUBLECLK`/`SM_CYDOUBLECLK`
+/// of the last press on the same button increments without upper limit.
+public struct ClickCount {
+    public i64 count = 0
+    public i64 lastButton = -1
+    public i64 lastX = 0
+    public i64 lastY = 0
+    public i64 lastTimeMs = 0
+    public bool hasLast = false
+
+    /// Records a press of `button` at physical pixels (`x`, `y`) and millisecond stamp `timeMs`, returning the count.
+    public i64 press(ref this, i64 button, at i64 x, to i64 y, by i64 timeMs, for ClickMetrics metrics) {
+        let dx = x >= lastX ? x - lastX : lastX - x
+        let dy = y >= lastY ? y - lastY : lastY - y
+        let dt = timeMs - lastTimeMs
+        let same = hasLast
+            && button == lastButton
+            && metrics.maxTimeMs > 0
+            && dt >= 0
+            && dt <= metrics.maxTimeMs
+            && dx * 2 <= metrics.maxWidth
+            && dy * 2 <= metrics.maxHeight
+        count = same ? count + 1 : 1
+        lastButton = button
+        lastX = x
+        lastY = y
+        lastTimeMs = timeMs
+        hasLast = true
+        return count
+    }
+
+    /// Clears the click streak so the next press starts at 1.
+    public void reset(ref this) {
+        count = 0
+        lastButton = -1
+        lastX = 0
+        lastY = 0
+        lastTimeMs = 0
+        hasLast = false
+    }
+}
+
+/// System wheel settings and window page size for `WheelStep` (R33).
+public struct WheelConfig {
+    /// `SPI_GETWHEELSCROLLLINES` (default 3; `0xFFFFFFFF` is `WHEEL_PAGESCROLL`; 0 disables vertical scroll).
+    public i64 scrollLines = 3
+    /// `SPI_GETWHEELSCROLLCHARS` (default 3; `0xFFFFFFFF` is `WHEEL_PAGESCROLL`; 0 disables horizontal scroll).
+    public i64 scrollUnits = 3
+    /// Logical window height in points, used when `scrollLines == WHEEL_PAGESCROLL`.
+    public f64 pageHeight = 0.0
+    /// Logical window width in points, used when `scrollUnits == WHEEL_PAGESCROLL`.
+    public f64 pageWidth = 0.0
+    /// Milliseconds a precision touchpad stream stays `precise` after a sub-120 delta (R33: 200 ms).
+    public i64 preciseWindowMs = 200
+}
+
+/// Raw inputs for one `WM_MOUSEWHEEL` or `WM_MOUSEHWHEEL` message.
+public struct WheelInput {
+    public i64 delta = 0
+    public bool horizontal = false
+    public PlatformPoint at = PlatformPoint { x: 0.0, y: 0.0 }
+    public PointerModifiers mods = PointerModifiers {}
+    public i64 timeMs = 0
+    public i64 inputNs = 0
+}
+
+/// Translates `WM_MOUSEWHEEL` and `WM_MOUSEHWHEEL` into `PlatformEvent.scroll` (R33): handles `WHEEL_DELTA` (120),
+/// `WHEEL_PAGESCROLL`, reversed horizontal sign, 200 ms precision-touchpad detection, and gesture delta accumulation.
+public struct WheelStep {
+    public bool hasPrecise = false
+    public i64 lastPreciseMs = 0
+    public bool hasLastWheel = false
+    public i64 lastWheelMs = 0
+    /// Cumulative raw vertical delta in the current gesture (resets on sign flip or pause >= `preciseWindowMs`).
+    public i64 totalVertical = 0
+    /// Cumulative raw horizontal delta in the current gesture (resets on sign flip or pause >= `preciseWindowMs`).
+    public i64 totalHorizontal = 0
+
+    /// Win32 `WHEEL_DELTA` (120).
+    public static i64 deltaUnit() => winWheelDelta
+
+    /// Win32 `WHEEL_PAGESCROLL` (`0xFFFFFFFF`).
+    public static i64 pageScroll() => winWheelPageScroll
+
+    /// Kit scroll points per line (`pointsPerLine` in `keys.byn`: 10.0).
+    public static f64 pointsPerLine() => winPointsPerLine
+
+    /// Whether precision-touchpad mode is active at `timeMs`.
+    public bool isActive(i64 timeMs, for i64 windowMs = 200) {
+        return hasPrecise && timeMs >= lastPreciseMs && (timeMs - lastPreciseMs) < windowMs
+    }
+
+    /// Translates one wheel message into a `scroll` event, or null if the delta or line count produces zero motion.
+    public PlatformEvent? translate(ref this, WheelInput input, by WheelConfig config) {
+        return null if input.delta == 0
+
+        let mag = input.delta < 0 ? -input.delta : input.delta
+        let subDetent = mag < winWheelDelta || (mag % winWheelDelta) != 0
+        let wasPrecise = hasPrecise
+        var precise = false
+        if subDetent {
+            hasPrecise = true
+            lastPreciseMs = input.timeMs
+            precise = true
+        } else {
+            let within = hasPrecise && input.timeMs >= lastPreciseMs && (input.timeMs - lastPreciseMs) < config.preciseWindowMs
+            hasPrecise = within
+            precise = within
+        }
+
+        if (hasLastWheel && (input.timeMs < lastWheelMs || (input.timeMs - lastWheelMs) >= config.preciseWindowMs)) || (wasPrecise && !precise) {
+            totalVertical = 0
+            totalHorizontal = 0
+        }
+        if input.horizontal {
+            if (totalHorizontal > 0 && input.delta < 0) || (totalHorizontal < 0 && input.delta > 0) {
+                totalHorizontal = 0
+            }
+            totalHorizontal += input.delta
+        } else {
+            if (totalVertical > 0 && input.delta < 0) || (totalVertical < 0 && input.delta > 0) {
+                totalVertical = 0
+            }
+            totalVertical += input.delta
+        }
+        hasLastWheel = true
+        lastWheelMs = input.timeMs
+
+        var dx = 0.0
+        var dy = 0.0
+        if input.horizontal {
+            return null if config.scrollUnits == 0
+            let unitPoints = config.scrollUnits == winWheelPageScroll ? config.pageWidth : f64(config.scrollUnits) * winPointsPerLine
+            dx = -(f64(input.delta) * unitPoints / f64(winWheelDelta))
+            return null if dx == 0.0
+        } else {
+            return null if config.scrollLines == 0
+            let unitPoints = config.scrollLines == winWheelPageScroll ? config.pageHeight : f64(config.scrollLines) * winPointsPerLine
+            dy = f64(input.delta) * unitPoints / f64(winWheelDelta)
+            return null if dy == 0.0
+        }
+
+        return PlatformEvent {
+            kind: .scroll,
+            x: input.at.x,
+            y: input.at.y,
+            dx: dx,
+            dy: dy,
+            precise: precise,
+            phase: .none,
+            pages: false,
+            shift: input.mods.shift,
+            ctrl: input.mods.ctrl,
+            alt: input.mods.alt,
+            cmd: false,
+            inputNs: input.inputNs,
+        }
+    }
+
+    /// Combines two consecutive `.scroll` events with matching pointer location, precision, and modifiers.
+    public static PlatformEvent? combine(PlatformEvent first, to PlatformEvent second) {
+        return null if first.kind != .scroll || second.kind != .scroll
+        return null if first.precise != second.precise
+        return null if first.x != second.x || first.y != second.y
+        return null if first.shift != second.shift || first.ctrl != second.ctrl || first.alt != second.alt || first.cmd != second.cmd
+        return PlatformEvent {
+            kind: .scroll,
+            x: second.x,
+            y: second.y,
+            dx: first.dx + second.dx,
+            dy: first.dy + second.dy,
+            precise: second.precise,
+            phase: .none,
+            pages: false,
+            shift: second.shift,
+            ctrl: second.ctrl,
+            alt: second.alt,
+            cmd: second.cmd,
+            inputNs: second.inputNs,
+        }
+    }
+
+    /// Clears precision-touchpad tracking and accumulated gesture deltas.
+    public void reset(ref this) {
+        hasPrecise = false
+        lastPreciseMs = 0
+        hasLastWheel = false
+        lastWheelMs = 0
+        totalVertical = 0
+        totalHorizontal = 0
+    }
+}
+
+/// Cursor shape mapping (`PointerShape` -> `IDC_*`) and `SPI_GETMOUSEVANISH` hide-until-move state (R32).
+public struct CursorState {
+    public PointerShape shape = .arrow
+    public bool hidden = false
+
+    /// Standard Win32 `IDC_*` resource identifier for `shape`, or 0 for `.hidden` (`SetCursor(null)`).
+    public static i64 resourceId(PointerShape shape) {
+        switch shape {
+            case .arrow: return winCursorArrow
+            case .text: return winCursorBeam
+            case .hand: return winCursorHand
+            case .resizeLeftRight or .resizeLeft or .resizeRight: return winCursorSizeHorizontal
+            case .resizeUpDown or .resizeUp or .resizeDown: return winCursorSizeVertical
+            case .hidden: return 0
+        }
+    }
+
+    /// Updates the desired shape. `.hidden` hides the cursor only when `mouseVanish` (`SPI_GETMOUSEVANISH`) is on.
+    /// Returns true if the OS cursor should be reapplied.
+    public bool applyShape(ref this, PointerShape next, as bool mouseVanish) {
+        if next == .hidden {
+            return false if !mouseVanish
+            let changed = !hidden
+            hidden = true
+            return changed
+        }
+        let changed = hidden || shape != next
+        shape = next
+        hidden = false
+        return changed
+    }
+
+    /// Ends the hidden state when the pointer moves. Returns true if the visible cursor should be restored.
+    public bool showOnMove(ref this) {
+        return false if !hidden
+        hidden = false
+        return true
+    }
+
+    /// Active Win32 cursor resource identifier (0 means `SetCursor(null)`).
+    public i64 activeResourceId() {
+        return hidden ? 0 : CursorState.resourceId(shape)
+    }
+
+    /// Whether `WM_SETCURSOR`'s hit-test code is over the client area (`HTCLIENT`) and should be handled by the host.
+    public static bool isClientHit(i64 hitCode) => hitCode == winHitClient
+}
+
+/// Capture transition requested by a pointer press or release (R30).
+public enum CaptureAction {
+    none
+    acquire
+    release
+}
+
+/// Per-message output of `PointerState`'s press, release, or move transition.
+public struct PointerStep {
+    public PlatformEvent? event = null
+    public CaptureAction capture = .none
+    public bool trackLeave = false
+    public bool restoreCursor = false
+}
+
+/// Inputs for a mouse button press.
+public struct PointerDownInfo {
+    public PointerModifiers mods = PointerModifiers {}
+    public i64 timeMs = 0
+    public i64 inputNs = 0
+    public ClickMetrics metrics = ClickMetrics {}
+}
+
+/// Inputs for a mouse button release.
+public struct PointerUpInfo {
+    public PointerModifiers mods = PointerModifiers {}
+    public i64 inputNs = 0
+}
+
+/// Full Windows pointer state for one window: click counting, button capture, hover leave tracking, duplicate move
+/// suppression, wheel/touchpad translation, and cursor shape (R29-R33).
+public struct PointerState {
+    public ClickCount clicks = ClickCount {}
+    public WheelStep wheel = WheelStep {}
+    public CursorState cursor = CursorState {}
+    public i64 held = 0
+    public bool captured = false
+    public bool trackingLeave = false
+    public bool hasMovePos = false
+    public i64 lastMovePx = 0
+    public i64 lastMovePy = 0
+    public i64 lastMoveScale = 96
+    public f64 lastX = 0.0
+    public f64 lastY = 0.0
+    public i64 leftClicks = 1
+    public i64 rightClicks = 1
+    public i64 middleClicks = 1
+
+    /// Bit mask for button 0 (left), 1 (right), 2 (middle); 0 for any other value.
+    public static i64 maskFor(i64 button) {
+        return 1 if button == 0
+        return 2 if button == 1
+        return 4 if button == 2
+        return 0
+    }
+
+    /// Whether any tracked mouse button (left, right, or middle) is currently pressed.
+    public bool hasActive() => held != 0
+
+    /// Handles `WM_MOUSEMOVE` at physical client pixels (`px`, `py`). Drops duplicate moves at the last position,
+    /// requests `TrackMouseEvent(TME_LEAVE)` when not pending, and restores a hidden cursor (R29, R31, R32).
+    public PointerStep handleMove(ref this, i64 px, to i64 py, at i64 scale96, by PointerModifiers mods, for i64 inputNs = 0) {
+        if hasMovePos && px == lastMovePx && py == lastMovePy && scale96 == lastMoveScale {
+            return PointerStep {}
+        }
+        let pt = PointerCoords.fromPixels(px, to: py, at: scale96)
+        hasMovePos = true
+        lastMovePx = px
+        lastMovePy = py
+        lastMoveScale = scale96
+        lastX = pt.x
+        lastY = pt.y
+
+        var needTrack = false
+        if !trackingLeave {
+            trackingLeave = true
+            needTrack = true
+        }
+        let reveal = cursor.showOnMove()
+        return PointerStep {
+            event: PlatformEvent {
+                kind: .mouseMove,
+                x: pt.x,
+                y: pt.y,
+                shift: mods.shift,
+                ctrl: mods.ctrl,
+                alt: mods.alt,
+                cmd: false,
+                inputNs: inputNs,
+            },
+            capture: .none,
+            trackLeave: needTrack,
+            restoreCursor: reveal,
+        }
+    }
+
+    /// Handles `WM_MOUSELEAVE`: clears leave tracking and last-move deduplication, and emits a move to (-1, -1) (R31).
+    public PlatformEvent handleLeave(ref this, i64 inputNs = 0) {
+        trackingLeave = false
+        hasMovePos = false
+        return PlatformEvent { kind: .mouseMove, x: -1.0, y: -1.0, inputNs: inputNs }
+    }
+
+    /// Handles `WM_LBUTTONDOWN` (0), `WM_RBUTTONDOWN` (1), or `WM_MBUTTONDOWN` (2): updates click count and requests
+    /// `SetCapture` on the first button down (R29, R30).
+    public PointerStep handleDown(ref this, i64 button, at i64 px, to i64 py, by i64 scale96, for PointerDownInfo info) {
+        let pt = PointerCoords.fromPixels(px, to: py, at: scale96)
+        lastX = pt.x
+        lastY = pt.y
+
+        let count = clicks.press(button, at: px, to: py, by: info.timeMs, for: info.metrics)
+        if button == 0 {
+            leftClicks = count
+        } else if button == 1 {
+            rightClicks = count
+        } else if button == 2 {
+            middleClicks = count
+        }
+
+        let bit = PointerState.maskFor(button)
+        var action = CaptureAction.none
+        if bit != 0 {
+            let wasEmpty = held == 0
+            held = held | bit
+            if wasEmpty && !captured {
+                captured = true
+                action = .acquire
+            }
+        }
+
+        return PointerStep {
+            event: PlatformEvent {
+                kind: .mouseDown,
+                x: pt.x,
+                y: pt.y,
+                shift: info.mods.shift,
+                ctrl: info.mods.ctrl,
+                alt: info.mods.alt,
+                cmd: false,
+                clicks: count,
+                button: button,
+                inputNs: info.inputNs,
+            },
+            capture: action,
+            trackLeave: false,
+            restoreCursor: false,
+        }
+    }
+
+    /// Handles `WM_LBUTTONUP` (0), `WM_RBUTTONUP` (1), or `WM_MBUTTONUP` (2): clears the button bit and requests
+    /// `ReleaseCapture` on the last button up (R29, R30).
+    public PointerStep handleUp(ref this, i64 button, at i64 px, to i64 py, by i64 scale96, for PointerUpInfo info) {
+        let pt = PointerCoords.fromPixels(px, to: py, at: scale96)
+        lastX = pt.x
+        lastY = pt.y
+
+        let count = button == 0 ? leftClicks : (button == 1 ? rightClicks : (button == 2 ? middleClicks : 1))
+        let bit = PointerState.maskFor(button)
+        var action = CaptureAction.none
+        if bit != 0 {
+            held = held & ~bit
+            if held == 0 && captured {
+                captured = false
+                action = .release
+            }
+        }
+
+        return PointerStep {
+            event: PlatformEvent {
+                kind: .mouseUp,
+                x: pt.x,
+                y: pt.y,
+                shift: info.mods.shift,
+                ctrl: info.mods.ctrl,
+                alt: info.mods.alt,
+                cmd: false,
+                clicks: count,
+                button: button,
+                inputNs: info.inputNs,
+            },
+            capture: action,
+            trackLeave: false,
+            restoreCursor: false,
+        }
+    }
+
+    /// Handles `WM_CAPTURECHANGED`: releases any still-held buttons with synthetic `mouseUp` events at the last known
+    /// pointer position so drags never stick after Alt+Tab (R30). Emits nothing when capture was released normally.
+    public List<PlatformEvent> handleCaptureChanged(ref this, i64 inputNs = 0) uses alloc {
+        var events = List<PlatformEvent>()
+        captured = false
+        return events if held == 0
+        let remaining = held
+        held = 0
+        if (remaining & 1) != 0 {
+            events.append(PlatformEvent { kind: .mouseUp, x: lastX, y: lastY, clicks: leftClicks, button: 0, inputNs: inputNs })
+        }
+        if (remaining & 2) != 0 {
+            events.append(PlatformEvent { kind: .mouseUp, x: lastX, y: lastY, clicks: rightClicks, button: 1, inputNs: inputNs })
+        }
+        if (remaining & 4) != 0 {
+            events.append(PlatformEvent { kind: .mouseUp, x: lastX, y: lastY, clicks: middleClicks, button: 2, inputNs: inputNs })
+        }
+        return events
+    }
+
+    /// Handles `WM_XBUTTONUP`: fourth button (`XBUTTON1` = 1) gives `swipe` left (Back), fifth (`XBUTTON2` = 2) gives
+    /// `swipe` right (Forward) (R33).
+    public PlatformEvent? handleSideUp(ref this, i64 extraButton, at i64 px, to i64 py, by i64 scale96, for i64 inputNs = 0) {
+        let pt = PointerCoords.fromPixels(px, to: py, at: scale96)
+        lastX = pt.x
+        lastY = pt.y
+        return PlatformEvent { kind: .swipe, key: "left", x: pt.x, y: pt.y, inputNs: inputNs } if extraButton == winExtraBack
+        return PlatformEvent { kind: .swipe, key: "right", x: pt.x, y: pt.y, inputNs: inputNs } if extraButton == winExtraForward
+        return null
+    }
+
+    /// Handles `WM_MOUSEWHEEL` and `WM_MOUSEHWHEEL` (R33).
+    public PlatformEvent? handleScroll(ref this, WheelInput input, by WheelConfig config) {
+        return wheel.translate(input, by: config)
+    }
+
+    /// Updates the pointer shape, respecting `SPI_GETMOUSEVANISH` for `.hidden` (R32).
+    public bool setShape(ref this, PointerShape shape, as bool mouseVanish) {
+        return cursor.applyShape(shape, as: mouseVanish)
+    }
+}
+
+/// Parameters of one raw Win32 pointer message passed from a window procedure.
+public struct PointerMessage {
+    public i64 window = 0
+    public u32 message = 0
+    public u64 wParam = 0
+    public i64 lParam = 0
+    public i64 scale96 = 96
+    public f64 pageWidth = 0.0
+    public f64 pageHeight = 0.0
+}
+
+/// Reads Windows' double-click timing and spatial tolerances (`GetDoubleClickTime`, `SM_CXDOUBLECLK`, `SM_CYDOUBLECLK`).
+public ClickMetrics readClickMetrics() {
+    comptime if Target.os is .windows {
+        unsafe because "Win32 system metrics queries take no pointers and never fail fatally" {
+            let ms = i64(winGetDoubleClickTime())
+            let cx = i64(winGetSystemMetrics(winMetricDoubleClickWidth))
+            let cy = i64(winGetSystemMetrics(winMetricDoubleClickHeight))
+            return ClickMetrics {
+                maxTimeMs: ms > 0 ? ms : 500,
+                maxWidth: cx > 0 ? cx : 4,
+                maxHeight: cy > 0 ? cy : 4,
+            }
+        }
+    } else {
+        return ClickMetrics {}
+    }
+}
+
+/// Reads Windows' wheel scroll line/char counts (`SPI_GETWHEELSCROLLLINES`, `SPI_GETWHEELSCROLLCHARS`).
+public WheelConfig readWheelConfig(f64 pageWidth, to f64 pageHeight) {
+    comptime if Target.os is .windows {
+        var lines = [u32(winDefaultScrollLines)]
+        var chars = [u32(winDefaultScrollLines)]
+        unsafe because "lines and chars hold one u32 each, matching SystemParametersInfoW" {
+            let _ = winSystemParametersInfo(winSpiWheelScrollLines, 0, bitcast<c_void*>(lines.mutableSpan().pointer), 0)
+            let _ = winSystemParametersInfo(winSpiWheelScrollChars, 0, bitcast<c_void*>(chars.mutableSpan().pointer), 0)
+        }
+        return WheelConfig {
+            scrollLines: i64(lines[0]),
+            scrollUnits: i64(chars[0]),
+            pageHeight: pageHeight,
+            pageWidth: pageWidth,
+            preciseWindowMs: winPreciseWindowMs,
+        }
+    } else {
+        return WheelConfig { pageHeight: pageHeight, pageWidth: pageWidth }
+    }
+}
+
+/// Reads `SPI_GETMOUSEVANISH`: whether typing should hide the pointer until it next moves (R32).
+public bool readMouseVanish() {
+    comptime if Target.os is .windows {
+        var enabled = [i32(0)]
+        unsafe because "enabled holds one BOOL (i32) for SystemParametersInfoW" {
+            let ok = winSystemParametersInfo(winSpiMouseVanish, 0, bitcast<c_void*>(enabled.mutableSpan().pointer), 0)
+            return ok != 0 && enabled[0] != 0
+        }
+    } else {
+        return false
+    }
+}
+
+/// Reads whether Alt (`VK_MENU`) was held for the current queued message via `GetKeyState` (R25).
+public bool readAltDown() {
+    comptime if Target.os is .windows {
+        unsafe because "GetKeyState reads thread message key state" {
+            return i64(winGetKeyState(i32(winKeyAlt))) < 0
+        }
+    } else {
+        return false
+    }
+}
+
+/// Reads the current message's millisecond timestamp (`GetMessageTime`) and converts it to `PlatformClock.now()` ns (R27).
+public i64 readMessageInputNs() {
+    comptime if Target.os is .windows {
+        unsafe because "GetTickCount and GetMessageTime read integer timestamps" {
+            let tick = i64(winGetTickCount())
+            let msg = i64(winGetMessageTime())
+            return PointerCoords.inputStamp(PlatformClock.now(), at: tick, from: msg)
+        }
+    } else {
+        return 0
+    }
+}
+
+/// Reads the current Win32 message millisecond timestamp (`GetMessageTime`).
+public i64 readMessageTimeMs() {
+    comptime if Target.os is .windows {
+        unsafe because "GetMessageTime reads the thread's current message timestamp" {
+            return i64(winGetMessageTime())
+        }
+    } else {
+        return 0
+    }
+}
+
+/// Applies `SetCapture` or `ReleaseCapture` for a window handle (R30).
+public void applyCapture(i64 window, for CaptureAction action) {
+    comptime if Target.os is .windows {
+        return if window == 0 || action == .none
+        unsafe because "window is a live HWND owned by the thread" {
+            if action == .acquire {
+                let _ = winSetCapture(bitcast<c_void*>(window))
+            } else if action == .release {
+                let _ = winReleaseCapture()
+            }
+        }
+    } else {
+        let _ = window
+        let _ = action
+    }
+}
+
+/// Requests a one-shot `WM_MOUSELEAVE` notification via `TrackMouseEvent(TME_LEAVE)` (R31).
+public void requestMouseLeave(i64 window) {
+    comptime if Target.os is .windows {
+        return if window == 0
+        var track = [WinTrackMouse { size: 24, flags: winTrackLeave, window: window, hoverTime: 0 }]
+        unsafe because "track holds one 24-byte TRACKMOUSEEVENT matching WinUser.h on x64" {
+            let _ = winTrackMouseEvent(track.mutableSpan().pointer)
+        }
+    } else {
+        let _ = window
+    }
+}
+
+/// Applies a Win32 cursor resource identifier (`IDC_*`), or hides the cursor (`SetCursor(null)`) when 0 (R32).
+public void applyCursor(i64 resourceId) {
+    comptime if Target.os is .windows {
+        unsafe because "standard IDC_* cursors are shared system handles; null hides the cursor" {
+            if resourceId == 0 {
+                let _ = winSetCursor(null)
+            } else {
+                let loaded = winLoadCursor(null, bitcast<c_void*>(resourceId))
+                let _ = winSetCursor(loaded)
+            }
+        }
+    } else {
+        let _ = resourceId
+    }
+}
+
+/// Converts a wheel message's signed screen-pixel `lParam` into logical client points via `ScreenToClient` (R33).
+public PlatformPoint screenToClientLogical(i64 window, at i64 lParam, by i64 scale96) {
+    let sx = PointerCoords.lowSigned(lParam)
+    let sy = PointerCoords.highSigned(lParam)
+    comptime if Target.os is .windows {
+        if window != 0 {
+            var pt = [WinPointerPoint { x: i32(sx), y: i32(sy) }]
+            unsafe because "window is a live HWND and pt is a stack POINT" {
+                let _ = winScreenToClient(bitcast<c_void*>(window), pt.mutableSpan().pointer)
+            }
+            return PointerCoords.fromPixels(i64(pt[0].x), to: i64(pt[0].y), at: scale96)
+        }
+        return PointerCoords.fromPixels(sx, to: sy, at: scale96)
+    } else {
+        let _ = window
+        return PointerCoords.fromPixels(sx, to: sy, at: scale96)
+    }
+}
+
+/// Handles `WM_SETCURSOR`: over `HTCLIENT`, applies the window's active cursor and returns true (WndProc answers 1);
+/// outside the client area returns false so `DefWindowProcW` sets the frame cursor (R32).
+public bool handleSetCursor(ref PointerState state, for i64 lParam) {
+    return false if !CursorState.isClientHit(PointerCoords.lowWord(lParam))
+    applyCursor(state.cursor.activeResourceId())
+    return true
+}
+
+/// Sets the window's pointer shape from `IPlatformHost.setPointer` (R32).
+public void setWindowPointer(ref PointerState state, to PointerShape shape) {
+    if state.setShape(shape, as: readMouseVanish()) {
+        applyCursor(state.cursor.activeResourceId())
+    }
+}
+
+/// Outcome of translating one Win32 pointer or wheel message: emitted events plus deferred Win32 side effects so the
+/// caller can persist `PointerState` before calling `ReleaseCapture` (which synchronously sends `WM_CAPTURECHANGED`).
+public struct PointerDispatch {
+    public List<PlatformEvent> events
+    public CaptureAction capture = .none
+    public bool trackLeave = false
+    public bool restoreCursor = false
+}
+
+/// Translates one Win32 pointer or wheel message through `state`, returning events and deferred Win32 side effects.
+public PointerDispatch dispatchPointerStep(ref PointerState state, for PointerMessage message, bool isDriven = false) uses alloc {
+    var res = PointerDispatch { events: List<PlatformEvent>() }
+    let msg = message.message
+    let flags = i64(message.wParam & 0xFFFF)
+    let inputNs = readMessageInputNs()
+
+    if msg == winMsgMouseMove {
+        let px = PointerCoords.lowSigned(message.lParam)
+        let py = PointerCoords.highSigned(message.lParam)
+        let mods = PointerModifiers.fromFlags(flags, as: readAltDown())
+        let step = state.handleMove(px, to: py, at: message.scale96, by: mods, for: inputNs)
+        res.trackLeave = step.trackLeave && !isDriven && !state.hasActive()
+        res.restoreCursor = step.restoreCursor
+        if let ev = step.event {
+            res.events.append(ev)
+        }
+        return res
+    }
+
+    if msg == winMsgMouseLeave {
+        return res if isDriven || state.hasActive()
+        res.events.append(state.handleLeave(inputNs))
+        return res
+    }
+
+    if msg == winMsgCaptureChanged {
+        res.events = state.handleCaptureChanged(inputNs)
+        return res
+    }
+
+    if msg == winMsgLeftDown || msg == winMsgRightDown || msg == winMsgMiddleDown {
+        let button = msg == winMsgLeftDown ? 0 : (msg == winMsgRightDown ? 1 : 2)
+        let px = PointerCoords.lowSigned(message.lParam)
+        let py = PointerCoords.highSigned(message.lParam)
+        let info = PointerDownInfo {
+            mods: PointerModifiers.fromFlags(flags, as: readAltDown()),
+            timeMs: readMessageTimeMs(),
+            inputNs: inputNs,
+            metrics: readClickMetrics(),
+        }
+        let step = state.handleDown(button, at: px, to: py, by: message.scale96, for: info)
+        res.capture = step.capture
+        if let ev = step.event {
+            res.events.append(ev)
+        }
+        return res
+    }
+
+    if msg == winMsgLeftUp || msg == winMsgRightUp || msg == winMsgMiddleUp {
+        let button = msg == winMsgLeftUp ? 0 : (msg == winMsgRightUp ? 1 : 2)
+        let px = PointerCoords.lowSigned(message.lParam)
+        let py = PointerCoords.highSigned(message.lParam)
+        let info = PointerUpInfo {
+            mods: PointerModifiers.fromFlags(flags, as: readAltDown()),
+            inputNs: inputNs,
+        }
+        let step = state.handleUp(button, at: px, to: py, by: message.scale96, for: info)
+        res.capture = step.capture
+        if let ev = step.event {
+            res.events.append(ev)
+        }
+        return res
+    }
+
+    if msg == winMsgExtraUp {
+        let extra = PointerCoords.highWord(i64(message.wParam & 0xFFFFFFFF))
+        let px = PointerCoords.lowSigned(message.lParam)
+        let py = PointerCoords.highSigned(message.lParam)
+        if let ev = state.handleSideUp(extra, at: px, to: py, by: message.scale96, for: inputNs) {
+            res.events.append(ev)
+        }
+        return res
+    }
+
+    if msg == winMsgMouseWheel || msg == winMsgMouseHorizontalWheel {
+        let delta = PointerCoords.highSigned(i64(message.wParam & 0xFFFFFFFF))
+        let at = screenToClientLogical(message.window, at: message.lParam, by: message.scale96)
+        let input = WheelInput {
+            delta: delta,
+            horizontal: msg == winMsgMouseHorizontalWheel,
+            at: at,
+            mods: PointerModifiers.fromFlags(flags, as: readAltDown()),
+            timeMs: readMessageTimeMs(),
+            inputNs: inputNs,
+        }
+        let config = readWheelConfig(message.pageWidth, to: message.pageHeight)
+        if let ev = state.handleScroll(input, by: config) {
+            res.events.append(ev)
+        }
+        return res
+    }
+
+    return res
+}
+
+/// Dispatches one Win32 pointer or wheel message through `state`, executing capture, leave-tracking, and cursor side
+/// effects and returning all resulting `PlatformEvent`s (R29-R33).
+public List<PlatformEvent> dispatchPointerMessage(ref PointerState state, for PointerMessage message) uses alloc {
+    let res = dispatchPointerStep(ref state, for: message)
+    applyCapture(message.window, for: res.capture)
+    requestMouseLeave(message.window) if res.trackLeave
+    applyCursor(state.cursor.activeResourceId()) if res.restoreCursor
+    var List<PlatformEvent> events = []
+    for ev in res.events {
+        events.append(ev)
+    }
+    return move events
+}

@@ -1,0 +1,1217 @@
+// Spec 022 T11 (R54): Windows driven-window harness (`--ui-script`), off-screen placement (`LAWH_OFFSCREEN`),
+// display scale override (`LAWH_SCALE`), and `--driver` channel stubs.
+//
+// Pure parsing, Win32 message packing, keyboard-state synthesis, and single-event-in-flight scheduling live in plain
+// Bayān structs so every rule is testable on macOS and Linux (M) as well as Windows (S/U). Win32 externs and constants
+// stay self-contained inside `comptime if Target.os is .windows` with `driven`-prefixed names so this file merges
+// cleanly alongside `win32.byn`, `com.byn`, and `host.byn`.
+
+import kit.platform
+
+/// winuser.h extended window styles for `LAWH_OFFSCREEN` (R54).
+const u32 drivenExToolWindow = 0x00000080
+const u32 drivenExNoActivate = 0x08000000
+const i32 drivenSwShowNoActivate = 4
+
+/// winuser.h `SetWindowPos` flags.
+const u32 drivenSwpNoSize = 0x0001
+const u32 drivenSwpNoMove = 0x0002
+const u32 drivenSwpNoZOrder = 0x0004
+const u32 drivenSwpNoActivate = 0x0010
+
+/// winuser.h `GetWindowLongW` and `GetSystemMetrics` indices.
+const i32 drivenGwlStyle = -16
+const i32 drivenGwlExStyle = -20
+const i32 drivenSmXVirtual = 76
+const i32 drivenSmYVirtual = 77
+const i32 drivenSmCxVirtual = 78
+const i32 drivenSmCyVirtual = 79
+
+/// winuser.h window messages posted to our own window procedure on the pump (R54).
+const u32 drivenWmClose = 0x0010
+const u32 drivenWmKeyDown = 0x0100
+const u32 drivenWmKeyUp = 0x0101
+const u32 drivenWmChar = 0x0102
+const u32 drivenWmSysKeyDown = 0x0104
+const u32 drivenWmSysKeyUp = 0x0105
+const u32 drivenWmMouseMove = 0x0200
+const u32 drivenWmLButtonDown = 0x0201
+const u32 drivenWmLButtonUp = 0x0202
+const u32 drivenWmRButtonDown = 0x0204
+const u32 drivenWmRButtonUp = 0x0205
+const u32 drivenWmMButtonDown = 0x0207
+const u32 drivenWmMButtonUp = 0x0208
+const u32 drivenWmMouseWheel = 0x020A
+const u32 drivenWmMouseHWheel = 0x020E
+
+/// Private `WM_APP + 0x41` sentinel posted behind each scripted step so only one step is in flight at a time.
+/// `payload` carries ASCII `"lawi"` (1818326889), matching macOS `scriptMark`.
+const u32 drivenWmSentinel = 0x8041
+const i64 drivenSentinelMark = 1818326889
+
+/// winuser.h `MK_*` button and modifier masks in mouse and wheel `wParam`.
+const u64 drivenMkLButton = 0x0001
+const u64 drivenMkRButton = 0x0002
+const u64 drivenMkShift = 0x0004
+const u64 drivenMkControl = 0x0008
+const u64 drivenMkMButton = 0x0010
+
+/// winuser.h `WHEEL_DELTA` (120 units per notch) and default `pointsPerLine` (10 points).
+const f64 drivenWheelDelta = 120.0
+const f64 drivenPointsPerLine = 10.0
+
+/// winuser.h `MAPVK_VSC_TO_VK_EX` and winbase.h `ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED`.
+const u32 drivenMapScanToVirtualEx = 3
+const u32 drivenKeepAwakeFlags = 0x80000003
+
+/// Off-screen placement margin (20,000 pixels right of the virtual screen bounds).
+const f64 drivenOffscreenMargin = 20000.0
+
+comptime if Target.os is .windows {
+    /// windef.h `RECT`.
+    @cLayout
+    struct DrivenWinRect {
+        i32 left
+        i32 top
+        i32 right
+        i32 bottom
+    }
+
+    /// windef.h `POINT`.
+    @cLayout
+    struct DrivenWinPoint {
+        i32 x
+        i32 y
+    }
+
+    @link("user32")
+    extern c {
+        @cName("PostMessageW") i32 drivenPostMessage(c_void* window, u32 message, u64 word, i64 payload)
+        @cName("SetKeyboardState") i32 drivenSetKeyboardState(readonly u8* state)
+        @cName("SetWindowPos") i32 drivenSetWindowPos(c_void* window, c_void*? after, i32 x, i32 y, i32 width, i32 height, u32 flags)
+        @cName("AdjustWindowRectExForDpi") i32 drivenAdjustRectForDpi(DrivenWinRect* rect, u32 style, i32 hasMenu, u32 extended, u32 dpi)
+        @cName("GetWindowLongW") i32 drivenGetWindowLong(c_void* window, i32 index)
+        @cName("GetSystemMetrics") i32 drivenGetSystemMetrics(i32 index)
+        @cName("ShowWindow") i32 drivenShowWindow(c_void* window, i32 command)
+        @cName("DestroyWindow") i32 drivenDestroyWindow(c_void* window)
+        @cName("ClientToScreen") i32 drivenClientToScreen(c_void* window, DrivenWinPoint* point)
+        @cName("MapVirtualKeyW") u32 drivenMapVirtualKey(u32 code, u32 mapType)
+    }
+
+    @link("kernel32")
+    extern c {
+        @cName("GetEnvironmentVariableW") u32 drivenGetEnv(readonly u16* name, u16* buffer, u32 size)
+        @cName("SetEnvironmentVariableW") i32 drivenSetEnv(readonly u16* name, readonly u16* value)
+        @cName("SetThreadExecutionState") u32 drivenSetExecutionState(u32 flags)
+    }
+
+    List<u16> drivenWide(string text) uses alloc {
+        var units = List<u16>()
+        for u in text.utf16 {
+            units.append(u)
+        }
+        units.append(0)
+        return units
+    }
+
+    string? drivenReadEnv(string name) uses alloc {
+        let wideName = drivenWide(name)
+        var buf = List<u16>()
+        for _ in 0..256 {
+            buf.append(0)
+        }
+        unsafe because "wideName is NUL-terminated and buf holds 256 UTF-16 units" {
+            let count = drivenGetEnv(wideName.span.pointer, buf.mutableSpan().pointer, u32(256))
+            return null if count == 0 || count >= u32(256)
+            var bytes = List<u8>()
+            for i in 0..i64(count) {
+                let unit = buf[i]
+                if unit < 0x80 {
+                    bytes.append(u8(unit))
+                } else if unit < 0x800 {
+                    bytes.append(u8(0xC0 | (unit >> 6)))
+                    bytes.append(u8(0x80 | (unit & 0x3F)))
+                } else {
+                    bytes.append(u8(0xE0 | (unit >> 12)))
+                    bytes.append(u8(0x80 | ((unit >> 6) & 0x3F)))
+                    bytes.append(u8(0x80 | (unit & 0x3F)))
+                }
+            }
+            return Utf8.tryDecode(bytes.span)
+        }
+    }
+}
+
+/// What a parsed `--ui-script` event line asks the Windows driven harness to do.
+public enum DrivenStepKind {
+    quit
+    resize
+    focus
+    closeRequest
+    alertReply
+    fileChosen
+    wait
+    mouse
+    scroll
+    key
+    text
+    insert
+    press
+    synthetic
+    invalid
+}
+
+/// Which kind of scripted step is currently awaiting its sentinel on the pump.
+public enum DrivenPostedKind {
+    none
+    open
+    resize
+    key
+    mouse
+    scroll
+    close
+}
+
+/// The outcome of one `WindowsDriven.step` turn on the pump.
+public enum DrivenTurn {
+    /// Keep pumping: a message is waiting, a sentinel is in flight, or a `wait:` timer is active.
+    wait
+    /// One script step was scheduled (messages appended to outbox or reply queued); dispatch and continue.
+    acted
+    /// The script reached its end or `quit`: write the snapshot PNG (if any) and close the window.
+    done
+}
+
+/// One Win32 message queued by the driven harness for `PostMessageW`.
+public struct DrivenMessage {
+    public u32 message = 0
+    public u64 word = 0
+    public i64 payload = 0
+}
+
+/// Win32 virtual key, Set 1 scan code, extended-key bit, and modifiers for a key chord or raw `press:`.
+public struct DrivenKeySpec {
+    public u16 virtualKey = 0
+    public u16 scanCode = 0
+    public bool extended = false
+    public bool shift = false
+    public bool control = false
+    public bool alt = false
+    public bool command = false
+}
+
+/// One parsed line from `PlatformOptions.events` (`--ui-script`).
+public struct DrivenStep {
+    public DrivenStepKind kind = .invalid
+    public string raw = ""
+    public PlatformEvent event = PlatformEvent { kind: .quit }
+    public f64 width = 0.0
+    public f64 height = 0.0
+    public i64 waitMillis = 0
+    public bool focused = true
+    public i64 scanCode = 0
+    public bool shift = false
+    public bool control = false
+    public bool alt = false
+    public bool command = false
+    public string chord = ""
+    public string text = ""
+}
+
+/// Pure parsing and Win32 key/scan-code mapping for `--ui-script` lines.
+public struct DrivenScript {
+    /// Parses one normalized event line from `PlatformOptions.events` (the same lines macOS `appkit.byn` drives).
+    public static DrivenStep parseLine(string line) uses alloc {
+        let f = platform.platformFields(line)
+        return DrivenStep { kind: .invalid, raw: line } if f.length == 0
+        if f.length == 1 && f[0] == "quit" {
+            return DrivenStep { kind: .quit, raw: line }
+        }
+        if f.length == 3 && f[0] == "resize" {
+            var fw = -1.0
+            if let n = i64.tryParse(f[1]) {
+                fw = f64(n)
+            } else if let r = f64.tryParse(f[1]) {
+                fw = r
+            }
+            var fh = -1.0
+            if let n = i64.tryParse(f[2]) {
+                fh = f64(n)
+            } else if let r = f64.tryParse(f[2]) {
+                fh = r
+            }
+            return DrivenStep { kind: .invalid, raw: line } if fw <= 0.0 || fh <= 0.0
+            return DrivenStep { kind: .resize, raw: line, width: fw, height: fh }
+        }
+        if f.length == 2 && f[0] == "focus" && (f[1] == "in" || f[1] == "out") {
+            return DrivenStep { kind: .focus, raw: line, focused: f[1] == "in" }
+        }
+        if f.length == 1 && f[0] == "close-request" {
+            return DrivenStep { kind: .closeRequest, raw: line }
+        }
+        if f.length == 2 && f[0] == "wait" {
+            let ms = i64.tryParse(f[1]) ?? -1
+            return DrivenStep { kind: .invalid, raw: line } if ms < 0
+            return DrivenStep { kind: .wait, raw: line, waitMillis: ms }
+        }
+        if f.length >= 1 && f[0] == "alert-reply" {
+            let e = platform.platformEvent(line) ?? return DrivenStep { kind: .invalid, raw: line }
+            return DrivenStep { kind: .alertReply, raw: line, event: e }
+        }
+        if f.length >= 1 && f[0] == "file-chosen" {
+            let e = platform.platformEvent(line) ?? return DrivenStep { kind: .invalid, raw: line }
+            return DrivenStep { kind: .fileChosen, raw: line, event: e }
+        }
+        if f.length == 2 && f[0] == "insert" {
+            return DrivenStep { kind: .invalid, raw: line } if !DrivenScript.validHex(f[1])
+            let decoded = platform.platformHexText(f[1])
+            return DrivenStep { kind: .insert, raw: line, text: decoded }
+        }
+        if f.length >= 2 && f[0] == "press" {
+            let scan = i64.tryParse(f[1]) ?? -1
+            return DrivenStep { kind: .invalid, raw: line } if scan < 0 || scan > 0x1FF
+            var shift = false
+            var control = false
+            var alt = false
+            for i in 2..f.length {
+                if f[i] == "shift" {
+                    shift = true
+                } else if f[i] == "control" || f[i] == "ctrl" {
+                    control = true
+                } else if f[i] == "option" || f[i] == "alt" {
+                    alt = true
+                } else {
+                    return DrivenStep { kind: .invalid, raw: line }
+                }
+            }
+            return DrivenStep {
+                kind: .press,
+                raw: line,
+                scanCode: scan,
+                shift: shift,
+                control: control,
+                alt: alt,
+            }
+        }
+        if f.length >= 4 && f[0] == "mouse" {
+            let e = platform.platformEvent(line) ?? return DrivenStep { kind: .invalid, raw: line }
+            return DrivenStep {
+                kind: .mouse,
+                raw: line,
+                event: e,
+                shift: e.shift,
+                control: e.ctrl,
+                alt: e.alt,
+                command: e.cmd,
+            }
+        }
+        if f.length >= 6 && f[0] == "scroll" {
+            let e = platform.platformEvent(line) ?? return DrivenStep { kind: .invalid, raw: line }
+            return DrivenStep {
+                kind: .scroll,
+                raw: line,
+                event: e,
+                shift: e.shift,
+                control: e.ctrl,
+                alt: e.alt,
+                command: e.cmd,
+            }
+        }
+        if f.length == 2 && f[0] == "key" {
+            let spec = DrivenScript.keyForChord(f[1]) ?? return DrivenStep { kind: .invalid, raw: line }
+            return DrivenStep {
+                kind: .key,
+                raw: line,
+                chord: f[1],
+                scanCode: i64(spec.scanCode),
+                shift: spec.shift,
+                control: spec.control,
+                alt: spec.alt,
+                command: spec.command,
+            }
+        }
+        if f.length == 4 && f[0] == "text" && f[2] == "key" {
+            return DrivenStep { kind: .invalid, raw: line } if !DrivenScript.validHex(f[1])
+            let spec = DrivenScript.keyForChord(f[3]) ?? return DrivenStep { kind: .invalid, raw: line }
+            return DrivenStep {
+                kind: .key,
+                raw: line,
+                chord: f[3],
+                text: platform.platformHexText(f[1]),
+                scanCode: i64(spec.scanCode),
+                shift: spec.shift,
+                control: spec.control,
+                alt: spec.alt,
+                command: spec.command,
+            }
+        }
+        if f.length == 2 && f[0] == "text" {
+            return DrivenStep { kind: .invalid, raw: line } if !DrivenScript.validHex(f[1])
+            return DrivenStep { kind: .text, raw: line, text: platform.platformHexText(f[1]) }
+        }
+        if let e = platform.platformEvent(line) {
+            return DrivenStep { kind: .synthetic, raw: line, event: e }
+        }
+        return DrivenStep { kind: .invalid, raw: line }
+    }
+
+    /// Maps a Lawh key chord (`[ctrl-][alt-][shift-][cmd-]<name>`) to its Win32 virtual key, Set 1 scan code,
+    /// extended bit, and modifier flags; null when unknown.
+    public static DrivenKeySpec? keyForChord(string chord) uses alloc {
+        return null if chord == ""
+        var rest = chord
+        var shift = false
+        var control = false
+        var alt = false
+        var command = false
+        var parsing = true
+        while parsing {
+            if rest.startsWith("ctrl-") {
+                control = true
+                rest = rest[5..]
+            } else if rest.startsWith("alt-") {
+                alt = true
+                rest = rest[4..]
+            } else if rest.startsWith("shift-") {
+                shift = true
+                rest = rest[6..]
+            } else if rest.startsWith("cmd-") {
+                command = true
+                rest = rest[4..]
+            } else {
+                parsing = false
+            }
+        }
+        var spec = DrivenScript.baseKey(rest) ?? return null
+        spec.shift = shift
+        spec.control = control
+        spec.alt = alt
+        spec.command = command
+        return spec
+    }
+
+    /// Maps a Set 1 hardware scan code (with `0x100` for extended keys, R26) to its US Win32 virtual key code.
+    public static u16 virtualKeyForScan(i64 scan) {
+        let extended = (scan & 0x100) != 0
+        let low = u16(scan & 0xFF)
+        if extended {
+            return 0x25 if low == 0x4B
+            return 0x27 if low == 0x4D
+            return 0x26 if low == 0x48
+            return 0x28 if low == 0x50
+            return 0x24 if low == 0x47
+            return 0x23 if low == 0x4F
+            return 0x21 if low == 0x49
+            return 0x22 if low == 0x51
+            return 0x2D if low == 0x52
+            return 0x2E if low == 0x53
+            return 0x5D if low == 0x5D
+            return 0x6F if low == 0x35
+            return 0x0D if low == 0x1C
+            return 0
+        }
+        return 0x1B if low == 0x01
+        return 0x31 if low == 0x02
+        return 0x32 if low == 0x03
+        return 0x33 if low == 0x04
+        return 0x34 if low == 0x05
+        return 0x35 if low == 0x06
+        return 0x36 if low == 0x07
+        return 0x37 if low == 0x08
+        return 0x38 if low == 0x09
+        return 0x39 if low == 0x0A
+        return 0x30 if low == 0x0B
+        return 0xBD if low == 0x0C
+        return 0xBB if low == 0x0D
+        return 0x08 if low == 0x0E
+        return 0x09 if low == 0x0F
+        return 0x51 if low == 0x10
+        return 0x57 if low == 0x11
+        return 0x45 if low == 0x12
+        return 0x52 if low == 0x13
+        return 0x54 if low == 0x14
+        return 0x59 if low == 0x15
+        return 0x55 if low == 0x16
+        return 0x49 if low == 0x17
+        return 0x4F if low == 0x18
+        return 0x50 if low == 0x19
+        return 0xDB if low == 0x1A
+        return 0xDD if low == 0x1B
+        return 0x0D if low == 0x1C
+        return 0x41 if low == 0x1E
+        return 0x53 if low == 0x1F
+        return 0x44 if low == 0x20
+        return 0x46 if low == 0x21
+        return 0x47 if low == 0x22
+        return 0x48 if low == 0x23
+        return 0x4A if low == 0x24
+        return 0x4B if low == 0x25
+        return 0x4C if low == 0x26
+        return 0xBA if low == 0x27
+        return 0xDE if low == 0x28
+        return 0xC0 if low == 0x29
+        return 0xDC if low == 0x2B
+        return 0x5A if low == 0x2C
+        return 0x58 if low == 0x2D
+        return 0x43 if low == 0x2E
+        return 0x56 if low == 0x2F
+        return 0x42 if low == 0x30
+        return 0x4E if low == 0x31
+        return 0x4D if low == 0x32
+        return 0xBC if low == 0x33
+        return 0xBE if low == 0x34
+        return 0xBF if low == 0x35
+        return 0x6A if low == 0x37
+        return 0x20 if low == 0x39
+        return 0x70 if low == 0x3B
+        return 0x71 if low == 0x3C
+        return 0x72 if low == 0x3D
+        return 0x73 if low == 0x3E
+        return 0x74 if low == 0x3F
+        return 0x75 if low == 0x40
+        return 0x76 if low == 0x41
+        return 0x77 if low == 0x42
+        return 0x78 if low == 0x43
+        return 0x79 if low == 0x44
+        return 0x67 if low == 0x47
+        return 0x68 if low == 0x48
+        return 0x69 if low == 0x49
+        return 0x6D if low == 0x4A
+        return 0x64 if low == 0x4B
+        return 0x65 if low == 0x4C
+        return 0x66 if low == 0x4D
+        return 0x6B if low == 0x4E
+        return 0x61 if low == 0x4F
+        return 0x62 if low == 0x50
+        return 0x63 if low == 0x51
+        return 0x60 if low == 0x52
+        return 0x6E if low == 0x53
+        return 0x7A if low == 0x57
+        return 0x7B if low == 0x58
+        return 0
+    }
+
+    static DrivenKeySpec? baseKey(string name) {
+        return DrivenKeySpec { virtualKey: 0x25, scanCode: 0x4B, extended: true } if name == "left"
+        return DrivenKeySpec { virtualKey: 0x27, scanCode: 0x4D, extended: true } if name == "right"
+        return DrivenKeySpec { virtualKey: 0x26, scanCode: 0x48, extended: true } if name == "up"
+        return DrivenKeySpec { virtualKey: 0x28, scanCode: 0x50, extended: true } if name == "down"
+        return DrivenKeySpec { virtualKey: 0x24, scanCode: 0x47, extended: true } if name == "home"
+        return DrivenKeySpec { virtualKey: 0x23, scanCode: 0x4F, extended: true } if name == "end"
+        return DrivenKeySpec { virtualKey: 0x21, scanCode: 0x49, extended: true } if name == "pageup"
+        return DrivenKeySpec { virtualKey: 0x22, scanCode: 0x51, extended: true } if name == "pagedown"
+        return DrivenKeySpec { virtualKey: 0x2D, scanCode: 0x52, extended: true } if name == "insert"
+        return DrivenKeySpec { virtualKey: 0x2E, scanCode: 0x53, extended: true } if name == "delete"
+        return DrivenKeySpec { virtualKey: 0x5D, scanCode: 0x5D, extended: true } if name == "menu"
+        return DrivenKeySpec { virtualKey: 0x08, scanCode: 0x0E } if name == "backspace"
+        return DrivenKeySpec { virtualKey: 0x09, scanCode: 0x0F } if name == "tab"
+        return DrivenKeySpec { virtualKey: 0x0D, scanCode: 0x1C } if name == "return"
+        return DrivenKeySpec { virtualKey: 0x1B, scanCode: 0x01 } if name == "escape"
+        return DrivenKeySpec { virtualKey: 0x20, scanCode: 0x39 } if name == "space"
+        return DrivenKeySpec { virtualKey: 0x70, scanCode: 0x3B } if name == "f1"
+        return DrivenKeySpec { virtualKey: 0x71, scanCode: 0x3C } if name == "f2"
+        return DrivenKeySpec { virtualKey: 0x72, scanCode: 0x3D } if name == "f3"
+        return DrivenKeySpec { virtualKey: 0x73, scanCode: 0x3E } if name == "f4"
+        return DrivenKeySpec { virtualKey: 0x74, scanCode: 0x3F } if name == "f5"
+        return DrivenKeySpec { virtualKey: 0x75, scanCode: 0x40 } if name == "f6"
+        return DrivenKeySpec { virtualKey: 0x76, scanCode: 0x41 } if name == "f7"
+        return DrivenKeySpec { virtualKey: 0x77, scanCode: 0x42 } if name == "f8"
+        return DrivenKeySpec { virtualKey: 0x78, scanCode: 0x43 } if name == "f9"
+        return DrivenKeySpec { virtualKey: 0x79, scanCode: 0x44 } if name == "f10"
+        return DrivenKeySpec { virtualKey: 0x7A, scanCode: 0x57 } if name == "f11"
+        return DrivenKeySpec { virtualKey: 0x7B, scanCode: 0x58 } if name == "f12"
+        return DrivenKeySpec { virtualKey: 0x60, scanCode: 0x52 } if name == "kp-0"
+        return DrivenKeySpec { virtualKey: 0x61, scanCode: 0x4F } if name == "kp-1"
+        return DrivenKeySpec { virtualKey: 0x62, scanCode: 0x50 } if name == "kp-2"
+        return DrivenKeySpec { virtualKey: 0x63, scanCode: 0x51 } if name == "kp-3"
+        return DrivenKeySpec { virtualKey: 0x64, scanCode: 0x4B } if name == "kp-4"
+        return DrivenKeySpec { virtualKey: 0x65, scanCode: 0x4C } if name == "kp-5"
+        return DrivenKeySpec { virtualKey: 0x66, scanCode: 0x4D } if name == "kp-6"
+        return DrivenKeySpec { virtualKey: 0x67, scanCode: 0x47 } if name == "kp-7"
+        return DrivenKeySpec { virtualKey: 0x68, scanCode: 0x48 } if name == "kp-8"
+        return DrivenKeySpec { virtualKey: 0x69, scanCode: 0x49 } if name == "kp-9"
+        return DrivenKeySpec { virtualKey: 0x6E, scanCode: 0x53 } if name == "kp-dot"
+        return DrivenKeySpec { virtualKey: 0x6B, scanCode: 0x4E } if name == "kp-plus"
+        return DrivenKeySpec { virtualKey: 0x6D, scanCode: 0x4A } if name == "kp-minus"
+        return DrivenKeySpec { virtualKey: 0x6A, scanCode: 0x37 } if name == "kp-star"
+        return DrivenKeySpec { virtualKey: 0x6F, scanCode: 0x35, extended: true } if name == "kp-slash"
+        return DrivenKeySpec { virtualKey: 0x0D, scanCode: 0x1C, extended: true } if name == "kp-enter"
+        return DrivenKeySpec { virtualKey: 0xBB, scanCode: 0x0D } if name == "kp-equals"
+        return DrivenKeySpec { virtualKey: 0x0C, scanCode: 0x4C } if name == "kp-clear"
+        return DrivenScript.asciiKey(name)
+    }
+
+    static DrivenKeySpec? asciiKey(string name) {
+        let b = name.bytes
+        return null if b.length != 1
+        let ch = b[0]
+        return DrivenKeySpec { virtualKey: 0x41, scanCode: 0x1E } if ch == 97 || ch == 65
+        return DrivenKeySpec { virtualKey: 0x42, scanCode: 0x30 } if ch == 98 || ch == 66
+        return DrivenKeySpec { virtualKey: 0x43, scanCode: 0x2E } if ch == 99 || ch == 67
+        return DrivenKeySpec { virtualKey: 0x44, scanCode: 0x20 } if ch == 100 || ch == 68
+        return DrivenKeySpec { virtualKey: 0x45, scanCode: 0x12 } if ch == 101 || ch == 69
+        return DrivenKeySpec { virtualKey: 0x46, scanCode: 0x21 } if ch == 102 || ch == 70
+        return DrivenKeySpec { virtualKey: 0x47, scanCode: 0x22 } if ch == 103 || ch == 71
+        return DrivenKeySpec { virtualKey: 0x48, scanCode: 0x23 } if ch == 104 || ch == 72
+        return DrivenKeySpec { virtualKey: 0x49, scanCode: 0x17 } if ch == 105 || ch == 73
+        return DrivenKeySpec { virtualKey: 0x4A, scanCode: 0x24 } if ch == 106 || ch == 74
+        return DrivenKeySpec { virtualKey: 0x4B, scanCode: 0x25 } if ch == 107 || ch == 75
+        return DrivenKeySpec { virtualKey: 0x4C, scanCode: 0x26 } if ch == 108 || ch == 76
+        return DrivenKeySpec { virtualKey: 0x4D, scanCode: 0x32 } if ch == 109 || ch == 77
+        return DrivenKeySpec { virtualKey: 0x4E, scanCode: 0x31 } if ch == 110 || ch == 78
+        return DrivenKeySpec { virtualKey: 0x4F, scanCode: 0x18 } if ch == 111 || ch == 79
+        return DrivenKeySpec { virtualKey: 0x50, scanCode: 0x19 } if ch == 112 || ch == 80
+        return DrivenKeySpec { virtualKey: 0x51, scanCode: 0x10 } if ch == 113 || ch == 81
+        return DrivenKeySpec { virtualKey: 0x52, scanCode: 0x13 } if ch == 114 || ch == 82
+        return DrivenKeySpec { virtualKey: 0x53, scanCode: 0x1F } if ch == 115 || ch == 83
+        return DrivenKeySpec { virtualKey: 0x54, scanCode: 0x14 } if ch == 116 || ch == 84
+        return DrivenKeySpec { virtualKey: 0x55, scanCode: 0x16 } if ch == 117 || ch == 85
+        return DrivenKeySpec { virtualKey: 0x56, scanCode: 0x2F } if ch == 118 || ch == 86
+        return DrivenKeySpec { virtualKey: 0x57, scanCode: 0x11 } if ch == 119 || ch == 87
+        return DrivenKeySpec { virtualKey: 0x58, scanCode: 0x2D } if ch == 120 || ch == 88
+        return DrivenKeySpec { virtualKey: 0x59, scanCode: 0x15 } if ch == 121 || ch == 89
+        return DrivenKeySpec { virtualKey: 0x5A, scanCode: 0x2C } if ch == 122 || ch == 90
+        return DrivenKeySpec { virtualKey: 0x30, scanCode: 0x0B } if ch == 48
+        return DrivenKeySpec { virtualKey: 0x31, scanCode: 0x02 } if ch == 49
+        return DrivenKeySpec { virtualKey: 0x32, scanCode: 0x03 } if ch == 50
+        return DrivenKeySpec { virtualKey: 0x33, scanCode: 0x04 } if ch == 51
+        return DrivenKeySpec { virtualKey: 0x34, scanCode: 0x05 } if ch == 52
+        return DrivenKeySpec { virtualKey: 0x35, scanCode: 0x06 } if ch == 53
+        return DrivenKeySpec { virtualKey: 0x36, scanCode: 0x07 } if ch == 54
+        return DrivenKeySpec { virtualKey: 0x37, scanCode: 0x08 } if ch == 55
+        return DrivenKeySpec { virtualKey: 0x38, scanCode: 0x09 } if ch == 56
+        return DrivenKeySpec { virtualKey: 0x39, scanCode: 0x0A } if ch == 57
+        return DrivenKeySpec { virtualKey: 0xBD, scanCode: 0x0C } if ch == 45
+        return DrivenKeySpec { virtualKey: 0xBB, scanCode: 0x0D } if ch == 61
+        return DrivenKeySpec { virtualKey: 0xDB, scanCode: 0x1A } if ch == 91
+        return DrivenKeySpec { virtualKey: 0xDD, scanCode: 0x1B } if ch == 93
+        return DrivenKeySpec { virtualKey: 0xDC, scanCode: 0x2B } if ch == 92
+        return DrivenKeySpec { virtualKey: 0xBA, scanCode: 0x27 } if ch == 59
+        return DrivenKeySpec { virtualKey: 0xDE, scanCode: 0x28 } if ch == 39
+        return DrivenKeySpec { virtualKey: 0xC0, scanCode: 0x29 } if ch == 96
+        return DrivenKeySpec { virtualKey: 0xBC, scanCode: 0x33 } if ch == 44
+        return DrivenKeySpec { virtualKey: 0xBE, scanCode: 0x34 } if ch == 46
+        return DrivenKeySpec { virtualKey: 0xBF, scanCode: 0x35 } if ch == 47
+        return null
+    }
+
+    static bool validHex(string hex) {
+        let b = hex.bytes
+        return false if b.length == 0 || b.length % 2 != 0
+        for c in b {
+            let digit = c >= 48 && c <= 57
+            let lower = c >= 97 && c <= 102
+            let upper = c >= 65 && c <= 70
+            return false if !digit && !lower && !upper
+        }
+        return true
+    }
+}
+
+/// Driven-window state machine and Win32 message scheduler for `--ui-script` (spec 022 R54).
+public struct WindowsDriven {
+    public bool active = false
+    public string png = ""
+    public List<string> script
+    public i64 index = 0
+    public i64 seq = 0
+    public i64 posted = 0
+    public DrivenPostedKind postedKind = .none
+    public i64 postedLine = -1
+    public bool delivered = false
+    public string rejected = ""
+    public bool openSettled = false
+    public f64 openUntil = 0.0
+    public PlatformRect openFrame = PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    public f64 openScale = 1.0
+    public f64 askedWidth = 0.0
+    public f64 askedHeight = 0.0
+    public f64 toldWidth = 0.0
+    public f64 toldHeight = 0.0
+    public f64 resizeUntil = 0.0
+    public f64 waitUntil = 0.0
+    public bool unkeyed = false
+    public bool finished = false
+    public bool snapshotPending = false
+    public bool pendingResize = false
+    public bool keyStateDirty = false
+    public i64 heldButtons = 0
+    public i64 pendingClicks = 1
+    public i64 scrollLines = 3
+    public bool scrollPrecise = false
+    public List<PlatformEvent> replies
+    i64 replyHead = 0
+    public List<DrivenMessage> outbox
+    i64 outboxHead = 0
+    public List<u8> keyStates
+
+    /// Inactive harness for plain windows and headless snapshots.
+    public static WindowsDriven off() uses alloc {
+        return WindowsDriven {
+            active: false,
+            script: List<string>(),
+            replies: List<PlatformEvent>(),
+            outbox: List<DrivenMessage>(),
+            keyStates: WindowsDriven.keyboardState(),
+        }
+    }
+
+    /// Active harness driven by `script` lines (from `PlatformOptions.events`), writing the last frame to `png` when
+    /// non-empty.
+    public static WindowsDriven make(move List<string> script, to string png, at f64 width, by f64 height) uses alloc {
+        return WindowsDriven {
+            active: true,
+            png: png,
+            script: move script,
+            askedWidth: width,
+            askedHeight: height,
+            toldWidth: width,
+            toldHeight: height,
+            replies: List<PlatformEvent>(),
+            outbox: List<DrivenMessage>(),
+            keyStates: WindowsDriven.keyboardState(),
+        }
+    }
+
+    /// Extended window style for `LAWH_OFFSCREEN` (R54): `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`.
+    public static u32 offscreenStyle(u32 extended) => extended | drivenExNoActivate | drivenExToolWindow
+
+    /// Origin for `LAWH_OFFSCREEN` (R54): 20,000 pixels right of the virtual screen, top aligned with it.
+    public static PlatformPoint offscreenOrigin(PlatformRect virtualScreen) {
+        return PlatformPoint { x: virtualScreen.x + virtualScreen.w + drivenOffscreenMargin, y: virtualScreen.y }
+    }
+
+    /// Parses `LAWH_SCALE` (R54): a positive finite scale in `[0.5, 4.0]`, e.g. `"1"`, `"1.25"`, `"1.5"`, `"2"`.
+    public static f64? parseScale(string text) {
+        return null if text == ""
+        let parsed = f64.tryParse(text) ?? return null
+        return null if parsed < 0.5 || parsed > 4.0
+        return parsed
+    }
+
+    /// Windows DPI for `scale` (`1.0 -> 96`, `1.25 -> 120`, `1.5 -> 144`, `2.0 -> 192`).
+    public static i64 dpiForScale(f64 scale) => i64(scale * 96.0 + 0.5)
+
+    /// Scale factor for Windows DPI `dpi` (`96 -> 1.0`, `120 -> 1.25`).
+    public static f64 scaleForDpi(i64 dpi) => f64(dpi) / 96.0
+
+    /// Host method stub (spec 022 table, R54): `--driver` channel is not supported on Windows in 0.7.
+    public static bool channelOn() => false
+
+    /// Host method stub (spec 022 table, R54): no channel on Windows.
+    public static void writeLine(string line) {}
+
+    /// Host method stub (spec 022 table, R54): no channel on Windows.
+    public static void answer(string line) {}
+
+    /// Wire error returned if `--driver` is requested on Windows (R54).
+    public static string channelError() uses alloc => DriverChannel.err("not on Windows")
+
+    /// `WM_APP + 0x41` sentinel message id and `"lawi"` marker.
+    public static u32 sentinelMessage() => drivenWmSentinel
+    public static i64 sentinelMark() => drivenSentinelMark
+    public static bool isSentinel(u32 message, by i64 payload) => message == drivenWmSentinel && payload == drivenSentinelMark
+
+    /// Packs signed 16-bit `(x, y)` into Win32 `LPARAM` (`MAKELPARAM`).
+    public static i64 packPoint(i32 x, by i32 y) {
+        let low = i64(x) & 0xFFFF
+        let high = (i64(y) & 0xFFFF) << 16
+        return low | high
+    }
+
+    /// Sign-extends low 16 bits of `payload` (`GET_X_LPARAM`).
+    public static i32 unpackX(i64 payload) {
+        let raw = u32(u64(payload) & 0xFFFF)
+        return raw >= 0x8000 ? i32(raw) - 65536 : i32(raw)
+    }
+
+    /// Sign-extends bits 16..31 of `payload` (`GET_Y_LPARAM`).
+    public static i32 unpackY(i64 payload) {
+        let raw = u32((u64(payload) >> 16) & 0xFFFF)
+        return raw >= 0x8000 ? i32(raw) - 65536 : i32(raw)
+    }
+
+    /// Packs `WM_KEYDOWN` / `WM_KEYUP` `lParam` (repeat count 1, scan code in bits 16..23, extended bit 24).
+    public static i64 packKeyPayload(u16 scanCode, bool extended = false, bool release = false) {
+        var u64 bits = 1
+        bits |= (u64(scanCode & 0xFF) << 16)
+        bits |= (u64(1) << 24) if extended
+        if release {
+            bits |= (u64(1) << 30) | (u64(1) << 31)
+        }
+        return i64(bits)
+    }
+
+    /// Packs wheel delta (high 16 bits, signed) and `MK_*` flags (low 16 bits) into `WM_MOUSEWHEEL` `wParam`.
+    public static u64 packWheelWord(i32 delta, by u64 flags) {
+        let high = u64(i64(delta) & 0xFFFF) << 16
+        return (flags & 0xFFFF) | high
+    }
+
+    /// Converts point scroll delta to Win32 wheel units (R33: `dy = delta / 120 * scrollLines * 10`; horizontal sign
+    /// reversed on Windows).
+    public static i32 wheelDelta(f64 points, by i64 scrollLines = 3, bool horizontal = false) {
+        let lines = scrollLines > 0 ? scrollLines : i64(3)
+        let raw = points * drivenWheelDelta / (f64(lines) * drivenPointsPerLine)
+        let signed = horizontal ? -raw : raw
+        return signed >= 0.0 ? i32(signed + 0.5) : i32(signed - 0.5)
+    }
+
+    /// Builds a 256-byte keyboard state table for `SetKeyboardState` so `GetKeyState` and `TranslateMessage` see the
+    /// scripted modifiers (R54).
+    public static List<u8> keyboardState(bool shift = false, bool control = false, bool alt = false, bool command = false) uses alloc {
+        var state = List<u8>()
+        for _ in 0..256 {
+            state.append(0)
+        }
+        if shift {
+            state[0x10] = 0x80
+            state[0xA0] = 0x80
+        }
+        if control {
+            state[0x11] = 0x80
+            state[0xA2] = 0x80
+        }
+        if alt {
+            state[0x12] = 0x80
+            state[0xA4] = 0x80
+        }
+        if command {
+            state[0x5B] = 0x80
+        }
+        return state
+    }
+
+    /// Whether a driven window holds back a content-size change until the in-flight non-resize step settles.
+    public bool holdsSize(bool queued) => Native.holdsSize(driven: active, for: posted, as: postedKind == .resize, by: queued)
+
+    /// Number of queued synthetic replies waiting to be read by the host.
+    public i64 replyCount() => replies.length - replyHead
+
+    /// Number of Win32 messages waiting in `outbox` to be posted to the window procedure.
+    public i64 outboxCount() => outbox.length - outboxHead
+
+    /// Remaining script lines not yet scheduled.
+    public i64 remainingSteps() => script.length - index
+
+    /// Marks the currently in-flight scripted event as delivered to the program.
+    public void noteDelivered(ref this) {
+        delivered = true
+    }
+
+    /// Records why the window procedure rejected the currently in-flight scripted event.
+    public void noteRejected(ref this, string reason) {
+        rejected = reason
+    }
+
+    /// Records the latest logical content size told to the program via a `resize` event.
+    public void noteSize(ref this, f64 width, by f64 height) {
+        toldWidth = width
+        toldHeight = height
+    }
+
+    /// Clears `snapshotPending` once the host has written `png`.
+    public void markSnapshotSaved(ref this) {
+        snapshotPending = false
+    }
+
+    /// Pops the oldest synthetic reply event (`focus`, `alert-reply`, `file-chosen`, etc.) in FIFO order.
+    public PlatformEvent? takeReply(ref this) {
+        return null if replyHead >= replies.length
+        let e = replies[replyHead]
+        replyHead += 1
+        if replyHead >= replies.length {
+            replies.clear()
+            replyHead = 0
+        }
+        return e
+    }
+
+    /// Pops the oldest queued Win32 message in FIFO order.
+    public DrivenMessage? takeMessage(ref this) {
+        return null if outboxHead >= outbox.length
+        let m = outbox[outboxHead]
+        outboxHead += 1
+        if outboxHead >= outbox.length {
+            outbox.clear()
+            outboxHead = 0
+        }
+        return m
+    }
+
+    /// Advances the driven window by at most one script step when the pump is idle.
+    public DrivenTurn step(
+        ref this,
+        at f64 now,
+        for PlatformRect frame,
+        as PlatformPoint content,
+        by f64 scale,
+        bool hasPending = false,
+        bool putOff = false,
+        bool wakePending = false
+    ) uses alloc {
+        return .wait if !active
+        return .done if finished
+        return .wait if hasPending
+        return .wait if posted != 0
+        return .wait if now < waitUntil
+        if index == 0 && !openSettled && script.length > 0 && script[0] != "quit" {
+            openFrame = frame
+            openScale = scale
+            openUntil = now + 2.0
+            seq += 1
+            beginPosted(.open, at: -1)
+            return .acted
+        }
+        return .wait if wakePending && putOff && (index >= script.length || script[index] == "quit")
+        if index >= script.length || script[index] == "quit" {
+            finished = true
+            snapshotPending = png != ""
+            index = script.length
+            return .done
+        }
+        let lineIndex = index
+        let line = script[index]
+        index += 1
+        seq += 1
+        let parsed = DrivenScript.parseLine(line)
+        return schedule(parsed, at: lineIndex, for: now, by: scale)
+    }
+
+    /// Handles a returning sentinel message (`WM_APP + 0x41`). Returns `""` on success, or an error string when a
+    /// posted event was lost before delivery (never silently skipped).
+    public string settle(
+        ref this,
+        i64 sentinel,
+        at f64 now,
+        for PlatformRect frame,
+        as PlatformPoint content,
+        by f64 scale
+    ) uses alloc {
+        return "" if sentinel != posted || posted == 0
+        if postedKind == .open {
+            let sameFrame = frame.x == openFrame.x && frame.y == openFrame.y && frame.w == openFrame.w && frame.h == openFrame.h
+            let settled = content.x == askedWidth && content.y == askedHeight && sameFrame && scale == openScale
+            if !settled && now < openUntil {
+                openFrame = frame
+                openScale = scale
+                beginPosted(.open, at: -1)
+                return ""
+            }
+            openSettled = true
+            posted = 0
+            postedKind = .none
+            return ""
+        }
+        if postedKind == .resize {
+            let asked = PlatformPoint { x: askedWidth, y: askedHeight }
+            let settled = Native.sizeSettled(asked, at: content, by: PlatformPoint { x: toldWidth, y: toldHeight })
+            if !settled && now < resizeUntil {
+                beginPosted(.resize, at: postedLine)
+                return ""
+            }
+            posted = 0
+            postedKind = .none
+            return ""
+        }
+        if !delivered {
+            let why = rejected == "" ? "window procedure did not deliver the event" : rejected
+            let label = postedLine >= 0 && postedLine < script.length ? script[postedLine] : ""
+            posted = 0
+            postedKind = .none
+            return $"kit.platform.windows: driven window lost script line {postedLine + 1}, `{label}`: {why}"
+        }
+        posted = 0
+        postedKind = .none
+        pendingClicks = 1
+        return ""
+    }
+
+    DrivenTurn schedule(ref this, DrivenStep s, at i64 lineIndex, for f64 now, by f64 scale) uses alloc {
+        switch s.kind {
+            case .quit: {
+                finished = true
+                snapshotPending = png != ""
+                index = script.length
+                return .done
+            }
+            case .resize: {
+                askedWidth = s.width
+                askedHeight = s.height
+                resizeUntil = now + 1.0
+                pendingResize = true
+                beginPosted(.resize, at: lineIndex)
+                return .acted
+            }
+            case .focus: {
+                unkeyed = !s.focused
+                replies.append(PlatformEvent { kind: .focus, key: s.focused ? "in" : "out" })
+                return .acted
+            }
+            case .closeRequest: {
+                outbox.append(DrivenMessage { message: drivenWmClose, word: 0, payload: 0 })
+                beginPosted(.close, at: lineIndex)
+                return .acted
+            }
+            case .wait: {
+                waitUntil = now + f64(s.waitMillis) / 1000.0
+                return .acted
+            }
+            case .alertReply or .fileChosen or .synthetic: {
+                replies.append(s.event)
+                return .acted
+            }
+            case .mouse: {
+                applyModifiers(shift: s.shift, control: s.control, alt: s.alt, command: s.command)
+                let e = s.event
+                pendingClicks = e.clicks > 0 ? e.clicks : 1
+                let px = WindowsDriven.scaleValue(e.x, by: scale)
+                let py = WindowsDriven.scaleValue(e.y, by: scale)
+                let payload = WindowsDriven.packPoint(px, by: py)
+                let bit = e.button == 0 ? i64(1) : (e.button == 1 ? i64(2) : i64(4))
+                var u32 msg = drivenWmMouseMove
+                if e.kind == .mouseDown {
+                    heldButtons |= bit
+                    msg = e.button == 0 ? drivenWmLButtonDown : (e.button == 1 ? drivenWmRButtonDown : drivenWmMButtonDown)
+                } else if e.kind == .mouseUp {
+                    heldButtons &= ~bit
+                    msg = e.button == 0 ? drivenWmLButtonUp : (e.button == 1 ? drivenWmRButtonUp : drivenWmMButtonUp)
+                }
+                let word = mouseWord(shift: s.shift, control: s.control)
+                outbox.append(DrivenMessage { message: msg, word: word, payload: payload })
+                beginPosted(.mouse, at: lineIndex)
+                return .acted
+            }
+            case .scroll: {
+                applyModifiers(shift: s.shift, control: s.control, alt: s.alt, command: s.command)
+                let e = s.event
+                scrollPrecise = e.precise
+                let px = WindowsDriven.scaleValue(e.x, by: scale)
+                let py = WindowsDriven.scaleValue(e.y, by: scale)
+                let payload = WindowsDriven.packPoint(px, by: py)
+                let flags = mouseWord(shift: s.shift, control: s.control)
+                let dy = WindowsDriven.wheelDelta(e.dy, by: scrollLines, horizontal: false)
+                let dx = WindowsDriven.wheelDelta(e.dx, by: scrollLines, horizontal: true)
+                if dy != 0 || dx == 0 {
+                    outbox.append(DrivenMessage {
+                        message: drivenWmMouseWheel,
+                        word: WindowsDriven.packWheelWord(dy, by: flags),
+                        payload: payload,
+                    })
+                }
+                if dx != 0 {
+                    outbox.append(DrivenMessage {
+                        message: drivenWmMouseHWheel,
+                        word: WindowsDriven.packWheelWord(dx, by: flags),
+                        payload: payload,
+                    })
+                }
+                beginPosted(.scroll, at: lineIndex)
+                return .acted
+            }
+            case .key: {
+                let spec = DrivenScript.keyForChord(s.chord) ?? panic($"kit.platform.windows: bad key `{s.raw}`")
+                applyModifiers(shift: spec.shift, control: spec.control, alt: spec.alt, command: spec.command)
+                let msg = spec.alt && !spec.control ? drivenWmSysKeyDown : drivenWmKeyDown
+                let payload = WindowsDriven.packKeyPayload(spec.scanCode, extended: spec.extended, release: false)
+                outbox.append(DrivenMessage { message: msg, word: u64(spec.virtualKey), payload: payload })
+                beginPosted(.key, at: lineIndex)
+                return .acted
+            }
+            case .press: {
+                applyModifiers(shift: s.shift, control: s.control, alt: s.alt, command: false)
+                let extended = (s.scanCode & 0x100) != 0
+                let low = u16(s.scanCode & 0xFF)
+                let vk = DrivenScript.virtualKeyForScan(s.scanCode)
+                let msg = s.alt && !s.control ? drivenWmSysKeyDown : drivenWmKeyDown
+                let payload = WindowsDriven.packKeyPayload(low, extended: extended, release: false)
+                outbox.append(DrivenMessage { message: msg, word: u64(vk), payload: payload })
+                beginPosted(.key, at: lineIndex)
+                return .acted
+            }
+            case .text: {
+                applyModifiers(shift: false, control: false, alt: false, command: false)
+                for u in s.text.utf16 {
+                    outbox.append(DrivenMessage { message: drivenWmChar, word: u64(u), payload: 1 })
+                }
+                beginPosted(.key, at: lineIndex)
+                return .acted
+            }
+            case .insert: {
+                for u in s.text.utf16 {
+                    outbox.append(DrivenMessage { message: drivenWmChar, word: u64(u), payload: 1 })
+                }
+                return .acted
+            }
+            case .invalid: {
+                panic($"kit.platform.windows: cannot drive a window with `{s.raw}`")
+            }
+        }
+    }
+
+    void beginPosted(ref this, DrivenPostedKind kind, at i64 lineIndex) uses alloc {
+        posted = seq
+        postedKind = kind
+        postedLine = lineIndex
+        delivered = false
+        rejected = ""
+        outbox.append(DrivenMessage {
+            message: drivenWmSentinel,
+            word: u64(seq),
+            payload: drivenSentinelMark,
+        })
+    }
+
+    void applyModifiers(ref this, bool shift, bool control, bool alt, bool command) uses alloc {
+        keyStates = WindowsDriven.keyboardState(shift: shift, control: control, alt: alt, command: command)
+        keyStateDirty = true
+    }
+
+    u64 mouseWord(bool shift, bool control) {
+        var u64 word = 0
+        word |= drivenMkLButton if (heldButtons & 1) != 0
+        word |= drivenMkRButton if (heldButtons & 2) != 0
+        word |= drivenMkMButton if (heldButtons & 4) != 0
+        word |= drivenMkShift if shift
+        word |= drivenMkControl if control
+        return word
+    }
+
+    static i32 scaleValue(f64 points, by f64 scale) {
+        let px = points * scale
+        return px >= 0.0 ? i32(px + 0.5) : i32(px - 0.5)
+    }
+}
+
+/// Whether `LAWH_OFFSCREEN` is set in the process environment (R54).
+public bool drivenOffscreenAsked() uses alloc {
+    comptime if Target.os is .windows {
+        return drivenReadEnv("LAWH_OFFSCREEN") is not null
+    } else {
+        return false
+    }
+}
+
+/// Sets `LAWH_OFFSCREEN=1` for this process (`--offscreen`, R54).
+public void drivenAskOffscreen() uses alloc {
+    comptime if Target.os is .windows {
+        let name = drivenWide("LAWH_OFFSCREEN")
+        let val = drivenWide("1")
+        unsafe because "both wide strings are NUL-terminated" {
+            let _ = drivenSetEnv(name.span.pointer, val.span.pointer)
+        }
+    }
+}
+
+/// Display scale override from `LAWH_SCALE` (R54), or null when unset/invalid.
+public f64? drivenScaleOverride() uses alloc {
+    comptime if Target.os is .windows {
+        let raw = drivenReadEnv("LAWH_SCALE") ?? return null
+        return WindowsDriven.parseScale(raw)
+    } else {
+        return null
+    }
+}
+
+/// Keeps the Windows display awake while an unattended UI script runs (plan slice 1).
+public void drivenKeepDisplayAwake() {
+    comptime if Target.os is .windows {
+        unsafe because "SetThreadExecutionState updates thread power state" {
+            let _ = drivenSetExecutionState(drivenKeepAwakeFlags)
+        }
+    }
+}
+
+/// Virtual screen bounds in physical pixels (`SM_XVIRTUALSCREEN`..`SM_CYVIRTUALSCREEN`).
+public PlatformRect drivenVirtualScreen() {
+    comptime if Target.os is .windows {
+        unsafe because "GetSystemMetrics reads virtual desktop metrics" {
+            let x = f64(drivenGetSystemMetrics(drivenSmXVirtual))
+            let y = f64(drivenGetSystemMetrics(drivenSmYVirtual))
+            let w = f64(drivenGetSystemMetrics(drivenSmCxVirtual))
+            let h = f64(drivenGetSystemMetrics(drivenSmCyVirtual))
+            return PlatformRect { x: x, y: y, w: w, h: h }
+        }
+    } else {
+        return PlatformRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+}
+
+/// Moves `window` right of the virtual screen and shows it without activating (`SW_SHOWNOACTIVATE`, R54).
+public void drivenPlaceOffscreen(i64 window) {
+    comptime if Target.os is .windows {
+        return if window == 0
+        let at = WindowsDriven.offscreenOrigin(drivenVirtualScreen())
+        unsafe because "window is a live HWND" {
+            let hwnd = bitcast<c_void*>(window)
+            let _ = drivenSetWindowPos(hwnd, null, i32(at.x), i32(at.y), 0, 0, drivenSwpNoSize | drivenSwpNoZOrder | drivenSwpNoActivate)
+            let _ = drivenShowWindow(hwnd, drivenSwShowNoActivate)
+        }
+    }
+}
+
+/// Resizes `window`'s client area to `width` by `height` logical points at `scale` via `SetWindowPos` (R54).
+public void drivenResizeWindow(i64 window, at f64 width, by f64 height, for f64 scale) {
+    comptime if Target.os is .windows {
+        return if window == 0
+        let clientW = i32(width * scale + 0.5)
+        let clientH = i32(height * scale + 0.5)
+        let dpi = u32(Win32Window.scale96Of(window))
+        unsafe because "window is a live HWND and rect is stack-allocated" {
+            let hwnd = bitcast<c_void*>(window)
+            let style = u32(drivenGetWindowLong(hwnd, drivenGwlStyle))
+            let extended = u32(drivenGetWindowLong(hwnd, drivenGwlExStyle))
+            var rect = [DrivenWinRect { left: 0, top: 0, right: clientW, bottom: clientH }]
+            let _ = drivenAdjustRectForDpi(rect.mutableSpan().pointer, style, 0, extended, dpi)
+            let outerW = rect[0].right - rect[0].left
+            let outerH = rect[0].bottom - rect[0].top
+            let _ = drivenSetWindowPos(hwnd, null, 0, 0, outerW, outerH, drivenSwpNoMove | drivenSwpNoZOrder | drivenSwpNoActivate)
+        }
+    }
+}
+
+/// Flushes pending keyboard state, `SetWindowPos` resize, and queued messages from `state` to `window` (R54).
+public void drivenFlush(ref WindowsDriven state, to i64 window, at f64 scale) {
+    comptime if Target.os is .windows {
+        return if window == 0
+        unsafe because "window is a live HWND and keyState holds 256 bytes" {
+            let hwnd = bitcast<c_void*>(window)
+            if state.keyStateDirty && state.keyStates.length == 256 {
+                let _ = drivenSetKeyboardState(state.keyStates.span.pointer)
+                state.keyStateDirty = false
+            }
+            if state.pendingResize {
+                drivenResizeWindow(window, at: state.askedWidth, by: state.askedHeight, for: scale)
+                state.pendingResize = false
+            }
+            while let msg = state.takeMessage() {
+                var payload = msg.payload
+                var word = msg.word
+                if msg.message == drivenWmMouseWheel || msg.message == drivenWmMouseHWheel {
+                    var pt = [DrivenWinPoint {
+                        x: WindowsDriven.unpackX(payload),
+                        y: WindowsDriven.unpackY(payload),
+                    }]
+                    let _ = drivenClientToScreen(hwnd, pt.mutableSpan().pointer)
+                    payload = WindowsDriven.packPoint(pt[0].x, by: pt[0].y)
+                } else if (msg.message == drivenWmKeyDown || msg.message == drivenWmSysKeyDown) && word == 0 {
+                    let scan = u32((u64(payload) >> 16) & 0xFF)
+                    let ext = (u64(payload) & (u64(1) << 24)) != 0
+                    let code = ext ? (u32(0xE000) | scan) : scan
+                    word = u64(drivenMapVirtualKey(code, drivenMapScanToVirtualEx))
+                }
+                let _ = drivenPostMessage(hwnd, msg.message, word, payload)
+            }
+        }
+    }
+}
+
+/// Closes a driven window once the script finishes (`DestroyWindow`).
+public void drivenCloseWindow(i64 window) {
+    comptime if Target.os is .windows {
+        return if window == 0
+        unsafe because "window is a live HWND" {
+            let _ = drivenDestroyWindow(bitcast<c_void*>(window))
+        }
+    }
+}

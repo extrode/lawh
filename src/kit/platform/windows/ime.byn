@@ -1,0 +1,888 @@
+// Spec 022 T17 (R34–R38, S11, L047, D4): Windows IMM32 input-method state machine and Win32 bindings.
+//
+// `ImeSteps` is the pure, OS-independent half: Win32 IME messages, caret updates, touchpad wheels and arrow keys go in
+// and `PlatformEvent`s come out, so recorded Japanese, Pinyin and Korean sequences (including Hangul's late result
+// after `WM_IME_ENDCOMPOSITION`, S12) replay on every OS. The IMM32 `extern c` calls live under
+// `comptime if Target.os is .windows` and delegate straight into `ImeSteps`.
+
+import kit.platform
+
+// Win32 / IMM32 constants (winuser.h, imm.h).
+const i64 imeShowUiCompositionWindow = 0x80000000
+const i64 imeGcsCompStr = 0x0008
+const i64 imeGcsCompAttr = 0x0010
+const i64 imeGcsCursorPos = 0x0080
+const i64 imeGcsResultStr = 0x0800
+const u8 imeAttrInput = 0
+const u8 imeAttrTargetConverted = 1
+const u8 imeAttrConverted = 2
+const u8 imeAttrTargetNotConverted = 3
+const u32 imeNiCompositionStr = 0x0015
+const u32 imeCpsComplete = 0x0001
+const u32 imeCpsCancel = 0x0004
+const u32 imeCfsPoint = 0x0002
+const u32 imeCfsExclude = 0x0080
+const u32 imeIaceDefault = 0x0010
+const u32 imeMsgSetContext = 0x0281
+const i64 imeVkProcessKey = 0xE5
+const i64 imeWheelDelta = 120
+const i64 imePreciseWindowMs = 200
+const f64 imePointsPerLine = 10.0
+
+/// windef.h `POINT` (8 bytes).
+@cLayout
+public struct ImePoint {
+    public i32 x = 0
+    public i32 y = 0
+}
+
+/// windef.h `RECT` (16 bytes).
+@cLayout
+public struct ImeRect {
+    public i32 left = 0
+    public i32 top = 0
+    public i32 right = 0
+    public i32 bottom = 0
+}
+
+/// imm.h `CANDIDATEFORM` (32 bytes).
+@cLayout
+public struct ImeCandidateForm {
+    public u32 index = 0
+    public u32 style = 0
+    public ImePoint pos = ImePoint {}
+    public ImeRect area = ImeRect {}
+}
+
+/// imm.h `COMPOSITIONFORM` (28 bytes).
+@cLayout
+public struct ImeCompositionForm {
+    public u32 style = 0
+    public ImePoint pos = ImePoint {}
+    public ImeRect area = ImeRect {}
+}
+
+comptime if Target.os is .windows {
+    @link("imm32")
+    extern c {
+        @cName("ImmGetContext") c_void*? imeGetContext(c_void* window)
+        @cName("ImmReleaseContext") i32 imeReleaseContext(c_void* window, c_void* imc)
+        @cName("ImmGetCompositionStringW") i32 imeCompWide(c_void* imc, u32 index, u16*? buffer, u32 length)
+        @cName("ImmGetCompositionStringW") i32 imeCompBytes(c_void* imc, u32 index, u8*? buffer, u32 length)
+        @cName("ImmGetCompositionStringW") i32 imeCompValue(c_void* imc, u32 index, c_void*? buffer, u32 length)
+        @cName("ImmNotifyIME") i32 imeNotify(c_void* imc, u32 action, u32 index, u32 value)
+        @cName("ImmSetCandidateWindow") i32 imeSetCandidateWindow(c_void* imc, ImeCandidateForm* form)
+        @cName("ImmSetCompositionWindow") i32 imeSetCompositionWindow(c_void* imc, ImeCompositionForm* form)
+        @cName("ImmAssociateContextEx") i32 imeAssociateContext(c_void* window, c_void*? imc, u32 flags)
+    }
+
+    @link("user32")
+    extern c {
+        @cName("DefWindowProcW") i64 imeDefWindowProc(c_void* window, u32 message, u64 wparam, i64 lparam)
+    }
+}
+
+/// One Win32 message kind handled or replayed by `ImeSteps`.
+public enum ImeMessageKind {
+    setContext
+    startComposition
+    composition
+    endComposition
+    imeChar
+    keyDown
+    mouseDown
+    focusLost
+    wheel
+    horizontalWheel
+}
+
+/// One recorded Win32 message fed into `ImeSteps.step` / `ImeSteps.replay`.
+public struct ImeMessage {
+    public ImeMessageKind kind
+    /// `WM_IME_COMPOSITION` `GCS_*` flags, or `WM_IME_SETCONTEXT` `lParam`.
+    public i64 flags = 0
+    /// Decoded `GCS_RESULTSTR` text (also the fallback read at `WM_IME_ENDCOMPOSITION`, or the text committed by
+    /// `CPS_COMPLETE` on a press / focus loss while composing).
+    public string result = ""
+    /// Decoded `GCS_COMPSTR` text.
+    public string composition = ""
+    /// Per-UTF-16-unit `GCS_COMPATTR` values as `'0'..'5'` digits or raw `0..5` bytes.
+    public string attrs = ""
+    /// `GCS_CURSORPOS`, in UTF-16 code units.
+    public i64 cursor = 0
+    /// Virtual-key code for `keyDown` (`0xE5` for `VK_PROCESSKEY`, `0x25..0x28` for arrows).
+    public i64 keyCode = 0
+    /// Lawh key name for `keyDown` (`left`, `right`, `up`, `down`, `escape`, …).
+    public string keyName = ""
+    public bool shift = false
+    public bool ctrl = false
+    public bool alt = false
+    public f64 x = 0.0
+    public f64 y = 0.0
+    public i64 button = 0
+    public i64 clicks = 1
+    /// Signed wheel delta (`WHEEL_DELTA` is 120; precision touchpads send `|delta| < 120`).
+    public i64 delta = 0
+    /// Message timestamp in milliseconds (for S11's 200 ms precision-touchpad window).
+    public i64 timeMs = 0
+    /// `SPI_GETWHEELSCROLLLINES` (default 3; `-1` for `WHEEL_PAGESCROLL`).
+    public i64 scrollLines = 3
+    /// Window height in points, used when `scrollLines == -1`.
+    public f64 pageHeight = 600.0
+}
+
+/// Win32 calls owed after `ImeSteps.updateCaret` or `ImeSteps.onStartComposition` (R38).
+public struct ImeCaretAction {
+    /// True when `ImmAssociateContextEx` must be called (detaching on null caret or re-attaching on non-null).
+    public bool associate = false
+    /// `0` to detach the input context, `IACE_DEFAULT` (0x0010) to restore it.
+    public u32 associateFlags = 0
+    /// True when `ImmSetCandidateWindow` and `ImmSetCompositionWindow` must be called.
+    public bool position = false
+    public ImeCandidateForm candidate = ImeCandidateForm {}
+    public ImeCompositionForm composition = ImeCompositionForm {}
+}
+
+/// Pure IMM32 composition, caret, wheel and arrow state machine (R34–R38, S11, L047).
+public struct ImeSteps {
+    /// True between `WM_IME_STARTCOMPOSITION` and `WM_IME_ENDCOMPOSITION`.
+    public bool open = false
+    /// True while the view holds non-empty marked text not yet cleared by a commit or `marked ""`.
+    public bool hasMarked = false
+    /// R37: true while `endComposing` (`CPS_CANCEL`) is running synchronously, dropping its messages.
+    public bool dropping = false
+    /// R36 / S12: true when `WM_IME_ENDCOMPOSITION` already emitted `endCommitText` from its fallback `GCS_RESULTSTR`
+    /// read, so a late duplicate Korean `WM_IME_COMPOSITION(GCS_RESULTSTR)` is suppressed.
+    public bool endCommitted = false
+    public string endCommitText = ""
+    /// R38: whether the window currently has an IMM32 input context attached.
+    public bool contextAttached = true
+    /// R38: last caret given by `setTextCaret`, in window points.
+    public PlatformRect? caret = null
+    /// Current window DPI (`96` = 100%, `144` = 150%, `192` = 200%).
+    public i64 scale96 = 96
+    /// S11 / R33: timestamp (ms) of the last sub-120 wheel delta, or `-1` when none is active.
+    public i64 lastPreciseMs = -1
+    /// Count of committed `text` events emitted.
+    public i64 commits = 0
+    /// Count of suppressed duplicate results (late Korean duplicates and `WM_IME_CHAR`).
+    public i64 suppressedDuplicates = 0
+    /// Count of candidate/composition form positionings computed.
+    public i64 candidateUpdates = 0
+
+    /// Whether a composition is active (open session or marked text still shown).
+    public bool isComposing => open || hasMarked
+
+    /// `GCS_COMPSTR` flag value (`0x0008`).
+    public static i64 flagMarkedText() => imeGcsCompStr
+
+    /// `GCS_COMPATTR` flag value (`0x0010`).
+    public static i64 flagMarkedAttribute() => imeGcsCompAttr
+
+    /// `GCS_CURSORPOS` flag value (`0x0080`).
+    public static i64 flagCursorOffset() => imeGcsCursorPos
+
+    /// `GCS_RESULTSTR` flag value (`0x0800`).
+    public static i64 flagResultText() => imeGcsResultStr
+
+    /// `ISC_SHOWUICOMPOSITIONWINDOW` (`0x80000000`).
+    public static i64 flagShowWindow() => imeShowUiCompositionWindow
+
+    /// `CFS_POINT` (`0x0002`).
+    public static u32 stylePoint() => imeCfsPoint
+
+    /// `CFS_EXCLUDE` (`0x0080`).
+    public static u32 styleExclude() => imeCfsExclude
+
+    /// `IACE_DEFAULT` (`0x0010`).
+    public static u32 flagDefaultContext() => imeIaceDefault
+
+    /// `VK_PROCESSKEY` (`0xE5`).
+    public static i64 processKeyCode() => imeVkProcessKey
+
+    /// R35: clears `ISC_SHOWUICOMPOSITIONWINDOW` from `WM_IME_SETCONTEXT`'s `lParam`, keeping candidate window bits.
+    public static i64 clearWindowBit(i64 lparam) {
+        return lparam & (~imeShowUiCompositionWindow)
+    }
+
+    /// Number of UTF-16 code units in valid UTF-8 `text`.
+    public static i64 utf16Count(string text) {
+        let bytes = text.bytes
+        var i64 i = 0
+        var i64 units = 0
+        while i < bytes.length {
+            let b = bytes[i]
+            let i64 width = b < 128 ? 1 : (b < 224 ? 2 : (b < 240 ? 3 : 4))
+            units += width == 4 ? 2 : 1
+            i += width
+        }
+        return units
+    }
+
+    /// Decodes UTF-16 code units into UTF-8 (replacing lone surrogates with U+FFFD).
+    public static string decodeUtf16(ReadOnlySpan<u16> units) uses alloc {
+        var bytes = List<u8>()
+        var i64 i = 0
+        while i < units.length {
+            let u32 u = u32(units[i])
+            var u32 cp = u
+            if u >= 0xd800 && u <= 0xdbff {
+                if i + 1 < units.length {
+                    let u32 lo = u32(units[i + 1])
+                    if lo >= 0xdc00 && lo <= 0xdfff {
+                        cp = 0x10000 + ((u - 0xd800) << 10) + (lo - 0xdc00)
+                        i += 1
+                    } else {
+                        cp = 0xfffd
+                    }
+                } else {
+                    cp = 0xfffd
+                }
+            } else if u >= 0xdc00 && u <= 0xdfff {
+                cp = 0xfffd
+            }
+            if cp < 0x80 {
+                bytes.append(u8(cp))
+            } else if cp < 0x800 {
+                bytes.append(u8(0xc0 | (cp >> 6)))
+                bytes.append(u8(0x80 | (cp & 0x3f)))
+            } else if cp < 0x10000 {
+                bytes.append(u8(0xe0 | (cp >> 12)))
+                bytes.append(u8(0x80 | ((cp >> 6) & 0x3f)))
+                bytes.append(u8(0x80 | (cp & 0x3f)))
+            } else {
+                bytes.append(u8(0xf0 | (cp >> 18)))
+                bytes.append(u8(0x80 | ((cp >> 12) & 0x3f)))
+                bytes.append(u8(0x80 | ((cp >> 6) & 0x3f)))
+                bytes.append(u8(0x80 | (cp & 0x3f)))
+            }
+            i += 1
+        }
+        return Utf8.tryDecode(bytes.span) ?? ""
+    }
+
+    /// R36: selection inside a composition string in UTF-16 units. Prefers the contiguous span of
+    /// `ATTR_TARGET_CONVERTED` (1) and `ATTR_TARGET_NOTCONVERTED` (3) in `attrs`, else an empty selection at
+    /// `cursorPos`, clamped to `[0, utf16Length]`.
+    public static (i64 start, i64 length) selection(ReadOnlySpan<u8> attrs, at i64 cursorPos, by i64 utf16Length) {
+        let limit = utf16Length < 0 ? 0 : utf16Length
+        var i64 first = -1
+        var i64 end = 0
+        for i in 0..attrs.length {
+            let a = attrs[i]
+            let target = a == imeAttrTargetConverted || a == imeAttrTargetNotConverted
+            if target {
+                if first < 0 {
+                    first = i
+                }
+                end = i + 1
+            } else if first >= 0 {
+                break
+            }
+        }
+        if first >= 0 {
+            let s = first > limit ? limit : first
+            let e = end > limit ? limit : (end < s ? s : end)
+            return (start: s, length: e - s)
+        }
+        let pos = cursorPos < 0 ? 0 : (cursorPos > limit ? limit : cursorPos)
+        return (start: pos, length: 0)
+    }
+
+    /// R38: builds physical-pixel `CANDIDATEFORM` (`CFS_EXCLUDE`) and `COMPOSITIONFORM` (`CFS_POINT`) for `caret` at
+    /// `scale96` DPI.
+    public static (ImeCandidateForm candidate, ImeCompositionForm composition) caretForms(PlatformRect caret, at i64 scale96) {
+        let f64 scale = scale96 > 0 ? f64(scale96) / 96.0 : 1.0
+        let i32 left = imeRoundPx(caret.x * scale)
+        let i32 top = imeRoundPx(caret.y * scale)
+        let i32 rawRight = imeRoundPx((caret.x + caret.w) * scale)
+        let i32 rawBottom = imeRoundPx((caret.y + caret.h) * scale)
+        let i32 right = rawRight > left ? rawRight : left + 1
+        let i32 bottom = rawBottom > top ? rawBottom : top + 1
+        let pos = ImePoint { x: left, y: top }
+        let area = ImeRect { left: left, top: top, right: right, bottom: bottom }
+        let cand = ImeCandidateForm { index: 0, style: imeCfsExclude, pos: pos, area: area }
+        let comp = ImeCompositionForm { style: imeCfsPoint, pos: pos, area: ImeRect {} }
+        return (candidate: cand, composition: comp)
+    }
+
+    /// R38: updates the stored caret and DPI scale, returning the IMM32 association and positioning calls owed.
+    public ImeCaretAction updateCaret(ref this, PlatformRect? rect, at i64 dpi = 96) {
+        scale96 = dpi > 0 ? dpi : 96
+        caret = rect
+        if let c = rect {
+            let needAttach = !contextAttached
+            contextAttached = true
+            let forms = ImeSteps.caretForms(c, at: scale96)
+            candidateUpdates += 1
+            return ImeCaretAction {
+                associate: needAttach,
+                associateFlags: needAttach ? imeIaceDefault : 0,
+                position: true,
+                candidate: forms.candidate,
+                composition: forms.composition,
+            }
+        }
+        if contextAttached {
+            contextAttached = false
+            return ImeCaretAction { associate: true, associateFlags: 0, position: false }
+        }
+        return ImeCaretAction {}
+    }
+
+    /// R35 & R38: handles `WM_IME_STARTCOMPOSITION`, resetting late-commit state and re-applying the caret forms.
+    public ImeCaretAction startMark(ref this) {
+        return ImeCaretAction {} if dropping
+        open = true
+        endCommitted = false
+        endCommitText = ""
+        if let c = caret {
+            let forms = ImeSteps.caretForms(c, at: scale96)
+            candidateUpdates += 1
+            return ImeCaretAction {
+                associate: false,
+                associateFlags: 0,
+                position: true,
+                candidate: forms.candidate,
+                composition: forms.composition,
+            }
+        }
+        return ImeCaretAction {}
+    }
+
+    /// R36 & L047: handles `WM_IME_COMPOSITION` in exact order (`GCS_RESULTSTR`, then `GCS_COMPSTR`, else `marked ""`).
+    /// Deduplicates a late Korean `GCS_RESULTSTR` that `WM_IME_ENDCOMPOSITION` already emitted.
+    public List<PlatformEvent> handleMark(
+        ref this,
+        i64 flags,
+        for string result,
+        as string comp,
+        from ReadOnlySpan<u8> attrs,
+        at i64 cursorPos
+    ) uses alloc {
+        var events = List<PlatformEvent>()
+        return events if dropping
+        let hasResult = (flags & imeGcsResultStr) != 0
+        let hasComp = (flags & imeGcsCompStr) != 0
+
+        if hasResult {
+            if result != "" {
+                if !open && endCommitted && result == endCommitText {
+                    endCommitted = false
+                    endCommitText = ""
+                    suppressedDuplicates += 1
+                } else {
+                    if !open && endCommitted {
+                        endCommitted = false
+                        endCommitText = ""
+                    }
+                    events.append(PlatformEvent { kind: .text, text: result, back: 0 })
+                    commits += 1
+                    hasMarked = false
+                }
+            }
+        }
+
+        if hasComp {
+            if comp != "" {
+                let units = ImeSteps.utf16Count(comp)
+                let sel = ImeSteps.selection(attrs, at: cursorPos, by: units)
+                events.append(PlatformEvent {
+                    kind: .marked,
+                    text: comp,
+                    markStart: sel.start,
+                    markLength: sel.length,
+                })
+                hasMarked = true
+            } else if hasMarked || !hasResult {
+                events.append(PlatformEvent { kind: .marked, text: "", markStart: 0, markLength: 0 })
+                hasMarked = false
+            }
+        }
+
+        if !hasResult && !hasComp {
+            events.append(PlatformEvent { kind: .marked, text: "", markStart: 0, markLength: 0 })
+            hasMarked = false
+        }
+
+        return events
+    }
+
+    /// R36 & S12: handles `WM_IME_ENDCOMPOSITION`. When text is still marked, emits `fallbackResult` (read once more
+    /// from `GCS_RESULTSTR`) as `text` and arms duplicate suppression, else emits `marked ""`.
+    public List<PlatformEvent> endMark(ref this, string fallbackResult) uses alloc {
+        var events = List<PlatformEvent>()
+        return events if dropping
+        open = false
+        if hasMarked {
+            hasMarked = false
+            if fallbackResult != "" {
+                events.append(PlatformEvent { kind: .text, text: fallbackResult, back: 0 })
+                commits += 1
+                endCommitted = true
+                endCommitText = fallbackResult
+            } else {
+                events.append(PlatformEvent { kind: .marked, text: "", markStart: 0, markLength: 0 })
+                endCommitted = false
+                endCommitText = ""
+            }
+        } else {
+            endCommitted = false
+            endCommitText = ""
+        }
+        return events
+    }
+
+    /// R36: `WM_IME_CHAR` is always suppressed because `WM_IME_COMPOSITION` already delivers the result.
+    public List<PlatformEvent> ignoreChar(ref this) uses alloc {
+        if !dropping {
+            suppressedDuplicates += 1
+        }
+        return List<PlatformEvent>()
+    }
+
+    /// R37: begins dropping synchronous messages sent by `ImmNotifyIME(NI_COMPOSITIONSTR, CPS_CANCEL)`.
+    public void beginCancel(ref this) {
+        dropping = true
+    }
+
+    /// R37: finishes `endComposing` and resets composition state.
+    public void finishCancel(ref this) {
+        dropping = false
+        open = false
+        hasMarked = false
+        endCommitted = false
+        endCommitText = ""
+    }
+
+    /// R33 / S11: converts a `WM_MOUSEWHEEL` or `WM_MOUSEHWHEEL` message into a `scroll` event without disturbing any
+    /// active composition. Sub-120 deltas mark `precise: true` and keep it sticky for 200 ms.
+    public PlatformEvent handleScroll(
+        ref this,
+        i64 delta,
+        at i64 timeMs,
+        by f64 x,
+        to f64 y,
+        bool horizontal = false,
+        i64 scrollLines = 3,
+        f64 pageHeight = 600.0,
+        bool ctrl = false,
+        bool shift = false,
+        bool alt = false
+    ) {
+        let subDetent = delta != 0 && delta > -imeWheelDelta && delta < imeWheelDelta
+        let withinWindow = lastPreciseMs >= 0 && timeMs >= lastPreciseMs && (timeMs - lastPreciseMs) < imePreciseWindowMs
+        let precise = subDetent || withinWindow
+        if subDetent {
+            lastPreciseMs = timeMs
+        } else if !withinWindow {
+            lastPreciseMs = -1
+        }
+        var f64 dx = 0.0
+        var f64 dy = 0.0
+        if horizontal {
+            let f64 lines = scrollLines < 0 ? 3.0 : f64(scrollLines)
+            dx = -(f64(delta) * lines * imePointsPerLine) / f64(imeWheelDelta)
+        } else if scrollLines < 0 {
+            dy = (f64(delta) * pageHeight) / f64(imeWheelDelta)
+        } else {
+            dy = (f64(delta) * f64(scrollLines) * imePointsPerLine) / f64(imeWheelDelta)
+        }
+        return PlatformEvent {
+            kind: .scroll,
+            x: x,
+            y: y,
+            dx: dx,
+            dy: dy,
+            precise: precise,
+            phase: .none,
+            pages: false,
+            ctrl: ctrl,
+            shift: shift,
+            alt: alt,
+        }
+    }
+
+    /// R23.1: drops `VK_PROCESSKEY` (consumed by the active IME, e.g. arrows/Space/Enter while composing) and passes
+    /// other keys (such as arrows outside composition) through as `key` chords.
+    public List<PlatformEvent> handleKeyDown(
+        ref this,
+        i64 vk,
+        as string keyName,
+        bool shift = false,
+        bool ctrl = false,
+        bool alt = false
+    ) uses alloc {
+        var events = List<PlatformEvent>()
+        return events if vk == imeVkProcessKey
+        return events if keyName == ""
+        var sb = StrBuf()
+        sb.append("ctrl-") if ctrl
+        sb.append("alt-") if alt
+        sb.append("shift-") if shift
+        sb.append(keyName)
+        events.append(PlatformEvent {
+            kind: .key,
+            key: $"{sb.finish()}",
+            shift: shift,
+            ctrl: ctrl,
+            alt: alt,
+        })
+        return events
+    }
+
+    /// Steps one recorded `ImeMessage` through the state machine, returning the emitted `PlatformEvent`s.
+    public List<PlatformEvent> step(ref this, ImeMessage msg) uses alloc {
+        var events = List<PlatformEvent>()
+        switch msg.kind {
+            case .setContext: {
+                let _ = ImeSteps.clearWindowBit(msg.flags)
+                return events
+            }
+            case .startComposition: {
+                let _ = startMark()
+                return events
+            }
+            case .composition: {
+                let attrBytes = imeDecodeAttrs(msg.attrs)
+                return handleMark(
+                    msg.flags,
+                    for: msg.result,
+                    as: msg.composition,
+                    from: attrBytes.span,
+                    at: msg.cursor,
+                )
+            }
+            case .endComposition: return endMark(msg.result)
+            case .imeChar: return ignoreChar()
+            case .keyDown: {
+                return handleKeyDown(msg.keyCode, as: msg.keyName, shift: msg.shift, ctrl: msg.ctrl, alt: msg.alt)
+            }
+            case .mouseDown: {
+                // R37 & D4: pressing the window while composing first completes the composition (`CPS_COMPLETE`),
+                // delivering `text` before `mouseDown`.
+                if isComposing {
+                    let completed = completeBefore(msg.result)
+                    for i in 0..completed.length {
+                        events.append(completed[i])
+                    }
+                }
+                events.append(PlatformEvent {
+                    kind: .mouseDown,
+                    x: msg.x,
+                    y: msg.y,
+                    button: msg.button,
+                    clicks: msg.clicks,
+                    shift: msg.shift,
+                    ctrl: msg.ctrl,
+                    alt: msg.alt,
+                })
+                return events
+            }
+            case .focusLost: {
+                // R37: losing focus while composing first completes (`CPS_COMPLETE`), delivering `text` before
+                // `focus out`.
+                if isComposing {
+                    let completed = completeBefore(msg.result)
+                    for i in 0..completed.length {
+                        events.append(completed[i])
+                    }
+                }
+                events.append(PlatformEvent { kind: .focus, key: "out" })
+                return events
+            }
+            case .wheel: {
+                events.append(handleScroll(
+                    msg.delta,
+                    at: msg.timeMs,
+                    by: msg.x,
+                    to: msg.y,
+                    horizontal: false,
+                    scrollLines: msg.scrollLines,
+                    pageHeight: msg.pageHeight,
+                    ctrl: msg.ctrl,
+                    shift: msg.shift,
+                    alt: msg.alt,
+                ))
+                return events
+            }
+            case .horizontalWheel: {
+                events.append(handleScroll(
+                    msg.delta,
+                    at: msg.timeMs,
+                    by: msg.x,
+                    to: msg.y,
+                    horizontal: true,
+                    scrollLines: msg.scrollLines,
+                    pageHeight: msg.pageHeight,
+                    ctrl: msg.ctrl,
+                    shift: msg.shift,
+                    alt: msg.alt,
+                ))
+                return events
+            }
+        }
+    }
+
+    /// Replays a sequence of recorded `ImeMessage`s, collecting all emitted `PlatformEvent`s in order.
+    public List<PlatformEvent> replay(ref this, ReadOnlySpan<ImeMessage> messages) uses alloc {
+        var outEvents = List<PlatformEvent>()
+        for i in 0..messages.length {
+            let emitted = step(messages[i])
+            for j in 0..emitted.length {
+                outEvents.append(emitted[j])
+            }
+        }
+        return outEvents
+    }
+
+    /// R37 / D4 helper: simulates synchronous `CPS_COMPLETE` commit before a press or focus loss.
+    List<PlatformEvent> completeBefore(ref this, string committed) uses alloc {
+        var events = List<PlatformEvent>()
+        let emptyAttrs = List<u8>()
+        if committed != "" {
+            let c = handleMark(imeGcsResultStr, for: committed, as: "", from: emptyAttrs.span, at: 0)
+            for i in 0..c.length {
+                events.append(c[i])
+            }
+        }
+        let ended = endMark("")
+        for i in 0..ended.length {
+            events.append(ended[i])
+        }
+        return events
+    }
+}
+
+/// Rounds a coordinate in physical pixels to nearest `i32` (half away from zero).
+i32 imeRoundPx(f64 v) {
+    return i32(v >= 0.0 ? v + 0.5 : v - 0.5)
+}
+
+/// Converts a test/replay `attrs` string (`'0'..'5'` or raw `0..5`) into raw IMM32 `GCS_COMPATTR` bytes.
+List<u8> imeDecodeAttrs(string text) uses alloc {
+    var bytes = List<u8>()
+    for b in text.bytes {
+        if b >= 48 && b <= 53 {
+            bytes.append(b - 48)
+        } else {
+            bytes.append(b)
+        }
+    }
+    return bytes
+}
+
+// --- Windows IMM32 host bridge (R35–R38) ---
+
+/// Reads a UTF-16 string (`GCS_RESULTSTR` or `GCS_COMPSTR`) from `himc` and decodes it to UTF-8.
+string imeReadString(i64 himc, at u32 index) uses alloc {
+    comptime if Target.os is .windows {
+        return "" if himc == 0
+        unsafe because "himc is an acquired HIMC; ImmGetCompositionStringW writes at most size bytes into units" {
+            let h = bitcast<c_void*>(himc)
+            let i32 bytes = imeCompWide(h, index, null, 0)
+            return "" if bytes <= 0
+            let i64 count = i64(bytes) / 2
+            return "" if count <= 0
+            var units = List<u16>()
+            for _ in 0..count {
+                units.append(0)
+            }
+            let i32 wrote = imeCompWide(h, index, units.mutableSpan().pointer, u32(count * 2))
+            return "" if wrote <= 0
+            let i64 got = i64(wrote) / 2
+            let i64 n = got < count ? got : count
+            return ImeSteps.decodeUtf16(units.span[0..n])
+        }
+    } else {
+        let _ = himc
+        let _ = index
+        return ""
+    }
+}
+
+/// Reads `GCS_COMPATTR` attribute bytes (one per UTF-16 unit) from `himc`.
+List<u8> imeReadAttrs(i64 himc) uses alloc {
+    comptime if Target.os is .windows {
+        var attrs = List<u8>()
+        return attrs if himc == 0
+        unsafe because "himc is an acquired HIMC; ImmGetCompositionStringW writes at most size bytes into attrs" {
+            let h = bitcast<c_void*>(himc)
+            let i32 size = imeCompBytes(h, u32(imeGcsCompAttr), null, 0)
+            return attrs if size <= 0
+            for _ in 0..i64(size) {
+                attrs.append(0)
+            }
+            let i32 wrote = imeCompBytes(h, u32(imeGcsCompAttr), attrs.mutableSpan().pointer, u32(size))
+            if wrote <= 0 {
+                attrs.clear()
+            } else if i64(wrote) < attrs.length {
+                while attrs.length > i64(wrote) {
+                    let _ = attrs.removeLast()
+                }
+            }
+            return attrs
+        }
+    } else {
+        let _ = himc
+        return List<u8>()
+    }
+}
+
+/// Reads `GCS_CURSORPOS` (UTF-16 units) from `himc`.
+i64 imeReadCursor(i64 himc) {
+    comptime if Target.os is .windows {
+        return 0 if himc == 0
+        unsafe because "himc is an acquired HIMC" {
+            let i32 pos = imeCompValue(bitcast<c_void*>(himc), u32(imeGcsCursorPos), null, 0)
+            return pos < 0 ? 0 : i64(pos)
+        }
+    } else {
+        let _ = himc
+        return 0
+    }
+}
+
+/// Applies an `ImeCaretAction` to `window` via `ImmAssociateContextEx`, `ImmSetCandidateWindow` and
+/// `ImmSetCompositionWindow` (R38).
+void imeApplyCaretAction(i64 window, for ImeCaretAction action) uses alloc {
+    comptime if Target.os is .windows {
+        return if window == 0
+        unsafe because "window is a live HWND; forms live on the stack for the duration of the IMM32 calls" {
+            let hwnd = bitcast<c_void*>(window)
+            if action.associate {
+                let _ = imeAssociateContext(hwnd, null, action.associateFlags)
+            }
+            if action.position {
+                if let himc = imeGetContext(hwnd) {
+                    var cand = [action.candidate]
+                    var comp = [action.composition]
+                    let _ = imeSetCandidateWindow(himc, cand.mutableSpan().pointer)
+                    let _ = imeSetCompositionWindow(himc, comp.mutableSpan().pointer)
+                    let _ = imeReleaseContext(hwnd, himc)
+                }
+            }
+        }
+    } else {
+        let _ = window
+        let _ = action
+    }
+}
+
+/// R38: `Platform.setTextCaret` for a Windows `HWND`.
+public void imeSetTextCaret(i64 window, to PlatformRect? caret, at i64 scale96, for ref ImeSteps state) uses alloc {
+    let action = state.updateCaret(caret, at: scale96)
+    imeApplyCaretAction(window, for: action)
+}
+
+/// R37: `Platform.endComposing` for a Windows `HWND` (`ImmNotifyIME(NI_COMPOSITIONSTR, CPS_CANCEL)` with drop flag).
+public void imeEndComposing(i64 window, for ref ImeSteps state) {
+    comptime if Target.os is .windows {
+        state.beginCancel()
+        if window != 0 {
+            unsafe because "window is a live HWND; ImmNotifyIME runs synchronously while dropping is set" {
+                let hwnd = bitcast<c_void*>(window)
+                if let himc = imeGetContext(hwnd) {
+                    let _ = imeNotify(himc, imeNiCompositionStr, imeCpsCancel, 0)
+                    let _ = imeReleaseContext(hwnd, himc)
+                }
+            }
+        }
+        state.finishCancel()
+    } else {
+        let _ = window
+        state.beginCancel()
+        state.finishCancel()
+    }
+}
+
+/// R37 & D4: completes an active composition (`CPS_COMPLETE`) before a window press or focus loss.
+public void imeCompleteComposing(i64 window, for ImeSteps state) {
+    comptime if Target.os is .windows {
+        return if !state.isComposing || window == 0
+        unsafe because "window is a live HWND; ImmNotifyIME delivers WM_IME_COMPOSITION synchronously" {
+            let hwnd = bitcast<c_void*>(window)
+            if let himc = imeGetContext(hwnd) {
+                let _ = imeNotify(himc, imeNiCompositionStr, imeCpsComplete, 0)
+                let _ = imeReleaseContext(hwnd, himc)
+            }
+        }
+    } else {
+        let _ = window
+        let _ = state.isComposing
+    }
+}
+
+/// R35: handles `WM_IME_SETCONTEXT` by clearing `ISC_SHOWUICOMPOSITIONWINDOW` and forwarding to `DefWindowProcW`.
+public i64 imeHandleSetContext(i64 window, at u64 wparam, by i64 lparam) {
+    let cleared = ImeSteps.clearWindowBit(lparam)
+    comptime if Target.os is .windows {
+        return 0 if window == 0
+        unsafe because "window is a live HWND" {
+            return imeDefWindowProc(bitcast<c_void*>(window), imeMsgSetContext, wparam, cleared)
+        }
+    } else {
+        let _ = window
+        let _ = wparam
+        return cleared
+    }
+}
+
+/// R35 & R38: handles `WM_IME_STARTCOMPOSITION` (returns 0 in WndProc and re-positions the candidate window).
+public void imeHandleStartComposition(i64 window, for ref ImeSteps state) uses alloc {
+    let action = state.startMark()
+    imeApplyCaretAction(window, for: action)
+}
+
+/// R36: handles `WM_IME_COMPOSITION` (returns 0 in WndProc), reading strings from `HIMC` and emitting events in order.
+public List<PlatformEvent> imeHandleComposition(i64 window, at i64 lparam, for ref ImeSteps state) uses alloc {
+    comptime if Target.os is .windows {
+        return List<PlatformEvent>() if state.dropping || window == 0
+        var string result = ""
+        var string comp = ""
+        var attrs = List<u8>()
+        var i64 cursor = 0
+        unsafe because "window is a live HWND; HIMC is released before returning" {
+            let hwnd = bitcast<c_void*>(window)
+            if let himc = imeGetContext(hwnd) {
+                let h = bitcast<i64>(himc)
+                if (lparam & imeGcsResultStr) != 0 {
+                    result = imeReadString(h, at: u32(imeGcsResultStr))
+                }
+                if (lparam & imeGcsCompStr) != 0 {
+                    comp = imeReadString(h, at: u32(imeGcsCompStr))
+                    attrs = imeReadAttrs(h)
+                    cursor = imeReadCursor(h)
+                }
+                let _ = imeReleaseContext(hwnd, himc)
+            }
+        }
+        return state.handleMark(lparam, for: result, as: comp, from: attrs.span, at: cursor)
+    } else {
+        let _ = window
+        let _ = lparam
+        let _ = state.dropping
+        return List<PlatformEvent>()
+    }
+}
+
+/// R36 & S12: handles `WM_IME_ENDCOMPOSITION`, reading `GCS_RESULTSTR` once more if text is still marked.
+public List<PlatformEvent> imeHandleEndComposition(i64 window, for ref ImeSteps state) uses alloc {
+    comptime if Target.os is .windows {
+        return List<PlatformEvent>() if state.dropping
+        var string fallback = ""
+        if state.hasMarked && window != 0 {
+            unsafe because "window is a live HWND; HIMC is released before returning" {
+                let hwnd = bitcast<c_void*>(window)
+                if let himc = imeGetContext(hwnd) {
+                    fallback = imeReadString(bitcast<i64>(himc), at: u32(imeGcsResultStr))
+                    let _ = imeReleaseContext(hwnd, himc)
+                }
+            }
+        }
+        return state.endMark(fallback)
+    } else {
+        let _ = window
+        return state.endMark("")
+    }
+}

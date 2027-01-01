@@ -9,6 +9,12 @@ wish list; the value is in recording the ones nobody has got to yet.
 
 ## Now-ish
 
+- 2027-01-02 Revisit Decision 024 D6 (`docs/decisions/2027-01-01-024-windows-window-choices.md` — no menu bar when
+  content is under the title bar; Alt/F10 opens menus as one popup) once a sample app runs on Windows (owner asked to
+  be reminded before locking it in).
+- 2027-01-02 Windows UI coverage follow-ups (non-blocking for v0.7.0): `uia-tree.ps1` returned `0 windows match, want 1`
+  on `wlt1`; `spike-shell` timed out at 120s during live on-screen Windows UI run.
+
 
 - 2026-12-10 remove Swift host when bayan FFI emits calls (coordination board: lawh → bayan FFI). When bayan posts
   that FFI with items (1)–(6) is on its dev, this is Lawh's next task, before new features: `kit.platform` calls
@@ -398,8 +404,8 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - 2026-12-23 Dictation and other clients that ask the input view for text around the caret get only its own last letter
   (`attributedSubstringForProposedRange:` on `LawhInputView`), so they cannot convert text already typed.
 - 2026-12-24 Text view gaps (018 R27a): a gap can't be tinted or hatched (VS Code hatches its diff filler).
-- `ui.popUpMenu` (011 R31): not opened by hand yet (place, right-to-left menus' side, Return and Esc). Finder's row of tag
-  dots isn't in it (NSMenu's palette style may do it), nor Share and Services. The app draws its own menu where the
+- `ui.popUpMenu` (011 R31): not opened by hand yet (place, right-to-left menus' side, Return and Esc). Share and
+  Services aren't in it, and its row of tag dots (`MenuBar.addTags`) hasn't been seen open either. The app draws its own menu where the
   system has none; the kit could draw one from the same `MenuBar`.
 - Themes (owner, 2026-12-24): live reload of CSS in development builds, 0.5; the compiler stays in a tool beside the app
   (decision 020). `feat/theme-css` (CSS text read by the app) stays unmerged; its rules-as-data work in `emit.byn` may serve here.
@@ -454,3 +460,13 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
       Bayān/Lawh with its features, plus a way to mount any `NSView`.
 - [ ] One design system for the drawn controls; choice pending (owner). Spec 011's tokens are the start.
 - [ ] Contrast: white foreground text on dark blue background is hard to read (insufficient contrast) — review and choose higher-contrast color tokens (owner, 2026-12-31, gallery).
+
+## Codebase audit follow-ups, 2027-01-01 (`docs/audits/2027-01-01-codebase-audit.md`)
+
+- [ ] Audit P1: dead-key/marked-text check in `scripts/ui-check-macos.sh` & `scripts/driver-check-macos.sh` can skip while gate passes.
+- [ ] Audit P1: wire Windows real-window checks, interactive UI cases (T15–T19), and automated `scripts/windows/uia-tree.ps1` run (T20–T22) into `scripts/windows-ui-check.sh` and `scripts/release-check.sh`.
+- [ ] Audit P1: wire `scripts/guide-check.sh` into `scripts/release-check.sh`.
+- [ ] Audit P2 (Windows): unchecked `calloc` in `windows/ax.byn:982,1056-1104` and partial `SAFEARRAY` leak in `windows/ax-text.byn:1225-1230`.
+- [ ] Audit P2 (Windows parity): `clipboardHasImage`/`pastedImage`/`copyImage`/`wantImageDrops`/`droppedImage`, `blurRect`/`shadeRect`, `drawTurned`, `readDouble`/`writeDouble`, `announcePriority`, `setEdited`.
+- [ ] Audit P2 (Render/Text): stale main-window pixels when lower popover detaches (`render/recorder.byn:336-355,446-462`), synthetic glyph bounds missing tall marks/descenders (`render/recorder.byn:704-716`), shadow removing clip (`render/recorder.byn:598-602`), hyphen side on LTR word in RTL paragraph (`shape/shape.byn:450-453`).
+- [ ] Audit P2 (Tests/Scripts): wall-clock assertions in `tests/platform-ax-rules.test.byn:413-421` and `tests/control-textview-chunks.test.byn:375-391`; `scripts/with-screen.sh` lock races (`:35-40`); automate `check-hang-fail.sh`, `check-unicode-tables.sh`, `check-torture.sh`.

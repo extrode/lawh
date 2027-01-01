@@ -1,0 +1,520 @@
+// Spec 022 T22 (R48): M tests for Windows UIA text provider and text range operations against `kit.ui.text`.
+
+import kit.platform
+import kit.ui.text
+
+/// Builds a full-document `PlatformAxText` mirror for `content`, with one rect per line.
+PlatformAxText makeMirror(i64 key, as string content) uses alloc {
+    var u = PlatformAxTextUpdate { key: key, whole: true }
+    u.bytes.appendAll(content.bytes)
+    let units = PlatformAxText.unitsIn(content.bytes)
+    var mirror = PlatformAxText {}
+    mirror.reset(content.bytes)
+    let lineCount = mirror.rows.length
+    u.facts = PlatformAxTextFacts {
+        count: units,
+        base: 0,
+        baseLine: 0,
+        lastLine: lineCount > 0 ? lineCount - 1 : 0,
+        headStart: 0,
+        tailEnd: units,
+        insertionLine: 0,
+        visible: PlatformAxSpan { start: 0, end: units },
+        primary: 0,
+        rectRow: 0,
+        rowHeight: 20.0,
+    }
+    u.selections.append(PlatformAxSpan { start: 0, end: 0 })
+    for r in 0..lineCount {
+        u.rects.append(PlatformRect { x: 10.0, y: 20.0 + f64(r) * 20.0, w: 200.0, h: 20.0 })
+    }
+    var made = PlatformAxText {}
+    made.apply(ref u)
+    return made
+}
+
+/// Expected UTF-16 grapheme cluster boundaries from `kit.ui.text.graphemeEnd`.
+List<i64> expectedGraphemeUnits(ref PlatformAxText mirror) uses alloc {
+    var bounds = List<i64>()
+    bounds.append(0)
+    var i64 b = 0
+    while b < mirror.bytes.length {
+        b = text.graphemeEnd(mirror.bytes.span, from: b)
+        bounds.append(mirror.unitAt(b))
+    }
+    return bounds
+}
+
+/// Expected UTF-16 word boundaries from `kit.ui.text.Words.next` (aligned to grapheme boundaries).
+List<i64> expectedWordUnits(ref PlatformAxText mirror) uses alloc {
+    var bounds = List<i64>()
+    bounds.append(0)
+    var i64 b = 0
+    while b < mirror.bytes.length {
+        var next = Words.next(mirror.bytes.span, at: b)
+        next = text.nextBoundary(mirror.bytes.span, at: next) if !text.isBoundary(mirror.bytes.span, at: next)
+        bounds.append(mirror.unitAt(next))
+        b = next
+    }
+    return bounds
+}
+
+test "022 T22: character moves and expansion match kit.ui.text across Latin, Arabic/RTL, and emoji/surrogates" {
+    let corpus = [
+        "Hello, café!",
+        "مَرْحَبًا بِالْعَالَمِ",
+        "سلام عليكم",
+        "a😀🇺🇸👨‍👩‍👧‍👦é",
+        "Hello سلام 😀\r\nالسطر الثاني\nend",
+    ]
+    for sample in corpus {
+        var mirror = makeMirror(1, as: sample)
+        let expected = expectedGraphemeUnits(ref mirror)
+        let clusterCount = expected.length - 1
+        assert clusterCount > 0
+
+        // Degenerate forward walk matches every grapheme boundary from kit.ui.text.
+        var caret = UiaTextRange { key: 1, start: 0, end: 0 }
+        for k in 1..expected.length {
+            let moved = UiaTextOps.shift(ref mirror, for: ref caret, by: .character, to: 1)
+            assert moved == 1
+            assert caret.start == expected[k] && caret.end == expected[k]
+        }
+        assert UiaTextOps.shift(ref mirror, for: ref caret, by: .character, to: 1) == 0
+        assert caret.start == mirror.facts.count
+
+        // Degenerate backward walk retraces the exact boundaries.
+        var back = clusterCount - 1
+        while back >= 0 {
+            let moved = UiaTextOps.shift(ref mirror, for: ref caret, by: .character, to: -1)
+            assert moved == -1
+            assert caret.start == expected[back] && caret.end == expected[back]
+            back -= 1
+        }
+        assert UiaTextOps.shift(ref mirror, for: ref caret, by: .character, to: -1) == 0
+
+        // Non-degenerate Narrator loop: ExpandToEnclosingUnit + Move(Character, +1) visits every cluster once.
+        var cursor = UiaTextRange { key: 1, start: 0, end: 0 }
+        UiaTextOps.expand(ref mirror, for: ref cursor, by: .character)
+        assert cursor.start == expected[0] && cursor.end == expected[1]
+        var joined = StrBuf()
+        joined.append(UiaTextOps.readText(ref mirror, for: cursor))
+        for k in 1..clusterCount {
+            let moved = UiaTextOps.shift(ref mirror, for: ref cursor, by: .character, to: 1)
+            assert moved == 1
+            assert cursor.start == expected[k] && cursor.end == expected[k + 1]
+            joined.append(UiaTextOps.readText(ref mirror, for: cursor))
+        }
+        assert joined.finish() == sample
+        // Past the last cluster: returns 0 and leaves the range unchanged.
+        let lastStart = cursor.start
+        let lastEnd = cursor.end
+        assert UiaTextOps.shift(ref mirror, for: ref cursor, by: .character, to: 1) == 0
+        assert cursor.start == lastStart && cursor.end == lastEnd
+
+        // R48: Format aliases Character.
+        var fmt = UiaTextRange { key: 1, start: 0, end: 0 }
+        UiaTextOps.expand(ref mirror, for: ref fmt, by: .format)
+        assert fmt.start == expected[0] && fmt.end == expected[1]
+        assert UiaTextOps.shift(ref mirror, for: ref fmt, by: .format, to: 1) == (clusterCount > 1 ? 1 : 0)
+    }
+}
+
+test "022 T22: word moves and expansion match kit.ui.text.Words over Latin, Arabic/RTL, and emoji" {
+    let corpus = [
+        "Hello, world! foo_bar 123.45",
+        "سلام عليكم، مرحبا ١٢٣",
+        "a😀b 👨‍👩‍👧‍👦 test 🇺🇸!",
+        "one two\nثلاثة أربعة",
+    ]
+    for sample in corpus {
+        var mirror = makeMirror(2, as: sample)
+        let expected = expectedWordUnits(ref mirror)
+        let wordCount = expected.length - 1
+        assert wordCount > 1
+
+        // Degenerate forward walk matches every UAX #29 word boundary.
+        var r = UiaTextRange { key: 2, start: 0, end: 0 }
+        for k in 1..expected.length {
+            assert UiaTextOps.shift(ref mirror, for: ref r, by: .word, to: 1) == 1
+            assert r.start == expected[k] && r.end == expected[k]
+        }
+        assert UiaTextOps.shift(ref mirror, for: ref r, by: .word, to: 1) == 0
+
+        // Degenerate backward walk matches in reverse.
+        var back = wordCount - 1
+        while back >= 0 {
+            assert UiaTextOps.shift(ref mirror, for: ref r, by: .word, to: -1) == -1
+            assert r.start == expected[back] && r.end == expected[back]
+            back -= 1
+        }
+        assert UiaTextOps.shift(ref mirror, for: ref r, by: .word, to: -1) == 0
+
+        // Non-degenerate expansion and forward/backward word traversal reconstruct the whole text.
+        var word = UiaTextRange { key: 2, start: 0, end: 0 }
+        UiaTextOps.expand(ref mirror, for: ref word, by: .word)
+        assert word.start == expected[0] && word.end == expected[1]
+        var joined = StrBuf()
+        joined.append(UiaTextOps.readText(ref mirror, for: word))
+        for k in 1..wordCount {
+            assert UiaTextOps.shift(ref mirror, for: ref word, by: .word, to: 1) == 1
+            assert word.start == expected[k] && word.end == expected[k + 1]
+            joined.append(UiaTextOps.readText(ref mirror, for: word))
+        }
+        assert joined.finish() == sample
+        assert UiaTextOps.shift(ref mirror, for: ref word, by: .word, to: 1) == 0
+        // Multi-step backward word move clamps to word 0 and returns actual count moved.
+        let jumped = UiaTextOps.shift(ref mirror, for: ref word, by: .word, to: -100)
+        assert jumped == -i32(wordCount - 1)
+        assert word.start == expected[0] && word.end == expected[1]
+    }
+}
+
+test "022 T22: line, paragraph, page, and document units including wrapped rows and empty lines" {
+    var mirror = makeMirror(3, as: "ab😀\nسلام\n\nlast")
+    // Line 0: "ab😀\n" (units 0..5), Line 1: "سلام\n" (5..10), Line 2: "\n" (10..11), Line 3: "last" (11..15).
+    var r = UiaTextRange { key: 3, start: 2, end: 2 }
+    UiaTextOps.expand(ref mirror, for: ref r, by: .line)
+    assert r.start == 0 && r.end == 5
+    assert UiaTextOps.readText(ref mirror, for: r) == "ab😀\n"
+
+    assert UiaTextOps.shift(ref mirror, for: ref r, by: .line, to: 1) == 1
+    assert r.start == 5 && r.end == 10
+    assert UiaTextOps.readText(ref mirror, for: r) == "سلام\n"
+
+    // Paragraph maps as Line (R48).
+    assert UiaTextOps.shift(ref mirror, for: ref r, by: .paragraph, to: 1) == 1
+    assert r.start == 10 && r.end == 11
+    assert UiaTextOps.readText(ref mirror, for: r) == "\n"
+
+    assert UiaTextOps.shift(ref mirror, for: ref r, by: .line, to: 1) == 1
+    assert r.start == 11 && r.end == 15
+    assert UiaTextOps.readText(ref mirror, for: r) == "last"
+    assert UiaTextOps.shift(ref mirror, for: ref r, by: .line, to: 1) == 0
+
+    // Backward line move.
+    assert UiaTextOps.shift(ref mirror, for: ref r, by: .line, to: -2) == -2
+    assert r.start == 5 && r.end == 10
+
+    // Document and Page expand to the entire document.
+    UiaTextOps.expand(ref mirror, for: ref r, by: .page)
+    assert r.start == 0 && r.end == 15
+    assert UiaTextOps.shift(ref mirror, for: ref r, by: .document, to: 1) == 0
+
+    // Degenerate document moves jump to ends.
+    var deg = UiaTextRange { key: 3, start: 5, end: 5 }
+    assert UiaTextOps.shift(ref mirror, for: ref deg, by: .document, to: 1) == 1
+    assert deg.start == 15 && deg.end == 15
+    assert UiaTextOps.shift(ref mirror, for: ref deg, by: .document, to: -1) == -1
+    assert deg.start == 0 && deg.end == 0
+
+    // Wrapped display rows follow PlatformAxText.wrap.
+    var wrapped = makeMirror(4, as: "abcdefghij")
+    wrapped.wrap(0, at: [4, 8])
+    var wr = UiaTextRange { key: 4, start: 0, end: 0 }
+    UiaTextOps.expand(ref wrapped, for: ref wr, by: .line)
+    assert UiaTextOps.readText(ref wrapped, for: wr) == "abcd"
+    assert UiaTextOps.shift(ref wrapped, for: ref wr, by: .line, to: 1) == 1
+    assert UiaTextOps.readText(ref wrapped, for: wr) == "efgh"
+    assert UiaTextOps.shift(ref wrapped, for: ref wr, by: .line, to: 1) == 1
+    assert UiaTextOps.readText(ref wrapped, for: wr) == "ij"
+    assert UiaTextOps.shift(ref wrapped, for: ref wr, by: .line, to: 1) == 0
+
+    // Empty document never traps.
+    var empty = makeMirror(5, as: "")
+    var er = UiaTextRange { key: 5, start: 0, end: 0 }
+    UiaTextOps.expand(ref empty, for: ref er, by: .document)
+    assert er.start == 0 && er.end == 0
+    assert UiaTextOps.shift(ref empty, for: ref er, by: .character, to: 3) == 0
+    assert UiaTextOps.shift(ref empty, for: ref er, by: .word, to: -2) == 0
+    assert UiaTextOps.shift(ref empty, for: ref er, by: .line, to: 1) == 0
+    assert UiaTextOps.readText(ref empty, for: er) == ""
+}
+
+test "022 T22: MoveEndpointByUnit, CompareEndpoints, MoveEndpointByRange, and Clone" {
+    var mirror = makeMirror(6, as: "a😀 سلام\nline two")
+    // Units: 'a'[0..1], '😀'[1..3], ' '[3..4], 'سلام'[4..8], '\n'[8..9], 'line'[9..13], ' '[13..14], 'two'[14..17]
+    var a = UiaTextRange { key: 6, start: 0, end: 0 }
+    assert UiaTextOps.shiftEndpoint(ref mirror, for: ref a, at: .end, by: .character, to: 2) == 2
+    assert a.start == 0 && a.end == 3
+    assert UiaTextOps.readText(ref mirror, for: a) == "a😀"
+
+    // Clone is independent.
+    var b = a.duplicate()
+    assert a.matches(b)
+    assert UiaTextOps.shiftEndpoint(ref mirror, for: ref b, at: .end, by: .word, to: 2) == 2
+    assert !a.matches(b)
+    assert b.start == 0 && b.end == 8
+    assert UiaTextOps.readText(ref mirror, for: b) == "a😀 سلام"
+
+    // CompareEndpoints across all endpoint pairs.
+    assert a.compareEndpoints(.start, to: b, as: .start) == 0
+    assert a.compareEndpoints(.end, to: b, as: .end) < 0
+    assert b.compareEndpoints(.end, to: a, as: .end) > 0
+    assert a.compareEndpoints(.end, to: b, as: .start) > 0
+    assert b.compareEndpoints(.start, to: a, as: .end) < 0
+
+    // Crossing invariant: moving Start past End pulls End forward.
+    assert UiaTextOps.shiftEndpoint(ref mirror, for: ref a, at: .start, by: .line, to: 1) == 1
+    assert a.start == 9 && a.end == 9
+    assert a.isEmpty
+
+    // Crossing invariant: moving End before Start pulls Start backward.
+    var c = UiaTextRange { key: 6, start: 9, end: 13 }
+    assert UiaTextOps.shiftEndpoint(ref mirror, for: ref c, at: .end, by: .line, to: -1) == -1
+    assert c.start == 9 && c.end == 9
+    assert UiaTextOps.shiftEndpoint(ref mirror, for: ref c, at: .end, by: .line, to: -1) == -1
+    assert c.start == 0 && c.end == 0
+
+    // MoveEndpointByRange aligns endpoints and maintains start <= end.
+    var d = UiaTextRange { key: 6, start: 4, end: 8 }
+    d.alignEndpoint(.start, to: UiaTextRange { key: 6, start: 14, end: 17 }, as: .start)
+    assert d.start == 14 && d.end == 14
+    d.alignEndpoint(.end, to: UiaTextRange { key: 6, start: 14, end: 17 }, as: .end)
+    assert d.start == 14 && d.end == 17
+    assert UiaTextOps.readText(ref mirror, for: d) == "two"
+}
+
+test "022 T22: GetText maxLength and UTF-8 <-> UTF-16 boundary-safe surrogate clamping" {
+    var mirror = makeMirror(7, as: "a😀é\nسلام")
+    // Units: 0:'a', 1..3:'😀', 3:'é', 4:'\n', 5..9:'سلام'
+    let full = UiaTextOps.documentRange(ref mirror)
+    assert full.start == 0 && full.end == 9
+    assert UiaTextOps.readText(ref mirror, for: full, to: -1) == "a😀é\nسلام"
+    assert UiaTextOps.readText(ref mirror, for: full, to: 0) == ""
+    assert UiaTextOps.readText(ref mirror, for: full, to: 1) == "a"
+    // Limit 2 lands inside 😀 (units 1..3): clamps safely to unit 1 ("a"), never emitting an orphan surrogate.
+    assert UiaTextOps.readText(ref mirror, for: full, to: 2) == "a"
+    assert UiaTextOps.readText(ref mirror, for: full, to: 3) == "a😀"
+    assert UiaTextOps.readText(ref mirror, for: full, to: 4) == "a😀é"
+    assert UiaTextOps.readText(ref mirror, for: full, to: 7) == "a😀é\nسل"
+
+    // Surrogate-only range with limit 1 vs limit 2.
+    let emoji = UiaTextRange { key: 7, start: 1, end: 3 }
+    assert UiaTextOps.readText(ref mirror, for: emoji, to: 1) == ""
+    assert UiaTextOps.readText(ref mirror, for: emoji, to: 2) == "😀"
+    let rawUnits = UiaTextOps.readUnits(ref mirror, for: emoji, to: -1)
+    assert rawUnits.length == 2 && rawUnits[0] == 0xD83D && rawUnits[1] == 0xDE00
+
+    // Mid-surrogate range endpoints clamp safely without splitting UTF-8 or UTF-16.
+    let midStart = UiaTextRange { key: 7, start: 2, end: 4 }
+    let normMid = UiaTextOps.normalize(ref mirror, for: midStart)
+    assert normMid.start == 1 && normMid.end == 4
+    assert UiaTextOps.readText(ref mirror, for: midStart) == "😀é"
+
+    let midCaret = UiaTextRange { key: 7, start: 2, end: 2 }
+    let normCaret = UiaTextOps.normalize(ref mirror, for: midCaret)
+    assert normCaret.start == 1 && normCaret.end == 1 && normCaret.isEmpty
+
+    // Out-of-bounds endpoints clamp cleanly.
+    let wild = UiaTextRange { key: 7, start: -50, end: 500 }
+    let normWild = UiaTextOps.normalize(ref mirror, for: wild)
+    assert normWild.start == 0 && normWild.end == 9
+    assert UiaTextOps.readText(ref mirror, for: wild) == "a😀é\nسلام"
+}
+
+test "022 T22: GetBoundingRectangles, RangeFromPoint, Select, ScrollIntoView, and GetAttributeValue" {
+    var store = UiaTextStore {}
+    var u = PlatformAxTextUpdate { key: 11, whole: true, restyled: true }
+    let sample = "a😀 let x\nسلام"
+    u.bytes.appendAll(sample.bytes)
+    let total = PlatformAxText.unitsIn(sample.bytes)
+    u.facts = PlatformAxTextFacts {
+        count: total,
+        base: 0,
+        baseLine: 0,
+        lastLine: 1,
+        headStart: 0,
+        tailEnd: total,
+        insertionLine: 0,
+        visible: PlatformAxSpan { start: 0, end: total },
+        primary: 0,
+        rectRow: 0,
+        rowHeight: 20.0,
+        color: 0x112233FF,
+        fill: 0xFFFFFFFF,
+        caret: PlatformRect { x: 14.0, y: 20.0, w: 2.0, h: 20.0 },
+    }
+    u.selections.append(PlatformAxSpan { start: 1, end: 3 })
+    u.rects.append(PlatformRect { x: 10.0, y: 20.0, w: 100.0, h: 20.0 })
+    u.rects.append(PlatformRect { x: 10.0, y: 40.0, w: 80.0, h: 20.0 })
+    // "let" is at units [4, 7) with red foreground and underline.
+    u.styles.append(PlatformAxStyle { start: 4, end: 7, color: 0xFF0000FF, underline: true })
+    store.applyUpdate(ref u, for: 99)
+
+    let screen = UiaScreenTransform { originX: 100.0, originY: 200.0, scale: 1.5 }
+
+    // Multi-line GetBoundingRectangles returns one scaled screen rect per spanned line.
+    let multi = UiaTextRange { key: 11, start: 0, end: total }
+    let rects = store.boundingRectangles(multi, by: screen, for: 99)
+    assert rects.length == 2
+    assert rects[0].x == 115.0 && rects[0].y == 230.0 && rects[0].w == 150.0 && rects[0].h == 30.0
+    assert rects[1].x == 115.0 && rects[1].y == 260.0 && rects[1].w == 120.0 && rects[1].h == 30.0
+
+    // RangeFromPoint converts screen coordinates back to window points and returns a degenerate range.
+    let hit = store.rangeFromPoint(11, at: 120.0, by: 265.0, through: screen, for: 99)
+    assert hit.isEmpty
+    assert hit.start >= 10 && hit.start < total
+
+    // Select and ScrollIntoView enqueue ax range and ax show events.
+    store.pickRange(UiaTextRange { key: 11, start: 4, end: 7 }, for: 99)
+    store.scrollRange(UiaTextRange { key: 11, start: 10, end: 14 }, for: 99)
+    assert store.hasAsks
+    let firstAsk = store.takeAsk(99) ?? panic("expected range ask")
+    let firstEv = firstAsk.platformEvent()
+    assert firstEv.kind == .ax && firstEv.key == "range" && firstEv.source == 11 && firstEv.x == 4.0 && firstEv.y == 3.0
+    let secondAsk = store.takeAsk(99) ?? panic("expected show ask")
+    let secondEv = secondAsk.platformEvent()
+    assert secondEv.kind == .ax && secondEv.key == "show" && secondEv.source == 11 && secondEv.x == 10.0 && secondEv.y == 4.0
+    assert store.takeAsk(99) is null
+
+    // GetAttributeValue: uniform styled run, mixed run, weight, and unsupported attribute.
+    let kw = UiaTextRange { key: 11, start: 4, end: 7 }
+    let fg = store.attributeValue(kw, at: UiaAttributeIds.foregroundColor(), for: 99)
+    assert fg.kind == .integer && fg.number == 0x000000FF
+    let ul = store.attributeValue(kw, at: UiaAttributeIds.underlineStyle(), for: 99)
+    assert ul.kind == .integer && ul.number == UiaAttributeIds.underlineSingle()
+    let bg = store.attributeValue(kw, at: UiaAttributeIds.backgroundColor(), for: 99)
+    assert bg.kind == .integer && bg.number == 0x00FFFFFF
+    let wt = store.attributeValue(kw, at: UiaAttributeIds.fontWeight(), for: 99)
+    assert wt.kind == .integer && wt.number == 400
+
+    let plain = UiaTextRange { key: 11, start: 0, end: 3 }
+    let plainFg = store.attributeValue(plain, at: UiaAttributeIds.foregroundColor(), for: 99)
+    assert plainFg.kind == .integer && plainFg.number == UiaAttributeIds.colorReference(0x112233FF)
+    assert plainFg.number == 0x00332211
+
+    let mixed = store.attributeValue(UiaTextRange { key: 11, start: 0, end: 7 }, at: UiaAttributeIds.foregroundColor(), for: 99)
+    assert mixed.kind == .mixed
+    let mixedUl = store.attributeValue(UiaTextRange { key: 11, start: 0, end: 7 }, at: UiaAttributeIds.underlineStyle(), for: 99)
+    assert mixedUl.kind == .mixed
+    let unsup = store.attributeValue(kw, at: 99999, for: 99)
+    assert unsup.kind == .unsupported
+}
+
+test "022 T22: small fields without mirror, outside-mirror ax miss, prune, and code roundtrips" {
+    var store = UiaTextStore {}
+
+    // Small field without a mirror (R48).
+    store.applyField(21, as: "مرحبا 😀", at: PlatformAxSpan { start: 0, end: 5 }, by: PlatformRect { x: 5.0, y: 10.0, w: 120.0, h: 24.0 }, for: 1)
+    assert store.count == 1
+    assert store.supportedSelection(21, for: 1) == .single
+    let doc = store.documentRange(21, for: 1)
+    assert doc.start == 0 && doc.end == 8
+    let sels = store.selectionRanges(21, for: 1)
+    assert sels.length == 1 && sels[0].start == 0 && sels[0].end == 5
+    assert store.readText(sels[0], for: 1) == "مرحبا"
+    var fieldRange = sels[0].duplicate()
+    assert store.shift(ref fieldRange, by: .word, to: 2, for: 1) == 2
+    assert store.readText(fieldRange, for: 1) == "😀"
+
+    // Partial mirror: inside-mirror ops emit no miss; outside-mirror ops emit ax miss without trapping.
+    var part = PlatformAxTextUpdate { key: 22, whole: true, resampled: true }
+    let slice = "hello\nworld"
+    part.bytes.appendAll(slice.bytes)
+    part.facts = PlatformAxTextFacts {
+        count: 1000,
+        base: 500,
+        baseLine: 50,
+        lastLine: 51,
+        headStart: 500,
+        tailEnd: 511,
+        visible: PlatformAxSpan { start: 500, end: 511 },
+        rowHeight: 20.0,
+    }
+    part.samples.append(PlatformAxSample { line: 0, unit: 0 })
+    part.samples.append(PlatformAxSample { line: 50, unit: 500 })
+    part.samples.append(PlatformAxSample { line: 100, unit: 1000 })
+    store.applyUpdate(ref part, for: 1)
+
+    let inside = UiaTextRange { key: 22, start: 500, end: 505 }
+    assert store.readText(inside, for: 1) == "hello"
+    assert store.takeAsk(1) is null
+
+    let outside = UiaTextRange { key: 22, start: 100, end: 110 }
+    assert store.readText(outside, for: 1) == ""
+    let missAsk = store.takeAsk(1) ?? panic("expected ax miss for outside-mirror range")
+    assert missAsk.word == "miss" && missAsk.key == 22 && missAsk.start == 100 && missAsk.length == 10
+
+    // Missing key queues a single deduplicated miss.
+    let _ = store.documentRange(999, for: 1)
+    let _ = store.documentRange(999, for: 1)
+    let missingAsk = store.takeAsk(1) ?? panic("expected miss for unknown key")
+    assert missingAsk.word == "miss" && missingAsk.key == 999
+    assert store.takeAsk(1) is null
+
+    // Prune drops removed elements.
+    store.prune(1, by: [21])
+    assert store.count == 1
+
+    // Enum/code roundtrips and non-Windows COM factory stub.
+    for raw in 0..=6 {
+        let u = UiaTextUnits.decode(raw) ?? panic("valid TextUnit")
+        assert UiaTextUnits.code(u) == raw
+    }
+    assert UiaTextUnits.decode(-1) is null && UiaTextUnits.decode(7) is null
+    assert UiaTextEndpoints.decode(0) == .start && UiaTextEndpoints.decode(1) == .end
+    assert UiaTextEndpoints.decode(2) is null
+    assert UiaAttributeIds.textPattern() == 10014
+    comptime if !(Target.os is .windows) {
+        assert createUiaTextProvider(0, for: 0, at: 21, by: UiaScreenTransform {}) == 0
+        assert createUiaTextRange(0, for: 0, at: doc, by: UiaScreenTransform {}) == 0
+    }
+}
+
+test "022 T22: published fields answer text calls through the store's key, and unit moves step over them" {
+    let r = PlatformRect { x: 0.0, y: 0.0, w: 200.0, h: 24.0 }
+    let field = PlatformAxNode { key: 30, parent: 0, role: "AXTextField", value: "one سلام 😀", frame: r, selStart: 4, selEnd: 8 }
+    let secret = PlatformAxNode { key: 31, parent: 0, role: "AXTextField", subrole: "AXSecureTextField", value: "hunter2", frame: r, selStart: 0, selEnd: 0 }
+    let label = PlatformAxNode { key: 32, parent: 0, role: "AXStaticText", name: "Label", frame: r }
+    let mirrored = PlatformAxNode { key: 33, parent: 0, role: "AXTextArea", frame: r, mirrored: true }
+    assert UiaTextOps.hasText(field) && UiaTextOps.hasText(mirrored)
+    assert !UiaTextOps.hasText(secret) && !UiaTextOps.hasText(label)
+
+    let Reserved<PermanentKey<IUiaTextStore>> reserved = Callbacks.reserve(Owned<UiaTextStore>(UiaTextStore {}))
+    let key = reserved.key
+    reserved.permanent()
+    let nodes = [field, secret, label, mirrored]
+    let span = nodes.span
+    Callbacks.call(key, h => h.applyNodes(span, for: 7))
+
+    let gone = UiaTextRange {}
+    let all = Callbacks.call(key, else: gone, h => h.documentRange(30, for: 7))
+    assert all.start == 0 && all.end == 11
+    let picked = Callbacks.call(key, else: List<UiaTextRange>(), h => h.selectionRanges(30, for: 7))
+    assert picked.length == 1 && picked[0].start == 4 && picked[0].end == 8
+
+    // Word, then character: the emoji is one character of two units.
+    let start = UiaTextRange { key: 30, start: 0, end: 0 }
+    let word = Callbacks.call(key, else: start, h => h.expandRange(start, by: .word, for: 7))
+    assert word.start == 0 && word.end == 3
+    let moved = Callbacks.call(key, else: (range: start, moved: i32(0)), h => h.shiftRange(start, by: .character, to: 100, for: 7))
+    assert moved.moved == 10 && moved.range.start == 11
+    let back = Callbacks.call(key, else: (range: start, moved: i32(0)), h => h.shiftRange(moved.range, by: .character, to: -1, for: 7))
+    assert back.moved == -1 && back.range.start == 9
+
+    // Select becomes `ax range`.
+    Callbacks.call(key, h => h.pickRange(word, for: 7))
+    let UiaTextAsk? noAsk = null
+    let ask = Callbacks.call(key, else: noAsk, h => h.takeAsk(7)) ?? panic("missing ask")
+    let e = ask.platformEvent()
+    assert e.kind == .ax && e.key == "range" && e.source == 30 && e.x == 0.0 && e.y == 3.0
+
+    // A mirror reaches the store through its key whole.
+    var i64 bits = 0
+    unsafe because "PermanentKey<IUiaTextStore> is an 8-byte opaque handle" {
+        bits = bitcast<i64>(key)
+    }
+    var u = PlatformAxTextUpdate { key: 33, whole: true, facts: PlatformAxTextFacts { count: 5, tailEnd: 5 } }
+    u.bytes.appendAll("ab cd".bytes)
+    applyUiaText(ref u, to: bits, for: 7)
+    let at3 = UiaTextRange { key: 33, start: 3, end: 3 }
+    let second = Callbacks.call(key, else: at3, h => h.expandRange(at3, by: .word, for: 7))
+    assert second.start == 3 && second.end == 5
+
+    // A field gone from the tree takes its text along.
+    let rest = [label]
+    let restSpan = rest.span
+    Callbacks.call(key, h => h.applyNodes(restSpan, for: 7))
+    assert Callbacks.call(key, else: all, h => h.documentRange(30, for: 7)).end == 0
+}

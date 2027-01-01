@@ -180,6 +180,7 @@ beside it or link to it (`ln -s ../../../lawh/src/kit/ui/control/look src/night/
 The sizes and the see-through surfaces are such names too: `--size-control` (24px on macOS), `--size-row`,
 `--size-menu-item`, `--size-grid-header`, and for menus `--bg-menu`, `--glass-menu` and `--shadow-menu` (the same with
 `-popover` and `-sheet`). Flat, opaque menus are `--bg-menu: #FFFFFF; --glass-menu: none; --shadow-menu: none`.
+What dims the window is `--scrim` under a dialog and, on macOS, the lighter `--scrim-sheet` under a sheet or a palette.
 
 The file that comes out holds the whole look, over 2 MB of source.
 

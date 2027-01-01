@@ -1,0 +1,439 @@
+// kit.platform.windows's font resolution and face handle table (spec 022 R20).
+//
+// Family lists and leading weights/italic are parsed by `Native.fontNames`, `Native.fontWeight` and `Native.fontItalic`.
+// System UI font comes from `SPI_GETNONCLIENTMETRICS` (`lfMessageFont`), fallback locale from
+// `GetUserPreferredUILanguages` (else `"en-US"`). Font face handles are deduplicated on
+// `(face.GetIndex(), face.GetSimulations(), fileRefKey, emSize)` so repeated `CreateFontFace` calls reuse one handle.
+
+import kit.platform
+
+/// winuser.h `SPI_GETNONCLIENTMETRICS`.
+const u32 spiGetNonClientMetrics = 41
+/// winnls.h `MUI_LANGUAGE_NAME`.
+const u32 muiLanguageName = 8
+/// dwrite.h `DWRITE_FONT_STRETCH_NORMAL`.
+const i32 dwriteStretchNormal = 5
+/// dwrite.h `DWRITE_FONT_STYLE_NORMAL`, `DWRITE_FONT_STYLE_ITALIC`.
+const i32 dwriteStyleNormal = 0
+const i32 dwriteStyleItalic = 2
+
+/// winuser.h `NONCLIENTMETRICSW` (504 bytes on x64): only `cbSize` (offset 0) and `lfMessageFont.lfFaceName`
+/// (offset 408 + 28 = 436, 32 UTF-16 code units) are read.
+@cLayout
+struct NonClientMetrics {
+    u32     size
+    u8[404] skipToMessage
+    u8[28]  skipToFace
+    u16[32] messageFace
+    i32     paddedBorder
+}
+
+/// dwrite.h `IDWriteFontCollectionVtbl` (slots 0..5).
+@cLayout
+struct FontCollectionTable {
+    UnknownTable unknown
+    (c_void*) -> u32                        familyCount
+    (c_void*, u32, i64*) -> i32             familyAt
+    (c_void*, u16*, u32*, i32*) -> i32      findFamily
+}
+
+/// dwrite.h `IDWriteFontFamilyVtbl` (slots 0..7).
+@cLayout
+struct FontFamilyTable {
+    UnknownTable unknown
+    i64[4]                                  skipTo7
+    (c_void*, i32, i32, i32, i64*) -> i32   firstMatchingFont
+}
+
+/// dwrite.h `IDWriteFontVtbl` (slots 0..13).
+@cLayout
+struct FontTable {
+    UnknownTable unknown
+    i64[10]                skipTo13
+    (c_void*, i64*) -> i32 createFace
+}
+
+/// dwrite.h `IDWriteFontFaceVtbl` (slots 0..6).
+@cLayout
+struct FontFaceTable {
+    UnknownTable unknown
+    i64                          skipType
+    (c_void*, u32*, i64*?) -> i32 getFiles
+    (c_void*) -> u32             getIndex
+    (c_void*) -> u32             getSimulations
+}
+
+/// dwrite.h `IDWriteFontFileVtbl` (slots 0..4).
+@cLayout
+struct FontFileTable {
+    UnknownTable unknown
+    (c_void*, i64*, u32*) -> i32 referenceKey
+    (c_void*, i64*) -> i32       loader
+}
+
+comptime if Target.os is .windows {
+    @link("dwrite")
+    extern c {
+        // dwrite.h
+        @cName("DWriteCreateFactory") i32 dwriteCreateFactory(i32 kind, Guid* id, i64* made)
+    }
+
+    @link("kernel32")
+    extern c {
+        // winnls.h
+        @cName("GetUserPreferredUILanguages") i32 getUserPreferredUILanguages(u32 flags, u32* count, u16*? buffer, u32* size)
+    }
+}
+
+/// dwrite_2.h `IID_IDWriteFactory2`.
+Guid dwriteFactory2Id() => Guid { a: 0x0439fc60, b: 0xca44, c: 0x4994, d: [0x8d, 0xee, 0x3a, 0x9a, 0xf7, 0xb7, 0x32, 0xec] }
+
+/// Lowercases ASCII A..Z in `text` for case-insensitive generic font family comparison.
+string asciiLower(string text) uses alloc {
+    var bytes = List<u8>()
+    for b in text.bytes {
+        bytes.append(b >= 0x41 && b <= 0x5A ? b + 32 : b)
+    }
+    return Utf8.tryDecode(bytes.span) ?? ""
+}
+
+/// Appends `name` to `list` unless it is empty or already present.
+void appendUniqueName(ref List<string> list, as string name) uses alloc {
+    return if name == ""
+    for existing in list {
+        return if existing == name
+    }
+    list.append(name.copy())
+}
+
+/// Decodes UTF-16 code units up to the first NUL (or end of `units`) into UTF-8.
+string firstWideString(ReadOnlySpan<u16> units) uses alloc {
+    var bytes = List<u8>()
+    var i64 i = 0
+    while i < units.length && units[i] != 0 {
+        let u = u32(units[i])
+        var u32 cp = u
+        if u >= 0xD800 && u <= 0xDBFF && i + 1 < units.length {
+            let low = u32(units[i + 1])
+            if low >= 0xDC00 && low <= 0xDFFF {
+                cp = 0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00)
+                i += 1
+            } else {
+                cp = 0xFFFD
+            }
+        } else if u >= 0xDC00 && u <= 0xDFFF {
+            cp = 0xFFFD
+        }
+        if cp < 0x80 {
+            bytes.append(u8(cp))
+        } else if cp < 0x800 {
+            bytes.append(u8(0xC0 | (cp >> 6)))
+            bytes.append(u8(0x80 | (cp & 0x3F)))
+        } else if cp < 0x10000 {
+            bytes.append(u8(0xE0 | (cp >> 12)))
+            bytes.append(u8(0x80 | ((cp >> 6) & 0x3F)))
+            bytes.append(u8(0x80 | (cp & 0x3F)))
+        } else {
+            bytes.append(u8(0xF0 | (cp >> 18)))
+            bytes.append(u8(0x80 | ((cp >> 12) & 0x3F)))
+            bytes.append(u8(0x80 | ((cp >> 6) & 0x3F)))
+            bytes.append(u8(0x80 | (cp & 0x3F)))
+        }
+        i += 1
+    }
+    return Utf8.tryDecode(bytes.span) ?? ""
+}
+
+/// Parsed CSS font request for DirectWrite.
+struct FontQuery {
+    List<string> candidates
+    i32 weight
+    i32 style
+
+    /// Resolves `family` into ordered Windows font family candidates, DirectWrite weight (1..999), and style (0 or 2).
+    static FontQuery parse(string family, by string systemUi) uses alloc {
+        let ui = systemUi == "" ? "Segoe UI" : systemUi
+        let rawWeight = Native.fontWeight(family)
+        let clamped = rawWeight < 1 ? 1 : (rawWeight > 999 ? 999 : rawWeight)
+        let style = Native.fontItalic(family) ? dwriteStyleItalic : dwriteStyleNormal
+        var names = List<string>()
+        let parsed = Native.fontNames(family)
+        if parsed.length == 0 {
+            appendUniqueName(ref names, as: ui)
+        } else {
+            for item in parsed {
+                let lower = asciiLower(item)
+                if lower == "system-ui" || lower == "sans-serif" || lower == "-apple-system" {
+                    appendUniqueName(ref names, as: ui)
+                } else if lower == "ui-monospace" || lower == "monospace" {
+                    appendUniqueName(ref names, as: "Cascadia Mono")
+                    appendUniqueName(ref names, as: "Consolas")
+                } else if lower == "serif" {
+                    appendUniqueName(ref names, as: "Times New Roman")
+                } else {
+                    appendUniqueName(ref names, as: item)
+                }
+            }
+        }
+        appendUniqueName(ref names, as: ui)
+        appendUniqueName(ref names, as: "Segoe UI")
+        return FontQuery { candidates: move names, weight: i32(clamped), style: style }
+    }
+}
+
+/// Byte slice equality helper (Bayān 0.5.8 has no `List<u8> == List<u8>`).
+bool bytesSame(ReadOnlySpan<u8> a, as ReadOnlySpan<u8> b) {
+    return false if a.length != b.length
+    for i in 0..a.length {
+        return false if a[i] != b[i]
+    }
+    return true
+}
+
+/// One retained font face at an em size in the handle table.
+struct FontFaceEntry {
+    i64 face
+    u32 index
+    u32 simulations
+    List<u8> fileKey
+    f64 emSize
+}
+
+/// Result of registering a font face in `FontFaceCache`.
+struct FontFaceSlot {
+    i64 handle
+    bool added
+}
+
+/// Deduplicating table of `(face.GetIndex(), face.GetSimulations(), fileRefKey, emSize)` -> 0-based handle (R20).
+struct FontFaceCache {
+    List<FontFaceEntry> entries = List<FontFaceEntry>()
+
+    i64 count() => entries.length
+
+    i64 fontAt(i64 handle) => entries[handle].face
+
+    f64 sizeAt(i64 handle) => entries[handle].emSize
+
+    /// Returns the existing handle when `(index, simulations, fileKey, emSize)` matches, else appends `face`.
+    FontFaceSlot add(ref this, i64 face, at u32 index, by u32 simulations, for ReadOnlySpan<u8> fileKey, as f64 emSize) uses alloc {
+        for k in 0..entries.length {
+            if entries[k].index == index && entries[k].simulations == simulations && entries[k].emSize == emSize && bytesSame(entries[k].fileKey.span, as: fileKey) {
+                return FontFaceSlot { handle: k, added: false }
+            }
+        }
+        var copied = List<u8>()
+        for b in fileKey {
+            copied.append(b)
+        }
+        entries.append(FontFaceEntry { face: face, index: index, simulations: simulations, fileKey: move copied, emSize: emSize })
+        return FontFaceSlot { handle: entries.length - 1, added: true }
+    }
+}
+
+/// Resolved base family name and its DirectWrite face for fallback when `MapCharacters` finds no font.
+struct ResolvedFont {
+    string familyName
+    i32 weight
+    i32 style
+    i64 baseFace
+}
+
+/// Holds DirectWrite's shared factory objects, OS font defaults, and the deduplicated face handle table.
+struct WindowsFonts {
+    i64 factory = 0
+    i64 collection = 0
+    i64 fallback = 0
+    i64 analyzer = 0
+    string systemUi = ""
+    string locale = ""
+    bool ready = false
+    FontFaceCache faces = FontFaceCache {}
+
+    i64 count() => faces.count()
+
+    i64 fontAt(i64 handle) => faces.fontAt(handle)
+
+    f64 sizeAt(i64 handle) => faces.sizeAt(handle)
+
+    /// Initializes the DirectWrite factory, system collection, fallback, analyzer, system UI font and locale once.
+    void ensureReady(ref this) uses alloc {
+        return if ready
+        comptime if Target.os is .windows {
+            var made = [i64(0)]
+            var id = [dwriteFactory2Id()]
+            unsafe because "id and made hold one item each; each COM pointer comes from the checked call before it" {
+                must(dwriteCreateFactory(0, id.mutableSpan().pointer, made.mutableSpan().pointer), for: "DWriteCreateFactory")
+                factory = made[0]
+                let f = bitcast<WriteFactoryTable*>(bitcast<i64*>(factory).value)
+                must(f.value.systemFonts(bitcast<c_void*>(factory), made.mutableSpan().pointer, 0), for: "GetSystemFontCollection")
+                collection = made[0]
+                must(f.value.systemFallback(bitcast<c_void*>(factory), made.mutableSpan().pointer), for: "GetSystemFontFallback")
+                fallback = made[0]
+                must(f.value.textAnalyzer(bitcast<c_void*>(factory), made.mutableSpan().pointer), for: "CreateTextAnalyzer")
+                analyzer = made[0]
+            }
+            systemUi = querySystemUiFont()
+            locale = queryUserLocale()
+            ready = true
+        } else {
+            systemUi = "Segoe UI"
+            locale = "en-US"
+            ready = true
+        }
+    }
+
+    /// Resolves `family` to the first installed DirectWrite family name plus a retained base `IDWriteFontFace*`
+    /// (caller owns the returned `baseFace` and must `drop` it unless interned).
+    ResolvedFont resolveBase(ref this, string family) uses alloc {
+        ensureReady()
+        let q = FontQuery.parse(family, by: systemUi)
+        comptime if Target.os is .windows {
+            unsafe because "collection is a live IDWriteFontCollection; output buffers hold one item each" {
+                let col = bitcast<FontCollectionTable*>(bitcast<i64*>(collection).value)
+                let colSelf = bitcast<c_void*>(collection)
+                var index = [u32(0)]
+                var exists = [i32(0)]
+                var made = [i64(0)]
+                for name in q.candidates {
+                    var w = wide(name)
+                    let hr = col.value.findFamily(colSelf, w.mutableSpan().pointer, index.mutableSpan().pointer, exists.mutableSpan().pointer)
+                    if hr >= 0 && exists[0] != 0 {
+                        must(col.value.familyAt(colSelf, index[0], made.mutableSpan().pointer), for: "GetFontFamily")
+                        let fam = made[0]
+                        let famTbl = bitcast<FontFamilyTable*>(bitcast<i64*>(fam).value)
+                        must(famTbl.value.firstMatchingFont(bitcast<c_void*>(fam), q.weight, dwriteStretchNormal, q.style, made.mutableSpan().pointer), for: "GetFirstMatchingFont")
+                        let font = made[0]
+                        drop(fam)
+                        let fontTbl = bitcast<FontTable*>(bitcast<i64*>(font).value)
+                        must(fontTbl.value.createFace(bitcast<c_void*>(font), made.mutableSpan().pointer), for: "CreateFontFace")
+                        let face = made[0]
+                        drop(font)
+                        return ResolvedFont { familyName: name.copy(), weight: q.weight, style: q.style, baseFace: face }
+                    }
+                }
+                // Last resort: first family in the system font collection.
+                let total = col.value.familyCount(colSelf)
+                panic("kit.platform.windows: system font collection is empty") if total == 0
+                must(col.value.familyAt(colSelf, 0, made.mutableSpan().pointer), for: "GetFontFamily")
+                let fam = made[0]
+                let famTbl = bitcast<FontFamilyTable*>(bitcast<i64*>(fam).value)
+                must(famTbl.value.firstMatchingFont(bitcast<c_void*>(fam), q.weight, dwriteStretchNormal, q.style, made.mutableSpan().pointer), for: "GetFirstMatchingFont")
+                let font = made[0]
+                drop(fam)
+                let fontTbl = bitcast<FontTable*>(bitcast<i64*>(font).value)
+                must(fontTbl.value.createFace(bitcast<c_void*>(font), made.mutableSpan().pointer), for: "CreateFontFace")
+                let face = made[0]
+                drop(font)
+                return ResolvedFont { familyName: "Segoe UI", weight: q.weight, style: q.style, baseFace: face }
+            }
+        } else {
+            return ResolvedFont { familyName: q.candidates[0].copy(), weight: q.weight, style: q.style, baseFace: 0 }
+        }
+    }
+
+    /// Registers an owned `IDWriteFontFace*` at `emSize`, returning its handle. Drops `face` if an identical face+size
+    /// is already cached; retains it in `faces` otherwise.
+    i64 addFont(ref this, i64 face, at f64 emSize) uses alloc {
+        comptime if Target.os is .windows {
+            var u32 index = 0
+            var u32 sims = 0
+            var key = List<u8>()
+            unsafe because "face is a live IDWriteFontFace; file pointers returned by GetFiles are released after reading their reference keys" {
+                let tbl = bitcast<FontFaceTable*>(bitcast<i64*>(face).value)
+                let self = bitcast<c_void*>(face)
+                index = tbl.value.getIndex(self)
+                sims = tbl.value.getSimulations(self)
+                var fileCount = [u32(0)]
+                let hrCount = tbl.value.getFiles(self, fileCount.mutableSpan().pointer, null)
+                if hrCount >= 0 && fileCount[0] > 0 {
+                    var files = List<i64>()
+                    for _ in 0..i64(fileCount[0]) {
+                        files.append(0)
+                    }
+                    let hrFiles = tbl.value.getFiles(self, fileCount.mutableSpan().pointer, files.mutableSpan().pointer)
+                    if hrFiles >= 0 {
+                        for i in 0..i64(fileCount[0]) {
+                            let file = files[i]
+                            continue if file == 0
+                            var keyPtr = [i64(0)]
+                            var keyLen = [u32(0)]
+                            let fTbl = bitcast<FontFileTable*>(bitcast<i64*>(file).value)
+                            let hrKey = fTbl.value.referenceKey(bitcast<c_void*>(file), keyPtr.mutableSpan().pointer, keyLen.mutableSpan().pointer)
+                            if hrKey >= 0 && keyPtr[0] != 0 {
+                                // Prefix each file's reference key length so multi-file faces cannot collide.
+                                let n = keyLen[0]
+                                key.append(u8(n & 0xFF))
+                                key.append(u8((n >> 8) & 0xFF))
+                                key.append(u8((n >> 16) & 0xFF))
+                                key.append(u8((n >> 24) & 0xFF))
+                                for k in 0..i64(n) {
+                                    key.append(bitcast<u8*>(keyPtr[0] + k).value)
+                                }
+                            }
+                            drop(file)
+                        }
+                    }
+                }
+            }
+            let slot = faces.add(face, at: index, by: sims, for: key.span, as: emSize)
+            drop(face) if !slot.added
+            return slot.handle
+        } else {
+            let slot = faces.add(face, at: 0, by: 0, for: List<u8>().span, as: emSize)
+            return slot.handle
+        }
+    }
+}
+
+/// Reads the system UI message font name via `SPI_GETNONCLIENTMETRICS`, falling back to `"Segoe UI"`.
+string querySystemUiFont() uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "block is one zeroed 504-byte NONCLIENTMETRICSW buffer freed before returning" {
+            if let block = comAlloc(c_size(1), c_size(504)) {
+                let metrics = bitcast<NonClientMetrics*>(block)
+                metrics.value.size = 504
+                let ok = systemParametersInfo(spiGetNonClientMetrics, 504, block, 0)
+                var units = List<u16>()
+                if ok != 0 {
+                    for i in 0..32 {
+                        units.append(metrics.value.messageFace[i])
+                    }
+                }
+                comFree(block)
+                if units.length > 0 {
+                    let name = firstWideString(units.span)
+                    return name if name != ""
+                }
+            }
+        }
+        return "Segoe UI"
+    } else {
+        return "Segoe UI"
+    }
+}
+
+/// Reads the user's first preferred UI language via `GetUserPreferredUILanguages`, falling back to `"en-US"`.
+string queryUserLocale() uses alloc {
+    comptime if Target.os is .windows {
+        var count = [u32(0)]
+        var size = [u32(0)]
+        unsafe because "first call queries required UTF-16 buffer length; second fills the allocated buffer" {
+            let ok1 = getUserPreferredUILanguages(muiLanguageName, count.mutableSpan().pointer, null, size.mutableSpan().pointer)
+            if ok1 != 0 && size[0] > 0 {
+                var buf = List<u16>()
+                for _ in 0..i64(size[0]) {
+                    buf.append(0)
+                }
+                let ok2 = getUserPreferredUILanguages(muiLanguageName, count.mutableSpan().pointer, buf.mutableSpan().pointer, size.mutableSpan().pointer)
+                if ok2 != 0 {
+                    let first = firstWideString(buf.span)
+                    return first if first != ""
+                }
+            }
+        }
+        return "en-US"
+    } else {
+        return "en-US"
+    }
+}

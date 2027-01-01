@@ -148,7 +148,8 @@ backends write each as a call line and answer from `setFileAnswers`; Windows and
   `PlatformService.takes(type)` say which to offer for a file, as Finder does.
 - R26 Tags: `tags(path)` and `setTags(path, as: tags)` read and write Finder tags (`NSURLTagNamesKey`); the seven
   colours are `PlatformTags.colors()`. `ui.menuTags(to: menu)` adds Finder's row of seven colour dots to a drawn
-  menu (named, keyboard reachable as items); picking one posts `menuTag` from the row, `x` the index.
+  menu (named, keyboard reachable as items); picking one posts `menuTag` from the row, `x` the index. `applied: tags`
+  ticks the dots of the tags a file has.
 - R27 Create PDF: `PdfFiles.join(paths, to: path)` writes images and PDFs, in any mix, as one PDF (PDFKit, loaded at the
   first call). A plain function for a task's work; it fails with `PdfError`, naming the file at fault, and then leaves
   `path` as it was. macOS only.
@@ -167,7 +168,8 @@ backends write each as a call line and answer from `setFileAnswers`; Windows and
   corners are square. macOS only.
 - R31 Native context menus (asked by Dalil): `ui.popUpMenu(menu, at: rect, to: ref p)` pops up a `MenuBar`'s entries as the
   system's own menu under `rect`, with submenus, ticks, disabled items and 16-point pictures, and no shortcuts.
-  `MenuBar.addItem(title, as: id)` gives items no command stands behind. A pick is one `control command <id>`; closing it
+  `MenuBar.addItem(title, as: id)` gives items no command stands behind, `MenuBar.addTags(as: id, applied: tags)` the row
+  of tag dots (a pick is `<id>.<index>`). A pick is one `control command <id>`; closing it
   gives nothing. False where the system has no menus, and the app draws one. The program waits while it is open, so
   submenus are filled before. macOS only.
 

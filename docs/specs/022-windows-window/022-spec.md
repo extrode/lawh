@@ -617,6 +617,28 @@ New, proposed (numbers assigned when written to `docs/laws/`):
    goes to and from Explorer; a contrast theme shows.
 8. `docs/architecture/001` has a Windows section, `005` the recorded arrow style, `work/todo.md` loses what this built.
 
+## Hands-on
+
+What no script can judge, by a person signed in at the Windows box, with the build's commit, the Windows build and the
+display scale in the notes (`docs/handoffs/`, as for spec 023). None has been done yet.
+
+1. **Narrator** (Ctrl+Win+Enter) through the gallery by Tab and by Narrator's own keys: every control says its name, type
+   and state once, and a change is heard. Then a Midad document by line, word and character, English and Arabic.
+   Before it, `scripts/windows/uia-tree.ps1` passes on the same build (T20–T22).
+2. **Input methods**, Microsoft Japanese, Pinyin and Korean, in a field and in the text view: the candidate window sits at
+   the caret, also at 150% on a second display; each commit comes once; a press elsewhere while composing (D4).
+3. **Record from Notepad or another Edit control**, for the kit to match: → and ← held through `abc سلام def` and through
+   a line that starts in Arabic, noting each caret place (decision 012, `docs/architecture/005`); and what a press while
+   composing does (D4).
+4. **Dragging** with Explorer, both ways: one file, several, with Ctrl and with Shift; Esc halfway.
+5. **The window**: drag each edge and a corner, slowly and fast, and look for bare strips; the snap flyout over the
+   maximize button; Win+arrows; a move between displays of two scales; maximize with the taskbar hidden.
+6. **Looks**: dark and light switched in Settings while the gallery and a menu are open (D2); a contrast theme; Mica on
+   Windows 11; the gray text beside Notepad's at 100% and 150% (D3).
+7. **Menus** by keyboard alone: Alt, F10, letters, arrows, Esc, both directions; with content under the title bar Alt opens
+   the popup (D6).
+8. **Dalil and Midad** (needs B1): open from Start, open a file by a double click into the running copy, no console.
+
 ## Sources
 
 Read 2026-12-24 unless a line says otherwise. Microsoft's pages are at learn.microsoft.com/windows/win32.

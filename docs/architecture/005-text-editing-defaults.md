@@ -248,6 +248,7 @@ Semantics per OS: the command names are shared, but on Windows they mean what S1
 | Caret blink | `GetCaretBlinkTime` | [S5] | implemented through `Platform.settings()` |
 | Word boundaries | | none | unsourced: UAX #29 is used, the same as GTK |
 | Typing undo coalescing | | none | unsourced: Lawh's rule |
+| ← and → in mixed-direction text | not recorded from an Edit control yet (decision 012; spec 022, Hands-on 3) | none | unsourced: visual, as on macOS (`Conventions.arrowStyle`) |
 
 ## Linux (GTK 4) — keys
 
