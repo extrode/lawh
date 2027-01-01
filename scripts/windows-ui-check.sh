@@ -80,6 +80,7 @@ remote_dir='C:\Users\Public\lawh-ui'
 remote_scp_dir='/C:/Users/Public/lawh-ui'
 task_name="lawh-ui"
 remote_active=0
+remote_failed=0
 
 cleanup() {
   if [[ $remote_active == 1 && $dry_run == 0 && -n "$host" ]]; then
@@ -102,6 +103,8 @@ build_win() {
     || { tail -30 "$build_log" >&2; echo "windows-ui-check.sh: failed to cross-build $src" >&2; exit 1; }
 }
 
+# Runs the batch and copies its results back. A batch that ran and exited non-zero sets remote_failed=1 and returns 0, so
+# the caller can still compare what came back; a timeout returns 1.
 run_remote_batch() {
   local cmd_file=$1
   shift
@@ -159,7 +162,7 @@ EOF
   if [[ "$rc" != "0" ]]; then
     echo "windows-ui-check.sh: remote run exited with status $rc" >&2
     [[ -f "$results/run.log" ]] && tail -40 "$results/run.log" >&2
-    return 1
+    remote_failed=1
   fi
   return 0
 }
@@ -215,6 +218,7 @@ if [[ -n "$single_entry" || -n "$single_exe" ]]; then
   } >"$run_cmd"
 
   run_remote_batch "$run_cmd" "$exe_local"
+  [[ $remote_failed == 0 ]] || exit 1
   if [[ $dry_run == 0 ]]; then
     echo "windows-ui-check.sh: single run ok (logs and PNGs in $results)"
   fi
@@ -339,7 +343,7 @@ if [[ $dry_run == 1 ]]; then
   exit 0
 fi
 
-fail=0
+fail=$remote_failed
 checked=0
 frames_failed=0
 for c in "${selected[@]}"; do
@@ -381,7 +385,7 @@ for c in "${selected[@]}"; do
       case_fail=1
     fi
     golden="testdata/golden/windows/$tag.png"
-    if [[ $write == 1 && $case_fail == 0 ]]; then
+    if [[ $write == 1 && $case_fail == 0 && $remote_failed == 0 ]]; then
       cp "$results/$tag-snap.png" "$golden"
     fi
     if [[ -f "$golden" ]]; then

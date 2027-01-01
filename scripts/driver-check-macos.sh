@@ -85,8 +85,13 @@ mkfifo "$dir/sentinel.fifo"
 "$dir/bidi-caret" --driver --size 300x120 --log-events --pasteboard "$board.sentinel" <"$dir/sentinel.fifo" >"$dir/sentinel.out" 2>&1 &
 sentinel=$!
 exec 3>"$dir/sentinel.fifo"
-# The frontmost app, sampled while the scripts run: a demo of this run must never be it.
-(while kill -0 $$ 2>/dev/null; do lsappinfo info -only pid "$(lsappinfo front)" 2>/dev/null; sleep 0.5; done) >"$dir/front.txt" &
+# The frontmost app, sampled while the scripts run: a demo of this run must never be it. Each line is its pid and its
+# executable's path, read now: a demo has exited by the time the samples are checked.
+(while kill -0 $$ 2>/dev/null; do
+  pid=$(lsappinfo info -only pid "$(lsappinfo front)" 2>/dev/null | tr -dc 0-9) || true
+  [[ -z $pid ]] || echo "$pid $(ps -o comm= -p "$pid" 2>/dev/null || true)"
+  sleep 0.5
+done) >"$dir/front.txt" &
 sampler=$!
 
 fail=0
@@ -296,17 +301,15 @@ else
   echo "driver-check: R9: the sentinel (pid $sentinel) got no input event"
 fi
 demo_front=""
-while read -r _ pid; do
-  pid=${pid//[^0-9]/}
-  [[ -n $pid ]] || continue
-  path=$(ps -o comm= -p "$pid" 2>/dev/null || true)
-  [[ $path == "$root/$dir/"* ]] && demo_front=$path
-done < <(tr '=' ' ' <"$dir/front.txt")
+while read -r _ path; do
+  # ps gives the path as it was launched: the sentinel's is relative.
+  [[ $path == "$root/$dir/"* || $path == "$dir/"* ]] && demo_front=$path
+done <"$dir/front.txt"
 if [[ -n $demo_front ]]; then
   echo "driver-check: R9: $demo_front became the frontmost app" >&2
   fail=1
 else
-  echo "driver-check: R9: no demo became the frontmost app (front pids seen: $(tr -dc '0-9\n' <"$dir/front.txt" | sort -u | paste -sd, -))"
+  echo "driver-check: R9: no demo became the frontmost app (front pids seen: $(cut -d' ' -f1 "$dir/front.txt" | sort -u | paste -sd, -))"
 fi
 cat <<'EOF'
 driver-check: manual step (not checked here): keep a text editor frontmost and type in it while the script runs;

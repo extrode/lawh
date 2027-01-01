@@ -15,7 +15,10 @@ headless=0
 [[ ${1:-} == --headless ]] && headless=1
 screen=0
 [[ ${1:-} == --screen ]] && screen=1
-bayan=${BAYAN:-$(command -v bayan)}
+# The pinned compiler, resolved once and exported: every gate uses the same one.
+export BAYAN="${BAYAN:-$(bash scripts/install-bayan.sh)}"
+[[ -n "$BAYAN" ]] || { echo "release-check.sh: no bayan: scripts/install-bayan.sh failed; set BAYAN" >&2; exit 1; }
+bayan=$BAYAN
 logs=tmp/release-check
 mkdir -p "$logs"
 failed=0
@@ -70,10 +73,10 @@ gate fuzz-replay env BAYAN="$bayan" bash scripts/ui-fuzz-replay-macos.sh
 gate perf-native env BAYAN="$bayan" bash scripts/perf-check.sh --native
 if [[ -z "${LAWH_OFFSCREEN:-}" ]]; then
   screen_gates
-elif [[ $(cat "$passed" 2>/dev/null) == "$(git rev-parse HEAD)" ]]; then
+elif [[ $(cat "$passed" 2>/dev/null) == "$(git rev-parse HEAD)" && -z $(git status --porcelain) ]]; then
   echo "ok     (screen) look-check, driver-resize: passed on this commit"
 else
-  echo "FAIL   (screen) look-check, driver-resize: not run on this commit: bash scripts/with-screen.sh bash scripts/release-check.sh --screen"
+  echo "FAIL   (screen) look-check, driver-resize: not run on this commit, or the tree is dirty: bash scripts/with-screen.sh bash scripts/release-check.sh --screen"
   failed=1
 fi
 exit $failed

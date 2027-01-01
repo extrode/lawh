@@ -152,9 +152,12 @@ for app in "${apps[@]}"; do
     # shellcheck disable=SC2046
     LOCALE=$loc; $(cmd "$app") $(flags "$app") --size 900x640 --ui-script "$(lead "$app")wait:2500" >/dev/null 2>&1 &
     pid=$!
-    read -r id _ < <("$dir/axprobe" window "$pid")
-    sleep 1.5
-    screencapture -x -o -l"$id" "$dir/look-$app-$loc.png"
+    if read -r id _ < <("$dir/axprobe" window "$pid"); then
+      sleep 1.5
+      screencapture -x -o -l"$id" "$dir/look-$app-$loc.png" || { echo "parity-check: $app $loc: no capture" >&2; failed=1; }
+    else
+      echo "parity-check: $app $loc: no window" >&2; failed=1
+    fi
     wait "$pid" 2>/dev/null
   done
   LOCALE=en
@@ -164,8 +167,8 @@ for app in "${apps[@]}"; do
     # shellcheck disable=SC2046
     $(cmd "$app") --size 900x640 --log-events >"$dir/$app-drag.out" 2>&1 &
     pid=$!
-    "$dir/axprobe" window "$pid" >/dev/null
-    "$dir/axprobe" drag "$pid" "$root/$dir/drag-$app" 80,60 160,120 240,180 >/dev/null || echo "parity-check: $app: no drag" >&2
+    "$dir/axprobe" window "$pid" >/dev/null || { echo "parity-check: $app: no window to drag" >&2; failed=1; }
+    "$dir/axprobe" drag "$pid" "$root/$dir/drag-$app" 80,60 160,120 240,180 >/dev/null || { echo "parity-check: $app: no drag" >&2; failed=1; }
     "$dir/axprobe" close "$pid" 2>/dev/null || true
     for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
     kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
@@ -175,7 +178,8 @@ for app in "${apps[@]}"; do
 done
 for app in appkit swiftui; do
   for loc in en ar; do
-    val[$app.look.$loc]=$("$probe" diff "$dir/look-lawh-$loc.png" "$dir/look-$app-$loc.png" | sed 's/mean=\([0-9.]*\).*/\1/')
+    val[$app.look.$loc]=$("$probe" diff "$dir/look-lawh-$loc.png" "$dir/look-$app-$loc.png" | sed 's/mean=\([0-9.]*\).*/\1/') \
+      || { echo "parity-check: $app $loc: no look diff" >&2; failed=1; }
   done
   # AX: `role|label` lines as multisets; matched, only in Lawh, only in the twin. Byte order: a UTF-8 collation
   # ignores marks such as the bidi isolates and pairs lines that differ, so `comm` misreads the multisets.
