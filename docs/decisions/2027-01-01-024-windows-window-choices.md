@@ -1,7 +1,6 @@
 # 024 — The Windows window: six choices of spec 022 (D1–D6)
 
-Date: 2027-01-01. Status: D1–D3 accepted (owner note in spec 022, 2026-12-28); **D4–D6 proposed**, built as drafted
-while the owner's answer to W4 (`work/digest/2026-12-27-windows-plan.md`) is open. Spec 022, "Owner decisions".
+Date: 2027-01-01. Status: D1–D3 accepted (owner note in spec 022, 2026-12-28); **D4–D6 accepted** (owner approval 2027-01-02 for v0.7.0; revisit D6 once a sample app runs on Windows). Spec 022, "Owner decisions".
 
 ## Context
 
