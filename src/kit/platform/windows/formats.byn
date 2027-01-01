@@ -1,0 +1,628 @@
+/// kit.platform.windows formats (spec 012, R2; spec 020, R84, R85): numbers, dates and times as the user's Windows
+/// locale writes them (`GetLocaleInfoEx`, `GetCalendarInfoEx`), with the changes made in Settings. What Windows has no
+/// text for (lists, relative times) is `FakeFormats`' in the tag's language, which is English past its table.
+///
+/// Windows is asked again on each call, so a changed setting shows in the next text.
+
+import kit.locale
+
+comptime if Target.os is .windows {
+    @link("kernel32")
+    extern c {
+        @cName("GetLocalTime") void winLocalTime(u16* time)
+        @cName("GetUserDefaultLocaleName") i32 winUserLocaleName(u16* buffer, i32 bufferSize)
+        @cName("GetCalendarInfoEx") i32 winCalendarInfo(readonly u16* localeName, u32 calendar, c_void*? reserved, u32 infoType, u16*? buffer, i32 bufferSize, c_void*? value)
+    }
+}
+
+// `winnls.h` `LCTYPE`s.
+const u32 winLocaleDecimal       = 0x0000000E
+const u32 winLocaleGroup         = 0x0000000F
+const u32 winLocaleGrouping      = 0x00000010
+const u32 winLocaleNativeDigits  = 0x00000013
+const u32 winLocaleCurrency      = 0x00000014
+const u32 winLocaleCurrencyCode  = 0x00000015
+const u32 winLocaleMoneyDecimal  = 0x00000016
+const u32 winLocaleMoneyGroup    = 0x00000017
+const u32 winLocaleMoneyGrouping = 0x00000018
+const u32 winLocaleMoneyOrder    = 0x0000001B
+const u32 winLocaleMoneyNegative = 0x0000001C
+const u32 winLocaleShortDate     = 0x0000001F
+const u32 winLocaleLongDate      = 0x00000020
+const u32 winLocaleMorning       = 0x00000028
+const u32 winLocaleAfternoon     = 0x00000029
+/// Monday's; the other days follow.
+const u32 winLocaleDayName       = 0x0000002A
+const u32 winLocaleMinus         = 0x00000051
+const u32 winLocaleName          = 0x0000005C
+/// Monday's; the other days follow.
+const u32 winLocaleShortestDay   = 0x00000060
+const u32 winLocaleShortTime     = 0x00000079
+const u32 winLocaleLongTime      = 0x00001003
+const u32 winLocaleCalendar      = 0x00001009
+const u32 winLocaleFirstDay      = 0x0000100C
+const u32 winLocaleNegative      = 0x00001010
+const u32 winLocaleDigitUse      = 0x00001014
+
+// `winnls.h` `CALID`s and `CALTYPE`s.
+const u32 winCalendarGregorian   = 1
+const u32 winCalendarUmmAlQura   = 23
+const u32 winCalendarEra         = 0x00000004
+/// January's or Muharram's; the other months follow.
+const u32 winCalendarMonth       = 0x00000015
+const u32 winCalendarShortMonth  = 0x00000022
+const u32 winCalendarGenitive    = 0x10000000
+
+/// `LOCALE_INEGNUMBER`'s orders: `n` is the number, `-` the minus sign.
+const string[5] winNegativeOrders = ["(n)", "-n", "- n", "n-", "n -"]
+/// `LOCALE_ICURRENCY`'s orders; `$` is the currency sign.
+const string[4] winMoneyOrders = ["$n", "n$", "$ n", "n $"]
+/// `LOCALE_INEGCURR`'s orders.
+const string[16] winNegativeMoneyOrders = [
+    "($n)", "-$n", "$-n", "$n-", "(n$)", "-n$", "n-$", "n$-",
+    "-n $", "-$ n", "n $-", "$ n-", "$ -n", "n- $", "($ n)", "(n $)",
+]
+
+/// A field of a Windows date or time pattern, `count` letters long, or the text between two fields (`count` 0).
+struct WinToken {
+    rune letter = ' '
+    i64 count = 0
+    string text = ""
+}
+
+/// What the fields of a pattern stand for; `half` is the AM or PM mark.
+struct WinMoment {
+    i64 year = 0
+    i64 month = 0
+    i64 day = 0
+    i64 hour = 0
+    i64 minute = 0
+    string monthName = ""
+    string shortMonth = ""
+    string weekday = ""
+    string half = ""
+}
+
+/// The marks of a locale's numbers or amounts.
+struct WinMarks {
+    string decimal = "."
+    string group = ","
+    string grouping = "3;0"
+}
+
+/// Whether `r` is a letter of Windows' date and time patterns.
+bool winIsField(rune r) {
+    return r == 'd' || r == 'M' || r == 'y' || r == 'g' || r == 'h' || r == 'H' || r == 'm' || r == 's' || r == 't'
+}
+
+/// The parts of the Windows pattern `pattern` ("dddd, d 'de' MMMM"). Text between single quotes stays as it is, two of
+/// them are one quote.
+List<WinToken> winTokens(string pattern) uses alloc {
+    var tokens = List<WinToken>()
+    var mark = StrBuf()
+    var letter = ' '
+    var i64 count = 0
+    var quoted = false
+    var quotes = 0
+    for r in $"{pattern}\0".runes {
+        if count > 0 && r != letter {
+            tokens.append(WinToken { letter: letter, count: count })
+            count = 0
+        }
+        if r == '\'' {
+            quoted = !quoted
+            quotes += 1
+            mark.append(r) if quotes == 2
+            quotes = 0 if quotes == 2
+            continue
+        }
+        quotes = 0
+        if !quoted && winIsField(r) {
+            tokens.append(WinToken { text: mark.view.copy() }) if mark.view.length > 0
+            mark.clear()
+            letter = r
+            count += 1
+        } else if r != '\0' {
+            mark.append(r)
+        }
+    }
+    tokens.append(WinToken { text: mark.view.copy() }) if mark.view.length > 0
+    return tokens
+}
+
+/// Whether `tokens` has a field of `least` or more `letter`s.
+bool winHas(List<WinToken> tokens, for rune letter, by i64 least) {
+    for t in tokens {
+        return true if t.count >= least && t.letter == letter
+    }
+    return false
+}
+
+/// `tokens` without the fields of `least` or more `letter`s, and without the spaces and commas that set them apart.
+List<WinToken> winWithout(List<WinToken> tokens, for rune letter, by i64 least) uses alloc {
+    var kept = List<WinToken>()
+    var gone = false
+    for t in tokens {
+        if t.count >= least && t.letter == letter {
+            gone = true
+            continue
+        }
+        if t.count > 0 {
+            kept.append(t)
+            gone = false
+            continue
+        }
+        let text = gone ? winTrimStart(t.text) : t.text
+        gone = false
+        kept.append(WinToken { text: text }) if text != ""
+    }
+    // A field that stood last leaves the mark before it.
+    if gone && kept.length > 0 && kept[kept.length - 1].count == 0 {
+        let text = winTrimEnd(kept[kept.length - 1].text)
+        var shorter = List<WinToken>()
+        for i in 0..kept.length - 1 {
+            shorter.append(kept[i])
+        }
+        shorter.append(WinToken { text: text }) if text != ""
+        return shorter
+    }
+    return kept
+}
+
+/// Whether `r` is a space or comma between two fields: ASCII, no-break, narrow no-break, or the Arabic comma.
+bool winIsGap(rune r) {
+    return r == ' ' || r == ',' || i64(r) == 0xA0 || i64(r) == 0x202F || i64(r) == 0x60C
+}
+
+/// `text` without the spaces and commas it starts with.
+string winTrimStart(string text) uses alloc {
+    var sb = StrBuf()
+    var started = false
+    for r in text.runes {
+        started = true if !winIsGap(r)
+        sb.append(r) if started
+    }
+    return sb.finish().copy()
+}
+
+/// `text` without the spaces and commas it ends with.
+string winTrimEnd(string text) uses alloc {
+    var sb = StrBuf()
+    var gap = StrBuf()
+    for r in text.runes {
+        if winIsGap(r) {
+            gap.append(r)
+            continue
+        }
+        sb.append(gap.view.copy())
+        gap.clear()
+        sb.append(r)
+    }
+    return sb.finish().copy()
+}
+
+/// The time pattern `tokens` on the 24-hour clock or the 12-hour one.
+List<WinToken> winClock(List<WinToken> tokens, bool is24Hour) uses alloc {
+    let turns = winHas(tokens, for: 'H', by: 1) != is24Hour
+    var shown = List<WinToken>()
+    for t in tokens {
+        if turns && t.count > 0 && (t.letter == 'h' || t.letter == 'H') {
+            shown.append(WinToken { letter: is24Hour ? 'H' : 'h', count: is24Hour ? t.count : 1 })
+        } else {
+            shown.append(t)
+        }
+    }
+    return winWithout(shown, for: 't', by: 1) if turns && is24Hour
+    if turns && !winHas(tokens, for: 't', by: 1) {
+        shown.append(WinToken { text: " " })
+        shown.append(WinToken { letter: 't', count: 2 })
+    }
+    return shown
+}
+
+/// The parts a field shows of the numeric date or time `tokens`: no weekday and no era.
+List<DatePiece> winPieces(List<WinToken> tokens) uses alloc {
+    var pieces = List<DatePiece>()
+    for t in winWithout(winWithout(tokens, for: 'd', by: 3), for: 'g', by: 1) {
+        var part = DatePart.between
+        if t.count > 0 {
+            part = .day if t.letter == 'd'
+            part = .month if t.letter == 'M'
+            part = .year if t.letter == 'y'
+            part = .hour if t.letter == 'h' || t.letter == 'H'
+            part = .minute if t.letter == 'm'
+            part = .second if t.letter == 's'
+            part = .dayPeriod if t.letter == 't'
+        }
+        pieces.append(DatePiece { part: part, mark: t.text })
+    }
+    return pieces
+}
+
+/// `moment` as `tokens` write it, in ASCII digits.
+string winWrite(List<WinToken> tokens, for WinMoment moment) uses alloc {
+    var sb = StrBuf()
+    for t in tokens {
+        sb.append(t.count > 0 ? winField(t, for: moment) : t.text)
+    }
+    return sb.finish().copy()
+}
+
+/// What the field `t` stands for in `moment`. An era is "": the kit writes it for Hijri dates only.
+string winField(WinToken t, for WinMoment moment) uses alloc {
+    return "" if t.letter == 'g'
+    return moment.weekday if t.letter == 'd' && t.count > 2
+    return moment.shortMonth if t.letter == 'M' && t.count == 3
+    return moment.monthName if t.letter == 'M' && t.count > 3
+    if t.letter == 't' {
+        return moment.half if t.count > 1
+        for r in moment.half.runes {
+            return $"{r}"
+        }
+        return ""
+    }
+    var i64 n = 0
+    n = moment.day if t.letter == 'd'
+    n = moment.month if t.letter == 'M'
+    n = t.count < 3 ? moment.year % 100 : moment.year if t.letter == 'y'
+    n = moment.hour if t.letter == 'H'
+    n = (moment.hour + 11) % 12 + 1 if t.letter == 'h'
+    n = moment.minute if t.letter == 'm'
+    return t.count > 1 && n < 10 ? $"0{n}" : $"{n}"
+}
+
+/// The digits, "." and "-" of `shown`, an English number or amount, with `least` or more fraction digits.
+string winPlain(string shown, by i64 least) uses alloc {
+    var sb = StrBuf()
+    var i64 digits = 0
+    var past = false
+    for r in shown.runes {
+        continue if r != '.' && r != '-' && !(r >= '0' && r <= '9')
+        digits += 1 if past
+        past = true if r == '.'
+        sb.append(r)
+    }
+    sb.append('.') if !past && least > 0
+    while digits < least {
+        sb.append('0')
+        digits += 1
+    }
+    return sb.finish().copy()
+}
+
+/// How many fraction digits the decimal `text` shows, three at the most.
+i64 winFraction(string text) {
+    var i64 digits = 0
+    var past = false
+    for r in text.runes {
+        digits += 1 if past
+        past = true if r == '.'
+    }
+    return digits < 3 ? digits : 3
+}
+
+/// The digits `whole` cut by `LOCALE_SGROUPING`'s `grouping`, counted from the right: "3;0" cuts every three, "3;2;0"
+/// three and then every two, "3" once.
+string winGroup(string whole, by string grouping, with string mark) uses alloc {
+    let n = whole.length
+    var cuts = List<i64>()
+    var i64 size = 0
+    var i64 at = 0
+    for part in grouping.parts(by: ";") {
+        let next = i64.tryParse(part) ?? 0
+        if next <= 0 {
+            while size > 0 && at + size < n {
+                at += size
+                cuts.append(at)
+            }
+            break
+        }
+        size = next
+        at += size
+        cuts.append(at) if at < n
+    }
+    var sb = StrBuf()
+    var left = n
+    for r in whole.runes {
+        for cut in cuts {
+            sb.append(mark) if cut == left
+        }
+        sb.append(r)
+        left -= 1
+    }
+    return sb.finish().copy()
+}
+
+/// The decimal `plain`, which has no minus, with `marks`.
+string winMarked(string plain, by WinMarks marks) uses alloc {
+    var whole = StrBuf()
+    var fraction = StrBuf()
+    var past = false
+    for r in plain.runes {
+        if r == '.' {
+            past = true
+        } else if past {
+            fraction.append(r)
+        } else {
+            whole.append(r)
+        }
+    }
+    let shown = winGroup(whole.view.copy(), by: marks.grouping, with: marks.group)
+    return past ? $"{shown}{marks.decimal}{fraction.view.copy()}" : shown
+}
+
+/// `order` with `n` as `number`, `-` as `minus` and `$` as `sign`, and a no-break space between the letters of an ISO
+/// code (`isCode`) and a digit beside them.
+string winFill(string order, with string number, as string minus, for string sign, bool isCode) uses alloc {
+    var sb = StrBuf()
+    var last = ' '
+    for r in order.runes {
+        sb.append("\u{A0}") if isCode && ((last == '$' && r == 'n') || (last == 'n' && r == '$'))
+        if r == 'n' {
+            sb.append(number)
+        } else if r == '-' {
+            sb.append(minus)
+        } else if r == '$' {
+            sb.append(sign)
+        } else {
+            sb.append(r)
+        }
+        last = r
+    }
+    return sb.finish().copy()
+}
+
+/// `ascii` with the digits of a user's settings: `LOCALE_IDIGITSUBSTITUTION`'s `mode` is "1" for ASCII, "2" for `native`
+/// (ten of them), and else what `tag` has.
+string winDigits(string ascii, as string mode, from string native, for string tag) uses alloc {
+    return ascii if mode == "1"
+    return Digits.write(ascii, for: tag) if mode != "2"
+    var digits = List<rune>()
+    for r in native.runes {
+        digits.append(r)
+    }
+    return ascii if digits.length != 10
+    var sb = StrBuf()
+    for r in ascii.runes {
+        sb.append(r >= '0' && r <= '9' ? digits[i64(r) - 0x30] : r)
+    }
+    return sb.finish().copy()
+}
+
+/// The one of `orders` Windows' number `code` names, the one at `otherwise` when it names none.
+string winOrder(ReadOnlySpan<string> orders, at string code, by i64 otherwise) {
+    let i = i64.tryParse(code) ?? otherwise
+    return orders[i >= 0 && i < orders.length ? i : otherwise]
+}
+
+/// The kit's weekday (0 is Sunday) for `LOCALE_IFIRSTDAYOFWEEK`'s `text`, where "0" is Monday; null when it is none.
+i64? winWeekday(string text) {
+    let n = i64.tryParse(text) ?? return null
+    return null if n < 0 || n > 6
+    return (n + 1) % 7
+}
+
+/// The Windows locale that writes `tag`: the user's, with their own changes, where the language and script are theirs and
+/// so is the region, or the region does not count (`isUsers`). Any other tag gets its likely region when it has none.
+string winLocaleFor(string tag, from string user, bool isUsers) uses alloc {
+    let asked = LocaleTag.parse(tag)
+    let a = asked.maximized()
+    let u = LocaleTag.parse(user).maximized()
+    return user if user != "" && a.language == u.language && a.script == u.script && (isUsers || a.region == u.region)
+    return tag if asked.region != "" || a.region == ""
+    return LocaleTag { language: asked.language, script: asked.script, region: a.region, variants: "", reason: "" }.text()
+}
+
+/// The day in the words of a `SYSTEMTIME`: year, month, weekday, day.
+CalendarDate winDay(ReadOnlySpan<u16> time) => CalendarDate { year: i64(time[0]), month: i64(time[1]), day: i64(time[3]) }
+
+/// The day it is now in the user's time zone; `Platform.today`'s fixed day off Windows.
+CalendarDate winToday() {
+    comptime if Target.os is .windows {
+        var time = [u16(0), 0, 0, 0, 0, 0, 0, 0]
+        unsafe because "time holds the eight words of a SYSTEMTIME" {
+            winLocalTime(time.mutableSpan().pointer)
+        }
+        return winDay(time.span)
+    } else {
+        return CalendarDate { year: 2000, month: 1, day: 1 }
+    }
+}
+
+/// The name of the user's locale ("ar-SA"), "" when Windows gives none.
+string winUserLocale() uses alloc {
+    comptime if Target.os is .windows {
+        var units = List<u16>()
+        // LOCALE_NAME_MAX_LENGTH.
+        for _ in 0..85 {
+            units.append(0)
+        }
+        var i32 written = 0
+        unsafe because "units holds 85 UTF-16 code units" {
+            written = winUserLocaleName(units.mutableSpan().pointer, 85)
+        }
+        return written > 0 ? WindowsSettings.fromWide(units.span) : ""
+    } else {
+        return ""
+    }
+}
+
+/// The text `GetCalendarInfoEx` has for `kind` (a `CALTYPE`) of `calendar` in `locale`, "" when there is none.
+string winCalendarText(string locale, at CalendarKind calendar, for u32 kind) uses alloc {
+    comptime if Target.os is .windows {
+        let name = WindowsSettings.toWide(locale)
+        let id = calendar == .ummAlQura ? winCalendarUmmAlQura : winCalendarGregorian
+        var units = List<u16>()
+        for _ in 0..128 {
+            units.append(0)
+        }
+        var i32 written = 0
+        unsafe because "name is NUL-terminated UTF-16; units holds 128 code units, more than any name of a month or era" {
+            written = winCalendarInfo(name.span.pointer, id, null, kind, units.mutableSpan().pointer, 128, null)
+        }
+        return written > 0 ? WindowsSettings.fromWide(units.span) : ""
+    } else {
+        let _ = locale
+        let _ = calendar
+        let _ = kind
+        return ""
+    }
+}
+
+/// Windows' formats: for controls in the way of the tag's region, for an app's own texts (`isUsers`) with the user's
+/// region, clock and calendar.
+struct WindowsFormats : IFormats, ICalendarWords {
+    bool isUsers = false
+
+    /// What the controls of a window write with (`Platform.formats`).
+    static LocaleFormats current() uses alloc {
+        let Owned<dyn IFormats> numbers = Owned<WindowsFormats>(WindowsFormats {})
+        let Owned<dyn ICalendarWords> words = Owned<WindowsFormats>(WindowsFormats {})
+        return LocaleFormats { numbers: move numbers, words: move words }
+    }
+
+    /// The Windows locale that writes `tag`; "en-US" for one Windows does not have.
+    string locale(string tag) uses alloc {
+        let name = winLocaleFor(tag, from: winUserLocale(), isUsers: isUsers)
+        return WindowsSettings.readLocaleText(name, for: winLocaleName) == "" ? "en-US" : name
+    }
+
+    /// The text Windows has for `kind` in `tag`'s locale.
+    string text(string tag, for u32 kind) uses alloc => WindowsSettings.readLocaleText(locale(tag), for: kind)
+
+    /// `ascii` with the digits of `tag`, the user's own where the locale is theirs.
+    string digits(string tag, for string ascii) uses alloc {
+        let name = locale(tag)
+        return Digits.write(ascii, for: tag) if name != winUserLocale()
+        let mode = WindowsSettings.readLocaleText(name, for: winLocaleDigitUse)
+        return winDigits(ascii, as: mode, from: WindowsSettings.readLocaleText(name, for: winLocaleNativeDigits), for: name)
+    }
+
+    /// The pattern of `tag`'s time, on the clock `region` settles.
+    List<WinToken> clock(string tag, bool seconds) uses alloc {
+        return winClock(winTokens(text(tag, for: seconds ? winLocaleLongTime : winLocaleShortTime)), is24Hour: region(tag).is24Hour)
+    }
+
+    /// The date `day` in the calendar `kind` as `tokens` write it, with the era of a Hijri one. A day the Umm al-Qura
+    /// table does not have is written as a Gregorian one.
+    string dated(List<WinToken> tokens, for CalendarDate day, from string tag, as CalendarKind kind) uses alloc {
+        let own = Calendars.shown(day, as: kind)
+        let d = own ?? CalendarDay { year: day.year, month: day.month, day: day.day }
+        let used = own is null ? CalendarKind.gregorian : kind
+        let name = locale(tag)
+        let month = winCalendarText(name, at: used, for: winCalendarGenitive | (winCalendarMonth + u32(d.month - 1)))
+        let written = winWrite(tokens, for: WinMoment {
+            year: d.year,
+            month: d.month,
+            day: d.day,
+            monthName: month == "" ? monthName(tag, at: d.month, for: used) : month,
+            shortMonth: winCalendarText(name, at: used, for: winCalendarShortMonth + u32(d.month - 1)),
+            weekday: weekdayName(tag, at: Calendars.weekday(day), narrow: false),
+        })
+        let shown = digits(tag, for: written)
+        return used == .ummAlQura ? $"{shown} {winCalendarText(name, at: used, for: winCalendarEra)}" : shown
+    }
+
+    /// The calendar of the dates of `IFormats`: the user's in an app's own texts.
+    CalendarKind calendar(string tag) uses alloc => isUsers ? region(tag).calendar : .gregorian
+
+    // ---- IFormats ----
+
+    public string number(string tag, for i64 value) uses alloc => numberDecimal(tag, for: $"{value}")
+
+    public string numberDecimal(string tag, for string value) uses alloc {
+        let rounded = winPlain(FakeFormats.table().numberDecimal("en", for: value), by: isUsers ? 0 : winFraction(value))
+        let marks = WinMarks {
+            decimal: decimalMark(tag),
+            group: groupMark(tag),
+            grouping: text(tag, for: winLocaleGrouping),
+        }
+        let negative = rounded.startsWith("-")
+        let shown = winMarked(negative ? rounded[1..rounded.length] : rounded, by: marks)
+        let order = negative ? winOrder(winNegativeOrders, at: text(tag, for: winLocaleNegative), by: 1) : "n"
+        return digits(tag, for: winFill(order, with: shown, as: text(tag, for: winLocaleMinus), for: "", isCode: false))
+    }
+
+    public string currency(string tag, for string amount, as string code) uses alloc {
+        let rounded = winPlain(FakeFormats.table().currency("en", for: amount, as: "USD"), by: 2)
+        let marks = WinMarks {
+            decimal: text(tag, for: winLocaleMoneyDecimal),
+            group: text(tag, for: winLocaleMoneyGroup),
+            grouping: text(tag, for: winLocaleMoneyGrouping),
+        }
+        let negative = rounded.startsWith("-")
+        let shown = winMarked(negative ? rounded[1..rounded.length] : rounded, by: marks)
+        var order = winOrder(winMoneyOrders, at: text(tag, for: winLocaleMoneyOrder), by: 0)
+        order = winOrder(winNegativeMoneyOrders, at: text(tag, for: winLocaleMoneyNegative), by: 1) if negative
+        // Windows has the sign of the locale's own currency only.
+        let own = text(tag, for: winLocaleCurrencyCode) == code
+        let sign = own ? text(tag, for: winLocaleCurrency) : (code == "EUR" ? "€" : code)
+        return digits(tag, for: winFill(order, with: shown, as: text(tag, for: winLocaleMinus), for: sign, isCode: sign == code))
+    }
+
+    public string date(string tag, for CalendarDate day, as DateStyle style) uses alloc {
+        let pattern = winTokens(text(tag, for: style == .numeric ? winLocaleShortDate : winLocaleLongDate))
+        return dated(winWithout(pattern, for: 'd', by: 3), for: day, from: tag, as: calendar(tag))
+    }
+
+    public string time(string tag, at i64 hour, by i64 minute) uses alloc {
+        let moment = WinMoment { hour: hour, minute: minute, half: dayPeriod(tag, isAfternoon: hour >= 12) }
+        return digits(tag, for: winWrite(clock(tag, seconds: false), for: moment))
+    }
+
+    public bool uses24Hour(string tag) uses alloc => region(tag).is24Hour
+
+    public string list(string tag, for List<string> items, as ListKind kind) uses alloc => FakeFormats.table().list(tag, for: items, as: kind)
+
+    public string relativeTime(string tag, for i64 amount, as RelativeUnit unit) uses alloc {
+        return FakeFormats.table().relativeTime(tag, for: amount, as: unit)
+    }
+
+    // ---- ICalendarWords ----
+
+    /// Windows has one numeric pattern for both calendars.
+    public List<DatePiece> dateOrder(string tag, for CalendarKind kind) uses alloc {
+        let _ = kind
+        return winPieces(winTokens(text(tag, for: winLocaleShortDate)))
+    }
+
+    public List<DatePiece> timeOrder(string tag, bool seconds) uses alloc => winPieces(clock(tag, seconds: seconds))
+
+    public string monthName(string tag, at i64 month, for CalendarKind kind) uses alloc {
+        let name = winCalendarText(locale(tag), at: kind, for: winCalendarMonth + u32(month - 1))
+        return name == "" ? FakeFormats.table().monthName(tag, at: month, for: kind) : name
+    }
+
+    public string weekdayName(string tag, at i64 weekday, bool narrow) uses alloc {
+        return text(tag, for: (narrow ? winLocaleShortestDay : winLocaleDayName) + u32((weekday + 6) % 7))
+    }
+
+    public string longDate(string tag, for CalendarDate day, as CalendarKind kind) uses alloc {
+        let pattern = winTokens(text(tag, for: winLocaleLongDate))
+        let shown = dated(pattern, for: day, from: tag, as: kind)
+        return shown if winHas(pattern, for: 'd', by: 3)
+        return $"{weekdayName(tag, at: Calendars.weekday(day), narrow: false)} {shown}"
+    }
+
+    /// A locale with a 24-hour clock may have no marks.
+    public string dayPeriod(string tag, bool isAfternoon) uses alloc {
+        let mark = text(tag, for: isAfternoon ? winLocaleAfternoon : winLocaleMorning)
+        return mark == "" ? FakeFormats.table().dayPeriod(tag, isAfternoon: isAfternoon) : mark
+    }
+
+    public string decimalMark(string tag) uses alloc => text(tag, for: winLocaleDecimal)
+
+    public string groupMark(string tag) uses alloc => text(tag, for: winLocaleGroup)
+
+    public Region region(string tag) uses alloc {
+        let user = winUserLocale()
+        var r = Region.of(isUsers && user != "" ? user : tag)
+        let own = user != "" && (isUsers || LocaleTag.parse(tag).maximized().region == LocaleTag.parse(user).maximized().region)
+        let from = own ? user : locale(tag)
+        r.is24Hour = winHas(winTokens(WindowsSettings.readLocaleText(from, for: winLocaleShortTime)), for: 'H', by: 1)
+        return r if !own
+        r.firstWeekday = winWeekday(WindowsSettings.readLocaleText(user, for: winLocaleFirstDay)) ?? r.firstWeekday
+        r.calendar = WindowsSettings.readLocaleText(user, for: winLocaleCalendar) == "23" ? .ummAlQura : .gregorian
+        return r
+    }
+}

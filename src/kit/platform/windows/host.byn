@@ -4,6 +4,7 @@
 // All Win32/GDI/UIA calls are guarded under `comptime if Target.os is .windows` so non-Windows targets compile and
 // test snapshot/preferences/pure host helpers cleanly.
 
+import kit.locale
 import kit.platform
 import kit.version
 
@@ -1288,10 +1289,8 @@ i64 hostWndProc(c_void* hwndPtr, u32 msg, u64 wParam, i64 lParam) uses alloc {
                 return 0
             }
             if msg == hostWmKillFocus {
-                var ime = Callbacks.call(key, else: ImeSteps {}, p => p.takeIme())
-                imeCompleteComposing(hwnd, for: ref ime)
-                let nextIme = ime
-                Callbacks.call(key, p => p.putIme(nextIme))
+                // The composition messages this sends store the new state themselves, so nothing is put back here.
+                imeCompleteComposing(hwnd, for: Callbacks.call(key, else: ImeSteps {}, p => p.takeIme()))
                 let unkeyed = Callbacks.call(key, else: false, p => p.isUnkeyedDriven())
                 if !unkeyed {
                     WindowsPump.handleMessage(blockAddr, as: msg, by: PlatformEvent { kind: .focus, key: "out" }, needsAnswer: false)
@@ -1416,11 +1415,11 @@ i64 hostWndProc(c_void* hwndPtr, u32 msg, u64 wParam, i64 lParam) uses alloc {
                         height: clientScreen.height(),
                         contentUnderTitle: true,
                         maximized: st.maximized,
-                        fullScreen: false,
+                        fullScreen: isFullScreenStyle(u32(hostGetWindowLong(hwndPtr, hostGwlStyle))),
                         resizable: true,
                         canMaximize: true,
-                        rtl: false,
-                        captionByDefault: true,
+                        rtl: systemIsRtl(),
+                        captionByDefault: false,
                     }
                     let List<PlatformRect> emptyRects = []
                     return hit.resolveFrameHit(defHit, at: sx - clientScreen.left, by: sy - clientScreen.top, for: emptyRects.span, as: emptyRects.span)
@@ -1510,6 +1509,8 @@ i64 hostWndProc(c_void* hwndPtr, u32 msg, u64 wParam, i64 lParam) uses alloc {
                 return 0
             }
             if msg == hostWmDestroy {
+                // A close or a pump job destroys the window before `teardownWindow` runs.
+                let _ = revokeWindowDropTarget(hwnd)
                 WindowsPump.handleMessage(blockAddr, as: msg, by: PlatformEvent { kind: .quit }, needsAnswer: false)
                 return 0
             }
@@ -1551,13 +1552,15 @@ public struct WindowsHost : IPlatformHost {
     /// Bits of a `PermanentKey<IUiaTextStore>` (R48).
     i64 axTextKey = 0
     i64 dropTarget = 0
+    /// The user opened this window: it writes with Windows' formats; a driven or headless one keeps `FakeFormats`.
+    bool ownFormats = false
     PlatformAppearance appearance = .system
 
     /// Opens an interactive visible Win32 window `width` by `height` points titled `title`.
     public static Platform opened(string title, at f64 width, by f64 height, PlatformPoint? origin = null, bool underTitle = false) uses alloc {
-        let Owned<dyn IPlatformHost> host = Owned<WindowsHost>(
-            WindowsHost.openLive(title, at: width, by: height, from: origin, through: WindowsDriven.off(), to: "", underTitle: underTitle)
-        )
+        var live = WindowsHost.openLive(title, at: width, by: height, from: origin, through: WindowsDriven.off(), to: "", underTitle: underTitle)
+        live.ownFormats = true
+        let Owned<dyn IPlatformHost> host = Owned<WindowsHost>(move live)
         return Platform.native(move host, from: List<string>())
     }
 
@@ -1760,10 +1763,7 @@ public struct WindowsHost : IPlatformHost {
             }
             hostAttachProcKey(hwnd, to: pKey)
 
-            let dropTgt = createDropTarget(hwnd, for: 0, at: i64(scale96), by: 0)
-            if dropTgt != 0 {
-                let _ = registerWindowDropTarget(hwnd, to: dropTgt)
-            }
+            let dropTgt = WindowsDrag.registerTarget(hwnd, for: 0, at: i64(scale96))
 
             return WindowsHost {
                 window: hwnd,
@@ -1805,13 +1805,14 @@ public struct WindowsHost : IPlatformHost {
             nativeMenuBar.destroy()
             if window != 0 {
                 if dropTarget != 0 {
-                    let _ = revokeWindowDropTarget(window)
+                    WindowsDrag.removeTarget(window, for: dropTarget)
                     dropTarget = 0
                 }
                 hostDetachProcKey(window)
                 Win32Window.destroy(window)
                 window = 0
             }
+            frame.close()
             pump.close()
         }
     }
@@ -2157,6 +2158,21 @@ public struct WindowsHost : IPlatformHost {
     public string region(ref this) uses alloc => WindowsSettings.readRegion()
     public string languageName(ref this, string tag) uses alloc => WindowsSettings.readLanguageName(tag)
 
+    public CalendarDate today(ref this) => winToday()
+
+    /// Windows' formats, read anew with the settings the user has now (formats.byn).
+    public LocaleFormats formats(ref this) uses alloc => ownFormats ? WindowsFormats.current() : LocaleFormats.fake()
+
+    /// The user's formats (formats.byn).
+    public Owned<dyn IFormats>? userFormats(ref this) uses alloc {
+        comptime if Target.os is .windows {
+            let Owned<dyn IFormats> made = Owned<WindowsFormats>(WindowsFormats { isUsers: true })
+            return move made
+        } else {
+            return null
+        }
+    }
+
     // ---- Files & shell (R23–R26, R55) ----
 
     public List<AppRef> appsToOpen(ref this, string path) uses alloc => WindowsFiles.appsToOpen(path)
@@ -2341,8 +2357,16 @@ public struct WindowsHost : IPlatformHost {
         }
     }
 
-    public PlatformTitleBar titleBar(ref this) =>
-        window != 0 ? readTitleBar(window, contentUnderTitle: underTitle, fullScreen: false, rtl: false) : PlatformTitleBar {}
+    public PlatformTitleBar titleBar(ref this) {
+        return PlatformTitleBar {} if window == 0
+        var full = false
+        comptime if Target.os is .windows {
+            unsafe because "window is a live HWND" {
+                full = isFullScreenStyle(u32(hostGetWindowLong(bitcast<c_void*>(window), hostGwlStyle)))
+            }
+        }
+        return readTitleBar(window, contentUnderTitle: underTitle, fullScreen: full, rtl: systemIsRtl())
+    }
 
     public void moveWindow(ref this) uses alloc {
         return if window == 0
