@@ -14,12 +14,14 @@
 #       bash scripts/with-screen.sh [--watching] bash scripts/release-check.sh --native-only   # only the native gates
 #       bash scripts/release-check.sh --fast     # while coding, not a release pass: the cheap gates and the tests of
 #                                                # modules changed since HEAD; no screen, no remote host
+#       bash scripts/release-check.sh --static   # only the cheap gates (l10n, look, contrast, structure); no tests
+#       env: LAWH_TEST_JOBS (test blocks at once, default 4; 1 runs the suite one at a time)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-all}
 case $mode in
-  all|--headless|--native-only|--screen|--fast) ;;
-  *) echo "usage: release-check.sh [--headless|--native-only|--screen|--fast]" >&2; exit 2 ;;
+  all|--headless|--native-only|--screen|--fast|--static) ;;
+  *) echo "usage: release-check.sh [--headless|--native-only|--screen|--fast|--static]" >&2; exit 2 ;;
 esac
 [[ $mode != --native-only || $(uname) == Darwin ]] || { echo "release-check.sh: --native-only needs macOS" >&2; exit 2; }
 # The pinned compiler, resolved once and exported: every gate uses the same one.
@@ -94,8 +96,8 @@ headless_gates() {
   remote linux
   remote windows
   cheap_gates
-  # One job: the suite holds time budgets, and in parallel it competes with itself for them.
-  gate test "$bayan" test --jobs 1 && tested=1
+  # Tests that hold a time budget are @serial: they run alone, after the parallel ones.
+  gate test "$bayan" test --jobs "${LAWH_TEST_JOBS:-4}" && tested=1
   gate goldens bash scripts/check-goldens.sh
   # Before the gates that build some of the same programs again: they then find them in the cache.
   gate build bash scripts/build-check.sh
@@ -123,9 +125,13 @@ native_gates() {
     failed=1
   fi
 }
+if [[ $mode == --static ]]; then
+  cheap_gates
+  exit $failed
+fi
 if [[ $mode == --fast ]]; then
   cheap_gates
-  gate test "$bayan" test --changed --jobs 1
+  gate test "$bayan" test --changed --jobs "${LAWH_TEST_JOBS:-4}"
   exit $failed
 fi
 if [[ $mode == --native-only ]]; then
