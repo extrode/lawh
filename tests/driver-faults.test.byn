@@ -1,0 +1,637 @@
+// Tests of kit.driver's failure paths: a host whose one call fails, in each way a host can, under `Actions`, `Server`
+// and `Client`; and a transport whose answers are not protocol v1. Every failure is an answer that names its cause, and
+// nothing is posted after it.
+import kit.driver
+import kit.ui.node
+
+/// The cases of `HostError`.
+enum FltFault {
+    untrusted
+    launch
+    timeout
+    exited
+    ax
+    tooLong
+}
+
+/// The calls of `IDriverHost` that can fail.
+enum FltCall {
+    none
+    trust
+    launch
+    readLine
+    waiting
+    writeLine
+    readTree
+    hitTest
+    postKey
+    postText
+    postMouse
+    postScroll
+    resize
+}
+
+/// A `FakeHost` whose call `broken` fails as `how` once it has worked `spare` times.
+struct unique FltHost : IDriverHost {
+    FakeHost fake
+    FltCall broken
+    FltFault how
+    i64 spare = 0
+    /// Lines the app has already written, for `waiting`.
+    List<string> early
+    i64 earlyAt = 0
+    /// The lines written but `idle?`, which `fake.asked` counts.
+    List<string> written
+
+    void trip(ref this, FltCall call) fails HostError {
+        return if call != broken
+        if spare > 0 {
+            spare -= 1
+            return
+        }
+        switch how {
+            case .untrusted: fail .untrusted("broken")
+            case .launch: fail .launch("broken")
+            case .timeout: fail .timeout("broken")
+            case .exited: fail .exited("broken")
+            case .ax: fail .ax("broken")
+            case .tooLong: fail .tooLong("broken")
+        }
+    }
+
+    public void trust(ref this) uses alloc fails HostError {
+        try trip(.trust)
+    }
+
+    public i64 launch(ref this, string program, at List<string> args) uses alloc fails HostError {
+        try trip(.launch)
+        fake.pid = 4242
+        return fake.pid
+    }
+
+    public string readLine(ref this, i64 ms) uses alloc fails HostError {
+        try trip(.readLine)
+        return try fake.readLine(ms)
+    }
+
+    public string? waiting(ref this) uses alloc fails HostError {
+        try trip(.waiting)
+        return null if earlyAt >= early.length
+        earlyAt += 1
+        return early[earlyAt - 1]
+    }
+
+    public void writeLine(ref this, string line) uses alloc fails HostError {
+        try trip(.writeLine)
+        if line == "idle?" {
+            try fake.writeLine("idle?")
+            return
+        }
+        written.append(line.copy())
+    }
+
+    public List<AxNode> readTree(ref this) uses alloc fails HostError {
+        try trip(.readTree)
+        return try fake.readTree()
+    }
+
+    public i64? hitTest(ref this, f64 x, at f64 y) uses alloc fails HostError {
+        try trip(.hitTest)
+        return try fake.hitTest(x, at: y)
+    }
+
+    public void postKey(ref this, KeyPost k) uses alloc fails HostError {
+        try trip(.postKey)
+        try fake.postKey(k)
+    }
+
+    public void postText(ref this, string text, for i64 seq) uses alloc fails HostError {
+        try trip(.postText)
+        try fake.postText(text, for: seq)
+    }
+
+    public void postMouse(ref this, MousePost m) uses alloc fails HostError {
+        try trip(.postMouse)
+        try fake.postMouse(m)
+    }
+
+    public void postScroll(ref this, ScrollPost s) uses alloc fails HostError {
+        try trip(.postScroll)
+        try fake.postScroll(s)
+    }
+
+    public void resize(ref this, f64 width, at f64 height) uses alloc fails HostError {
+        try trip(.resize)
+        try fake.resize(width, at: height)
+    }
+
+    public List<string> takeEvents(ref this) uses alloc => fake.takeEvents()
+
+    public void quit(ref this) uses alloc {
+        fake.quit()
+    }
+}
+
+AxNode fltNode(i32 slot, at i32 parent, as Role role) {
+    return AxNode {
+        id: NodeId { slot: slot, generation: 1 }, parent: parent, role: role, name: "", testId: "",
+        frame: AxFrame { x: 0.0, y: 0.0, w: 200.0, h: 100.0 }, enabled: true, focused: false
+    }
+}
+
+/// 0 window > 1 textInput "Name", 2 button "Save" centred at 60, 55 (enabled or not); `present` false leaves it out.
+List<AxNode> fltTree(bool enabled = true, bool present = true) uses alloc {
+    var t = List<AxNode>()
+    t.append(fltNode(0, at: -1, as: .window))
+    var f = fltNode(1, at: 0, as: .textInput)
+    f.name = "Name"
+    f.frame = AxFrame { x: 20.0, y: 0.0, w: 100.0, h: 20.0 }
+    t.append(f)
+    if present {
+        var b = fltNode(2, at: 0, as: .button)
+        b.name = "Save"
+        b.frame = AxFrame { x: 20.0, y: 40.0, w: 80.0, h: 30.0 }
+        b.enabled = enabled
+        t.append(b)
+    }
+    return t
+}
+
+/// A host whose app says `lines`, with no tree and no hit yet.
+FltHost fltBare(List<string> lines, at FltCall broken, as FltFault how) uses alloc {
+    var fake = FakeHost.make()
+    for l in lines {
+        fake.lines.append(l)
+    }
+    return FltHost { fake: move fake, broken: broken, how: how, early: List<string>(), written: List<string>() }
+}
+
+/// `fltBare` with one tree, its button under the pointer.
+FltHost fltHost(List<string> lines, at FltCall broken, as FltFault how) uses alloc {
+    var h = fltBare(lines, at: broken, as: how)
+    h.fake.trees.append(fltTree())
+    h.fake.hits.append(2)
+    return h
+}
+
+Action fltAct(Kind kind, as string role, for string name) uses alloc {
+    return Action { kind: kind, locator: Locator { role: role, name: name } }
+}
+
+/// "ok frame seq" when the action ran, else the error's case and message.
+string fltRun(ref FltHost h, for Action act) uses alloc {
+    var a = Actions.make()
+    let r = a.run(h, for: act) catch switch {
+        .notFound(let m) => return $"notFound: {m}",
+        .ambiguous(let m) => return $"ambiguous: {m}",
+        .timeout(let m) => return $"timeout: {m}",
+        .host(let m) => return $"host: {m}",
+        .tooLong(let m) => return $"tooLong: {m}",
+    }
+    return $"ok {r.frame} {r.seq}"
+}
+
+/// What an action says of a host call failing as `f`: a wait that ran out inside a call is the host's failure too.
+string fltActionSays(FltFault f) => f == .tooLong ? "tooLong: broken" : "host: broken"
+
+test "an action fails as host or tooLong when a call before its first post fails, and posts nothing" {
+    for f in FltFault.values {
+        for call in [FltCall.writeLine, .waiting, .readTree, .hitTest, .postMouse] {
+            var h = fltHost(["idle 1 0", "idle 2 0", "idle 3 2"], at: call, as: f)
+            assert fltRun(ref h, for: fltAct(.click, as: "button", for: "Save")) == fltActionSays(f)
+            assert h.fake.posts.length == 0
+        }
+    }
+}
+
+test "a failed read of the app's lines fails the action, and only its timeout stays one, naming the wait" {
+    for f in FltFault.values {
+        var first = fltHost([], at: .readLine, as: f)
+        let early = fltRun(ref first, for: fltAct(.click, as: "button", for: "Save"))
+        assert first.fake.posts.length == 0
+        // The third read is the one after the click.
+        var last = fltHost(["idle 1 0", "idle 2 0"], at: .readLine, as: f)
+        last.spare = 2
+        let late = fltRun(ref last, for: fltAct(.click, as: "button", for: "Save"))
+        assert last.fake.posts.length == 2
+        if f == .timeout {
+            assert early.startsWith("timeout: click locator role \"button\" name \"Save\" not actionable")
+            assert late.startsWith("timeout: click locator role \"button\" name \"Save\" saw no idle covering event 2")
+        } else {
+            assert early == fltActionSays(f)
+            assert late == fltActionSays(f)
+        }
+    }
+}
+
+test "the short read of a quiet app: its timeout asks again, any other failure ends the action" {
+    for f in FltFault.values {
+        var h = fltBare(["idle 1 0", "idle 1 0"], at: .readLine, as: f)
+        h.spare = 2
+        h.fake.trees.append(fltTree(enabled: false))
+        h.fake.hits.append(2)
+        let r = fltRun(ref h, for: fltAct(.click, as: "button", for: "Save"))
+        if f == .timeout {
+            assert r.startsWith("timeout: ")
+            assert r.contains("unmet: enabled of ")
+            assert h.fake.asked == 3
+        } else {
+            assert r == fltActionSays(f)
+            assert h.fake.asked == 2
+        }
+        assert h.fake.posts.length == 0
+    }
+}
+
+test "an idle that comes during the short read is taken without asking again" {
+    var h = fltBare(["idle 1 0", "idle 1 0", "idle 4 0", "idle 5 2"], at: .none, as: .ax)
+    h.fake.trees.append(fltTree(enabled: false))
+    h.fake.trees.append(fltTree(enabled: false))
+    h.fake.trees.append(fltTree())
+    h.fake.hits.append(2)
+    assert fltRun(ref h, for: fltAct(.click, as: "button", for: "Save")) == "ok 5 2"
+    assert h.fake.asked == 2
+}
+
+test "press, type, scroll, axPress and setValue fail when their own post or request fails" {
+    for f in FltFault.values {
+        var key = fltHost(["idle 1 0", "idle 2 0"], at: .postKey, as: f)
+        assert fltRun(ref key, for: fltAct(.press, as: "button", for: "Save")) == fltActionSays(f)
+        assert key.fake.posts.length == 0
+
+        var text = fltBare(["idle 1 0", "idle 2 0"], at: .postText, as: f)
+        text.fake.trees.append(fltTree())
+        text.fake.hits.append(1)
+        assert fltRun(ref text, for: fltAct(.type, as: "textInput", for: "Name")) == fltActionSays(f)
+        assert text.fake.posts.length == 0
+
+        var wheel = fltHost(["idle 1 0"], at: .postScroll, as: f)
+        assert fltRun(ref wheel, for: fltAct(.scroll, as: "button", for: "Save")) == fltActionSays(f)
+        assert wheel.fake.posts.length == 0
+
+        // The first line written is `idle?`, the second the request.
+        var push = fltHost(["idle 1 0"], at: .writeLine, as: f)
+        push.spare = 1
+        assert fltRun(ref push, for: fltAct(.axPress, as: "button", for: "Save")) == fltActionSays(f)
+        assert push.fake.asked == 1
+        assert push.written.length == 0
+
+        var fill = fltHost(["idle 1 0"], at: .writeLine, as: f)
+        fill.spare = 1
+        assert fltRun(ref fill, for: fltAct(.setValue, as: "textInput", for: "Name")) == fltActionSays(f)
+        assert fill.fake.asked == 1
+        assert fill.written.length == 0
+    }
+}
+
+test "a press whose key up fails has posted only the key down" {
+    var h = fltHost(["idle 1 0", "idle 2 0"], at: .postKey, as: .exited)
+    h.spare = 1
+    assert fltRun(ref h, for: fltAct(.press, as: "button", for: "Save")) == "host: broken"
+    assert h.fake.posts.length == 1
+    assert h.fake.posts[0].line == "key 0 down flags 0"
+}
+
+test "a drag fails at the post that fails: the halfway move, the end move or the up" {
+    var d = fltAct(.drag, as: "button", for: "Save")
+    d.dx = 40.0
+    for f in FltFault.values {
+        for done in 1..4 {
+            var h = fltHost(["idle 1 0", "idle 2 0", "idle 3 2", "idle 4 4"], at: .postMouse, as: f)
+            h.spare = done
+            assert fltRun(ref h, for: d) == fltActionSays(f)
+            assert h.fake.posts.length == done
+        }
+    }
+}
+
+test "a traced drag waits past a line that is no idle and an idle that does not cover its halfway move" {
+    var h = fltHost(["idle 1 0", "idle 2 0", "frame 3", "idle 3 1", "idle 4 2", "idle 5 4"], at: .none, as: .ax)
+    var d = fltAct(.drag, as: "button", for: "Save")
+    d.dx = 40.0
+    var a = Actions.make()
+    var t = Trace.make()
+    t.on = true
+    let r = a.record(h, for: d, by: ref t) catch panic("the drag failed")
+    assert r.frame == 5
+    assert r.seq == 4
+    assert h.fake.posts.length == 4
+    assert h.fake.posts[1].line == "mouse dragged button 0 clicks 1 flags 0 at 80 55 window 0"
+    assert h.fake.posts[2].line == "mouse dragged button 0 clicks 1 flags 0 at 100 55 window 0"
+    assert t.steps.length == 1
+    assert t.steps[0].result == "ok"
+    assert t.steps[0].events.length == 4
+    assert t.steps[0].beforeFrame == 2
+    assert t.steps[0].afterFrame == 5
+}
+
+test "a drag whose element went and came back before the halfway idle is not stable, and its button stays down" {
+    var h = fltHost(["idle 1 0", "idle 2 0", "idle 3 1", "idle 4 2"], at: .none, as: .ax)
+    // Two readings, the one right before the post, then the two after the halfway move.
+    h.fake.trees.append(fltTree())
+    h.fake.trees.append(fltTree())
+    h.fake.trees.append(fltTree(present: false))
+    h.fake.trees.append(fltTree())
+    var d = fltAct(.drag, as: "button", for: "Save")
+    d.dx = 40.0
+    let r = fltRun(ref h, for: d)
+    assert r.startsWith("timeout: ")
+    assert r.contains("unmet: stable of ")
+    assert r.contains("button is left down")
+    assert h.fake.posts.length == 2
+}
+
+test "an idle line whose frame or stamp is no integer is not an idle" {
+    var h = fltHost(["idle x 0", "idle 1 y", "idle 1", "idle 1 0", "idle 2 0", "idle 3 2"], at: .none, as: .ax)
+    assert fltRun(ref h, for: fltAct(.click, as: "button", for: "Save")) == "ok 3 2"
+    assert h.fake.asked == 2
+}
+
+test "the checks are read on the newest idle already written, past other lines" {
+    var h = fltHost(["idle 1 0", "idle 5 2"], at: .none, as: .ax)
+    h.early.append("frame 9")
+    h.early.append("idle 2 0")
+    var k = fltAct(.click, as: "button", for: "Save")
+    k.force = true
+    var a = Actions.make()
+    var t = Trace.make()
+    t.on = true
+    let r = a.record(h, for: k, by: ref t) catch panic("the click failed")
+    assert r.frame == 5
+    assert h.earlyAt == 2
+    assert t.steps.length == 1
+    assert t.steps[0].beforeFrame == 2
+}
+
+test "a traced action that the host fails leaves a step with the failure and no events" {
+    for f in FltFault.values {
+        var h = fltHost(["idle 6 0"], at: .hitTest, as: f)
+        var a = Actions.make()
+        var t = Trace.make()
+        t.on = true
+        let _ = a.record(h, for: fltAct(.click, as: "button", for: "Save"), by: ref t) catch {
+            assert t.steps.length == 1
+            assert t.steps[0].action == "click"
+            assert t.steps[0].result == fltActionSays(f)
+            assert t.steps[0].events.length == 0
+            assert t.steps[0].beforeFrame == 6
+            continue
+        }
+        panic("expected record to fail")
+    }
+}
+
+// ---- the server ----
+
+const string fltLaunch = "{\"v\":1,\"id\":7,\"op\":\"launch\",\"program\":\"app\"}"
+const string fltReadTree = "{\"v\":1,\"id\":7,\"op\":\"tree\"}"
+const string fltResolve = "{\"v\":1,\"id\":7,\"op\":\"resolve\",\"locator\":{\"role\":\"button\"}}"
+const string fltClick = "{\"v\":1,\"id\":7,\"op\":\"act\",\"action\":\"click\",\"locator\":{\"role\":\"button\"}}"
+const string fltExpect = "{\"v\":1,\"id\":7,\"op\":\"expect\",\"locator\":{\"role\":\"button\"},\"matcher\":{\"type\":\"text\",\"expected\":\"Save\"}}"
+const string fltWait = "{\"v\":1,\"id\":7,\"op\":\"wait\"}"
+const string fltSnap = "{\"v\":1,\"id\":7,\"op\":\"snap\",\"path\":\"a.png\"}"
+const string fltResize = "{\"v\":1,\"id\":7,\"op\":\"resize\",\"width\":300,\"height\":200}"
+const string fltLocale = "{\"v\":1,\"id\":7,\"op\":\"locale\",\"tags\":\"ar\"}"
+const string fltMenu = "{\"v\":1,\"id\":7,\"op\":\"menu\",\"action\":\"inspect\"}"
+
+/// The server's answer to request `line` over a host whose `call` fails as `how`: "ok", or the code and message.
+string fltAnswer(string line, at FltCall call, as FltFault how) uses alloc {
+    var h = fltHost(["idle 1 0", "idle 2 0"], at: call, as: how)
+    var s = Server.start(h, as: "fake")
+    let text = s.handle(h, for: line)
+    let r = Response.parse(text) catch panic("an answer does not parse")
+    return r.ok ? "ok" : $"{r.code} {r.message}"
+}
+
+/// What the server answers when a call it makes itself fails as `f`.
+string fltServerSays(FltFault f) {
+    switch f {
+        case .untrusted: return "untrusted broken"
+        case .timeout: return "timeout broken"
+        case .launch or .exited or .ax: return "appExited broken"
+        case .tooLong: return "protocol broken"
+    }
+}
+
+test "each host failure has its code when the server's own call fails" {
+    for f in FltFault.values {
+        let want = fltServerSays(f)
+        assert fltAnswer(fltLaunch, at: .launch, as: f) == want
+        assert fltAnswer(fltReadTree, at: .readTree, as: f) == want
+        assert fltAnswer(fltResolve, at: .readTree, as: f) == want
+        assert fltAnswer(fltResize, at: .resize, as: f) == want
+        assert fltAnswer(fltResize, at: .waiting, as: f) == want
+        for line in [fltWait, fltSnap, fltLocale, fltMenu, fltResize] {
+            assert fltAnswer(line, at: .writeLine, as: f) == want
+        }
+    }
+}
+
+test "a failed read of the app's lines has its code too, and a timeout says what was waited for" {
+    for f in FltFault.values {
+        if f == .timeout {
+            assert fltAnswer(fltLaunch, at: .readLine, as: f) == "timeout launch: no `ready` from app: broken"
+            assert fltAnswer(fltWait, at: .readLine, as: f) == "timeout wait: no idle in 5000 ms"
+            assert fltAnswer(fltSnap, at: .readLine, as: f) == "timeout snap: no answer in 5000 ms"
+            assert fltAnswer(fltLocale, at: .readLine, as: f) == "timeout locale: no answer in 5000 ms"
+            assert fltAnswer(fltMenu, at: .readLine, as: f) == "timeout menu inspect: no answer in 5000 ms"
+            continue
+        }
+        for line in [fltLaunch, fltWait, fltSnap, fltLocale, fltMenu] {
+            assert fltAnswer(line, at: .readLine, as: f) == fltServerSays(f)
+        }
+    }
+}
+
+test "a host failure inside act or expect is appExited, or protocol for a line over the limit" {
+    for f in FltFault.values {
+        let want = f == .tooLong ? "protocol broken" : "appExited broken"
+        for call in [FltCall.writeLine, .waiting, .readTree, .hitTest, .postMouse] {
+            assert fltAnswer(fltClick, at: call, as: f) == want
+        }
+        for call in [FltCall.writeLine, .readTree] {
+            assert fltAnswer(fltExpect, at: call, as: f) == want
+        }
+        let read = fltAnswer(fltExpect, at: .readLine, as: f)
+        if f == .timeout {
+            assert read == "timeout toHaveText locator role \"button\": expected \"Save\", last \"no idle\""
+        } else {
+            assert read == want
+        }
+    }
+}
+
+test "a trust check that fails in any way refuses the ops that need it, and only those" {
+    for f in FltFault.values {
+        for line in [fltLaunch, fltReadTree, fltResolve, fltClick, fltExpect] {
+            assert fltAnswer(line, at: .trust, as: f) == "untrusted broken"
+        }
+        assert fltAnswer(fltWait, at: .trust, as: f) == "ok"
+    }
+}
+
+/// `n` nested lists, as one JSON text.
+string fltLists(i64 n) uses alloc => $"{"[".repeated(n)}{"]".repeated(n)}"
+
+test "a request nested too deep or over the line limit is a protocol error" {
+    assert fltAnswer(fltLists(65), at: .none, as: .ax) == "protocol nested too deep"
+    assert fltAnswer(fltLists(64), at: .none, as: .ax) == "protocol bad field `message`"
+    assert fltAnswer(" ".repeated(driver.maxLine() + 1), at: .none, as: .ax) == "protocol line too long"
+}
+
+// ---- the client ----
+
+Client<InProcess<FltHost>> fltClient(move FltHost h) uses alloc {
+    return Client<InProcess<FltHost>>.over(InProcess<FltHost>.over(move h, as: "fake"))
+}
+
+/// The answer to a failed transport, which the in-process one never gives.
+Response fltLost() uses alloc => Response.reject(-1, for: .protocol, as: "transport failed")
+
+test "resize drops the idles written before the new size and answers the one after it" {
+    var h = fltHost(["idle 7 0"], at: .none, as: .ax)
+    h.early.append("idle 5 0")
+    h.early.append("frame 6")
+    var c = fltClient(move h)
+    let r = c.resize(300.0, at: 200.0) catch fltLost()
+    assert r.ok
+    let s = r.settled ?? panic("no settled")
+    assert s.frame == 7
+    assert c.transport.host.earlyAt == 2
+    assert c.transport.host.fake.posts[0].line == "resize 300 200"
+}
+
+test "a launch the host fails leaves the server free to launch again" {
+    var c = fltClient(fltHost(["ready 4242 7"], at: .launch, as: .launch))
+    let bad = c.launch("app", at: List<string>()) catch fltLost()
+    assert bad.code == .appExited
+    c.transport.host.broken = .none
+    let good = c.launch("app", at: List<string>()) catch fltLost()
+    assert good.ok
+}
+
+test "close ends an app that does not take `quit`, reading none of its lines, and another can be launched" {
+    var c = fltClient(fltHost(["ready 4242 7", "event close 1", "ready 4242 8"], at: .writeLine, as: .exited))
+    let first = c.launch("app", at: List<string>()) catch fltLost()
+    assert first.ok
+    assert c.transport.host.fake.pid == 4242
+    let r = c.close() catch fltLost()
+    assert r.ok
+    assert r.events.length == 0
+    assert c.transport.host.fake.pid == 0
+    let second = c.launch("app", at: List<string>()) catch fltLost()
+    assert second.ok
+}
+
+test "expect serves each matcher kind from the element's capabilities" {
+    var t = fltTree()
+    t[1].focused = true
+    t[1].caps.value = "12"
+    t[1].caps.selection = AxSpan { start: 1, end: 2 }
+    t[2].caps.tick = .on
+    t[2].caps.range = AxRange { low: 0.0, high: 10.0, now: 4.0 }
+    t[2].caps.expanded = false
+    t[2].caps.selected = true
+    var h = fltBare(["idle 1 0"], at: .none, as: .ax)
+    h.fake.repeats = true
+    h.fake.trees.append(move t)
+    var c = fltClient(move h)
+    let save = Locator { role: "button", name: "Save" }
+    for m in [
+        Matcher { kind: .name, expected: .text("Save") },
+        Matcher { kind: .enabled, expected: .flag(true) },
+        Matcher { kind: .focused, expected: .flag(false) },
+        Matcher { kind: .ticked, expected: .flag(true) },
+        Matcher { kind: .range, expected: .text("0 10 4") },
+        Matcher { kind: .expanded, expected: .flag(false) },
+        Matcher { kind: .selected, expected: .flag(true) },
+        Matcher { kind: .count, expected: .number(1) }
+    ] {
+        let r = c.expect(save, as: m) catch fltLost()
+        assert r.ok
+    }
+    let field = Locator { role: "textInput", name: "Name" }
+    for m in [
+        Matcher { kind: .value, expected: .number(12) },
+        Matcher { kind: .focused, expected: .flag(true) },
+        Matcher { kind: .selection, expected: .text("1..2") }
+    ] {
+        let r = c.expect(field, as: m) catch fltLost()
+        assert r.ok
+    }
+    let wrong = c.expect(save, as: Matcher { kind: .ticked, expected: .flag(false) }) catch fltLost()
+    assert wrong.code == .timeout
+    assert wrong.message.contains("expected \"false\", last \"true\"")
+    // The text input has no toggle: that is neither ticked nor unticked.
+    let absent = c.expect(field, as: Matcher { kind: .ticked, expected: .flag(false) }) catch fltLost()
+    assert absent.code == .timeout
+    assert absent.message.contains("last \"none\"")
+}
+
+test "a menu answer of the wrong shape is a protocol error, and an err has the code of its words" {
+    var c = fltClient(fltHost([
+        "menu {}", "menu nope", "menu []", "err menu item is a separator", "err boom", "frame 3", "ok", "idle 4 0"
+    ], at: .none, as: .ax))
+    let shape = c.menuInspect() catch fltLost()
+    assert shape.code == .protocol && shape.message == "menu inspect: malformed menu payload"
+    let word = c.menuInspect() catch fltLost()
+    assert word.code == .protocol && word.message == "menu inspect: malformed menu payload"
+    let List<string> path = ["File", "Save"]
+    let items = c.menuValidate(path) catch fltLost()
+    assert items.code == .protocol && items.message == "menu validate: malformed menu payload"
+    let line = c.menuPick(path) catch fltLost()
+    assert line.code == .notActionable
+    let other = c.menuPick(path) catch fltLost()
+    assert other.code == .protocol && other.message == "menu pick: boom"
+    let picked = c.menuPick(path) catch fltLost()
+    assert picked.ok
+    let s = picked.settled ?? panic("no settled")
+    assert s.frame == 4
+}
+
+/// A transport that gives back `answer`, or is `lost`.
+struct unique FltWire : ITransport {
+    string answer
+    bool lost
+
+    public string exchange(ref this, string line) uses alloc fails ClientError {
+        fail .transport("wire cut") if lost
+        return answer.copy()
+    }
+}
+
+/// What the client makes of answer line `answer`: "ok", the answer's code and message, or the client's error.
+string fltHeard(string answer, bool lost = false) uses alloc {
+    var c = Client<FltWire>.over(FltWire { answer: answer.copy(), lost: lost })
+    let r = c.hello() catch switch {
+        .transport(let m) => return $"transport: {m}",
+        .protocol(let m) => return $"protocol: {m}",
+    }
+    return r.ok ? "ok" : $"{r.code} {r.message}"
+}
+
+test "the client gives an answer's own error as an answer, and a lost transport as its error" {
+    assert fltHeard("{\"v\":1,\"id\":1,\"ok\":{}}") == "ok"
+    assert fltHeard("{\"v\":1,\"id\":1,\"error\":{\"code\":\"appExited\",\"message\":\"gone\"}}") == "appExited gone"
+    assert fltHeard("", lost: true) == "transport: wire cut"
+}
+
+test "an answer that is not protocol v1 is the client's protocol error, naming what is wrong and the line" {
+    assert fltHeard("{").startsWith("protocol: syntax: ")
+    assert fltHeard("{\"v\":2,\"id\":1,\"ok\":{}}") == "protocol: not protocol v1: {\"v\":2,\"id\":1,\"ok\":{}}"
+    assert fltHeard("{\"v\":1,\"ok\":{}}") == "protocol: no id: {\"v\":1,\"ok\":{}}"
+    assert fltHeard("[]") == "protocol: bad field `message`: []"
+    assert fltHeard("{\"v\":1,\"id\":1}").startsWith("protocol: bad field `ok`: ")
+    assert fltHeard("{\"v\":1,\"id\":1,\"ok\":[]}").startsWith("protocol: bad field `ok`: ")
+    assert fltHeard("{\"v\":1,\"id\":1,\"error\":{\"code\":\"lost\",\"message\":\"m\"}}").startsWith("protocol: bad field `code`: ")
+    assert fltHeard(fltLists(65)) == "protocol: answer nested too deep"
+    assert fltHeard(" ".repeated(driver.maxLine() + 1)) == "protocol: answer too long"
+}
+
+test "an answer to another request is the client's protocol error, but the server's id 0 refusal is an answer" {
+    assert fltHeard("{\"v\":1,\"id\":2,\"ok\":{}}") == "protocol: answer to id 2, not 1: {\"v\":1,\"id\":2,\"ok\":{}}"
+    assert fltHeard("{\"v\":1,\"id\":0,\"ok\":{}}").startsWith("protocol: answer to id 0, not 1: ")
+    assert fltHeard("{\"v\":1,\"id\":2,\"error\":{\"code\":\"protocol\",\"message\":\"m\"}}").startsWith("protocol: answer to id 2, not 1: ")
+    assert fltHeard("{\"v\":1,\"id\":0,\"error\":{\"code\":\"appExited\",\"message\":\"m\"}}").startsWith("protocol: answer to id 0, not 1: ")
+    assert fltHeard(Server.tooLong()) == "protocol line too long"
+}

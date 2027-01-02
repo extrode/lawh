@@ -87,7 +87,7 @@ let _ = saves.start(move input, by: isDone => .saved(isDone), critical: true)
 ```
 
 A `critical` job goes on when its control is gone. If it was started for a dialog, say who hears of it then, with
-`saves.orElse(by: …)` for the window.
+`saves.orElse(by: …)` for the window. Under `.replace` it is not canceled by a newer job: the newer one waits for it.
 
 ## The loop
 
