@@ -37,6 +37,7 @@ Editing this file: rule first + code/symbol, no story/date, ≤ 2 lines, this sh
 - `bayan format --input-forms` (pin bumps, old branches) skips generator-emitted text: fix their literals, run every freshness check; `rg 'const [^ "]+: [^ "=]+ = ' tools` finds leftovers.
 - A cancelled `CancelSource` reads cancelled even inside `shield` (seen 0.5.3): to test a generation check, let the older job finish before starting the newer.
 - `UiTest: over budget` on Windows: check `--jobs`. Bayān 0.5.8 runs tests in parallel there; ours is `--jobs 1`.
+- Never run concurrent `bayan` processes or `--mode debug` on 16 GB macOS: use default `safe` mode, `--jobs 4`, `BAYAN_CACHE_MAX_MB=8192 BAYAN_CC_TIMEOUT_S=1800`. Coverage: `bayan test --coverage --nightly` (without `--nightly`, minimums are not enforced).
 
 ## 6. Repo & worker workflow (cap 10)
 
@@ -44,7 +45,7 @@ Editing this file: rule first + code/symbol, no story/date, ≤ 2 lines, this sh
 - `merge.conflictstyle` = `zdiff3`: hunks have a `||||||| <base>` section a `<<<<<<<…=======…>>>>>>>` regex leaves behind. `grep -F '|||||||'` after resolving.
 - Two branches adding `grammar` to package.byn leave two blocks (→3100): merge into one, union words.
 - Union resolve of work/todo.md revives deleted lines: grep for each side's removed lines.
-- Never switch branches in main checkout while workers run; `git worktree add /tmp/x -b <branch> dev`.
+- Never switch branches in main checkout while workers run; `git worktree add .worktrees/x -b <branch> dev` (named branch, never detached HEAD; non-`@exportC` helpers cannot take `c_void*` → pass `i64` addr, and pass `ref` structs via methods to avoid →3005/→2780).
 - Gate commits on tests w/ `&&`, never `;`. Before a break-check, commit the fix (`git checkout --` drops it), remove only the short-cut line, test each cache invalidation event separately.
 - Check worker claims (golden descriptions, expected values, "Neon reviewed it": pi workers have no Neon) before committing; a custom law summary ≠ `laws-check.js --run` verdict (≈25 min: `nohup`).
 - Never run size/stress/adversarial probes on mb1 (inputs < 1 KB, `timeout 30`): use a Linux host under `systemd-run --user -p MemoryMax=4G`.
